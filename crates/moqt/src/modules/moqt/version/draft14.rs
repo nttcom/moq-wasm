@@ -568,11 +568,28 @@ impl ControlChannel {
             .take(request_id)
     }
 
-    fn fail_inflight_requests(&self) {
-        self.inflight_requests
-            .lock()
-            .expect("inflight_requests poisoned")
-            .close();
+    fn fail_inflight_requests_on_drop(&self) -> FailInflightRequests {
+        FailInflightRequests {
+            inflight_requests: self.inflight_requests.clone(),
+            peer_request_id_limit: self.peer_request_id_limit.clone(),
+        }
+    }
+}
+
+/// Owned by the control message receive task, so the requests awaiting a
+/// response, and those waiting for a Request ID, fail with `SessionClosed`
+/// however the task ends, an abort included. It holds no `Connection`, which
+/// the abort may drop first.
+struct FailInflightRequests {
+    inflight_requests: Arc<std::sync::Mutex<InflightRequests>>,
+    peer_request_id_limit: tokio::sync::watch::Sender<RequestId>,
+}
+
+impl Drop for FailInflightRequests {
+    fn drop(&mut self) {
+        if let Ok(mut inflight) = self.inflight_requests.lock() {
+            inflight.close();
+        }
         self.peer_request_id_limit.send_replace(RequestId::MAX);
     }
 }

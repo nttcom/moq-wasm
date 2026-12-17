@@ -61,9 +61,13 @@ impl ControlMessageReceiveTask {
         publish_done_sender: tokio::sync::mpsc::UnboundedSender<PublishDoneHandler>,
         session_span: Span,
     ) -> JoinHandle {
+        let fail_inflight_requests = connection
+            .upgrade()
+            .map(|connection| ControlChannel::of(&connection).fail_inflight_requests_on_drop());
         executor::spawn(
             "Control Message Receiver",
                 async move {
+                    let _fail_inflight_requests = fail_inflight_requests;
                     loop {
                         if let (Some(session), Some(connection)) =
                             (session_context.upgrade(), connection.upgrade())
@@ -203,9 +207,6 @@ impl ControlMessageReceiveTask {
                             tracing::debug!("Control Message Receiver stopped: the session was dropped");
                             break;
                         }
-                    }
-                    if let Some(connection) = connection.upgrade() {
-                        ControlChannel::of(&connection).fail_inflight_requests();
                     }
                 }
             .instrument(session_span),
