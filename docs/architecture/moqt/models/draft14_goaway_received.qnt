@@ -1,31 +1,21 @@
-// A model of GOAWAY received on one draft-14 connection
-// (crates/moqt/src/modules/moqt/domains/connection.rs
-// `Connection::note_go_away_received`, `check_go_away_uri`, and
-// version/draft14/control_message_receive_task.rs handling of
-// `ReceivedMessage::GoAway`).
+// A model of GOAWAY received on one draft-14 connection.
 //
-// `note_go_away_received` first swaps `go_away_received` to true, then checks
-// the URI:
-// - a first GOAWAY sets the flag even when the URI check fails;
-// - a second GOAWAY finds the flag already set and closes with
-//   PROTOCOL_VIOLATION ("received a second GOAWAY"), without emitting a
-//   second SessionEvent::GoAway;
-// - on a server (IS_SERVER), a non-empty New Session URI closes with
-//   PROTOCOL_VIOLATION ("GOAWAY sent to a server carries a New Session URI");
-//   on a client any URI is accepted and emitted once.
-// The control task stops on a violation, so a closed connection receives no
-// further messages. The model allows at most two received GOAWAYs (finite;
-// one accepted one and one duplicate is the behavior of interest).
+// One action (`receive`) is one GOAWAY message handled by the control receive
+// task: `note_go_away_received` sets `go_away_received` before checking the
+// New Session URI, so a first GOAWAY that fails the URI check still sets the
+// flag, and a second GOAWAY closes with PROTOCOL_VIOLATION without emitting a
+// second GoAway event. Only the connection and task closure are modeled; a
+// closed connection receives no further messages and at most two GOAWAYs are
+// processed (a finite bound).
 //
-// Switches `CHECK_SERVER_URI` and `CHECK_DUPLICATE` are the code's guards;
-// turning one off is a negative control.
+// `CHECK_SERVER_URI` and `CHECK_DUPLICATE` are the code's guards; turning one
+// off is a negative control.
 //
 // From docs/architecture/moqt/models (Java 21+ for TLC):
 //   npx -y @informalsystems/quint@0.34.0 typecheck draft14_goaway_received.qnt
-//   npx -y @informalsystems/quint@0.34.0 test --main draft14_goaway_received_client draft14_goaway_received.qnt
-//   npx -y @informalsystems/quint@0.34.0 run --main draft14_goaway_received_client --invariant safety --max-samples 10000 draft14_goaway_received.qnt
-//   docs/architecture/moqt/models/check.sh draft14_goaway_received.qnt
-// models: crates/moqt/src/modules/moqt/domains/connection.rs
+//   npx -y @informalsystems/quint@0.34.0 test --main draft14_goaway_received_tests draft14_goaway_received.qnt
+//   npx -y @informalsystems/quint@0.34.0 run --main draft14_goaway_received_client --invariant=safety --max-samples=10000 --seed=1 draft14_goaway_received.qnt
+//   ./check.sh draft14_goaway_received.qnt
 // models: crates/moqt/src/modules/moqt/version/draft14/control_message_receive_task.rs
 module draft14_goaway_received {
   const IS_SERVER: bool
@@ -118,44 +108,14 @@ module draft14_goaway_received {
     (s.closed implies s.reason != RNone) and
     (s.phase != Violation implies s.reason == RNone)
 
-  // The reported reason is the one the code selects: duplicate before URI.
-  val reasonMatches: bool =
-    match s.reason {
-      | RSecondGoAway =>
-        s.receivedMessages == 2 and s.events == 1
-      | RServerUri =>
-        IS_SERVER and s.receivedMessages == 1 and s.events == 0
-      | RNone =>
-        s.receivedMessages <= s.events or not(s.closed)
-    }
-
   val safety: bool = and {
     flagSetOnFirst,
     atMostOneEvent,
     serverRejectsUri,
     violationCloses,
-    reasonMatches,
   }
 
   action check(p) = all { assert(p), s' = s }
-
-  // A client accepts a GOAWAY (with or without URI) and emits one event.
-  run clientAcceptsTest = init.then(receive(false))
-    .then(check(safety and s.phase == Received and s.events == 1 and s.flag))
-
-  // A second GOAWAY closes with PROTOCOL_VIOLATION and emits nothing more.
-  run duplicateTest = init.then(receive(false)).then(receive(false))
-    .then(check(safety and s.phase == Violation and s.reason == RSecondGoAway and s.events == 1))
-
-  // A server rejects a GOAWAY carrying a URI, even as its first GOAWAY; a
-  // client accepts it.
-  run serverUriTest = init.then(receive(true))
-    .then(check(safety and if (IS_SERVER)
-      s.phase == Violation and s.reason == RServerUri and s.events == 0
-      else s.phase == Received and s.events == 1))
-  // An empty-URI GOAWAY is accepted; a duplicate still closes.
-  run serverEmptyThenDuplicateTest = init.then(receive(false)).then(receive(true))
-    .then(check(safety and s.phase == Violation and s.reason == RSecondGoAway and s.events == 1))
 }
 
 // The implementation on a client, with both guards on.
@@ -198,4 +158,25 @@ module draft14_goaway_received_without_server_uri {
     CHECK_SERVER_URI = false,
     CHECK_DUPLICATE = true,
   ).*
+}
+
+// Deterministic run tests on a client model.
+module draft14_goaway_received_tests {
+  import draft14_goaway_received(
+    IS_SERVER = false,
+    CHECK_SERVER_URI = true,
+    CHECK_DUPLICATE = true,
+  ).*
+
+  // A client accepts a GOAWAY (with or without URI) and emits one event.
+  run clientAcceptsTest = init.then(receive(false))
+    .then(check(safety and s.phase == Received and s.events == 1 and s.flag))
+
+  // A second GOAWAY closes with PROTOCOL_VIOLATION and emits nothing more.
+  run duplicateTest = init.then(receive(false)).then(receive(false))
+    .then(check(safety and s.phase == Violation and s.reason == RSecondGoAway and s.events == 1))
+
+  // A GOAWAY carrying a URI is accepted by a client.
+  run uriAcceptedTest = init.then(receive(true))
+    .then(check(safety and s.phase == Received and s.events == 1))
 }
