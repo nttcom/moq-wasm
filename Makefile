@@ -116,40 +116,27 @@ gst-srt-publish: gst-plugin
 # the first sample's arrival, stamps the samples read in that burst into the
 # future.
 FFMPEG_REALTIME := -re -readrate_catchup 1
+FFMPEG_TEST_SOURCE := -f lavfi -i "testsrc=size=1920x1080:rate=30" -f lavfi -i "sine=frequency=1000:sample_rate=48000"
+FFMPEG_H264 := -c:v libx264 -preset veryfast -profile:v baseline -pix_fmt yuv420p -g 60 -sc_threshold 0
+FFMPEG_AAC := -c:a aac -ar 48000 -ac 2
 
 relay-certs:
 	node scripts/ensure-relay-certs.mjs
 
 ffmpeg-rtmp:
-	ffmpeg $(FFMPEG_REALTIME) \
-		-f lavfi -i "testsrc=size=1920x1080:rate=30" \
-		-f lavfi -i "sine=frequency=1000:sample_rate=48000" \
-		-c:v libx264 -preset veryfast -profile:v baseline -pix_fmt yuv420p \
-		-g 60 -sc_threshold 0 \
-		-c:a aac -ar 48000 -ac 2 \
+	ffmpeg $(FFMPEG_REALTIME) $(FFMPEG_TEST_SOURCE) $(FFMPEG_H264) $(FFMPEG_AAC) \
 		-f flv "rtmp://localhost:1935/anon/live/test/stream"
 
 ffmpeg-srt:
-	ffmpeg $(FFMPEG_REALTIME) \
-		-f lavfi -i "testsrc=size=1920x1080:rate=30" \
-		-f lavfi -i "sine=frequency=1000:sample_rate=48000" \
-		-c:v libx264 -preset veryfast -profile:v baseline -pix_fmt yuv420p \
-		-g 60 -sc_threshold 0 \
-		-c:a aac -ar 48000 -ac 2 \
+	ffmpeg $(FFMPEG_REALTIME) $(FFMPEG_TEST_SOURCE) $(FFMPEG_H264) $(FFMPEG_AAC) \
 		-f mpegts "srt://localhost:9000?mode=caller&streamid=$(FFMPEG_SRT_STREAMID)"
 
 # One RTP stream per output. The SDP FFmpeg writes names the ports, payload types and the AAC config, so the receiver needs it.
 ffmpeg-rtp:
 	mkdir -p $(dir $(INGEST_GATEWAY_RTP_SDP))
-	ffmpeg $(FFMPEG_REALTIME) \
-		-f lavfi -i "testsrc=size=1920x1080:rate=30" \
-		-f lavfi -i "sine=frequency=1000:sample_rate=48000" \
-		-sdp_file $(INGEST_GATEWAY_RTP_SDP) \
-		-map 0:v -c:v libx264 -preset veryfast -profile:v baseline -pix_fmt yuv420p \
-		-g 60 -sc_threshold 0 \
-		-f rtp rtp://127.0.0.1:5004 \
-		-map 1:a -c:a aac -ar 48000 -ac 2 \
-		-f rtp rtp://127.0.0.1:5006
+	ffmpeg $(FFMPEG_REALTIME) $(FFMPEG_TEST_SOURCE) -sdp_file $(INGEST_GATEWAY_RTP_SDP) \
+		-map 0:v $(FFMPEG_H264) -f rtp rtp://127.0.0.1:5004 \
+		-map 1:a $(FFMPEG_AAC) -f rtp rtp://127.0.0.1:5006
 
 # Big Buck Bunny (c) 2008 Blender Foundation | www.bigbuckbunny.org, CC BY 3.0.
 BBB_URL := https://download.blender.org/demo/movies/BBB/bbb_sunflower_1080p_30fps_normal.mp4.zip
@@ -161,21 +148,11 @@ $(BBB_FILE):
 	unzip -o -j $@.zip -d $(dir $@)
 	rm -f $@.zip
 
-ffmpeg-srt-bbb-local: $(BBB_FILE)
-	ffmpeg $(FFMPEG_REALTIME) -stream_loop -1 -i $(BBB_FILE) \
-		-map 0:v:0 -map 0:a:0 \
-		-c:v libx264 -preset veryfast -profile:v baseline -pix_fmt yuv420p \
-		-g 60 -sc_threshold 0 \
-		-c:a aac -ar 48000 -ac 2 \
-		-f mpegts "srt://localhost:9000?mode=caller&streamid=$(FFMPEG_SRT_STREAMID)"
-
-ffmpeg-srt-bbb-remote: $(BBB_FILE)
-	ffmpeg $(FFMPEG_REALTIME) -stream_loop -1 -i $(BBB_FILE) \
-		-map 0:v:0 -map 0:a:0 \
-		-c:v libx264 -preset veryfast -profile:v baseline -pix_fmt yuv420p \
-		-g 60 -sc_threshold 0 \
-		-c:a aac -ar 48000 -ac 2 \
-		-f mpegts "srt://ingest.moqt.research.skyway.io:9000?mode=caller&streamid=$(FFMPEG_SRT_STREAMID)"
+ffmpeg-srt-bbb-local: BBB_SRT_HOST := localhost
+ffmpeg-srt-bbb-remote: BBB_SRT_HOST := ingest.moqt.research.skyway.io
+ffmpeg-srt-bbb-local ffmpeg-srt-bbb-remote: $(BBB_FILE)
+	ffmpeg $(FFMPEG_REALTIME) -stream_loop -1 -i $(BBB_FILE) -map 0:v:0 -map 0:a:0 $(FFMPEG_H264) $(FFMPEG_AAC) \
+		-f mpegts "srt://$(BBB_SRT_HOST):9000?mode=caller&streamid=$(FFMPEG_SRT_STREAMID)"
 
 # ONVIF Bridges
 onvif:
@@ -218,6 +195,8 @@ recorder-serve:
 		$(RECORDER_TLS_FLAGS)
 
 # Maintenance
+PRETTIER_FILES := "examples/browser/**/*.{js,jsx,ts,tsx,json,css,md}" "sdk/js/**/*.{js,ts,json,css,md}" "tests/browser-e2e/**/*.{ts,json,md}" --ignore-path .gitignore --ignore-path examples/browser/.prettierignore --ignore-path sdk/js/.prettierignore
+
 test:
 	cargo test
 
@@ -225,7 +204,7 @@ lint:
 	cargo clippy --workspace --all-targets --all-features -- -D warnings
 	cargo fmt --all -- --check
 	cargo clippy -p wasm -p moqt -p broadcast -p telemetry -p telemetry-report -p mediapack -p msf -p noise-suppressor --target wasm32-unknown-unknown -- -D warnings
-	npx --prefix examples/browser prettier --check "examples/browser/**/*.{js,jsx,ts,tsx,json,css,md}" "sdk/js/**/*.{js,ts,json,css,md}" "tests/browser-e2e/**/*.{ts,json,md}" --ignore-path .gitignore --ignore-path examples/browser/.prettierignore --ignore-path sdk/js/.prettierignore
+	npx --prefix examples/browser prettier --check $(PRETTIER_FILES)
 	npm run lint -w browser-examples
 
 lint-fix:
@@ -234,7 +213,7 @@ lint-fix:
 
 format:
 	cargo fmt --all
-	npx --prefix examples/browser prettier --write "examples/browser/**/*.{js,jsx,ts,tsx,json,css,md}" "sdk/js/**/*.{js,ts,json,css,md}" "tests/browser-e2e/**/*.{ts,json,md}" --ignore-path .gitignore --ignore-path examples/browser/.prettierignore --ignore-path sdk/js/.prettierignore
+	npx --prefix examples/browser prettier --write $(PRETTIER_FILES)
 
 browser-e2e-media:
 	node tests/browser-e2e/setup-media-e2e.mjs
