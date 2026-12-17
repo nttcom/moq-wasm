@@ -69,7 +69,7 @@ async function main() {
     await runCommand(resolveCommandName("uv"), ["sync"], { cwd: botDir });
     await ready;
 
-    // The spec serves the fake ASR service on this port (examples/browser/tests/fake-asr.ts).
+    // The spec serves the fake ASR service on this port (tests/browser-e2e/fake-asr.ts).
     const asrPort = await findFreePort();
     const temporaryAppsUrl = await startBotDispatcher(
       {

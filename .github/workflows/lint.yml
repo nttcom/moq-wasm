@@ -89,12 +89,12 @@ jobs:
             case "$path" in
               sdk/js/Cargo.toml|sdk/js/wasm/*) ;;
               # prettier reads .gitignore as an ignore file.
-              .gitignore|package.json|package-lock.json|examples/browser/*|sdk/js/*) js=true ;;
+              .gitignore|package.json|package-lock.json|examples/browser/*|sdk/js/*|tests/browser-e2e/*) js=true ;;
             esac
 
             # The wasm and noise-suppressor crates and the crates they build from (cargo tree -p wasm -p noise-suppressor --target wasm32-unknown-unknown).
             case "$path" in
-              package.json|package-lock.json|examples/browser/*|sdk/js/*|crates/noise-suppressor/*|crates/auth-token/*|crates/moqt/*|crates/broadcast/*|crates/mediapack/*|crates/msf/*|crates/telemetry/*|crates/telemetry-report/*|Cargo.toml|rust-toolchain|.cargo/config.toml|.github/actions/setup-wasm-pack/*) sdk_package=true ;;
+              package.json|package-lock.json|examples/browser/*|tests/browser-e2e/playback-group/*|sdk/js/*|crates/noise-suppressor/*|crates/auth-token/*|crates/moqt/*|crates/broadcast/*|crates/mediapack/*|crates/msf/*|crates/telemetry/*|crates/telemetry-report/*|Cargo.toml|rust-toolchain|.cargo/config.toml|.github/actions/setup-wasm-pack/*) sdk_package=true ;;
             esac
 
             case "$path" in
@@ -274,7 +274,7 @@ jobs:
         run: npm ci
         working-directory: examples/browser
       - name: Check code formatting
-        run: npx --prefix examples/browser prettier --check "examples/browser/**/*.{js,jsx,ts,tsx,json,css,md}" "sdk/js/**/*.{js,ts,json,css,md}" --ignore-path .gitignore --ignore-path examples/browser/.prettierignore --ignore-path sdk/js/.prettierignore
+        run: npx --prefix examples/browser prettier --check "examples/browser/**/*.{js,jsx,ts,tsx,json,css,md}" "sdk/js/**/*.{js,ts,json,css,md}" "tests/browser-e2e/**/*.{ts,json,md}" --ignore-path .gitignore --ignore-path examples/browser/.prettierignore --ignore-path sdk/js/.prettierignore
   browser-unit-test:
     needs: changes
     if: needs.changes.outputs.js == 'true'

@@ -72,5 +72,5 @@ For `recorder bot` flags (`--relay`, `--store`, `--output-dir`, `--segment-secon
 ## E2E
 
 ```bash
-LIVE_VIEWER_E2E_TRANSCODE=0 node tests/browser-e2e/run-live-viewer-e2e.mjs tests/recorder-archive-e2e.spec.ts
+LIVE_VIEWER_E2E_TRANSCODE=0 node tests/browser-e2e/run-live-viewer-e2e.mjs tests/browser-e2e/specs/live-viewer/recorder-archive-e2e.spec.ts
 ```

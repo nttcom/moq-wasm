@@ -2,7 +2,7 @@
 # Places calls through the SIP gateway to a local Asterisk standing in for
 # Twilio Elastic SIP Trunking (asterisk/), and has it call the app's number,
 # with a local VTS and relay: first from a Rust client standing in for a page,
-# then from the phone example in Chromium (examples/browser/tests/phone-e2e.spec.ts)
+# then from the phone example in Chromium (tests/browser-e2e/specs/phone/phone-e2e.spec.ts)
 # with the dev app server (app-server.mjs).
 set -euo pipefail
 

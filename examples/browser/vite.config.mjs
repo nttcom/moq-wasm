@@ -55,9 +55,28 @@ const beforePaint = {
   ]
 }
 
+// Serves the browser E2E test pages and helper modules in tests/browser-e2e under
+// `/moq-wasm/tests/` while the Vite root stays examples/browser.
+const browserE2ETests = {
+  name: 'browser-e2e-tests',
+  configureServer(server) {
+    const prefix = `${server.config.base}tests/`
+    server.middlewares.use((request, _response, next) => {
+      if (request.url) {
+        const url = new URL(request.url, 'http://vite.local')
+        if (url.pathname.startsWith(prefix)) {
+          const path = url.pathname.slice(prefix.length)
+          request.url = `${server.config.base}@fs${resolve(server.config.root, '../../tests/browser-e2e', path)}${url.search}`
+        }
+      }
+      next()
+    })
+  }
+}
+
 export default defineConfig({
   base: '/moq-wasm/',
-  plugins: [react(), beforePaint],
+  plugins: [react(), beforePaint, browserE2ETests],
   resolve: {
     // The `source` export condition resolves `moq-wasm` to its TypeScript sources.
     conditions: ['source', ...defaultClientConditions]
