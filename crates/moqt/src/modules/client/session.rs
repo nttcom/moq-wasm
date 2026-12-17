@@ -1483,6 +1483,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_track_published_after_close_ends_next_subscriber_and_demand() {
+        // Arrange
+        let (client, _server) = connected_client_sessions("client-publish-after-close").await;
+        within(client.close()).await;
+
+        // Act
+        let writer = client
+            .publish_track(&["ns"], "t", Default::default())
+            .await
+            .unwrap();
+        let on_demand = client
+            .publish_track(&["ns"], "demand", ON_DEMAND)
+            .await
+            .unwrap();
+        let (subscribed, demand) =
+            within(async { tokio::join!(writer.next_subscriber(), on_demand.demand_change()) })
+                .await;
+
+        // Assert
+        assert!(!subscribed);
+        assert!(demand.is_err(), "{demand:?}");
+    }
+
+    #[tokio::test]
+    async fn a_namespace_watch_opened_after_close_ends_the_routes_ends() {
+        // Arrange
+        let (client, _server) = connected_client_sessions("client-watch-during-close").await;
+
+        // Act: `close` ends the routes, then waits for acknowledgements before the transport closes
+        client.event_loop.stop();
+        client.routes.end();
+        let watch = within(client.watch_namespaces(&["room"])).await.unwrap();
+
+        // Assert
+        assert_eq!(within(watch.next()).await, None);
+    }
+
+    #[tokio::test]
     async fn unannounce_withdraws_a_namespace_announces_reported() {
         // Arrange
         let (client, server) = connected_client_sessions("client-unannounce").await;

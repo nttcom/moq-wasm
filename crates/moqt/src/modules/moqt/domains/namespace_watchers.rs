@@ -1,4 +1,5 @@
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use tokio::sync::Notify;
@@ -18,6 +19,7 @@ pub struct NamespaceEvent {
 #[derive(Clone, Default)]
 pub(crate) struct NamespaceWatchers {
     watchers: Arc<Mutex<Vec<Arc<Watcher>>>>,
+    closed: Arc<AtomicBool>,
 }
 
 struct Watcher {
@@ -39,7 +41,14 @@ impl NamespaceWatchers {
             queue: Mutex::new(CoalescingQueue::default()),
             pushed: Notify::new(),
         });
-        lock_ignoring_poison(&self.watchers).push(watcher.clone());
+        let mut watchers = lock_ignoring_poison(&self.watchers);
+        // `close` sets `closed` while holding this lock, so a watch either is
+        // drained there or is created already closed.
+        if self.closed.load(Ordering::Relaxed) {
+            watcher.queue().closed = true;
+        } else {
+            watchers.push(watcher.clone());
+        }
         NamespaceEventReceiver {
             watchers: self.clone(),
             watcher,
@@ -66,7 +75,9 @@ impl NamespaceWatchers {
     }
 
     pub(crate) fn close(&self) {
-        for watcher in lock_ignoring_poison(&self.watchers).drain(..) {
+        let mut watchers = lock_ignoring_poison(&self.watchers);
+        self.closed.store(true, Ordering::Relaxed);
+        for watcher in watchers.drain(..) {
             watcher.queue().closed = true;
             watcher.pushed.notify_waiters();
         }
