@@ -17,8 +17,12 @@ use crate::{
             enums::ResponseMessage,
             options::PublishOption,
         },
-        data_plane::stream::{
-            fetch_data_sender::FetchDataSender, stream_data_sender_factory::StreamDataSenderFactory,
+        data_plane::{
+            stream::{
+                fetch_data_sender::FetchDataSender,
+                stream_data_sender_factory::StreamDataSenderFactory,
+            },
+            stream_priority::FETCH_TRANSPORT_PRIORITY,
         },
         domains::{
             connection::{Connection, LogicalId},
@@ -324,7 +328,7 @@ impl Publisher {
             .session
             .connection_of(LogicalId::new(request_id))
             .ok_or_else(|| anyhow::anyhow!("the connection of FETCH {request_id} is gone"))?;
-        let send_stream = connection.transport.open_uni().await?;
+        let send_stream = connection.open_uni(FETCH_TRANSPORT_PRIORITY).await?;
         FetchDataSender::new(&connection, send_stream, wire_request_id).await
     }
 
@@ -441,7 +445,7 @@ pub(crate) async fn send_publish(
 #[cfg(test)]
 mod tests {
     use crate::{TrackName, TrackNamespace};
-    use std::time::Duration;
+    use std::{pin::pin, time::Duration};
 
     use bytes::Bytes;
     use futures::FutureExt;
@@ -449,6 +453,7 @@ mod tests {
 
     use crate::{
         RequestErrorCode, RequestFailure, Session, SessionEvent, Subscription, Version,
+        fetch::FetchOption,
         modules::{
             moqt::{
                 domains::session_context::SessionContext,
@@ -457,15 +462,16 @@ mod tests {
             test_support::{
                 DRAFTS, HANDSHAKE_TIMEOUT, accept_namespace, capture_telemetry, connected_sessions,
                 connected_sessions_following_go_away, data_receiver, first_subgroup_stream,
-                mandatory_track_properties, next_event, next_subgroup, object_with_extensions,
-                read_subgroup_objects, send_subgroup_object, send_without_waiting,
-                spawn_connected_draft18_sessions,
+                location, mandatory_track_properties, next_event, next_subgroup,
+                object_with_extensions, published_track_between, read_subgroup_objects,
+                send_subgroup_object, send_without_waiting, spawn_connected_draft18_sessions,
                 spawn_connected_draft18_sessions_following_go_away,
                 spawn_connected_native_sessions, spawn_connected_native_sessions_following_go_away,
+                stream_open_gate::in_memory_draft18_sessions_gating_open_uni,
                 wait_for_control_delivery, within,
             },
         },
-        object::{ContentExists, Location, Object},
+        object::{ContentExists, Location, Object, StreamPriority},
         publish::{PublishDoneCode, PublishHandler, PublishOption},
         subscribe::{FilterType, SubscribeOption},
     };
@@ -1386,5 +1392,49 @@ mod tests {
         // Assert: a migration cannot close the connection before PUBLISH_DONE reaches it
         assert!(served_unwritten);
         assert!(!client.context().serves_on(&client.context().connection()));
+    }
+
+    #[tokio::test]
+    async fn a_fetch_response_stream_takes_stream_credit_ahead_of_a_queued_subgroup() {
+        // Arrange: the client publishes the track and serves the FETCH
+        let (client, server, gate) = in_memory_draft18_sessions_gating_open_uni(1024).await;
+        let track = published_track_between(client, server).await;
+        let end = location(1, 0);
+        let mut subscriber = track.server.subscriber();
+        let request = tokio::spawn(async move {
+            subscriber
+                .fetch(
+                    TrackNamespace::from(["ns"]),
+                    TrackName::from("track"),
+                    location(0, 0),
+                    end,
+                    FetchOption::default(),
+                )
+                .await
+        });
+        let SessionEvent::Fetch(handler) = next_event(&track.client).await else {
+            panic!("expected FETCH from the server");
+        };
+        within(handler.ok(false, end)).await.unwrap();
+        within(request).await.unwrap().unwrap();
+
+        gate.drain().await;
+        let publisher = track.client.publisher();
+        let factory = publisher.create_stream(&track.published);
+        let mut subgroup = pin!(factory.next(StreamPriority::NEUTRAL));
+        assert!(futures::poll!(&mut subgroup).is_pending());
+        let mut fetch = pin!(publisher.create_fetch_stream(handler.request_id));
+        assert!(futures::poll!(&mut fetch).is_pending());
+
+        // Act
+        gate.add_permits(1);
+        within(fetch.as_mut()).await.unwrap();
+
+        // Assert: the FETCH took the only stream credit; the queued subgroup waits
+        assert!(futures::poll!(&mut subgroup).is_pending());
+
+        // Act / Assert: the next credit opens the subgroup
+        gate.add_permits(1);
+        within(subgroup).await.unwrap();
     }
 }
