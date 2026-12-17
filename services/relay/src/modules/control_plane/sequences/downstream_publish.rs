@@ -125,7 +125,6 @@ impl DownstreamPublish {
                 ready_sender,
                 runner_signals,
                 subscribe_ok_receiver: publish_ok_receiver,
-                largest_location,
             },
         )
         .await

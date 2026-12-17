@@ -34,7 +34,6 @@ pub(crate) struct EgressStart {
     pub(crate) ready_sender: oneshot::Sender<()>,
     pub(crate) runner_signals: DownstreamRunnerSignals,
     pub(crate) subscribe_ok_receiver: oneshot::Receiver<()>,
-    pub(crate) largest_location: Option<moqt::object::Location>,
 }
 
 pub(crate) struct EgressTask {
@@ -66,7 +65,6 @@ impl EgressTask {
                 subscription: start.downstream_subscription,
             },
             start.ready_sender,
-            start.largest_location,
             start.runner_signals,
         );
         let subscribe_ok_receiver = start.subscribe_ok_receiver;
@@ -162,7 +160,6 @@ mod tests {
                 delivery_stats: Arc::default(),
             },
             subscribe_ok_receiver,
-            largest_location: None,
         });
         let readiness = tokio::time::timeout(TEST_TIMEOUT, ready_receiver)
             .await

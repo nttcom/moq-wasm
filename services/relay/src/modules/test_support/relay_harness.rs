@@ -522,7 +522,6 @@ impl RelayHarness {
                 subscription,
             },
             ready_sender,
-            largest_location,
             DownstreamRunnerSignals {
                 stop_receiver,
                 delivery_control_receiver,
