@@ -8,7 +8,7 @@ Living document. Update alongside any change to design intent, module boundaries
 
 Each app row holds:
 - **Core**: `appId`, `secret`, `isRelay`
-- **Metadata** (optional): `name`, owner `sub` (one `sub` may own multiple apps), `createdAt`, `rotatedAt` (last secret rotation)
+- **Metadata** (optional): `name`, `projectId` (the console project that owns the app, [`console/architecture.md`](../console/architecture.md)), legacy owner `sub` (from before projects; the console moves such apps into a project and clears it), `createdAt`, `rotatedAt` (last secret rotation)
 - **SIP gateway `phone` settings** ([`sip-gateway/architecture.md`](../sip-gateway/architecture.md)): E.164 inbound `numbers`, `callWebhook` queried for inbound calls, and `allowedDestinations` outbound prefixes
 - **Ingest `streamKeys`**: long-lived keys an encoder (OBS, ffmpeg) uses to publish over RTMPS or SRT through `ingest-gateway`. Each has a public `keyId` (`sk_` + 32 lowercase hex, shown in plaintext in the SRT stream ID), a `secret` (the SRT passphrase and the part after `.` in the RTMP key `<keyId>.<secret>`), the `namespace` it publishes to under the app (`<appId>/<namespace>`), an optional `name`, and `createdAt`. `Apps::stream_key` finds a key and its app by `keyId`; `is_stream_key_id` checks the `keyId` shape.
 

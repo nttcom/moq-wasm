@@ -66,6 +66,7 @@ pub(crate) fn app(app_id: &str, sub: Option<&str>) -> App {
         secret: format!("{app_id}-secret"),
         is_relay: false,
         sub: sub.map(Into::into),
+        project_id: None,
         created_at: None,
         rotated_at: None,
         phone: None,

@@ -13,14 +13,14 @@ Loads and atomically updates the JSON registry of apps whose secrets sign client
     "name": "camera site 1",
     "secret": "...",
     "isRelay": false,
-    "sub": "accounts.google.com:1234...",
+    "projectId": "8b0c5a52-6f0e-4d5e-9f3a-2f4d6c1b7e90",
     "createdAt": 1760900000,
     "rotatedAt": 1760990000
   }
 ]
 ```
 
-Every entry requires non-empty `appId` and `secret` plus `isRelay`. An optional `phone` block (`numbers`, `callWebhook`, `allowedDestinations`) configures SIP gateway routing, and an optional `streamKeys` array (`keyId`, `secret`, `namespace`, `name`, `createdAt`) holds the app's ingest stream keys. Seed a new file or GCS object with `[]` before calling `load()` or `update()`.
+Every entry requires non-empty `appId` and `secret` plus `isRelay`. `projectId` names the console project that owns the app; `sub` is the IAP `sub` of an app's owner from before projects, which the console clears when it moves the app into a project. An optional `phone` block (`numbers`, `callWebhook`, `allowedDestinations`) configures SIP gateway routing, and an optional `streamKeys` array (`keyId`, `secret`, `namespace`, `name`, `createdAt`) holds the app's ingest stream keys. Seed a new file or GCS object with `[]` before calling `load()` or `update()`.
 
 ## Usage
 

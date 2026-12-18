@@ -45,6 +45,7 @@ pub(crate) async fn create_app(
         secret: random_secret()?,
         is_relay: false,
         sub: Some(sub.to_owned()),
+        project_id: None,
         created_at: Some(now),
         rotated_at: None,
         phone: None,
