@@ -121,3 +121,10 @@ The `Used by` column lists the packages whose use the ADR records. `cargo tree -
 | `@microsoft/api-extractor` | [api-extractor.md](decisions/api-extractor.md) | `wasm` |
 | `oxlint`, `oxlint-tsgolint` | [oxlint.md](decisions/oxlint.md) | `wasm` |
 | `typedoc` | [typedoc.md](decisions/typedoc.md) | `wasm` |
+
+### C libraries and their toolchain
+
+| Library or tool | ADR | Used by |
+| --- | --- | --- |
+| `libopus` | [libopus.md](decisions/libopus.md) | `wasm` |
+| Emscripten | [emscripten.md](decisions/emscripten.md) | `wasm` |
