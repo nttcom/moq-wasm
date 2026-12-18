@@ -76,6 +76,7 @@ Each participant gets a `VADProcessor(SileroVADAnalyzer())` + STT pipeline. In-b
 - **Meeting UI**:
   - Shows `CC` badge (with recognizer name/state) while bot namespace is announced (detected via `watchBroadcasts`'s `onBotChange` in `moq-wasm/media`).
   - Reads `transcript` via `subscribeTranscript` (`moq-wasm/media`), which subscribes with `LargestObject` + joining FETCH of current group; first object replaces state, later objects append in any order, and malformed objects/records are skipped.
+  - Reads `captions` with `subscribeCurrentGroup` while the transcriber is present; a speaker's tile shows their latest caption after their fresh records until the `transcript` record with the same `T` and `speaker` (`transcriptRecordKey`) replaces it, or for 5 s.
   - Speaker tiles display live records from the last 5 s (joined, truncated to last 60 chars); history from joining FETCH (`live: false`) goes only to the sidebar Transcript tab. The captions button toggles tile captions locally.
 
 ## Consequences & Alternatives
