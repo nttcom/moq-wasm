@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.12.0
+
+- Breaking: `openRecording` takes the app ID of the recording before its ID: `openRecording(session, recorderUrl, appId, id, options)`, where `appId` is the first element of the recorded room's namespace. It posts to the recorder's `POST /apps/{appId}/recordings/{id}/publish`, so it needs a recorder with this change, and earlier SDK versions cannot replay from that recorder.
+
+- Fixed a draft-18 bug where a namespace subscription ending during an in-flight NAMESPACE announcement could leave the namespace advertised and prevent a later PUBLISH_NAMESPACE_DONE from reaching the peer.
+
 ## 0.11.1
 
 - `PlaybackGroup.addEvents(events)` and `PlaybackGroupState.range`: add the `RecordedEvent`s you read with `readRecordedEvents` to the group, and `range` spans the players' ranges and those events. Seeking and the end of playback follow it, so a replay reaches events before the first or after the last media, and a group of events alone plays and ends. Recordings now also replay a participant who published event timelines but no media (one who only chats): their namespace is announced with a catalog of the timelines alone, so `readRecordedEvents` reads them; give that namespace no `LivePlayer` and pass its events to `addEvents`.
