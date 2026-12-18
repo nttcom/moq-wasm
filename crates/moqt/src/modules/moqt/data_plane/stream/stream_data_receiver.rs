@@ -5,7 +5,6 @@ use bytes::{Bytes, BytesMut};
 use crate::modules::moqt::{
     data_plane::{
         immutable_properties,
-        malformed_track_error::MalformedTrackError,
         object::canonical_object::{Object, SubgroupStart},
         object_ledger::{CopySource, ObjectLedger, PayloadHasher},
         stream::{
@@ -53,10 +52,13 @@ pub struct StreamDataReceiver {
     open: Option<OpenSubgroup>,
     ledger: Option<Arc<ObjectLedger>>,
     arriving: Option<Box<(Object, PayloadHasher)>>,
-    /// An object start was rejected, so the reader is inside that object's
-    /// payload. A later read returns this instead of taking a payload part
-    /// that has no object in progress.
-    failed: Option<MalformedTrackError>,
+    /// The object `receive` is completing and its payload bytes received so
+    /// far. It lives on the receiver so a dropped `receive` future resumes the
+    /// same object.
+    pending: Option<Box<(Object, BytesMut)>>,
+    /// An error ended the read. A later read returns the same error instead
+    /// of reading whatever remains of the object the reader stopped inside.
+    failed: Option<StreamReceiveError>,
 }
 
 impl StreamDataReceiver {
@@ -69,6 +71,7 @@ impl StreamDataReceiver {
             open: None,
             ledger: None,
             arriving: None,
+            pending: None,
             failed: None,
         }
     }
@@ -99,39 +102,57 @@ impl StreamDataReceiver {
     /// after that object starts to arrive, so a stream that ends before it
     /// returns `Ok(None)` without a header. An object that repeats one
     /// received before with other properties is
-    /// `StreamReceiveError::MalformedTrack`. A malformed object whose payload
-    /// is still arriving leaves this receiver failed, and a later `receive`
-    /// returns that error.
+    /// `StreamReceiveError::MalformedTrack`.
+    ///
+    /// Cancel-safe: dropping the future leaves the receiver usable. The
+    /// in-progress object and its partial payload stay on the receiver, so the
+    /// next `receive` resumes it and returns the whole object. Any error ends
+    /// the receiver, and a later `receive` returns the same error.
     pub async fn receive(&mut self) -> Result<Option<Subgroup>, StreamReceiveError> {
+        if let Some(error) = self.failed.clone() {
+            return Err(error);
+        }
+        if self.pending.is_some() {
+            return Ok(Some(Subgroup::Object(self.finish_pending().await?)));
+        }
         let Some(part) = self.receive_part().await? else {
             return Ok(None);
         };
-        let object = match part {
-            SubgroupPart::Header(start) => return Ok(Some(Subgroup::Header(start))),
-            SubgroupPart::Object(object) => object,
-            SubgroupPart::ObjectStart { object, .. } => Object {
-                payload: self.receive_payload().await?,
-                ..object
-            },
-            // `receive` reads every payload it starts up to its last part,
-            // and `into_parts` consumes the receiver.
+        Ok(match part {
+            SubgroupPart::Header(start) => Some(Subgroup::Header(start)),
+            SubgroupPart::Object(object) => Some(Subgroup::Object(object)),
+            SubgroupPart::ObjectStart { object, .. } => {
+                self.pending = Some(Box::new((object, BytesMut::new())));
+                Some(Subgroup::Object(self.finish_pending().await?))
+            }
+            // `finish_pending` reads every payload of an object start up to
+            // its last part, and `into_parts` consumes the receiver.
             SubgroupPart::Payload { .. } => unreachable!("a payload part outside an object"),
-        };
-        Ok(Some(Subgroup::Object(object)))
+        })
     }
 
     pub fn into_parts(self) -> SubgroupPartReceiver {
         SubgroupPartReceiver { receiver: self }
     }
 
-    async fn receive_payload(&mut self) -> Result<Bytes, StreamReceiveError> {
-        let mut payload = BytesMut::new();
+    async fn finish_pending(&mut self) -> Result<Object, StreamReceiveError> {
         loop {
             match self.receive_part().await? {
                 Some(SubgroupPart::Payload { data, last }) => {
-                    payload.extend_from_slice(&data);
+                    let pending = self
+                        .pending
+                        .as_mut()
+                        .expect("a payload part follows its object's start");
+                    pending.1.extend_from_slice(&data);
                     if last {
-                        return Ok(payload.freeze());
+                        let (object, payload) = *self
+                            .pending
+                            .take()
+                            .expect("a payload part follows its object's start");
+                        return Ok(Object {
+                            payload: payload.freeze(),
+                            ..object
+                        });
                     }
                 }
                 // The decoder fails a stream that ends inside a payload, and
@@ -143,12 +164,15 @@ impl StreamDataReceiver {
 
     async fn receive_part(&mut self) -> Result<Option<SubgroupPart>, StreamReceiveError> {
         if let Some(error) = self.failed.clone() {
-            return Err(StreamReceiveError::MalformedTrack(error));
+            return Err(error);
         }
         let received = self
             .receive_next()
             .await
             .and_then(|received| self.check(received));
+        if let Err(error) = &received {
+            self.failed = Some(error.clone());
+        }
         if !matches!(received, Ok(Some(_))) {
             self.open = None;
         }
@@ -160,14 +184,10 @@ impl StreamDataReceiver {
         received: Option<SubgroupPart>,
     ) -> Result<Option<SubgroupPart>, StreamReceiveError> {
         let version = self.reader.version();
-        let object_start = matches!(received, Some(SubgroupPart::ObjectStart { .. }));
         if let Some(SubgroupPart::Object(object) | SubgroupPart::ObjectStart { object, .. }) =
             &received
             && let Err(error) = immutable_properties::check(version, object)
         {
-            if object_start {
-                self.failed = Some(error.clone());
-            }
             return Err(StreamReceiveError::MalformedTrack(error));
         }
         let Some(ledger) = &self.ledger else {
@@ -234,9 +254,10 @@ impl SubgroupPartReceiver {
     /// Returns the header first, then objects, and for an object whose
     /// payload had not arrived with it, its `ObjectStart` and `Payload` parts
     /// up to the `last` one. `Ok(None)` means the peer finished the stream
-    /// (FIN); a stream that ends inside a payload is an error. A malformed
-    /// object start leaves the receiver failed, and a later `receive` returns
-    /// that error.
+    /// (FIN); a stream that ends inside a payload is an error.
+    ///
+    /// Cancel-safe: dropping the future keeps the stream position. Any error
+    /// ends the receiver, and a later `receive` returns the same error.
     pub async fn receive(&mut self) -> Result<Option<SubgroupPart>, StreamReceiveError> {
         self.receiver.receive_part().await
     }
@@ -244,18 +265,39 @@ impl SubgroupPartReceiver {
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        collections::VecDeque,
+        future::{Future, poll_fn},
+        pin::pin,
+        sync::{Arc, Mutex},
+        task::Poll,
+    };
+
     use bytes::Bytes;
 
-    use super::Subgroup;
+    use super::{StreamDataReceiver, Subgroup};
     use crate::{
-        modules::moqt::data_plane::object::subgroup::{SubgroupId, SubgroupObject},
-        modules::test_support::{
-            first_subgroup_stream, object_with_extensions, open_raw_subgroup, published_track,
-            within,
+        Version,
+        modules::{
+            moqt::{
+                data_plane::{
+                    object::subgroup::{SubgroupHeader, SubgroupId, SubgroupObject},
+                    object_ledger::ObjectLedger,
+                },
+                version::{IncomingStream, SubgroupEncoder},
+            },
+            test_support::{
+                first_subgroup_stream, object_with_extensions, open_raw_subgroup, published_track,
+                within,
+            },
+            transport::{
+                transport_connection::BoxedReceiveStream,
+                transport_receive_stream::MockTransportReceiveStream,
+            },
         },
         object::{
-            ForwardingPreference, Location, MalformedTrackError, ObjectStatus, StreamPriority,
-            StreamReceiveError, SubgroupObjectSender, SubgroupStart,
+            ForwardingPreference, Location, MalformedTrackError, Object, ObjectStatus,
+            StreamPriority, StreamReceiveError, SubgroupObjectSender, SubgroupStart,
         },
     };
 
@@ -267,8 +309,178 @@ mod tests {
         SubgroupObject::Payload(Bytes::from_static(bytes))
     }
 
-    async fn receive(receiver: &mut super::StreamDataReceiver) -> Option<Subgroup> {
+    async fn receive(receiver: &mut StreamDataReceiver) -> Option<Subgroup> {
         within(receiver.receive()).await.unwrap()
+    }
+
+    struct ScriptedWriter {
+        chunks: Arc<Mutex<VecDeque<Vec<u8>>>>,
+    }
+
+    impl ScriptedWriter {
+        fn push(&self, bytes: &[u8]) {
+            self.chunks.lock().unwrap().push_back(bytes.to_vec());
+        }
+    }
+
+    fn scripted_stream() -> (BoxedReceiveStream, ScriptedWriter) {
+        let chunks: Arc<Mutex<VecDeque<Vec<u8>>>> = Arc::new(Mutex::new(VecDeque::new()));
+        let poll_chunks = chunks.clone();
+        let mut stream = MockTransportReceiveStream::new();
+        stream.expect_poll_read().returning(move |_, buf| {
+            let Some(chunk) = poll_chunks.lock().unwrap().pop_front() else {
+                return Poll::Pending;
+            };
+            buf.put_slice(&chunk);
+            Poll::Ready(Ok(()))
+        });
+        (Box::new(stream), ScriptedWriter { chunks })
+    }
+
+    async fn scripted_receiver(
+        version: Version,
+        chunks: Vec<Vec<u8>>,
+        ledger: Option<Arc<ObjectLedger>>,
+    ) -> (StreamDataReceiver, ScriptedWriter) {
+        let (stream, writer) = scripted_stream();
+        for chunk in chunks {
+            writer.push(&chunk);
+        }
+        let incoming = version
+            .accept_uni_stream(stream)
+            .await
+            .unwrap()
+            .expect("a stream header");
+        let IncomingStream::Subgroup(mut receiver) = incoming else {
+            panic!("expected a subgroup stream");
+        };
+        if let Some(ledger) = ledger {
+            receiver.check_with(ledger);
+        }
+        (receiver, writer)
+    }
+
+    fn subgroup_start(object: &Object) -> SubgroupStart {
+        let ForwardingPreference::Subgroup { subgroup_id } = object.forwarding else {
+            panic!("expected a subgroup object");
+        };
+        SubgroupStart {
+            group_id: object.location.group_id,
+            subgroup_id,
+            publisher_priority: object.publisher_priority,
+            ends_group: false,
+        }
+    }
+
+    fn subgroup_head_bytes(version: Version, object: &Object, payload_len: usize) -> Vec<u8> {
+        let mut encoder = SubgroupEncoder::new(version, 1);
+        let mut bytes = encoder.header(subgroup_start(object)).unwrap();
+        bytes.extend_from_slice(&encoder.object_head(object, payload_len).unwrap());
+        bytes.to_vec()
+    }
+
+    fn subgroup_object_bytes(version: Version, object: &Object) -> Vec<u8> {
+        let mut encoder = SubgroupEncoder::new(version, 1);
+        let mut bytes = encoder.header(subgroup_start(object)).unwrap();
+        bytes.extend_from_slice(&encoder.object(object).unwrap());
+        bytes.to_vec()
+    }
+
+    async fn poll_once_pending<F: Future>(future: F) {
+        let mut future = pin!(future);
+        let polled = poll_fn(|cx| Poll::Ready(future.as_mut().poll(cx))).await;
+        assert!(polled.is_pending(), "the cancelled receive should wait");
+    }
+
+    enum CancelAt {
+        ObjectStart,
+        NonFinalPayload,
+        FinalPayload,
+    }
+
+    async fn assert_cancelled_receive_resumes(cancel_at: CancelAt) {
+        // Arrange
+        let mut head = object_with_extensions();
+        head.payload = Bytes::new();
+        let expected = Object {
+            payload: Bytes::from_static(b"firstsecond"),
+            ..head.clone()
+        };
+        let ledger = Arc::new(ObjectLedger::new());
+        let (mut receiver, writer) = scripted_receiver(
+            Version::Draft14,
+            vec![subgroup_head_bytes(Version::Draft14, &head, 11)],
+            Some(ledger.clone()),
+        )
+        .await;
+        assert!(matches!(
+            receive(&mut receiver).await,
+            Some(Subgroup::Header(_))
+        ));
+
+        // Act: cancel the receive future at the chosen point, then resume
+        let resumed = match cancel_at {
+            CancelAt::ObjectStart => {
+                poll_once_pending(receiver.receive()).await;
+                writer.push(b"firstsecond");
+                receive(&mut receiver).await
+            }
+            CancelAt::NonFinalPayload => {
+                writer.push(b"first");
+                poll_once_pending(receiver.receive()).await;
+                writer.push(b"second");
+                receive(&mut receiver).await
+            }
+            CancelAt::FinalPayload => {
+                writer.push(b"first");
+                let mut receiving = Box::pin(receiver.receive());
+                let polled = poll_fn(|cx| Poll::Ready(receiving.as_mut().poll(cx))).await;
+                assert!(polled.is_pending(), "the receive should wait for payload");
+                writer.push(b"second");
+                drop(receiving);
+                receive(&mut receiver).await
+            }
+        };
+
+        // Assert: the whole object returns, and a duplicate copy through the
+        // same ledger does not conflict
+        let Some(Subgroup::Object(received)) = resumed else {
+            panic!("expected the whole object, got {resumed:?}");
+        };
+        assert_eq!(received, expected);
+        let (mut duplicate, _) = scripted_receiver(
+            Version::Draft14,
+            vec![subgroup_object_bytes(Version::Draft14, &expected)],
+            Some(ledger),
+        )
+        .await;
+        assert!(matches!(
+            receive(&mut duplicate).await,
+            Some(Subgroup::Header(_))
+        ));
+        let duplicate = receive(&mut duplicate).await;
+        assert!(
+            matches!(&duplicate, Some(Subgroup::Object(object)) if object == &expected),
+            "{duplicate:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_receive_cancelled_after_object_start_resumes_the_whole_object() {
+        // Arrange / Act / Assert: see `assert_cancelled_receive_resumes`
+        assert_cancelled_receive_resumes(CancelAt::ObjectStart).await;
+    }
+
+    #[tokio::test]
+    async fn a_receive_cancelled_after_a_non_final_payload_resumes_the_whole_object() {
+        // Arrange / Act / Assert: see `assert_cancelled_receive_resumes`
+        assert_cancelled_receive_resumes(CancelAt::NonFinalPayload).await;
+    }
+
+    #[tokio::test]
+    async fn a_receive_cancelled_after_the_final_payload_arrives_resumes_the_whole_object() {
+        // Arrange / Act / Assert: see `assert_cancelled_receive_resumes`
+        assert_cancelled_receive_resumes(CancelAt::FinalPayload).await;
     }
 
     #[tokio::test]
@@ -463,5 +675,86 @@ mod tests {
         // Assert: the second read returns the same error
         assert!(is_malformed_at(&first, object.location), "{first:?}");
         assert!(is_malformed_at(&second, object.location), "{second:?}");
+    }
+
+    #[tokio::test]
+    async fn a_malformed_object_start_without_a_ledger_stays_failed() {
+        // Arrange: no ledger, so the object start is not recorded anywhere
+        let mut head = object_with_extensions();
+        head.location = Location {
+            group_id: 1,
+            object_id: 0,
+        };
+        head.forwarding = ForwardingPreference::Subgroup { subgroup_id: 0 };
+        head.publisher_priority = 1;
+        head.payload = Bytes::new();
+        head.extension_headers
+            .push_immutable_extension(Bytes::from_static(&[0x0B, 0x00]));
+        let (mut receiver, writer) = scripted_receiver(
+            Version::Draft14,
+            vec![subgroup_head_bytes(Version::Draft14, &head, 8)],
+            None,
+        )
+        .await;
+        writer.push(b"half");
+        assert!(matches!(
+            receive(&mut receiver).await,
+            Some(Subgroup::Header(_))
+        ));
+
+        // Act
+        let first = within(receiver.receive()).await;
+        let second = within(receiver.receive()).await;
+
+        // Assert
+        assert!(is_malformed_at(&first, head.location), "{first:?}");
+        assert!(is_malformed_at(&second, head.location), "{second:?}");
+    }
+
+    #[tokio::test]
+    async fn a_reader_error_after_an_object_head_stays_failed() {
+        for version in [Version::Draft14, Version::Draft18] {
+            // Arrange: four objects reach Object ID u64::MAX; a fifth object
+            // head overflows after the reader consumed it, with its payload
+            // still to come on the stream
+            let header = SubgroupHeader::new(1, 0, SubgroupId::None, 0, false, false);
+            let mut head_and_objects = header.encode().unwrap().to_vec();
+            let largest_delta: &[u8] = match version {
+                Version::Draft14 => &[0xff; 8],
+                Version::Draft18 => &[0xff, 0x3f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
+            };
+            for _ in 0..4 {
+                head_and_objects.extend_from_slice(largest_delta);
+                head_and_objects.extend_from_slice(&[0x01, 0xaa]);
+            }
+            head_and_objects.extend_from_slice(&[0x00, 0x01]);
+            let (mut receiver, _) =
+                scripted_receiver(version, vec![head_and_objects, vec![0xaa]], None).await;
+            assert!(matches!(
+                receive(&mut receiver).await,
+                Some(Subgroup::Header(_))
+            ));
+            for _ in 0..4 {
+                assert!(matches!(
+                    receive(&mut receiver).await,
+                    Some(Subgroup::Object(_))
+                ));
+            }
+
+            // Act
+            let first = within(receiver.receive()).await;
+            let second = within(receiver.receive()).await;
+
+            // Assert: the second read returns the same error instead of
+            // reading the leftover payload
+            assert!(
+                matches!(first, Err(StreamReceiveError::ProtocolViolation(_))),
+                "{version:?}: {first:?}"
+            );
+            assert!(
+                matches!(second, Err(StreamReceiveError::ProtocolViolation(_))),
+                "{version:?}: {second:?}"
+            );
+        }
     }
 }

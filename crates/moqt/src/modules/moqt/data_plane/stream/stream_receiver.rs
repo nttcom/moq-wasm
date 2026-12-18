@@ -10,7 +10,7 @@ use crate::modules::moqt::data_plane::{
 
 pub(crate) type UniStreamReceiver = StreamReceiver<{ 64 * 1024 }, UniStreamDecoder>;
 
-#[derive(Debug, Error)]
+#[derive(Debug, Error, Clone)]
 #[non_exhaustive]
 pub enum StreamReceiveError {
     #[error("stream closed: {0}")]
