@@ -13,7 +13,7 @@ use srt_protocol::settings::KeySettings;
 use srt_tokio::{
     ConnectionRequest, SrtIncoming, SrtListener,
     access::{RejectReason, ServerRejectReason},
-    options::ByteCount,
+    options::{ByteCount, KeySize},
 };
 use tokio::{task, time::timeout};
 
@@ -44,8 +44,8 @@ pub async fn run_srt_listener(addr: String, options: IngestOptions) -> Result<()
     serve(incoming, options).await
 }
 
-/// Fails once srt-tokio's listener task ends, as it does when it panics, so
-/// that the process exits instead of staying up without SRT.
+/// Fails once srt-tokio's listener task ends, so that the process exits
+/// instead of staying up without SRT.
 async fn serve(mut incoming: SrtIncoming, options: IngestOptions) -> Result<()> {
     while let Some(request) = incoming.incoming().next().await {
         task::spawn(handle_request(request, options.clone()));
@@ -100,9 +100,8 @@ async fn publish(
         // The handshake proves the passphrase before the relay session opens,
         // so a caller retrying a wrong one costs no relay session.
         Some(passphrase) => {
-            // The listener's key size must be the caller's: srt-protocol panics on a mismatch.
             let key_settings = KeySettings {
-                key_size: request.key_size(),
+                key_size: KeySize::Unspecified,
                 passphrase: passphrase.try_into()?,
             };
             let mut socket = request.accept(Some(key_settings)).await.context(
@@ -540,8 +539,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_encrypting_caller_without_a_stream_key_is_refused_and_later_callers_connect() {
+        // Arrange
+        let address = listen(test_options(None)).await;
+        let unkeyed_stream_id = "#!::r=anon/x,m=publish";
+
+        // Act
+        let encrypting = call(address, unkeyed_stream_id, Some((16, KEY_SECRET))).await;
+        let plain = call(address, unkeyed_stream_id, None).await;
+
+        // Assert
+        assert!(encrypting.is_err());
+        assert!(plain.is_ok(), "{:?}", plain.err());
+    }
+
+    #[tokio::test]
     async fn the_listener_fails_once_srt_tokio_stops_accepting_callers() {
-        // Arrange: a closed listener, as one whose task panicked
+        // Arrange
         let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let address = socket.local_addr().unwrap();
         let (mut listener, incoming) = SrtListener::builder()
