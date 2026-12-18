@@ -343,7 +343,7 @@ async fn recording_file(
         .remove("name")
         .ok_or(Refusal(StatusCode::BAD_REQUEST, "no_name"))?;
     let token = app_read_token(&caller, app_id, state).await?;
-    match recorder.file_url(&token, id, &name).await {
+    match recorder.file_url(&token, app_id, id, &name).await {
         Ok(Some(url)) => {
             let mut response = empty_response(StatusCode::FOUND);
             let location = HeaderValue::from_str(url.as_str()).map_err(|_| RECORDER_UNAVAILABLE)?;
@@ -1247,7 +1247,8 @@ mod tests {
     #[tokio::test]
     async fn a_recording_file_redirects_to_the_url_the_recorder_signed() {
         // Arrange
-        let signed = "https://storage.googleapis.com/bucket/app-1/1/a.mp4?X-Goog-Signature=00";
+        let signed =
+            "https://storage.googleapis.com/bucket/app-1/recordings/1/a.mp4?X-Goog-Signature=00";
         let recorder = StubServer::run(StatusCode::OK, json!({ "url": signed }).to_string()).await;
         let console = start_console_with_recorder(&recorder).await;
 
@@ -1266,7 +1267,7 @@ mod tests {
         let requests = recorder.requests();
         assert_eq!(
             requests[0].uri,
-            "/recordings/1700000000000-000001/file?name=app-1%2Froom%2Fa.mp4"
+            "/apps/app-1/recordings/1700000000000-000001/file?name=app-1%2Froom%2Fa.mp4"
         );
         assert_eq!(bearer_claims(&requests[0])["appId"], "app-1");
     }
