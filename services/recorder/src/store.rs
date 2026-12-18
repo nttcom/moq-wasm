@@ -154,9 +154,6 @@ impl RecordingStore {
 
     /// Newest first: an id starts with the Unix milliseconds it was minted at.
     pub(crate) async fn app_recordings(&self, app: &str) -> Result<Vec<RecordingKey>> {
-        if app.is_empty() {
-            return Ok(Vec::new());
-        }
         let listed = self
             .store
             .list_with_delimiter(Some(&self.app_dir(app).join("recordings")))

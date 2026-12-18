@@ -158,7 +158,6 @@ pub(crate) fn room_record(state: RoomState) -> RoomRecord {
     }
 }
 
-/// Where the store keeps `room_record`.
 pub(crate) fn room_record_key() -> RecordingKey {
     RecordingKey::new("anon", "id").unwrap()
 }
