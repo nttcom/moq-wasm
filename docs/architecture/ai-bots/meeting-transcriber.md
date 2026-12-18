@@ -35,8 +35,8 @@ sequenceDiagram
 
 **Start & Stop**
 - **Who starts it**: Meeting UI shows the STT selector (bottom bar Activities menu) in temporary-app rooms (via `temporary-apps`); registered apps start it through their server via `bot-dispatcher`.
-- **Meeting's choice**: the selector offers `haas-ja`, `cohere-transcribe-2`, and `cohere-transcribe-2.0-nano` (`ASR_CHOICES` in `useCaptions.ts`), so the `transcriber` bot type must pass `--asr haas-ja=<URL>` and `--asr cohere-transcribe-2=<URL>`; Cohere Nano runs in the bot. The other recognizers below stay in the bot for callers that pass their `asr` option directly.
-- **Start flow**: Choosing a model sends `POST /bots/transcriber` with `namespace_prefix` and `options: {"asr": "<name>"}` (`409` if already running). The bot joins with its bot token and heartbeats every 5 s; the page polls `bot-dispatcher` every 5 s until the bot's namespace appears (or shows `transcriber failed to start`).
+- **Meeting's choice**: the selector offers `haas-ja` (verbatim and `style: intended`), `cohere-transcribe-2`, and `cohere-transcribe-2.0-nano` (`ASR_CHOICES` in `useCaptions.ts`), so the `transcriber` bot type must pass `--asr haas-ja=<URL>` and `--asr cohere-transcribe-2=<URL>`; Cohere Nano runs in the bot. The other recognizers below stay in the bot for callers that pass their `asr` option directly.
+- **Start flow**: Choosing a model sends `POST /bots/transcriber` with `namespace_prefix` and `options: {"asr": "<name>", "style"?: "verbatim" | "intended"}` (`409` if already running). `style` is Haas-ja-v1.5's output style (`intended` drops fillers and restarts) and is refused for any other `asr`. The bot joins with its bot token and heartbeats every 5 s; the page polls `bot-dispatcher` every 5 s until the bot's namespace appears (or shows `transcriber failed to start`).
 - **Stop flow**: Exits after 30 s with no participants and no queued in-flight utterances (including from startup; new joiners reset the timer), at the 1 h cap, or on "Stop transcription" (`DELETE /bots/transcriber/{id}`, dropping in-flight utterances immediately).
 
 **Participant Tracking (`SUBSCRIBE_NAMESPACE {root}/{room}/`)**

@@ -10,20 +10,29 @@ import { t } from '../../../../utils/i18n'
 /// How often a page that started the transcriber asks `bot-dispatcher` whether it failed before joining the room.
 const STARTING_POLL_INTERVAL_MS = 5_000
 
-/// The recognizers the deployed transcriber offers (docs/architecture/ai-bots/meeting-transcriber.md).
-export const ASR_CHOICES = [
-  { asr: 'haas-ja', label: 'Haas-ja (GPU)' },
-  { asr: 'cohere-transcribe-2', label: 'Cohere Transcribe 2 (GPU)' },
-  { asr: 'cohere-transcribe-2.0-nano', label: 'Cohere Transcribe 2.0 Nano (CPU)' }
-] as const
+/// The transcriber's start options (docs/architecture/ai-bots/meeting-transcriber.md); `style: 'intended'`
+/// (Haas-ja only) drops fillers and restarts.
+export type TranscriberOptions = { asr: string; style?: 'verbatim' | 'intended' }
+
+/// The recognizers the deployed transcriber offers.
+export const ASR_CHOICES: { id: string; options: TranscriberOptions; label: string }[] = [
+  { id: 'haas-ja', options: { asr: 'haas-ja' }, label: 'Haas-ja (GPU)' },
+  { id: 'haas-ja-intended', options: { asr: 'haas-ja', style: 'intended' }, label: 'Haas-ja intended (GPU)' },
+  { id: 'cohere-transcribe-2', options: { asr: 'cohere-transcribe-2' }, label: 'Cohere Transcribe 2 (GPU)' },
+  {
+    id: 'cohere-transcribe-2.0-nano',
+    options: { asr: 'cohere-transcribe-2.0-nano' },
+    label: 'Cohere Transcribe 2.0 Nano (CPU)'
+  }
+]
 
 export type CaptionsControls = {
   /// Whether the transcriber is in the room or this page has started it.
   active: boolean
   /// Whether this page shows captions on the tiles: while `active`, unless hidden with `show(false)`.
   on: boolean
-  /// Starts the transcriber with `asr`; a transcriber already in the room keeps its own.
-  start: (asr: string) => void
+  /// Starts the transcriber with `options`; a transcriber already in the room keeps its own.
+  start: (options: TranscriberOptions) => void
   /// Stops the transcriber for everyone in the room.
   stop: () => void
   /// Affects this page's tile captions only.
@@ -128,10 +137,10 @@ export function useCaptions(session: LocalSession, transcriberPresent: boolean):
   return {
     active,
     on,
-    start: (asr) => {
+    start: (options) => {
       setError(undefined)
       setHidden(false)
-      startBot(TRANSCRIBER_BOT_TYPE, namespacePrefix, { asr })
+      startBot(TRANSCRIBER_BOT_TYPE, namespacePrefix, options)
         .then((bot) => setStartingId(bot.id))
         .catch((caught) => setError(getErrorMessage(caught)))
     },
