@@ -65,7 +65,7 @@ Each entry names the explicit states. Where a Quint model exists under [`models/
 | Incoming request stream | task locals `reading`, `watching_stop`, `go_away_received`, `kind`/`updated_kind`; `requests.incoming[id]`; `accept_request` waiting for a same-kind role in `wait_for_subscription` | `Accepting`, `WaitingForRole`, `Open`, `AnsweredReading`, `HalfClosed`, `Ended` | [`draft18_incoming_request.qnt`](models/draft18_incoming_request.qnt) |
 | Serving FETCH | `ServedFetch{response, progress: FetchProgress}` in `version/draft18/served_fetch.rs`, entry presence | `Open`, `ResponseAttached`, `OkSent`, `ResponseEnded`, `Done`, `Cancelled`, `Rejected` | [`draft18_fetch.qnt`](models/draft18_fetch.qnt) |
 | REQUEST_UPDATE | outbound `UpdateWaiters` queue (`enqueue` / `withdraw_unwritten` / `answer_front`) and per-update typestate `QueuedUpdate` → `UpdateAnswer` in `version/update_answer.rs`; inbound `FuturesOrdered` + `AnswerSlot` | per update: `Queued`, `Written`, `Answered`, `TimedOut` | [`draft18_request_update.qnt`](models/draft18_request_update.qnt) |
-| Namespace subscription / advertisement | `held_namespaces`, `accepted`, `advertised`, `blocked_tracks` | `Unanswered{held}`, `Accepted`, `Removed`; per track `Blocked` | — |
+| Namespace subscription / advertisement | `held_namespaces`, `accepted`, `advertised`, `blocked_tracks` | `Unanswered{held}`, `Accepted`, `Removed`; per track `Blocked` | [`namespace_subscription.qnt`](models/namespace_subscription.qnt) |
 | Registry binding | `binding: OnceLock` | `Unbound`, `Bound` | — |
 
 ## Control plane
