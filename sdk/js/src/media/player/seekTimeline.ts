@@ -98,6 +98,18 @@ export class SeekTimeline {
     return this.live ? this.groups.liveSeekBoundaryMicros : undefined
   }
 
+  /// Where a skip back from live lands: the requested capture time, or the
+  /// newest closed group's start when the request falls past it in silence
+  /// after the newest group, so the last replayable group plays instead of
+  /// going live.
+  skipBackFromLiveMicros(targetMicros: number): number {
+    const boundary = this.liveSeekBoundaryMicros()
+    if (boundary === undefined || targetMicros < boundary) {
+      return targetMicros
+    }
+    return this.groups.newestClosed?.captureMicros ?? targetMicros
+  }
+
   axis(): SeekAxis {
     const snapshot = this.groups.snapshot()
     if (!this.live) {

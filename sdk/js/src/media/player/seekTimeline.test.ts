@@ -334,6 +334,22 @@ test('clampToReplayableStart leaves a position alone on an empty timeline', () =
   expect(clamped).toBe(position)
 })
 
+test('a live skip back in silence lands at the newest closed group while one before the newest group stays put', () => {
+  // Arrange: two retained audio groups with 1 s between their starts
+  const { seek, newStartMs } = audioTimelineAfterGap()
+  const liveEdgeMicros = seek.groups.liveEdgeMicros ?? 0
+
+  // Act
+  const inSilence = seek.skipBackFromLiveMicros(liveEdgeMicros + 5_000 * MICROS_PER_MILLI)
+  const insideNewestClosed = seek.skipBackFromLiveMicros((newStartMs + 500) * MICROS_PER_MILLI)
+  const inOpenNewest = seek.skipBackFromLiveMicros((newStartMs + 1_000) * MICROS_PER_MILLI)
+
+  // Assert
+  expect(inSilence).toBe(newStartMs * MICROS_PER_MILLI)
+  expect(insideNewestClosed).toBe((newStartMs + 500) * MICROS_PER_MILLI)
+  expect(inOpenNewest).toBe(newStartMs * MICROS_PER_MILLI)
+})
+
 test('a cached joining frame does not move the live edge backwards or resurrect listed groups', () => {
   // Arrange: a 70 s silent gap has aged out the first burst
   const { seek, oldStartMs, newStartMs } = audioTimelineAfterGap()

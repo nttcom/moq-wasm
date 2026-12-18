@@ -574,6 +574,39 @@ test('a live audio-only skip moves from the live edge through silence', async ()
   }
 })
 
+test('a live audio-only skip during long silence lands at the newest closed group and repeats move back', async () => {
+  // Arrange: 26 s of 1 s audio groups followed by 15 s of silence
+  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
+  try {
+    const session = new AudioOnlySession()
+    const player = await audioOnlyPlayer(environment, session)
+    const lastCaptureMs = 1_759_924_200_000
+    const firstMarkMs = lastCaptureMs - 25_000
+    await deliverAudio(environment, session, 100n, firstMarkMs - 1_000)
+    for (let index = 0; index <= 25; index += 1) {
+      await deliverAudio(environment, session, BigInt(101 + index), firstMarkMs + index * 1_000)
+    }
+    environment.advanceTo(lastCaptureMs + AUDIO_LAG_MS + 15_000)
+    const newestClosedStartSeconds = (lastCaptureMs - 1_000) / 1_000
+
+    // Act: skip 10 s back from live three times
+    const anchors: number[] = []
+    for (let press = 0; press < 3; press += 1) {
+      player.skip(-10)
+      anchors.push(player.state.seek.anchorSeconds ?? Number.NaN)
+    }
+
+    // Assert: the first press lands at the newest closed group start and further presses move back
+    expect(player.state.mode).toBe('review')
+    expect(anchors[0]).toBeCloseTo(newestClosedStartSeconds, 6)
+    expect(anchors[1]).toBeCloseTo(anchors[0]! - 10, 6)
+    expect(anchors[2]).toBeCloseTo(anchors[1]! - 10, 6)
+    await player.dispose()
+  } finally {
+    environment.uninstall()
+  }
+})
+
 test('a paused live skip with only one open group keeps the pause', async () => {
   // Arrange: audio-only broadcast with one retained open group, paused
   const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
