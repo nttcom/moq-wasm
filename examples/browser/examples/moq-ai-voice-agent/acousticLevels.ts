@@ -5,6 +5,8 @@ export const RMS_RELEASE_SECONDS = 0.2
 export const SPECTRUM_FLOOR_DB = -110
 export const SPECTRUM_CEILING_DB = -10
 export const SPECTRUM_FALL_PER_SECOND = 1.2
+/// Below the readout's 0.1 dB resolution, so snapping never shows.
+const RMS_SNAP_DB = 0.01
 
 /// Decibels relative to full scale, clamped to the meter's range. Digital silence reports the
 /// floor; `formatDb` renders it as −∞ only when the caller passes `silent`.
@@ -32,14 +34,15 @@ export function formatDb(db: number, silent = false): string {
 }
 
 /// Exponential smoothing in seconds, so the meter rises and falls at the same speed whatever the
-/// frame rate.
+/// frame rate. It snaps to the target once close, since the decay alone never reaches it.
 export function nextRms(current: number, target: number, dtSeconds: number): number {
   if (dtSeconds <= 0 || current === target) {
     return current
   }
   const seconds = target > current ? RMS_ATTACK_SECONDS : RMS_RELEASE_SECONDS
   const factor = 1 - Math.exp(-dtSeconds / seconds)
-  return current + (target - current) * factor
+  const next = current + (target - current) * factor
+  return Math.abs(target - next) < RMS_SNAP_DB ? target : next
 }
 
 export function spectrumLevel(db: number): number {

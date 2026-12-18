@@ -84,6 +84,21 @@ test('the meter rises faster than it falls', () => {
   expect(rise).toBeGreaterThan(fall)
 })
 
+test('the meter settles exactly on the floor after a fall', () => {
+  // Arrange
+  let rms = -20
+  let frames = 0
+
+  // Act
+  while (rms !== FLOOR_DB && frames < 10_000) {
+    rms = nextRms(rms, FLOOR_DB, 1 / 144)
+    frames += 1
+  }
+
+  // Assert
+  expect(rms).toBe(FLOOR_DB)
+})
+
 test('spectrum bars span their floor to ceiling and hold their height before falling', () => {
   // Arrange / Act / Assert
   expect(spectrumLevel(-120)).toBe(0)
