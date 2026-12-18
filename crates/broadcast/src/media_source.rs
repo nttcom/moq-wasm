@@ -13,10 +13,11 @@ use mediapack::{
     aac::AudioSpecificConfig,
     loc::{Demuxer as LocDemuxer, LocExtension, LocObject, TIMESTAMP_ID, VideoCodec},
 };
+use moqt::{TrackName, publish::TrackDemand};
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 
 use crate::{
-    broadcast::{AudioDelivery, Broadcast, SourceTracks, timeline_track_name},
+    broadcast::{AudioDelivery, Broadcast, SourceTracks, cmaf_track_name, timeline_track_name},
     publish_queue::{PushOutcome, Queued, queue_removal},
     rendition_track::{RenditionConfig, RenditionKeyframes, RenditionTrack},
     writer::{BroadcastWriter, remove_track_after},
@@ -110,7 +111,12 @@ impl MediaSource {
             .on_demand
             .then(|| {
                 let (demand_sender, demand_receiver) = mpsc::unbounded_channel();
-                (demand_sender, DemandChanges::run(demand_receiver))
+                let on_change =
+                    keyframe_on_video_demand(config.audio.as_deref(), keyframe_requests.clone());
+                (
+                    demand_sender,
+                    DemandChanges::run(demand_receiver, on_change),
+                )
             })
             .unzip();
         let tracks = SourceTracks {
@@ -301,9 +307,10 @@ impl MediaSource {
         }
     }
 
-    /// Notified when a subscriber asks for a new group (NEW_GROUP_REQUEST)
-    /// or the broadcast needs one: encode the next frame of the video and of
-    /// every rendition as a keyframe then.
+    /// Notified when a subscriber asks for a new group (NEW_GROUP_REQUEST),
+    /// when one starts taking a video track of a source on demand, and when
+    /// the broadcast needs a new group: encode the next frame of the video
+    /// and of every rendition as a keyframe then.
     pub fn keyframe_requests(&self) -> Arc<Notify> {
         self.keyframe_requests.clone()
     }
@@ -428,6 +435,30 @@ impl MediaRendition {
         push_frame(events, |event| {
             self.task.push(event).map_err(MediaSourceError::Stopped)
         })
+    }
+}
+
+/// A track published on demand sends nothing in Forward State 0, so a
+/// subscriber that starts taking a video track joins its open group past
+/// the keyframe that began it. Every on-demand track of a source other than
+/// the audio and its CMAF sibling is a video track.
+fn keyframe_on_video_demand(
+    audio: Option<&str>,
+    keyframe_requests: Arc<Notify>,
+) -> impl Fn(&TrackDemand) + Send + 'static {
+    let audio_tracks: Vec<TrackName> = audio
+        .into_iter()
+        .flat_map(|audio| {
+            [
+                TrackName::from(audio),
+                TrackName::from(cmaf_track_name(audio)),
+            ]
+        })
+        .collect();
+    move |demand| {
+        if demand.wanted && !audio_tracks.contains(&demand.track_name) {
+            keyframe_requests.notify_one();
+        }
     }
 }
 
@@ -967,6 +998,32 @@ mod tests {
         assert_eq!(outcome.unwrap(), PushOutcome::NoPicture);
     }
 
+    async fn published(relay: &mut FakeRelay, track_name: &str) -> Subscription {
+        tokio::time::timeout(TEST_TIMEOUT, async {
+            loop {
+                let published = relay.published.recv().await.unwrap();
+                if matches!(&published, Subscription::PublisherInitiated(published) if published.track_name == track_name)
+                {
+                    return published;
+                }
+            }
+        })
+        .await
+        .expect("the track must be published")
+    }
+
+    async fn wanted(changes: &DemandChanges, track_name: &str) {
+        let expected = TrackDemand {
+            track_name: TrackName::from(track_name),
+            wanted: true,
+        };
+        tokio::time::timeout(TEST_TIMEOUT, async {
+            while changes.next().await.expect("the source's tracks must stay") != expected {}
+        })
+        .await
+        .expect("the track must be wanted");
+    }
+
     #[tokio::test]
     async fn a_new_group_request_notifies_the_source_s_keyframe_requests() {
         // Arrange
@@ -975,17 +1032,7 @@ mod tests {
         let keyframe_requests = source.keyframe_requests();
         source.configure_video("vp8").unwrap();
         source.push_video(vp8_keyframe(), 0).unwrap();
-        let video = tokio::time::timeout(TEST_TIMEOUT, async {
-            loop {
-                let published = relay.published.recv().await.unwrap();
-                if matches!(&published, Subscription::PublisherInitiated(published) if published.track_name == VIDEO_TRACK_NAME)
-                {
-                    return published;
-                }
-            }
-        })
-        .await
-        .expect("the video must be published");
+        let video = published(&mut relay, VIDEO_TRACK_NAME).await;
         let relay_session = relay.session().await;
 
         // Act
@@ -1002,6 +1049,41 @@ mod tests {
                 .await
                 .is_ok()
         );
+    }
+
+    #[tokio::test]
+    async fn only_a_subscriber_starting_to_take_an_on_demand_video_asks_for_a_keyframe() {
+        // Arrange: the relay takes the audio and the video in Forward State 0; the audio is configured first, since configuring it after the video asks for a keyframe
+        let mut relay = FakeRelay::spawn_draft18("media-source-demand-keyframe");
+        let mut source = source_on(relay.broadcast(&["live"]).await, true);
+        let keyframe_requests = source.keyframe_requests();
+        let changes = source.demand_changes().unwrap();
+        source.configure_audio("opus", 48_000, 1, None).unwrap();
+        source.configure_video("vp8").unwrap();
+        source.push_video(vp8_keyframe(), 0).unwrap();
+        let audio = published(&mut relay, "audio").await;
+        let video = published(&mut relay, VIDEO_TRACK_NAME).await;
+        let relay_session = relay.session().await;
+
+        // Act: each change is read after the source has handled it
+        relay_session
+            .subscriber()
+            .update_forward(&audio, true)
+            .await
+            .unwrap();
+        wanted(&changes, "audio").await;
+        let on_audio = tokio::time::timeout(Duration::ZERO, keyframe_requests.notified()).await;
+        relay_session
+            .subscriber()
+            .update_forward(&video, true)
+            .await
+            .unwrap();
+        wanted(&changes, VIDEO_TRACK_NAME).await;
+        let on_video = tokio::time::timeout(Duration::ZERO, keyframe_requests.notified()).await;
+
+        // Assert
+        assert!(on_audio.is_err());
+        assert!(on_video.is_ok());
     }
 
     #[tokio::test]

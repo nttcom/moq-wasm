@@ -125,8 +125,9 @@ impl MediaBroadcast {
     /// the catalog lists it on the video and its renditions.
     /// The video and its renditions have dynamic groups (draft-18 §12.6):
     /// `on_keyframe_request` is called, without arguments, when a subscriber
-    /// asks for a new group, and the page then encodes the next frame of the
-    /// video and of every rendition as a keyframe.
+    /// asks for a new group or starts taking the video or a rendition, and
+    /// the page then encodes the next frame of the video and of every
+    /// rendition as a keyframe.
     /// The video, its renditions and the audio are published on demand
     /// (draft-18 §10.10), so the relay has each one sent only while a
     /// subscriber takes it: `on_demand_change` is called with a track's name

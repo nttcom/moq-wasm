@@ -22,11 +22,17 @@ pub struct DemandChanges {
 }
 
 impl DemandChanges {
-    pub(super) fn run(mut demand_receiver: mpsc::UnboundedReceiver<TrackDemand>) -> Self {
+    /// `on_change` sees every change as it arrives, before a later one of
+    /// the same track can replace it unread.
+    pub(super) fn run(
+        mut demand_receiver: mpsc::UnboundedReceiver<TrackDemand>,
+        on_change: impl Fn(&TrackDemand) + Send + 'static,
+    ) -> Self {
         let unread = Arc::new(Unread::default());
         let changes = unread.clone();
         let task = executor::spawn("media-source-demand", async move {
             while let Some(demand) = demand_receiver.recv().await {
+                on_change(&demand);
                 {
                     let mut state = changes.state.lock().unwrap();
                     match state
@@ -112,7 +118,7 @@ mod tests {
     async fn unread_changes_of_one_track_leave_only_the_latest() {
         // Arrange
         let (demand_sender, demand_receiver) = mpsc::unbounded_channel();
-        let changes = DemandChanges::run(demand_receiver);
+        let changes = DemandChanges::run(demand_receiver, |_| {});
         for wanted in [true, false, true, false, true] {
             demand_sender.send(demand("video", wanted)).unwrap();
         }
@@ -131,7 +137,7 @@ mod tests {
     async fn changes_of_different_tracks_keep_the_order_of_their_first_unread_change() {
         // Arrange
         let (demand_sender, demand_receiver) = mpsc::unbounded_channel();
-        let changes = DemandChanges::run(demand_receiver);
+        let changes = DemandChanges::run(demand_receiver, |_| {});
         demand_sender.send(demand("video", true)).unwrap();
         demand_sender.send(demand("audio", true)).unwrap();
         demand_sender.send(demand("video", false)).unwrap();
@@ -159,7 +165,7 @@ mod tests {
     async fn a_change_after_a_read_is_read_again() {
         // Arrange
         let (demand_sender, demand_receiver) = mpsc::unbounded_channel();
-        let changes = DemandChanges::run(demand_receiver);
+        let changes = DemandChanges::run(demand_receiver, |_| {});
         demand_sender.send(demand("video", true)).unwrap();
         let first = next(&changes).await;
 
@@ -176,7 +182,7 @@ mod tests {
     async fn the_changes_end_once_every_sender_is_gone_and_every_change_was_read() {
         // Arrange
         let (demand_sender, demand_receiver) = mpsc::unbounded_channel();
-        let changes = DemandChanges::run(demand_receiver);
+        let changes = DemandChanges::run(demand_receiver, |_| {});
         let reading = tokio::spawn({
             let changes = changes.clone();
             async move { changes.next().await }
@@ -196,7 +202,7 @@ mod tests {
     async fn clones_share_the_unread_changes() {
         // Arrange
         let (demand_sender, demand_receiver) = mpsc::unbounded_channel();
-        let changes = DemandChanges::run(demand_receiver);
+        let changes = DemandChanges::run(demand_receiver, |_| {});
         let clone = changes.clone();
         demand_sender.send(demand("video", true)).unwrap();
         demand_sender.send(demand("audio", true)).unwrap();

@@ -353,7 +353,7 @@ class MediaSource:
         Stop pushing first; re-configure and push again to resume. Raises `ValueError` for invalid `kind` and `RuntimeError` after session end.
         """
     def keyframe_request(self) -> asyncio.Future[None]:
-        """Resolves when a subscriber sends `NEW_GROUP_REQUEST` or the broadcast needs a keyframe (also encode renditions as keyframes)."""
+        """Resolves when a subscriber sends `NEW_GROUP_REQUEST`, starts taking the video or a rendition of an `on_demand` source, or the broadcast needs a keyframe (also encode renditions as keyframes)."""
 
     def demand_change(self) -> asyncio.Future[Demand]:
         """Resolves on each subscriber demand change across the source's tracks (coalesced per track to latest state).

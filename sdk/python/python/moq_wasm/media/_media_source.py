@@ -214,8 +214,9 @@ class MediaSource:
             self._audio_config = None
 
     async def keyframe_request(self) -> None:
-        """Resolves the next time a subscriber asks for a new group (NEW_GROUP_REQUEST) or the
-        broadcast needs one: encode the next frame as a keyframe then. Waits while the broadcast is
+        """Resolves the next time a subscriber asks for a new group (NEW_GROUP_REQUEST), starts
+        taking the video or a rendition of an `on_demand` source, or the broadcast needs a new
+        group: encode the next frame as a keyframe then. Waits while the broadcast is
         not published; raises RuntimeError once the broadcast was left or the session ended, and
         what kept the broadcast from being published or stopped publishing the source. One caller
         at a time: a call while another waits raises RuntimeError."""
