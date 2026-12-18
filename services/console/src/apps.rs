@@ -10,7 +10,6 @@ use base64::{
 
 pub(crate) const MAX_TOKEN_TTL_SECONDS: u64 = 24 * 60 * 60;
 pub(crate) const MAX_APPS_PER_PROJECT: usize = 20;
-pub(crate) const MAX_APPS_PER_OWNER: usize = 20;
 pub(crate) const MAX_STREAM_KEYS_PER_APP: usize = 20;
 
 pub(crate) enum Creation<T> {
@@ -68,50 +67,15 @@ pub(crate) async fn create_app(
         .await
 }
 
-/// Creates an app owned by `sub`, as before projects, up to `MAX_APPS_PER_OWNER`.
-pub(crate) async fn create_owned_app(
-    store: &RegistryStore,
-    sub: &str,
-    name: String,
-    now: u64,
-) -> anyhow::Result<Creation<Box<App>>> {
-    let app = App {
-        app_id: random_uuid()?,
-        name: Some(name),
-        secret: random_secret()?,
-        is_relay: false,
-        sub: Some(sub.to_owned()),
-        project_id: None,
-        created_at: Some(now),
-        rotated_at: None,
-        phone: None,
-        stream_keys: Vec::new(),
-    };
-    store
-        .update(|apps| {
-            if apps
-                .iter()
-                .filter(|existing| owned_by(existing, sub))
-                .count()
-                >= MAX_APPS_PER_OWNER
-            {
-                return Ok(Creation::LimitReached);
-            }
-            apps.push(app.clone());
-            Ok(Creation::Created(Box::new(app.clone())))
-        })
-        .await
-}
-
 pub(crate) async fn issue_token(
     store: &RegistryStore,
-    reach: &Reach,
+    project_ids: &HashSet<String>,
     app_id: &str,
     scope: TokenScope,
     now: u64,
 ) -> anyhow::Result<Option<IssuedToken>> {
     let apps = store.load().await?;
-    let Some(app) = apps.get(app_id).filter(|app| reach.reaches(app)) else {
+    let Some(app) = apps.get(app_id).filter(|app| reachable(app, project_ids)) else {
         return Ok(None);
     };
     let claims = Claims::issued(
@@ -130,7 +94,7 @@ pub(crate) async fn issue_token(
 
 pub(crate) async fn rotate_secret(
     store: &RegistryStore,
-    reach: &Reach,
+    project_ids: &HashSet<String>,
     app_id: &str,
     now: u64,
 ) -> anyhow::Result<Option<App>> {
@@ -139,7 +103,7 @@ pub(crate) async fn rotate_secret(
         .update(|apps| {
             let Some(app) = apps
                 .iter_mut()
-                .find(|app| app.app_id == app_id && reach.reaches(app))
+                .find(|app| app.app_id == app_id && reachable(app, project_ids))
             else {
                 return Ok(None);
             };
@@ -152,14 +116,14 @@ pub(crate) async fn rotate_secret(
 
 pub(crate) async fn delete_app(
     store: &RegistryStore,
-    reach: &Reach,
+    project_ids: &HashSet<String>,
     app_id: &str,
 ) -> anyhow::Result<Option<()>> {
     store
         .update(|apps| {
             let Some(index) = apps
                 .iter()
-                .position(|app| app.app_id == app_id && reach.reaches(app))
+                .position(|app| app.app_id == app_id && reachable(app, project_ids))
             else {
                 return Ok(None);
             };
@@ -171,7 +135,7 @@ pub(crate) async fn delete_app(
 
 pub(crate) async fn create_stream_key(
     store: &RegistryStore,
-    reach: &Reach,
+    project_ids: &HashSet<String>,
     app_id: &str,
     request: StreamKeyRequest,
     now: u64,
@@ -187,7 +151,7 @@ pub(crate) async fn create_stream_key(
         .update(|apps| {
             let Some(app) = apps
                 .iter_mut()
-                .find(|app| app.app_id == app_id && reach.reaches(app))
+                .find(|app| app.app_id == app_id && reachable(app, project_ids))
             else {
                 return Ok(None);
             };
@@ -200,11 +164,11 @@ pub(crate) async fn create_stream_key(
         .await
 }
 
-/// Returns `None` for an app outside `reach`, and `Some(false)` when the app has no key
+/// Returns `None` for an app outside `project_ids`, and `Some(false)` when the app has no key
 /// `key_id`.
 pub(crate) async fn delete_stream_key(
     store: &RegistryStore,
-    reach: &Reach,
+    project_ids: &HashSet<String>,
     app_id: &str,
     key_id: &str,
 ) -> anyhow::Result<Option<bool>> {
@@ -212,7 +176,7 @@ pub(crate) async fn delete_stream_key(
         .update(|apps| {
             let Some(app) = apps
                 .iter_mut()
-                .find(|app| app.app_id == app_id && reach.reaches(app))
+                .find(|app| app.app_id == app_id && reachable(app, project_ids))
             else {
                 return Ok(None);
             };
@@ -227,26 +191,13 @@ pub(crate) fn in_project(app: &App, project_id: &str) -> bool {
     !app.is_relay && app.project_id.as_deref() == Some(project_id)
 }
 
-pub(crate) fn owned_by(app: &App, sub: &str) -> bool {
-    !app.is_relay && app.project_id.is_none() && app.sub.as_deref() == Some(sub)
-}
-
-/// The apps a caller may use: those of the projects they are a member of, and those their `sub`
-/// owns from before projects.
-pub(crate) struct Reach {
-    pub(crate) project_ids: HashSet<String>,
-    pub(crate) sub: String,
-}
-
-impl Reach {
-    pub(crate) fn reaches(&self, app: &App) -> bool {
-        owned_by(app, &self.sub)
-            || !app.is_relay
-                && app
-                    .project_id
-                    .as_ref()
-                    .is_some_and(|project_id| self.project_ids.contains(project_id))
-    }
+/// Whether `app` belongs to one of `project_ids`, the projects a caller is a member of.
+pub(crate) fn reachable(app: &App, project_ids: &HashSet<String>) -> bool {
+    !app.is_relay
+        && app
+            .project_id
+            .as_ref()
+            .is_some_and(|project_id| project_ids.contains(project_id))
 }
 
 pub(crate) fn random_uuid() -> anyhow::Result<String> {

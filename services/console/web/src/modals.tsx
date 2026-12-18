@@ -6,7 +6,9 @@ import {
   formatUnixTime,
   type AppWithSecret,
   type ConsoleApp,
+  type ConsoleProject,
   type IssuedToken,
+  type Member,
   type StreamKey,
   type StreamKeyWithSecret
 } from './api'
@@ -17,11 +19,67 @@ import { Alert, Button, CopyButton, ErrorText, Modal } from './ui'
 const maxNameChars = 64
 
 export function CreateAppModal({
+  project,
   onCreated,
   onClose
 }: {
+  project: ConsoleProject
   onCreated: (result: AppWithSecret) => void
   onClose: () => void
+}) {
+  return (
+    <NameModal
+      title="app を作成"
+      label="app 名"
+      placeholder="live-demo"
+      hint="表示用の名前です。1〜64 文字。後から変更できません。"
+      submitLabel="作成して secret を表示"
+      onSubmit={async (name) => onCreated(await api.createApp(project.projectId, name))}
+      onClose={onClose}
+    >
+      <Alert tone="warning">作成直後に、署名用の secret が一度だけ表示されます。安全な場所に保存してください。</Alert>
+    </NameModal>
+  )
+}
+
+export function CreateProjectModal({
+  onCreated,
+  onClose
+}: {
+  onCreated: (project: ConsoleProject) => void
+  onClose: () => void
+}) {
+  return (
+    <NameModal
+      title="プロジェクトを作成"
+      label="プロジェクト名"
+      placeholder="camera-team"
+      hint="1〜64 文字。後から変更できます。作成したあなたがオーナーになります。"
+      submitLabel="作成"
+      onSubmit={async (name) => onCreated((await api.createProject(name)).project)}
+      onClose={onClose}
+    />
+  )
+}
+
+function NameModal({
+  title,
+  label,
+  placeholder,
+  hint,
+  submitLabel,
+  onSubmit,
+  onClose,
+  children
+}: {
+  title: string
+  label: string
+  placeholder: string
+  hint: string
+  submitLabel: string
+  onSubmit: (name: string) => Promise<void>
+  onClose: () => void
+  children?: ReactNode
 }) {
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
@@ -33,7 +91,7 @@ export function CreateAppModal({
     setBusy(true)
     setError(null)
     try {
-      onCreated(await api.createApp(trimmed))
+      await onSubmit(trimmed)
     } catch (caught) {
       setError(describeError(caught))
       setBusy(false)
@@ -42,7 +100,7 @@ export function CreateAppModal({
 
   return (
     <Modal
-      title="app を作成"
+      title={title}
       width="max-w-[440px]"
       onClose={onClose}
       footer={
@@ -51,27 +109,27 @@ export function CreateAppModal({
             キャンセル
           </Button>
           <Button onClick={() => submit()} disabled={busy || trimmed === '' || [...trimmed].length > maxNameChars}>
-            作成して secret を表示
+            {submitLabel}
           </Button>
         </>
       }
     >
       <form onSubmit={submit} className="flex flex-col gap-1.5">
-        <label htmlFor="app-name" className="text-[13px] font-bold text-strong">
-          app 名
+        <label htmlFor="name-input" className="text-[13px] font-bold text-strong">
+          {label}
         </label>
         <input
-          id="app-name"
+          id="name-input"
           value={name}
           onChange={(event) => setName(event.target.value)}
           maxLength={maxNameChars}
-          placeholder="live-demo"
+          placeholder={placeholder}
           className="rounded-lg border border-line px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-primary"
         />
-        <span className="text-xs text-muted">表示用の名前です。1〜64 文字。後から変更できません。</span>
+        <span className="text-xs text-muted">{hint}</span>
       </form>
       <ErrorText message={error} />
-      <Alert tone="warning">作成直後に、署名用の secret が一度だけ表示されます。安全な場所に保存してください。</Alert>
+      {children}
     </Modal>
   )
 }
@@ -249,6 +307,66 @@ export function DeleteAppModal({
       <p className="text-sm leading-relaxed text-body">
         <span className="font-mono">{displayName(app)}</span> の secret
         と発行済みのトークンは使えなくなり、接続中のクライアントは次の接続かトークンの更新で断られます。この操作は元に戻せません。
+      </p>
+    </ConfirmModal>
+  )
+}
+
+export function DeleteProjectModal({
+  project,
+  onDeleted,
+  onClose
+}: {
+  project: ConsoleProject
+  onDeleted: () => void
+  onClose: () => void
+}) {
+  return (
+    <ConfirmModal
+      title="プロジェクトを削除しますか？"
+      width="max-w-[460px]"
+      confirmLabel="削除する"
+      onConfirm={async () => {
+        await api.deleteProject(project.projectId)
+        onDeleted()
+      }}
+      onClose={onClose}
+    >
+      <p className="text-sm leading-relaxed text-body">
+        <span className="font-bold">{project.name}</span> とメンバーの一覧を削除します。この操作は元に戻せません。
+      </p>
+    </ConfirmModal>
+  )
+}
+
+export function RemoveMemberModal({
+  project,
+  member,
+  self,
+  onRemoved,
+  onClose
+}: {
+  project: ConsoleProject
+  member: Member
+  self: boolean
+  onRemoved: () => void
+  onClose: () => void
+}) {
+  return (
+    <ConfirmModal
+      title="メンバーを外しますか？"
+      width="max-w-[460px]"
+      confirmLabel="外す"
+      onConfirm={async () => {
+        await api.removeMember(project.projectId, member.email)
+        onRemoved()
+      }}
+      onClose={onClose}
+    >
+      <p className="text-sm leading-relaxed text-body">
+        <span className="font-mono">{member.email}</span> は <span className="font-bold">{project.name}</span> の app
+        を使えなくなります。
+        {self && 'あなた自身を外すと、このプロジェクトはコンソールに表示されなくなります。'}
       </p>
     </ConfirmModal>
   )

@@ -37,8 +37,6 @@ The last owner can be neither removed nor demoted (`409 last_owner`). `Project::
 ### Apps from before projects
 Before projects, each app was owned by one IAP `sub` (`App.sub`). `GET /api/projects` moves the caller's such apps (`sub == caller.sub`, no `projectId`) into a project named after their email, with them as its owner: it find-or-creates that project by `legacySub == caller.sub` in the projects document, then sets each app's `projectId` and clears its `sub` in the registry. A run that stopped between the two writes finds the same project again while the caller still owns it, and a finished run finds no apps to move, so the move converges however often it runs. If the caller was removed from that project or demoted in between, the run creates a new personal project and moves `legacySub` to it. Before the registry write it reads the projects again and stops (`503`) unless the destination still records `legacySub` with the caller as an owner. It ignores the per-email project cap so no app is left behind.
 
-Until the web UI switches to projects, `GET /api/apps` and `POST /api/apps` keep listing and creating apps owned by the caller's `sub`, and the per-app routes reach those apps too.
-
 ## Modules
 
 | Module | Key types | Responsibility |
@@ -50,12 +48,12 @@ Until the web UI switches to projects, `GET /api/apps` and `POST /api/apps` keep
 | `server.rs` | `ConsoleServer` | HTTP/1 server via `http_server::HttpServer`; enforces CSRF checks on writes, identifies caller, and routes API requests. Per-app routes live here. |
 | `server/project_routes.rs` | — | Project, project app, and member routes; maps `Denied` to HTTP errors. |
 | `input.rs` | — | Validates request bodies (rejects unknown fields). |
-| `apps.rs` | `Reach` | Runs app CRUD via `RegistryStore::update` (create in a project or for a `sub`, token issue, secret rotate, delete, stream key create and delete); returns `None` for apps outside the caller's `Reach`. |
+| `apps.rs` | — | Runs project-scoped app CRUD via `RegistryStore::update` (create, token issue, secret rotate, delete, stream key create and delete); returns `None` for apps outside the caller's projects. |
 | `usage.rs` | `ObservabilityClient` | Proxies `GET /api/usage` (`from`, `to`, `points` only) to `services/observability` ([`observability/architecture.md`](../observability/architecture.md)). |
 | `recordings.rs` | `RecorderClient` | Calls `recorder`'s `GET /apps/{appId}/recordings` and `GET /apps/{appId}/recordings/{id}/file` ([`recorder/architecture.md`](../recorder/architecture.md)). |
 | `static_files.rs` | `StaticFiles` | Serves built web assets from `CONSOLE_STATIC_DIR` with strict path sanitization and extension allow-list. |
 | `main.rs` | — | Loads config, reads the registry and the projects document once to fail fast, binds `0.0.0.0:$PORT`. |
-| `web/` | React + Tailwind + Vite | Frontend SPA (`App.tsx`, `Sidebar.tsx`, `pages.tsx`, `usage.tsx`, `recordings.tsx`, `streamKeys.tsx`, `modals.tsx`). Sends `X-Console-Request` on every API call; renders names as React text (never raw HTML). |
+| `web/` | React + Tailwind + Vite | Frontend SPA (`App.tsx`, `Sidebar.tsx`, `pages.tsx`, `members.tsx`, `projectSettings.tsx`, `usage.tsx`, `recordings.tsx`, `streamKeys.tsx`, `modals.tsx`). The sidebar switches projects, then apps of the selected project; the members and project settings pages hide owner-only controls when the project's `role` is `member`. Sends `X-Console-Request` on every API call; renders names and emails as React text (never raw HTML). |
 
 ### Input & Resource Rules
 
@@ -65,7 +63,7 @@ Until the web UI switches to projects, `GET /api/apps` and `POST /api/apps` keep
 - **Namespace paths**: `""` or `/`-separated non-empty elements, max 255 chars. A stream key `namespace` must not be `""`.
 - **Stream key name**: optional; when present, the app name rules.
 - **Tokens**: 1 s to 24 h TTL; must specify `publish`, `subscribe`, or both.
-- **App creation** (`apps.rs`): UUIDv4 `appId`, 32 random bytes (base64) `secret`, `projectId` set and no `sub`, max **20 apps per project** (VTS reads the whole registry on each verify); `POST /api/apps` sets `sub` and no `projectId` instead, max 20 per `sub`.
+- **App creation** (`apps.rs`): UUIDv4 `appId`, 32 random bytes (base64) `secret`, `projectId` set and no `sub`, max **20 apps per project** (VTS reads the whole registry on each verify).
 - **Projects** (`projects/changes.rs`): UUIDv4 `projectId`; an email belongs to at most **10 projects** (counted when it creates a project or is added to one; the move of apps from before projects ignores it); a project has at most **50 members**.
 - **Stream key creation** (`apps.rs`): `sk_` + 16 random bytes (hex) `keyId`, 24 random bytes (base64url, no padding, 32 chars) `secret`, max **20 stream keys per app** (same reason). Registry apps only; temporary apps live outside the registry and get none.
 
@@ -106,8 +104,6 @@ sequenceDiagram
 | Route | Response & errors |
 | --- | --- |
 | `GET /api/me` | `200 {email, relayUrl, ingestHost}` |
-| `GET /api/apps` | `200 {apps: [{appId, name, createdAt, rotatedAt}]}` (apps the caller's `sub` owns from before projects) |
-| `POST /api/apps` `{name}` | `201 {app, secret}` owned by the caller's `sub`; `400 too_many_apps` at 20 apps |
 | `GET /api/projects` | `200 {projects: [{projectId, name, createdAt, role}]}` (caller's projects only; moves the caller's apps from before projects first) |
 | `POST /api/projects` `{name}` | `201 {project}` (caller is its owner); `400 too_many_projects` |
 | `PATCH /api/projects/{projectId}` `{name}` | `200 {project}`; owner only |
@@ -128,7 +124,7 @@ sequenceDiagram
 | `GET /api/apps/{appId}/recordings/{id}/file?name=` | `302` to 15-min signed GCS URL; `400 no_name`; `404 no_app`/`no_file`; `503 recorder_unavailable` |
 | `GET /api/apps/{appId}/usage?from=&to=[&points=]` | `200` usage data; `400 invalid_range`; `404 no_app`; `503 observability_unavailable` |
 
-`role` is `owner` or `member`. Project routes answer `404 no_project` to a caller who is not a member and `403 not_owner` to a member calling an owner-only route; per-app routes answer `404 no_app` for an app outside the caller's projects that their `sub` does not own.
+`role` is `owner` or `member`. Project routes answer `404 no_project` to a caller who is not a member and `403 not_owner` to a member calling an owner-only route; per-app routes answer `404 no_app` for an app outside the caller's projects.
 
 **Common errors**: `401 unauthenticated` (no verified `sub` and email), `400` (body validation failure), `503 registry_unavailable` (registry or projects read/write failure). Non-`GET` routes return `403 forbidden` unless `X-Console-Request` is present and any `Origin` header's host matches `Host`.
 
@@ -159,8 +155,8 @@ sequenceDiagram
 ## Invariants
 
 **Access & secrets**
-- **Secret exposure**: Only `POST /api/apps`, `POST /api/projects/{projectId}/apps`, `POST /api/apps/{appId}/secret`, and `POST /api/apps/{appId}/stream-keys` return `secret`. No other response or log line carries secrets or tokens; internally signed tokens go only to `observability` or `recorder`.
-- **Membership**: Apps are accessible only when the caller's email has a role in the project named by the row's `projectId`; other apps return `404 no_app`, and the relay app (no `projectId`) is unreachable. A row with `sub` and no `projectId` is reachable only by that `sub` until its owner's next `GET /api/projects` moves it.
+- **Secret exposure**: Only `POST /api/projects/{projectId}/apps`, `POST /api/apps/{appId}/secret`, and `POST /api/apps/{appId}/stream-keys` return `secret`. No other response or log line carries secrets or tokens; internally signed tokens go only to `observability` or `recorder`.
+- **Membership**: Apps are accessible only when the caller's email has a role in the project named by the row's `projectId`; other apps return `404 no_app`, and the relay app (no `projectId`) is unreachable. A row with `sub` and no `projectId` is reachable by no one until its owner's next `GET /api/projects` moves it.
 - **Identity source**: `sub` and `email` come only from a verified IAP assertion or (off Cloud Run) `CONSOLE_DEV_SUB` and `CONSOLE_DEV_EMAIL`. Member emails are persisted in the projects document, and `legacySub` on a project that apps from before projects moved into; all other IAP claims are discarded.
 - **Owners**: Every project keeps at least one owner; `Projects::new` refuses any write that would leave one without.
 

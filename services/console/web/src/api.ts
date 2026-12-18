@@ -6,9 +6,26 @@ export type ConsoleApp = {
 }
 
 export type Me = {
-  email: string | null
+  email: string
   relayUrl: string | null
   ingestHost: string | null
+}
+
+/** An owner also renames and deletes the project and manages its members. */
+export type Role = 'owner' | 'member'
+
+export type ConsoleProject = {
+  projectId: string
+  name: string
+  createdAt: number
+  /** The caller's role in the project. */
+  role: Role
+}
+
+export type Member = {
+  email: string
+  role: Role
+  addedAt: number
 }
 
 export type AppWithSecret = {
@@ -85,7 +102,16 @@ const messages: Record<string, string> = {
   forbidden: 'この操作は受け付けられませんでした。ページを開き直してください。',
   registry_unavailable: '登録簿を読み書きできませんでした。しばらくしてから試してください。',
   no_app: 'この app は見つかりません。ページを開き直してください。',
-  too_many_apps: 'app は 1 人 20 個まで作れます。使っていない app を削除してください。',
+  no_project: 'このプロジェクトは見つかりません。ページを開き直してください。',
+  not_owner: 'この操作はプロジェクトのオーナーだけができます。',
+  last_owner: 'オーナーが 1 人だけのため、外したり役割を変えたりできません。先に別のメンバーをオーナーにしてください。',
+  no_member: 'このメンバーは見つかりません。ページを開き直してください。',
+  already_member: 'このメールアドレスはすでにメンバーです。',
+  invalid_email: 'メールアドレスの形が正しくありません。',
+  too_many_members: 'メンバーは 1 つのプロジェクトに 50 人まで追加できます。',
+  too_many_projects: '1 つのメールアドレスが参加できるプロジェクトは 10 個までです。',
+  project_has_apps: 'app が残っているプロジェクトは削除できません。先に app をすべて削除してください。',
+  too_many_apps: 'app は 1 つのプロジェクトに 20 個まで作れます。使っていない app を削除してください。',
   too_many_stream_keys: 'ストリームキーは 1 つの app に 20 個まで作れます。使っていないキーを削除してください。',
   no_stream_key: 'このストリームキーは見つかりません。ページを開き直してください。',
   invalid_name: '名前は 1〜64 文字で、改行などの制御文字は使えません。',
@@ -123,11 +149,27 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 }
 
 const appPath = (appId: string) => `/api/apps/${encodeURIComponent(appId)}`
+const projectPath = (projectId: string) => `/api/projects/${encodeURIComponent(projectId)}`
+const memberPath = (projectId: string, email: string) =>
+  `${projectPath(projectId)}/members?${new URLSearchParams({ email })}`
 
 export const api = {
   me: () => request<Me>('GET', '/api/me'),
-  listApps: () => request<{ apps: ConsoleApp[] }>('GET', '/api/apps'),
-  createApp: (name: string) => request<AppWithSecret>('POST', '/api/apps', { name }),
+  listProjects: () => request<{ projects: ConsoleProject[] }>('GET', '/api/projects'),
+  createProject: (name: string) => request<{ project: ConsoleProject }>('POST', '/api/projects', { name }),
+  renameProject: (projectId: string, name: string) =>
+    request<{ project: ConsoleProject }>('PATCH', projectPath(projectId), { name }),
+  deleteProject: (projectId: string) => request<void>('DELETE', projectPath(projectId)),
+  listApps: (projectId: string) => request<{ apps: ConsoleApp[] }>('GET', `${projectPath(projectId)}/apps`),
+  createApp: (projectId: string, name: string) =>
+    request<AppWithSecret>('POST', `${projectPath(projectId)}/apps`, { name }),
+  members: (projectId: string) =>
+    request<{ members: Member[]; role: Role }>('GET', `${projectPath(projectId)}/members`),
+  addMember: (projectId: string, email: string, role: Role) =>
+    request<{ member: Member }>('POST', `${projectPath(projectId)}/members`, { email, role }),
+  changeRole: (projectId: string, email: string, role: Role) =>
+    request<{ member: Member }>('PATCH', memberPath(projectId, email), { role }),
+  removeMember: (projectId: string, email: string) => request<void>('DELETE', memberPath(projectId, email)),
   issueToken: (appId: string, scope: TokenScope) => request<IssuedToken>('POST', `${appPath(appId)}/tokens`, scope),
   rotateSecret: (appId: string) => request<AppWithSecret>('POST', `${appPath(appId)}/secret`),
   deleteApp: (appId: string) => request<void>('DELETE', appPath(appId)),

@@ -2,7 +2,7 @@ mod project_routes;
 #[cfg(test)]
 mod test_support;
 
-use std::{path::PathBuf, sync::Arc};
+use std::{collections::HashSet, path::PathBuf, sync::Arc};
 
 use app_registry::{App, DocumentStore, RegistryStore, StreamKey};
 use auth_token::unix_now;
@@ -26,9 +26,9 @@ use tokio::net::TcpListener;
 use tracing::Instrument;
 
 use crate::{
-    apps::{self, Creation, Reach, TokenScope},
+    apps::{self, Creation, TokenScope},
     identity::{Caller, Identity},
-    input::{CreateStreamKeyRequest, InvalidInput, IssueTokenRequest, NameRequest},
+    input::{CreateStreamKeyRequest, InvalidInput, IssueTokenRequest},
     projects::Projects,
     recordings::RecorderClient,
     static_files::StaticFiles,
@@ -179,8 +179,6 @@ async fn route(
     } else {
         match (method, path) {
             (Method::GET, "/api/me") => me(headers, state).await,
-            (Method::GET, "/api/apps") => list_owned_apps(headers, state).await,
-            (Method::POST, "/api/apps") => create_owned_app(headers, body, state).await,
             (Method::GET, "/api/projects") => project_routes::list(headers, state).await,
             (Method::POST, "/api/projects") => project_routes::create(headers, body, state).await,
             (Method::GET, path) if !path.starts_with("/api/") => {
@@ -229,46 +227,6 @@ async fn me(headers: &HeaderMap, state: &ConsoleState) -> Result<JsonResponse, R
     ))
 }
 
-async fn list_owned_apps(
-    headers: &HeaderMap,
-    state: &ConsoleState,
-) -> Result<JsonResponse, Refusal> {
-    let caller = authenticate(headers, state).await?;
-    let apps: Vec<Value> = state
-        .store
-        .load()
-        .await
-        .map_err(registry_unavailable)?
-        .iter()
-        .filter(|app| apps::owned_by(app, &caller.sub))
-        .map(app_json)
-        .collect();
-    Ok(json_response(StatusCode::OK, &json!({ "apps": apps })))
-}
-
-async fn create_owned_app(
-    headers: &HeaderMap,
-    body: Incoming,
-    state: &ConsoleState,
-) -> Result<JsonResponse, Refusal> {
-    let caller = authenticate(headers, state).await?;
-    let request: NameRequest = read_json(body).await?;
-    let name = request.name().map_err(invalid_input)?;
-    match apps::create_owned_app(&state.store, &caller.sub, name, unix_now())
-        .await
-        .map_err(registry_unavailable)?
-    {
-        Creation::Created(app) => {
-            tracing::info!(app_id = %app.app_id, "app created");
-            Ok(json_response(
-                StatusCode::CREATED,
-                &app_with_secret_json(&app),
-            ))
-        }
-        Creation::LimitReached => Err(Refusal(StatusCode::BAD_REQUEST, "too_many_apps")),
-    }
-}
-
 async fn issue_token(
     headers: &HeaderMap,
     body: Incoming,
@@ -278,9 +236,9 @@ async fn issue_token(
     let caller = authenticate(headers, state).await?;
     let request: IssueTokenRequest = read_json(body).await?;
     let scope = request.scope().map_err(invalid_input)?;
-    let reach = caller_reach(&caller, state).await?;
+    let project_ids = caller_projects(&caller, state).await?;
     respond(
-        apps::issue_token(&state.store, &reach, app_id, scope, unix_now()).await,
+        apps::issue_token(&state.store, &project_ids, app_id, scope, unix_now()).await,
         |issued| {
             tracing::info!(app_id, expires_at = issued.expires_at, "token issued");
             json_response(
@@ -297,9 +255,9 @@ async fn rotate_secret(
     state: &ConsoleState,
 ) -> Result<JsonResponse, Refusal> {
     let caller = authenticate(headers, state).await?;
-    let reach = caller_reach(&caller, state).await?;
+    let project_ids = caller_projects(&caller, state).await?;
     respond(
-        apps::rotate_secret(&state.store, &reach, app_id, unix_now()).await,
+        apps::rotate_secret(&state.store, &project_ids, app_id, unix_now()).await,
         |app| {
             tracing::info!(app_id = %app.app_id, "secret rotated");
             json_response(StatusCode::OK, &app_with_secret_json(&app))
@@ -313,11 +271,14 @@ async fn delete_app(
     state: &ConsoleState,
 ) -> Result<JsonResponse, Refusal> {
     let caller = authenticate(headers, state).await?;
-    let reach = caller_reach(&caller, state).await?;
-    respond(apps::delete_app(&state.store, &reach, app_id).await, |()| {
-        tracing::info!(app_id, "app deleted");
-        empty_response(StatusCode::NO_CONTENT)
-    })
+    let project_ids = caller_projects(&caller, state).await?;
+    respond(
+        apps::delete_app(&state.store, &project_ids, app_id).await,
+        |()| {
+            tracing::info!(app_id, "app deleted");
+            empty_response(StatusCode::NO_CONTENT)
+        },
+    )
 }
 
 async fn list_stream_keys(
@@ -326,11 +287,11 @@ async fn list_stream_keys(
     state: &ConsoleState,
 ) -> Result<JsonResponse, Refusal> {
     let caller = authenticate(headers, state).await?;
-    let reach = caller_reach(&caller, state).await?;
+    let project_ids = caller_projects(&caller, state).await?;
     let apps = state.store.load().await.map_err(registry_unavailable)?;
     let app = apps
         .get(app_id)
-        .filter(|app| reach.reaches(app))
+        .filter(|app| apps::reachable(app, &project_ids))
         .ok_or(NO_APP)?;
     let stream_keys: Vec<Value> = app.stream_keys.iter().map(stream_key_json).collect();
     Ok(json_response(
@@ -348,11 +309,12 @@ async fn create_stream_key(
     let caller = authenticate(headers, state).await?;
     let request: CreateStreamKeyRequest = read_json(body).await?;
     let stream_key = request.stream_key().map_err(invalid_input)?;
-    let reach = caller_reach(&caller, state).await?;
-    let created = apps::create_stream_key(&state.store, &reach, app_id, stream_key, unix_now())
-        .await
-        .map_err(registry_unavailable)?
-        .ok_or(NO_APP)?;
+    let project_ids = caller_projects(&caller, state).await?;
+    let created =
+        apps::create_stream_key(&state.store, &project_ids, app_id, stream_key, unix_now())
+            .await
+            .map_err(registry_unavailable)?
+            .ok_or(NO_APP)?;
     match created {
         Creation::Created(key) => {
             tracing::info!(app_id, stream_key_id = %key.key_id, "stream key created");
@@ -372,8 +334,8 @@ async fn delete_stream_key(
     state: &ConsoleState,
 ) -> Result<JsonResponse, Refusal> {
     let caller = authenticate(headers, state).await?;
-    let reach = caller_reach(&caller, state).await?;
-    let removed = apps::delete_stream_key(&state.store, &reach, app_id, key_id)
+    let project_ids = caller_projects(&caller, state).await?;
+    let removed = apps::delete_stream_key(&state.store, &project_ids, app_id, key_id)
         .await
         .map_err(registry_unavailable)?
         .ok_or(NO_APP)?;
@@ -464,16 +426,16 @@ const RECORDER_UNAVAILABLE: Refusal =
 const NO_APP: Refusal = Refusal(StatusCode::NOT_FOUND, "no_app");
 const NOT_FOUND: Refusal = Refusal(StatusCode::NOT_FOUND, "not_found");
 
-/// The apps the per-app routes let `caller` reach.
-async fn caller_reach(caller: &Caller, state: &ConsoleState) -> Result<Reach, Refusal> {
+/// The IDs of the projects `caller` is a member of: the apps the per-app routes may reach.
+async fn caller_projects(
+    caller: &Caller,
+    state: &ConsoleState,
+) -> Result<HashSet<String>, Refusal> {
     let projects = state.projects.load().await.map_err(registry_unavailable)?;
-    Ok(Reach {
-        project_ids: projects
-            .of_member(&caller.email)
-            .map(|(project, _)| project.project_id.clone())
-            .collect(),
-        sub: caller.sub.clone(),
-    })
+    Ok(projects
+        .of_member(&caller.email)
+        .map(|(project, _)| project.project_id.clone())
+        .collect())
 }
 
 async fn app_read_token(
@@ -486,8 +448,8 @@ async fn app_read_token(
         subscribe: Some(String::new()),
         ttl_seconds: READ_TOKEN_TTL_SECONDS,
     };
-    let reach = caller_reach(caller, state).await?;
-    let issued = apps::issue_token(&state.store, &reach, app_id, scope, unix_now())
+    let project_ids = caller_projects(caller, state).await?;
+    let issued = apps::issue_token(&state.store, &project_ids, app_id, scope, unix_now())
         .await
         .map_err(registry_unavailable)?
         .ok_or(NO_APP)?;
@@ -598,159 +560,6 @@ mod tests {
             request = request.header(IAP_ASSERTION_HEADER, assertion);
         }
         request.send().await.unwrap()
-    }
-
-    fn owned_app_row(app_id: &str, email: &str) -> Value {
-        json!({ "appId": app_id, "name": "old", "secret": "o", "isRelay": false,
-                "sub": sub_of(email), "createdAt": 1760000000 })
-    }
-
-    fn add_rows(console: &TestConsole, rows: impl IntoIterator<Item = Value>) {
-        let mut registry = console.registry_file.body();
-        registry.as_array_mut().unwrap().extend(rows);
-        console.registry_file.put(&registry);
-    }
-
-    #[tokio::test]
-    async fn list_owned_apps_returns_only_the_callers_apps_from_before_projects() {
-        // Arrange
-        let console = start_console(development(ONE)).await;
-        add_rows(
-            &console,
-            [owned_app_row("old-1", ONE), owned_app_row("old-2", TWO)],
-        );
-
-        // Act
-        let response = get(&console, "/api/apps").await;
-
-        // Assert
-        assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(
-            response.json::<Value>().await.unwrap(),
-            json!({ "apps": [{ "appId": "old-1", "name": "old", "createdAt": 1760000000,
-                               "rotatedAt": null }] })
-        );
-    }
-
-    #[tokio::test]
-    async fn list_owned_apps_answers_503_when_the_registry_cannot_be_read() {
-        // Arrange
-        let console = start_console(development(ONE)).await;
-        console.registry_file.write("not a registry");
-
-        // Act
-        let response = get(&console, "/api/apps").await;
-
-        // Assert
-        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-    }
-
-    #[tokio::test]
-    async fn create_owned_app_registers_an_app_owned_by_the_caller_and_returns_its_secret_once() {
-        // Arrange
-        let console = start_console(development(ONE)).await;
-
-        // Act
-        let response = send(
-            &console,
-            reqwest::Method::POST,
-            "/api/apps",
-            Some(json!({ "name": "  site 2  " })),
-        )
-        .await;
-
-        // Assert
-        assert_eq!(response.status(), StatusCode::CREATED);
-        let created = response.json::<Value>().await.unwrap();
-        let app_id = created["app"]["appId"].as_str().unwrap().to_owned();
-        let registry = console.registry_file.body();
-        let stored = row(&registry, &app_id).unwrap();
-        assert_eq!(stored["sub"], sub_of(ONE));
-        assert!(stored.get("projectId").is_none());
-        assert_eq!(stored["name"], "site 2");
-        assert_eq!(created["secret"], stored["secret"]);
-        assert!(created["app"].get("secret").is_none());
-    }
-
-    #[tokio::test]
-    async fn create_owned_app_refuses_an_app_beyond_the_limit_per_owner() {
-        // Arrange
-        let console = start_console(development(ONE)).await;
-        add_rows(
-            &console,
-            (0..apps::MAX_APPS_PER_OWNER).map(|index| owned_app_row(&format!("old-{index}"), ONE)),
-        );
-        let before = console.registry_file.body();
-
-        // Act
-        let response = send(
-            &console,
-            reqwest::Method::POST,
-            "/api/apps",
-            Some(json!({ "name": "one more" })),
-        )
-        .await;
-
-        // Assert
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        assert_eq!(
-            response.json::<Value>().await.unwrap()["error"],
-            "too_many_apps"
-        );
-        assert_eq!(console.registry_file.body(), before);
-    }
-
-    #[tokio::test]
-    async fn create_owned_app_rejects_an_invalid_name() {
-        // Arrange
-        let console = start_console(development(ONE)).await;
-
-        // Act
-        let response = send(
-            &console,
-            reqwest::Method::POST,
-            "/api/apps",
-            Some(json!({ "name": "" })),
-        )
-        .await;
-
-        // Assert
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        assert_eq!(
-            response.json::<Value>().await.unwrap()["error"],
-            "invalid_name"
-        );
-    }
-
-    #[tokio::test]
-    async fn per_app_routes_reach_the_callers_apps_from_before_projects_only() {
-        // Arrange
-        let console = start_console(development(ONE)).await;
-        add_rows(
-            &console,
-            [owned_app_row("old-1", ONE), owned_app_row("old-2", TWO)],
-        );
-        let token_request = json!({ "subscribe": "", "ttlSeconds": 60 });
-
-        // Act
-        let own = send(
-            &console,
-            reqwest::Method::POST,
-            "/api/apps/old-1/tokens",
-            Some(token_request.clone()),
-        )
-        .await;
-        let other = send(
-            &console,
-            reqwest::Method::POST,
-            "/api/apps/old-2/tokens",
-            Some(token_request),
-        )
-        .await;
-
-        // Assert
-        assert_eq!(own.status(), StatusCode::OK);
-        assert_eq!(other.status(), StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]
