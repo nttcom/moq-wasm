@@ -2,7 +2,8 @@ use std::sync::Arc;
 
 use anyhow::{Context, bail};
 use object_store::{
-    ObjectStore, ObjectStoreExt, PutMode, PutOptions, PutPayload, UpdateVersion, path::Path,
+    Attribute, Attributes, ObjectStore, ObjectStoreExt, PutMode, PutOptions, PutPayload,
+    UpdateVersion, path::Path,
 };
 
 use crate::{
@@ -56,7 +57,14 @@ impl ObjectStorage {
             .put_opts(
                 &self.path,
                 payload,
-                PutOptions::from(PutMode::Update(version)),
+                PutOptions {
+                    mode: PutMode::Update(version),
+                    attributes: Attributes::from_iter([(
+                        Attribute::ContentType,
+                        "application/json",
+                    )]),
+                    ..PutOptions::default()
+                },
             )
             .await
         {
