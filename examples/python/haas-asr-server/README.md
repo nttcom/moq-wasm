@@ -6,6 +6,7 @@ NVIDIA NeMo 依存のため [haas-asr](https://github.com/third-intelligence/Haa
 - 推論は 1 件ずつ直列実行（リクエストの `model`・`language` は無視）。
 - フォームの `mode` で出力スタイルを選べます。`verbatim`（既定、フィラーや言い直しも書く）か `intended`（話者が言おうとした文）です。
 - `/v1/stream?mode=` は 1 発話を話しながら書き起こす WebSocket です（Haas の `StreamSession`、遅延約 0.8 秒）。16 kHz mono 16-bit little-endian PCM をバイナリで送り、発話の終わりに `{"type": "end"}` を送ります。サーバは文字が増えるたびに `{"type": "text", "text": これまでの全文}` を、最後に `{"type": "done", "text": 確定した全文}` を返して閉じます。
+- 同時に開ける stream は `--max-streams`（既定 2）までで、それを超えると 503 を返します。L4 1 基で実時間に追いつけるのは約 2 人分です（45 秒の発話を 3 人同時に流すと 14 秒、5 人で 53 秒遅れました）。
 - Linux + NVIDIA GPU（Triton / CUDA）が必須。
 
 ## ローカル GPU で起動
