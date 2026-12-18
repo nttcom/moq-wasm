@@ -165,7 +165,7 @@ export class DredDecoder {
     return this.checked('opus_packet_get_nb_samples', this.opus.dred_packet_samples(this.packet, this.write(packet)))
   }
 
-  decode(packet: Uint8Array): Float32Array {
+  decode(packet: Uint8Array): Float32Array<ArrayBuffer> {
     const length = this.write(packet)
     return this.samples(
       'opus_decode_float',
@@ -190,7 +190,7 @@ export class DredDecoder {
   }
 
   /// Packet loss concealment for a frame of `frameSize` samples per channel.
-  conceal(frameSize: number): Float32Array {
+  conceal(frameSize: number): Float32Array<ArrayBuffer> {
     return this.samples('opus_decode_float', this.opus.dred_decoder_conceal(this.decoder, this.pcm, frameSize))
   }
 
@@ -203,7 +203,7 @@ export class DredDecoder {
 
   /// Decodes the frame of `frameSize` samples per channel that starts
   /// `offset` samples before the packet `parse` read last, from its DRED.
-  recover(offset: number, frameSize: number): Float32Array {
+  recover(offset: number, frameSize: number): Float32Array<ArrayBuffer> {
     return this.samples(
       'opus_decoder_dred_decode_float',
       this.opus.dred_decoder_recover(this.decoder, offset, this.pcm, frameSize)
@@ -224,7 +224,7 @@ export class DredDecoder {
     return packet.length
   }
 
-  private samples(call: string, frameSize: number): Float32Array {
+  private samples(call: string, frameSize: number): Float32Array<ArrayBuffer> {
     const length = this.checked(call, frameSize) * this.channels
     return new Float32Array(this.opus.memory.buffer, this.pcm, length).slice()
   }
