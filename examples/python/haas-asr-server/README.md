@@ -4,6 +4,7 @@
 NVIDIA NeMo 依存のため [haas-asr](https://github.com/third-intelligence/Haas-ASR) でモデルを読み込み、vLLM 互換の `/health` と `/v1/audio/transcriptions` を提供します。
 
 - 推論は 1 件ずつ直列実行（リクエストの `model`・`language` は無視）。
+- フォームの `mode` で出力スタイルを選べます。`verbatim`（既定、フィラーや言い直しも書く）か `intended`（話者が言おうとした文）です。
 - Linux + NVIDIA GPU（Triton / CUDA）が必須。
 
 ## ローカル GPU で起動
