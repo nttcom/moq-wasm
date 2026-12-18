@@ -110,7 +110,7 @@ Process-wide (first `init` wins):
 | `watch_broadcasts(session, prefix, handler, *, filter=, empty_timeout=)` | Spawns a task per accepted broadcast under `prefix`, cancels on withdraw, restarts after teardown finishes on re-announce, logs handler exceptions, awaits all handler teardowns on exit. Skips broadcasts published by the same session. |
 | `RemoteBroadcast` | `catalogs()` (joining FETCH, skips unparseable and older groups persisted per instance); `follow(name)` (2 s default `delivery_timeout`, 1 s retry, `on_subscribed` errors abort and unsubscribe); `subscriptions(name)` (yields per-subscription owned iterators; `from_group_start=True` uses `subscribe_current_group`); `event_timeline(name)` (joining FETCH, no default timeout, deduplicates on retry). |
 | `Following` (iterator type) | State-machine async iterator running in caller's task (no per-read task). Survives `asyncio.wait_for` timeouts without killing the iteration; rejects concurrent reads (`RuntimeError`); `aclose()` cancels active reader / waits for in-flight `SUBSCRIBE` + `UNSUBSCRIBE` (or schedules close if called from `on_subscribed`); GC finalizer unsubscribes unclosed iterators. |
-| `Catalog` | Typed msf-02 catalog (`tracks: list[CatalogTrack]`, root `fields`, `select(...)` with codec prefix matching, `init_data(track)` resolving Base64 `inline` `initRef`). |
+| `Catalog` | Typed msf-02 catalog (`tracks: list[CatalogTrack]`, root `fields`); `select(...)` (codec prefix matching) and `init_data(track)` (`inline` `initRef` lookup, then Base64 decode) call `_native` (`broadcast::selection::select_track`, `msf::Catalog::init_data`). |
 
 ### Pipecat: `moq_wasm.pipecat`
 
