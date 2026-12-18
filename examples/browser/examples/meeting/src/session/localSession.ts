@@ -1,11 +1,10 @@
-import { MoqSession, type MoqSubscription, type ReceivedObject, type TrackWriter } from 'moq-wasm'
+import { MoqSession, type MoqSubscription, type ReceivedObject } from 'moq-wasm'
 import {
   type BroadcastWatch,
   type RemoteBroadcast,
   type TranscriptRecord,
   type TranscriptSubscription,
-  decodeChatPayload,
-  encodeChatPayload,
+  parseEventTimelineObject,
   subscribeTranscript,
   watchBroadcasts
 } from 'moq-wasm/media'
@@ -24,7 +23,6 @@ import {
   buildTranscriberNamespace,
   parseTrackNamespace
 } from './trackNamespace'
-import { SharedPublish } from './sharedPublish'
 
 interface LocalSessionOptions {
   roomName: string
@@ -60,7 +58,6 @@ export class LocalSession {
   private session: MoqSession | null = null
   private roomWatch: Promise<BroadcastWatch> | null = null
   private roomWatchHandlers: RoomWatchHandlers | null = null
-  private readonly chatTrack = new SharedPublish<TrackWriter>()
   private state: LocalSessionState = LocalSessionState.Idle
   private chatMessageHandler: ((message: ChatMessage) => void) | null = null
   /// Keyed by the id that `subscribeChat` and the transcriber subscriptions return.
@@ -109,11 +106,6 @@ export class LocalSession {
           this.state = LocalSessionState.Disconnected
         }
       })
-      // Published at join so a recorder can subscribe to the chat before the first message.
-      // A failure only affects chat: sendChatMessage publishes again.
-      this.chatTrack
-        .writer(() => session.publishTrack(this.trackNamespace, CHAT_TRACK_NAME))
-        .catch((error: unknown) => console.warn('[meeting] chat track publish failed', error))
       await this.publisher.start(session)
       this.state = LocalSessionState.Ready
     } catch (error) {
@@ -141,7 +133,6 @@ export class LocalSession {
       this.roomWatch = null
       this.roomWatchHandlers = null
       this.chatMessageHandler = null
-      this.chatTrack.reset()
       const session = this.session
       this.session = null
       session?.close()
@@ -218,12 +209,12 @@ export class LocalSession {
     return this.state === LocalSessionState.Ready ? this.roomWatchHandlers : null
   }
 
-  /// A member's chat from its next group on. `onEnded` is called when the
+  /// A member's chat from the next message on. `onEnded` is called when the
   /// publisher ends it with PUBLISH_DONE.
   async subscribeChat(trackNamespace: string[], onEnded: (subscribeId: bigint) => void): Promise<bigint> {
     const session = this.connected('subscribe chat')
     const sender = parseTrackNamespace(trackNamespace)?.userName ?? CHAT_TRACK_NAME
-    const handle = await session.subscribe(trackNamespace, CHAT_TRACK_NAME, { filter: 'nextGroupStart' })
+    const handle = await session.subscribe(trackNamespace, CHAT_TRACK_NAME, { filter: 'largestObject' })
     const id = this.track(handle, () => onEnded(id))
     this.read(id, handle, (object) => this.receiveChat(id, sender, trackNamespace, object))
     return id
@@ -238,18 +229,18 @@ export class LocalSession {
       subgroupId: object.subgroupId.toString(),
       objectId: object.objectId.toString()
     })
-    try {
-      const { text, timestamp } = decodeChatPayload(new TextDecoder().decode(object.objectPayload))
+    for (const record of parseEventTimelineObject(object.objectPayload)) {
+      const text = chatText(record.data)
+      if (text === undefined || typeof record.T !== 'number') {
+        continue
+      }
       this.chatMessageHandler?.({
         sender,
         trackNamespace: [...trackNamespace],
-        groupId: object.groupId,
         text,
-        timestamp,
+        timestamp: record.T,
         isLocal: false
       })
-    } catch (error) {
-      console.error('Failed to decode a chat message:', error)
     }
   }
 
@@ -339,8 +330,13 @@ export class LocalSession {
     if (!message.trim()) {
       return
     }
-    const session = this.connected('send chat message')
-    const writer = await this.chatTrack.writer(() => session.publishTrack(this.trackNamespace, CHAT_TRACK_NAME))
-    await writer.writeGroup(new TextEncoder().encode(encodeChatPayload(message)))
+    this.connected('send chat message')
+    await this.publisher.sendChat(message)
   }
+}
+
+function chatText(data: unknown): string | undefined {
+  return typeof data === 'object' && data !== null && 'text' in data && typeof data.text === 'string'
+    ? data.text
+    : undefined
 }

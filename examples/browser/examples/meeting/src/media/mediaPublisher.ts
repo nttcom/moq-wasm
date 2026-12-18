@@ -60,7 +60,17 @@ export class MediaPublisher {
       offerChat: true,
       onError: (error) => this.handlers.onPublishError?.(getErrorMessage(error))
     })
+    // Opens the chat track at join so a recorder can subscribe to it before the first message.
+    this.broadcast.eventTimeline('chat')
     await this.cameraSource()
+  }
+
+  async sendChat(text: string): Promise<void> {
+    const broadcast = this.broadcast
+    if (!broadcast) {
+      throw new Error('the media publisher has not started')
+    }
+    await broadcast.eventTimeline('chat').send(text)
   }
 
   setHandlers(handlers: MediaPublisherHandlers): void {
