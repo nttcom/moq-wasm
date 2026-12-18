@@ -1730,3 +1730,118 @@ async def test_removing_the_video_ends_it_and_its_renditions_and_drops_them_from
         await catalogs.aclose()
     for session in (subscriber, publisher):
         await session.close()
+
+
+async def test_end_audio_group_before_publishing_is_dropped_and_after_publishing_reaches_the_native_source():
+    # Arrange
+    relay = FakeRelay()
+    session = await open_session(relay)
+    async with create_broadcast(session, BOT) as bot:
+        media = bot.add_media_source(label="bot")
+        media.configure_audio("opus", 48000, 1)
+
+        # Act
+        early = media.end_audio_group()
+        await bot.published()
+        published = media.end_audio_group()
+
+        # Assert
+        source = relay.sessions[0].media_broadcasts[0].sources[0]
+        assert early is False
+        assert published is True
+        assert source.calls == [("configure_audio", "opus", 48000, 1), ("end_audio_group",)]
+    await session.close()
+
+
+async def test_end_audio_group_is_a_no_op_for_a_video_only_source_and_requires_configured_audio():
+    # Arrange
+    media = MediaSource("video", None, label="bot")
+
+    # Act / Assert: a video-only source has nothing to end
+    assert media.end_audio_group() is False
+    audio = MediaSource("video", "audio", label="bot")
+    with pytest.raises(RuntimeError, match="configure_audio"):
+        audio.end_audio_group()
+
+
+async def test_end_audio_group_closes_the_current_group_with_end_of_group_and_the_next_audio_starts_a_new_one(
+    relay_url,
+):
+    # Arrange
+    namespace = ["anon", f"room-{uuid.uuid4().hex[:8]}", "bot"]
+    publisher = await moq_wasm.connect(relay_url, verify_certificate=False)
+    subscriber = await moq_wasm.connect(relay_url, verify_certificate=False)
+    remote = RemoteBroadcast(subscriber, namespace)
+
+    async with create_broadcast(publisher, namespace) as bot:
+        media = bot.add_media_source(label="bot")
+        media.configure_audio("opus", 48000, 1)
+        await bot.published()
+        catalogs = remote.catalogs()
+        catalog = await within(anext(catalogs))
+        objects = (await within(subscriber.subscribe(namespace, catalog.select(role="audio").name))).with_end_of_group()
+        await within(wanted(media, "audio"))
+
+        media.push_audio(b"a0", 0)
+        media.push_audio(b"a1", 20_000)
+        first = [await within(anext(objects)) for _ in range(2)]
+
+        # Act: speech ends, then the next utterance begins
+        assert media.end_audio_group() is True
+        end_of_group = await within(anext(objects))
+        media.push_audio(b"a2", 40_000)
+        next_object = await within(anext(objects))
+
+        # Assert: the open group ends with End of Group, and the next audio starts a new group
+        assert [(obj.group_id, obj.object_id, obj.status, obj.payload) for obj in first] == [
+            (first[0].group_id, 0, None, b"a0"),
+            (first[0].group_id, 1, None, b"a1"),
+        ]
+        assert (end_of_group.group_id, end_of_group.object_id, end_of_group.status, end_of_group.payload) == (
+            first[0].group_id,
+            2,
+            3,
+            b"",
+        )
+        assert next_object.group_id > first[0].group_id
+        assert (next_object.object_id, next_object.status, next_object.payload) == (0, None, b"a2")
+        await catalogs.aclose()
+    for session in (subscriber, publisher):
+        await session.close()
+
+
+async def test_continuous_audio_still_starts_a_new_group_every_second_without_ending_it(relay_url):
+    # Arrange
+    namespace = ["anon", f"room-{uuid.uuid4().hex[:8]}", "bot"]
+    publisher = await moq_wasm.connect(relay_url, verify_certificate=False)
+    subscriber = await moq_wasm.connect(relay_url, verify_certificate=False)
+    remote = RemoteBroadcast(subscriber, namespace)
+
+    async with create_broadcast(publisher, namespace) as bot:
+        media = bot.add_media_source(label="bot")
+        media.configure_audio("opus", 48000, 1)
+        await bot.published()
+        catalogs = remote.catalogs()
+        catalog = await within(anext(catalogs))
+        objects = (await within(subscriber.subscribe(namespace, catalog.select(role="audio").name))).with_end_of_group()
+        await within(wanted(media, "audio"))
+
+        # Act: continuous audio past one second, with no end_audio_group()
+        for index, timestamp in enumerate([0, 500_000, 1_000_000, 1_500_000]):
+            media.push_audio(f"a{index}".encode(), timestamp)
+
+        # Assert: the first groups are cut by the 1 s rule and ended when the next starts
+        received = [await within(anext(objects)) for _ in range(5)]
+        ordered = sorted(received, key=lambda obj: (obj.group_id, obj.object_id))
+        assert [(obj.group_id, obj.object_id, obj.status) for obj in ordered] == [
+            (ordered[0].group_id, 0, None),
+            (ordered[0].group_id, 1, None),
+            (ordered[0].group_id, 2, 3),
+            (ordered[3].group_id, 0, None),
+            (ordered[3].group_id, 1, None),
+        ]
+        assert ordered[3].group_id > ordered[0].group_id
+        assert [obj.payload for obj in ordered if obj.status is None] == [b"a0", b"a1", b"a2", b"a3"]
+        await catalogs.aclose()
+    for session in (subscriber, publisher):
+        await session.close()

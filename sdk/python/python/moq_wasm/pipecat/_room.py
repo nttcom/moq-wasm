@@ -236,9 +236,10 @@ class Room:
         opened.opus_holds_interruptible = None
         for packet, level in finished.finish_with_level():
             self._push_audio(opened, packet, level)
+        self._end_audio_group(opened)
 
     def _push_audio(self, opened: "_OpenedRoom", packet: bytes, level: AudioLevel) -> bool:
-        return self._push_media(
+        taken = self._push_media(
             opened,
             lambda media: media.push_audio(
                 packet,
@@ -247,13 +248,28 @@ class Room:
                 voice_activity=level.voice_activity,
             ),
         )
+        if taken:
+            opened.audio_group_open = True
+        return taken
+
+    def _end_audio_group(self, opened: "_OpenedRoom") -> None:
+        if not opened.audio_group_open:
+            return
+        try:
+            if opened.media is not None and opened.takes_media():
+                self._push_media(opened, lambda media: media.end_audio_group())
+        finally:
+            opened.audio_group_open = False
 
     def interrupt_audio(self) -> None:
         self._audio_generation += 1
         opened = self._opened
-        if opened is not None and opened.opus is not None and opened.opus_holds_interruptible:
+        if opened is None:
+            return
+        if opened.opus is not None and opened.opus_holds_interruptible:
             opened.opus = self._new_opus_encoder()
             opened.opus_holds_interruptible = None
+        self._end_audio_group(opened)
 
     def speech_end_micros(self, pending_micros: float) -> int | None:
         opened = self._opened
@@ -383,6 +399,7 @@ class _OpenedRoom:
         self.media: MediaSource | None = None
         self.opus: OpusEncoder | None = None
         self.opus_holds_interruptible: bool | None = None
+        self.audio_group_open = False
         self.video: VideoEncoder | None = None
         self.media_failed = False
         self.tasks: list[asyncio.Task] = []

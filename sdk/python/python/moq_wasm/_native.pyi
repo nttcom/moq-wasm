@@ -339,6 +339,11 @@ class MediaSource:
 
         Returns `False` if dropped on backpressure; raises `RuntimeError` after publishing stops or broadcast close.
         """
+    def end_audio_group(self) -> bool:
+        """End the open audio-only group with an End of Group status object after the audio pushed before it; the next audio starts a new group.
+
+        Does nothing while the source follows video groups, has no audio track, or has no open audio group. Returns whether the end was queued, as `push_audio` does. Raises `RuntimeError` after publishing stops or broadcast close.
+        """
     def remove_track(self, kind: str) -> asyncio.Future[None]:
         """End `"video"` (plus its renditions) or `"audio"` with `PUBLISH_DONE` and update the catalog.
 

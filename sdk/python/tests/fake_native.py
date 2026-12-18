@@ -202,6 +202,12 @@ class FakeMediaSource:
         self.audio_levels.append((level, voice_activity))
         return True
 
+    def end_audio_group(self) -> bool:
+        if self.failure is not None:
+            raise self.failure
+        self.calls.append(("end_audio_group",))
+        return True
+
     def keyframe_request(self) -> asyncio.Future:
         return native_future(self._keyframe_request())
 

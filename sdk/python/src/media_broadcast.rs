@@ -186,6 +186,10 @@ impl MediaSource {
         self.with(|source| queued(source.push_audio(Bytes::from(data), timestamp_micros, level)))
     }
 
+    fn end_audio_group(&self) -> PyResult<bool> {
+        self.with(|source| source.end_audio_group().map_err(py_error))
+    }
+
     fn keyframe_request<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let requests = self.keyframe_requests.clone();
         self.scope.future_into_py(py, async move {

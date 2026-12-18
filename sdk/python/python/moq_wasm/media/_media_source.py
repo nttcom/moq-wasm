@@ -150,6 +150,19 @@ class MediaSource:
             push=True,
         )
 
+    def end_audio_group(self) -> bool:
+        """End the open audio-only group with an End of Group status object after the audio
+        pushed before it; the next audio starts a new group. Does nothing while the source
+        follows video groups, has no audio track, or has no open audio group. Returns whether
+        the end was queued, as `push_audio` does. Raises RuntimeError before `configure_audio`
+        and once publishing the source failed."""
+        if self._audio is None:
+            self._raise_if_failed()
+            return False
+        if self._audio_config is None:
+            raise RuntimeError("call configure_audio first")
+        return self._publish(lambda source: source.end_audio_group(), push=True)
+
     def _publish(self, call: Callable[[_native.MediaSource], bool | None], *, push: bool = False) -> bool:
         self._raise_if_failed()
         if (source := self._source) is None or (push and not self._announced.is_set()):
