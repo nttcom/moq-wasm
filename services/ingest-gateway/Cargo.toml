@@ -26,8 +26,8 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 sha1 = "0.11.0"
 socket2 = "0.6"
-srt-protocol = "0.4.4"
-srt-tokio = "0.4.4"
+srt-protocol = "0.5.1"
+srt-tokio = "0.5.1"
 telemetry-otlp = { path = "../../crates/telemetry-otlp" }
 thiserror = { workspace = true }
 time = { version = "0.3.47", features = ["formatting", "macros"] }
