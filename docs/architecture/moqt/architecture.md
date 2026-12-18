@@ -155,6 +155,7 @@ Language-independent client entry point (`modules/client/`, API mapping in [`sdk
 | `track_follower.rs` | `TrackFollower` (`follow_track`): follows sequential publishers of one track, emitting `FollowEvent::PublisherLeft` |
 | `track_watch.rs` | `TrackWatch` (`watch_tracks`): single `SUBSCRIBE_NAMESPACE` streaming ordered namespaces + `PublishRequest`s (`accept_current_group`) |
 | `request_error.rs` | `RequestError` (`RequestKind`, `RequestFailure`, wire code, REDIRECT target), `FetchError` |
+| `connect_error.rs` | `ConnectError` of `Session::connect`: `Unauthorized` when the server closed at CLIENT_SETUP with `UNAUTHORIZED` or `EXPIRED_AUTH_TOKEN` (the same classification as a reconnect's token retry), `Other` otherwise |
 
 **Event dispatch order**: custom `EventHandler`s (in `add_handler` order, e.g., one per `broadcast::Broadcast`) → `OriginalPublisher` (also notifies `TrackWriter::next_subscriber`) → `NamespaceWatchers` → `Routes::answer` (acks `SUBSCRIBE_NAMESPACE`, rejects unknown `SUBSCRIBE` with `TRACK_DOES_NOT_EXIST` and `PUBLISH` with `UNINTERESTED` under `moqt.client.*` root spans joining peer trace).
 
@@ -192,7 +193,7 @@ Each outbound request runs in an `INFO` span (`moqt.subscriber.{subscribe,subscr
 
 **Streams & datagrams (`stream/`)**
 - **`StreamDataSender`**: Compile-time typestate (`Uninitialized` → `start()` → `HeaderSent`), rejects non-increasing Object IDs, supports streaming partial payloads (`begin_object` / `send_payload`).
-- **`StreamDataReceiver`**: `receive()` returns resolved `Subgroup::{Header, Object}`; `into_parts()` streams `SubgroupPart::{ObjectStart, Payload}` (zero-copy pieces hashed incrementally by ledger; whole objects copied for safe caching).
+- **`StreamDataReceiver`**: `receive()` returns resolved `Subgroup::{Header, Object}` and is cancel-safe (the pending object and its partial payload stay on the receiver; any error is sticky); `into_parts()` streams `SubgroupPart::{ObjectStart, Payload}` (zero-copy pieces hashed incrementally by ledger; whole objects copied for safe caching).
 - **`DatagramSender` / `TrackData::Datagram`**: Oversized datagrams drop silently returning `DatagramDelivery::TooLarge` (§10.3 / §11.3). `Publisher::mixes_forwarding_preferences()` reflects draft-14 (one preference per track) vs. draft-18 (mixed allowed).
 - **`FetchDataSender` / `FetchDataReceiver`**: Yields `Fetch::{Object, UnknownRange { last }, End}` (draft-18 §11.4.4.2; `report_unknown_range` marks or resets with `UNKNOWN_OBJECT_STATUS` / `INTERNAL_ERROR`; `FetchHandler::marks_unknown_ranges()`).
 - **`stream_priority.rs`**: Packs §7.2 scheduling (subscriber priority, publisher priority, group position ≤ 4095, subgroup ID ≤ 7) into negative `i32` so control streams (priority `0`) always outrank data.

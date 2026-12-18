@@ -11,10 +11,12 @@ Meeting（`examples/browser/examples/meeting`）の全参加者の音声を書�
 | `cohere-transcribe-2.0-nano` | [Cohere Transcribe 2.0 Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) | bot 内 CPU |
 | `qwen3-asr` | Qwen3-ASR-1.7B | GPU Cloud Run（[asr-on-cloud-run.md](../asr-on-cloud-run.md)） |
 | `granite-speech-5-2b` | Granite Speech 5.0 2b | GPU Cloud Run（同上） |
-| `haas-ja` | Haas-ja-v1.0 | GPU Cloud Run（[haas-asr-server](../haas-asr-server/README.md)） |
+| `haas-ja` | Haas-ja-v1.5 | GPU Cloud Run（[haas-asr-server](../haas-asr-server/README.md)） |
 | `cohere-transcribe-2` | Cohere Transcribe 2 | GPU Cloud Run（[cohere-asr-server](../cohere-asr-server/README.md)） |
 
-Meeting の選択肢は `haas-ja`、`cohere-transcribe-2`、`cohere-transcribe-2.0-nano` です。ほかの認識器を使う場合は、bot に設定した `asr` を bot-dispatcher の `options` で指定します。
+`haas-ja` では起動オプション `style` で出力スタイルを選べます。`verbatim`（既定、フィラーや言い直しも書く）か `intended`（話者が言おうとした文）で、ほかの `asr` に `style` を付けると起動に失敗します。
+
+Meeting の選択肢は `haas-ja`（`verbatim` と `intended`）、`cohere-transcribe-2`、`cohere-transcribe-2.0-nano` です。ほかの認識器を使う場合は、bot に設定した `asr` を bot-dispatcher の `options` で指定します。
 
 ```mermaid
 sequenceDiagram
@@ -23,7 +25,7 @@ sequenceDiagram
     participant S as bot-dispatcher
     participant B as bot
     participant R as Relay
-    P->>T: POST /bots/transcriber {namespace_prefix, options: {asr}}
+    P->>T: POST /bots/transcriber {namespace_prefix, options: {asr, style?}}
     T->>S: POST /bots/transcriber (launch token)
     S->>B: 起動 (bot id)
     B->>S: POST /bots/transcriber/{id}/token

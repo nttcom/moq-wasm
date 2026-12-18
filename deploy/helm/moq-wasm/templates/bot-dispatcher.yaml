@@ -18,16 +18,7 @@
 {{- end }}
 {{- $_ := set $types $type $entry }}
 {{- end }}
-apiVersion: v1
-kind: ServiceAccount
-metadata:
-  name: {{ $name }}
-  labels:
-    {{- include "moq-wasm.labels" . | nindent 4 }}
-  {{- with .Values.botDispatcher.serviceAccount.annotations }}
-  annotations:
-    {{- toYaml . | nindent 4 }}
-  {{- end }}
+{{ include "moq-wasm.serviceAccount" (dict "root" . "name" "bot-dispatcher" "annotations" .Values.botDispatcher.serviceAccount.annotations) }}
 ---
 # A bot is a Job; its key is a Secret the Job owns. A Job whose Secret
 # cannot be created is deleted.
@@ -49,16 +40,7 @@ rules:
 {{- range $type, $bot := .Values.bots.types }}
 ---
 # One account per bot type, so that each type is granted only what it calls.
-apiVersion: v1
-kind: ServiceAccount
-metadata:
-  name: {{ $.Release.Name }}-bot-{{ $type }}
-  labels:
-    {{- include "moq-wasm.labels" $ | nindent 4 }}
-  {{- with ($bot.serviceAccount | default dict).annotations }}
-  annotations:
-    {{- toYaml . | nindent 4 }}
-  {{- end }}
+{{ include "moq-wasm.serviceAccount" (dict "root" $ "name" (printf "bot-%s" $type) "annotations" ($bot.serviceAccount | default dict).annotations) }}
 automountServiceAccountToken: false
 {{- end }}
 ---

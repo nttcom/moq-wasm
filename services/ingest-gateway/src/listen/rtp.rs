@@ -17,13 +17,17 @@ use tokio::{
     net::UdpSocket,
     sync::mpsc,
     task::JoinSet,
-    time::{Instant, sleep_until},
+    time::{Instant, sleep_until, timeout_at},
 };
 
-use crate::listen::{
-    ingest_publisher::IngestOptions,
-    namespace::split_namespace,
-    rtp::receive_task::{Arrived, DatagramKind, SocketKind, receive_datagrams},
+use crate::{
+    listen::{
+        REFUSAL_HOLD,
+        ingest_publisher::IngestOptions,
+        namespace::split_namespace,
+        rtp::receive_task::{Arrived, DatagramKind, SocketKind, receive_datagrams},
+    },
+    relay_target::{PublishError, SessionToken},
 };
 
 /// A keyframe arrives as a burst of several hundred kilobytes within a few
@@ -34,6 +38,24 @@ const UDP_RECEIVE_BUFFER: usize = 4 * 1024 * 1024;
 /// BYE.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(5);
 const CHANNEL_CAPACITY: usize = 1_024;
+const RETRY_DELAYS: RetryDelays = RetryDelays {
+    refusal: REFUSAL_HOLD,
+    failure_min: Duration::from_millis(250),
+    failure_max: REFUSAL_HOLD,
+};
+
+/// How long the listener drops datagrams before its next relay session
+/// attempt.
+#[derive(Clone, Copy)]
+struct RetryDelays {
+    /// After the relay refuses the stream's token or namespace.
+    refusal: Duration,
+    /// After the first relay session that fails to open or fails within
+    /// `failure_max` of opening; each further one doubles the delay up to
+    /// `failure_max`. A session that ends cleanly or runs longer resets it.
+    failure_min: Duration,
+    failure_max: Duration,
+}
 
 pub async fn run_rtp_listener(
     sdp_path: PathBuf,
@@ -46,17 +68,35 @@ pub async fn run_rtp_listener(
     let description = SessionDescription::parse(&text)
         .with_context(|| format!("parse SDP {}", sdp_path.display()))?;
     rtp::Demuxer::new(&description)?;
-    let (packet_sender, mut packet_receiver) = mpsc::channel(CHANNEL_CAPACITY);
+    let (packet_sender, packet_receiver) = mpsc::channel(CHANNEL_CAPACITY);
     let mut receive_tasks = JoinSet::new();
     spawn_listeners(&description, &packet_sender, &mut receive_tasks).await?;
     drop(packet_sender);
+    serve(
+        &description,
+        packet_receiver,
+        namespace,
+        &options,
+        RETRY_DELAYS,
+    )
+    .await
+}
+
+async fn serve(
+    description: &SessionDescription,
+    mut packet_receiver: mpsc::Receiver<Arrived>,
+    namespace: Vec<String>,
+    options: &IngestOptions,
+    retry_delays: RetryDelays,
+) -> Result<()> {
     let label = namespace.join("/");
     let mut carried = None;
+    let mut failure_delay = retry_delays.failure_min;
     loop {
         let (demuxer, first) = match carried.take() {
             Some(carried) => carried,
             None => {
-                let mut demuxer = rtp::Demuxer::new(&description)?;
+                let mut demuxer = rtp::Demuxer::new(description)?;
                 let Some(first) = next_rtp(&mut demuxer, &mut packet_receiver).await else {
                     break;
                 };
@@ -64,20 +104,84 @@ pub async fn run_rtp_listener(
             }
         };
         tracing::info!(track_namespace = %label, "RTP stream started");
-        match publish(
-            demuxer,
-            first,
-            &mut packet_receiver,
-            &options,
-            namespace.clone(),
-        )
-        .await
-        {
-            Ok(restarted_sender) => carried = restarted_sender,
-            Err(err) => tracing::warn!(track_namespace = %label, error = ?err, "RTP stream failed"),
+        let publisher = options
+            .publisher(
+                format!("rtp {label}"),
+                namespace.clone(),
+                SessionToken::Default,
+            )
+            .await;
+        let retry_delay = match publisher {
+            Ok(mut publisher) => {
+                let opened_at = Instant::now();
+                match pump(
+                    demuxer,
+                    first,
+                    &mut packet_receiver,
+                    IDLE_TIMEOUT,
+                    &label,
+                    |event, arrived_at| publisher.push_arrived(event, arrived_at),
+                )
+                .await
+                {
+                    Ok(restarted_sender) => {
+                        carried = restarted_sender;
+                        failure_delay = retry_delays.failure_min;
+                        continue;
+                    }
+                    Err(err) if opened_at.elapsed() >= retry_delays.failure_max => {
+                        tracing::warn!(track_namespace = %label, error = ?err, "RTP stream failed");
+                        failure_delay = retry_delays.failure_min;
+                        continue;
+                    }
+                    Err(err) => {
+                        let retry_delay = failure_delay;
+                        failure_delay = (failure_delay * 2).min(retry_delays.failure_max);
+                        tracing::warn!(
+                            track_namespace = %label,
+                            error = ?err,
+                            retry_delay_ms = retry_delay.as_millis() as u64,
+                            "RTP stream failed soon after its relay session opened; dropping its packets until the retry"
+                        );
+                        retry_delay
+                    }
+                }
+            }
+            Err(PublishError::Refused(err)) => {
+                tracing::warn!(
+                    track_namespace = %label,
+                    error = ?err,
+                    retry_delay_ms = retry_delays.refusal.as_millis() as u64,
+                    "RTP stream refused by the relay; dropping its packets until the retry"
+                );
+                retry_delays.refusal
+            }
+            Err(PublishError::Failed(err)) => {
+                let retry_delay = failure_delay;
+                failure_delay = (failure_delay * 2).min(retry_delays.failure_max);
+                tracing::warn!(
+                    track_namespace = %label,
+                    error = ?err,
+                    retry_delay_ms = retry_delay.as_millis() as u64,
+                    "RTP relay session failed to open; dropping its packets until the retry"
+                );
+                retry_delay
+            }
+        };
+        if !drop_until(Instant::now() + retry_delay, &mut packet_receiver).await {
+            break;
         }
     }
     Ok(())
+}
+
+/// Returns `false` when every listener stopped before `deadline`.
+async fn drop_until(deadline: Instant, packet_receiver: &mut mpsc::Receiver<Arrived>) -> bool {
+    timeout_at(deadline, async {
+        while packet_receiver.recv().await.is_some() {}
+    })
+    .await
+    .is_err()
 }
 
 pub fn parse_namespace(text: &str) -> Result<Vec<String>> {
@@ -162,28 +266,6 @@ async fn next_rtp(
             }
         }
     }
-}
-
-async fn publish(
-    demuxer: rtp::Demuxer,
-    first: Arrived,
-    packet_receiver: &mut mpsc::Receiver<Arrived>,
-    options: &IngestOptions,
-    namespace: Vec<String>,
-) -> Result<Option<(rtp::Demuxer, Arrived)>> {
-    let label = namespace.join("/");
-    let mut publisher = options
-        .publisher(format!("rtp {label}"), None, namespace)
-        .await?;
-    pump(
-        demuxer,
-        first,
-        packet_receiver,
-        IDLE_TIMEOUT,
-        &label,
-        |event, arrived_at| publisher.push_arrived(event, arrived_at),
-    )
-    .await
 }
 
 async fn pump(
@@ -302,8 +384,14 @@ mod tests {
         mpegts,
         rtp::{Destination, Muxer, MuxerOptions},
     };
+    use moqt::{RequestErrorCode, TerminationErrorCode};
+    use tokio::time::timeout;
 
     use super::*;
+    use crate::{
+        listen::{test_options, wall_clock},
+        test_support::{CapturedLogs, Refuse, RefusingRelay, TEST_TIMEOUT},
+    };
 
     const FIXTURE_TS: &[u8] = include_bytes!("../../../../crates/mediapack/fixtures/testsrc.ts");
     const BASE_TIME_US: u64 = 1_700_000_000_000_000;
@@ -362,6 +450,62 @@ mod tests {
 
     fn at(base: Timestamp, offset_us: u64) -> Timestamp {
         Timestamp::from_micros(base.micros() + offset_us)
+    }
+
+    /// Video datagrams of the fixture, stamped on arrival.
+    fn video_datagrams(packets: &[rtp::StreamPacket]) -> impl Iterator<Item = Arrived> + '_ {
+        packets
+            .iter()
+            .filter(|packet| packet.kind == rtp::MediaKind::Video)
+            .map(|packet| Arrived {
+                at: wall_clock(),
+                datagram: packet.data.clone(),
+                kind: DatagramKind::Rtp,
+            })
+    }
+
+    /// Serves the datagrams sent to the returned sender through the relay.
+    fn serve_through(relay: &RefusingRelay, retry_delays: RetryDelays) -> mpsc::Sender<Arrived> {
+        let (_, description) = muxed_fixture();
+        let (sender, packet_receiver) = mpsc::channel(CHANNEL_CAPACITY);
+        let options = test_options(Some(relay.target()));
+        tokio::spawn(async move {
+            serve(
+                &description,
+                packet_receiver,
+                vec!["anon".to_string(), "rtp".to_string()],
+                &options,
+                retry_delays,
+            )
+            .await
+        });
+        sender
+    }
+
+    /// Sends one datagram and waits until the gateway logs the relay's
+    /// refusal of it as `outcome`.
+    async fn turned_away_once(
+        sender: &mpsc::Sender<Arrived>,
+        datagram: Arrived,
+        relay: &mut RefusingRelay,
+        logs: &CapturedLogs,
+        outcome: &str,
+    ) {
+        let logged_before = logs.text().matches(outcome).count();
+        sender.send(datagram).await.unwrap();
+        let setup = timeout(TEST_TIMEOUT, relay.client_setups.recv()).await;
+        assert!(
+            matches!(setup, Ok(Some(()))),
+            "the stream never reached the relay"
+        );
+        let logged = async {
+            while logs.text().matches(outcome).count() == logged_before {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        timeout(TEST_TIMEOUT, logged)
+            .await
+            .unwrap_or_else(|_| panic!("the gateway never logged {outcome:?}"));
     }
 
     #[tokio::test]
@@ -589,6 +733,187 @@ mod tests {
 
         // Assert
         assert!(result.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_stream_the_relay_refused_reaches_it_again_only_once_the_hold_ends() {
+        for (name, refuse) in [
+            (
+                "rtp-refused-token",
+                Refuse::ClientSetup(TerminationErrorCode::Unauthorized),
+            ),
+            (
+                "rtp-refused-namespace",
+                Refuse::PublishNamespace(RequestErrorCode::Unauthorized),
+            ),
+        ] {
+            // Arrange
+            let (logs, _capture) = CapturedLogs::start();
+            let hold = Duration::from_secs(1);
+            let mut relay = RefusingRelay::spawn(name, refuse);
+            let sender = serve_through(
+                &relay,
+                RetryDelays {
+                    refusal: hold,
+                    failure_min: Duration::ZERO,
+                    failure_max: Duration::ZERO,
+                },
+            );
+            let (packets, _) = muxed_fixture();
+            let mut datagrams = video_datagrams(&packets);
+            turned_away_once(
+                &sender,
+                datagrams.next().unwrap(),
+                &mut relay,
+                &logs,
+                "RTP stream refused by the relay",
+            )
+            .await;
+
+            // Act
+            sender.send(datagrams.next().unwrap()).await.unwrap();
+            let during_the_hold = timeout(hold / 2, relay.client_setups.recv()).await;
+            tokio::time::sleep(hold).await;
+            sender.send(datagrams.next().unwrap()).await.unwrap();
+            let after_the_hold = timeout(TEST_TIMEOUT, relay.client_setups.recv()).await;
+
+            // Assert
+            assert!(
+                during_the_hold.is_err(),
+                "{name}: a datagram during the hold reached the relay"
+            );
+            assert!(
+                matches!(after_the_hold, Ok(Some(()))),
+                "{name}: a datagram after the hold did not reach the relay"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_relay_session_that_fails_to_open_is_retried_after_a_doubling_capped_delay() {
+        for (name, refuse) in [
+            (
+                "rtp-setup-internal-error",
+                Refuse::ClientSetup(TerminationErrorCode::InternalError),
+            ),
+            (
+                "rtp-namespace-internal-error",
+                Refuse::PublishNamespace(RequestErrorCode::InternalError),
+            ),
+            (
+                "rtp-namespace-timeout",
+                Refuse::PublishNamespace(RequestErrorCode::Timeout),
+            ),
+        ] {
+            // Arrange
+            let (logs, _capture) = CapturedLogs::start();
+            let first_delay = Duration::from_millis(400);
+            let mut relay = RefusingRelay::spawn(name, refuse);
+            let sender = serve_through(
+                &relay,
+                RetryDelays {
+                    refusal: REFUSAL_HOLD,
+                    failure_min: first_delay,
+                    failure_max: first_delay * 3 / 2,
+                },
+            );
+            let (packets, _) = muxed_fixture();
+            let mut datagrams = video_datagrams(&packets);
+            let failed = "RTP relay session failed to open";
+            turned_away_once(
+                &sender,
+                datagrams.next().unwrap(),
+                &mut relay,
+                &logs,
+                failed,
+            )
+            .await;
+
+            // Act
+            sender.send(datagrams.next().unwrap()).await.unwrap();
+            let during_the_first_delay = timeout(first_delay / 2, relay.client_setups.recv()).await;
+            tokio::time::sleep(first_delay).await;
+            turned_away_once(
+                &sender,
+                datagrams.next().unwrap(),
+                &mut relay,
+                &logs,
+                failed,
+            )
+            .await;
+            tokio::time::sleep(first_delay * 9 / 8).await;
+            sender.send(datagrams.next().unwrap()).await.unwrap();
+            let during_the_second_delay =
+                timeout(first_delay / 4, relay.client_setups.recv()).await;
+            tokio::time::sleep(first_delay / 2).await;
+            sender.send(datagrams.next().unwrap()).await.unwrap();
+            let after_the_second_delay = timeout(TEST_TIMEOUT, relay.client_setups.recv()).await;
+
+            // Assert
+            assert!(
+                during_the_first_delay.is_err(),
+                "{name}: a datagram during the first delay reached the relay"
+            );
+            assert!(
+                during_the_second_delay.is_err(),
+                "{name}: a datagram during the doubled delay reached the relay"
+            );
+            assert!(
+                matches!(after_the_second_delay, Ok(Some(()))),
+                "{name}: a datagram after the doubled delay did not reach the relay"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_relay_session_that_ends_cleanly_resets_the_retry_delay() {
+        // Arrange: the relay refuses the first session, serves the second, and
+        // refuses the third, which a new SSRC opens as the second ends
+        let (logs, _capture) = CapturedLogs::start();
+        let first_delay = Duration::from_millis(300);
+        let mut relay = RefusingRelay::spawn(
+            "rtp-delay-reset",
+            Refuse::EveryOtherClientSetup(TerminationErrorCode::InternalError),
+        );
+        let sender = serve_through(
+            &relay,
+            RetryDelays {
+                refusal: REFUSAL_HOLD,
+                failure_min: first_delay,
+                failure_max: Duration::from_secs(60),
+            },
+        );
+        let (packets, _) = muxed_fixture();
+        let mut datagrams = video_datagrams(&packets);
+        let failed = "RTP relay session failed to open";
+        turned_away_once(
+            &sender,
+            datagrams.next().unwrap(),
+            &mut relay,
+            &logs,
+            failed,
+        )
+        .await;
+        tokio::time::sleep(first_delay * 4 / 3).await;
+        let served = datagrams.next().unwrap();
+        let mut restarted = datagrams.next().unwrap();
+        let mut data = restarted.datagram.to_vec();
+        let ssrc = rtp_ssrc(&data).wrapping_add(1);
+        data[8..12].copy_from_slice(&ssrc.to_be_bytes());
+        restarted.datagram = Bytes::from(data);
+
+        // Act
+        sender.send(served).await.unwrap();
+        turned_away_once(&sender, restarted, &mut relay, &logs, failed).await;
+
+        // Assert
+        let output = logs.text();
+        let retry_delays: Vec<&str> = output
+            .split("retry_delay_ms=")
+            .skip(1)
+            .filter_map(|rest| rest.split_whitespace().next())
+            .collect();
+        assert_eq!(retry_delays, ["300", "300"], "{output}");
     }
 
     #[test]

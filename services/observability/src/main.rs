@@ -4,7 +4,7 @@ use observability::{
     api_server::{ApiServer, ApiState},
     app_verifier::AppVerifier,
     clickhouse::ClickHouse,
-    client_telemetry::{ClientTelemetry, ClientTelemetryConfig},
+    client_telemetry::ClientTelemetry,
     config::ObservabilityConfig,
     schema,
 };
@@ -26,12 +26,7 @@ async fn main() -> anyhow::Result<()> {
         .vts_verify_url
         .clone()
         .map(|url| Arc::new(AppVerifier::new(url)));
-    let client_telemetry = ClientTelemetry::new(ClientTelemetryConfig {
-        verifier: verifier.clone(),
-        otlp_logs_endpoint: config.otlp_logs_endpoint.clone(),
-        otlp_metrics_endpoint: config.otlp_metrics_endpoint.clone(),
-        otlp_traces_endpoint: config.otlp_traces_endpoint.clone(),
-    });
+    let client_telemetry = ClientTelemetry::new(verifier.clone(), config.otlp.clone());
     let listener = TcpListener::bind(("0.0.0.0", config.http_port)).await?;
     let _api = ApiServer::run(
         listener,
@@ -43,9 +38,9 @@ async fn main() -> anyhow::Result<()> {
     );
     tracing::info!(
         listen_port = config.http_port,
-        otlp_metrics = config.otlp_metrics_endpoint.is_some(),
-        otlp_logs = config.otlp_logs_endpoint.is_some(),
-        otlp_traces = config.otlp_traces_endpoint.is_some(),
+        otlp_metrics = config.otlp.metrics.is_some(),
+        otlp_logs = config.otlp.logs.is_some(),
+        otlp_traces = config.otlp.traces.is_some(),
         token_verification = config.vts_verify_url.is_some(),
         "observability started"
     );

@@ -1,6 +1,15 @@
 import { useState, type FormEvent, type ReactNode } from 'react'
 
-import { api, describeError, formatUnixTime, type AppWithSecret, type ConsoleApp, type IssuedToken } from './api'
+import {
+  api,
+  describeError,
+  formatUnixTime,
+  type AppWithSecret,
+  type ConsoleApp,
+  type IssuedToken,
+  type StreamKey,
+  type StreamKeyWithSecret
+} from './api'
 import { Checkbox, type TokenSummary } from './pages'
 import { displayName } from './Sidebar'
 import { Alert, Button, CopyButton, ErrorText, Modal } from './ui'
@@ -86,15 +95,113 @@ export function SecretModal({ app, secret, rotated, onClose }: SecretModalProps)
         </Button>
       }
     >
-      <div className="flex items-start gap-3 rounded-lg border border-line bg-surface px-4 py-3.5">
-        <code className="flex-1 font-mono text-sm break-all text-strong">{secret}</code>
-        <CopyButton value={secret} />
-      </div>
+      <CopyValue value={secret} />
       <Alert tone="danger" title="この secret は今回だけ表示されます">
         閉じると二度と表示できません。紛失した場合は作り直しが必要で、その時点で発行済みのトークンはすべて使えなくなります。
       </Alert>
       <Checkbox checked={saved} onChange={setSaved} label="secret を安全な場所に保存しました" />
     </Modal>
+  )
+}
+
+function CopyValue({ value }: { value: string }) {
+  return (
+    <div className="flex items-start gap-3 rounded-lg border border-line bg-surface px-4 py-3.5">
+      <code className="flex-1 font-mono text-sm break-all text-strong">{value}</code>
+      <CopyButton value={value} />
+    </div>
+  )
+}
+
+function CopyField({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      <p className="text-xs text-muted">{label}</p>
+      <CopyValue value={value} />
+    </div>
+  )
+}
+
+type StreamKeySecretModalProps = {
+  app: ConsoleApp
+  created: StreamKeyWithSecret
+  ingestHost: string | null
+  onClose: () => void
+}
+
+export function StreamKeySecretModal({ app, created, ingestHost, onClose }: StreamKeySecretModalProps) {
+  const [saved, setSaved] = useState(false)
+  const { streamKey, secret } = created
+  return (
+    <Modal
+      title="ストリームキーを保存してください"
+      subtitle={
+        <>
+          配信先{' '}
+          <span className="font-mono">
+            {app.appId}/{streamKey.namespace}
+          </span>
+        </>
+      }
+      width="max-w-[640px]"
+      footer={
+        <Button onClick={onClose} disabled={!saved}>
+          閉じる
+        </Button>
+      }
+    >
+      {ingestHost ? (
+        <>
+          <p className="text-[13px] font-bold text-strong">OBS（RTMPS）</p>
+          <CopyField label="サーバー" value={`rtmps://${ingestHost}/live`} />
+          <CopyField label="ストリームキー" value={`${streamKey.keyId}.${secret}`} />
+          <p className="text-[13px] font-bold text-strong">SRT（ffmpeg・OBS）</p>
+          <CopyField
+            label="URL"
+            value={`srt://${ingestHost}:9000?streamid=%23!::u=${streamKey.keyId},m=publish&passphrase=${secret}`}
+          />
+        </>
+      ) : (
+        <>
+          <CopyField label="キー ID" value={streamKey.keyId} />
+          <CopyField label="secret" value={secret} />
+        </>
+      )}
+      <Alert tone="danger" title="この secret は今回だけ表示されます">
+        閉じると二度と表示できません。紛失・漏えいした場合は、このキーを削除して作り直してください。
+      </Alert>
+      <Checkbox checked={saved} onChange={setSaved} label="設定を安全な場所に保存しました" />
+    </Modal>
+  )
+}
+
+export function DeleteStreamKeyModal({
+  app,
+  streamKey,
+  onDeleted,
+  onClose
+}: {
+  app: ConsoleApp
+  streamKey: StreamKey
+  onDeleted: () => void
+  onClose: () => void
+}) {
+  return (
+    <ConfirmModal
+      title="ストリームキーを削除しますか？"
+      width="max-w-[460px]"
+      confirmLabel="削除する"
+      onConfirm={async () => {
+        await api.deleteStreamKey(app.appId, streamKey.keyId)
+        onDeleted()
+      }}
+      onClose={onClose}
+    >
+      <p className="text-sm leading-relaxed text-body">
+        <span className="font-mono">{streamKey.name ?? streamKey.keyId}</span>{' '}
+        を使う配信は新しく接続できなくなり、配信中のものも 10 分ほどで止まります。この操作は元に戻せません。
+      </p>
+    </ConfirmModal>
   )
 }
 

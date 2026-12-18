@@ -3,7 +3,7 @@ import type { ReviewClock } from './reviewClock'
 import { ReviewPlayout } from './reviewPlayout'
 import type { ReviewFrame } from './rewind'
 import type { Playhead } from './deliveryObserver'
-import type { LogLevel } from './trackContext'
+import type { PlayerLogLevel } from './trackContext'
 
 const REVIEW_VIDEO_AHEAD_FRAMES = 30
 const REVIEW_HANDOVER_MICROS = 500_000
@@ -11,7 +11,7 @@ const REVIEW_HANDOVER_MICROS = 500_000
 type LocReviewCallbacks = {
   onFrameShown(captureMicros: number, playhead: Playhead | undefined): void
   onSoundPlayed(captureMicros: number): void
-  onLog(level: LogLevel, message: string): void
+  onLog(level: PlayerLogLevel, message: string): void
 }
 
 export class LocReview {

@@ -11,8 +11,9 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use crate::{connect, object_payload};
+use crate::object_payload;
 use anyhow::{Context as _, bail};
+use e2e_client::{connect, payload_object, subgroup_zero};
 use moqt::{
     Session, SessionEvent, Subscription, TrackName, TrackNamespace,
     object::{ContentExists, Subgroup, TrackData},
@@ -101,12 +102,10 @@ async fn send_clock_groups(
         let uninitialized = stream_factory
             .next(moqt::object::StreamPriority::NEUTRAL)
             .await?;
-        let mut stream = uninitialized
-            .start(crate::subgroup_zero(group_id, 128))
-            .await?;
+        let mut stream = uninitialized.start(subgroup_zero(group_id)).await?;
         for object_id in 0..OBJECTS_PER_GROUP {
             let payload = object_payload(group_id, object_id);
-            let object = crate::payload_object(group_id, object_id, 128, payload);
+            let object = payload_object(group_id, object_id, payload);
             stream.send_object(&object).await?;
         }
         stream.close().await?;

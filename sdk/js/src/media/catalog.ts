@@ -1,4 +1,5 @@
 import { sdkLog } from '../core/log'
+import { isObject } from './internal/json'
 
 export const CATALOG_TRACK_NAME = 'catalog'
 
@@ -180,10 +181,6 @@ export function extractCatalogTracks(catalog: unknown, role?: CatalogTrackRole):
 
 export function catalogTrackNamespace(track: MediaCatalogTrack, catalogNamespace: string[]): string[] {
   return track.namespace ? track.namespace.split('/') : catalogNamespace
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null
 }
 
 function asString(value: unknown): string | undefined {

@@ -76,14 +76,12 @@ export function useMeetingMedia(session: LocalSession | null): UseMeetingMediaRe
     DEFAULT_SCREEN_SHARE_ENCODING_SETTINGS
   )
   const [captureSettings, setCaptureSettings] = useState<CaptureSettingsState>({
-    videoEnabled: true,
-    audioEnabled: true,
     width: E2E_CAMERA_SETTINGS?.width ?? DEFAULT_VIDEO_ENCODING_SETTINGS.width,
     height: E2E_CAMERA_SETTINGS?.height ?? DEFAULT_VIDEO_ENCODING_SETTINGS.height,
     frameRate: E2E_CAMERA_SETTINGS?.framerate ?? 30,
     echoCancellation: true,
     noiseSuppression: true,
-    rnnoise: false,
+    rnnoise: true,
     autoGainControl: true
   })
   const [notice, setNotice] = useState<string | null>(null)
@@ -336,29 +334,14 @@ export function useMeetingMedia(session: LocalSession | null): UseMeetingMediaRe
       setMicrophoneBusy(busy)
     }
     await withBusy(setCaptureBusy, 'Failed to apply getUserMedia settings', async () => {
-      if (captureSettings.videoEnabled) {
+      if (cameraEnabled) {
         await publisher.startCamera(selectedVideoDeviceId ?? undefined)
-      } else if (cameraEnabled) {
-        await publisher.stopCamera()
       }
-
-      if (captureSettings.audioEnabled) {
+      if (microphoneEnabled) {
         await publisher.startAudio(selectedAudioDeviceId ?? undefined)
-        setMicrophoneEnabled(true)
-      } else if (microphoneEnabled) {
-        await publisher.stopAudio()
-        setMicrophoneEnabled(false)
       }
     })
-  }, [
-    cameraEnabled,
-    captureSettings.audioEnabled,
-    captureSettings.videoEnabled,
-    microphoneEnabled,
-    selectedAudioDeviceId,
-    selectedVideoDeviceId,
-    session
-  ])
+  }, [cameraEnabled, microphoneEnabled, selectedAudioDeviceId, selectedVideoDeviceId, session])
 
   return {
     activeSpeakerId,

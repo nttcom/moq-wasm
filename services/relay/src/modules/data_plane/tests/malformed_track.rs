@@ -19,10 +19,9 @@ fn empty_datagram(object_id: u64, status: ObjectStatus) -> Object {
     }
 }
 
-async fn send_a_status_only_duplicate(upstream: &UpstreamTrack) {
+fn send_a_status_only_duplicate(upstream: &UpstreamTrack) {
     upstream.datagram(empty_datagram(0, ObjectStatus::Normal));
     upstream.datagram(empty_datagram(0, ObjectStatus::EndOfGroup));
-    upstream.datagram(empty_datagram(1, ObjectStatus::Normal));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -129,7 +128,7 @@ async fn a_draft14_duplicate_that_changes_only_its_status_latches_the_track() {
     let upstream = harness.start_track_ingest();
 
     // Act
-    send_a_status_only_duplicate(&upstream).await;
+    send_a_status_only_duplicate(&upstream);
 
     // Assert: draft-14 §8.1, a move between Normal and End of Group is malformed
     harness.wait_track_malformed().await;
@@ -142,7 +141,8 @@ async fn a_draft18_duplicate_that_changes_only_its_status_does_not_latch_the_tra
     let upstream = harness.start_draft18_track_ingest();
 
     // Act
-    send_a_status_only_duplicate(&upstream).await;
+    send_a_status_only_duplicate(&upstream);
+    upstream.datagram(empty_datagram(1, ObjectStatus::Normal));
     harness.wait_largest_location(location(0, 1)).await;
 
     // Assert: draft-18 §9.1 compares only the forwarding preference, subgroup,

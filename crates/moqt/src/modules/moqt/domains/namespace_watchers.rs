@@ -209,6 +209,9 @@ impl CoalescingQueue {
 }
 
 #[cfg(test)]
+mod model_based_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::modules::test_support::{next_event, spawn_connected_native_sessions};

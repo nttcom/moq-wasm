@@ -10,6 +10,7 @@
 
 - `recorder` uploads closed recording files to object storage (GCS first, S3 later) instead of keeping them on local disk. Uploads must authenticate through VM or Cloud Run service accounts or developer ADC, refresh tokens, retry transient errors, and stream files of tens of megabytes without buffering them in RAM.
 - `bot-dispatcher` scales to zero and runs several instances, so its state lives outside memory. Allowing at most one active bot per `(type, room)` needs atomic create-if-absent and conditional replace writes.
+- `app-registry` shares one JSON object across VTS, console, and bot-dispatcher; concurrent writers need conditional replace.
 
 ## Alternatives
 
@@ -27,9 +28,10 @@ Use `object_store` with `fs` and `gcp`.
 - It reads service-account files, ADC, or the GCE metadata server automatically, and reuses `reqwest` 0.13 and `aws-lc-rs` from the workspace lock.
 - `PutMode::Create` and `PutMode::Update` map directly to GCS generation preconditions.
 
-`google-cloud` calls the Cloud Storage JSON API through `reqwest` instead, because it needs conditional delete, which `object_store` lacks ([reqwest.md](reqwest.md)).
+`object_store` stores the app registry, bot state, and recordings; `google-cloud` covers metadata tokens and token verification.
 
 ## Usage
 
 - **`recorder`** (2026-10-16): Builds the store from `--upload` and uploads closed recording files ([recorder/architecture.md](../recorder/architecture.md)).
 - **`bot-dispatcher`** (2026-11-18): `store.rs` keeps bot records, stop flags, and per-room holders in GCS or a local directory.
+- **`app-registry`** (2026-12-18): `object_storage.rs` reads and conditionally replaces the shared app registry object in GCS.

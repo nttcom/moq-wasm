@@ -104,13 +104,27 @@ impl VtsClient {
         }
     }
 
-    /// Verifies `token` and checks that the claim for `access` of a non-relay
-    /// app covers `namespace_prefix` under `policy`.
+    /// Verifies `token` and checks its lifetime and claim syntax under
+    /// `policy`, without checking what the token may access.
     ///
     /// Fails with `MissingToken` when `token` is `None` (before calling the
-    /// VTS), `Verify` with the error of `verify`, `InvalidClaims` when
-    /// `SignedToken::check` fails, and `Forbidden` for a relay token or a
-    /// claim that does not cover the prefix.
+    /// VTS), `Verify` with the error of `verify`, and `InvalidClaims` when
+    /// `SignedToken::check` fails.
+    pub async fn authenticate(
+        &self,
+        token: Option<&str>,
+        policy: ClaimPolicy,
+    ) -> Result<SignedToken, AuthorizeError> {
+        let token = token.ok_or(AuthorizeError::MissingToken)?;
+        let verified = self.verify(token).await?;
+        verified
+            .check(policy, SystemTime::now())
+            .map_err(AuthorizeError::InvalidClaims)?;
+        Ok(verified)
+    }
+
+    /// `authenticate`, then fails with `Forbidden` unless
+    /// `SignedToken::permits(access, namespace_prefix)`.
     pub async fn authorize(
         &self,
         token: Option<&str>,
@@ -118,33 +132,12 @@ impl VtsClient {
         namespace_prefix: &str,
         policy: ClaimPolicy,
     ) -> Result<SignedToken, AuthorizeError> {
-        let token = token.ok_or(AuthorizeError::MissingToken)?;
-        let verified = self.verify(token).await?;
-        check_access(
-            &verified,
-            access,
-            namespace_prefix,
-            policy,
-            SystemTime::now(),
-        )?;
+        let verified = self.authenticate(token, policy).await?;
+        if !verified.permits(access, namespace_prefix) {
+            return Err(AuthorizeError::Forbidden);
+        }
         Ok(verified)
     }
-}
-
-fn check_access(
-    verified: &SignedToken,
-    access: Access,
-    namespace_prefix: &str,
-    policy: ClaimPolicy,
-    now: SystemTime,
-) -> Result<(), AuthorizeError> {
-    verified
-        .check(policy, now)
-        .map_err(AuthorizeError::InvalidClaims)?;
-    if verified.is_relay || !verified.covers(access, namespace_prefix) {
-        return Err(AuthorizeError::Forbidden);
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -162,50 +155,31 @@ mod tests {
         clock_leeway: Duration::from_secs(60),
     };
 
-    fn at(secs: u64) -> SystemTime {
-        SystemTime::UNIX_EPOCH + Duration::from_secs(secs)
-    }
+    #[tokio::test]
+    async fn authenticate_checks_the_lifetime_but_not_the_scope() {
+        // Arrange
+        let now = crate::unix_now();
+        let token = |exp: u64| {
+            json!({ "appId": "APP", "isRelay": false, "claims": { "appId": "APP", "iat": now, "exp": exp } })
+                .to_string()
+        };
+        let unscoped = StubServer::run(StatusCode::OK, token(now + 60)).await;
+        let long_lived = StubServer::run(StatusCode::OK, token(now + 3600)).await;
+        let authenticate = |server: &StubServer| {
+            let client = VtsClient::new(format!("{}/verify", server.url()));
+            async move { client.authenticate(Some("jwt"), POLICY).await }
+        };
 
-    fn verified(is_relay: bool, claim: &str, value: Option<&str>, exp: u64) -> SignedToken {
-        let mut claims = json!({ "appId": "APP", "iat": 100, "exp": exp });
-        claims[claim] = json!(value);
-        serde_json::from_value(json!({ "appId": "APP", "isRelay": is_relay, "claims": claims }))
-            .unwrap()
-    }
+        // Act
+        let unscoped = authenticate(&unscoped).await;
+        let long_lived = authenticate(&long_lived).await;
 
-    #[test]
-    fn only_a_short_lived_non_relay_claim_covering_the_prefix_passes() {
-        for (access, claim) in [(Access::Bots, "bots"), (Access::Calls, "calls")] {
-            // Act
-            let check = |is_relay, value, exp, prefix| {
-                check_access(
-                    &verified(is_relay, claim, value, exp),
-                    access,
-                    prefix,
-                    POLICY,
-                    at(110),
-                )
-            };
-
-            // Assert
-            assert!(check(false, Some("room"), 400, "APP/room").is_ok());
-            assert!(matches!(
-                check(false, Some("room"), 400, "APP/room2"),
-                Err(AuthorizeError::Forbidden)
-            ));
-            assert!(matches!(
-                check(false, None, 400, "APP/room"),
-                Err(AuthorizeError::Forbidden)
-            ));
-            assert!(matches!(
-                check(true, Some(""), 400, "APP/room"),
-                Err(AuthorizeError::Forbidden)
-            ));
-            assert!(matches!(
-                check(false, Some("room"), 100 + 3600, "APP/room"),
-                Err(AuthorizeError::InvalidClaims(ClaimError::TtlTooLong))
-            ));
-        }
+        // Assert
+        assert_eq!(unscoped.unwrap().app_id, "APP");
+        assert!(matches!(
+            long_lived,
+            Err(AuthorizeError::InvalidClaims(ClaimError::TtlTooLong))
+        ));
     }
 
     #[test]

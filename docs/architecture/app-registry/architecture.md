@@ -10,17 +10,20 @@ Each app row holds:
 - **Core**: `appId`, `secret`, `isRelay`
 - **Metadata** (optional): `name`, owner `sub` (one `sub` may own multiple apps), `createdAt`, `rotatedAt` (last secret rotation)
 - **SIP gateway `phone` settings** ([`sip-gateway/architecture.md`](../sip-gateway/architecture.md)): E.164 inbound `numbers`, `callWebhook` queried for inbound calls, and `allowedDestinations` outbound prefixes
+- **Ingest `streamKeys`**: long-lived keys an encoder (OBS, ffmpeg) uses to publish over RTMPS or SRT through `ingest-gateway`. Each has a public `keyId` (`sk_` + 32 lowercase hex, shown in plaintext in the SRT stream ID), a `secret` (the SRT passphrase and the part after `.` in the RTMP key `<keyId>.<secret>`), the `namespace` it publishes to under the app (`<appId>/<namespace>`), an optional `name`, and `createdAt`. `Apps::stream_key` finds a key and its app by `keyId`; `is_stream_key_id` checks the `keyId` shape.
 
-Access control (who may create an app) and secret generation belong to callers, not this crate.
+Access control (who may create an app or stream key), limits, and secret and key ID generation belong to callers, not this crate.
+
+`temporary_signing_secret` implements the temporary-app branch of the signing secret rule so a caller that must not read the registry for `temp-` IDs (`bot-dispatcher`) shares it. `Apps::signing_secret` is the full rule for which secret signs or verifies an app's tokens: `temp-` IDs (`auth_token::TEMPORARY_APP_ID_PREFIX`) are reserved for temporary apps and use the caller's temporary secret when configured (never a relay), failing with `SigningSecretError::MissingTemporarySecret` when none is configured even if the registry has that ID; other IDs are looked up in the registry (`SigningSecretError::UnknownApp` if absent). The returned `SigningSecret` carries `is_relay` so each caller decides whether relay apps are allowed.
 
 ## Modules
 
 | Module | Key types | Responsibility |
 | --- | --- | --- |
-| `app.rs` | `App`, `Apps`, `Phone` | Row schema and validation. `Apps::new` enforces row invariants; `Phone::allows_destination` checks outbound prefixes. |
+| `app.rs` | `App`, `Apps`, `Phone`, `StreamKey`, `SigningSecret`, `SigningSecretError` | Row schema and validation. `Apps::new` enforces row invariants; `Phone::allows_destination` checks outbound prefixes; `Apps::stream_key` looks up a stream key by `keyId`; `temporary_signing_secret` and `Apps::signing_secret` resolve an app's signing secret and relay flag. |
 | `store.rs` | `RegistryStore` | Single entry point: `load` (returns apps + generation) and `update` (load, mutate, validate, conditional write, retry). |
 | `location.rs` | `Location` | Backend selector. `Location::from_env` accepts caller-chosen env var names so VTS and console keep their own names. |
-| `cloud_storage.rs` | — | Cloud Storage backend over `google-cloud`'s `CloudStorageBucket` (object generation + `ifGenerationMatch`). `Endpoint` picks Cloud Storage or an emulator. |
+| `object_storage.rs` | `ObjectStorage` | Cloud Storage backend over `object_store`'s `GoogleCloudStorage` (object version from load + `PutMode::Update`). |
 | `file.rs` | — | Local file backend. Uses a content hash as generation; checks it, writes a temp file, and atomically renames over the registry. |
 
 ### Validation Rules (`Apps::new`)
@@ -29,6 +32,7 @@ Rejects:
 - Non-E.164 phone numbers or destination prefixes
 - `numbers` set without `callWebhook`
 - The same inbound phone number listed on two apps
+- A stream key whose `keyId` is not `sk_` + 32 lowercase hex or appears twice across all apps, whose `secret` is not 10 to 79 characters (the SRT passphrase range), or whose `namespace` has an empty `/`-separated element
 
 ## Update Flow
 

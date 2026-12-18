@@ -32,7 +32,8 @@ pub(crate) enum StartError {
 
 #[derive(Debug)]
 pub(crate) enum BotError {
-    NotFound,
+    /// Also a missing record, so a caller without the bot's credentials
+    /// cannot tell whether the ID exists.
     Unauthorized,
     Ended,
     Internal(anyhow::Error),
@@ -290,11 +291,8 @@ impl Bots {
         now_ms: u64,
     ) -> Result<Option<String>, BotError> {
         let record = self
-            .authenticated(bot_type, id, bearer, binding_key, now_ms)
+            .authenticated_active(bot_type, id, bearer, binding_key, now_ms)
             .await?;
-        if !is_active(&record, now_ms) {
-            return Err(BotError::Ended);
-        }
         let Some(signer) = &self.signer else {
             return Ok(None);
         };
@@ -320,11 +318,8 @@ impl Bots {
         now_ms: u64,
     ) -> Result<bool, BotError> {
         let record = self
-            .authenticated(bot_type, id, bearer, binding_key, now_ms)
+            .authenticated_active(bot_type, id, bearer, binding_key, now_ms)
             .await?;
-        if !is_active(&record, now_ms) {
-            return Err(BotError::Ended);
-        }
         let max_run_ms = self
             .types
             .get(&record.bot_type)
@@ -348,7 +343,7 @@ impl Bots {
         Ok(stop)
     }
 
-    async fn authenticated(
+    async fn authenticated_active(
         &self,
         bot_type: &str,
         id: &str,
@@ -356,7 +351,10 @@ impl Bots {
         binding_key: Option<&str>,
         now_ms: u64,
     ) -> Result<BotRecord, BotError> {
-        let record = self.record(bot_type, id).await?.ok_or(BotError::NotFound)?;
+        let record = self
+            .record(bot_type, id)
+            .await?
+            .ok_or(BotError::Unauthorized)?;
         let authentic = match &record.auth {
             BotAuth::Key { key_sha256 } => bearer.is_some_and(|key| key_matches(key_sha256, key)),
             BotAuth::IdToken => self.verify_id_token(bearer, id, now_ms).await,
@@ -365,10 +363,12 @@ impl Bots {
                     && self.verify_id_token(bearer, id, now_ms).await
             }
         };
-        if authentic {
-            Ok(record)
-        } else {
+        if !authentic {
             Err(BotError::Unauthorized)
+        } else if !is_active(&record, now_ms) {
+            Err(BotError::Ended)
+        } else {
+            Ok(record)
         }
     }
 
@@ -842,7 +842,7 @@ mod tests {
         let other_type = test.bots.token("chat", &bot.id, Some(KEY), None, NOW).await;
 
         // Assert
-        assert!(matches!(other_type, Err(BotError::NotFound)));
+        assert!(matches!(other_type, Err(BotError::Unauthorized)));
         assert!(test.bots.record("chat", &bot.id).await.unwrap().is_none());
     }
 
@@ -879,7 +879,7 @@ mod tests {
             test.bots
                 .token("recorder", "missing", Some(KEY), None, NOW)
                 .await,
-            Err(BotError::NotFound)
+            Err(BotError::Unauthorized)
         ));
         assert!(matches!(
             test.bots

@@ -4,10 +4,9 @@ import { resolve } from "node:path";
 import { text } from "node:stream/consumers";
 import { setTimeout } from "node:timers/promises";
 
-import { runCommand } from "./process.mjs";
+import { runCommand, runMain } from "./process.mjs";
 import {
   ensureLinuxEnvironment,
-  getErrorMessage,
   repoRoot,
   resolveCommandName,
 } from "../../scripts/dev-env.mjs";
@@ -69,10 +68,7 @@ async function startFakeSystemOne(answer, settings) {
 /// needs once the relay is up and returns the extra environment for the test. `maxRunning` is the
 /// type's `max_running`.
 export function runSystemOneBotE2E(options) {
-  run(options).catch((error) => {
-    console.error(getErrorMessage(error));
-    process.exitCode = 1;
-  });
+  runMain(() => run(options));
 }
 
 async function run({

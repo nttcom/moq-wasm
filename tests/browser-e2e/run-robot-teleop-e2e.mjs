@@ -7,10 +7,9 @@
 // room recording; the spec starts that room's robot and policy once it records,
 // and runs the recorder and bot-dispatcher this script builds.
 
-import { runCommand, spawnProcess, waitForOutput } from "./process.mjs";
+import { runCommand, runMain, spawnProcess, waitForOutput } from "./process.mjs";
 import {
   ensureLinuxEnvironment,
-  getErrorMessage,
   repoRoot,
   resolveCommandName,
 } from "../../scripts/dev-env.mjs";
@@ -90,7 +89,4 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  console.error(getErrorMessage(error));
-  process.exitCode = 1;
-});
+runMain(main);

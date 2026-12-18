@@ -4,9 +4,9 @@ import { pressStartBot, roomBotE2E } from './room-bot'
 
 const roomBot = roomBotE2E('PTZ_TRACKING')
 const cameraOrigin = process.env.PTZ_TRACKING_E2E_CAMERA_ORIGIN!
-export const SYSTEM_ONE_ORIGIN = roomBot.systemOneOrigin
 /// Box corners are fractions of the picture from its top-left corner.
 export const placeBoxes = roomBot.placeBoxes
+export const delaySystemOneAnswers = roomBot.delayAnswers
 
 export type PtzCommand = { type: string }
 

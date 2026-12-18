@@ -5,12 +5,11 @@ use std::{
 };
 
 use anyhow::Context;
-use google_cloud::Uploaded;
 use tokio::sync::Mutex;
 
 use crate::{
     app::Apps,
-    store::{Generation, Snapshot},
+    store::{Generation, Snapshot, Uploaded},
 };
 
 pub(crate) struct RegistryFile {
@@ -30,7 +29,7 @@ impl RegistryFile {
             .with_context(|| format!("the registry file {} is not UTF-8", self.path.display()))?;
         Ok(Snapshot {
             apps: Apps::parse(text)?,
-            generation: generation_of(&bytes),
+            generation: Generation::File(generation_of(&bytes)),
         })
     }
 
@@ -40,7 +39,10 @@ impl RegistryFile {
         if_generation_match: Generation,
     ) -> anyhow::Result<Uploaded> {
         let _guard = FILE_WRITE_LOCK.lock().await;
-        if generation_of(&self.read().await?) != if_generation_match {
+        let Generation::File(expected) = if_generation_match else {
+            anyhow::bail!("the registry file backend cannot use an object store generation");
+        };
+        if generation_of(&self.read().await?) != expected {
             return Ok(Uploaded::Conflict);
         }
         let mut temporary = OsString::from(self.path.as_os_str());
@@ -62,10 +64,10 @@ impl RegistryFile {
     }
 }
 
-fn generation_of(bytes: &[u8]) -> Generation {
+fn generation_of(bytes: &[u8]) -> u64 {
     let mut hasher = DefaultHasher::new();
     bytes.hash(&mut hasher);
-    Generation(hasher.finish())
+    hasher.finish()
 }
 
 #[cfg(test)]

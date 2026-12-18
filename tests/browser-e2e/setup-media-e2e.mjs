@@ -4,11 +4,10 @@ import { spawnSync } from "node:child_process";
 
 import {
   ensureLinuxEnvironment,
-  getErrorMessage,
   resolveCommandName,
 } from "../../scripts/dev-env.mjs";
 import { jsDir } from "./helpers.mjs";
-import { runCommand } from "./process.mjs";
+import { runCommand, runMain } from "./process.mjs";
 import { ensureRelayCertificates } from "../../scripts/ensure-relay-certs.mjs";
 
 async function main() {
@@ -42,7 +41,4 @@ function assertRequiredTools() {
   }
 }
 
-main().catch((error) => {
-  console.error(getErrorMessage(error));
-  process.exitCode = 1;
-});
+runMain(main);

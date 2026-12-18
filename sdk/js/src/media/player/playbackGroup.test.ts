@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test'
 import { type GroupLink, type GroupMember, type PlayableRange, registerGroupMember } from './groupMember'
 import type { LivePlayer } from './livePlayer'
 import { PlaybackGroup } from './playbackGroup'
+import type { RecordedEvent } from '../recordedEvents'
 import { FakeMediaEnvironment } from './testing/fakeMediaEnvironment'
 import { collectReportedErrors } from '../internal/testing/reportedErrors'
 
@@ -36,9 +37,15 @@ class FakeMember implements GroupMember {
     this.calls.push({ kind: 'leave', positionMicros })
   }
 
-  goLive(): void {
+  goLive(_keepPaused: boolean): void {
     this.calls.push({ kind: 'live' })
   }
+
+  skipBackFromLiveMicros(targetMicros: number): number {
+    return this.liveSkipTargetMicros ?? targetMicros
+  }
+
+  liveSkipTargetMicros: number | undefined
 
   align(positionMicros: number): void {
     this.calls.push({ kind: 'align', positionMicros })
@@ -190,6 +197,34 @@ test('a skip while live rewinds every player from the newest position one shows'
   ])
 })
 
+test('a skip while live lets each player snap a silent skip back to its newest closed group', () => {
+  // Arrange: a live player whose newest group is idle after the closed group at 30 s
+  const member = new FakeMember(live(0, 60), T0 + 58 * SECOND)
+  member.liveSkipTargetMicros = T0 + 30 * SECOND
+  const group = groupOf(member)
+
+  // Act
+  group.skip(-10)
+
+  // Assert: the group seeks to the snapped position in review instead of going live
+  expect(group.state).toMatchObject({ mode: 'review', positionMicros: T0 + 30 * SECOND })
+  expect(member.last).toEqual({ kind: 'align', positionMicros: T0 + 30 * SECOND })
+})
+
+test('a skip while live stays at the target when any player does not snap a silent skip back', () => {
+  // Arrange: one player snaps and another keeps the target (it has data past it)
+  const silent = new FakeMember(live(0, 60), T0 + 58 * SECOND)
+  silent.liveSkipTargetMicros = T0 + 30 * SECOND
+  const active = new FakeMember(live(0, 60), T0 + 58 * SECOND)
+  const group = groupOf(silent, active)
+
+  // Act
+  group.skip(-10)
+
+  // Assert: the group takes the unadjusted target
+  expect(group.state).toMatchObject({ mode: 'review', positionMicros: T0 + 48 * SECOND })
+})
+
 test('a seek at or past the live edge of every live player takes them live, each at its own edge', () => {
   // Arrange
   const first = new FakeMember(live(0, 60))
@@ -208,6 +243,43 @@ test('a seek at or past the live edge of every live player takes them live, each
   ])
 })
 
+test('a seek at the live edge of a paused group keeps the pause while goLive resumes', () => {
+  // Arrange: the group is reviewing and paused
+  const member = new FakeMember(live(0, 60))
+  const group = groupOf(member)
+  group.seek(T0 + 30 * SECOND)
+  group.pause()
+
+  // Act: a seek to the live edge takes the group live
+  group.seek(T0 + 60 * SECOND)
+
+  // Assert
+  expect(group.state).toMatchObject({ mode: 'live', paused: true })
+  expect(member.paused).toBe(true)
+
+  // Act: an explicit goLive resumes
+  group.goLive()
+
+  // Assert
+  expect(group.state).toMatchObject({ mode: 'live', paused: false })
+  expect(member.paused).toBe(false)
+})
+
+test('a skip from review that reaches the live edge of a paused group keeps the pause', () => {
+  // Arrange: the group is reviewing and paused
+  const member = new FakeMember(live(0, 60))
+  const group = groupOf(member)
+  group.seek(T0 + 30 * SECOND)
+  group.pause()
+
+  // Act
+  group.skip(40)
+
+  // Assert
+  expect(group.state).toMatchObject({ mode: 'live', paused: true })
+  expect(member.paused).toBe(true)
+})
+
 test('goLive does nothing while a player is VOD', () => {
   // Arrange
   const member = new FakeMember(vod(0, 60))
@@ -219,6 +291,22 @@ test('goLive does nothing while a player is VOD', () => {
   // Assert
   expect(group.state.mode).toBe('review')
   expect(member.kinds).toEqual(['align'])
+})
+
+test('a seek past every live edge does nothing while a player is VOD', () => {
+  // Arrange
+  const liveMember = new FakeMember(live(0, 60))
+  const vodMember = new FakeMember(vod(0, 30))
+  const group = groupOf(liveMember, vodMember)
+  const vodBefore = vodMember.kinds.length
+  const liveBefore = liveMember.kinds.length
+
+  // Act
+  group.seek(Number.POSITIVE_INFINITY)
+
+  // Assert
+  expect(vodMember.kinds.slice(vodBefore)).toEqual([])
+  expect(liveMember.kinds.slice(liveBefore)).toEqual([])
 })
 
 test('a player added while the group reviews is aligned to its position and takes its pause', () => {
@@ -332,4 +420,177 @@ test('the group plays through the context its players were given, and refuses a 
   expect(addOther).toThrow('the same audioContext')
   expect(other.link).toBeUndefined()
   expect(plain.link?.clock.audioContext(44_100)).toBe(pageContext)
+})
+
+test("shownEvents gives the events up to the position and each speaker's caption from the preceding four seconds", () => {
+  // Arrange: events of a recording, media time in microseconds, out of order
+  const events: RecordedEvent[] = [
+    {
+      atMicros: T0 + 1 * SECOND,
+      eventType: 'com.example.chat.v1',
+      participant: 'alice',
+      data: { text: 'hello' },
+      kind: 'chat',
+      speaker: 'alice',
+      text: 'hello'
+    },
+    {
+      atMicros: T0 + SECOND / 2,
+      eventType: 'com.example.reaction.v1',
+      participant: 'alice',
+      data: '👍',
+      speaker: 'alice'
+    },
+    {
+      atMicros: T0,
+      eventType: 'io.skyway.research.moqt.transcript.v1',
+      participant: 'alice',
+      data: { speaker: 'alice', text: 'first' },
+      kind: 'transcript',
+      speaker: 'alice',
+      text: 'first'
+    },
+    {
+      atMicros: T0 + 1 * SECOND,
+      eventType: 'io.skyway.research.moqt.transcript.v1',
+      participant: 'alice',
+      data: { speaker: 'alice', text: 'second' },
+      kind: 'transcript',
+      speaker: 'alice',
+      text: 'second'
+    },
+    {
+      atMicros: T0 + 1 * SECOND,
+      eventType: 'io.skyway.research.moqt.transcript.v1',
+      participant: 'bob',
+      data: { speaker: 'bob', text: 'hi' },
+      kind: 'transcript',
+      speaker: 'bob',
+      text: 'hi'
+    }
+  ]
+  const group = groupOf(new FakeMember(vod(0, 60)))
+
+  // Act / Assert: before a position there are no shown events
+  expect(new PlaybackGroup().shownEvents(events)).toEqual({ events: [], captions: new Map() })
+
+  // Act: seek to one second
+  group.seek(T0 + 1 * SECOND)
+  const atOne = group.shownEvents(events)
+
+  // Assert
+  expect(atOne.events.map(({ atMicros, text, data }) => [atMicros - T0, text ?? data])).toEqual([
+    [0, 'first'],
+    [SECOND / 2, '👍'],
+    [SECOND, 'hello'],
+    [SECOND, 'second'],
+    [SECOND, 'hi']
+  ])
+  expect([...atOne.captions.values()].map(({ speaker, text }) => [speaker, text])).toEqual([
+    ['alice', 'second'],
+    ['bob', 'hi']
+  ])
+
+  // Act / Assert: a caption lasts less than four seconds
+  group.seek(T0 + 4 * SECOND)
+  expect([...group.shownEvents(events).captions.keys()]).toEqual(['alice', 'bob'])
+  group.seek(T0 + 5 * SECOND)
+  expect(group.shownEvents(events).captions).toEqual(new Map())
+
+  // Act / Assert: an explicit position can be shown before the group seeks there
+  expect(group.shownEvents(events, T0 + 2 * SECOND).events).toHaveLength(5)
+})
+
+function chatAt(seconds: number): RecordedEvent {
+  return {
+    atMicros: T0 + seconds * SECOND,
+    eventType: 'com.example.chat.v1',
+    participant: 'carol',
+    data: { text: 'hi' },
+    kind: 'chat',
+    speaker: 'carol',
+    text: 'hi'
+  }
+}
+
+test('added events widen the range, so a seek reaches an event before every player and the group ends past the last', () => {
+  // Arrange: a participant without media chatted before the video started and after it ended
+  const video = new FakeMember(vod(2, 3))
+  const group = groupOf(video)
+
+  // Act
+  group.addEvents([chatAt(4)])
+  group.addEvents([chatAt(1)])
+  group.seek(T0)
+
+  // Assert: the video holds until the position reaches it
+  expect(group.state.range).toEqual({ startMicros: T0 + 1 * SECOND, endMicros: T0 + 4 * SECOND })
+  expect(group.state.positionMicros).toBe(T0 + 1 * SECOND)
+  expect(group.shownEvents([chatAt(1), chatAt(4)]).events.map(({ atMicros }) => atMicros)).toEqual([T0 + SECOND])
+  expect(video.last).toEqual({ kind: 'hold', positionMicros: T0 + 1 * SECOND })
+
+  // Act
+  advanceSeconds(2.5)
+
+  // Assert: past the video's end, short of the last event
+  expect(group.state).toMatchObject({ ended: false, paused: false })
+
+  // Act
+  advanceSeconds(0.75)
+
+  // Assert
+  expect(group.state).toMatchObject({ ended: true, paused: true })
+})
+
+test('events alone make a group playable, and it refuses to go live', () => {
+  // Arrange
+  const group = new PlaybackGroup()
+
+  // Act
+  group.addEvents([chatAt(1), chatAt(2)])
+  group.goLive()
+
+  // Assert
+  expect(group.state).toMatchObject({ mode: 'review', positionMicros: T0 + 1 * SECOND })
+
+  // Act
+  advanceSeconds(1.25)
+
+  // Assert
+  expect(group.state).toMatchObject({ ended: true, paused: true })
+})
+
+test('events added beside a live player leave the group live, and it still goes live from a rewind', () => {
+  // Arrange
+  const camera = new FakeMember(live(0, 60))
+  const group = groupOf(camera)
+
+  // Act
+  group.addEvents([chatAt(1)])
+
+  // Assert
+  expect(group.state.mode).toBe('live')
+
+  // Act
+  group.seek(T0 + 1 * SECOND)
+  group.seek(T0 + 60 * SECOND)
+
+  // Assert
+  expect(group.state.mode).toBe('live')
+  expect(camera.last).toEqual({ kind: 'live' })
+})
+
+test('a group that ended before a newly added event is no longer ended', () => {
+  // Arrange
+  const group = groupOf(new FakeMember(vod(0, 1)))
+  advanceSeconds(1.5)
+
+  // Act
+  group.addEvents([chatAt(3)])
+  group.play()
+  advanceSeconds(1)
+
+  // Assert: it plays on from where it stopped
+  expect(group.state).toMatchObject({ ended: false, paused: false })
+  expect(group.state.positionMicros).toBeGreaterThan(T0 + 2 * SECOND)
 })

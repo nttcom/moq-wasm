@@ -3,10 +3,11 @@ use std::{collections::VecDeque, time::Duration};
 use anyhow::{Context, Result};
 use rml_rtmp::sessions::{ServerSession, ServerSessionConfig, ServerSessionResult};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::{TcpListener, TcpStream},
     time::timeout,
 };
+use tokio_rustls::TlsAcceptor;
 
 use super::{
     handshake::perform_handshake,
@@ -16,11 +17,18 @@ use crate::listen::ingest_publisher::IngestOptions;
 
 const IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 
-pub async fn run_rtmp_listener(addr: String, options: IngestOptions) -> Result<()> {
+pub async fn run_rtmp_listener(
+    addr: String,
+    tls: Option<TlsAcceptor>,
+    options: IngestOptions,
+) -> Result<()> {
     let listener = TcpListener::bind(&addr)
         .await
         .with_context(|| format!("bind RTMP listener on {addr}"))?;
-    tracing::info!(listen_address = %addr, "RTMP listener started");
+    match tls {
+        Some(_) => tracing::info!(listen_address = %addr, "RTMPS listener started"),
+        None => tracing::info!(listen_address = %addr, "RTMP listener started"),
+    }
 
     loop {
         let (socket, peer) = match listener.accept().await {
@@ -31,19 +39,52 @@ pub async fn run_rtmp_listener(addr: String, options: IngestOptions) -> Result<(
             }
         };
         let label = peer.to_string();
+        let tls = tls.clone();
         let options = options.clone();
         tokio::spawn(async move {
-            if let Err(err) = handle_connection(socket, &label, &options).await {
+            let result = match tls {
+                Some(acceptor) => handle_tls_connection(&acceptor, socket, &label, &options).await,
+                None => handle_connection(socket, &label, &options, false).await,
+            };
+            if let Err(err) = result {
                 tracing::warn!(remote_address = %label, error = ?err, "RTMP connection failed");
             }
         });
     }
 }
 
-async fn handle_connection(
-    mut socket: TcpStream,
+async fn handle_tls_connection(
+    acceptor: &TlsAcceptor,
+    socket: TcpStream,
     label: &str,
     options: &IngestOptions,
+) -> Result<()> {
+    let handshake = async {
+        // A TCP health check closes without sending a byte.
+        if socket.peek(&mut [0u8; 1]).await? == 0 {
+            tracing::debug!(remote_address = %label, "RTMPS client closed without sending anything");
+            return Ok(None);
+        }
+        let stream = acceptor
+            .accept(socket)
+            .await
+            .context("TLS handshake failed")?;
+        anyhow::Ok(Some(stream))
+    };
+    let Some(socket) = timeout(IDLE_TIMEOUT, handshake)
+        .await
+        .context("TLS handshake timed out")??
+    else {
+        return Ok(());
+    };
+    handle_connection(socket, label, options, true).await
+}
+
+async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin>(
+    mut socket: S,
+    label: &str,
+    options: &IngestOptions,
+    tls: bool,
 ) -> Result<()> {
     tracing::debug!(remote_address = %label, "RTMP handshake started");
     let mut buf = [0u8; 4096];
@@ -57,7 +98,7 @@ async fn handle_connection(
 
     let (mut session, initial_results) =
         ServerSession::new(ServerSessionConfig::new()).context("create RTMP session")?;
-    let mut state = RtmpState::new(options, label.to_string());
+    let mut state = RtmpState::new(options, label.to_string(), tls);
 
     handle_results(&mut session, &mut socket, initial_results, &mut state).await?;
     if !leftover.is_empty() {
@@ -66,7 +107,7 @@ async fn handle_connection(
     }
 
     tracing::info!(remote_address = %label, "RTMP session ready");
-    loop {
+    while !state.closing {
         let read = timeout(IDLE_TIMEOUT, socket.read(&mut buf))
             .await
             .context("RTMP client sent nothing within the idle timeout")??;
@@ -78,13 +119,17 @@ async fn handle_connection(
         let results = session.handle_input(&buf[..read])?;
         handle_results(&mut session, &mut socket, results, &mut state).await?;
     }
+    if state.closing {
+        tracing::debug!(remote_address = %label, "RTMP connection closed after a refused or stopped publish");
+        let _ = timeout(IDLE_TIMEOUT, socket.shutdown()).await;
+    }
 
     Ok(())
 }
 
-async fn handle_results(
+async fn handle_results<S: AsyncWrite + Unpin>(
     session: &mut ServerSession,
-    socket: &mut TcpStream,
+    socket: &mut S,
     results: Vec<ServerSessionResult>,
     state: &mut RtmpState,
 ) -> Result<()> {
@@ -96,25 +141,61 @@ async fn handle_results(
                 .write_all(&packet.bytes)
                 .await
                 .context("send RTMP packet")?,
-            ServerSessionResult::RaisedEvent(event) => {
+            ServerSessionResult::RaisedEvent(event) if !state.closing => {
                 handle_event(session, &mut queue, event, state).await?;
             }
+            ServerSessionResult::RaisedEvent(_) => {}
             ServerSessionResult::UnhandleableMessageReceived(payload) => {
                 tracing::warn!(remote_address = %state.label, rtmp_message_type_id = payload.type_id, payload_bytes = payload.data.len(), "unhandled RTMP message");
             }
         }
     }
+    socket.flush().await.context("send RTMP packet")?;
 
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use rml_rtmp::handshake::{Handshake, HandshakeProcessResult, PeerType};
+    use std::{path::Path, sync::Arc};
+
+    use auth_token::{decode_unverified_claims, verify_signature};
+    use bytes::Bytes;
+    use moqt::{TerminationErrorCode, TrackNamespace, server::CertificateFiles};
+    use rml_rtmp::{
+        chunk_io::ChunkSerializer,
+        handshake::{Handshake, HandshakeProcessResult, PeerType},
+        messages::RtmpMessage,
+        rml_amf0::Amf0Value,
+        sessions::{
+            ClientSession, ClientSessionConfig, ClientSessionEvent, ClientSessionResult,
+            PublishRequestType,
+        },
+        time::RtmpTimestamp,
+    };
     use tokio::time::Instant;
+    use tokio_rustls::{
+        TlsConnector,
+        rustls::{
+            ClientConfig, RootCertStore,
+            pki_types::{CertificateDer, ServerName, pem::PemObject},
+        },
+    };
+
+    use moqt::RequestErrorCode;
 
     use super::*;
-    use crate::listen::rtmp::test_options;
+    use crate::{
+        listen::{rtmp::tls_acceptor, test_options},
+        test_support::{
+            CapturedLogs, KEY_ID, KEY_NAMESPACE, KEY_SECRET, Refuse, RefusingRelay, TEST_TIMEOUT,
+            TestRelay, keyed_registry, self_signed_cert, token_values,
+        },
+    };
+
+    /// AAC-LC 44.1 kHz stereo; makes the gateway declare an audio track.
+    const AAC_SEQUENCE_HEADER: &[u8] = &[0xaf, 0x00, 0x12, 0x10];
+    const AAC_FRAME: &[u8] = &[0xaf, 0x01, 0x21, 0x00, 0x03, 0x40, 0x68, 0x1c];
 
     fn options() -> IngestOptions {
         test_options(None)
@@ -129,7 +210,23 @@ mod tests {
         (client, server)
     }
 
-    async fn complete_client_handshake(client: &mut TcpStream) {
+    fn tls_endpoints(name: &str) -> (TlsAcceptor, TlsConnector) {
+        let CertificateFiles {
+            cert_path,
+            key_path,
+        } = self_signed_cert(name);
+        let acceptor = tls_acceptor(Path::new(&cert_path), Path::new(&key_path)).unwrap();
+        let mut roots = RootCertStore::empty();
+        roots
+            .add(CertificateDer::from_pem_file(&cert_path).unwrap())
+            .unwrap();
+        let config = ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        (acceptor, TlsConnector::from(Arc::new(config)))
+    }
+
+    async fn complete_client_handshake<S: AsyncRead + AsyncWrite + Unpin>(client: &mut S) {
         let mut handshake = Handshake::new(PeerType::Client);
         let p0_and_p1 = handshake.generate_outbound_p0_and_p1().unwrap();
         client.write_all(&p0_and_p1).await.unwrap();
@@ -148,7 +245,103 @@ mod tests {
         }
     }
 
-    async fn read_until_closed(client: &mut TcpStream) {
+    /// Sends `request` and what the server's answers lead to; `true` once the
+    /// server raises an event `accepted` matches, `false` once it closes the
+    /// connection.
+    async fn send_until<S: AsyncRead + AsyncWrite + Unpin>(
+        client: &mut S,
+        session: &mut ClientSession,
+        request: ClientSessionResult,
+        accepted: fn(&ClientSessionEvent) -> bool,
+    ) -> bool {
+        let mut results = VecDeque::from([request]);
+        let mut buf = [0u8; 4096];
+        loop {
+            let mut done = false;
+            while let Some(result) = results.pop_front() {
+                match result {
+                    ClientSessionResult::OutboundResponse(packet) => {
+                        client.write_all(&packet.bytes).await.unwrap();
+                    }
+                    ClientSessionResult::RaisedEvent(event) => done |= accepted(&event),
+                    _ => {}
+                }
+            }
+            if done {
+                return true;
+            }
+            match client.read(&mut buf).await {
+                Ok(read) if read > 0 => results.extend(session.handle_input(&buf[..read]).unwrap()),
+                _ => return false,
+            }
+        }
+    }
+
+    async fn connect<S: AsyncRead + AsyncWrite + Unpin>(
+        client: &mut S,
+        app_name: &str,
+    ) -> ClientSession {
+        complete_client_handshake(client).await;
+        let (mut session, _) = ClientSession::new(ClientSessionConfig::new()).unwrap();
+        let request = session.request_connection(app_name.to_string()).unwrap();
+        let connected = send_until(client, &mut session, request, |event| {
+            matches!(event, ClientSessionEvent::ConnectionRequestAccepted)
+        })
+        .await;
+        assert!(connected, "the server closed the connection");
+        session
+    }
+
+    /// `Some` once the publish is accepted, `None` if the server closes the connection.
+    async fn publish<S: AsyncRead + AsyncWrite + Unpin>(
+        client: &mut S,
+        app_name: &str,
+        stream_key: &str,
+    ) -> Option<ClientSession> {
+        let mut session = connect(client, app_name).await;
+        let request = session
+            .request_publishing(stream_key.to_string(), PublishRequestType::Live)
+            .unwrap();
+        send_until(client, &mut session, request, |event| {
+            matches!(event, ClientSessionEvent::PublishRequestAccepted)
+        })
+        .await
+        .then_some(session)
+    }
+
+    /// One `publish` command per stream key on stream 1, to send in one write.
+    fn publish_commands(stream_keys: &[&str]) -> Vec<u8> {
+        let mut serializer = ChunkSerializer::new();
+        let mut bytes = Vec::new();
+        for (transaction_id, stream_key) in (3..).zip(stream_keys) {
+            let command = RtmpMessage::Amf0Command {
+                command_name: "publish".to_string(),
+                transaction_id: f64::from(transaction_id),
+                command_object: Amf0Value::Null,
+                additional_arguments: vec![
+                    Amf0Value::Utf8String(stream_key.to_string()),
+                    Amf0Value::Utf8String("live".to_string()),
+                ],
+            };
+            let payload = command
+                .into_message_payload(RtmpTimestamp::new(0), 1)
+                .unwrap();
+            bytes.extend(serializer.serialize(&payload, false, false).unwrap().bytes);
+        }
+        bytes
+    }
+
+    fn audio_packet(session: &mut ClientSession, data: &'static [u8]) -> Bytes {
+        match session
+            .publish_audio_data(Bytes::from_static(data), RtmpTimestamp::new(0), false)
+            .unwrap()
+        {
+            ClientSessionResult::OutboundResponse(packet) => packet.bytes.into(),
+            _ => unreachable!("publishing audio sends a packet"),
+        }
+    }
+
+    async fn read_until_closed<S: AsyncRead + Unpin>(client: &mut S) {
         let mut buf = [0u8; 4096];
         while matches!(client.read(&mut buf).await, Ok(read) if read > 0) {}
     }
@@ -160,7 +353,7 @@ mod tests {
         drop(client);
 
         // Act
-        let result = handle_connection(server, "test", &options()).await;
+        let result = handle_connection(server, "test", &options(), false).await;
 
         // Assert
         assert!(result.is_ok());
@@ -174,7 +367,7 @@ mod tests {
         drop(client);
 
         // Act
-        let result = handle_connection(server, "test", &options()).await;
+        let result = handle_connection(server, "test", &options(), false).await;
 
         // Assert
         assert!(result.is_err());
@@ -189,7 +382,7 @@ mod tests {
         // Act
         let result = timeout(
             IDLE_TIMEOUT * 2,
-            handle_connection(server, "test", &options()),
+            handle_connection(server, "test", &options(), false),
         )
         .await
         .expect("the silent client is still connected");
@@ -206,7 +399,7 @@ mod tests {
         let (mut client, server) = connected_pair().await;
         let session = tokio::spawn(async move {
             let started = Instant::now();
-            let result = handle_connection(server, "test", &options()).await;
+            let result = handle_connection(server, "test", &options(), false).await;
             (result, started.elapsed())
         });
         complete_client_handshake(&mut client).await;
@@ -226,5 +419,300 @@ mod tests {
         assert!(result.is_err());
         assert!(elapsed >= IDLE_TIMEOUT);
         read_until_closed(&mut client).await;
+    }
+
+    #[tokio::test]
+    async fn an_rtmps_client_completes_the_rtmp_handshake() {
+        // Arrange
+        let (acceptor, connector) = tls_endpoints("rtmps-handshake");
+        let (client, server) = connected_pair().await;
+        let session = tokio::spawn(async move {
+            handle_tls_connection(&acceptor, server, "test", &options()).await
+        });
+        let mut client = connector
+            .connect(ServerName::try_from("localhost").unwrap(), client)
+            .await
+            .unwrap();
+
+        // Act
+        complete_client_handshake(&mut client).await;
+        let mut first_packet_byte = [0u8; 1];
+        client.read_exact(&mut first_packet_byte).await.unwrap();
+        client.shutdown().await.unwrap();
+
+        // Assert
+        let result = timeout(IDLE_TIMEOUT, session).await.unwrap().unwrap();
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn an_rtmps_client_that_closes_without_sending_anything_is_not_a_failure() {
+        // Arrange
+        let (acceptor, _) = tls_endpoints("rtmps-health-check");
+        let (client, server) = connected_pair().await;
+        drop(client);
+
+        // Act
+        let result = handle_tls_connection(&acceptor, server, "test", &options()).await;
+
+        // Assert
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn a_plaintext_rtmp_client_is_refused_on_the_rtmps_listener() {
+        // Arrange
+        let (acceptor, _) = tls_endpoints("rtmps-plaintext");
+        let (mut client, server) = connected_pair().await;
+        let p0_and_p1 = Handshake::new(PeerType::Client)
+            .generate_outbound_p0_and_p1()
+            .unwrap();
+        client.write_all(&p0_and_p1).await.unwrap();
+
+        // Act
+        let result = handle_tls_connection(&acceptor, server, "test", &options()).await;
+
+        // Assert
+        assert!(result.is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_rtmps_client_that_never_starts_tls_is_dropped() {
+        // Arrange
+        let (acceptor, _) = tls_endpoints("rtmps-silent");
+        let (mut client, server) = connected_pair().await;
+        let started = Instant::now();
+
+        // Act
+        let result = timeout(
+            IDLE_TIMEOUT * 2,
+            handle_tls_connection(&acceptor, server, "test", &options()),
+        )
+        .await
+        .expect("the silent client is still connected");
+
+        // Assert
+        assert!(result.is_err());
+        assert!(started.elapsed() >= IDLE_TIMEOUT);
+        read_until_closed(&mut client).await;
+    }
+
+    #[tokio::test]
+    async fn an_rtmps_stream_key_publishes_to_its_namespace_with_a_token_of_its_app() {
+        // Arrange
+        let mut relay = TestRelay::spawn("rtmps-stream-key");
+        let (_registry, stream_keys) = keyed_registry("app-secret");
+        let options = IngestOptions {
+            stream_keys,
+            ..test_options(Some(relay.target()))
+        };
+        let (acceptor, connector) = tls_endpoints("rtmps-stream-key");
+        let (client, server) = connected_pair().await;
+        let _session = tokio::spawn(async move {
+            handle_tls_connection(&acceptor, server, "test", &options).await
+        });
+        let mut client = connector
+            .connect(ServerName::try_from("localhost").unwrap(), client)
+            .await
+            .unwrap();
+
+        // Act
+        let mut session = publish(&mut client, "live", &format!("{KEY_ID}.{KEY_SECRET}"))
+            .await
+            .expect("the publish is accepted");
+        let packet = audio_packet(&mut session, AAC_SEQUENCE_HEADER);
+        client.write_all(&packet).await.unwrap();
+        let tokens = timeout(TEST_TIMEOUT, &mut relay.authorization_tokens)
+            .await
+            .unwrap()
+            .unwrap();
+        let namespace = timeout(TEST_TIMEOUT, relay.namespaces.recv())
+            .await
+            .unwrap()
+            .unwrap();
+
+        // Assert
+        let [token] = token_values(&tokens)[..] else {
+            panic!("CLIENT_SETUP carries one token");
+        };
+        let token = std::str::from_utf8(token).unwrap();
+        verify_signature(token, "app-secret").unwrap();
+        let claims = decode_unverified_claims(token).unwrap();
+        assert_eq!(claims.app_id, "app-1");
+        assert_eq!(claims.publish.as_deref(), Some(KEY_NAMESPACE));
+        assert_eq!(
+            namespace,
+            TrackNamespace::from_fields(["app-1", "cameras", "front"])
+        );
+    }
+
+    #[tokio::test]
+    async fn an_rtmps_stream_key_with_a_wrong_secret_is_refused_and_the_connection_closed() {
+        // Arrange
+        let (_registry, stream_keys) = keyed_registry("app-secret");
+        let options = IngestOptions {
+            stream_keys,
+            ..options()
+        };
+        let (acceptor, connector) = tls_endpoints("rtmps-wrong-secret");
+        let (client, server) = connected_pair().await;
+        let session = tokio::spawn(async move {
+            handle_tls_connection(&acceptor, server, "test", &options).await
+        });
+        let mut client = connector
+            .connect(ServerName::try_from("localhost").unwrap(), client)
+            .await
+            .unwrap();
+
+        // Act
+        let accepted = publish(&mut client, "live", &format!("{KEY_ID}.wrong-secret")).await;
+
+        // Assert
+        assert!(accepted.is_none());
+        let result = timeout(TEST_TIMEOUT, session).await.unwrap().unwrap();
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn a_namespace_the_relay_refuses_is_denied_and_the_connection_closed() {
+        // Arrange
+        let relay = RefusingRelay::spawn(
+            "rtmp-namespace-refused",
+            Refuse::PublishNamespace(RequestErrorCode::Unauthorized),
+        );
+        let options = test_options(Some(relay.target()));
+        let (mut client, server) = connected_pair().await;
+        let session =
+            tokio::spawn(async move { handle_connection(server, "test", &options, false).await });
+
+        // Act
+        let accepted = publish(&mut client, "live", "test").await;
+
+        // Assert
+        assert!(accepted.is_none());
+        let result = timeout(TEST_TIMEOUT, session).await.unwrap().unwrap();
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn a_stream_key_is_refused_over_plaintext_rtmp() {
+        // Arrange: a key that RTMPS accepts
+        let (_registry, stream_keys) = keyed_registry("app-secret");
+        let options = IngestOptions {
+            stream_keys,
+            ..options()
+        };
+        let (mut client, server) = connected_pair().await;
+        let session =
+            tokio::spawn(async move { handle_connection(server, "test", &options, false).await });
+
+        // Act
+        let accepted = publish(&mut client, "live", &format!("{KEY_ID}.{KEY_SECRET}")).await;
+
+        // Assert
+        assert!(accepted.is_none());
+        let result = timeout(TEST_TIMEOUT, session).await.unwrap().unwrap();
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn a_malformed_stream_key_is_refused_without_logging_it() {
+        // Arrange
+        let (logs, _capture) = CapturedLogs::start();
+        let (_registry, stream_keys) = keyed_registry("app-secret");
+        let options = IngestOptions {
+            stream_keys,
+            ..options()
+        };
+        let mistyped = [
+            format!("{KEY_ID}-{KEY_SECRET}"),
+            format!("{KEY_ID}{KEY_SECRET}"),
+            format!("sk_{KEY_SECRET}.{KEY_SECRET}"),
+        ];
+
+        // Act
+        let mut accepted = Vec::new();
+        for stream_key in &mistyped {
+            let (mut client, server) = connected_pair().await;
+            let options = options.clone();
+            let session =
+                tokio::spawn(
+                    async move { handle_connection(server, "test", &options, false).await },
+                );
+            accepted.push(publish(&mut client, "live", stream_key).await.is_some());
+            timeout(TEST_TIMEOUT, session)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+        }
+
+        // Assert
+        assert_eq!(accepted, [false; 3]);
+        let output = logs.text();
+        assert!(output.contains("RTMP publish refused"), "{output}");
+        assert!(!output.contains(KEY_SECRET), "{output}");
+    }
+
+    #[tokio::test]
+    async fn publishes_sent_after_a_refused_one_in_the_same_read_are_ignored() {
+        // Arrange: plaintext RTMP refuses the stream key; the anonymous publish behind it would reach the relay
+        let mut relay = TestRelay::spawn("rtmp-pipelined-publish");
+        let options = test_options(Some(relay.target()));
+        let (mut client, server) = connected_pair().await;
+        let session =
+            tokio::spawn(async move { handle_connection(server, "test", &options, false).await });
+        connect(&mut client, "anon/live").await;
+        let refused_key = format!("{KEY_ID}.{KEY_SECRET}");
+
+        // Act
+        client
+            .write_all(&publish_commands(&[&refused_key, "stream"]))
+            .await
+            .unwrap();
+        read_until_closed(&mut client).await;
+
+        // Assert
+        let result = timeout(TEST_TIMEOUT, session).await.unwrap().unwrap();
+        assert!(result.is_ok(), "{result:?}");
+        let relay_session =
+            timeout(Duration::from_millis(500), &mut relay.authorization_tokens).await;
+        assert!(
+            relay_session.is_err(),
+            "the anonymous publish reached the relay"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_connection_closes_once_the_relay_ends_the_session() {
+        // Arrange
+        let relay = TestRelay::spawn("rtmp-relay-ended");
+        let options = test_options(Some(relay.target()));
+        let (mut client, server) = connected_pair().await;
+        let connection =
+            tokio::spawn(async move { handle_connection(server, "test", &options, false).await });
+        let mut session = publish(&mut client, "anon/live", "stream")
+            .await
+            .expect("the publish is accepted");
+        let relay_session = timeout(TEST_TIMEOUT, relay.session).await.unwrap().unwrap();
+        let (mut reader, mut writer) = tokio::io::split(client);
+        let header = audio_packet(&mut session, AAC_SEQUENCE_HEADER);
+        let frame = audio_packet(&mut session, AAC_FRAME);
+        let _media = tokio::spawn(async move {
+            let _ = writer.write_all(&header).await;
+            while writer.write_all(&frame).await.is_ok() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        });
+
+        // Act
+        relay_session.close_with_error(TerminationErrorCode::Unauthorized, "token expired");
+
+        // Assert
+        let result = timeout(TEST_TIMEOUT, connection).await.unwrap().unwrap();
+        assert!(result.is_ok(), "{result:?}");
+        timeout(TEST_TIMEOUT, read_until_closed(&mut reader))
+            .await
+            .unwrap();
     }
 }

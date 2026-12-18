@@ -3,8 +3,8 @@ use std::{sync::Arc, time::Duration};
 use tokio::{task::JoinHandle, time::MissedTickBehavior};
 
 use crate::modules::{
-    cascading::watched_namespace_routes::WatchedNamespaceRoutes,
-    directory::InMemoryLocalPubSubDirectory, namespace_registry::NamespaceRegistry,
+    cascading::namespace_routes::NamespaceRoutes, directory::InMemoryLocalPubSubDirectory,
+    namespace_registry::NamespaceRegistry,
 };
 
 const RECONCILE_INTERVAL: Duration = Duration::from_secs(5);
@@ -15,7 +15,7 @@ pub(crate) struct WatchedNamespaceJob {
 
 impl WatchedNamespaceJob {
     pub(crate) fn run(
-        routes: Arc<WatchedNamespaceRoutes>,
+        routes: Arc<NamespaceRoutes>,
         table: Arc<InMemoryLocalPubSubDirectory>,
         namespaces: Arc<NamespaceRegistry>,
     ) -> Self {
@@ -25,7 +25,7 @@ impl WatchedNamespaceJob {
             loop {
                 ticker.tick().await;
                 routes
-                    .reconcile(&table.watched_namespaces(), &namespaces)
+                    .reconcile_watched(&table.watched_namespaces(), &namespaces)
                     .await;
             }
         });

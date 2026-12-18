@@ -54,20 +54,23 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def voice_pipeline(gemini: GeminiServices, transport: MoqWasmTransport, listener: Listener) -> Pipeline:
+def voice_pipeline(
+    gemini: GeminiServices, transport: MoqWasmTransport, listener: Listener
+) -> tuple[Pipeline, transcript.UserTranscript]:
     stt = gemini.stt(keepalive_timeout=STT_KEEPALIVE_SECONDS)
     llm = gemini.llm(SYSTEM_INSTRUCTION)
     tts = gemini.tts(VOICE)
     aggregators = LLMContextAggregatorPair(
         LLMContext(), user_params=LLMUserAggregatorParams(vad_analyzer=SileroVADAnalyzer())
     )
-    transcript.write_user_turns(aggregators.user())
+    user = transcript.UserTranscript(aggregators.user())
     answer = transcript.AnswerTranscript()
-    return Pipeline(
+    pipeline = Pipeline(
         [
             transport.input(),
             FunctionFilter(listener.accepts, filter_system_frames=True),
             stt,
+            user.tap,
             aggregators.user(),
             llm,
             tts,
@@ -77,6 +80,16 @@ def voice_pipeline(gemini: GeminiServices, transport: MoqWasmTransport, listener
             aggregators.assistant(),
         ]
     )
+    return pipeline, user
+
+
+async def handle_client_disconnected(
+    listener: Listener, user_transcript: transcript.UserTranscript, participant_id: str
+) -> None:
+    was_listened = listener.current == participant_id
+    listener.left(participant_id)
+    if was_listened:
+        await user_transcript.speaker_left()
 
 
 async def talk_in_session(gemini: GeminiServices, job: BotJob, session: moq_wasm.Session) -> None:
@@ -94,8 +107,9 @@ async def talk_in_session(gemini: GeminiServices, job: BotJob, session: moq_wasm
         ),
     )
     listener = Listener()
+    pipeline, user_transcript = voice_pipeline(gemini, transport, listener)
     worker = PipelineWorker(
-        voice_pipeline(gemini, transport, listener),
+        pipeline,
         enable_rtvi=False,
         idle_timeout_secs=None,
         # A room the relay refuses leaves the transport unusable: end the pipeline, not idle in it.
@@ -109,7 +123,9 @@ async def talk_in_session(gemini: GeminiServices, job: BotJob, session: moq_wasm
                 LLMMessagesAppendFrame([{"role": "user", "content": GREETING_REQUEST}], run_llm=True)
             )
 
-    transport.add_event_handler("on_client_disconnected", lambda _, participant_id: listener.left(participant_id))
+    @transport.event_handler("on_client_disconnected")
+    async def on_client_disconnected(_, participant_id: str):
+        await handle_client_disconnected(listener, user_transcript, participant_id)
     # serve_bot_job owns SIGINT and SIGTERM.
     runner = WorkerRunner(handle_sigint=False)
 

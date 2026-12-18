@@ -4,6 +4,7 @@
 //! Peer-rejected requests fail with `RequestError` (draft error code); a FETCH
 //! fails with `FetchError`.
 pub use crate::modules::client::announcement::Announcement;
+pub use crate::modules::client::connect_error::ConnectError;
 pub use crate::modules::client::event_handler::{EventHandler, HandlerId};
 pub use crate::modules::client::fetch::{Fetch, FetchReadError};
 pub use crate::modules::client::namespace_watch::NamespaceWatch;

@@ -14,26 +14,31 @@ services:
     extends:
       file: docker-compose.yml
       service: observability
+    profiles: !reset []
 
   clickhouse:
     extends:
       file: docker-compose.yml
       service: clickhouse
+    profiles: !reset []
 
   clickstack-otel-collector:
     extends:
       file: docker-compose.yml
       service: clickstack-otel-collector
+    profiles: !reset []
 
   clickstack-mongo:
     extends:
       file: docker-compose.yml
       service: clickstack-mongo
+    profiles: !reset []
 
   hyperdx:
     extends:
       file: docker-compose.yml
       service: hyperdx
+    profiles: !reset []
 
 volumes:
   clickhouse-data:

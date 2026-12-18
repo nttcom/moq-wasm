@@ -6,14 +6,15 @@ description = "The registry of apps whose secrets sign client JWTs, kept as one 
 
 [dependencies]
 anyhow = { workspace = true }
-google-cloud = { path = "../google-cloud" }
+auth-token = { path = "../auth-token", default-features = false }
+object_store = { workspace = true, features = ["gcp"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
+thiserror = { workspace = true }
 tokio = { workspace = true, features = ["sync", "fs"] }
 
 [features]
 testing = []
 
 [dev-dependencies]
-google-cloud = { path = "../google-cloud", features = ["testing"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }

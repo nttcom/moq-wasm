@@ -1,5 +1,75 @@
 # Changelog
 
+## 0.13.0
+
+- Breaking: `loadMoqt` is no longer exported from `moq-wasm`. Call `init(options)` instead; it loads the wasm module (pass `wasmUrl` to load it from another URL).
+
+- Breaking: `MoqSession.mp4Broadcast` is removed from the published type declarations. Publish an MP4 with `mp4File.mp4Broadcast(session, namespace)`.
+
+- Breaking: the `LogLevel` type exported from `moq-wasm/media` (the level passed to `onLog`) is renamed to `PlayerLogLevel`. Replace `import type { LogLevel } from 'moq-wasm/media'` with `import type { PlayerLogLevel } from 'moq-wasm/media'`; its values `'info' | 'warn' | 'error'` are unchanged. `LogLevel` from `moq-wasm` is unchanged.
+
+- Fixed namespace subscriptions across a GOAWAY migration: when the new relay rejects the last carried subscription for a prefix, the subscription it accepted is withdrawn, and a draft-14 subscription sharing the prefix with another interest is no longer withdrawn with it (#2683).
+
+## 0.12.0
+
+- Breaking: `openRecording` takes the app ID of the recording before its ID: `openRecording(session, recorderUrl, appId, id, options)`, where `appId` is the first element of the recorded room's namespace. It posts to the recorder's `POST /apps/{appId}/recordings/{id}/publish`, so it needs a recorder with this change, and earlier SDK versions cannot replay from that recorder.
+
+- Fixed a draft-18 bug where a namespace subscription ending during an in-flight NAMESPACE announcement could leave the namespace advertised and prevent a later PUBLISH_NAMESPACE_DONE from reaching the peer.
+
+## 0.11.1
+
+- `PlaybackGroup.addEvents(events)` and `PlaybackGroupState.range`: add the `RecordedEvent`s you read with `readRecordedEvents` to the group, and `range` spans the players' ranges and those events. Seeking and the end of playback follow it, so a replay reaches events before the first or after the last media, and a group of events alone plays and ends. Recordings now also replay a participant who published event timelines but no media (one who only chats): their namespace is announced with a catalog of the timelines alone, so `readRecordedEvents` reads them; give that namespace no `LivePlayer` and pass its events to `addEvents`.
+
+- `openRecording` now rejects with `RecorderError` status 404 instead of 403 for a recording outside the token's scope, the same as an unknown recording.
+
+- Fixed `LivePlayer` live edge jitter: the live edge is monotonic, ignores cached joining FETCH frames and late or out-of-order objects when estimating capture-to-arrival lag, and observed marks and media-timeline listed groups now expire at one 60 s capture-time horizon behind the live edge.
+
+- Fixed `LivePlayer` review and seek around the replayable window: a live seek before the oldest retained group now reports rewind unavailable instead of jumping to an older group; a live seek at or past the live edge, or at or past the newest group start, returns to live (including after more than 60 s of publisher silence).
+
+- Fixed live skip during audio-only silence: before any frame has been shown, skips measure from the live edge (wall-clock capture time) rather than the newest group; skips clamp at the oldest retained group; and a standalone player's `seek`/`skip` that lands at live keeps it paused (`goLive()` and `PlaybackGroup` still resume playback). `PlayerControls` clamps a seekbar drag that ends before an advanced replayable start to the replayable start and keeps an aged-out review anchor on the seekbar.
+
+- Receiving is sturdier: a subgroup stream whose object carries malformed Immutable Properties while its payload is still arriving no longer panics and keeps reporting the malformed track error, and a cancelled stream read resumes the same object (#2648, #2668).
+
+## 0.11.0
+
+- Breaking: `Mp4Index`, `Mp4SampleTable`, `Mp4VideoTrack` and `Mp4AudioTrack` are no longer exported from `moq-wasm/media`, and `MoqSession.mp4Broadcast` is internal. Open the file with `openMp4(file)` and call `mp4File.mp4Broadcast(session, namespace)` instead. `openMp4(file)` reads a progressive MP4 `Blob` through slices and returns an `Mp4File`: its track info, timing, per-sample payloads (video as Annex B), and `mp4Broadcast(session, namespace)` to publish it; `free()` releases the wasm index. MP4 files whose `moov` box uses a 64-bit or to-end-of-file size now open.
+
+- `LocalBroadcast.eventTimeline(name)` writes the event timelines offered with `offerChat` or `eventTimelines`: `push(data)` appends a record `{ T, data }` (draft-ietf-moq-msf-02 §8.2), and `eventTimeline('chat').send(text)` appends a chat message. The SDK publishes the track with the offered `priority` and `retentionMs`, so you no longer build records or call `publishTrack` yourself:
+
+  ```js
+  const broadcast = await createBroadcast(session, namespace, {
+    offerChat: true,
+    eventTimelines: [{ name: 'reaction', eventType: 'io.example.reaction.v1' }]
+  })
+  await broadcast.eventTimeline('chat').send('hello')
+  await broadcast.eventTimeline('reaction').push({ emoji: '👍' })
+  ```
+
+- `readRecordedEvents(catalog, participant)` reads every event timeline (chat, transcript and other `eventType`s) of a recording opened with `openRecording`, as `RecordedEvent`s timed in microseconds from the recording start (`atMicros`). Pass the `BroadcastCatalog` you give `LivePlayer.start` so the catalog is subscribed once. `PlaybackGroup.shownEvents(events)` returns the events up to the playback position and each speaker's latest caption, and `BroadcastCatalogListener.onClosed` is called when the `BroadcastCatalog` is closed:
+
+  ```js
+  const catalog = new BroadcastCatalog(session, namespace)
+  await player.start(session, namespace, catalog)
+  const events = await readRecordedEvents(catalog, participant)
+  const { events: shown, captions } = group.shownEvents(events)
+  ```
+
+- `encodeChatPayload` and `decodeChatPayload` in `moq-wasm/media` write and read the payload of a broadcast's `chat` track; `decodeChatPayload` also reads plain-text and the older JSON payloads. `eventKindOf(eventType)` tells chat and transcript event types apart.
+
+- `parseEventTimelineObject` and the `EventRecord` type in `moq-wasm/media` parse MSF event timeline objects (draft-ietf-moq-msf-02 §8.2). Malformed input yields no records, and entries that are not JSON objects or whose indexes have the wrong type are dropped.
+
+- `listRecordings(recorder, namespacePrefix)` and the recording state types (`Recorder`, `RoomRecording`, `RoomRecordingState`, `RecordingLayout`, `RecordingFormat`, `CompositeState`) are in `moq-wasm/recording`. A failed listing rejects with a `RecorderError` that carries the HTTP status. `OpenRecordingOptions.token` and `Recorder.token` take the same `RecordingToken` (a string, or a function returning one or a promise of one), so one token source serves both listing and playback.
+
+- `LiveStats.videoFramesPerSecond` reports the video frames per second the player presented over the last second, covering both video element and canvas pictures, and is `undefined` while no video is shown.
+
+- Fixed:
+  - calling `setForward`, `setPriority`, or `endBeforeGroup` concurrently on the same subscription could widen End Group, after which the publisher closed the session with PROTOCOL_VIOLATION (#2635);
+  - dropping the last session handle, or opening a watch or publishing a track after `close()`, left `nextSubscriber`, namespace and track watches, or demand-change waits pending forever; they now end (#2628);
+  - on draft-14, when a GOAWAY moved the session to another relay before the old relay answered `announce`, the call waited 10 s and failed as a timeout and the new relay then received the namespace's withdrawal; it now fails at once as a closed session and the namespace stays announced (#2578);
+  - `MoqSubscription.events()` reported a reset before earlier objects from the same subgroup during `subscribeGroupStart` fallback to a Joining FETCH (#2569);
+  - a source added with `cmaf: true` lost the last video frame of its `_cmaf` tracks when the video configuration changed, the video or the source was removed, or the broadcast closed (#2568);
+  - a stale device capture could replace a newer selection or stop; it is now discarded (#2612).
+
 ## 0.10.1
 
 - Fixed when the session moves to another relay after a GOAWAY, as when a relay restarts:

@@ -37,7 +37,7 @@ import type { GroupMark } from './rewind'
 import { type SeekAxis, SeekTimeline } from './seekTimeline'
 import { StallWatch } from './stallWatch'
 import { TextTracks } from './textTrack'
-import type { LogLevel, MediaKind, Packaging, PlayedTrack, TrackContext } from './trackContext'
+import type { PlayerLogLevel, MediaKind, Packaging, PlayedTrack, TrackContext } from './trackContext'
 import { type TrackSubscription, TrackSubscriptions } from './trackSubscriptions'
 import { VideoSwitcher } from './videoSwitcher'
 import { type StatusState, getErrorMessage } from '../internal/status'
@@ -64,7 +64,7 @@ export type { Packaging } from './trackContext'
 export type LivePlayerCallbacks = {
   onStateChange?(): void
   onLiveFrame?(): void
-  onLog?(level: LogLevel, message: string): void
+  onLog?(level: PlayerLogLevel, message: string): void
   /// Called with the LOC Audio Level (draft-ietf-moq-loc-04 §2.3.3.2) of each
   /// live LOC audio object that carries one.
   onAudioLevel?(level: AudioLevel): void
@@ -320,7 +320,7 @@ export class LivePlayer {
       fastForwardDrained: () => this.playbackRateAdjustable() && this.playbackRate > 1 && this.cmafReview.drained(),
       observeLiveGroup: (groupId) => this.observeLiveGroup(groupId),
       resumeLiveForward: () => this.resumeLiveForward(),
-      goLive: () => this.endReview(),
+      goLive: () => this.endReview(true),
       seek: (captureMicros) => (this.group ? this.group.placeAgain() : this.seekAlone(captureMicros)),
       failed: (description) => {
         this.stallWatch.clear()
@@ -800,17 +800,29 @@ export class LivePlayer {
   }
 
   /// Skips from the position on screen: the review playhead, the live frame
-  /// shown last, or the live edge before a frame has been shown. In a
-  /// `PlaybackGroup`, skips the group.
+  /// shown last, or the live edge before a frame has been shown. From live, a
+  /// skip back goes back that many seconds from the live edge; when the target
+  /// is past the newest group's start and no live object has arrived past it
+  /// (silence after an idle newest group), it lands at the newest closed
+  /// group's start so the last buffered audio plays instead of going live, and
+  /// further skips keep moving back from there. A skip back inside the data an
+  /// active open newest group has received keeps normal skip semantics. A skip
+  /// back stops at the oldest retained group, and a skip that reaches the live
+  /// seek boundary keeps the pause. In a `PlaybackGroup`, skips the group.
   skip(seconds: number): void {
     if (this.group) {
       this.group.skip(seconds)
       return
     }
     const from = this.positionMicros()
-    if (from !== undefined) {
-      this.seekAlone(from + seconds * MICROS_PER_SECOND)
+    if (from === undefined) {
+      return
     }
+    let target = from + seconds * MICROS_PER_SECOND
+    if (!this.review && this.timeline.live && seconds < 0) {
+      target = this.timeline.skipBackFromLiveMicros(target)
+    }
+    this.seekAlone(this.timeline.clampToReplayableStart(target))
   }
 
   /// Steps a LOC review one video frame forward or back from the frame on screen, crossing into
@@ -854,19 +866,30 @@ export class LivePlayer {
   }
 
   private positionMicros(): number | undefined {
-    const latest = this.timeline.groups.latest
-    if (!latest) {
-      return undefined
+    if (this.review) {
+      return this.review.playheadMicros
     }
-    return this.review?.playheadMicros ?? this.locLive.shownCaptureMicros ?? latest.captureMicros
+    const shown = this.locLive.shownCaptureMicros
+    if (this.timeline.live) {
+      return shown ?? this.timeline.groups.liveEdgeMicros
+    }
+    return shown ?? this.timeline.groups.latest?.captureMicros
   }
 
-  /// A position at or past the live edge goes live. Any other position is
-  /// replayed from the closed keyframe group that holds it: the frames before it
-  /// are decoded without pacing and only the ones from the position on are shown.
-  /// Playback starts at the position once its frame is decoded. A paused player
-  /// stays paused on the frame at the position. A position before the first
-  /// group plays from the first group. In a `PlaybackGroup`, seeks the group.
+  /// In a live broadcast, a position at or past the live edge, including
+  /// `Number.POSITIVE_INFINITY` to always go live, goes live. In VOD, a position
+  /// past the end, including `Number.POSITIVE_INFINITY`, plays from the last
+  /// group. In a live broadcast, a position at or past
+  /// the start of the newest group also goes live, since that group may still
+  /// be open and cannot be fetched from the relay cache. Any other position is
+  /// replayed from the closed keyframe group that holds it: the frames before
+  /// it are decoded without pacing and only the ones from the position on are
+  /// shown. Playback starts at the position once its frame is decoded. A seek
+  /// keeps the pause, both at the position and at the live picture when the
+  /// seek goes live; `goLive()` resumes. In a live broadcast, a position before
+  /// the oldest retained group is unavailable; in a broadcast that is not live,
+  /// a position before its first group plays from the first group. In a
+  /// `PlaybackGroup`, seeks the group.
   seek(captureMicros: number): void {
     if (this.group) {
       this.group.seek(captureMicros)
@@ -876,17 +899,23 @@ export class LivePlayer {
   }
 
   private seekAlone(captureMicros: number): void {
-    const latest = this.timeline.groups.latest
-    if (!latest) {
-      return
-    }
-    if (this.timeline.live && captureMicros >= latest.captureMicros) {
-      this.returnToLive()
+    if (this.timeline.live) {
+      const boundary = this.timeline.liveSeekBoundaryMicros()
+      if (boundary === undefined) {
+        return
+      }
+      if (captureMicros >= boundary) {
+        this.returnToLive(true)
+        return
+      }
+    } else if (!this.timeline.groups.latest) {
       return
     }
     const target = this.timeline.groups.resolveSeekTarget(captureMicros)
     if (!target) {
-      this.setRewindStatus({ key: 'rewindUnavailable', reason: 'nothingBuffered' })
+      if (this.timeline.live) {
+        this.setRewindStatus({ key: 'rewindUnavailable', reason: 'nothingBuffered' })
+      }
       return
     }
     const session = this.beginReview(target, captureMicros)
@@ -948,7 +977,9 @@ export class LivePlayer {
   }
 
   /// Does nothing for a broadcast that is not live, which has no live edge.
-  /// In a `PlaybackGroup`, takes the group live.
+  /// Takes the player live and resumes playback, even when paused; a seek or
+  /// skip that goes live keeps the pause. In a `PlaybackGroup`, takes the
+  /// group live.
   goLive(): void {
     if (this.group) {
       this.group.goLive()
@@ -957,15 +988,15 @@ export class LivePlayer {
     }
   }
 
-  private endReview(): void {
+  private endReview(keepPaused = false): void {
     if (this.group) {
       this.group.placeAgain()
     } else {
-      this.returnToLive()
+      this.returnToLive(keepPaused)
     }
   }
 
-  private returnToLive(): void {
+  private returnToLive(keepPaused = false): void {
     this.review?.end()
     this.review = undefined
     this.reviewGroups.clear()
@@ -974,7 +1005,7 @@ export class LivePlayer {
     this.resumeLiveForward()
     this.locReview.clearFrameIds()
     this.context.observer.clearPlayhead('fetch')
-    this.applyPaused(false)
+    this.applyPaused(keepPaused && this.paused)
     this.locReview.playout.stop()
     this.reviewClock.reset()
     this.playbackRate = 1
@@ -989,12 +1020,12 @@ export class LivePlayer {
     this.changed()
   }
 
-  /// Pausing holds whatever is on screen; a seek or skip keeps the pause and
-  /// every other transition (live, packaging or quality change) resumes.
-  /// Resuming live CMAF jumps to the end of what is buffered so the picture is
-  /// live again; the LOC MediaStream has no backlog to skip. Resuming VOD that
-  /// has ended plays it from the start, as a media element does. In a
-  /// `PlaybackGroup`, pauses or resumes the group.
+  /// Pausing holds whatever is on screen; a seek or skip keeps the pause,
+  /// while `goLive()` and packaging or quality changes resume. Resuming live
+  /// CMAF jumps to the end of what is buffered so the picture is live again;
+  /// the LOC MediaStream has no backlog to skip. Resuming VOD that has ended
+  /// plays it from the start, as a media element does. In a `PlaybackGroup`,
+  /// pauses or resumes the group.
   setPaused(paused: boolean): void {
     if (this.group) {
       this.group.setPaused(paused)
@@ -1358,13 +1389,13 @@ export class LivePlayer {
         this.observeVideoDelivery(object)
       }
       this.videoObjectCount += 1
-      this.timeline.groups.record(groupId, object.locHeader)
+      this.timeline.groups.record(groupId, object.locHeader, cached)
       this.notePlaying(trackName)
     } else {
-      this.timeline.audio.record(groupId, object.locHeader)
+      this.timeline.audio.record(groupId, object.locHeader, cached)
       this.audioObjectCount += 1
       if (!this.subscriptions.get('video')) {
-        this.timeline.groups.record(groupId, object.locHeader)
+        this.timeline.groups.record(groupId, object.locHeader, cached)
         this.notePlaying(trackName)
       }
       const audioLevel = readLocHeader(object.locHeader).audioLevel
@@ -1688,13 +1719,17 @@ export class LivePlayer {
       audioContext,
       range: () => {
         const axis = this.timeline.axis()
-        return axis.seekable
-          ? {
-              startMicros: axis.replayableStartSeconds * MICROS_PER_SECOND,
-              endMicros: axis.liveEdgeSeconds * MICROS_PER_SECOND,
-              live: this.timeline.live
-            }
-          : undefined
+        if (!axis.seekable) {
+          return undefined
+        }
+        const endMicros = this.timeline.live
+          ? (this.timeline.liveSeekBoundaryMicros() ?? axis.liveEdgeSeconds * MICROS_PER_SECOND)
+          : axis.liveEdgeSeconds * MICROS_PER_SECOND
+        return {
+          startMicros: axis.replayableStartSeconds * MICROS_PER_SECOND,
+          endMicros,
+          live: this.timeline.live
+        }
       },
       livePositionMicros: () => this.positionMicros(),
       join: (link) => {
@@ -1714,7 +1749,8 @@ export class LivePlayer {
           this.returnToLive()
         }
       },
-      goLive: () => this.returnToLive(),
+      goLive: (keepPaused) => this.returnToLive(keepPaused),
+      skipBackFromLiveMicros: (targetMicros) => this.timeline.skipBackFromLiveMicros(targetMicros),
       align: (positionMicros) => this.align(positionMicros),
       hold: (positionMicros) => this.hold(positionMicros),
       setPaused: (paused) => this.applyPaused(paused)

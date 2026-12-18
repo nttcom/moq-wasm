@@ -12,7 +12,13 @@ use tracing::Instrument;
 use crate::modules::extensions::mutex::lock_ignoring_poison;
 use crate::modules::moqt::domains::namespace_watchers::NamespaceWatchers;
 #[cfg(test)]
-use crate::modules::test_support::follow_steps::{FollowStep, FollowSteps};
+use std::sync::atomic::AtomicBool;
+
+#[cfg(test)]
+use crate::modules::test_support::{
+    follow_steps::{FollowStep, FollowSteps},
+    route_steps::{RouteStep, RouteSteps},
+};
 use crate::{
     RequestErrorCode, Session, SessionEvent, TrackName, TrackNamespace,
     modules::{
@@ -50,6 +56,10 @@ pub(super) struct Routes {
     unsubscribing: watch::Sender<Vec<TrackNamespace>>,
     #[cfg(test)]
     pub(super) steps: Arc<FollowSteps>,
+    #[cfg(test)]
+    pub(super) route_steps: RouteSteps,
+    #[cfg(test)]
+    route_finished: AtomicBool,
 }
 
 impl Routes {
@@ -133,7 +143,12 @@ impl Routes {
     }
 
     pub(super) async fn route(&self, session: &Session) {
-        while let Ok(event) = session.receive_event().await {
+        loop {
+            #[cfg(test)]
+            self.route_steps.before(RouteStep::Waiting).await;
+            let Ok(event) = session.receive_event().await else {
+                break;
+            };
             let Some(event) = self.pass_handlers(event).await else {
                 continue;
             };
@@ -143,15 +158,21 @@ impl Routes {
                 }
                 _ => None,
             };
+            #[cfg(test)]
+            self.route_steps.before(RouteStep::BeforeOrigin).await;
             let Some(event) = self.origin.handle(event).await else {
                 if let Some(track) = subscribed {
                     self.notify_subscribed(&track);
                 }
                 continue;
             };
+            #[cfg(test)]
+            self.route_steps.before(RouteStep::BeforeWatchers).await;
             let Some(event) = self.watchers.handle(event).await else {
                 continue;
             };
+            #[cfg(test)]
+            self.route_steps.before(RouteStep::BeforeAnswer).await;
             if !self.answer(event).await {
                 break;
             }
@@ -159,6 +180,8 @@ impl Routes {
         #[cfg(test)]
         self.steps.before(FollowStep::EndRoutes).await;
         self.end();
+        #[cfg(test)]
+        self.route_finished.store(true, Ordering::SeqCst);
     }
 
     pub(super) fn end(&self) {
@@ -178,10 +201,27 @@ impl Routes {
     async fn pass_handlers(&self, event: SessionEvent) -> Option<SessionEvent> {
         let handlers: Vec<_> = lock_ignoring_poison(&self.handlers)
             .iter()
-            .map(|(_, handler)| handler.clone())
+            .map(|(id, handler)| (*id, handler.clone()))
             .collect();
+        #[cfg(test)]
+        {
+            if !handlers.is_empty() {
+                let mut ids = handlers.iter().map(|(id, _)| id.0);
+                let first = ids.next().unwrap_or(u64::MAX);
+                let second = ids.next().unwrap_or(u64::MAX);
+                self.route_steps
+                    .before(RouteStep::Snapshot { first, second })
+                    .await;
+            }
+        }
         let mut event = event;
-        for handler in handlers {
+        for (id, handler) in handlers {
+            #[cfg(test)]
+            self.route_steps
+                .before(RouteStep::Handler { id: id.0 })
+                .await;
+            #[cfg(not(test))]
+            let _ = id;
             event = handler.handle(event).await?;
         }
         Some(event)
@@ -252,12 +292,28 @@ impl Routes {
         lock_ignoring_poison(&self.handlers).len()
     }
 
+    #[cfg(test)]
+    pub(super) fn handler_ids(&self) -> Vec<u64> {
+        lock_ignoring_poison(&self.handlers)
+            .iter()
+            .map(|(id, _)| id.0)
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub(super) fn route_finished(&self) -> bool {
+        self.route_finished.load(Ordering::SeqCst)
+    }
+
     pub(super) fn notify_subscribed(&self, track: &TrackKey) {
         if let Some(subscribers) = lock_ignoring_poison(&self.subscriber_watchers).get(track) {
             subscribers.add_permits(1);
         }
     }
 }
+
+#[cfg(test)]
+mod model_based_tests;
 
 #[cfg(test)]
 mod tests {

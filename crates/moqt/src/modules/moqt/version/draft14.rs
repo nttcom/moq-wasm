@@ -146,6 +146,8 @@ pub(crate) struct ControlChannel {
     peer_request_id_limit: tokio::sync::watch::Sender<RequestId>,
     next_peer_request_id: AtomicU64,
     request_id_limit: AtomicU64,
+    #[cfg(test)]
+    test_request_id_window: AtomicU64,
     pub(super) written_request_id_end: AtomicU64,
     inflight_requests: Arc<std::sync::Mutex<InflightRequests>>,
     subscriptions: Arc<std::sync::Mutex<TrackSubscriptions>>,
@@ -168,6 +170,8 @@ impl ControlChannel {
             peer_request_id_limit: tokio::sync::watch::Sender::new(peer_request_id_limit),
             next_peer_request_id: AtomicU64::new(first_request_id ^ 1),
             request_id_limit: AtomicU64::new(REQUEST_ID_WINDOW),
+            #[cfg(test)]
+            test_request_id_window: AtomicU64::new(REQUEST_ID_WINDOW),
             written_request_id_end: AtomicU64::new(first_request_id),
             inflight_requests: Arc::default(),
             subscriptions: Arc::default(),
@@ -249,6 +253,17 @@ impl ControlChannel {
         }))
     }
 
+    fn request_id_window(&self) -> RequestId {
+        #[cfg(test)]
+        {
+            self.test_request_id_window.load(Ordering::Relaxed)
+        }
+        #[cfg(not(test))]
+        {
+            REQUEST_ID_WINDOW
+        }
+    }
+
     fn accept_peer_request_id(
         &self,
         request_id: RequestId,
@@ -273,10 +288,11 @@ impl ControlChannel {
         }
         let next = request_id + 2;
         self.next_peer_request_id.store(next, Ordering::Relaxed);
-        if limit.saturating_sub(next) >= REQUEST_ID_WINDOW / 2 {
+        let window = self.request_id_window();
+        if limit.saturating_sub(next) >= window / 2 {
             return Ok(None);
         }
-        let raised = next + REQUEST_ID_WINDOW;
+        let raised = next + window;
         self.request_id_limit.store(raised, Ordering::Relaxed);
         Ok(Some(raised))
     }

@@ -1,3 +1,5 @@
+import { isObject } from './internal/json'
+
 /// One record of an MSF event timeline object (draft-ietf-moq-msf-02 §8.2):
 /// an index reference (`T` wallclock time, `L` Location or `M` Media PTS) and
 /// the event `data`.
@@ -27,10 +29,10 @@ export function parseEventTimelineRecords(payload: Uint8Array): EventRecord[] | 
 }
 
 function isEventRecord(record: unknown): record is EventRecord {
-  if (typeof record !== 'object' || record === null || Array.isArray(record)) {
+  if (!isObject(record) || Array.isArray(record)) {
     return false
   }
-  const { T, L, M } = record as Record<string, unknown>
+  const { T, L, M } = record
   return (
     (T === undefined || typeof T === 'number') &&
     (M === undefined || typeof M === 'number') &&

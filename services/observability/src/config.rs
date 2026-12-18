@@ -9,13 +9,18 @@ pub struct ClickHouseConfig {
     pub password: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OtlpEndpoints {
+    pub logs: Option<String>,
+    pub metrics: Option<String>,
+    pub traces: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObservabilityConfig {
     pub clickhouse: ClickHouseConfig,
     pub http_port: u16,
-    pub otlp_metrics_endpoint: Option<String>,
-    pub otlp_logs_endpoint: Option<String>,
-    pub otlp_traces_endpoint: Option<String>,
+    pub otlp: OtlpEndpoints,
     pub vts_verify_url: Option<String>,
 }
 
@@ -36,9 +41,11 @@ impl ObservabilityConfig {
                 password: non_empty_env("CLICKHOUSE_PASSWORD"),
             },
             http_port,
-            otlp_metrics_endpoint: non_empty_env("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"),
-            otlp_logs_endpoint: non_empty_env("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"),
-            otlp_traces_endpoint: non_empty_env("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"),
+            otlp: OtlpEndpoints {
+                logs: non_empty_env("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"),
+                metrics: non_empty_env("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"),
+                traces: non_empty_env("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"),
+            },
             vts_verify_url: non_empty_env("AUTH_VTS_URL"),
         })
     }

@@ -9,7 +9,7 @@ from pipecat.frames.frames import UserImageRequestFrame
 from moq_wasm._errors import SessionEnded
 from moq_wasm._once import wait_through_cancellation
 from moq_wasm._session import NamespaceWatch, Session, TrackWriter
-from moq_wasm.codecs import OPUS_BITRATE, OPUS_SAMPLE_RATE, OpusEncoder, VideoEncoder
+from moq_wasm.codecs import OPUS_BITRATE, OPUS_SAMPLE_RATE, AudioLevel, OpusEncoder, VideoEncoder
 from moq_wasm.media import (
     EventRecord,
     EventTimeline,
@@ -209,21 +209,22 @@ class Room:
         if opened is None or opened.opus is None or not opened.takes_media():
             return False
         generation = self._audio_generation
-        packets: list[tuple[bytes, bool]] = []
+        packets: list[tuple[bytes, AudioLevel, bool]] = []
         if interruptible and opened.opus_holds_interruptible is False:
             finished, opened.opus = opened.opus, self._new_opus_encoder()
-            packets = [(packet, False) for packet in finished.finish()]
+            packets = [(packet, level, False) for packet, level in finished.finish_with_level()]
         opened.opus_holds_interruptible = interruptible
-        packets.extend((packet, interruptible) for packet in opened.opus.encode(pcm, sample_rate, num_channels))
-        for packet, packet_interruptible in packets:
+        packets.extend(
+            (packet, level, interruptible)
+            for packet, level in opened.opus.encode_with_level(pcm, sample_rate, num_channels)
+        )
+        for packet, level, packet_interruptible in packets:
             ahead = self._audio_clock.ahead_micros()
             if ahead > MAX_AUDIO_AHEAD_MICROS:
                 await asyncio.sleep((ahead - MAX_AUDIO_AHEAD_MICROS) / 1_000_000)
             if packet_interruptible and generation != self._audio_generation:
                 return False
-            if not self._push_media(
-                opened, lambda media: media.push_audio(packet, self._audio_clock.next(OPUS_FRAME_MICROS))
-            ):
+            if not self._push_audio(opened, packet, level):
                 return False
         return True
 
@@ -233,8 +234,19 @@ class Room:
             return
         finished, opened.opus = opened.opus, self._new_opus_encoder()
         opened.opus_holds_interruptible = None
-        for packet in finished.finish():
-            self._push_media(opened, lambda media: media.push_audio(packet, self._audio_clock.next(OPUS_FRAME_MICROS)))
+        for packet, level in finished.finish_with_level():
+            self._push_audio(opened, packet, level)
+
+    def _push_audio(self, opened: "_OpenedRoom", packet: bytes, level: AudioLevel) -> bool:
+        return self._push_media(
+            opened,
+            lambda media: media.push_audio(
+                packet,
+                self._audio_clock.next(OPUS_FRAME_MICROS),
+                level=level.level,
+                voice_activity=level.voice_activity,
+            ),
+        )
 
     def interrupt_audio(self) -> None:
         self._audio_generation += 1

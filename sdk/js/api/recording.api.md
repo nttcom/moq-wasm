@@ -13,7 +13,7 @@ export function listRecordings(recorder: Recorder, namespacePrefix: string): Pro
 // Warning: (ae-forgotten-export) The symbol "MoqSession" needs to be exported by the entry point index.d.ts
 //
 // @public (undocumented)
-export function openRecording(session: MoqSession, recorderUrl: string, id: string, options?: OpenRecordingOptions): Promise<Recording>;
+export function openRecording(session: MoqSession, recorderUrl: string, appId: string, id: string, options?: OpenRecordingOptions): Promise<Recording>;
 
 // @public (undocumented)
 export type OpenRecordingOptions = {

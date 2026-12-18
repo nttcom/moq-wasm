@@ -4,7 +4,6 @@ use std::{
     pin::Pin,
     sync::{Arc, Mutex},
     task::{Context, Poll, ready},
-    time::Duration,
 };
 
 use async_trait::async_trait;
@@ -48,9 +47,9 @@ use crate::{
             },
         },
         test_support::{
-            CapturedTelemetry, capture_warnings, in_memory_transports,
+            CapturedTelemetry, SETTLED, capture_warnings, in_memory_transports,
             model_traces::{Trace, action, boolean, int, map, nondet, set, tag, traces, var},
-            within,
+            settle, within,
         },
         transport::{
             read_error::ReadError,
@@ -62,7 +61,6 @@ use crate::{
     object::GroupOrder,
 };
 
-const SETTLED: Duration = Duration::from_millis(1);
 // The constants of `draft14_requests_current`.
 const MAX_ID: i64 = 3;
 const INITIAL_LIMIT: i64 = 1;
@@ -379,10 +377,6 @@ fn request(connection: Arc<Connection>, reserved: Arc<Mutex<Option<RequestId>>>)
 /// Polls `future` until the session settles; `None` while it is pending.
 async fn drive<T>(future: &mut Pin<Box<dyn Future<Output = T>>>) -> Option<T> {
     tokio::time::timeout(SETTLED, future).await.ok()
-}
-
-async fn settle() {
-    tokio::time::sleep(SETTLED).await;
 }
 
 #[derive(Default)]

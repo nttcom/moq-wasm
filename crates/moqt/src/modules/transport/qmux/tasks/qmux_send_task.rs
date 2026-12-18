@@ -515,3 +515,6 @@ impl<K: MessageSink> Sender<K> {
         }
     }
 }
+
+#[cfg(test)]
+pub(crate) mod test_support;

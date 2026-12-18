@@ -1,40 +1,50 @@
-use google_cloud::testing::FakeCloudStorage;
+use std::sync::Arc;
 
-use crate::{app::App, location::Location, store::RegistryStore};
+use object_store::{
+    ObjectStore, ObjectStoreExt, PutPayload, UpdateVersion, memory::InMemory, path::Path,
+};
+use serde_json::Value;
 
-const BUCKET: &str = "registry-bucket";
+use crate::{app::App, store::RegistryStore};
+
 const OBJECT: &str = "registry.json";
 
 pub(crate) struct FakeRegistry {
-    storage: FakeCloudStorage,
+    store: Arc<dyn ObjectStore>,
 }
 
 impl FakeRegistry {
-    pub(crate) async fn run() -> Self {
+    pub(crate) fn run() -> Self {
         Self {
-            storage: FakeCloudStorage::run(BUCKET).await,
+            store: Arc::new(InMemory::new()),
         }
     }
 
     pub(crate) fn store(&self) -> RegistryStore {
-        RegistryStore::new(Location::CloudStorage {
-            endpoint: self.storage.endpoint(),
-            bucket: BUCKET.into(),
-            object: OBJECT.into(),
-        })
-        .unwrap()
+        RegistryStore::from_object_store(self.store.clone(), OBJECT).unwrap()
     }
 
-    pub(crate) fn put(&self, body: &serde_json::Value) {
-        self.storage.put(OBJECT, serde_json::to_vec(body).unwrap());
+    pub(crate) async fn put(&self, body: &Value) {
+        self.store
+            .put(
+                &Path::from(OBJECT),
+                PutPayload::from(serde_json::to_vec(body).unwrap()),
+            )
+            .await
+            .unwrap();
     }
 
-    pub(crate) fn body(&self) -> serde_json::Value {
-        serde_json::from_slice(&self.storage.body(OBJECT).unwrap()).unwrap()
+    pub(crate) async fn body(&self) -> Value {
+        let object = self.store.get(&Path::from(OBJECT)).await.unwrap();
+        serde_json::from_slice(&object.bytes().await.unwrap()).unwrap()
     }
 
-    pub(crate) fn generation(&self) -> u64 {
-        self.storage.generation(OBJECT).unwrap()
+    pub(crate) async fn generation(&self) -> UpdateVersion {
+        let meta = self.store.head(&Path::from(OBJECT)).await.unwrap();
+        UpdateVersion {
+            e_tag: meta.e_tag,
+            version: meta.version,
+        }
     }
 }
 
@@ -48,5 +58,6 @@ pub(crate) fn app(app_id: &str, sub: Option<&str>) -> App {
         created_at: None,
         rotated_at: None,
         phone: None,
+        stream_keys: Vec::new(),
     }
 }

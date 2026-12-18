@@ -7,7 +7,7 @@ import { PUBLISHER_RENDEZVOUS_MS, type PublisherAbsence, publisherAbsence } from
 import { type DeliveryObserver, UNOBSERVED_DELIVERIES } from './deliveryObserver'
 import { TextTracks } from './textTrack'
 import { CATALOG_PRIORITY } from './trackPriority'
-import type { LogLevel, TrackContext } from './trackContext'
+import type { PlayerLogLevel, TrackContext } from './trackContext'
 
 const PUBLISHER_RETRY_MS = 2_000
 const LOG_TARGET = 'moq-wasm::media::broadcast_catalog'
@@ -16,7 +16,7 @@ export type BroadcastCatalogOptions = {
   deliveryObserver?: DeliveryObserver
   /// Receives the catalog's logs instead of the console. What it throws is
   /// reported with `reportError`.
-  onLog?: (level: LogLevel, message: string) => void
+  onLog?: (level: PlayerLogLevel, message: string) => void
 }
 
 /// What a listener throws is reported with `reportError`, as an exception of an
@@ -31,6 +31,9 @@ export type BroadcastCatalogListener = {
   /// relay to wait for the publisher, until the publisher returns. A listener
   /// added meanwhile is told at once.
   onPublisherAbsent(done: PublishDone | undefined): void
+  /// `close()` unsubscribed the catalog. A later `start` still notifies the
+  /// listener.
+  onClosed?(): void
 }
 
 type Latest = { kind: 'catalog'; text: string } | { kind: 'absent'; done: PublishDone | undefined }
@@ -91,13 +94,18 @@ export class BroadcastCatalog {
     return () => this.listeners.delete(listener)
   }
 
-  /// Unsubscribes the catalog; `start` subscribes it again.
+  /// Unsubscribes the catalog and tells listeners `onClosed`; `start`
+  /// subscribes it again.
   async close(): Promise<void> {
     this.starting = undefined
     this.generation += 1
     this.newestGroupId = undefined
     this.latest = undefined
-    await this.textTracks.unsubscribeAll()
+    const unsubscribing = this.textTracks.unsubscribeAll()
+    for (const listener of [...this.listeners]) {
+      callPage(() => listener.onClosed?.())
+    }
+    await unsubscribing
   }
 
   private async run(): Promise<void> {

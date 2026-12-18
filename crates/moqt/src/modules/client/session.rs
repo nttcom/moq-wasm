@@ -10,6 +10,7 @@ use crate::{
     modules::{
         client::{
             announcement::Announcement,
+            connect_error::ConnectError,
             event_handler::{EventHandler, HandlerId},
             event_loop_task::EventLoopTask,
             fetch::Fetch,
@@ -170,9 +171,13 @@ impl Session {
     /// Connects to `url` (`moqt://` for raw QUIC, `https://` for
     /// WebTransport, `wss://` for WebSocket) on an endpoint of its own; in a
     /// browser, over WebTransport with the WebSocket fallback.
-    pub async fn connect(url: &str, config: &ClientConfig) -> anyhow::Result<Self> {
-        let endpoint = Endpoint::<ClientTransport>::create_client(config)?;
-        let session = endpoint.connect(url).await?.await?;
+    pub async fn connect(url: &str, config: &ClientConfig) -> Result<Self, ConnectError> {
+        let session = async {
+            let endpoint = Endpoint::<ClientTransport>::create_client(config)?;
+            endpoint.connect(url).await?.await
+        }
+        .await
+        .map_err(ConnectError::new)?;
         Ok(Self::new(session))
     }
 
@@ -184,6 +189,11 @@ impl Session {
     #[cfg(test)]
     pub(super) fn routes(&self) -> &Arc<Routes> {
         &self.routes
+    }
+
+    #[cfg(test)]
+    pub(super) fn stop_event_loop(&self) {
+        self.event_loop.stop();
     }
 
     /// Low-level subscriptions for readers that need wire options or raw
@@ -595,9 +605,10 @@ mod tests {
         modules::{
             client::subscription::ReceivedObject,
             test_support::{
-                TEST_VERSIONS, connected_client_sessions, connected_sessions, data_receiver,
-                insecure_client_config, next_datagram, next_subgroup, object_with_extensions,
-                spawn_native_server, within,
+                DRAFTS, TEST_VERSIONS, connected_client_sessions, connected_sessions,
+                data_receiver, insecure_client_config, next_datagram, next_subgroup,
+                object_with_extensions, spawn_native_server,
+                spawn_native_server_handshake_offering, within,
             },
         },
         namespace::NamespaceEvent,
@@ -998,6 +1009,48 @@ mod tests {
 
         // Assert
         assert_eq!(within(server.closed()).await.code, Some(0));
+    }
+
+    async fn connect_refused_with(version: Version, code: TerminationErrorCode) -> ConnectError {
+        let (port, accept) = spawn_native_server_handshake_offering(
+            &format!("client-connect-refused-{version:?}-{code:?}"),
+            &[version],
+        );
+        let connecting = tokio::spawn(async move {
+            let config = ClientConfig {
+                versions: vec![version],
+                ..insecure_client_config()
+            };
+            Session::connect(&format!("moqt://127.0.0.1:{port}"), &config).await
+        });
+        within(accept).await.unwrap().reject(code, "refused").await;
+        let Err(error) = within(connecting).await.unwrap() else {
+            panic!("the server refused the session");
+        };
+        error
+    }
+
+    #[tokio::test]
+    async fn connect_tells_a_refused_token_apart_from_other_refusals() {
+        for version in DRAFTS {
+            // Act
+            let unauthorized =
+                connect_refused_with(version, TerminationErrorCode::Unauthorized).await;
+            let expired =
+                connect_refused_with(version, TerminationErrorCode::ExpiredAuthToken).await;
+            let internal = connect_refused_with(version, TerminationErrorCode::InternalError).await;
+
+            // Assert
+            assert!(
+                matches!(unauthorized, ConnectError::Unauthorized(_)),
+                "{unauthorized:#}"
+            );
+            assert!(
+                matches!(expired, ConnectError::Unauthorized(_)),
+                "{expired:#}"
+            );
+            assert!(matches!(internal, ConnectError::Other(_)), "{internal:#}");
+        }
     }
 
     #[tokio::test]

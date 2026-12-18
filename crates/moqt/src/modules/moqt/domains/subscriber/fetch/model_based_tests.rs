@@ -1,4 +1,4 @@
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use futures::FutureExt;
 use serde_json::Value;
@@ -23,12 +23,11 @@ use crate::{
             in_memory_connection, location,
             model_traces::{Trace, action, boolean, int, map, nondet, traces, var},
             pending_fetch_steps::PendingFetchStep,
-            within,
+            settle, within,
         },
     },
 };
 
-const SETTLED: Duration = Duration::from_millis(1);
 /// The Request ID each FETCH takes on its own connection.
 const WIRE_ID: u64 = 0;
 
@@ -160,10 +159,6 @@ struct Driver {
     slots: Vec<Slot>,
     _second_tasks: ConnectionTasks,
     _connection_events: Vec<SessionEventReceiver>,
-}
-
-async fn settle() {
-    tokio::time::sleep(SETTLED).await;
 }
 
 fn spawn_fetch(session: &Session) -> JoinHandle<Result<FetchHandle, RequestFailure>> {

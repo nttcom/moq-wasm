@@ -8,18 +8,13 @@ use async_trait::async_trait;
 use bytes::BytesMut;
 use tokio::sync::watch;
 
+use super::connection_wrapper::ConnectionWrapper;
 use super::in_memory_draft18_sessions_wrapping;
 use crate::{
     Session,
     modules::transport::{
-        application_protocol::NegotiatedProtocol,
-        transport_addresses::TransportAddresses,
-        transport_connection::{
-            BoxedConnection, BoxedReceiveStream, BoxedSendStream, DatagramDelivery, TransportClose,
-            TransportConnection,
-        },
+        transport_connection::{BoxedConnection, BoxedReceiveStream, BoxedSendStream},
         transport_send_stream::{TransportSendError, TransportSendStream},
-        transport_stats::TransportStats,
     },
 };
 
@@ -71,21 +66,9 @@ struct HoldingClose {
 }
 
 #[async_trait]
-impl TransportConnection for HoldingClose {
-    async fn closed(&self) -> TransportClose {
-        self.inner.closed().await
-    }
-
-    fn close(&self, code: u32, reason: &str) {
-        self.inner.close(code, reason);
-    }
-
-    async fn open_bi(&self) -> anyhow::Result<(BoxedSendStream, BoxedReceiveStream)> {
-        self.inner.open_bi().await
-    }
-
-    async fn try_open_bi(&self) -> anyhow::Result<Option<(BoxedSendStream, BoxedReceiveStream)>> {
-        self.inner.try_open_bi().await
+impl ConnectionWrapper for HoldingClose {
+    fn inner(&self) -> &BoxedConnection {
+        &self.inner
     }
 
     async fn accept_bi(&self) -> anyhow::Result<(BoxedSendStream, BoxedReceiveStream)> {
@@ -97,34 +80,6 @@ impl TransportConnection for HoldingClose {
             }),
             receive,
         ))
-    }
-
-    async fn open_uni(&self) -> anyhow::Result<BoxedSendStream> {
-        self.inner.open_uni().await
-    }
-
-    async fn accept_uni(&self) -> anyhow::Result<BoxedReceiveStream> {
-        self.inner.accept_uni().await
-    }
-
-    fn send_datagram(&self, bytes: BytesMut) -> anyhow::Result<DatagramDelivery> {
-        self.inner.send_datagram(bytes)
-    }
-
-    async fn receive_datagram(&self) -> anyhow::Result<BytesMut> {
-        self.inner.receive_datagram().await
-    }
-
-    fn stats(&self) -> TransportStats {
-        self.inner.stats()
-    }
-
-    fn addresses(&self) -> TransportAddresses {
-        self.inner.addresses()
-    }
-
-    fn negotiated_protocol(&self) -> NegotiatedProtocol {
-        self.inner.negotiated_protocol()
     }
 }
 

@@ -24,19 +24,15 @@ use crate::{
     Session, TrackNamespace, TrackWriter,
     modules::{
         test_support::{
-            accept_publish, data_receiver, in_memory_draft18_sessions_wrapping,
+            accept_publish,
+            connection_wrapper::ConnectionWrapper,
+            data_receiver, in_memory_draft18_sessions_wrapping,
             model_traces::{Trace, action, boolean, nondet, set, tag, traces, tuple, uint, var},
             within,
         },
         transport::{
-            application_protocol::NegotiatedProtocol,
-            transport_addresses::TransportAddresses,
-            transport_connection::{
-                BoxedConnection, BoxedReceiveStream, BoxedSendStream, DatagramDelivery,
-                TransportClose, TransportConnection,
-            },
+            transport_connection::{BoxedConnection, BoxedSendStream},
             transport_send_stream::{TransportSendError, TransportSendStream},
-            transport_stats::TransportStats,
         },
     },
     object::{DataReceiver, ObjectStatus, StreamDataReceiver, Subgroup, TrackData},
@@ -56,25 +52,9 @@ struct FaultyTransport {
 }
 
 #[async_trait]
-impl TransportConnection for FaultyTransport {
-    async fn closed(&self) -> TransportClose {
-        self.inner.closed().await
-    }
-
-    fn close(&self, code: u32, reason: &str) {
-        self.inner.close(code, reason);
-    }
-
-    async fn open_bi(&self) -> anyhow::Result<(BoxedSendStream, BoxedReceiveStream)> {
-        self.inner.open_bi().await
-    }
-
-    async fn try_open_bi(&self) -> anyhow::Result<Option<(BoxedSendStream, BoxedReceiveStream)>> {
-        self.inner.try_open_bi().await
-    }
-
-    async fn accept_bi(&self) -> anyhow::Result<(BoxedSendStream, BoxedReceiveStream)> {
-        self.inner.accept_bi().await
+impl ConnectionWrapper for FaultyTransport {
+    fn inner(&self) -> &BoxedConnection {
+        &self.inner
     }
 
     async fn open_uni(&self) -> anyhow::Result<BoxedSendStream> {
@@ -87,30 +67,6 @@ impl TransportConnection for FaultyTransport {
             faults: self.faults.clone(),
             header_sent: false,
         }))
-    }
-
-    async fn accept_uni(&self) -> anyhow::Result<BoxedReceiveStream> {
-        self.inner.accept_uni().await
-    }
-
-    fn send_datagram(&self, bytes: BytesMut) -> anyhow::Result<DatagramDelivery> {
-        self.inner.send_datagram(bytes)
-    }
-
-    async fn receive_datagram(&self) -> anyhow::Result<BytesMut> {
-        self.inner.receive_datagram().await
-    }
-
-    fn stats(&self) -> TransportStats {
-        self.inner.stats()
-    }
-
-    fn addresses(&self) -> TransportAddresses {
-        self.inner.addresses()
-    }
-
-    fn negotiated_protocol(&self) -> NegotiatedProtocol {
-        self.inner.negotiated_protocol()
     }
 }
 

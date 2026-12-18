@@ -17,7 +17,9 @@ For local two-relay testing, build the shared relay image and generate certifica
 make relay-certs && docker compose build relay-common && docker compose up -d
 ```
 
-Each suite directory contains a client crate and a `run.sh` that starts the stack, runs the test, and tears it down:
+The default stack starts Redis, VTS, and both relays. The observability stack (ClickHouse, ClickStack collector, HyperDX, and `observability`) starts only with `docker compose --profile observability up -d`.
+
+Each suite directory contains a client crate and a `run.sh` that starts the stack, runs the test, and tears it down. The client crates share the connection and object helpers in `tests/e2e-client`.
 
 | Script                                   | Checks                                                                                                                                                              |
 | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -51,8 +53,6 @@ Playwright E2E specs, helpers, and config live in `tests/browser-e2e/`, with spe
 | `run-ptz-tracking-e2e.mjs`                                              | Fake ONVIF camera (`fake-ingest-gateway-pull.py`) + fake System One server | PTZ tracking bot sends `ContinuousMove` then `Stop` for detected boxes                |
 
 `specs/phone/phone-e2e.spec.ts` is not run in CI. It runs only in `tests/sip-gateway-e2e/run.sh`, which starts the local Asterisk SIP trunk container (`tests/sip-gateway-e2e/compose.yaml`), `sip-gateway`, and the app server; CI does not run that suite.
-
-`specs/live-viewer/live-viewer-vod-e2e.spec.ts` is not run in CI because it fails on `master`: it expects the playback status text `Ended`, but the page shows `最後まで再生しました` under the `ja-JP` locale Playwright configures.
 
 Override default ports with `RELAY_PORT`, `VTS_PORT`, or `MEDIA_E2E_WEB_PORT`.
 

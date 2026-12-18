@@ -108,8 +108,18 @@ export async function archivedPayloads(archive: MemberArchive, track: string): P
   return payloads
 }
 
-export function recordingPlayerPath(recorderUrl: string, id: string): string {
-  const params = new URLSearchParams({ recorder: recorderUrl, relayUrl: liveViewerE2EConfig.moqtUrl, id })
+/// A recording's app is the first element of its room.
+function appOf(recording: RoomRecording): string {
+  return recording.namespace_prefix.split('/')[0]
+}
+
+export function recordingPlayerPath(recorderUrl: string, recording: RoomRecording): string {
+  const params = new URLSearchParams({
+    recorder: recorderUrl,
+    relayUrl: liveViewerE2EConfig.moqtUrl,
+    app: appOf(recording),
+    id: recording.id
+  })
   return `/moq-wasm/examples/recording-player/?${params}`
 }
 
@@ -209,9 +219,7 @@ async function startRecorderServe() {
     ).recordings
   const current = async (recording: RoomRecording) =>
     (await listRecordings(recording.namespace_prefix)).find((candidate) => candidate.id === recording.id)
-  /// A recording's files are under its app, the first element of its room.
-  const recordingDir = (recording: RoomRecording) =>
-    join(storeDir, recording.namespace_prefix.split('/')[0], recording.id)
+  const recordingDir = (recording: RoomRecording) => join(storeDir, appOf(recording), 'recordings', recording.id)
   /// The bot id of each recording, for `stop`.
   const botIds = new Map<string, string>()
   return {
@@ -294,7 +302,9 @@ async function startRecorderServe() {
     },
     /// Opens a replay of the recording, which runs until `close`, and returns the first line of the answer.
     async publish(recording: RoomRecording): Promise<{ answer: Record<string, unknown>; close: () => Promise<void> }> {
-      const response = await fetch(`${url}/recordings/${recording.id}/publish`, { method: 'POST' })
+      const response = await fetch(`${url}/apps/${appOf(recording)}/recordings/${recording.id}/publish`, {
+        method: 'POST'
+      })
       if (!response.ok || !response.body) {
         throw new Error(`publish answered ${response.status}: ${await response.text()}`)
       }

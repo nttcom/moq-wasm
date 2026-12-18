@@ -10,7 +10,7 @@ Subcommands split by connection direction (not protocol), matching deployment pl
 
 | Subcommand | Module | Role & deployment |
 | --- | --- | --- |
-| `listen` | `listen` | Server: accepts pushed RTMP, SRT, and RTP streams; opens one `Broadcast` per stream. Deployed where publishers can reach its ports. |
+| `listen` | `listen` | Server: accepts pushed RTMP, RTMPS, SRT, and RTP streams; opens one `Broadcast` per stream. Deployed where publishers can reach its ports. |
 | `pull` | `pull` | Client: pulls one RTSP stream or ONVIF camera's profiles into one `Broadcast`. Deployed next to the camera. |
 
 `main` initializes telemetry under service name `ingest-gateway` and flattens shared `RelayArgs` (`--moqt-url`, `--auth-token`, `--temporary-apps-url`, `--insecure-skip-tls-verify`) into both subcommands.
@@ -18,7 +18,7 @@ Subcommands split by connection direction (not protocol), matching deployment pl
 ```mermaid
 flowchart LR
     subgraph listen["listen (push server)"]
-        RTMP["RTMP (FLV)"] --> Demux["mediapack demuxers"]
+        RTMP["RTMP / RTMPS (FLV)"] --> Demux["mediapack demuxers"]
         SRT["SRT (MPEG-TS)"] --> Demux
         RTP["RTP (SDP)"] --> Demux
         Demux --> IP["IngestPublisher"]
@@ -27,6 +27,7 @@ flowchart LR
     subgraph pull["pull (camera client)"]
         ONVIF["ONVIF (profiles + PTZ)"] --> RTSP["GStreamer RTSP + ArrivalClamp"]
     end
+    Registry["App registry (stream keys)"] -.-> listen
     IP --> Broadcast["crates/broadcast"]
     Transcode --> Broadcast
     RTSP --> Broadcast
@@ -35,19 +36,22 @@ flowchart LR
 
 ## `listen`
 
-Each input (`rtmp`, `srt`, `rtp`) runs only when its CLI flag (`--rtmp-addr`, `--srt-addr`, `--rtp-sdp`) is provided. Each owns its transport and feeds `mediapack::MediaEvent`s into `IngestPublisher` (supporting RTMP/FLV, SRT/MPEG-TS, and plain RTP for H.264, AAC, Opus, and G.711 A-law via SDP).
+Each input runs only when its CLI flag (`--rtmp-addr`, `--rtmps-addr`, `--srt-addr`, `--rtp-sdp`) is provided. Each owns its transport and feeds `mediapack::MediaEvent`s into `IngestPublisher` (supporting RTMP/FLV, SRT/MPEG-TS, and plain RTP for H.264, AAC, Opus, and G.711 A-law via SDP).
 
-- **Non-blocking startup**: Nothing on the input task may block before the first sample push because `broadcast` anchors the capture origin at that push unless the sample carries its arrival time. Blocking delays the origin and stamps queued backlog into the future. So each stream's relay session opens before its media is read: an SRT caller is accepted and an RTMP publish answered only once the session is up (an unreachable relay leaves the SRT caller unanswered and rejects the RTMP publish with `NetStream.Publish.Failed`); an RTP stream stamps each datagram on receipt, keeps the datagram that started it, and publishes the backlog that queued while its session opened with those arrival times.
+- **Non-blocking startup**: Nothing on the input task may block before the first sample push because `broadcast` anchors the capture origin at that push unless the sample carries its arrival time. Blocking delays the origin and stamps queued backlog into the future. So an RTMP publish is answered only once its relay session is up and its namespace announced (an unreachable relay rejects it with `NetStream.Publish.Failed`; a token or namespace the relay refuses gets `NetStream.Publish.Denied` and closes the connection), and an RTP stream and an SRT caller (accepted before its relay session opens, see "SRT order") stamp each packet on receipt and publish the backlog that queued while the session opened with those arrival times. An SRT caller's backlog holds at most 1,024 packets (RTP's queue size, about 1.8 s of a 6 Mbps stream) and its relay session gets 10 s to open; past either, the stream ends. Dropping the oldest packets instead would start the demuxer mid-PES, which it rejects, and pausing reads would stall srt-tokio's listener for every caller.
+- **RTMPS**: `--rtmps-addr` wraps each accepted TCP stream in TLS (a `tokio-rustls` `TlsAcceptor` over the PEM files of `--tls-cert` and `--tls-key`, see [tokio-rustls.md](../decisions/tokio-rustls.md)) and then runs the same RTMP code, which is generic over the byte stream. The TLS handshake gets its own idle timeout, as the RTMP handshake does, so a silent client cannot hold a task. A peer that closes before sending a byte is a TCP health check, not a failure. `--rtmp-addr` keeps plaintext RTMP, which exposes stream keys and their tokens ("Stream Tokens") and so refuses console stream keys ("Stream Keys"); either or both run.
 - **Transcoding**: Built on a blocking thread with a bounded input queue that drops excess video samples. `IngestPublisher` writes each source sample before handing it to the transcoder, ensuring the source keyframe's group ID exists when renditions look it up (see "Group alignment" in [`broadcast/architecture.md`](../broadcast/architecture.md)).
 
 ### SRT & MPEG-TS Loss Handling
 - **4 MiB UDP receive buffer**: Keyframes arrive as multi-hundred-kilobyte bursts within milliseconds; `srt-tokio`'s 64 KiB default overflows whenever scheduling stalls.
+- **Listener exit**: If srt-tokio's listener task ends, `run_srt_listener` fails, so the process exits and restarts instead of staying up without SRT.
 - **Keyframe recovery**: The MPEG-TS demuxer tracks continuity counters. On loss, it drops the damaged frame and all dependent frames until the next keyframe rather than publishing corrupt frames. Each loss logs a `WARN`; SRT stats log at stream end.
 
 ### RTP Sessions
 - **Sockets & demuxer**: One RTP UDP socket per SDP `m=` section (joining multicast if `c=` is multicast), each with a 4 MiB receive buffer ([socket2.md](../decisions/socket2.md)), all feeding one `rtp::Demuxer` keyed by payload type. Out-of-band SDP parameter sets seed the demuxer so the first keyframe decodes immediately. RTCP is received on the RTP port when the section has `a=rtcp-mux` (RFC 5761; datagrams are told apart by the second octet per §4), on `a=rtcp:<port>` (RFC 3605) when present, otherwise on the RTP port + 1 (RFC 3550 §11), with the same multicast joins as RTP. If an RTCP port is another stream's RTP port or cannot be bound, the listener logs one `WARN` and continues without sender reports.
 - **Sender report alignment**: Every RTP and RTCP datagram carries its receipt time into the demuxer. Each stream waits up to 1 s from its own first packet for a matching RTCP sender report; the first released stream fixes the timeline and later streams with reports are offset by their captured wall-clock difference (details in [`mediapack/architecture.md`](../mediapack/architecture.md)). A sender that sends no reports starts each stream up to 1 s later and its streams are not aligned.
 - **Stream lifecycle**: Starts on the first RTP datagram and ends after 5 s without an RTP datagram or when an RTP datagram arrives with a new SSRC (a restarted sender picks new sequence numbers and timestamps). RTCP datagrams never start a broadcast, reset the idle timeout, or count as a restart. Either condition closes the current `Broadcast` and opens a fresh one under the same namespace.
+- **Relay refusal**: The listener publishes one stream, under `--rtp-namespace` with `--auth-token`, so a refusal holds the listener and needs no key. When the relay refuses that token or namespace (`relay_target::PublishError::Refused`, the same refusals as in "SRT order"), the listener drops the datagrams that queued during the attempt and every datagram for the next 5 s (`REFUSAL_HOLD`, shared with SRT), and the first RTP datagram after that opens the next relay session: one relay session per 5 s instead of one per datagram. A relay session that fails to open for any other reason (an unreachable relay, `INTERNAL_ERROR`, `TIMEOUT`) drops datagrams the same way for 250 ms, doubling with each further failure up to 5 s, so a relay that is down costs a few relay sessions, not one per datagram. A relay session that fails within 5 s of opening counts as such a failure (as RTSP pull counts a short run), and one that ends cleanly or after longer resets the delay and holds nothing, so after a relay restart the next RTP datagram tries again at once and loses at most 5 s more than the outage.
 - **Reordering & loss**: Reorders packets per stream and declares a gap after 200 ms of newer packets. Damaged frames drop until the next keyframe (logged at `WARN`).
 
 ### Namespaces
@@ -70,6 +74,21 @@ A stream may carry a token that replaces `--auth-token`, so it publishes under t
 - **One session per stream**: Each RTMP stream (not each TCP connection) and each SRT caller opens its own relay session (`RelayTarget::connect`) with its token, so streams of different apps on one RTMP connection stay apart.
 - **Never logged**: Logs carry the namespace only, never the stream ID or stream key.
 
+### Stream Keys
+A console-issued stream key (`StreamKey` in [`app-registry`](../app-registry/architecture.md)) lets an encoder publish without a JWT. The gateway reads the registry named by `INGEST_GATEWAY_REGISTRY_FILE` or `_BUCKET`/`_OBJECT`, as `sip-gateway` does; without one, every stream key is refused.
+
+| Protocol | Selected by | Secret proven by |
+| --- | --- | --- |
+| RTMPS | Stream name `<keyId>.<secret>` (`keyId` is `sk_` and 32 lowercase hex digits); app name and other segments ignored | Constant-time comparison with the registry's secret; plaintext RTMP refuses the key, whose secret it would expose |
+| SRT | `u=<keyId>` of the access control stream ID; other `u` values are ignored | The SRT handshake: the caller must encrypt with the secret as its passphrase |
+
+- **One credential shape**: Each protocol parses its stream key or stream ID into `Credential` (none, JWT, stream key, malformed stream key) and calls `Credential::admit` once. It returns an `Admission`: the namespace, the `SessionToken` `RelayTarget::connect` presents (`--auth-token`, the carried JWT, or a gateway-signed token with its refresh), and the SRT passphrase. Refusals (`Refusal`) are logged with `stream_key_id`, never the secret. A name or `u` that starts with `sk_` but holds no well-formed key ID is a malformed stream key, refused without its text: a mistyped key (`<keyId>-<secret>`, an RTMP key pasted into `u`) may carry its secret, so `stream_key_id` only ever holds a well-formed public ID.
+- **Signed token**: `Claims::issued(appId, publish = key namespace)` signed with the app secret, valid 10 minutes; the broadcast namespace is `<appId>/<namespace>`.
+- **Registry cache**: `StreamKeys` reads the registry (a Cloud Storage GET in production) at most once per 5 s; concurrent lookups wait for that one read. Refused attempts and token refreshes share the snapshot.
+- **SRT order**: Every caller, with or without a stream key, is accepted before its relay session opens, so a caller retrying a handshake the listener refuses (a wrong passphrase, or encryption on a stream without a stream key; libsrt retries every few tens of milliseconds) opens no relay session. A relay session that fails or does not open in time drops the accepted caller instead of leaving it unanswered, and libsrt reconnects at once. So when the relay refuses the stream's credential, closing at `CLIENT_SETUP` or answering `PUBLISH_NAMESPACE` (which `IngestOptions::publisher` sends before it returns) with `UNAUTHORIZED` or `EXPIRED_AUTH_TOKEN`, the listener holds the caller's stream ID for 5 s and rejects a caller with it before `accept`: a caller retrying one attempt after another costs one relay session per 5 s instead of one per retry, and a fix that keeps the stream ID (a namespace granted in the registry) waits at most as long as the registry cache. Callers that were already opening a relay session when the hold began can still be refused during it; their refusals keep the hold's end. Any other failure holds nothing, so callers return as soon as the relay recovers: an unreachable relay, one that does not answer in time, `INTERNAL_ERROR` (the relay could not verify the token or register the namespace route), or a `TIMEOUT` answer. `moqt::client::ConnectError` and `broadcast::AnnounceError` carry the code to `relay_target::PublishError::Refused`; the hold keeps only stream IDs and their ends. At most 1,024 stream IDs are held; a refusal past that is not. The order cannot depend on whether the caller encrypts: before `accept`, srt-tokio's `ConnectionRequest::key_size` is `Unspecified` for libsrt's default `pbkeylen`. The listener leaves its key size `Unspecified` and adopts the one in the caller's key material, so any `pbkeylen` connects.
+- **Revocation**: `TokenKeeper` refreshes 5 minutes before expiry by re-reading the registry and signing with the current app secret, so a rotated secret takes over at the next refresh. A deleted key fails every refresh, and the relay closes the session at the token's `exp` (`EXPIRED_AUTH_TOKEN`), so a deleted key publishes for at most 10 minutes plus the 5 s registry cache. Once the relay session ends, the next sample fails to publish: SRT drops the caller and RTMP closes the connection, so a client cannot hold the gateway connection open past revocation.
+- **RTMP after a refusal**: A refused publish closes the connection once its `NetStream.Publish.Denied` is sent; commands that arrived in the same read are not handled, so a refused key cannot be followed by another publish or more registry reads.
+
 ## `pull`
 
 One process serves one source: `--rtsp-url`, `--onvif-ip`, or both (RTSP overrides camera profiles while ONVIF handles PTZ only). `onvif` encapsulates `GetProfiles`, `GetStreamUri`, and PTZ; the rest of `pull` knows only RTSP URLs.
@@ -83,4 +102,4 @@ One process serves one source: `--rtsp-url`, `--onvif-ip`, or both (RTSP overrid
 ## Token Renewal
 `RelayTarget` renews the token in force when it is an unexpired temporary app token and `--temporary-apps-url` is set, via `auth_token::renew_temporary_app_token` (renews within 5 min of expiry, as `recorder` does). Other tokens are presented unchanged until they expire.
 
-`RelayTarget::connect` opens every relay session, one per `listen` stream and the one `pull` shares between its broadcast and PTZ command subscription, and keeps its token, a stream token or `--auth-token`, fresh with `client::Session::keep_token_fresh` when it is renewable; a reconnect after GOAWAY presents the renewed token.
+`RelayTarget::connect` opens every relay session, one per `listen` stream and the one `pull` shares between its broadcast and PTZ command subscription, and keeps its token, a stream token or `--auth-token`, fresh with `client::Session::keep_token_fresh` when it is renewable; a reconnect after GOAWAY presents the renewed token. A stream key's token brings its own refresh, which signs the next token from the registry ("Stream Keys").

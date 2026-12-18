@@ -15,7 +15,6 @@ use crate::{
                 NoopRelayRouteRegistry, RedisRelayRouteRegistry, RelayInfo, RelayRouteRegistry,
             },
             watched_namespace_job::WatchedNamespaceJob,
-            watched_namespace_routes::WatchedNamespaceRoutes,
         },
         control_plane::{
             control_message_forwarder::ControlMessageForwarder, relay_context::RelayContext,
@@ -154,10 +153,9 @@ impl RelayServer {
         ));
         let directory = Arc::new(InMemoryLocalPubSubDirectory::new());
         let namespaces = Arc::new(NamespaceRegistry::default());
-        let watched_namespace_routes =
-            Arc::new(WatchedNamespaceRoutes::new(route_registry.clone()));
+        let namespace_routes = Arc::new(NamespaceRoutes::new(route_registry.clone()));
         let watched_namespace_job = WatchedNamespaceJob::run(
-            watched_namespace_routes.clone(),
+            namespace_routes.clone(),
             directory.clone(),
             namespaces.clone(),
         );
@@ -165,8 +163,7 @@ impl RelayServer {
             forwarder: ControlMessageForwarder { repository: repo },
             directory,
             namespaces,
-            namespace_routes: Arc::new(NamespaceRoutes::new(route_registry.clone())),
-            watched_namespace_routes,
+            namespace_routes,
             upstream_publisher_resolver,
             cache_store,
             route_registry,

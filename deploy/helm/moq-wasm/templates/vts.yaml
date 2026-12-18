@@ -1,14 +1,5 @@
 {{- $selector := dict "root" . "name" "vts" }}
-apiVersion: v1
-kind: ServiceAccount
-metadata:
-  name: {{ .Release.Name }}-vts
-  labels:
-    {{- include "moq-wasm.labels" . | nindent 4 }}
-  {{- with .Values.vts.serviceAccount.annotations }}
-  annotations:
-    {{- toYaml . | nindent 4 }}
-  {{- end }}
+{{ include "moq-wasm.serviceAccount" (dict "root" . "name" "vts" "annotations" .Values.vts.serviceAccount.annotations) }}
 ---
 apiVersion: apps/v1
 kind: Deployment

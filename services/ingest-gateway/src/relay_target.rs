@@ -1,8 +1,11 @@
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use auth_token::{renew_temporary_app_token, temporary_app_id, unix_now};
-use moqt::{CertificateVerification, ClientConfig, RefreshToken, TokenKeeper, client::Session};
+use moqt::{
+    CertificateVerification, ClientConfig, RefreshToken, TokenKeeper,
+    client::{ConnectError, Session},
+};
 
 #[derive(Clone, Debug)]
 pub(crate) struct RelayTarget {
@@ -17,9 +20,35 @@ pub(crate) struct RelaySession {
     _token_keeper: Option<TokenKeeper>,
 }
 
+/// Why a stream did not publish through the relay.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum PublishError {
+    /// The relay refused the stream's token at CLIENT_SETUP or its namespace
+    /// at PUBLISH_NAMESPACE, so it refuses the same stream again.
+    #[error(transparent)]
+    Refused(anyhow::Error),
+    #[error(transparent)]
+    Failed(#[from] anyhow::Error),
+}
+
+pub(crate) enum SessionToken {
+    /// `--auth-token`, or none when it is unset.
+    Default,
+    /// A JWT the stream carried in place of `--auth-token`.
+    Carried(String),
+    Signed {
+        token: String,
+        refresh: RefreshToken,
+    },
+}
+
 impl RelayTarget {
-    pub(crate) async fn connect(&self, token: Option<String>) -> Result<RelaySession> {
-        let token = token.or_else(|| self.auth_token.clone());
+    pub(crate) async fn connect(&self, token: SessionToken) -> Result<RelaySession, PublishError> {
+        let (token, refresh) = match token {
+            SessionToken::Default => (self.auth_token.clone(), None),
+            SessionToken::Carried(token) => (Some(token), None),
+            SessionToken::Signed { token, refresh } => (Some(token), Some(refresh)),
+        };
         let config = ClientConfig {
             certificate_verification: CertificateVerification::native_roots_or_disabled(
                 self.verify_certificate,
@@ -29,10 +58,17 @@ impl RelayTarget {
         };
         let session = Session::connect(&self.url, &config)
             .await
-            .context("connect to relay")?;
+            .map_err(|error| match error {
+                ConnectError::Unauthorized(error) => {
+                    PublishError::Refused(error.context("connect to relay"))
+                }
+                error => {
+                    PublishError::Failed(anyhow::Error::from(error).context("connect to relay"))
+                }
+            })?;
         let token_keeper = token
             .as_deref()
-            .and_then(|token| self.refresh_for(token))
+            .and_then(|token| refresh.or_else(|| self.refresh_for(token)))
             .map(|refresh| session.keep_token_fresh(refresh, auth_token::token_claims_reader()))
             .transpose()?;
         Ok(RelaySession {
@@ -58,10 +94,9 @@ impl RelayTarget {
 #[cfg(test)]
 mod tests {
     use auth_token::sign_token;
-    use moqt::AuthorizationToken;
 
     use super::*;
-    use crate::test_support::{TEST_TIMEOUT, TestRelay};
+    use crate::test_support::{TEST_TIMEOUT, TestRelay, token_values};
 
     const TEMPORARY_APPS_URL: &str = "http://temporary-apps.invalid";
 
@@ -91,16 +126,6 @@ mod tests {
         assert_eq!(target(None).renewal_url(&token("temp-a")), None);
     }
 
-    fn token_values(tokens: &[AuthorizationToken]) -> Vec<&[u8]> {
-        tokens
-            .iter()
-            .filter_map(|token| match token {
-                AuthorizationToken::UseValue { token_value, .. } => Some(token_value.as_ref()),
-                _ => None,
-            })
-            .collect()
-    }
-
     #[tokio::test]
     async fn the_stream_s_token_replaces_the_auth_token_in_client_setup() {
         // Arrange
@@ -111,7 +136,10 @@ mod tests {
         };
 
         // Act
-        let _session = target.connect(Some("stream".to_string())).await.unwrap();
+        let _session = target
+            .connect(SessionToken::Carried("stream".to_string()))
+            .await
+            .unwrap();
         let tokens = tokio::time::timeout(TEST_TIMEOUT, &mut relay.authorization_tokens)
             .await
             .unwrap()
@@ -131,7 +159,7 @@ mod tests {
         };
 
         // Act
-        let _session = target.connect(None).await.unwrap();
+        let _session = target.connect(SessionToken::Default).await.unwrap();
         let tokens = tokio::time::timeout(TEST_TIMEOUT, &mut relay.authorization_tokens)
             .await
             .unwrap()

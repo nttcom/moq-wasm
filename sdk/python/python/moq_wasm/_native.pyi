@@ -52,6 +52,17 @@ def parse_catalog(payload: bytes) -> dict:
     Raises `ValueError` for malformed JSON, a missing `tracks` array, unsupported versions, delta updates, or invalid tracks.
     """
 
+def select_catalog_track(
+    tracks: list[tuple[str | None, str | None, str | None, int | None]],
+    *,
+    role: str | None = None,
+    packaging: str | None = None,
+    codec: str | None = None,
+    prefer: Literal["lowest_bitrate", "highest_bitrate"] | None = None,
+) -> int | None:
+    """The index of the track whose fields match, or `None` when none does."""
+
+
 class Session:
     """`watch_namespaces`, `subscribe`, `subscribe_current_group`, `subscribe_group_start`,
     `fetch`, `track_status`, and `announce` raise `RequestError` on relay rejection, 10 s timeout, or session end."""

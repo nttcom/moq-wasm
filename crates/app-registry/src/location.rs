@@ -2,16 +2,10 @@ use std::path::PathBuf;
 
 use anyhow::bail;
 
-use google_cloud::Endpoint;
-
 const DEFAULT_OBJECT: &str = "registry.json";
 
 pub enum Location {
-    CloudStorage {
-        endpoint: Endpoint,
-        bucket: String,
-        object: String,
-    },
+    CloudStorage { bucket: String, object: String },
     File(PathBuf),
 }
 
@@ -23,7 +17,7 @@ pub struct LocationVariables<'a> {
 
 impl Location {
     /// Returns `None` when the bucket and file variables are both unset or empty. Fails when both
-    /// are set, or when `STORAGE_EMULATOR_HOST` is set but is not a URL.
+    /// are set.
     pub fn from_env(variables: &LocationVariables) -> anyhow::Result<Option<Self>> {
         match (
             non_empty_env(variables.bucket),
@@ -31,7 +25,6 @@ impl Location {
         ) {
             (Some(_), Some(_)) => bail!("set {} or {}, not both", variables.bucket, variables.file),
             (Some(bucket), None) => Ok(Some(Self::CloudStorage {
-                endpoint: Endpoint::from_env()?,
                 bucket,
                 object: non_empty_env(variables.object)
                     .unwrap_or_else(|| DEFAULT_OBJECT.to_owned()),

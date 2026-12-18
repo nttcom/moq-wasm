@@ -1,7 +1,5 @@
 use app_registry::Apps;
-use auth_token::{
-    SignatureError, TEMPORARY_APP_ID_PREFIX, decode_unverified_payload, verify_signature,
-};
+use auth_token::{SignatureError, decode_unverified_payload, verify_signature};
 use serde_json::{Map, Value};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,17 +46,13 @@ pub(crate) fn verify_token(
         .and_then(Value::as_str)
         .filter(|app_id| !app_id.is_empty())
         .ok_or(RejectReason::MalformedToken)?;
-    let (secret, is_relay) = match temporary_secret {
-        Some(secret) if app_id.starts_with(TEMPORARY_APP_ID_PREFIX) => (secret, false),
-        _ => {
-            let app = apps.get(app_id).ok_or(RejectReason::UnknownApp)?;
-            (app.secret.as_str(), app.is_relay)
-        }
-    };
-    verify_signature(token, secret)?;
+    let signing = apps
+        .signing_secret(app_id, temporary_secret)
+        .map_err(|_| RejectReason::UnknownApp)?;
+    verify_signature(token, signing.secret)?;
     Ok(VerifiedToken {
         app_id: app_id.to_owned(),
-        is_relay,
+        is_relay: signing.is_relay,
         claims,
     })
 }
@@ -231,6 +225,25 @@ mod tests {
         // Act / Assert
         assert_eq!(
             verify_token(&signed, &test_apps(), None),
+            Err(RejectReason::UnknownApp)
+        );
+    }
+
+    #[test]
+    fn temporary_app_is_unknown_without_the_temporary_secret_even_when_registered() {
+        // Arrange
+        let apps = Apps::parse(
+            &json!([
+                { "appId": TEMPORARY_APP_ID, "secret": "registered-temporary-secret", "isRelay": false },
+            ])
+            .to_string(),
+        )
+        .unwrap();
+        let signed = token(&temporary_app_claims(), "registered-temporary-secret");
+
+        // Act / Assert
+        assert_eq!(
+            verify_token(&signed, &apps, None),
             Err(RejectReason::UnknownApp)
         );
     }

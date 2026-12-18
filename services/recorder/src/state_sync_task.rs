@@ -130,7 +130,7 @@ mod tests {
     use super::*;
     use crate::{
         room_state::MemberStatus,
-        test_support::{room_record, scratch_dir, unreachable_dispatcher},
+        test_support::{room_record, room_record_key, scratch_dir, unreachable_dispatcher},
     };
 
     #[tokio::test]
@@ -161,7 +161,7 @@ mod tests {
         .unwrap();
         let written = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
-                if let Ok(Some(written)) = store.read_state("id").await {
+                if let Ok(Some(written)) = store.read_state(&room_record_key()).await {
                     break written;
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;

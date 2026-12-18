@@ -96,12 +96,13 @@ export class BroadcastCatalog {
 export type BroadcastCatalogListener = {
     onCatalog(text: string): void;
     onPublisherAbsent(done: PublishDone | undefined): void;
+    onClosed?(): void;
 };
 
 // @public (undocumented)
 export type BroadcastCatalogOptions = {
     deliveryObserver?: DeliveryObserver;
-    onLog?: (level: LogLevel, message: string) => void;
+    onLog?: (level: PlayerLogLevel, message: string) => void;
 };
 
 // @public (undocumented)
@@ -133,6 +134,12 @@ export type ChatPayload = {
     text: string;
     timestamp: number;
 };
+
+// @public (undocumented)
+export interface ChatTimeline extends EventTimeline {
+    // (undocumented)
+    send(text: string): Promise<void>;
+}
 
 // @public (undocumented)
 export function createBroadcast(session: MoqSession, namespace: string[], options?: LocalBroadcastOptions): Promise<LocalBroadcast>;
@@ -193,6 +200,12 @@ export type EventRecord = {
     M?: number;
     data: unknown;
 };
+
+// @public (undocumented)
+export interface EventTimeline {
+    // (undocumented)
+    push(data: unknown): Promise<void>;
+}
 
 // @public (undocumented)
 export type EventTimelineOffer = {
@@ -280,7 +293,7 @@ export class LivePlayer {
 export type LivePlayerCallbacks = {
     onStateChange?(): void;
     onLiveFrame?(): void;
-    onLog?(level: LogLevel, message: string): void;
+    onLog?(level: PlayerLogLevel, message: string): void;
     onAudioLevel?(level: AudioLevel): void;
 };
 
@@ -386,6 +399,10 @@ export interface LocalBroadcast {
     // (undocumented)
     close(): Promise<void>;
     // (undocumented)
+    eventTimeline(name: 'chat'): ChatTimeline;
+    // (undocumented)
+    eventTimeline(name: string): EventTimeline;
+    // (undocumented)
     readonly namespace: string[];
     // (undocumented)
     removeSource(name: string): Promise<void>;
@@ -431,9 +448,6 @@ export type LocalSourceListener = {
 };
 
 // @public (undocumented)
-export type LogLevel = 'info' | 'warn' | 'error';
-
-// @public (undocumented)
 export type MainVideo = {
     width?: number;
     height?: number;
@@ -467,9 +481,6 @@ export type MediaCatalogTrack = {
 
 // @public (undocumented)
 export type MediaKind = 'video' | 'audio';
-
-// @public (undocumented)
-export function mergeEvents(events: TimelineEvent[]): TimelineEvent[];
 
 // @public (undocumented)
 export function monotonicUnixMicros(): number;
@@ -613,6 +624,8 @@ export class PlaybackGroup {
     // (undocumented)
     add(player: LivePlayer): void;
     // (undocumented)
+    addEvents(events: readonly RecordedEvent[]): void;
+    // (undocumented)
     goLive(): void;
     // (undocumented)
     pause(): void;
@@ -622,6 +635,8 @@ export class PlaybackGroup {
     remove(player: LivePlayer): void;
     // (undocumented)
     seek(captureMicros: number): void;
+    // (undocumented)
+    shownEvents(events: readonly RecordedEvent[], positionMicros?: number | undefined): ShownRecordedEvents;
     // (undocumented)
     skip(seconds: number): void;
     // (undocumented)
@@ -639,11 +654,15 @@ export type PlaybackGroupState = {
     positionMicros: number | undefined;
     paused: boolean;
     ended: boolean;
+    range: {
+        startMicros: number;
+        endMicros: number;
+    } | undefined;
 };
 
 // @public (undocumented)
 export class PlayerControls {
-    constructor(container: HTMLElement, player: LivePlayer, onLog: (level: LogLevel, message: string) => void);
+    constructor(container: HTMLElement, player: LivePlayer, onLog: (level: PlayerLogLevel, message: string) => void);
     // (undocumented)
     dispose(): void;
     // (undocumented)
@@ -653,6 +672,9 @@ export class PlayerControls {
     // (undocumented)
     readonly seekbar: HTMLInputElement;
 }
+
+// @public (undocumented)
+export type PlayerLogLevel = 'info' | 'warn' | 'error';
 
 // @public (undocumented)
 export type PlayerStatus = PlayerStatusDetail & {
@@ -722,7 +744,18 @@ export type ProcessedAudio = {
 };
 
 // @public (undocumented)
-export function readRecordedEvents(session: MoqSession, namespace: string[], participant: string): Promise<TimelineEvent[]>;
+export function readRecordedEvents(catalog: BroadcastCatalog, participant: string): Promise<RecordedEvent[]>;
+
+// @public (undocumented)
+export type RecordedEvent = {
+    readonly atMicros: number;
+    readonly eventType: string;
+    readonly participant: string;
+    readonly data: unknown;
+    readonly kind?: EventKind;
+    readonly speaker: string;
+    readonly text?: string;
+};
 
 // @public (undocumented)
 export class RemoteBroadcast {
@@ -750,7 +783,7 @@ export type RemoteBroadcastListener = {
 
 // @public (undocumented)
 export type RemoteBroadcastOptions = {
-    onLog?: (level: LogLevel, message: string) => void;
+    onLog?: (level: PlayerLogLevel, message: string) => void;
     pauseHiddenVideo?: boolean;
     audioContext?: AudioContext;
     keepLiveWhileReviewing?: boolean;
@@ -794,6 +827,12 @@ export type SeekAxis = {
     broadcastStartSeconds: number | undefined;
     replayableSeconds: number;
     seekable: boolean;
+};
+
+// @public (undocumented)
+export type ShownRecordedEvents = {
+    readonly events: readonly RecordedEvent[];
+    readonly captions: ReadonlyMap<string, RecordedEvent>;
 };
 
 // @public (undocumented)
@@ -865,14 +904,6 @@ export type StatusState = 'idle' | 'ok' | 'review' | 'error';
 
 // @public (undocumented)
 export function subscribeTranscript(session: MoqSession, room: string[], onRecords: (records: TranscriptRecord[]) => void): Promise<TranscriptSubscription>;
-
-// @public (undocumented)
-export type TimelineEvent = {
-    at: number;
-    kind: EventKind;
-    speaker: string;
-    text: string;
-};
 
 // @public (undocumented)
 export type TrackInput = true | MediaTrackConstraints | MediaStreamTrack;

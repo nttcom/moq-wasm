@@ -36,11 +36,6 @@ export interface InitOptions {
     wasmUrl?: string | URL;
 }
 
-// Warning: (ae-forgotten-export) The symbol "MoqtModule" needs to be exported by the entry point index.d.ts
-//
-// @public (undocumented)
-export function loadMoqt(wasmUrl?: string | URL): Promise<MoqtModule>;
-
 // @public (undocumented)
 export type LogLevel = 'error' | 'warn' | 'info' | 'debug' | 'trace';
 
@@ -73,8 +68,6 @@ export class MoqFetch implements AsyncIterable<ReceivedObject> {
     // (undocumented)
     [Symbol.asyncIterator](): AsyncIterator<ReceivedObject>;
     // Warning: (ae-forgotten-export) The symbol "WasmStream" needs to be exported by the entry point index.d.ts
-    //
-    // @internal
     constructor(inner: WasmStream);
 }
 
@@ -83,8 +76,6 @@ export class MoqGroup implements AsyncIterable<ReceivedObject> {
     // (undocumented)
     [Symbol.asyncIterator](): AsyncIterator<ReceivedObject>;
     // Warning: (ae-forgotten-export) The symbol "WasmGroup" needs to be exported by the entry point index.d.ts
-    //
-    // @internal
     constructor(inner: WasmGroup);
     // (undocumented)
     readonly groupId: bigint;
@@ -103,8 +94,6 @@ export class MoqNamespaceWatch implements AsyncIterable<NamespaceEvent> {
     // (undocumented)
     [Symbol.asyncIterator](): AsyncIterator<NamespaceEvent>;
     // Warning: (ae-forgotten-export) The symbol "WasmNamespaceWatch" needs to be exported by the entry point index.d.ts
-    //
-    // @internal
     constructor(inner: WasmNamespaceWatch, session?: MoqSession | undefined);
     // (undocumented)
     close(): Promise<void>;
@@ -113,8 +102,6 @@ export class MoqNamespaceWatch implements AsyncIterable<NamespaceEvent> {
 // @public (undocumented)
 export class MoqSession {
     // Warning: (ae-forgotten-export) The symbol "WasmSession" needs to be exported by the entry point index.d.ts
-    //
-    // @internal
     constructor(inner: WasmSession);
     // Warning: (ae-forgotten-export) The symbol "Moqt" needs to be exported by the entry point index.d.ts
     //
@@ -132,8 +119,6 @@ export class MoqSession {
     fetch(namespace: string[], track: string, start: MoqLocation, end: MoqLocation): Promise<MoqFetch>;
     // (undocumented)
     get isOpen(): boolean;
-    // @internal (undocumented)
-    mp4Broadcast(namespace: string[], index: Moqt.Mp4Index): Moqt.Mp4Broadcast;
     // (undocumented)
     publishTrack(namespace: string[], track: string, options?: PublishTrackOptions): Promise<Moqt.TrackWriter>;
     // (undocumented)
@@ -168,8 +153,6 @@ export class MoqSubscription implements AsyncIterable<ReceivedObject> {
     // (undocumented)
     [Symbol.asyncIterator](): AsyncIterator<ReceivedObject>;
     // Warning: (ae-forgotten-export) The symbol "WasmSubscription" needs to be exported by the entry point index.d.ts
-    //
-    // @internal
     constructor(inner: WasmSubscription, session?: MoqSession | undefined);
     // (undocumented)
     close(): Promise<void>;

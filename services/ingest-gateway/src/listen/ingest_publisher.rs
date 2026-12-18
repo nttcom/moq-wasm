@@ -1,14 +1,16 @@
 use anyhow::Result;
-use broadcast::{Broadcast, BroadcastWriter, SourceTracks, VideoTrackInfo};
+use broadcast::{AnnounceError, Broadcast, BroadcastWriter, SourceTracks, VideoTrackInfo};
 use mediapack::{MediaEvent, Timestamp};
+use moqt::RequestErrorCode;
 
 use crate::{
     listen::{
+        credential::StreamKeys,
         renditions::RenditionFanout,
         stats_panel::{ConnectionRegistry, Registration},
         wall_clock,
     },
-    relay_target::{RelaySession, RelayTarget},
+    relay_target::{PublishError, RelaySession, RelayTarget, SessionToken},
 };
 
 #[derive(Clone)]
@@ -16,19 +18,21 @@ pub struct IngestOptions {
     pub relay: Option<RelayTarget>,
     pub transcode: bool,
     pub stats: Option<ConnectionRegistry>,
+    pub stream_keys: StreamKeys,
 }
 
 impl IngestOptions {
     pub async fn publisher(
         &self,
         label: String,
-        token: Option<String>,
         namespace: Vec<String>,
-    ) -> Result<IngestPublisher> {
+        token: SessionToken,
+    ) -> Result<IngestPublisher, PublishError> {
         let relayed = match &self.relay {
             Some(target) => {
                 let relay = target.connect(token).await?;
                 let broadcast = Broadcast::new(&relay.session, namespace);
+                broadcast.announce().await.map_err(announce_failure)?;
                 Some(RelayedStream {
                     _registration: self
                         .stats
@@ -45,6 +49,20 @@ impl IngestOptions {
             relayed,
             transcode: self.transcode,
         })
+    }
+}
+
+fn announce_failure(error: AnnounceError) -> PublishError {
+    match &error {
+        AnnounceError::Request { failure, .. }
+            if matches!(
+                failure.code(),
+                RequestErrorCode::Unauthorized | RequestErrorCode::ExpiredAuthToken
+            ) =>
+        {
+            PublishError::Refused(error.into())
+        }
+        _ => PublishError::Failed(error.into()),
     }
 }
 

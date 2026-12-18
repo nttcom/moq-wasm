@@ -3,11 +3,10 @@ import {
   ABUSIVE_TEXT,
   LEAVE_BUTTON_TEST_ID,
   REMOVED_MESSAGE_TEXT,
-  SYSTEM_ONE_ORIGIN,
   clickJoin,
+  delaySystemOneAnswers,
   joinChat
 } from '../../chat-moderation-e2e-arrange'
-import { delaySystemOneAnswers } from '../../fake-system-one'
 import { leaveAllPages } from '../../leave-all-pages'
 
 const ORDINARY_TEXT = 'こんにちは'
@@ -18,7 +17,7 @@ const LATE_JOIN_ANSWER_MS = 15_000
 test.describe('MoQ Chat Moderation', () => {
   test.afterEach(async ({ browser }) => {
     await leaveAllPages(browser, LEAVE_BUTTON_TEST_ID)
-    await delaySystemOneAnswers(SYSTEM_ONE_ORIGIN, 0)
+    await delaySystemOneAnswers(0)
   })
 
   test('replaces only the message the moderator judges abusive', async ({ page }) => {
@@ -136,7 +135,7 @@ test.describe('MoQ Chat Moderation', () => {
   test('shows the System One status while its answers are late', async ({ page }) => {
     // Arrange
     const chat = await joinChat(page)
-    await delaySystemOneAnswers(SYSTEM_ONE_ORIGIN, LATE_ANSWER_MS)
+    await delaySystemOneAnswers(LATE_ANSWER_MS)
 
     // Act
     await chat.send(ABUSIVE_TEXT)
@@ -152,7 +151,7 @@ test.describe('MoQ Chat Moderation', () => {
     // Arrange
     const earlierPage = await browser.newPage()
     const earlierChat = await joinChat(earlierPage)
-    await delaySystemOneAnswers(SYSTEM_ONE_ORIGIN, LATE_JOIN_ANSWER_MS)
+    await delaySystemOneAnswers(LATE_JOIN_ANSWER_MS)
     await earlierChat.send(ABUSIVE_TEXT)
     await expect(earlierPage.getByTestId('chat-moderation-system-one-status')).toContainText('d1-2B', {
       timeout: 10_000

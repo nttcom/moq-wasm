@@ -47,7 +47,8 @@ pub struct TelemetryArgs {
 }
 
 impl TelemetryArgs {
-    pub fn endpoint(&self, relay: &Url) -> Option<Url> {
+    /// The observability server's origin; the SDK appends its report path.
+    pub fn server_url(&self, relay: &Url) -> Option<String> {
         if self.no_telemetry {
             return None;
         }
@@ -58,7 +59,7 @@ impl TelemetryArgs {
             }
             None => CLOUD_TELEMETRY_URL.to_string(),
         };
-        Url::parse(&format!("{base}/api/client-telemetry")).ok()
+        Some(base)
     }
 }
 
@@ -162,21 +163,20 @@ mod tests {
         );
     }
 
-    fn endpoint(telemetry: Option<&str>, no_telemetry: bool, relay: &str) -> Option<String> {
+    fn server_url(telemetry: Option<&str>, no_telemetry: bool, relay: &str) -> Option<String> {
         let args = TelemetryArgs {
             telemetry: telemetry.map(|url| Url::parse(url).unwrap()),
             no_telemetry,
         };
-        args.endpoint(&Url::parse(relay).unwrap())
-            .map(|url| url.to_string())
+        args.server_url(&Url::parse(relay).unwrap())
     }
 
     #[test]
     fn a_local_relay_reports_to_the_local_server() {
         // Act / Assert
         assert_eq!(
-            endpoint(None, false, "moqt://127.0.0.1:4433").as_deref(),
-            Some("http://localhost:8095/api/client-telemetry")
+            server_url(None, false, "moqt://127.0.0.1:4433").as_deref(),
+            Some("http://localhost:8095")
         );
     }
 
@@ -184,8 +184,8 @@ mod tests {
     fn a_cloud_relay_reports_to_the_deployed_server() {
         // Act / Assert
         assert_eq!(
-            endpoint(None, false, "https://relay-1.moqt.research.skyway.io:443").as_deref(),
-            Some("https://observability.moqt.research.skyway.io/api/client-telemetry")
+            server_url(None, false, "https://relay-1.moqt.research.skyway.io:443").as_deref(),
+            Some("https://observability.moqt.research.skyway.io")
         );
     }
 
@@ -193,19 +193,19 @@ mod tests {
     fn a_configured_server_overrides_the_default() {
         // Act / Assert
         assert_eq!(
-            endpoint(
+            server_url(
                 Some("http://obs.example:8095/"),
                 false,
                 "moqt://localhost:4433"
             )
             .as_deref(),
-            Some("http://obs.example:8095/api/client-telemetry")
+            Some("http://obs.example:8095")
         );
     }
 
     #[test]
     fn no_telemetry_sends_nothing() {
         // Act / Assert
-        assert_eq!(endpoint(None, true, "moqt://localhost:4433"), None);
+        assert_eq!(server_url(None, true, "moqt://localhost:4433"), None);
     }
 }

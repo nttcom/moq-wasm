@@ -41,7 +41,7 @@ moq-cli publish --relay moqt://relay:4433 --namespace <appId>/site1 --auth-token
 
 ## Telemetry
 
-Exports `info`+ logs every 10 s (`service.name=moq-cli` in HyperDX). Defaults to `http://localhost:8095` for local relays and `https://observability.moqt.research.skyway.io` otherwise.
+Exports `info`+ logs every 10 s through the Rust SDK's `moq_wasm::telemetry` layer, with the session's auth token (`service.name=rust` in HyperDX). Defaults to `http://localhost:8095` for local relays and `https://observability.moqt.research.skyway.io` otherwise.
 
 ## Raspberry Pi
 

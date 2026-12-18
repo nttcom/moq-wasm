@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
-use app_registry::RegistryStore;
-use auth_token::{Claims, TEMPORARY_APP_ID_PREFIX, sign_token};
+use app_registry::{RegistryStore, temporary_signing_secret};
+use auth_token::{Claims, sign_token};
 
 const BOT_TOKEN_LIFETIME: Duration = Duration::from_secs(60 * 60);
 
@@ -37,19 +37,15 @@ impl BotTokenSigner {
             now,
             BOT_TOKEN_LIFETIME,
         );
-        let secret = if app_id.starts_with(TEMPORARY_APP_ID_PREFIX) {
-            self.temporary_app_secret
-                .clone()
-                .context("no temporary app secret")?
-        } else {
-            let apps = self.registry.load().await?;
-            let app = apps
-                .get(app_id)
-                .with_context(|| format!("no app {app_id}"))?;
-            ensure!(!app.is_relay, "{app_id} is a relay");
-            app.secret.clone()
-        };
-        sign_token(&claims, &secret)
+        if let Some(signing) =
+            temporary_signing_secret(app_id, self.temporary_app_secret.as_deref())
+        {
+            return sign_token(&claims, signing?.secret);
+        }
+        let apps = self.registry.load().await?;
+        let signing = apps.signing_secret(app_id, None)?;
+        ensure!(!signing.is_relay, "{app_id} is a relay");
+        sign_token(&claims, signing.secret)
     }
 }
 
@@ -103,6 +99,41 @@ mod tests {
 
         // Assert
         verify_signature(&token, "temporary-secret").unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_temporary_app_is_signed_without_loading_the_registry() {
+        // Arrange: the registry does not parse, so any load fails
+        let file = TemporaryRegistryFile::new();
+        file.write("not json");
+        let signer = BotTokenSigner::new(file.store(), Some("temporary-secret".into()));
+
+        // Act
+        let token = signer
+            .sign("temp-1", "temp-1/room", "chat", 100)
+            .await
+            .unwrap();
+
+        // Assert
+        verify_signature(&token, "temporary-secret").unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_temporary_app_without_the_temporary_secret_is_refused_even_when_registered() {
+        // Arrange
+        let file = TemporaryRegistryFile::new();
+        file.put(&json!([
+            { "appId": "temp-1", "secret": "registered-temporary-secret", "isRelay": false },
+        ]));
+        let signer = BotTokenSigner::new(file.store(), None);
+
+        // Act / Assert
+        assert!(
+            signer
+                .sign("temp-1", "temp-1/room", "chat", 100)
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]

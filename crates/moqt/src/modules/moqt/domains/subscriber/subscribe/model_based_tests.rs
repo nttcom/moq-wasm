@@ -4,7 +4,6 @@ use std::{
     pin::Pin,
     sync::{Arc, Mutex},
     task::{Context, Poll, Waker},
-    time::Duration,
 };
 
 use async_trait::async_trait;
@@ -26,26 +25,21 @@ use crate::{
                 session_events::{self, SessionEventReceiver},
             },
             runtime::tasks::publish_done_expiry_task::PUBLISH_DONE_GRACE_PERIOD,
-            version::{self, Version},
+            version::Version,
         },
         test_support::{
-            OpenSubgroup, accept_in_memory, in_memory_transports,
+            OpenSubgroup, SETTLED, connect_in_memory,
+            connection_wrapper::ConnectionWrapper,
+            in_memory_transports,
             model_traces::{Trace, action, boolean, tag, traces, uint, var},
-            next_event, open_subgroup, send_payload,
+            next_event, open_subgroup, send_payload, settle,
             subscription_steps::SubscriptionStep,
             within,
         },
         transport::{
-            application_protocol::NegotiatedProtocol,
-            connect_target::ConnectTarget,
             read_error::ReadError,
-            transport_addresses::TransportAddresses,
-            transport_connection::{
-                BoxedConnection, BoxedReceiveStream, BoxedSendStream, DatagramDelivery,
-                TransportClose, TransportConnection,
-            },
+            transport_connection::{BoxedConnection, BoxedReceiveStream, BoxedSendStream},
             transport_receive_stream::TransportReceiveStream,
-            transport_stats::TransportStats,
         },
     },
     object::{ContentExists, DataReceiver},
@@ -53,9 +47,6 @@ use crate::{
     subscribe::{SubscribeHandler, SubscribeOption},
     wire::take_control_message,
 };
-
-const URL: &str = "moqt://localhost";
-const SETTLED: Duration = Duration::from_millis(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Peer {
@@ -211,13 +202,9 @@ struct GatedTransport {
 }
 
 #[async_trait]
-impl TransportConnection for GatedTransport {
-    async fn closed(&self) -> TransportClose {
-        self.inner.closed().await
-    }
-
-    fn close(&self, code: u32, reason: &str) {
-        self.inner.close(code, reason);
+impl ConnectionWrapper for GatedTransport {
+    fn inner(&self) -> &BoxedConnection {
+        &self.inner
     }
 
     /// The client opens one bidirectional stream, the control stream.
@@ -230,41 +217,9 @@ impl TransportConnection for GatedTransport {
         Ok((send, Box::new(receive)))
     }
 
-    async fn try_open_bi(&self) -> anyhow::Result<Option<(BoxedSendStream, BoxedReceiveStream)>> {
-        self.inner.try_open_bi().await
-    }
-
-    async fn accept_bi(&self) -> anyhow::Result<(BoxedSendStream, BoxedReceiveStream)> {
-        self.inner.accept_bi().await
-    }
-
-    async fn open_uni(&self) -> anyhow::Result<BoxedSendStream> {
-        self.inner.open_uni().await
-    }
-
     async fn accept_uni(&self) -> anyhow::Result<BoxedReceiveStream> {
         self.gates.streams.acquire().await?.forget();
         self.inner.accept_uni().await
-    }
-
-    fn send_datagram(&self, bytes: BytesMut) -> anyhow::Result<DatagramDelivery> {
-        self.inner.send_datagram(bytes)
-    }
-
-    async fn receive_datagram(&self) -> anyhow::Result<BytesMut> {
-        self.inner.receive_datagram().await
-    }
-
-    fn stats(&self) -> TransportStats {
-        self.inner.stats()
-    }
-
-    fn addresses(&self) -> TransportAddresses {
-        self.inner.addresses()
-    }
-
-    fn negotiated_protocol(&self) -> NegotiatedProtocol {
-        self.inner.negotiated_protocol()
     }
 }
 
@@ -356,15 +311,12 @@ impl Driver {
             inner: client_transport,
             gates: gates.clone(),
         });
-        let target = ConnectTarget::parse(URL).unwrap();
-        let (connected, server) = within(async {
-            tokio::join!(
-                version::connect(&client_transport, &[Version::Draft14], None, &target),
-                accept_in_memory(server_transport, Version::Draft14)
-            )
-        })
+        let ((control, control_receiver), server) = within(connect_in_memory(
+            &client_transport,
+            server_transport,
+            Version::Draft14,
+        ))
         .await;
-        let (control, control_receiver) = connected.unwrap();
         gates.control.lock().unwrap().holding = true;
         let (to_router, from_connection) = session_events::channel();
         let (event_sender, event_receiver) = session_events::channel();
@@ -598,7 +550,7 @@ impl Driver {
     }
 
     async fn settle(&mut self) {
-        tokio::time::sleep(SETTLED).await;
+        settle().await;
         while let Some(Some(event)) = self.from_connection.recv().now_or_never() {
             match event {
                 SessionEvent::PublishDone(_) => {

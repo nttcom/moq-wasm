@@ -1,13 +1,12 @@
 import { expect, test } from '@playwright/test'
 import {
-  SYSTEM_ONE_ORIGIN,
   answerDetectorWith,
   askCamera,
   clickJoinCamera,
+  delaySystemOneAnswers,
   joinCamera,
   placeBoxes
 } from '../../camera-detection-e2e-arrange'
-import { delaySystemOneAnswers } from '../../fake-system-one'
 import { leaveAllPages } from '../../leave-all-pages'
 
 const LATE_ANSWER_MS = 6_000
@@ -15,7 +14,7 @@ const LATE_ANSWER_MS = 6_000
 test.describe('MoQ Camera Detection', () => {
   test.afterEach(async ({ browser }) => {
     await leaveAllPages(browser, 'camera-detection-leave-button')
-    await delaySystemOneAnswers(SYSTEM_ONE_ORIGIN, 0)
+    await delaySystemOneAnswers(0)
   })
 
   test('tells a page in a second room that no bot is free', async ({ browser, page }) => {
@@ -99,7 +98,7 @@ test.describe('MoQ Camera Detection', () => {
   test('shows the System One status while its answers are late', async ({ page }) => {
     // Arrange
     await answerDetectorWith('はい')
-    await delaySystemOneAnswers(SYSTEM_ONE_ORIGIN, LATE_ANSWER_MS)
+    await delaySystemOneAnswers(LATE_ANSWER_MS)
 
     // Act
     const verdict = await joinCamera(page)
@@ -107,7 +106,7 @@ test.describe('MoQ Camera Detection', () => {
     // Assert
     const systemOneStatus = page.getByTestId('camera-detection-system-one-status')
     await expect(systemOneStatus).toContainText('d1-2B')
-    await delaySystemOneAnswers(SYSTEM_ONE_ORIGIN, 0)
+    await delaySystemOneAnswers(0)
     await expect(verdict).toHaveText('はい', { timeout: 30_000 })
     await expect(systemOneStatus).toBeHidden()
   })

@@ -1,12 +1,8 @@
-use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
-    io::Write,
-};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use model_traces::{Trace, Value, action, boolean, map, nondet, set, tag, traces, var};
+use model_traces::{Trace, Value, action, boolean, map, nondet, set, tag, var};
 use moqt::publish::PublishDoneCode;
 use tokio::{
-    runtime::{Builder, RngSeed, Runtime},
     sync::mpsc,
     task::{self, JoinHandle},
 };
@@ -39,6 +35,7 @@ use crate::modules::{
         relay_harness::fixtures::subscription::upstream_subscription,
         scripted_session::{ScriptedPeer, Sent},
         steps::settle,
+        trace_replay::replay_every_trace,
         track_route_steps::TrackRouteStep,
         within,
     },
@@ -522,15 +519,6 @@ impl Driver {
     }
 }
 
-fn runtime() -> Runtime {
-    Builder::new_current_thread()
-        .enable_all()
-        .start_paused(true)
-        .rng_seed(RngSeed::from_bytes(b"track route model"))
-        .build()
-        .unwrap()
-}
-
 async fn replay(trace: &Trace, replayed: &mut BTreeMap<String, usize>) {
     let steps: Vec<Step> = trace.states.iter().map(Step::new).collect();
     let mut driver = Driver::new(&steps[0].state).await;
@@ -551,14 +539,6 @@ async fn replay(trace: &Trace, replayed: &mut BTreeMap<String, usize>) {
 #[test]
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
 fn the_code_follows_every_trace_of_the_model() {
-    // Arrange
-    let traces = traces();
-    let mut replayed = BTreeMap::new();
-
     // Act / Assert
-    for trace in &traces {
-        runtime().block_on(replay(trace, &mut replayed));
-    }
-    // Not `eprintln!`, which a passing test keeps to itself.
-    writeln!(std::io::stderr(), "replayed steps: {replayed:?}").unwrap();
+    replay_every_trace(b"track route model", replay);
 }

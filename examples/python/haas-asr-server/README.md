@@ -1,9 +1,10 @@
 # haas-asr-server
 
-`moq-meeting-transcriber` が `asr: haas-ja` で呼び出す [Haas-ja-v1.0](https://huggingface.co/third-intelligence/Haas-ja-v1.0) 用 ASR サーバです（設計: [meeting-transcriber.md](../../../docs/architecture/ai-bots/meeting-transcriber.md)）。
+`moq-meeting-transcriber` が `asr: haas-ja` で呼び出す [Haas-ja-v1.5](https://huggingface.co/third-intelligence/Haas-ja-v1.5) 用 ASR サーバです（設計: [meeting-transcriber.md](../../../docs/architecture/ai-bots/meeting-transcriber.md)）。
 NVIDIA NeMo 依存のため [haas-asr](https://github.com/third-intelligence/Haas-ASR) でモデルを読み込み、vLLM 互換の `/health` と `/v1/audio/transcriptions` を提供します。
 
 - 推論は 1 件ずつ直列実行（リクエストの `model`・`language` は無視）。
+- フォームの `mode` で出力スタイルを選べます。`verbatim`（既定、フィラーや言い直しも書く）か `intended`（話者が言おうとした文）です。
 - Linux + NVIDIA GPU（Triton / CUDA）が必須。
 
 ## ローカル GPU で起動
@@ -13,7 +14,7 @@ cd examples/python/haas-asr-server
 uv run --extra model haas-asr-server --host 0.0.0.0 --port 8080
 ```
 
-初回はモデル（約 1.2 GB）を取得します。`/health` 応答後、bot に `--asr haas-ja=http://<host>:8080` を渡します。
+初回はモデル（約 1.3 GB）を取得します。`/health` 応答後、bot に `--asr haas-ja=http://<host>:8080` を渡します。
 
 ## Cloud Run にデプロイ
 
@@ -25,7 +26,7 @@ uv run --extra model haas-asr-server --host 0.0.0.0 --port 8080
 export PROJECT=your-project
 export REGION=asia-southeast1
 export SA=moqt-haas-ja@${PROJECT}.iam.gserviceaccount.com
-export IMAGE=${REGION}-docker.pkg.dev/${PROJECT}/haas-asr/haas-asr-server:v1.0
+export IMAGE=${REGION}-docker.pkg.dev/${PROJECT}/haas-asr/haas-asr-server:v1.5
 
 # 1. イメージビルド（リポジトリルートで実行）
 gcloud artifacts repositories create haas-asr --project=${PROJECT} --location=${REGION} --repository-format=docker
@@ -58,4 +59,4 @@ uv run pytest   # モックモデルで HTTP 層のみ検証（GPU 不要）
 
 ## ライセンス
 
-`third-intelligence/Haas-ja-v1.0` および `haas-asr` は Apache License 2.0 です（本リポジトリには含めずビルド時に取得）。
+`third-intelligence/Haas-ja-v1.5` および `haas-asr` は Apache License 2.0 です（本リポジトリには含めずビルド時に取得）。

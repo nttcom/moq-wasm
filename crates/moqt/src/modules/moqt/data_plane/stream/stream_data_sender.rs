@@ -260,6 +260,9 @@ impl StreamDataSender<HeaderSent> {
 }
 
 #[cfg(test)]
+mod model_based_tests;
+
+#[cfg(test)]
 mod tests {
     use crate::object::StreamPriority;
     use bytes::Bytes;

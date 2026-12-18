@@ -16,12 +16,6 @@ pub struct TokenClaims {
 }
 
 impl TokenClaims {
-    pub(crate) fn read(reader: &TokenClaimsReader, token: &str) -> anyhow::Result<Self> {
-        reader
-            .read(token)
-            .context("the token has no readable claims")
-    }
-
     pub(crate) fn later(&self, next: Self) -> anyhow::Result<Self> {
         if next.app_id != self.app_id {
             anyhow::bail!("the refreshed token is of app {}", next.app_id);
@@ -53,8 +47,8 @@ impl TokenClaimsReader {
         Self(Arc::new(read))
     }
 
-    pub(crate) fn read(&self, token: &str) -> Option<TokenClaims> {
-        (self.0)(token)
+    pub(crate) fn read(&self, token: &str) -> anyhow::Result<TokenClaims> {
+        (self.0)(token).context("the token has no readable claims")
     }
 }
 
@@ -69,7 +63,7 @@ mod tests {
         let reader = TokenClaimsReader::new(|_| None);
 
         // Act
-        let error = TokenClaims::read(&reader, token).unwrap_err();
+        let error = reader.read(token).unwrap_err();
 
         // Assert
         assert_eq!(error.to_string(), "the token has no readable claims");

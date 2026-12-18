@@ -1,6 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 
 use anyhow::Result;
+use app_registry::{STREAM_KEY_ID_PREFIX, is_stream_key_id};
 use auth_token::decode_unverified_payload;
 use bytes::Bytes;
 use mediapack::{
@@ -10,9 +11,11 @@ use mediapack::{
 use rml_rtmp::sessions::{ServerSession, ServerSessionEvent, ServerSessionResult};
 
 use crate::listen::{
+    credential::{Admission, Credential, KeySecret, Refusal},
     ingest_publisher::{IngestOptions, IngestPublisher},
     namespace::split_namespace,
 };
+use crate::relay_target::PublishError;
 
 #[derive(Default)]
 pub struct RtmpCounters {
@@ -24,37 +27,57 @@ pub struct RtmpState {
     pub label: String,
     pub counters: RtmpCounters,
     options: IngestOptions,
+    tls: bool,
+    /// Set by a refused credential or a stopped publish: the connection ends
+    /// once the responses queued so far are sent.
+    pub closing: bool,
+    /// Keyed by `stream_path`.
     pub streams: HashMap<String, RtmpStream>,
 }
 
 pub struct RtmpStream {
+    namespace_path: String,
     demuxer: flv::Demuxer,
     publisher: IngestPublisher,
 }
 
 impl RtmpState {
-    pub fn new(options: &IngestOptions, label: String) -> Self {
+    pub fn new(options: &IngestOptions, label: String, tls: bool) -> Self {
         Self {
             label,
             counters: RtmpCounters::default(),
             options: options.clone(),
+            tls,
+            closing: false,
             streams: HashMap::new(),
         }
     }
 
-    async fn start_stream(&mut self, request: StreamRequest) -> Result<()> {
-        let label = format!("rtmp {} {}", self.label, request.namespace_path);
+    async fn admit(&self, request: StreamRequest) -> Result<Admission, Refusal> {
+        if !self.tls && request.credential.stream_key_id().is_some() {
+            return Err(Refusal::Plaintext);
+        }
+        request
+            .credential
+            .admit(request.namespace, &self.options.stream_keys)
+            .await
+    }
+
+    async fn start_stream(
+        &mut self,
+        stream_path: String,
+        admission: Admission,
+    ) -> Result<(), PublishError> {
+        let namespace_path = admission.namespace.join("/");
+        let label = format!("rtmp {} {namespace_path}", self.label);
         let publisher = self
             .options
-            .publisher(
-                label,
-                request.token,
-                split_namespace(&request.namespace_path),
-            )
+            .publisher(label, admission.namespace, admission.token)
             .await?;
         self.streams.insert(
-            request.namespace_path,
+            stream_path,
             RtmpStream {
+                namespace_path,
                 demuxer: flv::Demuxer::new(),
                 publisher,
             },
@@ -72,11 +95,11 @@ impl RtmpState {
         if *counter == 1 || counter.is_multiple_of(1000) {
             tracing::debug!(remote_address = %label, rtmp_app = %app_name, tag_type = ?tag.tag_type, packet_count = *counter, "RTMP media packets received");
         }
-        let namespace_path = StreamRequest::parse(app_name, stream_key).namespace_path;
-        let Some(stream) = self.streams.get_mut(&namespace_path) else {
-            tracing::debug!(remote_address = %label, track_namespace = %namespace_path, "RTMP media of a stream not publishing dropped");
+        let Some(stream) = self.streams.get_mut(&stream_path(app_name, stream_key)) else {
+            tracing::debug!(remote_address = %label, rtmp_app = %app_name, "RTMP media of a stream not publishing dropped");
             return;
         };
+        let namespace_path = stream.namespace_path.as_str();
         let events = match stream.demuxer.push_tag(&tag) {
             Ok(events) => events,
             Err(err) => {
@@ -88,8 +111,10 @@ impl RtmpState {
             if let MediaEvent::VideoConfig(VideoConfig::Avc(record)) = &event {
                 tracing::info!(remote_address = %label, track_namespace = %namespace_path, video_codec = %record.codec_string(), "detected video codec");
             }
-            if let Err(err) = stream.publisher.push(event) {
-                tracing::warn!(remote_address = %label, track_namespace = %namespace_path, error = ?err, "failed to publish RTMP media");
+            if let Err(error) = stream.publisher.push(event) {
+                tracing::warn!(remote_address = %label, track_namespace = %namespace_path, error = %format!("{error:#}"), "RTMP publish stopped");
+                self.closing = true;
+                return;
             }
         }
     }
@@ -116,17 +141,39 @@ pub async fn handle_event(
             mode,
         } => {
             let request = StreamRequest::parse(&app_name, &stream_key);
-            let namespace_path = request.namespace_path.clone();
-            tracing::info!(remote_address = %state.label, rtmp_app = %app_name, track_namespace = %namespace_path, publish_mode = ?mode, "RTMP publish requested");
-            match state.start_stream(request).await {
+            let stream_key_id = request.credential.stream_key_id().map(str::to_owned);
+            let admission = match state.admit(request).await {
+                Ok(admission) => admission,
+                Err(refusal) => {
+                    tracing::warn!(remote_address = %state.label, rtmp_app = %app_name, stream_key_id, error = %refusal, "RTMP publish refused");
+                    queue.extend(session.reject_request(
+                        request_id,
+                        "NetStream.Publish.Denied",
+                        "the stream key was refused",
+                    )?);
+                    state.closing = true;
+                    return Ok(());
+                }
+            };
+            let namespace_path = admission.namespace.join("/");
+            tracing::info!(remote_address = %state.label, rtmp_app = %app_name, track_namespace = %namespace_path, stream_key_id, publish_mode = ?mode, "RTMP publish requested");
+            match state
+                .start_stream(stream_path(&app_name, &stream_key), admission)
+                .await
+            {
                 Ok(()) => queue.extend(session.accept_request(request_id)?),
                 Err(error) => {
                     tracing::warn!(remote_address = %state.label, track_namespace = %namespace_path, error = %format!("{error:#}"), "RTMP publish rejected");
-                    queue.extend(session.reject_request(
-                        request_id,
-                        "NetStream.Publish.Failed",
-                        "the relay cannot be reached",
-                    )?);
+                    let (code, description) = match error {
+                        PublishError::Refused(_) => {
+                            state.closing = true;
+                            ("NetStream.Publish.Denied", "the relay refused the stream")
+                        }
+                        PublishError::Failed(_) => {
+                            ("NetStream.Publish.Failed", "the relay cannot be reached")
+                        }
+                    };
+                    queue.extend(session.reject_request(request_id, code, description)?);
                 }
             }
         }
@@ -134,9 +181,9 @@ pub async fn handle_event(
             app_name,
             stream_key,
         } => {
-            let namespace_path = StreamRequest::parse(&app_name, &stream_key).namespace_path;
-            tracing::info!(remote_address = %state.label, track_namespace = %namespace_path, "RTMP publish finished");
-            state.streams.remove(&namespace_path);
+            if let Some(stream) = state.streams.remove(&stream_path(&app_name, &stream_key)) {
+                tracing::info!(remote_address = %state.label, track_namespace = %stream.namespace_path, "RTMP publish finished");
+            }
         }
         ServerSessionEvent::StreamMetadataChanged {
             app_name,
@@ -189,62 +236,53 @@ pub async fn handle_event(
     Ok(())
 }
 
+/// Holds the raw stream key; never log it.
+fn stream_path(app_name: &str, stream_key: &str) -> String {
+    format!("{app_name}/{stream_key}")
+}
+
 #[derive(Debug, PartialEq)]
 struct StreamRequest {
-    namespace_path: String,
-    token: Option<String>,
+    namespace: Vec<String>,
+    credential: Credential,
 }
 
 impl StreamRequest {
     fn parse(app_name: &str, stream_key: &str) -> Self {
         let (prefix, name) = stream_key.rsplit_once('/').unwrap_or(("", stream_key));
-        let namespace_path = if prefix.is_empty() {
-            app_name.to_string()
+        let credential = if name.starts_with(STREAM_KEY_ID_PREFIX) {
+            let (key_id, secret) = name.split_once('.').unwrap_or((name, ""));
+            if is_stream_key_id(key_id) {
+                Credential::StreamKey {
+                    key_id: key_id.to_string(),
+                    secret: KeySecret::Presented(secret.to_string()),
+                }
+            } else {
+                Credential::MalformedStreamKey
+            }
+        } else if decode_unverified_payload(name).is_some() {
+            Credential::Token(name.to_string())
         } else {
-            format!("{app_name}/{prefix}")
+            Credential::None
         };
-        let token = decode_unverified_payload(name).map(|_| name.to_string());
         Self {
-            namespace_path,
-            token,
+            namespace: split_namespace(&format!("{app_name}/{prefix}")),
+            credential,
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        io::Write,
-        sync::{Arc, Mutex},
-    };
-
     use auth_token::sign_token;
     use rml_rtmp::{rml_amf0::Amf0Value, sessions::ServerSessionConfig};
 
     use super::*;
-    use crate::{listen::rtmp::test_options, relay_target::RelayTarget};
-
-    #[derive(Clone)]
-    struct CapturedLogs(Arc<Mutex<Vec<u8>>>);
-
-    impl Write for CapturedLogs {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedLogs {
-        type Writer = Self;
-
-        fn make_writer(&'a self) -> Self::Writer {
-            self.clone()
-        }
-    }
+    use crate::{
+        listen::test_options,
+        relay_target::{RelayTarget, SessionToken},
+        test_support::{CapturedLogs, KEY_ID, KEY_SECRET},
+    };
 
     fn audio_tag() -> Tag {
         Tag {
@@ -257,16 +295,10 @@ mod tests {
     #[tokio::test]
     async fn an_unhandleable_amf0_command_does_not_log_the_stream_key() {
         // Arrange
-        let logs = CapturedLogs(Arc::new(Mutex::new(Vec::new())));
-        let subscriber = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::DEBUG)
-            .with_ansi(false)
-            .with_writer(logs.clone())
-            .finish();
-        let _default = telemetry_otlp::testing::set_default(subscriber);
+        let (logs, _capture) = CapturedLogs::start();
         let (mut session, _) = ServerSession::new(ServerSessionConfig::new()).unwrap();
         let mut queue = VecDeque::new();
-        let mut state = RtmpState::new(&test_options(None), "test".to_string());
+        let mut state = RtmpState::new(&test_options(None), "test".to_string(), false);
         let stream_key = "temp-a/live/secret-stream-key";
         let event = ServerSessionEvent::UnhandleableAmf0Command {
             command_name: "releaseStream".to_string(),
@@ -281,15 +313,23 @@ mod tests {
             .unwrap();
 
         // Assert
-        let output = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+        let output = logs.text();
         assert!(output.contains("rtmp_command=releaseStream"), "{output}");
         assert!(!output.contains("secret-stream-key"), "{output}");
+    }
+
+    fn anonymous_admission() -> Admission {
+        Admission {
+            namespace: vec!["anon".to_string(), "live".to_string()],
+            token: SessionToken::Default,
+            passphrase: None,
+        }
     }
 
     #[test]
     fn media_of_a_stream_whose_publish_was_not_accepted_is_dropped() {
         // Arrange
-        let mut state = RtmpState::new(&test_options(None), "test".to_string());
+        let mut state = RtmpState::new(&test_options(None), "test".to_string(), false);
 
         // Act
         state.handle_media_tag("anon/live", "stream", audio_tag());
@@ -301,16 +341,16 @@ mod tests {
     #[tokio::test]
     async fn a_stream_starts_without_a_relay_to_only_demux_it() {
         // Arrange
-        let mut state = RtmpState::new(&test_options(None), "test".to_string());
+        let mut state = RtmpState::new(&test_options(None), "test".to_string(), false);
 
         // Act
         let started = state
-            .start_stream(StreamRequest::parse("anon/live", "stream"))
+            .start_stream(stream_path("anon/live", "stream"), anonymous_admission())
             .await;
 
         // Assert
         assert!(started.is_ok());
-        assert!(state.streams.contains_key("anon/live"));
+        assert!(state.streams.contains_key("anon/live/stream"));
     }
 
     #[tokio::test]
@@ -322,11 +362,11 @@ mod tests {
             verify_certificate: false,
             temporary_apps_url: None,
         };
-        let mut state = RtmpState::new(&test_options(Some(relay)), "test".to_string());
+        let mut state = RtmpState::new(&test_options(Some(relay)), "test".to_string(), false);
 
         // Act
         let started = state
-            .start_stream(StreamRequest::parse("anon/live", "stream"))
+            .start_stream(stream_path("anon/live", "stream"), anonymous_admission())
             .await;
 
         // Assert
@@ -340,13 +380,13 @@ mod tests {
         assert_eq!(
             StreamRequest::parse("anon/live/test", "stream"),
             StreamRequest {
-                namespace_path: "anon/live/test".into(),
-                token: None,
+                namespace: vec!["anon".into(), "live".into(), "test".into()],
+                credential: Credential::None,
             }
         );
         assert_eq!(
-            StreamRequest::parse("anon", "live/test/stream").namespace_path,
-            "anon/live/test"
+            StreamRequest::parse("anon", "live/test/stream").namespace,
+            ["anon", "live", "test"]
         );
     }
 
@@ -359,7 +399,46 @@ mod tests {
         let request = StreamRequest::parse("temp-a/live", &format!("test/{token}"));
 
         // Assert
-        assert_eq!(request.namespace_path, "temp-a/live/test");
-        assert_eq!(request.token, Some(token));
+        assert_eq!(request.namespace, ["temp-a", "live", "test"]);
+        assert_eq!(request.credential, Credential::Token(token));
+    }
+
+    #[test]
+    fn a_stream_name_starting_with_a_key_id_is_a_stream_key() {
+        // Act / Assert
+        assert_eq!(
+            StreamRequest::parse("live", &format!("{KEY_ID}.secret.with.dots")).credential,
+            Credential::StreamKey {
+                key_id: KEY_ID.to_string(),
+                secret: KeySecret::Presented("secret.with.dots".to_string()),
+            }
+        );
+        assert_eq!(
+            StreamRequest::parse("live", KEY_ID).credential,
+            Credential::StreamKey {
+                key_id: KEY_ID.to_string(),
+                secret: KeySecret::Presented(String::new()),
+            }
+        );
+    }
+
+    #[test]
+    fn a_stream_name_starting_with_sk_but_no_key_id_is_a_malformed_stream_key() {
+        // Arrange
+        let names = [
+            format!("{KEY_ID}-{KEY_SECRET}"),
+            format!("{KEY_ID}{KEY_SECRET}"),
+            format!("sk_{KEY_SECRET}.{KEY_SECRET}"),
+            "sk_0123.secret".to_string(),
+        ];
+
+        // Act / Assert
+        for name in names {
+            assert_eq!(
+                StreamRequest::parse("live", &name).credential,
+                Credential::MalformedStreamKey,
+                "{name}"
+            );
+        }
     }
 }

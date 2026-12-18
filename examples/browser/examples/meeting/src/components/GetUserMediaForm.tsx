@@ -26,8 +26,8 @@ export function GetUserMediaForm({
 
   return (
     <div className="space-y-3 rounded-lg border border-line bg-subtle p-4">
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-1.5 text-sm font-semibold text-fg">
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-1.5 text-sm font-semibold text-fg">
           {t('getUserMedia の設定', 'getUserMedia settings')}
           <Tip note={t('取得時の解像度・音声処理を設定', 'Resolution and audio processing used for capture')} />
         </div>
@@ -35,33 +35,17 @@ export function GetUserMediaForm({
           type="button"
           onClick={onApply}
           disabled={disabled}
-          className={`inline-flex h-8 items-center gap-1.5 rounded-md px-3 text-sm font-semibold transition ${
+          className={`inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-3 text-sm font-semibold transition ${
             disabled
               ? 'cursor-not-allowed bg-hover text-faint'
               : 'cursor-pointer bg-accent text-on-accent hover:bg-accent-hover'
           }`}
         >
           <Camera className="h-4 w-4" />
-          {t('適用して getUserMedia', 'Apply & getUserMedia')}
+          {t('適用', 'Apply')}
         </button>
       </div>
       <div className="grid grid-cols-2 gap-3 text-sm text-fg">
-        <label className="flex items-center gap-2">
-          <input
-            type="checkbox"
-            checked={settings.videoEnabled}
-            onChange={(e) => onChange({ videoEnabled: e.target.checked })}
-          />
-          {t('カメラを有効化', 'Enable camera')}
-        </label>
-        <label className="flex items-center gap-2">
-          <input
-            type="checkbox"
-            checked={settings.audioEnabled}
-            onChange={(e) => onChange({ audioEnabled: e.target.checked })}
-          />
-          {t('マイクを有効化', 'Enable microphone')}
-        </label>
         <label className="col-span-2 flex items-center justify-between gap-2">
           <span>{t('解像度プリセット', 'Resolution preset')}</span>
           <select

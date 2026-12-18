@@ -26,12 +26,11 @@ pub(crate) struct OnvifRequest {
     pub(crate) body: String,
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct PtzMoveRequest {
+#[derive(Clone, Copy, Default)]
+pub(crate) struct PtzVector {
     pub(crate) pan: f32,
     pub(crate) tilt: f32,
     pub(crate) zoom: f32,
-    pub(crate) speed: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -40,13 +39,6 @@ pub(crate) struct PtzMoveSpaces<'a> {
     pub(crate) zoom: Option<&'a str>,
     pub(crate) pan_tilt_speed: Option<&'a str>,
     pub(crate) zoom_speed: Option<&'a str>,
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct PtzVelocityRequest {
-    pub(crate) pan: f32,
-    pub(crate) tilt: f32,
-    pub(crate) zoom: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -113,16 +105,16 @@ pub(crate) fn get_configuration_options(token: &str) -> OnvifRequest {
 
 pub(crate) fn absolute_move(
     profile: &str,
-    movement: PtzMoveRequest,
+    position: PtzVector,
+    speed: f32,
     spaces: PtzMoveSpaces<'_>,
 ) -> OnvifRequest {
-    let position = position_elements(
-        movement,
-        spaces,
-        PAN_TILT_POSITION_SPACE,
-        ZOOM_POSITION_SPACE,
+    let position = vector_elements(
+        position,
+        spaces.pan_tilt.unwrap_or(PAN_TILT_POSITION_SPACE),
+        spaces.zoom.unwrap_or(ZOOM_POSITION_SPACE),
     );
-    let speed = speed_elements(movement.speed, spaces);
+    let speed = speed_elements(speed, spaces);
     build(
         PTZ_ACTION_NS,
         "AbsoluteMove",
@@ -134,16 +126,16 @@ pub(crate) fn absolute_move(
 
 pub(crate) fn relative_move(
     profile: &str,
-    movement: PtzMoveRequest,
+    translation: PtzVector,
+    speed: f32,
     spaces: PtzMoveSpaces<'_>,
 ) -> OnvifRequest {
-    let translation = position_elements(
-        movement,
-        spaces,
-        PAN_TILT_TRANSLATION_SPACE,
-        ZOOM_TRANSLATION_SPACE,
+    let translation = vector_elements(
+        translation,
+        spaces.pan_tilt.unwrap_or(PAN_TILT_TRANSLATION_SPACE),
+        spaces.zoom.unwrap_or(ZOOM_TRANSLATION_SPACE),
     );
-    let speed = speed_elements(movement.speed, spaces);
+    let speed = speed_elements(speed, spaces);
     build(
         PTZ_ACTION_NS,
         "RelativeMove",
@@ -155,15 +147,13 @@ pub(crate) fn relative_move(
 
 pub(crate) fn continuous_move(
     profile: &str,
-    velocity: PtzVelocityRequest,
+    velocity: PtzVector,
     spaces: PtzVelocitySpaces<'_>,
 ) -> OnvifRequest {
-    let pan_tilt_space = spaces.pan_tilt.unwrap_or(PAN_TILT_VELOCITY_SPACE);
-    let zoom_space = spaces.zoom.unwrap_or(ZOOM_VELOCITY_SPACE);
-    let velocity = format!(
-        "{}{}",
-        pan_tilt_element(velocity.pan, velocity.tilt, pan_tilt_space),
-        zoom_element(velocity.zoom, zoom_space)
+    let velocity = vector_elements(
+        velocity,
+        spaces.pan_tilt.unwrap_or(PAN_TILT_VELOCITY_SPACE),
+        spaces.zoom.unwrap_or(ZOOM_VELOCITY_SPACE),
     );
     build(
         PTZ_ACTION_NS,
@@ -192,18 +182,11 @@ fn build(namespace: &'static str, operation: &'static str, body: String) -> Onvi
     }
 }
 
-fn position_elements(
-    movement: PtzMoveRequest,
-    spaces: PtzMoveSpaces<'_>,
-    default_pan_tilt_space: &str,
-    default_zoom_space: &str,
-) -> String {
-    let pan_tilt_space = spaces.pan_tilt.unwrap_or(default_pan_tilt_space);
-    let zoom_space = spaces.zoom.unwrap_or(default_zoom_space);
+fn vector_elements(vector: PtzVector, pan_tilt_space: &str, zoom_space: &str) -> String {
     format!(
         "{}{}",
-        pan_tilt_element(movement.pan, movement.tilt, pan_tilt_space),
-        zoom_element(movement.zoom, zoom_space)
+        pan_tilt_element(vector.pan, vector.tilt, pan_tilt_space),
+        zoom_element(vector.zoom, zoom_space)
     )
 }
 

@@ -9,7 +9,7 @@ use crate::{
                 session_context::SessionContext,
                 session_events,
             },
-            version::{self, Version, application_protocols},
+            version::{self, ControlChannel, ControlReceiver, Version, application_protocols},
         },
         transport::{
             connect_target::ConnectTarget,
@@ -41,30 +41,40 @@ pub(crate) async fn in_memory_draft18_sessions_wrapping(
     let (client_transport, server_transport) =
         in_memory_transports(Version::Draft18, |source| source).await;
     let client_transport = wrap(client_transport);
+    let ((control, control_receiver), server) =
+        connect_in_memory(&client_transport, server_transport, Version::Draft18).await;
+    let (event_sender, event_receiver) = session_events::channel();
+    let connection = Connection::new(
+        client_transport,
+        control,
+        false,
+        Lineage::first(false),
+        event_sender.clone(),
+    );
+    let client = Session::new(
+        control_receiver,
+        SessionContext::new(connection, event_sender, false),
+        event_receiver,
+        None,
+        None,
+        Span::current(),
+    );
+    (client, server)
+}
+
+/// Panics if the handshake fails.
+pub(crate) async fn connect_in_memory(
+    client: &BoxedConnection,
+    server: BoxedConnection,
+    version: Version,
+) -> ((ControlChannel, ControlReceiver), Session) {
     let target = ConnectTarget::parse("moqt://localhost").unwrap();
-    let client = async {
-        let (control, control_receiver) =
-            version::connect(&client_transport, &[Version::Draft18], None, &target).await?;
-        let (event_sender, event_receiver) = session_events::channel();
-        let connection = Connection::new(
-            client_transport,
-            control,
-            false,
-            Lineage::first(false),
-            event_sender.clone(),
-        );
-        anyhow::Ok(Session::new(
-            control_receiver,
-            SessionContext::new(connection, event_sender, false),
-            event_receiver,
-            None,
-            None,
-            Span::current(),
-        ))
-    };
-    let server = accept_in_memory(server_transport, Version::Draft18);
-    let (client, server) = tokio::join!(client, server);
-    (client.unwrap(), server)
+    let versions = [version];
+    let (connected, server) = tokio::join!(
+        version::connect(client, &versions, None, &target),
+        accept_in_memory(server, version)
+    );
+    (connected.unwrap(), server)
 }
 
 pub(crate) async fn in_memory_transports<S: MessageSource>(
@@ -92,10 +102,7 @@ pub(crate) async fn in_memory_transports<S: MessageSource>(
     (Box::new(client.unwrap()), Box::new(server.unwrap()))
 }
 
-pub(crate) async fn accept_in_memory(
-    transport_connection: BoxedConnection,
-    version: Version,
-) -> Session {
+async fn accept_in_memory(transport_connection: BoxedConnection, version: Version) -> Session {
     let setup = version::accept(&transport_connection, &[version])
         .await
         .unwrap();

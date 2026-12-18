@@ -34,13 +34,8 @@ impl RecorderClient {
 
     pub(crate) async fn recordings(&self, token: &str, app_id: &str) -> anyhow::Result<Bytes> {
         let response = self
-            .http
-            .get(self.url(&["apps", app_id, "recordings"]))
-            .headers(telemetry_otlp::current_trace_headers())
-            .bearer_auth(token)
-            .send()
-            .await
-            .context("the recorder is unreachable")?;
+            .get(self.url(&["apps", app_id, "recordings"]), token)
+            .await?;
         match response.status() {
             StatusCode::OK => Ok(response.bytes().await?),
             status => anyhow::bail!("the recorder answered {status}"),
@@ -50,19 +45,13 @@ impl RecorderClient {
     pub(crate) async fn file_url(
         &self,
         token: &str,
+        app_id: &str,
         id: &str,
         name: &str,
     ) -> anyhow::Result<Option<Url>> {
-        let mut url = self.url(&["recordings", id, "file"]);
+        let mut url = self.url(&["apps", app_id, "recordings", id, "file"]);
         url.query_pairs_mut().append_pair("name", name);
-        let response = self
-            .http
-            .get(url)
-            .headers(telemetry_otlp::current_trace_headers())
-            .bearer_auth(token)
-            .send()
-            .await
-            .context("the recorder is unreachable")?;
+        let response = self.get(url, token).await?;
         match response.status() {
             StatusCode::OK => {
                 let answer: FileUrl = response.json().await?;
@@ -73,6 +62,16 @@ impl RecorderClient {
             StatusCode::NOT_FOUND | StatusCode::FORBIDDEN => Ok(None),
             status => anyhow::bail!("the recorder answered {status}"),
         }
+    }
+
+    async fn get(&self, url: Url, token: &str) -> anyhow::Result<reqwest::Response> {
+        self.http
+            .get(url)
+            .headers(telemetry_otlp::current_trace_headers())
+            .bearer_auth(token)
+            .send()
+            .await
+            .context("the recorder is unreachable")
     }
 
     fn url(&self, segments: &[&str]) -> Url {

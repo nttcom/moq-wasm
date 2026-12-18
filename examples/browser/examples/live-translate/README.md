@@ -26,7 +26,7 @@ Viewers play 5 s behind capture (`?delay=4.5` to override) with captions for the
 Follows the example hub access mode ([`examples/browser/README.md`](../../README.md)):
 
 - **Public**: broadcasts under `anon/live-translate/<id>`, auto-watched by `--public-root`.
-- **Temporary app**: broadcasts under `<appId>/live-translate/<id>`; the streamer passes an app token via `POST /sessions` (up to 1 h). Locally, run `docker compose up -d vts temporary-apps` and start the translator with `PORT=18090` (override URL with `?liveTranslateUrl=`).
+- **Temporary app**: broadcasts under `<appId>/live-translate/<id>`; the streamer passes an app token via `POST /sessions` (up to 1 h). Locally, run `docker compose --profile temporary-apps up -d vts temporary-apps` and start the translator with `PORT=18090` (override URL with `?liveTranslateUrl=`).
 
 ## Tips
 

@@ -242,7 +242,8 @@ test('a live review of a group it finds nothing of forgets that group alone and 
   // Assert
   await expect.poll(() => seeks).toEqual([groupStartMicros(FIRST_GROUP, 106)])
   expect(timeline.groups.resolveSeekTarget(groupStartMicros(FIRST_GROUP, 105))?.groupId).toBe(104n)
-  expect(timeline.groups.resolveSeekTarget(0)?.groupId).toBe(BigInt(FIRST_GROUP))
+  expect(timeline.groups.resolveSeekTarget(0)).toBeUndefined()
+  expect(timeline.groups.resolveSeekTarget(groupStartMicros(FIRST_GROUP, 100))?.groupId).toBe(BigInt(FIRST_GROUP))
 })
 
 for (const code of ['INTERNAL_ERROR', 'UNKNOWN_OBJECT_STATUS'] as const) {

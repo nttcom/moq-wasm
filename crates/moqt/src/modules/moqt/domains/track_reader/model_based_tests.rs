@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use bytes::Bytes;
 use futures::FutureExt;
 use serde_json::Value;
@@ -11,7 +9,7 @@ use crate::{
     modules::test_support::{
         NEW_GROUP_AFTER, in_memory_draft18_sessions, largest, location,
         model_traces::{Trace, action, int, nondet, traces, uint, var},
-        next_event, start_subscribe_group_start,
+        next_event, settle, start_subscribe_group_start,
         track_reader_steps::{TrackReaderStep, TrackReaderSteps},
     },
     object::{
@@ -26,7 +24,6 @@ use crate::{
 const SNAPSHOT_GROUP: u64 = 3;
 const FRESH_GROUP: u64 = SNAPSHOT_GROUP + 1;
 const PUBLISHER_PRIORITY: u8 = 128;
-const SETTLED: Duration = Duration::from_millis(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
@@ -326,7 +323,7 @@ impl Driver {
     }
 
     async fn settle(&mut self) {
-        tokio::time::sleep(SETTLED).await;
+        settle().await;
         while let Some(event) = self.server.receive_event().now_or_never() {
             match event.unwrap() {
                 SessionEvent::Fetch(handler) => {

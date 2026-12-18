@@ -91,12 +91,12 @@ The `Used by` column lists the packages whose use the ADR records. `cargo tree -
 | `http-body-util` | [http-body-util.md](decisions/http-body-util.md) | `console`, `observability`, `recorder`, `http-server` |
 | `hyper`, `hyper-util` | [hyper.md](decisions/hyper.md) | `vts`, `observability`, `recorder`, `console`, `temporary-apps`, `http-server`, `bot-dispatcher` |
 | `nnnoiseless` | [nnnoiseless.md](decisions/nnnoiseless.md) | `noise-suppressor` |
-| `object_store` | [object_store.md](decisions/object_store.md) | `recorder`, `bot-dispatcher` |
+| `object_store` | [object_store.md](decisions/object_store.md) | `recorder`, `bot-dispatcher`, `app-registry` |
 | `opentelemetry` and its OTLP crates | [opentelemetry.md](decisions/opentelemetry.md) | `telemetry-otlp` |
 | `proptest` | [proptest.md](decisions/proptest.md) | `moqt`, `mediapack`, `broadcast`, `relay`, `recorder`, `ingest-gateway` |
 | `pyo3`, `pyo3-build-config`, `maturin` | [pyo3.md](decisions/pyo3.md) | `python` |
 | `pyo3-async-runtimes` | [pyo3-async-runtimes.md](decisions/pyo3-async-runtimes.md) | `python` |
-| `reqwest` | [reqwest.md](decisions/reqwest.md) | `auth-token`, `observability`, `recorder`, `google-cloud`, `console`, `moq-cli`, `bot-dispatcher`, `temporary-apps` |
+| `reqwest` | [reqwest.md](decisions/reqwest.md) | `auth-token`, `observability`, `recorder`, `google-cloud`, `console`, `moq-wasm`, `bot-dispatcher`, `temporary-apps` |
 | `rsipstack` | [rsipstack.md](decisions/rsipstack.md) | `sip-gateway` |
 | `rustrtc` | [rustrtc.md](decisions/rustrtc.md) | `sip-gateway` |
 | `serde` | [serde.md](decisions/serde.md) | `mediapack`, `telemetry` |

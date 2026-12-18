@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use std::{collections::BTreeSet, sync::Arc};
 
 use futures::FutureExt;
 use serde_json::Value;
@@ -16,7 +16,7 @@ use crate::{
             follow_steps::{FollowSource, FollowStep, FollowSteps, FollowerKind},
             in_memory_draft18_sessions,
             model_traces::{Trace, action, boolean, nondet, set, tag, traces, var},
-            within,
+            settle, within,
         },
     },
     object::ContentExists,
@@ -29,7 +29,6 @@ const TRACK: &str = "input";
 /// The prefix of the model's `TrackWatch`. The peer publishes nothing under
 /// it, so `TrackWatch::next` returns only `None`.
 const WATCHED: &[&str] = &["watched"];
-const SETTLED: Duration = Duration::from_millis(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Follower {
@@ -388,10 +387,6 @@ fn pump(peer: Arc<Session>) -> (mpsc::UnboundedReceiver<SessionEvent>, AbortOnDr
 
 fn namespace() -> TrackNamespace {
     TrackNamespace::from(NAMESPACE)
-}
-
-async fn settle() {
-    tokio::time::sleep(SETTLED).await;
 }
 
 fn follower(value: &Value) -> Follower {

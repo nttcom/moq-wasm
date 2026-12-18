@@ -23,7 +23,10 @@ services:
     image: moqt-vts:local
     build:
       context: .
-      dockerfile: services/vts/Dockerfile
+      dockerfile: docker/rust-service.Dockerfile
+      args:
+        PACKAGE: vts
+        PORT: "8081"
     environment:
       VTS_PORT: "8081"
       VTS_APPS_FILE: /etc/vts/apps.json
@@ -37,7 +40,12 @@ services:
     image: moqt-temporary-apps:local
     build:
       context: .
-      dockerfile: services/temporary-apps/Dockerfile
+      dockerfile: docker/rust-service.Dockerfile
+      args:
+        PACKAGE: temporary-apps
+        PORT: "8083"
+    profiles:
+      - temporary-apps
     environment:
       PORT: "8083"
       TEMPORARY_APPS_SECRET: ${TEMPORARY_APP_SECRET:-development-temporary-app-secret}
@@ -126,6 +134,8 @@ services:
         condition: service_started
 
   clickhouse:
+    profiles:
+      - observability
     image: clickhouse/clickhouse-server:26.10.3.7@sha256:739e099abd1157390960a59e4532d21781d8fde57e6e4151cb920ea02c30b1ce
     environment:
       CLICKHOUSE_USER: observability
@@ -160,10 +170,15 @@ services:
       - relay-a
 
   observability:
+    profiles:
+      - observability
     image: moqt-observability:local
     build:
       context: .
-      dockerfile: services/observability/Dockerfile
+      dockerfile: docker/rust-service.Dockerfile
+      args:
+        PACKAGE: observability
+        PORT: "8095"
     environment:
       CLICKHOUSE_URL: http://clickhouse:8123
       CLICKHOUSE_USER: observability
@@ -184,9 +199,12 @@ services:
   # ClickStack: its collector writes into the `otel` database of the clickhouse service:
   # - the relays' OTLP logs, traces and stats snapshots, and the VTS's logs and traces
   # - the browser telemetry observability forwards
-  # HyperDX (http://localhost:8080) searches them. Both start with observability.
+  # HyperDX (http://localhost:8080) searches them. Both require the observability profile
+  # (`docker compose --profile observability up -d`).
   # Relays and the VTS export only with OTEL_SDK_DISABLED=false; otherwise observability shows no relays.
   clickstack-otel-collector:
+    profiles:
+      - observability
     image: docker.clickhouse.com/clickhouse/clickstack-otel-collector:2.42.0@sha256:90ca453137798285871190722fcd7c79e7731e9376cf23a922d6f855bf94f3c7
     environment:
       CLICKHOUSE_ENDPOINT: tcp://clickhouse:9000?dial_timeout=10s
@@ -200,11 +218,15 @@ services:
         condition: service_healthy
 
   clickstack-mongo:
+    profiles:
+      - observability
     image: mongo:5.0.32-focal@sha256:3b6c281e1c0825d34b28e503b0bc97174132a283eeb79d402bd3893944cf9fd7
     volumes:
       - clickstack-mongo-data:/data/db
 
   hyperdx:
+    profiles:
+      - observability
     image: docker.hyperdx.io/hyperdx/hyperdx:2.42.0@sha256:409af6d989595376507283c7703b04912a2f66042af434e830ca4b410fc5a716
     environment:
       FRONTEND_URL: http://localhost:8080

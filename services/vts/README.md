@@ -29,7 +29,6 @@ VTS only checks whether the token is a valid HS256 JWT signed by a registered ap
 | `VTS_APPS_FILE` | `/etc/vts/apps.json` | Local app registry JSON file |
 | `VTS_REGISTRY_BUCKET` | unset | Cloud Storage bucket for the app registry |
 | `VTS_REGISTRY_OBJECT` | `registry.json` | Object name in `VTS_REGISTRY_BUCKET` |
-| `STORAGE_EMULATOR_HOST` | unset | Cloud Storage emulator URL (e.g. `http://localhost:4443`) |
 | `VTS_TEMPORARY_APP_SECRET` | unset | Signing secret for `temp-*` apps (unset disables them) |
 | `VTS_PORT` | `8081` | Listen port |
 | `VTS_STDOUT_FILTER`, `VTS_OTEL_FILTER`, `VTS_LOG_FILTER` | `vts=info` | `tracing` filters for stdout, OTLP traces, and OTLP logs |
@@ -47,7 +46,7 @@ Registry format (`app-registry`; see `apps.example.json` for local dev — never
 ]
 ```
 
-Sign HS256 tokens with the UTF-8 bytes of `secret` using [`auth-token`](../../crates/auth-token/README.md) (generate secrets with e.g. `openssl rand -base64 32`). Temporary apps (`temp-*`) bypass the registry, verify against `VTS_TEMPORARY_APP_SECRET`, and are never relays.
+Sign HS256 tokens with the UTF-8 bytes of `secret` using [`auth-token`](../../crates/auth-token/README.md) (generate secrets with e.g. `openssl rand -base64 32`). Temporary apps (`temp-*`) bypass the registry, verify against `VTS_TEMPORARY_APP_SECRET` (rejected as `unknown_app` when unset), and are never relays.
 
 ## Running
 
@@ -55,7 +54,7 @@ Sign HS256 tokens with the UTF-8 bytes of `secret` using [`auth-token`](../../cr
 VTS_APPS_FILE=./services/vts/apps.example.json cargo run -p vts
 ```
 
-`make relay-certs && docker compose build relay-common && docker compose up -d` runs VTS with `apps.example.json` and connects both relays using dev `AUTH_RELAY_TOKEN` values minted from the relay entry:
+`make relay-certs && docker compose build relay-common && docker compose up -d` runs VTS with `apps.example.json` and connects both relays using dev `AUTH_RELAY_TOKEN` values minted from the relay entry. The default stack is Redis, VTS, and both relays; `docker compose --profile observability up -d` also starts the observability stack (ClickHouse, ClickStack collector, HyperDX, and `observability`).
 
 ```shell
 AUTH_TOKEN_SECRET="$(jq -r '.[] | select(.appId == "11111111-2222-3333-4444-555555555555") | .secret' services/vts/apps.example.json)" \

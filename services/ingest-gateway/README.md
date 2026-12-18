@@ -4,7 +4,7 @@ Bridges external media into a MoQT relay as MSF broadcasts ([`crates/broadcast`]
 
 | Subcommand | Source |
 | --- | --- |
-| `listen` | Listens for RTMP, SRT, and RTP pushes (one broadcast per stream) |
+| `listen` | Listens for RTMP, RTMPS, SRT, and RTP pushes (one broadcast per stream) |
 | `pull` | Pulls an RTSP stream or an ONVIF camera's profiles (and executes subscribed PTZ commands for ONVIF) |
 
 Both subcommands share `--moqt-url`, `--auth-token` (`MOQT_AUTH_TOKEN`), `--temporary-apps-url` (`TEMPORARY_APPS_URL`), and `--insecure-skip-tls-verify`. With `--temporary-apps-url`, a temporary app's token (`temp-…` root) is renewed at that [`temporary-apps`](../temporary-apps) service before it expires, so a stream or camera keeps publishing past the token's hour.
@@ -24,6 +24,7 @@ Each input is enabled only when its flag is passed (at least one required); `mak
 | Input | Flag | Namespace |
 | --- | --- | --- |
 | RTMP | `--rtmp-addr` | URL app name: `rtmp://host:1935/anon/live/test/<key>` |
+| RTMPS | `--rtmps-addr` with `--tls-cert` and `--tls-key` (PEM files) | URL app name: `rtmps://host/anon/live/test/<key>` |
 | SRT | `--srt-addr` | Stream ID (`anon/live/test` or `#!::r=anon/live/test,m=publish`); default `anon/srt/live` |
 | RTP | `--rtp-sdp` (`make ingest-gateway-rtp`) | `--rtp-namespace` (CLI default `anon/rtp/live`; `make ingest-gateway-rtp` passes `anon/live/test`) |
 
@@ -31,10 +32,23 @@ Publishers without a token can only use `anon/**`. A stream publishes under anot
 
 | Input | Token | Example |
 | --- | --- | --- |
-| RTMP | The stream key, when it is a JWT | OBS server `rtmp://host:1935/temp-…/live/test`, key `<token>` |
+| RTMP, RTMPS | The stream key, when it is a JWT | OBS server `rtmps://host/temp-…/live/test`, key `<token>` |
 | SRT | The `s` key of the access control stream ID | `srt://host:9000?mode=caller&streamid=%23!::r=temp-…/live/test,m=publish,s=<token>` |
 
-The token never appears in logs.
+The token never appears in logs. Plaintext RTMP sends the stream key and its token unencrypted, so publish with a token over RTMPS or SRT.
+
+### Stream keys
+
+Encoders such as OBS and ffmpeg can publish with a stream key the console issues (`streamKeys` in the [app registry](../../docs/architecture/app-registry/architecture.md)) instead of a token. The gateway looks the key up in the registry named by `INGEST_GATEWAY_REGISTRY_FILE`, or by `INGEST_GATEWAY_REGISTRY_BUCKET` and `INGEST_GATEWAY_REGISTRY_OBJECT` (default `registry.json`) on Cloud Storage; without a registry it refuses every stream key.
+
+| Input | Encoder settings |
+| --- | --- |
+| RTMPS | Server `rtmps://host/live` (the app name is ignored), stream key `<keyId>.<secret>` |
+| SRT | `srt://host:9000?streamid=%23!::u=<keyId>,m=publish&passphrase=<secret>`, any `pbkeylen` |
+
+- **Where it publishes**: to `<appId>/<namespace>` of the key, with a 10-minute token the gateway signs with the app secret (`publish` limited to the key's namespace) and signs again from the registry 5 minutes before it expires.
+- **Secret on the wire**: only inside TLS over RTMPS; SRT encrypts with it as the passphrase and never sends it. Plaintext RTMP refuses stream keys.
+- **Refusals**: a wrong secret, an unknown or malformed key, or a missing registry refuses the publish (RTMP answers `NetStream.Publish.Denied` and closes the connection; SRT rejects the caller). The gateway reads the registry at most once every 5 seconds, so a new key works and a deleted one is refused within 5 seconds. A deleted key that is publishing stops within 10 minutes and 5 seconds, when the relay ends the session at its token's expiry and the gateway closes the RTMP connection or drops the SRT caller.
 
 | Variant | Effect |
 | --- | --- |
@@ -42,6 +56,7 @@ The token never appears in logs.
 | `make ingest-gateway-transcode` | Add `video_720p`/`480p`/`360p` renditions (requires GStreamer; see [`crates/transcode`](../../crates/transcode/README.md)) |
 | `make ingest-gateway-stats` | Print QUIC stats every second |
 | `make ingest-gateway-rtp` | Also ingest the RTP SDP at `INGEST_GATEWAY_RTP_SDP` (default `assets/rtp.sdp`) |
+| `make ingest-gateway-rtmps` | Also listen for RTMPS on `0.0.0.0:1936` with the certificate `make relay` writes to `services/relay/keys` |
 
 ### Test streams
 
@@ -50,6 +65,7 @@ All commands publish to `anon/live/test`:
 | Command | Source |
 | --- | --- |
 | `make ffmpeg-rtmp` | Test pattern + 1 kHz tone over RTMP |
+| `make ffmpeg-rtmps` | The same over RTMPS to `localhost:1936`, trusting the local relay's certificate |
 | `make ffmpeg-rtp` | Test pattern + tone over RTP (writes `assets/rtp.sdp`; start before `make ingest-gateway-rtp`) |
 | `make ffmpeg-srt-bbb-local` | Looped Big Buck Bunny to `localhost:9000` |
 | `make ffmpeg-srt-bbb-remote` | Big Buck Bunny to `ingest.moqt.research.skyway.io:9000` (no local relay needed) |
@@ -64,6 +80,7 @@ Open each SDP `m=` section's RTP port and its RTCP port. The RTCP port is the RT
 
 - On MPEG-TS or RTP packet loss, frames drop until the next keyframe (logged at `WARN`).
 - An RTP stream ends after 5 s without an RTP datagram or on SSRC change; RTCP datagrams neither start nor keep a stream alive.
+- When the relay refuses the RTP stream's token or namespace, the gateway drops its datagrams for 5 s before it tries the relay again (one `WARN` per refusal); when a relay session fails to open, or fails within 5 s of opening, it drops them for 250 ms, doubling with each further failure up to 5 s.
 - `RUST_LOG=info,broadcast::delivery=debug make ingest-gateway` logs one line per sample as it enters the publisher and as it is sent to the relay, which Live Viewer's delivery check compares.
 
 For all CLI flags, run `cargo run -p ingest-gateway -- listen --help`.

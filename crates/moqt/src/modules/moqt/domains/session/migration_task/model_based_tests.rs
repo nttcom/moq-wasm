@@ -1,7 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
-    time::Duration,
 };
 
 use async_trait::async_trait;
@@ -34,7 +33,7 @@ use crate::{
             model_traces::{Trace, action, boolean, map, nondet, set, tag, traces, uint, var},
             next_event,
             scripted_endpoint::{Attempt, ScriptedEndpoint},
-            within,
+            settle, within,
         },
         transport::qmux::{in_memory::InMemorySource, message_transport::MessageSource},
     },
@@ -44,7 +43,6 @@ use crate::{
 };
 
 const URL: &str = "moqt://localhost";
-const SETTLED: Duration = Duration::from_millis(1);
 /// The size of `CONNECTIONS` in `migration_replay`.
 const CONNECTIONS: u64 = 3;
 /// A SUBSCRIBE the model does not have. Serving it keeps the code from
@@ -250,10 +248,6 @@ struct Driver {
     told: Told,
     timers_ran_out: bool,
     held: Option<u64>,
-}
-
-async fn settle() {
-    tokio::time::sleep(SETTLED).await;
 }
 
 impl Driver {
@@ -488,6 +482,7 @@ impl Driver {
         for _ in 0..2 {
             self.endpoint
                 .fail(SetupRejected {
+                    version,
                     code: version.termination_code(TerminationErrorCode::Unauthorized),
                     reason: String::new(),
                 })

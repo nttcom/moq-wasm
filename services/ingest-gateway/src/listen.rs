@@ -1,3 +1,4 @@
+mod credential;
 mod ingest_publisher;
 mod namespace;
 mod renditions;
@@ -6,16 +7,35 @@ mod rtp;
 mod srt;
 mod stats_panel;
 
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Duration};
 
 use anyhow::Result;
+use app_registry::{Location, LocationVariables, RegistryStore};
 use clap::ArgGroup;
 
+pub(crate) use self::credential::StreamKeys;
 use self::{
     ingest_publisher::IngestOptions,
     stats_panel::{ConnectionRegistry, StatsPanel},
 };
 use crate::RelayArgs;
+
+/// A stream the relay refused tries the relay again only after the hold, so it
+/// costs one relay session per hold instead of one per attempt (a libsrt retry
+/// every few tens of milliseconds, or every RTP datagram). A fix that keeps
+/// the stream's credential, such as a namespace granted in the registry, waits
+/// at most as long as a stream key change waits for the registry cache.
+const REFUSAL_HOLD: Duration = Duration::from_secs(5);
+
+#[cfg(test)]
+fn test_options(relay: Option<crate::relay_target::RelayTarget>) -> IngestOptions {
+    IngestOptions {
+        relay,
+        transcode: false,
+        stats: None,
+        stream_keys: StreamKeys::default(),
+    }
+}
 
 fn wall_clock() -> mediapack::Timestamp {
     mediapack::Timestamp::from_micros(moqt::executor::system_time().as_micros() as u64)
@@ -24,7 +44,7 @@ fn wall_clock() -> mediapack::Timestamp {
 #[derive(clap::Args, Debug)]
 #[command(group(
     ArgGroup::new("input")
-        .args(["rtmp_addr", "srt_addr", "rtp_sdp"])
+        .args(["rtmp_addr", "rtmps_addr", "srt_addr", "rtp_sdp"])
         .required(true)
         .multiple(true)
 ))]
@@ -32,9 +52,21 @@ pub(crate) struct Args {
     #[command(flatten)]
     pub(crate) relay: RelayArgs,
 
-    /// RTMP listen address (e.g. 0.0.0.0:1935); RTMP input is off without it
+    /// RTMP listen address (e.g. 0.0.0.0:1935); plaintext RTMP input is off without it
     #[arg(long)]
     rtmp_addr: Option<String>,
+
+    /// RTMPS (RTMP over TLS) listen address (e.g. 0.0.0.0:443); RTMPS input is off without it
+    #[arg(long, requires_all = ["tls_cert", "tls_key"])]
+    rtmps_addr: Option<String>,
+
+    /// PEM certificate chain RTMPS serves
+    #[arg(long, requires = "rtmps_addr")]
+    tls_cert: Option<PathBuf>,
+
+    /// PEM private key of --tls-cert
+    #[arg(long, requires = "rtmps_addr")]
+    tls_key: Option<PathBuf>,
 
     /// SRT listen address (e.g. 0.0.0.0:9000); SRT input is off without it
     #[arg(long)]
@@ -67,13 +99,27 @@ pub(crate) async fn run(args: Args) -> Result<()> {
         relay: args.relay.relay_target(),
         transcode: args.transcode,
         stats: stats.as_ref().map(|(_, registry)| registry.clone()),
+        stream_keys: stream_keys()?,
     };
     let rtp_namespace = rtp::parse_namespace(&args.rtp_namespace)?;
-    let (rtmp_options, srt_options) = (options.clone(), options.clone());
+    let rtmps = match (args.rtmps_addr, args.tls_cert, args.tls_key) {
+        (Some(addr), Some(cert), Some(key)) => Some((addr, rtmp::tls_acceptor(&cert, &key)?)),
+        _ => None,
+    };
+    let (rtmp_options, rtmps_options, srt_options) =
+        (options.clone(), options.clone(), options.clone());
     tokio::try_join!(
         async {
             match args.rtmp_addr {
-                Some(addr) => rtmp::run_rtmp_listener(addr, rtmp_options).await,
+                Some(addr) => rtmp::run_rtmp_listener(addr, None, rtmp_options).await,
+                None => Ok(()),
+            }
+        },
+        async {
+            match rtmps {
+                Some((addr, acceptor)) => {
+                    rtmp::run_rtmp_listener(addr, Some(acceptor), rtmps_options).await
+                }
                 None => Ok(()),
             }
         },
@@ -92,4 +138,19 @@ pub(crate) async fn run(args: Args) -> Result<()> {
     )?;
 
     Ok(())
+}
+
+fn stream_keys() -> Result<StreamKeys> {
+    let location = Location::from_env(&LocationVariables {
+        file: "INGEST_GATEWAY_REGISTRY_FILE",
+        bucket: "INGEST_GATEWAY_REGISTRY_BUCKET",
+        object: "INGEST_GATEWAY_REGISTRY_OBJECT",
+    })?;
+    match location {
+        Some(location) => {
+            tracing::info!("stream keys are checked against the app registry");
+            Ok(StreamKeys::new(RegistryStore::new(location)?))
+        }
+        None => Ok(StreamKeys::default()),
+    }
 }

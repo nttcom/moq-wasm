@@ -1,5 +1,5 @@
 export type { Announcement, TrackWriter } from '../../pkg/moqt'
-export { type InitOptions, type LogLevel, type LogRecord, type SpanRecord, init, loadMoqt } from './init'
+export { type InitOptions, type LogLevel, type LogRecord, type SpanRecord, init } from './init'
 export { reportLog } from './log'
 export type { TelemetryOptions, TelemetryStatsSample } from './telemetry'
 export { RequestError, RequestErrorCode } from './requestError'

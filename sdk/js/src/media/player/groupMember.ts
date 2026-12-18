@@ -1,5 +1,7 @@
 import type { ReviewClock } from './reviewClock'
 
+/// Capture-time range a member can replay. While live, `endMicros` is the
+/// boundary where a seek goes live.
 export type PlayableRange = { startMicros: number; endMicros: number; live: boolean }
 
 export type GroupMember = {
@@ -8,7 +10,8 @@ export type GroupMember = {
   livePositionMicros(): number | undefined
   join(link: GroupLink): void
   leave(positionMicros: number | undefined): void
-  goLive(): void
+  goLive(keepPaused: boolean): void
+  skipBackFromLiveMicros(targetMicros: number): number
   align(positionMicros: number): void
   hold(positionMicros: number): void
   setPaused(paused: boolean): void

@@ -4,10 +4,9 @@ import { createWriteStream, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { runCommand, spawnProcess, waitForOutput } from "./process.mjs";
+import { runCommand, runMain, spawnProcess, waitForOutput } from "./process.mjs";
 import {
   ensureLinuxEnvironment,
-  getErrorMessage,
   repoRoot,
   resolveCommandName,
 } from "../../scripts/dev-env.mjs";
@@ -141,7 +140,4 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  console.error(getErrorMessage(error));
-  process.exitCode = 1;
-});
+runMain(main);

@@ -14,7 +14,7 @@ use crate::modules::moqt::domains::endpoint::AuthorizationTokenSource;
 use crate::modules::moqt::domains::session_context::SessionContext;
 use crate::modules::moqt::domains::session_creator::ClientEndpoint;
 use crate::modules::moqt::domains::session_events::SessionEventReceiver;
-use crate::modules::moqt::domains::token_claims::{TokenClaims, TokenClaimsReader};
+use crate::modules::moqt::domains::token_claims::TokenClaimsReader;
 use crate::modules::moqt::names::TrackNamespace;
 use crate::modules::moqt::runtime::tasks::connection_tasks::ConnectionTasks;
 use crate::modules::moqt::version::{ControlReceiver, Notification};
@@ -230,7 +230,7 @@ impl Session {
         token: String,
         read_claims: TokenClaimsReader,
     ) -> anyhow::Result<()> {
-        let claims = TokenClaims::read(&read_claims, &token)?;
+        let claims = read_claims.read(&token)?;
         self.refresh_token_for(token, claims.app_id).await
     }
 

@@ -15,8 +15,10 @@ use tokio::net::TcpListener;
 use tracing::Instrument;
 
 use crate::{
+    api_auth::AuthError,
     recordings::{PublishRejection, Recordings, Replay},
     replay_stream::replay_stream,
+    store::RecordingKey,
 };
 
 /// A POST from a page outside `allowed_origins` is refused: CORS alone would
@@ -72,29 +74,22 @@ async fn route(request: Request<Incoming>, state: &ApiState) -> ApiResponse {
     let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
     let foreign_page = request.headers().contains_key(ORIGIN) && origin.is_none();
     let headers = request.headers().clone();
-    if method != Method::OPTIONS {
-        let namespace = match authorized_namespace(&method, &segments, &query, state).await {
-            Ok(namespace) => namespace,
-            Err(Refusal::Status(status, message)) => {
-                return with_cors(error_response(status, message), origin);
-            }
-            Err(Refusal::Internal(error)) => return with_cors(internal_error(&error), origin),
-        };
-        if let Some(namespace) = namespace
-            && let Err(error) = state.recordings.authorize(&headers, &namespace).await
-        {
-            return with_cors(error_response(error.status, error.message), origin);
+    let scope = match authorized_scope(&method, &segments, &query, &headers, state).await {
+        Ok(scope) => scope,
+        Err(Refusal::Status(status, message)) => {
+            return with_cors(error_response(status, message), origin);
         }
-    }
-    let response = match (&method, segments.as_slice()) {
-        (&Method::POST, _) if foreign_page => {
+        Err(Refusal::Internal(error)) => return with_cors(internal_error(&error), origin),
+    };
+    let response = match (&method, segments.as_slice(), &scope) {
+        (&Method::POST, _, _) if foreign_page => {
             error_response(StatusCode::FORBIDDEN, "origin not allowed")
         }
-        (&Method::OPTIONS, _) => {
+        (&Method::OPTIONS, _, _) => {
             http_server::empty_response(StatusCode::NO_CONTENT).map(Either::Left)
         }
-        (&Method::GET, ["healthz"]) => http_server::healthz_response().map(Either::Left),
-        (&Method::GET, ["recordings"]) => match state
+        (&Method::GET, ["healthz"], _) => http_server::healthz_response().map(Either::Left),
+        (&Method::GET, ["recordings"], _) => match state
             .recordings
             .list(query.get("namespace_prefix").map_or("", String::as_str))
             .await
@@ -102,26 +97,30 @@ async fn route(request: Request<Incoming>, state: &ApiState) -> ApiResponse {
             Ok(recordings) => json_response(StatusCode::OK, &recordings),
             Err(error) => internal_error(&error),
         },
-        (&Method::GET, ["apps", app_id, "recordings"]) => {
+        (&Method::GET, ["apps", app_id, "recordings"], _) => {
             match state.recordings.app_recordings(app_id).await {
                 Ok(recordings) => json_response(StatusCode::OK, &recordings),
                 Err(error) => internal_error(&error),
             }
         }
-        (&Method::GET, ["recordings", id, "file"]) => match query.get("name") {
-            None => error_response(StatusCode::BAD_REQUEST, "name is required"),
-            Some(name) => match state.recordings.file_url(id, name).await {
-                Ok(Some(url)) => json_response(StatusCode::OK, &url),
-                Ok(None) => error_response(StatusCode::NOT_FOUND, "no such file"),
+        (&Method::GET, ["apps", _, "recordings", _, "file"], Scope::Recording(key)) => {
+            match query.get("name") {
+                None => error_response(StatusCode::BAD_REQUEST, "name is required"),
+                Some(name) => match state.recordings.file_url(key, name).await {
+                    Ok(Some(url)) => json_response(StatusCode::OK, &url),
+                    Ok(None) => error_response(StatusCode::NOT_FOUND, "no such file"),
+                    Err(error) => internal_error(&error),
+                },
+            }
+        }
+        (&Method::GET, ["apps", _, "recordings", _], Scope::Recording(key)) => {
+            match state.recordings.get(key).await {
+                Ok(recording) => found(recording),
                 Err(error) => internal_error(&error),
-            },
-        },
-        (&Method::GET, ["recordings", id]) => match state.recordings.get(id).await {
-            Ok(recording) => found(recording),
-            Err(error) => internal_error(&error),
-        },
-        (&Method::POST, ["recordings", id, "publish"]) => {
-            match state.recordings.publish(id, bearer_token(&headers)).await {
+            }
+        }
+        (&Method::POST, ["apps", _, "recordings", _, "publish"], Scope::Recording(key)) => {
+            match state.recordings.publish(key, bearer_token(&headers)).await {
                 Ok(Some(replay)) => replay_response(replay),
                 Ok(None) => error_response(StatusCode::NOT_FOUND, "no such recording"),
                 Err(PublishRejection::NotReady) => error_response(
@@ -144,24 +143,63 @@ async fn route(request: Request<Incoming>, state: &ApiState) -> ApiResponse {
     with_cors(response, origin)
 }
 
-async fn authorized_namespace(
+#[derive(Debug, PartialEq)]
+enum Scope {
+    Open,
+    Namespace(String),
+    Recording(RecordingKey),
+}
+
+async fn authorized_scope(
     method: &Method,
     segments: &[&str],
     query: &HashMap<String, String>,
+    headers: &HeaderMap,
     state: &ApiState,
-) -> Result<Option<String>, Refusal> {
+) -> Result<Scope, Refusal> {
+    if method == Method::OPTIONS {
+        return Ok(Scope::Open);
+    }
+    let scope = scope(method, segments, query)?;
+    authorize(&scope, headers, state).await?;
+    Ok(scope)
+}
+
+fn scope(
+    method: &Method,
+    segments: &[&str],
+    query: &HashMap<String, String>,
+) -> Result<Scope, Refusal> {
     match segments {
-        ["recordings", id, ..] => match state.recordings.namespace(id).await {
-            Ok(Some(namespace)) => Ok(Some(namespace)),
-            Ok(None) => Err(Refusal::Status(StatusCode::NOT_FOUND, "no such recording")),
-            Err(error) => Err(Refusal::Internal(error)),
-        },
         ["apps", app_id, "recordings"] => non_empty(app_id, "app_id is required"),
+        ["apps", app_id, "recordings", id, ..] => RecordingKey::new(app_id, id)
+            .map(Scope::Recording)
+            .ok_or(Refusal::Status(
+                StatusCode::BAD_REQUEST,
+                "app_id and id are required",
+            )),
         ["recordings"] if method == Method::GET => non_empty(
             query.get("namespace_prefix").map_or("", String::as_str),
             "namespace_prefix is required",
         ),
-        _ => Ok(None),
+        _ => Ok(Scope::Open),
+    }
+}
+
+/// Checks the token before the lookup and answers an out-of-scope recording
+/// like a missing one (404), so no caller can probe for IDs.
+async fn authorize(scope: &Scope, headers: &HeaderMap, state: &ApiState) -> Result<(), Refusal> {
+    match scope {
+        Scope::Open => Ok(()),
+        Scope::Namespace(namespace) => Ok(state.recordings.authorize(headers, namespace).await?),
+        Scope::Recording(key) => {
+            let viewer = state.recordings.viewer(headers).await?;
+            match state.recordings.namespace(key).await {
+                Ok(Some(namespace)) if viewer.may_view(&namespace) => Ok(()),
+                Ok(_) => Err(Refusal::Status(StatusCode::NOT_FOUND, "no such recording")),
+                Err(error) => Err(Refusal::Internal(error)),
+            }
+        }
     }
 }
 
@@ -170,11 +208,17 @@ enum Refusal {
     Internal(anyhow::Error),
 }
 
-fn non_empty(namespace: &str, message: &'static str) -> Result<Option<String>, Refusal> {
+impl From<AuthError> for Refusal {
+    fn from(error: AuthError) -> Self {
+        Self::Status(error.status, error.message)
+    }
+}
+
+fn non_empty(namespace: &str, message: &'static str) -> Result<Scope, Refusal> {
     if namespace.is_empty() {
         Err(Refusal::Status(StatusCode::BAD_REQUEST, message))
     } else {
-        Ok(Some(namespace.to_string()))
+        Ok(Scope::Namespace(namespace.to_string()))
     }
 }
 
@@ -238,49 +282,163 @@ fn error_response(status: StatusCode, message: &str) -> ApiResponse {
 
 #[cfg(test)]
 mod tests {
+    use auth_token::unix_now;
     use http_body_util::BodyExt;
+    use http_server::testing::StubServer;
+    use serde_json::json;
 
     use super::*;
-    use crate::test_support::recordings;
+    use crate::test_support::authorized_recordings;
 
-    #[tokio::test]
-    async fn a_route_naming_an_empty_app_or_room_is_refused_before_authorization() {
+    #[test]
+    fn a_route_naming_an_empty_app_or_room_is_refused_before_authorization() {
         // Arrange
-        let state = ApiState {
-            recordings: Arc::new(recordings(1)),
-            allowed_origins: Vec::new(),
-        };
         let no_query = HashMap::new();
         let empty_prefix = HashMap::from([("namespace_prefix".to_string(), String::new())]);
-        let scope = |segments: &'static [&'static str], query| {
-            let state = &state;
-            async move {
-                match authorized_namespace(&Method::GET, segments, query, state).await {
-                    Ok(namespace) => Ok(namespace),
-                    Err(Refusal::Status(status, _)) => Err(status),
-                    Err(Refusal::Internal(error)) => panic!("{error:#}"),
-                }
-            }
-        };
+        let scope =
+            |segments: &'static [&'static str], query| match scope(&Method::GET, segments, query) {
+                Ok(scope) => Ok(scope),
+                Err(Refusal::Status(status, _)) => Err(status),
+                Err(Refusal::Internal(error)) => panic!("{error:#}"),
+            };
 
         // Act / Assert
         assert_eq!(
-            scope(&["apps", "", "recordings"], &no_query).await,
+            scope(&["apps", "", "recordings"], &no_query),
             Err(StatusCode::BAD_REQUEST)
         );
         assert_eq!(
-            scope(&["recordings"], &empty_prefix).await,
+            scope(&["recordings"], &empty_prefix),
             Err(StatusCode::BAD_REQUEST)
         );
         assert_eq!(
-            scope(&["recordings"], &no_query).await,
+            scope(&["recordings"], &no_query),
             Err(StatusCode::BAD_REQUEST)
         );
         assert_eq!(
-            scope(&["apps", "app", "recordings"], &no_query).await,
-            Ok(Some("app".to_string()))
+            scope(&["apps", "", "recordings", "id"], &no_query),
+            Err(StatusCode::BAD_REQUEST)
         );
-        assert_eq!(scope(&["healthz"], &no_query).await, Ok(None));
+        assert_eq!(
+            scope(&["apps", "app", "recordings", "", "file"], &no_query),
+            Err(StatusCode::BAD_REQUEST)
+        );
+        assert_eq!(
+            scope(&["apps", "app", "recordings"], &no_query),
+            Ok(Scope::Namespace("app".to_string()))
+        );
+        assert_eq!(scope(&["healthz"], &no_query), Ok(Scope::Open));
+    }
+
+    #[tokio::test]
+    async fn a_caller_who_may_not_view_a_recording_cannot_tell_whether_it_exists() {
+        // Arrange
+        let now = unix_now();
+        let token = |subscribe: &str| {
+            json!({
+                "appId": "anon",
+                "isRelay": false,
+                "claims": { "appId": "anon", "subscribe": subscribe, "iat": now, "exp": now + 60 },
+            })
+            .to_string()
+        };
+        let in_scope = StubServer::run(StatusCode::OK, token("room")).await;
+        let out_of_scope = StubServer::run(StatusCode::OK, token("other")).await;
+        let rejecting = StubServer::run(StatusCode::UNAUTHORIZED, r#"{"error":"bad"}"#).await;
+        let callers = [
+            ("no token", &in_scope, None, StatusCode::UNAUTHORIZED),
+            (
+                "invalid token",
+                &rejecting,
+                Some("jwt"),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "other room",
+                &out_of_scope,
+                Some("jwt"),
+                StatusCode::NOT_FOUND,
+            ),
+        ];
+        let routes = [
+            (Method::GET, "apps/{app}/recordings/{id}"),
+            (
+                Method::GET,
+                "apps/{app}/recordings/{id}/file?name=video.mp4",
+            ),
+            (Method::POST, "apps/{app}/recordings/{id}/publish"),
+        ];
+        let url =
+            |route: &str, app: &str, id: &str| route.replace("{app}", app).replace("{id}", id);
+
+        for (caller, vts, bearer, expected) in callers {
+            let api = ApiClient::run(vts.url(), bearer).await;
+            for (method, route) in &routes {
+                // Act
+                let existing = api.send(method, &url(route, "anon", "id")).await;
+                let missing = api.send(method, &url(route, "anon", "missing")).await;
+                let in_another_app = api.send(method, &url(route, "other", "id")).await;
+
+                // Assert
+                assert_eq!(existing, missing, "{caller}: {method} {route}");
+                assert_eq!(existing, in_another_app, "{caller}: {method} {route}");
+                assert_eq!(existing.0, expected, "{caller}: {method} {route}");
+            }
+        }
+        // Act / Assert: a caller in scope finds the recording only under its own app
+        let viewer = ApiClient::run(in_scope.url(), Some("jwt")).await;
+        assert_eq!(
+            viewer.send(&Method::GET, "apps/anon/recordings/id").await.0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            viewer
+                .send(&Method::GET, "apps/anon/recordings/missing")
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            viewer
+                .send(&Method::GET, "apps/other/recordings/id")
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
+    }
+
+    struct ApiClient {
+        _server: ApiServer,
+        base_url: String,
+        bearer: Option<&'static str>,
+        http: reqwest::Client,
+    }
+
+    impl ApiClient {
+        async fn run(vts_url: &str, bearer: Option<&'static str>) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base_url = format!("http://{}", listener.local_addr().unwrap());
+            let recordings = authorized_recordings(&format!("{vts_url}/verify")).await;
+            Self {
+                _server: ApiServer::run(listener, Arc::new(recordings), Vec::new()),
+                base_url,
+                bearer,
+                http: reqwest::Client::new(),
+            }
+        }
+
+        async fn send(&self, method: &Method, route: &str) -> (StatusCode, String) {
+            let method = reqwest::Method::from_bytes(method.as_str().as_bytes()).unwrap();
+            let mut request = self
+                .http
+                .request(method, format!("{}/{route}", self.base_url));
+            if let Some(bearer) = self.bearer {
+                request = request.bearer_auth(bearer);
+            }
+            let response = request.send().await.unwrap();
+            let status = StatusCode::from_u16(response.status().as_u16()).unwrap();
+            (status, response.text().await.unwrap())
+        }
     }
 
     #[tokio::test]

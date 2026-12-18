@@ -105,7 +105,6 @@ export function MeetingRoom({ session, onLeave }: MeetingRoomProps) {
       const localMessage: ChatMessage = {
         sender: userName,
         trackNamespace: namespace,
-        groupId: BigInt(timestamp),
         text: trimmed,
         timestamp,
         isLocal: true

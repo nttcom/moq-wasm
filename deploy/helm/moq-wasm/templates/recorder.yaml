@@ -2,16 +2,7 @@
 {{- $selector := dict "root" . "name" "recorder" }}
 {{- $name := printf "%s-recorder" .Release.Name }}
 {{- $image := include "moq-wasm.image" (dict "root" . "name" "recorder") }}
-apiVersion: v1
-kind: ServiceAccount
-metadata:
-  name: {{ $name }}
-  labels:
-    {{- include "moq-wasm.labels" . | nindent 4 }}
-  {{- with .Values.recorder.serviceAccount.annotations }}
-  annotations:
-    {{- toYaml . | nindent 4 }}
-  {{- end }}
+{{ include "moq-wasm.serviceAccount" (dict "root" . "name" "recorder" "annotations" .Values.recorder.serviceAccount.annotations) }}
 ---
 # A recording Job starts the Job that composites it.
 apiVersion: rbac.authorization.k8s.io/v1

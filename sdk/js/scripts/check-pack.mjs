@@ -61,7 +61,7 @@ const session: MoqSession = await MoqSession.connect('https://relay.example:4433
 const broadcast = await createBroadcast(session, ['demo'])
 await broadcast.addSource('microphone', { audio: true, audioProcessor: rnnoise })
 console.log(LivePlayer)
-const recording = await openRecording(session, 'https://recorder.example', 'id', { token: async () => 'jwt' })
+const recording = await openRecording(session, 'https://recorder.example', 'app', 'id', { token: async () => 'jwt' })
 await session.watchNamespaces(recording.prefix)
 recording.close()
 const player: HTMLElementTagNameMap['moq-player'] = document.createElement('moq-player')

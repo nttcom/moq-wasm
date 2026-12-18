@@ -46,8 +46,20 @@ const fn setup_timeout(production: Duration) -> Duration {
 #[derive(Debug, thiserror::Error)]
 #[error("peer closed the connection before SERVER_SETUP (code {code}: {reason})")]
 pub(crate) struct SetupRejected {
+    pub(crate) version: Version,
     pub(crate) code: u32,
     pub(crate) reason: String,
+}
+
+impl SetupRejected {
+    pub(crate) fn refuses_token(&self) -> bool {
+        [
+            TerminationErrorCode::Unauthorized,
+            TerminationErrorCode::ExpiredAuthToken,
+        ]
+        .into_iter()
+        .any(|code| self.version.termination_code(code) == self.code)
+    }
 }
 
 fn connect_span(url: &str) -> Span {
@@ -347,7 +359,9 @@ impl<T: TransportProtocol> SessionCreator<T> {
         {
             Ok(Ok(established)) => established,
             Ok(Err(error)) => {
-                return Err(Self::explain_rejected_setup(&transport_conn, error).await);
+                return Err(
+                    Self::explain_rejected_setup(&transport_conn, &self.versions, error).await,
+                );
             }
             Err(()) => {
                 close_timed_out_setup(&transport_conn, &self.versions, "SERVER_SETUP timed out")
@@ -363,13 +377,21 @@ impl<T: TransportProtocol> SessionCreator<T> {
 
     async fn explain_rejected_setup(
         transport_conn: &BoxedConnection,
+        versions: &[Version],
         error: anyhow::Error,
     ) -> anyhow::Error {
+        let Ok(version) = version::negotiated_version(transport_conn, versions) else {
+            return error;
+        };
         match executor::timeout(CLOSE_REASON_TIMEOUT, transport_conn.closed()).await {
             Ok(TransportClose {
                 code: Some(code),
                 reason,
-            }) => error.context(SetupRejected { code, reason }),
+            }) => error.context(SetupRejected {
+                version,
+                code,
+                reason,
+            }),
             _ => error,
         }
     }

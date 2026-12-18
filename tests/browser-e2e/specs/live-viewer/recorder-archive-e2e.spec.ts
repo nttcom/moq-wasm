@@ -2,6 +2,7 @@ import { expect, type Locator, type Page } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import type { RoomRecording } from 'moq-wasm/recording'
 import { archivedPayloads, recordingPlayerPath, test } from '../../recorder-e2e-arrange'
 import { liveViewerE2EConfig } from '../../live-viewer-e2e-arrange'
 import {
@@ -37,8 +38,8 @@ async function shownMicros(tile: Locator): Promise<number> {
 }
 
 /// Returns once every replayed broadcast is loaded.
-async function openInPlayer(page: Page, recorderUrl: string, id: string): Promise<void> {
-  await page.goto(recordingPlayerPath(recorderUrl, id))
+async function openInPlayer(page: Page, recorderUrl: string, recording: RoomRecording): Promise<void> {
+  await page.goto(recordingPlayerPath(recorderUrl, recording))
   await page.locator('#load').click()
   await expect(page.locator('#status')).toHaveAttribute('data-state', 'ready', { timeout: 30_000 })
 }
@@ -103,7 +104,7 @@ test('records a room and plays its VOD replay through the relay to the end', asy
       return start.apply(this, args)
     }
   })
-  await openInPlayer(page, recorderServe.url, recording.id)
+  await openInPlayer(page, recorderServe.url, recording)
   const tile = page.locator('#videos [data-participant="e2e"][data-content="camera"]')
 
   // Act
@@ -218,7 +219,7 @@ test('records participants, screen share, chat and transcript and replays them i
     await expect(alice.page.page.getByTestId('record-replay-link')).toHaveCount(1)
 
     // Act
-    await openInPlayer(page, recorderServe.url, recording.id)
+    await openInPlayer(page, recorderServe.url, recording)
 
     // Assert: one tile per participant's camera and screen share, and nothing said yet at the start
     const tiles = page.locator('#videos [data-participant]')
@@ -266,4 +267,178 @@ test('records participants, screen share, chat and transcript and replays them i
     await alice.context.close()
     await bob.context.close()
   }
+})
+
+test('records chat and another event timeline written through the SDK and replays them', async ({
+  recorderServe,
+  page
+}) => {
+  // Arrange: a participant publishes camera, chat and a custom event timeline through the media SDK
+  const roomName = `event-timeline-${Date.now()}`
+  const recording = await recorderServe.start(`anon/${roomName}`, 'combined', false, 'moq')
+  await page.goto('/moq-wasm/')
+  await page.evaluate(
+    async ({ relay, namespace }) => {
+      const moduleUrl = '/moq-wasm/test-pages/recording-publisher.ts'
+      const publisher = await import(/* @vite-ignore */ moduleUrl)
+      await publisher.publishEventTimelines(relay, namespace)
+    },
+    { relay: liveViewerE2EConfig.moqtUrl, namespace: ['anon', roomName, 'alice'] }
+  )
+  await sleep(5_000)
+
+  // Act
+  await recorderServe.stop(recording)
+  const room = JSON.parse(await readFile(join(recorderServe.recordingDir(recording), 'manifest.json'), 'utf8'))
+  const recordingMicros = (Date.now() - Number(room.started_at_ms)) * 1_000
+  const member = room.members.find((entry: { namespace: string }) => entry.namespace === `anon/${roomName}/alice`)
+  expect(member.camera.length).toBeGreaterThan(0)
+  const archive = JSON.parse(await readFile(join('/', member.camera[0]), 'utf8'))
+  const chatPayloads = await archivedPayloads(archive, 'chat')
+  const reactionPayloads = await archivedPayloads(archive, 'reaction')
+
+  // Assert: the recorder kept both timelines with their records rewritten to media time
+  expect(chatPayloads.some((payload) => payload.includes('archive chat message'))).toBe(true)
+  expect(reactionPayloads.some((payload) => payload.includes('👍'))).toBe(true)
+  const replay = await recorderServe.publish(recording)
+  try {
+    const prefix = `anon/${roomName}/recordings/${recording.id}`
+    const namespace = `${prefix}/alice/camera/0`
+    const result = await page.evaluate(
+      async ({ relay, prefix, namespace }) => {
+        const moduleUrl = '/moq-wasm/test-pages/recording-replay.ts'
+        const { announcedNamespaces, readEventsWithPlayer, readReplay } = await import(/* @vite-ignore */ moduleUrl)
+        const [catalog] = await readReplay(relay, prefix.split('/'), namespace.split('/'), ['catalog'])
+        return {
+          namespaces: await announcedNamespaces(relay, prefix.split('/'), 2_000),
+          catalog,
+          events: await readEventsWithPlayer(relay, namespace.split('/'), 'alice')
+        }
+      },
+      { relay: liveViewerE2EConfig.moqtUrl, prefix, namespace }
+    )
+
+    // Assert: the replay serves both timelines and readRecordedEvents returns their events
+    expect(result.namespaces).toContain(namespace)
+    expect(result.catalog.tracks).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: 'chat',
+          packaging: 'eventtimeline',
+          eventType: 'io.skyway.research.moqt.chat.v1',
+          isLive: false
+        }),
+        expect.objectContaining({
+          name: 'reaction',
+          packaging: 'eventtimeline',
+          eventType: 'io.example.reaction.v1',
+          isLive: false
+        })
+      ])
+    )
+    expect(result.events).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          eventType: 'io.skyway.research.moqt.chat.v1',
+          participant: 'alice',
+          kind: 'chat',
+          speaker: 'alice',
+          text: 'archive chat message'
+        }),
+        expect.objectContaining({
+          eventType: 'io.example.reaction.v1',
+          participant: 'alice',
+          data: { emoji: '👍' }
+        })
+      ])
+    )
+    expect(
+      result.events.every((event: { atMicros: number }) => event.atMicros > 0 && event.atMicros <= recordingMicros)
+    ).toBe(true)
+  } finally {
+    await replay.close()
+  }
+})
+
+test('replays a participant who only chats beside one with video, from a chat before the first video', async ({
+  recorderServe,
+  page
+}) => {
+  // Arrange: carol publishes a chat timeline and no media, and chats before alice starts her camera
+  const roomName = `chat-only-${Date.now()}`
+  const recording = await recorderServe.start(`anon/${roomName}`, 'combined', false, 'moq')
+  await page.goto('/moq-wasm/')
+  const publish = (call: string, ...args: unknown[]) =>
+    page.evaluate(
+      async ({ call, args }) => {
+        const moduleUrl = '/moq-wasm/test-pages/recording-publisher.ts'
+        const publisher = await import(/* @vite-ignore */ moduleUrl)
+        await publisher[call](...args)
+      },
+      { call, args }
+    )
+  const relay = liveViewerE2EConfig.moqtUrl
+  await publish('publishChatOnly', relay, ['anon', roomName, 'carol'])
+  // The recorder subscribes to carol's chat once it reads her catalog.
+  await sleep(3_000)
+  await publish('sendChat', 'before the video')
+  await sleep(3_000)
+  await publish('publishEventTimelines', relay, ['anon', roomName, 'alice'])
+  await sleep(5_000)
+  await recorderServe.stop(recording)
+  const replay = await recorderServe.publish(recording)
+  const prefix = `anon/${roomName}/recordings/${recording.id}`
+  const carol = `${prefix}/carol/camera/0`
+  const alice = `${prefix}/alice/camera/0`
+  try {
+    // Act
+    const result = await page.evaluate(
+      async ({ relay, prefix, carol, alice }) => {
+        const moduleUrl = '/moq-wasm/test-pages/recording-replay.ts'
+        const { readReplay, replayInGroup } = await import(/* @vite-ignore */ moduleUrl)
+        const [catalog] = await readReplay(relay, prefix.split('/'), carol.split('/'), ['catalog'])
+        return {
+          catalog,
+          group: await replayInGroup(relay, [
+            { namespace: alice.split('/'), participant: 'alice', media: true },
+            { namespace: carol.split('/'), participant: 'carol', media: false }
+          ])
+        }
+      },
+      { relay: liveViewerE2EConfig.moqtUrl, prefix, carol, alice }
+    )
+
+    // Assert: carol's replay catalog lists her chat alone, without a duration
+    expect(result.catalog.isComplete).toBe(true)
+    expect(result.catalog.tracks).toEqual([
+      expect.objectContaining({ name: 'chat', packaging: 'eventtimeline', isLive: false })
+    ])
+    expect(result.catalog.tracks[0].trackDuration).toBeUndefined()
+
+    // Assert: both participants' events are read, carol's before the first video
+    const { group } = result
+    const texts = group.events.map(
+      ({ participant, text }: { participant: string; text: string }) => `${participant}: ${text}`
+    )
+    expect(texts).toEqual(expect.arrayContaining(['carol: before the video', 'alice: archive chat message']))
+    const early = group.events.find(({ text }: { text: string }) => text === 'before the video')
+    expect(early.atMicros).toBeLessThan(group.mediaStartMicros - 1_000_000)
+
+    // Assert: the group's range reaches the early chat, and a seek to it shows it
+    expect(group.range.startMicros).toBe(early.atMicros)
+    expect(group.positionMicros).toBe(early.atMicros)
+    expect(group.shown).toEqual(['carol: before the video'])
+  } finally {
+    await replay.close()
+  }
+
+  // Act: open the recording in the player and seek half a second in
+  await openInPlayer(page, recorderServe.url, recording)
+  await seekTo(page, 0.5)
+
+  // Assert: no tile for carol, and the chat before the video shows
+  await expect(page.locator('#videos [data-participant]')).toHaveCount(1)
+  await expect(page.locator('#videos [data-participant="alice"]')).toHaveCount(1)
+  await expect(page.locator('#chat li')).toHaveCount(1)
+  await expect(page.locator('#chat')).toContainText('before the video')
 })
