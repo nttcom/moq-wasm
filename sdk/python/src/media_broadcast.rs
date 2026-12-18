@@ -124,6 +124,7 @@ impl MediaBroadcast {
             } else {
                 AudioDelivery::Subgroup
             },
+            audio_dred: false,
         };
         let source = self
             .scope

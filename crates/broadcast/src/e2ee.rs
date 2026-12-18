@@ -760,6 +760,7 @@ mod tests {
             source: VIDEO_TRACK_NAME.to_string(),
             source_audio: Some("audio".to_string()),
             source_audio_delivery: AudioDelivery::Subgroup,
+            source_audio_dred: false,
         }
     }
 
@@ -774,6 +775,7 @@ mod tests {
             switching_set: VIDEO_TRACK_NAME.to_string(),
             source: VIDEO_TRACK_NAME.to_string(),
             delivery: AudioDelivery::Subgroup,
+            dred: false,
         }
     }
 

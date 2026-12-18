@@ -200,6 +200,7 @@ impl MediaBroadcast {
             } else {
                 AudioDelivery::Subgroup
             },
+            audio_dred: false,
         };
         self.scope.in_scope(|| {
             let source = broadcast::MediaSource::new(self.broadcast.clone(), config);
