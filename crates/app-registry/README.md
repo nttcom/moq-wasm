@@ -57,7 +57,7 @@ store
 | --- | --- |
 | `RegistryStore` | `DocumentStore<Apps>`: async `load()` → `Apps` and optimistic-concurrency `update(\|&mut Vec<App>\| ...)` |
 | `DocumentStore`, `Document` | The same storage for another JSON document: implement `Document` (parse, serialize, validate rows, and optionally `when_missing` to read a missing document as empty) and use `DocumentStore<D>` |
-| `Location`, `LocationVariables` | Selects `Location::File(PathBuf)` or `Location::CloudStorage { bucket, object }` (directly or via `Location::from_env`) |
+| `Location`, `LocationVariables` | Selects `Location::File(PathBuf)` or `Location::CloudStorage { bucket, object }` (directly or via `Location::from_env`); `Location::same_document` tells whether two locations name one document |
 | `Apps`, `App`, `Phone`, `StreamKey`, `SigningSecret`, `SigningSecretError`, `temporary_signing_secret`, `is_e164`, `is_stream_key_id` | Validated app collection, SIP phone configuration, and ingest stream keys (`Apps::stream_key` looks one up by `keyId`); `temporary_signing_secret` and `Apps::signing_secret` are the shared rule for `temp-` vs registry signing secrets |
 | `testing` feature | Exposes `testing::TemporaryRegistryFile` (`store()` for the registry, `document_store::<D>()` for another document) for tests (`[dev-dependencies]` only) |
 

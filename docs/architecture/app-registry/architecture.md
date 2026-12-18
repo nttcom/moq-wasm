@@ -22,7 +22,7 @@ Access control (who may create an app or stream key), limits, and secret and key
 | --- | --- | --- |
 | `app.rs` | `App`, `Apps`, `Phone`, `StreamKey`, `SigningSecret`, `SigningSecretError` | Row schema and validation. `Apps::new` enforces row invariants; `Phone::allows_destination` checks outbound prefixes; `Apps::stream_key` looks up a stream key by `keyId`; `temporary_signing_secret` and `Apps::signing_secret` resolve an app's signing secret and relay flag. |
 | `store.rs` | `Document`, `DocumentStore`, `RegistryStore` | `DocumentStore<D>` keeps one JSON document `D` (`load`, and `update`: load, mutate, validate, conditional write, retry). `Document` is how a document parses, serializes, and validates its rows, and what it reads as while missing; `RegistryStore` is `DocumentStore<Apps>`. Other documents (the console's projects) reuse the same storage. |
-| `location.rs` | `Location` | Backend selector. `Location::from_env` accepts caller-chosen env var names so VTS and console keep their own names. |
+| `location.rs` | `Location` | Backend selector. `Location::from_env` accepts caller-chosen env var names so VTS and console keep their own names. `Location::same_document` compares object paths as `object_store` parses them and file paths after resolving `.`, `..`, and symlinks, so console can refuse a projects location that is the registry. |
 | `object_storage.rs` | `ObjectStorage` | Cloud Storage backend over `object_store`'s `GoogleCloudStorage` (object version from load + `PutMode::Update`). Reads and writes text; knows no document. |
 | `file.rs` | `DocumentFile` | Local file backend. Uses a content hash as generation; checks it, writes a temp file, and atomically renames over the document. |
 
