@@ -182,12 +182,14 @@ mod tests {
         },
     };
 
+    use moqt::RequestErrorCode;
+
     use super::*;
     use crate::{
         listen::{rtmp::tls_acceptor, test_options},
         test_support::{
-            CapturedLogs, KEY_ID, KEY_NAMESPACE, KEY_SECRET, TEST_TIMEOUT, TestRelay,
-            keyed_registry, self_signed_cert, token_values,
+            CapturedLogs, KEY_ID, KEY_NAMESPACE, KEY_SECRET, Refuse, RefusingRelay, TEST_TIMEOUT,
+            TestRelay, keyed_registry, self_signed_cert, token_values,
         },
     };
 
@@ -564,6 +566,27 @@ mod tests {
 
         // Act
         let accepted = publish(&mut client, "live", &format!("{KEY_ID}.wrong-secret")).await;
+
+        // Assert
+        assert!(accepted.is_none());
+        let result = timeout(TEST_TIMEOUT, session).await.unwrap().unwrap();
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn a_namespace_the_relay_refuses_is_denied_and_the_connection_closed() {
+        // Arrange
+        let relay = RefusingRelay::spawn(
+            "rtmp-namespace-refused",
+            Refuse::PublishNamespace(RequestErrorCode::Unauthorized),
+        );
+        let options = test_options(Some(relay.target()));
+        let (mut client, server) = connected_pair().await;
+        let session =
+            tokio::spawn(async move { handle_connection(server, "test", &options, false).await });
+
+        // Act
+        let accepted = publish(&mut client, "live", "test").await;
 
         // Assert
         assert!(accepted.is_none());

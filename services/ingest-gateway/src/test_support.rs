@@ -6,7 +6,8 @@ use std::{
 
 use app_registry::testing::TemporaryRegistryFile;
 use moqt::{
-    AuthorizationToken, Endpoint, NATIVE, Session, SessionEvent, TrackNamespace,
+    AuthorizationToken, Endpoint, NATIVE, RequestErrorCode, Session, SessionEvent,
+    TerminationErrorCode, TrackNamespace,
     server::{CertificateFiles, ServerConfig, write_self_signed_cert},
     subscribe::FilterType,
 };
@@ -56,21 +57,35 @@ pub(crate) fn self_signed_cert(name: &str) -> CertificateFiles {
     write_self_signed_cert(&dir, &["localhost", "127.0.0.1"]).unwrap()
 }
 
+fn relay_endpoint(name: &str) -> (Endpoint<NATIVE>, String) {
+    let CertificateFiles {
+        cert_path,
+        key_path,
+    } = self_signed_cert(name);
+    let endpoint = Endpoint::<NATIVE>::create_server(&ServerConfig {
+        port: 0,
+        cert_path,
+        key_path,
+        keep_alive_interval_sec: 5,
+        versions: moqt::DEFAULT_VERSIONS.to_vec(),
+    })
+    .unwrap();
+    let url = format!("moqt://127.0.0.1:{}", endpoint.local_port().unwrap());
+    (endpoint, url)
+}
+
+fn relay_target(url: &str) -> RelayTarget {
+    RelayTarget {
+        url: url.to_string(),
+        auth_token: None,
+        verify_certificate: false,
+        temporary_apps_url: None,
+    }
+}
+
 impl TestRelay {
     pub(crate) fn spawn(name: &str) -> Self {
-        let CertificateFiles {
-            cert_path,
-            key_path,
-        } = self_signed_cert(name);
-        let endpoint = Endpoint::<NATIVE>::create_server(&ServerConfig {
-            port: 0,
-            cert_path,
-            key_path,
-            keep_alive_interval_sec: 5,
-            versions: moqt::DEFAULT_VERSIONS.to_vec(),
-        })
-        .unwrap();
-        let url = format!("moqt://127.0.0.1:{}", endpoint.local_port().unwrap());
+        let (endpoint, url) = relay_endpoint(name);
         let (session_sender, session) = oneshot::channel();
         let (authorization_tokens_sender, authorization_tokens) = oneshot::channel();
         let (namespace_sender, namespaces) = mpsc::unbounded_channel();
@@ -105,11 +120,64 @@ impl TestRelay {
     }
 
     pub(crate) fn target(&self) -> RelayTarget {
-        RelayTarget {
-            url: self.url.clone(),
-            auth_token: None,
-            verify_certificate: false,
-            temporary_apps_url: None,
+        relay_target(&self.url)
+    }
+}
+
+pub(crate) enum Refuse {
+    /// Closes each connection at CLIENT_SETUP with the code: `UNAUTHORIZED`
+    /// refuses the token, `INTERNAL_ERROR` is a relay that could not verify it.
+    ClientSetup(TerminationErrorCode),
+    /// Answers each PUBLISH_NAMESPACE with the code.
+    PublishNamespace(RequestErrorCode),
+    /// Refuses each QUIC handshake, as a relay shutting down does.
+    Connections,
+}
+
+/// A relay that turns every caller away.
+pub(crate) struct RefusingRelay {
+    url: String,
+    /// One message per CLIENT_SETUP.
+    pub(crate) client_setups: mpsc::UnboundedReceiver<()>,
+}
+
+impl RefusingRelay {
+    pub(crate) fn spawn(name: &str, refuse: Refuse) -> Self {
+        let (endpoint, url) = relay_endpoint(name);
+        let (client_setup_sender, client_setups) = mpsc::unbounded_channel();
+        if let Refuse::Connections = refuse {
+            endpoint.refuse_new_connections();
+        }
+        tokio::spawn(async move {
+            while let Ok(accepting) = endpoint.accept().await {
+                let Ok(handshake) = accepting.await else {
+                    continue;
+                };
+                let _ = client_setup_sender.send(());
+                match refuse {
+                    Refuse::ClientSetup(code) => handshake.reject(code, "refused").await,
+                    Refuse::PublishNamespace(code) => {
+                        let Ok(session) = handshake.accept(&tracing::Span::current()).await else {
+                            continue;
+                        };
+                        tokio::spawn(refuse_publish_namespaces(session, code));
+                    }
+                    Refuse::Connections => {}
+                }
+            }
+        });
+        Self { url, client_setups }
+    }
+
+    pub(crate) fn target(&self) -> RelayTarget {
+        relay_target(&self.url)
+    }
+}
+
+async fn refuse_publish_namespaces(session: Session, code: RequestErrorCode) {
+    while let Ok(event) = session.receive_event().await {
+        if let SessionEvent::PublishNamespace(handler) = event {
+            let _ = handler.error(code, "refused".to_string()).await;
         }
     }
 }

@@ -1,10 +1,12 @@
+mod relay_refusals;
+
 use std::{
     io,
     pin::pin,
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use app_registry::{STREAM_KEY_ID_PREFIX, is_stream_key_id};
 use bytes::Bytes;
 use futures::{FutureExt, Stream, StreamExt};
@@ -17,11 +19,15 @@ use srt_tokio::{
 };
 use tokio::{task, time::timeout};
 
-use crate::listen::{
-    credential::{Admission, Credential, KeySecret, Refusal},
-    ingest_publisher::{IngestOptions, IngestPublisher},
-    namespace::split_namespace,
-    wall_clock,
+use self::relay_refusals::RelayRefusals;
+use crate::{
+    listen::{
+        credential::{Admission, Credential, KeySecret, Refusal},
+        ingest_publisher::{IngestOptions, IngestPublisher},
+        namespace::split_namespace,
+        wall_clock,
+    },
+    relay_target::PublishError,
 };
 
 const DEFAULT_NAMESPACE: &str = "anon/srt/live";
@@ -47,17 +53,30 @@ pub async fn run_srt_listener(addr: String, options: IngestOptions) -> Result<()
 /// Fails once srt-tokio's listener task ends, so that the process exits
 /// instead of staying up without SRT.
 async fn serve(mut incoming: SrtIncoming, options: IngestOptions) -> Result<()> {
+    let refusals = RelayRefusals::default();
     while let Some(request) = incoming.incoming().next().await {
-        task::spawn(handle_request(request, options.clone()));
+        task::spawn(handle_request(request, options.clone(), refusals.clone()));
     }
     bail!("the SRT listener stopped accepting callers")
 }
 
-async fn handle_request(request: ConnectionRequest, options: IngestOptions) {
-    let stream_id = request.stream_id().map(ToString::to_string);
-    let stream = StreamRequest::parse(stream_id.as_deref());
+async fn handle_request(
+    request: ConnectionRequest,
+    options: IngestOptions,
+    refusals: RelayRefusals,
+) {
+    let stream_id = request
+        .stream_id()
+        .map(ToString::to_string)
+        .unwrap_or_default();
+    let stream = StreamRequest::parse(Some(&stream_id));
     let remote = request.remote();
     let stream_key_id = stream.credential.stream_key_id().map(str::to_owned);
+    if refusals.holds(&stream_id) {
+        tracing::debug!(remote_address = %remote, stream_key_id, "SRT publisher rejected: the relay refused its stream ID moments ago");
+        reject(request, ServerRejectReason::Unauthorized).await;
+        return;
+    }
     let admission = match stream
         .credential
         .admit(stream.namespace, &options.stream_keys)
@@ -70,14 +89,22 @@ async fn handle_request(request: ConnectionRequest, options: IngestOptions) {
                 Refusal::Unavailable(_) => ServerRejectReason::Down,
                 _ => ServerRejectReason::Unauthorized,
             };
-            if let Err(error) = request.reject(RejectReason::Server(reason)).await {
-                tracing::debug!(remote_address = %remote, %error, "SRT rejection not sent");
-            }
+            reject(request, reason).await;
             return;
         }
     };
-    if let Err(err) = publish(request, &options, admission, stream_key_id.as_deref()).await {
-        tracing::warn!(remote_address = %remote, error = ?err, "SRT publisher failed");
+    if let Err(error) = publish(request, &options, admission, stream_key_id.as_deref()).await {
+        if let PublishError::Refused(_) = error {
+            refusals.hold(&stream_id);
+        }
+        tracing::warn!(remote_address = %remote, error = %format!("{error:#}"), "SRT publisher failed");
+    }
+}
+
+async fn reject(request: ConnectionRequest, reason: ServerRejectReason) {
+    let remote = request.remote();
+    if let Err(error) = request.reject(RejectReason::Server(reason)).await {
+        tracing::debug!(remote_address = %remote, %error, "SRT rejection not sent");
     }
 }
 
@@ -86,31 +113,28 @@ async fn publish(
     options: &IngestOptions,
     admission: Admission,
     stream_key_id: Option<&str>,
-) -> Result<()> {
+) -> Result<(), PublishError> {
     let remote = request.remote();
     let namespace_path = admission.namespace.join("/");
     let label = format!("srt {remote} {namespace_path}");
-    let publisher = options.publisher(label, admission.namespace, admission.token);
-    let (mut socket, mut publisher, backlog) = match admission.passphrase {
-        None => {
-            let publisher = publisher.await?;
-            let socket = request.accept(None).await.context("SRT handshake failed")?;
-            (socket, publisher, Vec::new())
-        }
-        // The handshake proves the passphrase before the relay session opens,
-        // so a caller retrying a wrong one costs no relay session.
-        Some(passphrase) => {
-            let key_settings = KeySettings {
+    let (key_settings, handshake_failure) = match admission.passphrase {
+        None => (None, "SRT handshake failed"),
+        Some(passphrase) => (
+            Some(KeySettings {
                 key_size: KeySize::Unspecified,
-                passphrase: passphrase.try_into()?,
-            };
-            let mut socket = request.accept(Some(key_settings)).await.context(
-                "SRT handshake failed: the caller must encrypt with the stream key secret as its passphrase",
-            )?;
-            let (publisher, backlog) = receive_until_ready(&mut socket, publisher).await?;
-            (socket, publisher, backlog)
-        }
+                passphrase: passphrase
+                    .try_into()
+                    .context("the stream key secret is not an SRT passphrase")?,
+            }),
+            "SRT handshake failed: the caller must encrypt with the stream key secret as its passphrase",
+        ),
     };
+    let mut socket = request
+        .accept(key_settings)
+        .await
+        .context(handshake_failure)?;
+    let publisher = options.publisher(label, admission.namespace, admission.token);
+    let (mut publisher, backlog) = receive_until_ready(&mut socket, publisher).await?;
     tracing::info!(remote_address = %remote, track_namespace = %namespace_path, stream_key_id, "SRT publisher connected");
     let mut demuxer = mpegts::Demuxer::new();
     let mut packets = 0_u64;
@@ -133,7 +157,8 @@ async fn publish(
         push(data, arrived_at)?;
     }
     while let Some(packet) = socket.next().await {
-        push(packet?.1, wall_clock())?;
+        let (_, data) = packet.context("receive from the SRT caller")?;
+        push(data, wall_clock())?;
     }
     for event in demuxer.finish()? {
         publisher.push(event)?;
@@ -158,8 +183,8 @@ async fn publish(
 /// for every caller.
 async fn receive_until_ready<S>(
     socket: &mut S,
-    publisher: impl Future<Output = Result<IngestPublisher>>,
-) -> Result<(IngestPublisher, Vec<(Bytes, Timestamp)>)>
+    publisher: impl Future<Output = Result<IngestPublisher, PublishError>>,
+) -> Result<(IngestPublisher, Vec<(Bytes, Timestamp)>), PublishError>
 where
     S: Stream<Item = io::Result<(Instant, Bytes)>> + Unpin,
 {
@@ -173,10 +198,19 @@ where
             }
             packet = socket.next() => match packet {
                 Some(_) if backlog.len() == MAX_BACKLOG_PACKETS => {
-                    bail!("{MAX_BACKLOG_PACKETS} packets arrived before the relay session opened")
+                    return Err(PublishError::Failed(anyhow!(
+                        "{MAX_BACKLOG_PACKETS} packets arrived before the relay session opened"
+                    )));
                 }
-                Some(packet) => backlog.push((packet?.1, wall_clock())),
-                None => bail!("the SRT caller left before the relay session opened"),
+                Some(packet) => {
+                    let (_, data) = packet.context("receive from the SRT caller")?;
+                    backlog.push((data, wall_clock()));
+                }
+                None => {
+                    return Err(PublishError::Failed(anyhow!(
+                        "the SRT caller left before the relay session opened"
+                    )));
+                }
             },
         }
     }
@@ -226,6 +260,7 @@ mod tests {
 
     use auth_token::{decode_unverified_claims, verify_signature};
     use futures::stream;
+    use moqt::{RequestErrorCode, TerminationErrorCode};
     use srt_tokio::SrtSocket;
     use tokio::{net::UdpSocket, time::timeout};
 
@@ -234,10 +269,12 @@ mod tests {
         listen::test_options,
         relay_target::SessionToken,
         test_support::{
-            CapturedLogs, KEY_ID, KEY_NAMESPACE, KEY_SECRET, TEST_TIMEOUT, TestRelay,
-            keyed_registry, token_values,
+            CapturedLogs, KEY_ID, KEY_NAMESPACE, KEY_SECRET, Refuse, RefusingRelay, TEST_TIMEOUT,
+            TestRelay, keyed_registry, token_values,
         },
     };
+
+    const UNKEYED_STREAM_ID: &str = "#!::r=anon/x,m=publish";
 
     async fn listen(options: IngestOptions) -> SocketAddr {
         let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -270,6 +307,13 @@ mod tests {
 
     fn keyed_stream_id() -> String {
         format!("#!::u={KEY_ID},m=publish")
+    }
+
+    async fn dropped_by_the_gateway(mut socket: SrtSocket) {
+        while let Some(Ok(_)) = timeout(TEST_TIMEOUT, socket.next())
+            .await
+            .expect("the gateway drops the caller")
+        {}
     }
 
     #[tokio::test]
@@ -396,9 +440,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_caller_with_a_wrong_passphrase_opens_no_relay_session() {
+    async fn a_caller_the_handshake_refuses_opens_no_relay_session() {
         // Arrange
-        let mut relay = TestRelay::spawn("srt-wrong-passphrase");
+        let mut relay = TestRelay::spawn("srt-refused-handshake");
         let (_registry, stream_keys) = keyed_registry("app-secret");
         let address = listen(IngestOptions {
             stream_keys,
@@ -407,12 +451,111 @@ mod tests {
         .await;
 
         // Act
-        let socket = call(address, &keyed_stream_id(), Some((16, "wrong-passphrase"))).await;
+        let wrong_passphrase =
+            call(address, &keyed_stream_id(), Some((16, "wrong-passphrase"))).await;
+        let encrypting_without_key =
+            call(address, "#!::r=anon/x,m=publish", Some((16, KEY_SECRET))).await;
         let session = timeout(Duration::from_millis(500), &mut relay.authorization_tokens).await;
 
         // Assert
-        assert!(socket.is_err());
+        assert!(wrong_passphrase.is_err());
+        assert!(encrypting_without_key.is_err());
         assert!(session.is_err(), "the relay saw a CLIENT_SETUP");
+    }
+
+    /// Publishes `UNKEYED_STREAM_ID` once and waits until the gateway drops
+    /// the caller the relay turned away.
+    async fn turned_away_once(address: SocketAddr, relay: &mut RefusingRelay) {
+        let caller = call(address, UNKEYED_STREAM_ID, None).await.unwrap();
+        dropped_by_the_gateway(caller).await;
+        let setup = timeout(TEST_TIMEOUT, relay.client_setups.recv()).await;
+        assert!(
+            matches!(setup, Ok(Some(()))),
+            "the caller never reached the relay"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stream_id_the_relay_refused_is_rejected_before_the_handshake() {
+        for (name, refuse) in [
+            (
+                "srt-refused-token",
+                Refuse::ClientSetup(TerminationErrorCode::Unauthorized),
+            ),
+            (
+                "srt-refused-namespace",
+                Refuse::PublishNamespace(RequestErrorCode::Unauthorized),
+            ),
+        ] {
+            // Arrange
+            let mut relay = RefusingRelay::spawn(name, refuse);
+            let address = listen(test_options(Some(relay.target()))).await;
+            turned_away_once(address, &mut relay).await;
+
+            // Act
+            let retry = call(address, UNKEYED_STREAM_ID, None).await;
+            let retry_setup = timeout(Duration::from_millis(500), relay.client_setups.recv()).await;
+            let other = call(address, "#!::r=anon/y,m=publish", None).await;
+            let other_setup = timeout(TEST_TIMEOUT, relay.client_setups.recv()).await;
+
+            // Assert
+            assert!(retry.is_err(), "{name}: the retry was accepted");
+            assert!(retry_setup.is_err(), "{name}: the retry reached the relay");
+            assert!(other.is_ok(), "{name}: {:?}", other.err());
+            assert!(
+                matches!(other_setup, Ok(Some(()))),
+                "{name}: another stream ID did not reach the relay"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_relay_failure_that_refuses_no_credential_holds_no_stream_id() {
+        for (name, refuse) in [
+            (
+                "srt-setup-internal-error",
+                Refuse::ClientSetup(TerminationErrorCode::InternalError),
+            ),
+            (
+                "srt-namespace-internal-error",
+                Refuse::PublishNamespace(RequestErrorCode::InternalError),
+            ),
+            (
+                "srt-namespace-timeout",
+                Refuse::PublishNamespace(RequestErrorCode::Timeout),
+            ),
+        ] {
+            // Arrange
+            let mut relay = RefusingRelay::spawn(name, refuse);
+            let address = listen(test_options(Some(relay.target()))).await;
+            turned_away_once(address, &mut relay).await;
+
+            // Act
+            let retry = call(address, UNKEYED_STREAM_ID, None).await;
+            let retry_setup = timeout(TEST_TIMEOUT, relay.client_setups.recv()).await;
+
+            // Assert
+            assert!(retry.is_ok(), "{name}: {:?}", retry.err());
+            assert!(
+                matches!(retry_setup, Ok(Some(()))),
+                "{name}: the retry did not reach the relay"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_caller_is_accepted_again_after_the_relay_refused_its_connection() {
+        // Arrange
+        let relay = RefusingRelay::spawn("srt-relay-down", Refuse::Connections);
+        let address = listen(test_options(Some(relay.target()))).await;
+        let first = call(address, UNKEYED_STREAM_ID, None).await.unwrap();
+        dropped_by_the_gateway(first).await;
+
+        // Act
+        let retry = call(address, UNKEYED_STREAM_ID, None).await;
+
+        // Assert
+        assert!(retry.is_ok(), "{:?}", retry.err());
     }
 
     #[tokio::test]
@@ -440,7 +583,7 @@ mod tests {
     async fn a_caller_that_leaves_before_the_relay_session_opens_ends_the_stream() {
         // Arrange
         let mut socket = stream::empty::<io::Result<(Instant, Bytes)>>();
-        let publisher = std::future::pending::<Result<IngestPublisher>>();
+        let publisher = std::future::pending::<Result<IngestPublisher, PublishError>>();
 
         // Act
         let result = receive_until_ready(&mut socket, publisher).await;
@@ -581,7 +724,7 @@ mod tests {
         };
         let mut full = packets(MAX_BACKLOG_PACKETS);
         let mut overflowing = packets(MAX_BACKLOG_PACKETS + 1);
-        let publisher = || std::future::pending::<Result<IngestPublisher>>();
+        let publisher = || std::future::pending::<Result<IngestPublisher, PublishError>>();
 
         // Act
         let waiting = timeout(
@@ -604,7 +747,7 @@ mod tests {
     async fn a_relay_session_that_does_not_open_in_time_ends_the_stream() {
         // Arrange
         let mut socket = stream::pending::<io::Result<(Instant, Bytes)>>();
-        let publisher = std::future::pending::<Result<IngestPublisher>>();
+        let publisher = std::future::pending::<Result<IngestPublisher, PublishError>>();
         let started = tokio::time::Instant::now();
 
         // Act
