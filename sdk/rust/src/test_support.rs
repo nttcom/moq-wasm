@@ -6,8 +6,7 @@ use bytes::Bytes;
 use moqt::{
     AuthorizationToken, CertificateVerification, Endpoint, NATIVE, SessionEvent, TrackName,
     TrackNamespace, TrackReader, Version,
-    object::ExtensionHeaders,
-    publish::{GroupBoundary, OriginalPublisher, OutgoingObject, Retention},
+    publish::OriginalPublisher,
     server::{CertificateFiles, ServerConfig, write_self_signed_cert},
     subscribe::{FilterType, SubscribeOption},
 };
@@ -33,7 +32,6 @@ pub(crate) struct TestRelay {
     request_receiver: mpsc::UnboundedReceiver<String>,
     /// The PUBLISHes the relay accepted, in order.
     published_receiver: mpsc::UnboundedReceiver<moqt::Subscription>,
-    origin: OriginalPublisher,
 }
 
 impl TestRelay {
@@ -137,7 +135,6 @@ impl TestRelay {
             session: None,
             request_receiver,
             published_receiver,
-            origin,
         }
     }
 
@@ -179,44 +176,6 @@ impl TestRelay {
         session
             .publisher()
             .publish_namespace_done(parse_namespace_path(namespace))
-            .await
-            .unwrap();
-    }
-
-    pub(crate) async fn write(
-        &self,
-        namespace: &str,
-        track_name: &str,
-        payload: &[u8],
-        new_group: bool,
-    ) {
-        let (namespace, track_name) =
-            (parse_namespace_path(namespace), TrackName::from(track_name));
-        self.origin
-            .ensure_track(&namespace, &track_name, 0, Retention::For(TEST_TIMEOUT))
-            .await
-            .unwrap();
-        let object = OutgoingObject {
-            group: if new_group {
-                GroupBoundary::Next
-            } else {
-                GroupBoundary::Within
-            },
-            extension_headers: ExtensionHeaders::default(),
-            payload: Bytes::copy_from_slice(payload),
-        };
-        self.origin
-            .write(&namespace, &track_name, object)
-            .await
-            .unwrap();
-    }
-
-    pub(crate) async fn end_track(&self, namespace: &str, track_name: &str) {
-        self.origin
-            .end_track(
-                &parse_namespace_path(namespace),
-                &TrackName::from(track_name),
-            )
             .await
             .unwrap();
     }
