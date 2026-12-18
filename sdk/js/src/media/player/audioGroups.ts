@@ -14,10 +14,10 @@ export class AudioGroups {
   record(groupId: bigint, locHeader: LocHeader | undefined, cached = false): void {
     this.noteNewest(groupId)
     const observation = this.arrivalLag.observe(locHeader, cached)
-    const captureMicros = observation.captureMicros
-    if (captureMicros === undefined) {
+    if (!observation.accepted || observation.captureMicros === undefined) {
       return
     }
+    const captureMicros = observation.captureMicros
     if (observation.resynced) {
       const liveEdgeMicros = this.arrivalLag.liveCaptureMicros()
       if (liveEdgeMicros !== undefined) {
