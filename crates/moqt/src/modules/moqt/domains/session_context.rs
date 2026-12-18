@@ -63,9 +63,10 @@ pub(crate) struct SessionContext {
     pub(crate) carried: Option<tokio::sync::RwLock<std::sync::Mutex<CarriedRequests>>>,
     /// Held, after `carried`'s read lock, from changing namespace records
     /// through writing the SUBSCRIBE_NAMESPACE or UNSUBSCRIBE_NAMESPACE that
-    /// follows, never while awaiting the peer or a migration: a withdrawal
-    /// decided from the records then never ends a subscription sent after
-    /// its decision.
+    /// follows. Never held while awaiting a response or a migration; a
+    /// subscribe holds it while opening and writing its request, so a
+    /// withdrawal decided from the records never ends a subscription sent
+    /// after its decision.
     pub(crate) namespace_writes: tokio::sync::Mutex<()>,
     published_namespaces: std::sync::Mutex<BTreeMap<LogicalId, TrackNamespace>>,
     publish_subscriptions: std::sync::Mutex<PublishSubscriptions>,
