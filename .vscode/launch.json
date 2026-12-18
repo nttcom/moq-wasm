@@ -4,11 +4,11 @@
     {
       "type": "lldb",
       "request": "launch",
-      "name": "Debug executable 'moqt-server'",
+      "name": "Debug executable 'relay'",
       "cargo": {
-        "args": ["build", "--bin=moqt-server", "--package=moqt-server"],
+        "args": ["build", "--bin=relay", "--package=relay"],
         "filter": {
-          "name": "moqt-server",
+          "name": "relay",
           "kind": "bin"
         }
       },

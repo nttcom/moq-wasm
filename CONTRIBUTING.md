@@ -4,7 +4,7 @@ Thanks for contributing to moq-wasm. Read this page, [AGENTS.md](AGENTS.md), and
 
 ## Setup
 
-The `nix develop` shell provides the pinned Rust toolchain (`rust-toolchain`), Node.js, wasm-pack, ffmpeg, GStreamer, `pkg-config`, and `uv`. Outside Nix, install those prerequisites yourself.
+The `nix develop` shell provides the pinned Rust toolchain (`rust-toolchain`), Node.js, wasm-pack, ffmpeg, GStreamer, `pkg-config`, and `uv`. Outside Nix, install those prerequisites yourself. On macOS with Homebrew, rust-analyzer in VS Code may not find `pkg-config` or ffmpeg; set `PATH` and `PKG_CONFIG_PATH` in `rust-analyzer.cargo.extraEnv` in your user settings.
 
 ```shell
 nix develop
