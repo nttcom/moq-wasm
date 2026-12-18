@@ -168,6 +168,7 @@ class FakeMediaSource:
         self.keyframe_requested = asyncio.Event()
         self.demands: asyncio.Queue = asyncio.Queue()
         self.audio_timestamps: list[int] = []
+        self.audio_levels: list[tuple[int | None, bool]] = []
         self.video_timestamps: list[int] = []
         self.remove_gate: asyncio.Event | None = None
 
@@ -191,11 +192,14 @@ class FakeMediaSource:
         described = () if description is None else (description,)
         self.calls.append(("configure_audio", codec, sample_rate, channels, *described))
 
-    def push_audio(self, data: bytes, timestamp_micros: int, **level) -> bool:
+    def push_audio(
+        self, data: bytes, timestamp_micros: int, *, level: int | None = None, voice_activity: bool = False
+    ) -> bool:
         if self.failure is not None:
             raise self.failure
         self.calls.append(("push_audio", data))
         self.audio_timestamps.append(timestamp_micros)
+        self.audio_levels.append((level, voice_activity))
         return True
 
     def keyframe_request(self) -> asyncio.Future:

@@ -25,7 +25,15 @@ import pytest
 import moq_wasm
 from moq_wasm import codecs
 from moq_wasm import Location, Subscription
-from moq_wasm.codecs import OpusDecoder, OpusEncoder, VideoDecoder, VideoEncoder, decode_pictures, follow_pictures
+from moq_wasm.codecs import (
+    AudioLevel,
+    OpusDecoder,
+    OpusEncoder,
+    VideoDecoder,
+    VideoEncoder,
+    decode_pictures,
+    follow_pictures,
+)
 from moq_wasm.media import RemoteBroadcast, create_broadcast
 from moq_wasm.pipecat import MoqWasmInputParams, MoqWasmParams, MoqWasmParticipantInput, MoqWasmTrack, MoqWasmTransport
 from moq_wasm.pipecat import MoqWasmEventRecord, MoqWasmTrackMessage, MoqWasmTrackObject
@@ -109,6 +117,7 @@ def picture(value: int) -> bytes:
 
 
 END_OF_GROUP = 3
+AUDIO_LEVEL_ID = 0x0C
 
 
 def video_object(group_id: int, object_id: int, payload: bytes, *, status: int | None = None, extension_headers=()):
@@ -244,6 +253,127 @@ def test_opus_encoded_speech_decodes_back_to_pcm():
     # Assert: the resampler keeps a few samples of the last packet, and the decoder drops Opus's pre-skip
     assert len(packets) == 4
     assert 0 < len(pcm) <= len(packets) * SAMPLE_RATE // 50 * 2
+
+
+def test_audio_level_of_samples_matches_the_browser_sdks_vectors():
+    # Arrange: the browser SDK's `audioLevel.test.ts` vectors
+    full_scale = np.tile(np.array([1.0, -1.0], np.float32), 240)
+    quiet = np.full(480, 0.001, np.float32)
+    silence = np.zeros(480, np.float32)
+
+    # Act / Assert
+    assert codecs._audio_level_of_samples(full_scale) == AudioLevel(0, True)
+    assert codecs._audio_level_of_samples(quiet) == AudioLevel(60, False)
+    assert codecs._audio_level_of_samples(silence) == AudioLevel(127, False)
+
+
+def test_audio_level_of_samples_rounds_half_up():
+    # Arrange: a sample whose RMS is exactly 58.5 dBov, a half level
+    samples = np.array([10 ** (-58.5 / 20)], np.float64)
+
+    # Act / Assert: half-up gives 59, where banker's rounding would give 58
+    assert codecs._audio_level_of_samples(samples) == AudioLevel(59, False)
+
+
+def test_audio_level_of_samples_clamps_and_handles_empty_or_non_finite_samples():
+    # Arrange
+    empty = np.array([], np.float32)
+    louder_than_full_scale = np.full(480, 2.0, np.float32)
+    quieter_than_quietest = np.full(480, 10 ** (-130 / 20), np.float32)
+    infinite = np.array([np.inf], np.float64)
+    not_a_number = np.array([np.nan], np.float64)
+
+    # Act / Assert
+    assert codecs._audio_level_of_samples(empty) == AudioLevel(127, False)
+    assert codecs._audio_level_of_samples(louder_than_full_scale) == AudioLevel(0, True)
+    assert codecs._audio_level_of_samples(quieter_than_quietest) == AudioLevel(127, False)
+    assert codecs._audio_level_of_samples(infinite) == AudioLevel(0, True)
+    assert codecs._audio_level_of_samples(not_a_number) == AudioLevel(127, False)
+
+
+@pytest.mark.parametrize("level, voice_activity", [(50, True), (51, False)])
+def test_audio_level_of_samples_has_voice_activity_up_to_level_50(level, voice_activity):
+    # Arrange: constant samples whose RMS is `level` dBov
+    samples = np.full(480, 10 ** (-level / 20), np.float32)
+
+    # Act / Assert
+    assert codecs._audio_level_of_samples(samples) == AudioLevel(level, voice_activity)
+
+
+def test_opus_encode_with_level_pairs_each_packet_with_the_level_of_its_pcm():
+    # Arrange
+    encoder = OpusEncoder()
+    silence = bytes(960 * 2)
+    square_wave = np.tile(np.array([32767, -32768], np.int16), 480).tobytes()
+
+    # Act
+    silent = encoder.encode_with_level(silence, 48_000)
+    loud = encoder.encode_with_level(square_wave, 48_000)
+    tail = encoder.finish_with_level()
+
+    # Assert: the first packet starts with the lookahead silence, so the square wave's packet
+    # measures its first 648 samples and the flush packet its last 312 samples padded with silence
+    assert len(silent) == 1 and [level for _, level in silent] == [AudioLevel(127, False)]
+    assert len(loud) == 1 and [level for _, level in loud] == [AudioLevel(2, True)]
+    assert len(tail) == 1 and [level for _, level in tail] == [AudioLevel(5, True)]
+
+
+def test_the_encoders_flush_packet_measures_the_last_samples_of_the_last_frame():
+    # Arrange: one 20 ms frame of 648 full-scale samples and 312 silent samples
+    encoder = OpusEncoder()
+    mixed = np.concatenate(
+        [np.tile(np.array([32767, -32768], np.int16), 324), np.zeros(312, np.int16)]
+    ).tobytes()
+
+    # Act
+    encoded = encoder.encode_with_level(mixed, 48_000)
+    tail = encoder.finish_with_level()
+
+    # Assert: the packet decodes to 312 leading silent samples and the frame's 648 loud samples;
+    # the flush packet decodes to the frame's 312 silent tail and trailing silence
+    assert [level for _, level in encoded] == [AudioLevel(2, True)]
+    assert [level for _, level in tail] == [AudioLevel(127, False)]
+
+
+def burst_silence_pcm(channels: int, sample_rate: int, seed: int, frames: int = 12) -> bytes:
+    """Seeded random 440 Hz tone bursts and silences whose transitions fall off the 20 ms frame
+    grid."""
+    rng = np.random.default_rng(seed)
+    frame = int(sample_rate * 0.02)
+    samples = np.zeros((frame * frames, channels), np.float64)
+    position = 0
+    while position < len(samples):
+        end = min(len(samples), position + int(rng.integers(frame // 2, 3 * frame)))
+        if rng.random() < 0.5:
+            times = np.arange(position, end) / sample_rate
+            burst = 8000 / 32768 * np.sin(2 * np.pi * 440 * times + rng.uniform(0, 2 * np.pi))
+            for channel in range(channels):
+                samples[position:end, channel] = burst * (rng.uniform(0.5, 1.0) if channels > 1 else 1.0)
+        position = end
+    return np.clip(samples * 32767, -32768, 32767).astype(np.int16).tobytes()
+
+
+@pytest.mark.parametrize("channels", [1, 2])
+@pytest.mark.parametrize("noise_suppression", [False, True])
+@pytest.mark.parametrize("sample_rate", [48_000, 16_000])
+def test_each_opus_packets_audio_level_matches_its_decoded_audio(channels, noise_suppression, sample_rate):
+    # Arrange: random 440 Hz bursts and silences, including transitions off the 20 ms frame grid
+    for seed in range(3):
+        encoder = OpusEncoder(channels=channels, noise_suppression=noise_suppression)
+        decoder = OpusDecoder(48_000, channels)
+        pcm = burst_silence_pcm(channels, sample_rate, seed)
+
+        # Act
+        packets = encoder.encode_with_level(pcm, sample_rate, channels)
+        packets += encoder.finish_with_level()
+
+        # Assert: each packet's reported level matches the level of its decoded 20 ms; packets
+        # around the quiet threshold are left out because Opus's lossy tail rings after a burst
+        assert len(packets) >= 13
+        for packet, level in packets:
+            decoded = codecs._audio_level_of_pcm(np.frombuffer(decoder.decode(packet), np.int16))
+            if min(level.level, decoded.level) <= 35:
+                assert abs(level.level - decoded.level) <= 3
 
 
 @pytest.mark.parametrize("codec", ["H264", "VP8"])
@@ -3533,6 +3663,84 @@ async def test_the_bots_speech_reaches_another_room_through_a_relay(relay_url):
         await each.stop("input")
     for session in (listener_session, speaker_session):
         await session.close()
+
+
+async def test_every_audio_object_the_output_publishes_carries_its_audio_level():
+    # Arrange: 60 ms of silence then 60 ms of a 440 Hz tone, written by the transport's output
+    relay = FakeRelay()
+    session = await open_session(relay)
+    params = MoqWasmParams(
+        room=ROOM, audio_out_enabled=True, audio_out_sample_rate=48_000, audio_out_end_silence_secs=0
+    )
+    transport = MoqWasmTransport(session, params)
+    silence = bytes(int(0.06 * 48_000) * 2)
+    speech = OutputAudioRawFrame(
+        audio=silence + tone(0.06, 48_000), sample_rate=48_000, num_channels=1
+    )
+
+    # Act
+    await within(run_test(transport.output(), frames_to_send=[speech, TTSStoppedFrame()]))
+
+    # Assert: every object carries a level; silence is 127 without voice activity, and the tone
+    # has louder levels with voice activity
+    source = relay.sessions[0].media_broadcasts[0].sources[0]
+    assert len(source.audio_levels) == len(source.audio_timestamps) >= 6
+    assert all(level is not None for level, _ in source.audio_levels)
+    assert source.audio_levels[0] == (127, False)
+    assert any(level <= 50 and voice_activity for level, voice_activity in source.audio_levels)
+    await session.close()
+
+
+async def test_the_outputs_published_audio_carries_loc_audio_levels_through_a_relay(relay_url):
+    # Arrange: a bot output publishes 100 ms of silence and then 200 ms of a 440 Hz tone through a
+    # relay, and a listener reads its audio track
+    room = ["anon", f"room-{uuid.uuid4().hex[:8]}"]
+    bot_session = await moq_wasm.connect(relay_url, verify_certificate=False)
+    listener = await moq_wasm.connect(relay_url, verify_certificate=False)
+    params = speaking_params(room=room, video_out_enabled=False)
+    worker, running = await run_worker(MoqWasmTransport(bot_session, params).output())
+
+    async def subscribed():
+        while True:
+            try:
+                return await listener.subscribe([*room, "bot"], "audio")
+            except moq_wasm.RequestError:
+                await asyncio.sleep(0)
+
+    objects = await within(subscribed())
+    silence = bytes(int(0.1 * SAMPLE_RATE) * 2)
+    speech = OutputAudioRawFrame(audio=silence + tone(0.2), sample_rate=SAMPLE_RATE, num_channels=1)
+
+    async def collect() -> list:
+        return [obj async for obj in objects]
+
+    try:
+        # Act
+        await worker.queue_frames([speech, TTSStoppedFrame(), EndFrame()])
+        received = await within(collect())
+    finally:
+        if not running.done():
+            await worker.queue_frame(EndFrame())
+        try:
+            await within(running)
+        finally:
+            for each in (listener, bot_session):
+                await each.close()
+
+    # Assert: every object carries its LOC Audio Level; silence is 127 without voice activity, and
+    # the tone's objects are louder with voice activity
+    headers = [dict(obj.extension_headers) for obj in received]
+    assert len(headers) >= 15
+    assert all(AUDIO_LEVEL_ID in header for header in headers)
+    values = [header[AUDIO_LEVEL_ID] for header in headers]
+    assert all(isinstance(value, int) and 0 <= value <= 0xFF for value in values)
+    levels = [value & 0x7F for value in values]
+    voice_activity = [(value & 0x80) != 0 for value in values]
+    assert levels[0] == 127 and not voice_activity[0]
+    assert all(active == (level <= 50) for level, active in zip(levels, voice_activity))
+    speech_levels = [level for level, active in zip(levels, voice_activity) if active]
+    assert len(speech_levels) >= 10
+    assert 143 in values  # V bit and the tone's level 15
 
 
 def opus_packets() -> list[bytes]:
