@@ -131,6 +131,9 @@ impl StreamDataReceiver {
         })
     }
 
+    /// Must be called only when no `receive` was cancelled mid-object: the
+    /// pending object would be dropped and the parts receiver would return
+    /// `Payload` parts without a preceding `ObjectStart`.
     pub fn into_parts(self) -> SubgroupPartReceiver {
         SubgroupPartReceiver { receiver: self }
     }
@@ -379,11 +382,17 @@ mod tests {
         bytes.to_vec()
     }
 
-    fn subgroup_object_bytes(version: Version, object: &Object) -> Vec<u8> {
+    fn subgroup_objects_bytes(version: Version, objects: &[Object]) -> Vec<u8> {
         let mut encoder = SubgroupEncoder::new(version, 1);
-        let mut bytes = encoder.header(subgroup_start(object)).unwrap();
-        bytes.extend_from_slice(&encoder.object(object).unwrap());
+        let mut bytes = encoder.header(subgroup_start(&objects[0])).unwrap();
+        for object in objects {
+            bytes.extend_from_slice(&encoder.object(object).unwrap());
+        }
         bytes.to_vec()
+    }
+
+    fn subgroup_object_bytes(version: Version, object: &Object) -> Vec<u8> {
+        subgroup_objects_bytes(version, std::slice::from_ref(object))
     }
 
     async fn poll_once_pending<F: Future>(future: F) {
@@ -709,6 +718,128 @@ mod tests {
         // Assert
         assert!(is_malformed_at(&first, head.location), "{first:?}");
         assert!(is_malformed_at(&second, head.location), "{second:?}");
+    }
+
+    #[tokio::test]
+    async fn a_malformed_inline_object_stays_failed_on_the_next_receive() {
+        // Arrange: the whole object arrives with its head, so its malformed
+        // Immutable Properties are checked on an inline object (draft-14 §11.2)
+        let mut malformed = object_with_extensions();
+        malformed.location = Location {
+            group_id: 1,
+            object_id: 0,
+        };
+        malformed.forwarding = ForwardingPreference::Subgroup { subgroup_id: 0 };
+        malformed.publisher_priority = 1;
+        malformed
+            .extension_headers
+            .push_immutable_extension(Bytes::from_static(&[0x0B, 0x00]));
+        let later = Object {
+            location: Location {
+                group_id: 1,
+                object_id: 1,
+            },
+            forwarding: ForwardingPreference::Subgroup { subgroup_id: 0 },
+            publisher_priority: 1,
+            ..object_with_extensions()
+        };
+        let (mut receiver, _) = scripted_receiver(
+            Version::Draft14,
+            vec![subgroup_objects_bytes(
+                Version::Draft14,
+                &[malformed.clone(), later],
+            )],
+            None,
+        )
+        .await;
+        assert!(matches!(
+            receive(&mut receiver).await,
+            Some(Subgroup::Header(_))
+        ));
+
+        // Act
+        let first = within(receiver.receive()).await;
+        let second = within(receiver.receive()).await;
+
+        // Assert: the second read returns the same error instead of the later
+        // object
+        assert!(is_malformed_at(&first, malformed.location), "{first:?}");
+        assert!(is_malformed_at(&second, malformed.location), "{second:?}");
+    }
+
+    fn is_conflicting_at(
+        result: &Result<Option<Subgroup>, StreamReceiveError>,
+        at: Location,
+    ) -> bool {
+        matches!(
+            result,
+            Err(StreamReceiveError::MalformedTrack(
+                MalformedTrackError::ConflictingDuplicate { location }
+            )) if *location == at
+        )
+    }
+
+    #[tokio::test]
+    async fn a_conflicting_inline_object_stays_failed_on_the_next_receive() {
+        // Arrange: two inline copies of the same Location reach one ledger,
+        // the second with another payload
+        let ledger = Arc::new(ObjectLedger::new());
+        let first_object = Object {
+            location: Location {
+                group_id: 1,
+                object_id: 0,
+            },
+            forwarding: ForwardingPreference::Subgroup { subgroup_id: 0 },
+            publisher_priority: 1,
+            ..object_with_extensions()
+        };
+        let (mut earlier, _) = scripted_receiver(
+            Version::Draft14,
+            vec![subgroup_object_bytes(Version::Draft14, &first_object)],
+            Some(ledger.clone()),
+        )
+        .await;
+        assert!(matches!(
+            receive(&mut earlier).await,
+            Some(Subgroup::Header(_))
+        ));
+        assert!(matches!(
+            receive(&mut earlier).await,
+            Some(Subgroup::Object(object)) if object == first_object
+        ));
+        let conflict = Object {
+            payload: Bytes::from_static(b"other"),
+            ..first_object
+        };
+        let later = Object {
+            location: Location {
+                group_id: 1,
+                object_id: 1,
+            },
+            ..conflict.clone()
+        };
+        let (mut receiver, _) = scripted_receiver(
+            Version::Draft14,
+            vec![subgroup_objects_bytes(
+                Version::Draft14,
+                &[conflict.clone(), later],
+            )],
+            Some(ledger),
+        )
+        .await;
+        assert!(matches!(
+            receive(&mut receiver).await,
+            Some(Subgroup::Header(_))
+        ));
+
+        // Act
+        let first = within(receiver.receive()).await;
+        let second = within(receiver.receive()).await;
+
+        // Assert: the second read returns the same error instead of the later
+        // object
+        assert!(is_conflicting_at(&first, conflict.location), "{first:?}");
+        assert!(is_conflicting_at(&second, conflict.location), "{second:?}");
     }
 
     #[tokio::test]
