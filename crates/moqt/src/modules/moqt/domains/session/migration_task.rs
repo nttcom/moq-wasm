@@ -2096,6 +2096,281 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_subscribe_namespace_rejected_on_the_current_connection_withdraws_the_migrated_one() {
+        for version in DRAFTS {
+            // Arrange: S0 is migrated to B, then S1 of the same prefix and interest is sent on B
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect(
+                "session-migration-refused-current-subscribe-namespace",
+                Hop::within(version),
+            )
+            .await;
+            let s0 = tokio::spawn({
+                let subscriber = client.subscriber();
+                async move {
+                    subscriber
+                        .subscribe_namespace(
+                            TrackNamespace::from(["room"]),
+                            NamespaceInterest::Namespaces,
+                        )
+                        .await
+                }
+            });
+            let SessionEvent::SubscribeNameSpace(s0_a) = next_event(&server_a).await else {
+                panic!("{version:?}: expected S0 SUBSCRIBE_NAMESPACE on A");
+            };
+            let _kept = keep_old_connection_live(&server_a, &client).await;
+            let server_b = server_b.named_by(&server_a).await;
+            let SessionEvent::SubscribeNameSpace(s0_b) = next_event(&server_b).await else {
+                panic!("{version:?}: expected S0 SUBSCRIBE_NAMESPACE on B");
+            };
+            s0_b.ok().await.unwrap();
+            within(client.moved_past(0)).await;
+            let s1 = tokio::spawn({
+                let subscriber = client.subscriber();
+                async move {
+                    subscriber
+                        .subscribe_namespace(
+                            TrackNamespace::from(["room"]),
+                            NamespaceInterest::Namespaces,
+                        )
+                        .await
+                }
+            });
+            let SessionEvent::SubscribeNameSpace(s1_b) = next_event(&server_b).await else {
+                panic!("{version:?}: expected S1 SUBSCRIBE_NAMESPACE on B");
+            };
+
+            // Act: A rejects S0 while S1's record keeps its subscription, then B rejects S1
+            s0_a.error(RequestErrorCode::Unauthorized, "not here".into())
+                .await
+                .unwrap();
+            let s0_result = within(s0).await.unwrap();
+            s1_b.error(RequestErrorCode::NamespacePrefixOverlap, "overlap".into())
+                .await
+                .unwrap();
+            let s1_result = within(s1).await.unwrap();
+            let event = tokio::time::timeout(NO_EVENT_TIMEOUT, next_event(&server_b))
+                .await
+                .unwrap_or_else(|_| panic!("{version:?}: S1's rejection withdrew nothing on B"));
+
+            // Assert: both callers see refusal and the migrated subscription on B is withdrawn
+            assert!(
+                matches!(s0_result, Err(RequestFailure::Rejected { .. })),
+                "{version:?}: S0 got {s0_result:?}"
+            );
+            assert!(
+                matches!(s1_result, Err(RequestFailure::Rejected { .. })),
+                "{version:?}: S1 got {s1_result:?}"
+            );
+            let SessionEvent::UnsubscribeNamespace(withdrawn) = event else {
+                panic!("{version:?}: expected UNSUBSCRIBE_NAMESPACE on B, got {event:?}");
+            };
+            assert_eq!(
+                withdrawn.track_namespace_prefix,
+                TrackNamespace::from(["room"]),
+                "{version:?}"
+            );
+            if version == Version::Draft18 {
+                let announced = server_b
+                    .publisher()
+                    .begin_publish_subscribed_namespace(TrackNamespace::from(["room", "alice"]))
+                    .await;
+
+                // Assert: B has no migrated subscription left to announce to
+                assert!(
+                    matches!(announced, Err(RequestFailure::NoNamespaceSubscription)),
+                    "{version:?}: B still announced to a withdrawn subscription"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_subscribe_namespace_rejected_without_a_move_is_withdrawn() {
+        for version in DRAFTS {
+            // Arrange: a session that follows GOAWAY rejects a carried subscription before any move
+            let Migration {
+                client, server_a, ..
+            } = Migration::connect(
+                "session-migration-refused-before-move",
+                Hop::within(version),
+            )
+            .await;
+            let subscribed = tokio::spawn({
+                let subscriber = client.subscriber();
+                async move {
+                    subscriber
+                        .subscribe_namespace(
+                            TrackNamespace::from(["room"]),
+                            NamespaceInterest::Namespaces,
+                        )
+                        .await
+                }
+            });
+            let SessionEvent::SubscribeNameSpace(refused) = next_event(&server_a).await else {
+                panic!("{version:?}: expected SUBSCRIBE_NAMESPACE on A");
+            };
+
+            // Act: A rejects it, with no migration in progress
+            refused
+                .error(RequestErrorCode::Unauthorized, "not here".into())
+                .await
+                .unwrap();
+            let result = within(subscribed).await.unwrap();
+            let event = tokio::time::timeout(NO_EVENT_TIMEOUT, server_a.receive_event()).await;
+
+            // Assert: the caller sees refusal; draft-14 gets the withdrawal by prefix,
+            // draft-18 finds no stream left to withdraw
+            assert!(
+                matches!(result, Err(RequestFailure::Rejected { .. })),
+                "{version:?}: {result:?}"
+            );
+            match version {
+                Version::Draft14 => {
+                    let Ok(Ok(SessionEvent::UnsubscribeNamespace(withdrawn))) = event else {
+                        panic!("{version:?}: expected UNSUBSCRIBE_NAMESPACE on A, got {event:?}");
+                    };
+                    assert_eq!(
+                        withdrawn.track_namespace_prefix,
+                        TrackNamespace::from(["room"]),
+                        "{version:?}"
+                    );
+                }
+                Version::Draft18 => assert!(event.is_err(), "{version:?}: A got {event:?}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn rejecting_tracks_of_a_draft18_namespace_subscription_keeps_its_namespaces_on_a_draft14_server()
+     {
+        // Arrange: S1 asks for namespaces and S2 for tracks on draft-18 A; one merged request runs on draft-14 B
+        let Migration {
+            client,
+            server_a,
+            server_b,
+        } = Migration::connect(
+            "session-migration-refused-merged-interest",
+            DRAFT18_TO_DRAFT14,
+        )
+        .await;
+        let subscriber = client.subscriber();
+        let (s1, ()) = tokio::join!(
+            subscriber.subscribe_namespace(
+                TrackNamespace::from(["room"]),
+                NamespaceInterest::Namespaces,
+            ),
+            async {
+                let SessionEvent::SubscribeNameSpace(handler) = next_event(&server_a).await else {
+                    panic!("expected S1 SUBSCRIBE_NAMESPACE on A");
+                };
+                handler.ok().await.unwrap();
+            }
+        );
+        s1.unwrap();
+        let s2 = tokio::spawn({
+            let subscriber = client.subscriber();
+            async move {
+                subscriber
+                    .subscribe_namespace(TrackNamespace::from(["room"]), NamespaceInterest::Tracks)
+                    .await
+            }
+        });
+        let SessionEvent::SubscribeNameSpace(s2_a) = next_event(&server_a).await else {
+            panic!("expected S2 SUBSCRIBE_TRACKS on A");
+        };
+        let _kept = keep_old_connection_live(&server_a, &client).await;
+        let server_b = server_b.named_by(&server_a).await;
+        let SessionEvent::SubscribeNameSpace(merged_b) = next_event(&server_b).await else {
+            panic!("expected merged SUBSCRIBE_NAMESPACE on B");
+        };
+        merged_b.ok().await.unwrap();
+        within(client.moved_past(0)).await;
+
+        // Act: A rejects S2's tracks while S1's namespaces record remains
+        s2_a.error(RequestErrorCode::Unauthorized, "not here".into())
+            .await
+            .unwrap();
+        let result = within(s2).await.unwrap();
+        let on_b = tokio::time::timeout(NO_EVENT_TIMEOUT, server_b.receive_event()).await;
+
+        // Assert: S2 fails, but B keeps S1's merged subscription and announces through it
+        assert!(
+            matches!(result, Err(RequestFailure::Rejected { .. })),
+            "{result:?}"
+        );
+        assert!(on_b.is_err(), "B got {on_b:?}");
+        let namespace = TrackNamespace::from(["room", "alice"]);
+        announce_namespace(&client, &server_b, &namespace).await;
+    }
+
+    #[tokio::test]
+    async fn rejecting_an_overlapping_draft14_namespace_subscription_keeps_the_older_one() {
+        // Arrange: S1 covers namespaces and tracks on A; S2 asks for namespaces and is pending
+        let Migration {
+            client,
+            server_a,
+            server_b,
+        } = Migration::connect(
+            "session-migration-refused-draft14-overlap",
+            Hop::within(Version::Draft14),
+        )
+        .await;
+        subscribe_namespace_accepted(
+            &client,
+            &server_a,
+            &["room"],
+            NamespaceInterest::NamespacesAndTracks,
+        )
+        .await;
+        let s2 = tokio::spawn({
+            let subscriber = client.subscriber();
+            async move {
+                subscriber
+                    .subscribe_namespace(
+                        TrackNamespace::from(["room"]),
+                        NamespaceInterest::Namespaces,
+                    )
+                    .await
+            }
+        });
+        let SessionEvent::SubscribeNameSpace(s2_a) = next_event(&server_a).await else {
+            panic!("expected S2 SUBSCRIBE_NAMESPACE on A");
+        };
+        let _kept = keep_old_connection_live(&server_a, &client).await;
+        let server_b = server_b.named_by(&server_a).await;
+        let SessionEvent::SubscribeNameSpace(merged_b) = next_event(&server_b).await else {
+            panic!("expected merged SUBSCRIBE_NAMESPACE on B");
+        };
+        merged_b.ok().await.unwrap();
+        within(client.moved_past(0)).await;
+
+        // Act: A rejects S2 with NAMESPACE_PREFIX_OVERLAP
+        s2_a.error(RequestErrorCode::NamespacePrefixOverlap, "overlap".into())
+            .await
+            .unwrap();
+        let result = within(s2).await.unwrap();
+        let (on_a, on_b) = tokio::join!(
+            tokio::time::timeout(NO_EVENT_TIMEOUT, server_a.receive_event()),
+            tokio::time::timeout(NO_EVENT_TIMEOUT, server_b.receive_event()),
+        );
+
+        // Assert: S2 fails and neither connection receives a prefix withdrawal
+        assert!(
+            matches!(result, Err(RequestFailure::Rejected { .. })),
+            "{result:?}"
+        );
+        assert!(on_a.is_err(), "A got {on_a:?}");
+        assert!(on_b.is_err(), "B got {on_b:?}");
+        let namespace = TrackNamespace::from(["room", "alice"]);
+        announce_namespace(&client, &server_b, &namespace).await;
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_draft14_namespace_unanswered_on_the_retired_connection_fails_at_once_and_stays_announced()
      {

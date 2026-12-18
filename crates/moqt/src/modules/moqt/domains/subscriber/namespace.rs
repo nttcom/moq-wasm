@@ -10,8 +10,11 @@ use crate::{
             enums::{RequestId, ResponseMessage},
             namespace_interest::NamespaceInterest,
         },
-        domains::{connection::Connection, request_failure::record_outcome},
-        version::{Notification, OutgoingRequest, PendingResponse},
+        domains::{
+            connection::Connection, request_failure::record_outcome,
+            session_context::CarriedRequests,
+        },
+        version::{Notification, OutgoingRequest, PendingResponse, RequestIdReservation, Version},
     },
 };
 
@@ -80,19 +83,34 @@ impl Subscriber {
         let (connection, request_id, pending) = loop {
             let carried = self.session.read_carried().await;
             let connection = self.session.connection();
-            match begin_subscribe_namespace(&connection, &namespace, interest).await {
-                Ok((request_id, pending)) => {
+            let reservation = match connection.reserve_request_id().await {
+                Ok(reservation) => reservation,
+                Err(error) => {
+                    self.session
+                        .resend_after(carried, &connection, error)
+                        .await?;
+                    continue;
+                }
+            };
+            let request_id = reservation.request_id();
+            let logical_id = connection.logical_request_id(request_id);
+            if let Some(carried) = &carried {
+                carried.update(|carried| {
+                    carried
+                        .namespaces
+                        .insert(logical_id, (namespace.clone(), interest));
+                });
+            }
+            match send_subscribe_namespace_request(&connection, reservation, &namespace, interest)
+                .await
+            {
+                Ok(pending) => break (connection, request_id, pending),
+                Err(error) => {
                     if let Some(carried) = &carried {
-                        let request_id = connection.logical_request_id(request_id);
                         carried.update(|carried| {
-                            carried
-                                .namespaces
-                                .insert(request_id, (namespace.clone(), interest))
+                            carried.namespaces.remove(&logical_id);
                         });
                     }
-                    break (connection, request_id, pending);
-                }
-                Err(error) => {
                     self.session
                         .resend_after(carried, &connection, error)
                         .await?
@@ -104,24 +122,19 @@ impl Subscriber {
             Ok(_) => Ok(()),
             Err(error) if self.session.moved_after_loss(&connection, &error).await => Ok(()),
             Err(error) => {
-                let withdraw = if let Some(carried) = self.session.read_carried().await {
-                    let request_id = connection.logical_request_id(request_id);
-                    let moved = self.session.connection().generation > connection.generation;
+                let withdrawals = if let Some(carried) = self.session.read_carried().await {
+                    let logical_id = connection.logical_request_id(request_id);
+                    let live = self.session.live_connections();
                     carried.update(|carried| {
-                        carried.namespaces.remove(&request_id);
-                        moved
-                            && !carried
-                                .namespaces
-                                .values()
-                                .any(|(carried, carried_interest)| {
-                                    carried == &namespace && *carried_interest == interest
-                                })
+                        carried.namespaces.remove(&logical_id);
+                        namespace_withdrawals(live, &namespace, interest, Some(carried))
                     })
                 } else {
-                    false
+                    Vec::new()
                 };
-                if withdraw
-                    && let Err(error) = self.send_unsubscribe_namespace(&namespace, interest).await
+                if let Err(error) = self
+                    .send_unsubscribe_namespace(withdrawals, &namespace)
+                    .await
                 {
                     tracing::debug!(
                         %error,
@@ -177,22 +190,27 @@ impl Subscriber {
         namespace: &TrackNamespace,
         interest: NamespaceInterest,
     ) -> anyhow::Result<()> {
-        if let Some(carried) = self.session.read_carried().await {
+        let withdrawals = if let Some(carried) = self.session.read_carried().await {
+            let live = self.session.live_connections();
             carried.update(|carried| {
                 carried.namespaces.retain(|_, (carried, carried_interest)| {
                     !(carried == namespace && *carried_interest == interest)
-                })
-            });
-        }
-        self.send_unsubscribe_namespace(namespace, interest).await
+                });
+                namespace_withdrawals(live, namespace, interest, Some(carried))
+            })
+        } else {
+            namespace_withdrawals(self.session.live_connections(), namespace, interest, None)
+        };
+        self.send_unsubscribe_namespace(withdrawals, namespace)
+            .await
     }
 
     async fn send_unsubscribe_namespace(
         &self,
+        withdrawals: Vec<(Arc<Connection>, NamespaceInterest)>,
         namespace: &TrackNamespace,
-        interest: NamespaceInterest,
     ) -> anyhow::Result<()> {
-        for connection in self.session.live_connections() {
+        for (connection, interest) in withdrawals {
             connection
                 .control
                 .notify_end(Notification::UnsubscribeNamespace {
@@ -203,6 +221,53 @@ impl Subscriber {
         }
         Ok(())
     }
+}
+
+/// The live connections and wire interests from which a subscription for
+/// `namespace` must be withdrawn after its record was removed: a live
+/// connection keeps its wire subscription when a carried record still covers
+/// it, by namespace alone on draft-14 or by namespace and kind on draft-18.
+fn namespace_withdrawals(
+    live: Vec<Arc<Connection>>,
+    namespace: &TrackNamespace,
+    interest: NamespaceInterest,
+    carried: Option<&CarriedRequests>,
+) -> Vec<(Arc<Connection>, NamespaceInterest)> {
+    let mut withdrawals = Vec::new();
+    for connection in live {
+        for wire_interest in connection.control.namespace_requests(interest) {
+            let kept = carried.is_some_and(|carried| {
+                keeps_wire_subscription(&connection, namespace, wire_interest, carried)
+            });
+            if !kept {
+                withdrawals.push((connection.clone(), wire_interest));
+            }
+        }
+    }
+    withdrawals
+}
+
+fn keeps_wire_subscription(
+    connection: &Connection,
+    namespace: &TrackNamespace,
+    wire_interest: NamespaceInterest,
+    carried: &CarriedRequests,
+) -> bool {
+    carried
+        .namespaces
+        .values()
+        .any(|(carried_namespace, carried_interest)| {
+            carried_namespace == namespace
+                && match connection.control.version() {
+                    Version::Draft14 => true,
+                    Version::Draft18 => {
+                        (wire_interest.includes_namespaces()
+                            && carried_interest.includes_namespaces())
+                            || (wire_interest.includes_tracks()
+                                && carried_interest.includes_tracks())
+                    }
+                }
+        })
 }
 
 pub(crate) async fn send_subscribe_namespace(
@@ -221,6 +286,18 @@ async fn begin_subscribe_namespace(
 ) -> Result<(RequestId, PendingResponse), RequestFailure> {
     let reservation = connection.reserve_request_id().await?;
     let request_id = reservation.request_id();
+    let pending =
+        send_subscribe_namespace_request(connection, reservation, namespace, interest).await?;
+    Ok((request_id, pending))
+}
+
+async fn send_subscribe_namespace_request(
+    connection: &Arc<Connection>,
+    reservation: RequestIdReservation<'_>,
+    namespace: &TrackNamespace,
+    interest: NamespaceInterest,
+) -> Result<PendingResponse, RequestFailure> {
+    let request_id = reservation.request_id();
     let message = SubscribeNamespace {
         trace_context: current_trace_context(&connection.control),
         ..SubscribeNamespace::new(request_id, namespace.clone(), vec![])
@@ -231,8 +308,7 @@ async fn begin_subscribe_namespace(
             OutgoingRequest::SubscribeNamespace(message)
         }
     };
-    let pending = connection.send_request(reservation, request).await?;
-    Ok((request_id, pending))
+    connection.send_request(reservation, request).await
 }
 
 async fn subscribe_namespace_ok(
