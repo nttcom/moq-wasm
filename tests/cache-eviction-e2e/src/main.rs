@@ -32,40 +32,25 @@
 //!
 //! The client sleeps below assume TTL=5s / interval=1s.
 
-use std::{env, time::Duration};
+use std::time::Duration;
 
+use e2e_client::{connect, payload_object, relay_url, subgroup_zero};
 use moqt::{
-    CertificateVerification, ClientConfig, Endpoint, QUIC, Session, TrackName, TrackNamespace,
+    Session, TrackName, TrackNamespace,
     fetch::{Fetch, FetchDataReceiver, FetchOption},
-    object::{
-        ContentExists, ExtensionHeaders, ForwardingPreference, Location, Object, ObjectStatus,
-        StreamDataSenderFactory, SubgroupStart,
-    },
+    object::{ContentExists, Location, StreamDataSenderFactory},
     subscribe::SubscribeOption,
 };
 
-const DEFAULT_RELAY_URL: &str = "moqt://127.0.0.1:4433";
 const NAMESPACE_A: &str = "anon/evict/a";
 const NAMESPACE_B: &str = "anon/evict/b";
 const TRACK_NAME: &str = "data";
-const PUBLISHER_PRIORITY: u8 = 128;
 const OBJECTS_PER_GROUP: u64 = 5;
-
-async fn new_session() -> anyhow::Result<Session> {
-    let relay_url =
-        env::var("MOQT_E2E_RELAY_URL").unwrap_or_else(|_| DEFAULT_RELAY_URL.to_string());
-    let endpoint = Endpoint::<QUIC>::create_client(&ClientConfig {
-        certificate_verification: CertificateVerification::Disabled,
-        ..ClientConfig::default()
-    })?;
-    let connecting = endpoint.connect(&relay_url).await?;
-    connecting.await
-}
 
 /// Publishes one closed group (o0..o4) whenever a subscribe arrives, then keeps
 /// the session alive as the upstream publisher.
 async fn publisher(namespace: &'static str) -> anyhow::Result<()> {
-    let session = new_session().await?;
+    let session = connect(&relay_url()).await?;
     session
         .publisher()
         .publish_namespace(TrackNamespace::from_fields(namespace.split('/')))
@@ -88,39 +73,12 @@ async fn publisher(namespace: &'static str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A Normal object of subgroup 0, the only subgroup this test publishes.
-fn payload_object(group_id: u64, object_id: u64, priority: u8, payload: String) -> Object {
-    Object {
-        location: Location {
-            group_id,
-            object_id,
-        },
-        forwarding: ForwardingPreference::Subgroup { subgroup_id: 0 },
-        publisher_priority: priority,
-        status: ObjectStatus::Normal,
-        extension_headers: ExtensionHeaders::default(),
-        payload: payload.into(),
-        ends_group: false,
-    }
-}
-
-fn subgroup_zero(group_id: u64, priority: u8) -> SubgroupStart {
-    SubgroupStart {
-        group_id,
-        subgroup_id: 0,
-        publisher_priority: priority,
-        ends_group: false,
-    }
-}
-
 async fn send_group(factory: &StreamDataSenderFactory, group_id: u64) -> anyhow::Result<()> {
     let sender = factory.next(moqt::object::StreamPriority::NEUTRAL).await?;
-    let mut stream = sender
-        .start(subgroup_zero(group_id, PUBLISHER_PRIORITY))
-        .await?;
+    let mut stream = sender.start(subgroup_zero(group_id)).await?;
     for obj_id in 0..OBJECTS_PER_GROUP {
         let payload = format!("g{}:o{}", group_id, obj_id);
-        let object = payload_object(group_id, obj_id, PUBLISHER_PRIORITY, payload);
+        let object = payload_object(group_id, obj_id, payload);
         stream.send_object(&object).await?;
     }
     // Closing the stream FINs the subgroup, so the relay marks the group closed.
@@ -130,7 +88,7 @@ async fn send_group(factory: &StreamDataSenderFactory, group_id: u64) -> anyhow:
 /// Subscribes live and returns the owning session so the caller controls when
 /// the subscription (and thus the relay-side `Arc<TrackCache>`) is released.
 async fn subscribe_live(namespace: &str) -> anyhow::Result<Session> {
-    let session = new_session().await?;
+    let session = connect(&relay_url()).await?;
     let mut subscriber = session.subscriber();
     subscriber
         .subscribe(
@@ -147,7 +105,7 @@ async fn subscribe_live(namespace: &str) -> anyhow::Result<Session> {
 /// the received (group_id, object_id) pairs. A relay FETCH error (e.g. the
 /// track was reclaimed) surfaces as `Err`.
 async fn fetch_group(namespace: &str, group_id: u64) -> anyhow::Result<Vec<(u64, u64)>> {
-    let session = new_session().await?;
+    let session = connect(&relay_url()).await?;
     let mut subscriber = session.subscriber();
     // start = {g, 0}, end = {g, 0}: end object_id 0 means the entire group.
     let handle = subscriber

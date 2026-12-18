@@ -1,9 +1,9 @@
 use std::{collections::BTreeSet, env, time::Duration};
 
 use anyhow::{Context, Result, bail, ensure};
+use e2e_client::connect;
 use moqt::{
-    CertificateVerification, ClientConfig, Endpoint, QUIC, Session, Subscriber, Subscription,
-    TrackName, TrackNamespace,
+    Subscriber, Subscription, TrackName, TrackNamespace,
     fetch::{Fetch, FetchOption},
     object::{ContentExists, Location, Subgroup, TrackData},
     subscribe::SubscribeOption,
@@ -72,14 +72,6 @@ async fn verify(relay_url: &str) -> Result<()> {
 
     let subscription = subscribe(&mut subscriber, SUBSCRIBED_TRACK).await?;
     expect_groups(&mut subscriber, &subscription, 1).await
-}
-
-async fn connect(relay_url: &str) -> Result<Session> {
-    let endpoint = Endpoint::<QUIC>::create_client(&ClientConfig {
-        certificate_verification: CertificateVerification::Disabled,
-        ..ClientConfig::default()
-    })?;
-    endpoint.connect(relay_url).await?.await
 }
 
 async fn subscribe(subscriber: &mut Subscriber, track: &str) -> Result<Subscription> {

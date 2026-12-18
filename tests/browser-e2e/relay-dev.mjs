@@ -4,6 +4,7 @@
 import {
   registerSignalHandlers,
   runCommand,
+  runMain,
   spawnProcess,
   spawnViteServer,
   terminateAll,
@@ -11,7 +12,6 @@ import {
 } from "./process.mjs";
 import {
   ensureLinuxEnvironment,
-  getErrorMessage,
   repoRoot,
   resolveCommandName,
 } from "../../scripts/dev-env.mjs";
@@ -81,8 +81,5 @@ export function runPageE2E(page, env = {}) {
       await cleanup();
     }
   };
-  main().catch((error) => {
-    console.error(getErrorMessage(error));
-    process.exitCode = 1;
-  });
+  runMain(main);
 }

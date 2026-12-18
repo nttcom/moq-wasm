@@ -258,6 +258,7 @@ dependencies = [
  "anyhow",
  "auth-token",
  "bytes",
+ "e2e-client",
  "moqt",
  "tokio",
  "tracing",
@@ -454,6 +455,7 @@ name = "cache-eviction-e2e"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "e2e-client",
  "moqt",
  "tokio",
  "tracing",
@@ -466,6 +468,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bytes",
+ "e2e-client",
  "moqt",
  "redis",
  "tokio",
@@ -1002,6 +1005,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
+name = "e2e-client"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytes",
+ "moqt",
+]
+
+[[package]]
 name = "easyfft"
 version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1127,6 +1139,7 @@ name = "fetch-e2e"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "e2e-client",
  "moqt",
  "tokio",
  "tracing",
@@ -2576,6 +2589,7 @@ name = "moqtsink-e2e"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "e2e-client",
  "moqt",
  "msf",
  "serde_json",
@@ -2603,6 +2617,7 @@ name = "multiple-publishers-e2e"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "e2e-client",
  "moqt",
  "tokio",
  "tracing",
@@ -2747,6 +2762,7 @@ name = "object-dedup-e2e"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "e2e-client",
  "moqt",
  "tokio",
  "tracing",

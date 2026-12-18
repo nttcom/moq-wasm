@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 auth-token = { path = "../../crates/auth-token", default-features = false, features = ["moqt"] }
+e2e-client = { path = "../e2e-client" }
 moqt = { path = "../../crates/moqt" }
 tokio = { workspace = true, features = ["full"] }
 tracing = { workspace = true }

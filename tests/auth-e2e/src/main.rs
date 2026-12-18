@@ -19,13 +19,11 @@ use std::{env, sync::Arc, time::Duration};
 
 use anyhow::{Context, bail};
 use bytes::Bytes;
+use e2e_client::{payload_object, subgroup_zero};
 use moqt::{
     CertificateVerification, ClientConfig, Endpoint, QUIC, RequestErrorCode, RequestFailure,
     Session, SessionEvent, Subscription, TrackName, TrackNamespace,
-    object::{
-        ExtensionHeaders, ForwardingPreference, Location, Object, ObjectStatus, Subgroup,
-        SubgroupStart, TrackData,
-    },
+    object::{Subgroup, TrackData},
     publish::PublishOption,
     subscribe::SubscribeOption,
 };
@@ -380,27 +378,10 @@ async fn send_test_object(session: Arc<Session>, subscription: Subscription) -> 
     let uninitialized = stream_factory
         .next(moqt::object::StreamPriority::NEUTRAL)
         .await?;
-    let mut stream = uninitialized
-        .start(SubgroupStart {
-            group_id: 0,
-            subgroup_id: 0,
-            publisher_priority: 128,
-            ends_group: false,
-        })
+    let mut stream = uninitialized.start(subgroup_zero(0)).await?;
+    stream
+        .send_object(&payload_object(0, 0, Bytes::from_static(TEST_PAYLOAD)))
         .await?;
-    let object = Object {
-        location: Location {
-            group_id: 0,
-            object_id: 0,
-        },
-        forwarding: ForwardingPreference::Subgroup { subgroup_id: 0 },
-        publisher_priority: 128,
-        status: ObjectStatus::Normal,
-        extension_headers: ExtensionHeaders::default(),
-        payload: Bytes::from_static(TEST_PAYLOAD),
-        ends_group: false,
-    };
-    stream.send_object(&object).await?;
     stream.close().await?;
     Ok(())
 }

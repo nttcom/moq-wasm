@@ -8,15 +8,13 @@ use std::{
 
 use anyhow::{Context as _, bail};
 use bytes::Bytes;
+use e2e_client::{payload_object, subgroup_zero};
 use moqt::{
     CertificateVerification, ClientConfig, Endpoint, QUIC, Session, SessionEvent, Subscription,
     TerminationErrorCode, TrackName, TrackNamespace, TrackProperties, Version,
     fetch::{Fetch, FetchOption},
     namespace::NamespaceInterest,
-    object::{
-        ContentExists, ExtensionHeaders, ForwardingPreference, KeyValuePair, Location, Object,
-        ObjectStatus, Subgroup, SubgroupStart, TrackData, VariantType,
-    },
+    object::{ContentExists, KeyValuePair, Location, Subgroup, TrackData, VariantType},
     publish::PublishOption,
     subscribe::SubscribeOption,
 };
@@ -1183,30 +1181,6 @@ fn spawn_ordered_objects_publisher_loop(
     })
 }
 
-/// A Normal object of subgroup 0 of group 0, where every publisher in this
-/// test sends.
-fn group_zero_object(object_id: u64, payload: Bytes) -> Object {
-    Object {
-        location: Location {
-            group_id: 0,
-            object_id,
-        },
-        forwarding: ForwardingPreference::Subgroup { subgroup_id: 0 },
-        publisher_priority: 128,
-        status: ObjectStatus::Normal,
-        extension_headers: ExtensionHeaders::default(),
-        payload,
-        ends_group: false,
-    }
-}
-
-const GROUP_ZERO: SubgroupStart = SubgroupStart {
-    group_id: 0,
-    subgroup_id: 0,
-    publisher_priority: 128,
-    ends_group: false,
-};
-
 /// Sends `count` objects on one subgroup stream with sequential object ids.
 async fn send_ordered_objects(
     session: Arc<Session>,
@@ -1217,11 +1191,14 @@ async fn send_ordered_objects(
     let uninitialized = stream_factory
         .next(moqt::object::StreamPriority::NEUTRAL)
         .await?;
-    let mut stream = uninitialized.start(GROUP_ZERO).await?;
+    let mut stream = uninitialized.start(subgroup_zero(0)).await?;
     for index in 0..count {
-        let payload = Bytes::from(ordered_object_payload(index));
         stream
-            .send_object(&group_zero_object(index as u64, payload))
+            .send_object(&payload_object(
+                0,
+                index as u64,
+                ordered_object_payload(index),
+            ))
             .await?;
     }
     stream.close().await?;
@@ -1356,9 +1333,9 @@ async fn send_test_object(
     let uninitialized = stream_factory
         .next(moqt::object::StreamPriority::NEUTRAL)
         .await?;
-    let mut stream = uninitialized.start(GROUP_ZERO).await?;
+    let mut stream = uninitialized.start(subgroup_zero(0)).await?;
     stream
-        .send_object(&group_zero_object(0, Bytes::from_static(payload)))
+        .send_object(&payload_object(0, 0, Bytes::from_static(payload)))
         .await?;
     stream.close().await?;
     tracing::info!("publisher sent test object");
