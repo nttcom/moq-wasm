@@ -1,7 +1,9 @@
 use std::{collections::HashSet, ops::RangeInclusive};
 
 use anyhow::{Context, bail};
+use auth_token::TEMPORARY_APP_ID_PREFIX;
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -120,6 +122,40 @@ pub fn is_e164(number: &str) -> bool {
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SigningSecret<'a> {
+    /// The secret that signs or verifies the app's tokens.
+    pub secret: &'a str,
+    /// Whether the app is a relay. Callers decide whether to accept relay apps.
+    pub is_relay: bool,
+}
+
+#[derive(Debug, Error, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SigningSecretError {
+    #[error("app {0} is not registered")]
+    UnknownApp(String),
+    #[error("temporary app {0} has no temporary app secret configured")]
+    MissingTemporarySecret(String),
+}
+
+/// The secret of a temporary app's tokens: `None` when `app_id` is not a
+/// `temp-` ID, which the registry resolves instead (`Apps::signing_secret`).
+/// Lets a caller skip loading the registry for temporary apps.
+pub fn temporary_signing_secret<'a>(
+    app_id: &str,
+    temporary_secret: Option<&'a str>,
+) -> Option<Result<SigningSecret<'a>, SigningSecretError>> {
+    app_id.starts_with(TEMPORARY_APP_ID_PREFIX).then(|| {
+        temporary_secret
+            .map(|secret| SigningSecret {
+                secret,
+                is_relay: false,
+            })
+            .ok_or_else(|| SigningSecretError::MissingTemporarySecret(app_id.to_owned()))
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Apps(Vec<App>);
 
@@ -171,6 +207,27 @@ impl Apps {
 
     pub fn get(&self, app_id: &str) -> Option<&App> {
         self.0.iter().find(|app| app.app_id == app_id)
+    }
+
+    /// The secret that signs or verifies `app_id`'s tokens, and whether it is a
+    /// relay. `temp-` IDs are reserved for temporary apps: they use
+    /// `temporary_secret` when configured and are never looked up in the
+    /// registry; without one they are rejected.
+    pub fn signing_secret<'a>(
+        &'a self,
+        app_id: &str,
+        temporary_secret: Option<&'a str>,
+    ) -> Result<SigningSecret<'a>, SigningSecretError> {
+        if let Some(signing) = temporary_signing_secret(app_id, temporary_secret) {
+            return signing;
+        }
+        let app = self
+            .get(app_id)
+            .ok_or_else(|| SigningSecretError::UnknownApp(app_id.to_owned()))?;
+        Ok(SigningSecret {
+            secret: &app.secret,
+            is_relay: app.is_relay,
+        })
     }
 
     pub fn stream_key(&self, key_id: &str) -> Option<(&App, &StreamKey)> {
@@ -536,5 +593,106 @@ mod tests {
 
         // Assert
         assert!(error.to_string().contains("array"), "{error}");
+    }
+
+    fn apps_for_signing_secret() -> Apps {
+        Apps::parse(
+            &json!([
+                { "appId": "app", "secret": "app-secret", "isRelay": false },
+                { "appId": "relay", "secret": "relay-secret", "isRelay": true },
+                { "appId": "temp-1", "secret": "registered-temp-secret", "isRelay": true },
+            ])
+            .to_string(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_temporary_app_uses_the_temporary_secret_and_is_not_a_relay() {
+        // Arrange
+        let apps = apps_for_signing_secret();
+
+        // Act
+        let signing = apps
+            .signing_secret("temp-1", Some("temporary-secret"))
+            .unwrap();
+
+        // Assert
+        assert_eq!(
+            signing,
+            SigningSecret {
+                secret: "temporary-secret",
+                is_relay: false,
+            }
+        );
+    }
+
+    #[test]
+    fn a_temporary_app_without_a_temporary_secret_is_rejected_even_when_registered() {
+        // Arrange
+        let apps = apps_for_signing_secret();
+
+        // Act / Assert
+        assert_eq!(
+            apps.signing_secret("temp-1", None),
+            Err(SigningSecretError::MissingTemporarySecret("temp-1".into()))
+        );
+    }
+
+    #[test]
+    fn a_registered_app_uses_its_registry_secret() {
+        // Arrange
+        let apps = apps_for_signing_secret();
+
+        // Act
+        let signing = apps.signing_secret("app", None).unwrap();
+
+        // Assert
+        assert_eq!(
+            signing,
+            SigningSecret {
+                secret: "app-secret",
+                is_relay: false,
+            }
+        );
+    }
+
+    #[test]
+    fn a_relay_app_is_reported_as_relay() {
+        // Arrange
+        let apps = apps_for_signing_secret();
+
+        // Act
+        let signing = apps.signing_secret("relay", None).unwrap();
+
+        // Assert
+        assert_eq!(
+            signing,
+            SigningSecret {
+                secret: "relay-secret",
+                is_relay: true,
+            }
+        );
+    }
+
+    #[test]
+    fn an_unknown_app_is_rejected() {
+        // Arrange
+        let apps = apps_for_signing_secret();
+
+        // Act / Assert
+        assert_eq!(
+            apps.signing_secret("other", None),
+            Err(SigningSecretError::UnknownApp("other".into()))
+        );
+    }
+
+    #[test]
+    fn a_registered_id_has_no_temporary_signing_secret() {
+        // Act / Assert
+        assert_eq!(
+            temporary_signing_secret("app", Some("temporary-secret")),
+            None
+        );
     }
 }

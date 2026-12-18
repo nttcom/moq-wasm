@@ -14,11 +14,13 @@ Each app row holds:
 
 Access control (who may create an app or stream key), limits, and secret and key ID generation belong to callers, not this crate.
 
+`Apps::signing_secret` is the single rule for which secret signs or verifies an app's tokens. `temp-` IDs (`auth_token::TEMPORARY_APP_ID_PREFIX`) are reserved for temporary apps: they use the caller's temporary secret when configured (never a relay) and fail with `SigningSecretError::MissingTemporarySecret` when none is configured, even if the registry has that ID. Other IDs are looked up in the registry (`SigningSecretError::UnknownApp` if absent). The returned `SigningSecret` carries `is_relay` so each caller decides whether relay apps are allowed.
+
 ## Modules
 
 | Module | Key types | Responsibility |
 | --- | --- | --- |
-| `app.rs` | `App`, `Apps`, `Phone`, `StreamKey` | Row schema and validation. `Apps::new` enforces row invariants; `Phone::allows_destination` checks outbound prefixes; `Apps::stream_key` looks up a stream key by `keyId`. |
+| `app.rs` | `App`, `Apps`, `Phone`, `StreamKey`, `SigningSecret`, `SigningSecretError` | Row schema and validation. `Apps::new` enforces row invariants; `Phone::allows_destination` checks outbound prefixes; `Apps::stream_key` looks up a stream key by `keyId`; `Apps::signing_secret` resolves an app's signing secret and relay flag. |
 | `store.rs` | `RegistryStore` | Single entry point: `load` (returns apps + generation) and `update` (load, mutate, validate, conditional write, retry). |
 | `location.rs` | `Location` | Backend selector. `Location::from_env` accepts caller-chosen env var names so VTS and console keep their own names. |
 | `object_storage.rs` | `ObjectStorage` | Cloud Storage backend over `object_store`'s `GoogleCloudStorage` (object version from load + `PutMode::Update`). |

@@ -133,9 +133,11 @@ name = "app-registry"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "auth-token",
  "object_store",
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
  "tokio",
 ]
 

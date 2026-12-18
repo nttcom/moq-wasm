@@ -6,9 +6,11 @@ description = "The registry of apps whose secrets sign client JWTs, kept as one 
 
 [dependencies]
 anyhow = { workspace = true }
+auth-token = { path = "../auth-token", default-features = false }
 object_store = { workspace = true, features = ["gcp"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
+thiserror = { workspace = true }
 tokio = { workspace = true, features = ["sync", "fs"] }
 
 [features]
