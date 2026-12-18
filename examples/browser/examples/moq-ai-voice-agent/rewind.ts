@@ -38,6 +38,8 @@ export class RewindControls {
   private unlisten: (() => void) | undefined
   private refreshTimer: ReturnType<typeof setInterval> | undefined
   private scrubbing = false
+  /// The value under the pointer during a drag, kept because pointerup can render before `change`.
+  private scrubValue: number | undefined
 
   constructor(
     private readonly elements: RewindElements,
@@ -45,14 +47,27 @@ export class RewindControls {
   ) {
     elements.scrubber.addEventListener('input', () => {
       this.scrubbing = true
+      this.scrubValue = Number(elements.scrubber.value)
       this.render()
     })
     elements.scrubber.addEventListener('change', () => {
+      const value = this.scrubValue ?? Number(elements.scrubber.value)
       this.scrubbing = false
-      this.applyScrub()
+      this.scrubValue = undefined
+      this.applyScrub(value)
     })
     for (const type of ['pointercancel', 'blur']) {
       elements.scrubber.addEventListener(type, () => {
+        this.scrubbing = false
+        this.scrubValue = undefined
+        this.render()
+      })
+    }
+    for (const type of ['pointerup', 'lostpointercapture']) {
+      elements.scrubber.addEventListener(type, () => {
+        if (!this.scrubbing) {
+          return
+        }
         this.scrubbing = false
         this.render()
       })
@@ -63,6 +78,7 @@ export class RewindControls {
       }
       event.preventDefault()
       this.scrubbing = false
+      this.scrubValue = undefined
       this.view?.player.goLive()
       this.render()
     })
@@ -86,6 +102,7 @@ export class RewindControls {
     this.stopTimer()
     this.view = view
     this.scrubbing = false
+    this.scrubValue = undefined
     this.unlisten = view.listen({ onPlayerChange: () => this.render(), onChange: () => this.render() })
     this.elements.container.hidden = false
     this.refreshTimer = setInterval(() => this.render(), WINDOW_REFRESH_MS)
@@ -98,6 +115,7 @@ export class RewindControls {
     this.stopTimer()
     this.view = undefined
     this.scrubbing = false
+    this.scrubValue = undefined
     const { container, state, offset, scrubber, back, play, live } = this.elements
     container.hidden = true
     delete container.dataset.mode
@@ -140,14 +158,14 @@ export class RewindControls {
     return view ? replayWindow(view.player.state.seek) : undefined
   }
 
-  private applyScrub(): void {
+  private applyScrub(value: number): void {
     const view = this.view
     const { scrubber } = this.elements
     const window = this.window()
     if (!view || !window || scrubber.disabled) {
       return
     }
-    const action = scrubAction(Number(scrubber.value), window)
+    const action = scrubAction(value, { ...window, endSeconds: Number(scrubber.max) })
     if (action.kind === 'live') {
       view.player.goLive()
     } else {
@@ -192,18 +210,22 @@ export class RewindControls {
     play.textContent = state.paused ? t('再生', 'Play') : t('一時停止', 'Pause')
     container.dataset.mode = state.mode
     container.dataset.seekable = String(seekable)
-    scrubber.min = String(axis.min)
-    scrubber.max = String(axis.max)
+    if (!this.scrubbing) {
+      scrubber.min = String(axis.min)
+      scrubber.max = String(axis.max)
+    }
     if (this.scrubbing) {
       const value = Number(scrubber.value)
       const behind = behindLiveSeconds(Math.min(end, Math.max(start, value)), window)
+      const atLiveEdge = value >= Number(scrubber.max)
       offset.dataset.behindSeconds = behind.toFixed(1)
       offset.textContent = formatBehind(behind)
-      scrubber.setAttribute('aria-valuetext', formatBehind(behind))
+      scrubber.setAttribute('aria-valuetext', atLiveEdge ? t('ライブ', 'Live') : formatBehind(behind))
     } else {
       const behind = behindLiveSeconds(position, window)
+      const atLiveEdge = state.mode !== 'review' || behind < 0.05
       scrubber.value = String(position)
-      scrubber.setAttribute('aria-valuetext', state.mode === 'review' ? formatBehind(behind) : t('ライブ', 'Live'))
+      scrubber.setAttribute('aria-valuetext', atLiveEdge ? t('ライブ', 'Live') : formatBehind(behind))
       offset.dataset.behindSeconds = (state.mode === 'review' ? behind : 0).toFixed(1)
       offset.textContent = state.mode === 'review' ? formatBehind(behind) : formatBehind(0)
     }
