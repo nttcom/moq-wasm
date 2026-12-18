@@ -1,4 +1,4 @@
-use auth_token::{Access, ClaimPolicy, VtsClient};
+use auth_token::{Access, AuthorizeError, ClaimPolicy, SignedToken, VtsClient};
 use http_server::bearer_token;
 use hyper::{HeaderMap, StatusCode};
 
@@ -6,6 +6,13 @@ use hyper::{HeaderMap, StatusCode};
 pub(crate) struct AuthError {
     pub(crate) status: StatusCode,
     pub(crate) message: &'static str,
+}
+
+impl From<AuthorizeError> for AuthError {
+    fn from(error: AuthorizeError) -> Self {
+        let (status, message) = error.http_error();
+        Self { status, message }
+    }
 }
 
 pub(crate) async fn authorize(
@@ -21,10 +28,31 @@ pub(crate) async fn authorize(
     )
     .await
     .map(|_| ())
-    .map_err(|error| {
-        let (status, message) = error.http_error();
-        AuthError { status, message }
-    })
+    .map_err(AuthError::from)
+}
+
+pub(crate) async fn authenticate(
+    headers: &HeaderMap,
+    vts: &VtsClient,
+) -> Result<SignedToken, AuthError> {
+    vts.authenticate(bearer_token(headers), ClaimPolicy::default())
+        .await
+        .map_err(AuthError::from)
+}
+
+pub(crate) enum Viewer {
+    /// `--insecure-skip-auth`.
+    Anyone,
+    Token(Box<SignedToken>),
+}
+
+impl Viewer {
+    pub(crate) fn may_view(&self, namespace: &str) -> bool {
+        match self {
+            Self::Anyone => true,
+            Self::Token(token) => token.permits(Access::Subscribe, namespace),
+        }
+    }
 }
 
 #[cfg(test)]

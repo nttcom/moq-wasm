@@ -371,18 +371,35 @@ pub(crate) const TEMPORARY_APPS_URL: &str = "http://temporary-apps.invalid";
 
 pub(crate) fn recordings(max_replays: usize) -> Recordings {
     let store_url = url::Url::parse("memory:///").unwrap();
-    let config = ServeArgs {
+    Recordings::new(
+        serve_args(max_replays, None),
+        RecordingStore::open(&store_url).unwrap(),
+    )
+}
+
+/// Recordings that verify tokens at `vts_url` and hold one finished
+/// recording, `id` in `anon/room`.
+pub(crate) async fn authorized_recordings(vts_url: &str) -> Recordings {
+    let store = RecordingStore::open(&url::Url::parse("memory:///").unwrap()).unwrap();
+    store
+        .write_state(&room_record(RoomState::Finished))
+        .await
+        .unwrap();
+    Recordings::new(serve_args(1, Some(vts_url.to_string())), store)
+}
+
+fn serve_args(max_replays: usize, auth_vts_url: Option<String>) -> ServeArgs {
+    ServeArgs {
         listen: "127.0.0.1:0".parse().unwrap(),
         allowed_origins: Vec::new(),
-        auth_vts_url: None,
-        insecure_skip_auth: true,
+        insecure_skip_auth: auth_vts_url.is_none(),
+        auth_vts_url,
         max_replays,
         temporary_apps_url: Some(TEMPORARY_APPS_URL.to_string()),
-        store: store_url.clone(),
+        store: url::Url::parse("memory:///").unwrap(),
         relay: "moqt://127.0.0.1:1".to_string(),
         insecure_skip_tls_verify: false,
-    };
-    Recordings::new(config, RecordingStore::open(&store_url).unwrap())
+    }
 }
 
 fn test_server() -> (Endpoint<NATIVE>, String) {
