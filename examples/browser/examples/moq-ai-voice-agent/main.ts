@@ -17,7 +17,15 @@ import { startPageTelemetry } from '../../utils/pageTelemetry'
 import { warnUnlessSessionClosed } from '../../utils/sessionClosed'
 import { randomName } from '../../utils/randomName'
 import { setUpRelayUrlControls } from '../../utils/relayPicker'
-import { type TranscriptTurn, transcriptTurns } from './transcript'
+import {
+  type TranscriptState,
+  type TranscriptTurn,
+  applyTranscriptTurn,
+  emptyTranscriptState,
+  isTranscriptRetraction,
+  retractInterimTurns,
+  transcriptTurns
+} from './transcript'
 import { ResponseLatency, formatLatency } from './responseLatency'
 import { AcousticMonitor } from './acoustic'
 import { t } from '../../utils/i18n'
@@ -59,6 +67,7 @@ let broadcast: LocalBroadcast | undefined
 let microphone: LocalSource | undefined
 let room: BroadcastWatch | undefined
 let transcript: Promise<MoqSubscription | undefined> = Promise.resolve(undefined)
+let transcriptShown: TranscriptState = emptyTranscriptState()
 let muted = false
 const responseLatency = new ResponseLatency()
 
@@ -71,6 +80,7 @@ muteButton.addEventListener('click', () => void toggleMute())
 async function join(): Promise<void> {
   joinButton.disabled = true
   transcriptList.replaceChildren()
+  transcriptShown = emptyTranscriptState()
   transcriptEmpty.hidden = false
   setStatus('connection-status', t('接続中', 'Connecting'), 'review')
   try {
@@ -110,6 +120,7 @@ async function join(): Promise<void> {
         setBotStatus(false)
         resetResponseLatency()
         acoustic.resetBotLevel()
+        retractOpenInterims()
       }
     })
     setStatus('connection-status', t('接続済み', 'Connected'), 'ok')
@@ -129,6 +140,7 @@ async function leave(text: string, state: StatusState): Promise<void> {
   session = undefined
   acoustic.stop()
   resetResponseLatency()
+  retractOpenInterims()
   botButton.setInRoom(false)
   await room?.close().catch(() => undefined)
   room = undefined
@@ -185,22 +197,73 @@ async function readTranscript(subscription: MoqSubscription): Promise<void> {
   }
 }
 
+function retractOpenInterims(): void {
+  for (const item of transcriptList.querySelectorAll<HTMLLIElement>('.voice-agent-turn[data-interim="true"]')) {
+    item.remove()
+  }
+  transcriptShown = retractInterimTurns(transcriptShown)
+  transcriptEmpty.hidden = transcriptList.childElementCount > 0
+}
+
 function showTurn(turn: TranscriptTurn): void {
-  let item = turn.turn === undefined ? null : transcriptList.querySelector<HTMLLIElement>(`[data-turn="${turn.turn}"]`)
+  const next = applyTranscriptTurn(transcriptShown, turn)
+  if (next === transcriptShown) {
+    return
+  }
+  transcriptShown = next
+  if (isTranscriptRetraction(turn)) {
+    const retracted =
+      turn.turn === undefined
+        ? null
+        : transcriptList.querySelector<HTMLLIElement>(`[data-role="${turn.role}"][data-turn="${turn.turn}"]`)
+    retracted?.remove()
+    transcriptEmpty.hidden = transcriptList.childElementCount > 0
+    return
+  }
+  const shown =
+    turn.turn === undefined
+      ? transcriptShown.items[transcriptShown.items.length - 1]
+      : transcriptShown.items.find((item) => item.role === turn.role && item.turn === turn.turn)
+  if (!shown) {
+    return
+  }
+  let item =
+    shown.turn === undefined
+      ? null
+      : transcriptList.querySelector<HTMLLIElement>(`[data-role="${shown.role}"][data-turn="${shown.turn}"]`)
   if (!item) {
     item = document.createElement('li')
     item.className = 'voice-agent-turn'
-    item.dataset.role = turn.role
+    item.dataset.role = shown.role
     item.dataset.testid = 'voice-agent-turn'
-    if (turn.turn !== undefined) {
-      item.dataset.turn = String(turn.turn)
+    if (shown.turn !== undefined) {
+      item.dataset.turn = String(shown.turn)
     }
+    const text = document.createElement('span')
+    text.className = 'voice-agent-text'
+    item.append(text)
     transcriptList.append(item)
   }
-  item.textContent = turn.text
+  const text = item.querySelector<HTMLSpanElement>('.voice-agent-text') ?? item
+  text.textContent = shown.text
+  if (shown.interim) {
+    item.dataset.interim = 'true'
+    item.setAttribute('aria-busy', 'true')
+    if (!item.querySelector('.voice-agent-typing')) {
+      const typing = document.createElement('span')
+      typing.className = 'voice-agent-typing'
+      typing.ariaHidden = 'true'
+      typing.append(document.createElement('i'), document.createElement('i'), document.createElement('i'))
+      item.append(typing)
+    }
+  } else {
+    delete item.dataset.interim
+    item.removeAttribute('aria-busy')
+    item.querySelector('.voice-agent-typing')?.remove()
+  }
   transcriptEmpty.hidden = true
   item.scrollIntoView({ block: 'nearest' })
-  observeResponseLatency(turn)
+  observeResponseLatency(shown)
 }
 
 function observeResponseLatency(turn: TranscriptTurn): void {
