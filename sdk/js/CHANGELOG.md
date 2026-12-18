@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.13.0
+
+- Breaking: `loadMoqt` is no longer exported from `moq-wasm`. Call `init(options)` instead; it loads the wasm module (pass `wasmUrl` to load it from another URL).
+
+- Breaking: `MoqSession.mp4Broadcast` is removed from the published type declarations. Publish an MP4 with `mp4File.mp4Broadcast(session, namespace)`.
+
+- Breaking: the `LogLevel` type exported from `moq-wasm/media` (the level passed to `onLog`) is renamed to `PlayerLogLevel`. Replace `import type { LogLevel } from 'moq-wasm/media'` with `import type { PlayerLogLevel } from 'moq-wasm/media'`; its values `'info' | 'warn' | 'error'` are unchanged. `LogLevel` from `moq-wasm` is unchanged.
+
+- Fixed namespace subscriptions across a GOAWAY migration: when the new relay rejects the last carried subscription for a prefix, the subscription it accepted is withdrawn, and a draft-14 subscription sharing the prefix with another interest is no longer withdrawn with it (#2683).
+
 ## 0.12.0
 
 - Breaking: `openRecording` takes the app ID of the recording before its ID: `openRecording(session, recorderUrl, appId, id, options)`, where `appId` is the first element of the recorded room's namespace. It posts to the recorder's `POST /apps/{appId}/recordings/{id}/publish`, so it needs a recorder with this change, and earlier SDK versions cannot replay from that recorder.
