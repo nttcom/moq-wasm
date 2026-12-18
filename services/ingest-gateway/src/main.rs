@@ -74,6 +74,7 @@ async fn main() -> Result<()> {
             "broadcast=info",
             "mediapack=info",
             "transcode=info",
+            "srt_tokio=info",
         ],
         log_output,
         ..Default::default()
