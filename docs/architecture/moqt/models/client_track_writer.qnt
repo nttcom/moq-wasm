@@ -8,12 +8,18 @@
 // of the writer currently watching it (`watchers`), while `owner` is a ghost
 // of the writer that last registered the track and `closed`/`permits` model
 // the semaphore. One action is one synchronous table/semaphore operation
-// (`createWriter`, `dropWriter`, `notify`, `endRoutes`) or one call to
-// `next_subscriber` (`callNext`, including returning immediately or parking in
-// `waiting`) or one wakeup (`wake`). A permit count of 0..MAX_PERMITS is kept
-// per writer; `delivered` counts permits added to its semaphore, so while the
-// writer is open `permits + trueCalls == delivered`. Calls per writer are
-// bounded by MAX_CALLS; up to two writers and two tracks (ids 0..1).
+// (`createWriter`, `closeReplaced`, `dropWriter`, `notify`, `endRoutes`) or
+// one call to `next_subscriber` (`callNext`, including returning immediately
+// or parking in `waiting`, or dropping a parked future) or one wakeup (`wake`).
+// `createWriter` inserts the new watcher and leaves the replaced writer in
+// `pendingClose` until `closeReplaced` runs, matching `drop(watchers)` before
+// `replaced.close()`. A permit count of 0..MAX_PERMITS is kept per writer;
+// calls per writer are bounded by MAX_CALLS; up to two writers and two tracks
+// (ids 0..1).
+//
+// Library assumptions (tokio `Semaphore`, not repo guards): acquiring on a
+// closed semaphore returns `Err` even if permits remain; `close()` wakes a
+// parked acquire to `Err`; `permit.forget()` consumes the acquired permit.
 //
 // Switches:
 // - NOTIFY_KEYED: `notify_subscribed` wakes only the map entry for that track
@@ -28,13 +34,6 @@
 //   replacement's entry too.
 // - END_CLOSES_WATCHERS: `Routes::end` drains the watcher map and closes every
 //   registered semaphore (true in the code). Off, it leaves them open.
-// - FORGET_PERMIT: `next_subscriber` consumes the permit (true in the code).
-//   Off, it returns the permit to the semaphore.
-// - CLOSE_WAKES_WAITERS: closing a semaphore wakes a parked `next_subscriber`
-//   to `false` (true in the code). Off, the parked call stays waiting.
-// - CLOSED_REJECTS_ACQUIRE: a parked/immediate `acquire` on a closed semaphore
-//   returns `false` even if permits remain (true in the code). Off, it can
-//   return `true`.
 //
 // Check (from docs/architecture/moqt/models, Java 21+):
 //   npx -y @informalsystems/quint@0.34.0 typecheck client_track_writer.qnt
@@ -50,9 +49,6 @@ module client_track_writer {
   const WATCH_CLOSES_REPLACED: bool
   const UNWATCH_PTR_EQ: bool
   const END_CLOSES_WATCHERS: bool
-  const FORGET_PERMIT: bool
-  const CLOSE_WAKES_WAITERS: bool
-  const CLOSED_REJECTS_ACQUIRE: bool
 
   pure val WRITERS = Set(0, 1)
   pure val TRACKS = Set(0, 1)
@@ -67,12 +63,12 @@ module client_track_writer {
     trackOf: int -> int,
     closed: int -> bool,
     permits: int -> int,
-    delivered: int -> int,
     calls: int -> int,
     trueCalls: int -> int,
     waiting: int -> bool,
     wrongDelivered: int -> int,
     trueAfterClose: int -> bool,
+    pendingClose: int -> bool,
     watchers: int -> int,
     owner: int -> int,
   }
@@ -86,12 +82,12 @@ module client_track_writer {
     trackOf: WRITERS.mapBy(_ => 0),
     closed: WRITERS.mapBy(_ => false),
     permits: WRITERS.mapBy(_ => 0),
-    delivered: WRITERS.mapBy(_ => 0),
     calls: WRITERS.mapBy(_ => 0),
     trueCalls: WRITERS.mapBy(_ => 0),
     waiting: WRITERS.mapBy(_ => false),
     wrongDelivered: WRITERS.mapBy(_ => 0),
     trueAfterClose: WRITERS.mapBy(_ => false),
+    pendingClose: WRITERS.mapBy(_ => false),
     watchers: TRACKS.mapBy(_ => NO_WRITER),
     owner: TRACKS.mapBy(_ => NO_WRITER),
   }
@@ -99,7 +95,7 @@ module client_track_writer {
   pure def closeWriter(st: State, w: int): State =
     if (st.closed.get(w)) st
     else {
-      val wake = st.waiting.get(w) and CLOSE_WAKES_WAITERS
+      val wake = st.waiting.get(w)
       {
         ...st,
         closed: st.closed.set(w, true),
@@ -111,13 +107,13 @@ module client_track_writer {
   pure def deliver(st: State, w: int, wrong: bool): State = {
     ...st,
     permits: st.permits.set(w, st.permits.get(w) + 1),
-    delivered: st.delivered.set(w, st.delivered.get(w) + 1),
     wrongDelivered:
       if (wrong) st.wrongDelivered.set(w, st.wrongDelivered.get(w) + 1)
       else st.wrongDelivered,
   }
 
-  // `TrackWriter::new` -> `Routes::watch_subscribers`.
+  // `TrackWriter::new` -> `Routes::watch_subscribers`: insert the new watcher
+  // (and mark the replaced writer for closing after the lock is dropped).
   action createWriter(w, t) = all {
     WRITERS.contains(w),
     TRACKS.contains(t),
@@ -131,24 +127,33 @@ module client_track_writer {
       trackOf: s.trackOf.set(w, t),
       closed: s.closed.set(w, bornClosed),
       permits: s.permits.set(w, 0),
-      delivered: s.delivered.set(w, 0),
       calls: s.calls.set(w, 0),
       trueCalls: s.trueCalls.set(w, 0),
       waiting: s.waiting.set(w, false),
       wrongDelivered: s.wrongDelivered.set(w, 0),
       trueAfterClose: s.trueAfterClose.set(w, false),
+      pendingClose: s.pendingClose.set(w, false),
     }
-    val withOldClosed =
-      if (not(bornClosed) and old != NO_WRITER and WATCH_CLOSES_REPLACED)
-        closeWriter(base, old)
-      else base
     s' = if (bornClosed)
-      withOldClosed
+      base
     else {
-      ...withOldClosed,
-      watchers: withOldClosed.watchers.set(t, w),
-      owner: withOldClosed.owner.set(t, w),
+      val inserted = {
+        ...base,
+        watchers: base.watchers.set(t, w),
+        owner: base.owner.set(t, w),
+      }
+      if (old != NO_WRITER and not(s.closed.get(old)) and WATCH_CLOSES_REPLACED)
+        { ...inserted, pendingClose: inserted.pendingClose.set(old, true) }
+      else inserted
     },
+  }
+
+  // `replaced.close()` after `watch_subscribers` drops the watcher map lock.
+  action closeReplaced(w) = all {
+    WRITERS.contains(w),
+    s.pendingClose.get(w),
+    val closedNow = closeWriter(s, w)
+    s' = { ...closedNow, pendingClose: closedNow.pendingClose.set(w, false) },
   }
 
   // `Drop for TrackWriter` -> `Routes::unwatch_subscribers`.
@@ -196,21 +201,24 @@ module client_track_writer {
     val hasPermit = s.permits.get(w) > 0
     val consume = {
       ...s,
-      permits:
-        s.permits.set(w, if (FORGET_PERMIT) s.permits.get(w) - 1 else s.permits.get(w)),
+      permits: s.permits.set(w, s.permits.get(w) - 1),
       calls: s.calls.set(w, s.calls.get(w) + 1),
       trueCalls: s.trueCalls.set(w, s.trueCalls.get(w) + 1),
     }
     s' =
-      if (closedNow and CLOSED_REJECTS_ACQUIRE)
+      if (closedNow)
         { ...s, calls: s.calls.set(w, s.calls.get(w) + 1) }
-      else if (closedNow)
-        if (hasPermit)
-          { ...consume, trueAfterClose: s.trueAfterClose.set(w, true) }
-        else { ...s, waiting: s.waiting.set(w, true) }
       else if (hasPermit)
         consume
       else { ...s, waiting: s.waiting.set(w, true) },
+  }
+
+  // A caller drops a parked `next_subscriber` future (select! cancellation);
+  // the acquire waiter is removed and a later call can park again.
+  action dropParked(w) = all {
+    WRITERS.contains(w),
+    s.waiting.get(w),
+    s' = { ...s, waiting: s.waiting.set(w, false) },
   }
 
   // A parked `next_subscriber` resumes after a permit was added.
@@ -223,8 +231,7 @@ module client_track_writer {
     s' = {
       ...s,
       waiting: s.waiting.set(w, false),
-      permits:
-        s.permits.set(w, if (FORGET_PERMIT) s.permits.get(w) - 1 else s.permits.get(w)),
+      permits: s.permits.set(w, s.permits.get(w) - 1),
       calls: s.calls.set(w, s.calls.get(w) + 1),
       trueCalls: s.trueCalls.set(w, s.trueCalls.get(w) + 1),
     },
@@ -251,19 +258,15 @@ module client_track_writer {
     nondet t = TRACKS.oneOf()
     any {
       createWriter(w, t),
+      closeReplaced(w),
       dropWriter(w),
       notify(t),
       callNext(w),
+      dropParked(w),
       wake(w),
       endRoutes,
     }
   }
-
-  // Every notification delivered to a semaphore yields at most one `true`,
-  // and consuming a permit removes it (`permit.forget()`).
-  val permitAccounting: bool =
-    WRITERS.forall(w =>
-      s.permits.get(w) + s.trueCalls.get(w) == s.delivered.get(w))
 
   // A notification only reaches the writer watching that track.
   val noWrongTrackDelivery: bool =
@@ -277,16 +280,13 @@ module client_track_writer {
          s.live.get(s.owner.get(t)) and
          not(s.closed.get(s.owner.get(t)))))
 
-  // Any live, open writer is the owner of its track; a replaced writer is
-  // closed, never left open.
+  // A live, open writer owns its track, unless it has just been replaced and
+  // awaits `replaced.close()` after the watcher map lock was dropped.
   val openLiveWriterOwnsTrack: bool =
     WRITERS.forall(w =>
       not(s.live.get(w) and not(s.closed.get(w))) or
-        s.owner.get(s.trackOf.get(w)) == w)
-
-  // A closed semaphore never leaves a `next_subscriber` parked.
-  val closedNoWaiting: bool =
-    WRITERS.forall(w => not(s.closed.get(w)) or not(s.waiting.get(w)))
+        s.owner.get(s.trackOf.get(w)) == w or
+        s.pendingClose.get(w))
 
   // After `Routes::end`, no watcher remains registered or open.
   val endedClosed: bool =
@@ -307,11 +307,9 @@ module client_track_writer {
       s.permits.get(w) >= 0 and s.permits.get(w) <= MAX_PERMITS)
 
   val safety: bool = and {
-    permitAccounting,
     noWrongTrackDelivery,
     ownerInMap,
     openLiveWriterOwnsTrack,
-    closedNoWaiting,
     endedClosed,
     noTrueAfterClose,
     callsBound,
@@ -326,9 +324,6 @@ module client_track_writer_current {
     WATCH_CLOSES_REPLACED = true,
     UNWATCH_PTR_EQ = true,
     END_CLOSES_WATCHERS = true,
-    FORGET_PERMIT = true,
-    CLOSE_WAKES_WAITERS = true,
-    CLOSED_REJECTS_ACQUIRE = true,
   ).*
 }
 
@@ -342,9 +337,6 @@ module client_track_writer_without_notify_keyed {
     WATCH_CLOSES_REPLACED = true,
     UNWATCH_PTR_EQ = true,
     END_CLOSES_WATCHERS = true,
-    FORGET_PERMIT = true,
-    CLOSE_WAKES_WAITERS = true,
-    CLOSED_REJECTS_ACQUIRE = true,
   ).*
 }
 
@@ -358,9 +350,6 @@ module client_track_writer_without_watch_checks_ended {
     WATCH_CLOSES_REPLACED = true,
     UNWATCH_PTR_EQ = true,
     END_CLOSES_WATCHERS = true,
-    FORGET_PERMIT = true,
-    CLOSE_WAKES_WAITERS = true,
-    CLOSED_REJECTS_ACQUIRE = true,
   ).*
 }
 
@@ -374,9 +363,6 @@ module client_track_writer_without_watch_closes_replaced {
     WATCH_CLOSES_REPLACED = false,
     UNWATCH_PTR_EQ = true,
     END_CLOSES_WATCHERS = true,
-    FORGET_PERMIT = true,
-    CLOSE_WAKES_WAITERS = true,
-    CLOSED_REJECTS_ACQUIRE = true,
   ).*
 }
 
@@ -390,9 +376,6 @@ module client_track_writer_without_unwatch_ptr_eq {
     WATCH_CLOSES_REPLACED = true,
     UNWATCH_PTR_EQ = false,
     END_CLOSES_WATCHERS = true,
-    FORGET_PERMIT = true,
-    CLOSE_WAKES_WAITERS = true,
-    CLOSED_REJECTS_ACQUIRE = true,
   ).*
 }
 
@@ -405,57 +388,6 @@ module client_track_writer_without_end_closes_watchers {
     WATCH_CLOSES_REPLACED = true,
     UNWATCH_PTR_EQ = true,
     END_CLOSES_WATCHERS = false,
-    FORGET_PERMIT = true,
-    CLOSE_WAKES_WAITERS = true,
-    CLOSED_REJECTS_ACQUIRE = true,
-  ).*
-}
-
-// expect: violation
-// Negative control: `next_subscriber` returns the acquired permit instead of
-// forgetting it, so one notification yields more than one `true`.
-module client_track_writer_without_forget_permit {
-  import client_track_writer(
-    NOTIFY_KEYED = true,
-    WATCH_CHECKS_ENDED = true,
-    WATCH_CLOSES_REPLACED = true,
-    UNWATCH_PTR_EQ = true,
-    END_CLOSES_WATCHERS = true,
-    FORGET_PERMIT = false,
-    CLOSE_WAKES_WAITERS = true,
-    CLOSED_REJECTS_ACQUIRE = true,
-  ).*
-}
-
-// expect: violation
-// Negative control: closing a semaphore leaves a parked `next_subscriber`
-// waiting instead of resolving it to false.
-module client_track_writer_without_close_wakes_waiters {
-  import client_track_writer(
-    NOTIFY_KEYED = true,
-    WATCH_CHECKS_ENDED = true,
-    WATCH_CLOSES_REPLACED = true,
-    UNWATCH_PTR_EQ = true,
-    END_CLOSES_WATCHERS = true,
-    FORGET_PERMIT = true,
-    CLOSE_WAKES_WAITERS = false,
-    CLOSED_REJECTS_ACQUIRE = true,
-  ).*
-}
-
-// expect: violation
-// Negative control: a closed semaphore still hands out a remaining permit,
-// so a replaced writer's `next_subscriber` returns true after close.
-module client_track_writer_without_closed_rejects_acquire {
-  import client_track_writer(
-    NOTIFY_KEYED = true,
-    WATCH_CHECKS_ENDED = true,
-    WATCH_CLOSES_REPLACED = true,
-    UNWATCH_PTR_EQ = true,
-    END_CLOSES_WATCHERS = true,
-    FORGET_PERMIT = true,
-    CLOSE_WAKES_WAITERS = true,
-    CLOSED_REJECTS_ACQUIRE = false,
   ).*
 }
 
@@ -466,9 +398,6 @@ module client_track_writer_tests {
     WATCH_CLOSES_REPLACED = true,
     UNWATCH_PTR_EQ = true,
     END_CLOSES_WATCHERS = true,
-    FORGET_PERMIT = true,
-    CLOSE_WAKES_WAITERS = true,
-    CLOSED_REJECTS_ACQUIRE = true,
   ).*
 
   run notifyWakesAndEachPermitGivesOneTrueTest = init
@@ -476,15 +405,14 @@ module client_track_writer_tests {
     .expect(s.live.get(0) and not(s.closed.get(0)) and
             s.watchers.get(0) == 0 and safety)
     .then(notify(0))
-    .expect(s.permits.get(0) == 1 and s.delivered.get(0) == 1 and safety)
+    .expect(s.permits.get(0) == 1 and safety)
     .then(callNext(0))
     .expect(s.calls.get(0) == 1 and s.trueCalls.get(0) == 1 and
             s.permits.get(0) == 0 and safety)
     .then(callNext(0))
     .expect(s.waiting.get(0) and s.calls.get(0) == 1 and safety)
     .then(notify(0))
-    .expect(s.waiting.get(0) and s.permits.get(0) == 1 and
-            s.delivered.get(0) == 2 and safety)
+    .expect(s.waiting.get(0) and s.permits.get(0) == 1 and safety)
     .then(wake(0))
     .expect(not(s.waiting.get(0)) and s.calls.get(0) == 2 and
             s.trueCalls.get(0) == 2 and s.permits.get(0) == 0 and safety)
@@ -495,10 +423,13 @@ module client_track_writer_tests {
     .then(callNext(0))
     .expect(s.trueCalls.get(0) == 1 and safety)
     .then(createWriter(1, 0))
-    .expect(s.closed.get(0) and not(s.closed.get(1)) and
-            s.owner.get(0) == 1 and s.watchers.get(0) == 1 and safety)
+    .expect(not(s.closed.get(0)) and s.pendingClose.get(0) and
+            not(s.closed.get(1)) and s.owner.get(0) == 1 and
+            s.watchers.get(0) == 1 and safety)
+    .then(closeReplaced(0))
+    .expect(s.closed.get(0) and not(s.pendingClose.get(0)) and safety)
     .then(notify(0))
-    .expect(s.permits.get(1) == 1 and s.delivered.get(1) == 1 and safety)
+    .expect(s.permits.get(1) == 1 and safety)
     .then(callNext(0))
     .expect(s.calls.get(0) == 2 and s.trueCalls.get(0) == 1 and safety)
     .then(callNext(1))
@@ -529,7 +460,17 @@ module client_track_writer_tests {
     .then(callNext(0))
     .expect(s.calls.get(0) == 1 and s.trueCalls.get(0) == 0 and safety)
     .then(notify(0))
-    .expect(s.delivered.get(0) == 0 and safety)
+    .expect(s.permits.get(0) == 0 and safety)
+
+  run dropParkedFutureReleasesWaiterTest = init
+    .then(createWriter(0, 0))
+    .then(callNext(0))
+    .expect(s.waiting.get(0) and safety)
+    .then(dropParked(0))
+    .expect(not(s.waiting.get(0)) and s.calls.get(0) == 0 and safety)
+    .then(notify(0))
+    .then(callNext(0))
+    .expect(s.trueCalls.get(0) == 1 and s.calls.get(0) == 1 and safety)
 
   run tracksAreIndependentTest = init
     .then(createWriter(0, 0))
