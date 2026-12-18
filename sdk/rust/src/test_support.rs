@@ -5,11 +5,12 @@ use broadcast::{join_namespace, parse_namespace_path};
 use bytes::Bytes;
 use moqt::{
     AuthorizationToken, CertificateVerification, Endpoint, NATIVE, SessionEvent, TrackName,
-    TrackNamespace, TrackReader, Version,
+    TrackNamespace, TrackObject, TrackReader, Version,
     publish::OriginalPublisher,
     server::{CertificateFiles, ServerConfig, write_self_signed_cert},
     subscribe::{FilterType, SubscribeOption},
 };
+use relay::{CacheConfig, RelayConfig, RelayServer};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
@@ -212,6 +213,28 @@ impl TestRelay {
         .expect("no PUBLISH of the track was accepted")
     }
 
+    /// The next object of a track `published` returned, as it arrived.
+    pub(crate) async fn next_published_object(
+        &mut self,
+        subscription: &moqt::Subscription,
+    ) -> TrackObject {
+        let session = self.session().await;
+        tokio::time::timeout(TEST_TIMEOUT, async {
+            let receiver = session
+                .subscriber()
+                .accept_data_receiver(subscription)
+                .await
+                .unwrap();
+            TrackReader::new(receiver)
+                .next_object()
+                .await
+                .unwrap()
+                .unwrap()
+        })
+        .await
+        .expect("no object of the published track arrived")
+    }
+
     pub(crate) async fn unsubscribe(&mut self, subscription: &moqt::Subscription) {
         let session = self.session().await;
         session
@@ -260,6 +283,67 @@ impl TestRelay {
         }
         self.session.clone().unwrap()
     }
+}
+
+/// A `services/relay` relay running in this test's runtime, with neither
+/// authentication nor Redis, so sessions it connects reach each other
+/// through the real relay. It stops when the test's runtime ends.
+pub(crate) struct LocalRelay {
+    url: String,
+}
+
+impl LocalRelay {
+    pub(crate) async fn spawn(name: &str) -> Self {
+        let ServerConfig {
+            cert_path,
+            key_path,
+            ..
+        } = self_signed_server_config(name);
+        let port = free_udp_port();
+        let config = RelayConfig {
+            relay_id: format!("relay-{name}"),
+            advertise_host: "127.0.0.1".to_string(),
+            public_host: format!("127.0.0.1:{port}"),
+            port,
+            inner_port: free_udp_port(),
+            inner_certificate_verification: CertificateVerification::Disabled,
+            redis_url: None,
+            drain_timeout: TEST_TIMEOUT,
+            auth: None,
+            cache: CacheConfig::default(),
+            disk_cache: None,
+            fetch_fill_timeout: TEST_TIMEOUT,
+            rendezvous_timeout: TEST_TIMEOUT,
+            moqt_versions: moqt::DEFAULT_VERSIONS.to_vec(),
+        };
+        let server = RelayServer::new_with_config(&key_path, &cert_path, config)
+            .await
+            .unwrap();
+        let transport = server.spawn_client_transport::<NATIVE>(port).unwrap();
+        tokio::spawn(async move {
+            let _serving = (server, transport);
+            std::future::pending::<()>().await
+        });
+        Self {
+            url: format!("moqt://127.0.0.1:{port}"),
+        }
+    }
+
+    pub(crate) async fn connect(&self) -> Session {
+        let options = ConnectOptions {
+            certificate_verification: CertificateVerification::Disabled,
+            ..ConnectOptions::default()
+        };
+        connect(&self.url, options).await.unwrap()
+    }
+}
+
+fn free_udp_port() -> u16 {
+    std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
 }
 
 pub(crate) fn signed_token(app_id: &str, exp: Option<u64>) -> String {

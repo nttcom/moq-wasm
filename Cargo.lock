@@ -2579,6 +2579,7 @@ dependencies = [
  "moqt",
  "msf",
  "noise-suppressor",
+ "relay",
  "reqwest",
  "robotics",
  "serde_json",
