@@ -110,6 +110,7 @@ Each object has one writer, requiring no database or CAS (identical on `file://`
 
 **Deterministic VOD synthesis (`vod::build_tracks`)** — rebuilt strictly from stored objects so concurrent replay instances are byte-identical (draft-14 §2.1 / §8.2):
 - **Catalog** (`{0, 0}`): `isLive: false` (§5.2.8), `trackDuration` (§5.2.36), `isComplete: true` (§5.1.3), single unified `renderGroup`, no `namespace`/`targetLatency`/`generatedAt`.
+- **Namespaces without media**: A namespace with stored event timelines but no stored LOC media (a participant who only chats) still gets a catalog of those timelines. Their `M` is already on the recording's media time, so they need no media timeline (`depends` only when one exists, §8.3) and get no `trackDuration` (§5.2.36 is optional); players take the seekable range from the event times.
 - **Media timelines** (`{0, 0}`): One entry per stored group (floored ms, wallclock `0` §7.1.1).
 - **Transcripts** (`{0, 0}`): Split from `<room>/bots/transcriber` by speaker and served as each speaker's camera `transcript` track (`packaging: eventtimeline`, `role: subtitle`, `eventType: io.skyway.research.moqt.transcript.v1`, `depends`: namespace media timelines), deduplicated and sorted by `M`.
 
