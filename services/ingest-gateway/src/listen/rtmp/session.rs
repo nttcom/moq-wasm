@@ -15,6 +15,7 @@ use crate::listen::{
     ingest_publisher::{IngestOptions, IngestPublisher},
     namespace::split_namespace,
 };
+use crate::relay_target::PublishError;
 
 #[derive(Default)]
 pub struct RtmpCounters {
@@ -62,7 +63,11 @@ impl RtmpState {
             .await
     }
 
-    async fn start_stream(&mut self, stream_path: String, admission: Admission) -> Result<()> {
+    async fn start_stream(
+        &mut self,
+        stream_path: String,
+        admission: Admission,
+    ) -> Result<(), PublishError> {
         let namespace_path = admission.namespace.join("/");
         let label = format!("rtmp {} {namespace_path}", self.label);
         let publisher = self
@@ -159,11 +164,16 @@ pub async fn handle_event(
                 Ok(()) => queue.extend(session.accept_request(request_id)?),
                 Err(error) => {
                     tracing::warn!(remote_address = %state.label, track_namespace = %namespace_path, error = %format!("{error:#}"), "RTMP publish rejected");
-                    queue.extend(session.reject_request(
-                        request_id,
-                        "NetStream.Publish.Failed",
-                        "the relay cannot be reached",
-                    )?);
+                    let (code, description) = match error {
+                        PublishError::Refused(_) => {
+                            state.closing = true;
+                            ("NetStream.Publish.Denied", "the relay refused the stream")
+                        }
+                        PublishError::Failed(_) => {
+                            ("NetStream.Publish.Failed", "the relay cannot be reached")
+                        }
+                    };
+                    queue.extend(session.reject_request(request_id, code, description)?);
                 }
             }
         }
