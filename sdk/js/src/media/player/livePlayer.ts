@@ -5,6 +5,7 @@ import type { MoqSession, PublishDone, ReceivedObject } from '../../core/session
 import { parseAudioChannelCount } from '../internal/audioChannelConfig'
 import { callPage } from '../internal/callPage'
 import { monotonicUnixMicros } from '../internal/clock'
+import { OBJECT_STATUS_END_OF_GROUP } from '../internal/groupOrderGate'
 import { type AudioLevel, readLocHeader } from '../internal/loc'
 import { AddedAudioTrack, type AddedAudioTrackListener } from './addedAudioTrack'
 import { AddedTextTrack, type AddedTextTrackListener } from './addedTextTrack'
@@ -314,6 +315,7 @@ export class LivePlayer {
       playedTrack: (kind) => this.playedTrack(kind),
       playWindow: (window, session) => this.playReviewWindow(window, session),
       reachedEnd: (session, throughMicros) => void this.endPlayback(session, throughMicros),
+      caughtUp: (session, throughMicros) => this.finishLiveReview(session, throughMicros),
       windowStarted: () => this.renderReviewStatus(),
       windowsEnded: () => this.locReview.playout.releaseClock(),
       paused: () => this.paused,
@@ -1378,6 +1380,7 @@ export class LivePlayer {
     object: ReceivedObject,
     cached = false
   ): void {
+    const endOfGroup = object.objectStatus === OBJECT_STATUS_END_OF_GROUP
     if (kind === 'video') {
       if (!this.videoSwitcher.acceptOutgoing(trackName, groupId)) {
         return
@@ -1390,12 +1393,21 @@ export class LivePlayer {
       }
       this.videoObjectCount += 1
       this.timeline.groups.record(groupId, object.locHeader, cached)
+      if (endOfGroup) {
+        this.timeline.groups.endGroup(groupId)
+      }
       this.notePlaying(trackName)
     } else {
       this.timeline.audio.record(groupId, object.locHeader, cached)
+      if (endOfGroup) {
+        this.timeline.audio.endGroup(groupId)
+      }
       this.audioObjectCount += 1
       if (!this.subscriptions.get('video')) {
         this.timeline.groups.record(groupId, object.locHeader, cached)
+        if (endOfGroup) {
+          this.timeline.groups.endGroup(groupId)
+        }
         this.notePlaying(trackName)
       }
       const audioLevel = readLocHeader(object.locHeader).audioLevel
@@ -1696,6 +1708,15 @@ export class LivePlayer {
         ? { key: 'rewound', behindSeconds: review.behindSeconds, syncOffsetMs }
         : { key: 'vod', syncOffsetMs }
     )
+  }
+
+  private async finishLiveReview(session: ReviewSession, throughMicros: number | undefined): Promise<void> {
+    if (throughMicros !== undefined) {
+      await this.locReview.playout.waitUntilDue(throughMicros, session.isCurrent)
+    }
+    if (session.isCurrent()) {
+      this.endReview()
+    }
   }
 
   private async endPlayback(session: ReviewSession, throughMicros: number | undefined): Promise<void> {

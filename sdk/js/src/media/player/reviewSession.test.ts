@@ -30,6 +30,7 @@ function recordingHost(tracks: MediaCatalogTrack[], paused = false) {
   const seeks: number[] = []
   const failures: string[] = []
   const calls = { windowsEnded: 0 }
+  const caughtUp: (number | undefined)[] = []
   let resolveEnded: (throughMicros: number | undefined) => void = () => {}
   const ended = new Promise<number | undefined>((resolve) => {
     resolveEnded = resolve
@@ -45,6 +46,9 @@ function recordingHost(tracks: MediaCatalogTrack[], paused = false) {
       return paused ? new Promise(() => {}) : Promise.resolve(true)
     },
     reachedEnd: (_session, throughMicros) => resolveEnded(throughMicros),
+    caughtUp: async (_session, throughMicros) => {
+      caughtUp.push(throughMicros)
+    },
     windowStarted: () => {},
     windowsEnded: () => {
       calls.windowsEnded += 1
@@ -57,7 +61,7 @@ function recordingHost(tracks: MediaCatalogTrack[], paused = false) {
     seek: (captureMicros) => seeks.push(captureMicros),
     failed: (description) => failures.push(description)
   }
-  return { host, played, windows, seeks, failures, ended, calls }
+  return { host, played, windows, seeks, failures, ended, calls, caughtUp }
 }
 
 function vodObjects(withoutVideo: number[] = [], withoutAudio: number[] = []) {
@@ -320,6 +324,42 @@ test('a live review without video of a group it finds no sound of forgets that g
   // Assert
   await expect.poll(() => seeks).toEqual([groupStartMicros(FIRST_GROUP, 106)])
   expect(timeline.groups.resolveSeekTarget(groupStartMicros(FIRST_GROUP, 105))?.groupId).toBe(104n)
+})
+
+test('a live review of a newest group the publisher ended plays it and catches up to live', async () => {
+  // Arrange: audio-only groups 100 to 109, with the newest ended by End of Group
+  const session = new FakeSession(undefined, [], { audio: vodObjects([], []).audio })
+  const tracks = vodTracks(undefined).filter(({ name }) => name === 'audio')
+  const timeline = audioOnlyTimeline()
+  timeline.groups.endGroup(BigInt(LAST_GROUP))
+  timeline.audio.endGroup(BigInt(LAST_GROUP))
+  const { host, played, caughtUp } = recordingHost(tracks)
+  const review = reviewOf(LAST_GROUP, session, timeline, host, groupStore())
+
+  // Act
+  review.start()
+
+  // Assert: the ended newest group plays, then the host catches up with its end instead of waiting
+  await expect.poll(() => caughtUp).toEqual([groupStartMicros(FIRST_GROUP, LAST_GROUP)])
+  expect(played).toEqual([BigInt(LAST_GROUP)])
+})
+
+test('a live review of an open newest group keeps waiting for it to close', async () => {
+  // Arrange: audio-only groups 100 to 109, with the newest still open
+  const session = new FakeSession(undefined, [], { audio: vodObjects([], []).audio })
+  const tracks = vodTracks(undefined).filter(({ name }) => name === 'audio')
+  const timeline = audioOnlyTimeline()
+  const { host, played, caughtUp } = recordingHost(tracks)
+  const review = reviewOf(LAST_GROUP - 1, session, timeline, host, groupStore())
+
+  // Act
+  review.start()
+  await expect.poll(() => played).toEqual([108n])
+  await new Promise((resolve) => setTimeout(resolve, 250))
+
+  // Assert: the review waits for the open group's End of Group and has not caught up
+  expect(played).toEqual([108n])
+  expect(caughtUp).toEqual([])
 })
 
 test("a frame step at a group's end lands on the nearest frame of the group beside it", async () => {

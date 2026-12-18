@@ -8,6 +8,7 @@ export type GroupRange = { start: bigint; end: bigint }
 
 export class AudioGroups {
   private readonly starts = new Map<bigint, number>()
+  private readonly ended = new Set<bigint>()
   private readonly arrivalLag = new ArrivalLag()
   newestGroupId: bigint | undefined
 
@@ -51,8 +52,13 @@ export class AudioGroups {
     return this.arrivalLag.latestLiveObjectMicros
   }
 
+  endGroup(groupId: bigint): void {
+    this.ended.add(groupId)
+  }
+
   reset(): void {
     this.starts.clear()
+    this.ended.clear()
     this.arrivalLag.reset()
     this.newestGroupId = undefined
   }
@@ -69,6 +75,9 @@ export class AudioGroups {
 
   closedUntil(untilMicros: number): boolean {
     const newest = this.newestGroupId
+    if (newest !== undefined && this.ended.has(newest)) {
+      return true
+    }
     const newestStart = newest === undefined ? undefined : this.starts.get(newest)
     return newestStart !== undefined && newestStart >= untilMicros
   }
@@ -76,7 +85,7 @@ export class AudioGroups {
   covering(fromMicros: number, untilMicros: number): GroupRange | undefined {
     const newest = this.newestGroupId
     const closed = [...this.starts]
-      .filter(([groupId]) => newest !== undefined && groupId < newest)
+      .filter(([groupId]) => newest !== undefined && (groupId < newest || this.ended.has(newest)))
       .sort(([left], [right]) => Number(left - right))
     const first = closed.findLast(([, start]) => start <= fromMicros) ?? closed[0]
     const last = closed.findLast(([, start]) => start < untilMicros)
@@ -90,6 +99,11 @@ export class AudioGroups {
     for (const [groupId, start] of this.starts) {
       if (start < captureMicros) {
         this.starts.delete(groupId)
+      }
+    }
+    for (const groupId of this.ended) {
+      if (!this.starts.has(groupId)) {
+        this.ended.delete(groupId)
       }
     }
   }

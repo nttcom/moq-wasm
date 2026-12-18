@@ -23,8 +23,10 @@ export type ReviewWindow = {
 type ReviewWindowFailure = FetchFailure & { start: bigint }
 
 const END_OF_TRACK = 'end of track'
+const END_OF_LIVE = 'end of live'
 
-export type ReviewWindowResult = ReviewWindow | ReviewWindowFailure | typeof END_OF_TRACK | undefined
+export type ReviewWindowResult =
+  ReviewWindow | ReviewWindowFailure | typeof END_OF_TRACK | typeof END_OF_LIVE | undefined
 
 function isReviewWindow(result: ReviewWindowResult): result is ReviewWindow {
   return typeof result === 'object' && 'frames' in result
@@ -48,6 +50,7 @@ export type ReviewHost = {
   playedTrack(kind: MediaKind): PlayedTrack | undefined
   playWindow(window: ReviewWindow, session: ReviewSession): Promise<boolean>
   reachedEnd(session: ReviewSession, throughMicros: number | undefined): void
+  caughtUp(session: ReviewSession, throughMicros: number | undefined): Promise<void>
   windowStarted(): void
   windowsEnded(): void
   paused(): boolean
@@ -140,6 +143,10 @@ export class ReviewSession {
     while (pending && this.isCurrent()) {
       if (pending === END_OF_TRACK) {
         this.host.reachedEnd(this, previous && lastPlayedMicros(previous))
+        return
+      }
+      if (pending === END_OF_LIVE) {
+        await this.host.caughtUp(this, previous && lastPlayedMicros(previous))
         return
       }
       if (!isReviewWindow(pending)) {
@@ -245,7 +252,7 @@ export class ReviewSession {
     isCurrent = this.isCurrent
   ): Promise<ReviewWindowResult> {
     const end = await this.awaitClosedWindowEnd(start, groupsAfterStart, isCurrent)
-    if (end === END_OF_TRACK) {
+    if (end === END_OF_TRACK || end === END_OF_LIVE) {
       return end
     }
     const video = this.host.playedTrack('video')
@@ -369,7 +376,7 @@ export class ReviewSession {
     start: bigint,
     groupsAfterStart: bigint,
     isCurrent: () => boolean
-  ): Promise<bigint | typeof END_OF_TRACK | undefined> {
+  ): Promise<bigint | typeof END_OF_TRACK | typeof END_OF_LIVE | undefined> {
     while (isCurrent()) {
       const newestClosed = this.timeline.groups.newestClosed
       if (newestClosed && start <= newestClosed.groupId) {
@@ -378,6 +385,9 @@ export class ReviewSession {
       }
       if (!this.timeline.live) {
         return END_OF_TRACK
+      }
+      if (newestClosed && this.timeline.groups.latest?.groupId === newestClosed.groupId) {
+        return END_OF_LIVE
       }
       if (newestClosed && this.host.fastForwardDrained()) {
         this.host.goLive()

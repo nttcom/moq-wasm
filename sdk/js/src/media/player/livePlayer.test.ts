@@ -115,6 +115,19 @@ class AudioOnlySession extends FakeTextTrackSession {
     this.wakeAudio()
   }
 
+  deliverEndOfGroup(groupId: bigint, captureMs: number): void {
+    this.audioQueue.push({
+      groupId,
+      subgroupId: 0n,
+      objectId: 1n,
+      objectStatus: 3,
+      objectPayload: new Uint8Array(0),
+      objectPayloadLength: 0,
+      locHeader: buildLocHeader({ timestampMicros: captureMs * MICROS_PER_MILLI })
+    })
+    this.wakeAudio()
+  }
+
   override subscribe(
     namespace: string[],
     track: string,
@@ -723,6 +736,63 @@ test('an eviction during a paused review falls back to live without resuming pla
   }
 })
 
+test('a review of the newest audio group ended by End of Group plays it and returns to live', async () => {
+  // Arrange: an audio-only broadcast whose newest group ends with End of Group and stays cached
+  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
+  try {
+    const session = new ReviewableAudioSession()
+    const player = await audioOnlyPlayer(environment, session)
+    const baseMs = 1_759_924_100_000
+    await deliverAudio(environment, session, 108n, baseMs - 1_000)
+    await deliverAudio(environment, session, 109n, baseMs)
+    session.deliverEndOfGroup(109n, baseMs)
+    await flushEnvironment(environment)
+    environment.advanceTo(environment.nowMs + 1_000)
+    await flushEnvironment(environment)
+
+    // Act: seek to the ended newest group, then let the review play it
+    player.seek(baseMs * MICROS_PER_MILLI)
+    const modeAtSeek = player.state.mode
+    for (let elapsed = 0; elapsed <= 2_000; elapsed += 100) {
+      environment.advanceTo(environment.nowMs + 100)
+      await flushEnvironment(environment)
+      if (player.state.mode === 'live') {
+        break
+      }
+    }
+
+    // Assert: the ended group was reviewable and the review returned to live after playing
+    expect(modeAtSeek).toBe('review')
+    expect(player.state.mode).toBe('live')
+    expect(session.mediaFetches).toContain('audio 109-109')
+    await player.dispose()
+  } finally {
+    environment.uninstall()
+  }
+})
+
+class ReviewableAudioSession extends AudioOnlySession {
+  override async fetch(_namespace: string[], track: string, start: MoqLocation, end: MoqLocation): Promise<MoqFetch> {
+    this.mediaFetches.push(`${track} ${start.groupId}-${end.groupId}`)
+    const objects: ReceivedObject[] = []
+    for (let groupId = start.groupId; groupId <= end.groupId; groupId += 1n) {
+      objects.push({
+        groupId,
+        subgroupId: 0n,
+        objectId: 0n,
+        objectStatus: undefined,
+        objectPayload: new Uint8Array([1]),
+        objectPayloadLength: 1,
+        locHeader: buildLocHeader({ timestampMicros: Number(groupId - 109n) * 1_000_000 + 1_759_924_100_000_000 })
+      })
+    }
+    return {
+      async *[Symbol.asyncIterator]() {
+        yield* objects
+      }
+    } as unknown as MoqFetch
+  }
+}
 test('a PlaybackGroup seek at the newest group start goes live with its player', async () => {
   // Arrange: an audio-only player in a group during a silent gap after its newest group
   const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
