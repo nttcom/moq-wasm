@@ -1,6 +1,7 @@
 import type { MediaSource } from '../../../../pkg/moqt'
 import type { AudioLevel } from '../loc'
 import { capturePcm } from './pcmCapture'
+import { OPUS_SAMPLE_RATE } from '../opusDred'
 import { EncoderTimeline } from './encoderTimeline'
 import {
   DEFAULT_KEYFRAME_INTERVAL_SECONDS,
@@ -38,6 +39,14 @@ export type SourceOptions = {
   /// cannot send datagrams the source stops at the first audio a subscriber
   /// takes and `onError` reports why.
   audioDelivery?: 'stream' | 'datagram'
+  /// Encodes the audio with libopus instead of WebCodecs, adding DRED (Deep
+  /// REDundancy, Opus 1.5): each packet carries a summary of the 100 ms
+  /// before it, from which this SDK's players rebuild packets lost in a burst.
+  /// Mono at 32 kbps, without in-band FEC. Takes `audioDelivery: 'datagram'`,
+  /// as streams lose nothing. The encoder, about 1.1 MB compressed, is
+  /// fetched before the first audio is encoded; players fetch the decoder,
+  /// about 2 MB, only for tracks the catalog marks as DRED.
+  dred?: boolean
 }
 
 /// Encoder settings shared by the video and its renditions.
@@ -190,7 +199,7 @@ export function publishSource(
     )
     return kind === 'video'
       ? encodeVideo(source, track, options, renditionIndices, timeline, videoStats, report, session)
-      : encodeAudio(source, track, timeline, audioStats, report, session)
+      : encodeAudio(source, track, options.dred === true, timeline, audioStats, report, session)
   }
   for (const [kind, track] of [
     ['video', stream.getVideoTracks()[0]],
@@ -386,14 +395,15 @@ function encodeVideo(
 function encodeAudio(
   source: MediaSource,
   track: MediaStreamTrack,
+  dred: boolean,
   timeline: EncoderTimeline,
   stats: AudioEncodeStats,
   report: (error: unknown) => void,
   session: LogSession
 ): Encoder {
-  const worker = new Worker(new URL('./audioEncoder.ts', import.meta.url), {
-    type: 'module'
-  })
+  const worker = dred
+    ? new Worker(new URL('./dredAudioEncoder.ts', import.meta.url), { type: 'module' })
+    : new Worker(new URL('./audioEncoder.ts', import.meta.url), { type: 'module' })
   worker.onerror = (event) => {
     stats.encoderErrors++
     report(workerError('audio', event))
@@ -440,12 +450,13 @@ function encodeAudio(
       report(error)
     }
   }
-  if (typeof MediaStreamTrackProcessor === 'function') {
+  if (!dred && typeof MediaStreamTrackProcessor === 'function') {
     const audioStream = new MediaStreamTrackProcessor({ track }).readable
     worker.postMessage({ audioStream }, [audioStream])
     return { stop: () => worker.terminate() }
   }
-  const capture = capturePcm(track)
+  // libopus takes 48 kHz, to which a 48 kHz context resamples any microphone.
+  const capture = capturePcm(track, dred ? OPUS_SAMPLE_RATE : undefined)
   capture.then(({ port }) => worker.postMessage({ audioPort: port }, [port]), report)
   return {
     stop: () => {

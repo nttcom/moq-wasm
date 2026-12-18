@@ -153,6 +153,33 @@ test('a source sends its audio in datagrams only when it asks for them', async (
   expect(environment.broadcast.addedSources.map((args) => args[7])).toEqual([false, false, true])
 })
 
+test('a source marks its audio as DRED only when it asks for it', async () => {
+  // Arrange
+  const broadcast = await createBroadcast(environment.session, ['room'])
+  const camera = () => new FakeTrack('video') as unknown as MediaStreamTrack
+
+  // Act
+  await broadcast.addSource('default', { video: camera() })
+  await broadcast.addSource('datagram', { video: camera(), audioDelivery: 'datagram' })
+  await broadcast.addSource('dred', { video: camera(), audioDelivery: 'datagram', dred: true })
+
+  // Assert: `addSource` takes whether the audio carries DRED after whether it travels in datagrams
+  expect(environment.broadcast.addedSources.map((args) => args[8])).toEqual([false, false, true])
+})
+
+test('addSource rejects DRED on stream audio before capturing anything', async () => {
+  // Arrange
+  const broadcast = await createBroadcast(environment.session, ['room'])
+
+  // Act
+  const added = broadcast.addSource('microphone', { audio: true, dred: true })
+
+  // Assert
+  await expect(added).rejects.toThrow("dred takes audioDelivery: 'datagram'")
+  expect(environment.capturedTracks).toEqual([])
+  expect(environment.broadcast.addedSources).toEqual([])
+})
+
 test('addSource rejects and releases the camera when the broadcast closes while its tracks are declared', async () => {
   // Arrange
   const broadcast = await createBroadcast(environment.session, ['room'])

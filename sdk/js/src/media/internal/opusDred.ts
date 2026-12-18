@@ -3,6 +3,11 @@
 /// fetched the first time a worker asks for it.
 
 export const OPUS_SAMPLE_RATE = 48_000
+/// How far back a publisher's DRED reaches, and how long a player waits for a
+/// later packet to rebuild a lost one from: a player cannot use redundancy
+/// that reaches further back than it waits, nor wait for more than there is.
+/// At 32 kbps libopus spends no more on DRED than about this.
+export const DRED_DURATION_MS = 100
 /// 120 ms, the longest an Opus packet decodes to.
 const MAX_FRAME_SAMPLES = 5_760
 const MAX_PACKET_BYTES = 1_500
