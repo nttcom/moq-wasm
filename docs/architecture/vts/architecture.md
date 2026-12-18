@@ -7,7 +7,7 @@ Living document. Update alongside any change to design intent, module boundaries
 Verify Token Service (VTS): an HTTP service called once per session by the relay (and other services) to verify a client JWT's HS256 signature against a registered or temporary app secret, and to report whether the app is a relay.
 
 - **Signature check only**: Token lifetimes (`iat`, `exp`, max TTL, clock leeway) and `publish`/`subscribe` semantics stay in the caller (e.g., `services/relay/src/modules/auth/`), so one clock and policy govern both acceptance and expiry.
-- **Temporary apps**: Any `appId` prefixed with `auth_token::TEMPORARY_APP_ID_PREFIX` (`temp-`) is verified with one shared secret (`VTS_TEMPORARY_APP_SECRET`) instead of a registry entry.
+- **Temporary apps**: Any `appId` prefixed with `auth_token::TEMPORARY_APP_ID_PREFIX` (`temp-`) is verified with one shared secret (`VTS_TEMPORARY_APP_SECRET`) when configured; without one it is rejected as `unknown_app` and never looked up in the registry.
 - **Signing lives elsewhere**: Token signing is in `auth-token` / `console` / `temporary-apps`.
 
 ## Modules
@@ -15,7 +15,7 @@ Verify Token Service (VTS): an HTTP service called once per session by the relay
 | Module | Key types | Responsibility |
 | --- | --- | --- |
 | `registry.rs` | `Registry` | Loads `app_registry::Apps` via `crates/app-registry` on every `current()` call, caching the last good snapshot as a read-failure fallback (with a `WARN` log). `Registry::load` fails hard on initial startup failure. |
-| `verify.rs` | `verify_token`, `VerifiedToken`, `RejectReason` | Decodes unverified `appId`, selects temporary or registered secret, calls `auth_token::verify_signature`, and maps `SignatureError` to `malformed_token` or `invalid_signature`. |
+| `verify.rs` | `verify_token`, `VerifiedToken`, `RejectReason` | Decodes unverified `appId`, resolves the secret and relay flag via `app_registry::Apps::signing_secret` (mapping failures to `unknown_app`), calls `auth_token::verify_signature`, and maps `SignatureError` to `malformed_token` or `invalid_signature`. |
 | `server.rs` | `VtsServer`, `Secrets` | Serves HTTP/1 via `http_server::HttpServer`: `GET /healthz`, `POST /verify`; everything else returns `404`. |
 | `main.rs` | — | Reads `VTS_APPS_FILE` or `VTS_REGISTRY_BUCKET` (mutually exclusive) and `VTS_TEMPORARY_APP_SECRET`, loads `Registry`, and binds `0.0.0.0:<port>`. |
 
@@ -34,10 +34,11 @@ sequenceDiagram
     S->>S: Registry::current (live read, or cached fallback)
     S->>V: verify_token(token, apps)
     V->>V: decode_unverified_payload → appId
-    alt temp-* app and VTS_TEMPORARY_APP_SECRET set
-        V->>V: verify_signature(token, temporary secret)
-    else registered app
-        V->>V: apps.get(appId) → verify_signature(token, app.secret)
+    V->>V: apps.signing_secret(appId, VTS_TEMPORARY_APP_SECRET)
+    alt temp-* without temporary secret or unknown app
+        V-->>V: unknown_app
+    else resolved
+        V->>V: verify_signature(token, secret)
     end
     alt rejected
         S-->>R: 401 {error: malformed_token | unknown_app | invalid_signature}
@@ -50,12 +51,12 @@ sequenceDiagram
 
 **Token & claim rules**
 - **Pass-through claims**: `200` returns the signed payload unchanged in `claims`; VTS never modifies or interprets claims.
-- **Temporary app precedence**: Temporary apps are never relays. When `VTS_TEMPORARY_APP_SECRET` is set, it shadows any registered `temp-` app; when unset, `temp-` IDs fall through to registry lookup (normally `unknown_app`).
+- **Temporary app precedence**: Temporary apps are never relays. When `VTS_TEMPORARY_APP_SECRET` is set, it shadows any registered `temp-` app; when unset, `temp-` IDs are rejected as `unknown_app` and never looked up in the registry, even if the registry has that ID.
 - **Secret containment**: Signing secrets live only in the registry and `VTS_TEMPORARY_APP_SECRET`; the relay never receives them.
 
 **Deterministic rejection order**
 1. `malformed_token` — not 3 JWT segments, non-object payload, or missing/empty string `appId`.
-2. `unknown_app` — `appId` not found.
+2. `unknown_app` — `temp-` ID without a configured temporary secret, or `appId` not found in the registry.
 3. Signature check — `malformed_token` for non-object header, missing string `alg`, or invalid base64url signature; `invalid_signature` for non-`HS256` `alg` or MAC mismatch.
 
 **Registry & fallback**

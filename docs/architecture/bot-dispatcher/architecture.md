@@ -60,7 +60,7 @@ Bots never see app secrets, launch tokens, or user tokens.
 
 ### Tokens & Bot Authentication
 - **Launch token**: `auth_token::Claims` signed with app secret carrying `bots` (relative namespace prefix; `""` = app root; absent = denied). Carries no `publish`/`subscribe` (unusable on relay), lives ≤ 5 min, and cannot be a relay token (`isRelay`).
-- **Bot token**: Signed by `bot-dispatcher` (`Claims::issued`) reading the app's current secret from `app-registry` on every sign (or temp secret) so rotations/deletions take effect at next renewal. Lives 1 hour; bots renew 5 min before expiry via relay in-session refresh (`moqt::TokenKeeper` / `moq_wasm.connect`). Refused once the bot is no longer running.
+- **Bot token**: Signed by `bot-dispatcher` (`Claims::issued`) using `app_registry`'s shared rule: temporary apps resolve through `temporary_signing_secret` without reading the registry (a `temp-` ID without `BOT_DISPATCHER_TEMPORARY_APP_SECRET` is refused), and other apps resolve through `Apps::signing_secret` from a fresh `app-registry` read on every sign (relay apps are refused), so rotations/deletions take effect at next renewal. Lives 1 hour; bots renew 5 min before expiry via relay in-session refresh (`moqt::TokenKeeper` / `moq_wasm.connect`). Refused once the bot is no longer running.
   - `recorder`: `subscribe: <room>`, `publish: <room>/bots/recorder`
   - AI bots: `subscribe: <room>`, `publish: <room>/bots/<type>`
 - **Bot authentication**: Jobs start with only their bot ID (no secrets in args) and call `/token` and `/heartbeat` with the proof their launcher gave them. For bot types using a `local` or `kubernetes` launcher, a random per-bot key is passed via `BOT_DISPATCHER_BOT_KEY` env var: a child process's environment, or a Kubernetes Secret only the Job's container reads, so reading the Job's manifest does not reveal it. The bot sends that key alone as `Authorization: Bearer`. For the `cloud-run` launcher, a random per-bot binding key is passed via `BOT_DISPATCHER_BOT_BINDING_KEY` in the execution's container environment override: whoever can view the execution can read it, so the key alone never authenticates. The bot sends a Google ID token (`aud` = `BOT_DISPATCHER_PUBLIC_URL`, RS256 against Google JWKS, `email` in `BOT_DISPATCHER_JOB_SERVICE_ACCOUNT`) as `Authorization: Bearer` and the binding key in `X-Bot-Binding-Key`, binding that token to one bot. Records stored before Cloud Run bots carried a binding key have no key and still accept the ID token alone. JWKS URL is configurable for unit tests.
@@ -140,7 +140,7 @@ Unknown types or type/ID mismatches return `404`. App comes from the launch toke
 | `bot_types.rs` | `BotTypes` | Parses `BOT_DISPATCHER_TYPES`, launchers, limits, and optional `options` table |
 | `launch_auth.rs` | `LaunchAuth` | Verifies launch tokens via `VtsClient` (≤ 5 min, non-relay, `bots` covers room) |
 | `startup.rs` | `retry_while_unreachable` | Retries the first registry read until a new instance's network is up |
-| `signer.rs` | `BotTokenSigner` | Signs bot tokens from registry or temp secret |
+| `signer.rs` | `BotTokenSigner` | Signs bot tokens using `app-registry`'s shared signing secret rule, refusing relay apps |
 | `store.rs` | `BotStore` | Persists bot records, stop flags, room holders, active index |
 | `bots.rs` | `Bots` | Start/list (all types, one, or active bots)/stop, bot token/heartbeat auth (key, ID token, or ID token with a binding key) |
 | `server.rs` | `BotDispatcherServer` | HTTP routes on `HttpServer` under `bot_dispatcher.request` span |

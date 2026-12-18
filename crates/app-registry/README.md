@@ -57,7 +57,7 @@ store
 | --- | --- |
 | `RegistryStore` | Async `load()` → `Apps` and optimistic-concurrency `update(\|&mut Vec<App>\| ...)` |
 | `Location`, `LocationVariables` | Selects `Location::File(PathBuf)` or `Location::CloudStorage { bucket, object }` (directly or via `Location::from_env`) |
-| `Apps`, `App`, `Phone`, `StreamKey`, `is_e164`, `is_stream_key_id` | Validated app collection, SIP phone configuration, and ingest stream keys (`Apps::stream_key` looks one up by `keyId`) |
+| `Apps`, `App`, `Phone`, `StreamKey`, `SigningSecret`, `SigningSecretError`, `temporary_signing_secret`, `is_e164`, `is_stream_key_id` | Validated app collection, SIP phone configuration, and ingest stream keys (`Apps::stream_key` looks one up by `keyId`); `temporary_signing_secret` and `Apps::signing_secret` are the shared rule for `temp-` vs registry signing secrets |
 | `testing` feature | Exposes `testing::TemporaryRegistryFile` for tests (`[dev-dependencies]` only) |
 
 ## Backends & caveats
