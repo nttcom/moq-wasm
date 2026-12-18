@@ -132,9 +132,12 @@ pub(crate) enum Refuse {
     PublishNamespace(RequestErrorCode),
     /// Refuses each QUIC handshake, as a relay shutting down does.
     Connections,
+    /// Closes the first, third, … connection at CLIENT_SETUP with the code and
+    /// serves the others.
+    EveryOtherClientSetup(TerminationErrorCode),
 }
 
-/// A relay that turns every caller away.
+/// A relay that turns callers away.
 pub(crate) struct RefusingRelay {
     url: String,
     /// One message per CLIENT_SETUP.
@@ -149,11 +152,13 @@ impl RefusingRelay {
             endpoint.refuse_new_connections();
         }
         tokio::spawn(async move {
+            let mut connections = 0_u64;
             while let Ok(accepting) = endpoint.accept().await {
                 let Ok(handshake) = accepting.await else {
                     continue;
                 };
                 let _ = client_setup_sender.send(());
+                connections += 1;
                 match refuse {
                     Refuse::ClientSetup(code) => handshake.reject(code, "refused").await,
                     Refuse::PublishNamespace(code) => {
@@ -163,6 +168,15 @@ impl RefusingRelay {
                         tokio::spawn(refuse_publish_namespaces(session, code));
                     }
                     Refuse::Connections => {}
+                    Refuse::EveryOtherClientSetup(code) if connections % 2 == 1 => {
+                        handshake.reject(code, "refused").await
+                    }
+                    Refuse::EveryOtherClientSetup(_) => {
+                        let Ok(session) = handshake.accept(&tracing::Span::current()).await else {
+                            continue;
+                        };
+                        tokio::spawn(serve_publishers(session));
+                    }
                 }
             }
         });
@@ -171,6 +185,24 @@ impl RefusingRelay {
 
     pub(crate) fn target(&self) -> RelayTarget {
         relay_target(&self.url)
+    }
+}
+
+async fn serve_publishers(session: Session) {
+    while let Ok(event) = session.receive_event().await {
+        match event {
+            SessionEvent::PublishNamespace(handler) => {
+                tokio::spawn(async move { handler.ok().await });
+            }
+            SessionEvent::Publish(handler) => {
+                tokio::spawn(async move {
+                    handler
+                        .ok(0, FilterType::LargestObject, handler.forward)
+                        .await
+                });
+            }
+            _ => {}
+        }
     }
 }
 

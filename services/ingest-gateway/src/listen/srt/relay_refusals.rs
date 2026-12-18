@@ -1,16 +1,12 @@
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, PoisonError},
-    time::Duration,
 };
 
 use tokio::time::Instant;
 
-/// A refused caller retrying costs one relay session per hold instead of one
-/// per libsrt retry (every few tens of milliseconds). A fix that keeps the
-/// stream ID, such as a namespace granted in the registry, waits at most as
-/// long as a stream key change waits for the registry cache.
-const REFUSAL_HOLD: Duration = Duration::from_secs(5);
+use crate::listen::REFUSAL_HOLD;
+
 /// Bounds the memory when many distinct stream IDs (512 bytes at most) are
 /// refused at once; a refusal past it is not held.
 const MAX_HELD: usize = 1_024;
@@ -44,6 +40,8 @@ impl RelayRefusals {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     const STREAM_ID: &str = "#!::r=anon/x,m=publish,s=jwt";

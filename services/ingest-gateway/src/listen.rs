@@ -7,7 +7,7 @@ mod rtp;
 mod srt;
 mod stats_panel;
 
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Duration};
 
 use anyhow::Result;
 use app_registry::{Location, LocationVariables, RegistryStore};
@@ -19,6 +19,13 @@ use self::{
     stats_panel::{ConnectionRegistry, StatsPanel},
 };
 use crate::RelayArgs;
+
+/// A stream the relay refused tries the relay again only after the hold, so it
+/// costs one relay session per hold instead of one per attempt (a libsrt retry
+/// every few tens of milliseconds, or every RTP datagram). A fix that keeps
+/// the stream's credential, such as a namespace granted in the registry, waits
+/// at most as long as a stream key change waits for the registry cache.
+const REFUSAL_HOLD: Duration = Duration::from_secs(5);
 
 #[cfg(test)]
 fn test_options(relay: Option<crate::relay_target::RelayTarget>) -> IngestOptions {
