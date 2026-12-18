@@ -25,3 +25,4 @@ telemetry-otlp = { path = "../../crates/telemetry-otlp" }
 app-registry = { path = "../../crates/app-registry", features = ["testing"] }
 google-cloud = { path = "../../crates/google-cloud", features = ["testing"] }
 http-server = { path = "../../crates/http-server", features = ["testing"] }
+proptest = { workspace = true, features = ["std"] }

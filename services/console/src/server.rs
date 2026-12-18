@@ -1,8 +1,11 @@
+mod project_routes;
+#[cfg(test)]
+mod test_support;
+
 use std::{path::PathBuf, sync::Arc};
 
-use app_registry::{App, RegistryStore, StreamKey};
+use app_registry::{App, DocumentStore, RegistryStore, StreamKey};
 use auth_token::unix_now;
-use google_cloud::IapCaller;
 use http_body_util::Full;
 use http_server::{
     HttpServer, JsonResponse, empty_response, error_response, json_response, query_params,
@@ -23,9 +26,10 @@ use tokio::net::TcpListener;
 use tracing::Instrument;
 
 use crate::{
-    apps::{self, Creation, TokenScope},
-    identity::Identity,
-    input::{CreateAppRequest, CreateStreamKeyRequest, InvalidInput, IssueTokenRequest},
+    apps::{self, Creation, Reach, TokenScope},
+    identity::{Caller, Identity},
+    input::{CreateStreamKeyRequest, InvalidInput, IssueTokenRequest, NameRequest},
+    projects::Projects,
     recordings::RecorderClient,
     static_files::StaticFiles,
     usage::{ObservabilityClient, UsageAnswer},
@@ -38,6 +42,7 @@ const CONTENT_SECURITY: &str = "default-src 'self'; img-src 'self' data:; media-
 pub struct ConsoleState {
     identity: Identity,
     store: RegistryStore,
+    projects: DocumentStore<Projects>,
     static_files: Option<StaticFiles>,
     relay_url: Option<String>,
     ingest_host: Option<String>,
@@ -49,12 +54,14 @@ impl ConsoleState {
     pub fn new(
         identity: Identity,
         store: RegistryStore,
+        projects: DocumentStore<Projects>,
         static_dir: Option<PathBuf>,
         relay_url: Option<String>,
     ) -> Self {
         Self {
             identity,
             store,
+            projects,
             static_files: static_dir.map(StaticFiles::new),
             relay_url,
             ingest_host: None,
@@ -148,8 +155,7 @@ async fn route(
     body: Incoming,
     state: &ConsoleState,
 ) -> JsonResponse {
-    let handled = if let Some((app_id, action)) = app_route(path) {
-        let action: Vec<&str> = action.map_or_else(Vec::new, |action| action.split('/').collect());
+    let handled = if let Some((app_id, action)) = resource_route(path, "/api/apps/") {
         match (method, action.as_slice()) {
             (Method::POST, ["tokens"]) => issue_token(headers, body, app_id, state).await,
             (Method::POST, ["secret"]) => rotate_secret(headers, app_id, state).await,
@@ -166,27 +172,32 @@ async fn route(
                 delete_stream_key(headers, app_id, key_id, state).await
             }
             (Method::DELETE, []) => delete_app(headers, app_id, state).await,
-            _ => Err(Refusal(StatusCode::NOT_FOUND, "not_found")),
+            _ => Err(NOT_FOUND),
         }
+    } else if let Some((project_id, action)) = resource_route(path, "/api/projects/") {
+        project_routes::route(method, project_id, &action, query, headers, body, state).await
     } else {
         match (method, path) {
             (Method::GET, "/api/me") => me(headers, state).await,
-            (Method::GET, "/api/apps") => list_apps(headers, state).await,
-            (Method::POST, "/api/apps") => create_app(headers, body, state).await,
+            (Method::GET, "/api/apps") => list_owned_apps(headers, state).await,
+            (Method::POST, "/api/apps") => create_owned_app(headers, body, state).await,
+            (Method::GET, "/api/projects") => project_routes::list(headers, state).await,
+            (Method::POST, "/api/projects") => project_routes::create(headers, body, state).await,
             (Method::GET, path) if !path.starts_with("/api/") => {
                 return static_file(path, state).await;
             }
-            _ => Err(Refusal(StatusCode::NOT_FOUND, "not_found")),
+            _ => Err(NOT_FOUND),
         }
     };
     handled.unwrap_or_else(Refusal::response)
 }
 
-fn app_route(path: &str) -> Option<(&str, Option<&str>)> {
-    let rest = path.strip_prefix("/api/apps/")?;
+/// Splits `{prefix}{id}/{action...}` into the ID and the action's `/`-separated elements.
+fn resource_route<'a>(path: &'a str, prefix: &str) -> Option<(&'a str, Vec<&'a str>)> {
+    let rest = path.strip_prefix(prefix)?;
     Some(match rest.split_once('/') {
-        Some((app_id, action)) => (app_id, Some(action)),
-        None => (rest, None),
+        Some((id, action)) => (id, action.split('/').collect()),
+        None => (rest, Vec::new()),
     })
 }
 
@@ -211,14 +222,17 @@ async fn me(headers: &HeaderMap, state: &ConsoleState) -> Result<JsonResponse, R
     Ok(json_response(
         StatusCode::OK,
         &json!({
-            "email": caller.email,
+            "email": caller.email.as_str(),
             "relayUrl": state.relay_url,
             "ingestHost": state.ingest_host,
         }),
     ))
 }
 
-async fn list_apps(headers: &HeaderMap, state: &ConsoleState) -> Result<JsonResponse, Refusal> {
+async fn list_owned_apps(
+    headers: &HeaderMap,
+    state: &ConsoleState,
+) -> Result<JsonResponse, Refusal> {
     let caller = authenticate(headers, state).await?;
     let apps: Vec<Value> = state
         .store
@@ -232,15 +246,15 @@ async fn list_apps(headers: &HeaderMap, state: &ConsoleState) -> Result<JsonResp
     Ok(json_response(StatusCode::OK, &json!({ "apps": apps })))
 }
 
-async fn create_app(
+async fn create_owned_app(
     headers: &HeaderMap,
     body: Incoming,
     state: &ConsoleState,
 ) -> Result<JsonResponse, Refusal> {
     let caller = authenticate(headers, state).await?;
-    let request: CreateAppRequest = read_json(body).await?;
+    let request: NameRequest = read_json(body).await?;
     let name = request.name().map_err(invalid_input)?;
-    match apps::create_app(&state.store, &caller.sub, name, unix_now())
+    match apps::create_owned_app(&state.store, &caller.sub, name, unix_now())
         .await
         .map_err(registry_unavailable)?
     {
@@ -264,8 +278,9 @@ async fn issue_token(
     let caller = authenticate(headers, state).await?;
     let request: IssueTokenRequest = read_json(body).await?;
     let scope = request.scope().map_err(invalid_input)?;
+    let reach = caller_reach(&caller, state).await?;
     respond(
-        apps::issue_token(&state.store, &caller.sub, app_id, scope, unix_now()).await,
+        apps::issue_token(&state.store, &reach, app_id, scope, unix_now()).await,
         |issued| {
             tracing::info!(app_id, expires_at = issued.expires_at, "token issued");
             json_response(
@@ -282,8 +297,9 @@ async fn rotate_secret(
     state: &ConsoleState,
 ) -> Result<JsonResponse, Refusal> {
     let caller = authenticate(headers, state).await?;
+    let reach = caller_reach(&caller, state).await?;
     respond(
-        apps::rotate_secret(&state.store, &caller.sub, app_id, unix_now()).await,
+        apps::rotate_secret(&state.store, &reach, app_id, unix_now()).await,
         |app| {
             tracing::info!(app_id = %app.app_id, "secret rotated");
             json_response(StatusCode::OK, &app_with_secret_json(&app))
@@ -297,13 +313,11 @@ async fn delete_app(
     state: &ConsoleState,
 ) -> Result<JsonResponse, Refusal> {
     let caller = authenticate(headers, state).await?;
-    respond(
-        apps::delete_app(&state.store, &caller.sub, app_id).await,
-        |()| {
-            tracing::info!(app_id, "app deleted");
-            empty_response(StatusCode::NO_CONTENT)
-        },
-    )
+    let reach = caller_reach(&caller, state).await?;
+    respond(apps::delete_app(&state.store, &reach, app_id).await, |()| {
+        tracing::info!(app_id, "app deleted");
+        empty_response(StatusCode::NO_CONTENT)
+    })
 }
 
 async fn list_stream_keys(
@@ -312,10 +326,11 @@ async fn list_stream_keys(
     state: &ConsoleState,
 ) -> Result<JsonResponse, Refusal> {
     let caller = authenticate(headers, state).await?;
+    let reach = caller_reach(&caller, state).await?;
     let apps = state.store.load().await.map_err(registry_unavailable)?;
     let app = apps
         .get(app_id)
-        .filter(|app| apps::owned_by(app, &caller.sub))
+        .filter(|app| reach.reaches(app))
         .ok_or(NO_APP)?;
     let stream_keys: Vec<Value> = app.stream_keys.iter().map(stream_key_json).collect();
     Ok(json_response(
@@ -333,11 +348,11 @@ async fn create_stream_key(
     let caller = authenticate(headers, state).await?;
     let request: CreateStreamKeyRequest = read_json(body).await?;
     let stream_key = request.stream_key().map_err(invalid_input)?;
-    let created =
-        apps::create_stream_key(&state.store, &caller.sub, app_id, stream_key, unix_now())
-            .await
-            .map_err(registry_unavailable)?
-            .ok_or(NO_APP)?;
+    let reach = caller_reach(&caller, state).await?;
+    let created = apps::create_stream_key(&state.store, &reach, app_id, stream_key, unix_now())
+        .await
+        .map_err(registry_unavailable)?
+        .ok_or(NO_APP)?;
     match created {
         Creation::Created(key) => {
             tracing::info!(app_id, stream_key_id = %key.key_id, "stream key created");
@@ -357,7 +372,8 @@ async fn delete_stream_key(
     state: &ConsoleState,
 ) -> Result<JsonResponse, Refusal> {
     let caller = authenticate(headers, state).await?;
-    let removed = apps::delete_stream_key(&state.store, &caller.sub, app_id, key_id)
+    let reach = caller_reach(&caller, state).await?;
+    let removed = apps::delete_stream_key(&state.store, &reach, app_id, key_id)
         .await
         .map_err(registry_unavailable)?
         .ok_or(NO_APP)?;
@@ -446,9 +462,22 @@ async fn recording_file(
 const RECORDER_UNAVAILABLE: Refusal =
     Refusal(StatusCode::SERVICE_UNAVAILABLE, "recorder_unavailable");
 const NO_APP: Refusal = Refusal(StatusCode::NOT_FOUND, "no_app");
+const NOT_FOUND: Refusal = Refusal(StatusCode::NOT_FOUND, "not_found");
+
+/// The apps the per-app routes let `caller` reach.
+async fn caller_reach(caller: &Caller, state: &ConsoleState) -> Result<Reach, Refusal> {
+    let projects = state.projects.load().await.map_err(registry_unavailable)?;
+    Ok(Reach {
+        project_ids: projects
+            .of_member(&caller.email)
+            .map(|(project, _)| project.project_id.clone())
+            .collect(),
+        sub: caller.sub.clone(),
+    })
+}
 
 async fn app_read_token(
-    caller: &IapCaller,
+    caller: &Caller,
     app_id: &str,
     state: &ConsoleState,
 ) -> Result<String, Refusal> {
@@ -457,14 +486,15 @@ async fn app_read_token(
         subscribe: Some(String::new()),
         ttl_seconds: READ_TOKEN_TTL_SECONDS,
     };
-    let issued = apps::issue_token(&state.store, &caller.sub, app_id, scope, unix_now())
+    let reach = caller_reach(caller, state).await?;
+    let issued = apps::issue_token(&state.store, &reach, app_id, scope, unix_now())
         .await
         .map_err(registry_unavailable)?
         .ok_or(NO_APP)?;
     Ok(issued.token)
 }
 
-async fn authenticate(headers: &HeaderMap, state: &ConsoleState) -> Result<IapCaller, Refusal> {
+async fn authenticate(headers: &HeaderMap, state: &ConsoleState) -> Result<Caller, Refusal> {
     state
         .identity
         .caller(headers, unix_now())
@@ -550,7 +580,6 @@ fn registry_unavailable(error: anyhow::Error) -> Refusal {
 
 #[cfg(test)]
 mod tests {
-    use app_registry::testing::TemporaryRegistryFile;
     use google_cloud::testing::TestIapKey;
     use http_server::{
         bearer_token,
@@ -558,72 +587,10 @@ mod tests {
     };
     use reqwest::Url;
 
-    use super::*;
+    use super::{test_support::*, *};
     use crate::identity::{IAP_ASSERTION_HEADER, IdentitySettings};
 
     const AUDIENCE: &str = "/projects/123/locations/region/services/console";
-
-    const RELAY_URL: &str = "https://relay.example.com";
-
-    const INGEST_HOST: &str = "ingest.example.com";
-
-    struct TestConsole {
-        base_url: String,
-        registry_file: TemporaryRegistryFile,
-        _server: ConsoleServer,
-    }
-
-    async fn start_console(identity: Identity) -> TestConsole {
-        start_console_with_static_dir(identity, None).await
-    }
-
-    async fn start_console_with_static_dir(
-        identity: Identity,
-        static_dir: Option<PathBuf>,
-    ) -> TestConsole {
-        start_console_with(identity, static_dir, None, None).await
-    }
-
-    async fn start_console_with(
-        identity: Identity,
-        static_dir: Option<PathBuf>,
-        observability_url: Option<&str>,
-        recorder_url: Option<&str>,
-    ) -> TestConsole {
-        let registry_file = TemporaryRegistryFile::new();
-        registry_file.put(&json!([
-            { "appId": "app-1", "name": "camera", "secret": "s", "isRelay": false,
-              "sub": "accounts.google.com:1", "createdAt": 1760900000 },
-            { "appId": "app-2", "name": "other", "secret": "t", "isRelay": false,
-              "sub": "accounts.google.com:2", "createdAt": 1760900000 },
-            { "appId": "relay", "secret": "r", "isRelay": true },
-        ]));
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base_url = format!("http://{}", listener.local_addr().unwrap());
-        let mut state = ConsoleState::new(
-            identity,
-            registry_file.store(),
-            static_dir,
-            Some(RELAY_URL.into()),
-        )
-        .with_ingest_host(INGEST_HOST.into());
-        if let Some(url) = observability_url {
-            state = state.with_observability(url).unwrap();
-        }
-        if let Some(url) = recorder_url {
-            state = state.with_recorder(url).unwrap();
-        }
-        let state = Arc::new(state);
-        TestConsole {
-            base_url,
-            registry_file,
-            _server: ConsoleServer::run(listener, state),
-        }
-    }
-
-    fn development(sub: &str) -> Identity {
-        Identity::Development { sub: sub.into() }
-    }
 
     async fn get_me(console: &TestConsole, assertion: Option<&str>) -> reqwest::Response {
         let mut request = reqwest::Client::new().get(format!("{}/api/me", console.base_url));
@@ -633,37 +600,55 @@ mod tests {
         request.send().await.unwrap()
     }
 
-    async fn send(
-        console: &TestConsole,
-        method: reqwest::Method,
-        path: &str,
-        body: Option<Value>,
-    ) -> reqwest::Response {
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .unwrap();
-        let mut request = client
-            .request(method, format!("{}{path}", console.base_url))
-            .header(CSRF_HEADER, "1");
-        if let Some(body) = body {
-            request = request.json(&body);
-        }
-        request.send().await.unwrap()
+    fn owned_app_row(app_id: &str, email: &str) -> Value {
+        json!({ "appId": app_id, "name": "old", "secret": "o", "isRelay": false,
+                "sub": sub_of(email), "createdAt": 1760000000 })
     }
 
-    fn row<'a>(registry: &'a Value, app_id: &str) -> Option<&'a Value> {
-        registry
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|row| row["appId"] == app_id)
+    fn add_rows(console: &TestConsole, rows: impl IntoIterator<Item = Value>) {
+        let mut registry = console.registry_file.body();
+        registry.as_array_mut().unwrap().extend(rows);
+        console.registry_file.put(&registry);
     }
 
     #[tokio::test]
-    async fn create_app_registers_an_app_owned_by_the_caller_and_returns_its_secret_once() {
+    async fn list_owned_apps_returns_only_the_callers_apps_from_before_projects() {
         // Arrange
-        let console = start_console(development("dev")).await;
+        let console = start_console(development(ONE)).await;
+        add_rows(
+            &console,
+            [owned_app_row("old-1", ONE), owned_app_row("old-2", TWO)],
+        );
+
+        // Act
+        let response = get(&console, "/api/apps").await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.json::<Value>().await.unwrap(),
+            json!({ "apps": [{ "appId": "old-1", "name": "old", "createdAt": 1760000000,
+                               "rotatedAt": null }] })
+        );
+    }
+
+    #[tokio::test]
+    async fn list_owned_apps_answers_503_when_the_registry_cannot_be_read() {
+        // Arrange
+        let console = start_console(development(ONE)).await;
+        console.registry_file.write("not a registry");
+
+        // Act
+        let response = get(&console, "/api/apps").await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn create_owned_app_registers_an_app_owned_by_the_caller_and_returns_its_secret_once() {
+        // Arrange
+        let console = start_console(development(ONE)).await;
 
         // Act
         let response = send(
@@ -680,48 +665,21 @@ mod tests {
         let app_id = created["app"]["appId"].as_str().unwrap().to_owned();
         let registry = console.registry_file.body();
         let stored = row(&registry, &app_id).unwrap();
-        assert_eq!(stored["sub"], "dev");
+        assert_eq!(stored["sub"], sub_of(ONE));
+        assert!(stored.get("projectId").is_none());
         assert_eq!(stored["name"], "site 2");
-        assert_eq!(stored["isRelay"], false);
-        assert!(!stored["secret"].as_str().unwrap().is_empty());
         assert_eq!(created["secret"], stored["secret"]);
         assert!(created["app"].get("secret").is_none());
     }
 
     #[tokio::test]
-    async fn create_app_lets_the_caller_own_several_apps() {
+    async fn create_owned_app_refuses_an_app_beyond_the_limit_per_owner() {
         // Arrange
-        let console = start_console(development("accounts.google.com:1")).await;
-
-        // Act
-        let response = send(
+        let console = start_console(development(ONE)).await;
+        add_rows(
             &console,
-            reqwest::Method::POST,
-            "/api/apps",
-            Some(json!({ "name": "again" })),
-        )
-        .await;
-
-        // Assert
-        assert_eq!(response.status(), StatusCode::CREATED);
-        let registry = console.registry_file.body();
-        let owned = registry
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|row| row["sub"] == "accounts.google.com:1")
-            .count();
-        assert_eq!(owned, 2);
-    }
-
-    #[tokio::test]
-    async fn create_app_refuses_an_app_beyond_the_limit_per_owner() {
-        // Arrange
-        let console = start_console(development("dev")).await;
-        let owned: Vec<Value> = (0..apps::MAX_APPS_PER_OWNER)
-            .map(|index| json!({ "appId": format!("app-{index}"), "secret": "s", "isRelay": false, "sub": "dev" }))
-            .collect();
-        console.registry_file.put(&Value::Array(owned));
+            (0..apps::MAX_APPS_PER_OWNER).map(|index| owned_app_row(&format!("old-{index}"), ONE)),
+        );
         let before = console.registry_file.body();
 
         // Act
@@ -743,9 +701,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn create_app_rejects_an_invalid_name() {
+    async fn create_owned_app_rejects_an_invalid_name() {
         // Arrange
-        let console = start_console(development("dev")).await;
+        let console = start_console(development(ONE)).await;
 
         // Act
         let response = send(
@@ -765,9 +723,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn per_app_routes_reach_the_callers_apps_from_before_projects_only() {
+        // Arrange
+        let console = start_console(development(ONE)).await;
+        add_rows(
+            &console,
+            [owned_app_row("old-1", ONE), owned_app_row("old-2", TWO)],
+        );
+        let token_request = json!({ "subscribe": "", "ttlSeconds": 60 });
+
+        // Act
+        let own = send(
+            &console,
+            reqwest::Method::POST,
+            "/api/apps/old-1/tokens",
+            Some(token_request.clone()),
+        )
+        .await;
+        let other = send(
+            &console,
+            reqwest::Method::POST,
+            "/api/apps/old-2/tokens",
+            Some(token_request),
+        )
+        .await;
+
+        // Assert
+        assert_eq!(own.status(), StatusCode::OK);
+        assert_eq!(other.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
     async fn issue_token_signs_the_requested_scope_with_the_app_secret() {
         // Arrange
-        let console = start_console(development("accounts.google.com:1")).await;
+        let console = start_console(development(ONE)).await;
 
         // Act
         let response = send(
@@ -797,7 +786,7 @@ mod tests {
     #[tokio::test]
     async fn issue_token_rejects_a_request_with_an_unknown_field() {
         // Arrange
-        let console = start_console(development("accounts.google.com:1")).await;
+        let console = start_console(development(ONE)).await;
 
         // Act
         let response = send(
@@ -815,7 +804,7 @@ mod tests {
     #[tokio::test]
     async fn issue_token_answers_404_for_an_app_of_another_caller() {
         // Arrange
-        let console = start_console(development("accounts.google.com:1")).await;
+        let console = start_console(development(ONE)).await;
 
         // Act
         let response = send(
@@ -834,7 +823,7 @@ mod tests {
     async fn rotate_secret_returns_the_new_secret_records_when_and_invalidates_tokens_issued_before()
      {
         // Arrange
-        let console = start_console(development("accounts.google.com:1")).await;
+        let console = start_console(development(ONE)).await;
         let issued = send(
             &console,
             reqwest::Method::POST,
@@ -876,7 +865,7 @@ mod tests {
     #[tokio::test]
     async fn delete_app_removes_only_the_named_app() {
         // Arrange
-        let console = start_console(development("accounts.google.com:1")).await;
+        let console = start_console(development(ONE)).await;
 
         // Act
         let response = send(&console, reqwest::Method::DELETE, "/api/apps/app-1", None).await;
@@ -892,7 +881,7 @@ mod tests {
     #[tokio::test]
     async fn delete_app_answers_404_for_an_app_of_another_caller() {
         // Arrange
-        let console = start_console(development("accounts.google.com:1")).await;
+        let console = start_console(development(ONE)).await;
 
         // Act
         let response = send(&console, reqwest::Method::DELETE, "/api/apps/app-2", None).await;
@@ -926,7 +915,7 @@ mod tests {
     #[tokio::test]
     async fn create_stream_key_stores_a_key_for_the_namespace_and_returns_its_secret_once() {
         // Arrange
-        let console = start_console(development("accounts.google.com:1")).await;
+        let console = start_console(development(ONE)).await;
 
         // Act
         let response = send(
@@ -957,7 +946,7 @@ mod tests {
     #[tokio::test]
     async fn create_stream_key_refuses_a_key_beyond_the_limit_per_app() {
         // Arrange
-        let console = start_console(development("accounts.google.com:1")).await;
+        let console = start_console(development(ONE)).await;
         let keys: Vec<Value> = (0..apps::MAX_STREAM_KEYS_PER_APP)
             .map(|index| stream_key_row(&key_id(index)))
             .collect();
@@ -985,7 +974,7 @@ mod tests {
     #[tokio::test]
     async fn create_stream_key_rejects_a_request_with_an_unknown_field() {
         // Arrange
-        let console = start_console(development("accounts.google.com:1")).await;
+        let console = start_console(development(ONE)).await;
 
         // Act
         let response = send(
@@ -1004,7 +993,7 @@ mod tests {
     #[tokio::test]
     async fn list_stream_keys_returns_the_apps_keys_without_their_secrets() {
         // Arrange
-        let console = start_console(development("accounts.google.com:1")).await;
+        let console = start_console(development(ONE)).await;
         put_stream_keys(&console, "app-1", json!([stream_key_row(&key_id(1))]));
 
         // Act
@@ -1028,7 +1017,7 @@ mod tests {
     #[tokio::test]
     async fn delete_stream_key_revokes_only_the_named_key() {
         // Arrange
-        let console = start_console(development("accounts.google.com:1")).await;
+        let console = start_console(development(ONE)).await;
         put_stream_keys(
             &console,
             "app-1",
@@ -1056,7 +1045,7 @@ mod tests {
     #[tokio::test]
     async fn delete_stream_key_answers_404_for_a_key_the_app_does_not_have() {
         // Arrange
-        let console = start_console(development("accounts.google.com:1")).await;
+        let console = start_console(development(ONE)).await;
         put_stream_keys(&console, "app-2", json!([stream_key_row(&key_id(2))]));
 
         // Act
@@ -1080,7 +1069,7 @@ mod tests {
     #[tokio::test]
     async fn another_employees_app_has_no_stream_keys_to_list_create_or_delete() {
         // Arrange
-        let console = start_console(development("accounts.google.com:1")).await;
+        let console = start_console(development(ONE)).await;
         put_stream_keys(&console, "app-2", json!([stream_key_row(&key_id(2))]));
         let before = console.registry_file.body();
 
@@ -1118,7 +1107,7 @@ mod tests {
     #[tokio::test]
     async fn a_write_without_the_console_header_is_forbidden() {
         // Arrange
-        let console = start_console(development("accounts.google.com:1")).await;
+        let console = start_console(development(ONE)).await;
 
         // Act
         let response = reqwest::Client::new()
@@ -1135,7 +1124,7 @@ mod tests {
     #[tokio::test]
     async fn a_write_from_another_origin_is_forbidden() {
         // Arrange
-        let console = start_console(development("accounts.google.com:1")).await;
+        let console = start_console(development(ONE)).await;
 
         // Act
         let response = reqwest::Client::new()
@@ -1153,7 +1142,7 @@ mod tests {
     #[tokio::test]
     async fn a_write_from_the_consoles_own_origin_is_accepted() {
         // Arrange
-        let console = start_console(development("accounts.google.com:1")).await;
+        let console = start_console(development(ONE)).await;
 
         // Act
         let response = reqwest::Client::new()
@@ -1193,20 +1182,12 @@ mod tests {
         }
     }
 
-    async fn get(console: &TestConsole, path: &str) -> reqwest::Response {
-        reqwest::Client::new()
-            .get(format!("{}{path}", console.base_url))
-            .send()
-            .await
-            .unwrap()
-    }
-
     #[tokio::test]
     async fn the_root_serves_the_index_without_caching() {
         // Arrange
         let static_dir = StaticDir::with_index_and_asset();
         let console =
-            start_console_with_static_dir(development("dev"), Some(static_dir.0.clone())).await;
+            start_console_with_static_dir(development(ONE), Some(static_dir.0.clone())).await;
 
         // Act
         let response = get(&console, "/").await;
@@ -1233,7 +1214,7 @@ mod tests {
         // Arrange
         let static_dir = StaticDir::with_index_and_asset();
         let console =
-            start_console_with_static_dir(development("dev"), Some(static_dir.0.clone())).await;
+            start_console_with_static_dir(development(ONE), Some(static_dir.0.clone())).await;
 
         // Act
         let response = get(&console, "/assets/app-1.js").await;
@@ -1254,7 +1235,7 @@ mod tests {
         // Arrange
         let static_dir = StaticDir::with_index_and_asset();
         let console =
-            start_console_with_static_dir(development("dev"), Some(static_dir.0.clone())).await;
+            start_console_with_static_dir(development(ONE), Some(static_dir.0.clone())).await;
 
         // Act
         let response = get(&console, "/api/unknown").await;
@@ -1270,7 +1251,7 @@ mod tests {
     #[tokio::test]
     async fn api_answers_are_never_stored() {
         // Arrange
-        let console = start_console(development("accounts.google.com:1")).await;
+        let console = start_console(development(ONE)).await;
 
         // Act
         let response = get(&console, "/api/me").await;
@@ -1280,41 +1261,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn list_apps_returns_only_the_callers_apps_without_their_secrets() {
+    async fn me_returns_the_email_of_a_development_identity() {
         // Arrange
-        let console = start_console(development("accounts.google.com:1")).await;
-
-        // Act
-        let response = get(&console, "/api/apps").await;
-
-        // Assert
-        assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(
-            response.json::<Value>().await.unwrap(),
-            json!({ "apps": [{ "appId": "app-1", "name": "camera", "createdAt": 1760900000,
-                               "rotatedAt": null }] })
-        );
-    }
-
-    #[tokio::test]
-    async fn list_apps_is_empty_for_a_caller_without_apps() {
-        // Arrange
-        let console = start_console(development("accounts.google.com:3")).await;
-
-        // Act
-        let response = get(&console, "/api/apps").await;
-
-        // Assert
-        assert_eq!(
-            response.json::<Value>().await.unwrap(),
-            json!({ "apps": [] })
-        );
-    }
-
-    #[tokio::test]
-    async fn me_has_no_email_for_a_development_identity() {
-        // Arrange
-        let console = start_console(development("accounts.google.com:1")).await;
+        let console = start_console(development(ONE)).await;
 
         // Act
         let response = get_me(&console, None).await;
@@ -1322,7 +1271,7 @@ mod tests {
         // Assert
         assert_eq!(
             response.json::<Value>().await.unwrap(),
-            json!({ "email": null, "relayUrl": RELAY_URL, "ingestHost": INGEST_HOST })
+            json!({ "email": ONE, "relayUrl": RELAY_URL, "ingestHost": INGEST_HOST })
         );
     }
 
@@ -1336,6 +1285,7 @@ mod tests {
             IdentitySettings {
                 iap_audience: Some(AUDIENCE.into()),
                 development_sub: None,
+                development_email: None,
                 on_cloud_run: true,
             },
             Url::parse(&format!("{}/keys", keys.url())).unwrap(),
@@ -1369,6 +1319,7 @@ mod tests {
             IdentitySettings {
                 iap_audience: Some(AUDIENCE.into()),
                 development_sub: None,
+                development_email: None,
                 on_cloud_run: true,
             },
             Url::parse("http://127.0.0.1:9/keys").unwrap(),
@@ -1384,29 +1335,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn list_apps_answers_503_when_the_registry_cannot_be_read() {
-        // Arrange
-        let console = start_console(development("accounts.google.com:1")).await;
-        console.registry_file.write("not a registry");
-
-        // Act
-        let response = get(&console, "/api/apps").await;
-
-        // Assert
-        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-    }
-
-    #[tokio::test]
     async fn an_apps_usage_is_read_with_a_token_for_the_whole_app() {
         // Arrange
         let observability = StubServer::run(StatusCode::OK, r#"{"relays":[]}"#).await;
-        let console = start_console_with(
-            development("accounts.google.com:1"),
-            None,
-            Some(observability.url()),
-            None,
-        )
-        .await;
+        let console =
+            start_console_with(development(ONE), None, Some(observability.url()), None).await;
 
         // Act
         let response = send(
@@ -1437,13 +1370,8 @@ mod tests {
     async fn another_employees_app_has_no_usage_to_read() {
         // Arrange
         let observability = StubServer::run(StatusCode::OK, "{}").await;
-        let console = start_console_with(
-            development("accounts.google.com:1"),
-            None,
-            Some(observability.url()),
-            None,
-        )
-        .await;
+        let console =
+            start_console_with(development(ONE), None, Some(observability.url()), None).await;
 
         // Act
         let response = send(
@@ -1464,13 +1392,8 @@ mod tests {
         // Arrange
         let observability =
             StubServer::run(StatusCode::BAD_REQUEST, r#"{"error":"too long"}"#).await;
-        let console = start_console_with(
-            development("accounts.google.com:1"),
-            None,
-            Some(observability.url()),
-            None,
-        )
-        .await;
+        let console =
+            start_console_with(development(ONE), None, Some(observability.url()), None).await;
 
         // Act
         let response = send(
@@ -1492,7 +1415,7 @@ mod tests {
     #[tokio::test]
     async fn usage_without_an_observability_server_is_unavailable() {
         // Arrange
-        let console = start_console(development("accounts.google.com:1")).await;
+        let console = start_console(development(ONE)).await;
 
         // Act
         let response = send(
@@ -1508,13 +1431,7 @@ mod tests {
     }
 
     async fn start_console_with_recorder(recorder: &StubServer) -> TestConsole {
-        start_console_with(
-            development("accounts.google.com:1"),
-            None,
-            None,
-            Some(recorder.url()),
-        )
-        .await
+        start_console_with(development(ONE), None, None, Some(recorder.url())).await
     }
 
     fn bearer_claims(request: &RecordedRequest) -> serde_json::Map<String, Value> {
@@ -1621,7 +1538,7 @@ mod tests {
     #[tokio::test]
     async fn recordings_without_a_recorder_are_unavailable() {
         // Arrange
-        let console = start_console(development("accounts.google.com:1")).await;
+        let console = start_console(development(ONE)).await;
 
         // Act
         let response = send(

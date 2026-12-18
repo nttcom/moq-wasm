@@ -1,17 +1,34 @@
 use serde::Deserialize;
 
-use crate::apps::{MAX_TOKEN_TTL_SECONDS, StreamKeyRequest, TokenScope};
+use crate::{
+    apps::{MAX_TOKEN_TTL_SECONDS, StreamKeyRequest, TokenScope},
+    projects::{Email, Role},
+};
 
-const MAX_NAME_CHARS: usize = 64;
+pub(crate) const MAX_NAME_CHARS: usize = 64;
 const MAX_PATH_CHARS: usize = 255;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct InvalidInput(pub(crate) &'static str);
 
+/// Names an app or a project.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct CreateAppRequest {
+pub(crate) struct NameRequest {
     name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AddMemberRequest {
+    email: String,
+    pub(crate) role: Role,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ChangeRoleRequest {
+    pub(crate) role: Role,
 }
 
 #[derive(Deserialize)]
@@ -29,10 +46,20 @@ pub(crate) struct CreateStreamKeyRequest {
     name: Option<String>,
 }
 
-impl CreateAppRequest {
+impl NameRequest {
     pub(crate) fn name(&self) -> Result<String, InvalidInput> {
         display_name(&self.name)
     }
+}
+
+impl AddMemberRequest {
+    pub(crate) fn email(&self) -> Result<Email, InvalidInput> {
+        member_email(&self.email)
+    }
+}
+
+pub(crate) fn member_email(text: &str) -> Result<Email, InvalidInput> {
+    Email::parse(text).ok_or(InvalidInput("invalid_email"))
 }
 
 impl CreateStreamKeyRequest {
@@ -99,8 +126,8 @@ mod tests {
         }
     }
 
-    fn app_request(name: &str) -> CreateAppRequest {
-        CreateAppRequest { name: name.into() }
+    fn app_request(name: &str) -> NameRequest {
+        NameRequest { name: name.into() }
     }
 
     fn stream_key_request(namespace: &str, name: Option<&str>) -> CreateStreamKeyRequest {
