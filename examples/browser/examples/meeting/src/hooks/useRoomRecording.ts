@@ -111,7 +111,7 @@ export function useRoomRecording(
             startedAtMs: recording.members.length
               ? Math.min(...recording.members.map((member) => member.started_at_ms))
               : undefined,
-            url: replayUrl(recorderUrl, relayUrl, recording.id)
+            url: replayUrl(recorderUrl, relayUrl, recording.namespace_prefix, recording.id)
           }))
       )
       setReachable(true)
@@ -161,10 +161,11 @@ export function useRoomRecording(
   return { active, canRecord: temporaryAppToken() !== undefined, busy, error, start, stop, replays }
 }
 
-function replayUrl(recorderUrl: string, relayUrl: string, id: string): string {
+function replayUrl(recorderUrl: string, relayUrl: string, namespacePrefix: string, id: string): string {
   const url = new URL('../recording-player/', window.location.href)
   url.searchParams.set('recorder', recorderUrl)
   url.searchParams.set('relayUrl', relayUrl)
+  url.searchParams.set('app', namespacePrefix.split('/')[0])
   url.searchParams.set('id', id)
   return url.href
 }
