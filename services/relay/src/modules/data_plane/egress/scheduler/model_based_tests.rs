@@ -1,12 +1,11 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::Write,
     time::Duration,
 };
 
-use model_traces::{Trace, Value, action, boolean, int, map, nondet, set, traces, uint, var};
+use model_traces::{Trace, Value, action, boolean, int, map, nondet, set, uint, var};
 use moqt::subscribe::FilterType;
-use tokio::{runtime::Builder, task::JoinHandle};
+use tokio::task::JoinHandle;
 
 use super::*;
 use crate::modules::{
@@ -19,6 +18,7 @@ use crate::modules::{
             location,
         },
         scheduler_steps::{SchedulerSteps, SchedulerWake},
+        trace_replay::replay_every_trace,
     },
 };
 
@@ -318,19 +318,6 @@ async fn replay(trace: &Trace, replayed: &mut BTreeMap<String, usize>) {
 #[test]
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
 fn the_code_follows_every_trace_of_the_model() {
-    // Arrange
-    let traces = traces();
-    let mut replayed = BTreeMap::new();
-
     // Act / Assert
-    for trace in &traces {
-        let runtime = Builder::new_current_thread()
-            .enable_time()
-            .start_paused(true)
-            .build()
-            .unwrap();
-        runtime.block_on(replay(trace, &mut replayed));
-    }
-    // Not `eprintln!`, which a passing test keeps to itself.
-    writeln!(std::io::stderr(), "replayed steps: {replayed:?}").unwrap();
+    replay_every_trace(b"egress scheduler model", replay);
 }

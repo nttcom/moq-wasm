@@ -8,7 +8,6 @@ use crate::{
             inter_relay_connection_manager::InterRelayConnectionManager,
             namespace_routes::NamespaceRoutes,
             route_registry::{NoopRelayRouteRegistry, RelayRouteRegistry},
-            watched_namespace_routes::WatchedNamespaceRoutes,
         },
         control_plane::{
             control_message_forwarder::ControlMessageForwarder, relay_context::RelayContext,
@@ -44,7 +43,6 @@ impl RelayContext {
             namespaces: Arc::default(),
             cache_store: Arc::new(TrackCacheStore::new()),
             namespace_routes: Arc::new(NamespaceRoutes::new(route_registry.clone())),
-            watched_namespace_routes: Arc::new(WatchedNamespaceRoutes::new(route_registry.clone())),
             upstream_publisher_resolver,
             route_registry,
             inter_relay_connection_manager,

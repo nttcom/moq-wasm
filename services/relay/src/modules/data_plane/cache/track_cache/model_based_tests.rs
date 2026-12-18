@@ -1,13 +1,12 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::Write,
     pin::pin,
     task::{Context, Poll, Waker},
     time::Duration,
 };
 
-use model_traces::{Trace, Value, action, map, nondet, set, tag, traces, tuple, uint, var};
-use tokio::{runtime::Builder, sync::broadcast, time::Instant};
+use model_traces::{Trace, Value, action, map, nondet, set, tag, tuple, uint, var};
+use tokio::{sync::broadcast, time::Instant};
 
 use super::{
     Eviction, GroupRunsToken, NextObject, OpenSubgroupGuard, SubgroupRun, TrackCache, location,
@@ -15,7 +14,10 @@ use super::{
 use crate::modules::{
     data_plane::cache::cached_object::CachedObject,
     domain::object_cursor::ObjectCursor,
-    test_support::relay_harness::fixtures::cached_object::{stream_key, stream_object},
+    test_support::{
+        relay_harness::fixtures::cached_object::{stream_key, stream_object},
+        trace_replay::replay_every_trace,
+    },
 };
 
 const GROUP_ID: u64 = 0;
@@ -362,19 +364,6 @@ async fn replay(trace: &Trace, replayed: &mut BTreeMap<String, usize>) {
 #[test]
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
 fn the_code_follows_every_trace_of_the_model() {
-    // Arrange
-    let traces = traces();
-    let mut replayed = BTreeMap::new();
-
     // Act / Assert
-    for trace in &traces {
-        let runtime = Builder::new_current_thread()
-            .enable_time()
-            .start_paused(true)
-            .build()
-            .unwrap();
-        runtime.block_on(replay(trace, &mut replayed));
-    }
-    // Not `eprintln!`, which a passing test keeps to itself.
-    writeln!(std::io::stderr(), "replayed steps: {replayed:?}").unwrap();
+    replay_every_trace(b"cache eviction model", replay);
 }
