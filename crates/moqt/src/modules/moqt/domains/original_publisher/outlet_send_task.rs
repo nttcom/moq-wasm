@@ -34,6 +34,9 @@ enum OutletCommand {
         reply: oneshot::Sender<Result<bool>>,
     },
     LeaveGroup,
+    EndGroup {
+        done: oneshot::Sender<Result<()>>,
+    },
     End {
         done: oneshot::Sender<Result<()>>,
     },
@@ -82,6 +85,12 @@ impl OutletSendTask {
         self.queue(OutletCommand::LeaveGroup);
     }
 
+    pub(super) fn end_group(&self) -> impl Future<Output = Result<()>> + use<> {
+        let (done, ended) = oneshot::channel();
+        self.queue(OutletCommand::EndGroup { done });
+        async move { ended.await.unwrap_or(Ok(())) }
+    }
+
     pub(super) fn cancel(&self) {
         self.cancellation.cancel();
     }
@@ -122,6 +131,9 @@ async fn serve(
                 let _ = reply.send(result);
             }
             OutletCommand::LeaveGroup => writer.abandon_group(),
+            OutletCommand::EndGroup { done } => {
+                let _ = done.send(writer.end_group().await);
+            }
             OutletCommand::End { done } => {
                 let _ = done.send(end(writer, &publisher, &subscription).await);
                 return;

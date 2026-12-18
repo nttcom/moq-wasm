@@ -714,6 +714,39 @@ impl OriginalPublisher {
         write_outcome(&key, placement, join_all(sends).await)
     }
 
+    /// Ends the track's open group with an End of Group status object on
+    /// every forwarding subscription. The next object written for the track
+    /// must start a new group (`GroupBoundary::Next` or `At`). Datagram tracks
+    /// have no group stream and are left unchanged; an outlet that fails is
+    /// logged and does not fail the others.
+    pub async fn end_group(
+        &self,
+        namespace: &TrackNamespace,
+        track_name: &TrackName,
+    ) -> Result<()> {
+        let key = track_key(namespace, track_name);
+        let sends = {
+            let mut state = self.state.lock().await;
+            let track = state.track_mut(&key)?;
+            if track.delivery.datagrams() {
+                return Ok(());
+            }
+            track
+                .outlets
+                .iter()
+                .filter_map(Outlet::serving)
+                .filter(|serving| serving.forward)
+                .map(|serving| serving.send_task.end_group())
+                .collect::<Vec<_>>()
+        };
+        for result in join_all(sends).await {
+            if let Err(error) = result {
+                tracing::debug!(%error, track = %track_name, "ending a group on a subscription failed");
+            }
+        }
+        Ok(())
+    }
+
     /// Answers a SUBSCRIBE to a track registered with `ensure_track`, the
     /// UNSUBSCRIBE of a subscription it serves, FETCH, FETCH_CANCEL and
     /// TRACK_STATUS, logging a failed answer. Returns every other event for the
@@ -2209,6 +2242,52 @@ mod tests {
             "{end_of_group:?}"
         );
         assert!(matches!(fin, Ok(None)), "{fin:?}");
+    }
+
+    #[tokio::test]
+    async fn end_group_finishes_the_open_group_and_the_next_object_starts_a_new_one() {
+        for version in DRAFTS {
+            // Arrange: the subscriber reads the first object of an open group
+            let peers = origin_with_track("origin-end-group", RETENTION, version).await;
+            let (_, mut streams, mut subgroup) = open_group_stream(&peers).await;
+            assert!(matches!(
+                within(subgroup.receive()).await,
+                Ok(Some(Subgroup::Object(_)))
+            ));
+
+            // Act: the group ends before any other object is written
+            peers.origin.end_group(&NAMESPACE, &TRACK).await.unwrap();
+            let end_of_group = within(subgroup.receive()).await;
+            let fin = within(subgroup.receive()).await;
+            peers
+                .origin
+                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"b"))
+                .await
+                .unwrap();
+            let mut next = within(next_subgroup(&mut streams)).await;
+            assert!(matches!(
+                within(next.receive()).await,
+                Ok(Some(Subgroup::Header(_)))
+            ));
+            let next_object = within(next.receive()).await;
+
+            // Assert: the open group ends with End of Group and a FIN, and the next object opens a new group
+            assert!(
+                matches!(&end_of_group, Ok(Some(Subgroup::Object(object))) if object.status == ObjectStatus::EndOfGroup),
+                "{end_of_group:?}"
+            );
+            assert!(matches!(fin, Ok(None)), "{fin:?}");
+            assert!(
+                matches!(
+                    next_object,
+                    Ok(Some(Subgroup::Object(ref object)))
+                        if object.location
+                            == location(FIRST_GROUP_ID + 1, 0)
+                            && object.payload == Bytes::from_static(b"b")
+                ),
+                "{next_object:?}"
+            );
+        }
     }
 
     #[tokio::test]
