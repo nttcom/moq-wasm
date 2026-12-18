@@ -4,6 +4,8 @@ import { type LocalBroadcast, createBroadcast } from 'moq-wasm/media'
 let session: MoqSession | undefined
 let eventSession: MoqSession | undefined
 let broadcast: LocalBroadcast | undefined
+let chatSession: MoqSession | undefined
+let chatBroadcast: LocalBroadcast | undefined
 
 // Publishes a fixed transcript without an ASR dependency.
 export async function publishTranscript(relay: string, namespace: string[]): Promise<void> {
@@ -27,7 +29,18 @@ export async function publishEventTimelines(relay: string, namespace: string[]):
   await broadcast.eventTimeline('reaction').push({ emoji: '👍' })
 }
 
+/// Publishes a broadcast with a chat timeline and no media, as a participant who only listens and chats.
+export async function publishChatOnly(relay: string, namespace: string[]): Promise<void> {
+  chatSession = await MoqSession.connect(relay)
+  chatBroadcast = await createBroadcast(chatSession, namespace, { offerChat: true })
+}
+
+export async function sendChat(text: string): Promise<void> {
+  await chatBroadcast!.eventTimeline('chat').send(text)
+}
+
 window.addEventListener('pagehide', () => {
   session?.close()
   eventSession?.close()
+  chatSession?.close()
 })

@@ -22,8 +22,12 @@ export type PlaybackGroupState = {
   positionMicros: number | undefined
   paused: boolean
   /// Set once every player is VOD and the position has passed the end of
-  /// every range; ending pauses the group.
+  /// every range and the last added event; ending pauses the group.
   ended: boolean
+  /// From the earliest start to the latest end of the players' ranges and the
+  /// added events (a live player's range ends at its live edge); undefined
+  /// until one is known.
+  range: { startMicros: number; endMicros: number } | undefined
 }
 
 type Entry = { member: GroupMember; placement: 'live' | 'aligned' | 'held' | undefined }
@@ -46,6 +50,7 @@ type Entry = { member: GroupMember; placement: 'live' | 'aligned' | 'held' | und
 export class PlaybackGroup {
   private readonly clock = new ReviewClock()
   private readonly members = new Map<LivePlayer, Entry>()
+  private events: NonNullable<PlaybackGroupState['range']> | undefined
   private reviewing = false
   private paused = false
   private ended = false
@@ -54,11 +59,19 @@ export class PlaybackGroup {
   constructor(private readonly callbacks?: PlaybackGroupCallbacks) {}
 
   get state(): PlaybackGroupState {
+    const ranges = this.ranges()
     return {
       mode: this.reviewing ? 'review' : 'live',
       positionMicros: this.reviewing ? this.clock.positionMicros() : undefined,
       paused: this.paused,
-      ended: this.ended
+      ended: this.ended,
+      range:
+        ranges.length > 0
+          ? {
+              startMicros: Math.min(...ranges.map(({ startMicros }) => startMicros)),
+              endMicros: Math.max(...ranges.map(({ endMicros }) => endMicros))
+            }
+          : undefined
     }
   }
 
@@ -86,6 +99,34 @@ export class PlaybackGroup {
       return
     }
     this.place(entry)
+    this.watch()
+    this.changed()
+  }
+
+  /// Widens the group's range to the times of recorded events, such as those
+  /// of a participant who only chatted and has no player: a seek before every
+  /// player's range plays from the earliest event, and the group ends only
+  /// past the last. Like a VOD player joining, events added to a group with
+  /// no live player start it at the earliest start, and a group that ended
+  /// before the new last event is no longer ended.
+  addEvents(events: readonly RecordedEvent[]): void {
+    if (events.length === 0) {
+      return
+    }
+    let { startMicros, endMicros } = this.events ?? { startMicros: Infinity, endMicros: -Infinity }
+    for (const { atMicros } of events) {
+      startMicros = Math.min(startMicros, atMicros)
+      endMicros = Math.max(endMicros, atMicros)
+    }
+    this.events = { startMicros, endMicros }
+    if (!this.reviewing && !this.hasLivePlayer()) {
+      this.seek(0)
+      return
+    }
+    const positionMicros = this.clock.positionMicros()
+    if (this.ended && positionMicros !== undefined && positionMicros < endMicros) {
+      this.ended = false
+    }
     this.watch()
     this.changed()
   }
@@ -152,9 +193,13 @@ export class PlaybackGroup {
     }
   }
 
-  /// Does nothing while a player is VOD, which has no live edge.
+  /// Does nothing while a player is VOD, or once events were added to a group
+  /// with no live player: neither has a live edge.
   goLive(): void {
-    if ([...this.members.values()].some(({ member }) => member.range()?.live === false)) {
+    if (
+      (this.events && !this.hasLivePlayer()) ||
+      [...this.members.values()].some(({ member }) => member.range()?.live === false)
+    ) {
       return
     }
     this.reviewing = false
@@ -220,7 +265,7 @@ export class PlaybackGroup {
   }
 
   private watch(): void {
-    if (this.timer !== undefined || !this.reviewing || this.members.size === 0) {
+    if (this.timer !== undefined || !this.reviewing || (this.members.size === 0 && !this.events)) {
       return
     }
     this.timer = setTimeout(() => {
@@ -238,17 +283,24 @@ export class PlaybackGroup {
 
   private endIfPastEveryRange(): void {
     const positionMicros = this.clock.positionMicros()
-    if (this.ended || this.paused || positionMicros === undefined || this.members.size === 0) {
+    if (this.ended || this.paused || positionMicros === undefined) {
       return
     }
-    const past = [...this.members.values()].every(({ member }) => {
-      const range = member.range()
-      return range !== undefined && !range.live && positionMicros >= range.endMicros
-    })
+    const ranges = [...this.members.values()].map(({ member }) => member.range())
+    if (this.events) {
+      ranges.push({ ...this.events, live: false })
+    }
+    const past =
+      ranges.length > 0 &&
+      ranges.every((range) => range !== undefined && !range.live && positionMicros >= range.endMicros)
     if (past) {
       this.ended = true
       this.setPaused(true)
     }
+  }
+
+  private hasLivePlayer(): boolean {
+    return [...this.members.values()].some(({ member }) => member.range()?.live === true)
   }
 
   private pageAudioContext(): AudioContext | undefined {
@@ -256,7 +308,8 @@ export class PlaybackGroup {
   }
 
   private ranges(): PlayableRange[] {
-    return [...this.members.values()].flatMap(({ member }) => member.range() ?? [])
+    const ranges = [...this.members.values()].flatMap(({ member }) => member.range() ?? [])
+    return this.events ? [...ranges, { ...this.events, live: false }] : ranges
   }
 
   private newestLivePositionMicros(): number | undefined {

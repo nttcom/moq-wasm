@@ -1,5 +1,13 @@
 import { MoqSession } from 'moq-wasm'
-import { BroadcastCatalog, LivePlayer, PlaybackGroup, type RecordedEvent, readRecordedEvents } from 'moq-wasm/media'
+import {
+  BroadcastCatalog,
+  LivePlayer,
+  PlaybackGroup,
+  type RecordedEvent,
+  extractCatalogTracks,
+  parseCatalog,
+  readRecordedEvents
+} from 'moq-wasm/media'
 import { type Recording, openRecording } from 'moq-wasm/recording'
 import 'moq-wasm/media/player.css'
 import { bearerToken } from '../../utils/access'
@@ -16,7 +24,6 @@ import { t } from '../../utils/i18n'
 /// participant's camera or screen share for one of the times they joined.
 type Source = {
   player: LivePlayer
-  catalog: BroadcastCatalog
   container: HTMLElement
 }
 
@@ -37,7 +44,11 @@ type OpenedRecording = {
   group: PlaybackGroup
   tiles: Map<string, Tile>
   /// Keyed by namespace: a renewed answer announces the namespaces again.
+  catalogs: Map<string, BroadcastCatalog>
+  /// Keyed by namespace, for the namespaces with media.
   sources: Map<string, Source>
+  /// Every participant, with or without media.
+  participants: Set<string>
   events: RecordedEvent[]
   /// Set by the first play or seek; until then the position waits at the
   /// start, so that every source has its range by the time it plays.
@@ -180,35 +191,48 @@ function tileFor(current: OpenedRecording, participant: string, content: string)
 
 async function addSource(current: OpenedRecording, namespace: string[]): Promise<void> {
   const key = namespace.join('/')
-  if (current.sources.has(key)) {
+  if (current.catalogs.has(key)) {
     return
   }
   const rest = namespace.slice(current.recording.prefix.length)
   const participant = rest.slice(0, -2).join('/')
-  const tile = tileFor(current, participant, rest.at(-2) ?? '')
-  const container = document.createElement('div')
-  container.className = 'source absolute inset-0'
-  container.hidden = true
-  container.dataset.namespace = key
-  tile.caption.before(container)
   const log = (level: 'info' | 'warn' | 'error', message: string) => {
     if (level === 'error' || level === 'warn') {
       console[level](`[${key}] ${message}`)
     }
   }
   const catalog = new BroadcastCatalog(current.session, namespace, { onLog: log })
-  const player = new LivePlayer({
-    container,
-    callbacks: {
-      onStateChange: requestRender,
-      onLog: log
-    }
+  current.catalogs.set(key, catalog)
+  current.participants.add(participant)
+  const media = await listsMedia(catalog).catch((error: unknown) => {
+    // Forget it so a re-announcement retries.
+    current.catalogs.delete(key)
+    void catalog.close()
+    throw error
   })
-  const source: Source = { player, catalog, container }
-  current.sources.set(key, source)
-  tile.sources.push(source)
-  current.group.add(player)
-  await player.start(current.session, namespace, catalog)
+  if (media) {
+    if (opened !== current) {
+      return
+    }
+    const tile = tileFor(current, participant, rest.at(-2) ?? '')
+    const container = document.createElement('div')
+    container.className = 'source absolute inset-0'
+    container.hidden = true
+    container.dataset.namespace = key
+    tile.caption.before(container)
+    const player = new LivePlayer({
+      container,
+      callbacks: {
+        onStateChange: requestRender,
+        onLog: log
+      }
+    })
+    const source: Source = { player, container }
+    current.sources.set(key, source)
+    tile.sources.push(source)
+    current.group.add(player)
+    await player.start(current.session, namespace, catalog)
+  }
   const events = await readRecordedEvents(catalog, participant).catch((error: unknown) => {
     failureOf(current)(error)
     return []
@@ -217,18 +241,22 @@ async function addSource(current: OpenedRecording, namespace: string[]): Promise
     return
   }
   current.events = [...current.events, ...events]
+  current.group.addEvents(events)
 }
 
-/// From the earliest start to the latest end of the sources' ranges; undefined
-/// until one source has its range.
-function recordingSpan(current: OpenedRecording): { startMicros: number; endMicros: number } | undefined {
-  const axes = [...current.sources.values()].map(({ player }) => player.state.seek).filter((axis) => axis.seekable)
-  if (axes.length === 0) {
-    return undefined
-  }
-  return {
-    startMicros: Math.min(...axes.map((axis) => axis.replayableStartSeconds)) * 1_000_000,
-    endMicros: Math.max(...axes.map((axis) => axis.liveEdgeSeconds)) * 1_000_000
+async function listsMedia(catalog: BroadcastCatalog): Promise<boolean> {
+  const { promise, resolve, reject } = Promise.withResolvers<string>()
+  const unlisten = catalog.listen({
+    onCatalog: resolve,
+    onPublisherAbsent: () => reject(new Error(`${catalog.namespace.join('/')} has no catalog`)),
+    onClosed: () => reject(new Error(`${catalog.namespace.join('/')} catalog closed`))
+  })
+  try {
+    const [, text] = await Promise.all([catalog.start(), promise])
+    const document = parseCatalog(text)
+    return extractCatalogTracks(document, 'video').length + extractCatalogTracks(document, 'audio').length > 0
+  } finally {
+    unlisten()
   }
 }
 
@@ -248,7 +276,7 @@ function render(): void {
   if (!current) {
     return
   }
-  const span = recordingSpan(current)
+  const span = current.group.state.range
   const { paused, ended, positionMicros } = current.group.state
   const at = positionMicros ?? span?.startMicros
   play.disabled = seek.disabled = !span
@@ -358,7 +386,7 @@ function renderTiles(
 }
 
 function renderParticipants(current: OpenedRecording): void {
-  const participants = [...new Set([...current.tiles.values()].map(({ participant }) => participant))]
+  const participants = [...current.participants]
   const chips = element('member-chips')
   if (chips.dataset.participants === participants.join('\n')) {
     return
@@ -421,7 +449,7 @@ async function closeRecording(): Promise<void> {
   current.group.pause()
   current.recording.close()
   await Promise.allSettled([...current.sources.values()].map(({ player }) => player.stop()))
-  await Promise.allSettled([...current.sources.values()].map(({ catalog }) => catalog.close()))
+  await Promise.allSettled([...current.catalogs.values()].map((catalog) => catalog.close()))
   current.session.close()
 }
 
@@ -454,7 +482,9 @@ async function open(): Promise<void> {
       recording: replay,
       group,
       tiles: new Map(),
+      catalogs: new Map(),
       sources: new Map(),
+      participants: new Set(),
       events: [],
       started: false
     }
@@ -487,7 +517,7 @@ element<HTMLFormElement>('open').addEventListener('submit', (event) => {
 })
 play.addEventListener('click', () => {
   const current = opened
-  const span = current && recordingSpan(current)
+  const span = current?.group.state.range
   if (!current || !span) {
     return
   }
@@ -508,7 +538,7 @@ seek.addEventListener('input', () => {
 seek.addEventListener('change', () => {
   seeking = false
   const current = opened
-  const span = current && recordingSpan(current)
+  const span = current?.group.state.range
   if (!current || !span) {
     return
   }
