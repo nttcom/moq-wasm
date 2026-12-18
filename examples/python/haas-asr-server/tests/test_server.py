@@ -87,3 +87,16 @@ async def test_transcriptions_refuse_audio_the_model_cannot_take(served, audio):
     # Assert
     assert response.status == 400
     assert transcriber.audios == []
+
+
+async def test_transcriptions_take_an_utterance_longer_than_a_mebibyte(served):
+    # Arrange: 45 s of 16-bit samples, over aiohttp's default 1 MiB body limit
+    client, transcriber = served
+    samples = [0] * (45 * SAMPLE_RATE)
+
+    # Act
+    response = await client.post("/v1/audio/transcriptions", data=form(wav(samples)))
+
+    # Assert
+    assert response.status == 200
+    assert len(transcriber.audios[0]) == len(samples)
