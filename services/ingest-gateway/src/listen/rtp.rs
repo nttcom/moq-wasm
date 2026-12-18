@@ -865,6 +865,57 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_relay_session_that_ends_cleanly_resets_the_retry_delay() {
+        // Arrange: the relay refuses the first session, serves the second, and
+        // refuses the third, which a new SSRC opens as the second ends
+        let (logs, _capture) = CapturedLogs::start();
+        let first_delay = Duration::from_millis(300);
+        let mut relay = RefusingRelay::spawn(
+            "rtp-delay-reset",
+            Refuse::EveryOtherClientSetup(TerminationErrorCode::InternalError),
+        );
+        let sender = serve_through(
+            &relay,
+            RetryDelays {
+                refusal: REFUSAL_HOLD,
+                failure_min: first_delay,
+                failure_max: Duration::from_secs(60),
+            },
+        );
+        let (packets, _) = muxed_fixture();
+        let mut datagrams = video_datagrams(&packets);
+        let failed = "RTP relay session failed to open";
+        turned_away_once(
+            &sender,
+            datagrams.next().unwrap(),
+            &mut relay,
+            &logs,
+            failed,
+        )
+        .await;
+        tokio::time::sleep(first_delay * 4 / 3).await;
+        let served = datagrams.next().unwrap();
+        let mut restarted = datagrams.next().unwrap();
+        let mut data = restarted.datagram.to_vec();
+        let ssrc = rtp_ssrc(&data).wrapping_add(1);
+        data[8..12].copy_from_slice(&ssrc.to_be_bytes());
+        restarted.datagram = Bytes::from(data);
+
+        // Act
+        sender.send(served).await.unwrap();
+        turned_away_once(&sender, restarted, &mut relay, &logs, failed).await;
+
+        // Assert
+        let output = logs.text();
+        let retry_delays: Vec<&str> = output
+            .split("retry_delay_ms=")
+            .skip(1)
+            .filter_map(|rest| rest.split_whitespace().next())
+            .collect();
+        assert_eq!(retry_delays, ["300", "300"], "{output}");
+    }
+
     #[test]
     fn chooses_the_rtcp_port_from_sdp() {
         // Arrange
