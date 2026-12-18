@@ -133,22 +133,23 @@ async function join(): Promise<void> {
           onSourceAdd: (view) => {
             botPlayer.append(view.element)
             botView = view
+            acoustic.setBotView(view)
             rewindControls.attach(view)
           },
           onSourceRemove: (view) => {
             if (botView === view) {
               botView = undefined
+              acoustic.setBotView(undefined)
               rewindControls.detach()
             }
-          },
-          onAudioLevel: (_view, level) => acoustic.observeBotLevel(level)
+          }
         })
         transcript = transcript.then((previous) => resubscribeTranscript(joined, previous))
       },
       onRemove: () => {
         setBotStatus(false)
         resetResponseLatency()
-        acoustic.resetBotLevel()
+        acoustic.setBotView(undefined)
         retractOpenInterims()
         botView = undefined
         rewindControls.detach()
@@ -319,7 +320,6 @@ function showTurn(turn: TranscriptTurn): void {
 function handleRewindUpdate(snapshot: RewindSnapshot | undefined): void {
   replayWindowState = snapshot?.window
   refreshTranscriptActions(replayWindowState)
-  acoustic.setBotReviewing(snapshot?.mode === 'review')
 }
 
 function refreshTranscriptActions(window: ReplayWindow | undefined): void {

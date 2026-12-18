@@ -1,4 +1,4 @@
-import type { AudioLevel } from 'moq-wasm/media'
+import type { SourceView } from 'moq-wasm/media'
 import {
   FLOOR_DB,
   SPEAKING_DB,
@@ -12,7 +12,6 @@ import {
 } from './acousticLevels'
 import { t } from '../../utils/i18n'
 
-const LOC_LEVEL_FRESH_MS = 500
 const PEAK_HOLD_MS = 700
 const PEAK_FALL_DB_PER_SECOND = 24
 const SPECTRUM_BARS = 48
@@ -51,12 +50,10 @@ function idleChannel(): Channel {
   return { rms: FLOOR_DB, peakHold: FLOOR_DB, peakHoldUntil: 0, speaking: false, silent: true }
 }
 
-type LocLevel = { db: number; voiceActivity: boolean; silent: boolean; at: number }
-
 /// Measures the microphone input and shows the bot's playback level on the page in one animation
-/// loop. The bot level comes from the LOC Audio Level of the bot's audio objects
-/// (draft-ietf-moq-loc-04 §2.3.3.2), which the publisher measures; the page does not tap the
-/// audio output.
+/// loop. The bot level follows the audio object at the player's current position, live or in
+/// review, through `SourceView.playingAudioLevel()` (the publisher's LOC Audio Level,
+/// draft-ietf-moq-loc-04 §2.3.3.2); the page does not tap the audio output.
 export class AcousticMonitor {
   private context: AudioContext | undefined
   private micSource: MediaStreamAudioSourceNode | undefined
@@ -66,8 +63,7 @@ export class AcousticMonitor {
   private frequencyData: Float32Array<ArrayBuffer> | undefined
   private micMuted = false
   private accent = '#2dd4bf'
-  private botLoc: LocLevel | undefined
-  private botReviewing = false
+  private botView: SourceView | undefined
   private mic = idleChannel()
   private bot = idleChannel()
   private micTarget = SILENT
@@ -128,42 +124,8 @@ export class AcousticMonitor {
     }
   }
 
-  observeBotLevel(level: AudioLevel): void {
-    if (this.botReviewing) {
-      return
-    }
-    this.botLoc = {
-      db: locLevelToDbfs(level.level),
-      voiceActivity: level.voiceActivity,
-      silent: level.level >= 127,
-      at: performance.now()
-    }
-  }
-
-  /// Shows the bot meter as idle while the page reviews past audio, which carries no live level.
-  setBotReviewing(reviewing: boolean): void {
-    if (this.botReviewing === reviewing) {
-      return
-    }
-    this.botReviewing = reviewing
-    if (!reviewing) {
-      return
-    }
-    this.resetBotLevel()
-    this.renderIdle(
-      this.elements.botMeter,
-      this.elements.botFill,
-      this.elements.botPeak,
-      this.elements.botRms,
-      this.elements.botPeakValue
-    )
-    this.setStatus(this.elements.botSpeaking, 'idle', t('巻き戻し中は計測なし', 'Not measured while reviewing'))
-  }
-
-  resetBotLevel(): void {
-    this.botLoc = undefined
-    this.bot = idleChannel()
-    this.botTarget = SILENT
+  setBotView(view: SourceView | undefined): void {
+    this.botView = view
   }
 
   stop(): void {
@@ -172,8 +134,7 @@ export class AcousticMonitor {
     this.disconnectMicrophone()
     this.context = undefined
     this.micMuted = false
-    this.botLoc = undefined
-    this.botReviewing = false
+    this.botView = undefined
     this.mic = idleChannel()
     this.bot = idleChannel()
     this.micTarget = SILENT
@@ -225,20 +186,18 @@ export class AcousticMonitor {
     this.setSpeaking(this.elements.micSpeaking, this.mic.speaking)
     this.drawSpectrum(dt)
 
-    if (!this.botReviewing) {
-      this.readBot(now)
-      this.bot = this.smooth(this.bot, this.botTarget, now, dt)
-      this.renderChannel(
-        this.elements.botMeter,
-        this.elements.botFill,
-        this.elements.botPeak,
-        this.elements.botRms,
-        this.elements.botPeakValue,
-        this.bot,
-        this.bot.speaking
-      )
-      this.setSpeaking(this.elements.botSpeaking, this.bot.speaking)
-    }
+    this.readBot()
+    this.bot = this.smooth(this.bot, this.botTarget, now, dt)
+    this.renderChannel(
+      this.elements.botMeter,
+      this.elements.botFill,
+      this.elements.botPeak,
+      this.elements.botRms,
+      this.elements.botPeakValue,
+      this.bot,
+      this.bot.speaking
+    )
+    this.setSpeaking(this.elements.botSpeaking, this.bot.speaking)
 
     this.frame = requestAnimationFrame(this.tick)
   }
@@ -255,18 +214,19 @@ export class AcousticMonitor {
     this.micTarget = { rms, peak, speaking: rms > SPEAKING_DB, silent }
   }
 
-  private readBot(now: number): void {
-    const loc = this.botLoc
-    if (loc && now - loc.at <= LOC_LEVEL_FRESH_MS) {
-      this.botTarget = {
-        rms: loc.db,
-        peak: loc.db,
-        speaking: loc.voiceActivity || loc.db > SPEAKING_DB,
-        silent: loc.silent
-      }
+  private readBot(): void {
+    const level = this.botView?.playingAudioLevel()
+    if (!level) {
+      this.botTarget = SILENT
       return
     }
-    this.botTarget = SILENT
+    const db = locLevelToDbfs(level.level)
+    this.botTarget = {
+      rms: db,
+      peak: db,
+      speaking: level.voiceActivity || db > SPEAKING_DB,
+      silent: level.level >= 127
+    }
   }
 
   private smooth(channel: Channel, target: Target, now: number, dt: number): Channel {
