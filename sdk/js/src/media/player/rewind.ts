@@ -21,6 +21,7 @@ export class GroupTimeline {
   private marks: GroupMark[] = []
   private listed: GroupMark[] = []
   private readonly forgotten = new Set<bigint>()
+  private readonly ended = new Set<bigint>()
   private joinGroupId: bigint | undefined
   private liveEdgeFloorMicros: number | undefined
   private readonly arrivalLag = new ArrivalLag()
@@ -54,6 +55,11 @@ export class GroupTimeline {
     this.marks.push({ groupId, captureMicros })
   }
 
+  /// Marks the group the publisher ended with an End of Group status object.
+  endGroup(groupId: bigint): void {
+    this.ended.add(groupId)
+  }
+
   replaceListed(marks: GroupMark[]): void {
     this.listed = marks
   }
@@ -62,6 +68,7 @@ export class GroupTimeline {
     this.marks = []
     this.listed = []
     this.forgotten.clear()
+    this.ended.clear()
     this.joinGroupId = undefined
     this.liveEdgeFloorMicros = undefined
     this.arrivalLag.reset()
@@ -93,19 +100,24 @@ export class GroupTimeline {
   }
 
   /// The capture time at or past which a live seek goes live: the start of the
-  /// newest group, which may still be open and cannot be fetched, or the live
-  /// edge when no group is retained.
+  /// newest open group, which cannot be fetched, or the live edge when no group
+  /// is retained or the newest group ended and is reviewable.
   get liveSeekBoundaryMicros(): number | undefined {
-    const { latest, liveEdgeMicros } = this.snapshot()
-    return latest?.captureMicros ?? liveEdgeMicros
+    const { marks, liveEdgeMicros } = this.current()
+    const latest = marks.at(-1)
+    if (latest && !this.ended.has(latest.groupId)) {
+      return latest.captureMicros
+    }
+    return liveEdgeMicros
   }
 
   snapshot(): GroupTimelineState {
     const { marks, liveEdgeMicros } = this.current()
+    const latest = marks.at(-1)
     return {
       oldest: marks[0],
-      latest: marks.at(-1),
-      newestClosed: marks.at(this.live ? -2 : -1),
+      latest,
+      newestClosed: this.live && latest && !this.ended.has(latest.groupId) ? marks.at(-2) : latest,
       liveEdgeMicros
     }
   }
@@ -116,7 +128,8 @@ export class GroupTimeline {
 
   resolveSeekTarget(captureMicros: number): GroupMark | undefined {
     const marks = this.cached()
-    const closed = this.live ? marks.slice(0, -1) : marks
+    const latest = marks.at(-1)
+    const closed = this.live && latest && !this.ended.has(latest.groupId) ? marks.slice(0, -1) : marks
     if (closed.length === 0) {
       return undefined
     }
@@ -184,6 +197,12 @@ export class GroupTimeline {
   private evictBefore(horizonMicros: number): void {
     this.marks = this.marks.filter((mark) => mark.captureMicros >= horizonMicros)
     this.listed = this.listed.filter((mark) => mark.captureMicros >= horizonMicros)
+    const retained = new Set([...this.marks, ...this.listed].map(({ groupId }) => groupId))
+    for (const groupId of this.ended) {
+      if (!retained.has(groupId)) {
+        this.ended.delete(groupId)
+      }
+    }
   }
 
   private cachedMarks(): GroupMark[] {

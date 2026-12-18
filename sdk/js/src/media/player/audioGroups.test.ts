@@ -208,6 +208,22 @@ test('a far-future audio timestamp is not a group start and does not forget reta
   expect(audio.sharesVideoIds((groupId) => videoStarts.get(groupId))).toBe(true)
 })
 
+test('an audio group the publisher ended with End of Group is closed and covers a window while it is the newest', () => {
+  // Arrange
+  const audio = everyTwoSeconds()
+  expect([audio.closedUntil(seconds(17)), audio.covering(seconds(16.5), seconds(20))]).toEqual([
+    false,
+    { start: 7n, end: 7n }
+  ])
+
+  // Act
+  audio.endGroup(8n)
+
+  // Assert
+  expect(audio.closedUntil(seconds(17))).toBe(true)
+  expect(audio.covering(seconds(16.5), seconds(20))).toEqual({ start: 8n, end: 8n })
+})
+
 test('a group TRACK_STATUS reports as the largest starts where the live audio has reached', () => {
   // Arrange
   const audio = new AudioGroups()

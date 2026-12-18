@@ -134,6 +134,23 @@ test('a timeline object replaces the groups the previous one listed', () => {
   expect(seek.groups.resolveSeekTarget(newStartMs * MICROS_PER_MILLI)?.groupId).toBe(110n)
 })
 
+test('a group the publisher ended with End of Group is a closed seek target while it is the newest', () => {
+  // Arrange: the newest listed group 102 is still open
+  const seek = followingVideoTimeline()
+  seek.replaceMediaTimeline(timelineObject(100, 102), 'video')
+  const inNewest = (FIRST_ENCODED_AT_MS + 2 * GROUP_MS + 500) * MICROS_PER_MILLI
+
+  // Act: the publisher ends group 102
+  const before = seek.groups.resolveSeekTarget(inNewest)
+  seek.groups.endGroup(102n)
+
+  // Assert: it becomes closed and reviewable, and the live seek boundary moves to the live edge
+  expect(before?.groupId).toBe(101n)
+  expect(seek.groups.newestClosed?.groupId).toBe(102n)
+  expect(seek.groups.resolveSeekTarget(inNewest)?.groupId).toBe(102n)
+  expect(seek.groups.liveSeekBoundaryMicros).toBe(seek.groups.liveEdgeMicros)
+})
+
 test('the audio of the source the timeline follows shares the video ids even when its groups start later', () => {
   // Arrange: the first audio of group 101 starts 800 ms after its video keyframe
   const seek = followingVideoTimeline()
