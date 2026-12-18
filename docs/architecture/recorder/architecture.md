@@ -6,7 +6,7 @@ Living document. Update alongside any change to track selection, muxing flow, ar
 ## Scope
 `services/recorder` subscribes to MSF broadcasts through a MoQT relay (following `crates/broadcast`'s layout; see [`crates/broadcast/README.md`](../../../crates/broadcast/README.md)) and persists them as:
 - **Fragmented MP4** (default): combined audio+video file, or `--layout per-track` (one file per track); `--upload` uploads closed files to an object store.
-- **Experimental MoQ archive** (`--archive` or room API `format: "moq"`): stores raw catalogs, selected LOC media, and meeting/robot event timelines without muxing, and replays finished archives as MSF VOD via `POST /recordings/{id}/publish`.
+- **Experimental MoQ archive** (`--archive` or room API `format: "moq"`): stores raw catalogs, selected LOC media, and meeting/robot event timelines without muxing, and replays finished archives as MSF VOD via `POST /apps/{app}/recordings/{id}/publish`.
 
 This crate is independent of the relay's disk cache (`RELAY_DISK_CACHE_DIR`); when disk cache is enabled, `--from-cache` reaches back as far as the relay retains.
 
@@ -73,14 +73,16 @@ flowchart LR
 ```
 
 ### Single-Writer Store Layout (`store::RecordingStore`)
-Each object has one writer, requiring no database or CAS (identical on `file://` and `gs://`; `bot-dispatcher` enforces 1 recording per room). Namespace prefixes are percent-encoded into one path segment so `anon/a` and `anon/a/b` never nest:
+Each object has one writer, requiring no database or CAS (identical on `file://` and `gs://`; `bot-dispatcher` enforces 1 recording per room). A recording is addressed by `RecordingKey` (app, id), where the app is the first element of its room, and everything of an app lives under `<app>/`. `RecordingKey` refuses an empty app or id, and `object_store` percent-encodes `.`, `..`, `/` and `%` in a path segment, so no key leaves its app. Namespace prefixes are percent-encoded into one path segment so `anon/a` and `anon/a/b` never nest:
 
 | Object | Writer | Holds |
 | --- | --- | --- |
-| `state/<id>.json` | Recording job | `RoomRecord` (id, prefix, layout, format `mp4`/`moq`, composite flag, state, members, `updated_at_ms`) |
-| `state/<id>.composite.json` | Composite job (or recording job on launch failure) | Composite status |
-| `rooms/<prefix>/<id>` | Recording job | Empty marker for per-room listing |
-| `<app>/<id>/<namespace>/...`, `<app>/<id>/manifest.json` | Recording job | Uploaded files and manifest (`files`, `screen_share_files`, `capture_origin_us`) |
+| `<app>/state/<id>.json` | Recording job | `RoomRecord` (id, prefix, layout, format `mp4`/`moq`, composite flag, state, members, `updated_at_ms`) |
+| `<app>/state/<id>.composite.json` | Composite job (or recording job on launch failure) | Composite status |
+| `<app>/rooms/<prefix>/<id>` | Recording job | Empty marker for per-room listing |
+| `<app>/recordings/<id>/<namespace>/...`, `<app>/recordings/<id>/manifest.json` | Recording job | Uploaded files and manifest (`files`, `screen_share_files`, `capture_origin_us`) |
+
+`GET /apps/{app}/recordings` lists the children of `<app>/recordings/`, which is why the files sit one level below `<app>/`, apart from `state/` and `rooms/`.
 
 ### Room Recording Behavior (`room_recording::record`)
 - Ignores `<room>/recordings/<id>/` (replays) and `<room>/bots/` (except MoQ archives also record `<room>/bots/transcriber` and `<room>/bots/policy` without counting them as room-keepers).
@@ -89,8 +91,8 @@ Each object has one writer, requiring no database or CAS (identical on `file://`
 - Stays `starting` until the relay accepts its `SUBSCRIBE_NAMESPACE` for the room and `PUBLISH_NAMESPACE` for its presence; a stop before then moves it to `stopping`. The heartbeat reports `running` while `starting`.
 
 ### Auth, Listing & Signed URLs
-- Every request authorizes its Bearer token via `auth_token::VtsClient::authorize` against `AUTH_VTS_URL` (a non-relay token whose `subscribe` claim covers the room element-wise; `--insecure-skip-auth` bypasses for local dev). Routes naming a recording (`/recordings/{id}…`) authenticate the token (`VtsClient::authenticate`) before looking up the recording's room, then answer a recording outside the token's scope with the same 404 as a missing one, so no caller can probe for IDs. Replays forward the caller's token (`relay::ServiceToken`, renewed via `--temporary-apps-url` for temp apps). Tokens are never persisted.
-- `GET /apps/{app}/recordings` lists MP4 recordings with uploaded files under `<app>/`. `GET /recordings/{id}/file?name=` returns a 15-minute GCS V4 signed URL (signed lazily via IAM `signBlob`, requiring `iam.serviceAccounts.signBlob` on self).
+- Every request authorizes its Bearer token via `auth_token::VtsClient::authorize` against `AUTH_VTS_URL` (a non-relay token whose `subscribe` claim covers the room element-wise; `--insecure-skip-auth` bypasses for local dev). Routes naming a recording (`/apps/{app}/recordings/{id}…`) authenticate the token (`VtsClient::authenticate`) before looking up the recording's room under `<app>/`, then answer a recording outside the token's scope with the same 404 as a missing one, so no caller can probe for IDs. A URL whose app is not the recording's finds nothing and answers 404 too. An empty app or id answers 400 before authorization. Replays forward the caller's token (`relay::ServiceToken`, renewed via `--temporary-apps-url` for temp apps). Tokens are never persisted.
+- `GET /apps/{app}/recordings` lists MP4 recordings with uploaded files under `<app>/recordings/`. `GET /apps/{app}/recordings/{id}/file?name=` returns a 15-minute GCS V4 signed URL (signed lazily via IAM `signBlob`, requiring `iam.serviceAccounts.signBlob` on self).
 - `POST` checks `Origin` against `--allowed-origin` (blocks preflight-free `text/plain` CSRF). Relay URL and store are server-pinned.
 
 ## MoQ Archives & Replay
@@ -102,7 +104,7 @@ Each object has one writer, requiring no database or CAS (identical on `file://`
 - **Config/track switches**: Swapping a track or changing codec/config after media was stored closes the archive and starts `camera-<n>` / `screenshare-<n>` so each archive holds one track per kind (preserving `altGroup` time alignment §5.2.13).
 - **Integrity**: Identical duplicate objects keep the first payload; conflicting duplicates or any subscription/task/upload error fails the entire MoQ recording (unlike MP4, which skips failed participants). An optional current-group FETCH answered with no cached objects leaves a gap before the live subscription instead of failing it. Room manifest is written last.
 
-### VOD Replay (`POST /recordings/{id}/publish`, `replay::ReplayTask`)
+### VOD Replay (`POST /apps/{app}/recordings/{id}/publish`, `replay::ReplayTask`)
 - **HTTP stream & namespaces**: Accepts finished MoQ archives (`409` on MP4), returns a long-lived NDJSON stream (`{namespace_prefix, renew_after_seconds, started_at_ms}` + 15 s empty keepalive lines), and announces `<room>/recordings/<id>/<member>/<content>/<session-index>` (`camera` / `screen_share`, skipping empty archives and transcriber namespace).
 - **Serving FETCH & SUBSCRIBE**: `StoredRecording` validates chunk checksums before `FETCH_OK` (reads selected chunks twice; max 4 concurrent FETCHes per replay, queueing extras). Accepts `LargestObject` `SUBSCRIBE` (answers last location, delivers nothing; Joining FETCH resolves against it).
 - **Leases (`ReplayLease`)**: Replay stays live while at least one `publish` HTTP stream is open (`--max-replays` caps per instance). A proxy in front of the API may not report a closed client (Cloud Run's front end never does), so each stream ends after 3 min and an abandoned replay frees its slot by then. `renew_after_seconds` (60 s) tells `moq-wasm/recording`'s `openRecording` when to open a replacement stream (overlapping 60 s so the relay shifts FETCHes to the newest publisher).
@@ -118,7 +120,7 @@ Each object has one writer, requiring no database or CAS (identical on `file://`
 
 ## Composite, `bot-dispatcher` & Token Refresh
 
-- **Composite (`"composite": true`)**: After recording ends, launches `recorder composite --id <id>` via `--launcher` (`local` child process, `cloud-run` job, or `kubernetes` Job from the manifest file `--composite-job` names). Downloads manifest files into `--work-dir/<id>/`, computes speaker loudness (`transcode::Loudness`), shifts samples to the room's earliest `capture_origin_us`, composites active speaker / screen share + strip + mixed audio (`transcode::Compositor`), uploads `<app>/<id>/composite.mp4`, and cleans up. States: `waiting` → `composing` → `done` | `skipped` | `failed`.
+- **Composite (`"composite": true`)**: After recording ends, launches `recorder composite --app <app> --id <id>` via `--launcher` (`local` child process, `cloud-run` job, or `kubernetes` Job from the manifest file `--composite-job` names). Downloads manifest files into `--work-dir/<id>/`, computes speaker loudness (`transcode::Loudness`), shifts samples to the room's earliest `capture_origin_us`, composites active speaker / screen share + strip + mixed audio (`transcode::Compositor`), uploads `<app>/recordings/<id>/composite.mp4`, and cleans up. States: `waiting` → `composing` → `done` | `skipped` | `failed`.
 - **`recorder bot` (`bot-dispatcher` integration)**: Runs via `bot_job::run`, authenticates to `bot-dispatcher` with `BOT_DISPATCHER_BOT_KEY` as its bearer (`local` and `kubernetes` launchers) or a Google ID token (`google_cloud::identity_token`) plus `BOT_DISPATCHER_BOT_BINDING_KEY` in the `X-Bot-Binding-Key` header (Cloud Run bot jobs), fetches/renews bot tokens (`POST /bots/{type}/{id}/token`), announces `<room>/bots/<type>`, and heartbeats every 5 s (`StateSyncTask`, attaching `output: {"recording_id": "<id>"}` once initial recording state is written; omitted on pre-recording failure).
 - **Token refresh (`moqt::TokenKeeper`)**: Asks `TokenRenewal` (`File`, `Issuer`, `BotDispatcher`) for the next token 5 min before expiry ([`moqt/architecture.md`](../moqt/architecture.md) "Token refresh"), and sends it as the relay's in-session refresh ([`relay/architecture.md`](../relay/architecture.md) "Token refresh"); later connections present it.
 
