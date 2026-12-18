@@ -172,6 +172,7 @@ test('a scrub released at the frozen right edge goes live even after the live ed
     view.notifyPlayerChange()
     expect(nodes.scrubber.max).toBe('100')
     expect(nodes.scrubber.getAttribute('aria-valuetext')).toBe('ライブ')
+    nodes.scrubber.dispatch('pointerup')
     nodes.scrubber.dispatch('change')
 
     // Assert: the frozen right edge means live, not a seek to the old edge

@@ -38,8 +38,9 @@ export class RewindControls {
   private unlisten: (() => void) | undefined
   private refreshTimer: ReturnType<typeof setInterval> | undefined
   private scrubbing = false
-  /// The value under the pointer during a drag, kept because pointerup can render before `change`.
-  private scrubValue: number | undefined
+  /// The drag's value and its right edge as frozen at the drag's first `input`, kept because
+  /// pointerup re-renders the scrubber before `change` arrives.
+  private scrub: { value: number; max: number } | undefined
 
   constructor(
     private readonly elements: RewindElements,
@@ -47,19 +48,25 @@ export class RewindControls {
   ) {
     elements.scrubber.addEventListener('input', () => {
       this.scrubbing = true
-      this.scrubValue = Number(elements.scrubber.value)
+      this.scrub = {
+        value: Number(elements.scrubber.value),
+        max: this.scrub?.max ?? Number(elements.scrubber.max)
+      }
       this.render()
     })
     elements.scrubber.addEventListener('change', () => {
-      const value = this.scrubValue ?? Number(elements.scrubber.value)
+      const scrub = this.scrub ?? { value: Number(elements.scrubber.value), max: Number(elements.scrubber.max) }
       this.scrubbing = false
-      this.scrubValue = undefined
-      this.applyScrub(value)
+      this.scrub = undefined
+      this.applyScrub(scrub)
+    })
+    elements.scrubber.addEventListener('pointerdown', () => {
+      this.scrub = undefined
     })
     for (const type of ['pointercancel', 'blur']) {
       elements.scrubber.addEventListener(type, () => {
         this.scrubbing = false
-        this.scrubValue = undefined
+        this.scrub = undefined
         this.render()
       })
     }
@@ -78,7 +85,7 @@ export class RewindControls {
       }
       event.preventDefault()
       this.scrubbing = false
-      this.scrubValue = undefined
+      this.scrub = undefined
       this.view?.player.goLive()
       this.render()
     })
@@ -102,7 +109,7 @@ export class RewindControls {
     this.stopTimer()
     this.view = view
     this.scrubbing = false
-    this.scrubValue = undefined
+    this.scrub = undefined
     this.unlisten = view.listen({ onPlayerChange: () => this.render(), onChange: () => this.render() })
     this.elements.container.hidden = false
     this.refreshTimer = setInterval(() => this.render(), WINDOW_REFRESH_MS)
@@ -115,7 +122,7 @@ export class RewindControls {
     this.stopTimer()
     this.view = undefined
     this.scrubbing = false
-    this.scrubValue = undefined
+    this.scrub = undefined
     const { container, state, offset, scrubber, back, play, live } = this.elements
     container.hidden = true
     delete container.dataset.mode
@@ -158,14 +165,14 @@ export class RewindControls {
     return view ? replayWindow(view.player.state.seek) : undefined
   }
 
-  private applyScrub(value: number): void {
+  private applyScrub({ value, max }: { value: number; max: number }): void {
     const view = this.view
     const { scrubber } = this.elements
     const window = this.window()
     if (!view || !window || scrubber.disabled) {
       return
     }
-    const action = scrubAction(value, { ...window, endSeconds: Number(scrubber.max) })
+    const action = scrubAction(value, { ...window, endSeconds: max })
     if (action.kind === 'live') {
       view.player.goLive()
     } else {
