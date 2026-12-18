@@ -50,8 +50,9 @@ const RETRY_DELAYS: RetryDelays = RetryDelays {
 struct RetryDelays {
     /// After the relay refuses the stream's token or namespace.
     refusal: Duration,
-    /// After the first relay session that fails to open; each further one
-    /// doubles the delay up to `failure_max`. A session that opens resets it.
+    /// After the first relay session that fails to open or fails within
+    /// `failure_max` of opening; each further one doubles the delay up to
+    /// `failure_max`. A session that ends cleanly or runs longer resets it.
     failure_min: Duration,
     failure_max: Duration,
 }
@@ -112,7 +113,7 @@ async fn serve(
             .await;
         let retry_delay = match publisher {
             Ok(mut publisher) => {
-                failure_delay = retry_delays.failure_min;
+                let opened_at = Instant::now();
                 match pump(
                     demuxer,
                     first,
@@ -123,12 +124,28 @@ async fn serve(
                 )
                 .await
                 {
-                    Ok(restarted_sender) => carried = restarted_sender,
+                    Ok(restarted_sender) => {
+                        carried = restarted_sender;
+                        failure_delay = retry_delays.failure_min;
+                        continue;
+                    }
+                    Err(err) if opened_at.elapsed() >= retry_delays.failure_max => {
+                        tracing::warn!(track_namespace = %label, error = ?err, "RTP stream failed");
+                        failure_delay = retry_delays.failure_min;
+                        continue;
+                    }
                     Err(err) => {
-                        tracing::warn!(track_namespace = %label, error = ?err, "RTP stream failed")
+                        let retry_delay = failure_delay;
+                        failure_delay = (failure_delay * 2).min(retry_delays.failure_max);
+                        tracing::warn!(
+                            track_namespace = %label,
+                            error = ?err,
+                            retry_delay_ms = retry_delay.as_millis() as u64,
+                            "RTP stream failed soon after its relay session opened; dropping its packets until the retry"
+                        );
+                        retry_delay
                     }
                 }
-                continue;
             }
             Err(PublishError::Refused(err)) => {
                 tracing::warn!(
@@ -773,7 +790,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_relay_session_that_fails_to_open_is_retried_after_a_doubling_delay() {
+    async fn a_relay_session_that_fails_to_open_is_retried_after_a_doubling_capped_delay() {
         for (name, refuse) in [
             (
                 "rtp-setup-internal-error",
@@ -797,7 +814,7 @@ mod tests {
                 RetryDelays {
                     refusal: REFUSAL_HOLD,
                     failure_min: first_delay,
-                    failure_max: first_delay * 2,
+                    failure_max: first_delay * 3 / 2,
                 },
             );
             let (packets, _) = muxed_fixture();
@@ -824,7 +841,7 @@ mod tests {
                 failed,
             )
             .await;
-            tokio::time::sleep(first_delay * 3 / 2).await;
+            tokio::time::sleep(first_delay * 9 / 8).await;
             sender.send(datagrams.next().unwrap()).await.unwrap();
             let during_the_second_delay =
                 timeout(first_delay / 4, relay.client_setups.recv()).await;
