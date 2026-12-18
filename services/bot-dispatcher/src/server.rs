@@ -318,7 +318,6 @@ async fn heartbeat(
 
 fn bot_error(error: BotError, id: &str) -> JsonResponse {
     let (status, error) = match error {
-        BotError::NotFound => (StatusCode::NOT_FOUND, "not_found"),
         BotError::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized"),
         BotError::Ended => (StatusCode::GONE, "ended"),
         BotError::Internal(error) => return internal(&error),
@@ -384,6 +383,60 @@ mod tests {
         (base, server)
     }
 
+    /// Serves a started `recorder` bot in `app/room` and returns its ID.
+    async fn serve_with_a_bot(vts: &StubServer) -> (String, BotDispatcherServer, String) {
+        let test = test_bots();
+        let launch = StartRequest {
+            namespace_prefix: "app/room".to_string(),
+            options: None,
+            stay_when_empty: false,
+        };
+        let bot = test
+            .bots
+            .start("app", "recorder", &launch, now_ms())
+            .await
+            .unwrap();
+        let (base, server) = serve(test.bots, vts).await;
+        (base, server, bot.id)
+    }
+
+    #[tokio::test]
+    async fn a_caller_without_the_bots_credentials_cannot_tell_whether_it_exists() {
+        // Arrange
+        let vts = StubServer::run(StatusCode::OK, launch_token_answer()).await;
+        let (base, _server, bot_id) = serve_with_a_bot(&vts).await;
+        let client = reqwest::Client::new();
+
+        for call in ["token", "heartbeat"] {
+            for bearer in [None, Some("wrong-key")] {
+                let send = |id: &str| {
+                    let mut request = client
+                        .post(format!("{base}/bots/recorder/{id}/{call}"))
+                        .json(&json!({ "state": "running" }));
+                    if let Some(bearer) = bearer {
+                        request = request.bearer_auth(bearer);
+                    }
+                    async move {
+                        let response = request.send().await.unwrap();
+                        (response.status(), response.text().await.unwrap())
+                    }
+                };
+
+                // Act
+                let existing = send(&bot_id).await;
+                let missing = send("missing").await;
+
+                // Assert
+                assert_eq!(existing, missing, "{call} with {bearer:?}");
+                assert_eq!(
+                    existing.0,
+                    StatusCode::UNAUTHORIZED,
+                    "{call} with {bearer:?}"
+                );
+            }
+        }
+    }
+
     #[tokio::test]
     async fn a_caller_who_may_not_manage_a_bot_cannot_tell_whether_it_exists() {
         // Arrange
@@ -419,19 +472,8 @@ mod tests {
         let client = reqwest::Client::new();
 
         for (caller, vts_status, vts_answer, bearer, expected) in callers {
-            let test = test_bots();
-            let launch = StartRequest {
-                namespace_prefix: "app/room".to_string(),
-                options: None,
-                stay_when_empty: false,
-            };
-            let bot = test
-                .bots
-                .start("app", "recorder", &launch, now_ms())
-                .await
-                .unwrap();
             let vts = StubServer::run(vts_status, vts_answer).await;
-            let (base, _server) = serve(test.bots, &vts).await;
+            let (base, _server, bot_id) = serve_with_a_bot(&vts).await;
             for method in [reqwest::Method::GET, reqwest::Method::DELETE] {
                 let send = |id: &str| {
                     let mut request =
@@ -446,7 +488,7 @@ mod tests {
                 };
 
                 // Act
-                let existing = send(&bot.id).await;
+                let existing = send(&bot_id).await;
                 let missing = send("missing").await;
 
                 // Assert
