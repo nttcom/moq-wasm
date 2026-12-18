@@ -15,7 +15,13 @@
 // current connection; while waiting it is `InFlight`. `peerOk` /
 // `peerReject` are the peer's answer arriving;
 // `lose(conn)` closes a connection and turns a pending answer into
-// `SessionClosed`. `handleAnswer(id)` runs the code after `subscribe_namespace_ok`:
+// `SessionClosed`. `timeOut(id)` is a request timing out after the peer
+// accepted it; its SUBSCRIBE_NAMESPACE_OK is still on the way, and
+// `lateOkArrives(id)` is the draft-14 receive side withdrawing it on that
+// connection (`withdraw_late_subscribe_namespace`). The peer keys draft-14
+// namespace subscriptions by prefix alone, so that UNSUBSCRIBE_NAMESPACE ends
+// every subscription for the namespace there.
+// `handleAnswer(id)` runs the code after `subscribe_namespace_ok`:
 // - Ok: the caller gets Ok and the record stays (`Carried`).
 // - SessionClosed/Send after the session moved past the request's connection
 //   (`moved_after_loss`): the caller gets Ok and the record stays.
@@ -44,6 +50,10 @@
 //   withdraw the namespace subscription on the live connections. The removal
 //   and the decision are one action under the carried lock. Off leaves the
 //   migrated subscription live and uncarried.
+// - FIX_LATE_OK_CHECKS_RECORDS: a late SUBSCRIBE_NAMESPACE_OK removes its
+//   request's record and is withdrawn only when no carried record remains,
+//   as one step under `namespace_writes`. Off, it is withdrawn unchecked and
+//   ends a subscription sent after the timeout.
 // - FIX_SERIALIZED_WITHDRAW: a withdrawal's decision and its
 //   UNSUBSCRIBE_NAMESPACE writes are one step, as `forget_and_withdraw` holds
 //   `namespace_writes` from removing the records through the writes and
@@ -72,6 +82,7 @@
 // models: crates/moqt/src/modules/moqt/domains/subscriber/namespace.rs
 module subscribe_namespace_carried {
   const FIX_MOVED_FAILURE_WITHDRAWS: bool
+  const FIX_LATE_OK_CHECKS_RECORDS: bool
   const FIX_SERIALIZED_WITHDRAW: bool
   const CHECK_REMAINING_BEFORE_WITHDRAW: bool
   const WITHDRAW_ONLY_WHEN_MOVED: bool
@@ -83,7 +94,7 @@ module subscribe_namespace_carried {
   pure val CONNS = Set(0, 1)
 
   // An answer the peer has not sent yet, or the one its connection gave.
-  type Answer = Pending | GotOk | GotErr | GotLost
+  type Answer = Pending | GotOk | GotErr | GotLost | GotTimeout
 
   type Req =
     | RIdle
@@ -110,6 +121,9 @@ module subscribe_namespace_carried {
     live: Set[int],
     migration: Migration,
     unsubscribing: Unsubscribing,
+    // The connection a timed-out request's SUBSCRIBE_NAMESPACE_OK is still
+    // to arrive on, or -1.
+    lateOk: int -> int,
   }
 
   var s: State
@@ -122,6 +136,7 @@ module subscribe_namespace_carried {
     live: Set(0),
     migration: MIdle,
     unsubscribing: UIdle,
+    lateOk: IDS.mapBy(_ => -1),
   }
 
   pure def movedPast(st: State, conn: int): bool =
@@ -177,6 +192,22 @@ module subscribe_namespace_carried {
     s' = {
       ...s,
       reqs: s.reqs.set(id, RWaiting({ conn: waitConn(s, id), answer: GotErr })),
+    },
+  }
+
+  // The request times out although the peer accepted it: its
+  // SUBSCRIBE_NAMESPACE_OK arrives late.
+  action timeOut(id) = all {
+    IDS.contains(id),
+    waiting(s, id),
+    waitAnswer(s, id) == Pending,
+    s.live.contains(waitConn(s, id)),
+    val conn = waitConn(s, id)
+    s' = {
+      ...s,
+      reqs: s.reqs.set(id, RWaiting({ conn: conn, answer: GotTimeout })),
+      peerActive: s.peerActive.set(conn, s.peerActive.get(conn) + 1),
+      lateOk: s.lateOk.set(id, conn),
     },
   }
 
@@ -316,6 +347,24 @@ module subscribe_namespace_carried {
     },
   }
 
+  // A timed-out request's SUBSCRIBE_NAMESPACE_OK arrives and is withdrawn
+  // on its connection; with FIX_LATE_OK_CHECKS_RECORDS under the carried
+  // read lock.
+  action lateOkArrives(id) = all {
+    IDS.contains(id),
+    s.lateOk.get(id) >= 0,
+    not(FIX_LATE_OK_CHECKS_RECORDS) or s.migration == MIdle,
+    val carriedAfter = if (FIX_LATE_OK_CHECKS_RECORDS) s.carried.set(id, false) else s.carried
+    val withdraw = not(FIX_LATE_OK_CHECKS_RECORDS) or
+      not(IDS.exists(other => carriedAfter.get(other)))
+    s' = {
+      ...s,
+      carried: carriedAfter,
+      lateOk: s.lateOk.set(id, -1),
+      peerActive: if (withdraw) withdrawn(s, Set(s.lateOk.get(id))) else s.peerActive,
+    },
+  }
+
   action migrateLock = all {
     s.migration == MIdle,
     s.current == 0,
@@ -346,6 +395,10 @@ module subscribe_namespace_carried {
     peerOk(id),
     nondet id = IDS.oneOf()
     peerReject(id),
+    nondet id = IDS.oneOf()
+    timeOut(id),
+    nondet id = IDS.oneOf()
+    lateOkArrives(id),
     nondet conn = CONNS.oneOf()
     lose(conn),
     nondet id = IDS.oneOf()
@@ -401,6 +454,7 @@ module subscribe_namespace_carried {
 module subscribe_namespace_carried_current {
   import subscribe_namespace_carried(
     FIX_MOVED_FAILURE_WITHDRAWS = true,
+    FIX_LATE_OK_CHECKS_RECORDS = true,
     FIX_SERIALIZED_WITHDRAW = true,
     CHECK_REMAINING_BEFORE_WITHDRAW = true,
     WITHDRAW_ONLY_WHEN_MOVED = false,
@@ -417,7 +471,24 @@ module subscribe_namespace_carried_current {
 module subscribe_namespace_carried_without_serialized_withdraw {
   import subscribe_namespace_carried(
     FIX_MOVED_FAILURE_WITHDRAWS = true,
+    FIX_LATE_OK_CHECKS_RECORDS = true,
     FIX_SERIALIZED_WITHDRAW = false,
+    CHECK_REMAINING_BEFORE_WITHDRAW = true,
+    WITHDRAW_ONLY_WHEN_MOVED = false,
+    MIGRATE_RESUBSCRIBES = true,
+    FORGET_ON_FAILURE = true,
+    UNSUBSCRIBE_CLEARS_CARRIED = true,
+  ).*
+}
+
+// expect: violation
+// Negative control: a late SUBSCRIBE_NAMESPACE_OK is withdrawn without
+// checking the records, so it ends a subscription sent after its timeout.
+module subscribe_namespace_carried_without_late_ok_check {
+  import subscribe_namespace_carried(
+    FIX_MOVED_FAILURE_WITHDRAWS = true,
+    FIX_LATE_OK_CHECKS_RECORDS = false,
+    FIX_SERIALIZED_WITHDRAW = true,
     CHECK_REMAINING_BEFORE_WITHDRAW = true,
     WITHDRAW_ONLY_WHEN_MOVED = false,
     MIGRATE_RESUBSCRIBES = true,
@@ -432,6 +503,7 @@ module subscribe_namespace_carried_without_serialized_withdraw {
 module subscribe_namespace_carried_without_failure_withdraws {
   import subscribe_namespace_carried(
     FIX_MOVED_FAILURE_WITHDRAWS = false,
+    FIX_LATE_OK_CHECKS_RECORDS = true,
     FIX_SERIALIZED_WITHDRAW = true,
     CHECK_REMAINING_BEFORE_WITHDRAW = true,
     WITHDRAW_ONLY_WHEN_MOVED = false,
@@ -448,6 +520,7 @@ module subscribe_namespace_carried_without_failure_withdraws {
 module subscribe_namespace_carried_withdraw_only_when_moved {
   import subscribe_namespace_carried(
     FIX_MOVED_FAILURE_WITHDRAWS = true,
+    FIX_LATE_OK_CHECKS_RECORDS = true,
     FIX_SERIALIZED_WITHDRAW = true,
     CHECK_REMAINING_BEFORE_WITHDRAW = true,
     WITHDRAW_ONLY_WHEN_MOVED = true,
@@ -464,6 +537,7 @@ module subscribe_namespace_carried_withdraw_only_when_moved {
 module subscribe_namespace_carried_without_check_remaining {
   import subscribe_namespace_carried(
     FIX_MOVED_FAILURE_WITHDRAWS = true,
+    FIX_LATE_OK_CHECKS_RECORDS = true,
     FIX_SERIALIZED_WITHDRAW = true,
     CHECK_REMAINING_BEFORE_WITHDRAW = false,
     WITHDRAW_ONLY_WHEN_MOVED = false,
@@ -478,6 +552,7 @@ module subscribe_namespace_carried_without_check_remaining {
 module subscribe_namespace_carried_without_migrate_resubscribes {
   import subscribe_namespace_carried(
     FIX_MOVED_FAILURE_WITHDRAWS = true,
+    FIX_LATE_OK_CHECKS_RECORDS = true,
     FIX_SERIALIZED_WITHDRAW = true,
     CHECK_REMAINING_BEFORE_WITHDRAW = true,
     WITHDRAW_ONLY_WHEN_MOVED = false,
@@ -492,6 +567,7 @@ module subscribe_namespace_carried_without_migrate_resubscribes {
 module subscribe_namespace_carried_without_forget_on_failure {
   import subscribe_namespace_carried(
     FIX_MOVED_FAILURE_WITHDRAWS = true,
+    FIX_LATE_OK_CHECKS_RECORDS = true,
     FIX_SERIALIZED_WITHDRAW = true,
     CHECK_REMAINING_BEFORE_WITHDRAW = true,
     WITHDRAW_ONLY_WHEN_MOVED = false,
@@ -506,6 +582,7 @@ module subscribe_namespace_carried_without_forget_on_failure {
 module subscribe_namespace_carried_without_unsubscribe_clears {
   import subscribe_namespace_carried(
     FIX_MOVED_FAILURE_WITHDRAWS = true,
+    FIX_LATE_OK_CHECKS_RECORDS = true,
     FIX_SERIALIZED_WITHDRAW = true,
     CHECK_REMAINING_BEFORE_WITHDRAW = true,
     WITHDRAW_ONLY_WHEN_MOVED = false,
@@ -518,6 +595,7 @@ module subscribe_namespace_carried_without_unsubscribe_clears {
 module subscribe_namespace_carried_tests {
   import subscribe_namespace_carried(
     FIX_MOVED_FAILURE_WITHDRAWS = true,
+    FIX_LATE_OK_CHECKS_RECORDS = true,
     FIX_SERIALIZED_WITHDRAW = true,
     CHECK_REMAINING_BEFORE_WITHDRAW = true,
     WITHDRAW_ONLY_WHEN_MOVED = false,
@@ -654,11 +732,61 @@ module subscribe_namespace_carried_tests {
     .then(peerOk(1))
     .then(handleAnswer(1))
     .then(check(s.carried.get(1) and s.peerActive.get(0) == 1 and safety))
+
+  // A timed-out request's late OK, arriving after another subscription for
+  // the prefix was accepted, leaves that subscription.
+  run lateOkKeepsNewSubscriptionTest = init
+    .then(subscribe(0))
+    .then(timeOut(0))
+    .then(handleAnswer(0))
+    .then(check(s.reqs.get(0) == RFailed and s.peerActive.get(0) == 0 and safety))
+    .then(subscribe(1))
+    .then(peerOk(1))
+    .then(handleAnswer(1))
+    .then(lateOkArrives(0))
+    .then(check(s.carried.get(1) and s.peerActive.get(0) == 1 and safety))
+
+  // With no other record, the late OK is withdrawn.
+  run lateOkAloneIsWithdrawnTest = init
+    .then(subscribe(0))
+    .then(timeOut(0))
+    .then(lateOkArrives(0))
+    .then(check(not(s.carried.get(0)) and s.peerActive.get(0) == 0))
+    .then(handleAnswer(0))
+    .then(check(s.reqs.get(0) == RFailed and s.peerActive.get(0) == 0 and safety))
+}
+
+module subscribe_namespace_carried_without_late_ok_check_tests {
+  import subscribe_namespace_carried(
+    FIX_MOVED_FAILURE_WITHDRAWS = true,
+    FIX_LATE_OK_CHECKS_RECORDS = false,
+    FIX_SERIALIZED_WITHDRAW = true,
+    CHECK_REMAINING_BEFORE_WITHDRAW = true,
+    WITHDRAW_ONLY_WHEN_MOVED = false,
+    MIGRATE_RESUBSCRIBES = true,
+    FORGET_ON_FAILURE = true,
+    UNSUBSCRIBE_CLEARS_CARRIED = true,
+  ).*
+
+  action check(p) = all { assert(p), s' = s }
+
+  // The unchecked late OK ends the subscription sent after the timeout
+  // while its record stays.
+  run lateOkEndsNewSubscriptionTest = init
+    .then(subscribe(0))
+    .then(timeOut(0))
+    .then(handleAnswer(0))
+    .then(subscribe(1))
+    .then(peerOk(1))
+    .then(handleAnswer(1))
+    .then(lateOkArrives(0))
+    .then(check(s.carried.get(1) and s.peerActive.get(0) == 0 and not(safety)))
 }
 
 module subscribe_namespace_carried_without_serialized_withdraw_tests {
   import subscribe_namespace_carried(
     FIX_MOVED_FAILURE_WITHDRAWS = true,
+    FIX_LATE_OK_CHECKS_RECORDS = true,
     FIX_SERIALIZED_WITHDRAW = false,
     CHECK_REMAINING_BEFORE_WITHDRAW = true,
     WITHDRAW_ONLY_WHEN_MOVED = false,

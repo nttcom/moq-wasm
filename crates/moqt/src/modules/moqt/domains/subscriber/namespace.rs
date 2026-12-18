@@ -195,6 +195,32 @@ impl Subscriber {
         .map(drop)
     }
 
+    /// Withdraws the abandoned SUBSCRIBE_NAMESPACE `request_id` that the peer
+    /// accepted late on `connection`, unless a carried record still keeps
+    /// that wire subscription: draft-14 withdraws by prefix alone.
+    pub(crate) async fn withdraw_late_subscribe_namespace(
+        &self,
+        connection: &Arc<Connection>,
+        request_id: RequestId,
+        namespace: &TrackNamespace,
+    ) -> anyhow::Result<()> {
+        let logical_id = connection.logical_request_id(request_id);
+        self.forget_and_withdraw(namespace, |carried, _| {
+            let carried = carried.map(|carried| {
+                carried.namespaces.remove(&logical_id);
+                &*carried
+            });
+            namespace_withdrawals(
+                vec![connection.clone()],
+                namespace,
+                NamespaceInterest::NamespacesAndTracks,
+                carried,
+            )
+        })
+        .await
+        .map(drop)
+    }
+
     /// Removes namespace records with `forget`, which returns the live
     /// connections and wire interests to withdraw `namespace` from, and
     /// writes those UNSUBSCRIBE_NAMESPACEs before any SUBSCRIBE_NAMESPACE
