@@ -778,7 +778,6 @@ pub(crate) enum Notification {
     },
     UnsubscribeNamespace {
         track_namespace_prefix: TrackNamespace,
-        interest: NamespaceInterest,
     },
     GoAway(GoAway),
     MaxRequestId(MaxRequestId),
@@ -1053,7 +1052,6 @@ impl ControlChannel {
             Self::Draft14(_) => self
                 .notify_end(Notification::UnsubscribeNamespace {
                     track_namespace_prefix,
-                    interest,
                 })
                 .await
                 .map(|()| PendingUnsubscribeNamespace::Draft14),
