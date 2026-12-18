@@ -104,9 +104,31 @@ impl Subscriber {
             Ok(_) => Ok(()),
             Err(error) if self.session.moved_after_loss(&connection, &error).await => Ok(()),
             Err(error) => {
-                if let Some(carried) = self.session.read_carried().await {
+                let withdraw = if let Some(carried) = self.session.read_carried().await {
                     let request_id = connection.logical_request_id(request_id);
-                    carried.update(|carried| carried.namespaces.remove(&request_id));
+                    let moved = self.session.connection().generation > connection.generation;
+                    carried.update(|carried| {
+                        carried.namespaces.remove(&request_id);
+                        moved
+                            && !carried
+                                .namespaces
+                                .values()
+                                .any(|(carried, carried_interest)| {
+                                    carried == &namespace && *carried_interest == interest
+                                })
+                    })
+                } else {
+                    false
+                };
+                if withdraw
+                    && let Err(error) = self.send_unsubscribe_namespace(&namespace, interest).await
+                {
+                    tracing::debug!(
+                        %error,
+                        track_namespace_prefix = %namespace,
+                        ?interest,
+                        "could not withdraw a rejected namespace subscription"
+                    );
                 }
                 Err(error)
             }
@@ -162,6 +184,14 @@ impl Subscriber {
                 })
             });
         }
+        self.send_unsubscribe_namespace(namespace, interest).await
+    }
+
+    async fn send_unsubscribe_namespace(
+        &self,
+        namespace: &TrackNamespace,
+        interest: NamespaceInterest,
+    ) -> anyhow::Result<()> {
         for connection in self.session.live_connections() {
             connection
                 .control

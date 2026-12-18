@@ -1957,6 +1957,145 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_subscribe_namespace_the_old_server_refuses_during_go_away_is_withdrawn_from_the_new_one()
+     {
+        for version in DRAFTS {
+            // Arrange: the migration holds the carried lock while it re-sends the unanswered "room" on B
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect(
+                "session-migration-refused-subscribe-namespace",
+                Hop::within(version),
+            )
+            .await;
+            let subscriber = client.subscriber();
+            let subscribed = tokio::spawn(async move {
+                subscriber
+                    .subscribe_namespace(
+                        TrackNamespace::from(["room"]),
+                        NamespaceInterest::Namespaces,
+                    )
+                    .await
+            });
+            let SessionEvent::SubscribeNameSpace(refused) = next_event(&server_a).await else {
+                panic!("{version:?}: expected SUBSCRIBE_NAMESPACE on A");
+            };
+            let server_b = server_b.named_by(&server_a).await;
+            let SessionEvent::SubscribeNameSpace(accepted) = next_event(&server_b).await else {
+                panic!("{version:?}: expected SUBSCRIBE_NAMESPACE on B");
+            };
+
+            // Act: A refuses while the migration waits for B, then B accepts
+            refused
+                .error(RequestErrorCode::Unauthorized, "not here".into())
+                .await
+                .unwrap();
+            accepted.ok().await.unwrap();
+            let subscribed = within(subscribed).await.unwrap();
+            let event = next_event(&server_b).await;
+
+            // Assert: the caller sees the refusal and the new server's subscription is withdrawn
+            assert!(
+                matches!(subscribed, Err(RequestFailure::Rejected { .. })),
+                "{version:?}: {subscribed:?}"
+            );
+            let SessionEvent::UnsubscribeNamespace(withdrawn) = event else {
+                panic!("{version:?}: expected UNSUBSCRIBE_NAMESPACE on B, got {event:?}");
+            };
+            assert_eq!(
+                withdrawn.track_namespace_prefix,
+                TrackNamespace::from(["room"]),
+                "{version:?}"
+            );
+            if version == Version::Draft18 {
+                let announced = server_b
+                    .publisher()
+                    .begin_publish_subscribed_namespace(TrackNamespace::from(["room", "alice"]))
+                    .await;
+
+                // Assert: B has no subscription left to announce to
+                assert!(
+                    matches!(announced, Err(RequestFailure::NoNamespaceSubscription)),
+                    "{version:?}: B still announced to a withdrawn subscription"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn rejecting_one_of_two_subscriptions_to_the_same_prefix_keeps_the_new_subscription() {
+        for version in DRAFTS {
+            // Arrange: two logical subscriptions share prefix and interest, re-sent as one request on B
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect(
+                "session-migration-refused-shared-subscribe-namespace",
+                Hop::within(version),
+            )
+            .await;
+            let first = tokio::spawn({
+                let subscriber = client.subscriber();
+                async move {
+                    subscriber
+                        .subscribe_namespace(
+                            TrackNamespace::from(["room"]),
+                            NamespaceInterest::Namespaces,
+                        )
+                        .await
+                }
+            });
+            let second = tokio::spawn({
+                let subscriber = client.subscriber();
+                async move {
+                    subscriber
+                        .subscribe_namespace(
+                            TrackNamespace::from(["room"]),
+                            NamespaceInterest::Namespaces,
+                        )
+                        .await
+                }
+            });
+            let SessionEvent::SubscribeNameSpace(refused) = next_event(&server_a).await else {
+                panic!("{version:?}: expected first SUBSCRIBE_NAMESPACE on A");
+            };
+            let SessionEvent::SubscribeNameSpace(other) = next_event(&server_a).await else {
+                panic!("{version:?}: expected second SUBSCRIBE_NAMESPACE on A");
+            };
+            let server_b = server_b.named_by(&server_a).await;
+            let SessionEvent::SubscribeNameSpace(accepted) = next_event(&server_b).await else {
+                panic!("{version:?}: expected SUBSCRIBE_NAMESPACE on B");
+            };
+
+            // Act: A refuses one while the migration waits for B, then B accepts and A accepts the other
+            refused
+                .error(RequestErrorCode::Unauthorized, "not here".into())
+                .await
+                .unwrap();
+            accepted.ok().await.unwrap();
+            other.ok().await.unwrap();
+            let results = [within(first).await.unwrap(), within(second).await.unwrap()];
+            let withdrawn = tokio::time::timeout(NO_EVENT_TIMEOUT, server_b.receive_event()).await;
+
+            // Assert: the shared subscription on B stays, so B receives no UNSUBSCRIBE_NAMESPACE
+            assert!(
+                results
+                    .iter()
+                    .any(|result| matches!(result, Err(RequestFailure::Rejected { .. }))),
+                "{version:?}: {results:?}"
+            );
+            assert!(
+                results.iter().filter(|result| result.is_ok()).count() == 1,
+                "{version:?}: {results:?}"
+            );
+            assert!(withdrawn.is_err(), "{version:?}: B got {withdrawn:?}");
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_draft14_namespace_unanswered_on_the_retired_connection_fails_at_once_and_stays_announced()
      {
