@@ -44,7 +44,6 @@
 //   npx -y @informalsystems/quint@0.34.0 test --main=object_ledger_current object_ledger.qnt
 //   npx -y @informalsystems/quint@0.34.0 run --main=object_ledger_current --invariant=safety --max-samples=10000 --max-steps=20 --seed=1 object_ledger.qnt
 //   npx -y @informalsystems/quint@0.34.0 verify --backend=tlc --main=object_ledger_current --invariant=safety object_ledger.qnt
-// models: crates/moqt/src/modules/moqt/data_plane/object_ledger.rs
 module object_ledger {
   const MAX_CHECKS: int
   const KEEP_INFERRED_FORWARDING: bool
@@ -216,6 +215,16 @@ module object_ledger {
     stutter,
   }
 
+  // `step` for the model-based test: `stutter` reaches the MAX_CHECKS bound
+  // without checking anything once the log is full, so most random traces
+  // would be stutters. Leave it out so a trace ends after the checks it can take.
+  action traceStep = any {
+    nondet v = Set("d14", "d18").oneOf()
+    setUp(v),
+    nondet i = 0.to(8).oneOf()
+    check(alphabet[i]),
+  }
+
   pure def decisionMismatch(v: str, log: List[CheckEntry], i: int): bool =
     log[i].accepted !=
       log.indices().forall(j =>
@@ -318,6 +327,7 @@ module object_ledger {
 }
 
 // expect: ok
+// mbt: modules::moqt::data_plane::object_ledger::model_based_tests::the_code_follows_every_trace_of_the_model --step traceStep
 module object_ledger_current {
   import object_ledger(
     MAX_CHECKS = 3,
