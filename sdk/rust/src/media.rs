@@ -12,7 +12,7 @@ mod watch_broadcasts;
 
 pub use annexb_splitter::AnnexBSplitter;
 pub use broadcast::{
-    MediaSourceError, TrackKind,
+    AudioDelivery, MediaSourceError, TrackKind,
     selection::{BitratePreference, TrackQuery},
 };
 pub use catalog::Catalog;

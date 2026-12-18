@@ -29,6 +29,11 @@ pub struct MediaSourceOptions {
     pub video_framerate: Option<u32>,
     /// Send tracks only while subscribed (draft-18 §10.10), reported via `demand_change()`; default `true`.
     pub on_demand: bool,
+    /// How the audio travels, `AudioDelivery::Subgroup` by default.
+    /// `Datagram` sends each audio object in a datagram of its own, so a lost
+    /// packet stays lost instead of holding up the audio behind it; the
+    /// catalog marks the track so the SDKs' players read it object by object.
+    pub audio_delivery: AudioDelivery,
 }
 
 impl MediaSourceOptions {
@@ -40,6 +45,7 @@ impl MediaSourceOptions {
             video_bitrate: None,
             video_framerate: None,
             on_demand: true,
+            audio_delivery: AudioDelivery::default(),
         }
     }
 }
@@ -66,7 +72,7 @@ impl MediaSource {
             video_still_frame_repeat: None,
             cmaf: false,
             on_demand: options.on_demand,
-            audio_delivery: AudioDelivery::Subgroup,
+            audio_delivery: options.audio_delivery,
         };
         let source = broadcast::MediaSource::new(broadcast.clone(), config);
         Self {
@@ -231,6 +237,7 @@ mod tests {
     use std::time::Duration;
 
     use bytes::Bytes;
+    use moqt::object::ForwardingPreference;
     use tokio::time::timeout;
 
     use super::*;
@@ -341,6 +348,33 @@ mod tests {
         assert!(dropped.is_ok_and(|dropped| dropped.is_ok()));
         assert!(pushed.is_ok());
         assert!(taken_again.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_datagram_source_sends_its_audio_in_datagrams() {
+        // Arrange
+        let mut relay = TestRelay::spawn("media-source-datagram-audio");
+        let session = relay.connect().await;
+        let broadcast = announced(&mut relay, &session).await;
+        let source = broadcast.add_media_source(MediaSourceOptions {
+            on_demand: false,
+            audio_delivery: AudioDelivery::Datagram,
+            ..MediaSourceOptions::new("camera")
+        });
+        source.configure_audio("opus", 48_000, 1, None).unwrap();
+
+        // Act
+        for index in 0..3u8 {
+            source
+                .push_audio(vec![index], u64::from(index) * 20_000, None)
+                .unwrap();
+        }
+        let published = relay.published("audio").await;
+        let object = relay.next_published_object(&published).await;
+
+        // Assert: objects written before the relay took the PUBLISH may not reach it
+        assert_eq!(object.forwarding, ForwardingPreference::Datagram);
+        assert!(matches!(object.payload.as_ref(), [0..=2]));
     }
 
     #[tokio::test]

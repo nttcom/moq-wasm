@@ -5,7 +5,7 @@ use broadcast::{join_namespace, parse_namespace_path};
 use bytes::Bytes;
 use moqt::{
     AuthorizationToken, CertificateVerification, Endpoint, NATIVE, SessionEvent, TrackName,
-    TrackNamespace, TrackReader, Version,
+    TrackNamespace, TrackObject, TrackReader, Version,
     publish::OriginalPublisher,
     server::{CertificateFiles, ServerConfig, write_self_signed_cert},
     subscribe::{FilterType, SubscribeOption},
@@ -210,6 +210,28 @@ impl TestRelay {
         })
         .await
         .expect("no PUBLISH of the track was accepted")
+    }
+
+    /// The next object of a track `published` returned, as it arrived.
+    pub(crate) async fn next_published_object(
+        &mut self,
+        subscription: &moqt::Subscription,
+    ) -> TrackObject {
+        let session = self.session().await;
+        tokio::time::timeout(TEST_TIMEOUT, async {
+            let receiver = session
+                .subscriber()
+                .accept_data_receiver(subscription)
+                .await
+                .unwrap();
+            TrackReader::new(receiver)
+                .next_object()
+                .await
+                .unwrap()
+                .unwrap()
+        })
+        .await
+        .expect("no object of the published track arrived")
     }
 
     pub(crate) async fn unsubscribe(&mut self, subscription: &moqt::Subscription) {
