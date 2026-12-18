@@ -909,6 +909,7 @@ export type SourceOptions = {
     cmaf?: boolean;
     audioDelivery?: 'stream' | 'datagram';
     skipSilence?: boolean;
+    dred?: boolean;
 };
 
 // @public (undocumented)

@@ -3,6 +3,12 @@
 /// fetched the first time a worker asks for it.
 
 export const OPUS_SAMPLE_RATE = 48_000
+/// How far back a publisher's DRED reaches, and how long a player waits for a
+/// later packet to rebuild a lost one from: a player cannot use redundancy
+/// that reaches further back than it waits, nor wait for more than there is.
+/// At 64 kbps with in-band FEC and 20% loss, libopus reaches 95 ms back for
+/// this.
+export const DRED_DURATION_MS = 100
 /// 120 ms, the longest an Opus packet decodes to.
 const MAX_FRAME_SAMPLES = 5_760
 const MAX_PACKET_BYTES = 1_500
@@ -25,7 +31,9 @@ type DecoderExports = OpusExports & {
   dred_decoder_create(channels: number): number
   dred_decoder_destroy(decoder: number): void
   dred_packet_samples(packet: number, length: number): number
+  dred_packet_has_lbrr(packet: number, length: number): number
   dred_decoder_decode(decoder: number, packet: number, length: number, pcm: number, maxFrameSize: number): number
+  dred_decoder_decode_fec(decoder: number, packet: number, length: number, pcm: number, frameSize: number): number
   dred_decoder_conceal(decoder: number, pcm: number, frameSize: number): number
   dred_decoder_parse(decoder: number, packet: number, length: number): number
   dred_decoder_recover(decoder: number, offset: number, pcm: number, frameSize: number): number
@@ -162,6 +170,22 @@ export class DredDecoder {
     return this.samples(
       'opus_decode_float',
       this.opus.dred_decoder_decode(this.decoder, this.packet, length, this.pcm, MAX_FRAME_SAMPLES)
+    )
+  }
+
+  /// Whether `packet` carries in-band FEC (LBRR) for the frame before it.
+  hasLbrr(packet: Uint8Array): boolean {
+    const result = this.checked('opus_packet_has_lbrr', this.opus.dred_packet_has_lbrr(this.packet, this.write(packet)))
+    return result === 1
+  }
+
+  /// Decodes the frame of `frameSize` samples per channel just before
+  /// `packet` from its LBRR (in-band FEC).
+  decodeFec(packet: Uint8Array, frameSize: number): Float32Array {
+    const length = this.write(packet)
+    return this.samples(
+      'opus_decode_float',
+      this.opus.dred_decoder_decode_fec(this.decoder, this.packet, length, this.pcm, frameSize)
     )
   }
 

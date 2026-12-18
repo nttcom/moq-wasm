@@ -46,6 +46,7 @@ pub(crate) fn build_translated_catalog(
         alt_group: Some(LANGUAGE_ALT_GROUP),
         bitrate: Some(u64::from(TRANSLATED_BITRATE)),
         init_ref: None,
+        dred: false,
         ..source_audio.clone()
     });
     let texts = translating
@@ -88,6 +89,7 @@ fn text_track(source_audio: &Track, name: String, lang: &str) -> Track {
         sample_rate: None,
         channel_config: None,
         init_ref: None,
+        dred: false,
         ..source_audio.clone()
     }
 }
@@ -119,7 +121,7 @@ mod tests {
             br#"{ "version": "draft-02", "tracks": [
               { "namespace": "anon/live-translate/brave-otter", "name": "video_720p", "packaging": "loc", "role": "video", "isLive": true, "codec": "avc1.640028", "bitrate": 2500000, "framerate": 30, "width": 1280, "height": 720 },
               { "namespace": "anon/live-translate/brave-otter", "name": "audio_64kbps", "packaging": "loc", "role": "audio", "isLive": true, "codec": "opus", "bitrate": 64000, "samplerate": 48000, "channelConfig": "mono" },
-              { "namespace": "anon/live-translate/brave-otter", "name": "audio_128kbps", "packaging": "loc", "role": "audio", "isLive": true, "codec": "opus", "bitrate": 128000, "samplerate": 48000, "channelConfig": "mono" }
+              { "namespace": "anon/live-translate/brave-otter", "name": "audio_128kbps", "packaging": "loc", "role": "audio", "isLive": true, "codec": "opus", "bitrate": 128000, "samplerate": 48000, "channelConfig": "mono", "io.skyway.research.moqt.dred": true }
             ]}"#,
         )
         .expect("valid catalog")
@@ -237,6 +239,22 @@ mod tests {
         assert!(!names(&idle).contains(&"text_ja".to_string()));
         assert!(names(&idle).contains(&"text_en".to_string()));
         assert!(names(&translating).contains(&"text_ja".to_string()));
+    }
+
+    #[test]
+    fn reencoded_audio_and_transcripts_clear_the_source_dred_mark() {
+        // Arrange
+        let source = browser_publisher_catalog();
+
+        // Act
+        let catalog =
+            build_translated_catalog(&source, SOURCE_NAMESPACE, true).expect("source has audio");
+
+        // Assert: the original audio keeps DRED, but the re-encoded translation and transcripts do not
+        assert!(track(&catalog, "audio_128kbps").dred);
+        assert!(!track(&catalog, "audio_en").dred);
+        assert!(!track(&catalog, "text_en").dred);
+        assert!(!track(&catalog, "text_ja").dred);
     }
 
     #[test]
