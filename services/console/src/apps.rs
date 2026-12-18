@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 
 use anyhow::anyhow;
 use app_registry::{App, RegistryStore, STREAM_KEY_ID_PREFIX, StreamKey};
@@ -9,6 +9,7 @@ use base64::{
 };
 
 pub(crate) const MAX_TOKEN_TTL_SECONDS: u64 = 24 * 60 * 60;
+pub(crate) const MAX_APPS_PER_PROJECT: usize = 20;
 pub(crate) const MAX_APPS_PER_OWNER: usize = 20;
 pub(crate) const MAX_STREAM_KEYS_PER_APP: usize = 20;
 
@@ -35,16 +36,52 @@ pub(crate) struct IssuedToken {
 
 pub(crate) async fn create_app(
     store: &RegistryStore,
+    project_id: &str,
+    name: String,
+    now: u64,
+) -> anyhow::Result<Creation<Box<App>>> {
+    let app = App {
+        app_id: random_uuid()?,
+        name: Some(name),
+        secret: random_secret()?,
+        is_relay: false,
+        sub: None,
+        project_id: Some(project_id.to_owned()),
+        created_at: Some(now),
+        rotated_at: None,
+        phone: None,
+        stream_keys: Vec::new(),
+    };
+    store
+        .update(|apps| {
+            if apps
+                .iter()
+                .filter(|existing| in_project(existing, project_id))
+                .count()
+                >= MAX_APPS_PER_PROJECT
+            {
+                return Ok(Creation::LimitReached);
+            }
+            apps.push(app.clone());
+            Ok(Creation::Created(Box::new(app.clone())))
+        })
+        .await
+}
+
+/// Creates an app owned by `sub`, as before projects, up to `MAX_APPS_PER_OWNER`.
+pub(crate) async fn create_owned_app(
+    store: &RegistryStore,
     sub: &str,
     name: String,
     now: u64,
 ) -> anyhow::Result<Creation<Box<App>>> {
     let app = App {
-        app_id: random_app_id()?,
+        app_id: random_uuid()?,
         name: Some(name),
         secret: random_secret()?,
         is_relay: false,
         sub: Some(sub.to_owned()),
+        project_id: None,
         created_at: Some(now),
         rotated_at: None,
         phone: None,
@@ -68,13 +105,13 @@ pub(crate) async fn create_app(
 
 pub(crate) async fn issue_token(
     store: &RegistryStore,
-    sub: &str,
+    reach: &Reach,
     app_id: &str,
     scope: TokenScope,
     now: u64,
 ) -> anyhow::Result<Option<IssuedToken>> {
     let apps = store.load().await?;
-    let Some(app) = apps.get(app_id).filter(|app| owned_by(app, sub)) else {
+    let Some(app) = apps.get(app_id).filter(|app| reach.reaches(app)) else {
         return Ok(None);
     };
     let claims = Claims::issued(
@@ -93,7 +130,7 @@ pub(crate) async fn issue_token(
 
 pub(crate) async fn rotate_secret(
     store: &RegistryStore,
-    sub: &str,
+    reach: &Reach,
     app_id: &str,
     now: u64,
 ) -> anyhow::Result<Option<App>> {
@@ -102,7 +139,7 @@ pub(crate) async fn rotate_secret(
         .update(|apps| {
             let Some(app) = apps
                 .iter_mut()
-                .find(|app| app.app_id == app_id && owned_by(app, sub))
+                .find(|app| app.app_id == app_id && reach.reaches(app))
             else {
                 return Ok(None);
             };
@@ -115,14 +152,14 @@ pub(crate) async fn rotate_secret(
 
 pub(crate) async fn delete_app(
     store: &RegistryStore,
-    sub: &str,
+    reach: &Reach,
     app_id: &str,
 ) -> anyhow::Result<Option<()>> {
     store
         .update(|apps| {
             let Some(index) = apps
                 .iter()
-                .position(|app| app.app_id == app_id && owned_by(app, sub))
+                .position(|app| app.app_id == app_id && reach.reaches(app))
             else {
                 return Ok(None);
             };
@@ -134,7 +171,7 @@ pub(crate) async fn delete_app(
 
 pub(crate) async fn create_stream_key(
     store: &RegistryStore,
-    sub: &str,
+    reach: &Reach,
     app_id: &str,
     request: StreamKeyRequest,
     now: u64,
@@ -150,7 +187,7 @@ pub(crate) async fn create_stream_key(
         .update(|apps| {
             let Some(app) = apps
                 .iter_mut()
-                .find(|app| app.app_id == app_id && owned_by(app, sub))
+                .find(|app| app.app_id == app_id && reach.reaches(app))
             else {
                 return Ok(None);
             };
@@ -163,11 +200,11 @@ pub(crate) async fn create_stream_key(
         .await
 }
 
-/// Returns `None` for an app the caller does not own, and `Some(false)` when the app has no key
+/// Returns `None` for an app outside `reach`, and `Some(false)` when the app has no key
 /// `key_id`.
 pub(crate) async fn delete_stream_key(
     store: &RegistryStore,
-    sub: &str,
+    reach: &Reach,
     app_id: &str,
     key_id: &str,
 ) -> anyhow::Result<Option<bool>> {
@@ -175,7 +212,7 @@ pub(crate) async fn delete_stream_key(
         .update(|apps| {
             let Some(app) = apps
                 .iter_mut()
-                .find(|app| app.app_id == app_id && owned_by(app, sub))
+                .find(|app| app.app_id == app_id && reach.reaches(app))
             else {
                 return Ok(None);
             };
@@ -186,11 +223,33 @@ pub(crate) async fn delete_stream_key(
         .await
 }
 
-pub(crate) fn owned_by(app: &App, sub: &str) -> bool {
-    !app.is_relay && app.sub.as_deref() == Some(sub)
+pub(crate) fn in_project(app: &App, project_id: &str) -> bool {
+    !app.is_relay && app.project_id.as_deref() == Some(project_id)
 }
 
-fn random_app_id() -> anyhow::Result<String> {
+pub(crate) fn owned_by(app: &App, sub: &str) -> bool {
+    !app.is_relay && app.project_id.is_none() && app.sub.as_deref() == Some(sub)
+}
+
+/// The apps a caller may use: those of the projects they are a member of, and those their `sub`
+/// owns from before projects.
+pub(crate) struct Reach {
+    pub(crate) project_ids: HashSet<String>,
+    pub(crate) sub: String,
+}
+
+impl Reach {
+    pub(crate) fn reaches(&self, app: &App) -> bool {
+        owned_by(app, &self.sub)
+            || !app.is_relay
+                && app
+                    .project_id
+                    .as_ref()
+                    .is_some_and(|project_id| self.project_ids.contains(project_id))
+    }
+}
+
+pub(crate) fn random_uuid() -> anyhow::Result<String> {
     let mut bytes = random_bytes::<16>()?;
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
@@ -235,10 +294,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn app_ids_are_random_version_4_uuids() {
+    fn ids_are_random_version_4_uuids() {
         // Act
-        let first = random_app_id().unwrap();
-        let second = random_app_id().unwrap();
+        let first = random_uuid().unwrap();
+        let second = random_uuid().unwrap();
 
         // Assert
         assert_ne!(first, second);

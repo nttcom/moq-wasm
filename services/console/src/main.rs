@@ -1,8 +1,9 @@
 use std::{path::PathBuf, sync::Arc};
 
 use anyhow::Context;
-use app_registry::{Location, LocationVariables, RegistryStore};
-use console::{ConsoleServer, ConsoleState, Identity, IdentitySettings};
+use anyhow::bail;
+use app_registry::{DocumentStore, Location, LocationVariables, RegistryStore};
+use console::{ConsoleServer, ConsoleState, Identity, IdentitySettings, Projects};
 use google_cloud::GOOGLE_IAP_KEYS_URL;
 use reqwest::Url;
 use telemetry_otlp::non_empty_env;
@@ -25,6 +26,7 @@ async fn main() -> anyhow::Result<()> {
         IdentitySettings {
             iap_audience: non_empty_env("CONSOLE_IAP_AUDIENCE"),
             development_sub: non_empty_env("CONSOLE_DEV_SUB"),
+            development_email: non_empty_env("CONSOLE_DEV_EMAIL"),
             on_cloud_run: non_empty_env("K_SERVICE").is_some(),
         },
         Url::parse(GOOGLE_IAP_KEYS_URL).expect("GOOGLE_IAP_KEYS_URL is a valid URL"),
@@ -35,14 +37,16 @@ async fn main() -> anyhow::Result<()> {
         object: "CONSOLE_REGISTRY_OBJECT",
     })?
     .context("set CONSOLE_REGISTRY_FILE or CONSOLE_REGISTRY_BUCKET")?;
+    let projects = DocumentStore::<Projects>::new(projects_location(&location)?)?;
     let store = RegistryStore::new(location)?;
     let apps = store.load().await?;
+    projects.load().await?;
     tracing::info!(app_count = apps.len(), "registry loaded");
 
     let listener = TcpListener::bind(("0.0.0.0", port)).await?;
     let static_dir = non_empty_env("CONSOLE_STATIC_DIR").map(PathBuf::from);
     let relay_url = non_empty_env("CONSOLE_RELAY_URL");
-    let mut state = ConsoleState::new(identity, store, static_dir, relay_url);
+    let mut state = ConsoleState::new(identity, store, projects, static_dir, relay_url);
     if let Some(observability_url) = non_empty_env("CONSOLE_OBSERVABILITY_URL") {
         state = state.with_observability(&observability_url)?;
     }
@@ -58,4 +62,25 @@ async fn main() -> anyhow::Result<()> {
     http_server::shutdown_signal().await?;
     tracing::info!("console shutting down");
     Ok(())
+}
+
+/// `CONSOLE_PROJECTS_OBJECT` (default `projects.json`) in the registry's bucket, or
+/// `CONSOLE_PROJECTS_FILE` beside a registry file. Never the registry itself, which other services
+/// parse as an array of apps.
+fn projects_location(registry: &Location) -> anyhow::Result<Location> {
+    let projects = match registry {
+        Location::CloudStorage { bucket, .. } => Location::CloudStorage {
+            bucket: bucket.clone(),
+            object: non_empty_env("CONSOLE_PROJECTS_OBJECT")
+                .unwrap_or_else(|| "projects.json".to_owned()),
+        },
+        Location::File(_) => Location::File(PathBuf::from(
+            non_empty_env("CONSOLE_PROJECTS_FILE")
+                .context("set CONSOLE_PROJECTS_FILE with CONSOLE_REGISTRY_FILE")?,
+        )),
+    };
+    if projects.same_document(registry)? {
+        bail!("CONSOLE_PROJECTS_OBJECT or CONSOLE_PROJECTS_FILE must not name the registry");
+    }
+    Ok(projects)
 }

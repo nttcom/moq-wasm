@@ -3,7 +3,10 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use crate::{location::Location, store::RegistryStore};
+use crate::{
+    location::Location,
+    store::{Document, DocumentStore, RegistryStore},
+};
 
 static NEXT_FILE: AtomicUsize = AtomicUsize::new(0);
 
@@ -22,7 +25,15 @@ impl TemporaryRegistryFile {
     }
 
     pub fn store(&self) -> RegistryStore {
-        RegistryStore::new(Location::File(self.path.clone())).unwrap()
+        self.document_store()
+    }
+
+    pub fn document_store<D: Document>(&self) -> DocumentStore<D> {
+        DocumentStore::new(Location::File(self.path.clone())).unwrap()
+    }
+
+    pub fn exists(&self) -> bool {
+        self.path.exists()
     }
 
     pub fn write(&self, contents: &str) {

@@ -13,14 +13,14 @@ Loads and atomically updates the JSON registry of apps whose secrets sign client
     "name": "camera site 1",
     "secret": "...",
     "isRelay": false,
-    "sub": "accounts.google.com:1234...",
+    "projectId": "8b0c5a52-6f0e-4d5e-9f3a-2f4d6c1b7e90",
     "createdAt": 1760900000,
     "rotatedAt": 1760990000
   }
 ]
 ```
 
-Every entry requires non-empty `appId` and `secret` plus `isRelay`. An optional `phone` block (`numbers`, `callWebhook`, `allowedDestinations`) configures SIP gateway routing, and an optional `streamKeys` array (`keyId`, `secret`, `namespace`, `name`, `createdAt`) holds the app's ingest stream keys. Seed a new file or GCS object with `[]` before calling `load()` or `update()`.
+Every entry requires non-empty `appId` and `secret` plus `isRelay`. `projectId` names the console project that owns the app; `sub` is the IAP `sub` of an app's owner from before projects, which the console clears when it moves the app into a project. An optional `phone` block (`numbers`, `callWebhook`, `allowedDestinations`) configures SIP gateway routing, and an optional `streamKeys` array (`keyId`, `secret`, `namespace`, `name`, `createdAt`) holds the app's ingest stream keys. Seed a new file or GCS object with `[]` before calling `load()` or `update()`.
 
 ## Usage
 
@@ -56,10 +56,10 @@ store
 | Item | Role |
 | --- | --- |
 | `RegistryStore` | `DocumentStore<Apps>`: async `load()` → `Apps` and optimistic-concurrency `update(\|&mut Vec<App>\| ...)` |
-| `DocumentStore`, `Document` | The same storage for another JSON document: implement `Document` (parse, serialize, validate rows) and use `DocumentStore<D>` |
-| `Location`, `LocationVariables` | Selects `Location::File(PathBuf)` or `Location::CloudStorage { bucket, object }` (directly or via `Location::from_env`) |
+| `DocumentStore`, `Document` | The same storage for another JSON document: implement `Document` (parse, serialize, validate rows, and optionally `when_missing` to read a missing document as empty) and use `DocumentStore<D>` |
+| `Location`, `LocationVariables` | Selects `Location::File(PathBuf)` or `Location::CloudStorage { bucket, object }` (directly or via `Location::from_env`); `Location::same_document` tells whether two locations name one document |
 | `Apps`, `App`, `Phone`, `StreamKey`, `SigningSecret`, `SigningSecretError`, `temporary_signing_secret`, `is_e164`, `is_stream_key_id` | Validated app collection, SIP phone configuration, and ingest stream keys (`Apps::stream_key` looks one up by `keyId`); `temporary_signing_secret` and `Apps::signing_secret` are the shared rule for `temp-` vs registry signing secrets |
-| `testing` feature | Exposes `testing::TemporaryRegistryFile` for tests (`[dev-dependencies]` only) |
+| `testing` feature | Exposes `testing::TemporaryRegistryFile` (`store()` for the registry, `document_store::<D>()` for another document) for tests (`[dev-dependencies]` only) |
 
 ## Backends & caveats
 

@@ -21,6 +21,7 @@ const childProcesses = [];
 async function main() {
   const workDir = mkdtempSync(join(tmpdir(), "console-e2e-"));
   const registryFile = join(workDir, "registry.json");
+  const projectsFile = join(workDir, "projects.json");
   copyFileSync(resolve(repoRoot, vtsAppsFile), registryFile);
 
   const cleanup = async () => {
@@ -48,7 +49,9 @@ async function main() {
           ...process.env,
           PORT: String(consolePort),
           CONSOLE_DEV_SUB: "e2e-employee",
+          CONSOLE_DEV_EMAIL: "e2e-employee@example.com",
           CONSOLE_REGISTRY_FILE: registryFile,
+          CONSOLE_PROJECTS_FILE: projectsFile,
           CONSOLE_STATIC_DIR: join(consoleWebDir, "dist"),
         },
       }),

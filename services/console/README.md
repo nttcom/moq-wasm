@@ -1,14 +1,24 @@
 # console
 
-Backend for the internal MoQ console. Runs behind IAP on Cloud Run, reads user identity (`sub`) from the IAP assertion, and manages apps in `app-registry`. Design: [architecture.md](../../docs/architecture/console/architecture.md).
+Backend for the internal MoQ console. Runs behind IAP on Cloud Run, reads user identity (`sub` and email) from the IAP assertion, and manages projects, their members, and their apps in `app-registry`. A member is matched by email and is an `owner` or a `member`; owners also rename and delete the project and manage its members. Design: [architecture.md](../../docs/architecture/console/architecture.md).
 
 ## API
 
 | Route | Body | Response |
 | --- | --- | --- |
 | `GET /api/me` | | `{ "email": …, "relayUrl": …, "ingestHost": … }` |
-| `GET /api/apps` | | `{ "apps": [{ "appId", "name", "createdAt", "rotatedAt" }] }` |
-| `POST /api/apps` | `{ "name": "camera site 1" }` | `201 { "app": …, "secret": … }` (`400` above 20 apps per user) |
+| `GET /api/apps` | | `{ "apps": [{ "appId", "name", "createdAt", "rotatedAt" }] }` (apps the caller owned before projects) |
+| `POST /api/apps` | `{ "name": "camera site 1" }` | `201 { "app": …, "secret": … }` owned by the caller, outside any project (`400` above 20 apps per user) |
+| `GET /api/projects` | | `{ "projects": [{ "projectId", "name", "createdAt", "role" }] }` |
+| `POST /api/projects` | `{ "name": "camera team" }` | `201 { "project": … }` (`400` above 10 projects per email) |
+| `PATCH /api/projects/{projectId}` | `{ "name": "cameras" }` | `{ "project": … }` (owner only) |
+| `DELETE /api/projects/{projectId}` | | `204` (owner only; `409` while it has apps) |
+| `GET /api/projects/{projectId}/apps` | | `{ "apps": [{ "appId", "name", "createdAt", "rotatedAt" }] }` |
+| `POST /api/projects/{projectId}/apps` | `{ "name": "camera site 1" }` | `201 { "app": …, "secret": … }` (`400` above 20 apps per project) |
+| `GET /api/projects/{projectId}/members` | | `{ "members": [{ "email", "role", "addedAt" }], "role": … }` |
+| `POST /api/projects/{projectId}/members` | `{ "email": "someone@example.com", "role": "member" }` | `201 { "member": … }` (owner only; `400` above 50 members) |
+| `PATCH /api/projects/{projectId}/members?email=<email>` | `{ "role": "owner" }` | `{ "member": … }` (owner only; `409` for the last owner) |
+| `DELETE /api/projects/{projectId}/members?email=<email>` | | `204` (owner only; `409` for the last owner) |
 | `POST /api/apps/{appId}/tokens` | `{ "publish": "cam1", "subscribe": "", "ttlSeconds": 3600 }` | `{ "token": "eyJ…", "expiresAt": 1760903600 }` |
 | `POST /api/apps/{appId}/secret` | | `{ "app": …, "secret": … }` (invalidates earlier tokens) |
 | `DELETE /api/apps/{appId}` | | `204` |
@@ -19,7 +29,7 @@ Backend for the internal MoQ console. Runs behind IAP on Cloud Run, reads user i
 | `GET /api/apps/{appId}/recordings` | | MP4 recording list proxied from `CONSOLE_RECORDER_URL` (`503` if unset) |
 | `GET /api/apps/{appId}/recordings/{id}/file?name=<name>` | | `302` redirect to signed Cloud Storage URL from `CONSOLE_RECORDER_URL` |
 
-Non-`GET` requests require `X-Console-Request`. The app `secret` is returned only on creation and rotation, and a stream key `secret` only on creation.
+Non-`GET` requests require `X-Console-Request`. The `/api/apps/{appId}` routes need membership of the app's project, or ownership of an app from before projects; another caller gets `404`. The app `secret` is returned only on creation and rotation, and a stream key `secret` only on creation. `GET /api/projects` moves the caller's apps from before projects into a project named after their email.
 
 ## Signing tokens on your own server
 
@@ -50,15 +60,19 @@ For starting bots, sign a launch token the same way and call `bot-dispatcher` ([
 
 ## Running locally
 
-Set a dev `sub` and local registry file, then run the Vite dev server (which proxies `/api`):
+Set a dev `sub` and email and local registry and projects files, then run the Vite dev server (which proxies `/api`). The projects file need not exist yet:
 
 ```shell
-CONSOLE_DEV_SUB=dev CONSOLE_REGISTRY_FILE=services/vts/apps.example.json cargo run -p console
+CONSOLE_DEV_SUB=dev CONSOLE_DEV_EMAIL=dev@example.com \
+  CONSOLE_REGISTRY_FILE=services/vts/apps.example.json CONSOLE_PROJECTS_FILE=/tmp/console-projects.json \
+  cargo run -p console
 npm --prefix services/console/web install
 npm --prefix services/console/web run dev
 ```
 
-On Cloud Run, set `CONSOLE_IAP_AUDIENCE` and `CONSOLE_REGISTRY_BUCKET` instead (`CONSOLE_DEV_SUB` is rejected). Optional variables: `PORT` (default `8080`), `CONSOLE_REGISTRY_OBJECT` (default `registry.json`), `CONSOLE_RELAY_URL`, `CONSOLE_INGEST_HOST` (host the stream key settings point encoders at), `CONSOLE_OBSERVABILITY_URL`, and `CONSOLE_RECORDER_URL`. The container serves built frontend assets from `CONSOLE_STATIC_DIR`:
+To try a second employee, run another console on the same files with another `CONSOLE_DEV_EMAIL` and `PORT`; the file backend serializes writes within one process only, so send one request at a time.
+
+On Cloud Run, set `CONSOLE_IAP_AUDIENCE` and `CONSOLE_REGISTRY_BUCKET` instead (`CONSOLE_DEV_SUB` and `CONSOLE_DEV_EMAIL` are rejected); projects go to `projects.json` in the same bucket. Optional variables: `PORT` (default `8080`), `CONSOLE_REGISTRY_OBJECT` (default `registry.json`), `CONSOLE_PROJECTS_OBJECT` (default `projects.json`), `CONSOLE_RELAY_URL`, `CONSOLE_INGEST_HOST` (host the stream key settings point encoders at), `CONSOLE_OBSERVABILITY_URL`, and `CONSOLE_RECORDER_URL`. The container serves built frontend assets from `CONSOLE_STATIC_DIR`:
 
 ```shell
 docker build -f services/console/Dockerfile -t moqt-console .
