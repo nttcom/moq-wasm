@@ -96,8 +96,11 @@ impl RecordingStore {
         self.put_json(&self.state_key(&key, "json"), record).await
     }
 
+    /// `None` also when the stored room belongs to another app, as on a
+    /// case-insensitive directory store where `App` and `app` share a folder.
     pub(crate) async fn read_state(&self, key: &RecordingKey) -> Result<Option<RoomRecord>> {
-        self.get_json(&self.state_key(key, "json")).await
+        let record: Option<RoomRecord> = self.get_json(&self.state_key(key, "json")).await?;
+        Ok(record.filter(|record| record_key(record).is_ok_and(|stored| stored == *key)))
     }
 
     pub(crate) async fn write_composite(
@@ -367,6 +370,29 @@ mod tests {
         assert_eq!(read, Some(record));
         assert_eq!(listed, [recording]);
         assert_eq!(from_another_app.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn a_state_stored_for_another_app_is_not_read() {
+        // Arrange: the state of `other`'s room sits where `anon`'s would, as when two app names share a folder
+        let dir = scratch_dir();
+        let store = RecordingStore::open(&Url::from_directory_path(&dir).unwrap()).unwrap();
+        let record = RoomRecord {
+            namespace_prefix: "other/research".to_string(),
+            ..record()
+        };
+        let recording = key("anon", &record.id);
+        store
+            .put_json(&store.state_key(&recording, "json"), &record)
+            .await
+            .unwrap();
+
+        // Act
+        let read = store.read_state(&recording).await;
+
+        // Assert
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(read.unwrap(), None);
     }
 
     #[tokio::test]
