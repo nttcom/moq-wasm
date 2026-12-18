@@ -114,7 +114,6 @@ pub(crate) struct PublishSubscriptionTarget {
 #[derive(Clone)]
 pub(crate) struct PublishDoneInfo {
     pub(crate) code: PublishDoneCode,
-    pub(crate) stream_count: u64,
     pub(crate) error_reason: String,
 }
 
@@ -122,7 +121,6 @@ impl PublishDoneInfo {
     pub(crate) fn track_ended() -> Self {
         Self {
             code: PublishDoneCode::TrackEnded,
-            stream_count: 0,
             error_reason: String::new(),
         }
     }
@@ -630,7 +628,7 @@ impl SessionContext {
 
     pub(crate) fn serves_on(&self, connection: &Arc<Connection>) -> bool {
         let publish_subscriptions = self.publish_subscriptions();
-        connection.serves_subscriptions()
+        connection.serves_requests()
             || publish_subscriptions
                 .active
                 .values()
@@ -655,6 +653,18 @@ impl SessionContext {
 
     pub(crate) fn note_served_changed(&self) {
         self.served_changed.send_replace(());
+    }
+
+    /// Stops treating `request_id` as served on every connection that knows
+    /// it, including one a migration attempt is preparing.
+    pub(crate) fn stop_serving(&self, request_id: LogicalId) {
+        let connections = lock_ignoring_poison(&self.connections);
+        for connection in std::iter::once(&connections.current)
+            .chain(connections.previous.iter())
+            .chain(connections.migrating.iter())
+        {
+            connection.stop_serving(request_id);
+        }
     }
 
     pub(crate) fn connection(&self) -> Arc<Connection> {

@@ -64,9 +64,11 @@ pub(crate) struct Connection {
     /// Its wire request ids and track aliases as the session's logical ids.
     ids: std::sync::Mutex<ConnectionIds>,
     /// The requests the peer sent here that this side is serving, by logical
-    /// id and kind. A session that follows GOAWAY closes a previous
-    /// connection only once this map is empty; a failed attempt or retired
-    /// connection reports the remaining ones as ended.
+    /// id and kind. A session that follows GOAWAY keeps a previous connection
+    /// open while it serves a SUBSCRIBE or FETCH or writes an outgoing
+    /// PUBLISH_DONE; an accepted incoming PUBLISH is kept only to report it
+    /// when the connection ends. A failed attempt or retired connection
+    /// reports the remaining ones as ended.
     served: std::sync::Mutex<HashMap<LogicalId, ServedRequest>>,
     /// The wire ids of this side's subscriptions here that ended: the peer
     /// sent PUBLISH_DONE or this side sent UNSUBSCRIBE. Kept for the
@@ -96,8 +98,9 @@ enum ObjectSink {
     },
 }
 
-/// The request the peer sent here that this side is serving; its kind selects
-/// the terminal event a failed attempt or retired connection reports.
+/// A request the peer sent here that this side is serving or accepted; its
+/// kind selects the terminal event a failed attempt or retired connection
+/// reports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ServedRequest {
     Subscribe,
@@ -511,8 +514,13 @@ impl Connection {
         lock_ignoring_poison(&self.served).drain().collect()
     }
 
-    pub(crate) fn serves_subscriptions(&self) -> bool {
-        !lock_ignoring_poison(&self.served).is_empty()
+    /// Whether this connection has a request that a session following GOAWAY
+    /// keeps it open for. An accepted peer PUBLISH is reported when the
+    /// connection ends but does not keep it open.
+    pub(crate) fn serves_requests(&self) -> bool {
+        lock_ignoring_poison(&self.served)
+            .values()
+            .any(|request| !matches!(request, ServedRequest::Publish))
     }
 
     #[cfg(test)]

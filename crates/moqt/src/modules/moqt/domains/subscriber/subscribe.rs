@@ -213,6 +213,8 @@ impl Subscriber {
             });
         }
         let logical_id = LogicalId::new(subscription.request_id());
+        self.session.stop_serving(logical_id);
+        self.session.note_served_changed();
         for (connection, request_id) in self.on_live_connections(logical_id) {
             self.session
                 .cancel_subscription(&connection, request_id)
