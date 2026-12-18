@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
     Session, SessionEvent, Subscription, TrackName, TrackNamespace,
-    modules::test_support::{in_memory_draft18_sessions, next_event, send_without_waiting},
+    modules::test_support::{in_memory_draft18_sessions, next_event, send_without_waiting, settle},
     publish::PublishHandler,
 };
 
@@ -22,7 +22,6 @@ mod origin_sessions;
 static NAMESPACE: LazyLock<TrackNamespace> = LazyLock::new(|| TrackNamespace::from(["ns"]));
 static TRACK: LazyLock<TrackName> = LazyLock::new(|| TrackName::from("track"));
 const RETENTION: Retention = Retention::For(Duration::from_secs(60));
-const SETTLED: Duration = Duration::from_millis(1);
 
 type Publishing = Pin<Box<dyn Future<Output = Result<(), PublishTrackError>>>>;
 
@@ -92,11 +91,6 @@ impl SessionPair {
             panic!("unexpected event at the origin: {event:?}");
         }
     }
-}
-
-/// Lets the sessions deliver what the step sent.
-async fn settle() {
-    tokio::time::sleep(SETTLED).await;
 }
 
 async fn ensure_track(origin: &OriginalPublisher) {

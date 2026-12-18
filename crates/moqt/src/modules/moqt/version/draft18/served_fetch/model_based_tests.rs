@@ -1,7 +1,6 @@
 use std::{
     sync::{Arc, Mutex},
     task::{Context, Poll},
-    time::Duration,
 };
 
 use async_trait::async_trait;
@@ -36,26 +35,20 @@ use crate::{
             },
         },
         test_support::{
-            accept_in_memory, in_memory_transports,
+            connect_in_memory,
+            connection_wrapper::ConnectionWrapper,
+            in_memory_transports,
             model_traces::{Trace, action, boolean, tag, traces, var},
-            next_event, within,
+            next_event, settle, within,
         },
         transport::{
-            application_protocol::NegotiatedProtocol,
-            connect_target::ConnectTarget,
-            transport_addresses::TransportAddresses,
-            transport_connection::{
-                BoxedConnection, BoxedReceiveStream, BoxedSendStream, DatagramDelivery,
-                TransportClose, TransportConnection,
-            },
+            transport_connection::{BoxedConnection, BoxedReceiveStream, BoxedSendStream},
             transport_send_stream::{TransportSendError, TransportSendStream},
-            transport_stats::TransportStats,
         },
     },
     object::GroupOrder,
 };
 
-const SETTLED: Duration = Duration::from_millis(1);
 const STOP_CODE: u64 = 0x1;
 
 /// The model's `State`, each sum type by its tag.
@@ -179,21 +172,9 @@ struct RecordingTransport {
 }
 
 #[async_trait]
-impl TransportConnection for RecordingTransport {
-    async fn closed(&self) -> TransportClose {
-        self.inner.closed().await
-    }
-
-    fn close(&self, code: u32, reason: &str) {
-        self.inner.close(code, reason);
-    }
-
-    async fn open_bi(&self) -> anyhow::Result<(BoxedSendStream, BoxedReceiveStream)> {
-        self.inner.open_bi().await
-    }
-
-    async fn try_open_bi(&self) -> anyhow::Result<Option<(BoxedSendStream, BoxedReceiveStream)>> {
-        self.inner.try_open_bi().await
+impl ConnectionWrapper for RecordingTransport {
+    fn inner(&self) -> &BoxedConnection {
+        &self.inner
     }
 
     async fn accept_bi(&self) -> anyhow::Result<(BoxedSendStream, BoxedReceiveStream)> {
@@ -207,30 +188,6 @@ impl TransportConnection for RecordingTransport {
     async fn open_uni(&self) -> anyhow::Result<BoxedSendStream> {
         let send = self.inner.open_uni().await?;
         Ok(ServerStreams::record(&self.streams.opened_uni, send))
-    }
-
-    async fn accept_uni(&self) -> anyhow::Result<BoxedReceiveStream> {
-        self.inner.accept_uni().await
-    }
-
-    fn send_datagram(&self, bytes: BytesMut) -> anyhow::Result<DatagramDelivery> {
-        self.inner.send_datagram(bytes)
-    }
-
-    async fn receive_datagram(&self) -> anyhow::Result<BytesMut> {
-        self.inner.receive_datagram().await
-    }
-
-    fn stats(&self) -> TransportStats {
-        self.inner.stats()
-    }
-
-    fn addresses(&self) -> TransportAddresses {
-        self.inner.addresses()
-    }
-
-    fn negotiated_protocol(&self) -> NegotiatedProtocol {
-        self.inner.negotiated_protocol()
     }
 }
 
@@ -265,15 +222,12 @@ impl Driver {
             inner: server_transport,
             streams: streams.clone(),
         });
-        let target = ConnectTarget::parse("moqt://localhost").unwrap();
-        let (connected, server) = within(async {
-            tokio::join!(
-                version::connect(&transport, &[Version::Draft18], None, &target),
-                accept_in_memory(server_transport, Version::Draft18)
-            )
-        })
+        let (control, server) = within(connect_in_memory(
+            &transport,
+            server_transport,
+            Version::Draft18,
+        ))
         .await;
-        let control = connected.unwrap();
         let (mut request_sender, request_receiver) = transport.open_bi().await.unwrap();
         let fetch = messages::encode_fetch(&Fetch {
             request_id: control.0.take_request_id().await,
@@ -402,7 +356,7 @@ impl Driver {
             "noticeStop" => self.channel().fetch_steps.release(FetchStep::NoticeStop),
             other => panic!("unknown action {other}"),
         }
-        tokio::time::sleep(SETTLED).await;
+        settle().await;
         if let Some(answering) = self.answering.take_if(|answering| answering.is_finished()) {
             self.answer = match answering.await.unwrap() {
                 Ok(()) => "AOk",

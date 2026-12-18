@@ -7,7 +7,6 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     task::{Context, Poll},
-    time::Duration,
 };
 
 use async_trait::async_trait;
@@ -43,21 +42,17 @@ use crate::{
             },
         },
         test_support::{
+            connection_wrapper::ConnectionWrapper,
             in_memory_draft18_sessions, in_memory_draft18_sessions_wrapping,
             model_traces::{Trace, action, boolean, map, nondet, tag, traces, uint, var},
-            next_event, notify_datagram, subscribe_namespace_accepted, subscription, within,
+            next_event, notify_datagram, settle, subscribe_namespace_accepted, subscription,
+            within,
         },
         transport::{
-            application_protocol::NegotiatedProtocol,
             read_error::ReadError,
-            transport_addresses::TransportAddresses,
-            transport_connection::{
-                BoxedConnection, BoxedReceiveStream, BoxedSendStream, DatagramDelivery,
-                TransportClose, TransportConnection,
-            },
+            transport_connection::{BoxedConnection, BoxedReceiveStream, BoxedSendStream},
             transport_receive_stream::TransportReceiveStream,
             transport_send_stream::{TransportSendError, TransportSendStream},
-            transport_stats::TransportStats,
         },
     },
     namespace::NamespaceInterest,
@@ -65,7 +60,6 @@ use crate::{
     subscribe::{FilterType, SubscribeHandler},
 };
 
-const SETTLED: Duration = Duration::from_millis(1);
 const COVERED: &str = "covered";
 const UNCOVERED: &str = "uncovered";
 const REFUSAL: RequestErrorCode = RequestErrorCode::Unauthorized;
@@ -524,13 +518,9 @@ struct RecordingTransport {
 }
 
 #[async_trait]
-impl TransportConnection for RecordingTransport {
-    async fn closed(&self) -> TransportClose {
-        self.inner.closed().await
-    }
-
-    fn close(&self, code: u32, reason: &str) {
-        self.inner.close(code, reason);
+impl ConnectionWrapper for RecordingTransport {
+    fn inner(&self) -> &BoxedConnection {
+        &self.inner
     }
 
     async fn open_bi(&self) -> anyhow::Result<(BoxedSendStream, BoxedReceiveStream)> {
@@ -548,42 +538,6 @@ impl TransportConnection for RecordingTransport {
                 stream: self.stream.clone(),
             }),
         ))
-    }
-
-    async fn try_open_bi(&self) -> anyhow::Result<Option<(BoxedSendStream, BoxedReceiveStream)>> {
-        self.inner.try_open_bi().await
-    }
-
-    async fn accept_bi(&self) -> anyhow::Result<(BoxedSendStream, BoxedReceiveStream)> {
-        self.inner.accept_bi().await
-    }
-
-    async fn open_uni(&self) -> anyhow::Result<BoxedSendStream> {
-        self.inner.open_uni().await
-    }
-
-    async fn accept_uni(&self) -> anyhow::Result<BoxedReceiveStream> {
-        self.inner.accept_uni().await
-    }
-
-    fn send_datagram(&self, bytes: BytesMut) -> anyhow::Result<DatagramDelivery> {
-        self.inner.send_datagram(bytes)
-    }
-
-    async fn receive_datagram(&self) -> anyhow::Result<BytesMut> {
-        self.inner.receive_datagram().await
-    }
-
-    fn stats(&self) -> TransportStats {
-        self.inner.stats()
-    }
-
-    fn addresses(&self) -> TransportAddresses {
-        self.inner.addresses()
-    }
-
-    fn negotiated_protocol(&self) -> NegotiatedProtocol {
-        self.inner.negotiated_protocol()
     }
 }
 
@@ -651,10 +605,6 @@ impl TransportReceiveStream for HeldReceive {
     fn stop(&mut self, error_code: u64) {
         self.inner.stop(error_code);
     }
-}
-
-async fn settle() {
-    tokio::time::sleep(SETTLED).await;
 }
 
 fn announce(value: &Value) -> Option<u64> {

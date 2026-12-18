@@ -41,7 +41,7 @@ use crate::{
         test_support::{
             in_memory_draft18_sessions,
             model_traces::{Trace, action, boolean, map, nondet, tag, traces, uint, var},
-            next_event, raw_draft18_subscribe,
+            next_event, raw_draft18_subscribe, settle,
         },
         transport::{
             transport_connection::BoxedReceiveStream,
@@ -54,8 +54,6 @@ use crate::{
 
 const N_OUT: u64 = 3;
 const N_IN: u64 = 3;
-/// Long enough for every task to run until it waits, on the paused clock.
-const SETTLED: Duration = Duration::from_millis(1);
 /// How far the clock moves on before inbound update `j` arrives. Every
 /// update times out `CONTROL_MESSAGE_RESPONSE_TIMEOUT` after its arrival, so
 /// once an earlier update has timed out, a waiting update's timeout is as far
@@ -302,10 +300,6 @@ fn draft18(connection: &Connection) -> &ControlChannel {
         version::ControlChannel::Draft18(channel) => channel,
         version::ControlChannel::Draft14(_) => panic!("the sessions speak draft-18"),
     }
-}
-
-async fn settle() {
-    tokio::time::sleep(SETTLED).await;
 }
 
 /// This side sends REQUEST_UPDATEs on the request stream of a PUBLISH the

@@ -1,5 +1,6 @@
 use crate::modules::moqt::names::{TrackName, TrackNamespace};
 pub(crate) mod answer_at_withdrawal;
+pub(crate) mod connection_wrapper;
 pub(crate) mod control_message_strategies;
 pub(crate) mod deferred_send;
 pub(crate) mod follow_steps;
@@ -81,7 +82,7 @@ use crate::{
             IncomingDatagram, IncomingObject, IncomingObjectReceiver,
         },
         version::{
-            self, ControlReceiver, DEFAULT_VERSIONS, Version, application_protocols,
+            ControlReceiver, DEFAULT_VERSIONS, Version, application_protocols,
             draft18::{
                 self,
                 message_stream::{MessageDecoder, MessageReceiver},
@@ -654,6 +655,13 @@ impl TransportSendStream for StallingSendStream {
     }
 }
 
+/// Long enough, on the paused clock, for every task to run until it waits.
+pub(crate) const SETTLED: Duration = Duration::from_millis(1);
+
+pub(crate) async fn settle() {
+    tokio::time::sleep(SETTLED).await;
+}
+
 pub(crate) async fn within<F: Future>(future: F) -> F::Output {
     tokio::time::timeout(HANDSHAKE_TIMEOUT, future)
         .await
@@ -831,7 +839,7 @@ pub(crate) async fn spawn_connected_draft18_sessions(
 }
 
 use crate::modules::in_memory_sessions;
-pub(crate) use crate::modules::in_memory_sessions::{accept_in_memory, in_memory_transports};
+pub(crate) use crate::modules::in_memory_sessions::{connect_in_memory, in_memory_transports};
 
 pub(crate) async fn in_memory_draft18_sessions() -> (Session, Session) {
     in_memory_draft18_sessions_wrapping(|transport| transport).await
@@ -856,16 +864,8 @@ pub(crate) async fn in_memory_connection<S: MessageSource>(
     event_sender: SessionEventSender,
 ) -> (Connection, ControlReceiver, Session) {
     let (client, server) = in_memory_transports(version, wrap_client_source).await;
-    let target = ConnectTarget::parse("moqt://localhost").unwrap();
-    let versions = [version];
-    let (connected, server) = within(async {
-        tokio::join!(
-            version::connect(&client, &versions, None, &target),
-            accept_in_memory(server, version)
-        )
-    })
-    .await;
-    let (control, control_receiver) = connected.unwrap();
+    let ((control, control_receiver), server) =
+        within(connect_in_memory(&client, server, version)).await;
     let connection = Connection::new(client, control, false, lineage, event_sender);
     (connection, control_receiver, server)
 }

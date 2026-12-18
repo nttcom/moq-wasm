@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, mem, sync::Arc, time::Duration};
+use std::{collections::BTreeSet, mem, sync::Arc};
 
 use futures::FutureExt;
 use serde_json::Value;
@@ -25,14 +25,13 @@ use crate::{
             namespace_steps::{NamespaceStep, NamespaceSteps},
             next_event,
             scripted_endpoint::ScriptedEndpoint,
-            within,
+            settle, within,
         },
     },
     namespace::PublishNamespaceHandler,
 };
 
 const URL: &str = "moqt://localhost";
-const SETTLED: Duration = Duration::from_millis(1);
 /// The connections `C1` and `C2` of the model.
 const CONNECTIONS: usize = 2;
 /// A SUBSCRIBE the model does not have. Serving it on the first connection
@@ -175,10 +174,6 @@ struct Driver {
     answer: Option<HeldAnswer>,
     withdrawal: Withdrawal,
     cancel_heard: bool,
-}
-
-async fn settle() {
-    tokio::time::sleep(SETTLED).await;
 }
 
 impl Driver {
