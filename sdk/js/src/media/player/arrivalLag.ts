@@ -23,6 +23,7 @@ type PendingShift = {
 export class ArrivalLag {
   private lagMicros: number | undefined
   private pendingShift: PendingShift | undefined
+  private latestLiveObjectCaptureMicros: number | undefined
 
   /// Returns the capture timestamp of the object and updates the lag for a
   /// live object only: cached joining FETCH frames and media-time objects do
@@ -40,6 +41,7 @@ export class ArrivalLag {
     const lagMicros = now - timestampMicros
     if (this.lagMicros === undefined) {
       this.lagMicros = lagMicros
+      this.latestLiveObjectCaptureMicros = timestampMicros
       return { captureMicros: timestampMicros, accepted: true, resynced: false }
     }
     const deviation = lagMicros - this.lagMicros
@@ -48,6 +50,7 @@ export class ArrivalLag {
       if (lagMicros < this.lagMicros) {
         this.lagMicros = lagMicros
       }
+      this.latestLiveObjectCaptureMicros = Math.max(this.latestLiveObjectCaptureMicros ?? timestampMicros, timestampMicros)
       return { captureMicros: timestampMicros, accepted: true, resynced: false }
     }
     const direction = deviation > 0 ? 1 : -1
@@ -60,6 +63,7 @@ export class ArrivalLag {
       if (pending.samples >= 2 && now - pending.firstArrivalMicros >= STEP_CONFIRM_MICROS) {
         this.lagMicros = pending.minLagMicros
         this.pendingShift = undefined
+        this.latestLiveObjectCaptureMicros = timestampMicros
         return { captureMicros: timestampMicros, accepted: true, resynced: true }
       }
     }
@@ -70,8 +74,15 @@ export class ArrivalLag {
     return this.lagMicros === undefined ? undefined : monotonicUnixMicros() - this.lagMicros
   }
 
+  /// The capture timestamp of the newest accepted live object, so callers can
+  /// tell a silent open newest group from one that is still receiving data.
+  get latestLiveObjectMicros(): number | undefined {
+    return this.latestLiveObjectCaptureMicros
+  }
+
   reset(): void {
     this.lagMicros = undefined
     this.pendingShift = undefined
+    this.latestLiveObjectCaptureMicros = undefined
   }
 }

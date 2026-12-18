@@ -88,6 +88,10 @@ export class GroupTimeline {
     return this.current().liveEdgeMicros
   }
 
+  get latestLiveObjectMicros(): number | undefined {
+    return this.arrivalLag.latestLiveObjectMicros
+  }
+
   /// The capture time at or past which a live seek goes live: the start of the
   /// newest group, which may still be open and cannot be fetched, or the live
   /// edge when no group is retained.

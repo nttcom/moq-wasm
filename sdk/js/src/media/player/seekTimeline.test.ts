@@ -350,6 +350,58 @@ test('a live skip back in silence lands at the newest closed group while one bef
   expect(inOpenNewest).toBe(newStartMs * MICROS_PER_MILLI)
 })
 
+test('a live skip back inside an active open video group keeps its target instead of landing on the closed group', () => {
+  // Arrange: two 30 s video groups, with the newest still receiving a frame 5 s before live
+  const seek = followingVideoTimeline()
+  const baseMs = FIRST_ENCODED_AT_MS + 10_000
+  const deliver = (groupId: bigint, captureMs: number): void => {
+    environment.advanceTo(captureMs + ARRIVAL_LAG_MS)
+    seek.groups.record(groupId, locate(captureMs))
+  }
+  deliver(99n, baseMs - 10_000)
+  deliver(100n, baseMs)
+  deliver(101n, baseMs + 30_000)
+  deliver(101n, baseMs + 38_000)
+  const targetMicros = (baseMs + 33_000) * MICROS_PER_MILLI
+
+  // Act: skip back 5 s from the live edge, still inside the open video group's received data
+  const activeTarget = seek.skipBackFromLiveMicros(targetMicros)
+
+  // Assert: the active open group keeps normal skip semantics rather than jumping to group 100
+  expect(activeTarget).toBe(targetMicros)
+
+  // Act: the open group goes idle for 10 s and the skip target falls past its last frame
+  environment.advanceTo(baseMs + 48_000 + ARRIVAL_LAG_MS)
+  const silentTarget = (seek.groups.liveEdgeMicros ?? 0) - 5_000 * MICROS_PER_MILLI
+
+  // Assert: silence after the newest group lands at the newest closed group's start
+  expect(seek.skipBackFromLiveMicros(silentTarget)).toBe(baseMs * MICROS_PER_MILLI)
+})
+
+test('a live skip back inside an active open audio-only group keeps its target instead of landing on the closed group', () => {
+  // Arrange: two 30 s audio-only groups, with the newest receiving sound up to live
+  const seek = audioOnlyTimeline()
+  const baseMs = FIRST_ENCODED_AT_MS + 10_000
+  const deliver = (groupId: bigint, captureMs: number): void => {
+    environment.advanceTo(captureMs + ARRIVAL_LAG_MS)
+    seek.groups.record(groupId, locate(captureMs))
+  }
+  deliver(99n, baseMs - 10_000)
+  deliver(100n, baseMs)
+  deliver(101n, baseMs + 30_000)
+  deliver(101n, baseMs + 38_000)
+  const targetMicros = (baseMs + 33_000) * MICROS_PER_MILLI
+
+  // Act
+  const activeTarget = seek.skipBackFromLiveMicros(targetMicros)
+
+  // Assert: the active audio group keeps the target; after silence the closed group's start is used
+  expect(activeTarget).toBe(targetMicros)
+  environment.advanceTo(baseMs + 48_000 + ARRIVAL_LAG_MS)
+  const silentTarget = (seek.groups.liveEdgeMicros ?? 0) - 5_000 * MICROS_PER_MILLI
+  expect(seek.skipBackFromLiveMicros(silentTarget)).toBe(baseMs * MICROS_PER_MILLI)
+})
+
 test('a cached joining frame does not move the live edge backwards or resurrect listed groups', () => {
   // Arrange: a 70 s silent gap has aged out the first burst
   const { seek, oldStartMs, newStartMs } = audioTimelineAfterGap()

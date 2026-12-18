@@ -47,6 +47,10 @@ export class AudioGroups {
     }
   }
 
+  get latestLiveObjectMicros(): number | undefined {
+    return this.arrivalLag.latestLiveObjectMicros
+  }
+
   reset(): void {
     this.starts.clear()
     this.arrivalLag.reset()

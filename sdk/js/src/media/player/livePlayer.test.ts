@@ -607,6 +607,28 @@ test('a live audio-only skip during long silence lands at the newest closed grou
   }
 })
 
+test('a live audio-only skip back inside an active open group stays live instead of landing on the closed group', async () => {
+  // Arrange: audio group 100 is closed while open group 101 is still receiving sound at live
+  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
+  try {
+    const session = new AudioOnlySession()
+    const player = await audioOnlyPlayer(environment, session)
+    const firstMarkMs = 1_759_924_100_000
+    await deliverAudio(environment, session, 100n, firstMarkMs - 1_000)
+    await deliverAudio(environment, session, 101n, firstMarkMs)
+    await deliverAudio(environment, session, 101n, firstMarkMs + 4_000)
+
+    // Act: skip 1 s back from the live edge, inside the open group's received data
+    player.skip(-1)
+
+    // Assert: normal skip semantics keep the player live instead of jumping to group 100
+    expect(player.state.mode).toBe('live')
+    await player.dispose()
+  } finally {
+    environment.uninstall()
+  }
+})
+
 test('a paused live skip with only one open group keeps the pause', async () => {
   // Arrange: audio-only broadcast with one retained open group, paused
   const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })

@@ -802,11 +802,13 @@ export class LivePlayer {
   /// Skips from the position on screen: the review playhead, the live frame
   /// shown last, or the live edge before a frame has been shown. From live, a
   /// skip back goes back that many seconds from the live edge; when the target
-  /// is in silence after the newest group, it lands at the newest closed
+  /// is past the newest group's start and no live object has arrived past it
+  /// (silence after an idle newest group), it lands at the newest closed
   /// group's start so the last buffered audio plays instead of going live, and
-  /// further skips keep moving back from there. A skip back stops at the oldest
-  /// retained group, and a skip that reaches the live seek boundary keeps the
-  /// pause. In a `PlaybackGroup`, skips the group.
+  /// further skips keep moving back from there. A skip back inside the data an
+  /// active open newest group has received keeps normal skip semantics. A skip
+  /// back stops at the oldest retained group, and a skip that reaches the live
+  /// seek boundary keeps the pause. In a `PlaybackGroup`, skips the group.
   skip(seconds: number): void {
     if (this.group) {
       this.group.skip(seconds)
