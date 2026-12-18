@@ -29,7 +29,6 @@ VTS only checks whether the token is a valid HS256 JWT signed by a registered ap
 | `VTS_APPS_FILE` | `/etc/vts/apps.json` | Local app registry JSON file |
 | `VTS_REGISTRY_BUCKET` | unset | Cloud Storage bucket for the app registry |
 | `VTS_REGISTRY_OBJECT` | `registry.json` | Object name in `VTS_REGISTRY_BUCKET` |
-| `STORAGE_EMULATOR_HOST` | unset | Cloud Storage emulator URL (e.g. `http://localhost:4443`) |
 | `VTS_TEMPORARY_APP_SECRET` | unset | Signing secret for `temp-*` apps (unset disables them) |
 | `VTS_PORT` | `8081` | Listen port |
 | `VTS_STDOUT_FILTER`, `VTS_OTEL_FILTER`, `VTS_LOG_FILTER` | `vts=info` | `tracing` filters for stdout, OTLP traces, and OTLP logs |

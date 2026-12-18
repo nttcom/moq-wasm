@@ -56,7 +56,7 @@ store
 | Item | Role |
 | --- | --- |
 | `RegistryStore` | Async `load()` → `Apps` and optimistic-concurrency `update(\|&mut Vec<App>\| ...)` |
-| `Location`, `LocationVariables` | Selects `Location::File(PathBuf)` or `Location::CloudStorage { endpoint, bucket, object }` (directly or via `Location::from_env`) |
+| `Location`, `LocationVariables` | Selects `Location::File(PathBuf)` or `Location::CloudStorage { bucket, object }` (directly or via `Location::from_env`) |
 | `Apps`, `App`, `Phone`, `is_e164` | Validated app collection and SIP phone configuration |
 | `testing` feature | Exposes `testing::TemporaryRegistryFile` for tests (`[dev-dependencies]` only) |
 
@@ -64,10 +64,10 @@ store
 
 | Backend | Generation check | Concurrency |
 | --- | --- | --- |
-| `Location::CloudStorage` | GCS `ifGenerationMatch` (2 s timeout) | Safe across multiple writers/processes |
+| `Location::CloudStorage` | `object_store` `PutMode::Update` (GCS generation precondition) | Safe across multiple writers/processes |
 | `Location::File` | Content hash + `<path>.tmp` rename | Single writer process only |
 
-- **Environment resolution**: `Location::from_env` returns `Ok(None)` when neither env var is set, fails if both are set, defaults `object` to `"registry.json"`, and honors `STORAGE_EMULATOR_HOST` via [`google_cloud::Endpoint::from_env`](../google-cloud/README.md).
+- **Environment resolution**: `Location::from_env` returns `Ok(None)` when neither env var is set, fails if both are set, defaults `object` to `"registry.json"`. Cloud Storage uses `object_store`'s Application Default Credentials (service-account files, ADC, or the GCE metadata server).
 - **Optimistic retries**: `update()` skips writing when unchanged, validates via `Apps::new`, and retries up to 5 attempts on conflict.
 - **Validation**: `Apps::new` rejects empty `appId`/`secret`, duplicate `appId`, invalid E.164 numbers/prefixes, phone numbers without `callWebhook`, and phone numbers shared across two apps. Unknown JSON fields are dropped on write.
 
