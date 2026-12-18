@@ -244,6 +244,8 @@ export class LivePlayer {
     // (undocumented)
     goLive(): void;
     // (undocumented)
+    playingAudioLevel(): AudioLevel | undefined;
+    // (undocumented)
     seek(captureMicros: number): void;
     // (undocumented)
     selectAudioTrack(name: string): Promise<void>;
@@ -874,6 +876,8 @@ export interface SourceView {
     readonly name: string;
     // (undocumented)
     readonly player: LivePlayer;
+    // (undocumented)
+    playingAudioLevel(): AudioLevel | undefined;
     // (undocumented)
     setVideoEnabled(enabled: boolean): Promise<void>;
     // (undocumented)

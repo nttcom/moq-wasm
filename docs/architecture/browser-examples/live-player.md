@@ -69,6 +69,7 @@ class LivePlayer {
   setAudioVideoSync(audioVideoSync: AudioVideoSync): void
   readonly state: LivePlayerState
   stats(): LivePlayerStats
+  playingAudioLevel(): AudioLevel | undefined
   elapsedMsAt(captureMicros: number): number | undefined
 }
 ```
@@ -191,6 +192,7 @@ stateDiagram-v2
 - **Warm-up & master clock**: Holds samples until `AudioContext` reports output latency (up to 400 ms without audio), then anchors on the newest sample. Audio is clock master (chunks append contiguously at a write head; write-head drift steers the clock; secondary `addAudioTrack` lanes follow without steering). Video holds frames until due.
 - **Video ahead (`setAudioVideoSync('video-ahead')`, default `'synced'`)**: For games and remote control. A frame's time is the clock's minus what the audio is scheduled ahead of being heard (output latency + 20 ms), so the picture waits for the arrival spread only and the sound follows it by that lead. The lead holds while no audio plays, and waiting frames move with it when it changes (setting, or the output reporting its latency as audio joins).
 - **Decoder worker ordering**: Both workers tag outputs with input chunk capture timestamps (surviving gaps/loops). Audio worker reorders interleaved groups (releasing 50 ms before due, or 100 ms unanchored); video worker immediately jumps to any newer group's keyframe and drops older partial groups.
+- **Playing audio level (`playingAudioLevel()`, `SourceView.playingAudioLevel()`)**: Returns the LOC Audio Level (draft-ietf-moq-loc-04 §2.3.3.2) of the audio object at the current playout position, live (`LocLive` audio objects) or in review (`ReviewFrame.audioLevel` from fetched objects), for a volume meter that follows the sound rather than the arrival (`onAudioLevel` is unchanged). Each playout keeps levels by capture time, including objects without a level, over one 60 s relay retention window; it returns `undefined` when paused, when no audio plays, when the object has no level, or when the position is more than 100 ms past the capture time of the object it falls in. The level is what the publisher measured: the player's output volume does not change it.
 
 **Concealment & catch-up** (within 20 ms of underrun: NetEq expand repeating last pitch period, fading out over 300 ms; after 10 s settle, shrinks excess buffer):
 - **`Skip (trim + crossfade)`** (default): Drops excess chunks and crossfades at best waveform match within 10 ms.

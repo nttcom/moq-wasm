@@ -378,6 +378,22 @@ export class LivePlayer {
     return { ...this.liveStats(), videoObjects: this.videoObjectCount, audioObjects: this.audioObjectCount }
   }
 
+  /// The LOC Audio Level (draft-ietf-moq-loc-04 §2.3.3.2) of the audio object
+  /// playing at the current position, live or in review; `undefined` when
+  /// paused, when no audio plays, when the object carries no Audio Level, or
+  /// once the sound has passed. `undefined` for CMAF packaging, which carries
+  /// no LOC Audio Level. The level is what the publisher measured, so the
+  /// player's output volume does not change it.
+  playingAudioLevel(): AudioLevel | undefined {
+    if (this.paused || this.packaging !== 'loc') {
+      return undefined
+    }
+    if (this.review) {
+      return this.locReview.playout.playingAudioLevel()
+    }
+    return this.locLive.playout.playingAudioLevel()
+  }
+
   private liveStats(): LiveStats {
     const videoShown = this.videoEnabled && this.playedTrack('video') !== undefined
     return {

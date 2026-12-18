@@ -1,6 +1,7 @@
 import { latencyMsFromCaptureMicros } from '../internal/clock'
 import { parseAudioChannelCount } from '../internal/audioChannelConfig'
 import { createBitrateLogger } from '../internal/bitrate'
+import { readLocHeader } from '../internal/loc'
 import type { AudioCatalogMessage, SubgroupObjectWithLoc, SubgroupWorkerMessage } from '../internal/jitterBufferTypes'
 import type { BufferPolicy } from './jitterBuffer'
 import { type AudioVideoSync, LivePlayout } from './livePlayout'
@@ -155,6 +156,12 @@ export class LocLive {
     cached: boolean
   ): void {
     this.addReceivedBytes[kind](object.objectPayloadLength)
+    if (kind === 'audio' && object.objectStatus == null && object.objectPayloadLength > 0) {
+      const { timestampMicros, audioLevel } = readLocHeader(object.locHeader)
+      if (timestampMicros !== undefined) {
+        this.playout.recordAudioLevel(timestampMicros, audioLevel)
+      }
+    }
     if (cached) {
       this.cachedFrameKeys.add(frameKey(groupId, object.objectId))
     } else {
