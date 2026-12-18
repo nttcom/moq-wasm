@@ -14,9 +14,10 @@ export type PcmCapture = {
 }
 
 /// The audio of `track` as 10 ms PCM batches, for a page without
-/// `MediaStreamTrackProcessor` (Safari), which reads audio only through Web Audio.
-export async function capturePcm(track: MediaStreamTrack): Promise<PcmCapture> {
-  const context = new AudioContext()
+/// `MediaStreamTrackProcessor` (Safari), which reads audio only through Web
+/// Audio, or for an encoder that needs a given `sampleRate`.
+export async function capturePcm(track: MediaStreamTrack, sampleRate?: number): Promise<PcmCapture> {
+  const context = new AudioContext(sampleRate === undefined ? undefined : { sampleRate })
   try {
     // A Blob URL, not an asset: a consumer's bundler would inline the small
     // module as a data URL, or not emit it at all.

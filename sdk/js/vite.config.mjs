@@ -35,7 +35,8 @@ export default defineConfig({
       output: { entryFileNames: '[name].js' }
     }
   },
-  worker: { format: 'es' },
+  // The workers that fetch the libopus modules need the same URL form.
+  worker: { format: 'es', plugins: () => [plainImportMetaUrl] },
   experimental: {
     // new URL('<path relative to the chunk>', import.meta.url), the form a
     // consumer's bundler emits as a worker or an asset.
