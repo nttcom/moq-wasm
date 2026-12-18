@@ -119,6 +119,12 @@ impl SignedToken {
                 .strip_prefix(&allowed)
                 .is_some_and(|suffix| suffix.starts_with('/'))
     }
+
+    /// Whether a client token's claim covers `access` on `namespace`. Always
+    /// false for a relay token.
+    pub fn permits(&self, access: Access, namespace: &str) -> bool {
+        !self.is_relay && self.covers(access, namespace)
+    }
 }
 
 #[cfg(test)]
@@ -279,6 +285,20 @@ mod tests {
         assert!(!token.covers(Access::Subscribe, "APP"));
         assert!(!token.covers(Access::Subscribe, "OTHER/site1"));
         assert!(!token.covers(Access::Publish, "APP/site1"));
+    }
+
+    #[test]
+    fn only_a_non_relay_token_whose_claim_covers_the_namespace_permits_it() {
+        // Arrange
+        let client = signed(false, NOW_SECS, NOW_SECS + 60, None);
+        let relay = signed(true, NOW_SECS, NOW_SECS + 60, None);
+
+        // Act / Assert
+        assert!(client.permits(Access::Subscribe, "APP/site1"));
+        assert!(!client.permits(Access::Subscribe, "APP/site2"));
+        assert!(!client.permits(Access::Publish, "APP/site1"));
+        assert!(relay.covers(Access::Subscribe, "APP/site1"));
+        assert!(!relay.permits(Access::Subscribe, "APP/site1"));
     }
 
     #[test]
