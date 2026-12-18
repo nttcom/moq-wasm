@@ -28,6 +28,7 @@ srt-tokio = "0.4.4"
 telemetry-otlp = { path = "../../crates/telemetry-otlp" }
 time = { version = "0.3.47", features = ["formatting", "macros"] }
 tokio = { workspace = true, features = ["full"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "logging", "tls12"] }
 tracing = { workspace = true }
 transcode = { path = "../../crates/transcode" }
 

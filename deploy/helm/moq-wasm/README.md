@@ -9,7 +9,7 @@ Deploys MoQT [relays](../../../services/relay/README.md) with the [VTS](../../..
 | [Recording](../../../services/recorder/README.md) | `recorder.enabled` | `recorder serve` API, and the `recorder` bot type |
 | [Bots](../../../services/bot-dispatcher/README.md) | `recorder.enabled` or `bots.types` | `bot-dispatcher`, which starts each bot as a Job |
 | [Temporary apps](../../../services/temporary-apps/README.md) | `temporaryApps.enabled` | Token issuer for `temp-…` apps, with a generated signing secret |
-| [Ingest](../../../services/ingest-gateway/README.md) | `ingestGateway.enabled` | RTMP (TCP 1935) and SRT (UDP 9000) on a `LoadBalancer` Service |
+| [Ingest](../../../services/ingest-gateway/README.md) | `ingestGateway.enabled` | RTMP (TCP 1935), RTMPS (TCP 443) and SRT (UDP 9000) on a `LoadBalancer` Service |
 | [Observability](../../../services/observability/README.md) | `observability.enabled` | Statistics API, ClickHouse, an OpenTelemetry collector the services export to, and HyperDX |
 
 [`values.yaml`](values.yaml) documents every value.
@@ -89,6 +89,11 @@ The next update goes the other way:
 With `observability.enabled` the services export to the collector, which writes to ClickHouse; rows expire after seven days. HyperDX must sit behind an authenticating proxy: its first visitor creates the team, so do not expose it bare; annotate `hyperdx.service` for the proxy and set `hyperdx.url` to its URL (the default only works through `kubectl port-forward service/<release>-hyperdx 8080`). To let services outside the cluster export OTLP to the collector, set `collector.service.type` to `LoadBalancer` and the other `collector.service` fields as needed.
 
 To keep a collector you already run, leave `observability.enabled` off and set `observability.otlpEndpoint`: the services export there instead.
+
+## Ingest
+
+- RTMPS on TCP 443 serves the certificate of `relay.tls.secretName`, so that certificate must also name the host publishers push to, such as `rtmps://ingest.example.com/<namespace>`. Without the Secret only RTMP and SRT run.
+- Plaintext RTMP on TCP 1935 sends stream keys and their tokens unencrypted. Once publishers use RTMPS, close it with `ingestGateway.rtmp.enabled: false`.
 
 ## Limiting bots and recordings
 

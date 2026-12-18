@@ -183,9 +183,14 @@ temporaryApps:
       cpu: 100m
       memory: 128Mi
 
-# Takes RTMP (TCP 1935) and SRT (UDP 9000) pushes.
+# Takes RTMP (TCP 1935), RTMPS (TCP 443) and SRT (UDP 9000) pushes.
 ingestGateway:
   enabled: false
+  # RTMPS serves the certificate of `relay.tls.secretName`, which must then
+  # also name the ingest host; without that Secret RTMPS is off.
+  rtmp:
+    # Plaintext RTMP, which sends stream keys and their tokens unencrypted.
+    enabled: true
   # More arguments of `ingest-gateway listen` (see services/ingest-gateway/README.md).
   args: []
   service:

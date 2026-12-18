@@ -10,7 +10,7 @@ Subcommands split by connection direction (not protocol), matching deployment pl
 
 | Subcommand | Module | Role & deployment |
 | --- | --- | --- |
-| `listen` | `listen` | Server: accepts pushed RTMP, SRT, and RTP streams; opens one `Broadcast` per stream. Deployed where publishers can reach its ports. |
+| `listen` | `listen` | Server: accepts pushed RTMP, RTMPS, SRT, and RTP streams; opens one `Broadcast` per stream. Deployed where publishers can reach its ports. |
 | `pull` | `pull` | Client: pulls one RTSP stream or ONVIF camera's profiles into one `Broadcast`. Deployed next to the camera. |
 
 `main` initializes telemetry under service name `ingest-gateway` and flattens shared `RelayArgs` (`--moqt-url`, `--auth-token`, `--temporary-apps-url`, `--insecure-skip-tls-verify`) into both subcommands.
@@ -18,7 +18,7 @@ Subcommands split by connection direction (not protocol), matching deployment pl
 ```mermaid
 flowchart LR
     subgraph listen["listen (push server)"]
-        RTMP["RTMP (FLV)"] --> Demux["mediapack demuxers"]
+        RTMP["RTMP / RTMPS (FLV)"] --> Demux["mediapack demuxers"]
         SRT["SRT (MPEG-TS)"] --> Demux
         RTP["RTP (SDP)"] --> Demux
         Demux --> IP["IngestPublisher"]
@@ -35,9 +35,10 @@ flowchart LR
 
 ## `listen`
 
-Each input (`rtmp`, `srt`, `rtp`) runs only when its CLI flag (`--rtmp-addr`, `--srt-addr`, `--rtp-sdp`) is provided. Each owns its transport and feeds `mediapack::MediaEvent`s into `IngestPublisher` (supporting RTMP/FLV, SRT/MPEG-TS, and plain RTP for H.264, AAC, Opus, and G.711 A-law via SDP).
+Each input runs only when its CLI flag (`--rtmp-addr`, `--rtmps-addr`, `--srt-addr`, `--rtp-sdp`) is provided. Each owns its transport and feeds `mediapack::MediaEvent`s into `IngestPublisher` (supporting RTMP/FLV, SRT/MPEG-TS, and plain RTP for H.264, AAC, Opus, and G.711 A-law via SDP).
 
 - **Non-blocking startup**: Nothing on the input task may block before the first sample push because `broadcast` anchors the capture origin at that push unless the sample carries its arrival time. Blocking delays the origin and stamps queued backlog into the future. So each stream's relay session opens before its media is read: an SRT caller is accepted and an RTMP publish answered only once the session is up (an unreachable relay leaves the SRT caller unanswered and rejects the RTMP publish with `NetStream.Publish.Failed`); an RTP stream stamps each datagram on receipt, keeps the datagram that started it, and publishes the backlog that queued while its session opened with those arrival times.
+- **RTMPS**: `--rtmps-addr` wraps each accepted TCP stream in TLS (a `tokio-rustls` `TlsAcceptor` over the PEM files of `--tls-cert` and `--tls-key`, see [tokio-rustls.md](../decisions/tokio-rustls.md)) and then runs the same RTMP code, which is generic over the byte stream. The TLS handshake gets its own idle timeout, as the RTMP handshake does, so a silent client cannot hold a task. A peer that closes before sending a byte is a TCP health check, not a failure. `--rtmp-addr` keeps plaintext RTMP, which exposes stream keys and their tokens ("Stream Tokens"); either or both run.
 - **Transcoding**: Built on a blocking thread with a bounded input queue that drops excess video samples. `IngestPublisher` writes each source sample before handing it to the transcoder, ensuring the source keyframe's group ID exists when renditions look it up (see "Group alignment" in [`broadcast/architecture.md`](../broadcast/architecture.md)).
 
 ### SRT & MPEG-TS Loss Handling

@@ -16,5 +16,5 @@ RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-reco
 
 WORKDIR /app
 COPY --from=builder /workspace/target/release/ingest-gateway /usr/local/bin/
-EXPOSE 1935/tcp 9000/udp
+EXPOSE 1935/tcp 1936/tcp 9000/udp
 ENTRYPOINT ["/usr/local/bin/ingest-gateway"]

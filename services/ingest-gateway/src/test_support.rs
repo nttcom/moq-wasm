@@ -17,14 +17,18 @@ pub(crate) struct TestRelay {
     pub(crate) authorization_tokens: oneshot::Receiver<Vec<AuthorizationToken>>,
 }
 
+pub(crate) fn self_signed_cert(name: &str) -> CertificateFiles {
+    let dir =
+        std::env::temp_dir().join(format!("ingest-gateway-test-{name}-{}", std::process::id()));
+    write_self_signed_cert(&dir, &["localhost", "127.0.0.1"]).unwrap()
+}
+
 impl TestRelay {
     pub(crate) fn spawn(name: &str) -> Self {
-        let dir =
-            std::env::temp_dir().join(format!("ingest-gateway-test-{name}-{}", std::process::id()));
         let CertificateFiles {
             cert_path,
             key_path,
-        } = write_self_signed_cert(&dir, &["localhost", "127.0.0.1"]).unwrap();
+        } = self_signed_cert(name);
         let endpoint = Endpoint::<NATIVE>::create_server(&ServerConfig {
             port: 0,
             cert_path,
