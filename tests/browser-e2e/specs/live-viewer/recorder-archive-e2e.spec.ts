@@ -367,27 +367,22 @@ test('replays a participant who only chats beside one with video, from a chat be
   const roomName = `chat-only-${Date.now()}`
   const recording = await recorderServe.start(`anon/${roomName}`, 'combined', false, 'moq')
   await page.goto('/moq-wasm/')
-  const publish = (step: string, namespace: string[]) =>
+  const publish = (call: string, ...args: unknown[]) =>
     page.evaluate(
-      async ({ relay, step, namespace }) => {
+      async ({ call, args }) => {
         const moduleUrl = '/moq-wasm/test-pages/recording-publisher.ts'
         const publisher = await import(/* @vite-ignore */ moduleUrl)
-        if (step === 'chat-only') {
-          await publisher.publishChatOnly(relay, namespace)
-        } else if (step === 'early-chat') {
-          await publisher.sendChat('before the video')
-        } else {
-          await publisher.publishEventTimelines(relay, namespace)
-        }
+        await publisher[call](...args)
       },
-      { relay: liveViewerE2EConfig.moqtUrl, step, namespace }
+      { call, args }
     )
-  await publish('chat-only', ['anon', roomName, 'carol'])
+  const relay = liveViewerE2EConfig.moqtUrl
+  await publish('publishChatOnly', relay, ['anon', roomName, 'carol'])
   // The recorder subscribes to carol's chat once it reads her catalog.
   await sleep(3_000)
-  await publish('early-chat', [])
+  await publish('sendChat', 'before the video')
   await sleep(3_000)
-  await publish('camera', ['anon', roomName, 'alice'])
+  await publish('publishEventTimelines', relay, ['anon', roomName, 'alice'])
   await sleep(5_000)
   await recorderServe.stop(recording)
   const replay = await recorderServe.publish(recording)
@@ -436,11 +431,11 @@ test('replays a participant who only chats beside one with video, from a chat be
     await replay.close()
   }
 
-  // Act: the recording player shows no tile for carol, and its seek bar starts at her chat
+  // Act: open the recording in the player and seek half a second in
   await openInPlayer(page, recorderServe.url, recording.id)
   await seekTo(page, 0.5)
 
-  // Assert
+  // Assert: no tile for carol, and the chat before the video shows
   await expect(page.locator('#videos [data-participant]')).toHaveCount(1)
   await expect(page.locator('#videos [data-participant="alice"]')).toHaveCount(1)
   await expect(page.locator('#chat li')).toHaveCount(1)

@@ -30,7 +30,6 @@ export async function publishEventTimelines(relay: string, namespace: string[]):
 }
 
 /// Publishes a broadcast with a chat timeline and no media, as a participant who only listens and chats.
-/// `sendChat` sends to it.
 export async function publishChatOnly(relay: string, namespace: string[]): Promise<void> {
   chatSession = await MoqSession.connect(relay)
   chatBroadcast = await createBroadcast(chatSession, namespace, { offerChat: true })

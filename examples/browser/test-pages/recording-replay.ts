@@ -1,5 +1,12 @@
 import { MoqSession } from 'moq-wasm'
-import { BroadcastCatalog, LivePlayer, PlaybackGroup, type RecordedEvent, readRecordedEvents } from 'moq-wasm/media'
+import {
+  BroadcastCatalog,
+  LivePlayer,
+  PlaybackGroup,
+  type PlaybackGroupState,
+  type RecordedEvent,
+  readRecordedEvents
+} from 'moq-wasm/media'
 
 /// The first object of each of `tracks` in `namespace`, parsed as JSON, in `tracks` order. Reads them as a
 /// player joins a live broadcast: SUBSCRIBE_NAMESPACE on `prefix` until it announces `namespace`, then
@@ -91,7 +98,7 @@ export async function readEventsWithPlayer(
 }
 
 export type GroupReplay = {
-  range: { startMicros: number; endMicros: number } | undefined
+  range: PlaybackGroupState['range']
   /// The earliest start of the players' ranges.
   mediaStartMicros: number
   events: RecordedEvent[]

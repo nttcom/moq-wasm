@@ -205,7 +205,7 @@ async function addSource(current: OpenedRecording, namespace: string[]): Promise
   current.catalogs.set(key, catalog)
   current.participants.add(participant)
   const media = await listsMedia(catalog).catch((error: unknown) => {
-    // A namespace announced again retries.
+    // Forget it so a re-announcement retries.
     current.catalogs.delete(key)
     void catalog.close()
     throw error
@@ -244,8 +244,6 @@ async function addSource(current: OpenedRecording, namespace: string[]): Promise
   current.group.addEvents(events)
 }
 
-/// Whether the replay catalog lists video or audio; a participant who only
-/// chatted replays event timelines alone.
 async function listsMedia(catalog: BroadcastCatalog): Promise<boolean> {
   const { promise, resolve, reject } = Promise.withResolvers<string>()
   const unlisten = catalog.listen({
