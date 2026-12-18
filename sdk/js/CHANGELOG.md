@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.14.0
+
+- Breaking: `TrackWriter.write(payload, false, …)` right after `writeGroup` now drops the object and resolves to `undefined`, because `writeGroup` already ended that group with End of Group. Start a new group (`write(payload, true, …)` or another `writeGroup`) for the next object.
+
+- `LivePlayer.playingAudioLevel()` and `SourceView.playingAudioLevel()` return the LOC Audio Level of the audio that is playing now, live or in review, so a meter follows the sound rather than its arrival. They return `undefined` while paused, when no audio plays, when the object carries no level, or more than 100 ms past the capture time of the object at that position. The level is the publisher's measurement and ignores the player's output volume. `onAudioLevel` is unchanged.
+
+- Audio over datagrams: `addSource` takes `audioDelivery: 'stream' | 'datagram'` (default `'stream'`). `'datagram'` sends each audio object in a datagram of its own, so a lost packet is skipped instead of holding up the audio behind it; on a session that cannot send datagrams, the source stops at the first audio a subscriber takes and `onError` reports why. `LivePlayer` and `RemoteBroadcast` play such a track (catalog `io.skyway.research.moqt.datagram: true`) object by object: a missing object waits at most 20 ms for a reordered one, and a lost one is concealed like other gaps. Players before this version play no sound from such a track.
+
+- `LivePlayer` treats a group the publisher ended with End of Group as closed, so reviewing the last group of an intermittent audio broadcast plays to its end and returns to live.
+
+- Pause at live is consistent: `seek`, `skip`, a seekbar drag or `End` at the right end, `PlaybackGroup` seeks and skips, and an automatic return to live after an evicted review keep the player paused; only `goLive()` and the LIVE button resume playback. A right-end seekbar drag or `End` goes live even when the seekbar maximum has gone stale.
+
+- Fixed `LivePlayer` live-edge tracking: a single far-future or stale capture timestamp is ignored, and a publisher clock step of more than 10 s lasting 5 s re-baselines the live edge, so rewind becomes available again instead of staying unavailable until a track switch.
+
+- Fixed `skip(-N)` from live: it goes back N seconds from the live edge and stops at the oldest retained group; in silence after the newest group, it lands at the start of the newest closed group, so repeated skips keep moving back. `PlaybackGroup` applies the same rule.
+
+- Fixed namespace subscriptions (`watchNamespaces`, `watchBroadcasts`) that were ended right after being accepted, or failed with `NAMESPACE_PREFIX_OVERLAP` on draft-14, when they were made while another subscription to the same prefix was timing out, being rejected or being unsubscribed (#2721, #2723).
+
 ## 0.13.0
 
 - Breaking: `loadMoqt` is no longer exported from `moq-wasm`. Call `init(options)` instead; it loads the wasm module (pass `wasmUrl` to load it from another URL).

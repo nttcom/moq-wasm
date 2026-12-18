@@ -25,7 +25,7 @@ In an empty directory, install Vite and the latest SDK release:
 
 ```shell
 npm install -D vite
-npm install https://github.com/nttcom/moq-wasm/releases/download/js-sdk-v0.13.0/moq-wasm-0.13.0.tgz
+npm install https://github.com/nttcom/moq-wasm/releases/download/js-sdk-v0.14.0/moq-wasm-0.14.0.tgz
 ```
 
 Exclude `moq-wasm` from Vite pre-bundling in `vite.config.mjs` so Vite can load its `.wasm` binary and workers:
