@@ -48,8 +48,12 @@ use crate::{
     },
 };
 
+#[cfg(test)]
+use crate::modules::test_support::task_steps::TaskSteps;
 use announced_namespaces::AnnouncedNamespaces;
 use message_stream::{MessageDecoder, MessageReceiver};
+#[cfg(test)]
+use namespace_subscriptions::NamespaceAdvertiseStep;
 use sent_requests::{CallerState, PendingResponse, RequestCancel, SentRequest};
 #[cfg(test)]
 use served_fetch::fetch_steps::{FetchStep, FetchSteps};
@@ -180,6 +184,8 @@ pub(crate) struct ControlChannel {
     binding: std::sync::OnceLock<Binding>,
     #[cfg(test)]
     fetch_steps: FetchSteps,
+    #[cfg(test)]
+    namespace_advertise_steps: TaskSteps<NamespaceAdvertiseStep>,
 }
 
 fn cancelled() -> u64 {
@@ -229,6 +235,8 @@ impl ControlChannel {
             binding: std::sync::OnceLock::new(),
             #[cfg(test)]
             fetch_steps: FetchSteps::default(),
+            #[cfg(test)]
+            namespace_advertise_steps: TaskSteps::default(),
         }
     }
 
@@ -828,8 +836,9 @@ mod tests {
     use futures::FutureExt;
 
     use super::{
-        CallerState, Connection, ControlChannel, PendingResponse, RequestCancel, RequestStream,
-        RequestStreamKind, Scope, SentRequest, SessionContext, codec,
+        CallerState, Connection, ControlChannel, NamespaceAdvertiseStep, PendingResponse,
+        RequestCancel, RequestStream, RequestStreamKind, Scope, SentRequest, SessionContext,
+        TaskSteps, codec,
         message_stream::{MessageDecoder, MessageReceiver},
         messages, parameters,
         request_streams::outgoing::OutgoingRequestTask,
@@ -5138,6 +5147,123 @@ mod tests {
             "{response:?}"
         );
         (sender, receiver)
+    }
+
+    async fn held_at_namespace_step(
+        steps: &TaskSteps<NamespaceAdvertiseStep>,
+        wanted: NamespaceAdvertiseStep,
+    ) -> tokio::task::Id {
+        within(async {
+            loop {
+                if let Some((task, _)) = steps.held().into_iter().find(|(_, step)| *step == wanted)
+                {
+                    break task;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_namespace_subscription_ended_during_the_accept_write_is_not_left_advertised() {
+        // Arrange: the server subscribes under "live" and the client holds "live/room" for its accept
+        let (client, server) = in_memory_draft18_sessions().await;
+        let (request_sender, _receiver, handler) =
+            raw_namespace_subscription_requested(&server, &client, false).await;
+        let namespace = TrackNamespace::from(["live", "room"]);
+        let publisher = client.publisher();
+        publisher
+            .publish_namespace(namespace.clone())
+            .await
+            .unwrap();
+        let connection = client.publisher().session.connection();
+        let steps = &ControlChannel::of(&connection).namespace_advertise_steps;
+        steps.hold();
+
+        // Act: the server ends the request after the NAMESPACE write but before the client records it
+        let accepting = tokio::spawn(async move { handler.ok().await });
+        let held = held_at_namespace_step(steps, NamespaceAdvertiseStep::AcceptInsert).await;
+        request_sender.close().await.unwrap();
+        let unsubscribed = next_event(&client).await;
+        steps.release(held);
+        accepting.await.unwrap().unwrap();
+        assert!(
+            matches!(unsubscribed, SessionEvent::UnsubscribeNamespace(_)),
+            "{unsubscribed:?}"
+        );
+        let (published, ()) = within(async {
+            tokio::join!(publisher.publish_namespace(namespace.clone()), async {
+                let SessionEvent::PublishNamespace(handler) = next_event(&server).await else {
+                    panic!("expected PUBLISH_NAMESPACE");
+                };
+                handler.ok().await.unwrap();
+            })
+        })
+        .await;
+        assert!(published.is_ok(), "{published:?}");
+        publisher
+            .publish_namespace_done(namespace.clone())
+            .await
+            .unwrap();
+
+        // Assert: the later PUBLISH_NAMESPACE_DONE reaches the peer
+        let withdrawn = within(next_event(&server)).await;
+        let SessionEvent::PublishNamespaceDone(withdrawn) = withdrawn else {
+            panic!("expected PUBLISH_NAMESPACE_DONE, got {withdrawn:?}");
+        };
+        assert_eq!(withdrawn.track_namespace, namespace);
+    }
+
+    #[tokio::test]
+    async fn a_namespace_published_as_the_subscription_ends_is_not_left_advertised() {
+        // Arrange: the server holds an accepted namespace subscription on the client
+        let (client, server) = in_memory_draft18_sessions().await;
+        let (request_sender, _receiver, handler) =
+            raw_namespace_subscription_requested(&server, &client, false).await;
+        handler.ok().await.unwrap();
+        let namespace = TrackNamespace::from(["live", "hall"]);
+        let publisher = client.publisher();
+        let connection = client.publisher().session.connection();
+        let steps = &ControlChannel::of(&connection).namespace_advertise_steps;
+        steps.hold();
+
+        // Act: the server ends the request after the NAMESPACE write but before the client records it
+        let namespace_to_publish = namespace.clone();
+        let announcing = client.publisher();
+        let publishing =
+            tokio::spawn(async move { announcing.publish_namespace(namespace_to_publish).await });
+        let held = held_at_namespace_step(steps, NamespaceAdvertiseStep::AdvertiseInsert).await;
+        request_sender.close().await.unwrap();
+        let unsubscribed = next_event(&client).await;
+        steps.release(held);
+        let published = within(publishing).await.unwrap();
+        assert!(published.is_ok(), "{published:?}");
+        assert!(
+            matches!(unsubscribed, SessionEvent::UnsubscribeNamespace(_)),
+            "{unsubscribed:?}"
+        );
+        let (published, ()) = within(async {
+            tokio::join!(publisher.publish_namespace(namespace.clone()), async {
+                let SessionEvent::PublishNamespace(handler) = next_event(&server).await else {
+                    panic!("expected PUBLISH_NAMESPACE");
+                };
+                handler.ok().await.unwrap();
+            })
+        })
+        .await;
+        assert!(published.is_ok(), "{published:?}");
+        publisher
+            .publish_namespace_done(namespace.clone())
+            .await
+            .unwrap();
+
+        // Assert: the later PUBLISH_NAMESPACE_DONE reaches the peer
+        let withdrawn = within(next_event(&server)).await;
+        let SessionEvent::PublishNamespaceDone(withdrawn) = withdrawn else {
+            panic!("expected PUBLISH_NAMESPACE_DONE, got {withdrawn:?}");
+        };
+        assert_eq!(withdrawn.track_namespace, namespace);
     }
 
     #[tokio::test]

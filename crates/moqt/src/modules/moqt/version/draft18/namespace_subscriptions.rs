@@ -16,6 +16,15 @@ use crate::{
     },
 };
 
+/// Where the namespace subscription tests pause a namespace write: after the
+/// NAMESPACE message is written and before the namespace is recorded advertised.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NamespaceAdvertiseStep {
+    AcceptInsert,
+    AdvertiseInsert,
+}
+
 impl ControlChannel {
     pub(super) fn forget_advertised(&self, subscription_request_id: RequestId) {
         self.requests()
@@ -73,9 +82,25 @@ impl ControlChannel {
             )
             .map_err(encode_error)?;
             stream.sender.send(&message).await?;
-            self.requests().advertised.insert(namespace, request_id);
+            #[cfg(test)]
+            self.namespace_advertise_steps
+                .before(NamespaceAdvertiseStep::AcceptInsert)
+                .await;
+            self.record_advertised(namespace, request_id);
         }
         Ok(())
+    }
+
+    /// Records `namespace` against `subscription_request_id` only while that
+    /// request is still incoming, so a concurrent peer withdrawal cannot leave
+    /// the namespace advertised on an ended request.
+    fn record_advertised(&self, namespace: TrackNamespace, subscription_request_id: RequestId) {
+        let mut requests = self.requests();
+        if requests.incoming.contains_key(&subscription_request_id) {
+            requests
+                .advertised
+                .insert(namespace, subscription_request_id);
+        }
     }
 
     pub(super) async fn advertise_namespace(
@@ -101,9 +126,11 @@ impl ControlChannel {
             messages::encode_namespace(messages::NAMESPACE, &namespace.fields_from(prefix_len))
                 .map_err(|_| RequestFailure::ProtocolViolation("namespace could not be encoded"))?;
         stream.sender.send(&message).await?;
-        self.requests()
-            .advertised
-            .insert(namespace.clone(), subscription_request_id);
+        #[cfg(test)]
+        self.namespace_advertise_steps
+            .before(NamespaceAdvertiseStep::AdvertiseInsert)
+            .await;
+        self.record_advertised(namespace.clone(), subscription_request_id);
         Ok(Some(accepted))
     }
 
