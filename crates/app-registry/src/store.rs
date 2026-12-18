@@ -1,7 +1,7 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context, bail};
-use object_store::{UpdateVersion, gcp::GoogleCloudStorageBuilder, path::Path};
+use object_store::{ClientOptions, UpdateVersion, gcp::GoogleCloudStorageBuilder, path::Path};
 
 use crate::{
     app::{App, Apps},
@@ -9,6 +9,8 @@ use crate::{
     location::Location,
     object_storage::ObjectStorage,
 };
+
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 
 const MAX_UPDATE_ATTEMPTS: usize = 5;
 
@@ -45,6 +47,7 @@ impl RegistryStore {
             Location::CloudStorage { bucket, object } => {
                 let store = GoogleCloudStorageBuilder::from_env()
                     .with_bucket_name(&bucket)
+                    .with_client_options(ClientOptions::new().with_timeout(REQUEST_TIMEOUT))
                     .build()
                     .with_context(|| format!("cannot use bucket {bucket} for the app registry"))?;
                 let path = Path::parse(&object)
