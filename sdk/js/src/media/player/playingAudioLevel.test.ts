@@ -7,6 +7,7 @@ import { ReviewClock } from './reviewClock'
 import { ReviewPlayout } from './reviewPlayout'
 import { type ReviewFrame, toReviewFrame } from './rewind'
 import { FakeMediaEnvironment, fakeAudioData } from './testing/fakeMediaEnvironment'
+import { seededRandom } from '../../testing/seededRandom'
 
 const SAMPLE_RATE = 48_000
 const CHUNK_FRAMES = 960
@@ -96,16 +97,6 @@ test('entries older than the retention window behind the newest object are forgo
   // Assert
   expect(history.levelAt(2_000)).toBeUndefined()
 })
-
-function seededRandom(seed: number): () => number {
-  let state = seed >>> 0
-  return () => {
-    state = (state + 0x6d2b79f5) >>> 0
-    let value = Math.imul(state ^ (state >>> 15), 1 | state)
-    value = (value + Math.imul(value ^ (value >>> 7), 61 | value)) ^ value
-    return ((value ^ (value >>> 14)) >>> 0) / 4_294_967_296
-  }
-}
 
 function sameLevel(left: AudioLevel | undefined, right: AudioLevel | undefined): boolean {
   if (left === undefined || right === undefined) {
