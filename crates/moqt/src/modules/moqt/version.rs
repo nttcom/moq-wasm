@@ -1042,11 +1042,13 @@ impl ControlChannel {
         }
     }
 
+    /// Writes the UNSUBSCRIBE_NAMESPACE without waiting for the peer's side
+    /// of it.
     pub(crate) async fn unsubscribe_namespace(
         &self,
         track_namespace_prefix: TrackNamespace,
         interest: NamespaceInterest,
-    ) -> Result<Vec<RequestId>, TransportSendError> {
+    ) -> Result<PendingUnsubscribeNamespace, TransportSendError> {
         match self {
             Self::Draft14(_) => self
                 .notify_end(Notification::UnsubscribeNamespace {
@@ -1054,12 +1056,31 @@ impl ControlChannel {
                     interest,
                 })
                 .await
-                .map(|()| Vec::new()),
-            Self::Draft18(channel) => {
-                channel
-                    .unsubscribe_namespace(track_namespace_prefix, interest)
-                    .await
-            }
+                .map(|()| PendingUnsubscribeNamespace::Draft14),
+            Self::Draft18(channel) => channel
+                .unsubscribe_namespace(track_namespace_prefix, interest)
+                .await
+                .map(PendingUnsubscribeNamespace::Draft18),
+        }
+    }
+}
+
+/// A written UNSUBSCRIBE_NAMESPACE. On draft-18 the peer still ends the
+/// request streams it reset.
+pub(crate) enum PendingUnsubscribeNamespace {
+    Draft14,
+    Draft18(draft18::PendingUnsubscribeNamespace),
+}
+
+impl PendingUnsubscribeNamespace {
+    /// The Request IDs of the PUBLISH_NAMESPACEs the withdrawal ended: on
+    /// draft-18 those the subscription still announced, once the peer ended
+    /// its streams or `CONTROL_MESSAGE_RESPONSE_TIMEOUT` passed; on draft-14
+    /// none.
+    pub(crate) async fn ended(self) -> Vec<RequestId> {
+        match self {
+            Self::Draft14 => Vec::new(),
+            Self::Draft18(pending) => pending.ended().await,
         }
     }
 }

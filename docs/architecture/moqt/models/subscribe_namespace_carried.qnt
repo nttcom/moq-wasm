@@ -24,6 +24,10 @@
 // `unsubscribe` is `unsubscribe_namespace(namespace)` on idle records: it
 // drops the namespace's records and sends UNSUBSCRIBE_NAMESPACE on every
 // live connection.
+// A withdrawal (a failure's or `unsubscribe`'s) decides from the records
+// which live connections to withdraw from; `withdrawWrite(id)` /
+// `unsubscribeWrite` write those UNSUBSCRIBE_NAMESPACEs when the decision and
+// the write are separate steps (FIX_SERIALIZED_WITHDRAW off).
 // `migrateLock` / `migrateSubscribe` / `migrateFinish` are `migrate`: it holds
 // the carried write lock, re-sends one namespace interest per namespace on
 // connection 1 (the new peer answers OK), then moves to it and releases the
@@ -40,6 +44,12 @@
 //   withdraw the namespace subscription on the live connections. The removal
 //   and the decision are one action under the carried lock. Off leaves the
 //   migrated subscription live and uncarried.
+// - FIX_SERIALIZED_WITHDRAW: a withdrawal's decision and its
+//   UNSUBSCRIBE_NAMESPACE writes are one step, as `forget_and_withdraw` holds
+//   `namespace_writes` from removing the records through the writes and
+//   `subscribe` holds it from recording itself through its own write. Off,
+//   the writes are a later action, so a `subscribe` recorded and sent after
+//   the decision can be withdrawn by it.
 // - WITHDRAW_ONLY_WHEN_MOVED: gate the withdraw on the session having moved
 //   past the failing connection (off in the fix).
 // - CHECK_REMAINING_BEFORE_WITHDRAW: with FIX_MOVED_FAILURE_WITHDRAWS on,
@@ -62,6 +72,7 @@
 // models: crates/moqt/src/modules/moqt/domains/subscriber/namespace.rs
 module subscribe_namespace_carried {
   const FIX_MOVED_FAILURE_WITHDRAWS: bool
+  const FIX_SERIALIZED_WITHDRAW: bool
   const CHECK_REMAINING_BEFORE_WITHDRAW: bool
   const WITHDRAW_ONLY_WHEN_MOVED: bool
   const MIGRATE_RESUBSCRIBES: bool
@@ -78,8 +89,14 @@ module subscribe_namespace_carried {
     | RIdle
     | RWaiting({ conn: int, answer: Answer })
     | ROk
+    // Failed and decided to withdraw from these connections; not yet written.
+    | RWithdrawing(Set[int])
     | RFailed
     | RUnsubscribed
+
+  // An `unsubscribe` that decided to withdraw from these connections and has
+  // not written yet.
+  type Unsubscribing = UIdle | UDecided(Set[int])
 
   type Migration = MIdle | MLocked | MSent
 
@@ -92,6 +109,7 @@ module subscribe_namespace_carried {
     current: int,
     live: Set[int],
     migration: Migration,
+    unsubscribing: Unsubscribing,
   }
 
   var s: State
@@ -103,6 +121,7 @@ module subscribe_namespace_carried {
     current: 0,
     live: Set(0),
     migration: MIdle,
+    unsubscribing: UIdle,
   }
 
   pure def movedPast(st: State, conn: int): bool =
@@ -181,6 +200,12 @@ module subscribe_namespace_carried {
     },
   }
 
+  // The peer subscriptions left after UNSUBSCRIBE_NAMESPACE is written on
+  // those of `conns` that are still live.
+  pure def withdrawn(st: State, conns: Set[int]): int -> int =
+    CONNS.mapBy(c =>
+      if (conns.contains(c) and st.live.contains(c)) 0 else st.peerActive.get(c))
+
   pure def failedState(st: State, id: int, conn: int): State = {
     val carriedAfter = if (FORGET_ON_FAILURE) st.carried.set(id, false) else st.carried
     // Removing the record and checking whether another logical subscription
@@ -190,14 +215,15 @@ module subscribe_namespace_carried {
     val withdraw = (FIX_MOVED_FAILURE_WITHDRAWS) and
       (not(WITHDRAW_ONLY_WHEN_MOVED) or movedPast(st, conn)) and
       (not(CHECK_REMAINING_BEFORE_WITHDRAW) or not(remaining))
-    {
-      ...st,
-      reqs: st.reqs.set(id, RFailed),
-      carried: carriedAfter,
-      peerActive: if (withdraw)
-        CONNS.mapBy(c => if (st.live.contains(c)) 0 else st.peerActive.get(c))
-      else st.peerActive,
-    }
+    if (withdraw and not(FIX_SERIALIZED_WITHDRAW))
+      { ...st, reqs: st.reqs.set(id, RWithdrawing(st.live)), carried: carriedAfter }
+    else
+      {
+        ...st,
+        reqs: st.reqs.set(id, RFailed),
+        carried: carriedAfter,
+        peerActive: if (withdraw) withdrawn(st, st.live) else st.peerActive,
+      }
   }
 
   pure def answerFinished(st: State, id: int): State =
@@ -231,8 +257,33 @@ module subscribe_namespace_carried {
     s' = answerFinished(s, id),
   }
 
+  pure def withdrawingFrom(st: State, id: int): Set[int] =
+    match st.reqs.get(id) {
+    | RWithdrawing(conns) => conns
+    | _ => Set()
+    }
+
+  pure def withdrawing(st: State, id: int): bool =
+    match st.reqs.get(id) {
+    | RWithdrawing(_) => true
+    | _ => false
+    }
+
+  // FIX_SERIALIZED_WITHDRAW off: a failed request writes the withdrawal it
+  // decided.
+  action withdrawWrite(id) = all {
+    IDS.contains(id),
+    withdrawing(s, id),
+    s' = {
+      ...s,
+      reqs: s.reqs.set(id, RFailed),
+      peerActive: withdrawn(s, withdrawingFrom(s, id)),
+    },
+  }
+
   action unsubscribe = all {
     s.migration == MIdle,
+    s.unsubscribing == UIdle,
     IDS.exists(id => s.reqs.get(id) == ROk),
     IDS.forall(id => match s.reqs.get(id) {
     | RWaiting(_) => false
@@ -243,8 +294,25 @@ module subscribe_namespace_carried {
       carried: if (UNSUBSCRIBE_CLEARS_CARRIED) s.carried.keys().mapBy(_ => false) else s.carried,
       reqs: IDS.fold(s.reqs, (m, id) =>
         if (m.get(id) == ROk) m.set(id, RUnsubscribed) else m),
-      peerActive: CONNS.mapBy(c =>
-        if (s.live.contains(c)) 0 else s.peerActive.get(c)),
+      peerActive: if (FIX_SERIALIZED_WITHDRAW) withdrawn(s, s.live) else s.peerActive,
+      unsubscribing: if (FIX_SERIALIZED_WITHDRAW) UIdle else UDecided(s.live),
+    },
+  }
+
+  pure def unsubscribingFrom(st: State): Set[int] =
+    match st.unsubscribing {
+    | UDecided(conns) => conns
+    | UIdle => Set()
+    }
+
+  // FIX_SERIALIZED_WITHDRAW off: `unsubscribe` writes the withdrawal it
+  // decided.
+  action unsubscribeWrite = all {
+    s.unsubscribing != UIdle,
+    s' = {
+      ...s,
+      peerActive: withdrawn(s, unsubscribingFrom(s)),
+      unsubscribing: UIdle,
     },
   }
 
@@ -282,7 +350,10 @@ module subscribe_namespace_carried {
     lose(conn),
     nondet id = IDS.oneOf()
     handleAnswer(id),
+    nondet id = IDS.oneOf()
+    withdrawWrite(id),
     unsubscribe,
+    unsubscribeWrite,
     migrateLock,
     migrateSubscribe,
     migrateFinish,
@@ -290,8 +361,10 @@ module subscribe_namespace_carried {
 
   pure def settled(st: State): bool =
     st.migration == MIdle and
+    st.unsubscribing == UIdle and
     IDS.forall(id => match st.reqs.get(id) {
     | RWaiting(_) => false
+    | RWithdrawing(_) => false
     | _ => true
     })
 
@@ -315,6 +388,7 @@ module subscribe_namespace_carried {
     | RUnsubscribed => not(s.carried.get(id))
     | RIdle => not(s.carried.get(id))
     | RWaiting(_) => true
+    | RWithdrawing(_) => true
     })
 
   val safety: bool = and {
@@ -327,6 +401,23 @@ module subscribe_namespace_carried {
 module subscribe_namespace_carried_current {
   import subscribe_namespace_carried(
     FIX_MOVED_FAILURE_WITHDRAWS = true,
+    FIX_SERIALIZED_WITHDRAW = true,
+    CHECK_REMAINING_BEFORE_WITHDRAW = true,
+    WITHDRAW_ONLY_WHEN_MOVED = false,
+    MIGRATE_RESUBSCRIBES = true,
+    FORGET_ON_FAILURE = true,
+    UNSUBSCRIBE_CLEARS_CARRIED = true,
+  ).*
+}
+
+// expect: violation
+// Negative control: a withdrawal writes its UNSUBSCRIBE_NAMESPACE after the
+// decision as a separate step, so it ends a subscription recorded and sent
+// in between.
+module subscribe_namespace_carried_without_serialized_withdraw {
+  import subscribe_namespace_carried(
+    FIX_MOVED_FAILURE_WITHDRAWS = true,
+    FIX_SERIALIZED_WITHDRAW = false,
     CHECK_REMAINING_BEFORE_WITHDRAW = true,
     WITHDRAW_ONLY_WHEN_MOVED = false,
     MIGRATE_RESUBSCRIBES = true,
@@ -341,6 +432,7 @@ module subscribe_namespace_carried_current {
 module subscribe_namespace_carried_without_failure_withdraws {
   import subscribe_namespace_carried(
     FIX_MOVED_FAILURE_WITHDRAWS = false,
+    FIX_SERIALIZED_WITHDRAW = true,
     CHECK_REMAINING_BEFORE_WITHDRAW = true,
     WITHDRAW_ONLY_WHEN_MOVED = false,
     MIGRATE_RESUBSCRIBES = true,
@@ -356,6 +448,7 @@ module subscribe_namespace_carried_without_failure_withdraws {
 module subscribe_namespace_carried_withdraw_only_when_moved {
   import subscribe_namespace_carried(
     FIX_MOVED_FAILURE_WITHDRAWS = true,
+    FIX_SERIALIZED_WITHDRAW = true,
     CHECK_REMAINING_BEFORE_WITHDRAW = true,
     WITHDRAW_ONLY_WHEN_MOVED = true,
     MIGRATE_RESUBSCRIBES = true,
@@ -371,6 +464,7 @@ module subscribe_namespace_carried_withdraw_only_when_moved {
 module subscribe_namespace_carried_without_check_remaining {
   import subscribe_namespace_carried(
     FIX_MOVED_FAILURE_WITHDRAWS = true,
+    FIX_SERIALIZED_WITHDRAW = true,
     CHECK_REMAINING_BEFORE_WITHDRAW = false,
     WITHDRAW_ONLY_WHEN_MOVED = false,
     MIGRATE_RESUBSCRIBES = true,
@@ -384,6 +478,7 @@ module subscribe_namespace_carried_without_check_remaining {
 module subscribe_namespace_carried_without_migrate_resubscribes {
   import subscribe_namespace_carried(
     FIX_MOVED_FAILURE_WITHDRAWS = true,
+    FIX_SERIALIZED_WITHDRAW = true,
     CHECK_REMAINING_BEFORE_WITHDRAW = true,
     WITHDRAW_ONLY_WHEN_MOVED = false,
     MIGRATE_RESUBSCRIBES = false,
@@ -397,6 +492,7 @@ module subscribe_namespace_carried_without_migrate_resubscribes {
 module subscribe_namespace_carried_without_forget_on_failure {
   import subscribe_namespace_carried(
     FIX_MOVED_FAILURE_WITHDRAWS = true,
+    FIX_SERIALIZED_WITHDRAW = true,
     CHECK_REMAINING_BEFORE_WITHDRAW = true,
     WITHDRAW_ONLY_WHEN_MOVED = false,
     MIGRATE_RESUBSCRIBES = true,
@@ -410,6 +506,7 @@ module subscribe_namespace_carried_without_forget_on_failure {
 module subscribe_namespace_carried_without_unsubscribe_clears {
   import subscribe_namespace_carried(
     FIX_MOVED_FAILURE_WITHDRAWS = true,
+    FIX_SERIALIZED_WITHDRAW = true,
     CHECK_REMAINING_BEFORE_WITHDRAW = true,
     WITHDRAW_ONLY_WHEN_MOVED = false,
     MIGRATE_RESUBSCRIBES = true,
@@ -421,6 +518,7 @@ module subscribe_namespace_carried_without_unsubscribe_clears {
 module subscribe_namespace_carried_tests {
   import subscribe_namespace_carried(
     FIX_MOVED_FAILURE_WITHDRAWS = true,
+    FIX_SERIALIZED_WITHDRAW = true,
     CHECK_REMAINING_BEFORE_WITHDRAW = true,
     WITHDRAW_ONLY_WHEN_MOVED = false,
     MIGRATE_RESUBSCRIBES = true,
@@ -545,4 +643,53 @@ module subscribe_namespace_carried_tests {
     .then(migrateFinish)
     .then(check(s.current == 1 and s.peerActive.get(1) == 0 and
                 not(carriedAny(s)) and safety))
+
+  // A subscription sent after a rejection decided to withdraw the prefix
+  // follows that withdrawal's write and stays.
+  run subscribeAfterWithdrawalStaysTest = init
+    .then(subscribe(0))
+    .then(peerReject(0))
+    .then(handleAnswer(0))
+    .then(subscribe(1))
+    .then(peerOk(1))
+    .then(handleAnswer(1))
+    .then(check(s.carried.get(1) and s.peerActive.get(0) == 1 and safety))
+}
+
+module subscribe_namespace_carried_without_serialized_withdraw_tests {
+  import subscribe_namespace_carried(
+    FIX_MOVED_FAILURE_WITHDRAWS = true,
+    FIX_SERIALIZED_WITHDRAW = false,
+    CHECK_REMAINING_BEFORE_WITHDRAW = true,
+    WITHDRAW_ONLY_WHEN_MOVED = false,
+    MIGRATE_RESUBSCRIBES = true,
+    FORGET_ON_FAILURE = true,
+    UNSUBSCRIBE_CLEARS_CARRIED = true,
+  ).*
+
+  action check(p) = all { assert(p), s' = s }
+
+  // The rejection's withdrawal, written after another subscription for the
+  // prefix was sent and accepted, ends it while its record stays.
+  run lateWithdrawalEndsNewSubscriptionTest = init
+    .then(subscribe(0))
+    .then(peerReject(0))
+    .then(handleAnswer(0))
+    .then(subscribe(1))
+    .then(peerOk(1))
+    .then(handleAnswer(1))
+    .then(withdrawWrite(0))
+    .then(check(s.carried.get(1) and s.peerActive.get(0) == 0 and not(safety)))
+
+  // The same for an `unsubscribe` written after a new subscription.
+  run lateUnsubscribeEndsNewSubscriptionTest = init
+    .then(subscribe(0))
+    .then(peerOk(0))
+    .then(handleAnswer(0))
+    .then(unsubscribe)
+    .then(subscribe(1))
+    .then(peerOk(1))
+    .then(handleAnswer(1))
+    .then(unsubscribeWrite)
+    .then(check(s.carried.get(1) and s.peerActive.get(0) == 0 and not(safety)))
 }

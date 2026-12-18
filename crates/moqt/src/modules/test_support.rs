@@ -6,6 +6,7 @@ pub(crate) mod deferred_send;
 pub(crate) mod follow_steps;
 pub(crate) mod holding_close;
 pub(crate) mod namespace_steps;
+pub(crate) mod namespace_withdraw_steps;
 pub(crate) mod object_strategies;
 pub(crate) mod pending_fetch_steps;
 pub(crate) mod route_steps;

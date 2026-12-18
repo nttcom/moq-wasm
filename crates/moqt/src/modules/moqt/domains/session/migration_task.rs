@@ -2611,6 +2611,154 @@ mod tests {
         announce_namespace(&client, &server_b, &namespace).await;
     }
 
+    /// A change to the server's namespace subscription, as a withdrawal race
+    /// test sees it.
+    #[derive(Debug, PartialEq)]
+    enum NamespaceWire {
+        Subscribed,
+        Unsubscribed,
+    }
+
+    fn spawn_subscribe_room(
+        client: &Session,
+    ) -> tokio::task::JoinHandle<Result<(), RequestFailure>> {
+        let subscriber = client.subscriber();
+        tokio::spawn(async move {
+            subscriber
+                .subscribe_namespace(
+                    TrackNamespace::from(["room"]),
+                    NamespaceInterest::Namespaces,
+                )
+                .await
+        })
+    }
+
+    async fn answer_namespace_change(event: SessionEvent) -> NamespaceWire {
+        match event {
+            SessionEvent::SubscribeNameSpace(handler) => {
+                handler.ok().await.unwrap();
+                NamespaceWire::Subscribed
+            }
+            SessionEvent::UnsubscribeNamespace(_) => NamespaceWire::Unsubscribed,
+            event => panic!("expected a namespace subscription change, got {event:?}"),
+        }
+    }
+
+    /// Subscribes "room" as S1 while `withdrawal` waits before writing its
+    /// UNSUBSCRIBE_NAMESPACE, then releases it. S1 reaches `server` and
+    /// finishes at once unless the withdrawal keeps it out until its write.
+    /// Returns the withdrawal's and S1's results and the changes `server`
+    /// saw, answering every SUBSCRIBE_NAMESPACE with OK.
+    async fn subscribe_while_withdrawal_waits<T>(
+        client: &Session,
+        server: &Session,
+        withdrawal: tokio::task::JoinHandle<T>,
+    ) -> (T, Result<(), RequestFailure>, Vec<NamespaceWire>) {
+        let steps = &client.context().namespace_withdraw_steps;
+        let withdrawing = within(async {
+            loop {
+                if let Some((task, _)) = steps.held().first() {
+                    break *task;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        let mut subscribing = spawn_subscribe_room(client);
+        let mut changes = Vec::new();
+        let mut subscribed = None;
+        if let Ok(event) = tokio::time::timeout(NO_EVENT_TIMEOUT, next_event(server)).await {
+            changes.push(answer_namespace_change(event).await);
+            subscribed = Some(within(&mut subscribing).await.unwrap());
+        }
+        steps.release(withdrawing);
+        let withdrawn = within(withdrawal).await.unwrap();
+        while let Ok(event) = tokio::time::timeout(NO_EVENT_TIMEOUT, next_event(server)).await {
+            changes.push(answer_namespace_change(event).await);
+        }
+        let subscribed = match subscribed {
+            Some(subscribed) => subscribed,
+            None => within(subscribing).await.unwrap(),
+        };
+        (withdrawn, subscribed, changes)
+    }
+
+    fn withdrawn_after_subscribed(changes: &[NamespaceWire]) -> bool {
+        changes
+            .iter()
+            .skip_while(|change| **change != NamespaceWire::Subscribed)
+            .any(|change| *change == NamespaceWire::Unsubscribed)
+    }
+
+    #[tokio::test]
+    async fn a_namespace_subscription_sent_while_a_rejected_one_is_withdrawn_stays_subscribed() {
+        for version in DRAFTS {
+            // Arrange: A rejects S0, whose withdrawal stops after deciding to withdraw "room" from A
+            let Migration {
+                client, server_a, ..
+            } = Migration::connect("session-migration-withdraw-race", Hop::within(version)).await;
+            client.context().namespace_withdraw_steps.hold();
+            let s0 = spawn_subscribe_room(&client);
+            let SessionEvent::SubscribeNameSpace(refused) = next_event(&server_a).await else {
+                panic!("{version:?}: expected S0 SUBSCRIBE_NAMESPACE on A");
+            };
+            refused
+                .error(RequestErrorCode::Unauthorized, "not here".into())
+                .await
+                .unwrap();
+
+            // Act: S1 subscribes "room" while the withdrawal waits, then the withdrawal goes on
+            let (s0_result, s1_result, changes) =
+                subscribe_while_withdrawal_waits(&client, &server_a, s0).await;
+
+            // Assert: S0 fails, S1 succeeds, and A keeps S1's subscription
+            assert!(
+                matches!(s0_result, Err(RequestFailure::Rejected { .. })),
+                "{version:?}: S0 got {s0_result:?}"
+            );
+            assert!(s1_result.is_ok(), "{version:?}: S1 got {s1_result:?}");
+            assert!(
+                !withdrawn_after_subscribed(&changes),
+                "{version:?}: S0's withdrawal ended S1's subscription on A: {changes:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_namespace_subscription_sent_while_its_prefix_is_unsubscribed_stays_subscribed() {
+        // Arrange: draft-14 withdraws by prefix; unsubscribing S0's "room" stops before its write
+        let Migration {
+            client, server_a, ..
+        } = Migration::connect(
+            "session-migration-unsubscribe-race",
+            Hop::within(Version::Draft14),
+        )
+        .await;
+        subscribe_namespace_accepted(&client, &server_a, &["room"], NamespaceInterest::Namespaces)
+            .await;
+        client.context().namespace_withdraw_steps.hold();
+        let unsubscribing = tokio::spawn({
+            let subscriber = client.subscriber();
+            async move {
+                subscriber
+                    .unsubscribe_namespace(TrackNamespace::from(["room"]))
+                    .await
+            }
+        });
+
+        // Act: S1 subscribes "room" while the unsubscribe waits, then the unsubscribe goes on
+        let (unsubscribed, s1_result, changes) =
+            subscribe_while_withdrawal_waits(&client, &server_a, unsubscribing).await;
+
+        // Assert: the unsubscribe and S1 succeed, and A keeps S1's subscription
+        assert!(unsubscribed.is_ok(), "{unsubscribed:?}");
+        assert!(s1_result.is_ok(), "S1 got {s1_result:?}");
+        assert!(
+            !withdrawn_after_subscribed(&changes),
+            "the unsubscribe ended S1's subscription on A: {changes:?}"
+        );
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_draft14_namespace_unanswered_on_the_retired_connection_fails_at_once_and_stays_announced()
      {

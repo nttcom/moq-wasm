@@ -1,5 +1,7 @@
 use crate::modules::moqt::names::TrackNamespace;
 use crate::modules::telemetry::current_trace_context;
+#[cfg(test)]
+use crate::modules::test_support::namespace_withdraw_steps::NamespaceWithdrawStep;
 use std::sync::Arc;
 
 use crate::{
@@ -14,7 +16,7 @@ use crate::{
             connection::Connection, request_failure::record_outcome,
             session_context::CarriedRequests,
         },
-        version::{Notification, OutgoingRequest, PendingResponse, RequestIdReservation, Version},
+        version::{OutgoingRequest, PendingResponse, RequestIdReservation, Version},
     },
 };
 
@@ -94,6 +96,7 @@ impl Subscriber {
             };
             let request_id = reservation.request_id();
             let logical_id = connection.logical_request_id(request_id);
+            let namespace_writes = self.session.namespace_writes.lock().await;
             if let Some(carried) = &carried {
                 carried.update(|carried| {
                     carried
@@ -111,6 +114,7 @@ impl Subscriber {
                             carried.namespaces.remove(&logical_id);
                         });
                     }
+                    drop(namespace_writes);
                     self.session
                         .resend_after(carried, &connection, error)
                         .await?
@@ -122,20 +126,17 @@ impl Subscriber {
             Ok(_) => Ok(()),
             Err(error) if self.session.moved_after_loss(&connection, &error).await => Ok(()),
             Err(error) => {
-                let withdrawals = if let Some(carried) = self.session.read_carried().await {
-                    let logical_id = connection.logical_request_id(request_id);
-                    let live = self.session.live_connections();
-                    carried.update(|carried| {
+                let logical_id = connection.logical_request_id(request_id);
+                let withdrawn = self
+                    .forget_and_withdraw(&namespace, |carried, live| {
+                        let Some(carried) = carried else {
+                            return Vec::new();
+                        };
                         carried.namespaces.remove(&logical_id);
                         namespace_withdrawals(live, &namespace, interest, Some(carried))
                     })
-                } else {
-                    Vec::new()
-                };
-                if let Err(error) = self
-                    .send_unsubscribe_namespace(withdrawals, &namespace)
-                    .await
-                {
+                    .await;
+                if let Err(error) = withdrawn {
                     tracing::debug!(
                         %error,
                         track_namespace_prefix = %namespace,
@@ -163,26 +164,17 @@ impl Subscriber {
         &self,
         namespace: TrackNamespace,
     ) -> anyhow::Result<Vec<RequestId>> {
-        if let Some(carried) = self.session.read_carried().await {
-            carried.update(|carried| {
+        self.forget_and_withdraw(&namespace, |carried, live| {
+            if let Some(carried) = carried {
                 carried
                     .namespaces
-                    .retain(|_, (carried, _)| *carried != namespace)
-            });
-        }
-        let mut ended = Vec::new();
-        for connection in self.session.live_connections() {
-            ended.extend(
-                connection
-                    .control
-                    .unsubscribe_namespace(
-                        namespace.clone(),
-                        NamespaceInterest::NamespacesAndTracks,
-                    )
-                    .await?,
-            );
-        }
-        Ok(ended)
+                    .retain(|_, (carried, _)| *carried != namespace);
+            }
+            live.into_iter()
+                .map(|connection| (connection, NamespaceInterest::NamespacesAndTracks))
+                .collect()
+        })
+        .await
     }
 
     async fn withdraw_namespace_request(
@@ -190,36 +182,70 @@ impl Subscriber {
         namespace: &TrackNamespace,
         interest: NamespaceInterest,
     ) -> anyhow::Result<()> {
-        let withdrawals = if let Some(carried) = self.session.read_carried().await {
-            let live = self.session.live_connections();
-            carried.update(|carried| {
+        self.forget_and_withdraw(namespace, |carried, live| {
+            let carried = carried.map(|carried| {
                 carried.namespaces.retain(|_, (carried, carried_interest)| {
                     !(carried == namespace && *carried_interest == interest)
                 });
-                namespace_withdrawals(live, namespace, interest, Some(carried))
-            })
-        } else {
-            namespace_withdrawals(self.session.live_connections(), namespace, interest, None)
-        };
-        self.send_unsubscribe_namespace(withdrawals, namespace)
-            .await
+                &*carried
+            });
+            namespace_withdrawals(live, namespace, interest, carried)
+        })
+        .await
+        .map(drop)
     }
 
-    async fn send_unsubscribe_namespace(
+    /// Removes namespace records with `forget`, which returns the live
+    /// connections and wire interests to withdraw `namespace` from, and
+    /// writes those UNSUBSCRIBE_NAMESPACEs before any SUBSCRIBE_NAMESPACE
+    /// recorded after the decision. Waits for the peers' side of them after
+    /// that. Returns the Request IDs of the PUBLISH_NAMESPACEs the withdrawal
+    /// ended.
+    async fn forget_and_withdraw(
         &self,
-        withdrawals: Vec<(Arc<Connection>, NamespaceInterest)>,
         namespace: &TrackNamespace,
-    ) -> anyhow::Result<()> {
+        forget: impl FnOnce(
+            Option<&mut CarriedRequests>,
+            Vec<Arc<Connection>>,
+        ) -> Vec<(Arc<Connection>, NamespaceInterest)>,
+    ) -> anyhow::Result<Vec<RequestId>> {
+        let carried = self.session.read_carried().await;
+        let namespace_writes = self.session.namespace_writes.lock().await;
+        let live = self.session.live_connections();
+        let withdrawals = match &carried {
+            Some(carried) => carried.update(|carried| forget(Some(carried), live)),
+            None => forget(None, live),
+        };
+        #[cfg(test)]
+        self.session
+            .namespace_withdraw_steps
+            .before(NamespaceWithdrawStep::Write)
+            .await;
+        let mut written = Vec::new();
+        let mut failure = None;
         for (connection, interest) in withdrawals {
-            connection
+            match connection
                 .control
-                .notify_end(Notification::UnsubscribeNamespace {
-                    track_namespace_prefix: namespace.clone(),
-                    interest,
-                })
-                .await?;
+                .unsubscribe_namespace(namespace.clone(), interest)
+                .await
+            {
+                Ok(pending) => written.push(pending),
+                Err(error) => {
+                    failure = Some(error);
+                    break;
+                }
+            }
         }
-        Ok(())
+        drop(namespace_writes);
+        drop(carried);
+        let mut ended = Vec::new();
+        for pending in written {
+            ended.extend(pending.ended().await);
+        }
+        match failure {
+            Some(error) => Err(error.into()),
+            None => Ok(ended),
+        }
     }
 }
 

@@ -13,6 +13,8 @@ use crate::modules::extensions::mutex::lock_ignoring_poison;
 #[cfg(test)]
 use crate::modules::test_support::namespace_steps::{NamespaceStep, NamespaceSteps};
 #[cfg(test)]
+use crate::modules::test_support::namespace_withdraw_steps::NamespaceWithdrawSteps;
+#[cfg(test)]
 use crate::modules::test_support::pending_fetch_steps::PendingFetchSteps;
 #[cfg(test)]
 use crate::modules::test_support::subscription_steps::SubscriptionSteps;
@@ -59,6 +61,12 @@ pub(crate) struct SessionContext {
     pub(crate) fetch_receiver_map: std::sync::Mutex<HashMap<LogicalId, FetchChannel>>,
     ledgers: std::sync::Mutex<HashMap<(TrackNamespace, TrackName), Weak<ObjectLedger>>>,
     pub(crate) carried: Option<tokio::sync::RwLock<std::sync::Mutex<CarriedRequests>>>,
+    /// Held, after `carried`'s read lock, from changing namespace records
+    /// through writing the SUBSCRIBE_NAMESPACE or UNSUBSCRIBE_NAMESPACE that
+    /// follows, never while awaiting the peer or a migration: a withdrawal
+    /// decided from the records then never ends a subscription sent after
+    /// its decision.
+    pub(crate) namespace_writes: tokio::sync::Mutex<()>,
     published_namespaces: std::sync::Mutex<BTreeMap<LogicalId, TrackNamespace>>,
     publish_subscriptions: std::sync::Mutex<PublishSubscriptions>,
     served_changed: watch::Sender<()>,
@@ -67,6 +75,8 @@ pub(crate) struct SessionContext {
     pub(crate) subscription_steps: SubscriptionSteps,
     #[cfg(test)]
     pub(crate) namespace_steps: NamespaceSteps,
+    #[cfg(test)]
+    pub(crate) namespace_withdraw_steps: NamespaceWithdrawSteps,
     #[cfg(test)]
     pub(crate) track_reader_steps: TrackReaderSteps,
     #[cfg(test)]
@@ -277,6 +287,7 @@ impl SessionContext {
             fetch_receiver_map: std::sync::Mutex::new(HashMap::new()),
             ledgers: std::sync::Mutex::default(),
             carried: follows_go_away.then(tokio::sync::RwLock::default),
+            namespace_writes: tokio::sync::Mutex::new(()),
             published_namespaces: std::sync::Mutex::default(),
             publish_subscriptions: std::sync::Mutex::default(),
             served_changed: watch::channel(()).0,
@@ -285,6 +296,8 @@ impl SessionContext {
             subscription_steps: SubscriptionSteps::default(),
             #[cfg(test)]
             namespace_steps: NamespaceSteps::default(),
+            #[cfg(test)]
+            namespace_withdraw_steps: NamespaceWithdrawSteps::default(),
             #[cfg(test)]
             track_reader_steps: TrackReaderSteps::default(),
             #[cfg(test)]
