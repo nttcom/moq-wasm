@@ -61,7 +61,7 @@ impl MediaBroadcast {
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature = (
         video, audio, *, label, video_bitrate = None, video_framerate = None, cmaf = false,
-        on_demand = true
+        on_demand = true, audio_datagrams = false
     ))]
     fn add_source(
         &self,
@@ -72,6 +72,7 @@ impl MediaBroadcast {
         video_framerate: Option<u32>,
         cmaf: bool,
         on_demand: bool,
+        audio_datagrams: bool,
     ) -> PyResult<MediaSource> {
         let config = MediaSourceConfig {
             video,
@@ -82,7 +83,11 @@ impl MediaBroadcast {
             video_still_frame_repeat: None,
             cmaf,
             on_demand,
-            audio_delivery: AudioDelivery::Subgroup,
+            audio_delivery: if audio_datagrams {
+                AudioDelivery::Datagram
+            } else {
+                AudioDelivery::Subgroup
+            },
         };
         let source = self
             .scope
