@@ -45,7 +45,7 @@ Each entry names the explicit states. Where a Quint model exists under [`models/
 | Subscriber Forward / update | `Subscription.forward`, `last_update` (per-subscription `tokio::sync::Mutex` held from the repeated option through the send, before the carried read lock), carried `option` | `Original(forward)`, `Updated(option)` | [`subscriber_forward_update.qnt`](models/subscriber_forward_update.qnt) |
 | Pending FETCH | `fetch_notification_map`, `fetch_receiver_map`, `PendingFetch.kept` | `Registered`, `StreamDelivered`, `Kept`, `Accepted`, `Removed`, `ConnectionClosed` | [`pending_fetch.qnt`](models/pending_fetch.qnt) |
 | PUBLISH_NAMESPACE record | `NamespaceRecord` (`Unrecorded` / `Recorded` / `Answered`) as `PendingPublishNamespace.record` in `moqt/domains/pending_publish_namespace.rs`; `published_namespaces` and carried `published_namespaces` changed only together by `PublishedNamespaceRecord` (`insert` / `keep` / `forget`, and its `Drop`) and `SessionContext::withdraw_published_namespace` / `forget_cancelled_namespace` in `moqt/domains/session_context.rs` | `Pending`, `Accepted`, `Rejected`, `Withdrawn`, `Cancelled` | [`publish_namespace.qnt`](models/publish_namespace.qnt) |
-| SUBSCRIBE_NAMESPACE (carried) | carried `namespaces[id]` | `InFlight`, `Carried`, `Removed` | — |
+| SUBSCRIBE_NAMESPACE (carried) | carried `namespaces[id]` | `InFlight`, `Carried`, `Removed` | [`subscribe_namespace_carried.qnt`](models/subscribe_namespace_carried.qnt) |
 | `NamespaceWatchers` entry | `Vec<Arc<Watcher>>` with a `CoalescingQueue` (`closed`) per watcher; removed by `NamespaceEventReceiver::close` / `Drop` | `Active`, `Ended` (session end: drains pending), `Closed` (pending dropped) | [`namespace_watchers.qnt`](models/namespace_watchers.qnt) |
 
 ## Version layer — draft-14
@@ -65,7 +65,7 @@ Each entry names the explicit states. Where a Quint model exists under [`models/
 | Incoming request stream | task locals `reading`, `watching_stop`, `go_away_received`, `kind`/`updated_kind`; `requests.incoming[id]`; `accept_request` waiting for a same-kind role in `wait_for_subscription` | `Accepting`, `WaitingForRole`, `Open`, `AnsweredReading`, `HalfClosed`, `Ended` | [`draft18_incoming_request.qnt`](models/draft18_incoming_request.qnt) |
 | Serving FETCH | `ServedFetch{response, progress: FetchProgress}` in `version/draft18/served_fetch.rs`, entry presence | `Open`, `ResponseAttached`, `OkSent`, `ResponseEnded`, `Done`, `Cancelled`, `Rejected` | [`draft18_fetch.qnt`](models/draft18_fetch.qnt) |
 | REQUEST_UPDATE | outbound `UpdateWaiters` queue (`enqueue` / `withdraw_unwritten` / `answer_front`) and per-update typestate `QueuedUpdate` → `UpdateAnswer` in `version/update_answer.rs`; inbound `FuturesOrdered` + `AnswerSlot` | per update: `Queued`, `Written`, `Answered`, `TimedOut` | [`draft18_request_update.qnt`](models/draft18_request_update.qnt) |
-| Namespace subscription / advertisement | `held_namespaces`, `accepted`, `advertised`, `blocked_tracks` | `Unanswered{held}`, `Accepted`, `Removed`; per track `Blocked` | — |
+| Namespace subscription / advertisement | `held_namespaces`, `accepted`, `advertised`, `blocked_tracks` | `Unanswered{held}`, `Accepted`, `Removed`; per track `Blocked` | [`namespace_subscription.qnt`](models/namespace_subscription.qnt) |
 | Registry binding | `binding: OnceLock` | `Unbound`, `Bound` | — |
 
 ## Control plane
