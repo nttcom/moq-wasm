@@ -40,6 +40,7 @@ jobs:
       sdk_package: ${{ steps.filter.outputs.sdk_package }}
       console_web: ${{ steps.filter.outputs.console_web }}
       helm: ${{ steps.filter.outputs.helm }}
+      opus_wasm: ${{ steps.filter.outputs.opus_wasm }}
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
@@ -61,6 +62,7 @@ jobs:
           sdk_package=false
           console_web=false
           helm=false
+          opus_wasm=false
 
           while IFS= read -r path; do
             case "$path" in
@@ -71,6 +73,7 @@ jobs:
                 sdk_package=true
                 console_web=true
                 helm=true
+                opus_wasm=true
                 continue
                 ;;
             esac
@@ -104,6 +107,10 @@ jobs:
             case "$path" in
               deploy/helm/*) helm=true ;;
             esac
+
+            case "$path" in
+              sdk/js/opus/*) opus_wasm=true ;;
+            esac
           done < changed-files.txt
 
           # Cargo.lock selects the SDK package only when it changes a package wasm depends on.
@@ -119,6 +126,7 @@ jobs:
             echo "sdk_package=$sdk_package"
             echo "console_web=$console_web"
             echo "helm=$helm"
+            echo "opus_wasm=$opus_wasm"
           } >> "$GITHUB_OUTPUT"
 
   lint-and-test:
@@ -337,6 +345,16 @@ jobs:
         run: npm run api:check -w moq-wasm
       - name: Build a Vite project from the packed tarball
         run: npm run check:pack -w moq-wasm
+  opus-wasm:
+    needs: changes
+    if: needs.changes.outputs.opus_wasm == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+      - name: Rebuild the libopus modules and compare them with the committed ones
+        run: bash sdk/js/opus/build.sh && git diff --exit-code --stat -- sdk/js/opus
   console-web:
     needs: changes
     if: needs.changes.outputs.console_web == 'true'
