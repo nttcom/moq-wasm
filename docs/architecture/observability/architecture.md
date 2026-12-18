@@ -109,7 +109,7 @@ Ranges exceeding 7 days or `points > 300` return `400`.
 
 - Views are generated from the table column list (missing fields default to `0`/`NULL`; unknown fields ignored). Collector inserts ≤ 1×/5 s.
 - Startup drops views, drops retired tables (`DROPPED_TABLES`: `process_stats`) after their views, runs `CREATE TABLE IF NOT EXISTS` + `ALTER TABLE ADD COLUMN IF NOT EXISTS`, rebuilds tables whose settings changed (via `<table>_rebuild` + `EXCHANGE TABLES`, requiring free space for a second copy), waits for `otel.otel_logs`, and recreates views (a few seconds of snapshots remain in `otel.otel_logs` only). Removed/retyped columns require manual `ALTER TABLE`.
-- ClickStack + HyperDX (port 8080) run via `docker-compose.yml`; relays export only when `OTEL_SDK_DISABLED=false`.
+- ClickStack + HyperDX (port 8080) run via `docker-compose.yml` with `docker compose --profile observability up -d`; relays export only when `OTEL_SDK_DISABLED=false`.
 
 ### Relay Gauges (`relay::ProcessGauges`)
 Exported as OTLP metrics every 10 s (`service.name=relay`, `relay.id`) for HyperDX dashboards/alerts (per-session/track stats are excluded to avoid high cardinality):
