@@ -6,19 +6,26 @@ COPY . .
 RUN cargo chef prepare --recipe-path recipe.json
 
 FROM chef AS builder
+ARG PACKAGE
 # Dependencies are cooked from the recipe alone so this layer is reused
 # until a manifest or Cargo.lock changes; only the workspace crates are
 # compiled after the source is copied in.
 COPY --from=planner /workspace/recipe.json recipe.json
-RUN cargo chef cook --release -p bot-dispatcher --recipe-path recipe.json
+RUN cargo chef cook --release -p ${PACKAGE} --recipe-path recipe.json
 COPY . .
-RUN cargo build --release -p bot-dispatcher
+RUN cargo build --release -p ${PACKAGE}
+# Exec-form CMD does not expand build args, so expose the package binary under
+# a fixed link name for CMD to launch.
+RUN mkdir /workspace/entrypoint && ln -s ${PACKAGE} /workspace/entrypoint/service
 
 FROM gcr.io/distroless/cc-debian13:nonroot@sha256:83b9b50586253821cf63ffcec87d3d94265a093ad30da232039af962dd8f4edf
+ARG PACKAGE
+ARG PORT
 
 WORKDIR /app
-COPY --from=builder /workspace/target/release/bot-dispatcher /usr/local/bin/
+COPY --from=builder /workspace/target/release/${PACKAGE} /usr/local/bin/
+COPY --from=builder /workspace/entrypoint/ /usr/local/bin/
 
-EXPOSE 8098
+EXPOSE ${PORT}
 USER nonroot:nonroot
-CMD ["/usr/local/bin/bot-dispatcher"]
+CMD ["/usr/local/bin/service"]

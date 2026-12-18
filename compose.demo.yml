@@ -34,7 +34,10 @@ services:
     image: moqt-vts:local
     build:
       context: .
-      dockerfile: services/vts/Dockerfile
+      dockerfile: docker/rust-service.Dockerfile
+      args:
+        PACKAGE: vts
+        PORT: "8081"
     environment:
       VTS_TEMPORARY_APP_SECRET: &temporary-app-secret development-temporary-app-secret
     volumes:
@@ -97,7 +100,10 @@ services:
     image: moqt-temporary-apps:local
     build:
       context: .
-      dockerfile: services/temporary-apps/Dockerfile
+      dockerfile: docker/rust-service.Dockerfile
+      args:
+        PACKAGE: temporary-apps
+        PORT: "8083"
     profiles:
       - voice-agent
     environment:
