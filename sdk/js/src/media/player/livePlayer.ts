@@ -382,7 +382,8 @@ export class LivePlayer {
   /// playing at the current position, live or in review; `undefined` when
   /// paused, when no audio plays, when the object carries no Audio Level, or
   /// once the sound has passed. `undefined` for CMAF packaging, which carries
-  /// no LOC Audio Level.
+  /// no LOC Audio Level. The level is what the publisher measured, so the
+  /// player's output volume does not change it.
   playingAudioLevel(): AudioLevel | undefined {
     if (this.paused || this.packaging !== 'loc') {
       return undefined

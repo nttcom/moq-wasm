@@ -128,7 +128,7 @@ Chrome は静止した画面共有や canvas の capture を変化時しか出�
 | --- | --- | --- |
 | source 指定 | `LivePlayerOptions.source` (`{ video, audio? }`)。rendition は `altGroup` (§5.2.13) から発見（番号に意味が無い `renderGroup` は使わない） | カメラと画面共有を別 player 化。映像ミュート中も音声継続 |
 | 表示高さ上限 ABR | container の CSS px 高さで ladder を上限カット（`devicePixelRatio` 不乗算） | 小さいタイルは低 rendition を受信 |
-| Audio Level | `onAudioLevel?(level: AudioLevel)`（ライブ音声オブジェクト到着時、LOC §2.3.3.2）と `playingAudioLevel(): AudioLevel \| undefined`（再生位置の音声、ライブ・レビュー共通。一時停止・無音・Audio Level なし・100 ms より古い位置は `undefined`） | 話者検出 (`dominantSpeaker.ts`)、音声エージェント例の bot レベル計 |
+| Audio Level | `onAudioLevel?(level: AudioLevel)`（ライブ音声オブジェクト到着時、LOC §2.3.3.2）と `playingAudioLevel(): AudioLevel \| undefined`（再生位置の音声、ライブ・レビュー共通。一時停止・無音・Audio Level なし・位置を含むオブジェクトの capture time から 100 ms を超えた位置は `undefined`。出力音量は反映しない） | 話者検出 (`dominantSpeaker.ts`)、音声エージェント例の bot レベル計 |
 | 優先度 | 固定 Subscriber Priority: catalog `0`, text `16`, audio `32`, video `128`。映像間は `setVideoPriority(0..255)` で動的変更（`SUBSCRIBE_UPDATE`） | 下り輻輳時に小 track やピン留め映像がブロックされるのを防ぐ |
 | `DELIVERY TIMEOUT` | `deliveryTimeoutMs`（既定 `2000`, `null` 無効、範囲外 `RangeError`）。映像・音声・media timeline・`addAudioTrack` に適用（catalog/字幕/`addTextTrack` 除外）。`LivePlayer.setDeliveryTimeout` で再生中に変えると選択中の映像・音声を購読し直す（media timeline と追加済みの `addAudioTrack` は元の値のまま） | 遅れた Group を relay でリセットさせ送信バッファ詰まりを防ぐ |
 | `Group Order` | `groupOrder`: `'ascending'`（既定） / `'descending'`（`SUBSCRIBE` 後の変更不可） | 遅延増大よりフレーム飛びを許容するライブ視聴 |
