@@ -80,7 +80,6 @@
 //   npx -y @informalsystems/quint@0.34.0 test --main=stream_data_receiver_current stream_data_receiver.qnt
 //   npx -y @informalsystems/quint@0.34.0 run --main=stream_data_receiver_current --invariant=safety --max-samples=10000 --max-steps=20 --seed=1 stream_data_receiver.qnt
 //   ./check.sh stream_data_receiver.qnt
-// models: crates/moqt/src/modules/moqt/data_plane/stream/stream_data_receiver.rs
 module stream_data_receiver {
   const MAX_OBJ: int
   const MAX_PAYLOAD: int
@@ -436,6 +435,68 @@ module stream_data_receiver {
     stutter,
   }
 
+  action firstFrameStep = any {
+    nondet id = 0.to(MAX_OBJ).oneOf()
+    nondet len = 0.to(MAX_PAYLOAD).oneOf()
+    nondet startFrame = Set(false, true).oneOf()
+    nondet immBad = Set(false, true).oneOf()
+    nondet conflict = Set(false, true).oneOf()
+    firstFrame(id, len, startFrame, immBad, conflict),
+  }
+
+  action receiveFrameStep = any {
+    nondet id = 0.to(MAX_OBJ).oneOf()
+    nondet len = 0.to(MAX_PAYLOAD).oneOf()
+    nondet startFrame = Set(false, true).oneOf()
+    nondet immBad = Set(false, true).oneOf()
+    nondet conflict = Set(false, true).oneOf()
+    receiveFrame(id, len, startFrame, immBad, conflict),
+  }
+
+  action payloadChunkStep = any {
+    nondet k = 1.to(MAX_PAYLOAD).oneOf()
+    payloadChunk(k),
+  }
+
+  // `step` for the model-based test: the payload path is common and ending
+  // the receiver is rare, or most random traces stop before delivering an
+  // object. `stutter` is left out so a finished trace ends instead of
+  // repeating no-op steps.
+  action traceStep = any {
+    nondet headerFixed = Set(false, true).oneOf()
+    nondet useParts = Set(false, true).oneOf()
+    nondet ledgerPresent = Set(false, true).oneOf()
+    start(headerFixed, useParts, ledgerPresent),
+    receiveHeader, receiveHeader, receiveHeader, receiveHeader,
+    receiveHeader, receiveHeader, receiveHeader, receiveHeader,
+    receiveHeader, receiveHeader, receiveHeader, receiveHeader,
+    receiveHeader, receiveHeader, receiveHeader, receiveHeader,
+    receiveHeader, receiveHeader, receiveHeader, receiveHeader,
+    firstFrameStep, firstFrameStep, firstFrameStep, firstFrameStep,
+    firstFrameStep, firstFrameStep, firstFrameStep, firstFrameStep,
+    firstFrameStep, firstFrameStep, firstFrameStep, firstFrameStep,
+    firstFrameStep, firstFrameStep, firstFrameStep, firstFrameStep,
+    firstFrameStep, firstFrameStep, firstFrameStep, firstFrameStep,
+    deliverPeek, deliverPeek, deliverPeek, deliverPeek,
+    deliverPeek, deliverPeek, deliverPeek, deliverPeek,
+    deliverPeek, deliverPeek, deliverPeek, deliverPeek,
+    deliverPeek, deliverPeek, deliverPeek, deliverPeek,
+    deliverPeek, deliverPeek, deliverPeek, deliverPeek,
+    receiveFrameStep, receiveFrameStep, receiveFrameStep, receiveFrameStep,
+    receiveFrameStep, receiveFrameStep, receiveFrameStep, receiveFrameStep,
+    receiveFrameStep, receiveFrameStep, receiveFrameStep, receiveFrameStep,
+    receiveFrameStep, receiveFrameStep, receiveFrameStep, receiveFrameStep,
+    receiveFrameStep, receiveFrameStep, receiveFrameStep, receiveFrameStep,
+    payloadChunkStep, payloadChunkStep, payloadChunkStep, payloadChunkStep,
+    payloadChunkStep, payloadChunkStep, payloadChunkStep, payloadChunkStep,
+    payloadChunkStep, payloadChunkStep, payloadChunkStep, payloadChunkStep,
+    payloadChunkStep, payloadChunkStep, payloadChunkStep, payloadChunkStep,
+    payloadChunkStep, payloadChunkStep, payloadChunkStep, payloadChunkStep,
+    nondet kind = Set("fin", "reset", "error").oneOf()
+    terminate(kind),
+    dropReceiver,
+  }
+
   val lifecycle: bool = and {
     Set("new", "await", "peek", "between", "inPayload", "ended", "failed", "dropped").contains(phase),
     open == active(phase),
@@ -579,6 +640,7 @@ module stream_data_receiver {
 }
 
 // expect: ok
+// mbt: modules::moqt::data_plane::stream::stream_data_receiver::model_based_tests::the_code_follows_every_trace_of_the_model --step traceStep
 module stream_data_receiver_current {
   import stream_data_receiver(
     MAX_OBJ = 2,
