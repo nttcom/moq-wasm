@@ -199,9 +199,15 @@ impl Routes {
     }
 
     async fn pass_handlers(&self, event: SessionEvent) -> Option<SessionEvent> {
+        #[cfg(test)]
         let handlers: Vec<_> = lock_ignoring_poison(&self.handlers)
             .iter()
             .map(|(id, handler)| (*id, handler.clone()))
+            .collect();
+        #[cfg(not(test))]
+        let handlers: Vec<_> = lock_ignoring_poison(&self.handlers)
+            .iter()
+            .map(|(_, handler)| handler.clone())
             .collect();
         #[cfg(test)]
         {
@@ -215,13 +221,15 @@ impl Routes {
             }
         }
         let mut event = event;
+        #[cfg(test)]
         for (id, handler) in handlers {
-            #[cfg(test)]
             self.route_steps
                 .before(RouteStep::Handler { id: id.0 })
                 .await;
-            #[cfg(not(test))]
-            let _ = id;
+            event = handler.handle(event).await?;
+        }
+        #[cfg(not(test))]
+        for handler in handlers {
             event = handler.handle(event).await?;
         }
         Some(event)
