@@ -11,6 +11,7 @@ export type GroupMember = {
   join(link: GroupLink): void
   leave(positionMicros: number | undefined): void
   goLive(keepPaused: boolean): void
+  skipBackFromLiveMicros(targetMicros: number): number
   align(positionMicros: number): void
   hold(positionMicros: number): void
   setPaused(paused: boolean): void

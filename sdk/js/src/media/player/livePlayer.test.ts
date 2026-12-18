@@ -708,6 +708,33 @@ test('a PlaybackGroup seek at the newest group start goes live with its player',
   }
 })
 
+test('a PlaybackGroup skip back from live during silence lands on the newest closed group', async () => {
+  // Arrange: an audio-only player in a group during a silent gap after its newest group
+  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
+  try {
+    const session = new AudioOnlySession()
+    const player = await audioOnlyPlayer(environment, session)
+    const firstMarkMs = 1_759_924_100_000
+    await deliverAudio(environment, session, 100n, firstMarkMs - 1_000)
+    await deliverAudio(environment, session, 101n, firstMarkMs)
+    await deliverAudio(environment, session, 102n, firstMarkMs + 1_000)
+    environment.advanceTo(firstMarkMs + 1_000 + AUDIO_LAG_MS + 15_000)
+    const group = new PlaybackGroup()
+    group.add(player)
+
+    // Act: skip 10 s back from the live edge while the newest group is idle
+    group.skip(-10)
+
+    // Assert: the skip lands at the newest closed group's start in review rather than going live
+    expect(group.state.mode).toBe('review')
+    expect(group.state.positionMicros).toBeCloseTo(firstMarkMs * MICROS_PER_MILLI, 0)
+    expect(player.state.mode).toBe('review')
+    await player.dispose()
+  } finally {
+    environment.uninstall()
+  }
+})
+
 async function flushMicrotasks(): Promise<void> {
   for (let index = 0; index < 100; index += 1) {
     await Promise.resolve()

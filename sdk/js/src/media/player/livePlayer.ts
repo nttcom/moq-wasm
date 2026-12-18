@@ -1748,6 +1748,7 @@ export class LivePlayer {
         }
       },
       goLive: (keepPaused) => this.returnToLive(keepPaused),
+      skipBackFromLiveMicros: (targetMicros) => this.timeline.skipBackFromLiveMicros(targetMicros),
       align: (positionMicros) => this.align(positionMicros),
       hold: (positionMicros) => this.hold(positionMicros),
       setPaused: (paused) => this.applyPaused(paused)

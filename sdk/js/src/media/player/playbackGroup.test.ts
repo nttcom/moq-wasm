@@ -41,6 +41,12 @@ class FakeMember implements GroupMember {
     this.calls.push({ kind: 'live' })
   }
 
+  skipBackFromLiveMicros(targetMicros: number): number {
+    return this.liveSkipTargetMicros ?? targetMicros
+  }
+
+  liveSkipTargetMicros: number | undefined
+
   align(positionMicros: number): void {
     this.calls.push({ kind: 'align', positionMicros })
   }
@@ -189,6 +195,34 @@ test('a skip while live rewinds every player from the newest position one shows'
     { kind: 'align', positionMicros: T0 + 49 * SECOND },
     { kind: 'align', positionMicros: T0 + 49 * SECOND }
   ])
+})
+
+test('a skip while live lets each player snap a silent skip back to its newest closed group', () => {
+  // Arrange: a live player whose newest group is idle after the closed group at 30 s
+  const member = new FakeMember(live(0, 60), T0 + 58 * SECOND)
+  member.liveSkipTargetMicros = T0 + 30 * SECOND
+  const group = groupOf(member)
+
+  // Act
+  group.skip(-10)
+
+  // Assert: the group seeks to the snapped position in review instead of going live
+  expect(group.state).toMatchObject({ mode: 'review', positionMicros: T0 + 30 * SECOND })
+  expect(member.last).toEqual({ kind: 'align', positionMicros: T0 + 30 * SECOND })
+})
+
+test('a skip while live stays at the target when any player does not snap a silent skip back', () => {
+  // Arrange: one player snaps and another keeps the target (it has data past it)
+  const silent = new FakeMember(live(0, 60), T0 + 58 * SECOND)
+  silent.liveSkipTargetMicros = T0 + 30 * SECOND
+  const active = new FakeMember(live(0, 60), T0 + 58 * SECOND)
+  const group = groupOf(silent, active)
+
+  // Act
+  group.skip(-10)
+
+  // Assert: the group takes the unadjusted target
+  expect(group.state).toMatchObject({ mode: 'review', positionMicros: T0 + 48 * SECOND })
 })
 
 test('a seek at or past the live edge of every live player takes them live, each at its own edge', () => {

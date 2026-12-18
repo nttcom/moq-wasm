@@ -188,12 +188,19 @@ export class PlaybackGroup {
   }
 
   /// Skips from the position, or while live from the newest position a player
-  /// shows. A skip keeps the pause.
+  /// shows, landing a live skip back in silence at the newest closed group
+  /// like a standalone player. A skip keeps the pause.
   skip(seconds: number): void {
     const fromMicros = this.reviewing ? this.clock.positionMicros() : this.newestLivePositionMicros()
-    if (fromMicros !== undefined) {
-      this.seek(fromMicros + seconds * MICROS_PER_SECOND)
+    if (fromMicros === undefined) {
+      return
     }
+    let targetMicros = fromMicros + seconds * MICROS_PER_SECOND
+    if (!this.reviewing && seconds < 0) {
+      const adjusted = [...this.members.values()].map(({ member }) => member.skipBackFromLiveMicros(targetMicros))
+      targetMicros = Math.max(...adjusted)
+    }
+    this.seek(targetMicros)
   }
 
   /// Takes the group live and resumes playback. Does nothing while a player
