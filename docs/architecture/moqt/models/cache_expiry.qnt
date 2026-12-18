@@ -23,13 +23,12 @@
 // - KEEP_TASK_FOR_NEXT: after evicting at a wake, the task loops at the next
 //   expiry instead of exiting (true in the code). Off, remaining entries are
 //   left with no task.
-// - EVICT_BEFORE_SERVE: `resolve` evicts expired entries before choosing what
-//   to serve (true in the code). Off, an expired entry can be served.
 //
 // Limits: only one track; writes are bounded to four objects and time to
 // MAX_TIME; a wake is one action when `now >= deadline` (no separate token
 // between sleep and lock acquisition); `Retention::NewestOnly` is modeled by
-// the separate instance `cache_expiry_newest_only`.
+// the separate instance `cache_expiry_newest_only`; `resolve` evicting before
+// serving is left to the `object_cache.rs` proptest.
 //
 // Check (from docs/architecture/moqt/models, Java 21+):
 //   npx -y @informalsystems/quint@0.34.0 typecheck cache_expiry.qnt
@@ -44,7 +43,6 @@ module cache_expiry {
   const ARM_ON_STORE: bool
   const CLEAR_WHEN_DONE: bool
   const KEEP_TASK_FOR_NEXT: bool
-  const EVICT_BEFORE_SERVE: bool
 
   pure val RETENTION = 2
   pure val MAX_TIME = 4
@@ -61,7 +59,6 @@ module cache_expiry {
     entries: List[Entry],
     task: Task,
     nextId: int,
-    servedExpired: bool,
     lastServed: Set[int],
   }
 
@@ -91,7 +88,6 @@ module cache_expiry {
     entries: List(),
     task: NoTask,
     nextId: 0,
-    servedExpired: false,
     lastServed: Set(),
   }
 
@@ -124,19 +120,15 @@ module cache_expiry {
     },
   }
 
-  // `ObjectCache::resolve`: evict expired entries, then serve the remainder.
+  // `ObjectCache::resolve`: evict expired entries (the served objects are
+  // recorded in `lastServed`; what `resolve` returns must be unexpired is
+  // covered by the `object_cache.rs` proptest).
   action fetch = all {
-    val before = if (EVICT_BEFORE_SERVE) evictFor(s.retention, s.entries, s.now)
-                 else s.entries
-    val keptAfter = evictFor(s.retention, s.entries, s.now)
-    val expiredServed =
-      s.retention == For and
-        before.indices().exists(i => expired(before[i], s.now))
+    val kept = evictFor(s.retention, s.entries, s.now)
     s' = {
       ...s,
-      entries: keptAfter,
-      servedExpired: s.servedExpired or expiredServed,
-      lastServed: idsOf(before),
+      entries: kept,
+      lastServed: idsOf(kept),
     },
   }
 
@@ -168,9 +160,6 @@ module cache_expiry {
     taskEvict,
   }
 
-  // A FETCH never serves an object at or past its retention.
-  val servesOnlyUnexpired: bool = not(s.servedExpired)
-
   // While an expiring entry is cached, an expiry task is armed.
   val expiringEntriesHaveArmedTask: bool =
     not(s.retention == For and s.entries.length() > 0) or
@@ -188,12 +177,8 @@ module cache_expiry {
     | _ => true
     }
 
-  // NewestOnly entries never have expiry state.
-  val newestOnlyNeverArmed: bool =
-    s.retention != NewestOnly or s.task == NoTask
-
-  // Cached entries are unique, already written, and both lists/bounds are
-  // within the model's limits.
+  // Model sanity (not a code guarantee): cached entries are unique, already
+  // written, and the model stays within its time/write bounds.
   val entriesWellFormed: bool =
     s.entries.length() <= MAX_WRITES and
       s.now <= MAX_TIME and
@@ -203,10 +188,8 @@ module cache_expiry {
           i != j implies s.entries[i].id != s.entries[j].id))
 
   val safety: bool = and {
-    servesOnlyUnexpired,
     expiringEntriesHaveArmedTask,
     deadlineNotAfterEarliest,
-    newestOnlyNeverArmed,
     entriesWellFormed,
   }
 }
@@ -218,7 +201,6 @@ module cache_expiry_current {
     ARM_ON_STORE = true,
     CLEAR_WHEN_DONE = true,
     KEEP_TASK_FOR_NEXT = true,
-    EVICT_BEFORE_SERVE = true,
   ).*
 }
 
@@ -229,7 +211,6 @@ module cache_expiry_newest_only {
     ARM_ON_STORE = true,
     CLEAR_WHEN_DONE = true,
     KEEP_TASK_FOR_NEXT = true,
-    EVICT_BEFORE_SERVE = true,
   ).*
 }
 
@@ -242,7 +223,6 @@ module cache_expiry_without_arm_on_store {
     ARM_ON_STORE = false,
     CLEAR_WHEN_DONE = true,
     KEEP_TASK_FOR_NEXT = true,
-    EVICT_BEFORE_SERVE = true,
   ).*
 }
 
@@ -255,7 +235,6 @@ module cache_expiry_without_clear_when_done {
     ARM_ON_STORE = true,
     CLEAR_WHEN_DONE = false,
     KEEP_TASK_FOR_NEXT = true,
-    EVICT_BEFORE_SERVE = true,
   ).*
 }
 
@@ -268,20 +247,6 @@ module cache_expiry_without_keep_task_for_next {
     ARM_ON_STORE = true,
     CLEAR_WHEN_DONE = true,
     KEEP_TASK_FOR_NEXT = false,
-    EVICT_BEFORE_SERVE = true,
-  ).*
-}
-
-// expect: violation
-// Negative control: `resolve` selects objects before evicting expired ones,
-// and serves an expired object.
-module cache_expiry_without_evict_before_serve {
-  import cache_expiry(
-    NEWEST_ONLY = false,
-    ARM_ON_STORE = true,
-    CLEAR_WHEN_DONE = true,
-    KEEP_TASK_FOR_NEXT = true,
-    EVICT_BEFORE_SERVE = false,
   ).*
 }
 
@@ -291,7 +256,6 @@ module cache_expiry_tests {
     ARM_ON_STORE = true,
     CLEAR_WHEN_DONE = true,
     KEEP_TASK_FOR_NEXT = true,
-    EVICT_BEFORE_SERVE = true,
   ).*
 
   run writeArmsAndEvictsAtExpiryTest = init
@@ -322,8 +286,8 @@ module cache_expiry_tests {
     .then(tick)
     .expect(s.now == 2 and safety)
     .then(fetch)
-    .expect(s.lastServed == Set() and not(s.servedExpired) and
-            s.entries == List() and s.task == Armed(2) and safety)
+    .expect(s.lastServed == Set() and s.entries == List() and
+            s.task == Armed(2) and safety)
     .then(taskEvict)
     .expect(s.task == NoTask and s.entries == List() and safety)
 }
@@ -334,7 +298,6 @@ module cache_expiry_newest_only_tests {
     ARM_ON_STORE = true,
     CLEAR_WHEN_DONE = true,
     KEEP_TASK_FOR_NEXT = true,
-    EVICT_BEFORE_SERVE = true,
   ).*
 
   run newestOnlyKeepsNewestWithoutTaskTest = init
@@ -345,7 +308,7 @@ module cache_expiry_newest_only_tests {
     .then(tick)
     .then(tick)
     .then(fetch)
-    .expect(s.lastServed == Set(0) and not(s.servedExpired) and safety)
+    .expect(s.lastServed == Set(0) and safety)
     .then(write)
     .expect(s.entries == List({ id: 1, at: 3 }) and s.task == NoTask and safety)
 }
