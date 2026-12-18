@@ -64,7 +64,7 @@ store
 
 | Backend | Generation check | Concurrency |
 | --- | --- | --- |
-| `Location::CloudStorage` | `object_store` `PutMode::Update` (GCS generation precondition) | Safe across multiple writers/processes |
+| `Location::CloudStorage` | `object_store` `PutMode::Update` (GCS generation precondition, 2 s timeout, no retries) | Safe across multiple writers/processes |
 | `Location::File` | Content hash + `<path>.tmp` rename | Single writer process only |
 
 - **Environment resolution**: `Location::from_env` returns `Ok(None)` when neither env var is set, fails if both are set, defaults `object` to `"registry.json"`. Cloud Storage uses `object_store`'s Application Default Credentials (service-account files, ADC, or the GCE metadata server).

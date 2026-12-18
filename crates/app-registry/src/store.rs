@@ -1,7 +1,11 @@
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use anyhow::{Context, bail};
-use object_store::{ClientOptions, UpdateVersion, gcp::GoogleCloudStorageBuilder, path::Path};
+use object_store::{
+    ClientConfigKey, RetryConfig, UpdateVersion,
+    gcp::{GoogleCloudStorageBuilder, GoogleConfigKey},
+    path::Path,
+};
 
 use crate::{
     app::{App, Apps},
@@ -10,7 +14,7 @@ use crate::{
     object_storage::ObjectStorage,
 };
 
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
+const REQUEST_TIMEOUT: &str = "2s";
 
 const MAX_UPDATE_ATTEMPTS: usize = 5;
 
@@ -41,13 +45,24 @@ enum Backend {
     File(RegistryFile),
 }
 
+fn cloud_storage_builder(bucket: &str) -> GoogleCloudStorageBuilder {
+    GoogleCloudStorageBuilder::from_env()
+        .with_bucket_name(bucket)
+        .with_config(
+            GoogleConfigKey::Client(ClientConfigKey::Timeout),
+            REQUEST_TIMEOUT,
+        )
+        .with_retry(RetryConfig {
+            max_retries: 0,
+            ..RetryConfig::default()
+        })
+}
+
 impl RegistryStore {
     pub fn new(location: Location) -> anyhow::Result<Self> {
         let backend = match location {
             Location::CloudStorage { bucket, object } => {
-                let store = GoogleCloudStorageBuilder::from_env()
-                    .with_bucket_name(&bucket)
-                    .with_client_options(ClientOptions::new().with_timeout(REQUEST_TIMEOUT))
+                let store = cloud_storage_builder(&bucket)
                     .build()
                     .with_context(|| format!("cannot use bucket {bucket} for the app registry"))?;
                 let path = Path::parse(&object)
@@ -120,8 +135,11 @@ impl RegistryStore {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use serde_json::json;
 
+    use super::*;
     use crate::test_support::{FakeRegistry, app};
 
     #[tokio::test]
@@ -225,5 +243,27 @@ mod tests {
             registry.body().await,
             json!([{ "appId": "a", "secret": "s", "isRelay": false, "sub": "sub-1" }])
         );
+    }
+
+    #[tokio::test]
+    async fn cloud_storage_load_gives_up_within_the_request_timeout_on_a_server_that_never_answers()
+    {
+        // Arrange: the listener accepts connections into its backlog but never answers
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let store = cloud_storage_builder("bucket")
+            .with_base_url(&format!("http://{}", listener.local_addr().unwrap()))
+            .with_skip_signature(true)
+            .with_config(GoogleConfigKey::Client(ClientConfigKey::AllowHttp), "true")
+            .build()
+            .unwrap();
+        let store = RegistryStore::from_object_store(Arc::new(store), "registry.json").unwrap();
+        let started = Instant::now();
+
+        // Act
+        let result = store.load().await;
+
+        // Assert
+        assert!(result.is_err());
+        assert!(started.elapsed() < Duration::from_secs(4));
     }
 }
