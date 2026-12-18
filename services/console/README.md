@@ -7,8 +7,6 @@ Backend for the internal MoQ console. Runs behind IAP on Cloud Run, reads user i
 | Route | Body | Response |
 | --- | --- | --- |
 | `GET /api/me` | | `{ "email": …, "relayUrl": …, "ingestHost": … }` |
-| `GET /api/apps` | | `{ "apps": [{ "appId", "name", "createdAt", "rotatedAt" }] }` (apps the caller owned before projects) |
-| `POST /api/apps` | `{ "name": "camera site 1" }` | `201 { "app": …, "secret": … }` owned by the caller, outside any project (`400` above 20 apps per user) |
 | `GET /api/projects` | | `{ "projects": [{ "projectId", "name", "createdAt", "role" }] }` |
 | `POST /api/projects` | `{ "name": "camera team" }` | `201 { "project": … }` (`400` above 10 projects per email) |
 | `PATCH /api/projects/{projectId}` | `{ "name": "cameras" }` | `{ "project": … }` (owner only) |
@@ -29,7 +27,7 @@ Backend for the internal MoQ console. Runs behind IAP on Cloud Run, reads user i
 | `GET /api/apps/{appId}/recordings` | | MP4 recording list proxied from `CONSOLE_RECORDER_URL` (`503` if unset) |
 | `GET /api/apps/{appId}/recordings/{id}/file?name=<name>` | | `302` redirect to signed Cloud Storage URL from `CONSOLE_RECORDER_URL` |
 
-Non-`GET` requests require `X-Console-Request`. The `/api/apps/{appId}` routes need membership of the app's project, or ownership of an app from before projects; another caller gets `404`. The app `secret` is returned only on creation and rotation, and a stream key `secret` only on creation. `GET /api/projects` moves the caller's apps from before projects into a project named after their email.
+Non-`GET` requests require `X-Console-Request`. The `/api/apps/{appId}` routes need membership of the app's project; a caller outside it gets `404`. The app `secret` is returned only on creation and rotation, and a stream key `secret` only on creation. `GET /api/projects` moves the caller's apps from before projects into a project named after their email.
 
 ## Signing tokens on your own server
 

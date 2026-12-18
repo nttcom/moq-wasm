@@ -1,38 +1,87 @@
 import { useEffect, useRef, useState } from 'react'
 
-import type { ConsoleApp } from './api'
-import { Icon } from './icons'
-import { accountNav, appNav, type Page } from './navigation'
+import type { ConsoleApp, ConsoleProject } from './api'
+import { Icon, type IconName } from './icons'
+import { accountNav, appNav, projectNav, type Page } from './navigation'
 
 type Props = {
+  projects: ConsoleProject[]
+  project: ConsoleProject | null
   apps: ConsoleApp[]
   current: ConsoleApp | null
   page: Page
-  email: string | null
+  email: string
+  onSelectProject: (projectId: string) => void
+  onCreateProject: () => void
   onSelectApp: (appId: string) => void
   onNavigate: (page: Page) => void
   onCreateApp: () => void
 }
 
-export function Sidebar({ apps, current, page, email, onSelectApp, onNavigate, onCreateApp }: Props) {
+export function Sidebar({
+  projects,
+  project,
+  apps,
+  current,
+  page,
+  email,
+  onSelectProject,
+  onCreateProject,
+  onSelectApp,
+  onNavigate,
+  onCreateApp
+}: Props) {
   return (
     <aside className="flex h-screen flex-col bg-navy text-white">
       <div className="flex h-16 shrink-0 items-center gap-2.5 border-b border-white/12 px-5">
         <span className="grid size-7 place-items-center rounded-[7px] bg-primary text-xs font-bold">MQ</span>
         <span className="text-[15px] font-bold">MoQ Console</span>
       </div>
-      <AppSwitcher
-        apps={apps}
-        current={current}
-        onSelect={onSelectApp}
-        onShowAll={() => onNavigate('apps')}
-        onCreate={onCreateApp}
+      <Switcher
+        label="プロジェクトを切り替え"
+        icon="users"
+        heading="プロジェクトを切り替え"
+        title={project?.name ?? 'プロジェクトがありません'}
+        subtitle={project && roleLabels[project.role]}
+        items={projects.map((each) => ({
+          key: each.projectId,
+          title: each.name,
+          subtitle: roleLabels[each.role],
+          selected: each.projectId === project?.projectId,
+          onSelect: () => onSelectProject(each.projectId)
+        }))}
+        actions={[{ label: 'プロジェクトを作成', primary: true, onClick: onCreateProject }]}
       />
+      {project && (
+        <Switcher
+          label="app を切り替え"
+          icon="box"
+          heading="APP を切り替え"
+          title={current ? displayName(current) : 'app がありません'}
+          subtitle={current?.appId ?? null}
+          monospaceSubtitle
+          items={apps.map((app) => ({
+            key: app.appId,
+            title: displayName(app),
+            subtitle: app.appId,
+            selected: app.appId === current?.appId,
+            onSelect: () => onSelectApp(app.appId)
+          }))}
+          actions={[
+            { label: 'すべての app', onClick: () => onNavigate('apps') },
+            { label: 'app を作成', primary: true, onClick: onCreateApp }
+          ]}
+        />
+      )}
       <nav aria-label="メニュー" className="flex flex-1 flex-col gap-0.5 overflow-y-auto px-2.5 py-2">
         {appNav.map((item) => (
           <NavButton key={item.page} {...item} active={page === item.page} onClick={() => onNavigate(item.page)} />
         ))}
-        <p className="px-3 pt-3.5 pb-1.5 text-[10px] font-bold tracking-widest text-white/45">アカウント</p>
+        <NavHeading>プロジェクト</NavHeading>
+        {projectNav.map((item) => (
+          <NavButton key={item.page} {...item} active={page === item.page} onClick={() => onNavigate(item.page)} />
+        ))}
+        <NavHeading>アカウント</NavHeading>
         {accountNav.map((item) => (
           <NavButton key={item.page} {...item} active={page === item.page} onClick={() => onNavigate(item.page)} />
         ))}
@@ -42,9 +91,15 @@ export function Sidebar({ apps, current, page, email, onSelectApp, onNavigate, o
   )
 }
 
+export const roleLabels: Record<ConsoleProject['role'], string> = { owner: 'オーナー', member: 'メンバー' }
+
+function NavHeading({ children }: { children: string }) {
+  return <p className="px-3 pt-3.5 pb-1.5 text-[10px] font-bold tracking-widest text-white/45">{children}</p>
+}
+
 type NavButtonProps = {
   label: string
-  icon: Parameters<typeof Icon>[0]['name']
+  icon: IconName
   soon?: boolean
   active: boolean
   onClick: () => void
@@ -67,15 +122,22 @@ function NavButton({ label, icon, soon, active, onClick }: NavButtonProps) {
   )
 }
 
+type SwitcherItem = { key: string; title: string; subtitle: string; selected: boolean; onSelect: () => void }
+
+type SwitcherAction = { label: string; primary?: boolean; onClick: () => void }
+
 type SwitcherProps = {
-  apps: ConsoleApp[]
-  current: ConsoleApp | null
-  onSelect: (appId: string) => void
-  onShowAll: () => void
-  onCreate: () => void
+  label: string
+  icon: IconName
+  heading: string
+  title: string
+  subtitle: string | null
+  monospaceSubtitle?: boolean
+  items: SwitcherItem[]
+  actions: SwitcherAction[]
 }
 
-function AppSwitcher({ apps, current, onSelect, onShowAll, onCreate }: SwitcherProps) {
+function Switcher({ label, icon, heading, title, subtitle, monospaceSubtitle, items, actions }: SwitcherProps) {
   const [open, setOpen] = useState(false)
   const root = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -103,10 +165,12 @@ function AppSwitcher({ apps, current, onSelect, onShowAll, onCreate }: SwitcherP
     setOpen(false)
     action()
   }
+  const subtitleFont = monospaceSubtitle ? 'font-mono' : ''
   return (
     <div ref={root} className="relative mx-3.5 mt-4 mb-1.5">
       <button
         type="button"
+        aria-label={label}
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => setOpen(!open)}
@@ -115,13 +179,11 @@ function AppSwitcher({ apps, current, onSelect, onShowAll, onCreate }: SwitcherP
         }`}
       >
         <span className="grid size-7 shrink-0 place-items-center rounded-md bg-white/10">
-          <Icon name="box" size={16} />
+          <Icon name={icon} size={16} />
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-[13px] font-bold">
-            {current ? displayName(current) : 'app がありません'}
-          </span>
-          {current && <span className="block truncate font-mono text-[11px] text-white/60">{current.appId}</span>}
+          <span className="block truncate text-[13px] font-bold">{title}</span>
+          {subtitle && <span className={`block truncate text-[11px] text-white/60 ${subtitleFont}`}>{subtitle}</span>}
         </span>
         <Icon name="switch" size={16} className="shrink-0 text-white/70" />
       </button>
@@ -130,56 +192,62 @@ function AppSwitcher({ apps, current, onSelect, onShowAll, onCreate }: SwitcherP
           role="menu"
           className="absolute inset-x-0 top-full z-20 mt-1.5 animate-pop rounded-[10px] border border-line bg-white py-2 text-body shadow-pop"
         >
-          <p className="px-3.5 pt-1 pb-2 text-[10px] font-bold tracking-widest text-subtle">APP を切り替え</p>
-          {apps.map((app) => (
+          <p className="px-3.5 pt-1 pb-2 text-[10px] font-bold tracking-widest text-subtle">{heading}</p>
+          {items.map((item) => (
             <button
-              key={app.appId}
+              key={item.key}
               type="button"
               role="menuitem"
-              onClick={() => choose(() => onSelect(app.appId))}
+              onClick={() => choose(item.onSelect)}
               className="flex w-full items-start gap-2.5 px-3.5 py-2 text-left hover:bg-brand-50"
             >
               <span
-                className={`mt-1.5 size-1.5 shrink-0 rounded-full ${app.appId === current?.appId ? 'bg-primary' : 'bg-line-strong'}`}
+                className={`mt-1.5 size-1.5 shrink-0 rounded-full ${item.selected ? 'bg-primary' : 'bg-line-strong'}`}
               />
               <span className="min-w-0">
-                <span className="block truncate text-[13px] font-bold text-strong">{displayName(app)}</span>
-                <span className="block truncate font-mono text-[11px] text-subtle">{app.appId}</span>
+                <span className="block truncate text-[13px] font-bold text-strong">{item.title}</span>
+                <span className={`block truncate text-[11px] text-subtle ${subtitleFont}`}>{item.subtitle}</span>
               </span>
             </button>
           ))}
           <div className="my-1.5 border-t border-divider" />
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => choose(onShowAll)}
-            className="block w-full px-3.5 py-2 text-left text-[13px] hover:bg-brand-50"
-          >
-            すべての app
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => choose(onCreate)}
-            className="flex w-full items-center gap-1.5 px-3.5 py-2 text-left text-[13px] font-bold text-primary hover:bg-brand-50"
-          >
-            <Icon name="plus" size={14} />
-            app を作成
-          </button>
+          {actions.map((action) =>
+            action.primary ? (
+              <button
+                key={action.label}
+                type="button"
+                role="menuitem"
+                onClick={() => choose(action.onClick)}
+                className="flex w-full items-center gap-1.5 px-3.5 py-2 text-left text-[13px] font-bold text-primary hover:bg-brand-50"
+              >
+                <Icon name="plus" size={14} />
+                {action.label}
+              </button>
+            ) : (
+              <button
+                key={action.label}
+                type="button"
+                role="menuitem"
+                onClick={() => choose(action.onClick)}
+                className="block w-full px-3.5 py-2 text-left text-[13px] hover:bg-brand-50"
+              >
+                {action.label}
+              </button>
+            )
+          )}
         </div>
       )}
     </div>
   )
 }
 
-function UserRow({ email }: { email: string | null }) {
-  const label = email ?? '開発用のアカウント'
+function UserRow({ email }: { email: string }) {
   return (
     <div className="flex shrink-0 items-center gap-3 border-t border-white/12 px-4 py-3.5">
       <span className="grid size-8 shrink-0 place-items-center rounded-full bg-primary text-xs font-bold uppercase">
-        {label.slice(0, 2)}
+        {email.slice(0, 2)}
       </span>
-      <span className="truncate text-[12px] text-white/80">{label}</span>
+      <span className="truncate text-[12px] text-white/80">{email}</span>
     </div>
   )
 }

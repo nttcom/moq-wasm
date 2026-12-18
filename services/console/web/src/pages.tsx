@@ -17,15 +17,28 @@ export function PageHeading({ title, subtitle, aside }: { title: string; subtitl
   )
 }
 
-export function EmptyState({ onCreate }: { onCreate: () => void }) {
+const emptyStates = {
+  project: {
+    title: '最初のプロジェクトを作成',
+    description:
+      'プロジェクトは app をまとめてメンバーと共有する単位です。ほかの人のプロジェクトに入るには、そのオーナーにメールアドレスを追加してもらってください。',
+    action: 'プロジェクトを作成'
+  },
+  app: {
+    title: '最初の app を作成',
+    description: 'app は MoQ relay に配信・視聴するための単位です。作成すると署名用の secret が一度だけ表示されます。',
+    action: 'app を作成'
+  }
+}
+
+export function EmptyState({ kind, onCreate }: { kind: keyof typeof emptyStates; onCreate: () => void }) {
+  const content = emptyStates[kind]
   return (
     <div className="rounded-xl border border-dashed border-line-strong bg-white px-6 py-18 text-center">
-      <h2 className="text-[22px] font-bold text-strong">最初の app を作成</h2>
-      <p className="mx-auto mt-2 max-w-md text-sm leading-[1.7] text-muted">
-        app は MoQ relay に配信・視聴するための単位です。作成すると署名用の secret が一度だけ表示されます。
-      </p>
+      <h2 className="text-[22px] font-bold text-strong">{content.title}</h2>
+      <p className="mx-auto mt-2 max-w-md text-sm leading-[1.7] text-muted">{content.description}</p>
       <Button size="lg" icon="plus" onClick={onCreate} className="mt-6">
-        app を作成
+        {content.action}
       </Button>
     </div>
   )
@@ -327,7 +340,7 @@ export function AppsPage({ apps, currentId, onOpen, onCreate }: AppsProps) {
         }
       />
       {apps.length === 0 ? (
-        <EmptyState onCreate={onCreate} />
+        <EmptyState kind="app" onCreate={onCreate} />
       ) : (
         <div className="overflow-x-auto rounded-xl border border-line bg-white shadow-card">
           <table className="w-full border-collapse text-left text-sm">

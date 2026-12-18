@@ -10,6 +10,8 @@ export type Page =
   | 'recordings'
   | 'media'
   | 'apps'
+  | 'members'
+  | 'project'
   | 'billing'
 
 export type SoonPage = Extract<Page, 'analytics' | 'media' | 'billing'>
@@ -27,10 +29,13 @@ export const appNav: NavItem[] = [
   { page: 'media', label: 'メディア処理', icon: 'film', soon: true }
 ]
 
-export const accountNav: NavItem[] = [
+export const projectNav: NavItem[] = [
   { page: 'apps', label: 'すべての app', icon: 'grid' },
-  { page: 'billing', label: 'Billing', icon: 'card', soon: true }
+  { page: 'members', label: 'メンバー', icon: 'users' },
+  { page: 'project', label: 'プロジェクト設定', icon: 'settings' }
 ]
+
+export const accountNav: NavItem[] = [{ page: 'billing', label: 'Billing', icon: 'card', soon: true }]
 
 export const pageTitles: Record<Page, string> = {
   overview: '概要',
@@ -42,6 +47,8 @@ export const pageTitles: Record<Page, string> = {
   recordings: '録画',
   media: 'メディア処理',
   apps: 'すべての app',
+  members: 'メンバー',
+  project: 'プロジェクト設定',
   billing: 'Billing'
 }
 

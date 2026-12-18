@@ -62,8 +62,30 @@ export async function openAppPage(page: Page, label: AppPage): Promise<void> {
 }
 
 export async function openAppSwitcher(page: Page): Promise<Locator> {
-  await sidebar(page).locator('button[aria-haspopup="menu"]').click()
+  await sidebar(page).getByRole('button', { name: 'app を切り替え' }).click()
   return page.getByRole('menu')
+}
+
+export const projectSwitcher = (page: Page) => sidebar(page).getByRole('button', { name: 'プロジェクトを切り替え' })
+
+export async function openProjectSwitcher(page: Page): Promise<Locator> {
+  await projectSwitcher(page).click()
+  return page.getByRole('menu')
+}
+
+export async function createProject(page: Page, name: string): Promise<void> {
+  const menu = await openProjectSwitcher(page)
+  await menu.getByRole('menuitem', { name: 'プロジェクトを作成' }).click()
+  await page.getByLabel('プロジェクト名').fill(name)
+  await page.getByRole('dialog').getByRole('button', { name: '作成' }).click()
+  await expect(page.getByRole('dialog')).toBeHidden()
+  await expect(projectSwitcher(page)).toContainText(name)
+}
+
+export const projectPages = ['すべての app', 'メンバー', 'プロジェクト設定'] as const
+
+export async function openProjectPage(page: Page, label: (typeof projectPages)[number]): Promise<void> {
+  await sidebar(page).getByRole('navigation', { name: 'メニュー' }).getByRole('button', { name: label }).click()
 }
 
 export async function selectApp(page: Page, appId: string): Promise<void> {
