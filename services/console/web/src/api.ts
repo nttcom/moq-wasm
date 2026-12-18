@@ -8,6 +8,7 @@ export type ConsoleApp = {
 export type Me = {
   email: string | null
   relayUrl: string | null
+  ingestHost: string | null
 }
 
 export type AppWithSecret = {
@@ -24,6 +25,18 @@ export type TokenScope = {
 export type IssuedToken = {
   token: string
   expiresAt: number
+}
+
+export type StreamKey = {
+  keyId: string
+  name: string | null
+  namespace: string
+  createdAt: number
+}
+
+export type StreamKeyWithSecret = {
+  streamKey: StreamKey
+  secret: string
 }
 
 export type Series = {
@@ -73,6 +86,8 @@ const messages: Record<string, string> = {
   registry_unavailable: '登録簿を読み書きできませんでした。しばらくしてから試してください。',
   no_app: 'この app は見つかりません。ページを開き直してください。',
   too_many_apps: 'app は 1 人 20 個まで作れます。使っていない app を削除してください。',
+  too_many_stream_keys: 'ストリームキーは 1 つの app に 20 個まで作れます。使っていないキーを削除してください。',
+  no_stream_key: 'このストリームキーは見つかりません。ページを開き直してください。',
   invalid_name: '名前は 1〜64 文字で、改行などの制御文字は使えません。',
   invalid_path: 'パスは「/」で区切った空でない名前で、255 文字までです。',
   no_scope: '配信か視聴の少なくとも一方を許可してください。',
@@ -118,7 +133,12 @@ export const api = {
   deleteApp: (appId: string) => request<void>('DELETE', appPath(appId)),
   usage: (appId: string, fromMs: number, toMs: number, points: number) =>
     request<Usage>('GET', `${appPath(appId)}/usage?from=${fromMs}&to=${toMs}&points=${points}`),
-  recordings: (appId: string) => request<{ recordings: Recording[] }>('GET', `${appPath(appId)}/recordings`)
+  recordings: (appId: string) => request<{ recordings: Recording[] }>('GET', `${appPath(appId)}/recordings`),
+  streamKeys: (appId: string) => request<{ streamKeys: StreamKey[] }>('GET', `${appPath(appId)}/stream-keys`),
+  createStreamKey: (appId: string, key: { namespace: string; name?: string }) =>
+    request<StreamKeyWithSecret>('POST', `${appPath(appId)}/stream-keys`, key),
+  deleteStreamKey: (appId: string, keyId: string) =>
+    request<void>('DELETE', `${appPath(appId)}/stream-keys/${encodeURIComponent(keyId)}`)
 }
 
 export function recordingFileUrl(appId: string, id: string, name: string): string {

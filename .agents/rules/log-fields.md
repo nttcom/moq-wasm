@@ -57,6 +57,7 @@ Use only field names from this table; add new names here before using them:
 | `peer_relay_id` / `peer_relay_host` / `peer_relay_port` | Another relay's ID, host, and port (a session peer, an upstream relay, or a dialed relay) |
 | `token_relay_id` | Relay ID named by `AUTH_RELAY_TOKEN` |
 | `app_count` | Number of apps in the loaded registry |
+| `stream_key_id` | Ingest stream key ID (`sk_…`; public, unlike its secret) |
 | `rtmp_app` | RTMP application name |
 | `rtmp_command` | RTMP AMF0 command name received from the publisher |
 | `publish_mode` | RTMP publish mode (`Live`, `Record`, `Append`) |

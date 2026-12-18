@@ -1,6 +1,6 @@
 use serde::Deserialize;
 
-use crate::apps::{MAX_TOKEN_TTL_SECONDS, TokenScope};
+use crate::apps::{MAX_TOKEN_TTL_SECONDS, StreamKeyRequest, TokenScope};
 
 const MAX_NAME_CHARS: usize = 64;
 const MAX_PATH_CHARS: usize = 255;
@@ -22,13 +22,28 @@ pub(crate) struct IssueTokenRequest {
     ttl_seconds: u64,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CreateStreamKeyRequest {
+    namespace: String,
+    name: Option<String>,
+}
+
 impl CreateAppRequest {
     pub(crate) fn name(&self) -> Result<String, InvalidInput> {
-        let name = self.name.trim();
-        if name.is_empty() || name.chars().count() > MAX_NAME_CHARS || has_control(name) {
-            return Err(InvalidInput("invalid_name"));
+        display_name(&self.name)
+    }
+}
+
+impl CreateStreamKeyRequest {
+    pub(crate) fn stream_key(&self) -> Result<StreamKeyRequest, InvalidInput> {
+        if self.namespace.is_empty() {
+            return Err(InvalidInput("invalid_path"));
         }
-        Ok(name.to_owned())
+        Ok(StreamKeyRequest {
+            namespace: namespace_path(&self.namespace)?,
+            name: self.name.as_deref().map(display_name).transpose()?,
+        })
     }
 }
 
@@ -41,22 +56,27 @@ impl IssueTokenRequest {
             return Err(InvalidInput("invalid_ttl"));
         }
         Ok(TokenScope {
-            publish: namespace_path(self.publish.as_deref())?,
-            subscribe: namespace_path(self.subscribe.as_deref())?,
+            publish: self.publish.as_deref().map(namespace_path).transpose()?,
+            subscribe: self.subscribe.as_deref().map(namespace_path).transpose()?,
             ttl_seconds: self.ttl_seconds,
         })
     }
 }
 
-fn namespace_path(path: Option<&str>) -> Result<Option<String>, InvalidInput> {
-    let Some(path) = path else {
-        return Ok(None);
-    };
+fn display_name(name: &str) -> Result<String, InvalidInput> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > MAX_NAME_CHARS || has_control(name) {
+        return Err(InvalidInput("invalid_name"));
+    }
+    Ok(name.to_owned())
+}
+
+fn namespace_path(path: &str) -> Result<String, InvalidInput> {
     let well_formed = path.is_empty() || path.split('/').all(|element| !element.is_empty());
     if !well_formed || path.chars().count() > MAX_PATH_CHARS || has_control(path) {
         return Err(InvalidInput("invalid_path"));
     }
-    Ok(Some(path.to_owned()))
+    Ok(path.to_owned())
 }
 
 fn has_control(text: &str) -> bool {
@@ -81,6 +101,41 @@ mod tests {
 
     fn app_request(name: &str) -> CreateAppRequest {
         CreateAppRequest { name: name.into() }
+    }
+
+    fn stream_key_request(namespace: &str, name: Option<&str>) -> CreateStreamKeyRequest {
+        CreateStreamKeyRequest {
+            namespace: namespace.into(),
+            name: name.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn a_stream_key_needs_a_namespace_under_the_app() {
+        // Act
+        let empty = stream_key_request("", None).stream_key().err();
+        let malformed = stream_key_request("live/", None).stream_key().err();
+        let nested = stream_key_request("live/obs", None).stream_key();
+
+        // Assert
+        assert_eq!(empty, Some(InvalidInput("invalid_path")));
+        assert_eq!(malformed, Some(InvalidInput("invalid_path")));
+        assert_eq!(nested.unwrap().namespace, "live/obs");
+    }
+
+    #[test]
+    fn a_stream_key_name_is_optional_and_follows_the_app_name_rules() {
+        // Act
+        let unnamed = stream_key_request("live", None).stream_key().unwrap();
+        let named = stream_key_request("live", Some("  studio  "))
+            .stream_key()
+            .unwrap();
+        let blank = stream_key_request("live", Some("  ")).stream_key().err();
+
+        // Assert
+        assert_eq!(unnamed.name, None);
+        assert_eq!(named.name.as_deref(), Some("studio"));
+        assert_eq!(blank, Some(InvalidInput("invalid_name")));
     }
 
     #[test]
