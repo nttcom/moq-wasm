@@ -237,6 +237,9 @@ impl FetchDataReceiver {
 }
 
 #[cfg(test)]
+mod model_based_tests;
+
+#[cfg(test)]
 mod tests {
     use bytes::Bytes;
     use tokio::time::timeout;

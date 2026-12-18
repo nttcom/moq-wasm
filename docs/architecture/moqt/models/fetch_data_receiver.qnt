@@ -67,8 +67,6 @@
 //   npx -y @informalsystems/quint@0.34.0 test --main=fetch_data_receiver_current fetch_data_receiver.qnt
 //   npx -y @informalsystems/quint@0.34.0 run --main=fetch_data_receiver_current --invariant=safety --max-samples=10000 --max-steps=20 --seed=1 fetch_data_receiver.qnt
 //   ./check.sh fetch_data_receiver.qnt
-// models: crates/moqt/src/modules/moqt/data_plane/stream/fetch_data_receiver.rs
-// models: crates/moqt/src/modules/moqt/domains/subscriber/fetch.rs
 module fetch_data_receiver {
   const MAX_GEN: int
   const MAX_GROUP: int
@@ -331,27 +329,63 @@ module fetch_data_receiver {
     resumeLog' = resumeLog, resumableClosed' = resumableClosed,
   }
 
-  action step = any {
+  action setupStep = any {
     nondet i = 0.to(3).oneOf()
     nondet useCarry = Set(false, true).oneOf()
     nondet withRequestEnd = Set(false, true).oneOf()
     setup(useCarry, scenarios[i].startG, scenarios[i].startO,
       scenarios[i].endG, scenarios[i].endO, withRequestEnd),
-    migrate,
+  }
+
+  action objectStep = any {
     nondet g = 0.to(MAX_GROUP).oneOf()
     nondet o = 0.to(MAX_OBJECT).oneOf()
     nondet bad = Set(false, true).oneOf()
     object(g, o, bad),
+  }
+
+  action unknownRangeStep = any {
     nondet g = 0.to(MAX_GROUP).oneOf()
     nondet o = 0.to(MAX_OBJECT).oneOf()
     unknownRange(g, o),
-    endStream,
+  }
+
+  action closedErrorStep = any {
     nondet restFails = Set(false, true).oneOf()
     nondet resumeHasRequestEnd = Set(false, true).oneOf()
     closedError(restFails, resumeHasRequestEnd),
+  }
+
+  action step = any {
+    setupStep,
+    migrate,
+    objectStep,
+    unknownRangeStep,
+    endStream,
+    closedErrorStep,
     otherError,
     dropReceiver,
     stutter,
+  }
+
+  // `step` for the model-based test: `stutter` dominates random traces, and
+  // equal weights reach ending the receiver before it can deliver objects or
+  // resume. Favour reading, migrating and closing errors, and omit `stutter`
+  // so a finished receiver ends its trace.
+  action traceStep = any {
+    setupStep,
+    migrate, migrate, migrate, migrate, migrate, migrate, migrate, migrate,
+    migrate, migrate, migrate, migrate, migrate, migrate, migrate, migrate,
+    objectStep, objectStep, objectStep, objectStep,
+    objectStep, objectStep, objectStep, objectStep,
+    objectStep, objectStep, objectStep, objectStep,
+    objectStep, objectStep, objectStep, objectStep,
+    unknownRangeStep, unknownRangeStep, unknownRangeStep, unknownRangeStep,
+    unknownRangeStep, unknownRangeStep, unknownRangeStep, unknownRangeStep,
+    endStream,
+    closedErrorStep, closedErrorStep, closedErrorStep, closedErrorStep,
+    otherError,
+    dropReceiver,
   }
 
   val remainderConsistent: bool = and {
@@ -498,6 +532,7 @@ module fetch_data_receiver {
 }
 
 // expect: ok
+// mbt: modules::moqt::data_plane::stream::fetch_data_receiver::model_based_tests::the_code_follows_every_trace_of_the_model --step traceStep
 module fetch_data_receiver_current {
   import fetch_data_receiver(
     MAX_GEN = 1,
