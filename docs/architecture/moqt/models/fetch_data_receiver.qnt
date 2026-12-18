@@ -13,8 +13,9 @@
 //   without `response_ended()`, without clearing `ledger`, and without
 //   advancing the remainder; the reader stays live and the next `receive`
 //   returns the next object. The malformed object itself is not returned.
-// - `unknownRange`: `Fetch::UnknownRange` changes neither the carry nor the
-//   ledger nor the request end.
+// - `unknownRange`: `Fetch::UnknownRange` (draft-18 only) advances the decoded
+//   position to the range end in a later group but changes neither the carry
+//   nor the ledger nor the request end.
 // - `endStream`: `Fetch::End` calls `response_ended()`, clears `ledger`, and
 //   returns End.
 // - `closedError(restFails, resumeHasRequestEnd)`: the reader fails with a
@@ -66,8 +67,6 @@
 //   npx -y @informalsystems/quint@0.34.0 test --main=fetch_data_receiver_current fetch_data_receiver.qnt
 //   npx -y @informalsystems/quint@0.34.0 run --main=fetch_data_receiver_current --invariant=safety --max-samples=10000 --max-steps=20 --seed=1 fetch_data_receiver.qnt
 //   ./check.sh fetch_data_receiver.qnt
-// models: crates/moqt/src/modules/moqt/data_plane/stream/fetch_data_receiver.rs
-// models: crates/moqt/src/modules/moqt/domains/subscriber/fetch.rs
 module fetch_data_receiver {
   const MAX_GEN: int
   const MAX_GROUP: int
@@ -218,14 +217,16 @@ module fetch_data_receiver {
 
   action unknownRange(g: int, o: int): bool = all {
     phase == "reading", not(dropped),
+    hasRequestEnd,
     0 <= g and g <= MAX_GROUP, 0 <= o and o <= MAX_OBJECT,
+    inCount == 0 or g > inG,
     phase' = phase, carry' = carry, hasRequestEnd' = hasRequestEnd,
     sessionGen' = sessionGen, arrivalGen' = arrivalGen,
     ledger' = ledger, requestEnd' = requestEnd, dropped' = dropped,
     rangeG' = rangeG, rangeO' = rangeO, endG' = endG, endO' = endO,
     remG' = remG, remO' = remO,
     lastG' = lastG, lastO' = lastO, returnedCount' = returnedCount,
-    inG' = inG, inO' = inO, inCount' = inCount,
+    inG' = g, inO' = o, inCount' = inCount + 1,
     resumeLog' = resumeLog, resumableClosed' = resumableClosed,
   }
 
@@ -328,27 +329,63 @@ module fetch_data_receiver {
     resumeLog' = resumeLog, resumableClosed' = resumableClosed,
   }
 
-  action step = any {
+  action setupStep = any {
     nondet i = 0.to(3).oneOf()
     nondet useCarry = Set(false, true).oneOf()
     nondet withRequestEnd = Set(false, true).oneOf()
     setup(useCarry, scenarios[i].startG, scenarios[i].startO,
       scenarios[i].endG, scenarios[i].endO, withRequestEnd),
-    migrate,
+  }
+
+  action objectStep = any {
     nondet g = 0.to(MAX_GROUP).oneOf()
     nondet o = 0.to(MAX_OBJECT).oneOf()
     nondet bad = Set(false, true).oneOf()
     object(g, o, bad),
+  }
+
+  action unknownRangeStep = any {
     nondet g = 0.to(MAX_GROUP).oneOf()
     nondet o = 0.to(MAX_OBJECT).oneOf()
     unknownRange(g, o),
-    endStream,
+  }
+
+  action closedErrorStep = any {
     nondet restFails = Set(false, true).oneOf()
     nondet resumeHasRequestEnd = Set(false, true).oneOf()
     closedError(restFails, resumeHasRequestEnd),
+  }
+
+  action step = any {
+    setupStep,
+    migrate,
+    objectStep,
+    unknownRangeStep,
+    endStream,
+    closedErrorStep,
     otherError,
     dropReceiver,
     stutter,
+  }
+
+  // `step` for the model-based test: `stutter` dominates random traces, and
+  // equal weights reach ending the receiver before it can deliver objects or
+  // resume. Favour reading, migrating and closing errors, and omit `stutter`
+  // so a finished receiver ends its trace.
+  action traceStep = any {
+    setupStep,
+    migrate, migrate, migrate, migrate, migrate, migrate, migrate, migrate,
+    migrate, migrate, migrate, migrate, migrate, migrate, migrate, migrate,
+    objectStep, objectStep, objectStep, objectStep,
+    objectStep, objectStep, objectStep, objectStep,
+    objectStep, objectStep, objectStep, objectStep,
+    objectStep, objectStep, objectStep, objectStep,
+    unknownRangeStep, unknownRangeStep, unknownRangeStep, unknownRangeStep,
+    unknownRangeStep, unknownRangeStep, unknownRangeStep, unknownRangeStep,
+    endStream,
+    closedErrorStep, closedErrorStep, closedErrorStep, closedErrorStep,
+    otherError,
+    dropReceiver,
   }
 
   val remainderConsistent: bool = and {
@@ -411,8 +448,9 @@ module fetch_data_receiver {
     .expect(phase == "reading" and ledger and requestEnd == "pending" and safety)
     .then(object(0, 0, false))
     .expect(remG == 0 and remO == 1 and returnedCount == 1 and safety)
-    .then(unknownRange(0, 1))
-    .expect(remG == 0 and remO == 1 and safety)
+    .then(unknownRange(1, 0))
+    .expect(remG == 0 and remO == 1 and returnedCount == 1 and
+            inG == 1 and inO == 0 and safety)
     .then(migrate)
     .expect(sessionGen == 1 and arrivalGen == 0 and safety)
     .then(closedError(false, true))
@@ -420,8 +458,8 @@ module fetch_data_receiver {
             requestEnd == "pending" and resumeLog.length() == 1 and
             resumeLog[0].startG == 0 and resumeLog[0].startO == 1 and
             not(resumeLog[0].failed) and safety)
-    .then(object(0, 1, false))
-    .expect(remG == 0 and remO == 2 and returnedCount == 2 and safety)
+    .then(object(1, 1, false))
+    .expect(remG == 1 and remO == 2 and returnedCount == 2 and safety)
     .then(endStream)
     .expect(phase == "ended" and not(ledger) and requestEnd == "finished" and safety)
     .then(dropReceiver)
@@ -494,6 +532,7 @@ module fetch_data_receiver {
 }
 
 // expect: ok
+// mbt: modules::moqt::data_plane::stream::fetch_data_receiver::model_based_tests::the_code_follows_every_trace_of_the_model --step traceStep
 module fetch_data_receiver_current {
   import fetch_data_receiver(
     MAX_GEN = 1,

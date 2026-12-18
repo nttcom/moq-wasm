@@ -4,11 +4,12 @@
 // `setUp(version)` picks draft-14 (duplicate status is compared) or draft-18
 // (status is not compared). `check(copy)` is `ObjectLedger::check`: `copy`
 // stands for one decoded object at one fixed Location and Object ID 0. Its
-// `source` is `sub` (subscription), `fetch14` (draft-14 FETCH, where a
-// datagram is inferred from a subgroup copy whose Subgroup ID is the Object
-// ID) or `fetch18`; extension headers are named by `ext` and ignored by the
-// ledger. `payload` is a payload-hash stand-in (equal means the same 51-bit
-// hash; a hash collision between different payloads is out of scope).
+// `source` is `sub` (subscription) or `fetch`; extension headers are named by
+// `ext` and ignored by the ledger. A draft-14 `fetch` copy is inferred from
+// its Subgroup ID being the Object ID (whereas draft-18 FETCH carries the
+// forwarding preference). `payload` is a payload-hash stand-in (equal means
+// the same 51-bit hash; a hash collision between different payloads is out of
+// scope).
 //
 // The recorded entry follows `Recorded::new`, `conflicts_with`,
 // `forwarding_conflicts_with` and `check_hashed`: an absent entry records the
@@ -43,7 +44,6 @@
 //   npx -y @informalsystems/quint@0.34.0 test --main=object_ledger_current object_ledger.qnt
 //   npx -y @informalsystems/quint@0.34.0 run --main=object_ledger_current --invariant=safety --max-samples=10000 --max-steps=20 --seed=1 object_ledger.qnt
 //   npx -y @informalsystems/quint@0.34.0 verify --backend=tlc --main=object_ledger_current --invariant=safety object_ledger.qnt
-// models: crates/moqt/src/modules/moqt/data_plane/object_ledger.rs
 module object_ledger {
   const MAX_CHECKS: int
   const KEEP_INFERRED_FORWARDING: bool
@@ -94,8 +94,7 @@ module object_ledger {
   pure val missingDatagram = makeCopy("sub", "datagram", 0, 7, "missing", 0, 0)
   pure val missingSubgroup = makeCopy("sub", "subgroup", 0, 7, "missing", 0, 0)
   pure val missingPayload = makeCopy("sub", "subgroup", 0, 7, "missing", 1, 0)
-  pure val fetchedInferred = makeCopy("fetch14", "subgroup", 0, 7, "normal", 0, 0)
-  pure val fetched18Subgroup = makeCopy("fetch18", "subgroup", 0, 7, "normal", 0, 0)
+  pure val fetched = makeCopy("fetch", "subgroup", 0, 7, "normal", 0, 0)
   pure val eogCopy = makeCopy("sub", "subgroup", 0, 7, "eog", 0, 0)
   pure val eotCopy = makeCopy("sub", "subgroup", 0, 7, "eot", 0, 0)
 
@@ -103,7 +102,7 @@ module object_ledger {
   // missing copies, a non-normal status copy, and the other variants.
   pure val alphabet = List(
     base, payloadOther, priorityOther, subgroupOther,
-    datagramCopy, missingDatagram, missingSubgroup, eogCopy, fetchedInferred,
+    datagramCopy, missingDatagram, missingSubgroup, eogCopy, fetched,
   )
 
   var version: str
@@ -116,12 +115,13 @@ module object_ledger {
     log' = List(),
   }
 
-  pure def inferred(copy: Copy): bool = copy.source == "fetch14"
+  pure def inferred(v: str, copy: Copy): bool =
+    copy.source == "fetch" and v == "d14"
 
-  pure def newRecorded(copy: Copy): RecordedEntry = {
+  pure def newRecorded(v: str, copy: Copy): RecordedEntry = {
     subgroup: copy.subgroup,
     datagram: copy.forwarding == "datagram",
-    inferred: inferred(copy),
+    inferred: inferred(v, copy),
     priority: copy.priority,
     status: copy.status,
     payload: copy.payload,
@@ -134,15 +134,15 @@ module object_ledger {
     else old.subgroup != received.subgroup
 
   pure def actualConflicts(v: str, old: RecordedEntry, copy: Copy): bool = {
-    val received = newRecorded(copy)
+    val received = newRecorded(v, copy)
     if (not(CHECK_CONFLICT)) false
     else if (forwardingConflict(old, received) or old.priority != received.priority) true
     else if (old.status == "missing" or received.status == "missing") false
     else ((v == "d14") and old.status != received.status) or old.payload != received.payload
   }
 
-  pure def updatePresent(old: RecordedEntry, copy: Copy): Entry = {
-    val received = newRecorded(copy)
+  pure def updatePresent(v: str, old: RecordedEntry, copy: Copy): Entry = {
+    val received = newRecorded(v, copy)
     val forwarding = if (received.inferred and KEEP_INFERRED_FORWARDING) old else received
     val replaced = if (old.status == "missing") received else old
     Present({
@@ -155,22 +155,22 @@ module object_ledger {
     })
   }
 
-  pure def updatedEntry(old: Entry, copy: Copy): Entry = match old {
-    | Absent => Present(newRecorded(copy))
-    | Present(r) => updatePresent(r, copy)
+  pure def updatedEntry(v: str, old: Entry, copy: Copy): Entry = match old {
+    | Absent => Present(newRecorded(v, copy))
+    | Present(r) => updatePresent(v, r, copy)
   }
 
-  pure def oracleForwardingConflict(a: Copy, b: Copy): bool = {
+  pure def oracleForwardingConflict(v: str, a: Copy, b: Copy): bool = {
     val aDatagram = a.forwarding == "datagram"
     val bDatagram = b.forwarding == "datagram"
     if (aDatagram and bDatagram) false
-    else if (aDatagram) not(inferred(b) and b.subgroup == 0)
-    else if (bDatagram) not(inferred(a) and a.subgroup == 0)
+    else if (aDatagram) not(inferred(v, b) and b.subgroup == 0)
+    else if (bDatagram) not(inferred(v, a) and a.subgroup == 0)
     else a.subgroup != b.subgroup
   }
 
   pure def oracleConflicts(v: str, a: Copy, b: Copy): bool =
-    if (oracleForwardingConflict(a, b) or a.priority != b.priority) true
+    if (oracleForwardingConflict(v, a, b) or a.priority != b.priority) true
     else if (a.status == "missing" or b.status == "missing") false
     else ((v == "d14") and a.status != b.status) or a.payload != b.payload
 
@@ -191,7 +191,7 @@ module object_ledger {
       | Present(r) => actualConflicts(version, r, copy)
     }
     val accepted = not(conflict)
-    val nextEntry = if (accepted) updatedEntry(entry, copy) else entry
+    val nextEntry = if (accepted) updatedEntry(version, entry, copy) else entry
     all {
       version != "unset",
       log.length() < MAX_CHECKS,
@@ -213,6 +213,16 @@ module object_ledger {
     nondet i = 0.to(8).oneOf()
     check(alphabet[i]),
     stutter,
+  }
+
+  // `step` for the model-based test: `stutter` reaches the MAX_CHECKS bound
+  // without checking anything once the log is full, so most random traces
+  // would be stutters. Leave it out so a trace ends after the checks it can take.
+  action traceStep = any {
+    nondet v = Set("d14", "d18").oneOf()
+    setUp(v),
+    nondet i = 0.to(8).oneOf()
+    check(alphabet[i]),
   }
 
   pure def decisionMismatch(v: str, log: List[CheckEntry], i: int): bool =
@@ -295,7 +305,7 @@ module object_ledger {
   run draft14FetchedDatagramTest = init
     .then(setUp("d14"))
     .then(check(missingDatagram))
-    .then(check(fetchedInferred))
+    .then(check(fetched))
     .expect(log[1].accepted and safety)
     .then(check(base))
     .expect(not(log[2].accepted) and safety)
@@ -305,18 +315,19 @@ module object_ledger {
   run draft18FetchedDatagramConflictTest = init
     .then(setUp("d18"))
     .then(check(datagramCopy))
-    .then(check(fetched18Subgroup))
+    .then(check(fetched))
     .expect(log[0].accepted and not(log[1].accepted) and safety)
 
   // A draft-14 FETCH copy of a live datagram in the object's subgroup passes.
   run draft14FetchedLiveDatagramTest = init
     .then(setUp("d14"))
     .then(check(datagramCopy))
-    .then(check(fetchedInferred))
+    .then(check(fetched))
     .expect(log[0].accepted and log[1].accepted and safety)
 }
 
 // expect: ok
+// mbt: modules::moqt::data_plane::object_ledger::model_based_tests::the_code_follows_every_trace_of_the_model --step traceStep
 module object_ledger_current {
   import object_ledger(
     MAX_CHECKS = 3,
