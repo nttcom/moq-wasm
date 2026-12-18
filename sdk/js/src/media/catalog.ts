@@ -5,6 +5,7 @@ export const CATALOG_TRACK_NAME = 'catalog'
 
 const STILL_FRAME_REPEAT_FIELD = 'io.skyway.research.moqt.stillFrameRepeat'
 const DATAGRAM_FIELD = 'io.skyway.research.moqt.datagram'
+const DRED_FIELD = 'io.skyway.research.moqt.dred'
 
 const MSF_VERSION = 'draft-02'
 
@@ -76,6 +77,10 @@ export type MediaCatalogTrack = {
   /// on an audio track whose publisher sends each object in a datagram of its
   /// own (draft-14 §10.3), read object by object.
   datagram?: boolean
+  /// Not a draft field: the `io.skyway.research.moqt.dred` this SDK lists on
+  /// an Opus audio track whose packets carry Deep REDundancy (DRED, Opus
+  /// 1.5), from which a player rebuilds the frames lost before a packet.
+  dred?: boolean
   initData?: string
   /// The names of the tracks `depends` refers to, a `renderGroup` resolved to
   /// its tracks (draft-ietf-moq-msf-02 §5.2.15).
@@ -175,6 +180,7 @@ export function extractCatalogTracks(catalog: unknown, role?: CatalogTrackRole):
       framerate: asNumber(track.framerate),
       stillFrameRepeat: asNumber(track[STILL_FRAME_REPEAT_FIELD]),
       datagram: track[DATAGRAM_FIELD] === true || undefined,
+      dred: track[DRED_FIELD] === true || undefined,
       initData: resolveInitData(catalog, track),
       depends: dependencyNames(tracks, track),
       lang: asString(track.lang),
