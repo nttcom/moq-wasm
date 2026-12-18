@@ -82,7 +82,7 @@ The next update goes the other way:
 - `recorder.store` is where recordings go. The recording Jobs write it and the API reads it, so it is an object store (`gs://…`) or, with `recorder.existingClaim`, a volume every Pod can mount (`file:///recordings/store/`).
 - A bot of your own is one entry of `bots.types` with its image. Its `args` follow the image's entrypoint, or start with the program when the image has none.
 - Bots reach a relay at `relayUrl`. Set it to a name the relays' certificate carries.
-- Access to cloud services comes from the service accounts: annotate them through `vts.serviceAccount`, `botDispatcher.serviceAccount`, `recorder.serviceAccount` and each bot type's `serviceAccount`. Every bot type runs as an account of its own.
+- Access to cloud services comes from the service accounts: annotate them through `vts.serviceAccount`, `botDispatcher.serviceAccount`, `recorder.serviceAccount`, `ingestGateway.serviceAccount` and each bot type's `serviceAccount`. Every bot type runs as an account of its own.
 
 ## Observability
 

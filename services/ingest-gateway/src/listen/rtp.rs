@@ -20,10 +20,13 @@ use tokio::{
     time::{Instant, sleep_until},
 };
 
-use crate::listen::{
-    ingest_publisher::IngestOptions,
-    namespace::split_namespace,
-    rtp::receive_task::{Arrived, DatagramKind, SocketKind, receive_datagrams},
+use crate::{
+    listen::{
+        ingest_publisher::IngestOptions,
+        namespace::split_namespace,
+        rtp::receive_task::{Arrived, DatagramKind, SocketKind, receive_datagrams},
+    },
+    relay_target::SessionToken,
 };
 
 /// A keyframe arrives as a burst of several hundred kilobytes within a few
@@ -173,7 +176,7 @@ async fn publish(
 ) -> Result<Option<(rtp::Demuxer, Arrived)>> {
     let label = namespace.join("/");
     let mut publisher = options
-        .publisher(format!("rtp {label}"), None, namespace)
+        .publisher(format!("rtp {label}"), namespace, SessionToken::Default)
         .await?;
     pump(
         demuxer,

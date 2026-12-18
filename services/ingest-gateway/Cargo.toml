@@ -6,7 +6,9 @@ description = "Bridges RTMP/SRT/RTP pushes and ONVIF cameras into MSF broadcasts
 
 [dependencies]
 anyhow = { workspace = true }
+app-registry = { path = "../../crates/app-registry" }
 auth-token = { path = "../../crates/auth-token", features = ["moqt", "temporary-apps-client"] }
+aws-lc-rs = { workspace = true }
 base64 = { workspace = true }
 broadcast = { path = "../../crates/broadcast" }
 bytes = { workspace = true }
@@ -24,8 +26,10 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 sha1 = "0.11.0"
 socket2 = "0.6"
+srt-protocol = "0.4.4"
 srt-tokio = "0.4.4"
 telemetry-otlp = { path = "../../crates/telemetry-otlp" }
+thiserror = { workspace = true }
 time = { version = "0.3.47", features = ["formatting", "macros"] }
 tokio = { workspace = true, features = ["full"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "logging", "tls12"] }
@@ -33,6 +37,7 @@ tracing = { workspace = true }
 transcode = { path = "../../crates/transcode" }
 
 [dev-dependencies]
+app-registry = { path = "../../crates/app-registry", features = ["testing"] }
 moqt = { path = "../../crates/moqt", features = ["self-signed-cert"] }
 proptest = { workspace = true, features = ["std"] }
 telemetry-otlp = { path = "../../crates/telemetry-otlp", features = ["testing"] }

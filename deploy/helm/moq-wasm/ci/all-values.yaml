@@ -62,6 +62,9 @@ temporaryApps:
 ingestGateway:
   enabled: true
   args: ["--transcode"]
+  serviceAccount:
+    annotations:
+      iam.gke.io/gcp-service-account: ingest-gateway@project.iam.gserviceaccount.com
 observability:
   enabled: true
   nodeSelector:

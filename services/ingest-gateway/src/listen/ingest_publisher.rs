@@ -4,11 +4,12 @@ use mediapack::{MediaEvent, Timestamp};
 
 use crate::{
     listen::{
+        credential::StreamKeys,
         renditions::RenditionFanout,
         stats_panel::{ConnectionRegistry, Registration},
         wall_clock,
     },
-    relay_target::{RelaySession, RelayTarget},
+    relay_target::{RelaySession, RelayTarget, SessionToken},
 };
 
 #[derive(Clone)]
@@ -16,14 +17,15 @@ pub struct IngestOptions {
     pub relay: Option<RelayTarget>,
     pub transcode: bool,
     pub stats: Option<ConnectionRegistry>,
+    pub stream_keys: StreamKeys,
 }
 
 impl IngestOptions {
     pub async fn publisher(
         &self,
         label: String,
-        token: Option<String>,
         namespace: Vec<String>,
+        token: SessionToken,
     ) -> Result<IngestPublisher> {
         let relayed = match &self.relay {
             Some(target) => {

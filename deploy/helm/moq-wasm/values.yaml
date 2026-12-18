@@ -8,7 +8,7 @@ image:
 # `registryBucket` is set, `apps.json` (the app registry, see services/vts/README.md).
 authSecret: moq-wasm-auth
 # Cloud Storage bucket holding the app registry as `registry.json`. The service
-# accounts of the VTS and bot-dispatcher read it instead of `apps.json`.
+# accounts of the VTS, bot-dispatcher and ingest-gateway read it instead of `apps.json`.
 registryBucket: ""
 
 # URL the recorder API, the recording Jobs and ingest-gateway reach a relay at.
@@ -189,10 +189,15 @@ ingestGateway:
   # RTMPS serves the certificate of `relay.tls.secretName`, which must then
   # also name the ingest host; without that Secret RTMPS is off.
   rtmp:
-    # Plaintext RTMP, which sends stream keys and their tokens unencrypted.
+    # Plaintext RTMP, which sends tokens in stream keys unencrypted; it refuses
+    # the console's stream keys, which only RTMPS and SRT accept.
     enabled: true
   # More arguments of `ingest-gateway listen` (see services/ingest-gateway/README.md).
   args: []
+  # The service account checks stream keys against the app registry, so with
+  # `registryBucket` it needs read access to that bucket.
+  serviceAccount:
+    annotations: {}
   service:
     annotations:
       cloud.google.com/l4-rbs: enabled

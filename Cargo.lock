@@ -2058,7 +2058,9 @@ name = "ingest-gateway"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "app-registry",
  "auth-token",
+ "aws-lc-rs",
  "base64 0.23.1",
  "broadcast",
  "bytes",
@@ -2077,8 +2079,10 @@ dependencies = [
  "serde_json",
  "sha1",
  "socket2 0.6.5",
+ "srt-protocol",
  "srt-tokio",
  "telemetry-otlp",
+ "thiserror 2.0.21",
  "time",
  "tokio",
  "tokio-rustls",
