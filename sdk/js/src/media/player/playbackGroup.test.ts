@@ -413,3 +413,62 @@ test("shownEvents gives the events up to the position and each speaker's caption
   // Act / Assert: an explicit position can be shown before the group seeks there
   expect(group.shownEvents(events, T0 + 2 * SECOND).events).toHaveLength(5)
 })
+
+function chatAt(seconds: number): RecordedEvent {
+  return {
+    atMicros: T0 + seconds * SECOND,
+    eventType: 'com.example.chat.v1',
+    participant: 'carol',
+    data: { text: 'hi' },
+    kind: 'chat',
+    speaker: 'carol',
+    text: 'hi'
+  }
+}
+
+test('added events widen the range, so a seek reaches an event before every player and the group ends past the last', () => {
+  // Arrange: a participant without media chatted before the video started and after it ended
+  const video = new FakeMember(vod(2, 3))
+  const group = groupOf(video)
+
+  // Act
+  group.addEvents([chatAt(4)])
+  group.addEvents([chatAt(1)])
+  group.seek(T0)
+
+  // Assert: the video holds until the position reaches it
+  expect(group.state.range).toEqual({ startMicros: T0 + 1 * SECOND, endMicros: T0 + 4 * SECOND })
+  expect(group.state.positionMicros).toBe(T0 + 1 * SECOND)
+  expect(group.shownEvents([chatAt(1), chatAt(4)]).events.map(({ atMicros }) => atMicros)).toEqual([T0 + SECOND])
+  expect(video.last).toEqual({ kind: 'hold', positionMicros: T0 + 1 * SECOND })
+
+  // Act
+  advanceSeconds(2.5)
+
+  // Assert: past the video's end, short of the last event
+  expect(group.state).toMatchObject({ ended: false, paused: false })
+
+  // Act
+  advanceSeconds(0.75)
+
+  // Assert
+  expect(group.state).toMatchObject({ ended: true, paused: true })
+})
+
+test('events alone make a group playable, and it refuses to go live', () => {
+  // Arrange
+  const group = new PlaybackGroup()
+
+  // Act
+  group.addEvents([chatAt(1), chatAt(2)])
+  group.goLive()
+
+  // Assert
+  expect(group.state).toMatchObject({ mode: 'review', positionMicros: T0 + 1 * SECOND })
+
+  // Act
+  advanceSeconds(1.25)
+
+  // Assert
+  expect(group.state).toMatchObject({ ended: true, paused: true })
+})

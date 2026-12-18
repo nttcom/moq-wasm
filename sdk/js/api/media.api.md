@@ -627,6 +627,8 @@ export class PlaybackGroup {
     // (undocumented)
     add(player: LivePlayer): void;
     // (undocumented)
+    addEvents(events: readonly RecordedEvent[]): void;
+    // (undocumented)
     goLive(): void;
     // (undocumented)
     pause(): void;
@@ -655,6 +657,10 @@ export type PlaybackGroupState = {
     positionMicros: number | undefined;
     paused: boolean;
     ended: boolean;
+    range: {
+        startMicros: number;
+        endMicros: number;
+    } | undefined;
 };
 
 // @public (undocumented)
