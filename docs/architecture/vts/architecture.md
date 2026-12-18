@@ -66,4 +66,4 @@ sequenceDiagram
 
 - **Logging**: `telemetry-otlp` logs `verify ok` / `verify rejected` at `INFO` and HTTP connection errors at `DEBUG`. Filters: `VTS_STDOUT_FILTER`, `VTS_OTEL_FILTER`, `VTS_LOG_FILTER` (each falling back to `RUST_LOG`).
 - **Tracing**: Requests run in `vts.request`, continuing `x-original-traceparent` (else `traceparent`) under the relay's `relay.vts.verify` span. Records `outcome` (`verified` + `app_id`/`is_relay`, or rejection reason); never records tokens or secrets.
-- **Packaging**: `services/vts/Dockerfile` uses `cargo-chef` → `distroless/cc` (same base as relay).
+- **Packaging**: `docker/rust-service.Dockerfile` (`PACKAGE=vts`) uses `cargo-chef` → `distroless/cc` (same base as relay).

@@ -23,7 +23,10 @@ services:
     image: moqt-vts:local
     build:
       context: .
-      dockerfile: services/vts/Dockerfile
+      dockerfile: docker/rust-service.Dockerfile
+      args:
+        PACKAGE: vts
+        PORT: "8081"
     environment:
       VTS_PORT: "8081"
       VTS_APPS_FILE: /etc/vts/apps.json
@@ -37,7 +40,10 @@ services:
     image: moqt-temporary-apps:local
     build:
       context: .
-      dockerfile: services/temporary-apps/Dockerfile
+      dockerfile: docker/rust-service.Dockerfile
+      args:
+        PACKAGE: temporary-apps
+        PORT: "8083"
     profiles:
       - temporary-apps
     environment:
@@ -169,7 +175,10 @@ services:
     image: moqt-observability:local
     build:
       context: .
-      dockerfile: services/observability/Dockerfile
+      dockerfile: docker/rust-service.Dockerfile
+      args:
+        PACKAGE: observability
+        PORT: "8095"
     environment:
       CLICKHOUSE_URL: http://clickhouse:8123
       CLICKHOUSE_USER: observability

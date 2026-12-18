@@ -16,7 +16,7 @@ Deploys MoQT [relays](../../../services/relay/README.md) with the [VTS](../../..
 
 ## Install
 
-1. Build and push the images of the services you enable (`services/<service>/Dockerfile`; the relay with `--build-arg RELAY_BUILD_PROFILE=release`) as `<registry>/<service>:<tag>`.
+1. Build and push the images of the services you enable as `<registry>/<service>:<tag>`. VTS, temporary apps, bot-dispatcher, and observability share [`docker/rust-service.Dockerfile`](../../../docker/rust-service.Dockerfile) with `--build-arg PACKAGE=<service> --build-arg PORT=<port>`; the other services use `services/<service>/Dockerfile` (the relay with `--build-arg RELAY_BUILD_PROFILE=release`).
 2. Create the auth Secret: an `apps.json` registry with an `isRelay` app, and a relay token signed by it without `--relay-id` so all relays share it.
 
    ```shell

@@ -64,4 +64,4 @@ sequenceDiagram
 
 - **Logging**: `temporary token issued`, `temporary token refreshed` (`app_id`), `bot request forwarded` (`bot_type`), and refusals (`error`) log at `INFO`; signing failures at `ERROR`. Tokens never appear in logs or spans.
 - **Tracing**: Every request runs in `temporary_apps.request`, continuing the caller's trace and recording `app_id`.
-- **Packaging**: `services/temporary-apps/Dockerfile` uses the same `cargo-chef` → `distroless/cc` build as VTS.
+- **Packaging**: `docker/rust-service.Dockerfile` (`PACKAGE=temporary-apps`) uses the same `cargo-chef` → `distroless/cc` build as VTS.
