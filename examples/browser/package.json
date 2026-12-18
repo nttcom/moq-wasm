@@ -18,6 +18,7 @@
     "e2e:install": "playwright install chromium",
     "e2e:media": "playwright test --config ../../tests/browser-e2e/playwright.config.ts tests/browser-e2e/specs/media/media-e2e.spec.ts tests/browser-e2e/specs/media/media-cmaf-e2e.spec.ts tests/browser-e2e/specs/media/remote-broadcast-e2e.spec.ts tests/browser-e2e/specs/media/skip-silence-e2e.spec.ts",
     "e2e:e2ee": "playwright test --config ../../tests/browser-e2e/playwright.config.ts tests/browser-e2e/specs/e2ee/e2ee-e2e.spec.ts",
+    "e2e:media-dred": "playwright test --config ../../tests/browser-e2e/playwright.config.ts tests/browser-e2e/specs/media/media-dred-e2e.spec.ts",
     "e2e:meeting": "playwright test --config ../../tests/browser-e2e/playwright.config.ts tests/browser-e2e/specs/meeting/meeting-e2e.spec.ts",
     "e2e:message": "playwright test --config ../../tests/browser-e2e/playwright.config.ts tests/browser-e2e/specs/messaging/message-e2e.spec.ts",
     "e2e:robot-teleop": "playwright test --config ../../tests/browser-e2e/playwright.config.ts tests/browser-e2e/specs/robot-teleop/robot-teleop-e2e.spec.ts",
