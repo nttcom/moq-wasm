@@ -264,6 +264,7 @@ function showTurn(turn: TranscriptTurn): void {
     shown.turn === undefined
       ? null
       : transcriptList.querySelector<HTMLLIElement>(`[data-role="${shown.role}"][data-turn="${shown.turn}"]`)
+  const created = !item
   if (!item) {
     item = document.createElement('li')
     item.className = 'voice-agent-turn'
@@ -277,17 +278,20 @@ function showTurn(turn: TranscriptTurn): void {
     item.append(text)
     if (shown.role === 'assistant' && shown.turn !== undefined) {
       const answerTurn = shown.turn
+      text.id = `voice-agent-text-${answerTurn}`
       const seek = document.createElement('button')
       seek.type = 'button'
       seek.className = 'voice-agent-seek'
       seek.dataset.testid = 'voice-agent-seek'
       seek.dataset.turn = String(answerTurn)
+      seek.setAttribute('aria-describedby', text.id)
       seek.addEventListener('click', () => rewindControls.seekToMs(answerTurn))
       item.append(seek)
     }
     transcriptList.append(item)
   }
   const text = item.querySelector<HTMLSpanElement>('.voice-agent-text') ?? item
+  const textChanged = text.textContent !== shown.text
   text.textContent = shown.text
   if (shown.interim) {
     item.dataset.interim = 'true'
@@ -304,7 +308,9 @@ function showTurn(turn: TranscriptTurn): void {
     item.removeAttribute('aria-busy')
     item.querySelector('.voice-agent-typing')?.remove()
   }
-  refreshTranscriptActions(replayWindowState)
+  if (shown.role === 'assistant' && (created || textChanged)) {
+    refreshTranscriptActions(replayWindowState)
+  }
   transcriptEmpty.hidden = true
   item.scrollIntoView({ block: 'nearest' })
   observeResponseLatency(shown)
