@@ -13,4 +13,4 @@ pub use app::{
     is_stream_key_id, temporary_signing_secret,
 };
 pub use location::{Location, LocationVariables};
-pub use store::RegistryStore;
+pub use store::{Document, DocumentStore, RegistryStore};

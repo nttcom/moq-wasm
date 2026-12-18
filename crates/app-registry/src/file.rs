@@ -7,40 +7,35 @@ use std::{
 use anyhow::Context;
 use tokio::sync::Mutex;
 
-use crate::{
-    app::Apps,
-    store::{Generation, Snapshot, Uploaded},
-};
+use crate::store::{Generation, Loaded, Uploaded};
 
-pub(crate) struct RegistryFile {
+pub(crate) struct DocumentFile {
     path: PathBuf,
 }
 
 static FILE_WRITE_LOCK: Mutex<()> = Mutex::const_new(());
 
-impl RegistryFile {
+impl DocumentFile {
     pub(crate) fn new(path: PathBuf) -> Self {
         Self { path }
     }
 
-    pub(crate) async fn load(&self) -> anyhow::Result<Snapshot> {
+    pub(crate) async fn load(&self) -> anyhow::Result<Loaded> {
         let bytes = self.read().await?;
-        let text = std::str::from_utf8(&bytes)
-            .with_context(|| format!("the registry file {} is not UTF-8", self.path.display()))?;
-        Ok(Snapshot {
-            apps: Apps::parse(text)?,
-            generation: Generation::File(generation_of(&bytes)),
-        })
+        let generation = Generation::File(generation_of(&bytes));
+        let text = String::from_utf8(bytes)
+            .with_context(|| format!("the file {} is not UTF-8", self.path.display()))?;
+        Ok(Loaded { text, generation })
     }
 
     pub(crate) async fn store(
         &self,
-        apps: &Apps,
+        json: Vec<u8>,
         if_generation_match: Generation,
     ) -> anyhow::Result<Uploaded> {
         let _guard = FILE_WRITE_LOCK.lock().await;
         let Generation::File(expected) = if_generation_match else {
-            anyhow::bail!("the registry file backend cannot use an object store generation");
+            anyhow::bail!("the file backend cannot use an object store generation");
         };
         if generation_of(&self.read().await?) != expected {
             return Ok(Uploaded::Conflict);
@@ -48,7 +43,7 @@ impl RegistryFile {
         let mut temporary = OsString::from(self.path.as_os_str());
         temporary.push(".tmp");
         let temporary = PathBuf::from(temporary);
-        tokio::fs::write(&temporary, apps.to_json()?)
+        tokio::fs::write(&temporary, json)
             .await
             .with_context(|| format!("failed to write {}", temporary.display()))?;
         tokio::fs::rename(&temporary, &self.path)
@@ -60,7 +55,7 @@ impl RegistryFile {
     async fn read(&self) -> anyhow::Result<Vec<u8>> {
         tokio::fs::read(&self.path)
             .await
-            .with_context(|| format!("failed to read the registry file {}", self.path.display()))
+            .with_context(|| format!("failed to read the file {}", self.path.display()))
     }
 }
 

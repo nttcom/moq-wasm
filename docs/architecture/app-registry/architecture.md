@@ -21,10 +21,10 @@ Access control (who may create an app or stream key), limits, and secret and key
 | Module | Key types | Responsibility |
 | --- | --- | --- |
 | `app.rs` | `App`, `Apps`, `Phone`, `StreamKey`, `SigningSecret`, `SigningSecretError` | Row schema and validation. `Apps::new` enforces row invariants; `Phone::allows_destination` checks outbound prefixes; `Apps::stream_key` looks up a stream key by `keyId`; `temporary_signing_secret` and `Apps::signing_secret` resolve an app's signing secret and relay flag. |
-| `store.rs` | `RegistryStore` | Single entry point: `load` (returns apps + generation) and `update` (load, mutate, validate, conditional write, retry). |
+| `store.rs` | `Document`, `DocumentStore`, `RegistryStore` | `DocumentStore<D>` keeps one JSON document `D` (`load`, and `update`: load, mutate, validate, conditional write, retry). `Document` is how a document parses, serializes, and validates its rows; `RegistryStore` is `DocumentStore<Apps>`. Other documents (the console's projects) reuse the same storage. |
 | `location.rs` | `Location` | Backend selector. `Location::from_env` accepts caller-chosen env var names so VTS and console keep their own names. |
-| `object_storage.rs` | `ObjectStorage` | Cloud Storage backend over `object_store`'s `GoogleCloudStorage` (object version from load + `PutMode::Update`). |
-| `file.rs` | — | Local file backend. Uses a content hash as generation; checks it, writes a temp file, and atomically renames over the registry. |
+| `object_storage.rs` | `ObjectStorage` | Cloud Storage backend over `object_store`'s `GoogleCloudStorage` (object version from load + `PutMode::Update`). Reads and writes text; knows no document. |
+| `file.rs` | `DocumentFile` | Local file backend. Uses a content hash as generation; checks it, writes a temp file, and atomically renames over the document. |
 
 ### Validation Rules (`Apps::new`)
 Rejects:
@@ -39,13 +39,14 @@ Rejects:
 ```mermaid
 sequenceDiagram
     participant C as Caller
-    participant S as RegistryStore
+    participant S as DocumentStore
     participant B as Backend
     loop up to 5 attempts
         S->>B: load
-        B-->>S: apps, generation N
-        S->>C: change(&mut apps)
-        S->>S: Apps::new (validate)
+        B-->>S: text, generation N
+        S->>S: Document::parse
+        S->>C: change(&mut rows)
+        S->>S: Document::from_rows (validate)
         S->>B: store if generation == N
         alt concurrent writer won
             B-->>S: conflict
@@ -63,6 +64,6 @@ sequenceDiagram
 - **Pure mutation callbacks**: `update` may invoke `change` multiple times on retry, so callbacks must have no external side effects.
 
 **Data safety & rollout**
-- **No invalid or no-op writes**: Invalid mutations are never written; unchanged apps skip the store entirely.
+- **No invalid or no-op writes**: Invalid mutations are never written; an unchanged document skips the store entirely.
 - **Pre-provisioned registry**: `load` fails if the registry does not exist; it is initialized out of band with the relay's app.
 - **Schema rollout**: Unknown fields are ignored on read, so older writers still read newer rows—but drop unknown fields on write. Deploy all writers (`console`) before writing rows with new fields.
