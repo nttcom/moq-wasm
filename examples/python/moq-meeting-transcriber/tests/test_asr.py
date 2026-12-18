@@ -4,7 +4,13 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 
 from moq_bot_job.identity_token import IdentityToken
-from moq_meeting_transcriber.asr import GRANITE_SPEECH, GRANITE_SPEECH_PROMPT, GraniteSpeechRecognizer, HttpRecognizer
+from moq_meeting_transcriber.asr import (
+    GRANITE_SPEECH,
+    GRANITE_SPEECH_PROMPT,
+    GraniteSpeechRecognizer,
+    HaasRecognizer,
+    HttpRecognizer,
+)
 
 
 class FakeAsrService:
@@ -28,6 +34,7 @@ class FakeAsrService:
                 "model": form["model"],
                 "language": form["language"],
                 "wav": form["file"].file.read()[:4],
+                **({"mode": form["mode"]} if "mode" in form else {}),
             }
         )
         return web.json_response({"text": self.text})
@@ -74,6 +81,20 @@ async def test_recognize_posts_the_utterance_as_wav_with_the_identity_token(asr_
     assert text == " こんにちは "
     assert asr_service.requests == [
         {"authorization": "Bearer identity-token", "model": "qwen3-asr", "language": "ja", "wav": b"RIFF"}
+    ]
+
+
+async def test_haas_ja_asks_for_its_style(asr_service):
+    # Arrange
+    async with aiohttp.ClientSession() as session:
+        recognizer = HaasRecognizer("haas-ja", asr_service.url, session, None, "intended")
+
+        # Act
+        await recognizer.recognize(bytes(3200))
+
+    # Assert
+    assert asr_service.requests == [
+        {"authorization": None, "model": "haas-ja", "language": "ja", "wav": b"RIFF", "mode": "intended"}
     ]
 
 

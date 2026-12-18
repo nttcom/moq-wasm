@@ -10,7 +10,14 @@ from loguru import logger
 from moq_bot_job.bot_job import BotDispatcher, BotJob, add_bot_job_arguments, serve_bot_job
 from moq_bot_job.identity_token import add_identity_token_arguments, identity_token_from_arguments
 
-from moq_meeting_transcriber.asr import GRANITE_SPEECH, GraniteSpeechRecognizer, HttpRecognizer
+from moq_meeting_transcriber.asr import (
+    GRANITE_SPEECH,
+    HAAS_JA,
+    HAAS_JA_STYLES,
+    GraniteSpeechRecognizer,
+    HaasRecognizer,
+    HttpRecognizer,
+)
 from moq_meeting_transcriber.cohere import NAME as COHERE
 from moq_meeting_transcriber.cohere import load_cohere
 from moq_meeting_transcriber.cpu_model import SharedCpuModel, Transcribe
@@ -57,9 +64,13 @@ def http_services(args: argparse.Namespace) -> dict[str, str]:
     return services
 
 
-def recognizer_named(args: argparse.Namespace, http: aiohttp.ClientSession, name: str) -> Recognizer:
-    """The recognizer the room's option `asr` names. Raises ValueError for one the bot was not started
-    with."""
+def recognizer_named(
+    args: argparse.Namespace, http: aiohttp.ClientSession, name: str, style: str | None = None
+) -> Recognizer:
+    """The recognizer the room's option `asr` names, writing in the option `style` (`haas-ja` only). Raises
+    ValueError for a recognizer the bot was not started with, or a style it does not offer."""
+    if style is not None and (name != HAAS_JA or style not in HAAS_JA_STYLES):
+        raise ValueError(f"style {style!r} is not offered by asr {name!r}; {HAAS_JA} offers {list(HAAS_JA_STYLES)}")
     if name == DEFAULT_ASR:
         return SharedWhisper(asyncio.ensure_future(load_whisper(args.model)))
     if name in CPU_MODELS:
@@ -70,13 +81,15 @@ def recognizer_named(args: argparse.Namespace, http: aiohttp.ClientSession, name
         offered = sorted({DEFAULT_ASR, *CPU_MODELS, *services})
         raise ValueError(f"unknown asr {name!r}; this transcriber offers {offered}")
     token = identity_token_from_arguments(args, http, url)
+    if name == HAAS_JA:
+        return HaasRecognizer(name, url, http, token, style or HAAS_JA_STYLES[0])
     recognizer = GraniteSpeechRecognizer if name == GRANITE_SPEECH else HttpRecognizer
     return recognizer(name, url, http, token)
 
 
 async def transcribe_room(args: argparse.Namespace, job: BotJob, dispatcher: BotDispatcher) -> None:
     async with aiohttp.ClientSession() as http:
-        recognizer = recognizer_named(args, http, job.options.get("asr", DEFAULT_ASR))
+        recognizer = recognizer_named(args, http, job.options.get("asr", DEFAULT_ASR), job.options.get("style"))
         token = await dispatcher.token()
         connect = partial(
             moq_wasm.connect,

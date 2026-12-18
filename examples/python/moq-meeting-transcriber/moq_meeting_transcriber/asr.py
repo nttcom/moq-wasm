@@ -16,6 +16,9 @@ HEALTH_TIMEOUT = aiohttp.ClientTimeout(total=30)
 # A cold start of the GPU service holds a request until the model is loaded.
 REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=10 * 60)
 GRANITE_SPEECH = "granite-speech-5-2b"
+HAAS_JA = "haas-ja"
+# The output styles of Haas-ja-v1.5 (haas-asr-server's `mode`): what was said, or what the speaker meant.
+HAAS_JA_STYLES = ("verbatim", "intended")
 # The model card's prompt for speech in a known language, followed by its punctuated transcription prompt.
 GRANITE_SPEECH_PROMPT = (
     "The speech is in Japanese. Transcribe it exactly; do not translate. "
@@ -55,21 +58,40 @@ class HttpRecognizer:
             await asyncio.sleep(self._health_interval_seconds)
 
     async def recognize(self, pcm: bytes) -> str:
-        form = aiohttp.FormData()
-        form.add_field("file", _wav(pcm), filename="utterance.wav", content_type="audio/wav")
-        form.add_field("model", self.name)
-        form.add_field("language", LANGUAGE.value)
-        form.add_field("response_format", "json")
+        form = self._form(pcm)
         async with self._session.post(
             f"{self._url}/v1/audio/transcriptions", data=form, headers=await self._headers(), timeout=REQUEST_TIMEOUT
         ) as response:
             response.raise_for_status()
             return (await response.json())["text"]
 
+    def _form(self, pcm: bytes) -> aiohttp.FormData:
+        form = aiohttp.FormData()
+        form.add_field("file", _wav(pcm), filename="utterance.wav", content_type="audio/wav")
+        form.add_field("model", self.name)
+        form.add_field("language", LANGUAGE.value)
+        form.add_field("response_format", "json")
+        return form
+
     async def _headers(self) -> dict[str, str]:
         if self._identity_token is None:
             return {}
         return {"Authorization": f"Bearer {await self._identity_token.value()}"}
+
+
+class HaasRecognizer(HttpRecognizer):
+    """Haas-ja served by haas-asr-server, which writes in one of `HAAS_JA_STYLES`."""
+
+    def __init__(
+        self, name: str, url: str, session: aiohttp.ClientSession, identity_token: IdentityToken | None, style: str
+    ):
+        super().__init__(name, url, session, identity_token)
+        self._style = style
+
+    def _form(self, pcm: bytes) -> aiohttp.FormData:
+        form = super()._form(pcm)
+        form.add_field("mode", self._style)
+        return form
 
 
 class GraniteSpeechRecognizer(HttpRecognizer):
