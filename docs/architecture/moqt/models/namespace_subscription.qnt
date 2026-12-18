@@ -25,7 +25,10 @@
 //   accepted it is sent as NAMESPACE (unless already advertised on this
 //   request) and recorded in `advertised`; if the request does not match or
 //   the prefix does not cover it, the ordinary outgoing PUBLISH_NAMESPACE
-//   path is not modeled. `withdrawNamespace`: `Notification::PublishNamespaceDone`:
+//   path is not modeled. The action is atomic; the code's
+//   `advertise_namespace` has the same send-then-insert gap as the accept
+//   path (`draft18/namespace_subscriptions.rs:103-106`), which the model
+//   does not show. `withdrawNamespace`: `Notification::PublishNamespaceDone`:
 //   a held namespace is dropped from `held`; otherwise an advertised
 //   namespace is dropped from `advertised` and NAMESPACE_DONE is sent.
 // - `updatePrefix`: `move_namespace_subscription` on an accepted
@@ -46,8 +49,11 @@
 // Switches:
 // - FIX_SERIALIZE_REMOVAL: peer removal holds `namespace_writes` through
 //   take, close and forget (off models today's code, where it can run
-//   between an accept send and `advertised.insert` and leave a stale
-//   `advertised` entry after the request is gone).
+//   between a send and `advertised.insert` and leave a stale `advertised`
+//   entry after the request is gone). The model shows this window for the
+//   accept path only: `announceNamespace` is atomic, though
+//   `advertise_namespace` (`namespace_subscriptions.rs:103-106`) has the
+//   same send-then-insert gap.
 // - FILTER_ADVERTISED_ON_MOVE: `move_namespace_subscription` drops
 //   advertised entries outside the new prefix (true in the code).
 // - DEDUP_ADVERTISED: `advertise_namespace` does not send a second NAMESPACE
@@ -66,7 +72,6 @@
 //   ./check.sh namespace_subscription.qnt
 // models: crates/moqt/src/modules/moqt/version/draft18/namespace_subscriptions.rs
 // models: crates/moqt/src/modules/moqt/version/draft18/publish_blocked.rs
-// models: crates/moqt/src/modules/moqt/version/draft18/request_streams/incoming.rs
 module namespace_subscription {
   const NAMESPACES: bool
   const FIX_SERIALIZE_REMOVAL: bool
@@ -449,11 +454,21 @@ module namespace_subscription {
 
   // At rest `advertised` only names namespaces of a live, accepted
   // SUBSCRIBE_NAMESPACE under its current prefix. A stale entry survives
-  // peer removal or the prefix update.
+  // peer removal or the prefix update. This is a data-structure invariant;
+  // the observable harm is outside the model: a later PUBLISH_NAMESPACE_DONE
+  // takes the `advertised` branch of draft18.rs, finds no incoming stream and
+  // returns before cancelling the outgoing PUBLISH_NAMESPACE.
   val advertisedOnlyLive: bool =
     not(settled(s)) or
     s.advertised.forall(ns =>
       s.incoming and s.accepted and NAMESPACES and covers(s.prefix, ns))
+
+  // At rest a live accepted request has told the peer about exactly the
+  // namespaces in `advertised`: withdrawing an advertised namespace removes
+  // it from both.
+  val advertisedMatchesPeerAnnounced: bool =
+    not(settled(s) and s.incoming and s.accepted) or
+    s.advertised == s.peerAnnounced
 
   // A removed request no longer holds namespaces waiting for its answer.
   val heldOnlyLive: bool =
@@ -479,6 +494,7 @@ module namespace_subscription {
 
   val safety: bool = and {
     advertisedOnlyLive,
+    advertisedMatchesPeerAnnounced,
     heldOnlyLive,
     blockedOnlyLive,
     noDuplicateAnnouncement,
