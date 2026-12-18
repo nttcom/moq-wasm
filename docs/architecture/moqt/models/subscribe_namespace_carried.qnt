@@ -11,8 +11,8 @@
 // merged subscription on the new connection, which `migrateSubscribe` sends
 // once and `peerActive[1]` counts as one. `subscribe(id)` is
 // `subscribe_namespace_request` up to `subscribe_namespace_ok`: under the
-// carried read lock it sends the request on the current connection and
-// inserts the record; while waiting it is `InFlight`. `peerOk` /
+// carried read lock it inserts the record and sends the request on the
+// current connection; while waiting it is `InFlight`. `peerOk` /
 // `peerReject` are the peer's answer arriving;
 // `lose(conn)` closes a connection and turns a pending answer into
 // `SessionClosed`. `handleAnswer(id)` runs the code after `subscribe_namespace_ok`:
@@ -38,9 +38,10 @@
 //   connection after the session moved past it), remove its carried record
 //   and, if no carried record of the same `(namespace, interest)` remains,
 //   withdraw the namespace subscription on the live connections. The removal
-//   and the decision are one action under the carried lock. Off models
-//   today's code, which only drops the record and leaves the subscription
-//   live and uncarried.
+//   and the decision are one action under the carried lock. Off leaves the
+//   migrated subscription live and uncarried.
+// - WITHDRAW_ONLY_WHEN_MOVED: gate the withdraw on the session having moved
+//   past the failing connection (off in the fix).
 // - CHECK_REMAINING_BEFORE_WITHDRAW: with FIX_MOVED_FAILURE_WITHDRAWS on,
 //   withdraw only when no other carried record remains (true in the fix).
 //   Off models a naive withdraw that breaks another logical subscription
@@ -62,6 +63,7 @@
 module subscribe_namespace_carried {
   const FIX_MOVED_FAILURE_WITHDRAWS: bool
   const CHECK_REMAINING_BEFORE_WITHDRAW: bool
+  const WITHDRAW_ONLY_WHEN_MOVED: bool
   const MIGRATE_RESUBSCRIBES: bool
   const FORGET_ON_FAILURE: bool
   const UNSUBSCRIBE_CLEARS_CARRIED: bool
@@ -186,6 +188,7 @@ module subscribe_namespace_carried {
     // as they run under the carried lock.
     val remaining = IDS.exists(other => carriedAfter.get(other))
     val withdraw = (FIX_MOVED_FAILURE_WITHDRAWS) and
+      (not(WITHDRAW_ONLY_WHEN_MOVED) or movedPast(st, conn)) and
       (not(CHECK_REMAINING_BEFORE_WITHDRAW) or not(remaining))
     {
       ...st,
@@ -320,25 +323,41 @@ module subscribe_namespace_carried {
   }
 }
 
-// expect: violation
-// Today's code: an old connection's REQUEST_ERROR after the migration
-// re-subscribed the namespace on the new connection drops the carried record
-// but leaves the new subscription live.
+// expect: ok
 module subscribe_namespace_carried_current {
   import subscribe_namespace_carried(
-    FIX_MOVED_FAILURE_WITHDRAWS = false,
+    FIX_MOVED_FAILURE_WITHDRAWS = true,
     CHECK_REMAINING_BEFORE_WITHDRAW = true,
+    WITHDRAW_ONLY_WHEN_MOVED = false,
     MIGRATE_RESUBSCRIBES = true,
     FORGET_ON_FAILURE = true,
     UNSUBSCRIBE_CLEARS_CARRIED = true,
   ).*
 }
 
-// expect: ok
-module subscribe_namespace_carried_fixed {
+// expect: violation
+// Negative control: a failed request drops its carried record but leaves the
+// migrated subscription live.
+module subscribe_namespace_carried_without_failure_withdraws {
+  import subscribe_namespace_carried(
+    FIX_MOVED_FAILURE_WITHDRAWS = false,
+    CHECK_REMAINING_BEFORE_WITHDRAW = true,
+    WITHDRAW_ONLY_WHEN_MOVED = false,
+    MIGRATE_RESUBSCRIBES = true,
+    FORGET_ON_FAILURE = true,
+    UNSUBSCRIBE_CLEARS_CARRIED = true,
+  ).*
+}
+
+// expect: violation
+// Negative control: only a failure on a connection the session moved past
+// withdraws, so the last record failing on the current connection leaves the
+// migrated subscription live.
+module subscribe_namespace_carried_withdraw_only_when_moved {
   import subscribe_namespace_carried(
     FIX_MOVED_FAILURE_WITHDRAWS = true,
     CHECK_REMAINING_BEFORE_WITHDRAW = true,
+    WITHDRAW_ONLY_WHEN_MOVED = true,
     MIGRATE_RESUBSCRIBES = true,
     FORGET_ON_FAILURE = true,
     UNSUBSCRIBE_CLEARS_CARRIED = true,
@@ -353,6 +372,7 @@ module subscribe_namespace_carried_without_check_remaining {
   import subscribe_namespace_carried(
     FIX_MOVED_FAILURE_WITHDRAWS = true,
     CHECK_REMAINING_BEFORE_WITHDRAW = false,
+    WITHDRAW_ONLY_WHEN_MOVED = false,
     MIGRATE_RESUBSCRIBES = true,
     FORGET_ON_FAILURE = true,
     UNSUBSCRIBE_CLEARS_CARRIED = true,
@@ -365,6 +385,7 @@ module subscribe_namespace_carried_without_migrate_resubscribes {
   import subscribe_namespace_carried(
     FIX_MOVED_FAILURE_WITHDRAWS = true,
     CHECK_REMAINING_BEFORE_WITHDRAW = true,
+    WITHDRAW_ONLY_WHEN_MOVED = false,
     MIGRATE_RESUBSCRIBES = false,
     FORGET_ON_FAILURE = true,
     UNSUBSCRIBE_CLEARS_CARRIED = true,
@@ -377,6 +398,7 @@ module subscribe_namespace_carried_without_forget_on_failure {
   import subscribe_namespace_carried(
     FIX_MOVED_FAILURE_WITHDRAWS = true,
     CHECK_REMAINING_BEFORE_WITHDRAW = true,
+    WITHDRAW_ONLY_WHEN_MOVED = false,
     MIGRATE_RESUBSCRIBES = true,
     FORGET_ON_FAILURE = false,
     UNSUBSCRIBE_CLEARS_CARRIED = true,
@@ -389,6 +411,7 @@ module subscribe_namespace_carried_without_unsubscribe_clears {
   import subscribe_namespace_carried(
     FIX_MOVED_FAILURE_WITHDRAWS = true,
     CHECK_REMAINING_BEFORE_WITHDRAW = true,
+    WITHDRAW_ONLY_WHEN_MOVED = false,
     MIGRATE_RESUBSCRIBES = true,
     FORGET_ON_FAILURE = true,
     UNSUBSCRIBE_CLEARS_CARRIED = false,
@@ -399,6 +422,7 @@ module subscribe_namespace_carried_tests {
   import subscribe_namespace_carried(
     FIX_MOVED_FAILURE_WITHDRAWS = true,
     CHECK_REMAINING_BEFORE_WITHDRAW = true,
+    WITHDRAW_ONLY_WHEN_MOVED = false,
     MIGRATE_RESUBSCRIBES = true,
     FORGET_ON_FAILURE = true,
     UNSUBSCRIBE_CLEARS_CARRIED = true,
