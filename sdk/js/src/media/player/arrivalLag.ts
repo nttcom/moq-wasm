@@ -50,7 +50,10 @@ export class ArrivalLag {
       if (lagMicros < this.lagMicros) {
         this.lagMicros = lagMicros
       }
-      this.latestLiveObjectCaptureMicros = Math.max(this.latestLiveObjectCaptureMicros ?? timestampMicros, timestampMicros)
+      this.latestLiveObjectCaptureMicros = Math.max(
+        this.latestLiveObjectCaptureMicros ?? timestampMicros,
+        timestampMicros
+      )
       return { captureMicros: timestampMicros, accepted: true, resynced: false }
     }
     const direction = deviation > 0 ? 1 : -1

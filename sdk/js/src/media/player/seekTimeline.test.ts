@@ -738,7 +738,9 @@ test('seeded clock steps, jitter and back-to-back outliers recover the live edge
       }
       const expectedEdgeMicros = (nowMs - expectedLagMs) * MICROS_PER_MILLI
       if (liveEdgeMicros !== expectedEdgeMicros) {
-        const cause = jitterOnlyThisTick ? 'jitter re-baselined the live edge' : 'live edge disagrees with the expected lag'
+        const cause = jitterOnlyThisTick
+          ? 'jitter re-baselined the live edge'
+          : 'live edge disagrees with the expected lag'
         violations.push(
           `seed ${seed.toString(16)} tick ${tick}: ${cause}: ${liveEdgeMicros} is not ${expectedEdgeMicros} (lag ${expectedLagMs} ms)`
         )
