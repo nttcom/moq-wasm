@@ -16,10 +16,10 @@ RUN uv sync --frozen --no-dev --no-install-project --no-cache --extra model
 COPY haas_asr_server haas_asr_server
 RUN uv sync --frozen --no-dev --no-cache --extra model
 # Bake the weights into the image so a cold start does not wait for a download.
-ARG HAAS_REVISION=660728d39019e5e065046154beca44ac9a66a540
-RUN .venv/bin/hf download third-intelligence/Haas-ja-v1.0 Haas-ja-v1.0.nemo --revision ${HAAS_REVISION} \
+ARG HAAS_REVISION=47249ad0723ee1c8863f5c992325f7e83c69c6d0
+RUN .venv/bin/hf download third-intelligence/Haas-ja-v1.5 Haas-ja-v1.5.nemo --revision ${HAAS_REVISION} \
         --local-dir /opt/haas \
     && rm -rf /opt/haas/.cache
 ENV HF_HUB_OFFLINE=1
 EXPOSE 8080
-CMD [".venv/bin/haas-asr-server", "--model", "/opt/haas/Haas-ja-v1.0.nemo", "--host", "0.0.0.0", "--port", "8080"]
+CMD [".venv/bin/haas-asr-server", "--model", "/opt/haas/Haas-ja-v1.5.nemo", "--host", "0.0.0.0", "--port", "8080"]
