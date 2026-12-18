@@ -1,5 +1,6 @@
 import { alawToAudioData, isPcmAlawCodec } from '../alaw'
 import { GroupOrderGate } from '../groupOrderGate'
+import { ObjectOrderGate } from '../objectOrderGate'
 import type { AudioCatalogMessage, SubgroupObjectWithLoc, SubgroupWorkerMessage } from '../jitterBufferTypes'
 import { readLocHeader } from '../loc'
 import { workerLog } from '../../../core/log'
@@ -25,6 +26,8 @@ const pendingCaptureTimestamps: (number | undefined)[] = []
 let decoderSignature: string | null = null
 let directDecodeQueue: Promise<void> = Promise.resolve()
 const groupOrder = new GroupOrderGate((_groupId, object) => enqueueDirectDecode(object))
+const objectOrder = new ObjectOrderGate((_groupId, object) => enqueueDirectDecode(object))
+let datagram = false
 
 function postAudioData(audioData: AudioData, captureTimestampMicros: number | undefined): void {
   self.postMessage({ type: 'audioData', audioData, captureTimestampMicros }, [audioData])
@@ -55,6 +58,8 @@ self.onmessage = (event: MessageEvent<AudioWorkerMessage>) => {
       audioConfig.sampleRate = data.sampleRate ?? audioConfig.sampleRate
       audioConfig.channels = data.channels ?? audioConfig.channels
       audioConfig.descriptionBase64 = data.descriptionBase64 || audioConfig.descriptionBase64
+      datagram = data.datagram === true
+      objectOrder.reset()
       return
     case 'timeline':
       groupOrder.setTimeline(
@@ -67,7 +72,11 @@ self.onmessage = (event: MessageEvent<AudioWorkerMessage>) => {
       )
       return
     case 'object':
-      groupOrder.push(data.groupId, data.subgroupStreamObject)
+      if (datagram) {
+        objectOrder.push(data.groupId, data.subgroupStreamObject)
+      } else {
+        groupOrder.push(data.groupId, data.subgroupStreamObject)
+      }
   }
 }
 

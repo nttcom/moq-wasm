@@ -151,6 +151,23 @@ test("a video keeps the still frame repeat of this SDK's publisher, absent elsew
   expect([screen.stillFrameRepeat, camera.stillFrameRepeat]).toEqual([1_000, undefined])
 })
 
+test("an audio track keeps whether this SDK's publisher sends it in datagrams", () => {
+  // Arrange
+  const catalog = {
+    version: 1,
+    tracks: [
+      { name: 'mic', packaging: 'loc', role: 'audio', isLive: true, 'io.skyway.research.moqt.datagram': true },
+      { name: 'audio', packaging: 'loc', role: 'audio', isLive: true }
+    ]
+  }
+
+  // Act
+  const [datagram, subgroup] = extractCatalogTracks(catalog)
+
+  // Assert
+  expect([datagram.datagram, subgroup.datagram]).toEqual([true, undefined])
+})
+
 test('an event timeline keeps the type of its records', () => {
   // Arrange
   const catalog = {

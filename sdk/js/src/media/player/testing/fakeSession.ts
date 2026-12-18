@@ -33,6 +33,9 @@ export class FakeSession {
   resets = new Map<bigint, StreamResetCode>()
   /// Thrown by the fetch whose call `fetches` records as the key, after its objects.
   fetchFailures = new Map<string, Error>()
+  /// The objects travel in datagrams, which `groups()` refuses as the wasm
+  /// subscription does.
+  datagrams = false
 
   constructor(
     private readonly largest: MoqLocation | undefined,
@@ -106,6 +109,7 @@ export class FakeSession {
     })
     const objects = this.objects
     const resets = this.resets
+    const datagrams = this.datagrams
     const groupIds = [...new Set(objects.map((object) => object.groupId))]
     return {
       largest: this.largest,
@@ -127,6 +131,9 @@ export class FakeSession {
         drain()
       },
       async *groups() {
+        if (datagrams && objects.length > 0) {
+          throw new Error('a datagram arrived on a track read by group')
+        }
         for (const [index, groupId] of groupIds.entries()) {
           const group = objects.filter((object) => object.groupId === groupId)
           const last = index === groupIds.length - 1

@@ -245,7 +245,8 @@ export function audioCatalogMessage(track: MediaCatalogTrack): AudioCatalogMessa
     codec: track.codec,
     sampleRate: track.samplerate,
     channels: parseAudioChannelCount(track.channelConfig),
-    descriptionBase64: track.initData
+    descriptionBase64: track.initData,
+    datagram: track.datagram
   }
 }
 
