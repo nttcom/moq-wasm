@@ -410,6 +410,8 @@ async def test_source_options_the_native_broadcast_would_refuse_raise_before_any
             media.add_rendition("low", label="180p", framerate=-1)
         with pytest.raises(ValueError, match="channels"):
             media.configure_audio("opus", 48000, 256)
+        with pytest.raises(ValueError, match="audio_delivery"):
+            bot.add_media_source("screen", "screen_audio", label="screen", audio_delivery="datagrams")  # type: ignore[arg-type]
         await bot.published()
         assert [source.video for source in relay.sessions[0].media_broadcasts[0].sources] == ["video"]
     await session.close()
@@ -902,6 +904,37 @@ async def test_a_subscriber_gets_aac_audio_listed_with_its_codec_and_loc_propert
         assert received.payload == b"aac frame 1"
         assert abs(received.timestamp_micros - time.time() * 1_000_000) < 60_000_000
         assert (AUDIO_LEVEL_ID, 0x80 | 30) in received.extension_headers
+        await catalogs.aclose()
+    for session in (subscriber, publisher):
+        await session.close()
+
+
+async def test_a_follower_gets_the_audio_a_source_sends_in_datagrams(relay_url):
+    # Arrange
+    namespace = ["anon", f"room-{uuid.uuid4().hex[:8]}", "bot"]
+    publisher = await moq_wasm.connect(relay_url, verify_certificate=False)
+    subscriber = await moq_wasm.connect(relay_url, verify_certificate=False)
+    remote = RemoteBroadcast(subscriber, namespace)
+
+    async with create_broadcast(publisher, namespace) as bot:
+        media = bot.add_media_source(label="bot", audio_delivery="datagram")
+        media.configure_audio("opus", 48000, 1)
+        await bot.published()
+
+        # Act
+        media.push_audio(b"opus frame 0", 0)
+        catalogs = remote.catalogs()
+        catalog = await within(anext(catalogs))
+        following = remote.follow("audio")
+        receiving = asyncio.ensure_future(anext(following))
+        await within(wanted(media, "audio"))
+        media.push_audio(b"opus frame 1", 20_000)
+
+        # Assert
+        assert catalog.select(role="audio").fields.get("io.skyway.research.moqt.datagram") is True
+        received = await within(receiving)
+        assert received.payload == b"opus frame 1"
+        await following.aclose()
         await catalogs.aclose()
     for session in (subscriber, publisher):
         await session.close()

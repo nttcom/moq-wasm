@@ -302,6 +302,7 @@ class MediaBroadcast:
         video_framerate: int | None = None,
         cmaf: bool = False,
         on_demand: bool = True,
+        audio_datagrams: bool = False,
     ) -> MediaSource:
         """Add a source on `video`, `audio`, and `<video>_timeline` (plus `<track>_cmaf` for video/AAC when `cmaf=True`; Opus stays LOC-only).
 
@@ -309,6 +310,8 @@ class MediaBroadcast:
 
         `on_demand=True` (draft-18 §10.10) sends tracks only while subscribed (reportable via `MediaSource.demand_change`).
         `on_demand=False` sends continuously so the relay cache stays `FETCH`able without subscribers.
+
+        `audio_datagrams=True` sends each audio object in a datagram of its own (draft-ietf-moq-transport-14 §10.3) and marks the audio in the catalog.
         """
 
 class MediaSource:

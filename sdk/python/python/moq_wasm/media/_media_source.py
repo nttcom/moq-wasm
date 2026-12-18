@@ -2,7 +2,7 @@ import asyncio
 import logging
 import operator
 from collections.abc import Awaitable, Callable
-from typing import TypeVar
+from typing import Literal, TypeVar, get_args
 
 from moq_wasm import _native
 from moq_wasm._ended import Ended
@@ -11,6 +11,8 @@ from moq_wasm._once import retrieve
 logger = logging.getLogger("moq_wasm")
 
 T = TypeVar("T")
+
+AudioDelivery = Literal["stream", "datagram"]
 
 VIDEO_CODECS = {"avc1", "avc3", "hvc1", "hev1", "vp8", "vp09", "av01"}
 DEFAULT_VIDEO = "video"
@@ -35,6 +37,7 @@ class MediaSource:
         video_framerate: int | None = None,
         cmaf: bool = False,
         on_demand: bool = True,
+        audio_delivery: AudioDelivery = "stream",
     ):
         _check_type("video", video, str)
         if audio is not None:
@@ -44,6 +47,8 @@ class MediaSource:
         _check_optional_unsigned("video_framerate", video_framerate, 32)
         _check_type("cmaf", cmaf, bool)
         _check_type("on_demand", on_demand, bool)
+        if audio_delivery not in get_args(AudioDelivery):
+            raise ValueError(f"audio_delivery must be 'stream' or 'datagram': {audio_delivery!r}")
         self._video = video
         self._audio = audio
         self._label = label
@@ -51,6 +56,7 @@ class MediaSource:
         self._video_framerate = video_framerate
         self._cmaf = cmaf
         self._on_demand = on_demand
+        self._audio_delivery = audio_delivery
         self._source: _native.MediaSource | None = None
         self._video_codec: str | None = None
         self._audio_config: tuple[str, int, int, bytes | None] | None = None
@@ -273,6 +279,7 @@ class MediaSource:
             video_framerate=self._video_framerate,
             cmaf=self._cmaf,
             on_demand=self._on_demand,
+            audio_datagrams=self._audio_delivery == "datagram",
         )
         if self._video_codec is not None:
             source.configure_video(self._video_codec)

@@ -14,7 +14,7 @@ from moq_wasm._session import (
 )
 from moq_wasm.media._catalog import CATALOG_TRACK_NAME
 from moq_wasm.media._event_timeline import EventTimeline
-from moq_wasm.media._media_source import MediaSource
+from moq_wasm.media._media_source import AudioDelivery, MediaSource
 
 logger = logging.getLogger("moq_wasm")
 
@@ -117,11 +117,14 @@ class LocalBroadcast:
         video_framerate: int | None = None,
         cmaf: bool = False,
         on_demand: bool = True,
+        audio_delivery: AudioDelivery = "stream",
     ) -> MediaSource:
         """Add an encoded video/audio source listed in `catalog` with `<video>_timeline` (and `_cmaf` siblings when `cmaf=True`).
 
         Must be called before the first `await` inside `async with` (default `"video"`/`"audio"` also claim `chat`).
         `audio=None` adds a video-only source, which lists no audio and refuses `configure_audio`.
+        `audio_delivery="datagram"` sends each audio object in a datagram of its own, so a lost packet stays lost
+        instead of holding up the audio behind it; the catalog marks the track so the SDKs' players read it object by object.
         Raises `RuntimeError` if called too late, after exit, or on track-name collision;
         `ValueError` for invalid bitrate/framerate or conflicting prior session registrations; `TypeError` for wrong option types.
         """
@@ -138,6 +141,7 @@ class LocalBroadcast:
             video_framerate=video_framerate,
             cmaf=cmaf,
             on_demand=on_demand,
+            audio_delivery=audio_delivery,
         )
         self._claim_source_tracks(source)
         source._claim_tracks = self._claim_media_tracks
