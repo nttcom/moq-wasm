@@ -223,7 +223,7 @@ await call.hangUp()
 
 - **録画イベント (`readRecordedEvents`, `PlaybackGroup.shownEvents`)**: replay catalog は `LivePlayer` と共有できる（読み出し専用に作ってもよい）`BroadcastCatalog` から読み、どちらが先に始めてもカタログ購読は1回。各 `eventtimeline` track は1回だけ `SUBSCRIBE` し、`SUBSCRIBE_OK` の Largest Location までを1回の FETCH で読む。record の `M`（ms）× 1000 を `PlaybackGroup.positionMicros` と同じ clock の `atMicros` とし、壊れた object/record・有効な `M` のない record・`text` のない chat/transcript はスキップ、group の object が繰り返す record は merge、同じ時刻・話者の transcript は後勝ち。カタログの close・セッション切断（`SessionClosedError`）は待機中の読み出しを reject、publisher 不在のカタログは publisher を待たずに reject し、track の SUBSCRIBE / FETCH の失敗も reject する。`shownEvents` は位置以前の event と、各話者の 4 秒以内の直近 transcript（`captions`）を返す。
 
-`examples/browser/examples/recording-player` は `openRecording` + `watchNamespaces` + 参加者別 `LivePlayer` + `PlaybackGroup` で再生し、参加者ごとの `BroadcastCatalog` をプレイヤーと `readRecordedEvents` で共有して読み、表示は `PlaybackGroup.shownEvents` で再生位置に合わせる。meeting の live chat は `encodeChatPayload` / `decodeChatPayload`（`T` の fallback、プレーンテキストと旧 JSON を許容）を使う。MP4 録画の replay・v1 manifest・カメラ/画面共有専用独自フィールドは範囲外。
+`examples/browser/examples/recording-player` は `openRecording` + `watchNamespaces` + 参加者別 `LivePlayer` + `PlaybackGroup` で再生し、参加者ごとの `BroadcastCatalog` をプレイヤーと `readRecordedEvents` で共有して読み、表示は `PlaybackGroup.shownEvents` で再生位置に合わせる。meeting の live chat は `broadcast.eventTimeline('chat').send` で書き、受信側は `largestObject` で SUBSCRIBE して `parseEventTimelineObject` で読む。MP4 録画の replay・v1 manifest・カメラ/画面共有専用独自フィールドは範囲外。
 
 ## `<moq-player>`
 `moq-wasm/element` が登録する Custom Element（Shadow DOM 不使用、要素自体を container とし CSS はページが import）。
