@@ -43,6 +43,9 @@ use crate::{
     },
 };
 
+#[cfg(test)]
+mod model_based_tests;
+
 enum DepacketizeResult {
     SessionEvent(SessionEvent),
     Subscription(SessionEvent, Admission, FullTrackName),
