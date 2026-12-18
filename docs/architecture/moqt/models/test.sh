@@ -15,7 +15,7 @@ failed=0
 for file in "${files[@]}"; do
   while read -r main; do
     echo "== $main"
-    if ! $QUINT test --main "$main" "$file"; then failed=1; fi
+    if ! $QUINT test --backend typescript --main "$main" "$file"; then failed=1; fi
   done < <(awk '
     /^\/\/ expect: / { expect = $3; next }
     /^module / {
