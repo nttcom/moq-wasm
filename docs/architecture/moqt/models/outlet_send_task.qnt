@@ -1,16 +1,16 @@
 // A model of `OutletSendTask`
 // (crates/moqt/src/modules/moqt/domains/original_publisher/outlet_send_task.rs).
 //
-// One action is one caller command (`send`, `leave_group`, `end`, `cancel`),
-// the handle drop that closes the channel, or one stretch of `serve` between
-// two awaits (pick a command, complete or abort a send, leave the group,
-// finish `end`, cancel the writer). FIFO commands are queued with the state
-// lock held by OriginalPublisher; `end` queues `End` before the outlet handle
-// drops, and `release` cancels a task it does not also end. The writer is
-// abstracted to an open-group flag: a send opens it, `leave_group` abandons it,
-// `end` finishes it, and cancellation resets it. Placements, stream failures
-// and stream priorities are not modeled; at most MAX_QUEUE commands and
-// send IDs 0..3.
+// One action is one caller command (`send`, `leave_group`, `end_group`, `end`,
+// `cancel`), the handle drop that closes the channel, or one stretch of `serve`
+// between two awaits (pick a command, complete or abort a send, leave the
+// group, end the group, finish `end`, cancel the writer). FIFO commands are
+// queued with the state lock held by OriginalPublisher; `end` queues `End`
+// before the outlet handle drops, and `release` cancels a task it does not
+// also end. The writer is abstracted to an open-group flag: a send opens it,
+// `leave_group` abandons it, `end_group` and `end` finish it, and cancellation
+// resets it. Placements, stream failures and stream priorities are not
+// modeled; at most MAX_QUEUE commands and send IDs 0..3.
 //
 // Switches:
 // - DRAIN_ON_CLOSE: `recv` drains commands buffered before the sender
@@ -39,7 +39,7 @@ module outlet_send_task {
   pure val MAX_QUEUE = 2
   pure val SEND_IDS = Set(0, 1, 2, 3)
 
-  type Cmd = Send(int) | LeaveGroup | End
+  type Cmd = Send(int) | LeaveGroup | EndGroup | End
   type Phase = Idle | Sending(int) | Ending | Cancelling | Exited
   type Writer = NoGroup | Open | Abandoned
   type SendState = Unissued | Pending | SendTrue | SendFalse
@@ -129,6 +129,16 @@ module outlet_send_task {
     s' = { ...s, queue: s.queue.append(LeaveGroup) },
   }
 
+  // `OutletSendTask::end_group`.
+  action queueEndGroup = all {
+    s.channelOpen,
+    s.queue.length() < MAX_QUEUE,
+    not(s.cancelled),
+    s.endState == NoEnd,
+    s.phase != Exited,
+    s' = { ...s, queue: s.queue.append(EndGroup) },
+  }
+
   // `OutletSendTask::end`: queues End and awaits its reply.
   action queueEnd = all {
     s.channelOpen,
@@ -212,6 +222,17 @@ module outlet_send_task {
     s' = { ...s, queue: s.queue.tail(), writer: abandon(s.writer) },
   }
 
+  // `EndGroup => writer.end_group().await`: resets any abandoned group and
+  // finishes an open group with End of Group.
+  action taskEndGroup = all {
+    s.phase == Idle,
+    s.queue.length() > 0,
+    s.queue.head() == EndGroup,
+    s.channelOpen or DRAIN_ON_CLOSE,
+    not(s.cancelled) or not(CANCEL_INTERRUPTS_SEND),
+    s' = { ...s, queue: s.queue.tail(), writer: NoGroup },
+  }
+
   // The in-flight `send` returns Ok(true) and replies it. This races
   // `abortSend` after cancellation: `run_until_cancelled` polls the future
   // before the cancellation future, so a ready stream still completes.
@@ -271,6 +292,7 @@ module outlet_send_task {
     any {
       queueSend(id),
       queueLeave,
+      queueEndGroup,
       queueEnd,
       closeChannel,
       cancel,
@@ -279,6 +301,7 @@ module outlet_send_task {
       taskBeginSend(id),
       taskBeginEnd,
       taskLeave,
+      taskEndGroup,
       completeSend(id),
       abortSend(id),
       finishCancel,
@@ -451,4 +474,25 @@ module outlet_send_task_tests {
     .then(finishEnd(false))
     .expect(s.phase == Exited and s.endState == EndErr and
             not(s.publishDone) and s.writer == NoGroup and safety)
+
+  run endGroupClosesOpenWriterTest = init
+    .then(queueSend(0))
+    .then(taskBeginSend(0))
+    .then(completeSend(0))
+    .expect(s.writer == Open and safety)
+    .then(queueEndGroup)
+    .expect(s.queue == List(EndGroup) and safety)
+    .then(taskEndGroup)
+    .expect(s.queue == List() and s.writer == NoGroup and safety)
+
+  // A queued `end_group` still runs after the outlet handle closes.
+  run endGroupDrainsAfterCloseTest = init
+    .then(queueSend(0))
+    .then(taskBeginSend(0))
+    .then(completeSend(0))
+    .then(queueEndGroup)
+    .then(closeChannel)
+    .expect(s.queue == List(EndGroup) and not(s.channelOpen) and safety)
+    .then(taskEndGroup)
+    .expect(s.writer == NoGroup and s.queue == List() and safety)
 }

@@ -709,6 +709,9 @@ impl OriginalPublisher {
             let placement = track
                 .place(GroupBoundary::Next)?
                 .context("a new group always places its first object")?;
+            if !track.delivery.datagrams() {
+                track.numbering.end_group();
+            }
             track.store(
                 Arc::downgrade(&self.state),
                 &key,
@@ -727,6 +730,40 @@ impl OriginalPublisher {
             (placement, sends)
         };
         write_outcome(&key, placement, join_all(sends).await)
+    }
+
+    /// Ends the track's open group with an End of Group status object on
+    /// every forwarding subscription. The next object written for the track
+    /// must start a new group (`GroupBoundary::Next` or `At`). Datagram tracks
+    /// have no group stream and are left unchanged; an outlet that fails is
+    /// logged and does not fail the others.
+    pub async fn end_group(
+        &self,
+        namespace: &TrackNamespace,
+        track_name: &TrackName,
+    ) -> Result<()> {
+        let key = track_key(namespace, track_name);
+        let sends = {
+            let mut state = self.state.lock().await;
+            let track = state.track_mut(&key)?;
+            if track.delivery.datagrams() {
+                return Ok(());
+            }
+            track.numbering.end_group();
+            track
+                .outlets
+                .iter()
+                .filter_map(Outlet::serving)
+                .filter(|serving| serving.forward)
+                .map(|serving| serving.send_task.end_group())
+                .collect::<Vec<_>>()
+        };
+        for result in join_all(sends).await {
+            if let Err(error) = result {
+                tracing::debug!(%error, track = %track_name, "ending a group on a subscription failed");
+            }
+        }
+        Ok(())
     }
 
     /// Answers a SUBSCRIBE to a track registered with `ensure_track`, the
@@ -2224,6 +2261,245 @@ mod tests {
             "{end_of_group:?}"
         );
         assert!(matches!(fin, Ok(None)), "{fin:?}");
+    }
+
+    #[tokio::test]
+    async fn end_group_finishes_the_open_group_and_the_next_object_starts_a_new_one() {
+        for version in DRAFTS {
+            // Arrange: the subscriber reads the first object of an open group
+            let peers = origin_with_track("origin-end-group", RETENTION, version).await;
+            let (_, mut streams, mut subgroup) = open_group_stream(&peers).await;
+            assert!(matches!(
+                within(subgroup.receive()).await,
+                Ok(Some(Subgroup::Object(_)))
+            ));
+
+            // Act: the group ends before any other object is written
+            peers.origin.end_group(&NAMESPACE, &TRACK).await.unwrap();
+            let end_of_group = within(subgroup.receive()).await;
+            let fin = within(subgroup.receive()).await;
+            peers
+                .origin
+                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"b"))
+                .await
+                .unwrap();
+            let mut next = within(next_subgroup(&mut streams)).await;
+            assert!(matches!(
+                within(next.receive()).await,
+                Ok(Some(Subgroup::Header(_)))
+            ));
+            let next_object = within(next.receive()).await;
+
+            // Assert: the open group ends with End of Group and a FIN, and the next object opens a new group
+            assert!(
+                matches!(&end_of_group, Ok(Some(Subgroup::Object(object))) if object.status == ObjectStatus::EndOfGroup),
+                "{end_of_group:?}"
+            );
+            assert!(matches!(fin, Ok(None)), "{fin:?}");
+            assert!(
+                matches!(
+                    next_object,
+                    Ok(Some(Subgroup::Object(ref object)))
+                        if object.location
+                            == location(FIRST_GROUP_ID + 1, 0)
+                            && object.payload == Bytes::from_static(b"b")
+                ),
+                "{next_object:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn end_group_closes_the_group_in_the_numbering_and_calling_it_twice_is_a_no_op() {
+        for version in DRAFTS {
+            // Arrange: the subscriber reads the first object of an open group
+            let peers = origin_with_track("origin-end-group-close", RETENTION, version).await;
+            let (_, mut streams, mut subgroup) = open_group_stream(&peers).await;
+            assert!(matches!(
+                within(subgroup.receive()).await,
+                Ok(Some(Subgroup::Object(_)))
+            ));
+
+            // Act: the group ends twice, then objects are written within, at and after it
+            peers.origin.end_group(&NAMESPACE, &TRACK).await.unwrap();
+            peers.origin.end_group(&NAMESPACE, &TRACK).await.unwrap();
+            let within_closed = peers
+                .origin
+                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Within, b"b"))
+                .await
+                .unwrap();
+            let at_closed = peers
+                .origin
+                .write(
+                    &NAMESPACE,
+                    &TRACK,
+                    plain(GroupBoundary::At(FIRST_GROUP_ID), b"c"),
+                )
+                .await;
+            let next = peers
+                .origin
+                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"d"))
+                .await
+                .unwrap();
+            let end_of_group = within(subgroup.receive()).await;
+            let fin = within(subgroup.receive()).await;
+            let mut next_stream = within(next_subgroup(&mut streams)).await;
+            assert!(matches!(
+                within(next_stream.receive()).await,
+                Ok(Some(Subgroup::Header(_)))
+            ));
+            let next_object = within(next_stream.receive()).await;
+
+            // Assert: no object is placed in the ended group, and the next group starts after it
+            assert_eq!(within_closed, WriteOutcome::NotSent);
+            assert!(at_closed.is_err());
+            assert_eq!(next, sent(FIRST_GROUP_ID + 1, 0, true));
+            assert!(
+                matches!(
+                    &end_of_group,
+                    Ok(Some(Subgroup::Object(object)))
+                        if object.status == ObjectStatus::EndOfGroup
+                            && object.location == location(FIRST_GROUP_ID, 1)
+                ),
+                "{end_of_group:?}"
+            );
+            assert!(matches!(fin, Ok(None)), "{fin:?}");
+            assert!(
+                matches!(
+                    next_object,
+                    Ok(Some(Subgroup::Object(ref object)))
+                        if object.location == location(FIRST_GROUP_ID + 1, 0)
+                            && object.payload == Bytes::from_static(b"d")
+                ),
+                "{next_object:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn write_group_closes_its_group_in_the_numbering() {
+        for version in DRAFTS {
+            // Arrange
+            let peers = origin_with_track("origin-write-group-close", RETENTION, version).await;
+            let origin = &peers.origin;
+            let accepted = publish(&peers).await;
+
+            // Act: a whole group is written, then objects are written within and at it
+            let first = origin
+                .write_group(&NAMESPACE, &TRACK, Bytes::from_static(b"g"))
+                .await
+                .unwrap();
+            let within_closed = origin
+                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Within, b"x"))
+                .await
+                .unwrap();
+            let at_closed = origin
+                .write(
+                    &NAMESPACE,
+                    &TRACK,
+                    plain(GroupBoundary::At(FIRST_GROUP_ID), b"y"),
+                )
+                .await;
+            let next = origin
+                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"h"))
+                .await
+                .unwrap();
+            let mut reader = subscribed_track_reader(&peers.server, &accepted).await;
+            let received = [
+                within(reader.next_object()).await.unwrap().unwrap(),
+                within(reader.next_object()).await.unwrap().unwrap(),
+            ];
+
+            // Assert
+            assert_eq!(first, sent(FIRST_GROUP_ID, 0, true));
+            assert_eq!(within_closed, WriteOutcome::NotSent);
+            assert!(at_closed.is_err());
+            assert_eq!(next, sent(FIRST_GROUP_ID + 1, 0, true));
+            assert_eq!(
+                received
+                    .iter()
+                    .map(|object| ((object.group_id, object.object_id), object.payload.clone()))
+                    .collect::<Vec<_>>(),
+                [
+                    ((FIRST_GROUP_ID, 0), Bytes::from_static(b"g")),
+                    ((FIRST_GROUP_ID + 1, 0), Bytes::from_static(b"h")),
+                ]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn end_group_skips_forward_state_0_outlets_and_closes_the_group_in_the_numbering() {
+        for version in DRAFTS {
+            // Arrange: a published track whose peer takes it in Forward State 0
+            let peers = origin_with_track("origin-end-group-forward-0", RETENTION, version).await;
+            let origin = &peers.origin;
+            let accepted = publish_accepted_as_asked(&peers).await;
+            update_forward(&peers, &accepted, false).await;
+
+            // Act: the first group is written while not forwarded, ended, then forwarded again
+            let before = origin
+                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"a"))
+                .await
+                .unwrap();
+            origin.end_group(&NAMESPACE, &TRACK).await.unwrap();
+            let within_closed = origin
+                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Within, b"b"))
+                .await
+                .unwrap();
+            update_forward(&peers, &accepted, true).await;
+            let next = origin
+                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"c"))
+                .await
+                .unwrap();
+            let received = next_object(&peers, &accepted).await;
+
+            // Assert: nothing was sent for the ended group, and the next object opens the next group
+            assert_eq!(before, WriteOutcome::NotSent);
+            assert_eq!(within_closed, WriteOutcome::NotSent);
+            assert_eq!(next, sent(FIRST_GROUP_ID + 1, 0, true));
+            assert_eq!(
+                ((received.group_id, received.object_id), received.payload),
+                ((FIRST_GROUP_ID + 1, 0), Bytes::from_static(b"c"))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn end_group_is_a_no_op_for_a_datagram_track() {
+        for version in DRAFTS {
+            // Arrange: a datagram track with a subscription
+            let peers = origin_with_track("origin-end-group-datagrams", RETENTION, version).await;
+            let origin = &peers.origin;
+            origin.set_delivery(&NAMESPACE, &TRACK, true).await.unwrap();
+            let subscription = subscribe(&peers, FilterType::NextGroupStart).await;
+            let mut receiver = data_receiver(&peers.server, &subscription).await;
+            origin
+                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"a"))
+                .await
+                .unwrap();
+            let first = within(next_datagram(&mut receiver)).await;
+
+            // Act: ending the group leaves the datagram track's numbering open
+            origin.end_group(&NAMESPACE, &TRACK).await.unwrap();
+            let second = origin
+                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Within, b"b"))
+                .await
+                .unwrap();
+            let received = within(next_datagram(&mut receiver)).await;
+
+            // Assert: the next datagram is another object of the same group, not an End of Group
+            assert_eq!(first.payload, Bytes::from_static(b"a"));
+            assert_eq!(second, sent(FIRST_GROUP_ID, 1, false));
+            assert_eq!(
+                (received.location, received.status, received.payload),
+                (
+                    location(FIRST_GROUP_ID, 1),
+                    ObjectStatus::Normal,
+                    Bytes::from_static(b"b")
+                )
+            );
+        }
     }
 
     #[tokio::test]

@@ -16,6 +16,11 @@
 //   `join_group_at`; then `write_with_extension_headers`, which takes the
 //   pending gap. `Payload::Group` → `write_group_at` → `write_group`.
 // - Forward State 0: `LeaveGroup` → `abandon_group`.
+// - `endGroup`: `OriginalPublisher::end_group` closes the group in
+//   `ObjectNumbering` and the outlet task's `writer.end_group` ends its open
+//   group with an End of Group status object. A later `Within` of the closed
+//   group is dropped by the numbering; `writeGroup` also ends its group at
+//   once, with End of Group at its next object id.
 // - `open_group` may fail (no stream, or setting priority / the header
 //   fails); a write may fail (STOP_SENDING, reset). The outlet's writer is
 //   created with first group id 0 (original_publisher.rs `outlet_send_task` :208-221).
@@ -45,6 +50,10 @@
 //   set for carries it (`PendingGap::group_id`). Without it, a gap left by a
 //   group that failed to open is carried by the first object of a later group
 //   the writer joins after Forward State 0, announcing groups that exist.
+// - END_GROUP_CLOSES_NUMBERING (fix): `ObjectNumbering::end_group` marks
+//   the latest group closed, so `Within` is dropped and `At` of it fails
+//   until the next group starts. Off, a write within the ended group is
+//   placed at or past its End of Group location.
 //
 // Commands (from docs/architecture/moqt/models, Java 21+ on PATH):
 //   quint typecheck track_writer.qnt
@@ -61,6 +70,7 @@ module track_writer {
   const ADVANCE_ON_OPEN_FAILURE: bool
   const GAP_FROM_NUMBERING: bool
   const GAP_FOR_ITS_GROUP: bool
+  const END_GROUP_CLOSES_NUMBERING: bool
 
   // `GroupSlot` (`NoGroup` / `Open` / `Abandoned`), by its group id.
   // `group` and `abandoned` below are its two non-empty variants.
@@ -97,6 +107,11 @@ module track_writer {
   type Numbered = NoObject | Largest((int, int))
 
   var numbered: Numbered
+  // `ObjectNumbering::closed`: the latest group ended; `Within` is dropped.
+  var closed: bool
+  // End of Group locations `(group, object)` the numbering closed or the
+  // writer finished. No object may be placed at or past one in its group.
+  var ended: Set[(int, int)]
   // Groups the numbering started: they exist (cached, FETCHable, sent to
   // other outlets).
   var placed: Set[int]
@@ -191,6 +206,9 @@ module track_writer {
   // `queue_sends` on the one outlet, then the outlet's task.
   action deliver(p: Placement, whole: bool, openFails: bool, writeFails: bool): bool = all {
     numbered' = Largest((p.group, p.object)),
+    closed' = if (whole) END_GROUP_CLOSES_NUMBERING else false,
+    ended' =
+      if (whole) ended.union(Set((p.group, p.object + 1))) else ended,
     placed' = placed.union(Set(p.group)),
     forward' = forward,
     if (not(forward)) all {
@@ -207,10 +225,36 @@ module track_writer {
   // `OriginalPublisher::write` with `GroupBoundary::Within`.
   action writeWithin(openFails: bool, writeFails: bool): bool = all {
     numbered != NoObject,
-    largestObject(numbered) < MAX_OBJECT,
-    deliver(
-      { group: largestGroup(numbered), object: largestObject(numbered) + 1, startsGroup: false, gap: 0 },
-      false, openFails, writeFails),
+    if (closed) all {
+      numbered' = numbered,
+      closed' = closed,
+      ended' = ended,
+      placed' = placed,
+      forward' = forward,
+      writer' = writer,
+      receiver' = receiver,
+    } else all {
+      largestObject(numbered) < MAX_OBJECT,
+      deliver(
+        { group: largestGroup(numbered), object: largestObject(numbered) + 1, startsGroup: false, gap: 0 },
+        false, openFails, writeFails),
+    },
+  }
+
+  // `OriginalPublisher::end_group`: close the open group in the numbering and
+  // finish the outlet's open group with End of Group.
+  action endGroup = all {
+    numbered != NoObject,
+    closed' = if (END_GROUP_CLOSES_NUMBERING) true else closed,
+    ended' =
+      if (closed) ended
+      else ended.union(Set((largestGroup(numbered), largestObject(numbered) + 1))),
+    numbered' = numbered,
+    placed' = placed,
+    forward' = forward,
+    writer' =
+      if (forward) { ...writer, group: NoGroup, abandoned: NoGroup } else writer,
+    receiver' = receiver,
   }
 
   // `OriginalPublisher::write` with `GroupBoundary::At(g)` (`Next` is `At(largest + 1)`).
@@ -233,6 +277,8 @@ module track_writer {
     FORWARD_TOGGLES,
     forward' = not(forward),
     numbered' = numbered,
+    closed' = closed,
+    ended' = ended,
     placed' = placed,
     writer' = writer,
     receiver' = receiver,
@@ -240,6 +286,8 @@ module track_writer {
 
   action init = all {
     numbered' = NoObject,
+    closed' = false,
+    ended' = Set(),
     placed' = Set(),
     forward' = true,
     writer' = { first: 0, next: 0, group: NoGroup, abandoned: NoGroup, pendingGap: 0, gapGroup: 0 },
@@ -254,6 +302,7 @@ module track_writer {
       writeWithin(openFails, writeFails),
       writeAt(g, openFails, writeFails),
       writeGroup(openFails, writeFails),
+      endGroup,
       toggleForward,
     }
   }
@@ -272,11 +321,17 @@ module track_writer {
   // The writer never holds an open group and an abandoned one at once.
   val openOrAbandoned: bool = not(writer.group != NoGroup and writer.abandoned != NoGroup)
 
+  // No object is placed at or past an End of Group location.
+  val noObjectAtOrPastEndOfGroup: bool =
+    ended.forall(e =>
+      e._1 != largestGroup(numbered) or largestObject(numbered) < e._2)
+
   val safety: bool = and {
     gapCoversOnlyMissingGroups,
     gapNeverCoversReceived,
     oneGapPerGroup,
     openOrAbandoned,
+    noObjectAtOrPastEndOfGroup,
   }
 }
 
@@ -292,6 +347,7 @@ module track_writer_current {
     ADVANCE_ON_OPEN_FAILURE = false,
     GAP_FROM_NUMBERING = true,
     GAP_FOR_ITS_GROUP = true,
+    END_GROUP_CLOSES_NUMBERING = true,
   ).*
 }
 
@@ -307,6 +363,7 @@ module track_writer_without_gap_for_its_group {
     ADVANCE_ON_OPEN_FAILURE = false,
     GAP_FROM_NUMBERING = true,
     GAP_FOR_ITS_GROUP = false,
+    END_GROUP_CLOSES_NUMBERING = true,
   ).*
 }
 
@@ -322,6 +379,7 @@ module track_writer_always_forward {
     ADVANCE_ON_OPEN_FAILURE = false,
     GAP_FROM_NUMBERING = false,
     GAP_FOR_ITS_GROUP = false,
+    END_GROUP_CLOSES_NUMBERING = true,
   ).*
 }
 
@@ -336,6 +394,7 @@ module track_writer_advance_on_open_failure {
     ADVANCE_ON_OPEN_FAILURE = true,
     GAP_FROM_NUMBERING = false,
     GAP_FOR_ITS_GROUP = false,
+    END_GROUP_CLOSES_NUMBERING = true,
   ).*
 }
 
@@ -351,5 +410,22 @@ module track_writer_advance_on_open_failure_with_forward {
     ADVANCE_ON_OPEN_FAILURE = true,
     GAP_FROM_NUMBERING = false,
     GAP_FOR_ITS_GROUP = false,
+    END_GROUP_CLOSES_NUMBERING = true,
+  ).*
+}
+
+// An ended group does not take an object at or past its End of Group location.
+// expect: violation
+module track_writer_without_end_group_close {
+  import track_writer(
+    MAX_GROUP = 3,
+    MAX_OBJECT = 2,
+    FORWARD_TOGGLES = true,
+    OPEN_CAN_FAIL = true,
+    WRITE_CAN_FAIL = true,
+    ADVANCE_ON_OPEN_FAILURE = false,
+    GAP_FROM_NUMBERING = true,
+    GAP_FOR_ITS_GROUP = true,
+    END_GROUP_CLOSES_NUMBERING = false,
   ).*
 }

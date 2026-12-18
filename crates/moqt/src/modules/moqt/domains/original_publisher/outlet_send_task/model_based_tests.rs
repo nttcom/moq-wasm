@@ -119,6 +119,7 @@ enum Action {
     WriteWithin,
     WriteAt(u64),
     WriteGroup,
+    EndGroup,
     ToggleForward,
 }
 
@@ -135,6 +136,7 @@ struct ModelState {
     open_fails: bool,
     write_fails: bool,
     largest: Option<(u64, u64)>,
+    closed: bool,
     forward: bool,
     groups: u64,
     group: Option<u64>,
@@ -195,21 +197,32 @@ impl Driver {
     }
 
     async fn step(&mut self, model: &ModelState) {
+        if model.action == Action::EndGroup {
+            self.numbering.end_group();
+            if self.forward {
+                let _ = self.writer.end_group().await;
+            }
+            return;
+        }
         let (boundary, payload) = match model.action {
             Action::Init => return,
             Action::ToggleForward => {
                 self.forward = !self.forward;
                 return;
             }
+            Action::EndGroup => unreachable!("handled above"),
             Action::WriteWithin => (GroupBoundary::Within, PayloadKind::Object),
             Action::WriteAt(group_id) => (GroupBoundary::At(group_id), PayloadKind::Object),
             Action::WriteGroup => (GroupBoundary::Next, PayloadKind::Group),
         };
-        let placement = self
-            .numbering
-            .place(boundary)
-            .unwrap()
-            .expect("the model writes within a group only once one is open");
+        let placement = self.numbering.place(boundary).unwrap();
+        if model.action == Action::WriteGroup {
+            self.numbering.end_group();
+        }
+        let Some(placement) = placement else {
+            assert_eq!(model.action, Action::WriteWithin);
+            return;
+        };
         if !self.forward {
             self.writer.abandon_group();
             return;
@@ -247,6 +260,11 @@ impl Driver {
                 .map(|largest| (largest.group_id, largest.object_id)),
             model.largest,
             "the numbering's largest object"
+        );
+        assert_eq!(
+            self.numbering.is_closed(),
+            model.closed,
+            "the numbering's open group"
         );
         assert_eq!(self.forward, model.forward, "the Forward State");
         assert_eq!(self.writer.groups(), model.groups, "the writer's groups");
@@ -313,6 +331,7 @@ fn model_state(state: &Value) -> ModelState {
         "writeWithin" => Action::WriteWithin,
         "writeAt" => Action::WriteAt(uint(nondet(state, "g").unwrap())),
         "writeGroup" => Action::WriteGroup,
+        "endGroup" => Action::EndGroup,
         "toggleForward" => Action::ToggleForward,
         other => panic!("unknown action {other}"),
     };
@@ -331,6 +350,7 @@ fn model_state(state: &Value) -> ModelState {
             }
             other => panic!("unknown Numbered {other}"),
         },
+        closed: boolean(var(state, "closed")),
         forward: boolean(var(state, "forward")),
         groups: uint(&writer["next"]) - uint(&writer["first"]),
         group: slot(&writer["group"]),
