@@ -102,30 +102,36 @@ test('a group a FETCH found evicted stays forgotten while the timeline still lis
 
   // Act
   seek.replaceMediaTimeline(timelineObject(100, 121), 'video')
-  const first = seek.groups.resolveSeekTarget(0)
+  const beforeOldest = seek.groups.resolveSeekTarget(0)
   const next = seek.groups.resolveSeekTarget((FIRST_ENCODED_AT_MS + 2 * GROUP_MS) * MICROS_PER_MILLI)
   const evicted = seek.groups.resolveSeekTarget((FIRST_ENCODED_AT_MS + GROUP_MS) * MICROS_PER_MILLI)
 
-  // Assert: forgotten groups stay out of the closed timeline, a position
-  // inside the aged-out part is outside the window, and a position before the
-  // timeline's first group starts from its oldest group
-  expect(first?.groupId).toBe(102n)
+  // Assert: forgotten groups stay out of the closed timeline, and a live seek
+  // before its oldest retained group is unavailable
+  expect(beforeOldest).toBeUndefined()
   expect(next?.groupId).toBe(102n)
   expect(evicted).toBeUndefined()
 })
 
 test('a timeline object replaces the groups the previous one listed', () => {
-  // Arrange
+  // Arrange: groups 100 to 102 are listed at the base time
+  const baseMs = FIRST_ENCODED_AT_MS + 10_000
+  const oldEntries = [0, 1, 2].map((index): [number, number] => [100 + index, baseMs + index * GROUP_MS])
   const seek = followingVideoTimeline()
-  seek.replaceMediaTimeline(timelineObject(100, 120), 'video')
+  seek.replaceMediaTimeline(timelineAt(oldEntries), 'video')
 
-  // Act: the publisher no longer keeps groups 100 to 109
-  seek.replaceMediaTimeline(timelineObject(110, 130), 'video')
+  // Act: the publisher replaces them with groups 110 to 112 starting 10 s later
+  const newStartMs = baseMs + 10_000
+  const newEntries = [0, 1, 2].map((index): [number, number] => [110 + index, newStartMs + index * GROUP_MS])
+  seek.replaceMediaTimeline(timelineAt(newEntries), 'video')
 
-  // Assert
+  // Assert: the old groups and their capture times are unreachable
   expect(seek.groups.oldest?.groupId).toBe(110n)
-  expect(seek.groups.resolveSeekTarget(FIRST_ENCODED_AT_MS * MICROS_PER_MILLI)?.groupId).toBe(110n)
-  expect(seek.groups.latest?.groupId).toBe(130n)
+  expect(seek.groups.latest?.groupId).toBe(112n)
+  expect(seek.groups.startOf(100n)).toBeUndefined()
+  expect(seek.groups.startOf(102n)).toBeUndefined()
+  expect(seek.groups.resolveSeekTarget(baseMs * MICROS_PER_MILLI)).toBeUndefined()
+  expect(seek.groups.resolveSeekTarget(newStartMs * MICROS_PER_MILLI)?.groupId).toBe(110n)
 })
 
 test('the audio of the source the timeline follows shares the video ids even when its groups start later', () => {
@@ -239,8 +245,7 @@ test('the live edge advances through a silent publisher while the window keeps i
   expect(behind).toBeCloseTo(18, 6)
 })
 
-test('a live timeline drops listed groups past the relay cache lifetime and seeks before its window are unavailable', () => {
-  // Arrange: 70 s of silence between two audio bursts, the last media timeline still listing the first burst
+function audioTimelineAfterGap(): { seek: SeekTimeline; oldStartMs: number; newStartMs: number } {
   const oldStartMs = FIRST_ENCODED_AT_MS + 10_000
   const oldEntries = [0, 1, 2, 3, 4].map((index): [number, number] => [100 + index, oldStartMs + index * 1_000])
   const newStartMs = oldStartMs + 70_000
@@ -252,6 +257,12 @@ test('a live timeline drops listed groups past the relay cache lifetime and seek
   seek.groups.record(105n, locate(newStartMs))
   environment.advanceTo(newStartMs + 1_000 + ARRIVAL_LAG_MS)
   seek.groups.record(106n, locate(newStartMs + 1_000))
+  return { seek, oldStartMs, newStartMs }
+}
+
+test('a live timeline drops listed groups past the relay cache lifetime and seeks before its window are unavailable', () => {
+  // Arrange: 70 s of silence between two audio bursts, the last media timeline still listing the first burst
+  const { seek, oldStartMs, newStartMs } = audioTimelineAfterGap()
 
   // Act
   const oldest = seek.groups.oldest
@@ -270,7 +281,7 @@ test('a live timeline drops listed groups past the relay cache lifetime and seek
   expect(axis.replayableSeconds).toBeCloseTo(1, 6)
   expect(axis.seekable).toBe(true)
   expect(oldTarget).toBeUndefined()
-  expect(beforeTimeline?.groupId).toBe(105n)
+  expect(beforeTimeline).toBeUndefined()
   expect(retainedTarget?.groupId).toBe(105n)
   expect(emptyAxis.liveEdgeSeconds).toBeCloseTo((newStartMs + RETENTION_MS + 10_000 - ARRIVAL_LAG_MS) / 1_000, 6)
   expect(emptyAxis.replayableSeconds).toBe(0)
@@ -280,17 +291,7 @@ test('a live timeline drops listed groups past the relay cache lifetime and seek
 
 test('a live skip before the replayable window restarts from its oldest group while a seek there is unavailable', () => {
   // Arrange: an old burst aged out of the window and a newer burst is retained
-  const oldStartMs = FIRST_ENCODED_AT_MS + 10_000
-  const oldEntries = [0, 1, 2, 3, 4].map((index): [number, number] => [100 + index, oldStartMs + index * 1_000])
-  const newStartMs = oldStartMs + 70_000
-  const seek = audioOnlyTimeline()
-  seek.replaceMediaTimeline(timelineAt(oldEntries), 'audio')
-  environment.advanceTo(oldStartMs + 4_000 + ARRIVAL_LAG_MS)
-  seek.groups.record(104n, locate(oldStartMs + 4_000))
-  environment.advanceTo(newStartMs + ARRIVAL_LAG_MS)
-  seek.groups.record(105n, locate(newStartMs))
-  environment.advanceTo(newStartMs + 1_000 + ARRIVAL_LAG_MS)
-  seek.groups.record(106n, locate(newStartMs + 1_000))
+  const { seek, newStartMs } = audioTimelineAfterGap()
   const oldest = seek.groups.oldest
   const beforeWindow = (newStartMs - 1_000) * MICROS_PER_MILLI
 
@@ -306,6 +307,51 @@ test('a live skip before the replayable window restarts from its oldest group wh
   expect(skipped?.groupId).toBe(105n)
 })
 
+test('clampToReplayableStart leaves a position alone for a broadcast that is not live', () => {
+  // Arrange: a VOD timeline whose first group starts after the requested position
+  const seek = followingVideoTimeline()
+  seek.applyCatalogTracks(vodTracks(20_000))
+  seek.replaceMediaTimeline(timelineObject(100, 109), 'video')
+  const beforeStart = FIRST_ENCODED_AT_MS * MICROS_PER_MILLI - 1
+
+  // Act
+  const clamped = seek.clampToReplayableStart(beforeStart)
+
+  // Assert: VOD clamps inside resolveSeekTarget instead
+  expect(clamped).toBe(beforeStart)
+  expect(seek.groups.resolveSeekTarget(clamped)?.groupId).toBe(100n)
+})
+
+test('clampToReplayableStart leaves a position alone on an empty timeline', () => {
+  // Arrange: a live timeline with no group retained
+  const seek = audioOnlyTimeline()
+  const position = 123_456_789
+
+  // Act
+  const clamped = seek.clampToReplayableStart(position)
+
+  // Assert
+  expect(clamped).toBe(position)
+})
+
+test('a cached joining frame does not move the live edge backwards or resurrect listed groups', () => {
+  // Arrange: a 70 s silent gap has aged out the first burst
+  const { seek, oldStartMs, newStartMs } = audioTimelineAfterGap()
+  const liveEdgeBefore = seek.groups.liveEdgeMicros
+
+  // Act: a joining FETCH replays a frame captured 65 s before the live edge
+  const cachedAtMs = newStartMs - 65_000
+  seek.groups.record(200n, locate(cachedAtMs), true)
+  const liveEdgeAfter = seek.groups.liveEdgeMicros
+  const oldest = seek.groups.oldest
+
+  // Assert: the cached frame is recorded as a mark but neither lag nor an old listed group comes back
+  expect(liveEdgeBefore).toBeDefined()
+  expect(liveEdgeAfter).toBe(liveEdgeBefore)
+  expect(oldest?.groupId).toBe(105n)
+  expect(seek.axis().liveEdgeSeconds).toBeCloseTo((newStartMs + 1_000) / 1_000, 6)
+})
+
 function seededRandom(seed: number): () => number {
   let state = seed >>> 0
   return () => {
@@ -316,8 +362,8 @@ function seededRandom(seed: number): () => number {
   }
 }
 
-test('a live timeline keeps its window and seek targets within the retention horizon as time advances', () => {
-  // Arrange: one-second audio groups listed first, then live groups arriving with a fixed capture lag
+test('a live timeline keeps one retention horizon and a monotonic live edge as lag varies', () => {
+  // Arrange: listed one-second audio groups, then live arrivals with varying lag
   const baseMs = FIRST_ENCODED_AT_MS + 100_000
   const listed = [0, 1, 2, 3, 4].map((index): [number, number] => [100 + index, baseMs + index * 1_000])
   const seek = audioOnlyTimeline()
@@ -326,38 +372,31 @@ test('a live timeline keeps its window and seek targets within the retention hor
   seek.groups.record(105n, locate(baseMs + 5_000))
   const random = seededRandom(0x5eed)
   const violations: string[] = []
-  let nextGroupId = 106n
+  const forgotten = new Set<bigint>()
+  const knownIds: bigint[] = [105n]
+  let nextRecordId = 106n
+  let nextListedId = 1_000_000n
+  let nextBoundaryId = 2_000_000n
   let previousLiveEdge = Number.NEGATIVE_INFINITY
-  let previousOldest = Number.NEGATIVE_INFINITY
+  let boundaryProbes = 0
 
-  // Act / Assert: random clock advances and live group arrivals never break the window or target invariants
-  for (let step = 0; step < 200; step += 1) {
-    environment.advanceTo(environment.nowMs + Math.floor(random() * 3_000) + 1)
-    if (random() < 0.15) {
-      seek.groups.record(nextGroupId, locate(environment.nowMs - ARRIVAL_LAG_MS))
-      nextGroupId += 1n
-    }
+  const check = (step: number): void => {
     const liveEdgeMicros = seek.groups.liveEdgeMicros
     if (liveEdgeMicros === undefined) {
       violations.push(`step ${step}: no live edge`)
-      continue
-    }
-    if (Math.abs(liveEdgeMicros - (environment.nowMs - ARRIVAL_LAG_MS) * MICROS_PER_MILLI) > 0.001) {
-      violations.push(`step ${step}: live edge does not follow the wall clock`)
+      return
     }
     if (liveEdgeMicros < previousLiveEdge) {
       violations.push(`step ${step}: live edge moved backwards`)
     }
     previousLiveEdge = liveEdgeMicros
     const oldest = seek.groups.oldest
-    if (oldest) {
-      if (oldest.captureMicros < previousOldest) {
-        violations.push(`step ${step}: oldest group moved backwards`)
-      }
-      previousOldest = oldest.captureMicros
-      if (oldest.captureMicros < liveEdgeMicros - RETENTION_MS * MICROS_PER_MILLI) {
-        violations.push(`step ${step}: oldest group is past retention`)
-      }
+    const latest = seek.groups.latest
+    if (oldest && latest && latest.captureMicros < oldest.captureMicros) {
+      violations.push(`step ${step}: latest group is before oldest`)
+    }
+    if (oldest && oldest.captureMicros < liveEdgeMicros - RETENTION_MS * MICROS_PER_MILLI) {
+      violations.push(`step ${step}: oldest group is past retention`)
     }
     const axis = seek.axis()
     const startMicros = oldest?.captureMicros ?? liveEdgeMicros
@@ -371,6 +410,15 @@ test('a live timeline keeps its window and seek targets within the retention hor
     if (Math.abs(axis.replayableSeconds * 1_000_000 - replayableMicros) > 0.001) {
       violations.push(`step ${step}: axis replayable length disagrees`)
     }
+    if (axis.seekable !== (seek.groups.newestClosed !== undefined && replayableMicros > 0)) {
+      violations.push(`step ${step}: axis seekable disagrees`)
+    }
+    if (oldest) {
+      const beforeOldest = seek.groups.resolveSeekTarget(oldest.captureMicros - 1)
+      if (beforeOldest !== undefined) {
+        violations.push(`step ${step}: a live seek before the oldest group resolved to ${beforeOldest.groupId}`)
+      }
+    }
     const probe = startMicros + Math.floor(random() * (replayableMicros + 1))
     const target = seek.groups.resolveSeekTarget(probe)
     if (target) {
@@ -380,24 +428,80 @@ test('a live timeline keeps its window and seek targets within the retention hor
       if (target.captureMicros < liveEdgeMicros - RETENTION_MS * MICROS_PER_MILLI) {
         violations.push(`step ${step}: target is past retention`)
       }
-    } else if (seek.groups.newestClosed !== undefined) {
-      violations.push(`step ${step}: no target inside the replayable window`)
-    }
-    if (oldest) {
-      const beforeWindow = oldest.captureMicros - 1
-      const beforeTarget = seek.groups.resolveSeekTarget(beforeWindow)
-      if (beforeWindow >= baseMs * MICROS_PER_MILLI) {
-        if (beforeTarget !== undefined) {
-          violations.push(`step ${step}: a live seek inside the aged-out window resolved to a group`)
-        }
-      } else if (seek.groups.newestClosed !== undefined && beforeTarget?.groupId !== oldest.groupId) {
-        violations.push(
-          `step ${step}: a live seek before the timeline's first group did not start from the oldest group`
-        )
+      if (forgotten.has(target.groupId)) {
+        violations.push(`step ${step}: forgotten group ${target.groupId} resolved`)
       }
+    } else if (seek.groups.newestClosed !== undefined && probe >= startMicros) {
+      violations.push(`step ${step}: no target inside the replayable window`)
     }
   }
 
+  // Act: random clock advances, arrivals with varying lag, timeline updates, forgetting and boundary probes
+  for (let step = 0; step < 200; step += 1) {
+    environment.advanceTo(environment.nowMs + Math.floor(random() * 3_000) + 1)
+    const operation = random()
+    if (operation < 0.25) {
+      const lagMs = Math.floor(random() * 2_000) + 10
+      const lateMs = random() < 0.25 ? Math.floor(random() * 5_000) : 0
+      const cached = random() < 0.2
+      seek.groups.record(nextRecordId, locate(Math.round(environment.nowMs - lagMs - lateMs)), cached)
+      knownIds.push(nextRecordId)
+      nextRecordId += 1n
+    } else if (operation < 0.4) {
+      seek.groups.recordLiveGroup(nextRecordId)
+      knownIds.push(nextRecordId)
+      nextRecordId += 1n
+    } else if (operation < 0.65) {
+      const lagMs = Math.floor(random() * 1_000) + 10
+      const count = 1 + Math.floor(random() * 5)
+      const startMs = Math.round(environment.nowMs - lagMs - Math.floor(random() * 4_000))
+      const entries: [number, number][] = []
+      for (let index = 0; index < count; index += 1) {
+        entries.push([Number(nextListedId), startMs + index * 1_000])
+        knownIds.push(nextListedId)
+        nextListedId += 1n
+      }
+      seek.replaceMediaTimeline(timelineAt(entries), 'audio')
+    } else if (operation < 0.8 && knownIds.length > 0) {
+      const forgottenId = knownIds[Math.floor(random() * knownIds.length)]!
+      seek.groups.forget(forgottenId)
+      forgotten.add(forgottenId)
+    }
+    if (step > 0 && step % 25 === 0) {
+      const liveEdgeMicros = seek.groups.liveEdgeMicros
+      if (liveEdgeMicros !== undefined && liveEdgeMicros % MICROS_PER_MILLI === 0) {
+        const edgeMs = liveEdgeMicros / MICROS_PER_MILLI
+        const listedBoundary = [
+          [nextBoundaryId, edgeMs - RETENTION_MS + 1],
+          [nextBoundaryId + 1n, edgeMs - RETENTION_MS],
+          [nextBoundaryId + 2n, edgeMs - RETENTION_MS - 1]
+        ] as [bigint, number][]
+        nextBoundaryId += 3n
+        seek.replaceMediaTimeline(timelineAt(listedBoundary.map(([id, ms]) => [Number(id), ms])), 'audio')
+        const markBoundary = listedBoundary.map(([id, ms]) => [id + 10n, ms] as [bigint, number])
+        for (const [id, ms] of markBoundary) {
+          seek.groups.record(id, locate(ms), true)
+        }
+        for (const [id, ms] of [...listedBoundary, ...markBoundary]) {
+          const present = seek.groups.startOf(id) !== undefined
+          const retained = ms >= edgeMs - RETENTION_MS
+          if (present !== retained) {
+            const ageMs = edgeMs - ms
+            violations.push(`step ${step}: group at age ${ageMs} ms is ${present ? 'retained' : 'missing'}`)
+          }
+        }
+        const [expiredId, expiredMs] = listedBoundary[2]!
+        seek.replaceMediaTimeline(timelineAt([[Number(expiredId), expiredMs]]), 'audio')
+        if (seek.groups.startOf(expiredId) !== undefined) {
+          violations.push(`step ${step}: an expired listed group returned`)
+        }
+        boundaryProbes += 1
+      }
+    }
+    check(step)
+  }
+
   // Assert
+  expect(boundaryProbes).toBeGreaterThan(0)
   expect(violations).toEqual([])
 })

@@ -1,6 +1,6 @@
 import { AudioGroups } from './audioGroups'
 import { MediaTimeline } from './mediaTimeline'
-import { GroupTimeline } from './rewind'
+import { type GroupTimelineState, GroupTimeline } from './rewind'
 import { RELAY_CACHE_TTL_MICROS } from './streamConventions'
 import type { MediaCatalogTrack } from '../catalog'
 
@@ -9,12 +9,15 @@ const MICROS_PER_MILLI = 1_000
 
 export type SeekAxis = {
   /// The right end: the live edge, or the end of a broadcast that is not live.
+  /// While live, the live edge advances with the wall clock through silence.
   liveEdgeSeconds: number
   replayableStartSeconds: number
   /// The left end of a broadcast that is not live: its first group. `undefined`
   /// while live, since a live media timeline does not say when the broadcast
   /// started.
   broadcastStartSeconds: number | undefined
+  /// Length of the replayable window. While live, groups age out behind the
+  /// live edge as it advances through silence, so this can shrink to 0.
   replayableSeconds: number
   seekable: boolean
 }
@@ -83,17 +86,24 @@ export class SeekTimeline {
   /// Clamps a live position to the oldest retained group: a relative skip
   /// back from the start of the window restarts that group instead of asking
   /// `resolveSeekTarget` for a position in the aged-out part. A broadcast
-  /// that is not live clamps in `resolveSeekTarget` instead.
+  /// that is not live, or a live timeline with no group, is left alone.
   clampToReplayableStart(captureMicros: number): number {
     const oldest = this.groups.oldest
     return this.live && oldest ? Math.max(captureMicros, oldest.captureMicros) : captureMicros
   }
 
+  /// The capture time at or past which a live seek goes live: the start of the
+  /// newest group, which may still be open, or the live edge with no group.
+  liveSeekBoundaryMicros(): number | undefined {
+    return this.live ? this.groups.liveSeekBoundaryMicros : undefined
+  }
+
   axis(): SeekAxis {
+    const snapshot = this.groups.snapshot()
     if (!this.live) {
-      return this.vodAxis()
+      return this.vodAxis(snapshot)
     }
-    const liveEdgeMicros = this.groups.liveEdgeMicros
+    const liveEdgeMicros = snapshot.liveEdgeMicros
     if (liveEdgeMicros === undefined) {
       return {
         liveEdgeSeconds: 0,
@@ -103,20 +113,20 @@ export class SeekTimeline {
         seekable: false
       }
     }
-    const replayableStartMicros = this.groups.oldest?.captureMicros ?? liveEdgeMicros
+    const replayableStartMicros = snapshot.oldest?.captureMicros ?? liveEdgeMicros
     const replayableMicros = Math.max(0, liveEdgeMicros - replayableStartMicros)
     return {
       liveEdgeSeconds: liveEdgeMicros / MICROS_PER_SECOND,
       replayableStartSeconds: replayableStartMicros / MICROS_PER_SECOND,
       broadcastStartSeconds: undefined,
       replayableSeconds: replayableMicros / MICROS_PER_SECOND,
-      seekable: this.groups.newestClosed !== undefined && replayableMicros > 0
+      seekable: snapshot.newestClosed !== undefined && replayableMicros > 0
     }
   }
 
-  private vodAxis(): SeekAxis {
+  private vodAxis(snapshot: GroupTimelineState): SeekAxis {
     const startMicros = this.media.groupMarks()[0]?.captureMicros
-    const { oldest, latest } = this.groups
+    const { oldest, latest } = snapshot
     if (startMicros === undefined || !oldest || !latest) {
       return {
         liveEdgeSeconds: 0,

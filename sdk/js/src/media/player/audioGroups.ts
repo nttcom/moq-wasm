@@ -11,9 +11,9 @@ export class AudioGroups {
   private readonly arrivalLag = new ArrivalLag()
   newestGroupId: bigint | undefined
 
-  record(groupId: bigint, locHeader: LocHeader | undefined): void {
+  record(groupId: bigint, locHeader: LocHeader | undefined, cached = false): void {
     this.noteNewest(groupId)
-    const captureMicros = this.arrivalLag.observe(locHeader)
+    const captureMicros = this.arrivalLag.observe(locHeader, cached)
     if (captureMicros === undefined) {
       return
     }
