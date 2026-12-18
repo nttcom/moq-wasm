@@ -1,17 +1,24 @@
 import asyncio
+from dataclasses import dataclass
 
 from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
+    EndFrame,
+    Frame,
     InterimTranscriptionFrame,
     InterruptionFrame,
     LLMFullResponseEndFrame,
     OutputTransportMessageUrgentFrame,
+    SystemFrame,
     TranscriptionFrame,
     TTSTextFrame,
 )
+from pipecat.pipeline.pipeline import Pipeline
+from pipecat.pipeline.worker import PipelineWorker
 from pipecat.processors.aggregators.llm_response_universal import UserTurnStoppedMessage
-from pipecat.processors.frame_processor import FrameDirection
+from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.tests.utils import SleepFrame, run_test
+from pipecat.workers.runner import WorkerRunner
 
 import moq_ai_voice_agent.transcript as transcript_module
 from moq_ai_voice_agent.transcript import ASSISTANT, USER, AnswerTranscript, UserTranscript, transcript_record
@@ -65,9 +72,57 @@ class BlockingUserAggregator(FakeUserAggregator):
         self.release = asyncio.Event()
 
     async def push_frame(self, frame) -> None:
-        self.entered.set()
-        await self.release.wait()
+        record = frame.message.record
+        if record["data"]["role"] == USER and "interim" not in record["data"] and record["data"]["text"]:
+            self.entered.set()
+            await self.release.wait()
         await super().push_frame(frame)
+
+
+@dataclass
+class HoldFrame(SystemFrame):
+    """A system frame that holds a real processor's input queue until the test releases it."""
+
+
+class HeldFrameAggregator(FrameProcessor):
+    """A real processor whose input queue is held on a HoldFrame, while records can still be pushed
+    downstream."""
+
+    def __init__(self):
+        super().__init__()
+        self.entered = asyncio.Event()
+        self.release = asyncio.Event()
+        self.interim_forwarded = asyncio.Event()
+        self._register_event_handler("on_user_turn_stopped")
+
+    async def queue_frame(self, frame, direction=FrameDirection.DOWNSTREAM, callback=None):
+        if isinstance(frame, InterimTranscriptionFrame):
+            self.interim_forwarded.set()
+        await super().queue_frame(frame, direction, callback)
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection):
+        await super().process_frame(frame, direction)
+        if isinstance(frame, HoldFrame):
+            self.entered.set()
+            await self.release.wait()
+        await self.push_frame(frame, direction)
+
+
+class RecordSink(FrameProcessor):
+    """Collects the records forwarded downstream and signals when both have arrived."""
+
+    def __init__(self, timeline: RecordingTimeline, two_records: asyncio.Event):
+        super().__init__(enable_direct_mode=True)
+        self._timeline = timeline
+        self._two_records = two_records
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection):
+        await super().process_frame(frame, direction)
+        if isinstance(frame, OutputTransportMessageUrgentFrame):
+            self._timeline.add(frame)
+            if len(self._timeline.records) >= 2:
+                self._two_records.set()
+        await self.push_frame(frame, direction)
 
 
 def interim(text: str) -> InterimTranscriptionFrame:
@@ -247,6 +302,48 @@ async def test_a_fragment_arriving_while_the_final_is_pushed_gets_its_own_turn(m
     second = next(record for record in records if record["data"]["text"] == "二つ目")
     assert final["data"]["turn"] == first_turn
     assert second["data"]["turn"] != first_turn
+
+
+async def test_user_fragments_and_final_keep_their_order_through_the_aggregator(monkeypatch):
+    # Arrange
+    times = upcoming_times()
+    monkeypatch.setattr(transcript_module, "_now_ms", lambda: next(times))
+    timeline = RecordingTimeline()
+    aggregator = HeldFrameAggregator()
+    two_records = asyncio.Event()
+    sink = RecordSink(timeline, two_records)
+    user = UserTranscript(aggregator)
+    worker = PipelineWorker(Pipeline([user.tap, aggregator, sink]), cancel_on_idle_timeout=False, enable_rtvi=False)
+    started = asyncio.Event()
+
+    @worker.event_handler("on_pipeline_started")
+    async def _on_pipeline_started(_worker, _frame):
+        started.set()
+
+    runner = WorkerRunner()
+    await runner.add_workers(worker)
+
+    async def drive():
+        await asyncio.wait_for(started.wait(), timeout=1.0)
+        await worker.queue_frame(HoldFrame())
+        await asyncio.wait_for(aggregator.entered.wait(), timeout=1.0)
+        await worker.queue_frame(interim("こんに"))
+        await asyncio.wait_for(aggregator.interim_forwarded.wait(), timeout=1.0)
+        await user._on_user_turn_stopped(
+            aggregator, None, UserTurnStoppedMessage(content="こんにちは", timestamp="")
+        )
+        aggregator.release.set()
+        await asyncio.wait_for(two_records.wait(), timeout=1.0)
+        await worker.queue_frame(EndFrame())
+
+    # Act
+    await asyncio.gather(runner.run(), drive())
+
+    # Assert: the final cannot overtake the fragment still queued at the held aggregator
+    assert [(record["data"]["text"], record["data"].get("interim")) for record in timeline.records] == [
+        ("こんに", True),
+        ("こんにちは", None),
+    ]
 
 
 async def test_consecutive_turns_get_distinct_ids_even_when_the_clock_stands_still(monkeypatch):

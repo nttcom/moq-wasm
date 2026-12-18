@@ -64,11 +64,26 @@ class _Tap(FrameProcessor):
         self._on_frame = on_frame
         self._toward_output = toward_output
 
+    async def _send(self, frame: Frame) -> None:
+        await self.push_frame(frame, self._toward_output)
+
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
         if direction == FrameDirection.DOWNSTREAM:
-            await self._on_frame(frame, lambda sent: self.push_frame(sent, self._toward_output))
+            await self._on_frame(frame, self._send)
         await self.push_frame(frame, direction)
+
+
+class _AggregatorTap(_Tap):
+    """Sends the user's records through the aggregator's downstream push, the same path its turn
+    final and retraction take, so all of them queue on the same processor in order."""
+
+    def __init__(self, on_frame: Callable[[Frame, Send], Awaitable[None]], aggregator: LLMUserAggregator):
+        super().__init__(on_frame, FrameDirection.DOWNSTREAM)
+        self._aggregator = aggregator
+
+    async def _send(self, frame: Frame) -> None:
+        await self._aggregator.push_frame(frame)
 
 
 class UserTranscript:
@@ -85,7 +100,7 @@ class UserTranscript:
         self._finalized: list[TextPartForConcatenation] = []
         self._interim: TextPartForConcatenation | None = None
         self._last_text: str | None = None
-        self.tap = _Tap(self._on_frame, FrameDirection.DOWNSTREAM)
+        self.tap = _AggregatorTap(self._on_frame, aggregator)
         aggregator.event_handler("on_user_turn_stopped")(self._on_user_turn_stopped)
 
     async def _on_frame(self, frame: Frame, send: Send) -> None:
