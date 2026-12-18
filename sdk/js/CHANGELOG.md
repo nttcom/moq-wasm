@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.11.1
+
+- `PlaybackGroup.addEvents(events)` and `PlaybackGroupState.range`: add the `RecordedEvent`s you read with `readRecordedEvents` to the group, and `range` spans the players' ranges and those events. Seeking and the end of playback follow it, so a replay reaches events before the first or after the last media, and a group of events alone plays and ends. Recordings now also replay a participant who published event timelines but no media (one who only chats): their namespace is announced with a catalog of the timelines alone, so `readRecordedEvents` reads them; give that namespace no `LivePlayer` and pass its events to `addEvents`.
+
+- `openRecording` now rejects with `RecorderError` status 404 instead of 403 for a recording outside the token's scope, the same as an unknown recording.
+
+- Fixed `LivePlayer` live edge jitter: the live edge is monotonic, ignores cached joining FETCH frames and late or out-of-order objects when estimating capture-to-arrival lag, and observed marks and media-timeline listed groups now expire at one 60 s capture-time horizon behind the live edge.
+
+- Fixed `LivePlayer` review and seek around the replayable window: a live seek before the oldest retained group now reports rewind unavailable instead of jumping to an older group; a live seek at or past the live edge, or at or past the newest group start, returns to live (including after more than 60 s of publisher silence).
+
+- Fixed live skip during audio-only silence: before any frame has been shown, skips measure from the live edge (wall-clock capture time) rather than the newest group; skips clamp at the oldest retained group; and a standalone player's `seek`/`skip` that lands at live keeps it paused (`goLive()` and `PlaybackGroup` still resume playback). `PlayerControls` clamps a seekbar drag that ends before an advanced replayable start to the replayable start and keeps an aged-out review anchor on the seekbar.
+
+- Receiving is sturdier: a subgroup stream whose object carries malformed Immutable Properties while its payload is still arriving no longer panics and keeps reporting the malformed track error, and a cancelled stream read resumes the same object (#2648, #2668).
+
 ## 0.11.0
 
 - Breaking: `Mp4Index`, `Mp4SampleTable`, `Mp4VideoTrack` and `Mp4AudioTrack` are no longer exported from `moq-wasm/media`, and `MoqSession.mp4Broadcast` is internal. Open the file with `openMp4(file)` and call `mp4File.mp4Broadcast(session, namespace)` instead. `openMp4(file)` reads a progressive MP4 `Blob` through slices and returns an `Mp4File`: its track info, timing, per-sample payloads (video as Annex B), and `mp4Broadcast(session, namespace)` to publish it; `free()` releases the wasm index. MP4 files whose `moov` box uses a 64-bit or to-end-of-file size now open.
