@@ -1,9 +1,10 @@
 import base64
 import binascii
+import json
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from moq_wasm._native import parse_catalog
+from moq_wasm._native import catalog_init_data, parse_catalog, select_catalog_track
 
 CATALOG_TRACK_NAME = "catalog"
 
@@ -68,15 +69,13 @@ class Catalog:
         entries = self.fields.get("initDataList")
         if init_ref is None or not isinstance(entries, list):
             return None
-        for entry in entries:
-            if isinstance(entry, dict) and entry.get("id") == init_ref:
-                if entry.get("type") != "inline":
-                    return None
-                try:
-                    return base64.b64decode(entry.get("data", ""), validate=True)
-                except (binascii.Error, TypeError) as error:
-                    raise ValueError(f"initialization data {init_ref!r} is not Base64: {error}") from None
-        return None
+        data = catalog_init_data(json.dumps(entries), init_ref)
+        if data is None:
+            return None
+        try:
+            return base64.b64decode(data, validate=True)
+        except (binascii.Error, TypeError) as error:
+            raise ValueError(f"initialization data {init_ref!r} is not Base64: {error}") from None
 
     def select(
         self,
@@ -90,25 +89,11 @@ class Catalog:
         names. `codec` matches the codec string or its first element: `"avc1"` matches
         `"avc1.42e01f"`. A track without a bitrate, which draft-ietf-moq-msf-02 requires only of
         audio and video, counts as the highest."""
-        matching = [
-            track
-            for track in self.tracks
-            if (role is None or track.role == role)
-            and (packaging is None or track.packaging == packaging)
-            and (codec is None or _codec_matches(track.codec, codec))
-        ]
-        if not matching:
-            return None
-        if prefer == "lowest_bitrate":
-            return min(matching, key=_bitrate_or_highest)
-        if prefer == "highest_bitrate":
-            return max(matching, key=_bitrate_or_highest)
-        return matching[0]
-
-
-def _codec_matches(track_codec: str | None, codec: str) -> bool:
-    return track_codec is not None and (track_codec == codec or track_codec.split(".")[0] == codec)
-
-
-def _bitrate_or_highest(track: CatalogTrack) -> float:
-    return float("inf") if track.bitrate is None else track.bitrate
+        index = select_catalog_track(
+            [(track.role, track.packaging, track.codec, track.bitrate) for track in self.tracks],
+            role=role,
+            packaging=packaging,
+            codec=codec,
+            prefer=prefer,
+        )
+        return None if index is None else self.tracks[index]
