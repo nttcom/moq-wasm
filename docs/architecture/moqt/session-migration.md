@@ -21,7 +21,8 @@ sequenceDiagram
     participant New as New Connection
     Old-->>S: GOAWAY (target URI)
     S->>New: Dial new connection (backoff 0.5 s doubling to 10 s while Old lasts)
-    S->>New: Re-send carried SUBSCRIBEs / PUBLISHes / namespaces
+    S->>New: Re-send carried namespaces and PUBLISHes, then carried SUBSCRIBEs
+    Note over S,New: While waiting for carried SUBSCRIBE answers, answer new track requests; namespace events wait for the move
     Note over Old,New: GroupCutover hands old groups from Old, new groups from New
     Note over Old,New: Publishers fan out to New (next group) and Old (until UNSUBSCRIBE)
     S->>Old: Close with NO_ERROR once OpenSubgroups == 0, no owed group & quiet (5 s / 10 s cap)
@@ -70,7 +71,9 @@ Each connection numbers its own requests. The application keeps a logical ID acr
 `PUBLISH_NAMESPACE` and `PUBLISH` re-send on the new connection. `StreamDataSenderFactory` and `DatagramSender` fan out streams/datagrams to every connection whose peer still takes the track—the new one from the next group, and the previous one until `UNSUBSCRIBE` (draft-22 §7.6.1). Covers both `PUBLISH`- and `SUBSCRIBE`-initiated tracks, transparently below `OriginalPublisher`. A track ending with `publish_done` keeps its connections from closing until its `PUBLISH_DONE` is written there. A `PUBLISH` the peer unsubscribed from on every connection it was on is not carried; `OriginalPublisher::publish` sends it again once the session is on a later connection (`UnsubscribeHandler` carries the generation of the connection that was current at the `UNSUBSCRIBE`). A `PUBLISH` the new connection did not accept ends with the previous connection and is not sent again on the new one.
 
 ### Events
-- `receive_event` delivers events from all connections translated to logical IDs. Requests on the connection being migrated that the application answers are forwarded while the migration is still re-issuing its carried requests; other events from it wait until the move commits.
+- `receive_event` delivers events from all connections translated to logical IDs. Requests on the connection being migrated that the application answers (`SUBSCRIBE`, `PUBLISH`, `FETCH`, `TRACK_STATUS`) are forwarded only while the migration waits for the carried SUBSCRIBEs' answers, after the namespace and carried `PUBLISH` phases. Namespace events (announcements, withdrawals, notifications and namespace subscriptions), follow-ups and life-cycle events wait until the move commits, preserving their arrival order. Deferred events still count against the connection's unread event budget.
+- A request received on the connection being migrated resolves its send targets (`Publisher::create_stream`, `create_fetch_stream`) to that connection while the move is pending and to it as current after the move; outbound requests stay on the current connection until the move commits.
+- A failed or cancelled attempt closes its connection, clears the pending connection, and reports requests the application accepted on it as ended once (`Unsubscribe`); its carried `PUBLISH`es are cleaned from the publish subscriptions. While a migration re-sends carried `PUBLISH`es, their tracks are reserved on the new connection so a crossing `SUBSCRIBE` is refused as a duplicate rather than racing the `PUBLISH`.
 - `GOAWAY` is consumed when `follow_go_away` is enabled.
 - `Disconnected` fires once when the current connection closes without replacement; previous connection `Disconnected` and `ProtocolViolation` events are dropped.
 - Re-announced `PUBLISH_NAMESPACE` from the new relay is delivered as-is so the app can re-acknowledge it.
@@ -78,7 +81,7 @@ Each connection numbers its own requests. The application keeps a logical ID acr
 
 ### Dialing the GOAWAY target
 - **Target**: The New Session URI, or the current URL when it is empty (draft-14 §9.4, draft-18 §10.4: the client MUST use the URI). It also becomes the URL later reconnects dial.
-- **Retries**: A failed attempt (refused dial, rejected namespace, timeout) is retried with the reconnect backoff for as long as the current connection lasts; the session keeps running on it meanwhile. A `SETUP` token rejection allows only one retry, after which the session stays on the current connection.
+- **Retries**: A failed attempt (refused dial, rejected namespace, timeout, cancellation) closes the attempt's connection and is retried with the reconnect backoff for as long as the current connection lasts; the session keeps running on it meanwhile. A `SETUP` token rejection allows only one retry, after which the session stays on the current connection.
 - **Current connection closes**: A reconnect trigger below keeps the attempts going for at most 60 s from the close. Any other close lets only the attempt in flight finish.
 
 ### Reconnecting after a lost connection

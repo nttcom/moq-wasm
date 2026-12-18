@@ -114,6 +114,9 @@ pub(crate) struct PublishSubscriptionTarget {
 struct Connections {
     current: Arc<Connection>,
     previous: Option<Arc<Connection>>,
+    /// The connection a migration attempt is preparing; `connection_of`
+    /// resolves requests received on it, outbound routing ignores it.
+    migrating: Option<Arc<Connection>>,
     retired: TransferredBytes,
 }
 
@@ -243,6 +246,7 @@ impl SessionContext {
             connections: std::sync::Mutex::new(Connections {
                 current: Arc::new(connection),
                 previous: None,
+                migrating: None,
                 retired: TransferredBytes::default(),
             }),
             event_sender,
@@ -409,15 +413,38 @@ impl SessionContext {
     }
 
     /// The live connection the request `logical_id` was first sent or
-    /// received on, with its wire id there.
+    /// received on, with its wire id there: the current or previous one, or
+    /// the connection an unfinished migration is preparing.
     pub(crate) fn connection_of(
         &self,
         logical_id: LogicalId,
     ) -> Option<(Arc<Connection>, RequestId)> {
-        self.live_connections().into_iter().find_map(|connection| {
-            let wire_id = connection.issued_request_id(logical_id)?;
-            Some((connection, wire_id))
-        })
+        let connections = lock_ignoring_poison(&self.connections);
+        std::iter::once(&connections.current)
+            .chain(connections.previous.iter())
+            .chain(connections.migrating.iter())
+            .find_map(|connection| {
+                let wire_id = connection.issued_request_id(logical_id)?;
+                Some((connection.clone(), wire_id))
+            })
+    }
+
+    /// Makes `connection` the target of requests received while a migration
+    /// attempt prepares it.
+    pub(crate) fn set_migrating(&self, connection: Arc<Connection>) {
+        lock_ignoring_poison(&self.connections).migrating = Some(connection);
+    }
+
+    /// Clears the migrating slot when `connection` is still in it.
+    pub(crate) fn clear_migrating(&self, connection: &Connection) {
+        let mut connections = lock_ignoring_poison(&self.connections);
+        if connections
+            .migrating
+            .as_ref()
+            .is_some_and(|migrating| std::ptr::eq(&**migrating, connection))
+        {
+            connections.migrating = None;
+        }
     }
 
     fn publish_subscriptions(
@@ -567,6 +594,7 @@ impl SessionContext {
 
     pub(crate) fn move_to(&self, next: Arc<Connection>) -> Arc<Connection> {
         let mut connections = lock_ignoring_poison(&self.connections);
+        connections.migrating = None;
         let moved_from = std::mem::replace(&mut connections.current, next);
         if let Some(older) = connections.previous.replace(moved_from.clone()) {
             connections.retire(&older);

@@ -374,6 +374,22 @@ impl ControlChannel {
         }
     }
 
+    pub(super) fn reserve_sent_track(
+        &self,
+        request: track_subscriptions::SubscriptionRequest,
+        track: FullTrackName,
+    ) {
+        self.requests().subscriptions.reserve(request, track);
+    }
+
+    pub(super) fn release_sent_track(
+        &self,
+        request: track_subscriptions::SubscriptionRequest,
+        track: &FullTrackName,
+    ) {
+        self.requests().subscriptions.release(request, track);
+    }
+
     #[cfg(test)]
     pub(super) fn forget_track_subscriptions(&self) {
         self.requests().subscriptions.clear();

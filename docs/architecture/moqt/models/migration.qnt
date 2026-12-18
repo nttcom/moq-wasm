@@ -56,9 +56,17 @@
 // replays `migration_replay` on a real session and its router, connection 0 on
 // draft-14, later ones on draft-18, and compares the state after every step.
 // Every action is replayed, but not everything the code can do within one:
-// - `routerMigrated`: nothing happens between the connect and `move_to`, while
-//   `migrate` waits for the new server's answers. `stays` is a REDIRECT, which
-//   `migrate` does not retry.
+// - `routerMigrated`: the model has no events from the new connection while
+//   `migrate` waits for its answers. In the code, app-answered track requests
+//   (`SUBSCRIBE`, `PUBLISH`, `FETCH`, `TRACK_STATUS`) are forwarded to the app
+//   while it waits for the carried SUBSCRIBEs' answers, after the namespace
+//   and carried PUBLISH phases; namespace events and follow-ups are deferred
+//   until the move commits, in order, and count against the connection's
+//   unread event budget. Carried PUBLISH tracks are reserved before the new
+//   connection's tasks start so a crossing SUBSCRIBE is refused as duplicate.
+//   A failed or cancelled attempt closes its connection and reports accepted
+//   requests as ended once. `stays` is a REDIRECT, which `migrate` does not
+//   retry.
 // - `appStartsPublishDone` stops `publish_done` at its only await, the write
 //   of PUBLISH_DONE, which reaches the peer in `appFinishesPublishDone`.
 // - `graceElapsed` is the quiet period of a track without objects; the cutover
