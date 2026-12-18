@@ -52,10 +52,14 @@ pub async fn run_until_closed(
     session: &Session,
     work: impl Future<Output = Result<()>>,
 ) -> Result<()> {
-    let result = tokio::select! {
-        result = work => result,
-        end = session.closed() => Err(anyhow!("the relay session ended: {end:?}")),
-    };
-    session.close().await;
-    result
+    session
+        .scoped(async {
+            let result = tokio::select! {
+                result = work => result,
+                end = session.closed() => Err(anyhow!("the relay session ended: {end:?}")),
+            };
+            session.close().await;
+            result
+        })
+        .await
 }

@@ -96,7 +96,7 @@ The `Used by` column lists the packages whose use the ADR records. `cargo tree -
 | `proptest` | [proptest.md](decisions/proptest.md) | `moqt`, `mediapack`, `broadcast`, `relay`, `recorder`, `ingest-gateway` |
 | `pyo3`, `pyo3-build-config`, `maturin` | [pyo3.md](decisions/pyo3.md) | `python` |
 | `pyo3-async-runtimes` | [pyo3-async-runtimes.md](decisions/pyo3-async-runtimes.md) | `python` |
-| `reqwest` | [reqwest.md](decisions/reqwest.md) | `auth-token`, `observability`, `recorder`, `google-cloud`, `console`, `moq-cli`, `bot-dispatcher`, `temporary-apps` |
+| `reqwest` | [reqwest.md](decisions/reqwest.md) | `auth-token`, `observability`, `recorder`, `google-cloud`, `console`, `moq-wasm`, `bot-dispatcher`, `temporary-apps` |
 | `rsipstack` | [rsipstack.md](decisions/rsipstack.md) | `sip-gateway` |
 | `rustrtc` | [rustrtc.md](decisions/rustrtc.md) | `sip-gateway` |
 | `serde` | [serde.md](decisions/serde.md) | `mediapack`, `telemetry` |
