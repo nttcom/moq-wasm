@@ -80,7 +80,7 @@ Open each SDP `m=` section's RTP port and its RTCP port. The RTCP port is the RT
 
 - On MPEG-TS or RTP packet loss, frames drop until the next keyframe (logged at `WARN`).
 - An RTP stream ends after 5 s without an RTP datagram or on SSRC change; RTCP datagrams neither start nor keep a stream alive.
-- When the relay refuses the RTP stream's token or namespace, the gateway drops its datagrams for 5 s before it tries the relay again (one `WARN` per refusal); after any other relay failure, the next RTP datagram tries again at once.
+- When the relay refuses the RTP stream's token or namespace, the gateway drops its datagrams for 5 s before it tries the relay again (one `WARN` per refusal); when a relay session fails to open for another reason, it drops them for 250 ms, doubling with each further failure up to 5 s.
 - `RUST_LOG=info,broadcast::delivery=debug make ingest-gateway` logs one line per sample as it enters the publisher and as it is sent to the relay, which Live Viewer's delivery check compares.
 
 For all CLI flags, run `cargo run -p ingest-gateway -- listen --help`.
