@@ -41,8 +41,6 @@
 //   npx -y @informalsystems/quint@0.34.0 test --main subscriber_forward_update_tests subscriber_forward_update.qnt
 //   npx -y @informalsystems/quint@0.34.0 run --main subscriber_forward_update_current --invariant=safety --max-samples=10000 --seed=1 subscriber_forward_update.qnt
 //   ./check.sh subscriber_forward_update.qnt
-// models: crates/moqt/src/modules/moqt/domains/subscriber/update.rs
-// models: crates/moqt/src/modules/moqt/domains/subscription.rs
 module subscriber_forward_update {
   const FIX_SERIALIZED_UPDATES: bool
   const CHECK_CARRIED_FILTER: bool
@@ -451,6 +449,7 @@ module subscriber_forward_update {
 }
 
 // expect: ok
+// mbt: modules::moqt::domains::subscriber::update::model_based_tests::the_code_follows_every_trace_of_the_model
 module subscriber_forward_update_current {
   import subscriber_forward_update(
     FIX_SERIALIZED_UPDATES = true,

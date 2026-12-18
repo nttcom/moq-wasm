@@ -1,5 +1,5 @@
 #[cfg(test)]
-use crate::modules::test_support::update_steps::RecordedUpdate;
+use crate::modules::test_support::update_steps::{UpdateOption, UpdateStep};
 use crate::{
     Subscription,
     modules::moqt::{
@@ -16,6 +16,9 @@ use crate::{
 
 use super::Subscriber;
 
+#[cfg(test)]
+mod model_based_tests;
+
 impl Subscriber {
     async fn write_update(
         &self,
@@ -27,12 +30,16 @@ impl Subscriber {
         #[cfg(test)]
         self.session
             .update_steps
-            .before(RecordedUpdate {
-                end_group: option.end_group,
+            .before(UpdateStep::Computed(UpdateOption {
                 forward: option.forward,
-            })
+                priority: option.subscriber_priority,
+                end_group: option.end_group,
+                start: option.start_location.group_id,
+            }))
             .await;
         *recorded = Some(option);
+        #[cfg(test)]
+        self.session.update_steps.before(UpdateStep::Recorded).await;
         let carried = self.session.read_carried().await;
         if let Some(carried) = &carried {
             carried.update(|carried| {
@@ -52,10 +59,32 @@ impl Subscriber {
                 }
             });
         }
+        let connections =
+            self.on_open_subscription_connections(LogicalId::new(subscription.request_id()));
+        #[cfg(test)]
+        let connections = {
+            let mut connections = connections;
+            if let Some(preferred) = self.session.update_steps.take_send_preference() {
+                connections.sort_by_key(|(connection, _)| connection.generation != preferred);
+            }
+            let mask = connections.iter().fold(0u8, |mask, (connection, _)| {
+                mask | (1 << connection.generation)
+            });
+            self.session
+                .update_steps
+                .before(UpdateStep::Acquired { connections: mask })
+                .await;
+            connections
+        };
         let mut answers = Vec::new();
-        for (connection, subscription_request_id) in
-            self.on_open_subscription_connections(LogicalId::new(subscription.request_id()))
-        {
+        for (connection, subscription_request_id) in connections {
+            #[cfg(test)]
+            self.session
+                .update_steps
+                .before(UpdateStep::Send {
+                    generation: connection.generation,
+                })
+                .await;
             let reservation = connection.reserve_request_id().await?;
             let subscribe_update = SubscribeUpdate {
                 request_id: reservation.request_id(),
