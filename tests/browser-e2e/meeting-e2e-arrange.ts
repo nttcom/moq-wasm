@@ -69,6 +69,7 @@ function createMeetingClientPageModel(page: Page) {
     localRelayTab: page.getByTestId('relay-tab-local'),
     relayARadio: page.getByTestId('join-relay-a-radio'),
     relayBRadio: page.getByTestId('join-relay-b-radio'),
+    audioDatagramCheckbox: page.getByTestId('join-audio-datagram-checkbox'),
     submitButton: page.getByTestId('join-submit-button'),
     roomName: page.getByTestId('room-name'),
     leaveButton: page.getByTestId('room-leave-button'),
@@ -154,10 +155,12 @@ export async function joinRoom(
   model: MeetingClientPageModel,
   roomName: string,
   userName: string,
-  relay: 'a' | 'b'
+  relay: 'a' | 'b',
+  { audioDatagram = false } = {}
 ): Promise<void> {
   await model.roomNameInput.fill(roomName)
   await model.userNameInput.fill(userName)
+  await model.audioDatagramCheckbox.setChecked(audioDatagram)
   await model.relayPickerToggle.click()
   await model.localRelayTab.click()
   if (relay === 'b') {
@@ -294,8 +297,8 @@ export function getMemberStats(page: Page, memberName: string): Locator {
   return page.getByTestId(`member-stats-${memberName}`)
 }
 
-// Locate a remote member's track select for a video role.
-export function getTrackSelect(page: Page, role: 'video' | 'screenshare', memberName: string): Locator {
+// Locate a remote member's track select for a role.
+export function getTrackSelect(page: Page, role: 'video' | 'screenshare' | 'audio', memberName: string): Locator {
   return page.getByTestId(`track-select-${role}-${memberName}`)
 }
 

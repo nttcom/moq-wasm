@@ -641,6 +641,9 @@ function formatCatalogTrackLabel(role: CatalogSubscribeRole, track: MediaCatalog
   if (role === 'audio' && typeof track.samplerate === 'number') {
     parts.push(`${track.samplerate}Hz`)
   }
+  if (track.datagram) {
+    parts.push('datagram')
+  }
   return parts.join(' / ')
 }
 

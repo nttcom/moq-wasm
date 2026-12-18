@@ -99,7 +99,9 @@ const LIVE_STATS_DATA: Record<string, (stats: LiveStats) => number | undefined> 
   'data-sync-offset-ms': (stats) => stats.syncOffsetMs,
   'data-buffer-ms': (stats) => stats.bufferMs,
   'data-arrival-delay-audio-ms': (stats) => stats.arrivalDelayMs.audio,
-  'data-arrival-delay-video-ms': (stats) => stats.arrivalDelayMs.video
+  'data-arrival-delay-video-ms': (stats) => stats.arrivalDelayMs.video,
+  'data-audio-capture-ms': (stats) =>
+    stats.audioCaptureMicros === undefined ? undefined : stats.audioCaptureMicros / 1000
 }
 
 /// The `data-*` attributes the E2E tests read from a stats line, as React props.

@@ -856,6 +856,40 @@ test('a viewer shows the pub to sub delay of a member who only has the microphon
   }
 })
 
+/** The capture time in ms of the member's sound the viewer plays now; NaN while none plays. */
+async function heardAudioCaptureMs(viewer: Page, memberName: string): Promise<number> {
+  return Number((await getMemberStats(viewer, memberName).getAttribute('data-audio-capture-ms')) ?? Number.NaN)
+}
+
+test('a viewer hears a member who joined with datagram audio', async ({ browser }) => {
+  // Arrange: alice ticks datagram audio on the join form
+  const alice = await arrangeMeetingClient(browser)
+  const bob = await arrangeMeetingClient(browser)
+
+  try {
+    const roomName = `e2e-audio-datagram-${Date.now()}`
+    await joinRoom(alice.page, roomName, 'alice', 'a', { audioDatagram: true })
+    await enableMedia(alice.page)
+
+    // Act
+    await joinRoom(bob.page, roomName, 'bob', 'b')
+    await subscribeMedia(bob.page.page, 'alice')
+    await openMemberDetails(bob.page.page, 'alice')
+
+    // Assert: alice's catalog marks her audio as datagrams, and the sound bob plays moves on
+    await expect(getTrackSelect(bob.page.page, 'audio', 'alice').locator('option:checked')).toContainText('datagram')
+    await expectAudioPlaying(getMemberStats(bob.page.page, 'alice'))
+    await expect.poll(() => heardAudioCaptureMs(bob.page.page, 'alice'), { timeout: 30_000 }).toBeGreaterThan(0)
+    const heardMs = await heardAudioCaptureMs(bob.page.page, 'alice')
+    await expect
+      .poll(() => heardAudioCaptureMs(bob.page.page, 'alice'), { timeout: 30_000 })
+      .toBeGreaterThan(heardMs + 1_000)
+  } finally {
+    await alice.context.close()
+    await bob.context.close()
+  }
+})
+
 test('the stats charts of a member are drawn across the full panel width', async ({ browser }) => {
   // Arrange: the default 1280 px page makes the details panel wider than a 108:48 chart at its fixed 256 px height (576 px)
   const alice = await arrangeMeetingClient(browser)

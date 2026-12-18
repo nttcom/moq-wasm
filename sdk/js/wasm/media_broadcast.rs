@@ -135,6 +135,10 @@ impl MediaBroadcast {
     /// With `cmaf`, the video and its renditions also travel as CMAF in
     /// `<track>_cmaf` (draft-ietf-moq-cmsf-01), sent only while a subscriber
     /// takes it and reported to `on_demand_change` under that name.
+    /// With `audio_datagrams`, the audio travels in datagrams
+    /// (draft-ietf-moq-transport-14 §10.3) and the catalog marks it; on a
+    /// session that cannot send datagrams the first audio a subscriber takes
+    /// stops the source, and the next push rejects with the cause.
     #[wasm_bindgen(js_name = addSource)]
     #[allow(clippy::too_many_arguments)]
     pub fn add_source(
@@ -146,6 +150,7 @@ impl MediaBroadcast {
         video_still_frame_repeat: Option<f64>,
         audio: String,
         cmaf: bool,
+        audio_datagrams: bool,
         on_keyframe_request: Function,
         on_demand_change: Function,
     ) -> MediaSource {
@@ -158,7 +163,11 @@ impl MediaBroadcast {
             video_still_frame_repeat: video_still_frame_repeat.map(|repeat| repeat as u64),
             cmaf,
             on_demand: true,
-            audio_delivery: AudioDelivery::Subgroup,
+            audio_delivery: if audio_datagrams {
+                AudioDelivery::Datagram
+            } else {
+                AudioDelivery::Subgroup
+            },
         };
         self.scope.in_scope(|| {
             let source = broadcast::MediaSource::new(self.broadcast.clone(), config);

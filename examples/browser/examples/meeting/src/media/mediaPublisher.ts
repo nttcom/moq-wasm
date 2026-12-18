@@ -3,6 +3,7 @@ import {
   type LocalBroadcast,
   type LocalSource,
   type MediaKind,
+  type SourceInput,
   type VideoEncodingOptions,
   createBroadcast,
   rnnoise
@@ -52,7 +53,10 @@ export class MediaPublisher {
     autoGainControl: true
   }
 
-  constructor(private readonly trackNamespace: string[]) {}
+  constructor(
+    private readonly trackNamespace: string[],
+    private readonly audioDelivery: SourceInput['audioDelivery'] = 'stream'
+  ) {}
 
   /// Announces the member's namespace on `session`; call before starting a device.
   async start(session: MoqSession): Promise<void> {
@@ -204,7 +208,8 @@ export class MediaPublisher {
       label: 'Camera',
       ...sourceVideoEncoding(this.videoEncodingSettings),
       renditions: CAMERA_RENDITIONS,
-      audioProcessor: this.audioProcessor()
+      audioProcessor: this.audioProcessor(),
+      audioDelivery: this.audioDelivery
     })
     camera.listen({
       onTrackEnded: (kind) => {

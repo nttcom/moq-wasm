@@ -126,3 +126,34 @@ test('publisher streams video to subscriber over local MoQT server', async ({ br
     await session.context.close()
   }
 })
+
+/** The capture timestamp of the sound the subscriber's player plays now; undefined while none plays. */
+function heardAudioCaptureMicros(subscriber: SubscriberPageModel): Promise<number | undefined> {
+  return subscriber.stage.evaluate(
+    (element) => (element as HTMLElementTagNameMap['moq-player']).player?.stats().audioCaptureMicros
+  )
+}
+
+test('a subscriber plays the audio a publisher sends in datagrams', async ({ browser }) => {
+  // Arrange: the publisher asks for datagram audio before it publishes
+  const session = await arrangeMediaE2ESession(browser)
+  const { publisher, subscriber } = session
+
+  try {
+    await publisher.audioDatagramCheckbox.check()
+    await startPublisherBroadcast(publisher)
+
+    // Act
+    await subscribeForPlayback(subscriber)
+
+    // Assert: the catalog marks the audio as datagrams, and the sound the player plays moves on
+    await expect(subscriber.audioTrackSelect.locator('option:checked')).toContainText('datagram')
+    await expectSubscriberPlayback(subscriber)
+    await expect.poll(() => heardAudioCaptureMicros(subscriber)).toBeGreaterThan(0)
+    const heardMicros = (await heardAudioCaptureMicros(subscriber)) ?? 0
+    await expect.poll(() => heardAudioCaptureMicros(subscriber)).toBeGreaterThan(heardMicros + 1_000_000)
+    await expect(publisher.sendStatus).toContainText('Publish を開始しました')
+  } finally {
+    await session.context.close()
+  }
+})

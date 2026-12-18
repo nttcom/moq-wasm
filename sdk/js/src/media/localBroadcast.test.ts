@@ -139,6 +139,20 @@ test("a shared screen's still picture is repeated and listed so, and a camera's 
   expect(environment.broadcast.addedSources.map((args) => args[4])).toEqual([undefined, 1_000])
 })
 
+test('a source sends its audio in datagrams only when it asks for them', async () => {
+  // Arrange
+  const broadcast = await createBroadcast(environment.session, ['room'])
+  const audio = () => new FakeTrack('audio') as unknown as MediaStreamTrack
+
+  // Act
+  await broadcast.addSource('default', { audio: audio() })
+  await broadcast.addSource('stream', { audio: audio(), audioDelivery: 'stream' })
+  await broadcast.addSource('datagram', { audio: audio(), audioDelivery: 'datagram' })
+
+  // Assert: `addSource` takes whether the audio travels in datagrams after `cmaf`
+  expect(environment.broadcast.addedSources.map((args) => args[7])).toEqual([false, false, true])
+})
+
 test('addSource rejects and releases the camera when the broadcast closes while its tracks are declared', async () => {
   // Arrange
   const broadcast = await createBroadcast(environment.session, ['room'])

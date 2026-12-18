@@ -1,4 +1,5 @@
 import { useState, FormEvent, ChangeEvent } from 'react'
+import type { SourceInput } from 'moq-wasm/media'
 import { Loader2, LogIn, User, Users } from 'lucide-react'
 import { LOAD_BALANCED_RELAY_PRESET } from '../../../../utils/relayPresets'
 import { Button } from '../../../../lib/ui/button'
@@ -8,7 +9,7 @@ import { RelayPicker } from '../../../../lib/ui/relay-picker'
 import { t } from '../../../../utils/i18n'
 
 interface JoinRoomFormProps {
-  onJoin: (roomName: string, userName: string, relayUrl: string) => void
+  onJoin: (roomName: string, userName: string, relayUrl: string, audioDelivery: SourceInput['audioDelivery']) => void
   joinError: Error | null
   connecting: boolean
 }
@@ -20,11 +21,12 @@ export function JoinRoomForm({ onJoin, joinError, connecting }: JoinRoomFormProp
   const [roomName, setRoomName] = useState('')
   const [userName, setUserName] = useState('')
   const [relayUrl, setRelayUrl] = useState<string>(LOAD_BALANCED_RELAY_PRESET.value)
+  const [audioDatagram, setAudioDatagram] = useState(false)
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault()
     if (roomName.trim() && userName.trim()) {
-      onJoin(roomName.trim(), userName.trim(), relayUrl)
+      onJoin(roomName.trim(), userName.trim(), relayUrl, audioDatagram ? 'datagram' : 'stream')
     }
   }
 
@@ -69,6 +71,15 @@ export function JoinRoomForm({ onJoin, joinError, connecting }: JoinRoomFormProp
           </div>
         </div>
         <RelayPicker value={relayUrl} onChange={setRelayUrl} className="text-fg" />
+        <label className="flex items-center justify-between gap-2 text-sm text-fg">
+          <span>{t('マイクの音声を datagram で送る', 'Send microphone audio in datagrams')}</span>
+          <input
+            type="checkbox"
+            checked={audioDatagram}
+            onChange={(e: ChangeEvent<HTMLInputElement>) => setAudioDatagram(e.target.checked)}
+            data-testid="join-audio-datagram-checkbox"
+          />
+        </label>
         {joinError && (
           <p
             className="rounded-md border border-danger/40 bg-danger-soft px-3 py-2 text-sm text-danger"

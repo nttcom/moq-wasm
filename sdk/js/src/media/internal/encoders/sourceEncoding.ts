@@ -30,6 +30,14 @@ export type SourceOptions = {
   /// a subscriber takes it, for a `LivePlayer` set to `setPackaging('cmaf')`.
   /// The Opus audio has no CMAF track.
   cmaf?: boolean
+  /// `'datagram'` sends each audio object in a datagram of its own
+  /// (draft-ietf-moq-transport-14 §10.3), so a lost packet stays lost instead
+  /// of holding up the audio behind it as on `'stream'`, the default. The
+  /// catalog marks the track for this SDK's players, which read it object by
+  /// object; a player that reads groups gets no audio. On a session that
+  /// cannot send datagrams the source stops at the first audio a subscriber
+  /// takes and `onError` reports why.
+  audioDelivery?: 'stream' | 'datagram'
 }
 
 /// Encoder settings shared by the video and its renditions.
