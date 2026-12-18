@@ -12,9 +12,11 @@ from haas_asr_server.server import SAMPLE_RATE, app
 class FakeTranscriber:
     def __init__(self):
         self.audios: list[np.ndarray] = []
+        self.modes: list[str] = []
 
-    async def transcribe(self, audio: np.ndarray) -> str:
+    async def transcribe(self, audio: np.ndarray, mode: str) -> str:
         self.audios.append(audio)
+        self.modes.append(mode)
         return "こんにちは"
 
 
@@ -29,10 +31,12 @@ def wav(samples: list[int], sample_rate: int = SAMPLE_RATE, channels: int = 1) -
     return buffer.getvalue()
 
 
-def form(audio: bytes | None) -> aiohttp.FormData:
+def form(audio: bytes | None, mode: str | None = None) -> aiohttp.FormData:
     data = aiohttp.FormData()
     if audio is not None:
         data.add_field("file", audio, filename="utterance.wav", content_type="audio/wav")
+    if mode is not None:
+        data.add_field("mode", mode)
     data.add_field("model", "haas-ja")
     data.add_field("language", "ja")
     data.add_field("response_format", "json")
@@ -70,6 +74,31 @@ async def test_transcriptions_hand_the_wav_to_the_model_as_float32(served):
     [audio] = transcriber.audios
     assert audio.dtype == np.float32
     assert audio.tolist() == [0.0, 0.5, -1.0]
+    assert transcriber.modes == ["verbatim"]
+
+
+async def test_transcriptions_pass_the_requested_mode_to_the_model(served):
+    # Arrange
+    client, transcriber = served
+
+    # Act
+    response = await client.post("/v1/audio/transcriptions", data=form(wav([0]), mode="intended"))
+
+    # Assert
+    assert response.status == 200
+    assert transcriber.modes == ["intended"]
+
+
+async def test_transcriptions_refuse_an_unknown_mode(served):
+    # Arrange
+    client, transcriber = served
+
+    # Act
+    response = await client.post("/v1/audio/transcriptions", data=form(wav([0]), mode="summary"))
+
+    # Assert
+    assert response.status == 400
+    assert transcriber.audios == []
 
 
 @pytest.mark.parametrize(
