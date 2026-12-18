@@ -1,4 +1,3 @@
-import { monotonicUnixMicros } from '../internal/clock'
 import { ArrivalLag } from './arrivalLag'
 import { type LocHeader, readLocHeader } from '../internal/loc'
 
@@ -9,20 +8,28 @@ export type GroupMark = {
   captureMicros: number
 }
 
-type ObservedMark = GroupMark & { observedAtMicros: number }
+export type GroupTimelineState = {
+  oldest: GroupMark | undefined
+  latest: GroupMark | undefined
+  newestClosed: GroupMark | undefined
+  liveEdgeMicros: number | undefined
+}
+
+type TimelineState = { marks: GroupMark[]; liveEdgeMicros: number | undefined }
 
 export class GroupTimeline {
-  private marks: ObservedMark[] = []
+  private marks: GroupMark[] = []
   private listed: GroupMark[] = []
   private readonly forgotten = new Set<bigint>()
   private joinGroupId: bigint | undefined
+  private liveEdgeFloorMicros: number | undefined
   private readonly arrivalLag = new ArrivalLag()
   live = true
 
   constructor(private readonly retentionMicros: number) {}
 
-  record(groupId: bigint, locHeader: LocHeader | undefined): void {
-    const captureMicros = this.arrivalLag.observe(locHeader)
+  record(groupId: bigint, locHeader: LocHeader | undefined, cached = false): void {
+    const captureMicros = this.arrivalLag.observe(locHeader, cached)
     if (captureMicros !== undefined) {
       this.recordCapture(groupId, captureMicros)
     }
@@ -41,7 +48,7 @@ export class GroupTimeline {
       return
     }
 
-    this.marks.push({ groupId, captureMicros, observedAtMicros: monotonicUnixMicros() })
+    this.marks.push({ groupId, captureMicros })
   }
 
   replaceListed(marks: GroupMark[]): void {
@@ -53,42 +60,66 @@ export class GroupTimeline {
     this.listed = []
     this.forgotten.clear()
     this.joinGroupId = undefined
+    this.liveEdgeFloorMicros = undefined
     this.arrivalLag.reset()
   }
 
   get oldest(): GroupMark | undefined {
-    return this.cached()[0]
+    return this.snapshot().oldest
   }
 
   get latest(): GroupMark | undefined {
-    return this.cached().at(-1)
+    return this.snapshot().latest
   }
 
   get newestClosed(): GroupMark | undefined {
-    return this.cached().at(this.live ? -2 : -1)
+    return this.snapshot().newestClosed
+  }
+
+  /// The capture time the live edge has reached: the wall clock adjusted by
+  /// the fastest observed capture-to-arrival lag, so it advances while a
+  /// silent publisher sends no groups and never moves backwards. Falls back to
+  /// the newest group before any lag has been observed.
+  get liveEdgeMicros(): number | undefined {
+    return this.current().liveEdgeMicros
+  }
+
+  /// The capture time at or past which a live seek goes live: the start of the
+  /// newest group, which may still be open and cannot be fetched, or the live
+  /// edge when no group is retained.
+  get liveSeekBoundaryMicros(): number | undefined {
+    const { latest, liveEdgeMicros } = this.snapshot()
+    return latest?.captureMicros ?? liveEdgeMicros
+  }
+
+  snapshot(): GroupTimelineState {
+    const { marks, liveEdgeMicros } = this.current()
+    return {
+      oldest: marks[0],
+      latest: marks.at(-1),
+      newestClosed: marks.at(this.live ? -2 : -1),
+      liveEdgeMicros
+    }
   }
 
   forget(groupId: bigint): void {
     this.forgotten.add(groupId)
   }
 
-  get span(): number {
-    const oldest = this.oldest
-    const latest = this.latest
-    if (!oldest || !latest) {
-      return 0
-    }
-    return (latest.captureMicros - oldest.captureMicros) / MICROS_PER_SECOND
-  }
-
   resolveSeekTarget(captureMicros: number): GroupMark | undefined {
-    const latest = this.latest
-    if (!latest) {
+    const marks = this.cached()
+    const closed = this.live ? marks.slice(0, -1) : marks
+    if (closed.length === 0) {
       return undefined
     }
-
-    const closed = this.cached().filter((mark) => !this.live || mark.groupId !== latest.groupId)
-    return closed.findLast((mark) => mark.captureMicros <= captureMicros) ?? closed[0]
+    const requestedMicros = Math.round(captureMicros)
+    const target = closed.findLast((mark) => mark.captureMicros <= requestedMicros)
+    if (target) {
+      return target
+    }
+    // A live broadcast reports a seek before its oldest retained group as
+    // unavailable; a broadcast that is not live plays from its first group.
+    return this.live ? undefined : closed[0]
   }
 
   startOf(groupId: bigint): number | undefined {
@@ -100,22 +131,63 @@ export class GroupTimeline {
   }
 
   secondsBehindLive(groupId: bigint): number {
-    const latest = this.latest
-    const startMicros = this.startOf(groupId)
-    if (!latest || startMicros === undefined) {
+    const { marks, liveEdgeMicros } = this.current()
+    const startMicros = marks.find((mark) => mark.groupId === groupId)?.captureMicros
+    if (liveEdgeMicros === undefined || startMicros === undefined) {
       return 0
     }
-    return (latest.captureMicros - startMicros) / MICROS_PER_SECOND
+    return (liveEdgeMicros - startMicros) / MICROS_PER_SECOND
   }
 
   private cached(): GroupMark[] {
-    const evictedBeforeMicros = monotonicUnixMicros() - this.retentionMicros
-    this.marks = this.marks.filter((mark) => mark.observedAtMicros >= evictedBeforeMicros)
+    return this.current().marks
+  }
+
+  private current(): TimelineState {
+    const liveCaptureMicros = this.live ? this.arrivalLag.liveCaptureMicros() : undefined
+    const baseLiveEdgeMicros = this.live ? maxDefined(this.liveEdgeFloorMicros, liveCaptureMicros) : undefined
+    if (baseLiveEdgeMicros !== undefined) {
+      this.evictBefore(baseLiveEdgeMicros - this.retentionMicros)
+    }
+    const newest = this.newestMark()
+    const liveEdgeMicros = maxDefined(baseLiveEdgeMicros, newest?.captureMicros)
+    if (this.live && liveEdgeMicros !== undefined) {
+      this.liveEdgeFloorMicros = liveEdgeMicros
+      this.evictBefore(liveEdgeMicros - this.retentionMicros)
+    }
+    return { marks: this.cachedMarks(), liveEdgeMicros }
+  }
+
+  /// Both observed marks and listed groups age out at the same capture-time
+  /// horizon behind the live edge, matching the relay cache lifetime.
+  private evictBefore(horizonMicros: number): void {
+    this.marks = this.marks.filter((mark) => mark.captureMicros >= horizonMicros)
+    this.listed = this.listed.filter((mark) => mark.captureMicros >= horizonMicros)
+  }
+
+  private cachedMarks(): GroupMark[] {
     const observed = new Set(this.marks.map(({ groupId }) => groupId))
     return [...this.marks, ...this.listed.filter(({ groupId }) => !observed.has(groupId))]
       .filter(({ groupId }) => !this.forgotten.has(groupId))
       .sort((left, right) => left.captureMicros - right.captureMicros)
   }
+
+  private newestMark(): GroupMark | undefined {
+    let newest: GroupMark | undefined
+    for (const mark of [...this.marks, ...this.listed]) {
+      if (!this.forgotten.has(mark.groupId) && (newest === undefined || mark.captureMicros > newest.captureMicros)) {
+        newest = mark
+      }
+    }
+    return newest
+  }
+}
+
+function maxDefined(left: number | undefined, right: number | undefined): number | undefined {
+  if (left === undefined) {
+    return right
+  }
+  return right === undefined ? left : Math.max(left, right)
 }
 
 export type ReviewFrame = {

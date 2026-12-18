@@ -1,6 +1,7 @@
 mod broadcast;
 mod catalog_reader;
 mod cmaf_video;
+pub mod following;
 mod group_alignment;
 mod media_source;
 mod media_timeline;

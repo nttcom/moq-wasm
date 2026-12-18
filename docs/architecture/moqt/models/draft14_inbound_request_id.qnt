@@ -15,7 +15,6 @@
 //   npx -y @informalsystems/quint@0.34.0 test --main draft14_inbound_request_id_tests draft14_inbound_request_id.qnt
 //   npx -y @informalsystems/quint@0.34.0 run --main draft14_inbound_request_id_current --invariant=safety --max-samples=10000 --seed=1 draft14_inbound_request_id.qnt
 //   ./check.sh draft14_inbound_request_id.qnt
-// models: crates/moqt/src/modules/moqt/version/draft14/control_message_receive_task.rs
 module draft14_inbound_request_id {
   const WINDOW: int
   const MAX_ID: int
@@ -208,6 +207,7 @@ module draft14_inbound_request_id_tests {
 
 // The implementation's guards, all on.
 // expect: ok
+// mbt: modules::moqt::version::draft14::control_message_receive_task::model_based_tests::inbound_request_id::the_code_follows_every_trace_of_the_model
 module draft14_inbound_request_id_current {
   import draft14_inbound_request_id(
     WINDOW = 8,

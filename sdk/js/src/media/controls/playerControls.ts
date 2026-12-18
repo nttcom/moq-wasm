@@ -255,10 +255,12 @@ export class PlayerControls {
       return
     }
     const latest = seek.liveEdgeSeconds
-    seekbar.min = String(seek.broadcastStartSeconds ?? seek.replayableStartSeconds)
+    const anchor = seek.anchorSeconds ?? latest
+    const axisStart = seek.broadcastStartSeconds ?? seek.replayableStartSeconds
+    // Keep a review anchor that has aged out of the live window on the seekbar.
+    seekbar.min = String(Math.min(axisStart, anchor))
     seekbar.max = String(latest)
     seekbar.disabled = !seek.seekable
-    const anchor = seek.anchorSeconds ?? latest
     const playhead = seek.playheadSeconds ?? latest
     seekbar.valueAsNumber = anchor
     this.renderReplayableWindow(seek.replayableStartSeconds, latest, state.isLive)
@@ -291,9 +293,14 @@ export class PlayerControls {
   }
 
   private seekTo(captureSeconds: number): void {
-    if (this.player.state.isLive && captureSeconds >= Number(this.seekbar.max)) {
-      this.goLive()
-      return
+    const state = this.player.state
+    if (state.isLive) {
+      if (captureSeconds >= Number(this.seekbar.max)) {
+        this.goLive()
+        return
+      }
+      // The drag started before groups aged out, so its left edge is stale.
+      captureSeconds = Math.max(captureSeconds, state.seek.replayableStartSeconds)
     }
     this.player.seek(captureSeconds * MICROS_PER_SECOND)
   }

@@ -12,6 +12,13 @@ export function timeline(name: string, depends: string[]): MediaCatalogTrack {
   return { name, label: name, packaging: 'mediatimeline', depends }
 }
 
+/// A media timeline listing groups at the wall-clock capture times `captureMs`
+/// of `[groupId, captureMs]` entries in ascending capture order.
+export function timelineAt(entries: [groupId: number, captureMs: number][]): string {
+  const records = entries.map(([groupId, captureMs], index) => [index * GROUP_MS, [groupId, 0], captureMs])
+  return JSON.stringify(records)
+}
+
 export function timelineObject(first: number, last: number): string {
   const records = []
   for (let groupId = first; groupId <= last; groupId += 1) {
