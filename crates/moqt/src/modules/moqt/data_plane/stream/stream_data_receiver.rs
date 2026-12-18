@@ -5,6 +5,7 @@ use bytes::{Bytes, BytesMut};
 use crate::modules::moqt::{
     data_plane::{
         immutable_properties,
+        malformed_track_error::MalformedTrackError,
         object::canonical_object::{Object, SubgroupStart},
         object_ledger::{CopySource, ObjectLedger, PayloadHasher},
         stream::{
@@ -52,6 +53,10 @@ pub struct StreamDataReceiver {
     open: Option<OpenSubgroup>,
     ledger: Option<Arc<ObjectLedger>>,
     arriving: Option<Box<(Object, PayloadHasher)>>,
+    /// An object start was rejected, so the reader is inside that object's
+    /// payload. A later read returns this instead of taking a payload part
+    /// that has no object in progress.
+    failed: Option<MalformedTrackError>,
 }
 
 impl StreamDataReceiver {
@@ -64,6 +69,7 @@ impl StreamDataReceiver {
             open: None,
             ledger: None,
             arriving: None,
+            failed: None,
         }
     }
 
@@ -93,7 +99,9 @@ impl StreamDataReceiver {
     /// after that object starts to arrive, so a stream that ends before it
     /// returns `Ok(None)` without a header. An object that repeats one
     /// received before with other properties is
-    /// `StreamReceiveError::MalformedTrack`.
+    /// `StreamReceiveError::MalformedTrack`. A malformed object whose payload
+    /// is still arriving leaves this receiver failed, and a later `receive`
+    /// returns that error.
     pub async fn receive(&mut self) -> Result<Option<Subgroup>, StreamReceiveError> {
         let Some(part) = self.receive_part().await? else {
             return Ok(None);
@@ -134,6 +142,9 @@ impl StreamDataReceiver {
     }
 
     async fn receive_part(&mut self) -> Result<Option<SubgroupPart>, StreamReceiveError> {
+        if let Some(error) = self.failed.clone() {
+            return Err(StreamReceiveError::MalformedTrack(error));
+        }
         let received = self
             .receive_next()
             .await
@@ -149,11 +160,15 @@ impl StreamDataReceiver {
         received: Option<SubgroupPart>,
     ) -> Result<Option<SubgroupPart>, StreamReceiveError> {
         let version = self.reader.version();
+        let object_start = matches!(received, Some(SubgroupPart::ObjectStart { .. }));
         if let Some(SubgroupPart::Object(object) | SubgroupPart::ObjectStart { object, .. }) =
             &received
+            && let Err(error) = immutable_properties::check(version, object)
         {
-            immutable_properties::check(version, object)
-                .map_err(StreamReceiveError::MalformedTrack)?;
+            if object_start {
+                self.failed = Some(error.clone());
+            }
+            return Err(StreamReceiveError::MalformedTrack(error));
         }
         let Some(ledger) = &self.ledger else {
             return Ok(received);
@@ -219,7 +234,9 @@ impl SubgroupPartReceiver {
     /// Returns the header first, then objects, and for an object whose
     /// payload had not arrived with it, its `ObjectStart` and `Payload` parts
     /// up to the `last` one. `Ok(None)` means the peer finished the stream
-    /// (FIN); a stream that ends inside a payload is an error.
+    /// (FIN); a stream that ends inside a payload is an error. A malformed
+    /// object start leaves the receiver failed, and a later `receive` returns
+    /// that error.
     pub async fn receive(&mut self) -> Result<Option<SubgroupPart>, StreamReceiveError> {
         self.receiver.receive_part().await
     }
@@ -233,11 +250,12 @@ mod tests {
     use crate::{
         modules::moqt::data_plane::object::subgroup::{SubgroupId, SubgroupObject},
         modules::test_support::{
-            first_subgroup_stream, open_raw_subgroup, published_track, within,
+            first_subgroup_stream, object_with_extensions, open_raw_subgroup, published_track,
+            within,
         },
         object::{
-            ForwardingPreference, Location, ObjectStatus, StreamReceiveError, SubgroupObjectSender,
-            SubgroupStart,
+            ForwardingPreference, Location, MalformedTrackError, ObjectStatus, StreamPriority,
+            StreamReceiveError, SubgroupObjectSender, SubgroupStart,
         },
     };
 
@@ -385,5 +403,65 @@ mod tests {
             matches!(result, Err(StreamReceiveError::ProtocolViolation(_))),
             "{result:?}"
         );
+    }
+
+    fn is_malformed_at(
+        result: &Result<Option<Subgroup>, StreamReceiveError>,
+        at: Location,
+    ) -> bool {
+        matches!(
+            result,
+            Err(StreamReceiveError::MalformedTrack(
+                MalformedTrackError::MalformedImmutableProperties { location }
+            )) if *location == at
+        )
+    }
+
+    #[tokio::test]
+    async fn a_malformed_object_start_stays_failed_on_the_next_receive() {
+        // Arrange: the payload is still arriving, so the malformed Immutable
+        // Properties are checked on an ObjectStart (draft-14 §11.2)
+        let track = published_track("receiver-malformed-object-start").await;
+        let mut sender = track
+            .client
+            .publisher()
+            .create_stream(&track.published)
+            .next(StreamPriority::NEUTRAL)
+            .await
+            .unwrap()
+            .start(SubgroupStart {
+                group_id: 1,
+                subgroup_id: 0,
+                publisher_priority: 1,
+                ends_group: false,
+            })
+            .await
+            .unwrap();
+        let mut object = object_with_extensions();
+        object.location = Location {
+            group_id: 1,
+            object_id: 0,
+        };
+        object.forwarding = ForwardingPreference::Subgroup { subgroup_id: 0 };
+        object.publisher_priority = 1;
+        object.payload = Bytes::new();
+        object
+            .extension_headers
+            .push_immutable_extension(Bytes::from_static(&[0x0B, 0x00]));
+        sender.begin_object(&object, 8).await.unwrap();
+        sender
+            .send_payload(&Bytes::from_static(b"half"))
+            .await
+            .unwrap();
+        let mut receiver = first_subgroup_stream(&track.server, &track.accepted).await;
+        receive(&mut receiver).await;
+
+        // Act
+        let first = within(receiver.receive()).await;
+        let second = within(receiver.receive()).await;
+
+        // Assert: the second read returns the same error
+        assert!(is_malformed_at(&first, object.location), "{first:?}");
+        assert!(is_malformed_at(&second, object.location), "{second:?}");
     }
 }
