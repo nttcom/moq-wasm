@@ -49,7 +49,8 @@ async def follow_participants(room: Room, session) -> tuple[asyncio.Task, Record
     timeline, transcript = await recorded_timeline()
     transcript.writes.clear()
     status = RecordingPublication()
-    return asyncio.create_task(room._follow_participants(session, timeline, status)), transcript, status
+    following = room._follow_participants(session, timeline, status, RecordingPublication())
+    return asyncio.create_task(following), transcript, status
 
 
 async def test_a_failure_to_follow_the_participants_ends_the_room():

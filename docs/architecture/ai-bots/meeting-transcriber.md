@@ -47,7 +47,7 @@ Matches 3-element `{root}/{room}/{user}` namespaces (`parseTrackNamespace`). Per
 - On `PUBLISH_NAMESPACE_DONE`: unsubscribes immediately (allowing immediate rejoin under the same name) while letting already-captured utterances finish transcribing.
 
 ### Speech Recognizers
-Each participant gets a `VADProcessor(SileroVADAnalyzer())` + `SegmentedSTTService` pipeline. In-bot models other than Whisper share one lazily loaded copy per process (`SharedCpuModel`). Language is fixed to Japanese (short utterances mis-detect too often). All models transcribe complete utterances (captions follow end-of-speech).
+Each participant gets a `VADProcessor(SileroVADAnalyzer())` + STT pipeline. In-bot models other than Whisper share one lazily loaded copy per process (`SharedCpuModel`). Language is fixed to Japanese (short utterances mis-detect too often). Every model but `haas-ja` transcribes complete utterances (`SegmentedSTTService`; captions follow end-of-speech). `haas-ja` is a `StreamingRecognizer`: `StreamingUtteranceSTTService` opens one WebSocket per utterance at the VAD's start (sending the 1 s of audio before it), streams the audio while it is spoken, writes each growing text to the `captions` track, and appends the final text to `transcript` after the VAD's stop; the utterance keeps the Silero boundaries and `T` of the other recognizers.
 
 | Name | Model | Runtime | Key behavior |
 | --- | --- | --- | --- |
@@ -56,20 +56,22 @@ Each participant gets a `VADProcessor(SileroVADAnalyzer())` + `SegmentedSTTServi
 | `cohere-transcribe-2.0-nano` | Cohere Transcribe 2.0 Nano (450M encoder-decoder) | In-bot CPU | Shared float32 model via transformers (`language=ja`); splits utterances > 35 s at quiet points. ~5 s for 25 s speech on an Apple Silicon Mac. |
 | `qwen3-asr` | Qwen3-ASR-1.7B | Cloud Run L4 GPU (vLLM nightly) | Posts WAV + metadata ID token to `/v1/audio/transcriptions` (`language=ja`). |
 | `granite-speech-5-2b` | Granite Speech 5.0 2b | Cloud Run L4 GPU (vLLM) | Posts WAV to `/v1/chat/completions` with Japanese model-card prompt (vLLM transcription API drops `language`). |
-| `haas-ja` | Haas-ja-v1.5 (629M FastConformer-TDT) | Cloud Run L4 GPU (`haas-asr-server`) | NeMo/Triton server exposing `/health` and `/v1/audio/transcriptions` (same `HttpRecognizer`); single-threaded, splits segments > 30 s at quietest points, 1.3 GB weights baked into image. |
+| `haas-ja` | Haas-ja-v1.5 (629M FastConformer-TDT) | Cloud Run L4 GPU (`haas-asr-server`) | NeMo/Triton server exposing `/health`, `/v1/audio/transcriptions`, and the `/v1/stream` WebSocket (`StreamSession`, ~0.8 s algorithmic latency, text only grows); one model thread interleaves the streams' steps; 1.3 GB weights baked into image. One L4 keeps about two streams real-time even on Haas's fast engine (three 45 s streams at once ended 14 s late), so the server refuses streams past `--max-streams` (2) with 503 and the bot sends that utterance whole to `/v1/audio/transcriptions` (no live caption, final text only). |
 | `cohere-transcribe-2` | Cohere Transcribe 2 (2B, vLLM layout) | Cloud Run L4 GPU (`cohere-asr-server`) | vLLM's `cohere-asr-v2` build with 4.3 GB weights baked into the image; posts WAV to `/v1/audio/transcriptions` (`language=ja`) through `HttpRecognizer`. |
 
 - **Allow-listed GPU URLs**: Only CPU recognizers and `--asr <name>=<url>` targets configured on the bot type are accepted, preventing SSRF.
 - **`status` track**: Published alongside `transcript` as 1-object groups (`{"asr": "<name>", "state": "starting" | "ready"}`). Stays `starting` until GPU `/health` responds or local model loads; no audio is subscribed until `ready` (avoiding startup backlog). If startup exceeds 2 s, emits a `speaker: "transcriber"` notice into `transcript`.
 
 ### Transcript Track & Meeting UI
-- **Namespace**: `{root}/{room}/bots/transcriber` (`botNamespace(room, 'transcriber')` in `moq-wasm/media`, 4 elements — ignored by participant logic, collision-free). No MSF catalog (fixed track names `transcript` and `status`).
+- **Namespace**: `{root}/{room}/bots/transcriber` (`botNamespace(room, 'transcriber')` in `moq-wasm/media`, 4 elements — ignored by participant logic, collision-free). No MSF catalog (fixed track names `transcript`, `status`, and `captions`).
 - **`transcript` track**: Single-group MSF event timeline (draft-ietf-moq-msf-02 §8.4 incremental updates; first object empty list, each subsequent object appends one record) via `OriginalPublisher` (1 h retention; initial Group ID = Unix µs so publisher restarts never reuse locations):
 
 ```json
 [{ "T": 1792399956554, "data": { "speaker": "alice", "text": "今日は良い天気ですね" } }]
 ```
-(`T` = utterance start in bot wall-clock ms = VAD close time − segment length.)
+(`T` = utterance start in bot wall-clock ms = VAD close time − segment length; for a streamed utterance, the time its first sent sample was spoken.)
+
+- **`captions` track**: the text so far of each utterance being streamed, one object per group (`{"T": 1792399956554, "speaker": "alice", "text": "今日は良い"}`, 10 s retention). Not recorded (the recorder takes `transcript` only); the final text goes to `transcript`.
 
 - **Meeting UI**:
   - Shows `CC` badge (with recognizer name/state) while bot namespace is announced (detected via `watchBroadcasts`'s `onBotChange` in `moq-wasm/media`).
@@ -80,7 +82,7 @@ Each participant gets a `VADProcessor(SileroVADAnalyzer())` + `SegmentedSTTServi
 
 ### Consequences
 - **Positive**: Runs strictly on demand; audio stays inside deployment.
-- **Negative**: Post-utterance latency (~0.7–1.4 s `qwen3-asr`, several seconds CPU `whisper`); CPU scales with speech; per-room Job + model load cold start; no per-participant opt-out (header badge notifies only).
+- **Negative**: Post-utterance latency for the segmented recognizers (~0.7–1.4 s `qwen3-asr`, several seconds CPU `whisper`); streamed `haas-ja` captions trail speech by ~1 s but score CER 5.55% against 5.11% for whole utterances; CPU scales with speech; per-room Job + model load cold start; no per-participant opt-out (header badge notifies only).
 
 ### Alternatives Considered
 

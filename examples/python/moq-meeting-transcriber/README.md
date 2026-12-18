@@ -80,6 +80,7 @@ sequenceDiagram
 | `{app}/{room}/{user}` | `catalog`, 音声トラック（Meeting では `camera_audio`） | 参加者音声（Opus LOC の最低ビットレートを購読） |
 | `{app}/{room}/bots/transcriber` | `transcript` | `draft-ietf-moq-msf-02` §8 の event timeline。`{"T": 発話開始 ms, "data": {"speaker", "text"}}` |
 | `{app}/{room}/bots/transcriber` | `status` | `{"asr": 名前, "state": "starting"\|"ready"}` |
+| `{app}/{room}/bots/transcriber` | `captions` | 話している途中の文字（`haas-ja` のみ）。1 group 1 object で `{"T": 発話開始 ms, "speaker", "text": これまでの全文}`。確定した文字は `transcript` に入る |
 
 ## テスト
 
