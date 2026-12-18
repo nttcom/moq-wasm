@@ -21,4 +21,5 @@ export type AudioCatalogMessage = {
   sampleRate?: number
   channels?: number
   descriptionBase64?: string
+  datagram?: boolean
 }

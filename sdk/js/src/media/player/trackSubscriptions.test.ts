@@ -167,6 +167,26 @@ test('a rendition switch subscribes without a joining FETCH', async () => {
   ])
 })
 
+test('an audio track the catalog marks as datagrams is read object by object', async () => {
+  // Arrange
+  const session = new FakeSession(undefined, [receivedObject(4n, 1n), receivedObject(4n, 0n), receivedObject(5n, 0n)])
+  session.datagrams = true
+  const subscriptions = new TrackSubscriptions(session.context(), () => {})
+  const { handler, received } = recordingHandler()
+
+  // Act
+  await subscriptions.subscribe('audio', 'audio', { name: 'audio', label: 'audio', datagram: true }, handler)
+  await session.drained
+
+  // Assert
+  expect(session.calls).toEqual([{ method: 'subscribe', track: 'audio', options: { forward: true, priority: 32 } }])
+  expect(received).toEqual([
+    [4n, 1n, false],
+    [4n, 0n, false],
+    [5n, 0n, false]
+  ])
+})
+
 test('a subscription from a group start waits for the next group while forwarding is paused', async () => {
   // Arrange
   const session = new FakeSession(undefined, [])

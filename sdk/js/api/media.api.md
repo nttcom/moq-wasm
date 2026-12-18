@@ -472,6 +472,7 @@ export type MediaCatalogTrack = {
     height?: number;
     framerate?: number;
     stillFrameRepeat?: number;
+    datagram?: boolean;
     initData?: string;
     depends?: string[];
     lang?: string;

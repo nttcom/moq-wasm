@@ -1,6 +1,6 @@
 import type { MoqSubscribeGroupStartOptions, PublishDone } from '../../core/session'
 import { getErrorMessage } from '../internal/status'
-import { type ObjectHandler, type TrackContext, nextDeliveryId, readJoinedObjects, sessionOf } from './trackContext'
+import { type ObjectHandler, type TrackContext, nextDeliveryId, readObjects, sessionOf } from './trackContext'
 
 export async function subscribeAddedTrack(
   context: TrackContext,
@@ -12,7 +12,7 @@ export async function subscribeAddedTrack(
 ): Promise<() => Promise<void>> {
   const subscription = await sessionOf(context).subscribeCurrentGroup(namespace, name, options)
   let closed = false
-  void readJoinedObjects(context, nextDeliveryId(), subscription, (groupId, object, cached) => {
+  void readObjects(context, nextDeliveryId(), subscription, (groupId, object, cached) => {
     if (!closed) {
       onObject(groupId, object, cached)
     }

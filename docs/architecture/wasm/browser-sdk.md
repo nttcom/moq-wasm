@@ -134,6 +134,12 @@ Chrome は静止した画面共有や canvas の capture を変化時しか出�
 | `Group Order` | `groupOrder`: `'ascending'`（既定） / `'descending'`（`SUBSCRIBE` 後の変更不可） | 遅延増大よりフレーム飛びを許容するライブ視聴 |
 | 映像と音声の同期 | `audioVideoSync` option / `setAudioVideoSync`: `'synced'`（既定、音声 clock に合わせて表示）、`'video-ahead'`（音声出力に渡す時刻に表示）、`'independent'`（decode され次第表示し、clock・jitter buffer・decoder worker の hold を通さない。clock と `BufferPolicy`・`catchUp`・`lateSamples` は音声だけに効き、音の遅れは `syncOffsetMs` で見る。`PlaybackGroup` の clock には乗らない）。`'independent'` への出入りで live clock と到着履歴を作り直す | ゲーム・遠隔操作で、音声の遅着と出力遅延を映像の遅延に載せない |
 
+### datagram で届く音声
+catalog が音声 track に独自 field `io.skyway.research.moqt.datagram: true`（`crates/broadcast` の `AudioDelivery::Datagram`）を載せると、publisher はその track の object を1つずつ datagram (draft-14 §10.3) で送る。失われた object は再送されず、後続を待たせない。
+- **読み方**: `TrackSubscriptions` は `MediaCatalogTrack.datagram` の音声を `groups()` ではなく `events()`（`readObjects`）で読む。`groups()` は datagram を受けると失敗するため。subgroup の音声は従来どおり `groups()` で読む。
+- **並べ直し (`ObjectOrderGate`)**: 音声 decoder worker は catalog メッセージの `datagram` で gate を選ぶ。datagram に End of Group は無いので、`GroupOrderGate` のように次の group を End of Group まで止めず、後の group の object 0 は即座に通す。group 内で前の object が欠けると、後の object を `REORDER_HOLD_MS` = 20 ms まで止め、その間に届いた入れ替わりの object を先に decode する。止めた後に届いた object と重複は捨てる。worker の hold は到着ジッターとして測られ jitter buffer の目標を押し上げるので、hold を再生時刻まで延ばすと目標と hold が互いを伸ばし合う。そのため固定の短い hold にする。catalog メッセージ（購読する track の切り替え・catalog の再定義）ごとに gate を `reset` し、止めていた object を順に流して次の object を先頭として受ける。
+- **以降の再生**: gate を出た object は capture 順に並ぶので、`LivePlayout`・`AudioLane` の「最新より古い音声は捨てる」規則と欠落時の補間（直前の 1 周期の繰り返し）はそのまま働く。
+
 ### keyframe の間隔と NEW_GROUP_REQUEST
 - **配信側**: 既定 keyframe 間隔 30 s（`encoding.keyframeIntervalSeconds`、timestamp 基準で全 rendition 同期）。`onKeyframeRequest` で `DYNAMIC_GROUPS` (§12.6) を付け、`NEW_GROUP_REQUEST` (§10.2.13) で `forceKeyframe` を発行。`OriginalPublisher` は現 group が 2 s または 60 object に達するまで要求を保留し最短長を保証する。
 - **オンデマンド encode (`onDemandChange`)**: 映像・rendition・音声を Forward State 0 で `PUBLISH` (§10.10)。視聴者ゼロの rendition はフレームを捨て、再視聴時に全 rendition で keyframe 化（音声は encoder 再生成）。静止画面共有・canvas でも次の再送フレーム（1 s 以内）が keyframe になる。catalog と media timeline は常時 Forward State 1。

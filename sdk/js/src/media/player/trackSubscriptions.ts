@@ -11,7 +11,7 @@ import {
   type TrackContext,
   observedObjectHandler,
   readGroups,
-  readJoinedObjects,
+  readObjects,
   nextDeliveryId,
   sessionOf
 } from './trackContext'
@@ -113,7 +113,7 @@ export class TrackSubscriptions {
       forgotten: false
     }
     const observed = observedObjectHandler(this.context, subscription.deliveryId, wireName, handler)
-    const read = joining ? readJoinedObjects : readGroups
+    const read = joining || track.datagram ? readObjects : readGroups
     void read(
       this.context,
       subscription.deliveryId,

@@ -96,7 +96,7 @@ export async function readGroups(
   await Promise.all(streams)
 }
 
-export async function readJoinedObjects(
+export async function readObjects(
   context: TrackContext,
   deliveryId: bigint,
   subscription: MoqSubscription,

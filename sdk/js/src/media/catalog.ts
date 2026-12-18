@@ -4,6 +4,7 @@ import { isObject } from './internal/json'
 export const CATALOG_TRACK_NAME = 'catalog'
 
 const STILL_FRAME_REPEAT_FIELD = 'io.skyway.research.moqt.stillFrameRepeat'
+const DATAGRAM_FIELD = 'io.skyway.research.moqt.datagram'
 
 const MSF_VERSION = 'draft-02'
 
@@ -71,6 +72,10 @@ export type MediaCatalogTrack = {
   /// SDK lists on a shared screen's or canvas's video, whose still picture it
   /// repeats every this many milliseconds.
   stillFrameRepeat?: number
+  /// Not a draft field: the `io.skyway.research.moqt.datagram` this SDK lists
+  /// on an audio track whose publisher sends each object in a datagram of its
+  /// own (draft-14 §10.3), read object by object.
+  datagram?: boolean
   initData?: string
   /// The names of the tracks `depends` refers to, a `renderGroup` resolved to
   /// its tracks (draft-ietf-moq-msf-02 §5.2.15).
@@ -169,6 +174,7 @@ export function extractCatalogTracks(catalog: unknown, role?: CatalogTrackRole):
       height: asNumber(track.height),
       framerate: asNumber(track.framerate),
       stillFrameRepeat: asNumber(track[STILL_FRAME_REPEAT_FIELD]),
+      datagram: track[DATAGRAM_FIELD] === true || undefined,
       initData: resolveInitData(catalog, track),
       depends: dependencyNames(tracks, track),
       lang: asString(track.lang),
