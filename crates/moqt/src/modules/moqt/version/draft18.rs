@@ -794,15 +794,13 @@ impl ControlChannel {
                 let stream = Self::take_by_kind(&mut self.requests().incoming, &kind);
                 cancel_incoming(stream).await
             }
+            // Sent only on draft-14: `Version::unsubscribe_namespace` in its Draft14 arm and `draft14::handle_late_response` on a draft-14 channel.
             Notification::UnsubscribeNamespace {
                 track_namespace_prefix,
                 interest,
             } => {
-                self.unsubscribe_namespace(track_namespace_prefix, interest)
-                    .await?
-                    .ended()
-                    .await;
-                Ok(())
+                let _ = (track_namespace_prefix, interest);
+                unreachable!("UNSUBSCRIBE_NAMESPACE is sent only on draft-14")
             }
             Notification::GoAway(go_away) => {
                 let message = messages::encode_go_away(&messages::GoAwayMessage {
