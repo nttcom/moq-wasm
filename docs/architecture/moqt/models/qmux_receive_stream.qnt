@@ -74,9 +74,6 @@
 //   npx -y @informalsystems/quint@0.34.0 test --main=qmux_receive_stream_current qmux_receive_stream.qnt
 //   npx -y @informalsystems/quint@0.34.0 run --main=qmux_receive_stream_current --invariant=safety --max-samples=10000 --max-steps=20 --seed=1 qmux_receive_stream.qnt
 //   ./check.sh qmux_receive_stream.qnt
-// models: crates/moqt/src/modules/transport/qmux/qmux_receive_stream.rs
-// models: crates/moqt/src/modules/transport/qmux/tasks/qmux_receive_task.rs
-// models: crates/moqt/src/modules/transport/qmux/session_state.rs
 module qmux_receive_stream {
   const STREAM_WINDOW: int
   const CONN_WINDOW: int
@@ -518,6 +515,7 @@ module qmux_receive_stream {
 }
 
 // expect: ok
+// mbt: modules::transport::qmux::qmux_receive_stream::model_based_tests::the_code_follows_every_trace_of_the_model
 module qmux_receive_stream_current {
   import qmux_receive_stream(
     STREAM_WINDOW = 2,

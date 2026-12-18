@@ -270,6 +270,11 @@ impl SessionState {
     pub(crate) fn connection_window_end(&self) -> u64 {
         self.advertised.load(Ordering::Acquire)
     }
+
+    #[cfg(test)]
+    pub(crate) fn consumed_total(&self) -> u64 {
+        self.consumed.load(Ordering::Acquire)
+    }
 }
 
 pub(crate) struct TransportEnded(pub(crate) Arc<SessionState>);

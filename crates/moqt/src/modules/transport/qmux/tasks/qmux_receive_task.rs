@@ -23,6 +23,9 @@ use crate::modules::{
     },
 };
 
+#[cfg(test)]
+pub(crate) mod test_support;
+
 /// draft-lcurley-qmux-websocket-00 §9 suggests 30 s. Also advertised as
 /// `max_idle_timeout`.
 pub(crate) const IDLE_TIMEOUT: Duration = Duration::from_secs(30);

@@ -17,6 +17,9 @@ use crate::modules::transport::{
     read_error::ReadError, transport_receive_stream::TransportReceiveStream,
 };
 
+#[cfg(test)]
+mod model_based_tests;
+
 pub(crate) struct ReceiveShared {
     state: Mutex<ReceiveState>,
     waker: AtomicWaker,
