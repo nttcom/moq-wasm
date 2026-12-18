@@ -328,6 +328,16 @@ impl ConnectedRelay {
             .record_group(track_name, &outcome, bytes))
     }
 
+    pub(crate) async fn end_group(&self, track_name: &str) -> Result<()> {
+        self.origin_track(track_name).await?;
+        self.context
+            .origin
+            .end_group(&self.context.track_namespace, &TrackName::from(track_name))
+            .await?;
+        self.context.ledger.finish(track_name);
+        Ok(())
+    }
+
     async fn origin_track(&self, track_name: &str) -> Result<()> {
         let (retention, on_subgroups) = {
             let state = self.context.state.lock().await;

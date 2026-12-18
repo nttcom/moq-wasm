@@ -46,6 +46,7 @@ pub(crate) struct PublishQueue {
 
 pub(crate) enum Queued {
     Event(MediaEvent),
+    EndAudioGroup,
     RemoveTrack {
         track_name: String,
         done_sender: oneshot::Sender<Result<()>>,
@@ -127,6 +128,20 @@ impl PublishQueue {
             Err(TrySendError::Full(_)) => {
                 bail!("publish queue full: the relay is not keeping up")
             }
+            Err(TrySendError::Closed(_)) => Err(self.failure()),
+        }
+    }
+
+    pub(crate) fn end_audio_group(&mut self) -> Result<bool> {
+        if self.event_sender.is_closed() {
+            return Err(self.failure());
+        }
+        if self.event_sender.capacity() <= CONFIG_HEADROOM {
+            return Ok(false);
+        }
+        match self.event_sender.try_send(Queued::EndAudioGroup) {
+            Ok(()) => Ok(true),
+            Err(TrySendError::Full(_)) => Ok(false),
             Err(TrySendError::Closed(_)) => Err(self.failure()),
         }
     }
@@ -548,6 +563,53 @@ mod tests {
         // Assert
         let err = result.unwrap_err();
         assert!(err.to_string().contains("publish queue full"), "{err:#}");
+    }
+
+    #[tokio::test]
+    async fn end_audio_group_is_queued_when_the_queue_has_room() {
+        // Arrange
+        let (mut queue, mut consumer) = open_queue("end-audio-group-queued-with-room", None).await;
+
+        // Act
+        let queued_end = queue.end_audio_group().unwrap();
+
+        // Assert
+        assert!(queued_end);
+        assert!(matches!(
+            consumer.event_receiver.try_recv(),
+            Ok(Queued::EndAudioGroup)
+        ));
+    }
+
+    #[tokio::test]
+    async fn end_audio_group_is_dropped_without_failing_when_the_queue_is_full() {
+        // Arrange
+        let (mut queue, _consumer) = stalled_queue("end-audio-group-dropped-when-full").await;
+
+        // Act
+        let queued_end = queue.end_audio_group();
+
+        // Assert
+        assert!(!queued_end.unwrap());
+    }
+
+    #[tokio::test]
+    async fn end_audio_group_reports_why_publishing_stopped() {
+        // Arrange
+        let (mut queue, consumer) = open_queue("end-audio-group-stopped", None).await;
+        let QueueConsumer {
+            event_receiver,
+            failure_sender,
+        } = consumer;
+        failure_sender.send(anyhow!("relay gone")).unwrap();
+        drop(event_receiver);
+
+        // Act
+        let result = queue.end_audio_group();
+
+        // Assert
+        let err = result.unwrap_err();
+        assert_eq!(format!("{err:#}"), "media publishing stopped: relay gone");
     }
 
     #[tokio::test]

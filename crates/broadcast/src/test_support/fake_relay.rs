@@ -6,7 +6,7 @@ use std::{
 
 use moqt::{
     CertificateVerification, ClientConfig, Endpoint, NATIVE, RequestErrorCode, Session,
-    SessionEvent, Subscription, TrackName, TrackObject, TrackReader, Version, client,
+    SessionEvent, Subscription, TrackEvent, TrackName, TrackObject, TrackReader, Version, client,
     object::{DataReceiver, Subgroup, SubgroupStart, TrackData},
     server::ServerConfig,
     subscribe::{FilterType, SubscribeOption},
@@ -284,6 +284,23 @@ impl FakeRelay {
         })
         .await
         .expect("the objects of the subscription must arrive")
+    }
+
+    pub(crate) async fn track_events(&mut self, track_name: &str, count: usize) -> Vec<TrackEvent> {
+        tokio::time::timeout(TEST_TIMEOUT, async {
+            let receiver = self.track_receiver(track_name).await;
+            let mut reader = TrackReader::new(receiver);
+            let mut events = Vec::new();
+            while events.len() < count {
+                match reader.next_event().await.unwrap() {
+                    Some(event) => events.push(event),
+                    None => break,
+                }
+            }
+            events
+        })
+        .await
+        .expect("the events of the track must arrive")
     }
 
     pub(crate) async fn unsubscribe_published(&mut self, session: &Session) {
