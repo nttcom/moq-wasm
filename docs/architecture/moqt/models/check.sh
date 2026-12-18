@@ -35,6 +35,7 @@ if [ ! -x "$apalache_dist/apalache/bin/apalache-mc" ]; then
     # Another run moved a complete copy into place first.
     if [ ! -x "$apalache_dist/apalache/bin/apalache-mc" ]; then
       rm -rf "$download_dir"
+      echo "$apalache_dist/apalache is incomplete; remove it and rerun" >&2
       exit 1
     fi
   fi
@@ -48,7 +49,9 @@ cleanup() {
   [ -n "$server_dir" ] && rm -rf "$server_dir"
 }
 trap cleanup EXIT
+attempts=0
 while :; do
+  attempts=$((attempts + 1))
   # Probe the wildcard address the server binds, so the port is free on every
   # interface, not just loopback.
   port=$(python3 -c 'import socket
@@ -65,7 +68,7 @@ print(s.getsockname()[1])')
   server=$!
   until (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; do
     if ! kill -0 $server 2>/dev/null; then
-      if grep -q 'Address already in use' "$server_dir/log"; then
+      if [ $attempts -lt 5 ] && grep -q 'Address already in use' "$server_dir/log"; then
         # Another process took the port between the probe closing and the bind.
         rm -rf "$server_dir"
         server_dir=
