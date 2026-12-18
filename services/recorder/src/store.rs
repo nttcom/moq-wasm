@@ -15,13 +15,45 @@ use crate::{
     room_state::{CompositeState, RoomRecord},
 };
 
-/// A namespace prefix is one path element (its `/` percent-encoded), so the
-/// room `anon/a` and the room `anon/a/b` never nest in a directory store.
+/// Everything of an app lives under `<app>/`: `state/<id>.json`,
+/// `state/<id>.composite.json`, `rooms/<namespace prefix>/<id>` and the files
+/// under `recordings/<id>/`. A namespace prefix is one path element (its `/`
+/// percent-encoded), so the room `anon/a` and the room `anon/a/b` never nest
+/// in a directory store.
 #[derive(Clone)]
 pub(crate) struct RecordingStore {
     store: Arc<dyn ObjectStore>,
     prefix: Path,
     signer: Option<Arc<dyn Signer>>,
+}
+
+/// A recording within its app, the first element of its room. Neither part is
+/// empty, so every key built from it stays under `<app>/`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct RecordingKey {
+    app: String,
+    id: String,
+}
+
+impl RecordingKey {
+    pub(crate) fn new(app: &str, id: &str) -> Option<Self> {
+        (!app.is_empty() && !id.is_empty()).then(|| Self {
+            app: app.to_string(),
+            id: id.to_string(),
+        })
+    }
+
+    pub(crate) fn in_room(namespace_prefix: &str, id: &str) -> Option<Self> {
+        Self::new(app_of(namespace_prefix), id)
+    }
+
+    pub(crate) fn app(&self) -> &str {
+        &self.app
+    }
+
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,83 +85,93 @@ impl RecordingStore {
         Arc::clone(&self.store)
     }
 
-    pub(crate) fn recording_prefix(&self, namespace_prefix: &str, id: &str) -> Path {
-        let app = namespace_prefix.split('/').next().unwrap_or_default();
-        self.prefix.clone().join(app).join(id)
+    pub(crate) fn recording_dir(&self, key: &RecordingKey) -> Path {
+        self.app_dir(&key.app)
+            .join("recordings")
+            .join(key.id.as_str())
     }
 
     pub(crate) async fn write_state(&self, record: &RoomRecord) -> Result<()> {
-        self.put_json(&self.state_key(&record.id, "json"), record)
-            .await
+        let key = record_key(record)?;
+        self.put_json(&self.state_key(&key, "json"), record).await
     }
 
-    pub(crate) async fn read_state(&self, id: &str) -> Result<Option<RoomRecord>> {
-        self.get_json(&self.state_key(id, "json")).await
+    pub(crate) async fn read_state(&self, key: &RecordingKey) -> Result<Option<RoomRecord>> {
+        self.get_json(&self.state_key(key, "json")).await
     }
 
-    pub(crate) async fn write_composite(&self, id: &str, state: &CompositeState) -> Result<()> {
-        self.put_json(&self.state_key(id, "composite.json"), state)
-            .await
-    }
-
-    pub(crate) async fn read_manifest(
+    pub(crate) async fn write_composite(
         &self,
-        namespace_prefix: &str,
-        id: &str,
-    ) -> Result<Option<Manifest>> {
-        self.get_json(
-            &self
-                .recording_prefix(namespace_prefix, id)
-                .join(MANIFEST_NAME),
-        )
-        .await
-    }
-
-    pub(crate) async fn read_composite(&self, id: &str) -> Result<Option<CompositeState>> {
-        self.get_json(&self.state_key(id, "composite.json")).await
-    }
-
-    pub(crate) async fn add_to_room(&self, namespace_prefix: &str, id: &str) -> Result<()> {
-        let key = self.room_key(namespace_prefix).join(id);
-        self.store
-            .put(&key, PutPayload::new())
+        key: &RecordingKey,
+        state: &CompositeState,
+    ) -> Result<()> {
+        self.put_json(&self.state_key(key, "composite.json"), state)
             .await
-            .with_context(|| format!("cannot write {key}"))?;
+    }
+
+    pub(crate) async fn read_composite(
+        &self,
+        key: &RecordingKey,
+    ) -> Result<Option<CompositeState>> {
+        self.get_json(&self.state_key(key, "composite.json")).await
+    }
+
+    pub(crate) async fn read_manifest(&self, key: &RecordingKey) -> Result<Option<Manifest>> {
+        self.get_json(&self.recording_dir(key).join(MANIFEST_NAME))
+            .await
+    }
+
+    pub(crate) async fn add_to_room(&self, record: &RoomRecord) -> Result<()> {
+        let key = record_key(record)?;
+        let marker = self
+            .room_dir(&key.app, &record.namespace_prefix)
+            .join(key.id.as_str());
+        self.store
+            .put(&marker, PutPayload::new())
+            .await
+            .with_context(|| format!("cannot write {marker}"))?;
         Ok(())
     }
 
-    pub(crate) async fn room_recording_ids(&self, namespace_prefix: &str) -> Result<Vec<String>> {
+    pub(crate) async fn room_recordings(
+        &self,
+        namespace_prefix: &str,
+    ) -> Result<Vec<RecordingKey>> {
+        let app = app_of(namespace_prefix);
+        if app.is_empty() {
+            return Ok(Vec::new());
+        }
         let listed = self
             .store
-            .list_with_delimiter(Some(&self.room_key(namespace_prefix)))
+            .list_with_delimiter(Some(&self.room_dir(app, namespace_prefix)))
             .await?;
         Ok(listed
             .objects
             .iter()
-            .filter_map(|object| object.location.filename().map(str::to_string))
+            .filter_map(|object| RecordingKey::new(app, object.location.filename()?))
             .collect())
     }
 
-    pub(crate) async fn app_recording_ids(&self, app: &str) -> Result<Vec<String>> {
+    /// Newest first: an id starts with the Unix milliseconds it was minted at.
+    pub(crate) async fn app_recordings(&self, app: &str) -> Result<Vec<RecordingKey>> {
+        if app.is_empty() {
+            return Ok(Vec::new());
+        }
         let listed = self
             .store
-            .list_with_delimiter(Some(&self.prefix.clone().join(app)))
+            .list_with_delimiter(Some(&self.app_dir(app).join("recordings")))
             .await?;
-        let mut ids: Vec<String> = listed
+        let mut keys: Vec<RecordingKey> = listed
             .common_prefixes
             .iter()
-            .filter_map(|prefix| prefix.filename().map(str::to_string))
+            .filter_map(|prefix| RecordingKey::new(app, prefix.filename()?))
             .collect();
-        ids.sort_unstable_by(|a, b| b.cmp(a));
-        Ok(ids)
+        keys.sort_unstable_by(|a, b| b.id.cmp(&a.id));
+        Ok(keys)
     }
 
-    pub(crate) async fn recording_files(
-        &self,
-        namespace_prefix: &str,
-        id: &str,
-    ) -> Result<Vec<StoredFile>> {
-        let prefix = self.recording_prefix(namespace_prefix, id);
+    pub(crate) async fn recording_files(&self, key: &RecordingKey) -> Result<Vec<StoredFile>> {
+        let prefix = self.recording_dir(key);
         let mut files: Vec<StoredFile> = self
             .list_recursively(&prefix)
             .await?
@@ -154,26 +196,25 @@ impl RecordingStore {
 
     pub(crate) async fn file_url(
         &self,
-        namespace_prefix: &str,
-        id: &str,
+        key: &RecordingKey,
         name: &str,
         expires_in: Duration,
     ) -> Result<Option<url::Url>> {
-        let prefix = self.recording_prefix(namespace_prefix, id);
-        let Ok(key) = Path::parse(format!("{prefix}/{name}")) else {
+        let prefix = self.recording_dir(key);
+        let Ok(file) = Path::parse(format!("{prefix}/{name}")) else {
             return Ok(None);
         };
-        if !key.prefix_matches(&prefix) || key.extension() != Some("mp4") {
+        if !file.prefix_matches(&prefix) || file.extension() != Some("mp4") {
             return Ok(None);
         }
-        match self.store.head(&key).await {
+        match self.store.head(&file).await {
             Ok(_) => {}
             Err(object_store::Error::NotFound { .. }) => return Ok(None),
-            Err(error) => return Err(error).with_context(|| format!("cannot read {key}")),
+            Err(error) => return Err(error).with_context(|| format!("cannot read {file}")),
         }
         let signer = self.signer.as_ref().context("the store cannot sign URLs")?;
         Ok(Some(
-            signer.signed_url(Method::GET, &key, expires_in).await?,
+            signer.signed_url(Method::GET, &file, expires_in).await?,
         ))
     }
 
@@ -212,16 +253,29 @@ impl RecordingStore {
         }
     }
 
-    fn state_key(&self, id: &str, extension: &str) -> Path {
-        self.prefix
-            .clone()
-            .join("state")
-            .join(format!("{id}.{extension}"))
+    /// `app` is not empty: an empty one would put its keys beside the apps.
+    fn app_dir(&self, app: &str) -> Path {
+        self.prefix.clone().join(app)
     }
 
-    fn room_key(&self, namespace_prefix: &str) -> Path {
-        self.prefix.clone().join("rooms").join(namespace_prefix)
+    fn state_key(&self, key: &RecordingKey, extension: &str) -> Path {
+        self.app_dir(&key.app)
+            .join("state")
+            .join(format!("{}.{extension}", key.id))
     }
+
+    fn room_dir(&self, app: &str, namespace_prefix: &str) -> Path {
+        self.app_dir(app).join("rooms").join(namespace_prefix)
+    }
+}
+
+fn app_of(namespace_prefix: &str) -> &str {
+    namespace_prefix.split('/').next().unwrap_or_default()
+}
+
+fn record_key(record: &RoomRecord) -> Result<RecordingKey> {
+    RecordingKey::in_room(&record.namespace_prefix, &record.id)
+        .with_context(|| format!("the room {:?} names no app", record.namespace_prefix))
 }
 
 #[cfg(test)]
@@ -251,24 +305,118 @@ mod tests {
         }
     }
 
+    fn key(app: &str, id: &str) -> RecordingKey {
+        RecordingKey::new(app, id).unwrap()
+    }
+
+    /// The files under `dir`, relative to it, sorted.
+    fn files_under(dir: &std::path::Path) -> Vec<String> {
+        let mut pending = vec![dir.to_path_buf()];
+        let mut files = Vec::new();
+        while let Some(directory) = pending.pop() {
+            for entry in std::fs::read_dir(directory).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else {
+                    let relative = path.strip_prefix(dir).unwrap();
+                    files.push(relative.to_string_lossy().into_owned());
+                }
+            }
+        }
+        files.sort();
+        files
+    }
+
     #[tokio::test]
-    async fn keeps_the_state_in_a_directory() {
+    async fn keeps_everything_of_a_recording_under_its_app() {
         // Arrange
         let dir = scratch_dir();
-        let url = Url::from_directory_path(&dir).unwrap();
-        let store = RecordingStore::open(&url).unwrap();
+        let store = RecordingStore::open(&Url::from_directory_path(&dir).unwrap()).unwrap();
+        let record = record();
+        let recording = key("anon", &record.id);
 
         // Act
-        store.write_state(&record()).await.unwrap();
-        let read = store.read_state(&record().id).await.unwrap();
-        let missing = store.read_state("1700000000000-ffffff").await.unwrap();
+        store.write_state(&record).await.unwrap();
+        store
+            .write_composite(&recording, &CompositeState::Done)
+            .await
+            .unwrap();
+        store.add_to_room(&record).await.unwrap();
+        store
+            .object_store()
+            .put(
+                &store.recording_dir(&recording).join("manifest.json"),
+                PutPayload::from_static(b"{}"),
+            )
+            .await
+            .unwrap();
 
         // Assert
-        let written = dir.join("state/1700000000000-a1b2c3.json").exists();
+        let files = files_under(&dir);
+        let read = store.read_state(&recording).await.unwrap();
+        let listed = store.room_recordings("anon/research").await.unwrap();
+        let from_another_app = store.read_state(&key("other", &record.id)).await;
         std::fs::remove_dir_all(&dir).unwrap();
-        assert!(written);
-        assert_eq!(read, Some(record()));
-        assert_eq!(missing, None);
+        assert_eq!(
+            files,
+            [
+                "anon/recordings/1700000000000-a1b2c3/manifest.json",
+                "anon/rooms/anon%2Fresearch/1700000000000-a1b2c3",
+                "anon/state/1700000000000-a1b2c3.composite.json",
+                "anon/state/1700000000000-a1b2c3.json",
+            ]
+        );
+        assert_eq!(read, Some(record));
+        assert_eq!(listed, [recording]);
+        assert_eq!(from_another_app.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn an_app_name_cannot_leave_its_directory() {
+        // Arrange: apps that name a path, each in a directory store inside `dir`
+        let dir = scratch_dir();
+        let root = dir.join("store");
+        let store = RecordingStore::open(&Url::from_directory_path(&root).unwrap()).unwrap();
+        let apps = [".", "..", "%2E%2E", "a%2Fb", "a\\b"];
+
+        // Act
+        for app in apps {
+            let record = RoomRecord {
+                namespace_prefix: format!("{app}/room"),
+                ..record()
+            };
+            store.write_state(&record).await.unwrap();
+        }
+        let empty = RoomRecord {
+            namespace_prefix: "/room".to_string(),
+            ..record()
+        };
+        let empty_written = store.write_state(&empty).await;
+
+        // Assert: one directory per app inside the store, and nothing beside it
+        let outside = std::fs::read_dir(&dir).unwrap().count();
+        let files = files_under(&root);
+        let mut read = Vec::new();
+        for app in apps {
+            read.push(store.read_state(&key(app, &record().id)).await.unwrap());
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(outside, 1);
+        assert_eq!(
+            files,
+            [
+                "%252E%252E/state/1700000000000-a1b2c3.json",
+                "%2E%2E/state/1700000000000-a1b2c3.json",
+                "%2E/state/1700000000000-a1b2c3.json",
+                "a%252Fb/state/1700000000000-a1b2c3.json",
+                "a%5Cb/state/1700000000000-a1b2c3.json",
+            ]
+        );
+        assert!(read.iter().all(Option::is_some));
+        assert!(empty_written.is_err());
+        assert_eq!(RecordingKey::new("", "id"), None);
+        assert_eq!(RecordingKey::new("app", ""), None);
     }
 
     #[tokio::test]
@@ -279,11 +427,11 @@ mod tests {
             let store = store.object_store();
             async move { store.put(&key, PutPayload::from(bytes)).await.unwrap() }
         };
-        let older = store.recording_prefix("app/room", "1700000000000-000001");
-        let newer = store.recording_prefix("app/room", "1700000001000-000002");
+        let older = key("app", "1700000000000-000001");
+        let newer = key("app", "1700000001000-000002");
         put(
-            older
-                .clone()
+            store
+                .recording_dir(&older)
                 .join("app")
                 .join("room")
                 .join("alice")
@@ -291,25 +439,30 @@ mod tests {
             b"12345",
         )
         .await;
-        put(older.clone().join("manifest.json"), b"{}").await;
-        put(newer.clone().join("composite.mp4"), b"1").await;
+        put(store.recording_dir(&older).join("manifest.json"), b"{}").await;
+        put(store.recording_dir(&newer).join("composite.mp4"), b"1").await;
         put(
             store
-                .recording_prefix("other/room", "1700000002000-000003")
+                .recording_dir(&key("other", "1700000002000-000003"))
                 .join("a.mp4"),
             b"1",
         )
         .await;
-
-        // Act
-        let ids = store.app_recording_ids("app").await.unwrap();
-        let files = store
-            .recording_files("app/room", "1700000000000-000001")
+        store
+            .write_state(&RoomRecord {
+                id: "1700000003000-000004".to_string(),
+                namespace_prefix: "app/room".to_string(),
+                ..record()
+            })
             .await
             .unwrap();
 
-        // Assert
-        assert_eq!(ids, ["1700000001000-000002", "1700000000000-000001"]);
+        // Act
+        let keys = store.app_recordings("app").await.unwrap();
+        let files = store.recording_files(&older).await.unwrap();
+
+        // Assert: a recording with state but no files yet is not listed
+        assert_eq!(keys, [newer, older]);
         assert_eq!(
             files,
             [StoredFile {
@@ -323,7 +476,7 @@ mod tests {
     async fn signs_only_an_mp4_file_of_the_recording() {
         // Arrange: a memory store, which cannot sign
         let store = RecordingStore::open(&Url::parse("memory:///").unwrap()).unwrap();
-        let prefix = store.recording_prefix("app/room", "1");
+        let prefix = store.recording_dir(&key("app", "1"));
         for name in ["a.mp4", "manifest.json"] {
             store
                 .object_store()
@@ -334,7 +487,7 @@ mod tests {
         store
             .object_store()
             .put(
-                &store.recording_prefix("app/room", "2").join("b.mp4"),
+                &store.recording_dir(&key("app", "2")).join("b.mp4"),
                 PutPayload::from_static(b"1"),
             )
             .await
@@ -343,7 +496,7 @@ mod tests {
             let store = store.clone();
             async move {
                 store
-                    .file_url("app/room", "1", name, Duration::from_secs(60))
+                    .file_url(&key("app", "1"), name, Duration::from_secs(60))
                     .await
             }
         };
