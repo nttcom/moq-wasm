@@ -95,11 +95,14 @@ async fn namespace_tracks(
         }
     }
     let mut listed = listed_tracks(&catalogs, &names);
-    if !listed
-        .tracks
-        .iter()
-        .any(|track| track.packaging == Packaging::Known(KnownPackaging::Loc))
-    {
+    // A broadcast of event timelines alone, such as a participant who only
+    // chats, replays them on the recording's media time without media.
+    if !listed.tracks.iter().any(|track| {
+        matches!(
+            track.packaging,
+            Packaging::Known(KnownPackaging::Loc | KnownPackaging::EventTimeline)
+        )
+    }) {
         return Ok(Vec::new());
     }
     let stored_track = |name: &str| stored.iter().find(|track| track.name == name);
@@ -546,6 +549,43 @@ mod tests {
 
         // Assert
         assert!(built.is_empty());
+    }
+
+    #[tokio::test]
+    async fn builds_a_catalog_of_the_event_timelines_of_a_namespace_without_media() {
+        // Arrange: a participant who only chats, with a camera offered but never sent
+        let mut chat = track("chat", KnownPackaging::EventTimeline);
+        chat.event_type = Some("chat".to_string());
+        let catalog = Catalog::new(vec![track("video", KnownPackaging::Loc), chat], 1);
+        let (_store, recording) = stored_recording(vec![
+            (
+                CATALOG_TRACK_NAME,
+                vec![stored_object(0, 0, catalog.to_json())],
+            ),
+            (
+                "chat",
+                vec![stored_object(0, 0, br#"[{"M":1500,"data":{}}]"#.to_vec())],
+            ),
+        ])
+        .await;
+
+        // Act
+        let built = build_tracks(&recording).await.unwrap();
+
+        // Assert: no media time to depend on and no media to give a duration
+        let names: Vec<&str> = built.iter().map(|track| track.name.as_str()).collect();
+        assert_eq!(names, ["catalog"]);
+        let catalog: Catalog = serde_json::from_slice(&built[0].object.payload).unwrap();
+        assert_eq!(catalog.is_complete, Some(true));
+        let [chat] = catalog.tracks.as_slice() else {
+            panic!("{:?}", catalog.tracks);
+        };
+        assert_eq!(chat.name, "chat");
+        assert!(!chat.is_live);
+        assert_eq!(
+            (chat.track_duration, &chat.depends, &chat.namespace),
+            (None, &None, &None)
+        );
     }
 
     #[tokio::test]
