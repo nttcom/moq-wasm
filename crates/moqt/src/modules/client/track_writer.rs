@@ -80,6 +80,14 @@ impl TrackWriter {
         Ok(sent_group(outcome))
     }
 
+    #[cfg(test)]
+    pub(super) fn watcher_state(&self) -> (bool, bool) {
+        (
+            self.subscribers.is_closed(),
+            self.subscribers.available_permits() > 0,
+        )
+    }
+
     /// Returns `true` once a SUBSCRIBE for the track is answered, and
     /// `false` once the session has ended: the moment to send what a new
     /// subscriber needs, since its SUBSCRIBE starts after the largest

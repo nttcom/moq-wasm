@@ -418,6 +418,21 @@ impl OriginalPublisher {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(crate) async fn has_live_track(
+        &self,
+        namespace: &TrackNamespace,
+        track_name: &TrackName,
+    ) -> bool {
+        let key = track_key(namespace, track_name);
+        self.state
+            .lock()
+            .await
+            .tracks
+            .get(&key)
+            .is_some_and(|track| track.lifecycle == Lifecycle::Live)
+    }
+
     /// Follows whether a peer takes the track: a SUBSCRIBE served, or a
     /// PUBLISH it accepted and has not unsubscribed from, in either Forward
     /// State. A subscription the session carries to a new connection still

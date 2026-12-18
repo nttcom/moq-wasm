@@ -89,8 +89,6 @@
 //   npx -y @informalsystems/quint@0.34.0 run --main=client_routes_current --invariant=safety --max-samples=10000 --max-steps=20 --seed=1 client_routes.qnt
 //   ./check.sh client_routes.qnt
 //
-// models: crates/moqt/src/modules/client/routes.rs
-// models: crates/moqt/src/modules/client/event_loop_task.rs
 module client_routes {
   const HANDLER_ADD_ORDER: bool
   const CONSUME_STOPS: bool
@@ -772,6 +770,7 @@ module client_routes {
 }
 
 // expect: ok
+// mbt: modules::client::routes::model_based_tests::the_code_follows_every_trace_of_the_model
 // Today's code: registrations after `Routes::end` are closed or dropped at
 // once, and dropping the client `Session` runs `Routes::end`.
 module client_routes_current {
