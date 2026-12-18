@@ -9,6 +9,16 @@ const reported = collectReportedErrors()
 
 let environment: FakeCaptureEnvironment
 
+async function withNow<T>(now: number | (() => number), action: () => Promise<T>): Promise<T> {
+  const original = Date.now
+  Date.now = typeof now === 'function' ? now : () => now
+  try {
+    return await action()
+  } finally {
+    Date.now = original
+  }
+}
+
 test.beforeEach(() => {
   environment = FakeCaptureEnvironment.install()
 })
@@ -481,4 +491,127 @@ test('addSource rejects with the processor failure and releases the microphone',
   await expect(adding).rejects.toBe(failure)
   expect(environment.capturedTracks.map(({ stopped }) => stopped)).toEqual([true])
   expect(broadcast.source('microphone')).toBeUndefined()
+})
+
+test('the chat event timeline opens one group and sends each message as an object with T and the text', async () => {
+  // Arrange
+  const broadcast = await createBroadcast(environment.session, ['room'], { offerChat: true })
+
+  // Act
+  await withNow(1_700_000_000_000, () => broadcast.eventTimeline('chat').send('hello'))
+
+  // Assert: the offered track is registered with the defaults, then an empty opening group and the record
+  expect(environment.publishedTracks.map(({ namespace, track, options }) => ({ namespace, track, options }))).toEqual([
+    { namespace: ['room'], track: 'chat', options: { priority: undefined, retentionMs: undefined } }
+  ])
+  expect(environment.publishedTracks[0].writer.writes).toEqual([
+    { payload: '[]', newGroup: true },
+    { payload: '[{"T":1700000000000,"data":{"text":"hello"}}]', newGroup: false }
+  ])
+})
+
+test('an offered event timeline publishes with its priority and retention and pushes records in call order', async () => {
+  // Arrange
+  const broadcast = await createBroadcast(environment.session, ['room'], {
+    eventTimelines: [
+      { name: 'reaction', eventType: 'io.example.reaction.v1', priority: 0, retentionMs: 0 },
+      { name: 'notes', eventType: 'io.example.notes.v1' }
+    ]
+  })
+  const timeline = broadcast.eventTimeline('reaction')
+  let now = 100
+
+  // Act
+  await withNow(
+    () => (now += 1),
+    async () => {
+      const first = timeline.push({ emoji: '👍' })
+      const second = timeline.push({ emoji: '👏' })
+      await Promise.all([first, second])
+    }
+  )
+
+  // Assert
+  expect(broadcast.eventTimeline('reaction')).toBe(timeline)
+  expect(environment.publishedTracks.map(({ namespace, track, options }) => ({ namespace, track, options }))).toEqual([
+    { namespace: ['room'], track: 'reaction', options: { priority: 0, retentionMs: 0 } }
+  ])
+  expect(environment.publishedTracks[0].writer.writes).toEqual([
+    { payload: '[]', newGroup: true },
+    { payload: '[{"T":101,"data":{"emoji":"👍"}}]', newGroup: false },
+    { payload: '[{"T":102,"data":{"emoji":"👏"}}]', newGroup: false }
+  ])
+})
+
+test('eventTimeline throws for a timeline the broadcast does not offer and once the broadcast is closed', async () => {
+  // Arrange
+  const broadcast = await createBroadcast(environment.session, ['room'], { offerChat: true })
+
+  // Act / Assert
+  expect(() => broadcast.eventTimeline('reaction')).toThrow(
+    'the broadcast does not offer the event timeline "reaction"'
+  )
+  await broadcast.close()
+  expect(() => broadcast.eventTimeline('chat')).toThrow('the broadcast is closed')
+})
+
+test('a timeline that could not be published rejects every push', async () => {
+  // Arrange
+  const broadcast = await createBroadcast(environment.session, ['room'], {
+    eventTimelines: [{ name: 'reaction', eventType: 'io.example.reaction.v1' }]
+  })
+  const failure = new Error('publish failed')
+  environment.publishTrackFailure = failure
+
+  // Act
+  const pushed = broadcast.eventTimeline('reaction').push({ emoji: '👍' })
+
+  // Assert
+  await expect(pushed).rejects.toBe(failure)
+})
+
+test('a push whose data is not a finite JSON value rejects and a later push still writes', async () => {
+  // Arrange
+  const broadcast = await createBroadcast(environment.session, ['room'], {
+    eventTimelines: [{ name: 'reaction', eventType: 'io.example.reaction.v1' }]
+  })
+  const timeline = broadcast.eventTimeline('reaction')
+
+  // Act
+  await withNow(1_700_000_000_000, async () => {
+    for (const data of [undefined, { count: 1n }, { nan: Number.NaN }, { fn: () => 1 }]) {
+      await expect(timeline.push(data)).rejects.toBeInstanceOf(TypeError)
+    }
+    await timeline.push({ emoji: '👍', replyTo: undefined })
+  })
+
+  // Assert: only the finite JSON record reached the track, with JSON's omission of undefined properties
+  expect(environment.publishedTracks[0].writer.writes).toEqual([
+    { payload: '[]', newGroup: true },
+    { payload: '[{"T":1700000000000,"data":{"emoji":"👍"}}]', newGroup: false }
+  ])
+})
+
+test('closing the broadcast waits for a queued push and rejects later pushes', async () => {
+  // Arrange
+  const broadcast = await createBroadcast(environment.session, ['room'], { offerChat: true })
+  const timeline = broadcast.eventTimeline('chat')
+  let writesAtNativeClose = -1
+  environment.broadcast.onClose = () => {
+    writesAtNativeClose = environment.publishedTracks[0]?.writer.writes.length ?? -1
+  }
+
+  // Act
+  await withNow(1_700_000_000_000, async () => {
+    const sending = timeline.send('before close')
+    await Promise.all([sending, broadcast.close()])
+  })
+
+  // Assert
+  expect(writesAtNativeClose).toBe(2)
+  expect(environment.publishedTracks[0].writer.writes).toEqual([
+    { payload: '[]', newGroup: true },
+    { payload: '[{"T":1700000000000,"data":{"text":"before close"}}]', newGroup: false }
+  ])
+  await expect(timeline.send('after close')).rejects.toThrow('the event timeline is closed')
 })

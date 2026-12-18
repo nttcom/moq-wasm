@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test'
 import { type GroupLink, type GroupMember, type PlayableRange, registerGroupMember } from './groupMember'
 import type { LivePlayer } from './livePlayer'
 import { PlaybackGroup } from './playbackGroup'
+import type { RecordedEvent } from '../recordedEvents'
 import { FakeMediaEnvironment } from './testing/fakeMediaEnvironment'
 import { collectReportedErrors } from '../internal/testing/reportedErrors'
 
@@ -332,4 +333,83 @@ test('the group plays through the context its players were given, and refuses a 
   expect(addOther).toThrow('the same audioContext')
   expect(other.link).toBeUndefined()
   expect(plain.link?.clock.audioContext(44_100)).toBe(pageContext)
+})
+
+test("shownEvents gives the events up to the position and each speaker's caption from the preceding four seconds", () => {
+  // Arrange: events of a recording, media time in microseconds, out of order
+  const events: RecordedEvent[] = [
+    {
+      atMicros: T0 + 1 * SECOND,
+      eventType: 'com.example.chat.v1',
+      participant: 'alice',
+      data: { text: 'hello' },
+      kind: 'chat',
+      speaker: 'alice',
+      text: 'hello'
+    },
+    {
+      atMicros: T0 + SECOND / 2,
+      eventType: 'com.example.reaction.v1',
+      participant: 'alice',
+      data: '👍',
+      speaker: 'alice'
+    },
+    {
+      atMicros: T0,
+      eventType: 'io.skyway.research.moqt.transcript.v1',
+      participant: 'alice',
+      data: { speaker: 'alice', text: 'first' },
+      kind: 'transcript',
+      speaker: 'alice',
+      text: 'first'
+    },
+    {
+      atMicros: T0 + 1 * SECOND,
+      eventType: 'io.skyway.research.moqt.transcript.v1',
+      participant: 'alice',
+      data: { speaker: 'alice', text: 'second' },
+      kind: 'transcript',
+      speaker: 'alice',
+      text: 'second'
+    },
+    {
+      atMicros: T0 + 1 * SECOND,
+      eventType: 'io.skyway.research.moqt.transcript.v1',
+      participant: 'bob',
+      data: { speaker: 'bob', text: 'hi' },
+      kind: 'transcript',
+      speaker: 'bob',
+      text: 'hi'
+    }
+  ]
+  const group = groupOf(new FakeMember(vod(0, 60)))
+
+  // Act / Assert: before a position there are no shown events
+  expect(new PlaybackGroup().shownEvents(events)).toEqual({ events: [], captions: new Map() })
+
+  // Act: seek to one second
+  group.seek(T0 + 1 * SECOND)
+  const atOne = group.shownEvents(events)
+
+  // Assert
+  expect(atOne.events.map(({ atMicros, text, data }) => [atMicros - T0, text ?? data])).toEqual([
+    [0, 'first'],
+    [SECOND / 2, '👍'],
+    [SECOND, 'hello'],
+    [SECOND, 'second'],
+    [SECOND, 'hi']
+  ])
+  expect([...atOne.captions.values()].map(({ speaker, text }) => [speaker, text])).toEqual([
+    ['alice', 'second'],
+    ['bob', 'hi']
+  ])
+
+  // Act / Assert: a caption lasts less than four seconds
+  group.seek(T0 + 4 * SECOND)
+  expect([...group.shownEvents(events).captions.keys()]).toEqual(['alice', 'bob'])
+  group.seek(T0 + 5 * SECOND)
+  expect(group.shownEvents(events).captions).toEqual(new Map())
+
+  // Act / Assert: an explicit position can be shown before the group seeks there
+  expect(group.shownEvents(events, T0 + 2 * SECOND).events).toHaveLength(5)
 })

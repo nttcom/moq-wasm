@@ -17,7 +17,7 @@ Open `http://localhost:5173/moq-wasm/examples/recording-player/`, enter the **Re
 
 - **Synchronized multi-tile playback**: Discovers all replayed participant camera and screen-share namespaces under the recording prefix and keeps every tile aligned via `PlaybackGroup`.
 - **Transport controls**: Play/pause and timeline scrubbing across the full recording span.
-- **Event sidebar**: Fetches MSF event timeline tracks (`chat` and `transcript`) and reveals messages/captions synchronized with the playhead.
+- **Event sidebar**: Shares each participant's `BroadcastCatalog` with its `LivePlayer` to read MSF event timeline tracks (`chat`, `transcript`, and arbitrary `eventType`s) with `readRecordedEvents`; the sidebar shows `chat` and `transcript`, and captions follow the `PlaybackGroup` position via `shownEvents`.
 
 ## E2E
 

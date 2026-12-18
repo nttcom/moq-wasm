@@ -31,6 +31,9 @@ export type BroadcastCatalogListener = {
   /// relay to wait for the publisher, until the publisher returns. A listener
   /// added meanwhile is told at once.
   onPublisherAbsent(done: PublishDone | undefined): void
+  /// `close()` unsubscribed the catalog. A later `start` still notifies the
+  /// listener.
+  onClosed?(): void
 }
 
 type Latest = { kind: 'catalog'; text: string } | { kind: 'absent'; done: PublishDone | undefined }
@@ -91,13 +94,18 @@ export class BroadcastCatalog {
     return () => this.listeners.delete(listener)
   }
 
-  /// Unsubscribes the catalog; `start` subscribes it again.
+  /// Unsubscribes the catalog and tells listeners `onClosed`; `start`
+  /// subscribes it again.
   async close(): Promise<void> {
     this.starting = undefined
     this.generation += 1
     this.newestGroupId = undefined
     this.latest = undefined
-    await this.textTracks.unsubscribeAll()
+    const unsubscribing = this.textTracks.unsubscribeAll()
+    for (const listener of [...this.listeners]) {
+      callPage(() => listener.onClosed?.())
+    }
+    await unsubscribing
   }
 
   private async run(): Promise<void> {

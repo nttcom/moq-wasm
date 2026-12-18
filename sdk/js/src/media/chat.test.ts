@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { decodeChatPayload, encodeChatPayload, eventKindOf, eventRecords, mergeEvents } from './chat'
+import { decodeChatPayload, encodeChatPayload, eventKindOf } from './chat'
 
 const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value))
 
@@ -71,84 +71,4 @@ test('the legacy and current event types map to chat and transcript, and other t
   expect(eventKindOf('io.skyway.research.moqt.transcript.v1')).toBe('transcript')
   expect(eventKindOf('io.example.other.v1')).toBeUndefined()
   expect(eventKindOf(undefined)).toBeUndefined()
-})
-
-test('recorded records index media time M in microseconds, take the participant for chat, and keep speakers', () => {
-  // Arrange
-  const chat = encode([{ M: 100, data: { text: 'hello' } }])
-  const transcript = encode([
-    { M: 200, data: { speaker: 'bob', text: 'hi' } },
-    { M: 300, data: { speaker: 5, text: 'fallback' } }
-  ])
-
-  // Act
-  const events = [...eventRecords(chat, 'chat', 'alice'), ...eventRecords(transcript, 'transcript', 'alice')]
-
-  // Assert
-  expect(events).toEqual([
-    { at: 100_000, kind: 'chat', speaker: 'alice', text: 'hello' },
-    { at: 200_000, kind: 'transcript', speaker: 'bob', text: 'hi' },
-    { at: 300_000, kind: 'transcript', speaker: 'alice', text: 'fallback' }
-  ])
-})
-
-test('a recorded record requires a safe integer M whose millisecond conversion is safe and text', () => {
-  // Arrange
-  const invalid = [
-    encode([{ data: { text: 'no clock' } }]),
-    encode([{ M: 1.5, data: { text: 'fraction' } }]),
-    encode([{ M: '100', data: { text: 'string clock' } }]),
-    encode([{ M: Number.MAX_SAFE_INTEGER, data: { text: 'unsafe microseconds' } }]),
-    encode([{ M: 100, data: { text: 5 } }]),
-    encode([{ M: 100, data: { speaker: 'bob' } }]),
-    encode([{ M: 100, data: null }]),
-    encode([1, 2])
-  ]
-
-  // Act / Assert
-  expect(() => eventRecords(encode([{ data: { text: 'no clock' } }]), 'chat', 'alice')).toThrow(
-    'Event has no media time or text'
-  )
-  for (const payload of invalid.slice(1)) {
-    expect(() => eventRecords(payload, 'chat', 'alice')).toThrow('Event has no media time or text')
-  }
-  expect(() => eventRecords(encode({ M: 100, data: { text: 'object' } }), 'chat', 'alice')).toThrow(
-    'Invalid event timeline'
-  )
-  expect(() => eventRecords(new TextEncoder().encode('{'), 'chat', 'alice')).toThrow()
-  expect(eventRecords(encode([]), 'chat', 'alice')).toEqual([])
-
-  // Arrange: the largest M whose microsecond value stays safe
-  const largest = 9_007_199_254_740
-  expect(Number.isSafeInteger(largest * 1000)).toBe(true)
-
-  // Act / Assert
-  expect(eventRecords(encode([{ M: largest, data: { text: 'ok' } }]), 'chat', 'alice')).toEqual([
-    { at: largest * 1000, kind: 'chat', speaker: 'alice', text: 'ok' }
-  ])
-  expect(() => eventRecords(encode([{ M: largest + 1, data: { text: 'too large' } }]), 'chat', 'alice')).toThrow(
-    'Event has no media time or text'
-  )
-})
-
-test('repeated records merge and a later transcript correction keeps the utterance time', () => {
-  // Arrange
-  const old = eventRecords(encode([{ M: 100, data: { speaker: 'alice', text: 'old' } }]), 'transcript', 'alice')
-  const corrected = eventRecords(
-    encode([{ M: 100, data: { speaker: 'alice', text: 'corrected' } }]),
-    'transcript',
-    'alice'
-  )
-  const chat = eventRecords(encode([{ M: 50, data: { text: 'first' } }]), 'chat', 'alice')
-  const anotherChat = eventRecords(encode([{ M: 50, data: { text: 'second' } }]), 'chat', 'alice')
-
-  // Act
-  const events = mergeEvents([...old, ...corrected, ...corrected, ...chat, ...chat, ...anotherChat])
-
-  // Assert
-  expect(events.map(({ kind, at, text }) => [kind, at, text])).toEqual([
-    ['chat', 50_000, 'first'],
-    ['chat', 50_000, 'second'],
-    ['transcript', 100_000, 'corrected']
-  ])
 })

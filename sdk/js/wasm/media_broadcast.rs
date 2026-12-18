@@ -73,7 +73,8 @@ impl MediaBroadcast {
     }
 
     /// Lists the chat track in the catalog even while no source publishes the
-    /// default `video` or `audio`; write the chat with `Session.publishTrack`.
+    /// default `video` or `audio`; the JavaScript LocalBroadcast writes it
+    /// through its `eventTimeline('chat')`.
     #[wasm_bindgen(js_name = offerChat)]
     pub fn offer_chat(&self) -> Promise {
         let broadcast = self.broadcast.clone();
@@ -83,10 +84,9 @@ impl MediaBroadcast {
 
     /// Lists `name` in the catalog as a JSON event timeline
     /// (draft-ietf-moq-msf-02 §8) whose records' `data` is of `event_type`.
-    /// Write it with `Session.publishTrack` given the same `priority` and
-    /// `retention_ms`, which default as they do there, since that call sets
-    /// the track's priority again and rejects another retention. Offering a
-    /// name again replaces its entry. Fails once the relay session has ended.
+    /// The JavaScript LocalBroadcast writes it with the same `priority` and
+    /// `retention_ms` through its `eventTimeline(name)`. Offering a name again
+    /// replaces its entry. Fails once the relay session has ended.
     #[wasm_bindgen(js_name = offerEventTimeline)]
     pub fn offer_event_timeline(
         &self,

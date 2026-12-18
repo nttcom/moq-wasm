@@ -35,7 +35,7 @@ sequenceDiagram
 
 **Start & Stop**
 - **Who starts it**: Meeting UI shows the STT selector (bottom bar Activities menu) in temporary-app rooms (via `temporary-apps`); registered apps start it through their server via `bot-dispatcher`.
-- **Meeting's choice**: the selector offers `haas-ja` and `cohere-transcribe-2.0-nano` (`ASR_CHOICES` in `useCaptions.ts`), so the `transcriber` bot type must pass `--asr haas-ja=<URL>`; Cohere Nano runs in the bot. The other recognizers below stay in the bot for callers that pass their `asr` option directly.
+- **Meeting's choice**: the selector offers `haas-ja`, `cohere-transcribe-2`, and `cohere-transcribe-2.0-nano` (`ASR_CHOICES` in `useCaptions.ts`), so the `transcriber` bot type must pass `--asr haas-ja=<URL>` and `--asr cohere-transcribe-2=<URL>`; Cohere Nano runs in the bot. The other recognizers below stay in the bot for callers that pass their `asr` option directly.
 - **Start flow**: Choosing a model sends `POST /bots/transcriber` with `namespace_prefix` and `options: {"asr": "<name>"}` (`409` if already running). The bot joins with its bot token and heartbeats every 5 s; the page polls `bot-dispatcher` every 5 s until the bot's namespace appears (or shows `transcriber failed to start`).
 - **Stop flow**: Exits after 30 s with no participants and no queued in-flight utterances (including from startup; new joiners reset the timer), at the 1 h cap, or on "Stop transcription" (`DELETE /bots/transcriber/{id}`, dropping in-flight utterances immediately).
 
@@ -57,6 +57,7 @@ Each participant gets a `VADProcessor(SileroVADAnalyzer())` + `SegmentedSTTServi
 | `qwen3-asr` | Qwen3-ASR-1.7B | Cloud Run L4 GPU (vLLM nightly) | Posts WAV + metadata ID token to `/v1/audio/transcriptions` (`language=ja`). |
 | `granite-speech-5-2b` | Granite Speech 5.0 2b | Cloud Run L4 GPU (vLLM) | Posts WAV to `/v1/chat/completions` with Japanese model-card prompt (vLLM transcription API drops `language`). |
 | `haas-ja` | Haas-ja-v1.0 (616M Parakeet-TDT) | Cloud Run L4 GPU (`haas-asr-server`) | NeMo/Triton server exposing `/health` and `/v1/audio/transcriptions` (same `HttpRecognizer`); single-threaded, splits segments > 30 s at quietest points, 1.2 GB weights baked into image. |
+| `cohere-transcribe-2` | Cohere Transcribe 2 (2B, vLLM layout) | Cloud Run L4 GPU (`cohere-asr-server`) | vLLM's `cohere-asr-v2` build with 4.3 GB weights baked into the image; posts WAV to `/v1/audio/transcriptions` (`language=ja`) through `HttpRecognizer`. |
 
 - **Allow-listed GPU URLs**: Only CPU recognizers and `--asr <name>=<url>` targets configured on the bot type are accepted, preventing SSRF.
 - **`status` track**: Published alongside `transcript` as 1-object groups (`{"asr": "<name>", "state": "starting" | "ready"}`). Stays `starting` until GPU `/health` responds or local model loads; no audio is subscribed until `ready` (avoiding startup backlog). If startup exceeds 2 s, emits a `speaker: "transcriber"` notice into `transcript`.

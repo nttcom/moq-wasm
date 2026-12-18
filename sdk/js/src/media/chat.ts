@@ -1,10 +1,5 @@
 export type EventKind = 'chat' | 'transcript'
 
-/// `at` is media time in microseconds since the recording started, the clock
-/// of the replay's LOC Timestamps. `speaker` is the record's speaker, or the
-/// participant of the broadcast for a chat record, which names none.
-export type TimelineEvent = { at: number; kind: EventKind; speaker: string; text: string }
-
 /// The kind of each `eventType` (draft-ietf-moq-msf-02 §5.2.6) this SDK
 /// understands. `com.skyway.chat.v1` is the chat of moq-wasm 0.8.0 and
 /// earlier, which a replay still serves from the catalogs it stored.
@@ -55,46 +50,6 @@ export function decodeChatPayload(payload: string, now = Date.now()): ChatPayloa
   } catch {
     return fallback
   }
-}
-
-/// The records of one recorded event timeline object (§8.2) from its raw UTF-8
-/// bytes, indexed by media time `M` in milliseconds. A chat record names no
-/// speaker; its speaker is `participant`, whose broadcast carries the chat.
-/// Throws when the payload is not a JSON array, or a record lacks a safe
-/// integer `M` whose millisecond conversion is safe, or `data.text`.
-export function eventRecords(payload: Uint8Array, kind: EventKind, participant: string): TimelineEvent[] {
-  const records: unknown = JSON.parse(new TextDecoder().decode(payload))
-  if (!Array.isArray(records)) throw new Error('Invalid event timeline')
-  return records.map((record) => {
-    const text = isObject(record) ? recordText(record) : undefined
-    if (
-      !isObject(record) ||
-      !Number.isSafeInteger(record.M) ||
-      !Number.isSafeInteger((record.M as number) * 1000) ||
-      text === undefined
-    ) {
-      throw new Error('Event has no media time or text')
-    }
-    const data = isObject(record.data) ? record.data : undefined
-    return {
-      at: (record.M as number) * 1000,
-      kind,
-      speaker: typeof data?.speaker === 'string' ? data.speaker : participant,
-      text
-    }
-  })
-}
-
-/// Keeps one event per time and speaker, and per text for a chat: a group of
-/// an event timeline repeats the records before it (§8.4), and a later
-/// transcript record at the same time corrects the earlier one.
-export function mergeEvents(events: TimelineEvent[]): TimelineEvent[] {
-  const merged = new Map<string, TimelineEvent>()
-  for (const event of events) {
-    const key = JSON.stringify([event.kind, event.at, event.speaker, event.kind === 'chat' ? event.text : ''])
-    merged.set(key, event)
-  }
-  return [...merged.values()].sort((a, b) => a.at - b.at)
 }
 
 function recordText(record: Record<string, unknown>): string | undefined {

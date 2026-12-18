@@ -1,78 +1,148 @@
-import type { MoqLocation, MoqSession } from '../core/session'
+import { type MoqLocation, type MoqSession, SessionClosedError } from '../core/session'
 import { parseCatalog } from '../../pkg/moqt'
-import { CATALOG_TRACK_NAME, extractCatalogTracks } from './catalog'
-import { eventKindOf, eventRecords, mergeEvents, type TimelineEvent } from './chat'
+import { catalogTrackNamespace, extractCatalogTracks } from './catalog'
+import { type EventKind, eventKindOf } from './chat'
+import { parseEventTimelineRecords } from './eventTimeline'
+import type { BroadcastCatalog } from './player/broadcastCatalog'
 
 const MAX_U64 = 0xffff_ffff_ffff_ffffn
+const CAPTION_US = 4_000_000
 
-/// The event timeline objects of one track of a recorded broadcast, with its
-/// catalog `eventType` (draft-ietf-moq-msf-02 §5.2.6).
-export type RecordedEventTimeline = {
-  name: string
-  eventType?: string
-  /// The payloads of the track's objects in the order FETCH returned them,
-  /// with zero-length objects left out.
-  payloads: Uint8Array[]
+/// One record of a participant's event timeline track in a replayed
+/// recording, with its media time in microseconds since the recording
+/// started (record `M` in milliseconds × 1000), the clock of
+/// `PlaybackGroup.positionMicros`.
+export type RecordedEvent = {
+  readonly atMicros: number
+  /// The timeline track's catalog `eventType` (draft-ietf-moq-msf-02 §5.2.6).
+  readonly eventType: string
+  /// The participant whose broadcast carries the timeline.
+  readonly participant: string
+  /// The record's `data` (§8.2).
+  readonly data: unknown
+  /// `chat` or `transcript` for the event types the SDK understands;
+  /// `undefined` for another `eventType`.
+  readonly kind?: EventKind
+  /// The transcript record's string `data.speaker`, otherwise the participant.
+  readonly speaker: string
+  /// The record's `data.text` when `data` has a string `text`, otherwise `undefined`.
+  readonly text?: string
 }
 
-type RecordedEventsSession = Pick<MoqSession, 'subscribeCurrentGroup' | 'subscribe' | 'fetch'>
-
-/// Reads the event timeline tracks a recorded broadcast's catalog lists. The
-/// catalog is read from the current group, and each timeline is fetched from
-/// the first object through the track's largest object, as the reply to
-/// SUBSCRIBE_OK reports it before the track's SUBSCRIBE is closed.
-export async function readRecordedEventTimelines(
-  session: MoqSession,
-  namespace: string[]
-): Promise<RecordedEventTimeline[]> {
-  const catalog = await currentCatalog(session, namespace)
-  const timelines: RecordedEventTimeline[] = []
-  for (const track of extractCatalogTracks(catalog)) {
-    if (track.packaging !== 'eventtimeline') {
+/// The events of every event timeline track the replay catalog of
+/// `catalog`'s namespace lists (draft-ietf-moq-msf-02 §8), sorted by the
+/// recording's media time and with repeated records merged. `participant` is
+/// the participant named by that namespace in the replay. Malformed timeline
+/// objects and records, and records without a valid `M`, are skipped; a
+/// rejected event timeline subscription or FETCH propagates.
+///
+/// `catalog` is the `BroadcastCatalog` for the replay namespace, shared with
+/// a `LivePlayer` (`LivePlayer.start`'s third argument) or created just for
+/// this read (`new BroadcastCatalog(session, namespace)`); it provides the
+/// session and namespace and its one catalog subscription, which this call
+/// starts if needed. Either this call or `LivePlayer.start` may begin first.
+/// The catalog stays open for the caller to close: closing the catalog or the
+/// session rejects the wait, and a catalog whose publisher is absent rejects
+/// without waiting for the publisher. Event timeline tracks are not shared:
+/// this call subscribes each once.
+export async function readRecordedEvents(catalog: BroadcastCatalog, participant: string): Promise<RecordedEvent[]> {
+  const { session, namespace } = catalog
+  const document = parseCatalog(await catalogText(catalog))
+  const events: RecordedEvent[] = []
+  for (const track of extractCatalogTracks(document)) {
+    if (track.packaging !== 'eventtimeline' || !track.eventType) {
       continue
     }
-    timelines.push({
-      name: track.name,
-      eventType: track.eventType,
-      payloads: await fetchTrackPayloads(session, namespace, track.name)
-    })
-  }
-  return timelines
-}
-
-/// The chat and transcript events of a recorded broadcast's namespace: every
-/// event timeline the catalog lists with a known `eventType`, merged and
-/// sorted by media time. `participant` is the participant segment of the
-/// replay namespace; it is the speaker of chat records, which name none.
-/// Rejects when the catalog or an event payload cannot be read or parsed.
-export async function readRecordedEvents(
-  session: MoqSession,
-  namespace: string[],
-  participant: string
-): Promise<TimelineEvent[]> {
-  const events: TimelineEvent[] = []
-  for (const { eventType, payloads } of await readRecordedEventTimelines(session, namespace)) {
+    const trackNamespace = catalogTrackNamespace(track, namespace)
+    const eventType = track.eventType
     const kind = eventKindOf(eventType)
-    if (kind) {
-      for (const payload of payloads) {
-        events.push(...eventRecords(payload, kind, participant))
+    for (const payload of await fetchTrackPayloads(session, trackNamespace, track.name)) {
+      for (const record of parseEventTimelineRecords(payload) ?? []) {
+        const event = recordedEvent(record, eventType, kind, participant)
+        if (event) {
+          events.push(event)
+        }
       }
     }
   }
   return mergeEvents(events)
 }
 
-/// The newest object of a catalog, through SUBSCRIBE with a joining FETCH
-/// (draft-ietf-moq-msf-02 §5).
-async function currentCatalog(session: RecordedEventsSession, namespace: string[]): Promise<unknown> {
-  const subscription = await session.subscribeCurrentGroup(namespace, CATALOG_TRACK_NAME)
-  try {
-    for await (const object of subscription) {
-      return parseCatalog(new TextDecoder().decode(object.objectPayload))
+/// What `PlaybackGroup.shownEvents` returns: `events` for a chat or
+/// transcript list, `captions` keyed by speaker.
+export type ShownRecordedEvents = {
+  readonly events: readonly RecordedEvent[]
+  readonly captions: ReadonlyMap<string, RecordedEvent>
+}
+
+export function shownRecordedEvents(
+  events: readonly RecordedEvent[],
+  positionMicros: number | undefined
+): ShownRecordedEvents {
+  if (positionMicros === undefined) {
+    return { events: [], captions: new Map() }
+  }
+  const shown = events.filter((event) => event.atMicros <= positionMicros).sort((a, b) => a.atMicros - b.atMicros)
+  const captions = new Map<string, RecordedEvent>()
+  for (const event of shown) {
+    if (event.kind === 'transcript' && positionMicros - event.atMicros < CAPTION_US) {
+      captions.set(event.speaker, event)
     }
-    throw new Error(`${namespace.join('/')} has no catalog`)
+  }
+  return { events: shown, captions }
+}
+
+function recordedEvent(
+  record: { T?: number; L?: [number, number]; M?: number; data: unknown },
+  eventType: string,
+  kind: EventKind | undefined,
+  participant: string
+): RecordedEvent | undefined {
+  const { M, data } = record
+  if (typeof M !== 'number' || !Number.isSafeInteger(M) || !Number.isSafeInteger(M * 1000) || data === undefined) {
+    return undefined
+  }
+  const text = isObject(data) && typeof data.text === 'string' ? data.text : undefined
+  if (kind && text === undefined) {
+    return undefined
+  }
+  const speaker =
+    kind === 'transcript' && isObject(data) && typeof data.speaker === 'string' ? data.speaker : participant
+  return { atMicros: M * 1000, eventType, participant, data, kind, speaker, text }
+}
+
+/// Keeps one record of an event timeline whose group objects repeat the
+/// earlier records (§8.4): repeated records merge, and a later transcript
+/// record at the same utterance time replaces the earlier one for that
+/// speaker.
+function mergeEvents(events: RecordedEvent[]): RecordedEvent[] {
+  const merged = new Map<string, RecordedEvent>()
+  for (const event of events) {
+    const key =
+      event.kind === 'transcript'
+        ? JSON.stringify([event.eventType, event.participant, event.atMicros, event.speaker])
+        : JSON.stringify([event.eventType, event.participant, event.atMicros, event.data])
+    merged.set(key, event)
+  }
+  return [...merged.values()].sort((a, b) => a.atMicros - b.atMicros)
+}
+
+/// The newest catalog text a `BroadcastCatalog` reports, starting its
+/// subscription if needed.
+async function catalogText(catalog: BroadcastCatalog): Promise<string> {
+  const { promise, resolve, reject } = Promise.withResolvers<string>()
+  const where = catalog.namespace.join('/')
+  const unlisten = catalog.listen({
+    onCatalog: resolve,
+    onPublisherAbsent: () => reject(new Error(`${where} has no catalog`)),
+    onClosed: () => reject(new Error(`${where} catalog closed`))
+  })
+  void catalog.session.closed.then((info) => reject(new SessionClosedError(info)))
+  try {
+    const [, text] = await Promise.all([catalog.start(), promise])
+    return text
   } finally {
-    await subscription.close()
+    unlisten()
   }
 }
 
@@ -80,12 +150,12 @@ async function currentCatalog(session: RecordedEventsSession, namespace: string[
 /// only for a track it is subscribed to, so the SUBSCRIBE_OK of a SUBSCRIBE
 /// tells where the track ends.
 async function fetchTrackPayloads(
-  session: RecordedEventsSession,
+  session: Pick<MoqSession, 'subscribe' | 'fetch'>,
   namespace: string[],
   name: string
 ): Promise<Uint8Array[]> {
   const subscription = await session.subscribe(namespace, name)
-  const largest = subscription.largest
+  const { largest } = subscription
   await subscription.close()
   if (!largest) {
     return []
@@ -109,4 +179,8 @@ async function fetchTrackPayloads(
 /// the whole group (draft-18 §10.12.1), as `Location::end_after`.
 function endAfter(largest: MoqLocation): bigint {
   return largest.objectId === MAX_U64 ? 0n : largest.objectId + 1n
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
 }

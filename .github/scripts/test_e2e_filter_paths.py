@@ -9,8 +9,11 @@ REPO = Path(__file__).resolve().parents[2]
 WORKFLOW = REPO / ".github/workflows/e2e.yml"
 BROWSER_ROOTS = ("tests/browser-e2e/", "examples/browser/test-pages/")
 IMPORT = re.compile(r"""(?:from\s+|import\s*\(\s*|import\s+)["']([^"']+)["']""")
+TEST_PAGE = re.compile(r"""["']/moq-wasm/test-pages/([^"']+)["']""")
 EXTENSIONS = ("", ".ts", ".tsx", ".mjs", ".js")
 INDEX_FILES = ("index.ts", "index.tsx", "index.js", "index.mjs")
+PATH_ON_COMMAND = re.compile(r"tests/browser-e2e/[\w./-]+\.(?:mjs|spec\.ts)")
+NODE_PATH = re.compile(r"\bnode\s+(tests/browser-e2e/[\w./-]+\.mjs)")
 
 # Runners and specs each browser E2E job runs, from e2e.yml jobs, matrix rows,
 # and examples/browser/package.json e2e scripts.
@@ -60,6 +63,7 @@ BROWSER_JOBS = {
         "tests/browser-e2e/specs/live-viewer/recorder-serve-e2e.spec.ts",
         "tests/browser-e2e/specs/live-viewer/recorder-archive-e2e.spec.ts",
         "tests/browser-e2e/specs/live-viewer/playback-group-e2e.spec.ts",
+        "tests/browser-e2e/specs/live-viewer/live-viewer-vod-e2e.spec.ts",
         "tests/browser-e2e/specs/goaway/goaway-e2e.spec.ts",
         "tests/browser-e2e/specs/goaway/recorder-goaway-e2e.spec.ts",
         "tests/browser-e2e/specs/goaway/meeting-goaway-e2e.spec.ts",
@@ -77,6 +81,39 @@ BROWSER_JOBS = {
         "tests/browser-e2e/specs/console/console-e2e.spec.ts",
     ),
 }
+
+NOT_IN_CI = {
+    "tests/browser-e2e/specs/phone/phone-e2e.spec.ts": "runs only in tests/sip-gateway-e2e/run.sh",
+}
+
+# Shared setup step, not a browser E2E job runner.
+WORKFLOW_SETUP = {"tests/browser-e2e/setup-media-e2e.mjs"}
+
+
+def workflow_commands():
+    """Browser E2E paths a `run:` step executes or a matrix `specs:` row passes."""
+    lines = WORKFLOW.read_text(encoding="utf-8").splitlines()
+    paths = set()
+    index = 0
+    while index < len(lines):
+        match = re.match(r"^\s*(?:-\s+)?(run|specs):\s*(.*)$", lines[index])
+        if not match:
+            index += 1
+            continue
+        key, rest = match.group(1), match.group(2).strip()
+        index += 1
+        if rest in ("|", ">", "|-", ">-"):
+            indent = len(lines[index - 1]) - len(lines[index - 1].lstrip())
+            while index < len(lines):
+                line = lines[index]
+                if line.strip() and len(line) - len(line.lstrip()) <= indent:
+                    break
+                pattern = PATH_ON_COMMAND if key == "specs" else NODE_PATH
+                paths.update(pattern.findall(line))
+                index += 1
+            continue
+        paths.update(PATH_ON_COMMAND.findall(rest))
+    return paths
 
 
 def case_patterns():
@@ -139,14 +176,70 @@ def import_closure(entries):
         seen.add(path)
         if file.suffix not in (".ts", ".tsx", ".mjs", ".js"):
             continue
-        for specifier in IMPORT.findall(file.read_text(encoding="utf-8")):
+        text = file.read_text(encoding="utf-8")
+        for specifier in IMPORT.findall(text):
             target = resolve_import(file, specifier)
             if target and in_browser_roots(target) and target not in seen:
+                queue.append(target)
+        for page in TEST_PAGE.findall(text):
+            path_in_pages = page.split("?")[0].split("#")[0]
+            target = f"examples/browser/test-pages/{path_in_pages}"
+            if in_browser_roots(target) and target not in seen and (REPO / target).is_file():
                 queue.append(target)
     return seen
 
 
 class BrowserE2EFilterPaths(unittest.TestCase):
+    def test_browser_job_entries_exist(self):
+        # Act / Assert
+        for job, entries in BROWSER_JOBS.items():
+            for entry in entries:
+                with self.subTest(job=job, entry=entry):
+                    self.assertTrue((REPO / entry).is_file(), f"{entry} does not exist")
+
+    def test_every_spec_is_run_or_excluded(self):
+        # Arrange
+        listed = {entry for entries in BROWSER_JOBS.values() for entry in entries}
+        specs = {
+            path.relative_to(REPO).as_posix()
+            for path in REPO.glob("tests/browser-e2e/specs/**/*.spec.ts")
+        }
+
+        # Act / Assert
+        self.assertEqual(sorted(specs - listed - NOT_IN_CI.keys()), [])
+
+    def test_not_in_ci_entries_exist_and_are_not_run(self):
+        # Arrange
+        listed = {entry for entries in BROWSER_JOBS.values() for entry in entries}
+
+        # Act / Assert
+        for entry in NOT_IN_CI:
+            with self.subTest(entry=entry):
+                self.assertTrue((REPO / entry).is_file(), f"{entry} does not exist")
+                self.assertNotIn(entry, listed)
+
+    def test_matrix_specs_in_table_are_run(self):
+        # Arrange: live-viewer specs run only through the live_viewer matrix `specs:` rows
+        matrix_specs = {
+            entry
+            for entry in BROWSER_JOBS["live_viewer"]
+            if entry.startswith("tests/browser-e2e/specs/live-viewer/")
+        }
+
+        # Act / Assert
+        self.assertEqual(sorted(matrix_specs - workflow_commands()), [])
+
+    def test_workflow_commands_are_in_table(self):
+        # Arrange
+        listed = {entry for entries in BROWSER_JOBS.values() for entry in entries}
+
+        # Act / Assert
+        self.assertEqual(
+            sorted(workflow_commands() - listed - WORKFLOW_SETUP),
+            [],
+            "e2e.yml runs a path missing from BROWSER_JOBS or WORKFLOW_SETUP",
+        )
+
     def test_import_closures_are_selected_by_changes_job(self):
         # Arrange
         patterns = case_patterns()
