@@ -57,16 +57,21 @@
 // draft-14, later ones on draft-18, and compares the state after every step.
 // Every action is replayed, but not everything the code can do within one:
 // - `routerMigrated`: the model has no events from the new connection while
-//   `migrate` waits for its answers. In the code, app-answered track requests
-//   (`SUBSCRIBE`, `PUBLISH`, `FETCH`, `TRACK_STATUS`) are forwarded to the app
-//   while it waits for the carried SUBSCRIBEs' answers, after the namespace
-//   and carried PUBLISH phases; namespace events and follow-ups are deferred
-//   until the move commits, in order, and count against the connection's
-//   unread event budget. Carried PUBLISH tracks are reserved before the new
-//   connection's tasks start so a crossing SUBSCRIBE is refused as duplicate.
-//   A failed or cancelled attempt closes its connection and reports accepted
-//   requests as ended once. `stays` is a REDIRECT, which `migrate` does not
-//   retry.
+//   `migrate` waits for its answers, nor app-answered requests or their
+//   terminal events. In the code, app-answered track requests (`SUBSCRIBE`,
+//   `PUBLISH`, `FETCH`, `TRACK_STATUS`) are forwarded to the app for the whole
+//   attempt; namespace events and follow-ups are deferred until the move
+//   commits, in order, and count against the connection's unread event
+//   budget, though the migrating connection's readers bypass that budget so
+//   carried answers still arrive. Carried PUBLISH tracks are snapshotted
+//   after taking the carried writer lock and reserved before the new
+//   connection's tasks start; each reservation is released when its replay
+//   finishes (including refusal or failure), a track that ended before its
+//   replay is skipped, and one that ends while its replay is pending gets
+//   PUBLISH_DONE on the new connection. A failed or cancelled attempt closes
+//   its connection and reports accepted requests as ended once with the
+//   terminal event of their kind (Unsubscribe, PublishDone, FetchCancel).
+//   `stays` is a REDIRECT, which `migrate` does not retry.
 // - `appStartsPublishDone` stops `publish_done` at its only await, the write
 //   of PUBLISH_DONE, which reaches the peer in `appFinishesPublishDone`.
 // - `graceElapsed` is the quiet period of a track without objects; the cutover

@@ -19,7 +19,7 @@ use crate::{
             handler::response_guard::ResponseGuard,
         },
         domains::{
-            connection::{Connection, LogicalId},
+            connection::{Connection, LogicalId, ServedRequest},
             session_context::SessionContext,
         },
     },
@@ -106,7 +106,9 @@ impl SubscribeHandler {
             .connection()
             .register_request(subscribe_message.request_id);
         let served = session_context.follows_go_away().then(|| {
-            guard.connection().serve(request_id);
+            guard
+                .connection()
+                .serve(request_id, ServedRequest::Subscribe);
             Arc::new(ServedSubscribe {
                 session_context: session_context.clone(),
                 connection: guard.connection().clone(),

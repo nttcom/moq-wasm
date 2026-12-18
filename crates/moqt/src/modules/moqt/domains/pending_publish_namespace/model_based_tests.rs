@@ -12,7 +12,7 @@ use crate::{
         moqt::{
             control_plane::error_codes::RequestErrorCode,
             domains::{
-                connection::{Connection, Lineage, LogicalId},
+                connection::{Connection, Lineage, LogicalId, ServedRequest},
                 session::Follow,
                 session_context::SessionContext,
                 session_events,
@@ -206,7 +206,7 @@ impl Driver {
             Span::current(),
         );
         let first = session.context().connection();
-        first.serve(HOLD);
+        first.serve(HOLD, ServedRequest::Subscribe);
         session.context().namespace_steps.hold();
         Self {
             session,

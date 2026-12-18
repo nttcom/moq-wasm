@@ -16,7 +16,7 @@ use tracing::Span;
 
 use super::{
     Connection, ControlReceiver, Follow, Lineage, LogicalId, PREVIOUS_CONNECTION_QUIET,
-    RECONNECT_LIMIT, SetupRejected,
+    RECONNECT_LIMIT, ServedRequest, SetupRejected,
 };
 use crate::{
     Redirect, Session, SessionEvent, Subscription, TerminationErrorCode,
@@ -439,7 +439,7 @@ impl Driver {
     }
 
     fn hold(&mut self, previous: u64) {
-        self.connections[previous as usize].serve(HOLD);
+        self.connections[previous as usize].serve(HOLD, ServedRequest::Subscribe);
         self.held = Some(previous);
     }
 

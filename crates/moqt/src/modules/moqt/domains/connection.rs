@@ -63,10 +63,11 @@ pub(crate) struct Connection {
     closed_locally: AtomicBool,
     /// Its wire request ids and track aliases as the session's logical ids.
     ids: std::sync::Mutex<ConnectionIds>,
-    /// The logical ids of the SUBSCRIBEs the peer sent here that this side
-    /// accepted and neither side has ended. A session that follows GOAWAY
-    /// closes a previous connection only once this set is empty.
-    served: std::sync::Mutex<HashSet<LogicalId>>,
+    /// The requests the peer sent here that this side is serving, by logical
+    /// id and kind. A session that follows GOAWAY closes a previous
+    /// connection only once this map is empty; a failed attempt or retired
+    /// connection reports the remaining ones as ended.
+    served: std::sync::Mutex<HashMap<LogicalId, ServedRequest>>,
     /// The wire ids of this side's subscriptions here that ended: the peer
     /// sent PUBLISH_DONE or this side sent UNSUBSCRIBE. Kept for the
     /// connection's lifetime.
@@ -93,6 +94,17 @@ enum ObjectSink {
     Cancelled {
         created_at: Duration,
     },
+}
+
+/// The request the peer sent here that this side is serving; its kind selects
+/// the terminal event a failed attempt or retired connection reports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ServedRequest {
+    Subscribe,
+    Publish,
+    Fetch,
+    /// This side's own PUBLISH whose PUBLISH_DONE is being written.
+    OutgoingPublish,
 }
 
 pub(crate) struct SinkReceiver {
@@ -487,15 +499,15 @@ impl Connection {
         lock_ignoring_poison(&self.ended_subscriptions).contains(&wire_id)
     }
 
-    pub(crate) fn serve(&self, request_id: LogicalId) {
-        lock_ignoring_poison(&self.served).insert(request_id);
+    pub(crate) fn serve(&self, request_id: LogicalId, request: ServedRequest) {
+        lock_ignoring_poison(&self.served).insert(request_id, request);
     }
 
     pub(crate) fn stop_serving(&self, request_id: LogicalId) {
         lock_ignoring_poison(&self.served).remove(&request_id);
     }
 
-    pub(crate) fn take_served(&self) -> Vec<LogicalId> {
+    pub(crate) fn take_served(&self) -> Vec<(LogicalId, ServedRequest)> {
         lock_ignoring_poison(&self.served).drain().collect()
     }
 
@@ -505,7 +517,7 @@ impl Connection {
 
     #[cfg(test)]
     pub(crate) fn serves(&self, request_id: LogicalId) -> bool {
-        lock_ignoring_poison(&self.served).contains(&request_id)
+        lock_ignoring_poison(&self.served).contains_key(&request_id)
     }
 
     pub(crate) fn note_namespace_event(&self, event: &SessionEvent) {
