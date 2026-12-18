@@ -17,7 +17,6 @@
 //   npx -y @informalsystems/quint@0.34.0 test --main draft14_goaway_received_server_tests draft14_goaway_received.qnt
 //   npx -y @informalsystems/quint@0.34.0 run --main draft14_goaway_received_client --invariant=safety --max-samples=10000 --seed=1 draft14_goaway_received.qnt
 //   ./check.sh draft14_goaway_received.qnt
-// models: crates/moqt/src/modules/moqt/version/draft14/control_message_receive_task.rs
 module draft14_goaway_received {
   const IS_SERVER: bool
   const CHECK_SERVER_URI: bool
@@ -119,6 +118,7 @@ module draft14_goaway_received {
 
 // The implementation on a client, with both guards on.
 // expect: ok
+// mbt: modules::moqt::version::draft14::control_message_receive_task::model_based_tests::goaway_received::the_code_follows_every_trace_of_the_model
 module draft14_goaway_received_client {
   import draft14_goaway_received(
     IS_SERVER = false,
@@ -129,6 +129,7 @@ module draft14_goaway_received_client {
 
 // The implementation on a server, with both guards on.
 // expect: ok
+// mbt: modules::moqt::version::draft14::control_message_receive_task::model_based_tests::goaway_received::the_code_follows_every_trace_of_the_model
 module draft14_goaway_received_server {
   import draft14_goaway_received(
     IS_SERVER = true,
