@@ -92,7 +92,7 @@ Bots never see app secrets, launch tokens, or user tokens.
 | `POST /bots/{type}/{id}/token` | Bot | Fresh bot token |
 | `POST /bots/{type}/{id}/heartbeat` `{state, error?, output?}` | Bot | `{stop}` |
 
-Unknown types or type/ID mismatches return `404`. App comes from the launch token's `appId`; `SignedToken::covers` checks `bots` covers `namespace_prefix`. Relay URL, store, and limits are server-configured; no CORS headers are sent (server-to-server only).
+Unknown types or type/ID mismatches return `404`. App comes from the launch token's `appId`; `SignedToken::permits` checks `bots` covers `namespace_prefix`. `/bots/{type}/{id}` authenticates the launch token (`VtsClient::authenticate`) before the lookup and answers a bot outside its `bots` claim with the same `404` as a missing one, so no caller can probe for IDs. Relay URL, store, and limits are server-configured; no CORS headers are sent (server-to-server only).
 
 ### Temporary apps
 `temporary-apps` holds the temporary app secret and serves as app server for all temporary apps:

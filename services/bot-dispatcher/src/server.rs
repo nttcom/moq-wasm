@@ -229,32 +229,36 @@ async fn stop(state: &ServerState, headers: &HeaderMap, bot_type: &str, id: &str
     }
 }
 
+/// Checks the launch token before the lookup and answers a bot outside the
+/// token's `bots` claim like a missing one (404), so no caller can probe for
+/// IDs.
 async fn authorized_record(
     state: &ServerState,
     headers: &HeaderMap,
     bot_type: &str,
     id: &str,
 ) -> Result<BotRecord, Rejection> {
-    let record = match state.bots.record(bot_type, id).await {
-        Ok(Some(record)) => record,
-        Ok(None) => return Err(rejected(StatusCode::NOT_FOUND, "not_found")),
+    let launcher = state
+        .launch_auth
+        .authenticate(headers)
+        .await
+        .inspect_err(|rejection| {
+            tracing::info!(error = rejection.error, bot_id = id, "launch token refused");
+        })?;
+    match state.bots.record(bot_type, id).await {
+        Ok(Some(record)) if launcher.may_manage(&record.namespace_prefix) => Ok(record),
+        Ok(_) => Err(rejected(StatusCode::NOT_FOUND, "not_found")),
         Err(error) => {
             tracing::error!(
                 error = format!("{error:#}"),
                 "bot-dispatcher request failed"
             );
-            return Err(rejected(
+            Err(rejected(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "internal_error",
-            ));
+            ))
         }
-    };
-    state
-        .launch_auth
-        .authorize(headers, &record.namespace_prefix)
-        .await
-        .inspect_err(|rejection| log_refusal(rejection, &record.namespace_prefix))?;
-    Ok(record)
+    }
 }
 
 async fn token(state: &ServerState, headers: &HeaderMap, bot_type: &str, id: &str) -> JsonResponse {
@@ -365,14 +369,91 @@ mod tests {
 
     async fn start_server() -> (String, BotDispatcherServer, StubServer) {
         let vts = StubServer::run(StatusCode::OK, launch_token_answer()).await;
+        let (base, server) = serve(test_bots().bots, &vts).await;
+        (base, server, vts)
+    }
+
+    async fn serve(bots: Bots, vts: &StubServer) -> (String, BotDispatcherServer) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let server = BotDispatcherServer::run(
             listener,
-            test_bots().bots,
+            bots,
             LaunchAuth::new(format!("{}/verify", vts.url())),
         );
-        (base, server, vts)
+        (base, server)
+    }
+
+    #[tokio::test]
+    async fn a_caller_who_may_not_manage_a_bot_cannot_tell_whether_it_exists() {
+        // Arrange
+        let now = auth_token::unix_now();
+        let answer = |bots: &str| {
+            json!({ "appId": "app", "isRelay": false,
+                    "claims": { "appId": "app", "bots": bots, "iat": now, "exp": now + 60 } })
+            .to_string()
+        };
+        let callers = [
+            (
+                "no token",
+                StatusCode::OK,
+                answer(""),
+                None,
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "invalid token",
+                StatusCode::UNAUTHORIZED,
+                r#"{"error":"bad"}"#.to_string(),
+                Some("jwt"),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "other room",
+                StatusCode::OK,
+                answer("other"),
+                Some("jwt"),
+                StatusCode::NOT_FOUND,
+            ),
+        ];
+        let client = reqwest::Client::new();
+
+        for (caller, vts_status, vts_answer, bearer, expected) in callers {
+            let test = test_bots();
+            let launch = StartRequest {
+                namespace_prefix: "app/room".to_string(),
+                options: None,
+                stay_when_empty: false,
+            };
+            let bot = test
+                .bots
+                .start("app", "recorder", &launch, now_ms())
+                .await
+                .unwrap();
+            let vts = StubServer::run(vts_status, vts_answer).await;
+            let (base, _server) = serve(test.bots, &vts).await;
+            for method in [reqwest::Method::GET, reqwest::Method::DELETE] {
+                let send = |id: &str| {
+                    let mut request =
+                        client.request(method.clone(), format!("{base}/bots/recorder/{id}"));
+                    if let Some(bearer) = bearer {
+                        request = request.bearer_auth(bearer);
+                    }
+                    async move {
+                        let response = request.send().await.unwrap();
+                        (response.status(), response.text().await.unwrap())
+                    }
+                };
+
+                // Act
+                let existing = send(&bot.id).await;
+                let missing = send("missing").await;
+
+                // Assert
+                assert_eq!(existing, missing, "{caller}: {method}");
+                assert_eq!(existing.0, expected, "{caller}: {method}");
+            }
+        }
     }
 
     #[tokio::test]
