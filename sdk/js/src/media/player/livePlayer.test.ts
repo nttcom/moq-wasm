@@ -598,6 +598,36 @@ test('a paused live skip with only one open group keeps the pause', async () => 
   }
 })
 
+test('a paused live seek that goes live keeps the pause while goLive resumes', async () => {
+  // Arrange: audio-only groups followed by 15 s of silence, paused
+  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
+  try {
+    const session = new AudioOnlySession()
+    const player = await audioOnlyPlayer(environment, session)
+    const firstMarkMs = 1_759_924_100_000
+    await deliverAudio(environment, session, 100n, firstMarkMs)
+    await deliverAudio(environment, session, 101n, firstMarkMs + 1_000)
+    environment.advanceTo(firstMarkMs + 1_000 + AUDIO_LAG_MS + 15_000)
+    player.setPaused(true)
+
+    // Act: seek to the live edge
+    const liveEdgeMicros = (environment.nowMs - AUDIO_LAG_MS) * MICROS_PER_MILLI
+    player.seek(liveEdgeMicros)
+
+    // Assert: the seek keeps the pause at live
+    expect(player.state).toMatchObject({ mode: 'live', paused: true })
+
+    // Act: an explicit goLive resumes
+    player.goLive()
+
+    // Assert
+    expect(player.state).toMatchObject({ mode: 'live', paused: false })
+    await player.dispose()
+  } finally {
+    environment.uninstall()
+  }
+})
+
 test('a PlaybackGroup seek at the newest group start goes live with its player', async () => {
   // Arrange: an audio-only player in a group during a silent gap after its newest group
   const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })

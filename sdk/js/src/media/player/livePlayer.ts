@@ -871,11 +871,11 @@ export class LivePlayer {
   /// Any other position is replayed from the closed keyframe group that holds
   /// it: the frames before it are decoded without pacing and only the ones from
   /// the position on are shown. Playback starts at the position once its frame
-  /// is decoded. A paused player stays paused at the position, or at the live
-  /// picture when the seek goes live. In a live broadcast, a position before
-  /// the oldest retained group is unavailable; in a broadcast that is not live,
-  /// a position before its first group plays from the first group. In a
-  /// `PlaybackGroup`, seeks the group.
+  /// is decoded. A seek keeps the pause, both at the position and at the live
+  /// picture when the seek goes live; `goLive()` resumes. In a live broadcast,
+  /// a position before the oldest retained group is unavailable; in a broadcast
+  /// that is not live, a position before its first group plays from the first
+  /// group. In a `PlaybackGroup`, seeks the group.
   seek(captureMicros: number): void {
     if (this.group) {
       this.group.seek(captureMicros)
@@ -963,7 +963,9 @@ export class LivePlayer {
   }
 
   /// Does nothing for a broadcast that is not live, which has no live edge.
-  /// In a `PlaybackGroup`, takes the group live.
+  /// Takes the player live and resumes playback, even when paused; a seek or
+  /// skip that goes live keeps the pause. In a `PlaybackGroup`, takes the
+  /// group live.
   goLive(): void {
     if (this.group) {
       this.group.goLive()
@@ -1004,12 +1006,12 @@ export class LivePlayer {
     this.changed()
   }
 
-  /// Pausing holds whatever is on screen; a seek or skip keeps the pause and
-  /// every other transition (live, packaging or quality change) resumes.
-  /// Resuming live CMAF jumps to the end of what is buffered so the picture is
-  /// live again; the LOC MediaStream has no backlog to skip. Resuming VOD that
-  /// has ended plays it from the start, as a media element does. In a
-  /// `PlaybackGroup`, pauses or resumes the group.
+  /// Pausing holds whatever is on screen; a seek or skip keeps the pause,
+  /// while `goLive()` and packaging or quality changes resume. Resuming live
+  /// CMAF jumps to the end of what is buffered so the picture is live again;
+  /// the LOC MediaStream has no backlog to skip. Resuming VOD that has ended
+  /// plays it from the start, as a media element does. In a `PlaybackGroup`,
+  /// pauses or resumes the group.
   setPaused(paused: boolean): void {
     if (this.group) {
       this.group.setPaused(paused)
@@ -1733,7 +1735,7 @@ export class LivePlayer {
           this.returnToLive()
         }
       },
-      goLive: () => this.returnToLive(),
+      goLive: (keepPaused) => this.returnToLive(keepPaused),
       align: (positionMicros) => this.align(positionMicros),
       hold: (positionMicros) => this.hold(positionMicros),
       setPaused: (paused) => this.applyPaused(paused)

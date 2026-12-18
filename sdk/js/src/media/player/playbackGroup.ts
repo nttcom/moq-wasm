@@ -163,9 +163,10 @@ export class PlaybackGroup {
   }
 
   /// A position at or past the end of every live player's range (its live
-  /// edge, or the start of its newest open group) goes live. One before every
-  /// player's range plays from the earliest start. Each player whose range
-  /// covers the position plays from it; the others hold.
+  /// edge, or the start of its newest open group) goes live. A seek keeps the
+  /// pause, including when it takes the group live; `goLive()` resumes. One
+  /// before every player's range plays from the earliest start. Each player
+  /// whose range covers the position plays from it; the others hold.
   seek(captureMicros: number): void {
     const ranges = this.ranges()
     if (ranges.length === 0) {
@@ -173,7 +174,7 @@ export class PlaybackGroup {
     }
     const liveEdges = ranges.filter(({ live }) => live).map(({ endMicros }) => endMicros)
     if (liveEdges.length > 0 && liveEdges.every((edgeMicros) => captureMicros >= edgeMicros)) {
-      this.goLive()
+      this.enterLive()
       return
     }
     const positionMicros = Math.max(captureMicros, Math.min(...ranges.map(({ startMicros }) => startMicros)))
@@ -186,7 +187,7 @@ export class PlaybackGroup {
   }
 
   /// Skips from the position, or while live from the newest position a player
-  /// shows.
+  /// shows. A skip keeps the pause.
   skip(seconds: number): void {
     const fromMicros = this.reviewing ? this.clock.positionMicros() : this.newestLivePositionMicros()
     if (fromMicros !== undefined) {
@@ -194,8 +195,9 @@ export class PlaybackGroup {
     }
   }
 
-  /// Does nothing while a player is VOD, or once events were added to a group
-  /// with no live player: neither has a live edge.
+  /// Takes the group live and resumes playback. Does nothing while a player
+  /// is VOD, or once events were added to a group with no live player: neither
+  /// has a live edge.
   goLive(): void {
     if (
       (this.events && !this.hasLivePlayer()) ||
@@ -203,9 +205,13 @@ export class PlaybackGroup {
     ) {
       return
     }
+    this.paused = false
+    this.enterLive()
+  }
+
+  private enterLive(): void {
     this.reviewing = false
     this.ended = false
-    this.paused = false
     this.clock.reset()
     this.placeAll()
     this.changed()
@@ -232,7 +238,7 @@ export class PlaybackGroup {
     if (!this.reviewing) {
       if (placement !== 'live') {
         entry.placement = 'live'
-        member.goLive()
+        member.goLive(this.paused)
         member.setPaused(this.paused)
       }
       return

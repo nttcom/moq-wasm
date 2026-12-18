@@ -37,7 +37,7 @@ class FakeMember implements GroupMember {
     this.calls.push({ kind: 'leave', positionMicros })
   }
 
-  goLive(): void {
+  goLive(_keepPaused: boolean): void {
     this.calls.push({ kind: 'live' })
   }
 
@@ -207,6 +207,43 @@ test('a seek at or past the live edge of every live player takes them live, each
     ['live', 'align', 'live'],
     ['live', 'align', 'live']
   ])
+})
+
+test('a seek at the live edge of a paused group keeps the pause while goLive resumes', () => {
+  // Arrange: the group is reviewing and paused
+  const member = new FakeMember(live(0, 60))
+  const group = groupOf(member)
+  group.seek(T0 + 30 * SECOND)
+  group.pause()
+
+  // Act: a seek to the live edge takes the group live
+  group.seek(T0 + 60 * SECOND)
+
+  // Assert
+  expect(group.state).toMatchObject({ mode: 'live', paused: true })
+  expect(member.paused).toBe(true)
+
+  // Act: an explicit goLive resumes
+  group.goLive()
+
+  // Assert
+  expect(group.state).toMatchObject({ mode: 'live', paused: false })
+  expect(member.paused).toBe(false)
+})
+
+test('a skip from review that reaches the live edge of a paused group keeps the pause', () => {
+  // Arrange: the group is reviewing and paused
+  const member = new FakeMember(live(0, 60))
+  const group = groupOf(member)
+  group.seek(T0 + 30 * SECOND)
+  group.pause()
+
+  // Act
+  group.skip(40)
+
+  // Assert
+  expect(group.state).toMatchObject({ mode: 'live', paused: true })
+  expect(member.paused).toBe(true)
 })
 
 test('goLive does nothing while a player is VOD', () => {

@@ -163,7 +163,7 @@ stateDiagram-v2
 
 **Audio, pausing & speed**
 - **Review audio**: Waits until the audio track advances past the group (audio trails video slightly in interleaved streams) to avoid MSE holes. LOC decodes slightly ahead on `ReviewClock`; CMAF appends by `tfdt`.
-- **Seeking while paused**: Shows and holds the frame at the new position with audio suspended (enables 1 s monitoring scrubs; frame-by-frame stepping not implemented).
+- **Seeking while paused**: Shows and holds the frame at the new position with audio suspended (enables 1 s monitoring scrubs; frame-by-frame stepping not implemented). A seek or skip keeps the pause, including a seekbar drag to the live edge and a `PlaybackGroup` seek or skip that goes live; an explicit `goLive()` or the LIVE button resumes.
 - **Playback speed**: `0.5x`–`2x` (with `preservesPitch`) enabled in CMAF review only; > 1x auto-returns to live upon reaching the live edge and resets to `1x`.
 
 ### VOD (`isLive: false`)
@@ -173,7 +173,7 @@ stateDiagram-v2
 ### Playback Group (`PlaybackGroup`)
 - Aligns players **only during review/VOD** using one shared `ReviewClock` + `AudioContext` (drifted by the first scheduled sound; late chunks on other players drop). Live players run independently at their own live edges.
 - Checks every 250 ms whether the group position falls inside each player's replayable/VOD range: out-of-range players hold (`state.inRange = false`, Forward `0`, no FETCH) until reached. A live player's range ends at its live seek boundary (the newest group start, or the live edge with no group) so the group goes live there rather than fetching an open group. CMAF players align at seek time but pace on their own media element clock.
-- `add`/`remove` work dynamically; adding a VOD player (or receiving its first timeline) starts the group at the earliest known start. All VOD players finishing pauses the group and sets `state.ended`.
+- `add`/`remove` work dynamically; adding a VOD player (or receiving its first timeline) starts the group at the earliest known start. A seek or skip keeps the group pause, including when it goes live; an explicit `goLive()` resumes. All VOD players finishing pauses the group and sets `state.ended`.
 
 ### Catalog, Packaging, Rendition Switch & ABR
 - **Catalog**: Subscribed + joining FETCH of `SUBSCRIBE_OK`'s largest group (skipped if no content exists). Newest group wins regardless of arrival order; redefining a track reconfigures its decoder. Invalid/missing `initRef` logs a warning. Tracks specifying `namespace` (§5.2.2) subscribe under that namespace (e.g., `live-translate`).
@@ -198,7 +198,7 @@ stateDiagram-v2
 
 ### Controls, Seek Bar & MP4 Publisher
 - **Controls**: Auto-hide overlay (and cursor in fullscreen); 500 ms stall spinner; play/pause (pausing review freezes; resuming live re-anchors/jumps to edge); volume slider; `LIVE` status/return button; fullscreen.
-- **Seek bar & elapsed time**: Spans replayable 60 s window (`Home` oldest, `End` live/VOD end). Thumb stays at seek anchor while fill/readouts step 1 s at a time to avoid burst jitter. Live broadcasts have no elapsed-from-start (`elapsedMsAt` = `undefined`); VOD shows `position / broadcast` from MSF media timeline.
+- **Seek bar & elapsed time**: Spans replayable 60 s window (`Home` oldest, `End` live/VOD end); dragging to or pressing `End` at the right end is a seek and keeps the pause, while the LIVE button resumes. Thumb stays at seek anchor while fill/readouts step 1 s at a time to avoid burst jitter. Live broadcasts have no elapsed-from-start (`elapsedMsAt` = `undefined`); VOD shows `position / broadcast` from MSF media timeline.
 - **MP4 publisher (`Mp4Broadcast`)**: Streams local H.264 + AAC/MP3 files opened with `moq-wasm/media`'s `openMp4` (`mp4::parse_atom_header` through wasm interprets ordinary, 64-bit and end-of-file atom sizes with bounds checks; `Mp4File` owns the `mediapack::mp4::Mp4Index` and reads samples through `Blob.slice`) on its own session, pacing in decode order + reorder delay, with WebCodecs local preview (`viewer delay`), `Publish Streams` ledger, and 60 s FETCH cache.
 
 ## Consumers & Test IDs

@@ -295,13 +295,10 @@ export class PlayerControls {
   private seekTo(captureSeconds: number): void {
     const state = this.player.state
     if (state.isLive) {
-      if (captureSeconds >= Number(this.seekbar.max)) {
-        this.goLive()
-        return
-      }
       // The drag started before groups aged out, so its left edge is stale.
       captureSeconds = Math.max(captureSeconds, state.seek.replayableStartSeconds)
     }
+    // Dragging to the right end is a seek, so it keeps a pause; the LIVE button resumes.
     this.player.seek(captureSeconds * MICROS_PER_SECOND)
   }
 
