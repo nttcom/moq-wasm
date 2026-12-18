@@ -260,23 +260,40 @@ impl Driver {
                 self.close_start = Some(tokio::time::Instant::now());
                 self.phase = Phase::Closing;
                 self.timed_out = false;
-                self.poll_close();
             }
             "resolve" => {
                 assert_eq!(self.phase, Phase::Closing);
+                assert!(
+                    self.unacknowledged.steps.held_at_wait(),
+                    "the close waits after wait_stopped before resolve"
+                );
                 self.unacknowledged.steps.release();
-                self.poll_close();
             }
             "tick" => {
                 assert_eq!(self.phase, Phase::Closing);
                 tokio::time::advance(TIME_UNIT).await;
-                if self.poll_close() {
-                    self.timed_out = true;
-                }
             }
-            "init" => {}
+            "init" => return,
             other => panic!("unknown action {other}"),
         }
+        if self.close.is_some() && self.poll_close() && after.action == "tick" {
+            self.timed_out = true;
+        }
+        let past_wait = match after.observed.phase {
+            Phase::Closing => after.observed.awaiting.first().is_some_and(|&stream| {
+                matches!(
+                    after.observed.streams[stream as usize],
+                    ModelStream::Acked | ModelStream::Stopped
+                ) && !after.observed.locked[stream as usize]
+            }),
+            Phase::Open | Phase::Closed => false,
+        };
+        assert_eq!(
+            self.unacknowledged.steps.held_at_wait(),
+            past_wait,
+            "the close is past wait_stopped after step {}",
+            after.action
+        );
     }
 
     fn stream_index(&self, stream: &SharedSendStream) -> u64 {
@@ -290,8 +307,7 @@ impl Driver {
     fn observed(&self) -> Observed {
         let streams: [ModelStream; STREAMS] =
             std::array::from_fn(|stream| self.fake_states[stream].lock().unwrap().state);
-        let locked: [bool; STREAMS] =
-            std::array::from_fn(|stream| self.shared[stream].try_lock().is_err());
+        let locked: [bool; STREAMS] = std::array::from_fn(|stream| self.locks[stream].is_some());
         let held = self
             .unacknowledged
             .streams

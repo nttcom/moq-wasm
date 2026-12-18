@@ -44,10 +44,6 @@ fn prefix_of(watcher: usize) -> TrackNamespace {
     }
 }
 
-fn matches(watcher: usize, namespace: u64) -> bool {
-    (watcher == 0 && (namespace == 0 || namespace == 1)) || (watcher == 1 && namespace == 2)
-}
-
 fn key(watcher: usize, namespace: u64) -> u64 {
     watcher as u64 * 10 + namespace
 }
@@ -89,6 +85,7 @@ struct ModelState {
     action: String,
     w: Option<usize>,
     n: Option<u64>,
+    flag: Option<bool>,
     observed: Observed,
 }
 
@@ -180,10 +177,7 @@ impl Driver {
             }
             "notify" => {
                 let n = after.n.expect("notify picks n");
-                let flag = (0..WATCHERS)
-                    .filter(|&w| matches(w, n))
-                    .find_map(|w| after.observed.active.get(&key(w, n)).copied())
-                    .unwrap_or(false);
+                let flag = after.flag.expect("notify picks flag");
                 let _ = before;
                 self.watchers.notify(namespace_of(n), flag);
             }
@@ -345,6 +339,7 @@ fn model_state(state: &Value) -> ModelState {
         action: action(state).to_owned(),
         w: nondet(state, "w").map(|value| usize::try_from(uint(value)).expect("watcher id")),
         n: nondet(state, "n").map(uint),
+        flag: nondet(state, "flag").map(boolean),
         observed: Observed {
             receiver: per_watcher(&s["receiver"], parse_receiver),
             registry_closed: boolean(&s["registryClosed"]),

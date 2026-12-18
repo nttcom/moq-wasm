@@ -97,9 +97,17 @@ enum Stage {
     Sending(BTreeSet<String>),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Patch {
+    Forward(bool),
+    Priority(u8),
+    EndGroup(u64),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Slot {
     Idle,
+    Waiting(Patch),
     Computed(Opt),
     Writer { opt: Opt, stage: Stage },
 }
@@ -141,6 +149,7 @@ struct Active {
     id: task::Id,
     handle: task::JoinHandle<()>,
     caller: usize,
+    request: Patch,
     option: Option<Opt>,
     snapshot: BTreeSet<String>,
     sent: BTreeSet<String>,
@@ -159,7 +168,7 @@ struct Driver {
     server_b: Option<Session>,
     served_b: Option<Subscription>,
     subscription: Subscription,
-    active: Option<Active>,
+    active: [Option<Active>; CALLERS],
     updates_started: u64,
     tracked_last: Last,
     carried_snapshot: Carried,
@@ -357,7 +366,7 @@ impl Driver {
             server_b: None,
             served_b: None,
             subscription,
-            active: None,
+            active: std::array::from_fn(|_| None),
             updates_started: 0,
             tracked_last: Last::NoUpdate,
             carried_snapshot: carried,
@@ -454,8 +463,8 @@ impl Driver {
         panic!("the task did not reach its step");
     }
 
-    async fn finish_active(&mut self) {
-        let active = self.active.take().expect("an active update");
+    async fn finish_active(&mut self, caller: usize) {
+        let active = self.active[caller].take().expect("an active update");
         let handle = active.handle;
         for _ in 0..10_000 {
             self.pump_servers();
@@ -510,36 +519,49 @@ impl Driver {
     }
 
     fn observed_slots(&self) -> [Slot; CALLERS] {
-        let mut slots = [Slot::Idle, Slot::Idle];
-        let Some(active) = &self.active else {
-            return slots;
-        };
-        let option = active.option.expect("the update option was computed");
-        let held = self.step_of(active.id);
-        let slot = match held {
-            Some(UpdateStep::Computed(computed)) => {
-                Slot::Computed(opt_from_update_option(computed))
-            }
-            Some(UpdateStep::Recorded) => Slot::Writer {
-                opt: option,
-                stage: Stage::NeedCarried,
-            },
-            Some(UpdateStep::Acquired { connections }) => Slot::Writer {
-                opt: option,
-                stage: Stage::Sending(mask_conns(connections)),
-            },
-            Some(UpdateStep::Send { .. }) => {
-                let remaining = active.snapshot.difference(&active.sent).cloned().collect();
-                Slot::Writer {
-                    opt: option,
-                    stage: Stage::Sending(remaining),
+        let mut slots: [Slot; CALLERS] = std::array::from_fn(|_| Slot::Idle);
+        for caller in 0..CALLERS {
+            let Some(active) = &self.active[caller] else {
+                continue;
+            };
+            let held = self.step_of(active.id);
+            let slot = match held {
+                Some(UpdateStep::Computed(computed)) => {
+                    Slot::Computed(opt_from_update_option(computed))
                 }
-            }
-            None if active.handle.is_finished() => Slot::Idle,
-            None => panic!("the update task is not held and has not finished"),
-            Some(other) => panic!("the update task is held at {other:?}"),
-        };
-        slots[active.caller] = slot;
+                Some(UpdateStep::Recorded) => Slot::Writer {
+                    opt: active.option.expect("the update option was computed"),
+                    stage: Stage::NeedCarried,
+                },
+                Some(UpdateStep::Acquired { connections }) => Slot::Writer {
+                    opt: active.option.expect("the update option was computed"),
+                    stage: Stage::Sending(mask_conns(connections)),
+                },
+                Some(UpdateStep::Send { .. }) => {
+                    let remaining = active.snapshot.difference(&active.sent).cloned().collect();
+                    Slot::Writer {
+                        opt: active.option.expect("the update option was computed"),
+                        stage: Stage::Sending(remaining),
+                    }
+                }
+                None if active.handle.is_finished() => Slot::Idle,
+                None => {
+                    assert!(
+                        active.option.is_none(),
+                        "a parked update has not computed its option"
+                    );
+                    Slot::Waiting(active.request)
+                }
+                Some(other) => panic!("the update task is held at {other:?}"),
+            };
+            slots[active.caller] = slot;
+        }
+        if slots.iter().any(|slot| matches!(slot, Slot::Waiting(_))) {
+            assert!(
+                self.subscription.last_update().try_lock().is_err(),
+                "a parked update waits while another update holds last_update"
+            );
+        }
         slots
     }
 
@@ -613,13 +635,13 @@ impl Driver {
         }
     }
 
-    async fn step(&mut self, after: &ModelState, future: &[ModelState]) {
+    async fn step(&mut self, after: &ModelState) {
         match after.action.as_str() {
             "computeForward" | "computePriority" | "computeEndGroup" => {
                 self.compute(after).await;
             }
             "setLastUpdate" => self.set_last_update(after).await,
-            "acquireCarried" => self.acquire_carried(after, future).await,
+            "acquireCarried" => self.acquire_carried(after).await,
             "sendOne" => self.send_one(after).await,
             "migrateBegin" => self.migrate_begin().await,
             "migrateAcquire" => self.migrate_acquire().await,
@@ -640,91 +662,144 @@ impl Driver {
 
     async fn compute(&mut self, after: &ModelState) {
         let caller = after.c.expect("the action picks a caller");
+        assert!(self.active[caller].is_none(), "the caller is idle");
         let session = self.session.clone();
         let subscription = self.subscription.clone();
-        let handle = match after.action.as_str() {
+        let (handle, request) = match after.action.as_str() {
             "computeForward" => {
                 let forward = after.fwd.expect("computeForward picks fwd");
-                tokio::spawn(async move {
+                let handle = tokio::spawn(async move {
                     session
                         .subscriber()
                         .update_forward(&subscription, forward)
                         .await
                         .unwrap();
-                })
+                });
+                (handle, Patch::Forward(forward))
             }
             "computePriority" => {
                 let priority = u8::try_from(after.p.expect("computePriority picks p")).unwrap();
-                tokio::spawn(async move {
+                let handle = tokio::spawn(async move {
                     session
                         .subscriber()
                         .update_priority(&subscription, priority)
                         .await
                         .unwrap();
-                })
+                });
+                (handle, Patch::Priority(priority))
             }
             "computeEndGroup" => {
                 let group = after.g.expect("computeEndGroup picks g");
-                tokio::spawn(async move {
+                let handle = tokio::spawn(async move {
                     session
                         .subscriber()
                         .end_before_group(&subscription, group)
                         .await
                         .unwrap();
-                })
+                });
+                (handle, Patch::EndGroup(group))
             }
             other => panic!("unknown compute action {other}"),
         };
         let id = handle.id();
-        self.active = Some(Active {
+        self.active[caller] = Some(Active {
             id,
             handle,
             caller,
+            request,
             option: None,
             snapshot: BTreeSet::new(),
             sent: BTreeSet::new(),
         });
         self.updates_started += 1;
-        let UpdateStep::Computed(option) = self
-            .wait_held(id, |step| matches!(step, UpdateStep::Computed(_)))
-            .await
-        else {
-            unreachable!("wait_held returned the requested step");
-        };
-        self.active.as_mut().unwrap().option = Some(opt_from_update_option(option));
+        match &after.observed.slots[caller] {
+            Slot::Waiting(patch) => {
+                assert_eq!(*patch, request, "the parked caller keeps its patch");
+                for _ in 0..10 {
+                    tokio::task::yield_now().await;
+                    self.pump_servers();
+                }
+                assert!(
+                    self.step_of(id).is_none(),
+                    "the parked call waits at last_update"
+                );
+                assert!(
+                    !self.active[caller]
+                        .as_ref()
+                        .expect("an active update")
+                        .handle
+                        .is_finished(),
+                    "the parked call has not finished"
+                );
+            }
+            Slot::Computed(_) => {
+                let UpdateStep::Computed(option) = self
+                    .wait_held(id, |step| matches!(step, UpdateStep::Computed(_)))
+                    .await
+                else {
+                    unreachable!("wait_held returned the requested step");
+                };
+                self.active[caller].as_mut().unwrap().option = Some(opt_from_update_option(option));
+            }
+            other => panic!("compute produced {other:?} for caller {caller}"),
+        }
+    }
+
+    async fn settle(&mut self, after: &ModelState) {
+        for caller in 0..CALLERS {
+            if !matches!(after.observed.slots[caller], Slot::Computed(_)) {
+                continue;
+            }
+            let Some(active) = self.active[caller].as_ref() else {
+                continue;
+            };
+            if active.option.is_some() {
+                continue;
+            }
+            let id = active.id;
+            let UpdateStep::Computed(option) = self
+                .wait_held(id, |step| matches!(step, UpdateStep::Computed(_)))
+                .await
+            else {
+                unreachable!("wait_held returned the requested step");
+            };
+            self.active[caller].as_mut().unwrap().option = Some(opt_from_update_option(option));
+        }
     }
 
     async fn set_last_update(&mut self, after: &ModelState) {
-        let active = self.active.as_ref().expect("an active update");
-        let id = active.id;
-        let option = active.option.expect("the update option was computed");
+        let caller = after.c.expect("setLastUpdate picks c");
+        let id = self.active[caller].as_ref().expect("an active update").id;
+        if self.active[caller].as_ref().unwrap().option.is_none() {
+            let UpdateStep::Computed(option) = self
+                .wait_held(id, |step| matches!(step, UpdateStep::Computed(_)))
+                .await
+            else {
+                unreachable!("wait_held returned the requested step");
+            };
+            self.active[caller].as_mut().unwrap().option = Some(opt_from_update_option(option));
+        }
+        let option = self.active[caller]
+            .as_ref()
+            .unwrap()
+            .option
+            .expect("the update option was computed");
         self.session.context().update_steps.release(id);
         self.wait_held(id, |step| step == UpdateStep::Recorded)
             .await;
         self.tracked_last = Last::Updated(option);
-        let _ = after;
     }
 
-    async fn acquire_carried(&mut self, after: &ModelState, future: &[ModelState]) {
-        let active = self.active.as_ref().expect("an active update");
-        let id = active.id;
+    async fn acquire_carried(&mut self, after: &ModelState) {
+        let caller = after.c.expect("acquireCarried picks c");
+        let id = self.active[caller].as_ref().expect("an active update").id;
         let sends = matches!(
-            after.observed.slots[active.caller],
+            after.observed.slots[caller],
             Slot::Writer {
                 stage: Stage::Sending(ref remaining),
                 ..
             } if !remaining.is_empty()
         );
-        let preferred = if sends {
-            future
-                .iter()
-                .find(|state| state.action == "sendOne")
-                .and_then(|state| state.conn.as_deref())
-                .map(generation)
-        } else {
-            None
-        };
-        self.session.context().update_steps.prefer_send(preferred);
         self.session.context().update_steps.release(id);
         let step = self
             .wait_held(id, |step| matches!(step, UpdateStep::Acquired { .. }))
@@ -733,17 +808,18 @@ impl Driver {
             unreachable!("wait_held returned the requested step");
         };
         let snapshot = mask_conns(connections);
-        self.active.as_mut().unwrap().snapshot = snapshot;
+        self.active[caller].as_mut().unwrap().snapshot = snapshot;
         if !sends {
             self.session.context().update_steps.release(id);
-            self.finish_active().await;
+            self.finish_active(caller).await;
         }
     }
 
     async fn send_one(&mut self, after: &ModelState) {
+        let caller = after.c.expect("sendOne picks c");
         let conn = after.conn.clone().expect("sendOne picks conn");
         let expected_generation = generation(&conn);
-        let id = self.active.as_ref().expect("an active update").id;
+        let id = self.active[caller].as_ref().expect("an active update").id;
         let held = self.step_of(id);
         match held {
             Some(UpdateStep::Acquired { .. }) => {
@@ -768,7 +844,11 @@ impl Driver {
             other => panic!("the update is held at {other:?} before its send"),
         }
         let before = self.wire_logs[&conn].len();
-        self.active.as_mut().unwrap().sent.insert(conn.clone());
+        self.active[caller]
+            .as_mut()
+            .unwrap()
+            .sent
+            .insert(conn.clone());
         self.session.context().update_steps.release(id);
         for _ in 0..10_000 {
             tokio::task::yield_now().await;
@@ -776,8 +856,7 @@ impl Driver {
             let received = self.wire_logs[&conn].len() > before;
             let settled = match self.step_of(id) {
                 Some(UpdateStep::Send { .. }) => true,
-                None => self
-                    .active
+                None => self.active[caller]
                     .as_ref()
                     .is_some_and(|active| active.handle.is_finished()),
                 Some(_) => false,
@@ -791,12 +870,11 @@ impl Driver {
             "the peer received the update on {conn}"
         );
         if self.step_of(id).is_none()
-            && self
-                .active
+            && self.active[caller]
                 .as_ref()
                 .is_some_and(|active| active.handle.is_finished())
         {
-            self.finish_active().await;
+            self.finish_active(caller).await;
         }
     }
 
@@ -994,6 +1072,31 @@ fn parse_last(value: &Value) -> Last {
 fn parse_slot(value: &Value) -> Slot {
     match value["tag"].as_str().unwrap() {
         "SIdle" => Slot::Idle,
+        "SWaiting" => {
+            let request = &value["value"];
+            let patch = match request["tag"].as_str().unwrap() {
+                "RForward" => Patch::Forward(request["value"].as_bool().unwrap()),
+                "RPriority" => Patch::Priority(
+                    u8::try_from(
+                        request["value"]["#bigint"]
+                            .as_str()
+                            .unwrap()
+                            .parse::<u64>()
+                            .unwrap(),
+                    )
+                    .unwrap(),
+                ),
+                "REndGroup" => Patch::EndGroup(
+                    request["value"]["#bigint"]
+                        .as_str()
+                        .unwrap()
+                        .parse()
+                        .unwrap(),
+                ),
+                other => panic!("unknown Request {other}"),
+            };
+            Slot::Waiting(patch)
+        }
         "SComputed" => Slot::Computed(parse_opt(&value["value"])),
         "SWriter" => {
             let stage = &value["value"]["stage"];
@@ -1132,7 +1235,8 @@ async fn replay(trace: &model_traces::Trace) {
             after.c,
             after.conn
         );
-        driver.step(after, &states[index + 2..]).await;
+        driver.step(after).await;
+        driver.settle(after).await;
         let observed = driver.observed();
         assert_eq!(
             observed,

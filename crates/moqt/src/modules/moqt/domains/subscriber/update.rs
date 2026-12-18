@@ -62,11 +62,7 @@ impl Subscriber {
         let connections =
             self.on_open_subscription_connections(LogicalId::new(subscription.request_id()));
         #[cfg(test)]
-        let connections = {
-            let mut connections = connections;
-            if let Some(preferred) = self.session.update_steps.take_send_preference() {
-                connections.sort_by_key(|(connection, _)| connection.generation != preferred);
-            }
+        {
             let mask = connections.iter().fold(0u8, |mask, (connection, _)| {
                 mask | (1 << connection.generation)
             });
@@ -74,8 +70,7 @@ impl Subscriber {
                 .update_steps
                 .before(UpdateStep::Acquired { connections: mask })
                 .await;
-            connections
-        };
+        }
         let mut answers = Vec::new();
         for (connection, subscription_request_id) in connections {
             #[cfg(test)]

@@ -31,15 +31,14 @@ impl UnacknowledgedStreams {
         let _awaiting = self.steps.track_awaiting();
         #[cfg(test)]
         let tracked = streams.clone();
-        #[cfg(not(test))]
-        for stream in streams {
-            wait_stopped(stream).await;
-        }
-        #[cfg(test)]
         for (processed, stream) in streams.into_iter().enumerate() {
+            #[cfg(test)]
             self.steps.set_awaiting(tracked[processed..].to_vec());
-            self.steps.before().await;
+            #[cfg(not(test))]
+            let _ = processed;
             wait_stopped(stream).await;
+            #[cfg(test)]
+            self.steps.before().await;
         }
     }
 }

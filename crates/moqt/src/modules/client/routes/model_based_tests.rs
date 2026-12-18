@@ -7,12 +7,13 @@ use std::{
 use async_trait::async_trait;
 use futures::FutureExt;
 use serde_json::Value;
-use tokio::task::AbortHandle;
+use tokio::{sync::oneshot, task::AbortHandle};
 use tracing::Span;
 
 use super::*;
 use crate::{
-    RequestErrorCode, Session, SessionEvent, TerminationErrorCode, TrackName, TrackNamespace,
+    RequestErrorCode, RequestFailure, Session, SessionEvent, TerminationErrorCode, TrackName,
+    TrackNamespace,
     client::Session as ClientSession,
     modules::{
         client::{
@@ -64,6 +65,8 @@ enum Answer {
     AckSubscribeNamespace,
     RejectTrackDoesNotExist,
     RejectUninterested,
+    Unexpected(String),
+    NoResponse,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,10 +127,8 @@ struct Observed {
     wake_pending: bool,
     watchers_open: bool,
     ended_signal: bool,
-    routes_ended: bool,
     session_ended: bool,
     session_dropped: bool,
-    wake_owed: bool,
     stage: Stage,
     current: Event,
     snapshot: Vec<String>,
@@ -193,6 +194,7 @@ struct Driver {
     name_to_id: BTreeMap<String, u64>,
     tasks: Vec<AbortHandle>,
     dispatch: Option<Dispatch>,
+    answer: Option<oneshot::Receiver<Answer>>,
     last: Last,
     next_result: NextResult,
     session_ended: bool,
@@ -256,6 +258,7 @@ impl Driver {
             name_to_id,
             tasks: Vec::new(),
             dispatch: None,
+            answer: None,
             last: Last::NoEvent,
             next_result: NextResult::NoNextCall,
             session_ended: false,
@@ -311,37 +314,59 @@ impl Driver {
     }
 
     async fn inject(&mut self, event: &Event) {
+        self.answer = None;
         match event {
             Event::Subscribe => {
                 let peer = self.peer.clone();
+                let (sender, receiver) = oneshot::channel();
+                self.answer = Some(receiver);
                 let handle = tokio::spawn(async move {
                     let mut subscriber = peer.subscriber();
-                    let _ = subscriber
+                    let result = subscriber
                         .subscribe(track_namespace(), track_name(), SubscribeOption::default())
                         .await;
+                    let answer = match result {
+                        Ok(_) => Answer::Unexpected("SUBSCRIBE_OK".to_string()),
+                        Err(failure) => answer_from_failure(failure),
+                    };
+                    let _ = sender.send(answer);
                 });
                 self.tasks.push(handle.abort_handle());
             }
             Event::Publish => {
                 let peer = self.peer.clone();
+                let (sender, receiver) = oneshot::channel();
+                self.answer = Some(receiver);
                 let handle = tokio::spawn(async move {
-                    let _ = peer
+                    let result = peer
                         .publisher()
                         .publish(track_namespace(), track_name(), PublishOption::default())
                         .await;
+                    let answer = match result {
+                        Ok(_) => Answer::Unexpected("PUBLISH_OK".to_string()),
+                        Err(failure) => answer_from_failure(failure),
+                    };
+                    let _ = sender.send(answer);
                 });
                 self.tasks.push(handle.abort_handle());
             }
             Event::SubscribeNamespace => {
                 let peer = self.peer.clone();
+                let (sender, receiver) = oneshot::channel();
+                self.answer = Some(receiver);
                 let handle = tokio::spawn(async move {
-                    let _ = peer
+                    let result = peer
                         .subscriber()
                         .subscribe_namespace(
                             TrackNamespace::from(["announced"]),
                             NamespaceInterest::Namespaces,
                         )
                         .await;
+                    let answer = match result {
+                        Ok(()) => Answer::AckSubscribeNamespace,
+                        Err(failure) => answer_from_failure(failure),
+                    };
+                    let _ = sender.send(answer);
                 });
                 self.tasks.push(handle.abort_handle());
             }
@@ -525,10 +550,15 @@ impl Driver {
             .expect("the route continued after watchers")
         {
             RouteStep::Waiting => {
-                let Event::NamespaceAnnounce(active) = event else {
+                let Event::NamespaceAnnounce(_) = event else {
                     panic!("watchers consumed a non-announcement event");
                 };
-                self.finish(Outcome::WatchNotified(active));
+                let received = self.namespace_watches[0]
+                    .recv()
+                    .now_or_never()
+                    .expect("the announced namespace reaches the watcher")
+                    .expect("the namespace watcher is open");
+                self.finish(Outcome::WatchNotified(received.active));
             }
             RouteStep::BeforeAnswer if matches!(event, Event::NamespaceAnnounce(_)) => {
                 panic!("watchers passed a namespace announcement")
@@ -562,15 +592,29 @@ impl Driver {
         }
         self.wait_route(|step| step == RouteStep::Waiting).await;
         let outcome = match event {
-            Event::SubscribeNamespace => Outcome::Answered(Answer::AckSubscribeNamespace),
-            Event::Subscribe => Outcome::Answered(Answer::RejectTrackDoesNotExist),
-            Event::Publish => Outcome::Answered(Answer::RejectUninterested),
+            Event::SubscribeNamespace | Event::Subscribe | Event::Publish => {
+                Outcome::Answered(self.answer().await)
+            }
             Event::Other => Outcome::Ignored,
             Event::NamespaceAnnounce(_) | Event::Disconnected => {
                 panic!("unexpected event at answer: {event:?}")
             }
         };
         self.finish(outcome);
+    }
+
+    async fn answer(&mut self) -> Answer {
+        let Some(mut receiver) = self.answer.take() else {
+            return Answer::NoResponse;
+        };
+        for _ in 0..100_000 {
+            match receiver.try_recv() {
+                Ok(answer) => return answer,
+                Err(oneshot::error::TryRecvError::Empty) => tokio::task::yield_now().await,
+                Err(oneshot::error::TryRecvError::Closed) => return Answer::NoResponse,
+            }
+        }
+        Answer::NoResponse
     }
 
     async fn abort_task(&mut self) {
@@ -749,10 +793,8 @@ impl Driver {
             wake_pending,
             watchers_open: !self.routes.watchers.probes().is_empty(),
             ended_signal: ended,
-            routes_ended: ended,
             session_ended: self.session_ended,
             session_dropped: self.session_dropped,
-            wake_owed: wake_pending,
             stage: self.observed_stage(),
             current,
             snapshot,
@@ -762,6 +804,21 @@ impl Driver {
             last: self.last.clone(),
             next_result: self.next_result,
         }
+    }
+}
+
+fn answer_from_failure(failure: RequestFailure) -> Answer {
+    match failure {
+        RequestFailure::Rejected {
+            code: RequestErrorCode::TrackDoesNotExist,
+            ..
+        } => Answer::RejectTrackDoesNotExist,
+        RequestFailure::Rejected {
+            code: RequestErrorCode::Uninterested,
+            ..
+        } => Answer::RejectUninterested,
+        RequestFailure::Rejected { code, .. } => Answer::Unexpected(format!("{code:?}")),
+        other => Answer::Unexpected(other.to_string()),
     }
 }
 
@@ -867,10 +924,8 @@ fn model_state(state: &Value) -> ModelState {
             wake_pending: s["wakePending"].as_bool().unwrap(),
             watchers_open: s["watchersOpen"].as_bool().unwrap(),
             ended_signal: s["endedSignal"].as_bool().unwrap(),
-            routes_ended: s["routesEnded"].as_bool().unwrap(),
             session_ended: s["sessionEnded"].as_bool().unwrap(),
             session_dropped: s["sessionDropped"].as_bool().unwrap(),
-            wake_owed: s["wakeOwed"].as_bool().unwrap(),
             stage: parse_stage(&s["stage"]),
             current: parse_event(&s["current"]),
             snapshot: parse_strings(&s["snapshot"]),

@@ -6,8 +6,9 @@
 // stretch of a task between two awaits, or one lock hold:
 // - `computeForward` / `computePriority` / `computeEndGroup`: `repeated_update`
 //   reads the effective state into a caller slot, before `setLastUpdate`.
-//   With `FIX_SERIALIZED_UPDATES` on, compute requires every slot idle so whole
-//   updates are serialized.
+//   With `FIX_SERIALIZED_UPDATES` on, a caller slot that starts while another
+//   update holds `last_update` parks in `SWaiting(request)` and computes when
+//   the lock is released; off, it computes at once from the stale state.
 // - `setLastUpdate`: `last_update().set(option)`.
 // - `acquireCarried`: `read_carried().await` (waits while a migration holds or
 //   waits for the carried write lock), updates the carried option, and
@@ -67,8 +68,14 @@ module subscriber_forward_update {
     | NeedCarried
     | Sending(Set[str])
 
+  type Request =
+    | RForward(bool)
+    | RPriority(int)
+    | REndGroup(int)
+
   type Slot =
     | SIdle
+    | SWaiting(Request)
     | SComputed(Opt)
     | SWriter({ opt: Opt, stage: Stage })
 
@@ -140,6 +147,55 @@ module subscriber_forward_update {
       | _ => false
     }
 
+  pure def slotHoldsLock(sl: Slot): bool =
+    match sl {
+      | SIdle => false
+      | SWaiting(_) => false
+      | _ => true
+    }
+
+  pure def holdsLock(st: State): bool =
+    CALLERS.exists(c => slotHoldsLock(st.slots.get(c)))
+
+  pure def isWaiting(sl: Slot): bool =
+    match sl {
+      | SWaiting(_) => true
+      | _ => false
+    }
+
+  pure def anyWaiting(st: State): bool =
+    CALLERS.exists(c => isWaiting(st.slots.get(c)))
+
+  pure def applyRequest(base: Opt, req: Request): Opt =
+    match req {
+      | RForward(fwd) => { ...base, forward: fwd }
+      | RPriority(p) => { ...base, priority: p }
+      | REndGroup(g) => { ...base, endGroup: g }
+    }
+
+  pure def waitingRequest(sl: Slot): Request =
+    match sl {
+      | SWaiting(req) => req
+      | _ => RForward(true)
+    }
+
+  // When the holder releases `last_update`, the parked caller acquires it and
+  // computes from the effective state the holder left.
+  // `live_connections` visits the current connection before the previous one:
+  // `a` alone before migration, then `b` before `a`.
+  pure def nextConn(remaining: Set[str]): str =
+    if (remaining.contains("b")) "b" else "a"
+
+  pure def promoteOne(st: State): State =
+    if (holdsLock(st)) st
+    else if (isWaiting(st.slots.get(0))) {
+      val opt = applyRequest(effectiveOpt(st), waitingRequest(st.slots.get(0)))
+      { ...st, slots: st.slots.set(0, SComputed(opt)) }
+    } else if (isWaiting(st.slots.get(1))) {
+      val opt = applyRequest(effectiveOpt(st), waitingRequest(st.slots.get(1)))
+      { ...st, slots: st.slots.set(1, SComputed(opt)) }
+    } else st
+
   pure def stageHoldsRead(stage: Stage): bool =
     match stage {
       | Sending(_) => true
@@ -186,46 +242,64 @@ module subscriber_forward_update {
     subscriptionEnded: false,
   }
 
-  action computeForward(c, fwd) = all {
-    s.slots.get(c) == SIdle,
-    s.updatesStarted < MAX_UPDATES,
-    not(FIX_SERIALIZED_UPDATES) or allSlotsIdle(s),
-    s' = {
-      ...s,
-      slots: s.slots.set(c, SComputed({
-        ...effectiveOpt(s),
-        forward: fwd,
-      })),
-      updatesStarted: s.updatesStarted + 1,
-    },
+  action computeForward(c, fwd) = {
+    val req = RForward(fwd)
+    all {
+      s.slots.get(c) == SIdle,
+      s.updatesStarted < MAX_UPDATES,
+      if (FIX_SERIALIZED_UPDATES and (holdsLock(s) or anyWaiting(s)))
+        s' = {
+          ...s,
+          slots: s.slots.set(c, SWaiting(req)),
+          updatesStarted: s.updatesStarted + 1,
+        }
+      else
+        s' = {
+          ...s,
+          slots: s.slots.set(c, SComputed(applyRequest(effectiveOpt(s), req))),
+          updatesStarted: s.updatesStarted + 1,
+        },
+    }
   }
 
-  action computePriority(c, p) = all {
-    s.slots.get(c) == SIdle,
-    s.updatesStarted < MAX_UPDATES,
-    not(FIX_SERIALIZED_UPDATES) or allSlotsIdle(s),
-    s' = {
-      ...s,
-      slots: s.slots.set(c, SComputed({
-        ...effectiveOpt(s),
-        priority: p,
-      })),
-      updatesStarted: s.updatesStarted + 1,
-    },
+  action computePriority(c, p) = {
+    val req = RPriority(p)
+    all {
+      s.slots.get(c) == SIdle,
+      s.updatesStarted < MAX_UPDATES,
+      if (FIX_SERIALIZED_UPDATES and (holdsLock(s) or anyWaiting(s)))
+        s' = {
+          ...s,
+          slots: s.slots.set(c, SWaiting(req)),
+          updatesStarted: s.updatesStarted + 1,
+        }
+      else
+        s' = {
+          ...s,
+          slots: s.slots.set(c, SComputed(applyRequest(effectiveOpt(s), req))),
+          updatesStarted: s.updatesStarted + 1,
+        },
+    }
   }
 
-  action computeEndGroup(c, g) = all {
-    s.slots.get(c) == SIdle,
-    s.updatesStarted < MAX_UPDATES,
-    not(FIX_SERIALIZED_UPDATES) or allSlotsIdle(s),
-    s' = {
-      ...s,
-      slots: s.slots.set(c, SComputed({
-        ...effectiveOpt(s),
-        endGroup: g,
-      })),
-      updatesStarted: s.updatesStarted + 1,
-    },
+  action computeEndGroup(c, g) = {
+    val req = REndGroup(g)
+    all {
+      s.slots.get(c) == SIdle,
+      s.updatesStarted < MAX_UPDATES,
+      if (FIX_SERIALIZED_UPDATES and (holdsLock(s) or anyWaiting(s)))
+        s' = {
+          ...s,
+          slots: s.slots.set(c, SWaiting(req)),
+          updatesStarted: s.updatesStarted + 1,
+        }
+      else
+        s' = {
+          ...s,
+          slots: s.slots.set(c, SComputed(applyRequest(effectiveOpt(s), req))),
+          updatesStarted: s.updatesStarted + 1,
+        },
+    }
   }
 
   action setLastUpdate(c) = all {
@@ -259,7 +333,7 @@ module subscriber_forward_update {
               }
               val remaining = if (s.subscriptionEnded) Set() else s.conns
               s' = if (remaining == Set())
-                { ...b, slots: b.slots.set(c, SIdle) }
+                promoteOne({ ...b, slots: b.slots.set(c, SIdle) })
               else
                 { ...b,
                   slots: b.slots.set(c, SWriter({
@@ -281,12 +355,13 @@ module subscriber_forward_update {
           | Sending(remaining) =>
             all {
               remaining.contains(conn),
+              conn == nextConn(remaining),
               val carriedStart = s.connCarriedStart.get(conn)
               val sentOpt = {
                 ...w.opt,
                 start: if (w.opt.start > carriedStart) w.opt.start else carriedStart,
               }
-              s' = {
+              s' = promoteOne({
                 ...s,
                 connConfig: s.connConfig.set(conn, configOf(w.opt)),
                 wireLog: s.wireLog.set(conn, s.wireLog.get(conn).append(sentOpt)),
@@ -297,7 +372,7 @@ module subscriber_forward_update {
                     opt: w.opt,
                     stage: Sending(remaining.exclude(Set(conn))),
                   }))
-              }
+              })
             }
           | _ => all { false, s' = s }
         }
@@ -382,6 +457,62 @@ module subscriber_forward_update {
     unsubscribe,
   }
 
+  // `step` for the model-based test: starting updates is frequent so a
+  // second caller parks on `last_update` while the first is in flight, and
+  // ending the subscription stays rare.
+  action traceStep = any {
+    nondet c = oneOf(CALLERS)
+    nondet fwd = oneOf(Set(true, false))
+    computeForward(c, fwd),
+    nondet c = oneOf(CALLERS)
+    nondet fwd = oneOf(Set(true, false))
+    computeForward(c, fwd),
+    nondet c = oneOf(CALLERS)
+    nondet fwd = oneOf(Set(true, false))
+    computeForward(c, fwd),
+    nondet c = oneOf(CALLERS)
+    nondet p = oneOf(Set(0, 1))
+    computePriority(c, p),
+    nondet c = oneOf(CALLERS)
+    nondet p = oneOf(Set(0, 1))
+    computePriority(c, p),
+    nondet c = oneOf(CALLERS)
+    nondet p = oneOf(Set(0, 1))
+    computePriority(c, p),
+    nondet c = oneOf(CALLERS)
+    nondet g = oneOf(Set(2))
+    computeEndGroup(c, g),
+    nondet c = oneOf(CALLERS)
+    nondet g = oneOf(Set(2))
+    computeEndGroup(c, g),
+    nondet c = oneOf(CALLERS)
+    nondet g = oneOf(Set(2))
+    computeEndGroup(c, g),
+    nondet c = oneOf(CALLERS)
+    setLastUpdate(c),
+    nondet c = oneOf(CALLERS)
+    setLastUpdate(c),
+    nondet c = oneOf(CALLERS)
+    acquireCarried(c),
+    nondet c = oneOf(CALLERS)
+    acquireCarried(c),
+    nondet c = oneOf(CALLERS)
+    nondet conn = oneOf(s.conns)
+    sendOne(c, conn),
+    nondet c = oneOf(CALLERS)
+    nondet conn = oneOf(s.conns)
+    sendOne(c, conn),
+    nondet c = oneOf(CALLERS)
+    nondet conn = oneOf(s.conns)
+    sendOne(c, conn),
+    migrateBegin,
+    migrateAcquire,
+    migrateRead,
+    migrateResubscribe,
+    migrateFinish,
+    unsubscribe,
+  }
+
   // Independent observable assertions.
 
   val quiescent: bool =
@@ -432,6 +563,10 @@ module subscriber_forward_update {
     }) and
     s.conns.forall(c => s.wireLog.get(c).length() <= s.updatesStarted)
 
+  // A parked caller waits only while another slot holds the lock.
+  val waitingOnlyWhileLockHeld: bool =
+    not(anyWaiting(s)) or holdsLock(s)
+
   // A migration holds the carried write lock only while no writer holds the
   // read guard.
   val migrationExcludesReaders: bool =
@@ -444,12 +579,13 @@ module subscriber_forward_update {
     startsRaisedByCarriedStart,
     unsubscribeClearsCarried,
     updateBounds,
+    waitingOnlyWhileLockHeld,
     migrationExcludesReaders,
   }
 }
 
 // expect: ok
-// mbt: modules::moqt::domains::subscriber::update::model_based_tests::the_code_follows_every_trace_of_the_model
+// mbt: modules::moqt::domains::subscriber::update::model_based_tests::the_code_follows_every_trace_of_the_model --step traceStep
 module subscriber_forward_update_current {
   import subscriber_forward_update(
     FIX_SERIALIZED_UPDATES = true,
@@ -534,9 +670,9 @@ module subscriber_forward_update_tests {
     .then(computeForward(0, false))
     .then(setLastUpdate(0))
     .then(acquireCarried(0))
-    .then(sendOne(0, "a"))
-    .then(check(safety and not(quiescent)))
     .then(sendOne(0, "b"))
+    .then(check(safety and not(quiescent)))
+    .then(sendOne(0, "a"))
     .then(check(safety and quiescent and
       s.connConfig.get("a").forward == false and
       s.connConfig.get("b").forward == false and
@@ -556,8 +692,8 @@ module subscriber_forward_update_tests {
     .then(migrateResubscribe)
     .then(migrateFinish)
     .then(acquireCarried(0))
-    .then(sendOne(0, "a"))
     .then(sendOne(0, "b"))
+    .then(sendOne(0, "a"))
     .then(check(safety and quiescent and s.carried.forward == false and
       s.connConfig.get("a").forward == false and
       s.connConfig.get("b").forward == false))

@@ -62,7 +62,6 @@ enum HoldMode {
 pub(crate) struct UpdateSteps {
     steps: TaskSteps<UpdateStep>,
     mode: Mutex<HoldMode>,
-    send_preference: Mutex<Option<u64>>,
 }
 
 impl Default for UpdateSteps {
@@ -70,7 +69,6 @@ impl Default for UpdateSteps {
         Self {
             steps: TaskSteps::default(),
             mode: Mutex::new(HoldMode::None),
-            send_preference: Mutex::new(None),
         }
     }
 }
@@ -103,15 +101,5 @@ impl UpdateSteps {
 
     pub(crate) fn release(&self, task: task::Id) {
         self.steps.release(task);
-    }
-
-    /// Makes the connection of `generation` the first written in the next
-    /// update's snapshot.
-    pub(crate) fn prefer_send(&self, generation: Option<u64>) {
-        *self.send_preference.lock().unwrap() = generation;
-    }
-
-    pub(crate) fn take_send_preference(&self) -> Option<u64> {
-        self.send_preference.lock().unwrap().take()
     }
 }

@@ -57,6 +57,12 @@ impl UnacknowledgedSteps {
         let _ = released.await;
     }
 
+    /// Whether a task waits after `wait_stopped` for the test to release it.
+    pub(crate) fn held_at_wait(&self) -> bool {
+        let held = self.inner.held.lock().unwrap();
+        held.iter().flatten().any(|sender| !sender.is_closed())
+    }
+
     pub(crate) fn release(&self) {
         let mut held = self.inner.held.lock().unwrap();
         let held = held.as_mut().expect("the test holds the steps");
