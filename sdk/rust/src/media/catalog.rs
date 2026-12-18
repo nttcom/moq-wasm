@@ -25,9 +25,11 @@ impl Catalog {
     }
 
     pub fn parse(payload: &[u8]) -> Result<Self, msf::CatalogParseError> {
-        Ok(Self {
-            catalog: msf::Catalog::parse(payload)?,
-        })
+        Ok(Self::from_msf(msf::Catalog::parse(payload)?))
+    }
+
+    pub(super) fn from_msf(catalog: msf::Catalog) -> Self {
+        Self { catalog }
     }
 
     pub fn tracks(&self) -> &[Track] {

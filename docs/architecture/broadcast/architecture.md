@@ -103,3 +103,8 @@ Every writer publishes `<video>_timeline` (default `video_timeline`), even witho
 - **Catalog**: `Subscriber::subscribe_current_group` (joining FETCH, MSF §5); `CatalogReader` ends its subscription when dropped, and `BroadcastReader` ends it once it resolves the selection.
 - **Video**: `NextGroupStart` with `NEW_GROUP_REQUEST = 0` (starts on keyframe, 2 s `DELIVERY TIMEOUT`).
 - **Audio**: `LargestObject` (draft-14 §9.7, 2 s `DELIVERY TIMEOUT`) because audio decodes standalone and meeting audio may use one endless group. No FETCH for media (avoids burst output on RTP).
+
+**Remote broadcast following (SDKs)**
+- **`following::TrackFollower`**: follows one track, starting with a plain `SUBSCRIBE` from the largest object (draft-14 §9.7) or a joining `FETCH` of the current group (draft-14 §9.16.2), with caller-supplied priority and `DELIVERY TIMEOUT` (`DEFAULT_DELIVERY_TIMEOUT` = 2 s), and subscribes again `RESUBSCRIBE_DELAY` (1 s) after track end or failure. It never ends by itself; dropping it unsubscribes.
+- **`following::CatalogStream`**: reads `catalog` from its current group's joining `FETCH` (msf-02 §5), skipping catalogs from groups older than the newest yielded (or a `newest_group` supplied from an earlier stream) and catalogs that do not parse; `None` once the catalog track ends.
+- **`following::EventTimelineFollower`**: follows an event timeline (`msf-02` §8) from the current group's joining `FETCH`, skipping objects whose location is not newer than the last one read across resubscribes and parsing each object's JSON array of records. `sdk/rust` `RemoteBroadcast` wraps these three types; SDK-shaped options, public types, and error mapping stay in the SDK.
