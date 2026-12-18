@@ -61,6 +61,12 @@ pub(crate) struct SessionContext {
     pub(crate) fetch_receiver_map: std::sync::Mutex<HashMap<LogicalId, FetchChannel>>,
     ledgers: std::sync::Mutex<HashMap<(TrackNamespace, TrackName), Weak<ObjectLedger>>>,
     pub(crate) carried: Option<tokio::sync::RwLock<std::sync::Mutex<CarriedRequests>>>,
+    /// Held, after `carried`'s read lock, from changing namespace records
+    /// through writing the SUBSCRIBE_NAMESPACE or UNSUBSCRIBE_NAMESPACE that
+    /// follows, never while awaiting the peer or a migration: a withdrawal
+    /// decided from the records then never ends a subscription sent after
+    /// its decision.
+    pub(crate) namespace_writes: tokio::sync::Mutex<()>,
     published_namespaces: std::sync::Mutex<BTreeMap<LogicalId, TrackNamespace>>,
     publish_subscriptions: std::sync::Mutex<PublishSubscriptions>,
     served_changed: watch::Sender<()>,
@@ -281,6 +287,7 @@ impl SessionContext {
             fetch_receiver_map: std::sync::Mutex::new(HashMap::new()),
             ledgers: std::sync::Mutex::default(),
             carried: follows_go_away.then(tokio::sync::RwLock::default),
+            namespace_writes: tokio::sync::Mutex::new(()),
             published_namespaces: std::sync::Mutex::default(),
             publish_subscriptions: std::sync::Mutex::default(),
             served_changed: watch::channel(()).0,

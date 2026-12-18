@@ -659,7 +659,7 @@ impl ControlChannel {
         &self,
         track_namespace_prefix: TrackNamespace,
         interest: NamespaceInterest,
-    ) -> Result<Vec<RequestId>, TransportSendError> {
+    ) -> Result<PendingUnsubscribeNamespace, TransportSendError> {
         let prefix = track_namespace_prefix.clone();
         let mut kinds = Vec::new();
         if interest.includes_namespaces() {
@@ -695,27 +695,11 @@ impl ControlChannel {
                 }
             }
         }
-        if !waits.is_empty() {
-            let finished_in_time = {
-                let waiting =
-                    futures::future::join_all(waits.iter_mut().map(|(_, peer_ended)| async move {
-                        let _ = peer_ended.wait_for(|ended| *ended).await;
-                    }));
-                executor::timeout(version::CONTROL_MESSAGE_RESPONSE_TIMEOUT, waiting)
-                    .await
-                    .is_ok()
-            };
-            if !finished_in_time {
-                tracing::debug!(
-                    track_namespace_prefix = %prefix,
-                    "timed out waiting for the peer to end a namespace request stream"
-                );
-                for (reader_stop, _) in &waits {
-                    reader_stop.notify_one();
-                }
-            }
-        }
-        Ok(ended)
+        Ok(PendingUnsubscribeNamespace {
+            prefix,
+            ended,
+            waits,
+        })
     }
 
     pub(super) async fn notify(
@@ -813,10 +797,13 @@ impl ControlChannel {
             Notification::UnsubscribeNamespace {
                 track_namespace_prefix,
                 interest,
-            } => self
-                .unsubscribe_namespace(track_namespace_prefix, interest)
-                .await
-                .map(drop),
+            } => {
+                self.unsubscribe_namespace(track_namespace_prefix, interest)
+                    .await?
+                    .ended()
+                    .await;
+                Ok(())
+            }
             Notification::GoAway(go_away) => {
                 let message = messages::encode_go_away(&messages::GoAwayMessage {
                     new_session_uri: go_away.new_session_uri,
@@ -827,6 +814,41 @@ impl ControlChannel {
             }
             Notification::MaxRequestId(_) | Notification::RequestsBlocked(_) => Ok(()),
         }
+    }
+}
+
+/// The request streams an UNSUBSCRIBE_NAMESPACE reset, until the peer ends
+/// them.
+pub(crate) struct PendingUnsubscribeNamespace {
+    prefix: TrackNamespace,
+    ended: Vec<RequestId>,
+    waits: Vec<(Arc<tokio::sync::Notify>, watch::Receiver<bool>)>,
+}
+
+impl PendingUnsubscribeNamespace {
+    pub(crate) async fn ended(mut self) -> Vec<RequestId> {
+        if !self.waits.is_empty() {
+            let finished_in_time = {
+                let waiting = futures::future::join_all(self.waits.iter_mut().map(
+                    |(_, peer_ended)| async move {
+                        let _ = peer_ended.wait_for(|ended| *ended).await;
+                    },
+                ));
+                executor::timeout(version::CONTROL_MESSAGE_RESPONSE_TIMEOUT, waiting)
+                    .await
+                    .is_ok()
+            };
+            if !finished_in_time {
+                tracing::debug!(
+                    track_namespace_prefix = %self.prefix,
+                    "timed out waiting for the peer to end a namespace request stream"
+                );
+                for (reader_stop, _) in &self.waits {
+                    reader_stop.notify_one();
+                }
+            }
+        }
+        self.ended
     }
 }
 
