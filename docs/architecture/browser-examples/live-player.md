@@ -104,7 +104,7 @@ Each player creates 2 decoder workers.
 ### Timeline, Review (DVR) & Multi-Player Sync
 | Module | Responsibility |
 | --- | --- |
-| `seekTimeline`, `rewind`, `audioGroups`, `arrivalLag`, `streamConventions` | Combines `GroupTimeline`, `MediaTimeline`, and `AudioGroups` across 60 s cache TTL |
+| `seekTimeline`, `rewind`, `audioGroups`, `arrivalLag`, `streamConventions` | Combines `GroupTimeline`, `MediaTimeline`, and `AudioGroups` across the 60 s cache TTL; the monotonic live edge follows the wall clock through silence while observed and listed groups age out at one horizon |
 | `reviewSession`, `reviewFetch`, `reviewGroupStore` | Per-seek bounded FETCH windows, closed-group waits, TRACK_STATUS live edge, eviction recovery, shared single-group cache |
 | `locReview`, `cmafReview`, `reviewClock` | Review playback via `ReviewPlayout` or review `MseSink` on a capture-time clock |
 | `playbackGroup`, `groupMember` | Multi-player position alignment, range gating, and shared commands |
@@ -157,8 +157,9 @@ stateDiagram-v2
 
 **Fetching & live edge**
 - **Windowing**: First window fetches only the target closed keyframe group (reused from `reviewGroupStore` if cached), decoding pre-target frames unpaced; subsequent windows fetch up to 5 groups ahead. While paused, prefetches 2 adjacent groups in the step direction into `reviewGroupStore`.
-- **Live-edge tracking**: Sets live video/audio `SUBSCRIBE` to Forward `0` (unless `keepLiveWhileReviewing` is enabled or relay lacks `TRACK_STATUS`) and polls `TRACK_STATUS` every 500 ms to advance the live edge. `goLive()` restores Forward `1` and sends `NEW_GROUP_REQUEST` (starts new group if open group ≥ 2 s or ≥ 60 objects; otherwise waits up to 1 GOP).
-- **Eviction recovery**: FETCH failing with `INTERNAL_ERROR`, `TIMEOUT`, `INVALID_RANGE`, `NO_OBJECTS`, `UNKNOWN_STATUS_IN_RANGE`, reset `INTERNAL_ERROR`, empty response, or missing first object drops groups up to the failed group from the timeline and resumes from the oldest remaining group (or returns to live). Other errors display and hold position.
+- **Live-edge tracking**: Sets live video/audio `SUBSCRIBE` to Forward `0` (unless `keepLiveWhileReviewing` is enabled or relay lacks `TRACK_STATUS`) and polls `TRACK_STATUS` every 500 ms to advance the live edge. The live edge is the capture clock at the current wall time adjusted by the fastest observed capture-to-arrival lag of live objects (never cached joining FETCH frames or out-of-order objects) and never moves backwards, so it advances through silence while no groups arrive. `goLive()` restores Forward `1` and sends `NEW_GROUP_REQUEST` (starts new group if open group ≥ 2 s or ≥ 60 objects; otherwise waits up to 1 GOP).
+- **Replayable window**: Observed marks and groups listed by the media timeline share one capture-time horizon 60 s behind the live edge, matching the relay cache TTL; listed groups aged out are pruned permanently. `SeekAxis` reports only this retained window: `liveEdgeSeconds` advances with the wall clock through silence while `replayableSeconds` can shrink to 0. A live seek at or past the live edge, or at or past the start of the newest group (which may still be open), goes live; a live seek before the oldest retained group is unavailable, a live skip stops at the oldest retained group, and VOD still clamps a position before its first group to the first group.
+- **Eviction recovery**: FETCH failing with `INTERNAL_ERROR`, `TIMEOUT`, `INVALID_RANGE`, `NO_OBJECTS`, `UNKNOWN_STATUS_IN_RANGE`, reset `INTERNAL_ERROR`, empty response, or missing first object drops the failed group from the timeline and resumes from the next group in the timeline (or returns to live). Other errors display and hold position.
 
 **Audio, pausing & speed**
 - **Review audio**: Waits until the audio track advances past the group (audio trails video slightly in interleaved streams) to avoid MSE holes. LOC decodes slightly ahead on `ReviewClock`; CMAF appends by `tfdt`.
@@ -171,7 +172,7 @@ stateDiagram-v2
 
 ### Playback Group (`PlaybackGroup`)
 - Aligns players **only during review/VOD** using one shared `ReviewClock` + `AudioContext` (drifted by the first scheduled sound; late chunks on other players drop). Live players run independently at their own live edges.
-- Checks every 250 ms whether the group position falls inside each player's replayable/VOD range: out-of-range players hold (`state.inRange = false`, Forward `0`, no FETCH) until reached. CMAF players align at seek time but pace on their own media element clock.
+- Checks every 250 ms whether the group position falls inside each player's replayable/VOD range: out-of-range players hold (`state.inRange = false`, Forward `0`, no FETCH) until reached. A live player's range ends at its live seek boundary (the newest group start, or the live edge with no group) so the group goes live there rather than fetching an open group. CMAF players align at seek time but pace on their own media element clock.
 - `add`/`remove` work dynamically; adding a VOD player (or receiving its first timeline) starts the group at the earliest known start. All VOD players finishing pauses the group and sets `state.ended`.
 
 ### Catalog, Packaging, Rendition Switch & ABR

@@ -162,9 +162,10 @@ export class PlaybackGroup {
     return shownRecordedEvents(events, positionMicros)
   }
 
-  /// A position at or past the live edge of every live player goes live. One
-  /// before every player's range plays from the earliest start. Each player
-  /// whose range covers the position plays from it; the others hold.
+  /// A position at or past the end of every live player's range (its live
+  /// edge, or the start of its newest open group) goes live. One before every
+  /// player's range plays from the earliest start. Each player whose range
+  /// covers the position plays from it; the others hold.
   seek(captureMicros: number): void {
     const ranges = this.ranges()
     if (ranges.length === 0) {
