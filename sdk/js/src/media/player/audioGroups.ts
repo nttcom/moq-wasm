@@ -13,9 +13,21 @@ export class AudioGroups {
 
   record(groupId: bigint, locHeader: LocHeader | undefined, cached = false): void {
     this.noteNewest(groupId)
-    const captureMicros = this.arrivalLag.observe(locHeader, cached)
+    const observation = this.arrivalLag.observe(locHeader, cached)
+    const captureMicros = observation.captureMicros
     if (captureMicros === undefined) {
       return
+    }
+    if (observation.resynced) {
+      const liveEdgeMicros = this.arrivalLag.liveCaptureMicros()
+      if (liveEdgeMicros !== undefined) {
+        // Drop starts from an older capture clock that ran ahead of the recovered one.
+        for (const [id, start] of this.starts) {
+          if (start > liveEdgeMicros) {
+            this.starts.delete(id)
+          }
+        }
+      }
     }
     const start = this.starts.get(groupId)
     if (start === undefined || captureMicros < start) {

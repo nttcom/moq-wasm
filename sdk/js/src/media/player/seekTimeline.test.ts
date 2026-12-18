@@ -505,3 +505,146 @@ test('a live timeline keeps one retention horizon and a monotonic live edge as l
   expect(boundaryProbes).toBeGreaterThan(0)
   expect(violations).toEqual([])
 })
+
+test('a far-future capture timestamp does not skew the live edge or poison the timeline', () => {
+  // Arrange: live audio groups with 300 ms of arrival lag
+  const seek = audioOnlyTimeline()
+  const baseMs = FIRST_ENCODED_AT_MS + 100_000
+  const deliver = (groupId: bigint, captureMs: number): void => {
+    environment.advanceTo(captureMs + ARRIVAL_LAG_MS)
+    seek.groups.record(groupId, locate(captureMs))
+  }
+  deliver(100n, baseMs)
+  deliver(101n, baseMs + 1_000)
+  deliver(102n, baseMs + 2_000)
+
+  // Act: one group arrives with a timestamp an hour ahead of the wall clock
+  environment.advanceTo(baseMs + 3_000 + ARRIVAL_LAG_MS)
+  const outlierCaptureMs = environment.nowMs + 3_600_000
+  seek.groups.record(103n, locate(outlierCaptureMs))
+  const liveEdgeAfterOutlier = seek.groups.liveEdgeMicros
+  const beforeNextGroup = seek.groups.resolveSeekTarget((baseMs + 1_500) * MICROS_PER_MILLI)
+
+  // Assert: the outlier is not a mark, the live edge stays on the wall clock and rewind is available
+  expect(liveEdgeAfterOutlier).toBeCloseTo((baseMs + 3_000) * MICROS_PER_MILLI, 0)
+  expect(seek.groups.startOf(103n)).toBeUndefined()
+  expect(beforeNextGroup?.groupId).toBe(101n)
+  expect(seek.axis().seekable).toBe(true)
+
+  // Act / Assert: the next normal group is accepted again
+  deliver(104n, baseMs + 4_000)
+  expect(seek.groups.liveEdgeMicros).toBeCloseTo((baseMs + 4_000) * MICROS_PER_MILLI, 0)
+  expect(seek.groups.startOf(104n)).toBeDefined()
+})
+
+test('a publisher clock stepping back by 60 s re-baselines the live edge and restores rewind', () => {
+  // Arrange: live audio groups, then the publisher clock steps back 60 s
+  const seek = audioOnlyTimeline()
+  const baseMs = FIRST_ENCODED_AT_MS + 100_000
+  environment.advanceTo(baseMs + ARRIVAL_LAG_MS)
+  seek.groups.record(100n, locate(baseMs))
+  for (let second = 1; second <= 3; second += 1) {
+    environment.advanceTo(baseMs + second * 1_000 + ARRIVAL_LAG_MS)
+    seek.groups.record(BigInt(100 + second), locate(baseMs + second * 1_000))
+  }
+  const stepBackMs = 60_000
+  const stepAtMs = baseMs + 4_000
+
+  // Act: groups keep arriving for 6 s on the clock that stepped back
+  for (let elapsedMs = 0; elapsedMs <= 6_000; elapsedMs += 1_000) {
+    environment.advanceTo(stepAtMs + elapsedMs + ARRIVAL_LAG_MS)
+    const captureMs = environment.nowMs - ARRIVAL_LAG_MS - stepBackMs
+    seek.groups.record(BigInt(200 + elapsedMs / 1_000), locate(captureMs))
+  }
+
+  // Assert: the live edge follows the new capture clock, old future marks are gone and rewind works
+  const expectedEdgeMicros = (stepAtMs + 6_000 - stepBackMs) * MICROS_PER_MILLI
+  expect(seek.groups.liveEdgeMicros).toBe(expectedEdgeMicros)
+  expect(seek.groups.oldest?.groupId).toBe(205n)
+  expect(seek.groups.latest?.groupId).toBe(206n)
+  expect(seek.axis().seekable).toBe(true)
+  expect(seek.groups.resolveSeekTarget(expectedEdgeMicros - 500 * MICROS_PER_MILLI)?.groupId).toBe(205n)
+})
+
+test('seeded clock steps and outliers recover the live edge and rewind within a bounded time', () => {
+  // Arrange: live audio arrivals once per second with 300 ms of arrival lag
+  const seek = audioOnlyTimeline()
+  const RECOVERY_BOUND_MS = 10_000
+  const random = seededRandom(0x5c10c)
+  let nowMs = FIRST_ENCODED_AT_MS + 100_000
+  let clockOffsetMs = 0
+  let nextGroupId = 100n
+  const advanceAndRecord = (captureOffsetMs = 0): void => {
+    nowMs += 1_000
+    environment.advanceTo(nowMs)
+    const captureMs = nowMs - ARRIVAL_LAG_MS + clockOffsetMs + captureOffsetMs
+    seek.groups.record(nextGroupId, locate(captureMs))
+    nextGroupId += 1n
+  }
+  for (let index = 0; index < 5; index += 1) {
+    advanceAndRecord()
+  }
+  const violations: string[] = []
+  let previousEdgeMicros = Number.NEGATIVE_INFINITY
+  let recoveredChecks = 0
+  let steps = 0
+  let outliers = 0
+  let lastEventMs = nowMs - RECOVERY_BOUND_MS
+  const eventKinds = ['step', 'outlier', 'step', 'outlier', 'step', 'outlier'] as const
+  let nextEvent = 0
+
+  // Act: inject seeded steps and single outliers, then let the live edge recover
+  for (let tick = 0; tick < 120; tick += 1) {
+    if (nextEvent < eventKinds.length && tick === nextEvent * 16 + 4) {
+      const kind = eventKinds[nextEvent]!
+      if (kind === 'step') {
+        const magnitudeMs = 20_000 + Math.floor(random() * 140_000)
+        clockOffsetMs += random() < 0.5 ? magnitudeMs : -magnitudeMs
+        advanceAndRecord()
+        steps += 1
+      } else {
+        const magnitudeMs = 60_000 + Math.floor(random() * 3_600_000)
+        advanceAndRecord(random() < 0.5 ? magnitudeMs : -magnitudeMs)
+        outliers += 1
+      }
+      lastEventMs = nowMs
+      nextEvent += 1
+    } else {
+      advanceAndRecord()
+    }
+    const liveEdgeMicros = seek.groups.liveEdgeMicros
+    if (liveEdgeMicros === undefined) {
+      violations.push(`tick ${tick}: no live edge`)
+      continue
+    }
+    if (nowMs - lastEventMs < RECOVERY_BOUND_MS) {
+      previousEdgeMicros = liveEdgeMicros
+      continue
+    }
+    const expectedEdgeMicros = (nowMs - ARRIVAL_LAG_MS + clockOffsetMs) * MICROS_PER_MILLI
+    if (Math.abs(liveEdgeMicros - expectedEdgeMicros) > 1_000) {
+      violations.push(
+        `tick ${tick}: live edge ${liveEdgeMicros} is ${liveEdgeMicros - expectedEdgeMicros} us from ${expectedEdgeMicros}`
+      )
+    }
+    if (liveEdgeMicros < previousEdgeMicros) {
+      violations.push(`tick ${tick}: recovered live edge moved backwards`)
+    }
+    previousEdgeMicros = liveEdgeMicros
+    const axis = seek.axis()
+    if (!axis.seekable) {
+      violations.push(`tick ${tick}: rewind is unavailable`)
+    }
+    const target = seek.groups.resolveSeekTarget(expectedEdgeMicros - 2_000 * MICROS_PER_MILLI)
+    if (target === undefined) {
+      violations.push(`tick ${tick}: no replay target two seconds behind live`)
+    }
+    recoveredChecks += 1
+  }
+
+  // Assert
+  expect(steps).toBeGreaterThan(0)
+  expect(outliers).toBeGreaterThan(0)
+  expect(recoveredChecks).toBeGreaterThan(0)
+  expect(violations).toEqual([])
+})
