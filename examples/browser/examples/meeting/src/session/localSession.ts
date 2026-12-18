@@ -12,7 +12,7 @@ import { LocalMember } from '../types/member'
 import { ChatMessage } from '../types/chat'
 import { MediaPublisher } from '../media/mediaPublisher'
 import { RemotePlayers } from '../media/remotePlayers'
-import { parseTranscriberStatus, type TranscriberStatus } from '../media/transcript'
+import { type LiveCaption, parseLiveCaption, parseTranscriberStatus, type TranscriberStatus } from '../media/transcript'
 import { connectOptions } from '../../../../utils/access'
 import { warnUnlessSessionClosed } from '../../../../utils/sessionClosed'
 import {
@@ -32,6 +32,7 @@ interface LocalSessionOptions {
 
 const CHAT_TRACK_NAME = 'chat'
 const TRANSCRIBER_STATUS_TRACK_NAME = 'status'
+const TRANSCRIBER_CAPTIONS_TRACK_NAME = 'captions'
 
 export enum LocalSessionState {
   Idle = 'idle',
@@ -269,6 +270,23 @@ export class LocalSession {
       const status = parseTranscriberStatus(objectPayload)
       if (status) {
         onStatus(status)
+      }
+    })
+    return id
+  }
+
+  /// The transcriber's `captions` track: the text so far of each utterance it is still hearing.
+  async subscribeTranscriberCaptions(onCaption: (caption: LiveCaption) => void): Promise<bigint> {
+    const session = this.connected('subscribe transcriber captions')
+    const handle = await session.subscribeCurrentGroup(
+      buildTranscriberNamespace(this.roomName),
+      TRANSCRIBER_CAPTIONS_TRACK_NAME
+    )
+    const id = this.track(handle, () => {})
+    this.read(id, handle, ({ objectPayload }) => {
+      const caption = parseLiveCaption(objectPayload)
+      if (caption) {
+        onCaption(caption)
       }
     })
     return id

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { getErrorMessage } from '../../../../utils/page'
 import { latestBot, startBot, stopBot } from '../../../../utils/roomBots'
 import type { TranscriptRecord } from 'moq-wasm/media'
-import { type TranscriberStatus, freshCaptions, transcriptRecordKey } from '../media/transcript'
+import { type LiveCaptions, type TranscriberStatus, freshCaptions, transcriptRecordKey } from '../media/transcript'
 import type { LocalSession } from '../session/localSession'
 import { TRANSCRIBER_AVAILABLE, TRANSCRIBER_BOT_TYPE } from '../session/trackNamespace'
 import { t } from '../../../../utils/i18n'
@@ -60,6 +60,7 @@ export function useCaptions(session: LocalSession, transcriberPresent: boolean):
   const [error, setError] = useState<string>()
   const [records, setRecords] = useState<TranscriptRecord[]>([])
   const arrivals = useRef(new Map<string, number>())
+  const [liveCaptions, setLiveCaptions] = useState<LiveCaptions>(new Map())
   const [now, setNow] = useState(() => Date.now())
   const namespacePrefix = session.trackNamespacePrefix.join('/')
 
@@ -120,6 +121,19 @@ export function useCaptions(session: LocalSession, transcriberPresent: boolean):
 
   useEffect(() => {
     if (!transcriberPresent) {
+      setLiveCaptions(new Map())
+      return
+    }
+    const subscribed = session.subscribeTranscriberCaptions((caption) => {
+      const receivedAt = Date.now()
+      setLiveCaptions((previous) => new Map(previous).set(caption.speaker, { caption, receivedAt }))
+      setNow(receivedAt)
+    })
+    return holdSubscription(session, subscribed, 'transcriber captions')
+  }, [session, transcriberPresent])
+
+  useEffect(() => {
+    if (!transcriberPresent) {
       return
     }
     const timer = window.setInterval(() => setNow(Date.now()), 1_000)
@@ -127,8 +141,8 @@ export function useCaptions(session: LocalSession, transcriberPresent: boolean):
   }, [transcriberPresent])
 
   const captions = useMemo(
-    () => (on ? freshCaptions(records, arrivals.current, now) : new Map<string, string>()),
-    [now, on, records]
+    () => (on ? freshCaptions(records, arrivals.current, now, liveCaptions) : new Map<string, string>()),
+    [liveCaptions, now, on, records]
   )
 
   if (!TRANSCRIBER_AVAILABLE) {
