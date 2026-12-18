@@ -84,7 +84,7 @@ Each entry names the explicit states. Where a Quint model exists under [`models/
 | Session close | `UnacknowledgedStreams`, no session flag | `Open`, `Closing`, `Closed` | [`unacknowledged_streams.qnt`](models/unacknowledged_streams.qnt) |
 | Client event loop (`Routes`) | `EventLoopTask` handle, route tables | `Running`, `Ended`, `Closed` | [`client_routes.qnt`](models/client_routes.qnt) |
 | `TrackFollower` | `Follow::run` local `follower: Follower` (`Idle` / `Following(Subscription)` / `FollowingWithHandover(Subscription)`) in `client/track_follower.rs` | `Idle`, `Following`, `FollowingWithHandover` | [`track_follower.qnt`](models/track_follower.qnt) |
-| `TrackWriter` subscriber notifications (client) | `subscribers: Arc<Semaphore>` | `Open`, `Closed`, `Unregistered` | — |
+| `TrackWriter` subscriber notifications (client) | `subscribers: Arc<Semaphore>` | `Open`, `Closed`, `Unregistered` | [`client_track_writer.qnt`](models/client_track_writer.qnt) |
 
 ## Data plane and transport
 
