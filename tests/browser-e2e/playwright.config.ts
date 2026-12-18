@@ -14,7 +14,8 @@ const forceQuicOrigins = new Set(
   [
     process.env.MEETING_E2E_RELAY_A_URL ?? 'https://127.0.0.1:4433',
     process.env.MEETING_E2E_RELAY_B_URL ?? 'https://127.0.0.1:4434',
-    process.env.MEDIA_E2E_MOQT_URL ?? 'https://127.0.0.1:4433'
+    process.env.MEDIA_E2E_MOQT_URL ?? 'https://127.0.0.1:4433',
+    ...(process.env.MEDIA_E2E_LOSSY_MOQT_URL ? [process.env.MEDIA_E2E_LOSSY_MOQT_URL] : [])
   ].map((url) => new URL(url).host)
 )
 

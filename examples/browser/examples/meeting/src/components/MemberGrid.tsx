@@ -644,6 +644,9 @@ function formatCatalogTrackLabel(role: CatalogSubscribeRole, track: MediaCatalog
   if (track.datagram) {
     parts.push('datagram')
   }
+  if (track.dred) {
+    parts.push('DRED')
+  }
   return parts.join(' / ')
 }
 
