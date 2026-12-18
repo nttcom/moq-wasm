@@ -80,6 +80,15 @@ export class SeekTimeline {
     this.audio.reset()
   }
 
+  /// Clamps a live position to the oldest retained group: a relative skip
+  /// back from the start of the window restarts that group instead of asking
+  /// `resolveSeekTarget` for a position in the aged-out part. A broadcast
+  /// that is not live clamps in `resolveSeekTarget` instead.
+  clampToReplayableStart(captureMicros: number): number {
+    const oldest = this.groups.oldest
+    return this.live && oldest ? Math.max(captureMicros, oldest.captureMicros) : captureMicros
+  }
+
   axis(): SeekAxis {
     if (!this.live) {
       return this.vodAxis()

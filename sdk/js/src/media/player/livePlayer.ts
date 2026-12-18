@@ -800,8 +800,8 @@ export class LivePlayer {
   }
 
   /// Skips from the position on screen: the review playhead, the live frame
-  /// shown last, or the live edge before a frame has been shown. In a
-  /// `PlaybackGroup`, skips the group.
+  /// shown last, or the live edge before a frame has been shown. A skip back
+  /// stops at the oldest retained group. In a `PlaybackGroup`, skips the group.
   skip(seconds: number): void {
     if (this.group) {
       this.group.skip(seconds)
@@ -809,7 +809,7 @@ export class LivePlayer {
     }
     const from = this.positionMicros()
     if (from !== undefined) {
-      this.seekAlone(from + seconds * MICROS_PER_SECOND)
+      this.seekAlone(this.timeline.clampToReplayableStart(from + seconds * MICROS_PER_SECOND))
     }
   }
 

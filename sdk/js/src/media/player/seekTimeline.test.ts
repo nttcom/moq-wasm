@@ -278,6 +278,34 @@ test('a live timeline drops listed groups past the relay cache lifetime and seek
   expect(expiredTarget).toBeUndefined()
 })
 
+test('a live skip before the replayable window restarts from its oldest group while a seek there is unavailable', () => {
+  // Arrange: an old burst aged out of the window and a newer burst is retained
+  const oldStartMs = FIRST_ENCODED_AT_MS + 10_000
+  const oldEntries = [0, 1, 2, 3, 4].map((index): [number, number] => [100 + index, oldStartMs + index * 1_000])
+  const newStartMs = oldStartMs + 70_000
+  const seek = audioOnlyTimeline()
+  seek.replaceMediaTimeline(timelineAt(oldEntries), 'audio')
+  environment.advanceTo(oldStartMs + 4_000 + ARRIVAL_LAG_MS)
+  seek.groups.record(104n, locate(oldStartMs + 4_000))
+  environment.advanceTo(newStartMs + ARRIVAL_LAG_MS)
+  seek.groups.record(105n, locate(newStartMs))
+  environment.advanceTo(newStartMs + 1_000 + ARRIVAL_LAG_MS)
+  seek.groups.record(106n, locate(newStartMs + 1_000))
+  const oldest = seek.groups.oldest
+  const beforeWindow = (newStartMs - 1_000) * MICROS_PER_MILLI
+
+  // Act: a seek lands in the aged-out part, while a skip clamp starts at the oldest retained group
+  const sought = seek.groups.resolveSeekTarget(beforeWindow)
+  const clamped = seek.clampToReplayableStart(beforeWindow)
+  const skipped = seek.groups.resolveSeekTarget(clamped)
+
+  // Assert
+  expect(oldest?.groupId).toBe(105n)
+  expect(sought).toBeUndefined()
+  expect(clamped).toBe(oldest?.captureMicros)
+  expect(skipped?.groupId).toBe(105n)
+})
+
 function seededRandom(seed: number): () => number {
   let state = seed >>> 0
   return () => {
