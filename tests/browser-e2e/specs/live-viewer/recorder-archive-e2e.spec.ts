@@ -2,6 +2,7 @@ import { expect, type Locator, type Page } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import type { RoomRecording } from 'moq-wasm/recording'
 import { archivedPayloads, recordingPlayerPath, test } from '../../recorder-e2e-arrange'
 import { liveViewerE2EConfig } from '../../live-viewer-e2e-arrange'
 import {
@@ -37,8 +38,8 @@ async function shownMicros(tile: Locator): Promise<number> {
 }
 
 /// Returns once every replayed broadcast is loaded.
-async function openInPlayer(page: Page, recorderUrl: string, id: string): Promise<void> {
-  await page.goto(recordingPlayerPath(recorderUrl, id))
+async function openInPlayer(page: Page, recorderUrl: string, recording: RoomRecording): Promise<void> {
+  await page.goto(recordingPlayerPath(recorderUrl, recording))
   await page.locator('#load').click()
   await expect(page.locator('#status')).toHaveAttribute('data-state', 'ready', { timeout: 30_000 })
 }
@@ -103,7 +104,7 @@ test('records a room and plays its VOD replay through the relay to the end', asy
       return start.apply(this, args)
     }
   })
-  await openInPlayer(page, recorderServe.url, recording.id)
+  await openInPlayer(page, recorderServe.url, recording)
   const tile = page.locator('#videos [data-participant="e2e"][data-content="camera"]')
 
   // Act
@@ -218,7 +219,7 @@ test('records participants, screen share, chat and transcript and replays them i
     await expect(alice.page.page.getByTestId('record-replay-link')).toHaveCount(1)
 
     // Act
-    await openInPlayer(page, recorderServe.url, recording.id)
+    await openInPlayer(page, recorderServe.url, recording)
 
     // Assert: one tile per participant's camera and screen share, and nothing said yet at the start
     const tiles = page.locator('#videos [data-participant]')
