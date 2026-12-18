@@ -15,8 +15,12 @@
 // Switches:
 // - DRAIN_ON_CLOSE: `recv` drains commands buffered before the sender
 //   dropped (true in the code's mpsc channel). Off, closing drops them.
-// - CANCEL_INTERRUPTS_SEND: cancellation aborts the in-flight send and drops
-//   queued sends (true in the code). Off, sends still complete after cancel.
+// - CANCEL_INTERRUPTS_SEND: cancellation drops queued sends and no send
+//   starts after the token is cancelled (true in the code): `recv()` is raced
+//   by `run_until_cancelled`, which checks the token before polling. An
+//   in-flight send may still complete and reply Ok(true) if the stream is
+//   ready, racing `abortSend`, since `run_until_cancelled` is biased towards
+//   the future. Off, queued sends still run after cancel.
 // - CLOSE_WRITER_ON_EXIT: the loop calls `writer.cancel().await` after exiting
 //   without `End` (true in the code). Off, an open group is left open.
 //
@@ -51,7 +55,7 @@ module outlet_send_task {
     endState: EndState,
     written: Set[int],
     publishDone: bool,
-    wroteAfterCancel: bool,
+    startedAfterCancel: bool,
     wroteAfterDone: bool,
   }
 
@@ -95,7 +99,7 @@ module outlet_send_task {
     endState: NoEnd,
     written: Set(),
     publishDone: false,
-    wroteAfterCancel: false,
+    startedAfterCancel: false,
     wroteAfterDone: false,
   }
 
@@ -180,7 +184,12 @@ module outlet_send_task {
     s.sends.get(id) == Pending,
     s.channelOpen or DRAIN_ON_CLOSE,
     not(s.cancelled) or not(CANCEL_INTERRUPTS_SEND),
-    s' = { ...s, queue: s.queue.tail(), phase: Sending(id) },
+    s' = {
+      ...s,
+      queue: s.queue.tail(),
+      phase: Sending(id),
+      startedAfterCancel: s.startedAfterCancel or s.cancelled,
+    },
   }
 
   // `recv()` yields End; `done.send(end(...).await)` starts.
@@ -203,17 +212,17 @@ module outlet_send_task {
     s' = { ...s, queue: s.queue.tail(), writer: abandon(s.writer) },
   }
 
-  // The in-flight `send` returns Ok(true) and replies it.
+  // The in-flight `send` returns Ok(true) and replies it. This races
+  // `abortSend` after cancellation: `run_until_cancelled` polls the future
+  // before the cancellation future, so a ready stream still completes.
   action completeSend(id) = all {
     s.phase == Sending(id),
-    not(s.cancelled) or not(CANCEL_INTERRUPTS_SEND),
     s' = {
       ...s,
       phase: Idle,
       writer: Open,
       sends: s.sends.set(id, SendTrue),
       written: s.written.union(Set(id)),
-      wroteAfterCancel: s.wroteAfterCancel or s.cancelled,
       wroteAfterDone: s.wroteAfterDone or s.publishDone,
     },
   }
@@ -282,10 +291,12 @@ module outlet_send_task {
   val okEndWasPublished: bool =
     (s.endState == EndOk or s.endState == DefaultOk) implies s.publishDone
 
-  // No object is written after the task saw cancellation or sent PUBLISH_DONE,
-  // and a true send reply means the object was written.
-  val writesNeverAfterCancel: bool = not(s.wroteAfterCancel)
+  // No send starts after the task saw cancellation: `run_until_cancelled`
+  // checks the token before polling `recv()`, and before starting `send`.
+  val sendsNeverStartAfterCancel: bool = not(s.startedAfterCancel)
 
+  // No object is written after the task sent PUBLISH_DONE, and a true send
+  // reply means the object was written.
   val writesNeverAfterDone: bool = not(s.wroteAfterDone)
 
   val sendTrueWasWritten: bool =
@@ -298,7 +309,7 @@ module outlet_send_task {
 
   val safety: bool = and {
     okEndWasPublished,
-    writesNeverAfterCancel,
+    sendsNeverStartAfterCancel,
     writesNeverAfterDone,
     sendTrueWasWritten,
     writerClosedOnExit,
@@ -328,8 +339,8 @@ module outlet_send_task_without_drain_on_close {
 }
 
 // expect: violation
-// Negative control: cancellation does not interrupt the in-flight or queued
-// sends, which still write after the token was cancelled.
+// Negative control: cancellation does not drop queued sends, so a send starts
+// after the token was cancelled.
 module outlet_send_task_without_cancel_interrupts_send {
   import outlet_send_task(
     DRAIN_ON_CLOSE = true,
@@ -394,6 +405,20 @@ module outlet_send_task_tests {
     .then(abortSend(1))
     .expect(s.phase == Cancelling and s.sends.get(1) == SendFalse and
             s.written == Set() and safety)
+    .then(finishCancel)
+    .expect(s.phase == Exited and s.writer == NoGroup and safety)
+
+  // A ready in-flight send completes after cancellation (the token is only
+  // polled after the send future), then the task exits and cancels the writer.
+  run cancelRacesInFlightSendTest = init
+    .then(queueSend(1))
+    .then(taskBeginSend(1))
+    .then(cancel)
+    .then(completeSend(1))
+    .expect(s.phase == Idle and s.cancelled and s.writer == Open and
+            s.sends.get(1) == SendTrue and s.written.contains(1) and safety)
+    .then(taskExitOnCancel)
+    .expect(s.phase == Cancelling and safety)
     .then(finishCancel)
     .expect(s.phase == Exited and s.writer == NoGroup and safety)
 
