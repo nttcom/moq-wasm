@@ -205,3 +205,21 @@ async def test_stream_closes_on_a_message_it_cannot_take(served, send):
     assert messages == []
     assert socket.close_code == 1003
     assert not transcriber.streams[0].finished
+
+
+async def test_stream_refuses_one_more_than_its_limit_and_takes_one_again_once_another_closes():
+    # Arrange
+    transcriber = FakeTranscriber()
+    async with TestClient(TestServer(app(transcriber, max_streams=1))) as client:
+        first = await client.ws_connect("/v1/stream")
+
+        # Act
+        refused = await client.get("/v1/stream")
+        await first.send_json({"type": "end"})
+        [message async for message in first]
+        second = await client.ws_connect("/v1/stream")
+
+        # Assert
+        assert refused.status == 503
+        assert not second.closed
+        await second.close()

@@ -36,9 +36,21 @@ TRANSCRIBER = web.AppKey("transcriber", Transcriber)
 # Cloud Run's own limit on an HTTP/1 request, about 17 minutes of 16 kHz 16-bit WAV; aiohttp's default of
 # 1 MiB holds only about 32 s.
 MAX_REQUEST_BYTES = 32 * 1024 * 1024
+# One L4 streams about two speakers in real time (measured with the fast engine): a third would put every
+# stream behind, so the server refuses it and the client sends that utterance whole instead.
+DEFAULT_MAX_STREAMS = 2
 
 
-def app(transcriber: Transcriber) -> web.Application:
+class StreamSlots:
+    def __init__(self, limit: int):
+        self.limit = limit
+        self.open = 0
+
+
+STREAMS = web.AppKey("streams", StreamSlots)
+
+
+def app(transcriber: Transcriber, max_streams: int = DEFAULT_MAX_STREAMS) -> web.Application:
     """The subset of vLLM's API that moq-meeting-transcriber's `HttpRecognizer` calls, taking a 16 kHz
     mono WAV `file` and an optional `mode` of `MODES` (`verbatim` by default). It serves one Japanese model,
     so it ignores the request's `model` and `language`.
@@ -46,9 +58,10 @@ def app(transcriber: Transcriber) -> web.Application:
     `/v1/stream?mode=` is a WebSocket for one utterance: the client sends 16 kHz mono 16-bit little-endian
     PCM as binary messages and `{"type": "end"}` once the utterance ends; the server answers
     `{"type": "text", "text": <text so far>}` whenever the text grows, then `{"type": "done", "text": <final
-    text>}`, and closes."""
+    text>}`, and closes. Past `max_streams` open streams it answers 503 instead."""
     application = web.Application(client_max_size=MAX_REQUEST_BYTES)
     application[TRANSCRIBER] = transcriber
+    application[STREAMS] = StreamSlots(max_streams)
     application.router.add_get("/health", health)
     application.router.add_post("/v1/audio/transcriptions", transcriptions)
     application.router.add_get("/v1/stream", stream)
@@ -75,6 +88,17 @@ async def transcriptions(request: web.Request) -> web.Response:
 
 async def stream(request: web.Request) -> web.WebSocketResponse:
     mode = _mode(request.query)
+    slots = request.app[STREAMS]
+    if slots.open >= slots.limit:
+        raise web.HTTPServiceUnavailable(text=f"{slots.limit} streams are open")
+    slots.open += 1
+    try:
+        return await _serve_stream(request, mode)
+    finally:
+        slots.open -= 1
+
+
+async def _serve_stream(request: web.Request, mode: str) -> web.WebSocketResponse:
     socket = web.WebSocketResponse()
     await socket.prepare(request)
     utterance = await request.app[TRANSCRIBER].open_stream(mode)
