@@ -17,7 +17,7 @@ import { captureWithRetry } from './captureRetry'
 import { getErrorMessage } from '../../../../utils/page'
 
 /// How the microphone's audio is sent, fixed when the member joins.
-export type MicrophoneSending = Pick<SourceInput, 'audioDelivery' | 'skipSilence'>
+export type MicrophoneSending = Pick<SourceInput, 'audioDelivery' | 'skipSilence' | 'dred'>
 
 type LocalStreamHandler = (stream: MediaStream | null) => void
 
