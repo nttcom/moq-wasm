@@ -59,6 +59,7 @@ pub(crate) struct TrackPublisher {
     tracks: SourceTracks,
     audio_group_id: Option<u64>,
     audio_only_group_start_us: Option<u64>,
+    audio_group_ended: bool,
     video_published: bool,
     audio_config: Option<AudioConfig>,
     timeline: MediaTimeline,
@@ -80,6 +81,7 @@ impl TrackPublisher {
             tracks,
             audio_group_id: None,
             audio_only_group_start_us: None,
+            audio_group_ended: false,
             video_published: false,
             audio_config: None,
             timeline: MediaTimeline::default(),
@@ -99,12 +101,36 @@ impl TrackPublisher {
         }
         if self.tracks.audio.as_deref() == Some(track_name) {
             self.audio_only_group_start_us = None;
+            self.audio_group_ended = true;
         }
         finished.and(self.broadcast.remove_track(track_name).await)
     }
 
     pub(crate) fn shared_timing(&self) -> SharedTiming {
         self.timing.clone()
+    }
+
+    /// Ends the open audio-only group after the audio pushed before it, so
+    /// the next audio sample opens a new group. Audio that follows video
+    /// keyframe groups and a source without audio or an open audio-only group
+    /// are left unchanged.
+    pub(crate) async fn end_audio_group(&mut self) -> Result<()> {
+        let Some(audio) = self.tracks.audio.clone() else {
+            return Ok(());
+        };
+        if self.audio_config.is_none()
+            || self.audio_follows_video()
+            || self.audio_only_group_start_us.is_none()
+        {
+            return Ok(());
+        }
+        self.broadcast.end_group(&audio).await?;
+        if self.audio_cmaf.is_some() {
+            self.broadcast.end_group(&cmaf_track_name(&audio)).await?;
+        }
+        self.audio_only_group_start_us = None;
+        self.audio_group_ended = true;
+        Ok(())
     }
 
     pub(crate) async fn push(&mut self, event: &MediaEvent) -> Result<()> {
@@ -359,14 +385,22 @@ impl TrackPublisher {
             self.audio_only_group_start_us = Some(presentation_us);
             let group_id = self.timing.alignment.keyframe(presentation_us);
             self.audio_group_id = Some(group_id);
+            self.audio_group_ended = false;
             return Some(GroupBoundary::At(group_id));
         }
         self.audio_only_group_start_us = None;
         let group_id = self.timing.alignment.group_covering(presentation_us)?;
         if self.audio_group_id == Some(group_id) {
+            if self.audio_group_ended {
+                return None;
+            }
             return Some(GroupBoundary::Within);
         }
+        if self.audio_group_ended && self.audio_group_id.is_some_and(|last| group_id <= last) {
+            return None;
+        }
         self.audio_group_id = Some(group_id);
+        self.audio_group_ended = false;
         Some(GroupBoundary::At(group_id))
     }
 }
@@ -589,6 +623,102 @@ mod tests {
         // Assert
         assert_eq!(with_video, Some(GroupBoundary::At(keyframe)));
         assert_eq!(without_video, Some(GroupBoundary::At(keyframe + 1)));
+    }
+
+    #[tokio::test]
+    async fn end_audio_group_is_a_no_op_without_audio_or_an_open_audio_group() {
+        // Arrange: a video-only publisher and an audio publisher before audio starts
+        let mut video_only = TrackPublisher::new(
+            unwatched_broadcast("end-audio-group-no-audio", &["ns"]).await,
+            SourceTracks {
+                audio: None,
+                ..SourceTracks::default()
+            },
+        );
+        let mut audio = publisher("end-audio-group-before-audio").await;
+        audio.push(&opus_config()).await.unwrap();
+
+        // Act
+        video_only.end_audio_group().await.unwrap();
+        audio.end_audio_group().await.unwrap();
+        let first = audio.audio_group(0);
+
+        // Assert
+        assert!(!video_only.audio_group_ended);
+        assert!(!audio.audio_group_ended);
+        assert_eq!(
+            first,
+            Some(GroupBoundary::At(
+                audio.timing.alignment.aligned(0).unwrap()
+            ))
+        );
+    }
+
+    #[tokio::test]
+    async fn end_audio_group_is_a_no_op_while_audio_follows_video() {
+        // Arrange: audio in an open video keyframe group
+        let mut publisher = publisher("end-audio-group-follows-video").await;
+        publisher.push(&opus_config()).await.unwrap();
+        publisher.video_published = true;
+        let keyframe = publisher.timing.alignment.keyframe(0);
+        assert_eq!(
+            publisher.audio_group(20_000),
+            Some(GroupBoundary::At(keyframe))
+        );
+
+        // Act
+        publisher.end_audio_group().await.unwrap();
+        let next = publisher.audio_group(40_000);
+
+        // Assert: the video group stays open and no End of Group was sent
+        assert!(!publisher.audio_group_ended);
+        assert_eq!(next, Some(GroupBoundary::Within));
+    }
+
+    #[tokio::test]
+    async fn audio_after_an_ended_audio_only_group_does_not_continue_it_once_video_starts() {
+        // Arrange: opus audio in its own group is ended, then a later VideoConfig marks video published
+        let mut publisher = publisher("end-audio-group-then-video").await;
+        publisher.push(&opus_config()).await.unwrap();
+        publisher.push(&audio_at(0)).await.unwrap();
+        publisher.push(&audio_at(20_000)).await.unwrap();
+        let ended = publisher.audio_group_id.unwrap();
+        publisher.end_audio_group().await.unwrap();
+        publisher.video_published = true;
+
+        // Act: the next audio is covered only by the ended group
+        let after_ended = publisher.audio_group(40_000);
+
+        // Assert: it is dropped rather than written into the ended group, and resumes at a new video group
+        assert_eq!(after_ended, None);
+        assert!(publisher.audio_group_ended);
+        let next_keyframe = publisher.timing.alignment.keyframe(2_000_000);
+        assert!(next_keyframe > ended);
+        assert_eq!(
+            publisher.audio_group(2_020_000),
+            Some(GroupBoundary::At(next_keyframe))
+        );
+        assert!(!publisher.audio_group_ended);
+    }
+
+    #[tokio::test]
+    async fn audio_after_an_ended_audio_only_group_starts_a_new_group() {
+        // Arrange
+        let mut publisher = publisher("end-audio-group-starts-new").await;
+        publisher.push(&opus_config()).await.unwrap();
+        publisher.push(&audio_at(0)).await.unwrap();
+        let ended = publisher.audio_group_id.unwrap();
+        publisher.end_audio_group().await.unwrap();
+
+        // Act
+        let next = publisher.audio_group(40_000);
+
+        // Assert
+        let Some(GroupBoundary::At(group_id)) = next else {
+            panic!("expected the next audio to start a new group, got {next:?}");
+        };
+        assert!(group_id > ended);
+        assert!(!publisher.audio_group_ended);
     }
 
     #[tokio::test]

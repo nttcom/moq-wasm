@@ -215,6 +215,22 @@ impl MediaSource {
         }))
     }
 
+    /// Ends the open audio-only group with an End of Group status object
+    /// after the audio pushed before it; the next audio sample opens a new
+    /// group. Does nothing while the source follows video groups, has no
+    /// audio track, or has no open audio group. Returns whether the end was
+    /// queued. Fails after the broadcast was closed and once publishing
+    /// stopped.
+    pub fn end_audio_group(&mut self) -> Result<bool, MediaSourceError> {
+        ensure_open(self.writer.broadcast())?;
+        if self.writer.source_tracks().audio.is_none() {
+            return Ok(false);
+        }
+        self.writer
+            .end_audio_group()
+            .map_err(MediaSourceError::Stopped)
+    }
+
     /// Add a video rendition `<video>_<name>` in the video's switching set (`draft-ietf-moq-cmsf-01` §3.2).
     /// Feed the same pictures and keyframe positions as the primary video (`bitrate` in bits/s).
     pub fn add_rendition(
@@ -499,7 +515,7 @@ mod tests {
         time::{Duration, Instant},
     };
 
-    use moqt::{Subscription, Version};
+    use moqt::{Subscription, TrackEvent, Version};
 
     use super::*;
     use crate::{
@@ -704,6 +720,128 @@ mod tests {
         // Assert
         assert_eq!(outcome, PushOutcome::Queued);
         assert_eq!(object.payload.as_ref(), b"opus");
+    }
+
+    #[tokio::test]
+    async fn end_audio_group_finishes_the_open_group_and_the_next_audio_starts_a_new_one() {
+        // Arrange
+        let mut relay = FakeRelay::spawn("media-source-end-audio-group");
+        let mut source = source_on(relay.broadcast(&["live"]).await, false);
+        source.configure_audio("opus", 48_000, 1, None).unwrap();
+        relay.newest_catalog().await;
+
+        // Act: two audio frames, the end of their group, then another utterance
+        source
+            .push_audio(Bytes::from_static(b"o0"), 0, None)
+            .unwrap();
+        source
+            .push_audio(Bytes::from_static(b"o1"), 20_000, None)
+            .unwrap();
+        assert!(source.end_audio_group().unwrap());
+        source
+            .push_audio(Bytes::from_static(b"o2"), 40_000, None)
+            .unwrap();
+
+        // Assert: the first group ends with End of Group, and the next frame opens a new group
+        let events = relay.track_events("audio", 4).await;
+        let [
+            TrackEvent::Object(first),
+            TrackEvent::Object(second),
+            TrackEvent::EndOfGroup { location, .. },
+            TrackEvent::Object(next),
+        ] = events.as_slice()
+        else {
+            panic!("expected two objects, an End of Group, and the next group's object");
+        };
+        assert_eq!((first.group_id, first.object_id), (second.group_id, 0));
+        assert_eq!(second.object_id, 1);
+        assert_eq!((location.group_id, location.object_id), (first.group_id, 2));
+        assert!(next.group_id > first.group_id);
+        assert_eq!(next.object_id, 0);
+        assert_eq!(next.payload.as_ref(), b"o2");
+    }
+
+    #[tokio::test]
+    async fn end_audio_group_does_nothing_for_a_video_only_source() {
+        // Arrange: a video-only source publishes its video
+        let mut relay = FakeRelay::spawn("media-source-end-audio-group-video-only");
+        let mut source = video_only(relay.broadcast(&["live"]).await);
+        source.configure_video("vp8").unwrap();
+        source.push_video(vp8_keyframe(), 0).unwrap();
+
+        // Act
+        let queued = source.end_audio_group();
+        let catalog = relay.newest_catalog().await;
+
+        // Assert: there is no audio track to end, and no audio track is listed
+        assert!(!queued.unwrap());
+        assert!(!catalog.tracks.iter().any(|track| track.name == "audio"));
+    }
+
+    #[tokio::test]
+    async fn end_audio_group_does_nothing_while_audio_follows_video_groups() {
+        // Arrange: the source publishes video and the audio enters the video group
+        let mut relay = FakeRelay::spawn("media-source-end-audio-group-follows-video");
+        let mut source = source_on(relay.broadcast(&["live"]).await, false);
+        source.configure_video("vp8").unwrap();
+        source.configure_audio("opus", 48_000, 1, None).unwrap();
+        relay.newest_catalog().await;
+        source.push_video(vp8_keyframe(), 0).unwrap();
+        source
+            .push_audio(Bytes::from_static(b"o0"), 20_000, None)
+            .unwrap();
+
+        // Act: ending the audio group is a no-op, and the next audio continues the group
+        source.end_audio_group().unwrap();
+        source
+            .push_audio(Bytes::from_static(b"o1"), 40_000, None)
+            .unwrap();
+        let events = relay.track_events("audio", 2).await;
+
+        // Assert: the audio stays in the same open group with no End of Group between
+        let [TrackEvent::Object(first), TrackEvent::Object(second)] = events.as_slice() else {
+            panic!("expected the audio objects without an End of Group: {events:?}");
+        };
+        assert_eq!((first.group_id, first.object_id), (second.group_id, 0));
+        assert_eq!(second.object_id, 1);
+        assert_eq!(second.payload.as_ref(), b"o1");
+    }
+
+    #[tokio::test]
+    async fn end_audio_group_before_any_audio_does_nothing() {
+        // Arrange: audio is configured but no audio group is open
+        let mut relay = FakeRelay::spawn("media-source-end-audio-group-before-audio");
+        let mut source = source_on(relay.broadcast(&["live"]).await, false);
+        source.configure_audio("opus", 48_000, 1, None).unwrap();
+        relay.newest_catalog().await;
+
+        // Act
+        source.end_audio_group().unwrap();
+        source
+            .push_audio(Bytes::from_static(b"o0"), 40_000, None)
+            .unwrap();
+
+        // Assert: the first audio starts its group with no preceding End of Group
+        let events = relay.track_events("audio", 1).await;
+        assert!(
+            matches!(&events[0], TrackEvent::Object(object) if object.object_id == 0),
+            "{events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_closed_broadcast_stops_end_audio_group() {
+        // Arrange
+        let broadcast = unwatched_broadcast("end-audio-group-closed", &["live"]).await;
+        let mut source = source_on(broadcast.clone(), false);
+        source.configure_audio("opus", 48_000, 1, None).unwrap();
+        broadcast.close().await.unwrap();
+
+        // Act
+        let result = source.end_audio_group();
+
+        // Assert
+        assert!(matches!(result, Err(MediaSourceError::Stopped(_))));
     }
 
     #[tokio::test]

@@ -74,6 +74,13 @@ impl BroadcastWriter {
         self.queue.remove_track(track_name.to_string())
     }
 
+    /// Queues the end of the open audio-only group after the media pushed
+    /// before it; the next audio sample opens a new group. Returns whether
+    /// the end was queued.
+    pub fn end_audio_group(&mut self) -> Result<bool> {
+        self.queue.end_audio_group()
+    }
+
     pub(crate) fn removal_sender(&self) -> mpsc::WeakSender<Queued> {
         self.queue.removal_sender()
     }
@@ -107,6 +114,15 @@ async fn publish_queued_events(mut consumer: QueueConsumer, mut tracks: TrackPub
         match queued {
             Queued::Event(event) => {
                 if let Err(err) = tracks.push(&event).await {
+                    if !tracks.broadcast().is_closed() {
+                        tracing::error!(error = %format!("{err:#}"), "media publishing stopped");
+                    }
+                    let _ = consumer.failure_sender.send(err);
+                    return;
+                }
+            }
+            Queued::EndAudioGroup => {
+                if let Err(err) = tracks.end_audio_group().await {
                     if !tracks.broadcast().is_closed() {
                         tracing::error!(error = %format!("{err:#}"), "media publishing stopped");
                     }
