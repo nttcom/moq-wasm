@@ -58,7 +58,6 @@
 //   npx -y @informalsystems/quint@0.34.0 test --main=stream_data_sender_current stream_data_sender.qnt
 //   npx -y @informalsystems/quint@0.34.0 run --main=stream_data_sender_current --invariant=safety --max-samples=10000 --max-steps=20 --seed=1 stream_data_sender.qnt
 //   ./check.sh stream_data_sender.qnt
-// models: crates/moqt/src/modules/moqt/data_plane/stream/stream_data_sender.rs
 module stream_data_sender {
   const MAX_OBJ: int
   const MAX_PAYLOAD: int
@@ -475,6 +474,7 @@ module stream_data_sender {
 }
 
 // expect: ok
+// mbt: modules::moqt::data_plane::stream::stream_data_sender::model_based_tests::the_code_follows_every_trace_of_the_model
 module stream_data_sender_current {
   import stream_data_sender(
     MAX_OBJ = 2,
