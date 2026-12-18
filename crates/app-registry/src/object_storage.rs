@@ -18,12 +18,17 @@ impl ObjectStorage {
         Self { store, path }
     }
 
-    pub(crate) async fn load(&self) -> anyhow::Result<Loaded> {
-        let object = self
-            .store
-            .get(&self.path)
-            .await
-            .with_context(|| format!("cannot read {}", self.path))?;
+    pub(crate) fn location(&self) -> String {
+        self.path.to_string()
+    }
+
+    /// `None` when the object does not exist.
+    pub(crate) async fn load(&self) -> anyhow::Result<Option<Loaded>> {
+        let object = match self.store.get(&self.path).await {
+            Ok(object) => object,
+            Err(object_store::Error::NotFound { .. }) => return Ok(None),
+            Err(error) => return Err(error).with_context(|| format!("cannot read {}", self.path)),
+        };
         let version = UpdateVersion {
             e_tag: object.meta.e_tag.clone(),
             version: object.meta.version.clone(),
@@ -34,10 +39,10 @@ impl ObjectStorage {
             .with_context(|| format!("cannot read {}", self.path))?;
         let text = String::from_utf8(bytes.to_vec())
             .with_context(|| format!("the object {} is not UTF-8", self.path))?;
-        Ok(Loaded {
+        Ok(Some(Loaded {
             text,
             generation: Generation::Object(version),
-        })
+        }))
     }
 
     pub(crate) async fn store(
@@ -45,8 +50,10 @@ impl ObjectStorage {
         json: Vec<u8>,
         if_generation_match: Generation,
     ) -> anyhow::Result<Uploaded> {
-        let Generation::Object(version) = if_generation_match else {
-            bail!("the object backend cannot use a file generation");
+        let mode = match if_generation_match {
+            Generation::Object(version) => PutMode::Update(version),
+            Generation::Missing => PutMode::Create,
+            Generation::File(_) => bail!("the object backend cannot use a file generation"),
         };
         match self
             .store
@@ -54,7 +61,7 @@ impl ObjectStorage {
                 &self.path,
                 PutPayload::from(json),
                 PutOptions {
-                    mode: PutMode::Update(version),
+                    mode,
                     attributes: Attributes::from_iter([(
                         Attribute::ContentType,
                         "application/json",
@@ -65,7 +72,10 @@ impl ObjectStorage {
             .await
         {
             Ok(_) => Ok(Uploaded::Written),
-            Err(object_store::Error::Precondition { .. }) => Ok(Uploaded::Conflict),
+            Err(
+                object_store::Error::Precondition { .. }
+                | object_store::Error::AlreadyExists { .. },
+            ) => Ok(Uploaded::Conflict),
             Err(error) => Err(error).with_context(|| format!("cannot write {}", self.path)),
         }
     }

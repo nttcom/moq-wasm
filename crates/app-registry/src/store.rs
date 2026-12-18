@@ -27,6 +27,12 @@ pub trait Document: Clone + PartialEq + Sized {
 
     /// Fails when the rows break the document's rules.
     fn from_rows(rows: Self::Rows) -> anyhow::Result<Self>;
+
+    /// What a missing document reads as, and the first `update` creates; `None` makes loading a
+    /// missing document fail.
+    fn when_missing() -> Option<Self> {
+        None
+    }
 }
 
 /// The app registry: the JSON array of apps VTS, the console, and the gateways share.
@@ -36,6 +42,8 @@ pub type RegistryStore = DocumentStore<Apps>;
 pub(crate) enum Generation {
     Object(UpdateVersion),
     File(u64),
+    /// The document did not exist; storing creates it unless another writer did first.
+    Missing,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,6 +131,14 @@ impl<D: Document> DocumentStore<D> {
             Backend::ObjectStorage(object) => object.load().await,
             Backend::File(file) => file.load().await,
         }?;
+        let Some(loaded) = loaded else {
+            let document =
+                D::when_missing().with_context(|| format!("{} does not exist", self.location()))?;
+            return Ok(Snapshot {
+                document,
+                generation: Generation::Missing,
+            });
+        };
         Ok(Snapshot {
             document: D::parse(&loaded.text)?,
             generation: loaded.generation,
@@ -133,7 +149,7 @@ impl<D: Document> DocumentStore<D> {
     /// altered them and no other writer stored the document in between. When another writer did,
     /// it reloads and runs `change` again, at most five runs in total, so `change` must have no
     /// side effects beyond the rows it is given. Fails without storing when the document does not
-    /// exist, when `change` fails, when the changed rows break the rules `Document::from_rows`
+    /// exist and `Document::when_missing` is `None`, when `change` fails, when the changed rows break the rules `Document::from_rows`
     /// checks, or when all five runs conflict.
     pub async fn update<T>(
         &self,
@@ -153,6 +169,13 @@ impl<D: Document> DocumentStore<D> {
             }
         }
         bail!("another writer kept changing the document during {MAX_UPDATE_ATTEMPTS} attempts")
+    }
+
+    fn location(&self) -> String {
+        match &self.backend {
+            Backend::ObjectStorage(object) => object.location(),
+            Backend::File(file) => file.location(),
+        }
     }
 
     pub(crate) async fn store(
@@ -175,7 +198,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::test_support::{FakeRegistry, app};
+    use crate::test_support::{FakeRegistry, Names, app};
 
     #[tokio::test]
     async fn update_stores_the_changed_apps_and_returns_what_the_change_returned() {
@@ -278,6 +301,77 @@ mod tests {
             registry.body().await,
             json!([{ "appId": "a", "secret": "s", "isRelay": false, "sub": "sub-1" }])
         );
+    }
+
+    #[tokio::test]
+    async fn a_missing_document_that_allows_it_loads_as_empty_without_being_created() {
+        // Arrange
+        let storage = FakeRegistry::run();
+
+        // Act
+        let names = storage.document_store::<Names>().load().await.unwrap();
+
+        // Assert
+        assert_eq!(names, Names(Vec::new()));
+        assert!(!storage.exists().await);
+    }
+
+    #[tokio::test]
+    async fn a_missing_registry_fails_to_load() {
+        // Arrange
+        let storage = FakeRegistry::run();
+
+        // Act
+        let error = storage.store().load().await.unwrap_err();
+
+        // Assert
+        assert!(error.to_string().contains("does not exist"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn the_first_update_creates_a_missing_document() {
+        // Arrange
+        let storage = FakeRegistry::run();
+
+        // Act
+        storage
+            .document_store::<Names>()
+            .update(|names| {
+                names.push("a".into());
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        // Assert
+        assert_eq!(storage.body().await, json!(["a"]));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn creating_a_document_another_writer_created_first_runs_the_change_on_top_of_it() {
+        // Arrange
+        let storage = FakeRegistry::run();
+        let mut attempts = 0;
+
+        // Act
+        storage
+            .document_store::<Names>()
+            .update(|names| {
+                attempts += 1;
+                if attempts == 1 {
+                    tokio::task::block_in_place(|| {
+                        tokio::runtime::Handle::current().block_on(storage.put(&json!(["other"])));
+                    });
+                }
+                names.push("a".into());
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        // Assert
+        assert_eq!(attempts, 2);
+        assert_eq!(storage.body().await, json!(["other", "a"]));
     }
 
     #[tokio::test]
