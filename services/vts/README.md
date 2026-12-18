@@ -46,7 +46,7 @@ Registry format (`app-registry`; see `apps.example.json` for local dev — never
 ]
 ```
 
-Sign HS256 tokens with the UTF-8 bytes of `secret` using [`auth-token`](../../crates/auth-token/README.md) (generate secrets with e.g. `openssl rand -base64 32`). Temporary apps (`temp-*`) bypass the registry, verify against `VTS_TEMPORARY_APP_SECRET`, and are never relays.
+Sign HS256 tokens with the UTF-8 bytes of `secret` using [`auth-token`](../../crates/auth-token/README.md) (generate secrets with e.g. `openssl rand -base64 32`). Temporary apps (`temp-*`) bypass the registry, verify against `VTS_TEMPORARY_APP_SECRET` (rejected as `unknown_app` when unset), and are never relays.
 
 ## Running
 
