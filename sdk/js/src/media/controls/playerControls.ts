@@ -297,6 +297,7 @@ export class PlayerControls {
     if (state.isLive) {
       // The seekbar max is frozen during a drag and between renders, so the
       // right end goes live even when a newer group moved the boundary past it.
+      // It is a seek, so it keeps a pause; the LIVE button resumes.
       if (captureSeconds >= Number(this.seekbar.max)) {
         this.player.seek(Number.POSITIVE_INFINITY)
         return
@@ -304,7 +305,6 @@ export class PlayerControls {
       // The drag started before groups aged out, so its left edge is stale.
       captureSeconds = Math.max(captureSeconds, state.seek.replayableStartSeconds)
     }
-    // Dragging to the right end is a seek, so it keeps a pause; the LIVE button resumes.
     this.player.seek(captureSeconds * MICROS_PER_SECOND)
   }
 

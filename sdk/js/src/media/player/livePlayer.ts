@@ -876,8 +876,10 @@ export class LivePlayer {
     return shown ?? this.timeline.groups.latest?.captureMicros
   }
 
-  /// A position at or past the live edge, including `Number.POSITIVE_INFINITY`
-  /// to always go live, goes live. In a live broadcast, a position at or past
+  /// In a live broadcast, a position at or past the live edge, including
+  /// `Number.POSITIVE_INFINITY` to always go live, goes live. In VOD, a position
+  /// past the end, including `Number.POSITIVE_INFINITY`, plays from the last
+  /// group. In a live broadcast, a position at or past
   /// the start of the newest group also goes live, since that group may still
   /// be open and cannot be fetched from the relay cache. Any other position is
   /// replayed from the closed keyframe group that holds it: the frames before
