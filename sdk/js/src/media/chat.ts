@@ -1,3 +1,5 @@
+import { isObject } from './internal/json'
+
 export type EventKind = 'chat' | 'transcript'
 
 /// The kind of each `eventType` (draft-ietf-moq-msf-02 §5.2.6) this SDK
@@ -43,7 +45,7 @@ export function decodeChatPayload(payload: string, now = Date.now()): ChatPayloa
     if (!isObject(record)) {
       return fallback
     }
-    const text = recordText(record)
+    const text = dataText(record.data)
     const message = text !== undefined && text.trim() ? text : payload
     const timestamp = typeof record.T === 'number' && Number.isFinite(record.T) ? record.T : fallback.timestamp
     return { text: message, timestamp }
@@ -52,11 +54,6 @@ export function decodeChatPayload(payload: string, now = Date.now()): ChatPayloa
   }
 }
 
-function recordText(record: Record<string, unknown>): string | undefined {
-  const data = record.data
+export function dataText(data: unknown): string | undefined {
   return isObject(data) && typeof data.text === 'string' ? data.text : undefined
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null
 }

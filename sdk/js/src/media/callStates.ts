@@ -1,5 +1,6 @@
 import { sdkLog } from '../core/log'
 import { type MoqSession, type MoqSubscription, SessionClosedError } from '../core/session'
+import { isObject } from './internal/json'
 import { PUBLISHER_RENDEZVOUS_MS, publisherAbsence } from './internal/publisherRendezvous'
 
 const TARGET = 'moq-wasm::media::phone_call'
@@ -86,10 +87,10 @@ export function parseState(text: string): CallStateUpdate | undefined {
   } catch {
     return undefined
   }
-  if (typeof value !== 'object' || value === null) {
+  if (!isObject(value)) {
     return undefined
   }
-  const { state, reason } = value as { state?: unknown; reason?: unknown }
+  const { state, reason } = value
   if (typeof state !== 'string' || !(STATES as readonly string[]).includes(state)) {
     return undefined
   }
