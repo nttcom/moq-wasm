@@ -31,7 +31,6 @@ export type PlaybackGroupState = {
 }
 
 type Entry = { member: GroupMember; placement: 'live' | 'aligned' | 'held' | undefined }
-type EventSpan = { startMicros: number; endMicros: number }
 
 /// Plays several `LivePlayer`s at one position, on one clock and one
 /// AudioContext (the one any of them was given, otherwise the clock's own):
@@ -51,7 +50,7 @@ type EventSpan = { startMicros: number; endMicros: number }
 export class PlaybackGroup {
   private readonly clock = new ReviewClock()
   private readonly members = new Map<LivePlayer, Entry>()
-  private events: EventSpan | undefined
+  private events: NonNullable<PlaybackGroupState['range']> | undefined
   private reviewing = false
   private paused = false
   private ended = false
@@ -109,8 +108,7 @@ export class PlaybackGroup {
   /// player's range plays from the earliest event, and the group ends only
   /// past the last. Like a VOD player joining, events added to a group with
   /// no live player start it at the earliest start, and a group that ended
-  /// before the new last event is no longer ended. Events added again widen
-  /// the range further; an empty list changes nothing.
+  /// before the new last event is no longer ended.
   addEvents(events: readonly RecordedEvent[]): void {
     if (events.length === 0) {
       return
