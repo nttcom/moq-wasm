@@ -172,17 +172,14 @@
                 <span
                   id="rewind-state"
                   class="status-dot"
+                  role="status"
                   data-state="ok"
                   data-testid="voice-agent-rewind-state"
                   data-en="Live"
                   >ライブ</span
                 >
-                <span
-                  id="rewind-offset"
-                  class="voice-agent-rewind-offset"
-                  data-testid="voice-agent-rewind-offset"
-                  aria-label="ライブからの遅れ"
-                  data-en-aria-label="Behind live"
+                <span class="visually-hidden" data-en="Behind live">ライブからの遅れ</span>
+                <span id="rewind-offset" class="voice-agent-rewind-offset" data-testid="voice-agent-rewind-offset"
                   >0.0 s</span
                 >
               </div>
