@@ -47,13 +47,12 @@
 //   the track was blocked.
 //
 // Switches:
-// - FIX_SERIALIZE_REMOVAL: peer removal holds `namespace_writes` through
-//   take, close and forget (off models today's code, where it can run
-//   between a send and `advertised.insert` and leave a stale `advertised`
-//   entry after the request is gone). The model shows this window for the
-//   accept path only: `announceNamespace` is atomic, though
-//   `advertise_namespace` (`namespace_subscriptions.rs:103-106`) has the
-//   same send-then-insert gap.
+// - FIX_RECORD_ONLY_LIVE: `record_advertised` inserts into `advertised` only
+//   while `requests.incoming` still holds the request, in the same lock hold
+//   (on models today's code; off lets a peer removal between a send and the
+//   insert leave a stale `advertised` entry after the request is gone). The
+//   model shows this window for the accept path only: `announceNamespace` is
+//   atomic, though `advertise_namespace` has the same send-then-insert step.
 // - FILTER_ADVERTISED_ON_MOVE: `move_namespace_subscription` drops
 //   advertised entries outside the new prefix (true in the code).
 // - DEDUP_ADVERTISED: `advertise_namespace` does not send a second NAMESPACE
@@ -74,7 +73,7 @@
 // models: crates/moqt/src/modules/moqt/version/draft18/publish_blocked.rs
 module namespace_subscription {
   const NAMESPACES: bool
-  const FIX_SERIALIZE_REMOVAL: bool
+  const FIX_RECORD_ONLY_LIVE: bool
   const FILTER_ADVERTISED_ON_MOVE: bool
   const DEDUP_ADVERTISED: bool
   const CHECK_BLOCKED_BEFORE_PUBLISH: bool
@@ -273,7 +272,8 @@ module namespace_subscription {
     val ns = insertingNs(s)
     s' = {
       ...s,
-      advertised: s.advertised.union(Set(ns)),
+      advertised: if (FIX_RECORD_ONLY_LIVE and not(s.incoming)) s.advertised
+        else s.advertised.union(Set(ns)),
       phase: nextDrain(insertingRest(s)),
     },
   }
@@ -384,10 +384,8 @@ module namespace_subscription {
 
   action peerEndTake = all {
     s.incoming,
-    not(FIX_SERIALIZE_REMOVAL and s.nsLock),
     s' = {
       ...s,
-      nsLock: if (FIX_SERIALIZE_REMOVAL) true else s.nsLock,
       incoming: false,
       accepted: false,
       heldPresent: if (CLEAR_HELD_ON_REMOVE) false else s.heldPresent,
@@ -400,7 +398,6 @@ module namespace_subscription {
     s.delivered,
     not(s.incoming),
     not(s.senderClosed),
-    not(FIX_SERIALIZE_REMOVAL) or s.nsLock,
     s' = { ...s, senderClosed: true },
   }
 
@@ -409,12 +406,10 @@ module namespace_subscription {
     not(s.incoming),
     s.senderClosed,
     not(s.forgotten),
-    not(FIX_SERIALIZE_REMOVAL) or s.nsLock,
     s' = {
       ...s,
       forgotten: true,
       advertised: Set(),
-      nsLock: if (FIX_SERIALIZE_REMOVAL) false else s.nsLock,
     },
   }
 
@@ -502,14 +497,11 @@ module namespace_subscription {
   }
 }
 
-// expect: violation
-// Today's code: peer removal is not serialized with `namespace_writes`, so
-// it can forget a request between an accept NAMESPACE send and its
-// `advertised.insert` and leave a stale advertised namespace.
+// expect: ok
 module namespace_subscription_current {
   import namespace_subscription(
     NAMESPACES = true,
-    FIX_SERIALIZE_REMOVAL = false,
+    FIX_RECORD_ONLY_LIVE = true,
     FILTER_ADVERTISED_ON_MOVE = true,
     DEDUP_ADVERTISED = true,
     CHECK_BLOCKED_BEFORE_PUBLISH = true,
@@ -518,11 +510,13 @@ module namespace_subscription_current {
   ).*
 }
 
-// expect: ok
-module namespace_subscription_fixed {
+// Negative control: inserting into `advertised` without checking the request
+// is still live leaves a stale entry after a peer removal.
+// expect: violation
+module namespace_subscription_without_record_only_live {
   import namespace_subscription(
     NAMESPACES = true,
-    FIX_SERIALIZE_REMOVAL = true,
+    FIX_RECORD_ONLY_LIVE = false,
     FILTER_ADVERTISED_ON_MOVE = true,
     DEDUP_ADVERTISED = true,
     CHECK_BLOCKED_BEFORE_PUBLISH = true,
@@ -535,7 +529,7 @@ module namespace_subscription_fixed {
 module namespace_subscription_tracks_current {
   import namespace_subscription(
     NAMESPACES = false,
-    FIX_SERIALIZE_REMOVAL = false,
+    FIX_RECORD_ONLY_LIVE = true,
     FILTER_ADVERTISED_ON_MOVE = true,
     DEDUP_ADVERTISED = true,
     CHECK_BLOCKED_BEFORE_PUBLISH = true,
@@ -550,7 +544,7 @@ module namespace_subscription_tracks_current {
 module namespace_subscription_without_filter_on_move {
   import namespace_subscription(
     NAMESPACES = true,
-    FIX_SERIALIZE_REMOVAL = true,
+    FIX_RECORD_ONLY_LIVE = true,
     FILTER_ADVERTISED_ON_MOVE = false,
     DEDUP_ADVERTISED = true,
     CHECK_BLOCKED_BEFORE_PUBLISH = true,
@@ -565,7 +559,7 @@ module namespace_subscription_without_filter_on_move {
 module namespace_subscription_without_dedup_advertised {
   import namespace_subscription(
     NAMESPACES = true,
-    FIX_SERIALIZE_REMOVAL = true,
+    FIX_RECORD_ONLY_LIVE = true,
     FILTER_ADVERTISED_ON_MOVE = true,
     DEDUP_ADVERTISED = false,
     CHECK_BLOCKED_BEFORE_PUBLISH = true,
@@ -580,7 +574,7 @@ module namespace_subscription_without_dedup_advertised {
 module namespace_subscription_without_check_blocked {
   import namespace_subscription(
     NAMESPACES = false,
-    FIX_SERIALIZE_REMOVAL = false,
+    FIX_RECORD_ONLY_LIVE = true,
     FILTER_ADVERTISED_ON_MOVE = true,
     DEDUP_ADVERTISED = true,
     CHECK_BLOCKED_BEFORE_PUBLISH = false,
@@ -594,7 +588,7 @@ module namespace_subscription_without_check_blocked {
 module namespace_subscription_without_clear_blocked {
   import namespace_subscription(
     NAMESPACES = false,
-    FIX_SERIALIZE_REMOVAL = false,
+    FIX_RECORD_ONLY_LIVE = true,
     FILTER_ADVERTISED_ON_MOVE = true,
     DEDUP_ADVERTISED = true,
     CHECK_BLOCKED_BEFORE_PUBLISH = true,
@@ -608,7 +602,7 @@ module namespace_subscription_without_clear_blocked {
 module namespace_subscription_without_clear_held {
   import namespace_subscription(
     NAMESPACES = true,
-    FIX_SERIALIZE_REMOVAL = true,
+    FIX_RECORD_ONLY_LIVE = true,
     FILTER_ADVERTISED_ON_MOVE = true,
     DEDUP_ADVERTISED = true,
     CHECK_BLOCKED_BEFORE_PUBLISH = true,
@@ -620,7 +614,7 @@ module namespace_subscription_without_clear_held {
 module namespace_subscription_tests {
   import namespace_subscription(
     NAMESPACES = true,
-    FIX_SERIALIZE_REMOVAL = true,
+    FIX_RECORD_ONLY_LIVE = true,
     FILTER_ADVERTISED_ON_MOVE = true,
     DEDUP_ADVERTISED = true,
     CHECK_BLOCKED_BEFORE_PUBLISH = true,
@@ -711,7 +705,7 @@ module namespace_subscription_tests {
 module namespace_subscription_tracks_tests {
   import namespace_subscription(
     NAMESPACES = false,
-    FIX_SERIALIZE_REMOVAL = false,
+    FIX_RECORD_ONLY_LIVE = true,
     FILTER_ADVERTISED_ON_MOVE = true,
     DEDUP_ADVERTISED = true,
     CHECK_BLOCKED_BEFORE_PUBLISH = true,
