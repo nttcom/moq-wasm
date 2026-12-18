@@ -96,6 +96,7 @@ Every writer publishes `<video>_timeline` (default `video_timeline`), even witho
 
 - **Session ownership**: `BroadcastReader::run_with_subscriber` uses one `moqt::Subscriber` for both the catalog and media tracks. The caller owns the session and its event loop. `BroadcastReader::run` takes the subscriber from a low-level session.
 - **Selection**: `CatalogReader::next_selection` applies `selection::select_tracks` to each catalog until one lists a selected track (shared with `recorder`, see [`recorder/architecture.md`](../recorder/architecture.md) "Sources"). Default: main source's tallest video + highest-bitrate audio (`VideoChoice::Off`/`AudioChoice::Off` disable). Ignores CMAF and timelines; skips unsupported codecs; waits for next catalog if AAC has no inline `initDataList` entry yet (an entry of type `track-property` or `object-property` is skipped).
+- **SDK catalog query**: `selection::select_track` (`TrackQuery`, `TrackFields`, `BitratePreference`) filters a catalog by `role`, `packaging`, `codec` prefix and optional bitrate preference. `sdk/rust` `Catalog::select` and the Python `Catalog.select` binding call it; `TrackChoice` stays the reader's source-oriented selection (render group, readable codec, audio configuration).
 - **A/V sync & timing**: Audio arriving before (or captured before) the first video object is dropped (untimed audio passes once video starts). Each `loc::Demuxer` measures PTS relative to a shared capture origin (first video object's LOC timestamp, or first audio object if audio-only).
 
 **Joining subscriptions**

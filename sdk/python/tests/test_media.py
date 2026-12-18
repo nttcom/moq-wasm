@@ -38,6 +38,26 @@ def test_select_picks_the_lowest_bitrate_track_whose_codec_starts_with_the_one_g
     assert catalog.select(role="audio", codec="mp4a") is None
 
 
+def test_select_highest_bitrate_keeps_the_first_of_equally_highest_tracks():
+    # Arrange
+    catalog = Catalog(
+        [
+            CatalogTrack("audio-first", role="audio", packaging="loc", codec="opus", bitrate=64_000),
+            CatalogTrack("audio-second", role="audio", packaging="loc", codec="opus", bitrate=64_000),
+        ]
+    )
+    without_bitrate = Catalog(
+        [
+            CatalogTrack("audio-none-first", role="audio", packaging="loc", codec="opus"),
+            CatalogTrack("audio-none-second", role="audio", packaging="loc", codec="opus"),
+        ]
+    )
+
+    # Act / Assert: ties go to the first, and tracks without a bitrate count as the highest
+    assert catalog.select(role="audio", prefer="highest_bitrate").name == "audio-first"
+    assert without_bitrate.select(role="audio", prefer="highest_bitrate").name == "audio-none-first"
+
+
 def test_parse_reads_the_track_fields_and_refuses_another_version():
     # Act
     catalog = Catalog.parse(catalog_payload({"name": "audio", "packaging": "loc", "isLive": True, "samplerate": 48000}))
