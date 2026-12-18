@@ -58,8 +58,7 @@ impl<'a> TrackFields<'a> {
 
 /// The index of the track `query` takes among `tracks`: the first match, or
 /// the lowest or highest bitrate among matches. A track without a bitrate
-/// counts as the highest; on a tie `Lowest` takes the first and `Highest` the
-/// last.
+/// counts as the highest; on a tie the first in the catalog wins.
 pub fn select_track<'a>(
     tracks: impl IntoIterator<Item = TrackFields<'a>>,
     query: &TrackQuery<'_>,
@@ -72,7 +71,9 @@ pub fn select_track<'a>(
     match query.prefer {
         None => matching.next().map(|(index, _)| index),
         Some(BitratePreference::Lowest) => matching.min_by_key(bitrate).map(|(index, _)| index),
-        Some(BitratePreference::Highest) => matching.max_by_key(bitrate).map(|(index, _)| index),
+        Some(BitratePreference::Highest) => matching
+            .min_by_key(|track| Reverse(bitrate(track)))
+            .map(|(index, _)| index),
     }
 }
 
@@ -1081,10 +1082,10 @@ mod tests {
                         .iter()
                         .copied()
                         .min_by_key(|&index| bitrate(index)),
-                    Some(BitratePreference::Highest) => matching
-                        .iter()
-                        .copied()
-                        .max_by_key(|&index| bitrate(index)),
+                    Some(BitratePreference::Highest) => {
+                        let highest = matching.iter().map(|&index| bitrate(index)).max();
+                        matching.iter().copied().find(|&index| Some(bitrate(index)) == highest)
+                    }
                 };
 
                 // Act
