@@ -17,7 +17,7 @@ use std::{
 use bytes::BytesMut;
 
 use crate::{
-    RequestFailure,
+    RequestFailure, Subscriber,
     modules::{
         executor,
         moqt::{
@@ -35,7 +35,6 @@ use crate::{
                 },
                 enums::{RequestId, ResponseMessage},
                 error_codes::{PublishDoneCode, RequestKind},
-                namespace_interest::NamespaceInterest,
             },
             data_plane::stream::{bi_stream_sender::BiStreamSender, stream_sender::QueuedMessage},
             domains::{connection::Connection, session_context::SessionContext},
@@ -778,8 +777,8 @@ impl Drop for ReceivedResponse {
 }
 
 async fn handle_late_response(
-    session: &SessionContext,
-    connection: &Connection,
+    session: &Arc<SessionContext>,
+    connection: &Arc<Connection>,
     request_id: RequestId,
     action: LateResponseAction,
     response: ResponseMessage,
@@ -808,18 +807,28 @@ async fn handle_late_response(
             }
             _ => close_on_mismatched_late_response(connection, request_id, &response),
         },
-        ResponseMessage::SubscribeNameSpaceOk(_) => match &action {
+        ResponseMessage::SubscribeNameSpaceOk(_) => match action {
             LateResponseAction::UnsubscribeNamespace { namespace } => {
                 tracing::warn!(
                     request_id,
-                    "SUBSCRIBE_NAMESPACE_OK of an abandoned request; sending UNSUBSCRIBE_NAMESPACE"
+                    "SUBSCRIBE_NAMESPACE_OK of an abandoned request; withdrawing it"
                 );
-                channel
-                    .notify(Notification::UnsubscribeNamespace {
-                        track_namespace_prefix: namespace.clone(),
-                        interest: NamespaceInterest::NamespacesAndTracks,
-                    })
-                    .await
+                // Spawned: the withdrawal reads `carried`, which a migration
+                // may wait to write until a SUBSCRIBE gets its answer from
+                // the receive task.
+                let subscriber = Subscriber {
+                    session: session.clone(),
+                };
+                let connection = connection.clone();
+                executor::try_spawn("withdraw a late SUBSCRIBE_NAMESPACE_OK", async move {
+                    if let Err(error) = subscriber
+                        .withdraw_late_subscribe_namespace(&connection, request_id, &namespace)
+                        .await
+                    {
+                        tracing::warn!(request_id, %error, "failed to withdraw an abandoned request");
+                    }
+                });
+                Ok(())
             }
             _ => close_on_mismatched_late_response(connection, request_id, &response),
         },
