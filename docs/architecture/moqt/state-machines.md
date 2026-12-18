@@ -26,13 +26,13 @@ Each entry names the explicit states. Where a Quint model exists under [`models/
 | --- | --- | --- | --- |
 | Track | `OriginState.tracks[key]` presence; `OriginTrack.lifecycle: Lifecycle` (`Live` / `Ended`) and `OriginTrack.delivery: Delivery` (`Undecided{datagrams}` / `Subgroup` / `Datagram`, decided by `OriginTrack::place`) in `moqt/domains/original_publisher.rs` | `Unregistered`, `Live{delivery: Undecided \| Subgroup \| Datagram}`, `Ended` | [`origin.qnt`](models/origin.qnt) |
 | Outlet (per subscription) | `OutletState` (`Serving(Serving{kind: Subscribed \| Published, start, forward, send_task})` / `Released`; `Outlet::release`) in `moqt/domains/original_publisher.rs`; `state.subscriptions` stores the serving outlets' requests | `Serving{Subscribed \| Published, forward, start}`, `Released`, `Gone` | [`origin.qnt`](models/origin.qnt), [`origin_sessions.qnt`](models/origin_sessions.qnt) |
-| Outlet send task | channel open/closed, `CancellationToken`, task position | `Idle`, `Sending`, `Ending`, `Cancelling`, `Exited` | — |
+| Outlet send task | channel open/closed, `CancellationToken`, task position | `Idle`, `Sending`, `Ending`, `Cancelling`, `Exited` | [`outlet_send_task.qnt`](models/outlet_send_task.qnt) |
 | `TrackWriter` group | `GroupSlot` (`NoGroup` / `Open` / `Abandoned`) and `GroupNumbering{first, next, pending_gap}` (`next: None` = exhausted) in `moqt/domains/track_writer.rs` | `Fresh`, `Open(g)`, `Abandoned(g)`, `Between`, `Exhausted`, `Consumed` × `PendingGap(n)` | [`track_writer.qnt`](models/track_writer.qnt) |
 | Forward State per outlet | `Serving.forward`, `start`, writer `abandoned` | `InGroup`, `LeftGroup(g)`, `WaitingNextGroup`, `NotStarted` | [`origin_sessions.qnt`](models/origin_sessions.qnt) |
 | Demand (on-demand publishing) | `demand: Option<Demand{reported}>` | `NotOnDemand`, `OnDemand{Wanted \| Unwanted}` | [`origin_sessions.qnt`](models/origin_sessions.qnt) |
 | NEW_GROUP_REQUEST throttle | explicit, the model's types field by field: `OriginTrack.new_group_requests: Option<NewGroupRequests>` (`None` = `Disabled`) in `moqt/domains/original_publisher.rs`; `NewGroupRequests{open_group: Option<OpenGroup>, outstanding: Option<Outstanding>}` in `moqt/domains/origin/new_group_requests.rs` (independent: a request before the first group is `PassedOn` with no open group; a late enable seeds the open group from the numbering); `DelayEnded` / `DelayDone` are `NewGroupDelayTask` progress | `Disabled`, `Enabled{NoGroup \| Open(g)} × {NotOutstanding \| PassedOn \| Delayed}` | [`new_group_requests.qnt`](models/new_group_requests.qnt) |
-| Cache expiry | `cache.entries`, `cache_expiry: Option<CacheExpiryTask>` | `Empty`, `Holding{Armed(at) \| Unarmed}` | — |
-| FETCH serve task | `OriginState.fetches[key]` presence | `Serving`, `Absent` | — |
+| Cache expiry | `cache.entries`, `cache_expiry: Option<CacheExpiryTask>` | `Empty`, `Holding{Armed(at) \| Unarmed}` | [`cache_expiry.qnt`](models/cache_expiry.qnt) |
+| FETCH serve task | `OriginState.fetches[key]` presence | `Serving`, `Absent` | [`fetch_serve_task.qnt`](models/fetch_serve_task.qnt) |
 | `TrackReader` read task | task position, channel closed | `AwaitingReceiver`, `FetchingPrefix`, `Reading`, `Draining`, `Done`; `awaiting_new_group`: `Waiting{held}`, `FetchingFallback`, `Live` | [`track_reader.qnt`](models/track_reader.qnt) (new-group wait and fallback only) |
 
 ## Subscriber side
@@ -84,7 +84,7 @@ Each entry names the explicit states. Where a Quint model exists under [`models/
 | Session close | `UnacknowledgedStreams`, no session flag | `Open`, `Closing`, `Closed` | [`unacknowledged_streams.qnt`](models/unacknowledged_streams.qnt) |
 | Client event loop (`Routes`) | `EventLoopTask` handle, route tables | `Running`, `Ended`, `Closed` | [`client_routes.qnt`](models/client_routes.qnt) |
 | `TrackFollower` | `Follow::run` local `follower: Follower` (`Idle` / `Following(Subscription)` / `FollowingWithHandover(Subscription)`) in `client/track_follower.rs` | `Idle`, `Following`, `FollowingWithHandover` | [`track_follower.qnt`](models/track_follower.qnt) |
-| `TrackWriter` subscriber notifications (client) | `subscribers: Arc<Semaphore>` | `Open`, `Closed`, `Unregistered` | — |
+| `TrackWriter` subscriber notifications (client) | `subscribers: Arc<Semaphore>` | `Open`, `Closed`, `Unregistered` | [`client_track_writer.qnt`](models/client_track_writer.qnt) |
 
 ## Data plane and transport
 
