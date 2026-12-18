@@ -320,7 +320,7 @@ export class LivePlayer {
       fastForwardDrained: () => this.playbackRateAdjustable() && this.playbackRate > 1 && this.cmafReview.drained(),
       observeLiveGroup: (groupId) => this.observeLiveGroup(groupId),
       resumeLiveForward: () => this.resumeLiveForward(),
-      goLive: () => this.endReview(),
+      goLive: () => this.endReview(true),
       seek: (captureMicros) => (this.group ? this.group.placeAgain() : this.seekAlone(captureMicros)),
       failed: (description) => {
         this.stallWatch.clear()
@@ -986,11 +986,11 @@ export class LivePlayer {
     }
   }
 
-  private endReview(): void {
+  private endReview(keepPaused = false): void {
     if (this.group) {
       this.group.placeAgain()
     } else {
-      this.returnToLive()
+      this.returnToLive(keepPaused)
     }
   }
 

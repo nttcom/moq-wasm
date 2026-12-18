@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { RequestError, RequestErrorCode } from '../../core/requestError'
+import { StreamResetError } from '../../core/session'
 import type {
   MoqFetch,
   MoqGroup,
@@ -98,6 +99,7 @@ class AudioOnlySession extends FakeTextTrackSession {
   private readonly audioQueue: ReceivedObject[] = []
   private readonly audioWaiters: (() => void)[] = []
   readonly mediaFetches: string[] = []
+  fetchFailure: Error | undefined
 
   deliverAudio(groupId: bigint, captureMs: number): void {
     const payload = new Uint8Array([1])
@@ -130,6 +132,14 @@ class AudioOnlySession extends FakeTextTrackSession {
 
   async fetch(_namespace: string[], track: string, start: MoqLocation, end: MoqLocation): Promise<MoqFetch> {
     this.mediaFetches.push(`${track} ${start.groupId}-${end.groupId}`)
+    const failure = this.fetchFailure
+    if (failure) {
+      return {
+        async *[Symbol.asyncIterator]() {
+          throw failure
+        }
+      } as unknown as MoqFetch
+    }
     return {
       async *[Symbol.asyncIterator]() {
         await new Promise(() => {})
@@ -670,6 +680,36 @@ test('a paused live seek that goes live keeps the pause while goLive resumes', a
     player.seek(liveEdgeMicros)
 
     // Assert: the seek keeps the pause at live
+    expect(player.state).toMatchObject({ mode: 'live', paused: true })
+
+    // Act: an explicit goLive resumes
+    player.goLive()
+
+    // Assert
+    expect(player.state).toMatchObject({ mode: 'live', paused: false })
+    await player.dispose()
+  } finally {
+    environment.uninstall()
+  }
+})
+
+test('an eviction during a paused review falls back to live without resuming playback', async () => {
+  // Arrange: a paused review whose only closed group is evicted from the relay cache
+  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
+  try {
+    const session = new AudioOnlySession()
+    const player = await audioOnlyPlayer(environment, session)
+    const firstMarkMs = 1_759_924_100_000
+    await deliverAudio(environment, session, 100n, firstMarkMs - 1_000)
+    await deliverAudio(environment, session, 101n, firstMarkMs)
+    player.setPaused(true)
+    session.fetchFailure = new StreamResetError('INTERNAL_ERROR', 'fetch range evicted')
+
+    // Act: seek to the closed group, which is evicted and leaves no later group to review
+    player.seek((firstMarkMs - 1_000) * MICROS_PER_MILLI)
+    await flushEnvironment(environment)
+
+    // Assert: the automatic fallback to live keeps the pause
     expect(player.state).toMatchObject({ mode: 'live', paused: true })
 
     // Act: an explicit goLive resumes
