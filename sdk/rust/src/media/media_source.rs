@@ -234,16 +234,16 @@ impl Rendition {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::{sync::Arc, time::Duration};
 
     use bytes::Bytes;
     use moqt::object::ForwardingPreference;
-    use tokio::time::timeout;
+    use tokio::{sync::mpsc, time::timeout};
 
     use super::*;
     use crate::{
-        media::{LocalBroadcast, create_broadcast},
-        test_support::{TEST_TIMEOUT, TestRelay},
+        media::{FollowOptions, LocalBroadcast, WatchOptions, create_broadcast, watch_broadcasts},
+        test_support::{LocalRelay, TEST_TIMEOUT, TestRelay},
     };
 
     fn vp8_keyframe() -> Bytes {
@@ -375,6 +375,68 @@ mod tests {
         // Assert: objects written before the relay took the PUBLISH may not reach it
         assert_eq!(object.forwarding, ForwardingPreference::Datagram);
         assert!(matches!(object.payload.as_ref(), [0..=2]));
+    }
+
+    #[tokio::test]
+    async fn a_follower_through_a_relay_hears_a_datagram_source() {
+        // Arrange: a second session watches the publisher's namespace through the relay
+        let relay = LocalRelay::spawn("media-source-datagram-relay").await;
+        let publisher = relay.connect().await;
+        let watching = Arc::new(relay.connect().await);
+        let (remote_sender, mut remote_receiver) = mpsc::unbounded_channel();
+        let _watch = tokio::spawn(async move {
+            watch_broadcasts(&watching, &["anon"], WatchOptions::default(), |remote| {
+                let remote_sender = remote_sender.clone();
+                async move {
+                    let _ = remote_sender.send(remote);
+                    Ok(())
+                }
+            })
+            .await
+        });
+        let broadcast = create_broadcast(&publisher, &["anon", "camera"])
+            .announce()
+            .await
+            .unwrap();
+        let source = broadcast.add_media_source(MediaSourceOptions {
+            on_demand: false,
+            audio_delivery: AudioDelivery::Datagram,
+            ..MediaSourceOptions::new("camera")
+        });
+        source.configure_audio("opus", 48_000, 1, None).unwrap();
+        let remote = timeout(TEST_TIMEOUT, remote_receiver.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let _speaking = tokio::spawn(async move {
+            let mut timestamp_micros = 0;
+            loop {
+                source
+                    .push_audio(vec![0xAA], timestamp_micros, None)
+                    .unwrap();
+                timestamp_micros += 20_000;
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        });
+
+        // Act: the follower hears only what follows its SUBSCRIBE, so the source keeps speaking
+        let audio_track = timeout(TEST_TIMEOUT, async {
+            let mut catalogs = remote.catalogs().await.unwrap();
+            loop {
+                let catalog = catalogs.next().await.unwrap().unwrap();
+                if let Some(track) = catalog.tracks().iter().find(|track| track.name == "audio") {
+                    return track.clone();
+                }
+            }
+        })
+        .await
+        .unwrap();
+        let mut audio = remote.follow("audio", FollowOptions::default());
+        let object = timeout(TEST_TIMEOUT, audio.next()).await.unwrap();
+
+        // Assert
+        assert!(audio_track.datagram);
+        assert_eq!(object.payload.as_ref(), [0xAA]);
     }
 
     #[tokio::test]
