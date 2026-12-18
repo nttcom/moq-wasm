@@ -482,6 +482,7 @@ impl Driver {
         for _ in 0..2 {
             self.endpoint
                 .fail(SetupRejected {
+                    version,
                     code: version.termination_code(TerminationErrorCode::Unauthorized),
                     reason: String::new(),
                 })

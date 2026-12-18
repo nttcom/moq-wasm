@@ -454,7 +454,7 @@ async fn reconnect(
             Ok(migrated) => return Ok(migrated),
             Err(error) => error,
         };
-        if rejects_token(&session, &error) {
+        if rejects_token(&error) {
             if token_retried {
                 return Err(error);
             }
@@ -474,18 +474,10 @@ async fn reconnect(
     }
 }
 
-fn rejects_token(session: &SessionContext, error: &anyhow::Error) -> bool {
-    let version = session.connection().control.version();
+fn rejects_token(error: &anyhow::Error) -> bool {
     error
         .downcast_ref::<SetupRejected>()
-        .is_some_and(|rejected| {
-            [
-                TerminationErrorCode::Unauthorized,
-                TerminationErrorCode::ExpiredAuthToken,
-            ]
-            .into_iter()
-            .any(|code| version.termination_code(code) == rejected.code)
-        })
+        .is_some_and(SetupRejected::refuses_token)
 }
 
 async fn migrate(

@@ -155,6 +155,7 @@ Language-independent client entry point (`modules/client/`, API mapping in [`sdk
 | `track_follower.rs` | `TrackFollower` (`follow_track`): follows sequential publishers of one track, emitting `FollowEvent::PublisherLeft` |
 | `track_watch.rs` | `TrackWatch` (`watch_tracks`): single `SUBSCRIBE_NAMESPACE` streaming ordered namespaces + `PublishRequest`s (`accept_current_group`) |
 | `request_error.rs` | `RequestError` (`RequestKind`, `RequestFailure`, wire code, REDIRECT target), `FetchError` |
+| `connect_error.rs` | `ConnectError` of `Session::connect`: `Unauthorized` when the server closed at CLIENT_SETUP with `UNAUTHORIZED` or `EXPIRED_AUTH_TOKEN` (the same classification as a reconnect's token retry), `Other` otherwise |
 
 **Event dispatch order**: custom `EventHandler`s (in `add_handler` order, e.g., one per `broadcast::Broadcast`) → `OriginalPublisher` (also notifies `TrackWriter::next_subscriber`) → `NamespaceWatchers` → `Routes::answer` (acks `SUBSCRIBE_NAMESPACE`, rejects unknown `SUBSCRIBE` with `TRACK_DOES_NOT_EXIST` and `PUBLISH` with `UNINTERESTED` under `moqt.client.*` root spans joining peer trace).
 
