@@ -1,9 +1,8 @@
 use crate::pull::onvif::app_config::Target;
 use crate::pull::onvif::onvif_client::OnvifClient;
-use crate::pull::onvif::onvif_requests;
-use crate::pull::onvif::ptz_config::PtzRange;
+use crate::pull::onvif::onvif_requests::{self, OnvifRequest, PtzVector};
+use crate::pull::onvif::ptz_config::{AxisRange, PtzRange};
 use crate::pull::onvif::soap_client;
-use anyhow::Result;
 use serde::Deserialize;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
@@ -52,154 +51,96 @@ fn run_worker(target: Target, rx: Receiver<Command>) {
         Err(err) => return tracing::warn!(error = %err, "PTZ ONVIF client not initialized"),
     };
     let range = onvif.ptz_range();
-    let mut position = Position::new(&range);
-    let speed_range = range.speed_range();
+    let mut position = absolute_position(PtzVector::default(), &range);
     for command in rx {
-        let result = match command {
-            Command::Absolute {
-                pan,
-                tilt,
-                zoom,
-                speed,
-            } => {
-                position.set_absolute(pan, tilt, zoom, &range);
-                let speed = speed_range.clamp(speed);
-                let movement = onvif_requests::PtzMoveRequest {
-                    pan: position.pan,
-                    tilt: position.tilt,
-                    zoom: position.zoom,
-                    speed,
-                };
-                let cmd = onvif_requests::absolute_move(
-                    onvif.profile_token(),
-                    movement,
-                    range.absolute_spaces(),
-                );
-                send_ptz_command(&runtime, &onvif, cmd)
-            }
-            Command::Relative {
-                pan,
-                tilt,
-                zoom,
-                speed,
-            } => {
-                let (pan_delta, tilt_delta, zoom_delta) =
-                    position.apply_relative(pan, tilt, zoom, &range);
-                let speed = speed_range.clamp(speed);
-                let movement = onvif_requests::PtzMoveRequest {
-                    pan: pan_delta,
-                    tilt: tilt_delta,
-                    zoom: zoom_delta,
-                    speed,
-                };
-                let cmd = onvif_requests::relative_move(
-                    onvif.profile_token(),
-                    movement,
-                    range.relative_spaces(),
-                );
-                send_ptz_command(&runtime, &onvif, cmd)
-            }
-            Command::Continuous {
-                pan,
-                tilt,
-                zoom,
-                speed,
-            } => {
-                let (pan_range, tilt_range) = range.continuous_pan_tilt_range();
-                let zoom_range = range.continuous_zoom_range();
-                let speed = speed_range.clamp(speed);
-                let pan = pan_range.clamp(pan * speed);
-                let tilt = tilt_range.clamp(tilt * speed);
-                let zoom = zoom_range.clamp(zoom * speed);
-                let velocity = onvif_requests::PtzVelocityRequest { pan, tilt, zoom };
-                let cmd = onvif_requests::continuous_move(
-                    onvif.profile_token(),
-                    velocity,
-                    range.continuous_spaces(),
-                );
-                send_ptz_command(&runtime, &onvif, cmd)
-            }
-            Command::Stop => {
-                let cmd = onvif_requests::stop(onvif.profile_token());
-                send_ptz_command(&runtime, &onvif, cmd)
-            }
-            Command::Center { speed } => {
-                position.center(&range);
-                let speed = speed_range.clamp(speed);
-                let movement = onvif_requests::PtzMoveRequest {
-                    pan: position.pan,
-                    tilt: position.tilt,
-                    zoom: position.zoom,
-                    speed,
-                };
-                let cmd = onvif_requests::absolute_move(
-                    onvif.profile_token(),
-                    movement,
-                    range.absolute_spaces(),
-                );
-                send_ptz_command(&runtime, &onvif, cmd)
-            }
-        };
-        if let Err(err) = result {
+        let request = ptz_request(command, &range, &mut position, onvif.profile_token());
+        if let Err(err) = runtime.block_on(onvif.send_ptz(&request)) {
             tracing::warn!(error = %err, "PTZ command failed");
         }
     }
 }
-fn send_ptz_command(
-    runtime: &tokio::runtime::Runtime,
-    onvif: &OnvifClient,
-    command: onvif_requests::OnvifRequest,
-) -> Result<()> {
-    runtime.block_on(onvif.send_ptz(&command)).map(drop)
-}
-struct Position {
-    pan: f32,
-    tilt: f32,
-    zoom: f32,
-}
 
-impl Position {
-    fn new(range: &PtzRange) -> Self {
-        let (pan_range, tilt_range) = range.absolute_pan_tilt_range();
-        let zoom_range = range.absolute_zoom_range();
-        Self {
-            pan: pan_range.clamp(0.0),
-            tilt: tilt_range.clamp(0.0),
-            zoom: zoom_range.clamp(0.0),
+fn ptz_request(
+    command: Command,
+    range: &PtzRange,
+    position: &mut PtzVector,
+    profile: &str,
+) -> OnvifRequest {
+    let speed_range = range.speed_range();
+    match command {
+        Command::Absolute {
+            pan,
+            tilt,
+            zoom,
+            speed,
+        } => {
+            *position = absolute_position(PtzVector { pan, tilt, zoom }, range);
+            let speed = speed_range.clamp(speed);
+            onvif_requests::absolute_move(profile, *position, speed, range.absolute_spaces())
+        }
+        Command::Relative {
+            pan,
+            tilt,
+            zoom,
+            speed,
+        } => {
+            let translation = clamp(
+                PtzVector { pan, tilt, zoom },
+                range.relative_pan_tilt_range(),
+                range.relative_zoom_range(),
+            );
+            let moved = PtzVector {
+                pan: position.pan + translation.pan,
+                tilt: position.tilt + translation.tilt,
+                zoom: position.zoom + translation.zoom,
+            };
+            *position = absolute_position(moved, range);
+            let speed = speed_range.clamp(speed);
+            onvif_requests::relative_move(profile, translation, speed, range.relative_spaces())
+        }
+        Command::Continuous {
+            pan,
+            tilt,
+            zoom,
+            speed,
+        } => {
+            let speed = speed_range.clamp(speed);
+            let velocity = clamp(
+                PtzVector {
+                    pan: pan * speed,
+                    tilt: tilt * speed,
+                    zoom: zoom * speed,
+                },
+                range.continuous_pan_tilt_range(),
+                range.continuous_zoom_range(),
+            );
+            onvif_requests::continuous_move(profile, velocity, range.continuous_spaces())
+        }
+        Command::Stop => onvif_requests::stop(profile),
+        Command::Center { speed } => {
+            let centered = PtzVector {
+                zoom: position.zoom,
+                ..PtzVector::default()
+            };
+            *position = absolute_position(centered, range);
+            let speed = speed_range.clamp(speed);
+            onvif_requests::absolute_move(profile, *position, speed, range.absolute_spaces())
         }
     }
-    fn set_absolute(&mut self, pan: f32, tilt: f32, zoom: f32, range: &PtzRange) {
-        let (pan_range, tilt_range) = range.absolute_pan_tilt_range();
-        let zoom_range = range.absolute_zoom_range();
-        self.pan = pan_range.clamp(pan);
-        self.tilt = tilt_range.clamp(tilt);
-        self.zoom = zoom_range.clamp(zoom);
-    }
+}
 
-    fn apply_relative(
-        &mut self,
-        pan: f32,
-        tilt: f32,
-        zoom: f32,
-        range: &PtzRange,
-    ) -> (f32, f32, f32) {
-        let (pan_range, tilt_range) = range.relative_pan_tilt_range();
-        let zoom_range = range.relative_zoom_range();
-        let pan_delta = pan_range.clamp(pan);
-        let tilt_delta = tilt_range.clamp(tilt);
-        let zoom_delta = zoom_range.clamp(zoom);
-        let (abs_pan_range, abs_tilt_range) = range.absolute_pan_tilt_range();
-        let abs_zoom_range = range.absolute_zoom_range();
-        self.pan = abs_pan_range.clamp(self.pan + pan_delta);
-        self.tilt = abs_tilt_range.clamp(self.tilt + tilt_delta);
-        self.zoom = abs_zoom_range.clamp(self.zoom + zoom_delta);
-        (pan_delta, tilt_delta, zoom_delta)
-    }
-    fn center(&mut self, range: &PtzRange) {
-        let (pan_range, tilt_range) = range.absolute_pan_tilt_range();
-        let zoom_range = range.absolute_zoom_range();
-        self.pan = pan_range.clamp(0.0);
-        self.tilt = tilt_range.clamp(0.0);
-        self.zoom = zoom_range.clamp(self.zoom);
+fn absolute_position(vector: PtzVector, range: &PtzRange) -> PtzVector {
+    clamp(
+        vector,
+        range.absolute_pan_tilt_range(),
+        range.absolute_zoom_range(),
+    )
+}
+
+fn clamp(vector: PtzVector, (pan, tilt): (AxisRange, AxisRange), zoom: AxisRange) -> PtzVector {
+    PtzVector {
+        pan: pan.clamp(vector.pan),
+        tilt: tilt.clamp(vector.tilt),
+        zoom: zoom.clamp(vector.zoom),
     }
 }

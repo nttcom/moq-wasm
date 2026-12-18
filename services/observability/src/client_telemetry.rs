@@ -12,20 +12,14 @@ use rate_limiter::RateLimiter;
 use report::parse_report;
 use telemetry::client_report::ClientReport;
 
-use crate::{app_verifier::AppVerifier, otlp};
+use crate::{app_verifier::AppVerifier, config::OtlpEndpoints, otlp};
 
 const MAX_BODY_BYTES: usize = 64 * 1024;
 
-pub struct ClientTelemetryConfig {
-    pub verifier: Option<Arc<AppVerifier>>,
-    pub otlp_logs_endpoint: Option<String>,
-    pub otlp_metrics_endpoint: Option<String>,
-    pub otlp_traces_endpoint: Option<String>,
-}
-
 pub struct ClientTelemetry {
     http: reqwest::Client,
-    config: ClientTelemetryConfig,
+    verifier: Option<Arc<AppVerifier>>,
+    endpoints: OtlpEndpoints,
     rate_limiter: RateLimiter,
 }
 
@@ -63,16 +57,14 @@ impl Rejection {
 }
 
 impl ClientTelemetry {
-    pub fn new(config: ClientTelemetryConfig) -> Option<Self> {
-        if config.otlp_logs_endpoint.is_none()
-            && config.otlp_metrics_endpoint.is_none()
-            && config.otlp_traces_endpoint.is_none()
-        {
+    pub fn new(verifier: Option<Arc<AppVerifier>>, endpoints: OtlpEndpoints) -> Option<Self> {
+        if endpoints.logs.is_none() && endpoints.metrics.is_none() && endpoints.traces.is_none() {
             return None;
         }
         Some(Self {
             http: reqwest::Client::new(),
-            config,
+            verifier,
+            endpoints,
             rate_limiter: RateLimiter::new(),
         })
     }
@@ -104,7 +96,7 @@ impl ClientTelemetry {
     }
 
     async fn app_id(&self, token: Option<&str>) -> Result<String, Rejection> {
-        let (Some(verifier), Some(token)) = (&self.config.verifier, token) else {
+        let (Some(verifier), Some(token)) = (&self.verifier, token) else {
             return Ok(ANONYMOUS_APP_ID.to_string());
         };
         let verified = verifier.verify(token).await.map_err(|error| match error {
@@ -122,15 +114,15 @@ impl ClientTelemetry {
 
     async fn export(&self, report: &ClientReport, app_id: &str) -> Result<(), Rejection> {
         let logs = self.forward(
-            self.config.otlp_logs_endpoint.as_deref(),
+            self.endpoints.logs.as_deref(),
             otlp_export::logs_request(report, app_id),
         );
         let metrics = self.forward(
-            self.config.otlp_metrics_endpoint.as_deref(),
+            self.endpoints.metrics.as_deref(),
             otlp_export::metrics_request(report, app_id),
         );
         let traces = self.forward(
-            self.config.otlp_traces_endpoint.as_deref(),
+            self.endpoints.traces.as_deref(),
             otlp_export::traces_request(report, app_id),
         );
         let (logs, metrics, traces) = tokio::join!(logs, metrics, traces);
@@ -162,10 +154,11 @@ mod tests {
     use hyper::StatusCode;
     use serde_json::{Value, json};
 
-    use super::{ClientTelemetry, ClientTelemetryConfig, MAX_BODY_BYTES};
+    use super::{ClientTelemetry, MAX_BODY_BYTES};
     use crate::{
         api_server::{ApiServer, ApiState},
         app_verifier::AppVerifier,
+        config::OtlpEndpoints,
         test_support::{api_server, vts_answer},
     };
 
@@ -194,12 +187,14 @@ mod tests {
         vts_verify_url: Option<String>,
     ) -> Observability {
         let verifier = vts_verify_url.map(|url| Arc::new(AppVerifier::new(url)));
-        let client_telemetry = ClientTelemetry::new(ClientTelemetryConfig {
-            verifier: verifier.clone(),
-            otlp_logs_endpoint: Some(format!("{}/v1/logs", collector.url())),
-            otlp_metrics_endpoint: Some(format!("{}/v1/metrics", collector.url())),
-            otlp_traces_endpoint: Some(format!("{}/v1/traces", collector.url())),
-        });
+        let client_telemetry = ClientTelemetry::new(
+            verifier.clone(),
+            OtlpEndpoints {
+                logs: Some(format!("{}/v1/logs", collector.url())),
+                metrics: Some(format!("{}/v1/metrics", collector.url())),
+                traces: Some(format!("{}/v1/traces", collector.url())),
+            },
+        );
         let (url, api) = api_server(|clickhouse| ApiState {
             clickhouse,
             verifier,
@@ -329,12 +324,7 @@ mod tests {
     #[test]
     fn without_an_otlp_endpoint_there_is_no_receiver() {
         // Act
-        let client_telemetry = ClientTelemetry::new(ClientTelemetryConfig {
-            verifier: None,
-            otlp_logs_endpoint: None,
-            otlp_metrics_endpoint: None,
-            otlp_traces_endpoint: None,
-        });
+        let client_telemetry = ClientTelemetry::new(None, OtlpEndpoints::default());
 
         // Assert
         assert!(client_telemetry.is_none());
