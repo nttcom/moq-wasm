@@ -36,11 +36,6 @@ export interface InitOptions {
     wasmUrl?: string | URL;
 }
 
-// Warning: (ae-forgotten-export) The symbol "MoqtModule" needs to be exported by the entry point index.d.ts
-//
-// @public (undocumented)
-export function loadMoqt(wasmUrl?: string | URL): Promise<MoqtModule>;
-
 // @public (undocumented)
 export type LogLevel = 'error' | 'warn' | 'info' | 'debug' | 'trace';
 
