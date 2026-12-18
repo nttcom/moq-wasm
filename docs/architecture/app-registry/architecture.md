@@ -20,7 +20,7 @@ Access control (who may create an app) and secret generation belong to callers, 
 | `app.rs` | `App`, `Apps`, `Phone` | Row schema and validation. `Apps::new` enforces row invariants; `Phone::allows_destination` checks outbound prefixes. |
 | `store.rs` | `RegistryStore` | Single entry point: `load` (returns apps + generation) and `update` (load, mutate, validate, conditional write, retry). |
 | `location.rs` | `Location` | Backend selector. `Location::from_env` accepts caller-chosen env var names so VTS and console keep their own names. |
-| `cloud_storage.rs` | — | Cloud Storage backend over `google-cloud`'s `CloudStorageBucket` (object generation + `ifGenerationMatch`). `Endpoint` picks Cloud Storage or an emulator. |
+| `object_storage.rs` | `ObjectStorage` | Cloud Storage backend over `object_store`'s `GoogleCloudStorage` (object version from load + `PutMode::Update`). |
 | `file.rs` | — | Local file backend. Uses a content hash as generation; checks it, writes a temp file, and atomically renames over the registry. |
 
 ### Validation Rules (`Apps::new`)

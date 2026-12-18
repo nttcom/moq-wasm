@@ -1,7 +1,7 @@
 mod app;
-mod cloud_storage;
 mod file;
 mod location;
+mod object_storage;
 mod store;
 #[cfg(test)]
 mod test_support;

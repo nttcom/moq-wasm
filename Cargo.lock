@@ -133,7 +133,7 @@ name = "app-registry"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "google-cloud",
+ "object_store",
  "serde",
  "serde_json",
  "tokio",
@@ -1455,7 +1455,6 @@ dependencies = [
  "anyhow",
  "aws-lc-rs",
  "base64 0.23.1",
- "http-body-util",
  "http-server",
  "hyper 1.12.0",
  "reqwest",
