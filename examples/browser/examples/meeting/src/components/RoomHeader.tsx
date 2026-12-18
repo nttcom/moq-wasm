@@ -9,14 +9,12 @@ interface RoomHeaderProps {
   members: HeaderMember[]
   /// The state of the room's active recording, if any.
   recording: ActiveRecording['state'] | undefined
-  /// Whether the transcriber bot is in the room.
-  transcribing: boolean
-  /// Whether the transcriber's recognizer is still starting.
-  transcriberStarting: boolean
+  /// `preparing` from a page starting the transcriber until its recognizer answers.
+  transcriber: 'preparing' | 'ready' | undefined
 }
 
 /// Every remote member appears here, on the stage or not.
-export function RoomHeader({ roomName, members, recording, transcribing, transcriberStarting }: RoomHeaderProps) {
+export function RoomHeader({ roomName, members, recording, transcriber }: RoomHeaderProps) {
   return (
     <div className="flex min-h-12 items-center gap-3 border-b border-line bg-surface px-4 py-2 text-sm">
       <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-accent-line bg-accent-soft text-accent">
@@ -42,13 +40,13 @@ export function RoomHeader({ roomName, members, recording, transcribing, transcr
           REC
         </span>
       )}
-      {transcribing && (
+      {transcriber && (
         <span
           data-testid="transcriber-badge"
           title={t('文字起こし中', 'Transcribing')}
           className="rounded-full border border-line-strong bg-sunken px-2 py-0.5 text-xs font-semibold text-muted"
         >
-          {transcriberStarting ? t('CC 開始中', 'CC starting') : 'CC'}
+          {transcriber === 'preparing' ? t('CC 準備中', 'CC preparing') : 'CC'}
         </span>
       )}
       <span className="ml-auto flex items-center gap-1.5 text-muted">

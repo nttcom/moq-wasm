@@ -250,8 +250,7 @@ export function MeetingRoom({ session, onLeave }: MeetingRoomProps) {
       <RoomHeader
         roomName={roomName}
         recording={recording?.active?.state}
-        transcribing={transcriberPresent}
-        transcriberStarting={captions?.status?.state === 'starting'}
+        transcriber={captions?.active ? (captions.status?.state === 'ready' ? 'ready' : 'preparing') : undefined}
         members={Array.from(room.remoteMembers.values()).map((member) => ({
           id: member.id,
           name: member.name,
