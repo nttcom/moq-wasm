@@ -157,7 +157,7 @@ jobs:
             # Shared by every browser suite except console. A path under one example
             # selects only the jobs whose pages load its files.
             case "$path" in
-              .github/workflows/e2e.yml|.github/actions/setup-wasm-pack/*|.github/actions/install-playwright-chromium/*|tests/browser-e2e/setup-media-e2e.mjs|tests/browser-e2e/process.mjs|tests/browser-e2e/vts-dev.mjs|tests/browser-e2e/helpers.mjs|tests/browser-e2e/relay-dev.mjs|tests/browser-e2e/playwright.config.ts|tests/browser-e2e/playwright.helpers.ts|tests/browser-e2e/package.json|scripts/dev-env.mjs|scripts/ensure-relay-certs.mjs|scripts/resolve-local-relay-url.mjs|sdk/js/*|services/relay/*|crates/auth-token/*|crates/telemetry/*|crates/telemetry-report/*|crates/moqt/*|crates/mediapack/*|crates/msf/*|crates/broadcast/*|services/vts/*|Cargo.toml|rust-toolchain|examples/browser/lib/*|examples/browser/utils/*|examples/browser/public/*|examples/browser/index.html|package.json|package-lock.json|examples/browser/package.json|examples/browser/vite.config.mjs|examples/browser/tsconfig.json|examples/browser/postcss.config.cjs)
+              .github/workflows/e2e.yml|.github/actions/setup-wasm-pack/*|.github/actions/install-playwright-chromium/*|tests/browser-e2e/setup-media-e2e.mjs|tests/browser-e2e/process.mjs|tests/browser-e2e/vts-dev.mjs|tests/browser-e2e/helpers.mjs|tests/browser-e2e/relay-dev.mjs|tests/browser-e2e/playwright.config.ts|tests/browser-e2e/playwright.helpers.ts|tests/browser-e2e/package.json|scripts/dev-env.mjs|scripts/ensure-relay-certs.mjs|scripts/resolve-local-relay-url.mjs|sdk/js/*|services/relay/*|crates/app-registry/*|crates/auth-token/*|crates/http-server/*|crates/telemetry/*|crates/telemetry-otlp/*|crates/telemetry-report/*|crates/moqt/*|crates/mediapack/*|crates/msf/*|crates/broadcast/*|services/vts/*|Cargo.toml|rust-toolchain|examples/browser/lib/*|examples/browser/utils/*|examples/browser/public/*|examples/browser/index.html|package.json|package-lock.json|examples/browser/package.json|examples/browser/vite.config.mjs|examples/browser/tsconfig.json|examples/browser/postcss.config.cjs)
                 media=true
                 message=true
                 robot_teleop=true
@@ -184,31 +184,31 @@ jobs:
             esac
 
             case "$path" in
-              .github/actions/install-media-deps/*|.github/actions/install-apt-packages/*|tests/browser-e2e/run-robot-teleop-e2e.mjs|tests/browser-e2e/specs/robot-teleop/*|tests/browser-e2e/recorder-e2e-arrange.ts|tests/browser-e2e/live-viewer-e2e-arrange.ts|scripts/chrome_linux.sh|examples/browser/examples/robot-teleop/*|services/recorder/*|services/bot-dispatcher/*|crates/job-launcher/*|crates/google-cloud/*|examples/rust/moq-robot-sim/*|examples/rust/moq-robot-policy/*|sdk/rust/*|crates/robotics/*|crates/transcode/*)
+              .github/actions/install-media-deps/*|.github/actions/install-apt-packages/*|tests/browser-e2e/run-robot-teleop-e2e.mjs|tests/browser-e2e/specs/robot-teleop/*|tests/browser-e2e/recorder-e2e-arrange.ts|tests/browser-e2e/live-viewer-e2e-arrange.ts|scripts/chrome_linux.sh|examples/browser/examples/robot-teleop/*|services/recorder/*|services/bot-dispatcher/*|crates/job-launcher/*|crates/google-cloud/*|examples/rust/moq-robot-sim/*|examples/rust/moq-robot-policy/*|sdk/rust/*|crates/robotics/*|crates/noise-suppressor/*|crates/transcode/*)
                 robot_teleop=true
                 ;;
             esac
 
             case "$path" in
-              tests/browser-e2e/run-chat-moderation-e2e.mjs|tests/browser-e2e/system-one-bot-e2e.mjs|tests/browser-e2e/bot-dispatcher-dev.mjs|tests/browser-e2e/specs/bots/chat-moderation-e2e.spec.ts|tests/browser-e2e/chat-moderation-e2e-arrange.ts|tests/browser-e2e/room-bot.ts|tests/browser-e2e/leave-all-pages.ts|examples/browser/utils/systemOneBot.ts|examples/browser/utils/roomBots.ts|services/bot-dispatcher/*|services/temporary-apps/*|crates/job-launcher/*|crates/app-registry/*|crates/google-cloud/*|examples/browser/examples/moq-chat-moderation/*|examples/browser/examples/media/*|examples/python/pyproject.toml|examples/python/uv.lock|examples/python/moq-chat-moderation/*|examples/python/moq-bot-job/*|examples/python/moq-system-one-bot/*|sdk/python/*|crates/transcode/*)
+              tests/browser-e2e/run-chat-moderation-e2e.mjs|tests/browser-e2e/system-one-bot-e2e.mjs|tests/browser-e2e/bot-dispatcher-dev.mjs|tests/browser-e2e/specs/bots/chat-moderation-e2e.spec.ts|tests/browser-e2e/chat-moderation-e2e-arrange.ts|tests/browser-e2e/room-bot.ts|tests/browser-e2e/leave-all-pages.ts|examples/browser/utils/systemOneBot.ts|examples/browser/utils/roomBots.ts|services/bot-dispatcher/*|services/temporary-apps/*|crates/job-launcher/*|crates/app-registry/*|crates/google-cloud/*|crates/noise-suppressor/*|examples/browser/examples/moq-chat-moderation/*|examples/browser/examples/media/*|examples/python/pyproject.toml|examples/python/uv.lock|examples/python/moq-chat-moderation/*|examples/python/moq-bot-job/*|examples/python/moq-system-one-bot/*|sdk/python/*|crates/transcode/*)
                 chat_moderation=true
                 ;;
             esac
 
             case "$path" in
-              .github/actions/install-apt-packages/*|tests/browser-e2e/run-meeting-transcription-e2e.mjs|tests/browser-e2e/bot-dispatcher-dev.mjs|tests/browser-e2e/specs/meeting/meeting-transcription-e2e.spec.ts|tests/browser-e2e/fake-asr.ts|tests/browser-e2e/meeting-e2e-arrange.ts|.cargo/config.toml|examples/browser/examples/meeting/*|examples/python/pyproject.toml|examples/python/uv.lock|examples/python/moq-meeting-transcriber/*|examples/python/moq-bot-job/*|services/bot-dispatcher/*|services/temporary-apps/*|crates/job-launcher/*|crates/app-registry/*|crates/google-cloud/*|sdk/python/*|crates/transcode/*)
+              .github/actions/install-apt-packages/*|tests/browser-e2e/run-meeting-transcription-e2e.mjs|tests/browser-e2e/bot-dispatcher-dev.mjs|tests/browser-e2e/specs/meeting/meeting-transcription-e2e.spec.ts|tests/browser-e2e/fake-asr.ts|tests/browser-e2e/meeting-e2e-arrange.ts|.cargo/config.toml|examples/browser/examples/meeting/*|examples/python/pyproject.toml|examples/python/uv.lock|examples/python/moq-meeting-transcriber/*|examples/python/moq-bot-job/*|services/bot-dispatcher/*|services/temporary-apps/*|crates/job-launcher/*|crates/app-registry/*|crates/google-cloud/*|crates/noise-suppressor/*|sdk/python/*|crates/transcode/*)
                 meeting_transcription=true
                 ;;
             esac
 
             case "$path" in
-              tests/browser-e2e/run-camera-detection-e2e.mjs|tests/browser-e2e/system-one-bot-e2e.mjs|tests/browser-e2e/bot-dispatcher-dev.mjs|tests/browser-e2e/specs/bots/camera-detection-e2e.spec.ts|tests/browser-e2e/camera-detection-e2e-arrange.ts|tests/browser-e2e/room-bot.ts|tests/browser-e2e/leave-all-pages.ts|examples/browser/utils/systemOneBot.ts|examples/browser/utils/roomBots.ts|services/bot-dispatcher/*|services/temporary-apps/*|crates/job-launcher/*|crates/app-registry/*|crates/google-cloud/*|examples/browser/examples/moq-camera-detection/*|examples/browser/examples/media/*|examples/python/pyproject.toml|examples/python/uv.lock|examples/python/moq-camera-detection/*|examples/python/moq-bot-job/*|examples/python/moq-system-one-bot/*|sdk/python/*|crates/transcode/*)
+              tests/browser-e2e/run-camera-detection-e2e.mjs|tests/browser-e2e/system-one-bot-e2e.mjs|tests/browser-e2e/bot-dispatcher-dev.mjs|tests/browser-e2e/specs/bots/camera-detection-e2e.spec.ts|tests/browser-e2e/camera-detection-e2e-arrange.ts|tests/browser-e2e/room-bot.ts|tests/browser-e2e/leave-all-pages.ts|examples/browser/utils/systemOneBot.ts|examples/browser/utils/roomBots.ts|services/bot-dispatcher/*|services/temporary-apps/*|crates/job-launcher/*|crates/app-registry/*|crates/google-cloud/*|crates/noise-suppressor/*|examples/browser/examples/moq-camera-detection/*|examples/browser/examples/media/*|examples/python/pyproject.toml|examples/python/uv.lock|examples/python/moq-camera-detection/*|examples/python/moq-bot-job/*|examples/python/moq-system-one-bot/*|sdk/python/*|crates/transcode/*)
                 camera_detection=true
                 ;;
             esac
 
             case "$path" in
-              tests/browser-e2e/run-ptz-tracking-e2e.mjs|tests/browser-e2e/system-one-bot-e2e.mjs|tests/browser-e2e/bot-dispatcher-dev.mjs|tests/browser-e2e/specs/bots/ptz-tracking-e2e.spec.ts|tests/browser-e2e/ptz-tracking-e2e-arrange.ts|tests/browser-e2e/room-bot.ts|tests/browser-e2e/leave-all-pages.ts|examples/browser/utils/systemOneBot.ts|examples/browser/utils/roomBots.ts|services/bot-dispatcher/*|services/temporary-apps/*|crates/job-launcher/*|crates/app-registry/*|crates/google-cloud/*|tests/browser-e2e/fake-ingest-gateway-pull.py|examples/browser/examples/moq-ptz-tracking/*|examples/browser/examples/media/*|examples/python/pyproject.toml|examples/python/uv.lock|examples/python/moq-ptz-tracking/*|examples/python/moq-bot-job/*|examples/python/moq-system-one-bot/*|examples/rust/moq-cli/*|sdk/python/*|crates/transcode/*)
+              tests/browser-e2e/run-ptz-tracking-e2e.mjs|tests/browser-e2e/system-one-bot-e2e.mjs|tests/browser-e2e/bot-dispatcher-dev.mjs|tests/browser-e2e/specs/bots/ptz-tracking-e2e.spec.ts|tests/browser-e2e/ptz-tracking-e2e-arrange.ts|tests/browser-e2e/room-bot.ts|tests/browser-e2e/leave-all-pages.ts|examples/browser/utils/systemOneBot.ts|examples/browser/utils/roomBots.ts|services/bot-dispatcher/*|services/temporary-apps/*|crates/job-launcher/*|crates/app-registry/*|crates/google-cloud/*|crates/noise-suppressor/*|crates/robotics/*|sdk/rust/*|tests/browser-e2e/fake-ingest-gateway-pull.py|examples/browser/examples/moq-ptz-tracking/*|examples/browser/examples/media/*|examples/python/pyproject.toml|examples/python/uv.lock|examples/python/moq-ptz-tracking/*|examples/python/moq-bot-job/*|examples/python/moq-system-one-bot/*|examples/rust/moq-cli/*|sdk/python/*|crates/transcode/*)
                 ptz_tracking=true
                 ;;
             esac
@@ -220,7 +220,7 @@ jobs:
             esac
 
             case "$path" in
-              .github/actions/install-media-deps/*|.github/actions/install-apt-packages/*|tests/browser-e2e/run-live-translate-e2e.mjs|tests/browser-e2e/specs/live-translate/*|examples/browser/examples/live-translate/*|examples/browser/examples/media/*|examples/rust/live-translate/*|services/temporary-apps/*|crates/google-cloud/*|crates/http-server/*|crates/telemetry-otlp/*)
+              .github/actions/install-media-deps/*|.github/actions/install-apt-packages/*|tests/browser-e2e/run-live-translate-e2e.mjs|tests/browser-e2e/specs/live-translate/*|examples/browser/examples/live-translate/*|examples/browser/examples/media/*|examples/rust/live-translate/*|services/temporary-apps/*|crates/app-registry/*|crates/google-cloud/*|crates/http-server/*|crates/noise-suppressor/*|crates/robotics/*|crates/telemetry-otlp/*|sdk/rust/*)
                 live_translate=true
                 ;;
             esac
@@ -233,7 +233,7 @@ jobs:
 
             # Shared by every compose suite.
             case "$path" in
-              .github/workflows/e2e.yml|.github/workflows/relay-image.yml|scripts/dev-env.mjs|scripts/ensure-relay-certs.mjs|scripts/resolve-local-relay-url.mjs|docker-compose.yml|tests/compose-relays.sh|services/relay/*|crates/auth-token/*|crates/telemetry/*|crates/moqt/*|crates/mediapack/*|crates/msf/*|crates/broadcast/*|crates/transcode/*|services/vts/*|Cargo.toml|rust-toolchain)
+              .github/workflows/e2e.yml|.github/workflows/relay-image.yml|scripts/dev-env.mjs|scripts/ensure-relay-certs.mjs|scripts/resolve-local-relay-url.mjs|docker-compose.yml|tests/compose-relays.sh|services/relay/*|crates/app-registry/*|crates/auth-token/*|crates/http-server/*|crates/telemetry/*|crates/telemetry-otlp/*|crates/moqt/*|crates/mediapack/*|crates/msf/*|crates/broadcast/*|crates/transcode/*|services/vts/*|Cargo.toml|rust-toolchain)
                 compose_suites+=(cascading-relay auth cache-eviction fetch multiple-publishers moqtsink object-dedup live-translate)
                 ;;
             esac
@@ -259,24 +259,24 @@ jobs:
             esac
 
             case "$path" in
-              .github/actions/install-media-deps/*|.github/actions/install-apt-packages/*|crates/telemetry-report/*|examples/rust/live-translate/*|tests/live-translate-e2e/*)
+              .github/actions/install-media-deps/*|.github/actions/install-apt-packages/*|crates/noise-suppressor/*|crates/robotics/*|crates/telemetry-report/*|examples/rust/live-translate/*|sdk/rust/*|tests/live-translate-e2e/*)
                 compose_suites+=(live-translate)
                 ;;
             esac
 
             case "$path" in
-              crates/telemetry-report/*|tests/auth-e2e/*|examples/rust/moq-cli/*)
+              crates/noise-suppressor/*|crates/robotics/*|crates/telemetry-report/*|sdk/rust/*|tests/auth-e2e/*|examples/rust/moq-cli/*)
                 compose_suites+=(auth)
                 ;;
             esac
             # Builds the relay and VTS from source, so no relay image is needed.
             case "$path" in
-              .github/workflows/e2e.yml|.cargo/config.toml|services/relay/*|crates/auth-token/*|crates/telemetry/*|crates/moqt/*|services/vts/*|crates/app-registry/*|tests/cross-version-e2e/*|Cargo.toml|rust-toolchain)
+              .github/workflows/e2e.yml|.cargo/config.toml|services/relay/*|crates/auth-token/*|crates/http-server/*|crates/telemetry/*|crates/telemetry-otlp/*|crates/moqt/*|services/vts/*|crates/app-registry/*|tests/cross-version-e2e/*|Cargo.toml|rust-toolchain)
                 cross_version=true
                 ;;
             esac
             case "$path" in
-              .github/workflows/e2e.yml|.github/actions/install-playwright-chromium/*|tests/browser-e2e/run-console-e2e.mjs|tests/browser-e2e/vts-dev.mjs|tests/browser-e2e/process.mjs|tests/browser-e2e/helpers.mjs|scripts/dev-env.mjs|package.json|package-lock.json|examples/browser/package.json|tests/browser-e2e/playwright.console.config.ts|tests/browser-e2e/specs/console/*|tests/browser-e2e/console-e2e-arrange.ts|tests/browser-e2e/package.json|services/console/*|crates/app-registry/*|crates/auth-token/*|services/vts/*|Cargo.toml|rust-toolchain)
+              .github/workflows/e2e.yml|.github/actions/install-playwright-chromium/*|tests/browser-e2e/run-console-e2e.mjs|tests/browser-e2e/vts-dev.mjs|tests/browser-e2e/process.mjs|tests/browser-e2e/helpers.mjs|scripts/dev-env.mjs|package.json|package-lock.json|examples/browser/package.json|tests/browser-e2e/playwright.console.config.ts|tests/browser-e2e/specs/console/*|tests/browser-e2e/console-e2e-arrange.ts|tests/browser-e2e/package.json|services/console/*|crates/app-registry/*|crates/auth-token/*|crates/google-cloud/*|crates/http-server/*|crates/moqt/*|crates/telemetry-otlp/*|services/vts/*|Cargo.toml|rust-toolchain)
                 console=true
                 ;;
             esac
