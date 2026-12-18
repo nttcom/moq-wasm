@@ -21,7 +21,7 @@ use crate::{
     room_recording::{RecordingLimits, RoomConfig, lock, record},
     room_state::{CompositeState, RecordingFormat, RecordingOptions, RoomRecord, RoomState},
     state_sync_task::{StateSyncTask, bot_state, now_ms},
-    store::RecordingStore,
+    store::{RecordingKey, RecordingStore},
     token_renewal::TokenRenewal,
 };
 
@@ -63,6 +63,7 @@ struct RecordingJob {
     store: RecordingStore,
     store_url: Url,
     launcher: JobLauncher,
+    key: RecordingKey,
     record_state: RoomRecord,
     room: RoomArgs,
     limits: RecordingLimits,
@@ -86,8 +87,11 @@ async fn prepare(args: BotArgs, dispatcher: &Arc<BotDispatcherClient>) -> Result
         .await
         .context("cannot get a token from bot-dispatcher")?;
     let store = RecordingStore::open(&args.store)?;
+    let id = recording_id();
+    let key = RecordingKey::in_room(&args.namespace_prefix, &id)
+        .context("--namespace-prefix names no app")?;
     let record_state = RoomRecord {
-        id: recording_id(),
+        id,
         namespace_prefix: args.namespace_prefix.clone(),
         layout: options.layout,
         format: options.format,
@@ -98,9 +102,7 @@ async fn prepare(args: BotArgs, dispatcher: &Arc<BotDispatcherClient>) -> Result
     };
     store.write_state(&record_state).await?;
     dispatcher.set_recording_id(&record_state.id);
-    store
-        .add_to_room(&record_state.namespace_prefix, &record_state.id)
-        .await?;
+    store.add_to_room(&record_state).await?;
     tracing::info!(
         bot_id = %args.bot_id,
         recording_id = %record_state.id,
@@ -112,6 +114,7 @@ async fn prepare(args: BotArgs, dispatcher: &Arc<BotDispatcherClient>) -> Result
         store,
         store_url: args.store,
         launcher,
+        key,
         record_state,
         room: args.room,
         limits: RecordingLimits {
@@ -181,7 +184,7 @@ impl RecordingJob {
             token: self.token,
             output_dir: self.output_dir.join(&id),
             store: self.store.object_store(),
-            prefix: self.store.recording_prefix(&prefix, &id),
+            prefix: self.store.recording_dir(&self.key),
             options: BroadcastOptions {
                 content: Content::Camera,
                 video_track: None,
@@ -230,12 +233,13 @@ impl RecordingJob {
         if composite {
             let composite = match &result {
                 Ok(()) => {
-                    launch_composite(&self.launcher, &id, &self.store_url, &self.output_dir).await
+                    launch_composite(&self.launcher, &self.key, &self.store_url, &self.output_dir)
+                        .await
                 }
                 Err(_) => Some(CompositeState::Skipped("the recording failed".to_string())),
             };
             if let Some(composite) = composite {
-                self.store.write_composite(&id, &composite).await?;
+                self.store.write_composite(&self.key, &composite).await?;
             }
         }
         result
@@ -244,12 +248,15 @@ impl RecordingJob {
 
 async fn launch_composite(
     launcher: &JobLauncher,
-    id: &str,
+    key: &RecordingKey,
     store_url: &Url,
     work_dir: &Path,
 ) -> Option<CompositeState> {
+    let id = key.id();
     let command = vec![
         "composite".to_string(),
+        "--app".to_string(),
+        key.app().to_string(),
         "--id".to_string(),
         id.to_string(),
         "--store".to_string(),
@@ -277,7 +284,7 @@ async fn launch_composite(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{room_record, scratch_dir, unreachable_dispatcher};
+    use crate::test_support::{room_record, room_record_key, scratch_dir, unreachable_dispatcher};
 
     #[tokio::test]
     async fn a_failed_recording_is_written_as_failed_with_the_time_of_its_end() {
@@ -291,6 +298,7 @@ mod tests {
             launcher: JobLauncher::Local {
                 program: PathBuf::from("unused"),
             },
+            key: room_record_key(),
             record_state: RoomRecord {
                 composite: true,
                 ..room_record(RoomState::Starting)
@@ -318,8 +326,8 @@ mod tests {
         let result = job.record().await;
 
         // Assert
-        let written = store.read_state("id").await.unwrap().unwrap();
-        let composite = store.read_composite("id").await.unwrap();
+        let written = store.read_state(&room_record_key()).await.unwrap().unwrap();
+        let composite = store.read_composite(&room_record_key()).await.unwrap();
         std::fs::remove_dir_all(dir).unwrap();
         assert!(matches!(written.state, RoomState::Failed(_)));
         assert!((before..=now_ms()).contains(&written.updated_at_ms));

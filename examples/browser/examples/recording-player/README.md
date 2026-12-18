@@ -11,7 +11,7 @@ make browser
 make chrome
 ```
 
-Open `http://localhost:5173/moq-wasm/examples/recording-player/`, enter the **Recorder URL**, **Recording ID**, **Relay URL**, and optional **Access token** (pre-filled from `?recorder=`, `?id=`, and the current access mode), then click **再生する**.
+Open `http://localhost:5173/moq-wasm/examples/recording-player/`, enter the **Recorder URL**, **App ID** (the first element of the recorded room), **Recording ID**, **Relay URL**, and optional **Access token** (pre-filled from `?recorder=`, `?app=`, `?id=`, and the current access mode), then click **再生する**.
 
 ## Features
 

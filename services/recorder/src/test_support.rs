@@ -31,7 +31,7 @@ use crate::{
     recording::Layout,
     recordings::Recordings,
     room_state::{RecordingFormat, RoomRecord, RoomState},
-    store::RecordingStore,
+    store::{RecordingKey, RecordingStore},
 };
 
 const TEST_VERSIONS: &[moqt::Version] = &[moqt::Version::Draft14];
@@ -158,6 +158,10 @@ pub(crate) fn room_record(state: RoomState) -> RoomRecord {
     }
 }
 
+pub(crate) fn room_record_key() -> RecordingKey {
+    RecordingKey::new("anon", "id").unwrap()
+}
+
 pub(crate) fn unreachable_dispatcher() -> Arc<BotDispatcherClient> {
     Arc::new(BotDispatcherClient::new(
         "http://127.0.0.1:1".to_string(),
@@ -207,7 +211,8 @@ pub(crate) async fn stored_room(
     members: Vec<(&str, Vec<StoredArchive<'_>>)>,
 ) -> (RecordingStore, StoredRecording) {
     let store = RecordingStore::open(&url::Url::parse("memory:///").unwrap()).unwrap();
-    let prefix = store.recording_prefix("anon/room", "id");
+    let key = room_record_key();
+    let prefix = store.recording_dir(&key);
     let mut listed = Vec::new();
     for (member_index, (namespace, archives)) in members.into_iter().enumerate() {
         let mut keys = Vec::new();
@@ -242,7 +247,7 @@ pub(crate) async fn stored_room(
         )
         .await
         .unwrap();
-    let recording = StoredRecording::open(&store, "id", "anon/room")
+    let recording = StoredRecording::open(&store, &key, "anon/room")
         .await
         .unwrap();
     (store, recording)

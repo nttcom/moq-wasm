@@ -145,7 +145,7 @@ Deployed types come from `BOT_DISPATCHER_TYPES`. Built-in bots:
 
 If a type defines an `options` table in `BOT_DISPATCHER_TYPES`, `POST /bots/{type}` rejects non-object `options`, unknown keys, or disallowed values with `400 invalid_options` without creating a bot (omitted/`null` `options` or a subset of keys pass). Types without a table forward `options` unchecked. Cross-option constraints cannot be expressed in the table, so invalid combinations (such as `composite: true` with `format: "moq"`) still launch and put the bot in `failed` with the reason in `error`.
 
-Note: a recorder bot's `id` differs from its recording ID. Once the recording exists, the bot reports `"output": {"recording_id": "<id>"}` (absent if it fails before creating the recording); pass `output.recording_id` to `GET /recordings/{id}` on `recorder serve` (or list via `GET /recordings?namespace_prefix=`).
+Note: a recorder bot's `id` differs from its recording ID. Once the recording exists, the bot reports `"output": {"recording_id": "<id>"}` (absent if it fails before creating the recording); pass `output.recording_id` to `GET /apps/{app}/recordings/{id}` on `recorder serve` (`{app}` is the first element of the room) (or list via `GET /recordings?namespace_prefix=`).
 
 ## Room namespace
 

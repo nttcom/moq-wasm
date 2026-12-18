@@ -1,9 +1,9 @@
 import { expect, test } from '@playwright/test'
 import type { CloseInfo } from '../core/session'
-import { RecorderError, Recording, type RecordingEnvironment } from './recording'
+import { RecorderError, Recording, type RecordingEnvironment, publishUrl } from './recording'
 import { settle } from '../testing/settle'
 
-const PUBLISH_URL = 'https://recorder.example/recordings/rec-1/publish'
+const PUBLISH_URL = 'https://recorder.example/apps/app/recordings/rec-1/publish'
 const RENEW_AFTER_SECONDS = 2_700
 const RENEW_AFTER_MS = RENEW_AFTER_SECONDS * 1_000
 const OVERLAP_MS = 60_000
@@ -116,6 +116,14 @@ class FakeRecorder {
 async function isOpen(recording: Recording): Promise<boolean> {
   return (await Promise.race([recording.closed.then(() => 'closed'), settle().then(() => 'open')])) === 'open'
 }
+
+test('a recording is published under its app, both escaped, with or without a trailing slash', () => {
+  // Act / Assert
+  expect(publishUrl('https://recorder.example/', 'app', 'rec-1')).toBe(PUBLISH_URL)
+  expect(publishUrl('https://recorder.example/base', 'a/b', 'r?1')).toBe(
+    'https://recorder.example/base/apps/a%2Fb/recordings/r%3F1/publish'
+  )
+})
 
 test('the first line of the answer names the replay prefix and when the recording started', async () => {
   // Arrange

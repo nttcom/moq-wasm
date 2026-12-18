@@ -234,6 +234,10 @@ pub(crate) struct BotArgs {
 #[derive(Parser, Debug)]
 #[command(name = "recorder composite", bin_name = "recorder composite", version)]
 pub(crate) struct CompositeArgs {
+    /// App of the recording, the first element of its room
+    #[arg(long)]
+    pub(crate) app: String,
+
     /// Id of the recording; the store holds its manifest
     #[arg(long)]
     pub(crate) id: String,

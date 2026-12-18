@@ -17,7 +17,7 @@ An employee's account is solely their IAP `sub`; the console stores no user prof
 | `input.rs` | — | Validates request bodies (rejects unknown fields). |
 | `apps.rs` | — | Runs owner-scoped CRUD via `RegistryStore::update` (create, token issue, secret rotate, delete); returns `None` for apps not owned by caller. |
 | `usage.rs` | `ObservabilityClient` | Proxies `GET /api/usage` (`from`, `to`, `points` only) to `services/observability` ([`observability/architecture.md`](../observability/architecture.md)). |
-| `recordings.rs` | `RecorderClient` | Calls `recorder`'s `GET /apps/{appId}/recordings` and `GET /recordings/{id}/file` ([`recorder/architecture.md`](../recorder/architecture.md)). |
+| `recordings.rs` | `RecorderClient` | Calls `recorder`'s `GET /apps/{appId}/recordings` and `GET /apps/{appId}/recordings/{id}/file` ([`recorder/architecture.md`](../recorder/architecture.md)). |
 | `static_files.rs` | `StaticFiles` | Serves built web assets from `CONSOLE_STATIC_DIR` with strict path sanitization and extension allow-list. |
 | `main.rs` | — | Loads config, performs an initial registry read to fail fast, binds `0.0.0.0:$PORT`. |
 | `web/` | React + Tailwind + Vite | Frontend SPA (`App.tsx`, `Sidebar.tsx`, `pages.tsx`, `usage.tsx`, `recordings.tsx`, `modals.tsx`). Sends `X-Console-Request` on every API call; renders names as React text (never raw HTML). |

@@ -21,7 +21,7 @@ use crate::{
     replay::{RENEW_AFTER, ReplayLease, ReplayTask},
     room_state::{CompositeState, MemberStatus, RecordingFormat, RoomRecord, RoomState},
     state_sync_task::{HEARTBEAT_INTERVAL, now_ms},
-    store::RecordingStore,
+    store::{RecordingKey, RecordingStore},
     token_renewal::TokenRenewal,
 };
 
@@ -52,7 +52,7 @@ pub(crate) struct Recordings {
     config: ServeArgs,
     store: RecordingStore,
     vts: Option<VtsClient>,
-    replays: Mutex<HashMap<String, Arc<OnceCell<ReplayTask>>>>,
+    replays: Mutex<HashMap<RecordingKey, Arc<OnceCell<ReplayTask>>>>,
 }
 
 impl Recordings {
@@ -95,20 +95,20 @@ impl Recordings {
             .map(|token| Viewer::Token(Box::new(token)))
     }
 
-    pub(crate) async fn namespace(&self, id: &str) -> Result<Option<String>> {
+    pub(crate) async fn namespace(&self, key: &RecordingKey) -> Result<Option<String>> {
         Ok(self
             .store
-            .read_state(id)
+            .read_state(key)
             .await?
             .map(|record| record.namespace_prefix))
     }
 
     pub(crate) async fn publish(
         &self,
-        id: &str,
+        key: &RecordingKey,
         bearer: Option<&str>,
     ) -> Result<Option<Replay>, PublishRejection> {
-        let Some(record) = self.store.read_state(id).await? else {
+        let Some(record) = self.store.read_state(key).await? else {
             return Ok(None);
         };
         if record.state != RoomState::Finished {
@@ -122,16 +122,16 @@ impl Recordings {
             let cell = {
                 let mut replays = self.replays.lock().await;
                 replays.retain(|_, cell| cell.get().is_none_or(ReplayTask::is_active));
-                if !replays.contains_key(id) && replays.len() >= self.config.max_replays {
+                if !replays.contains_key(key) && replays.len() >= self.config.max_replays {
                     return Err(PublishRejection::Capacity);
                 }
-                Arc::clone(replays.entry(id.to_string()).or_default())
+                Arc::clone(replays.entry(key.clone()).or_default())
             };
             let mut first_lease = None;
             let replay = cell
                 .get_or_try_init(|| async {
                     let archive =
-                        StoredRecording::open(&self.store, id, &record.namespace_prefix).await?;
+                        StoredRecording::open(&self.store, key, &record.namespace_prefix).await?;
                     let (replay, lease) = ReplayTask::run(
                         archive,
                         &self.config.relay,
@@ -149,16 +149,16 @@ impl Recordings {
                     replay.started_at_ms(),
                 ),
                 Err(error) => {
-                    self.forget_replay(id, &cell).await;
+                    self.forget_replay(key, &cell).await;
                     return Err(error.into());
                 }
             };
             let Some(lease) = lease else {
-                self.forget_replay(id, &cell).await;
+                self.forget_replay(key, &cell).await;
                 continue;
             };
             let description = json!({
-                "namespace_prefix": format!("{}/recordings/{id}", record.namespace_prefix),
+                "namespace_prefix": format!("{}/recordings/{}", record.namespace_prefix, key.id()),
                 "renew_after_seconds": RENEW_AFTER.as_secs(),
                 "started_at_ms": started_at_ms,
             });
@@ -166,28 +166,28 @@ impl Recordings {
         }
     }
 
-    async fn forget_replay(&self, id: &str, cell: &Arc<OnceCell<ReplayTask>>) {
+    async fn forget_replay(&self, key: &RecordingKey, cell: &Arc<OnceCell<ReplayTask>>) {
         let mut replays = self.replays.lock().await;
         if replays
-            .get(id)
+            .get(key)
             .is_some_and(|current| Arc::ptr_eq(current, cell))
         {
-            replays.remove(id);
+            replays.remove(key);
         }
     }
 
-    pub(crate) async fn get(&self, id: &str) -> Result<Option<Value>> {
-        match self.store.read_state(id).await? {
-            Some(record) => Ok(Some(self.view(record).await?)),
+    pub(crate) async fn get(&self, key: &RecordingKey) -> Result<Option<Value>> {
+        match self.store.read_state(key).await? {
+            Some(record) => Ok(Some(self.view(key, record).await?)),
             None => Ok(None),
         }
     }
 
     pub(crate) async fn list(&self, namespace_prefix: &str) -> Result<Value> {
         let mut recordings = Vec::new();
-        for id in self.store.room_recording_ids(namespace_prefix).await? {
-            if let Some(record) = self.store.read_state(&id).await? {
-                recordings.push(self.view(record).await?);
+        for key in self.store.room_recordings(namespace_prefix).await? {
+            if let Some(record) = self.store.read_state(&key).await? {
+                recordings.push(self.view(&key, record).await?);
             }
         }
         Ok(json!({ "recordings": recordings }))
@@ -195,40 +195,32 @@ impl Recordings {
 
     pub(crate) async fn app_recordings(&self, app_id: &str) -> Result<Value> {
         let mut recordings = Vec::new();
-        for id in self.store.app_recording_ids(app_id).await? {
+        for key in self.store.app_recordings(app_id).await? {
             if recordings.len() >= MAX_APP_RECORDINGS {
                 break;
             }
-            let Some(record) = self.store.read_state(&id).await? else {
+            let Some(record) = self.store.read_state(&key).await? else {
                 continue;
             };
-            if record.format != RecordingFormat::Mp4
-                || record.namespace_prefix.split('/').next() != Some(app_id)
-            {
+            if record.format != RecordingFormat::Mp4 {
                 continue;
             }
             let files: Vec<Value> = self
                 .store
-                .recording_files(&record.namespace_prefix, &id)
+                .recording_files(&key)
                 .await?
                 .into_iter()
                 .map(|file| json!({ "name": file.name, "size_bytes": file.size_bytes }))
                 .collect();
-            let mut view = self.view(record).await?;
+            let mut view = self.view(&key, record).await?;
             view["files"] = Value::Array(files);
             recordings.push(view);
         }
         Ok(json!({ "recordings": recordings }))
     }
 
-    pub(crate) async fn file_url(&self, id: &str, name: &str) -> Result<Option<Value>> {
-        let Some(record) = self.store.read_state(id).await? else {
-            return Ok(None);
-        };
-        let url = self
-            .store
-            .file_url(&record.namespace_prefix, id, name, FILE_URL_LIFETIME)
-            .await?;
+    pub(crate) async fn file_url(&self, key: &RecordingKey, name: &str) -> Result<Option<Value>> {
+        let url = self.store.file_url(key, name, FILE_URL_LIFETIME).await?;
         Ok(url.map(|url| json!({ "url": url.as_str() })))
     }
 
@@ -245,10 +237,10 @@ impl Recordings {
         }
     }
 
-    async fn view(&self, record: RoomRecord) -> Result<Value> {
+    async fn view(&self, key: &RecordingKey, record: RoomRecord) -> Result<Value> {
         let state = effective_state(&record, now_ms());
         let composite = if record.composite {
-            Some(match self.store.read_composite(&record.id).await? {
+            Some(match self.store.read_composite(key).await? {
                 Some(composite) => composite,
                 None if matches!(state, RoomState::Failed(_)) => {
                     CompositeState::Skipped("the recording failed".to_string())
@@ -326,7 +318,8 @@ mod tests {
         recordings.store.write_state(&finished).await.unwrap();
 
         // Act
-        let published = recordings.publish(&finished.id, None).await;
+        let key = RecordingKey::in_room(&finished.namespace_prefix, &finished.id).unwrap();
+        let published = recordings.publish(&key, None).await;
 
         // Assert
         assert!(matches!(published, Err(PublishRejection::NotMoq)));
@@ -378,7 +371,10 @@ mod tests {
                 .store
                 .object_store()
                 .put(
-                    &recordings.store.recording_prefix(prefix, id).join("a.mp4"),
+                    &recordings
+                        .store
+                        .recording_dir(&RecordingKey::in_room(prefix, id).unwrap())
+                        .join("a.mp4"),
                     PutPayload::from_static(b"123"),
                 )
                 .await
@@ -419,8 +415,10 @@ mod tests {
             updated_at_ms: now_ms(),
         };
 
+        let key = RecordingKey::in_room(&record.namespace_prefix, &record.id).unwrap();
+
         // Act
-        let view = recordings.view(record).await.unwrap().to_string();
+        let view = recordings.view(&key, record).await.unwrap().to_string();
 
         // Assert
         assert_eq!(

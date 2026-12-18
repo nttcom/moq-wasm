@@ -45,10 +45,11 @@ impl RecorderClient {
     pub(crate) async fn file_url(
         &self,
         token: &str,
+        app_id: &str,
         id: &str,
         name: &str,
     ) -> anyhow::Result<Option<Url>> {
-        let mut url = self.url(&["recordings", id, "file"]);
+        let mut url = self.url(&["apps", app_id, "recordings", id, "file"]);
         url.query_pairs_mut().append_pair("name", name);
         let response = self.get(url, token).await?;
         match response.status() {

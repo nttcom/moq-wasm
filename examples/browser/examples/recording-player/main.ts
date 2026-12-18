@@ -67,6 +67,7 @@ const seek = element<HTMLInputElement>('seek')
 const position = element<HTMLOutputElement>('position')
 const recorder = element<HTMLInputElement>('recorder')
 const relay = element<HTMLInputElement>('relay')
+const app = element<HTMLInputElement>('app')
 const recording = element<HTMLInputElement>('recording')
 const token = element<HTMLInputElement>('token')
 const load = element<HTMLButtonElement>('load')
@@ -75,6 +76,7 @@ const openError = element('open-error')
 const sidebar = element('sidebar')
 const params = new URLSearchParams(location.search)
 recorder.value = urlFromQuery(location.search, ['recorder']) ?? recorder.value
+app.value = params.get('app') ?? ''
 recording.value = params.get('id') ?? ''
 token.value ||= bearerToken() ?? ''
 setUpRelayUrlControls(relay, element('relayPresets'))
@@ -473,7 +475,7 @@ async function open(): Promise<void> {
   let session: MoqSession | undefined
   try {
     session = await MoqSession.connect(relay.value, { token: accessToken, versions: offeredVersions() })
-    const replay = await openRecording(session, recorder.value, recording.value, { token: accessToken })
+    const replay = await openRecording(session, recorder.value, app.value, recording.value, { token: accessToken })
     const watch = await session.watchNamespaces(replay.prefix)
     const group = new PlaybackGroup({ onStateChange: requestRender })
     group.pause()

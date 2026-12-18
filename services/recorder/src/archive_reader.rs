@@ -11,7 +11,7 @@ use crate::{
     archive_chunks::{MAX_CHUNK_BYTES, digest},
     recorder::Content,
     room_recording::TRANSCRIBER_MEMBER,
-    store::RecordingStore,
+    store::{RecordingKey, RecordingStore},
 };
 
 const MAX_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
@@ -90,10 +90,14 @@ pub(crate) struct StoredEntry {
 }
 
 impl StoredRecording {
-    pub(crate) async fn open(store: &RecordingStore, id: &str, room: &str) -> Result<Self> {
+    pub(crate) async fn open(
+        store: &RecordingStore,
+        recording_key: &RecordingKey,
+        room: &str,
+    ) -> Result<Self> {
         let mut recording = Self {
             store: store.object_store(),
-            prefix: store.recording_prefix(room, id),
+            prefix: store.recording_dir(recording_key),
             room: room.to_string(),
             started_at_ms: 0,
             tracks: Vec::new(),
@@ -103,7 +107,7 @@ impl StoredRecording {
             &recording
                 .read(
                     store
-                        .recording_prefix(room, id)
+                        .recording_dir(recording_key)
                         .join("manifest.json")
                         .as_ref(),
                     MAX_MANIFEST_BYTES,
@@ -120,7 +124,7 @@ impl StoredRecording {
             .context("recording has no members")?;
         for member in members {
             let source_namespace = string(member, "namespace")?;
-            let replay_prefix = member_replay_prefix(room, id, source_namespace)?;
+            let replay_prefix = member_replay_prefix(room, recording_key.id(), source_namespace)?;
             let is_transcriber = source_namespace == format!("{room}/{TRANSCRIBER_MEMBER}");
             for (content, kind) in [
                 ("camera", Content::Camera),
