@@ -34,7 +34,8 @@
 //   + `note_served_changed` (domains/publisher.rs; `remove_publish_subscription`
 //   counts a PUBLISH subscription as served until then), and
 //   `notify_end` swallows `ConnectionLost` (version.rs);
-//   `Router::unsubscribed` calls `stop_serving`. This is draft-14, where the
+//   `Router::unsubscribed` and `Subscriber::unsubscribe` call `stop_serving`
+//   and `note_served_changed`. This is draft-14, where the
 //   messages of a request share the control stream. On draft-18 UNSUBSCRIBE
 //   resets the request's stream: a later SUBSCRIBE_OK or PUBLISH_DONE is not
 //   written, and trying to send it stops serving before the router reads the
@@ -56,9 +57,26 @@
 // replays `migration_replay` on a real session and its router, connection 0 on
 // draft-14, later ones on draft-18, and compares the state after every step.
 // Every action is replayed, but not everything the code can do within one:
-// - `routerMigrated`: nothing happens between the connect and `move_to`, while
-//   `migrate` waits for the new server's answers. `stays` is a REDIRECT, which
-//   `migrate` does not retry.
+// - `routerMigrated`: the model has no events from the new connection while
+//   `migrate` waits for its answers, nor app-answered requests or their
+//   terminal events. In the code, nothing is read from the new connection
+//   while the attempt waits for the carried writer lock; once it has the lock
+//   and starts the new connection's tasks, app-answered track requests
+//   (`SUBSCRIBE`, `PUBLISH`, `FETCH`, `TRACK_STATUS`) are forwarded to the app
+//   until the move commits. Namespace events and follow-ups are deferred until
+//   the move commits, in order, and count against the connection's unread
+//   event budget, though the migrating connection's readers bypass that budget
+//   so carried answers still arrive; more than 2 * MAX_UNREAD_EVENTS deferred
+//   events fail the attempt. Carried PUBLISH tracks are snapshotted after
+//   taking the carried writer lock and reserved before the new connection's
+//   tasks start; each reservation is released when its replay finishes
+//   (including refusal or failure), a track that ended before its replay is
+//   skipped, and one that ends while its replay is pending gets PUBLISH_DONE
+//   on the new connection with Stream Count 0. A failed or cancelled attempt
+//   closes its connection and reports each request it still holds as ended
+//   once with the terminal event of its kind (Unsubscribe, PublishDone,
+//   FetchCancel); a finished FETCH or unsubscribed PUBLISH is no longer held.
+//   `stays` is a REDIRECT, which `migrate` does not retry.
 // - `appStartsPublishDone` stops `publish_done` at its only await, the write
 //   of PUBLISH_DONE, which reaches the peer in `appFinishesPublishDone`.
 // - `graceElapsed` is the quiet period of a track without objects; the cutover

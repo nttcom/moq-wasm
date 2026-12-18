@@ -17,9 +17,16 @@ impl FetchCancelHandler {
         connection: &Connection,
         fetch_cancel: FetchCancel,
     ) -> Self {
+        Self::for_request(
+            session_context,
+            connection.logical_request_id(fetch_cancel.request_id).get(),
+        )
+    }
+
+    pub(crate) fn for_request(session_context: Arc<SessionContext>, request_id: u64) -> Self {
         Self {
             session_context,
-            request_id: connection.logical_request_id(fetch_cancel.request_id).get(),
+            request_id,
         }
     }
 

@@ -3,7 +3,7 @@ mod cross_draft_codec;
 pub(crate) mod draft14;
 pub(crate) mod draft18;
 pub(crate) mod setup_uri;
-mod track_subscriptions;
+pub(crate) mod track_subscriptions;
 mod update_answer;
 
 pub(crate) use update_answer::UpdateAnswer;
@@ -883,6 +883,20 @@ impl ControlChannel {
             }
             (Self::Draft18(_), NamespaceInterest::Namespaces | NamespaceInterest::Tracks)
             | (Self::Draft14(_), _) => vec![interest],
+        }
+    }
+
+    pub(crate) fn reserve_sent_track(&self, request: SubscriptionRequest, track: FullTrackName) {
+        match self {
+            Self::Draft14(channel) => channel.reserve_sent_track(request, track),
+            Self::Draft18(channel) => channel.reserve_sent_track(request, track),
+        }
+    }
+
+    pub(crate) fn release_sent_track(&self, request: SubscriptionRequest, track: &FullTrackName) {
+        match self {
+            Self::Draft14(channel) => channel.release_sent_track(request, track),
+            Self::Draft18(channel) => channel.release_sent_track(request, track),
         }
     }
 

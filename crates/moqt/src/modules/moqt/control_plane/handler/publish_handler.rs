@@ -14,7 +14,7 @@ use crate::{
             handler::response_guard::ResponseGuard,
         },
         domains::{
-            connection::{Connection, LogicalId},
+            connection::{Connection, LogicalId, ServedRequest},
             session_context::SessionContext,
         },
     },
@@ -120,6 +120,11 @@ impl PublishHandler {
         {
             ends.forget(self.request_id);
             return Err(error);
+        }
+        if self.session_context.follows_go_away() {
+            self.guard
+                .connection()
+                .serve(LogicalId::new(self.request_id), ServedRequest::Publish);
         }
 
         Ok(Subscription::PublisherInitiated(

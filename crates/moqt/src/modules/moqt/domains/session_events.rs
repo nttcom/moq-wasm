@@ -122,6 +122,17 @@ impl SessionEventReceiver {
         self.unread.send_modify(|unread| *unread -= 1);
         Some(event)
     }
+
+    /// Counts an event taken out of the queue as unread again while a
+    /// migration holds it back.
+    pub(crate) fn defer(&self) {
+        self.unread.send_modify(|unread| *unread += 1);
+    }
+
+    /// Counts a held-back event as read once the migration hands it on.
+    pub(crate) fn deferred_read(&self) {
+        self.unread.send_modify(|unread| *unread -= 1);
+    }
 }
 
 #[cfg(test)]

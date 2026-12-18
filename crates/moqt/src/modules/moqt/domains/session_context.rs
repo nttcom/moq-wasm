@@ -35,7 +35,7 @@ use crate::{
                 stream::{fetch_data_receiver::FetchDataReceiver, open_subgroups::OpenSubgroups},
             },
             domains::{
-                connection::{Connection, LogicalId, SinkReceiver},
+                connection::{Connection, LogicalId, ServedRequest, SinkReceiver},
                 request_failure::RequestFailure,
                 session_events::SessionEventSender,
             },
@@ -44,7 +44,7 @@ use crate::{
         },
         transport::transport_stats::TransferredBytes,
     },
-    publish::PublishOption,
+    publish::{PublishDoneCode, PublishOption},
     subscribe::SubscribeOption,
 };
 
@@ -60,7 +60,7 @@ pub(crate) struct SessionContext {
     ledgers: std::sync::Mutex<HashMap<(TrackNamespace, TrackName), Weak<ObjectLedger>>>,
     pub(crate) carried: Option<tokio::sync::RwLock<std::sync::Mutex<CarriedRequests>>>,
     published_namespaces: std::sync::Mutex<BTreeMap<LogicalId, TrackNamespace>>,
-    publish_subscriptions: std::sync::Mutex<HashMap<LogicalId, PublishSubscription>>,
+    publish_subscriptions: std::sync::Mutex<PublishSubscriptions>,
     served_changed: watch::Sender<()>,
     moves: watch::Sender<bool>,
     #[cfg(test)]
@@ -111,9 +111,35 @@ pub(crate) struct PublishSubscriptionTarget {
     pub(crate) request_id: u64,
 }
 
+#[derive(Clone)]
+pub(crate) struct PublishDoneInfo {
+    pub(crate) code: PublishDoneCode,
+    pub(crate) error_reason: String,
+}
+
+impl PublishDoneInfo {
+    pub(crate) fn track_ended() -> Self {
+        Self {
+            code: PublishDoneCode::TrackEnded,
+            error_reason: String::new(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct PublishSubscriptions {
+    active: HashMap<LogicalId, PublishSubscription>,
+    /// Publications that ended while a migration attempt was pending; its
+    /// PUBLISH replay consults this when the track is already gone.
+    ended: HashMap<LogicalId, PublishDoneInfo>,
+}
+
 struct Connections {
     current: Arc<Connection>,
     previous: Option<Arc<Connection>>,
+    /// The connection a migration attempt is preparing; `connection_of`
+    /// resolves requests received on it, outbound routing ignores it.
+    migrating: Option<Arc<Connection>>,
     retired: TransferredBytes,
 }
 
@@ -243,6 +269,7 @@ impl SessionContext {
             connections: std::sync::Mutex::new(Connections {
                 current: Arc::new(connection),
                 previous: None,
+                migrating: None,
                 retired: TransferredBytes::default(),
             }),
             event_sender,
@@ -409,28 +436,75 @@ impl SessionContext {
     }
 
     /// The live connection the request `logical_id` was first sent or
-    /// received on, with its wire id there.
+    /// received on, with its wire id there: the current or previous one, or
+    /// the connection an unfinished migration is preparing.
     pub(crate) fn connection_of(
         &self,
         logical_id: LogicalId,
     ) -> Option<(Arc<Connection>, RequestId)> {
-        self.live_connections().into_iter().find_map(|connection| {
-            let wire_id = connection.issued_request_id(logical_id)?;
-            Some((connection, wire_id))
-        })
+        let connections = lock_ignoring_poison(&self.connections);
+        std::iter::once(&connections.current)
+            .chain(connections.previous.iter())
+            .chain(connections.migrating.iter())
+            .find_map(|connection| {
+                let wire_id = connection.issued_request_id(logical_id)?;
+                Some((connection.clone(), wire_id))
+            })
     }
 
-    fn publish_subscriptions(
-        &self,
-    ) -> std::sync::MutexGuard<'_, HashMap<LogicalId, PublishSubscription>> {
+    /// Makes `connection` the target of requests received while a migration
+    /// attempt prepares it.
+    pub(crate) fn set_migrating(&self, connection: Arc<Connection>) {
+        lock_ignoring_poison(&self.connections).migrating = Some(connection);
+    }
+
+    /// Clears the migrating slot when `connection` is still in it.
+    pub(crate) fn clear_migrating(&self, connection: &Connection) {
+        let cleared = {
+            let mut connections = lock_ignoring_poison(&self.connections);
+            if connections
+                .migrating
+                .as_ref()
+                .is_some_and(|migrating| std::ptr::eq(&**migrating, connection))
+            {
+                connections.migrating = None;
+                true
+            } else {
+                false
+            }
+        };
+        if cleared {
+            self.publish_subscriptions().ended.clear();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn migrating_connection(&self) -> Option<Arc<Connection>> {
+        lock_ignoring_poison(&self.connections).migrating.clone()
+    }
+
+    fn publish_subscriptions(&self) -> std::sync::MutexGuard<'_, PublishSubscriptions> {
         self.publish_subscriptions
             .lock()
             .expect("publish_subscriptions poisoned")
     }
 
+    fn is_migrating(&self, connection: &Connection) -> bool {
+        let connections = lock_ignoring_poison(&self.connections);
+        connections
+            .migrating
+            .as_ref()
+            .is_some_and(|migrating| std::ptr::eq(&**migrating, connection))
+    }
+
+    fn has_migrating_connection(&self) -> bool {
+        lock_ignoring_poison(&self.connections).migrating.is_some()
+    }
+
     pub(crate) fn forget_connection(&self, connection: &Connection) -> Vec<LogicalId> {
         let mut ended = Vec::new();
         self.publish_subscriptions()
+            .active
             .retain(|request_id, publish_subscription| {
                 let still_published = publish_subscription.leave(connection);
                 if !still_published {
@@ -448,21 +522,30 @@ impl SessionContext {
         publish_subscription: PublishSubscription,
     ) {
         self.publish_subscriptions()
+            .active
             .insert(request_id, publish_subscription);
     }
 
     pub(crate) fn remove_publish_subscription(
         &self,
         request_id: LogicalId,
+        done: PublishDoneInfo,
     ) -> Option<PublishSubscription> {
         let mut publish_subscriptions = self.publish_subscriptions();
-        let publish_subscription = publish_subscriptions.remove(&request_id)?;
+        let publish_subscription = publish_subscriptions.active.remove(&request_id)?;
+        if self.has_migrating_connection() {
+            publish_subscriptions.ended.insert(request_id, done);
+        }
         for target in &publish_subscription.targets {
             if let Some(connection) = target.connection.upgrade() {
-                connection.serve(request_id);
+                connection.serve(request_id, ServedRequest::OutgoingPublish);
             }
         }
         Some(publish_subscription)
+    }
+
+    pub(crate) fn take_ended_publish(&self, request_id: LogicalId) -> Option<PublishDoneInfo> {
+        self.publish_subscriptions().ended.remove(&request_id)
     }
 
     pub(crate) fn publish_subscription_targets(
@@ -470,6 +553,7 @@ impl SessionContext {
         request_id: LogicalId,
     ) -> Vec<(Arc<Connection>, u64)> {
         self.publish_subscriptions()
+            .active
             .get(&request_id)
             .map(|publish_subscription| {
                 publish_subscription
@@ -482,13 +566,16 @@ impl SessionContext {
     }
 
     pub(crate) fn has_publish_subscription(&self, request_id: LogicalId) -> bool {
-        self.publish_subscriptions().contains_key(&request_id)
+        self.publish_subscriptions()
+            .active
+            .contains_key(&request_id)
     }
 
     pub(crate) fn publish_subscription_requests(
         &self,
     ) -> Vec<(LogicalId, TrackNamespace, TrackName, PublishOption)> {
         self.publish_subscriptions()
+            .active
             .iter()
             .map(|(request_id, publish_subscription)| {
                 (
@@ -501,14 +588,19 @@ impl SessionContext {
             .collect()
     }
 
+    /// Returns whether the publication is still active and took the target;
+    /// `false` when it ended while its replay was outstanding.
     pub(crate) fn add_publish_subscription_target(
         &self,
         request_id: LogicalId,
         target: PublishSubscriptionTarget,
-    ) {
-        if let Some(publish_subscription) = self.publish_subscriptions().get_mut(&request_id) {
-            publish_subscription.targets.push(target);
-        }
+    ) -> bool {
+        let mut publish_subscriptions = self.publish_subscriptions();
+        let Some(publish_subscription) = publish_subscriptions.active.get_mut(&request_id) else {
+            return false;
+        };
+        publish_subscription.targets.push(target);
+        true
     }
 
     pub(crate) fn leave_publish_subscription(
@@ -518,10 +610,16 @@ impl SessionContext {
     ) -> bool {
         let mut publish_subscriptions = self.publish_subscriptions();
         let still_published = publish_subscriptions
+            .active
             .get_mut(&request_id)
             .is_some_and(|publish_subscription| publish_subscription.leave(connection));
-        if !still_published {
-            publish_subscriptions.remove(&request_id);
+        if !still_published
+            && publish_subscriptions.active.remove(&request_id).is_some()
+            && self.has_migrating_connection()
+        {
+            publish_subscriptions
+                .ended
+                .insert(request_id, PublishDoneInfo::track_ended());
         }
         drop(publish_subscriptions);
         self.served_changed.send_replace(());
@@ -530,15 +628,18 @@ impl SessionContext {
 
     pub(crate) fn serves_on(&self, connection: &Arc<Connection>) -> bool {
         let publish_subscriptions = self.publish_subscriptions();
-        connection.serves_subscriptions()
-            || publish_subscriptions.values().any(|publish_subscription| {
-                publish_subscription.targets.iter().any(|target| {
-                    target
-                        .connection
-                        .upgrade()
-                        .is_some_and(|target| Arc::ptr_eq(&target, connection))
+        connection.serves_requests()
+            || publish_subscriptions
+                .active
+                .values()
+                .any(|publish_subscription| {
+                    publish_subscription.targets.iter().any(|target| {
+                        target
+                            .connection
+                            .upgrade()
+                            .is_some_and(|target| Arc::ptr_eq(&target, connection))
+                    })
                 })
-            })
     }
 
     pub(crate) async fn unserved(&self, connection: &Arc<Connection>) {
@@ -554,6 +655,18 @@ impl SessionContext {
         self.served_changed.send_replace(());
     }
 
+    /// Stops treating `request_id` as served on every connection that knows
+    /// it, including one a migration attempt is preparing.
+    pub(crate) fn stop_serving(&self, request_id: LogicalId) {
+        let connections = lock_ignoring_poison(&self.connections);
+        for connection in std::iter::once(&connections.current)
+            .chain(connections.previous.iter())
+            .chain(connections.migrating.iter())
+        {
+            connection.stop_serving(request_id);
+        }
+    }
+
     pub(crate) fn connection(&self) -> Arc<Connection> {
         lock_ignoring_poison(&self.connections).current.clone()
     }
@@ -566,12 +679,18 @@ impl SessionContext {
     }
 
     pub(crate) fn move_to(&self, next: Arc<Connection>) -> Arc<Connection> {
-        let mut connections = lock_ignoring_poison(&self.connections);
-        let moved_from = std::mem::replace(&mut connections.current, next);
-        if let Some(older) = connections.previous.replace(moved_from.clone()) {
-            connections.retire(&older);
+        let (moved_from, cleared) = {
+            let mut connections = lock_ignoring_poison(&self.connections);
+            let cleared = connections.migrating.take().is_some();
+            let moved_from = std::mem::replace(&mut connections.current, next);
+            if let Some(older) = connections.previous.replace(moved_from.clone()) {
+                connections.retire(&older);
+            }
+            (moved_from, cleared)
+        };
+        if cleared {
+            self.publish_subscriptions().ended.clear();
         }
-        drop(connections);
         self.moves.send_modify(|_| {});
         moved_from
     }
@@ -799,7 +918,12 @@ impl SessionContext {
     }
 
     pub(crate) async fn room_for_event(&self, connection: &Connection) {
-        connection.event_sender.has_room().await;
+        // The migration drains this connection's events into its deferred
+        // queue, which re-counts them as unread; waiting for room there would
+        // block the carried answers the migration waits for.
+        if !self.is_migrating(connection) {
+            connection.event_sender.has_room().await;
+        }
         self.event_sender.has_room().await;
     }
 }

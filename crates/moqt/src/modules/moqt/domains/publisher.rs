@@ -31,8 +31,8 @@ use crate::{
             request_failure::record_outcome,
             send_targets::SendTargets,
             session_context::{
-                PublishSubscription, PublishSubscriptionTarget, PublishedNamespaceRecord,
-                SessionContext,
+                PublishDoneInfo, PublishSubscription, PublishSubscriptionTarget,
+                PublishedNamespaceRecord, SessionContext,
             },
             subscription::{PublisherInitiatedSubscription, Subscription},
         },
@@ -197,8 +197,12 @@ impl Publisher {
         error_reason: String,
     ) -> anyhow::Result<()> {
         let request_id = LogicalId::new(subscription.request_id());
+        let done = PublishDoneInfo {
+            code: status_code,
+            error_reason: error_reason.clone(),
+        };
         let targets: Vec<(Arc<Connection>, u64)> =
-            match self.session.remove_publish_subscription(request_id) {
+            match self.session.remove_publish_subscription(request_id, done) {
                 Some(publish_subscription) => publish_subscription
                     .targets
                     .into_iter()
@@ -329,7 +333,13 @@ impl Publisher {
             .connection_of(LogicalId::new(request_id))
             .ok_or_else(|| anyhow::anyhow!("the connection of FETCH {request_id} is gone"))?;
         let send_stream = connection.open_uni(FETCH_TRANSPORT_PRIORITY).await?;
-        FetchDataSender::new(&connection, send_stream, wire_request_id).await
+        FetchDataSender::new(
+            self.session.clone(),
+            &connection,
+            send_stream,
+            wire_request_id,
+        )
+        .await
     }
 
     fn send_targets(&self, subscription: &Subscription) -> SendTargets {

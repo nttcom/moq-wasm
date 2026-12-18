@@ -192,6 +192,22 @@ impl ControlChannel {
             .expect("track subscriptions poisoned")
     }
 
+    pub(super) fn reserve_sent_track(
+        &self,
+        request: track_subscriptions::SubscriptionRequest,
+        track: FullTrackName,
+    ) {
+        self.subscriptions().reserve(request, track);
+    }
+
+    pub(super) fn release_sent_track(
+        &self,
+        request: track_subscriptions::SubscriptionRequest,
+        track: &FullTrackName,
+    ) {
+        self.subscriptions().release(request, track);
+    }
+
     pub(super) async fn reserve_request_id(
         &self,
     ) -> Result<RequestIdReservation<'_>, RequestFailure> {

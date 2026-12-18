@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::Arc,
 };
 
@@ -21,6 +21,15 @@ pub(crate) enum SubscriptionRequest {
 enum Role {
     Publisher,
     Subscriber,
+}
+
+impl Role {
+    fn of(request: SubscriptionRequest) -> Self {
+        match request {
+            SubscriptionRequest::Subscribe => Role::Subscriber,
+            SubscriptionRequest::Publish => Role::Publisher,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,10 +62,23 @@ pub(crate) enum Admission {
 pub(crate) struct TrackSubscriptions {
     holders: HashMap<(Role, FullTrackName), Holders>,
     tracks: HashMap<RequestId, (Role, FullTrackName)>,
+    /// Tracks this side is about to send a request for on a migrating
+    /// connection; an incoming request of the same role is refused meanwhile.
+    reserved: HashSet<(Role, FullTrackName)>,
     released: Arc<Notify>,
 }
 
 impl TrackSubscriptions {
+    /// Reserves `track` for the request `request` that a migration will send.
+    pub(crate) fn reserve(&mut self, request: SubscriptionRequest, track: FullTrackName) {
+        self.reserved.insert((Role::of(request), track));
+    }
+
+    /// Releases the reservation made by `reserve`.
+    pub(crate) fn release(&mut self, request: SubscriptionRequest, track: &FullTrackName) {
+        self.reserved.remove(&(Role::of(request), track.clone()));
+    }
+
     pub(crate) fn sent(
         &mut self,
         request: SubscriptionRequest,
@@ -90,6 +112,9 @@ impl TrackSubscriptions {
             SubscriptionRequest::Subscribe => Role::Publisher,
             SubscriptionRequest::Publish => Role::Subscriber,
         };
+        if self.reserved.contains(&(role, track.clone())) {
+            return Admission::Duplicate;
+        }
         let key = (role, track);
         let admission = match self.holders.get(&key) {
             Some(holders) if holders.request != request => {

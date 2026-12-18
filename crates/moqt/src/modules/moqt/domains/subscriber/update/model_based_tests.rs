@@ -15,7 +15,7 @@ use crate::{
         moqt::{
             control_plane::options::SubscribeUpdateOption,
             domains::{
-                connection::{Lineage, LogicalId},
+                connection::{Lineage, LogicalId, ServedRequest},
                 session::Follow,
                 session_context::SessionContext,
                 session_events,
@@ -295,7 +295,7 @@ impl Driver {
         ));
         session.context().update_steps.hold_all();
         let first_connection = session.context().connection();
-        first_connection.serve(HOLD);
+        first_connection.serve(HOLD, ServedRequest::Subscribe);
         let option = SubscribeOption {
             subscriber_priority: 0,
             forward: true,

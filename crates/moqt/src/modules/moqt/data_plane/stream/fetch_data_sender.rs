@@ -8,7 +8,7 @@ use crate::modules::moqt::control_plane::error_codes::DataStreamResetCode;
 use crate::modules::moqt::{
     control_plane::control_messages::messages::parameters::location::Location,
     data_plane::{object::canonical_object::Object, stream::stream_sender::StreamSender},
-    domains::connection::Connection,
+    domains::{connection::Connection, session_context::SessionContext},
     version::{FetchEncoder, Version},
 };
 use crate::modules::transport::{
@@ -31,6 +31,7 @@ pub struct FetchDataSender {
     version: Version,
     stream_sender: Arc<StreamSender>,
     encoder: tokio::sync::Mutex<FetchEncoder>,
+    session: Weak<SessionContext>,
     connection: Weak<Connection>,
     request_id: u64,
     ended: AtomicBool,
@@ -41,6 +42,7 @@ impl FetchDataSender {
     // the native build, where the tasks run on a multi-threaded executor.
     #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
     pub(crate) async fn new(
+        session: Arc<SessionContext>,
         connection: &Arc<Connection>,
         send_stream: BoxedSendStream,
         request_id: u64,
@@ -54,6 +56,8 @@ impl FetchDataSender {
             .control
             .attach_fetch_response(request_id, &stream_sender)
         {
+            connection.stop_serving(connection.logical_request_id(request_id));
+            session.note_served_changed();
             stream_sender
                 .reset(version.data_stream_reset_code(DataStreamResetCode::Cancelled))
                 .await?;
@@ -66,6 +70,7 @@ impl FetchDataSender {
             version,
             stream_sender,
             encoder: tokio::sync::Mutex::new(FetchEncoder::new(version)),
+            session: Arc::downgrade(&session),
             connection: Arc::downgrade(connection),
             request_id,
             ended: AtomicBool::new(false),
@@ -119,15 +124,23 @@ impl FetchDataSender {
         self.ended.store(true, Ordering::Relaxed);
         if let Some(Some(code)) = self.stream_sender.stopped().now_or_never() {
             self.stopped_by_peer().await;
+            self.stop_serving();
             return Err(TransportSendError::Stopped { code: Some(code) }.into());
         }
-        self.stream_sender.close().await?;
-        response_ended(&self.connection, self.request_id).await
+        if let Err(error) = self.stream_sender.close().await {
+            self.stop_serving();
+            return Err(error.into());
+        }
+        response_ended(&self.connection, &self.session, self.request_id).await
     }
 
     #[cfg(test)]
     pub(crate) fn has_ended(&self) -> bool {
         self.ended.load(Ordering::Relaxed)
+    }
+
+    fn stop_serving(&self) {
+        stop_serving(&self.connection, &self.session, self.request_id);
     }
 
     async fn stopped_by_peer(&self) {
@@ -141,10 +154,15 @@ impl FetchDataSender {
 
     pub async fn reset(&self, code: DataStreamResetCode) -> anyhow::Result<()> {
         self.ended.store(true, Ordering::Relaxed);
-        self.stream_sender
+        if let Err(error) = self
+            .stream_sender
             .reset(self.version.data_stream_reset_code(code))
-            .await?;
-        response_ended(&self.connection, self.request_id).await
+            .await
+        {
+            self.stop_serving();
+            return Err(error.into());
+        }
+        response_ended(&self.connection, &self.session, self.request_id).await
     }
 }
 
@@ -158,22 +176,48 @@ impl Drop for FetchDataSender {
             .version
             .data_stream_reset_code(DataStreamResetCode::InternalError);
         let connection = self.connection.clone();
+        let session = self.session.clone();
         let request_id = self.request_id;
-        executor::try_spawn("reset an unfinished FETCH response", async move {
+        let spawned = executor::try_spawn("reset an unfinished FETCH response", async move {
             if let Err(error) = stream_sender.reset(code).await {
                 tracing::debug!(%error, "could not reset an unfinished FETCH response");
             }
-            if let Err(error) = response_ended(&connection, request_id).await {
+            if let Err(error) = response_ended(&connection, &session, request_id).await {
                 tracing::debug!(%error, "could not end the request of a FETCH response");
             }
         });
+        if spawned.is_none() {
+            self.stop_serving();
+        }
     }
 }
 
-async fn response_ended(connection: &Weak<Connection>, request_id: u64) -> anyhow::Result<()> {
+fn stop_serving(connection: &Weak<Connection>, session: &Weak<SessionContext>, request_id: u64) {
     if let Some(connection) = connection.upgrade() {
-        connection.control.fetch_response_ended(request_id).await?;
+        connection.stop_serving(connection.logical_request_id(request_id));
     }
+    if let Some(session) = session.upgrade() {
+        session.note_served_changed();
+    }
+}
+
+async fn response_ended(
+    connection: &Weak<Connection>,
+    session: &Weak<SessionContext>,
+    request_id: u64,
+) -> anyhow::Result<()> {
+    let result = match connection.upgrade() {
+        Some(connection) => {
+            let result = connection.control.fetch_response_ended(request_id).await;
+            connection.stop_serving(connection.logical_request_id(request_id));
+            result
+        }
+        None => Ok(()),
+    };
+    if let Some(session) = session.upgrade() {
+        session.note_served_changed();
+    }
+    result?;
     Ok(())
 }
 
@@ -250,9 +294,14 @@ mod tests {
             .session
             .connection_of(LogicalId::new(handler.request_id))
             .unwrap();
-        let sender = FetchDataSender::new(&connection, Box::new(stream), wire_request_id)
-            .await
-            .unwrap();
+        let sender = FetchDataSender::new(
+            server.publisher().session.clone(),
+            &connection,
+            Box::new(stream),
+            wire_request_id,
+        )
+        .await
+        .unwrap();
         (handler, sender)
     }
 

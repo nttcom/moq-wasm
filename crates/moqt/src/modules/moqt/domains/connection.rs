@@ -63,10 +63,13 @@ pub(crate) struct Connection {
     closed_locally: AtomicBool,
     /// Its wire request ids and track aliases as the session's logical ids.
     ids: std::sync::Mutex<ConnectionIds>,
-    /// The logical ids of the SUBSCRIBEs the peer sent here that this side
-    /// accepted and neither side has ended. A session that follows GOAWAY
-    /// closes a previous connection only once this set is empty.
-    served: std::sync::Mutex<HashSet<LogicalId>>,
+    /// The requests the peer sent here that this side is serving, by logical
+    /// id and kind. A session that follows GOAWAY keeps a previous connection
+    /// open while it serves a SUBSCRIBE or FETCH or writes an outgoing
+    /// PUBLISH_DONE; an accepted incoming PUBLISH is kept only to report it
+    /// when the connection ends. A failed attempt or retired connection
+    /// reports the remaining ones as ended.
+    served: std::sync::Mutex<HashMap<LogicalId, ServedRequest>>,
     /// The wire ids of this side's subscriptions here that ended: the peer
     /// sent PUBLISH_DONE or this side sent UNSUBSCRIBE. Kept for the
     /// connection's lifetime.
@@ -93,6 +96,18 @@ enum ObjectSink {
     Cancelled {
         created_at: Duration,
     },
+}
+
+/// A request the peer sent here that this side is serving or accepted; its
+/// kind selects the terminal event a failed attempt or retired connection
+/// reports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ServedRequest {
+    Subscribe,
+    Publish,
+    Fetch,
+    /// This side's own PUBLISH whose PUBLISH_DONE is being written.
+    OutgoingPublish,
 }
 
 pub(crate) struct SinkReceiver {
@@ -487,25 +502,30 @@ impl Connection {
         lock_ignoring_poison(&self.ended_subscriptions).contains(&wire_id)
     }
 
-    pub(crate) fn serve(&self, request_id: LogicalId) {
-        lock_ignoring_poison(&self.served).insert(request_id);
+    pub(crate) fn serve(&self, request_id: LogicalId, request: ServedRequest) {
+        lock_ignoring_poison(&self.served).insert(request_id, request);
     }
 
     pub(crate) fn stop_serving(&self, request_id: LogicalId) {
         lock_ignoring_poison(&self.served).remove(&request_id);
     }
 
-    pub(crate) fn take_served(&self) -> Vec<LogicalId> {
+    pub(crate) fn take_served(&self) -> Vec<(LogicalId, ServedRequest)> {
         lock_ignoring_poison(&self.served).drain().collect()
     }
 
-    pub(crate) fn serves_subscriptions(&self) -> bool {
-        !lock_ignoring_poison(&self.served).is_empty()
+    /// Whether this connection has a request that a session following GOAWAY
+    /// keeps it open for. An accepted peer PUBLISH is reported when the
+    /// connection ends but does not keep it open.
+    pub(crate) fn serves_requests(&self) -> bool {
+        lock_ignoring_poison(&self.served)
+            .values()
+            .any(|request| !matches!(request, ServedRequest::Publish))
     }
 
     #[cfg(test)]
     pub(crate) fn serves(&self, request_id: LogicalId) -> bool {
-        lock_ignoring_poison(&self.served).contains(&request_id)
+        lock_ignoring_poison(&self.served).contains_key(&request_id)
     }
 
     pub(crate) fn note_namespace_event(&self, event: &SessionEvent) {

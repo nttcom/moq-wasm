@@ -19,7 +19,9 @@ use crate::{
                 handler::response_guard::ResponseGuard,
             },
             domains::{
-                connection::Connection, fetch_range::JoiningStart, session_context::SessionContext,
+                connection::{Connection, LogicalId, ServedRequest},
+                fetch_range::JoiningStart,
+                session_context::SessionContext,
             },
             version::Version,
         },
@@ -143,6 +145,11 @@ impl FetchHandler {
         self.guard
             .accept(OutgoingResponse::FetchOk(fetch_ok))
             .await?;
+        if self.session_context.follows_go_away() {
+            self.guard
+                .connection()
+                .serve(LogicalId::new(self.request_id), ServedRequest::Fetch);
+        }
         Ok(())
     }
 
