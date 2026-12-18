@@ -131,6 +131,9 @@ impl StreamDataReceiver {
         })
     }
 
+    /// Must be called only when no `receive` was cancelled mid-object: the
+    /// pending object would be dropped and the parts receiver would return
+    /// `Payload` parts without a preceding `ObjectStart`.
     pub fn into_parts(self) -> SubgroupPartReceiver {
         SubgroupPartReceiver { receiver: self }
     }
