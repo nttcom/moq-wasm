@@ -3,7 +3,9 @@ mod keyframe_request_task;
 
 use std::sync::Arc;
 
-use broadcast::{Broadcast, MediaRendition, MediaSourceConfig, MediaSourceError, TrackKind};
+use broadcast::{
+    AudioDelivery, Broadcast, MediaRendition, MediaSourceConfig, MediaSourceError, TrackKind,
+};
 use bytes::Bytes;
 use js_sys::{Function, Promise};
 use mediapack::AudioLevel;
@@ -156,6 +158,7 @@ impl MediaBroadcast {
             video_still_frame_repeat: video_still_frame_repeat.map(|repeat| repeat as u64),
             cmaf,
             on_demand: true,
+            audio_delivery: AudioDelivery::Subgroup,
         };
         self.scope.in_scope(|| {
             let source = broadcast::MediaSource::new(self.broadcast.clone(), config);

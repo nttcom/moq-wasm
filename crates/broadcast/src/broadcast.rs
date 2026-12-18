@@ -408,6 +408,26 @@ pub struct SourceTracks {
     /// its renditions, the audio and their CMAF siblings are published on
     /// demand (`Broadcast::publish_on_demand`) and report their demand here.
     pub demand_sender: Option<mpsc::UnboundedSender<TrackDemand>>,
+    pub audio_delivery: AudioDelivery,
+}
+
+/// How the audio track of a source carries its objects (draft-14 §10). The
+/// catalog lists a datagram track with `io.skyway.research.moqt.datagram`,
+/// so a player reads it object by object; its CMAF sibling stays on subgroup
+/// streams.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AudioDelivery {
+    /// On subgroup streams, which resend what the network lost, so a lost
+    /// packet holds up the audio behind it.
+    #[default]
+    Subgroup,
+    /// Each object in a datagram of its own (§10.3): a lost one stays lost
+    /// and holds up nothing. The objects carry the same groups and LOC
+    /// properties. A session that cannot send datagrams, such as a browser
+    /// without a WebTransport datagram writer, stops the source at the first
+    /// audio object a subscriber takes.
+    Datagram,
 }
 
 impl Default for SourceTracks {
@@ -424,6 +444,7 @@ impl Default for SourceTracks {
             video_still_frame_repeat: None,
             keyframe_requests: None,
             demand_sender: None,
+            audio_delivery: AudioDelivery::default(),
         }
     }
 }
@@ -435,6 +456,7 @@ pub(crate) struct AudioTrackInfo {
     pub(crate) cmaf: bool,
     pub(crate) switching_set: String,
     pub(crate) source: String,
+    pub(crate) delivery: AudioDelivery,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -459,6 +481,8 @@ pub struct VideoTrackInfo {
     pub source: String,
     /// `SourceTracks::audio` of the track's source.
     pub source_audio: Option<String>,
+    /// `SourceTracks::audio_delivery` of the track's source.
+    pub source_audio_delivery: AudioDelivery,
 }
 
 impl VideoTrackInfo {
@@ -489,6 +513,7 @@ impl VideoTrackInfo {
             switching_set: VIDEO_TRACK_NAME.to_string(),
             source: VIDEO_TRACK_NAME.to_string(),
             source_audio: Some(AUDIO_TRACK_NAME.to_string()),
+            source_audio_delivery: AudioDelivery::default(),
         })
     }
 }
@@ -590,6 +615,7 @@ pub(crate) fn build_catalog(namespace_path: &str, metadata: &CatalogMetadata) ->
         audio.sample_rate = Some(info.config.sample_rate());
         audio.channel_config = Some(msf::channel_config(info.config.channels()));
         audio.bitrate = Some(audio_bitrate(&info.config));
+        audio.datagram = info.delivery == AudioDelivery::Datagram;
         let mut audio_cmaf = None;
         if let AudioConfig::Aac(config) = &info.config {
             let audio_specific_config = general_purpose::STANDARD.encode(config.to_bytes());
@@ -641,17 +667,17 @@ fn audio_placeholder(
     metadata: &CatalogMetadata,
     render_group: Option<u64>,
 ) -> Option<Track> {
-    let video_audio = metadata
-        .video_tracks
-        .get(VIDEO_TRACK_NAME)
-        .and_then(|video| video.source_audio.as_deref());
-    if video_audio != Some(AUDIO_TRACK_NAME)
+    let video = metadata.video_tracks.get(VIDEO_TRACK_NAME)?;
+    if video.source_audio.as_deref() != Some(AUDIO_TRACK_NAME)
         || metadata.audio_tracks.contains_key(AUDIO_TRACK_NAME)
         || metadata.default_audio_removed
     {
         return None;
     }
     let mut audio = audio_track(namespace, AUDIO_TRACK_NAME, "Audio");
+    // A player that subscribes to the placeholder keeps its reader once the
+    // audio arrives.
+    audio.datagram = video.source_audio_delivery == AudioDelivery::Datagram;
     audio.render_group = render_group;
     audio.codec = Some("mp4a.40.2".to_string());
     audio.mime_type = Some("audio/aac".to_string());
@@ -852,6 +878,7 @@ mod tests {
                     cmaf: true,
                     switching_set: VIDEO_TRACK_NAME.to_string(),
                     source: VIDEO_TRACK_NAME.to_string(),
+                    delivery: AudioDelivery::Subgroup,
                 },
             )]),
             ..CatalogMetadata::default()
@@ -902,6 +929,7 @@ mod tests {
             switching_set: switching_set.to_string(),
             source: switching_set.to_string(),
             source_audio: Some(AUDIO_TRACK_NAME.to_string()),
+            source_audio_delivery: AudioDelivery::Subgroup,
         }
     }
 
@@ -912,6 +940,7 @@ mod tests {
             cmaf: true,
             switching_set: switching_set.to_string(),
             source: switching_set.to_string(),
+            delivery: AudioDelivery::Subgroup,
         }
     }
 
@@ -1185,6 +1214,46 @@ mod tests {
     }
 
     #[test]
+    fn the_audio_placeholder_of_a_datagram_source_is_marked_as_datagrams() {
+        // Arrange
+        let metadata = CatalogMetadata {
+            video_tracks: BTreeMap::from([(
+                "video".to_string(),
+                VideoTrackInfo {
+                    source_audio_delivery: AudioDelivery::Datagram,
+                    ..video("video")
+                },
+            )]),
+            ..CatalogMetadata::default()
+        };
+
+        // Act
+        let catalog = build_catalog("live/test", &metadata).unwrap();
+
+        // Assert
+        assert!(track_named(&catalog, "audio").datagram);
+    }
+
+    #[test]
+    fn a_datagram_audio_is_marked_as_datagrams_and_its_cmaf_sibling_is_not() {
+        // Arrange
+        let mut metadata = metadata_with_video_and_audio();
+        metadata
+            .audio_tracks
+            .get_mut(AUDIO_TRACK_NAME)
+            .unwrap()
+            .delivery = AudioDelivery::Datagram;
+
+        // Act
+        let catalog = build_catalog("live/test", &metadata).unwrap();
+
+        // Assert
+        assert!(track_named(&catalog, "audio").datagram);
+        assert!(!track_named(&catalog, "audio_cmaf").datagram);
+        assert!(!track_named(&catalog, "video").datagram);
+    }
+
+    #[test]
     fn a_vp9_video_is_listed_with_its_codec_and_a_vp09_cmaf_sibling() {
         // Arrange
         let config = VideoConfig::Vp9(Vp9Config {
@@ -1403,6 +1472,7 @@ mod tests {
                 cmaf: false,
                 switching_set: "screen".to_string(),
                 source: "screen".to_string(),
+                delivery: AudioDelivery::Subgroup,
             },
         );
 
@@ -1472,6 +1542,7 @@ mod tests {
                 cmaf: true,
                 switching_set: VIDEO_TRACK_NAME.to_string(),
                 source: VIDEO_TRACK_NAME.to_string(),
+                delivery: AudioDelivery::Subgroup,
             },
         );
 
@@ -1701,6 +1772,7 @@ mod tests {
                 video_still_frame_repeat: None,
                 cmaf: false,
                 on_demand: false,
+                audio_delivery: AudioDelivery::Subgroup,
             },
         )
     }

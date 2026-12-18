@@ -1,8 +1,8 @@
 use std::sync::{Arc, Mutex};
 
 use broadcast::{
-    Broadcast, DemandChanges, MediaRendition, MediaSourceConfig, MediaSourceError, PushOutcome,
-    TrackKind,
+    AudioDelivery, Broadcast, DemandChanges, MediaRendition, MediaSourceConfig, MediaSourceError,
+    PushOutcome, TrackKind,
 };
 use bytes::Bytes;
 use mediapack::{AudioLevel, aac::AudioSpecificConfig};
@@ -82,6 +82,7 @@ impl MediaBroadcast {
             video_still_frame_repeat: None,
             cmaf,
             on_demand,
+            audio_delivery: AudioDelivery::Subgroup,
         };
         let source = self
             .scope

@@ -21,7 +21,7 @@ use msf::{CATALOG_TRACK_NAME, Track};
 use tokio::sync::{Mutex, Notify, mpsc, watch};
 
 use crate::{
-    broadcast::{AnnounceError, CatalogMetadata, build_catalog},
+    broadcast::{AnnounceError, AudioDelivery, CatalogMetadata, build_catalog},
     namespace_path::join_namespace,
     stream_ledger::{StreamLedger, StreamRecord},
 };
@@ -39,7 +39,7 @@ struct NamespaceState {
     published_tracks: HashSet<String>,
     subscribed: Option<watch::Sender<bool>>,
     offered_retentions: HashMap<String, Retention>,
-    subgroup_tracks: HashSet<String>,
+    delivery_stated: HashSet<String>,
     disconnected: bool,
     closed: bool,
 }
@@ -107,6 +107,15 @@ impl NamespaceState {
             .get(track_name)
             .copied()
             .unwrap_or(Retention::For(FETCH_CACHE_RETENTION))
+    }
+
+    /// The catalog's audio entry names how the track travels, so the track
+    /// sends datagrams exactly when the catalog says it does.
+    fn sends_datagrams(&self, track_name: &str) -> bool {
+        self.catalog
+            .as_ref()
+            .and_then(|metadata| metadata.audio_tracks.get(track_name))
+            .is_some_and(|info| info.delivery == AudioDelivery::Datagram)
     }
 
     fn remove_track(&mut self, track_name: &str) -> Result<Option<Vec<String>>> {
@@ -339,29 +348,30 @@ impl ConnectedRelay {
     }
 
     async fn origin_track(&self, track_name: &str) -> Result<()> {
-        let (retention, on_subgroups) = {
+        let (retention, unstated_delivery) = {
             let state = self.context.state.lock().await;
             state.ensure_open()?;
             (
                 state.retention(track_name),
-                state.subgroup_tracks.contains(track_name),
+                (!state.delivery_stated.contains(track_name))
+                    .then(|| state.sends_datagrams(track_name)),
             )
         };
         self.context.ensure_track(track_name, retention).await?;
-        if !on_subgroups {
+        if let Some(datagrams) = unstated_delivery {
             self.context
                 .origin
                 .set_delivery(
                     &self.context.track_namespace,
                     &TrackName::from(track_name),
-                    false,
+                    datagrams,
                 )
                 .await?;
             self.context
                 .state
                 .lock()
                 .await
-                .subgroup_tracks
+                .delivery_stated
                 .insert(track_name.to_string());
         }
         Ok(())
@@ -660,6 +670,7 @@ mod tests {
             switching_set: VIDEO_TRACK_NAME.to_string(),
             source: VIDEO_TRACK_NAME.to_string(),
             source_audio: Some("audio".to_string()),
+            source_audio_delivery: AudioDelivery::Subgroup,
         }
     }
 
@@ -1785,6 +1796,7 @@ mod tests {
                     cmaf: false,
                     switching_set: VIDEO_TRACK_NAME.to_string(),
                     source: VIDEO_TRACK_NAME.to_string(),
+                    delivery: AudioDelivery::Subgroup,
                 },
             )
             .await
