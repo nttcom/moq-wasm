@@ -1,4 +1,5 @@
 pub(crate) mod announcement;
+pub(crate) mod connect_error;
 pub(crate) mod event_handler;
 mod event_loop_task;
 pub(crate) mod fetch;
