@@ -20,6 +20,7 @@ pub struct Placement {
 pub(super) struct ObjectNumbering {
     first_group_id: u64,
     largest: Option<Location>,
+    closed: bool,
 }
 
 impl ObjectNumbering {
@@ -27,11 +28,26 @@ impl ObjectNumbering {
         Self {
             first_group_id,
             largest: None,
+            closed: false,
         }
     }
 
     pub(super) fn largest(&self) -> Option<Location> {
         self.largest
+    }
+
+    /// Closes the group of `largest`, if any: the next object must start a
+    /// new group. Objects `Within` the closed group are dropped, and a later
+    /// `At` of it is refused like any other group id not past `largest`.
+    pub(super) fn end_group(&mut self) {
+        if self.largest.is_some() {
+            self.closed = true;
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_closed(&self) -> bool {
+        self.closed
     }
 
     pub(super) fn place(&mut self, boundary: GroupBoundary) -> Result<Option<Placement>> {
@@ -65,6 +81,9 @@ impl ObjectNumbering {
     }
 
     fn next_in_open_group(&mut self) -> Result<Option<Placement>> {
+        if self.closed {
+            return Ok(None);
+        }
         let Some(largest) = &mut self.largest else {
             return Ok(None);
         };
@@ -85,6 +104,7 @@ impl ObjectNumbering {
             object_id: 0,
         };
         self.largest = Some(location);
+        self.closed = false;
         Placement {
             location,
             starts_group: true,
@@ -186,6 +206,39 @@ mod tests {
         );
     }
 
+    #[test]
+    fn an_ended_group_takes_no_more_objects_and_the_next_group_starts_after_it() {
+        // Arrange: ending without a group is a no-op
+        let mut numbering = ObjectNumbering::new(10);
+        numbering.end_group();
+        assert!(!numbering.is_closed());
+
+        // Act: close a group once, then again
+        numbering.place(GroupBoundary::Next).unwrap();
+        numbering.place(GroupBoundary::Within).unwrap();
+        numbering.end_group();
+        let after = numbering.largest();
+        numbering.end_group();
+
+        // Assert: `Within` is dropped, `At` of the ended group fails, and `Next` opens the next group
+        assert!(numbering.is_closed());
+        assert_eq!(
+            after,
+            Some(Location {
+                group_id: 10,
+                object_id: 1,
+            })
+        );
+        assert_eq!(numbering.place(GroupBoundary::Within).unwrap(), None);
+        assert!(numbering.place(GroupBoundary::At(10)).is_err());
+        assert_eq!(
+            numbering.place(GroupBoundary::Next).unwrap(),
+            placed(11, 0, true)
+        );
+        assert!(!numbering.is_closed());
+        assert!(numbering.place(GroupBoundary::At(11)).is_err());
+    }
+
     mod properties {
         use proptest::{collection::vec, prelude::*};
 
@@ -205,6 +258,16 @@ mod tests {
                 Just(GroupBoundary::Next),
                 group_id().prop_map(GroupBoundary::At),
             ]
+        }
+
+        #[derive(Debug, Clone, Copy)]
+        enum Action {
+            Place(GroupBoundary),
+            EndGroup,
+        }
+
+        fn action() -> impl Strategy<Value = Action> {
+            prop_oneof![boundary().prop_map(Action::Place), Just(Action::EndGroup),]
         }
 
         proptest! {
@@ -248,6 +311,98 @@ mod tests {
                         }
                         (Err(_), None) => prop_assert_eq!(numbering.largest(), before),
                         (placed, expected) => prop_assert!(false, "{boundary:?} after {before:?}: {placed:?}, expected {expected:?}"),
+                    }
+                }
+            }
+
+            #[test]
+            fn ended_groups_take_no_object_at_or_past_their_end(
+                first_group_id in group_id(),
+                actions in vec(action(), 0..48),
+            ) {
+                // Arrange
+                let mut numbering = ObjectNumbering::new(first_group_id);
+                let mut largest: Option<(u64, u64)> = None;
+                let mut closed = false;
+                let mut ended: Vec<(u64, u128)> = Vec::new();
+
+                for action in actions {
+                    match action {
+                        Action::EndGroup => {
+                            if let Some((group_id, object_id)) = largest
+                                && !closed
+                            {
+                                closed = true;
+                                ended.push((group_id, u128::from(object_id) + 1));
+                            }
+
+                            // Act
+                            numbering.end_group();
+                        }
+                        Action::Place(boundary) => {
+                            // Act
+                            let placed = numbering.place(boundary);
+
+                            // Assert: same result as a model of the open and closed states
+                            let expected: Result<Option<(u64, u64)>, ()> = match boundary {
+                                GroupBoundary::Within if closed => Ok(None),
+                                GroupBoundary::Within => match largest {
+                                    None => Ok(None),
+                                    Some((group_id, object_id)) => object_id
+                                        .checked_add(1)
+                                        .map(|object_id| Some((group_id, object_id)))
+                                        .ok_or(()),
+                                },
+                                GroupBoundary::Next => largest
+                                    .map_or(Some(first_group_id), |(group_id, _)| group_id.checked_add(1))
+                                    .map(|group_id| Some((group_id, 0)))
+                                    .ok_or(()),
+                                GroupBoundary::At(group_id) => largest
+                                    .is_none_or(|(largest, _)| group_id > largest)
+                                    .then_some(Some((group_id, 0)))
+                                    .ok_or(()),
+                            };
+                            let actual = match &placed {
+                                Ok(Some(placement)) => Ok(Some((
+                                    placement.location.group_id,
+                                    placement.location.object_id,
+                                ))),
+                                Ok(None) => Ok(None),
+                                Err(_) => Err(()),
+                            };
+                            if actual != expected {
+                                prop_assert!(
+                                    false,
+                                    "{boundary:?} after {largest:?}, closed {closed}: {actual:?}, expected {expected:?}"
+                                );
+                            }
+                            if let Ok(Some((group_id, object_id))) = actual {
+                                for &(ended_group, ended_object) in &ended {
+                                    if group_id == ended_group {
+                                        prop_assert!(
+                                            u128::from(object_id) < ended_object,
+                                            "placed ({group_id}, {object_id}) at or past End of Group ({ended_group}, {ended_object})"
+                                        );
+                                    }
+                                }
+                                largest = Some((group_id, object_id));
+                                closed = false;
+                            }
+                        }
+                    }
+
+                    // Assert: the numbering's largest and open state follow the model; an ended group is closed
+                    prop_assert_eq!(
+                        numbering.largest().map(|location| (location.group_id, location.object_id)),
+                        largest
+                    );
+                    prop_assert_eq!(numbering.is_closed(), closed);
+                    for &(ended_group, ended_object) in &ended {
+                        if let Some((group_id, object_id)) = largest
+                            && group_id == ended_group
+                        {
+                            prop_assert!(u128::from(object_id) < ended_object);
+                        }
                     }
                 }
             }
