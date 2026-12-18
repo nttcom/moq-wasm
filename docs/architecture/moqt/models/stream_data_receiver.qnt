@@ -80,7 +80,6 @@
 //   npx -y @informalsystems/quint@0.34.0 test --main=stream_data_receiver_current stream_data_receiver.qnt
 //   npx -y @informalsystems/quint@0.34.0 run --main=stream_data_receiver_current --invariant=safety --max-samples=10000 --max-steps=20 --seed=1 stream_data_receiver.qnt
 //   ./check.sh stream_data_receiver.qnt
-// models: crates/moqt/src/modules/moqt/data_plane/stream/stream_data_receiver.rs
 module stream_data_receiver {
   const MAX_OBJ: int
   const MAX_PAYLOAD: int
@@ -579,6 +578,7 @@ module stream_data_receiver {
 }
 
 // expect: ok
+// mbt: modules::moqt::data_plane::stream::stream_data_receiver::model_based_tests::the_code_follows_every_trace_of_the_model
 module stream_data_receiver_current {
   import stream_data_receiver(
     MAX_OBJ = 2,
