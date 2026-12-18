@@ -42,6 +42,8 @@ pub struct MediaSourceConfig {
     /// (draft-18 §10.10), reported through `MediaSource::demand_changes`.
     pub on_demand: bool,
     pub audio_delivery: AudioDelivery,
+    /// `SourceTracks::audio_dred`.
+    pub audio_dred: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,6 +128,7 @@ impl MediaSource {
             keyframe_requests: Some(keyframe_requests.clone()),
             demand_sender,
             audio_delivery: config.audio_delivery,
+            audio_dred: config.audio_dred,
         };
         let writer = BroadcastWriter::run(broadcast.clone(), tracks);
         let ending = Arc::new(SourceEnding {
@@ -538,6 +541,7 @@ mod tests {
             cmaf: false,
             on_demand,
             audio_delivery: AudioDelivery::Subgroup,
+            audio_dred: false,
         }
     }
 
@@ -729,15 +733,9 @@ mod tests {
 
     async fn published_audio(
         relay: &mut FakeRelay,
-        audio_delivery: AudioDelivery,
+        config: MediaSourceConfig,
     ) -> (Vec<moqt::TrackObject>, msf::Track) {
-        let mut source = MediaSource::new(
-            relay.broadcast(&["live"]).await,
-            MediaSourceConfig {
-                audio_delivery,
-                ..config(false)
-            },
-        );
+        let mut source = MediaSource::new(relay.broadcast(&["live"]).await, config);
         source.configure_audio("opus", 48_000, 1, None).unwrap();
         let level = AudioLevel {
             level: 30,
@@ -768,7 +766,14 @@ mod tests {
         let mut relay = FakeRelay::spawn("datagram-audio");
 
         // Act
-        let (objects, catalog_audio) = published_audio(&mut relay, AudioDelivery::Datagram).await;
+        let (objects, catalog_audio) = published_audio(
+            &mut relay,
+            MediaSourceConfig {
+                audio_delivery: AudioDelivery::Datagram,
+                ..config(false)
+            },
+        )
+        .await;
 
         // Assert
         let payloads: Vec<&[u8]> = objects
@@ -796,7 +801,7 @@ mod tests {
         let mut relay = FakeRelay::spawn("subgroup-audio");
 
         // Act
-        let (objects, catalog_audio) = published_audio(&mut relay, AudioDelivery::default()).await;
+        let (objects, catalog_audio) = published_audio(&mut relay, config(false)).await;
 
         // Assert
         assert!(
@@ -805,6 +810,28 @@ mod tests {
                 .all(|object| matches!(object.forwarding, ForwardingPreference::Subgroup { .. }))
         );
         assert!(!catalog_audio.datagram);
+        assert!(!catalog_audio.dred);
+    }
+
+    #[tokio::test]
+    async fn a_dred_source_lists_its_audio_as_dred() {
+        // Arrange
+        let mut relay = FakeRelay::spawn("dred-audio");
+
+        // Act
+        let (_, catalog_audio) = published_audio(
+            &mut relay,
+            MediaSourceConfig {
+                audio_delivery: AudioDelivery::Datagram,
+                audio_dred: true,
+                ..config(false)
+            },
+        )
+        .await;
+
+        // Assert
+        assert!(catalog_audio.datagram);
+        assert!(catalog_audio.dred);
     }
 
     #[tokio::test]
@@ -1114,6 +1141,7 @@ mod tests {
                 cmaf: false,
                 on_demand: false,
                 audio_delivery: AudioDelivery::Subgroup,
+                audio_dred: false,
             },
         );
         for source in [&mut camera, &mut screen] {
