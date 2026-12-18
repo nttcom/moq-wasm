@@ -73,11 +73,22 @@ test('a microphone selected while the ended one is being recaptured stays live a
 
 test('a member who joined with datagram audio publishes the camera source with it', async () => {
   // Arrange
-  const publisher = new MediaPublisher(['room'], 'datagram')
+  const publisher = new MediaPublisher(['room'], { audioDelivery: 'datagram' })
 
   // Act
   await publisher.start(environment.session)
 
-  // Assert: `addSource` takes whether the audio travels in datagrams after `cmaf`
-  expect(environment.broadcast.addedSources.map((args) => args[7])).toEqual([true])
+  // Assert: `addSource` takes whether the audio travels in datagrams after `cmaf`, then whether it carries DRED
+  expect(environment.broadcast.addedSources.map((args) => [args[7], args[8]])).toEqual([[true, false]])
+})
+
+test('a member who joined with DRED audio publishes the camera source with it', async () => {
+  // Arrange
+  const publisher = new MediaPublisher(['room'], { audioDelivery: 'datagram', dred: true })
+
+  // Act
+  await publisher.start(environment.session)
+
+  // Assert
+  expect(environment.broadcast.addedSources.map((args) => [args[7], args[8]])).toEqual([[true, true]])
 })

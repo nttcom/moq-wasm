@@ -1,5 +1,4 @@
 import { useState, FormEvent, ChangeEvent } from 'react'
-import type { SourceInput } from 'moq-wasm/media'
 import { Loader2, LogIn, User, Users } from 'lucide-react'
 import { LOAD_BALANCED_RELAY_PRESET } from '../../../../utils/relayPresets'
 import { Button } from '../../../../lib/ui/button'
@@ -7,9 +6,10 @@ import { Input } from '../../../../lib/ui/input'
 import { Label } from '../../../../lib/ui/label'
 import { RelayPicker } from '../../../../lib/ui/relay-picker'
 import { t } from '../../../../utils/i18n'
+import type { AudioSending } from '../media/mediaPublisher'
 
 interface JoinRoomFormProps {
-  onJoin: (roomName: string, userName: string, relayUrl: string, audioDelivery: SourceInput['audioDelivery']) => void
+  onJoin: (roomName: string, userName: string, relayUrl: string, audioSending: AudioSending) => void
   joinError: Error | null
   connecting: boolean
 }
@@ -22,11 +22,15 @@ export function JoinRoomForm({ onJoin, joinError, connecting }: JoinRoomFormProp
   const [userName, setUserName] = useState('')
   const [relayUrl, setRelayUrl] = useState<string>(LOAD_BALANCED_RELAY_PRESET.value)
   const [audioDatagram, setAudioDatagram] = useState(false)
+  const [audioDred, setAudioDred] = useState(false)
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault()
     if (roomName.trim() && userName.trim()) {
-      onJoin(roomName.trim(), userName.trim(), relayUrl, audioDatagram ? 'datagram' : 'stream')
+      onJoin(roomName.trim(), userName.trim(), relayUrl, {
+        audioDelivery: audioDatagram ? 'datagram' : 'stream',
+        dred: audioDatagram && audioDred
+      })
     }
   }
 
@@ -78,6 +82,16 @@ export function JoinRoomForm({ onJoin, joinError, connecting }: JoinRoomFormProp
             checked={audioDatagram}
             onChange={(e: ChangeEvent<HTMLInputElement>) => setAudioDatagram(e.target.checked)}
             data-testid="join-audio-datagram-checkbox"
+          />
+        </label>
+        <label className="flex items-center justify-between gap-2 text-sm text-fg">
+          <span>{t('datagram の音声に DRED を付ける（libopus）', 'Add DRED to datagram audio (libopus)')}</span>
+          <input
+            type="checkbox"
+            checked={audioDatagram && audioDred}
+            disabled={!audioDatagram}
+            onChange={(e: ChangeEvent<HTMLInputElement>) => setAudioDred(e.target.checked)}
+            data-testid="join-audio-dred-checkbox"
           />
         </label>
         {joinError && (

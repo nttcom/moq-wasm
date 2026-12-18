@@ -34,6 +34,9 @@ const MICROPHONE_RECAPTURE_RETRY_DELAY_MS = 1000
 
 /// The member's media in one broadcast: the camera and microphone as the
 /// source `camera`, the shared screen as the source `screenshare`.
+/// How the camera source sends the microphone's audio, chosen on the join form.
+export type AudioSending = Pick<SourceInput, 'audioDelivery' | 'dred'>
+
 export class MediaPublisher {
   private handlers: MediaPublisherHandlers = {}
   private broadcast: LocalBroadcast | null = null
@@ -55,7 +58,7 @@ export class MediaPublisher {
 
   constructor(
     private readonly trackNamespace: string[],
-    private readonly audioDelivery: SourceInput['audioDelivery'] = 'stream'
+    private readonly audioSending: AudioSending = {}
   ) {}
 
   /// Announces the member's namespace on `session`; call before starting a device.
@@ -209,7 +212,7 @@ export class MediaPublisher {
       ...sourceVideoEncoding(this.videoEncodingSettings),
       renditions: CAMERA_RENDITIONS,
       audioProcessor: this.audioProcessor(),
-      audioDelivery: this.audioDelivery
+      ...this.audioSending
     })
     camera.listen({
       onTrackEnded: (kind) => {
