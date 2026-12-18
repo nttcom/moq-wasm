@@ -291,9 +291,14 @@ export class PlayerControls {
   }
 
   private seekTo(captureSeconds: number): void {
-    if (this.player.state.isLive && captureSeconds >= Number(this.seekbar.max)) {
-      this.goLive()
-      return
+    const state = this.player.state
+    if (state.isLive) {
+      if (captureSeconds >= Number(this.seekbar.max)) {
+        this.goLive()
+        return
+      }
+      // The drag started before groups aged out, so its left edge is stale.
+      captureSeconds = Math.max(captureSeconds, state.seek.replayableStartSeconds)
     }
     this.player.seek(captureSeconds * MICROS_PER_SECOND)
   }

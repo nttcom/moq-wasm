@@ -1,5 +1,7 @@
 import type { ReviewClock } from './reviewClock'
 
+/// Capture-time range a member can replay. While live, `endMicros` is the
+/// boundary where a seek goes live.
 export type PlayableRange = { startMicros: number; endMicros: number; live: boolean }
 
 export type GroupMember = {
