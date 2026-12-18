@@ -3,7 +3,7 @@ import type { BufferPolicy } from '../player/jitterBuffer'
 import type { LivePlayer, LivePlayerState, LivePlayerStats, Packaging } from '../player/livePlayer'
 import { type CatchUp, DEFAULT_BUFFER_POLICY } from '../player/livePlayout'
 import { formatElapsed } from '../player/mediaTimeline'
-import type { LogLevel } from '../player/trackContext'
+import type { PlayerLogLevel } from '../player/trackContext'
 import { CONTROLS_MARKUP } from './controlsMarkup'
 import { getErrorMessage } from '../internal/status'
 import { callPage } from '../internal/callPage'
@@ -23,12 +23,12 @@ export class PlayerControls {
   private readonly markup: ChildNode[]
   private readonly listeners = new AbortController()
 
-  private readonly onLog: (level: LogLevel, message: string) => void
+  private readonly onLog: (level: PlayerLogLevel, message: string) => void
 
   constructor(
     private readonly container: HTMLElement,
     private readonly player: LivePlayer,
-    onLog: (level: LogLevel, message: string) => void
+    onLog: (level: PlayerLogLevel, message: string) => void
   ) {
     this.onLog = (level, message) => {
       forwardSdkLog(undefined, level, 'moq-wasm::media::player_controls', message)

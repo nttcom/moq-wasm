@@ -102,7 +102,7 @@ export type BroadcastCatalogListener = {
 // @public (undocumented)
 export type BroadcastCatalogOptions = {
     deliveryObserver?: DeliveryObserver;
-    onLog?: (level: LogLevel, message: string) => void;
+    onLog?: (level: PlayerLogLevel, message: string) => void;
 };
 
 // @public (undocumented)
@@ -293,7 +293,7 @@ export class LivePlayer {
 export type LivePlayerCallbacks = {
     onStateChange?(): void;
     onLiveFrame?(): void;
-    onLog?(level: LogLevel, message: string): void;
+    onLog?(level: PlayerLogLevel, message: string): void;
     onAudioLevel?(level: AudioLevel): void;
 };
 
@@ -446,9 +446,6 @@ export type LocalSourceListener = {
     onTrackEnded?(kind: MediaKind): void;
     onEnded?(): void;
 };
-
-// @public (undocumented)
-export type LogLevel = 'info' | 'warn' | 'error';
 
 // @public (undocumented)
 export type MainVideo = {
@@ -665,7 +662,7 @@ export type PlaybackGroupState = {
 
 // @public (undocumented)
 export class PlayerControls {
-    constructor(container: HTMLElement, player: LivePlayer, onLog: (level: LogLevel, message: string) => void);
+    constructor(container: HTMLElement, player: LivePlayer, onLog: (level: PlayerLogLevel, message: string) => void);
     // (undocumented)
     dispose(): void;
     // (undocumented)
@@ -675,6 +672,9 @@ export class PlayerControls {
     // (undocumented)
     readonly seekbar: HTMLInputElement;
 }
+
+// @public (undocumented)
+export type PlayerLogLevel = 'info' | 'warn' | 'error';
 
 // @public (undocumented)
 export type PlayerStatus = PlayerStatusDetail & {
@@ -783,7 +783,7 @@ export type RemoteBroadcastListener = {
 
 // @public (undocumented)
 export type RemoteBroadcastOptions = {
-    onLog?: (level: LogLevel, message: string) => void;
+    onLog?: (level: PlayerLogLevel, message: string) => void;
     pauseHiddenVideo?: boolean;
     audioContext?: AudioContext;
     keepLiveWhileReviewing?: boolean;

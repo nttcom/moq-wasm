@@ -37,7 +37,7 @@ import type { GroupMark } from './rewind'
 import { type SeekAxis, SeekTimeline } from './seekTimeline'
 import { StallWatch } from './stallWatch'
 import { TextTracks } from './textTrack'
-import type { LogLevel, MediaKind, Packaging, PlayedTrack, TrackContext } from './trackContext'
+import type { PlayerLogLevel, MediaKind, Packaging, PlayedTrack, TrackContext } from './trackContext'
 import { type TrackSubscription, TrackSubscriptions } from './trackSubscriptions'
 import { VideoSwitcher } from './videoSwitcher'
 import { type StatusState, getErrorMessage } from '../internal/status'
@@ -64,7 +64,7 @@ export type { Packaging } from './trackContext'
 export type LivePlayerCallbacks = {
   onStateChange?(): void
   onLiveFrame?(): void
-  onLog?(level: LogLevel, message: string): void
+  onLog?(level: PlayerLogLevel, message: string): void
   /// Called with the LOC Audio Level (draft-ietf-moq-loc-04 §2.3.3.2) of each
   /// live LOC audio object that carries one.
   onAudioLevel?(level: AudioLevel): void

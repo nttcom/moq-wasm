@@ -2,7 +2,7 @@ import type { ReceivedObject } from '../../core/session'
 import type { MediaCatalogTrack } from '../catalog'
 import { getErrorMessage } from '../internal/status'
 import { RenditionSplice, type SpliceStart } from './renditionSplice'
-import type { LogLevel } from './trackContext'
+import type { PlayerLogLevel } from './trackContext'
 import type { TrackSubscription, TrackSubscriptions } from './trackSubscriptions'
 
 export type VideoSwitchSubscriptions = Pick<
@@ -14,7 +14,7 @@ type VideoSwitchHost = {
   subscriptions: VideoSwitchSubscriptions
   play(trackName: string, groupId: bigint, object: ReceivedObject): void
   handedOver(next: TrackSubscription, start: SpliceStart): void
-  log(level: LogLevel, message: string): void
+  log(level: PlayerLogLevel, message: string): void
 }
 
 type VideoSwitch = {
