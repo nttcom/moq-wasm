@@ -139,7 +139,7 @@ class BotDispatcher:
             timeout=REQUEST_TIMEOUT,
         ) as response:
             answer = await response.json(content_type=None) or {}
-            if response.status in (404, 410):
+            if response.status == 410:
                 raise BotEnded(answer.get("error", response.reason))
             response.raise_for_status()
             return answer

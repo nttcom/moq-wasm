@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use auth_token::{Access, ClaimPolicy, VtsClient};
+use auth_token::{Access, AuthorizeError, ClaimPolicy, SignedToken, VtsClient};
 use http_server::bearer_token;
 use hyper::{HeaderMap, StatusCode};
 
@@ -17,6 +17,26 @@ pub(crate) struct Rejection {
 
 pub(crate) fn rejected(status: StatusCode, error: &'static str) -> Rejection {
     Rejection { status, error }
+}
+
+fn rejection(error: AuthorizeError) -> Rejection {
+    let (status, error) = error.http_error();
+    rejected(status, error)
+}
+
+pub(crate) enum Launcher {
+    /// `--insecure-skip-auth`.
+    Anyone,
+    Token(Box<SignedToken>),
+}
+
+impl Launcher {
+    pub(crate) fn may_manage(&self, namespace_prefix: &str) -> bool {
+        match self {
+            Self::Anyone => true,
+            Self::Token(token) => token.permits(Access::Bots, namespace_prefix),
+        }
+    }
 }
 
 pub(crate) enum LaunchAuth {
@@ -49,11 +69,18 @@ impl LaunchAuth {
                 LAUNCH_TOKEN_POLICY,
             )
             .await
-            .map_err(|error| {
-                let (status, error) = error.http_error();
-                rejected(status, error)
-            })?;
+            .map_err(rejection)?;
         Ok(verified.app_id)
+    }
+
+    pub(crate) async fn authenticate(&self, headers: &HeaderMap) -> Result<Launcher, Rejection> {
+        let Self::Vts(vts) = self else {
+            return Ok(Launcher::Anyone);
+        };
+        vts.authenticate(bearer_token(headers), LAUNCH_TOKEN_POLICY)
+            .await
+            .map(|token| Launcher::Token(Box::new(token)))
+            .map_err(rejection)
     }
 }
 
