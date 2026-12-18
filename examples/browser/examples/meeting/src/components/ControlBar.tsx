@@ -344,7 +344,7 @@ function TranscriptionSection({ captions, onChoose }: { captions: CaptionsContro
           }
         }
       ]
-    : ASR_CHOICES.map(({ asr, label }) => ({ id: asr, label, onClick: () => captions.start(asr) }))
+    : ASR_CHOICES.map(({ id, options, label }) => ({ id, label, onClick: () => captions.start(options) }))
   return (
     <>
       <MenuHeading>{t('文字起こし', 'STT')}</MenuHeading>
