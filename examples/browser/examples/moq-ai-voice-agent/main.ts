@@ -3,6 +3,7 @@ import {
   type BroadcastWatch,
   type LocalBroadcast,
   type LocalSource,
+  type SourceView,
   type StatusState,
   botNamespace,
   botTypeOf,
@@ -28,6 +29,8 @@ import {
 } from './transcript'
 import { ResponseLatency, formatLatency } from './responseLatency'
 import { AcousticMonitor } from './acoustic'
+import { RewindControls, type RewindSnapshot } from './rewind'
+import { type ReplayWindow, isTurnReplayable } from './rewindWindow'
 import { t } from '../../utils/i18n'
 
 const ROOM = pageRoomId()
@@ -60,14 +63,28 @@ const acoustic = new AcousticMonitor({
   botPeakValue: element('bot-peak'),
   botSpeaking: element('bot-speaking')
 })
+const rewindControls = new RewindControls(
+  {
+    container: element('rewind'),
+    state: element('rewind-state'),
+    offset: element('rewind-offset'),
+    scrubber: element('rewind-scrubber'),
+    back: element('rewind-back'),
+    play: element('rewind-play'),
+    live: element('rewind-live')
+  },
+  (snapshot) => handleRewindUpdate(snapshot)
+)
 
 let session: MoqSession | undefined
 let audioContext: AudioContext | undefined
 let broadcast: LocalBroadcast | undefined
 let microphone: LocalSource | undefined
 let room: BroadcastWatch | undefined
+let botView: SourceView | undefined
 let transcript: Promise<MoqSubscription | undefined> = Promise.resolve(undefined)
 let transcriptShown: TranscriptState = emptyTranscriptState()
+let replayWindowState: ReplayWindow | undefined
 let muted = false
 const responseLatency = new ResponseLatency()
 
@@ -81,6 +98,7 @@ async function join(): Promise<void> {
   joinButton.disabled = true
   transcriptList.replaceChildren()
   transcriptShown = emptyTranscriptState()
+  replayWindowState = undefined
   transcriptEmpty.hidden = false
   setStatus('connection-status', t('接続中', 'Connecting'), 'review')
   try {
@@ -107,11 +125,22 @@ async function join(): Promise<void> {
     acoustic.setMicrophone(microphone.stream)
     room = await watchBroadcasts(joined, ROOM_NAMESPACE, {
       audioContext,
+      keepLiveWhileReviewing: true,
       filter: (namespace) => botTypeOf(ROOM_NAMESPACE, namespace) === BOT_TYPE,
       onAdd: (remote) => {
         setBotStatus(true)
         remote.listen({
-          onSourceAdd: (view) => botPlayer.append(view.element),
+          onSourceAdd: (view) => {
+            botPlayer.append(view.element)
+            botView = view
+            rewindControls.attach(view)
+          },
+          onSourceRemove: (view) => {
+            if (botView === view) {
+              botView = undefined
+              rewindControls.detach()
+            }
+          },
           onAudioLevel: (_view, level) => acoustic.observeBotLevel(level)
         })
         transcript = transcript.then((previous) => resubscribeTranscript(joined, previous))
@@ -121,6 +150,8 @@ async function join(): Promise<void> {
         resetResponseLatency()
         acoustic.resetBotLevel()
         retractOpenInterims()
+        botView = undefined
+        rewindControls.detach()
       }
     })
     setStatus('connection-status', t('接続済み', 'Connected'), 'ok')
@@ -139,6 +170,8 @@ async function leave(text: string, state: StatusState): Promise<void> {
   const leaving = session
   session = undefined
   acoustic.stop()
+  rewindControls.detach()
+  botView = undefined
   resetResponseLatency()
   retractOpenInterims()
   botButton.setInRoom(false)
@@ -231,6 +264,7 @@ function showTurn(turn: TranscriptTurn): void {
     shown.turn === undefined
       ? null
       : transcriptList.querySelector<HTMLLIElement>(`[data-role="${shown.role}"][data-turn="${shown.turn}"]`)
+  const created = !item
   if (!item) {
     item = document.createElement('li')
     item.className = 'voice-agent-turn'
@@ -242,9 +276,22 @@ function showTurn(turn: TranscriptTurn): void {
     const text = document.createElement('span')
     text.className = 'voice-agent-text'
     item.append(text)
+    if (shown.role === 'assistant' && shown.turn !== undefined) {
+      const answerTurn = shown.turn
+      text.id = `voice-agent-text-${answerTurn}`
+      const seek = document.createElement('button')
+      seek.type = 'button'
+      seek.className = 'voice-agent-seek'
+      seek.dataset.testid = 'voice-agent-seek'
+      seek.dataset.turn = String(answerTurn)
+      seek.setAttribute('aria-describedby', text.id)
+      seek.addEventListener('click', () => rewindControls.seekToMs(answerTurn))
+      item.append(seek)
+    }
     transcriptList.append(item)
   }
   const text = item.querySelector<HTMLSpanElement>('.voice-agent-text') ?? item
+  const textChanged = text.textContent !== shown.text
   text.textContent = shown.text
   if (shown.interim) {
     item.dataset.interim = 'true'
@@ -261,9 +308,44 @@ function showTurn(turn: TranscriptTurn): void {
     item.removeAttribute('aria-busy')
     item.querySelector('.voice-agent-typing')?.remove()
   }
+  if (shown.role === 'assistant' && (created || textChanged)) {
+    refreshTranscriptActions(replayWindowState)
+  }
   transcriptEmpty.hidden = true
   item.scrollIntoView({ block: 'nearest' })
   observeResponseLatency(shown)
+}
+
+function handleRewindUpdate(snapshot: RewindSnapshot | undefined): void {
+  replayWindowState = snapshot?.window
+  refreshTranscriptActions(replayWindowState)
+  acoustic.setBotReviewing(snapshot?.mode === 'review')
+}
+
+function refreshTranscriptActions(window: ReplayWindow | undefined): void {
+  for (const item of transcriptList.querySelectorAll<HTMLLIElement>(
+    '.voice-agent-turn[data-role="assistant"][data-turn]'
+  )) {
+    const button = item.querySelector<HTMLButtonElement>('.voice-agent-seek')
+    if (!button) {
+      continue
+    }
+    const replayable = isTurnReplayable(Number(item.dataset.turn), window)
+    if (button.disabled !== !replayable) {
+      button.disabled = !replayable
+    }
+    const label = replayable ? t('再生', 'Replay') : t('再生不可', 'Not replayable')
+    if (button.textContent !== label) {
+      button.textContent = label
+    }
+    const flag = String(replayable)
+    if (button.dataset.replayable !== flag) {
+      button.dataset.replayable = flag
+    }
+    if (item.dataset.replayable !== flag) {
+      item.dataset.replayable = flag
+    }
+  }
 }
 
 function observeResponseLatency(turn: TranscriptTurn): void {

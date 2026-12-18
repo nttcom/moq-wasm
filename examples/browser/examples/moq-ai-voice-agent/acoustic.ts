@@ -67,6 +67,7 @@ export class AcousticMonitor {
   private micMuted = false
   private accent = '#2dd4bf'
   private botLoc: LocLevel | undefined
+  private botReviewing = false
   private mic = idleChannel()
   private bot = idleChannel()
   private micTarget = SILENT
@@ -128,12 +129,35 @@ export class AcousticMonitor {
   }
 
   observeBotLevel(level: AudioLevel): void {
+    if (this.botReviewing) {
+      return
+    }
     this.botLoc = {
       db: locLevelToDbfs(level.level),
       voiceActivity: level.voiceActivity,
       silent: level.level >= 127,
       at: performance.now()
     }
+  }
+
+  /// Shows the bot meter as idle while the page reviews past audio, which carries no live level.
+  setBotReviewing(reviewing: boolean): void {
+    if (this.botReviewing === reviewing) {
+      return
+    }
+    this.botReviewing = reviewing
+    if (!reviewing) {
+      return
+    }
+    this.resetBotLevel()
+    this.renderIdle(
+      this.elements.botMeter,
+      this.elements.botFill,
+      this.elements.botPeak,
+      this.elements.botRms,
+      this.elements.botPeakValue
+    )
+    this.setStatus(this.elements.botSpeaking, 'idle', t('巻き戻し中は計測なし', 'Not measured while reviewing'))
   }
 
   resetBotLevel(): void {
@@ -149,6 +173,7 @@ export class AcousticMonitor {
     this.context = undefined
     this.micMuted = false
     this.botLoc = undefined
+    this.botReviewing = false
     this.mic = idleChannel()
     this.bot = idleChannel()
     this.micTarget = SILENT
@@ -200,18 +225,20 @@ export class AcousticMonitor {
     this.setSpeaking(this.elements.micSpeaking, this.mic.speaking)
     this.drawSpectrum(dt)
 
-    this.readBot(now)
-    this.bot = this.smooth(this.bot, this.botTarget, now, dt)
-    this.renderChannel(
-      this.elements.botMeter,
-      this.elements.botFill,
-      this.elements.botPeak,
-      this.elements.botRms,
-      this.elements.botPeakValue,
-      this.bot,
-      this.bot.speaking
-    )
-    this.setSpeaking(this.elements.botSpeaking, this.bot.speaking)
+    if (!this.botReviewing) {
+      this.readBot(now)
+      this.bot = this.smooth(this.bot, this.botTarget, now, dt)
+      this.renderChannel(
+        this.elements.botMeter,
+        this.elements.botFill,
+        this.elements.botPeak,
+        this.elements.botRms,
+        this.elements.botPeakValue,
+        this.bot,
+        this.bot.speaking
+      )
+      this.setSpeaking(this.elements.botSpeaking, this.bot.speaking)
+    }
 
     this.frame = requestAnimationFrame(this.tick)
   }
@@ -300,8 +327,10 @@ export class AcousticMonitor {
   }
 
   private setSpeaking(element: HTMLElement, speaking: boolean): void {
-    const state = speaking ? 'ok' : 'idle'
-    const text = speaking ? t('発話中', 'Speaking') : t('待機中', 'Idle')
+    this.setStatus(element, speaking ? 'ok' : 'idle', speaking ? t('発話中', 'Speaking') : t('待機中', 'Idle'))
+  }
+
+  private setStatus(element: HTMLElement, state: string, text: string): void {
     if (element.dataset.state === state && element.textContent === text) {
       return
     }
