@@ -23,9 +23,6 @@ use crate::modules::{
     },
 };
 
-#[cfg(test)]
-pub(crate) mod test_support;
-
 /// draft-lcurley-qmux-websocket-00 §9 suggests 30 s. Also advertised as
 /// `max_idle_timeout`.
 pub(crate) const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -480,3 +477,13 @@ impl<S: MessageSource> Receiver<S> {
             .remove(&stream_id);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::items_after_test_module)]
+
+    pub(crate) mod test_support;
+}
+
+#[cfg(test)]
+pub(crate) use tests::test_support;

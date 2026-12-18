@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
 use tokio::sync::mpsc;
 
-use super::{IncomingStreams, Receiver};
+use super::super::{IncomingStreams, Receiver};
 use crate::modules::transport::{
     qmux::{frame::Frame, message_transport::MessageSource, session_state::SessionState},
     transport_connection::{BoxedReceiveStream, BoxedSendStream},
@@ -24,11 +24,9 @@ impl MessageSource for NullSource {
 /// does for each message from the source.
 pub(crate) struct ReceiverHarness {
     receiver: Receiver<NullSource>,
-    session: Arc<SessionState>,
-    bidirectional: mpsc::UnboundedReceiver<(BoxedSendStream, BoxedReceiveStream)>,
+    _bidirectional: mpsc::UnboundedReceiver<(BoxedSendStream, BoxedReceiveStream)>,
     unidirectional: mpsc::UnboundedReceiver<BoxedReceiveStream>,
-    #[allow(dead_code)]
-    datagrams: mpsc::Receiver<Bytes>,
+    _datagrams: mpsc::Receiver<Bytes>,
 }
 
 impl ReceiverHarness {
@@ -52,10 +50,9 @@ impl ReceiverHarness {
         };
         Self {
             receiver,
-            session,
-            bidirectional,
+            _bidirectional: bidirectional,
             unidirectional,
-            datagrams,
+            _datagrams: datagrams,
         }
     }
 
@@ -72,26 +69,11 @@ impl ReceiverHarness {
         self.deliver(record.freeze());
     }
 
-    #[allow(dead_code)]
-    pub(crate) fn lost(&mut self, reason: &str) {
-        self.receiver.lost(reason);
-    }
-
     pub(crate) fn connection_received(&self) -> u64 {
         self.receiver.connection_received
     }
 
     pub(crate) fn take_unidirectional(&mut self) -> Option<BoxedReceiveStream> {
         self.unidirectional.try_recv().ok()
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn take_bidirectional(&mut self) -> Option<(BoxedSendStream, BoxedReceiveStream)> {
-        self.bidirectional.try_recv().ok()
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn session(&self) -> &Arc<SessionState> {
-        &self.session
     }
 }

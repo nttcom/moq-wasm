@@ -74,10 +74,6 @@
 //   npx -y @informalsystems/quint@0.34.0 test --main=qmux_send_stream_current qmux_send_stream.qnt
 //   npx -y @informalsystems/quint@0.34.0 run --main=qmux_send_stream_current --invariant=safety --max-samples=10000 --max-steps=20 --seed=1 qmux_send_stream.qnt
 //   npx -y @informalsystems/quint@0.34.0 verify --backend=tlc --main=qmux_send_stream_current --invariant=safety qmux_send_stream.qnt
-// models: crates/moqt/src/modules/transport/qmux/qmux_send_stream.rs
-// models: crates/moqt/src/modules/transport/qmux/session_state.rs
-// models: crates/moqt/src/modules/transport/qmux/tasks/qmux_send_task.rs
-// models: crates/moqt/src/modules/transport/qmux/tasks/qmux_receive_task.rs
 module qmux_send_stream {
   const QUEUE_LIMIT: int
   const STREAM_INITIAL: int
@@ -584,6 +580,7 @@ module qmux_send_stream {
 }
 
 // expect: ok
+// mbt: modules::transport::qmux::qmux_send_stream::model_based_tests::the_code_follows_every_trace_of_the_model
 module qmux_send_stream_current {
   import qmux_send_stream(
     QUEUE_LIMIT = 2,

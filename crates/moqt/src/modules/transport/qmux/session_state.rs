@@ -270,11 +270,6 @@ impl SessionState {
     pub(crate) fn connection_window_end(&self) -> u64 {
         self.advertised.load(Ordering::Acquire)
     }
-
-    #[cfg(test)]
-    pub(crate) fn consumed_total(&self) -> u64 {
-        self.consumed.load(Ordering::Acquire)
-    }
 }
 
 pub(crate) struct TransportEnded(pub(crate) Arc<SessionState>);
@@ -294,5 +289,18 @@ pub(crate) async fn wait_until<T>(notify: &Notify, mut check: impl FnMut() -> Op
             return value;
         }
         notified.await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::Ordering;
+
+    use super::SessionState;
+
+    impl SessionState {
+        pub(crate) fn consumed_total(&self) -> u64 {
+            self.consumed.load(Ordering::Acquire)
+        }
     }
 }

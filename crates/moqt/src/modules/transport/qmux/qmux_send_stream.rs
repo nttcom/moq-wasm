@@ -13,6 +13,9 @@ use tokio::sync::Notify;
 use super::session_state::{Command, SessionState, wait_until};
 use crate::modules::transport::transport_send_stream::{TransportSendError, TransportSendStream};
 
+#[cfg(test)]
+mod model_based_tests;
+
 const STREAM_SEND_QUEUE_LIMIT: usize = 64 * 1024;
 
 #[cfg(not(target_arch = "wasm32"))]

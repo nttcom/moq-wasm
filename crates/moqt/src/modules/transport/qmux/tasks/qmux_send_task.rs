@@ -515,3 +515,13 @@ impl<K: MessageSink> Sender<K> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::items_after_test_module)]
+
+    pub(crate) mod test_support;
+}
+
+#[cfg(test)]
+pub(crate) use tests::test_support;
