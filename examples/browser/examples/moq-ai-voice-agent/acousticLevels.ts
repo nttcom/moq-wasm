@@ -7,7 +7,7 @@ export const SPECTRUM_CEILING_DB = -10
 export const SPECTRUM_FALL_PER_SECOND = 1.2
 
 /// Decibels relative to full scale, clamped to the meter's range. Digital silence reports the
-/// floor; `formatDb` renders it as -∞ only when the caller passes `silent`.
+/// floor; `formatDb` renders it as −∞ only when the caller passes `silent`.
 export function dbfs(amplitude: number): number {
   if (!(amplitude > 0)) {
     return FLOOR_DB
@@ -26,9 +26,9 @@ export function meterPercent(db: number): number {
   return Math.min(100, Math.max(0, ((db - FLOOR_DB) / -FLOOR_DB) * 100))
 }
 
-/// A real signal just above the floor keeps a finite reading; only digital silence shows -∞.
+/// A real signal just above the floor keeps a finite reading; only digital silence shows −∞.
 export function formatDb(db: number, silent = false): string {
-  return silent ? '−∞ dBFS' : `${db.toFixed(1)} dBFS`
+  return silent ? '−∞ dBFS' : `${db.toFixed(1).replace('-', '−')} dBFS`
 }
 
 /// Exponential smoothing in seconds, so the meter rises and falls at the same speed whatever the

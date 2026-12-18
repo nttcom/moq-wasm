@@ -40,6 +40,6 @@ export class ResponseLatency {
 }
 
 export function formatLatency(elapsedMs: number): string {
-  const ms = Math.max(0, elapsedMs)
-  return ms < MS_PER_SECOND ? `${Math.round(ms)} ms` : `${(ms / MS_PER_SECOND).toFixed(2)} s`
+  const ms = Math.round(Math.max(0, elapsedMs))
+  return ms < MS_PER_SECOND ? `${ms} ms` : `${(ms / MS_PER_SECOND).toFixed(2)} s`
 }

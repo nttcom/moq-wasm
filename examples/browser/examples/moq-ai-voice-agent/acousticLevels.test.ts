@@ -20,14 +20,24 @@ test('decibels clamp full scale at 0 dBFS and the meter floor at -60 dBFS', () =
   expect(dbfs(10 ** -4)).toBe(FLOOR_DB)
 })
 
-test('a quiet signal just above the floor shows a finite level, while digital silence shows -∞', () => {
+test('a quiet signal just above the floor shows a finite level, while digital silence shows −∞', () => {
   // Arrange
   const justAboveFloor = 10 ** (-59.96 / 20)
 
   // Act / Assert
-  expect(formatDb(dbfs(justAboveFloor))).toBe('-60.0 dBFS')
+  expect(formatDb(dbfs(justAboveFloor))).toBe('−60.0 dBFS')
   expect(formatDb(dbfs(0), true)).toBe('−∞ dBFS')
-  expect(formatDb(-40)).toBe('-40.0 dBFS')
+  expect(formatDb(-40)).toBe('−40.0 dBFS')
+})
+
+test('numeric dBFS readings use the same minus sign as −∞', () => {
+  // Arrange / Act
+  const silent = formatDb(FLOOR_DB, true)
+  const numeric = formatDb(-40)
+
+  // Assert
+  expect(numeric).toBe('−40.0 dBFS')
+  expect(numeric[0]).toBe(silent[0])
 })
 
 test('the LOC Audio Level becomes attenuation below full scale within the meter range', () => {
@@ -67,9 +77,10 @@ test('RMS smoothing gives the same level for the same elapsed time at any frame 
 test('the meter rises faster than it falls', () => {
   // Arrange / Act
   const rise = nextRms(-40, -10, 0.05) - -40
-  const fall = -50 - nextRms(-50, -20, 0.05)
+  const fall = -10 - nextRms(-10, -40, 0.05)
 
   // Assert
+  expect(fall).toBeGreaterThan(0)
   expect(rise).toBeGreaterThan(fall)
 })
 

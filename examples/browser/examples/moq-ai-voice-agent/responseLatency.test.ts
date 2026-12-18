@@ -118,6 +118,8 @@ test('formatLatency words milliseconds under a second and seconds after', () => 
   // Arrange / Act / Assert
   expect(formatLatency(0)).toBe('0 ms')
   expect(formatLatency(849.6)).toBe('850 ms')
+  expect(formatLatency(999.4)).toBe('999 ms')
+  expect(formatLatency(999.6)).toBe('1.00 s')
   expect(formatLatency(1_000)).toBe('1.00 s')
   expect(formatLatency(2_345)).toBe('2.35 s')
 })

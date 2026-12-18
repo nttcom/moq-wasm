@@ -274,7 +274,7 @@ export class AcousticMonitor {
     if (meter.dataset.active !== activeText) {
       meter.dataset.active = activeText
     }
-    const rmsText = formatDb(channel.rms, channel.silent)
+    const rmsText = formatDb(channel.rms, channel.silent && channel.rms <= FLOOR_DB)
     if (rmsOutput.textContent !== rmsText) {
       rmsOutput.textContent = rmsText
     }
