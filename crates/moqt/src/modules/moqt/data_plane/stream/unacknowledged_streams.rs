@@ -31,16 +31,30 @@ impl UnacknowledgedStreams {
         let _awaiting = self.steps.track_awaiting();
         #[cfg(test)]
         let tracked = streams.clone();
+        #[cfg(not(test))]
+        let tracked: Vec<SharedSendStream> = Vec::new();
         for (processed, stream) in streams.into_iter().enumerate() {
-            #[cfg(test)]
-            self.steps.set_awaiting(tracked[processed..].to_vec());
-            #[cfg(not(test))]
-            let _ = processed;
+            self.set_awaiting(tracked.as_slice(), processed);
             wait_stopped(stream).await;
-            #[cfg(test)]
-            self.steps.before().await;
+            self.after_stream().await;
         }
     }
+
+    #[cfg(test)]
+    fn set_awaiting(&self, tracked: &[SharedSendStream], processed: usize) {
+        self.steps.set_awaiting(tracked[processed..].to_vec());
+    }
+
+    #[cfg(not(test))]
+    fn set_awaiting(&self, _tracked: &[SharedSendStream], _processed: usize) {}
+
+    #[cfg(test)]
+    async fn after_stream(&self) {
+        self.steps.before().await;
+    }
+
+    #[cfg(not(test))]
+    async fn after_stream(&self) {}
 }
 
 async fn wait_stopped(stream: SharedSendStream) {

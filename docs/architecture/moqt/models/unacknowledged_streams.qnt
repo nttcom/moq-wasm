@@ -244,7 +244,7 @@ module unacknowledged_streams {
         lockStream(x),
       },
       unlockStream(x), unlockStream(x),
-      close,
+      all { s.held.length() > 0, close },
       resolve, resolve, resolve, resolve,
       resolve, resolve, resolve, resolve,
       tick,
