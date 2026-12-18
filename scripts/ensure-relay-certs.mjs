@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { chmodSync, mkdirSync } from "node:fs";
-import { spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import {
   certPath,
@@ -9,7 +9,6 @@ import {
   getErrorMessage,
   keyPath,
   repoRoot,
-  resolveCommandName,
   serverKeysDir,
 } from "./dev-env.mjs";
 
@@ -22,48 +21,41 @@ const requiredSubjectAltNames = [
 
 export async function ensureRelayCertificates() {
   ensureLinuxEnvironment();
-  await assertOpenSsl();
-
-  if (await hasValidCertificates()) {
-    ensureCertificatePermissions();
-    return;
+  try {
+    openssl(["version"]);
+  } catch (error) {
+    throw new Error(
+      `${getErrorMessage(error)} Install openssl before running E2E setup.`,
+    );
   }
 
-  mkdirSync(serverKeysDir, { recursive: true });
-  await generateRelayCertificate();
+  if (!hasValidCertificates()) {
+    mkdirSync(serverKeysDir, { recursive: true });
+    generateRelayCertificate();
+  }
   ensureCertificatePermissions();
 }
 
-async function hasValidCertificates() {
+function openssl(args, stdio = ["ignore", "pipe", "pipe"]) {
+  return execFileSync("openssl", args, {
+    cwd: repoRoot,
+    encoding: "utf8",
+    stdio,
+  });
+}
+
+function hasValidCertificates() {
   try {
-    await runCommand(
-      resolveCommandName("openssl"),
-      ["x509", "-in", certPath, "-noout"],
-      {
-        cwd: repoRoot,
-        quiet: true,
-      },
-    );
-    await runCommand(
-      resolveCommandName("openssl"),
-      ["rsa", "-in", keyPath, "-check", "-noout"],
-      {
-        cwd: repoRoot,
-        quiet: true,
-      },
-    );
-    const extensions = await readCommand(
-      resolveCommandName("openssl"),
-      [
-        "x509",
-        "-in",
-        certPath,
-        "-noout",
-        "-ext",
-        "subjectAltName,basicConstraints",
-      ],
-      { cwd: repoRoot },
-    );
+    openssl(["x509", "-in", certPath, "-noout"]);
+    openssl(["rsa", "-in", keyPath, "-check", "-noout"]);
+    const extensions = openssl([
+      "x509",
+      "-in",
+      certPath,
+      "-noout",
+      "-ext",
+      "subjectAltName,basicConstraints",
+    ]);
     return (
       requiredSubjectAltNames.every((entry) => extensions.includes(entry)) &&
       extensions.includes("CA:FALSE")
@@ -73,14 +65,6 @@ async function hasValidCertificates() {
   }
 }
 
-async function assertOpenSsl() {
-  await runCommand(resolveCommandName("openssl"), ["version"], {
-    cwd: repoRoot,
-    quiet: true,
-    errorHint: "Install openssl before running E2E setup.",
-  });
-}
-
 function ensureCertificatePermissions() {
   // The relay container runs as distroless nonroot and bind-mounts these
   // disposable E2E keys read-only, so make them world-readable for tests.
@@ -88,9 +72,8 @@ function ensureCertificatePermissions() {
   chmodSync(keyPath, 0o644);
 }
 
-async function generateRelayCertificate() {
-  await runCommand(
-    resolveCommandName("openssl"),
+function generateRelayCertificate() {
+  openssl(
     [
       "req",
       "-newkey",
@@ -112,84 +95,8 @@ async function generateRelayCertificate() {
       "-addext",
       "basicConstraints = critical,CA:FALSE",
     ],
-    { cwd: repoRoot },
+    "inherit",
   );
-}
-
-async function runCommand(command, args, options) {
-  const { cwd, quiet = false, errorHint } = options;
-  await new Promise((resolvePromise, rejectPromise) => {
-    const child = spawn(command, args, {
-      cwd,
-      stdio: quiet ? ["ignore", "ignore", "pipe"] : "inherit",
-      env: process.env,
-    });
-
-    let stderr = "";
-    if (quiet && child.stderr) {
-      child.stderr.on("data", (chunk) => {
-        stderr += chunk.toString();
-      });
-    }
-
-    child.on("error", (error) => {
-      rejectPromise(
-        new Error(
-          `${command} failed to start: ${getErrorMessage(error)} ${errorHint ?? ""}`.trim(),
-        ),
-      );
-    });
-    child.on("exit", (code) => {
-      if (code === 0) {
-        resolvePromise();
-        return;
-      }
-      rejectPromise(
-        new Error(
-          `${command} ${args.join(" ")} exited with code ${code}. ${errorHint ?? ""} ${stderr.trim()}`.trim(),
-        ),
-      );
-    });
-  });
-}
-
-async function readCommand(command, args, options) {
-  const { cwd, errorHint } = options;
-  return await new Promise((resolvePromise, rejectPromise) => {
-    const child = spawn(command, args, {
-      cwd,
-      stdio: ["ignore", "pipe", "pipe"],
-      env: process.env,
-    });
-
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (chunk) => {
-      stdout += chunk.toString();
-    });
-    child.stderr.on("data", (chunk) => {
-      stderr += chunk.toString();
-    });
-
-    child.on("error", (error) => {
-      rejectPromise(
-        new Error(
-          `${command} failed to start: ${getErrorMessage(error)} ${errorHint ?? ""}`.trim(),
-        ),
-      );
-    });
-    child.on("exit", (code) => {
-      if (code === 0) {
-        resolvePromise(stdout);
-        return;
-      }
-      rejectPromise(
-        new Error(
-          `${command} ${args.join(" ")} exited with code ${code}. ${errorHint ?? ""} ${stderr.trim()}`.trim(),
-        ),
-      );
-    });
-  });
 }
 
 if (

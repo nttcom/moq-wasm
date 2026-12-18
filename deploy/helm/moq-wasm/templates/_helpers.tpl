@@ -59,6 +59,19 @@ spec:
     {{- end }}
 {{- end -}}
 
+{{- define "moq-wasm.serviceAccount" -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .root.Release.Name }}-{{ .name }}
+  labels:
+    {{- include "moq-wasm.labels" .root | nindent 4 }}
+  {{- with .annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+{{- end -}}
+
 {{/* Grants the Role `name` to the ServiceAccount of the same name. */}}
 {{- define "moq-wasm.roleBinding" -}}
 apiVersion: rbac.authorization.k8s.io/v1
