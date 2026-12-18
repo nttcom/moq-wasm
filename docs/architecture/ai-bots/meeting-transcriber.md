@@ -56,7 +56,7 @@ Each participant gets a `VADProcessor(SileroVADAnalyzer())` + `SegmentedSTTServi
 | `cohere-transcribe-2.0-nano` | Cohere Transcribe 2.0 Nano (450M encoder-decoder) | In-bot CPU | Shared float32 model via transformers (`language=ja`); splits utterances > 35 s at quiet points. ~5 s for 25 s speech on an Apple Silicon Mac. |
 | `qwen3-asr` | Qwen3-ASR-1.7B | Cloud Run L4 GPU (vLLM nightly) | Posts WAV + metadata ID token to `/v1/audio/transcriptions` (`language=ja`). |
 | `granite-speech-5-2b` | Granite Speech 5.0 2b | Cloud Run L4 GPU (vLLM) | Posts WAV to `/v1/chat/completions` with Japanese model-card prompt (vLLM transcription API drops `language`). |
-| `haas-ja` | Haas-ja-v1.0 (616M Parakeet-TDT) | Cloud Run L4 GPU (`haas-asr-server`) | NeMo/Triton server exposing `/health` and `/v1/audio/transcriptions` (same `HttpRecognizer`); single-threaded, splits segments > 30 s at quietest points, 1.2 GB weights baked into image. |
+| `haas-ja` | Haas-ja-v1.5 (629M FastConformer-TDT) | Cloud Run L4 GPU (`haas-asr-server`) | NeMo/Triton server exposing `/health` and `/v1/audio/transcriptions` (same `HttpRecognizer`); single-threaded, splits segments > 30 s at quietest points, 1.3 GB weights baked into image. |
 | `cohere-transcribe-2` | Cohere Transcribe 2 (2B, vLLM layout) | Cloud Run L4 GPU (`cohere-asr-server`) | vLLM's `cohere-asr-v2` build with 4.3 GB weights baked into the image; posts WAV to `/v1/audio/transcriptions` (`language=ja`) through `HttpRecognizer`. |
 
 - **Allow-listed GPU URLs**: Only CPU recognizers and `--asr <name>=<url>` targets configured on the bot type are accepted, preventing SSRF.

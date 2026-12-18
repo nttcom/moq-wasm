@@ -1590,8 +1590,8 @@ wheels = [
 
 [[package]]
 name = "haas-asr"
-version = "0.1.0"
-source = { git = "https://github.com/third-intelligence/Haas-ASR.git?rev=acc614f68769dcbfae9dba96b48439c4a66295af#acc614f68769dcbfae9dba96b48439c4a66295af" }
+version = "1.5.0"
+source = { git = "https://github.com/third-intelligence/Haas-ASR.git?rev=b4c7a4febb51c91ca8ec9d11e1851ae61022866c#b4c7a4febb51c91ca8ec9d11e1851ae61022866c" }
 dependencies = [
     { name = "flash-linear-attention" },
     { name = "librosa", version = "0.11.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
@@ -1627,7 +1627,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "aiohttp", specifier = ">=3.11" },
-    { name = "haas-asr", marker = "extra == 'model'", git = "https://github.com/third-intelligence/Haas-ASR.git?rev=acc614f68769dcbfae9dba96b48439c4a66295af" },
+    { name = "haas-asr", marker = "extra == 'model'", git = "https://github.com/third-intelligence/Haas-ASR.git?rev=b4c7a4febb51c91ca8ec9d11e1851ae61022866c" },
     { name = "numpy", specifier = ">=2" },
     { name = "soundfile", specifier = ">=0.13" },
 ]

@@ -39,7 +39,7 @@ override-dependencies = [
 ]
 
 [tool.uv.sources]
-haas-asr = { git = "https://github.com/third-intelligence/Haas-ASR.git", rev = "acc614f68769dcbfae9dba96b48439c4a66295af" }
+haas-asr = { git = "https://github.com/third-intelligence/Haas-ASR.git", rev = "b4c7a4febb51c91ca8ec9d11e1851ae61022866c" }
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
