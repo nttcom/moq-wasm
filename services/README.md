@@ -1,6 +1,6 @@
 # Services
 
-Standalone processes under `services/`. Each has its own README and architecture doc, and ships a `Dockerfile` where a container image is needed. The [Helm chart](../deploy/helm/moq-wasm/README.md) deploys the relay, VTS, and optional services on Kubernetes; [docker-compose.yml](../docker-compose.yml) runs a local two-relay stack.
+Standalone processes under `services/`. Each has its own README and architecture doc, and ships a `Dockerfile` where a container image is needed. The [Helm chart](../deploy/helm/moq-wasm/README.md) deploys the relay, VTS, and optional services on Kubernetes; [docker-compose.yml](../docker-compose.yml) runs a local two-relay stack (the observability stack starts with `--profile observability`).
 
 ## Roles and dependencies
 

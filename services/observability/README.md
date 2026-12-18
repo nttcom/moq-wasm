@@ -10,6 +10,12 @@ Start with ClickStack, HyperDX (`http://localhost:8080`), and a local demo relay
 docker compose -f compose.demo.yml -f compose.observability.yml up
 ```
 
+Or start the local two-relay stack together with the observability profile:
+
+```shell
+docker compose --profile observability up -d
+```
+
 Or run the binary directly against a local ClickHouse instance:
 
 ```shell

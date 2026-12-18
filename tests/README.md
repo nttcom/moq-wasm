@@ -17,6 +17,8 @@ For local two-relay testing, build the shared relay image and generate certifica
 make relay-certs && docker compose build relay-common && docker compose up -d
 ```
 
+The default stack starts Redis, VTS, and both relays. The observability stack (ClickHouse, ClickStack collector, HyperDX, and `observability`) starts only with `docker compose --profile observability up -d`.
+
 Each suite directory contains a client crate and a `run.sh` that starts the stack, runs the test, and tears it down. The client crates share the connection and object helpers in `tests/e2e-client`.
 
 | Script                                   | Checks                                                                                                                                                              |
