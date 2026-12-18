@@ -178,9 +178,10 @@ test('a GPU recognizer that is starting is announced, then its text reaches the 
   })
   await expect(aliceRecords.nth(1)).toContainText('bob')
   await expect(aliceRecords.nth(1)).toContainText(FAKE_ASR_TEXT)
+  // Assert: haas-ja streams each utterance in its default style
   expect(asr.requests.length).toBeGreaterThan(0)
   for (const request of asr.requests) {
-    expect(request).toEqual({ model: 'haas-ja', language: 'ja', audioType: 'audio/wav' })
+    expect(request).toEqual({ stream: 'verbatim' })
   }
 
   for (const client of [bob, alice]) {

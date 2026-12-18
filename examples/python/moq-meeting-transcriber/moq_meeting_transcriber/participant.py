@@ -1,6 +1,7 @@
 import asyncio
 
 from loguru import logger
+from moq_wasm import TrackWriter
 from moq_wasm.media import EventTimeline, RemoteBroadcast
 from moq_wasm.pipecat import MoqWasmInputParams, MoqWasmParticipantInput, MoqWasmTrack
 from pipecat.audio.vad.silero import SileroVADAnalyzer
@@ -11,7 +12,13 @@ from pipecat.processors.audio.vad_processor import VADProcessor
 from pipecat.workers.runner import WorkerRunner
 
 from moq_meeting_transcriber.audio import SAMPLE_RATE
-from moq_meeting_transcriber.stt import Recognizer, UtteranceSTTService
+from moq_meeting_transcriber.captions import CaptionsWriter
+from moq_meeting_transcriber.stt import (
+    Recognizer,
+    StreamingRecognizer,
+    StreamingUtteranceSTTService,
+    UtteranceSTTService,
+)
 from moq_meeting_transcriber.transcript import TranscriptWriter
 
 
@@ -22,11 +29,14 @@ class Participant:
     encodes a profile only while someone subscribes to it, so this starts no extra encoder in the
     participant's browser."""
 
-    def __init__(self, broadcast: RemoteBroadcast, recognizer: Recognizer, timeline: EventTimeline):
+    def __init__(
+        self, broadcast: RemoteBroadcast, recognizer: Recognizer, timeline: EventTimeline, captions: TrackWriter
+    ):
         self._broadcast = broadcast
         self._name = broadcast.namespace[-1]
         self._recognizer = recognizer
         self._timeline = timeline
+        self._captions = captions
 
     async def run(self, stopping: asyncio.Event, departed: set[asyncio.Task]) -> None:
         """Runs until cancelled, as when the participant leaves. It then ends once their audio is
@@ -51,7 +61,7 @@ class Participant:
                 [
                     audio,
                     VADProcessor(vad_analyzer=SileroVADAnalyzer()),
-                    UtteranceSTTService(self._recognizer, self._name, stopping),
+                    *self._recognition(stopping),
                     TranscriptWriter(self._timeline),
                 ]
             ),
@@ -76,3 +86,13 @@ class Participant:
             finally:
                 input_ended.cancel()
             raise
+
+    def _recognition(self, stopping: asyncio.Event) -> list:
+        """A streaming recognizer writes each utterance's text so far to the captions; any other transcribes
+        an utterance once it ends."""
+        if isinstance(self._recognizer, StreamingRecognizer):
+            return [
+                StreamingUtteranceSTTService(self._recognizer, self._name, stopping),
+                CaptionsWriter(self._captions),
+            ]
+        return [UtteranceSTTService(self._recognizer, self._name, stopping)]

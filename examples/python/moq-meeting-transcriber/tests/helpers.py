@@ -97,6 +97,53 @@ class HeldRecognizer(NamedRecognizer):
         return self.texts.pop(0)
 
 
+class HeldUtterance:
+    def __init__(self, recognizer: "HeldStreamingRecognizer", on_text):
+        self._recognizer = recognizer
+        self._on_text = on_text
+        self._sent = False
+
+    def send(self, pcm: bytes) -> None:
+        if not self._sent:
+            self._sent = True
+            asyncio.ensure_future(self._say())
+
+    async def _say(self) -> None:
+        for text in self._recognizer.interims:
+            await self._on_text(text)
+
+    def end(self) -> None:
+        self._recognizer.ended = True
+        self._recognizer.called.set()
+
+    async def final(self) -> str:
+        await self._recognizer.release.wait()
+        return self._recognizer.final
+
+    def cancel(self) -> None:
+        self._recognizer.cancelled = True
+
+
+class HeldStreamingRecognizer(NamedRecognizer):
+    """Says `interims` once an utterance's audio starts, and its `final` once `release` is set; `called` is
+    set once an utterance has ended."""
+
+    def __init__(self, interims: list[str], final: str):
+        super().__init__("haas-ja")
+        self.interims = interims
+        self.final = final
+        self.called = asyncio.Event()
+        self.release = asyncio.Event()
+        self.ended = False
+        self.cancelled = False
+
+    async def recognize(self, pcm: bytes) -> str:
+        raise AssertionError("a streaming recognizer is not asked for whole utterances")
+
+    def open(self, on_text) -> HeldUtterance:
+        return HeldUtterance(self, on_text)
+
+
 class UtterancesInput(FrameProcessor):
     """Stands in for `MoqWasmParticipantInput` and the VAD after it: once the pipeline starts, the
     participant says `count` utterances of one second, each framed by the VAD's start and stop."""

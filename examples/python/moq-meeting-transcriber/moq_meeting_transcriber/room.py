@@ -8,7 +8,7 @@ from loguru import logger
 from moq_wasm import TrackWriter
 from moq_wasm.media import EventTimeline, RemoteBroadcast, create_broadcast, watch_broadcasts
 
-from moq_meeting_transcriber import status
+from moq_meeting_transcriber import captions, status
 from moq_meeting_transcriber.participant import Participant
 from moq_meeting_transcriber.stt import Recognizer
 from moq_meeting_transcriber.transcript import TRACK_NAME, TranscriptRecord
@@ -68,12 +68,13 @@ class Room:
         async with create_broadcast(session, [*self._namespace, *BOT_NAMESPACE]) as bot:
             timeline = bot.event_timeline(TRACK_NAME, retention_seconds=TRANSCRIPT_RETENTION_SECONDS)
             status_track = bot.publish_track(status.TRACK_NAME, retention_seconds=TRANSCRIPT_RETENTION_SECONDS)
+            captions_track = bot.publish_track(captions.TRACK_NAME, retention_seconds=captions.RETENTION_SECONDS)
             await bot.published()
             await status.write_status(status_track, self._recognizer.name, status.STARTING)
-            await self._follow_participants(session, timeline, status_track)
+            await self._follow_participants(session, timeline, status_track, captions_track)
 
     async def _follow_participants(
-        self, session: moq_wasm.Session, timeline: EventTimeline, status_track: TrackWriter
+        self, session: moq_wasm.Session, timeline: EventTimeline, status_track: TrackWriter, captions_track: TrackWriter
     ) -> None:
         # Audio is subscribed only once the recognizer answers, so a GPU service starting from zero
         # does not receive every utterance of its startup minutes at once.
@@ -98,7 +99,7 @@ class Room:
             watch_broadcasts(
                 session,
                 self._namespace,
-                partial(self._run_participant, timeline, stopping, present, departed, joined),
+                partial(self._run_participant, timeline, captions_track, stopping, present, departed, joined),
                 filter=lambda namespace: participant_name(namespace, self._namespace) is not None,
             )
         )
@@ -138,6 +139,7 @@ class Room:
     async def _run_participant(
         self,
         timeline: EventTimeline,
+        captions_track: TrackWriter,
         stopping: asyncio.Event,
         present: set[asyncio.Task],
         departed: set[asyncio.Task],
@@ -151,7 +153,7 @@ class Room:
         present.add(participant)
         joined.set()
         try:
-            await Participant(broadcast, self._recognizer, timeline).run(stopping, departed)
+            await Participant(broadcast, self._recognizer, timeline, captions_track).run(stopping, departed)
         except RuntimeError as error:
             logger.info(f"room {self._key}: {name}'s catalog ended: {error}")
         finally:
