@@ -11,7 +11,7 @@ use tokio::sync::{
     oneshot,
 };
 
-use crate::{broadcast::Broadcast, publish_queue::PushOutcome, rendition_track::RenditionTrack};
+use crate::{publish_queue::PushOutcome, rendition_track::RenditionTrack};
 
 const CAPACITY: usize = 300;
 const CONFIG_HEADROOM: usize = 4;
@@ -33,14 +33,10 @@ pub(super) struct RenditionTask {
 }
 
 impl RenditionTask {
-    pub(super) fn run(
-        mut track: RenditionTrack,
-        broadcast: Broadcast,
-        track_name: String,
-        keyframe_requests: Arc<Notify>,
-    ) -> Self {
+    pub(super) fn run(mut track: RenditionTrack, keyframe_requests: Arc<Notify>) -> Self {
         let (command_sender, mut command_receiver) = mpsc::channel(CAPACITY);
-        let track_namespace = TrackNamespace::from(broadcast.namespace());
+        let track_namespace = TrackNamespace::from(track.broadcast().namespace());
+        let track_name = track.track_name().to_string();
         let join_handle = executor::spawn("media-source-rendition", {
             let track_namespace = track_namespace.clone();
             let track_name = track_name.clone();
@@ -54,13 +50,11 @@ impl RenditionTask {
                             }
                         }
                         RenditionCommand::Remove(done_sender) => {
-                            let _ = done_sender
-                                .send(remove(&mut track, &broadcast, &track_name).await);
+                            let _ = done_sender.send(track.remove().await);
                         }
                         RenditionCommand::End(done_sender) => {
                             command_receiver.close();
-                            let _ = done_sender
-                                .send(remove(&mut track, &broadcast, &track_name).await);
+                            let _ = done_sender.send(track.remove().await);
                             return;
                         }
                     }
@@ -152,15 +146,6 @@ impl RenditionTask {
     }
 }
 
-async fn remove(
-    track: &mut RenditionTrack,
-    broadcast: &Broadcast,
-    track_name: &str,
-) -> anyhow::Result<()> {
-    let finished = track.finish().await;
-    finished.and(broadcast.remove_track(track_name).await)
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -191,16 +176,11 @@ mod tests {
             let (accept_namespace, namespace_gate) = oneshot::channel();
             let mut relay = FakeRelay::spawn_gated(name, Some(namespace_gate), None);
             let broadcast = relay.broadcast(&["live"]).await;
-            let writer = BroadcastWriter::run(broadcast.clone(), SourceTracks::default());
+            let writer = BroadcastWriter::run(broadcast, SourceTracks::default());
             let track =
                 RenditionTrack::new(&writer, rendition_config(RenditionKeyframes::SameFrames));
             let keyframe_requests = Arc::new(Notify::new());
-            let mut task = RenditionTask::run(
-                track,
-                broadcast,
-                "video_low".to_string(),
-                keyframe_requests.clone(),
-            );
+            let mut task = RenditionTask::run(track, keyframe_requests.clone());
             task.push(MediaEvent::VideoConfig(vp8_config(64, 48)))
                 .unwrap();
             relay.wait_for_request("PUBLISH_NAMESPACE live").await;
@@ -340,7 +320,7 @@ mod tests {
         // Arrange
         let mut relay = FakeRelay::spawn("rendition-task-cmaf-removed");
         let broadcast = relay.broadcast(&["live"]).await;
-        let writer = BroadcastWriter::run(broadcast.clone(), SourceTracks::default());
+        let writer = BroadcastWriter::run(broadcast, SourceTracks::default());
         let mut track = RenditionTrack::new(
             &writer,
             RenditionConfig {
@@ -353,12 +333,7 @@ mod tests {
             .await
             .unwrap();
         let subscription = relay.subscribe("live", "video_low_cmaf").await;
-        let mut task = RenditionTask::run(
-            track,
-            broadcast,
-            "video_low".to_string(),
-            Arc::new(Notify::new()),
-        );
+        let mut task = RenditionTask::run(track, Arc::new(Notify::new()));
         for (pts_us, is_keyframe) in [(40_000, true), (80_000, false)] {
             let pts = Timestamp::from_micros(pts_us);
             task.push(MediaEvent::Video(VideoSample {

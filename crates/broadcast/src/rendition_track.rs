@@ -6,7 +6,7 @@ use mediapack::{
 use moqt::publish::{GroupBoundary, OutgoingObject};
 
 use crate::{
-    broadcast::{Broadcast, SourceTracks, VideoTrackInfo, cmaf_track_name},
+    broadcast::{Broadcast, SourceTracks, VideoTrackInfo},
     cmaf_video::CmafVideo,
     group_alignment::{GroupAlignment, StartedGroups},
     track_publisher::{SharedTiming, wall_clock},
@@ -71,7 +71,10 @@ impl RenditionTrack {
             MediaEvent::VideoConfig(config) => {
                 self.finish().await?;
                 self.video_codec = VideoCodec::from(&config);
-                self.cmaf = self.config.cmaf.then(|| CmafVideo::new(config.clone()));
+                self.cmaf = self
+                    .config
+                    .cmaf
+                    .then(|| CmafVideo::new(config.clone(), &self.config.track));
                 let info = VideoTrackInfo {
                     bitrate: self.config.bitrate,
                     framerate: self.config.framerate,
@@ -119,12 +122,8 @@ impl RenditionTrack {
                         self.timing.capture_origin(sample.pts, wall_clock())
                     }
                 };
-                let cmaf_object = match &mut self.cmaf {
-                    Some(cmaf) => cmaf.push(&sample, group, capture_origin)?,
-                    None => None,
-                };
                 let muxer = LocMuxer::new(capture_origin).with_video_codec(self.video_codec);
-                if let Some(object) = muxer.push(&MediaEvent::Video(sample)) {
+                if let Some(object) = muxer.push(&MediaEvent::Video(sample.clone())) {
                     self.broadcast
                         .send_object(
                             track,
@@ -136,12 +135,10 @@ impl RenditionTrack {
                         )
                         .await?;
                 }
-                let Some(object) = cmaf_object else {
-                    return Ok(());
-                };
-                self.broadcast
-                    .send_object(&cmaf_track_name(track), object)
-                    .await?;
+                if let Some(cmaf) = &mut self.cmaf {
+                    cmaf.send(&self.broadcast, &sample, group, capture_origin)
+                        .await?;
+                }
                 Ok(())
             }
             _ => Ok(()),
@@ -152,16 +149,23 @@ impl RenditionTrack {
     /// frame to give its duration. Call it once no frame follows: before the
     /// track is removed, or when the rendition ends.
     pub async fn finish(&mut self) -> Result<()> {
-        let Some(cmaf) = &mut self.cmaf else {
-            return Ok(());
-        };
-        let Some(object) = cmaf.finish()? else {
-            return Ok(());
-        };
-        self.broadcast
-            .send_object(&cmaf_track_name(&self.config.track), object)
-            .await?;
-        Ok(())
+        match &mut self.cmaf {
+            Some(cmaf) => cmaf.send_held(&self.broadcast).await,
+            None => Ok(()),
+        }
+    }
+
+    pub(crate) async fn remove(&mut self) -> Result<()> {
+        let finished = self.finish().await;
+        finished.and(self.broadcast.remove_track(&self.config.track).await)
+    }
+
+    pub(crate) fn broadcast(&self) -> &Broadcast {
+        &self.broadcast
+    }
+
+    pub(crate) fn track_name(&self) -> &str {
+        &self.config.track
     }
 
     fn boundary(&mut self, is_keyframe: bool, presentation_us: u64) -> GroupBoundary {

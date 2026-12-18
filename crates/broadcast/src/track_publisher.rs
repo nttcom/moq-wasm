@@ -114,7 +114,10 @@ impl TrackPublisher {
                 self.finish_cmaf_video().await?;
                 self.video_published = true;
                 self.video_codec = VideoCodec::from(config);
-                self.video_cmaf = self.tracks.cmaf.then(|| CmafVideo::new(config.clone()));
+                self.video_cmaf = self
+                    .tracks
+                    .cmaf
+                    .then(|| CmafVideo::new(config.clone(), &self.tracks.video));
                 let info = VideoTrackInfo {
                     cmaf: self.tracks.cmaf,
                     switching_set: self.tracks.switching_set.clone(),
@@ -230,43 +233,21 @@ impl TrackPublisher {
                 keyframe = sample.is_keyframe
             );
         }
-        self.publish_cmaf_video(sample, group, capture_origin)
-            .await?;
+        if let Some(cmaf) = &mut self.video_cmaf {
+            cmaf.send(&self.broadcast, sample, group, capture_origin)
+                .await?;
+        }
         let (GroupBoundary::At(group_id), Some(captured_at)) = (group, captured_at) else {
             return Ok(());
         };
         self.publish_timeline(group_id, captured_at).await
     }
 
-    async fn publish_cmaf_video(
-        &mut self,
-        sample: &VideoSample,
-        group: GroupBoundary,
-        capture_origin: Timestamp,
-    ) -> Result<()> {
-        let Some(cmaf) = &mut self.video_cmaf else {
-            return Ok(());
-        };
-        let Some(object) = cmaf.push(sample, group, capture_origin)? else {
-            return Ok(());
-        };
-        self.broadcast
-            .send_object(&cmaf_track_name(&self.tracks.video), object)
-            .await?;
-        Ok(())
-    }
-
     pub(crate) async fn finish_cmaf_video(&mut self) -> Result<()> {
-        let Some(cmaf) = &mut self.video_cmaf else {
-            return Ok(());
-        };
-        let Some(object) = cmaf.finish()? else {
-            return Ok(());
-        };
-        self.broadcast
-            .send_object(&cmaf_track_name(&self.tracks.video), object)
-            .await?;
-        Ok(())
+        match &mut self.video_cmaf {
+            Some(cmaf) => cmaf.send_held(&self.broadcast).await,
+            None => Ok(()),
+        }
     }
 
     async fn publish_timeline(&mut self, group_id: u64, captured_at: Timestamp) -> Result<()> {
@@ -715,8 +696,8 @@ mod tests {
             let mut publisher = TrackPublisher::new(numbering_broadcast(), SourceTracks::default());
             publisher.video_published = true;
             let alignment = publisher.timing.alignment.clone();
-            let mut video_cmaf = CmafVideo::new(vp8_config());
-            let mut rendition_cmaf = CmafVideo::new(vp8_config());
+            let mut video_cmaf = CmafVideo::new(vp8_config(), "video");
+            let mut rendition_cmaf = CmafVideo::new(vp8_config(), "video_low");
             let mut published = Published::default();
             let mut source_frames = Vec::new();
             let mut source_keyframes = 0;
