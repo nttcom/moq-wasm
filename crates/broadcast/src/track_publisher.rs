@@ -152,6 +152,7 @@ impl TrackPublisher {
                     framerate: self.tracks.video_framerate,
                     still_frame_repeat: self.tracks.video_still_frame_repeat,
                     source_audio: self.tracks.audio.clone(),
+                    source_audio_delivery: self.tracks.audio_delivery,
                     ..VideoTrackInfo::from_config(config, self.tracks.video_label.clone())?
                 };
                 self.broadcast
@@ -184,6 +185,7 @@ impl TrackPublisher {
                     cmaf: self.tracks.cmaf,
                     switching_set: self.tracks.switching_set.clone(),
                     source: self.tracks.video.clone(),
+                    delivery: self.tracks.audio_delivery,
                 };
                 if let Some(demand_sender) = &self.tracks.demand_sender {
                     let cmaf_name = self.audio_cmaf.is_some().then(|| cmaf_track_name(&audio));

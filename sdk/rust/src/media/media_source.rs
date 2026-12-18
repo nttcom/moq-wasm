@@ -4,7 +4,8 @@ use std::{
 };
 
 use broadcast::{
-    Broadcast, DemandChanges, MediaRendition, MediaSourceConfig, MediaSourceError, TrackKind,
+    AudioDelivery, Broadcast, DemandChanges, MediaRendition, MediaSourceConfig, MediaSourceError,
+    TrackKind,
 };
 use bytes::Bytes;
 use mediapack::AudioLevel;
@@ -65,6 +66,7 @@ impl MediaSource {
             video_still_frame_repeat: None,
             cmaf: false,
             on_demand: options.on_demand,
+            audio_delivery: AudioDelivery::Subgroup,
         };
         let source = broadcast::MediaSource::new(broadcast.clone(), config);
         Self {

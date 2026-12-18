@@ -16,7 +16,7 @@ use mediapack::{
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 
 use crate::{
-    broadcast::{Broadcast, SourceTracks, timeline_track_name},
+    broadcast::{AudioDelivery, Broadcast, SourceTracks, timeline_track_name},
     publish_queue::{PushOutcome, Queued, queue_removal},
     rendition_track::{RenditionConfig, RenditionKeyframes, RenditionTrack},
     writer::{BroadcastWriter, remove_track_after},
@@ -41,6 +41,7 @@ pub struct MediaSourceConfig {
     /// Publishes the video, its renditions and the audio on demand
     /// (draft-18 §10.10), reported through `MediaSource::demand_changes`.
     pub on_demand: bool,
+    pub audio_delivery: AudioDelivery,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,6 +125,7 @@ impl MediaSource {
             video_still_frame_repeat: config.video_still_frame_repeat,
             keyframe_requests: Some(keyframe_requests.clone()),
             demand_sender,
+            audio_delivery: config.audio_delivery,
         };
         let writer = BroadcastWriter::run(broadcast.clone(), tracks);
         let ending = Arc::new(SourceEnding {
@@ -515,7 +517,9 @@ mod tests {
         time::{Duration, Instant},
     };
 
-    use moqt::{Subscription, TrackEvent, Version};
+    use mediapack::loc::AUDIO_LEVEL_ID;
+    use moqt::{Subscription, TrackEvent, Version, object::ForwardingPreference};
+    use msf::KnownTrackRole;
 
     use super::*;
     use crate::{
@@ -533,6 +537,7 @@ mod tests {
             video_still_frame_repeat: None,
             cmaf: false,
             on_demand,
+            audio_delivery: AudioDelivery::Subgroup,
         }
     }
 
@@ -720,6 +725,86 @@ mod tests {
         // Assert
         assert_eq!(outcome, PushOutcome::Queued);
         assert_eq!(object.payload.as_ref(), b"opus");
+    }
+
+    async fn published_audio(
+        relay: &mut FakeRelay,
+        audio_delivery: AudioDelivery,
+    ) -> (Vec<moqt::TrackObject>, msf::Track) {
+        let mut source = MediaSource::new(
+            relay.broadcast(&["live"]).await,
+            MediaSourceConfig {
+                audio_delivery,
+                ..config(false)
+            },
+        );
+        source.configure_audio("opus", 48_000, 1, None).unwrap();
+        let level = AudioLevel {
+            level: 30,
+            voice_activity: true,
+        };
+        for index in 0..3u8 {
+            source
+                .push_audio(
+                    Bytes::from(vec![index]),
+                    u64::from(index) * 20_000,
+                    Some(level),
+                )
+                .unwrap();
+        }
+        let objects = relay.track_objects("audio", 3).await;
+        let catalog = relay.newest_catalog().await;
+        let audio = catalog
+            .tracks
+            .into_iter()
+            .find(|track| track.has_role(KnownTrackRole::Audio))
+            .expect("the catalog must list the audio");
+        (objects, audio)
+    }
+
+    #[tokio::test]
+    async fn a_datagram_source_sends_its_audio_in_datagrams_with_the_loc_properties() {
+        // Arrange
+        let mut relay = FakeRelay::spawn("datagram-audio");
+
+        // Act
+        let (objects, catalog_audio) = published_audio(&mut relay, AudioDelivery::Datagram).await;
+
+        // Assert
+        let payloads: Vec<&[u8]> = objects
+            .iter()
+            .map(|object| object.payload.as_ref())
+            .collect();
+        assert_eq!(payloads, [[0], [1], [2]]);
+        for object in &objects {
+            assert_eq!(object.forwarding, ForwardingPreference::Datagram);
+            let properties: Vec<u64> = object
+                .extension_headers
+                .key_value_pairs
+                .iter()
+                .map(|pair| pair.key)
+                .collect();
+            assert!(properties.contains(&TIMESTAMP_ID), "{properties:?}");
+            assert!(properties.contains(&AUDIO_LEVEL_ID), "{properties:?}");
+        }
+        assert!(catalog_audio.datagram);
+    }
+
+    #[tokio::test]
+    async fn a_source_sends_its_audio_on_subgroups_by_default() {
+        // Arrange
+        let mut relay = FakeRelay::spawn("subgroup-audio");
+
+        // Act
+        let (objects, catalog_audio) = published_audio(&mut relay, AudioDelivery::default()).await;
+
+        // Assert
+        assert!(
+            objects
+                .iter()
+                .all(|object| matches!(object.forwarding, ForwardingPreference::Subgroup { .. }))
+        );
+        assert!(!catalog_audio.datagram);
     }
 
     #[tokio::test]
@@ -1028,6 +1113,7 @@ mod tests {
                 video_still_frame_repeat: None,
                 cmaf: false,
                 on_demand: false,
+                audio_delivery: AudioDelivery::Subgroup,
             },
         );
         for source in [&mut camera, &mut screen] {
