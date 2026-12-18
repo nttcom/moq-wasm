@@ -5,6 +5,7 @@ import type { MoqSession, PublishDone, ReceivedObject } from '../../core/session
 import { parseAudioChannelCount } from '../internal/audioChannelConfig'
 import { callPage } from '../internal/callPage'
 import { monotonicUnixMicros } from '../internal/clock'
+import { OBJECT_STATUS_END_OF_GROUP } from '../internal/groupOrderGate'
 import { type AudioLevel, readLocHeader } from '../internal/loc'
 import { AddedAudioTrack, type AddedAudioTrackListener } from './addedAudioTrack'
 import { AddedTextTrack, type AddedTextTrackListener } from './addedTextTrack'
@@ -56,7 +57,6 @@ const REVIEW_PLAYHEAD_STEP_US = 1_000_000
 const PUBLISHER_RETRY_MS = 2_000
 const ADAPT_INTERVAL_MS = 500
 const PROGRESS_NOTIFY_INTERVAL_MS = 200
-const OBJECT_STATUS_END_OF_GROUP = 3
 
 export type { Packaging } from './trackContext'
 

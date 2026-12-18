@@ -3,7 +3,7 @@ import { readLocHeader } from './loc'
 
 const HOLD_MS = 100
 const MICROS_PER_MILLI = 1_000
-const OBJECT_STATUS_END_OF_GROUP = 3
+export const OBJECT_STATUS_END_OF_GROUP = 3
 const OBJECT_STATUS_END_OF_TRACK = 4
 
 export type ReleaseTimeline = { captureMicros: number; releaseAtMs: number }
