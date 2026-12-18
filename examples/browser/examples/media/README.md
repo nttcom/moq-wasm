@@ -16,8 +16,8 @@ make chrome
 
 ## Features
 
-- **Publisher**: Publishes camera (1080p main + 1/4-scale `low` rendition at 150 kbps / 15 fps) and audio with on-demand encoding (unsubscribed tracks are not encoded), video mute, and optional screen share (`screen`).
-- **Subscriber**: Inspects the broadcast's `catalog` track, lets you choose video and audio tracks manually, and plays them in `<moq-player>` with live playout stats.
+- **Publisher**: Publishes camera (1080p main + 1/4-scale `low` rendition at 150 kbps / 15 fps) and audio with on-demand encoding (unsubscribed tracks are not encoded), video mute, optional screen share (`screen`), and audio sent in datagrams when **Send audio in datagrams** is checked before **Publish**.
+- **Subscriber**: Inspects the broadcast's `catalog` track, lets you choose video and audio tracks manually (an audio track sent in datagrams is labeled `datagram`), and plays them in `<moq-player>` with live playout stats.
 
 ## E2E
 

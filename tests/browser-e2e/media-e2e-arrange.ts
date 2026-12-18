@@ -75,6 +75,7 @@ function createPublisherPageModel(page: Page) {
     sendButton: page.getByTestId('publisher-send-button'),
     muteVideoButton: page.getByTestId('publisher-mute-video-button'),
     shareScreenButton: page.getByTestId('publisher-share-screen-button'),
+    audioDatagramCheckbox: page.getByTestId('publisher-audio-datagram-checkbox'),
     closeButton: page.getByTestId('publisher-close-button'),
     sendStatus: page.getByTestId('publisher-send-status'),
     encodeStatus: page.getByTestId('publisher-encode-status')
@@ -91,9 +92,11 @@ function createSubscriberPageModel(page: Page) {
     catalogSubscribeButton: page.getByTestId('subscriber-catalog-subscribe-button'),
     catalogStatus: page.getByTestId('subscriber-catalog-status'),
     videoTrackSelect: page.getByTestId('subscriber-video-track-select'),
+    audioTrackSelect: page.getByTestId('subscriber-audio-track-select'),
     trackSubscribeButton: page.getByTestId('subscriber-track-subscribe-button'),
     receiveStatus: page.getByTestId('subscriber-receive-status'),
     playbackStatus: page.getByTestId('subscriber-playback-status'),
+    stage: page.getByTestId('subscriber-stage'),
     video: page.getByTestId('live-player-video')
   }
 }

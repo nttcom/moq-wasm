@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { LocalSession } from '../session/localSession'
+import { LocalSession, type LocalSessionOptions } from '../session/localSession'
 
 interface UseLocalSessionState {
   session: LocalSession | null
@@ -13,7 +13,7 @@ export function useLocalSession() {
     isInitializing: false
   })
 
-  const connect = useCallback(async (roomName: string, userName: string, relayUrl: string) => {
+  const connect = useCallback(async (options: LocalSessionOptions) => {
     // The join form stays enabled while connecting, so a second submit must not open a second session.
     if (sessionRef.current) {
       return sessionRef.current
@@ -21,7 +21,7 @@ export function useLocalSession() {
     setState({ session: sessionRef.current, isInitializing: true })
 
     try {
-      const newSession = new LocalSession({ roomName, userName, relayUrl })
+      const newSession = new LocalSession(options)
       sessionRef.current = newSession
       await newSession.initialize()
       setState({ session: newSession, isInitializing: false })

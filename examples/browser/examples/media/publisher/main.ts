@@ -14,6 +14,7 @@ import { t } from '../../../utils/i18n'
 
 const form = document.getElementById('form') as HTMLFormElement
 const noiseSuppression = element<HTMLInputElement>('noiseSuppression')
+const audioDatagram = element<HTMLInputElement>('audioDatagram')
 startPageTelemetry('media-publisher', () => form.url.value)
 let mediaStream: MediaStream | undefined
 let session: MoqSession | undefined
@@ -104,8 +105,10 @@ async function startPublishing(): Promise<void> {
     stream: mediaStream,
     ...buildVideoEncoding(mediaStream),
     renditions: [{ name: 'low', label: 'Low', scaleResolutionDownBy: 4, bitrate: 150_000, framerate: 15 }],
-    audioProcessor: noiseSuppression.checked ? rnnoise : undefined
+    audioProcessor: noiseSuppression.checked ? rnnoise : undefined,
+    audioDelivery: audioDatagram.checked ? 'datagram' : 'stream'
   })
+  audioDatagram.disabled = true
   setStatusText(
     'publisher-send-status',
     t(`Publish を開始しました: ${namespace.join('/')}`, `Publishing started: ${namespace.join('/')}`)
@@ -177,6 +180,7 @@ async function close(): Promise<void> {
   await broadcast?.close()
   broadcast = undefined
   camera = undefined
+  audioDatagram.disabled = false
   session?.close()
   session = undefined
   initializeStatuses()

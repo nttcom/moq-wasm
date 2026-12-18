@@ -293,6 +293,7 @@ class Broadcast implements LocalBroadcast {
           stillFrameRepeat,
           audioName,
           options.cmaf ?? false,
+          options.audioDelivery === 'datagram',
           onKeyframeRequest,
           onDemandChange
         ),

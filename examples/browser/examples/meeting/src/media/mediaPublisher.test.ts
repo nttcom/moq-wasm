@@ -70,3 +70,14 @@ test('a microphone selected while the ended one is being recaptured stays live a
   expect(audioStreams.at(-1)?.getAudioTracks()).toEqual([manual])
   expect(lost).toEqual([])
 })
+
+test('a member who joined with datagram audio publishes the camera source with it', async () => {
+  // Arrange
+  const publisher = new MediaPublisher(['room'], 'datagram')
+
+  // Act
+  await publisher.start(environment.session)
+
+  // Assert: `addSource` takes whether the audio travels in datagrams after `cmaf`
+  expect(environment.broadcast.addedSources.map((args) => args[7])).toEqual([true])
+})

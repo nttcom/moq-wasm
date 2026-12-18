@@ -854,6 +854,7 @@ export type SourceOptions = {
     main?: MainVideo;
     renditions?: Rendition[];
     cmaf?: boolean;
+    audioDelivery?: 'stream' | 'datagram';
 };
 
 // @public (undocumented)

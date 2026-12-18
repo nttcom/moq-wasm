@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import type { SourceInput } from 'moq-wasm/media'
 import './App.css'
 import { JoinRoomForm } from './components/JoinRoomForm'
 import { MeetingRoom } from './components/MeetingRoom'
@@ -8,9 +9,14 @@ function App() {
   const [joinError, setJoinError] = useState<Error | null>(null)
   const { session, connect, disconnect, isInitializing } = useLocalSession()
 
-  const handleJoin = async (roomName: string, userName: string, relayUrl: string) => {
+  const handleJoin = async (
+    roomName: string,
+    userName: string,
+    relayUrl: string,
+    audioDelivery: SourceInput['audioDelivery']
+  ) => {
     try {
-      await connect(roomName, userName, relayUrl)
+      await connect({ roomName, userName, relayUrl, audioDelivery })
       setJoinError(null)
     } catch (error) {
       console.error('Failed to join room:', error)

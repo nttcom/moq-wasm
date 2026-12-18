@@ -2,6 +2,7 @@ import { MoqSession, type MoqSubscription, type ReceivedObject } from 'moq-wasm'
 import {
   type BroadcastWatch,
   type RemoteBroadcast,
+  type SourceInput,
   type TranscriptRecord,
   type TranscriptSubscription,
   parseEventTimelineObject,
@@ -24,10 +25,11 @@ import {
   parseTrackNamespace
 } from './trackNamespace'
 
-interface LocalSessionOptions {
+export interface LocalSessionOptions {
   roomName: string
   userName: string
   relayUrl: string
+  audioDelivery: SourceInput['audioDelivery']
 }
 
 const CHAT_TRACK_NAME = 'chat'
@@ -65,11 +67,11 @@ export class LocalSession {
   private readonly subscriptions = new Map<bigint, MoqSubscription | TranscriptSubscription>()
   private nextSubscriptionId = 0n
 
-  constructor({ roomName, userName, relayUrl }: LocalSessionOptions) {
+  constructor({ roomName, userName, relayUrl, audioDelivery }: LocalSessionOptions) {
     this.roomName = roomName
     this.relayUrl = relayUrl
     this.localMember = { id: userName, name: userName }
-    this.publisher = new MediaPublisher(this.trackNamespace)
+    this.publisher = new MediaPublisher(this.trackNamespace, audioDelivery)
   }
 
   get status(): LocalSessionState {

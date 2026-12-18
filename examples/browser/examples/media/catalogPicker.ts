@@ -17,7 +17,8 @@ function formatTrackLabel(kind: MediaKind, track: MediaCatalogTrack): string {
           track.codec,
           typeof track.samplerate === 'number' ? `${track.samplerate}Hz` : '',
           track.channelConfig,
-          typeof track.bitrate === 'number' ? `${Math.round(track.bitrate / 1000)}kbps` : ''
+          typeof track.bitrate === 'number' ? `${Math.round(track.bitrate / 1000)}kbps` : '',
+          track.datagram ? 'datagram' : ''
         ]
   const metadata = details.filter(Boolean).join(', ')
   return metadata ? `${track.label} (${metadata})` : track.label
