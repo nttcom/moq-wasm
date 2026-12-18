@@ -47,6 +47,8 @@ type OpenedRecording = {
   catalogs: Map<string, BroadcastCatalog>
   /// Keyed by namespace, for the namespaces with media.
   sources: Map<string, Source>
+  /// Every participant, with or without media.
+  participants: Set<string>
   events: RecordedEvent[]
   /// Set by the first play or seek; until then the position waits at the
   /// start, so that every source has its range by the time it plays.
@@ -201,7 +203,14 @@ async function addSource(current: OpenedRecording, namespace: string[]): Promise
   }
   const catalog = new BroadcastCatalog(current.session, namespace, { onLog: log })
   current.catalogs.set(key, catalog)
-  if (await listsMedia(catalog)) {
+  current.participants.add(participant)
+  const media = await listsMedia(catalog).catch((error: unknown) => {
+    // A namespace announced again retries.
+    current.catalogs.delete(key)
+    void catalog.close()
+    throw error
+  })
+  if (media) {
     if (opened !== current) {
       return
     }
@@ -232,7 +241,6 @@ async function addSource(current: OpenedRecording, namespace: string[]): Promise
     return
   }
   current.events = [...current.events, ...events]
-  // A participant who only chatted has no player: the events alone widen the seekable range.
   current.group.addEvents(events)
 }
 
@@ -380,7 +388,7 @@ function renderTiles(
 }
 
 function renderParticipants(current: OpenedRecording): void {
-  const participants = [...new Set([...current.tiles.values()].map(({ participant }) => participant))]
+  const participants = [...current.participants]
   const chips = element('member-chips')
   if (chips.dataset.participants === participants.join('\n')) {
     return
@@ -478,6 +486,7 @@ async function open(): Promise<void> {
       tiles: new Map(),
       catalogs: new Map(),
       sources: new Map(),
+      participants: new Set(),
       events: [],
       started: false
     }
