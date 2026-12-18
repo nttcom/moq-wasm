@@ -89,7 +89,7 @@ Each object has one writer, requiring no database or CAS (identical on `file://`
 - Stays `starting` until the relay accepts its `SUBSCRIBE_NAMESPACE` for the room and `PUBLISH_NAMESPACE` for its presence; a stop before then moves it to `stopping`. The heartbeat reports `running` while `starting`.
 
 ### Auth, Listing & Signed URLs
-- Every request authorizes its Bearer token via `auth_token::VtsClient::authorize` against `AUTH_VTS_URL` (a non-relay token whose `subscribe` claim covers the room element-wise; `--insecure-skip-auth` bypasses for local dev). Replays forward the caller's token (`relay::ServiceToken`, renewed via `--temporary-apps-url` for temp apps). Tokens are never persisted.
+- Every request authorizes its Bearer token via `auth_token::VtsClient::authorize` against `AUTH_VTS_URL` (a non-relay token whose `subscribe` claim covers the room element-wise; `--insecure-skip-auth` bypasses for local dev). Routes naming a recording (`/recordings/{id}…`) authenticate the token (`VtsClient::authenticate`) before looking up the recording's room, then answer a recording outside the token's scope with the same 404 as a missing one, so no caller can probe for IDs. Replays forward the caller's token (`relay::ServiceToken`, renewed via `--temporary-apps-url` for temp apps). Tokens are never persisted.
 - `GET /apps/{app}/recordings` lists MP4 recordings with uploaded files under `<app>/`. `GET /recordings/{id}/file?name=` returns a 15-minute GCS V4 signed URL (signed lazily via IAM `signBlob`, requiring `iam.serviceAccounts.signBlob` on self).
 - `POST` checks `Origin` against `--allowed-origin` (blocks preflight-free `text/plain` CSRF). Relay URL and store are server-pinned.
 

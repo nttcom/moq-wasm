@@ -14,7 +14,7 @@ use tokio::sync::{Mutex, OnceCell};
 
 use crate::{
     ServeArgs,
-    api_auth::{self, AuthError},
+    api_auth::{self, AuthError, Viewer},
     archive_reader::StoredRecording,
     recording::Layout,
     relay::ServiceToken,
@@ -84,6 +84,15 @@ impl Recordings {
             return Ok(());
         };
         api_auth::authorize(headers, vts, namespace).await
+    }
+
+    pub(crate) async fn viewer(&self, headers: &HeaderMap) -> Result<Viewer, AuthError> {
+        let Some(vts) = &self.vts else {
+            return Ok(Viewer::Anyone);
+        };
+        api_auth::authenticate(headers, vts)
+            .await
+            .map(|token| Viewer::Token(Box::new(token)))
     }
 
     pub(crate) async fn namespace(&self, id: &str) -> Result<Option<String>> {

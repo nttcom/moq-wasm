@@ -53,7 +53,7 @@ cargo run -p recorder -- serve \
 | `POST /recordings/{id}/publish` | Replays a finished MoQ recording to `<room>/recordings/<id>` while the NDJSON stream stays open (driven by `openRecording` in `moq-wasm/recording`) |
 
 - Records every participant namespace under the prefix from the moment it is published (main source and screen share separately) into `<store>/<app>/<recording id>/<namespace>/<track>/`, with `manifest.json` and `composite.mp4` in the recording root.
-- Requires `Authorization: Bearer <JWT>` (verified via VTS): a non-relay token whose `subscribe` claim covers the room. `POST /recordings/{id}/publish` reuses the caller's token (renewed via `--temporary-apps-url` for temporary apps) and therefore also requires relay `publish` permission covering `<room>/recordings/<id>`.
+- Requires `Authorization: Bearer <JWT>` (verified via VTS): a non-relay token whose `subscribe` claim covers the room. Routes under `/recordings/{id}` answer a missing or invalid token with 401 and a recording outside the token's scope with 404, whether or not the ID exists. `POST /recordings/{id}/publish` reuses the caller's token (renewed via `--temporary-apps-url` for temporary apps) and therefore also requires relay `publish` permission covering `<room>/recordings/<id>`.
 - Play replays in [`examples/browser/examples/recording-player/`](../../examples/browser/examples/recording-player/). Compositing requires the GStreamer plugins in [`crates/transcode`](../../crates/transcode/README.md#install--gstreamer-plugins).
 
 | Option | Default | Meaning |

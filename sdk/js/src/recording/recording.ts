@@ -11,7 +11,7 @@ export type OpenRecordingOptions = {
   token?: RecordingToken
 }
 
-/// Recorder `publish` error (401/403 auth, 404 unknown, 409 unfinished or non-moq, 503 busy or cannot verify token).
+/// Recorder `publish` error (401 auth, 403 foreign origin, 404 unknown or outside the token scope, 409 unfinished or non-moq, 503 busy or cannot verify token).
 export class RecorderError extends Error {
   constructor(
     readonly status: number,
