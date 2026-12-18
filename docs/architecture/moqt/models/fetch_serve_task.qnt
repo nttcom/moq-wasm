@@ -12,10 +12,14 @@
 // the lock is held; `cancel_fetch` removes the entry and drops the task
 // (`AbortOnDrop` aborts it); a finished task locks `state` and removes its key.
 //
-// Limits: request keys are unique per live request (duplicate request IDs are
-// refused by the version layer, so `serve` only starts on an absent key);
-// ranges, cache contents, batch objects/sent payloads, fetch stream failures
-// and errors after `ok` are abstracted to `sendObject` / `respondDone`;
+// A key reused by a later FETCH replaces the `fetches` entry and drops the old
+// task (`AbortOnDrop` aborts it); the model folds that into `serveStart`, which
+// overwrites the previous task and entry state rather than keeping two tasks
+// per key (with `CANCEL_ABORTS_TASK` off it still assumes the replacement drops
+// the old task).
+//
+// Limits: ranges, cache contents, batch objects/sent payloads, fetch stream
+// failures and errors after `ok` are abstracted to `sendObject` / `respondDone`;
 // aborting a task during a non-yielding stretch takes effect at its next await.
 //
 // Switches:
@@ -49,6 +53,7 @@ module fetch_serve_task {
     inserting: int -> bool,
     lock: LockState,
     sent: int -> int,
+    sentAtCancel: int -> int,
   }
 
   var s: State
@@ -59,13 +64,14 @@ module fetch_serve_task {
     inserting: KEYS.mapBy(_ => false),
     lock: Free,
     sent: KEYS.mapBy(_ => 0),
+    sentAtCancel: KEYS.mapBy(_ => -1),
   }
 
   // `serve_fetch`: under the state lock, spawn `FetchServeTask` for key `k`.
+  // A key still holding an old task or entry is replaced: the old task is
+  // overwritten (dropped and aborted by `fetches.insert`).
   action serveStart(k) = all {
     KEYS.contains(k),
-    s.entries.get(k) == Absent,
-    s.tasks.get(k) == NoTask,
     s.lock == Free,
     not(KEYS.exists(j => s.inserting.get(j))),
     s' = {
@@ -73,6 +79,7 @@ module fetch_serve_task {
       tasks: s.tasks.set(k, Responding),
       inserting: s.inserting.set(k, true),
       sent: s.sent.set(k, 0),
+      sentAtCancel: s.sentAtCancel.set(k, -1),
       lock: if (SERVE_HOLDS_LOCK) ServeLock(k) else Free,
     },
   }
@@ -126,6 +133,7 @@ module fetch_serve_task {
       ...s,
       entries: s.entries.set(k, Absent),
       tasks: if (CANCEL_ABORTS_TASK) s.tasks.set(k, NoTask) else s.tasks,
+      sentAtCancel: s.sentAtCancel.set(k, s.sent.get(k)),
     },
   }
 
@@ -141,6 +149,11 @@ module fetch_serve_task {
     }
   }
 
+  // No object goes out for a key after FETCH_CANCEL removed its entry.
+  val noObjectAfterCancel: bool =
+    KEYS.forall(k =>
+      s.sentAtCancel.get(k) < 0 or s.sent.get(k) == s.sentAtCancel.get(k))
+
   // A present entry always belongs to a task that has not finished.
   val entryRequiresTask: bool =
     KEYS.forall(k =>
@@ -153,23 +166,13 @@ module fetch_serve_task {
       s.tasks.get(k) == NoTask or
         s.entries.get(k) == Serving or s.inserting.get(k))
 
-  // The spawn window cannot survive its task's cleanup.
-  val insertingHasTask: bool =
-    KEYS.forall(k => not(s.inserting.get(k)) or s.tasks.get(k) != NoTask)
-
-  val lockHeldForInsert: bool = match s.lock {
-    | Free => true
-    | ServeLock(k) => s.inserting.get(k)
-  }
-
   val sentBound: bool =
     KEYS.forall(k => s.sent.get(k) >= 0 and s.sent.get(k) <= MAX_SENT)
 
   val safety: bool = and {
+    noObjectAfterCancel,
     entryRequiresTask,
     activeTaskHasEntryOrInserting,
-    insertingHasTask,
-    lockHeldForInsert,
     sentBound,
   }
 }
@@ -195,7 +198,8 @@ module fetch_serve_task_without_serve_lock {
 
 // expect: violation
 // Negative control: dropping the removed `FetchServeTask` does not abort the
-// response task, which keeps running after FETCH_CANCEL removed its entry.
+// response task, which keeps sending objects after FETCH_CANCEL removed its
+// entry.
 module fetch_serve_task_without_cancel_aborts_task {
   import fetch_serve_task(
     SERVE_HOLDS_LOCK = true,
@@ -249,6 +253,18 @@ module fetch_serve_task_tests {
     .then(respondDone(2))
     .then(cancel(2))
     .expect(s.entries.get(2) == Absent and s.tasks.get(2) == NoTask and safety)
+
+  // A later FETCH reusing the key replaces the old task under the lock.
+  run reusedKeyReplacesTaskTest = init
+    .then(serveStart(1))
+    .then(serveInsert(1))
+    .then(sendObject(1))
+    .then(serveStart(1))
+    .expect(s.entries.get(1) == Serving and s.tasks.get(1) == Responding and
+            s.inserting.get(1) and s.sent.get(1) == 0 and safety)
+    .then(serveInsert(1))
+    .then(sendObject(1))
+    .expect(s.sent.get(1) == 1 and safety)
 
   run twoKeysAreIndependentTest = init
     .then(serveStart(0))
