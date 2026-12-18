@@ -39,7 +39,6 @@
 //   while a `recv` borrow is live is impossible in Rust, so `dropReceiver`
 //   only runs while the receiver is idle.
 //
-// models: crates/moqt/src/modules/moqt/domains/namespace_watchers.rs
 //
 // Prefixes: watcher 0 watches ["room"] and receives namespaces 0
 // ["room", "alice"] and 1 ["room", "bob"]; watcher 1 watches ["other"] and
@@ -567,6 +566,7 @@ module namespace_watchers {
 }
 
 // expect: ok
+// mbt: modules::moqt::domains::namespace_watchers::model_based_tests::the_code_follows_every_trace_of_the_model
 module namespace_watchers_current {
   import namespace_watchers(
     CAPTURE_BEFORE_CHECK = true,
