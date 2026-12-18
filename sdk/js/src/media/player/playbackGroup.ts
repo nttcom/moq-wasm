@@ -165,7 +165,8 @@ export class PlaybackGroup {
   /// A position at or past the end of every live player's range (its live
   /// edge, or the start of its newest open group), including
   /// `Number.POSITIVE_INFINITY` to always go live, goes live. A seek keeps the
-  /// pause, including when it takes the group live; `goLive()` resumes. One
+  /// pause, including when it takes the group live; `goLive()` resumes. While
+  /// the group cannot go live (see `goLive()`), such a position does nothing. One
   /// before every player's range plays from the earliest start. Each player
   /// whose range covers the position plays from it; the others hold.
   seek(captureMicros: number): void {
@@ -175,7 +176,9 @@ export class PlaybackGroup {
     }
     const liveEdges = ranges.filter(({ live }) => live).map(({ endMicros }) => endMicros)
     if (liveEdges.length > 0 && liveEdges.every((edgeMicros) => captureMicros >= edgeMicros)) {
-      this.enterLive()
+      if (this.canGoLive()) {
+        this.enterLive()
+      }
       return
     }
     const positionMicros = Math.max(captureMicros, Math.min(...ranges.map(({ startMicros }) => startMicros)))
@@ -207,14 +210,18 @@ export class PlaybackGroup {
   /// is VOD, or once events were added to a group with no live player: neither
   /// has a live edge.
   goLive(): void {
-    if (
-      (this.events && !this.hasLivePlayer()) ||
-      [...this.members.values()].some(({ member }) => member.range()?.live === false)
-    ) {
+    if (!this.canGoLive()) {
       return
     }
     this.paused = false
     this.enterLive()
+  }
+
+  private canGoLive(): boolean {
+    return (
+      !(this.events && !this.hasLivePlayer()) &&
+      ![...this.members.values()].some(({ member }) => member.range()?.live === false)
+    )
   }
 
   private enterLive(): void {

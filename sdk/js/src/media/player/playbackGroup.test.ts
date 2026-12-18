@@ -293,6 +293,22 @@ test('goLive does nothing while a player is VOD', () => {
   expect(member.kinds).toEqual(['align'])
 })
 
+test('a seek past every live edge does nothing while a player is VOD', () => {
+  // Arrange
+  const liveMember = new FakeMember(live(0, 60))
+  const vodMember = new FakeMember(vod(0, 30))
+  const group = groupOf(liveMember, vodMember)
+  const vodBefore = vodMember.kinds.length
+  const liveBefore = liveMember.kinds.length
+
+  // Act
+  group.seek(Number.POSITIVE_INFINITY)
+
+  // Assert
+  expect(vodMember.kinds.slice(vodBefore)).toEqual([])
+  expect(liveMember.kinds.slice(liveBefore)).toEqual([])
+})
+
 test('a player added while the group reviews is aligned to its position and takes its pause', () => {
   // Arrange
   const member = new FakeMember(live(0, 60))
