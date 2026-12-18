@@ -18,6 +18,8 @@ import { warnUnlessSessionClosed } from '../../utils/sessionClosed'
 import { randomName } from '../../utils/randomName'
 import { setUpRelayUrlControls } from '../../utils/relayPicker'
 import { type TranscriptTurn, transcriptTurns } from './transcript'
+import { ResponseLatency, formatLatency } from './responseLatency'
+import { AcousticMonitor } from './acoustic'
 import { t } from '../../utils/i18n'
 
 const ROOM = pageRoomId()
@@ -34,6 +36,22 @@ const transcriptList = element<HTMLOListElement>('transcript')
 const transcriptEmpty = element<HTMLParagraphElement>('transcript-empty')
 const botPlayer = element<HTMLDivElement>('bot-player')
 const botButton = new RoomBotButton(BOT_TYPE, ROOM_NAMESPACE, element('botBtn'), element('bot-room'))
+const latencyOutput = element<HTMLOutputElement>('response-latency')
+const acoustic = new AcousticMonitor({
+  micMeter: element('mic-meter'),
+  micFill: element('mic-level-fill'),
+  micPeak: element('mic-level-peak'),
+  micRms: element('mic-rms'),
+  micPeakValue: element('mic-peak'),
+  micSpeaking: element('mic-speaking'),
+  micCanvas: element('mic-visualizer'),
+  botMeter: element('bot-meter'),
+  botFill: element('bot-level-fill'),
+  botPeak: element('bot-level-peak'),
+  botRms: element('bot-rms'),
+  botPeakValue: element('bot-peak'),
+  botSpeaking: element('bot-speaking')
+})
 
 let session: MoqSession | undefined
 let audioContext: AudioContext | undefined
@@ -42,6 +60,7 @@ let microphone: LocalSource | undefined
 let room: BroadcastWatch | undefined
 let transcript: Promise<MoqSubscription | undefined> = Promise.resolve(undefined)
 let muted = false
+const responseLatency = new ResponseLatency()
 
 startPageTelemetry('moq-ai-voice-agent', () => urlInput.value.trim())
 setUpRelayUrlControls(urlInput, element('urlPresets'))
@@ -58,6 +77,8 @@ async function join(): Promise<void> {
     // Resumed from the click, as the browser allows only after a user gesture.
     audioContext = new AudioContext()
     await audioContext.resume()
+    acoustic.start(audioContext)
+    resetResponseLatency()
     const relayUrl = urlInput.value.trim()
     const joined = await MoqSession.connect(relayUrl, connectOptions())
     session = joined
@@ -73,15 +94,23 @@ async function join(): Promise<void> {
       label: 'Mic',
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
     })
+    acoustic.setMicrophone(microphone.stream)
     room = await watchBroadcasts(joined, ROOM_NAMESPACE, {
       audioContext,
       filter: (namespace) => botTypeOf(ROOM_NAMESPACE, namespace) === BOT_TYPE,
       onAdd: (remote) => {
         setBotStatus(true)
-        remote.listen({ onSourceAdd: (view) => botPlayer.append(view.element) })
+        remote.listen({
+          onSourceAdd: (view) => botPlayer.append(view.element),
+          onAudioLevel: (_view, level) => acoustic.observeBotLevel(level)
+        })
         transcript = transcript.then((previous) => resubscribeTranscript(joined, previous))
       },
-      onRemove: () => setBotStatus(false)
+      onRemove: () => {
+        setBotStatus(false)
+        resetResponseLatency()
+        acoustic.resetBotLevel()
+      }
     })
     setStatus('connection-status', t('接続済み', 'Connected'), 'ok')
     leaveButton.disabled = false
@@ -98,6 +127,8 @@ async function join(): Promise<void> {
 async function leave(text: string, state: StatusState): Promise<void> {
   const leaving = session
   session = undefined
+  acoustic.stop()
+  resetResponseLatency()
   botButton.setInRoom(false)
   await room?.close().catch(() => undefined)
   room = undefined
@@ -123,6 +154,7 @@ async function toggleMute(): Promise<void> {
   }
   muted = !muted
   await microphone.setMuted('audio', muted)
+  acoustic.setMicrophoneMuted(muted)
   muteButton.textContent = muted ? t('ミュート解除', 'Unmute') : t('ミュート', 'Mute')
 }
 
@@ -168,6 +200,22 @@ function showTurn(turn: TranscriptTurn): void {
   item.textContent = turn.text
   transcriptEmpty.hidden = true
   item.scrollIntoView({ block: 'nearest' })
+  observeResponseLatency(turn)
+}
+
+function observeResponseLatency(turn: TranscriptTurn): void {
+  const elapsed = responseLatency.observe(turn, performance.now())
+  if (elapsed === undefined) {
+    return
+  }
+  latencyOutput.textContent = formatLatency(elapsed)
+  latencyOutput.dataset.ms = String(Math.round(elapsed))
+}
+
+function resetResponseLatency(): void {
+  responseLatency.reset()
+  latencyOutput.textContent = '—'
+  delete latencyOutput.dataset.ms
 }
 
 function setBotStatus(joined: boolean): void {
