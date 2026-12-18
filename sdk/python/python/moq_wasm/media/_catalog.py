@@ -1,10 +1,9 @@
 import base64
 import binascii
-import json
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from moq_wasm._native import catalog_init_data, parse_catalog, select_catalog_track
+from moq_wasm._native import parse_catalog, select_catalog_track
 
 CATALOG_TRACK_NAME = "catalog"
 
@@ -69,13 +68,15 @@ class Catalog:
         entries = self.fields.get("initDataList")
         if init_ref is None or not isinstance(entries, list):
             return None
-        data = catalog_init_data(json.dumps(entries), init_ref)
-        if data is None:
-            return None
-        try:
-            return base64.b64decode(data, validate=True)
-        except (binascii.Error, TypeError) as error:
-            raise ValueError(f"initialization data {init_ref!r} is not Base64: {error}") from None
+        for entry in entries:
+            if isinstance(entry, dict) and entry.get("id") == init_ref:
+                if entry.get("type") != "inline":
+                    return None
+                try:
+                    return base64.b64decode(entry.get("data", ""), validate=True)
+                except (binascii.Error, TypeError) as error:
+                    raise ValueError(f"initialization data {init_ref!r} is not Base64: {error}") from None
+        return None
 
     def select(
         self,

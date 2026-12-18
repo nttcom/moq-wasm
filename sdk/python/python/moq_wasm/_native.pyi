@@ -62,9 +62,6 @@ def select_catalog_track(
 ) -> int | None:
     """The index of the track whose fields match, or `None` when none does."""
 
-def catalog_init_data(init_data_list: str, init_ref: str | None) -> str | None:
-    """The Base64 `data` of the inline `initDataList` entry `init_ref` names, as JSON `init_data_list`."""
-
 
 class Session:
     """`watch_namespaces`, `subscribe`, `subscribe_current_group`, `subscribe_group_start`,
