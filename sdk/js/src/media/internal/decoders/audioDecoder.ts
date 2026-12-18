@@ -3,6 +3,8 @@ import { GroupOrderGate } from '../groupOrderGate'
 import { ObjectOrderGate } from '../objectOrderGate'
 import type { AudioCatalogMessage, SubgroupObjectWithLoc, SubgroupWorkerMessage } from '../jitterBufferTypes'
 import { readLocHeader } from '../loc'
+import { DredDecoder, loadDredDecoderModule } from '../opusDred'
+import { DredPlayout, type DredRecovery } from './dredPlayout'
 import { workerLog } from '../../../core/log'
 
 const TARGET = 'moq-wasm::media::audio_decoder'
@@ -28,9 +30,16 @@ let directDecodeQueue: Promise<void> = Promise.resolve()
 const groupOrder = new GroupOrderGate((_groupId, object) => enqueueDirectDecode(object))
 const objectOrder = new ObjectOrderGate((_groupId, object) => enqueueDirectDecode(object))
 let datagram = false
+/// The libopus playout of a track marked as DRED, once its decoder loads;
+/// until then, or when it fails to load, the track decodes with WebCodecs.
+let dred: { channels: number; playout?: DredPlayout } | undefined
 
-function postAudioData(audioData: AudioData, captureTimestampMicros: number | undefined): void {
-  self.postMessage({ type: 'audioData', audioData, captureTimestampMicros }, [audioData])
+function postAudioData(
+  audioData: AudioData,
+  captureTimestampMicros: number | undefined,
+  recovery?: DredRecovery
+): void {
+  self.postMessage({ type: 'audioData', audioData, captureTimestampMicros, recovery }, [audioData])
 }
 
 async function createAudioDecoder(config: AudioDecoderConfig, signature: string) {
@@ -60,6 +69,7 @@ self.onmessage = (event: MessageEvent<AudioWorkerMessage>) => {
       audioConfig.descriptionBase64 = data.descriptionBase64 || audioConfig.descriptionBase64
       datagram = data.datagram === true
       objectOrder.reset()
+      configureDred(data.dred === true ? audioConfig.channels : undefined)
       return
     case 'timeline':
       groupOrder.setTimeline(
@@ -72,11 +82,44 @@ self.onmessage = (event: MessageEvent<AudioWorkerMessage>) => {
       )
       return
     case 'object':
-      if (datagram) {
+      if (dred?.playout) {
+        pushDred(dred.playout, data.subgroupStreamObject)
+      } else if (datagram) {
         objectOrder.push(data.groupId, data.subgroupStreamObject)
       } else {
         groupOrder.push(data.groupId, data.subgroupStreamObject)
       }
+  }
+}
+
+function configureDred(channels: number | undefined): void {
+  if (dred?.channels === channels) {
+    return
+  }
+  dred?.playout?.close()
+  dred = channels === undefined ? undefined : { channels }
+  if (dred) {
+    void startDred(dred)
+  }
+}
+
+async function startDred(loading: NonNullable<typeof dred>): Promise<void> {
+  try {
+    const opus = await loadDredDecoderModule()
+    if (dred === loading) {
+      loading.playout = new DredPlayout(new DredDecoder(opus, loading.channels), (audioData, recovery) =>
+        postAudioData(audioData, audioData.timestamp, recovery)
+      )
+    }
+  } catch (error) {
+    workerLog('warn', TARGET, 'DRED decoder failed to load, so the track decodes without DRED', { error })
+  }
+}
+
+function pushDred(playout: DredPlayout, object: SubgroupObjectWithLoc): void {
+  const captureMicros = readLocHeader(object.locHeader).timestampMicros
+  if (object.objectPayloadLength && captureMicros !== undefined) {
+    playout.push(object.objectPayload, captureMicros)
   }
 }
 

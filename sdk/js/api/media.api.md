@@ -378,6 +378,7 @@ export type LiveStats = {
     syncOffsetMs: number | undefined;
     audioBreaks: number;
     audioConcealedMs: number;
+    audioRecoveredMs: number;
     videoDroppedFrames: number;
     videoLateFrames: number;
     audioDroppedLateSamples: number;
@@ -475,6 +476,7 @@ export type MediaCatalogTrack = {
     framerate?: number;
     stillFrameRepeat?: number;
     datagram?: boolean;
+    dred?: boolean;
     initData?: string;
     depends?: string[];
     lang?: string;

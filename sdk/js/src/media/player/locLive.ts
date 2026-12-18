@@ -3,6 +3,7 @@ import { parseAudioChannelCount } from '../internal/audioChannelConfig'
 import { createBitrateLogger } from '../internal/bitrate'
 import { readLocHeader } from '../internal/loc'
 import type { AudioCatalogMessage, SubgroupObjectWithLoc, SubgroupWorkerMessage } from '../internal/jitterBufferTypes'
+import type { DredRecovery } from '../internal/decoders/dredPlayout'
 import type { BufferPolicy } from './jitterBuffer'
 import { type AudioVideoSync, LivePlayout } from './livePlayout'
 import { type LivePictureKind, type LivePictureSink, createLivePictureSink } from './livePictureSink'
@@ -12,6 +13,7 @@ import { type LogSession, receiveWorkerLog } from '../../core/log'
 
 const PRESENTATION_MARGIN_MS = 200
 const ARRIVAL_GAP_WINDOW_MS = 10_000
+const MICROS_PER_MILLI = 1_000
 
 export type DecodedFrameIds = { groupId: bigint; objectId: bigint }
 
@@ -39,6 +41,9 @@ export type LiveStats = {
   syncOffsetMs: number | undefined
   audioBreaks: number
   audioConcealedMs: number
+  /// Since playback started: audio rebuilt from the Deep REDundancy (DRED,
+  /// Opus 1.5) of a later packet, on a track whose catalog entry marks it.
+  audioRecoveredMs: number
   /// Since playback started: video frames never shown, and frames shown more than a frame period late.
   videoDroppedFrames: number
   videoLateFrames: number
@@ -79,6 +84,8 @@ export class LocLive {
       this.receivedKbps.audio = kbps
     })
   }
+  /// Audio the decode worker made for frames that had no packet.
+  private readonly madeAudioMs: Record<DredRecovery, number> = { dred: 0, concealed: 0 }
   shownCaptureMicros: number | undefined
   frameSize: { width: number; height: number } | undefined
 
@@ -132,10 +139,12 @@ export class LocLive {
         return
       }
       if (event.data.type === 'audioData') {
-        this.playout.playAudio(
-          event.data.audioData as AudioData,
-          event.data.captureTimestampMicros as number | undefined
-        )
+        const audioData = event.data.audioData as AudioData
+        const recovery = event.data.recovery as DredRecovery | undefined
+        if (recovery) {
+          this.madeAudioMs[recovery] += audioData.duration / MICROS_PER_MILLI
+        }
+        this.playout.playAudio(audioData, event.data.captureTimestampMicros as number | undefined)
       }
     }
   }
@@ -216,7 +225,8 @@ export class LocLive {
       receivedKbps: { ...this.receivedKbps },
       syncOffsetMs: this.playout.syncOffsetMs(),
       audioBreaks: this.playout.audioBreaks(),
-      audioConcealedMs: this.playout.audioConcealedMs(),
+      audioConcealedMs: this.playout.audioConcealedMs() + this.madeAudioMs.concealed,
+      audioRecoveredMs: this.madeAudioMs.dred,
       videoDroppedFrames: this.playout.videoDroppedFrames(),
       videoLateFrames: this.playout.videoLateFrames(),
       audioDroppedLateSamples: this.playout.droppedLateAudio,
@@ -253,7 +263,8 @@ export function audioCatalogMessage(track: MediaCatalogTrack): AudioCatalogMessa
     sampleRate: track.samplerate,
     channels: parseAudioChannelCount(track.channelConfig),
     descriptionBase64: track.initData,
-    datagram: track.datagram
+    datagram: track.datagram,
+    dred: track.dred
   }
 }
 
@@ -297,7 +308,7 @@ export function formatLiveStats(stats: LiveStats): string {
   return (
     `${size}${delay}${buffer} · video ${Math.round(stats.receivedKbps.video)} kbps · audio ${Math.round(stats.receivedKbps.audio)} kbps` +
     ` · A/V ${formatSyncOffset(stats.syncOffsetMs)} · audio breaks ${stats.audioBreaks}` +
-    ` · concealed ${Math.round(stats.audioConcealedMs)} ms · video ${stats.videoDroppedFrames} dropped / ${stats.videoLateFrames} late` +
+    ` · concealed ${Math.round(stats.audioConcealedMs)} ms · recovered ${Math.round(stats.audioRecoveredMs)} ms · video ${stats.videoDroppedFrames} dropped / ${stats.videoLateFrames} late` +
     ` · shed ${Math.round(stats.shedMs)} ms` +
     ` · arrival gap A ${formatMs(stats.maxArrivalGapMs.audio)} / V ${formatMs(stats.maxArrivalGapMs.video)} ms` +
     ` · arrival delay A ${formatMs(stats.arrivalDelayMs.audio)} / V ${formatMs(stats.arrivalDelayMs.video)} ms`
