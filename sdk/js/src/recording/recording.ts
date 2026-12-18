@@ -35,17 +35,23 @@ const PAGE: RecordingEnvironment = {
 
 type PublishRequest = { url: string; token: RecordingToken | undefined }
 
-/// Request replay of recording `id` and hold the stream open until `close()` or `session.closed`.
+/// Request replay of recording `id` of app `appId` (the first element of the recorded room's namespace)
+/// and hold the stream open until `close()` or `session.closed`.
 /// Renews every `renew_after_seconds` (closing the previous response 60 s later) and reopens immediately if a response ends on its own.
 /// Rejects with `RecorderError` on HTTP rejection or `Error` on network/protocol failure.
 export function openRecording(
   session: MoqSession,
   recorderUrl: string,
+  appId: string,
   id: string,
   options: OpenRecordingOptions = {}
 ): Promise<Recording> {
-  const url = `${recorderUrl.replace(/\/+$/, '')}/recordings/${encodeURIComponent(id)}/publish`
-  return Recording.open(session, { url, token: options.token }, PAGE)
+  return Recording.open(session, { url: publishUrl(recorderUrl, appId, id), token: options.token }, PAGE)
+}
+
+export function publishUrl(recorderUrl: string, appId: string, id: string): string {
+  const recording = `apps/${encodeURIComponent(appId)}/recordings/${encodeURIComponent(id)}`
+  return `${recorderUrl.replace(/\/+$/, '')}/${recording}/publish`
 }
 
 export class Recording {

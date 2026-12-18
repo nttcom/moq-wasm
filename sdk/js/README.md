@@ -15,7 +15,7 @@ Browser SDK for publishing and playing live video, audio, and data over Media ov
 | `moq-wasm`           | `MoqSession`, raw tracks (`publishTrack`, `subscribe`, `fetch`), namespace watches                                                     |
 | `moq-wasm/media`\*   | `createBroadcast`, `LivePlayer`, `RemoteBroadcast`, `PhoneCall`, `watchBroadcasts`, `subscribeTranscript`, `botNamespace`, `botTypeOf` |
 | `moq-wasm/element`   | `<moq-player>` custom HTML element                                                                                                     |
-| `moq-wasm/recording` | `openRecording` for replaying recorded MoQ archives, `listRecordings` for the recorder's recordings                                    |
+| `moq-wasm/recording` | `openRecording` for replaying a recorded MoQ archive by app and recording ID, `listRecordings` for the recorder's recordings           |
 
 \*`moq-wasm/media` is unstable and may change in any minor release.
 
