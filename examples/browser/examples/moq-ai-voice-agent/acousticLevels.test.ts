@@ -2,10 +2,8 @@ import { expect, test } from '@playwright/test'
 import {
   FLOOR_DB,
   SPECTRUM_FALL_PER_SECOND,
-  type LevelSample,
   dbfs,
   formatDb,
-  levelSampleAt,
   locLevelToDbfs,
   meterPercent,
   nextRms,
@@ -111,18 +109,4 @@ test('spectrum bars span their floor to ceiling and hold their height before fal
   expect(nextSpectrumBar(0.2, 0.6, 0.016)).toBe(0.6)
   expect(nextSpectrumBar(0.6, 0, 0.1)).toBeCloseTo(0.6 - SPECTRUM_FALL_PER_SECOND * 0.1)
   expect(nextSpectrumBar(0.1, 0, 1)).toBe(0)
-})
-
-test('the recorded bot level nearest the review playhead is found within tolerance', () => {
-  // Arrange
-  const quiet: LevelSample = { atSeconds: 100, db: -50, voiceActivity: false, silent: false }
-  const loud: LevelSample = { atSeconds: 100.2, db: -20, voiceActivity: true, silent: false }
-  const samples = [quiet, loud]
-
-  // Act / Assert
-  expect(levelSampleAt(samples, 100.15, 0.25)).toBe(loud)
-  expect(levelSampleAt(samples, 99.9, 0.25)).toBe(quiet)
-  expect(levelSampleAt(samples, 100.2, 0.25)).toBe(loud)
-  expect(levelSampleAt(samples, 100.5, 0.25)).toBeUndefined()
-  expect(levelSampleAt([], 100, 0.25)).toBeUndefined()
 })

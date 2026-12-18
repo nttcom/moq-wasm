@@ -313,9 +313,7 @@ function showTurn(turn: TranscriptTurn): void {
 function handleRewindUpdate(snapshot: RewindSnapshot | undefined): void {
   replayWindowState = snapshot?.window
   refreshTranscriptActions(replayWindowState)
-  acoustic.setBotPlayback(
-    snapshot?.mode === 'review' ? { seconds: snapshot.positionSeconds, paused: snapshot.paused } : undefined
-  )
+  acoustic.setBotReviewing(snapshot?.mode === 'review')
 }
 
 function refreshTranscriptActions(window: ReplayWindow | undefined): void {
