@@ -9,10 +9,32 @@ from aiohttp.test_utils import TestClient, TestServer
 from haas_asr_server.server import SAMPLE_RATE, app
 
 
+class FakeStream:
+    """Writes one "あ" per 160 samples pushed."""
+
+    def __init__(self):
+        self.samples: list[float] = []
+        self.finished = False
+
+    async def push(self, audio: np.ndarray) -> str:
+        self.samples.extend(audio.tolist())
+        return "あ" * (len(self.samples) // 160)
+
+    async def finish(self) -> str:
+        self.finished = True
+        return "あ" * (len(self.samples) // 160) + "。"
+
+
 class FakeTranscriber:
     def __init__(self):
         self.audios: list[np.ndarray] = []
         self.modes: list[str] = []
+        self.streams: list[FakeStream] = []
+
+    async def open_stream(self, mode: str) -> FakeStream:
+        self.modes.append(mode)
+        self.streams.append(FakeStream())
+        return self.streams[-1]
 
     async def transcribe(self, audio: np.ndarray, mode: str) -> str:
         self.audios.append(audio)
@@ -129,3 +151,57 @@ async def test_transcriptions_take_an_utterance_longer_than_a_mebibyte(served):
     # Assert
     assert response.status == 200
     assert len(transcriber.audios[0]) == len(samples)
+
+
+def pcm(samples: list[int]) -> bytes:
+    return np.array(samples, dtype="<i2").tobytes()
+
+
+async def test_stream_sends_the_text_as_it_grows_then_the_final_text(served):
+    # Arrange
+    client, transcriber = served
+    socket = await client.ws_connect("/v1/stream?mode=intended")
+
+    # Act
+    await socket.send_bytes(pcm([16384] * 100))
+    await socket.send_bytes(pcm([0] * 100))
+    await socket.send_bytes(pcm([0] * 50))
+    await socket.send_json({"type": "end"})
+    messages = [message.json() async for message in socket]
+
+    # Assert: the third chunk does not grow the text, so it sends nothing
+    assert messages == [{"type": "text", "text": "あ"}, {"type": "done", "text": "あ。"}]
+    assert transcriber.modes == ["intended"]
+    [stream] = transcriber.streams
+    assert stream.samples[0] == 0.5
+    assert stream.finished
+
+
+async def test_stream_refuses_an_unknown_mode(served):
+    # Arrange
+    client, transcriber = served
+
+    # Act
+    response = await client.get("/v1/stream?mode=summary")
+
+    # Assert
+    assert response.status == 400
+    assert transcriber.streams == []
+
+
+@pytest.mark.parametrize(
+    "send", [lambda s: s.send_bytes(b"\x00"), lambda s: s.send_str("end")], ids=["odd bytes", "unknown text"]
+)
+async def test_stream_closes_on_a_message_it_cannot_take(served, send):
+    # Arrange
+    client, transcriber = served
+    socket = await client.ws_connect("/v1/stream")
+
+    # Act
+    await send(socket)
+    messages = [message async for message in socket]
+
+    # Assert
+    assert messages == []
+    assert socket.close_code == 1003
+    assert not transcriber.streams[0].finished
