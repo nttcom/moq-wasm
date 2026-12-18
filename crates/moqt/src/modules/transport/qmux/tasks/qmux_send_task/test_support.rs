@@ -4,13 +4,14 @@ use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
 use tokio::sync::mpsc;
 
-use super::super::{Flow, SendStreamState, Sender};
+use super::{Flow, SendStreamState, Sender};
 use crate::modules::{
     executor,
     transport::qmux::{
         frame::{Frame, stream_frame_overhead},
         message_transport::MessageSink,
         session_state::{Command, SessionState},
+        stream_id::StreamKind,
     },
 };
 
@@ -103,6 +104,22 @@ impl SenderHarness {
 
     pub(crate) fn refresh(&mut self) {
         self.sender.as_mut().expect("sender alive").refresh();
+    }
+
+    /// Runs the send task's `grant_released_streams` for peer uni streams and
+    /// returns the MAX_STREAMS frame it queues, if any.
+    pub(crate) fn grant_released_uni(&mut self) -> Vec<Frame> {
+        let sender = self.sender.as_mut().expect("sender alive");
+        sender.control.clear();
+        sender.grant_released_streams(StreamKind::Unidirectional);
+        sender.control.drain(..).collect()
+    }
+
+    pub(crate) fn granted_unidirectional(&self) -> u64 {
+        self.sender
+            .as_ref()
+            .expect("sender alive")
+            .granted_unidirectional
     }
 
     fn stream_state(&self, stream_id: u64) -> &SendStreamState {

@@ -479,11 +479,4 @@ impl<S: MessageSource> Receiver<S> {
 }
 
 #[cfg(test)]
-mod tests {
-    #![allow(clippy::items_after_test_module)]
-
-    pub(crate) mod test_support;
-}
-
-#[cfg(test)]
-pub(crate) use tests::test_support;
+pub(crate) mod test_support;

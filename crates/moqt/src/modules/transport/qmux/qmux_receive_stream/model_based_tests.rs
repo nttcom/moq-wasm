@@ -18,6 +18,7 @@ use crate::modules::{
             tasks::qmux_receive_task::test_support::ReceiverHarness,
             transport_parameters::TransportParameters,
         },
+        read_error::ReadError,
         transport_connection::{BoxedReceiveStream, TransportClose},
     },
 };
@@ -40,7 +41,6 @@ struct ModelState {
     received: i64,
     consumed: i64,
     advertised: i64,
-    advertised_at_final: i64,
     final_size: i64,
     reset_code: i64,
     chunks: i64,
@@ -48,6 +48,9 @@ struct ModelState {
     connection_lost: bool,
     stop_sent: bool,
     stop_code: i64,
+    last_read: String,
+    last_read_code: i64,
+    last_read_bytes: i64,
     peer_released: i64,
     conn_received: i64,
     conn_consumed: i64,
@@ -72,7 +75,6 @@ impl ModelState {
             received: int(&s["received"]),
             consumed: int(&s["consumed"]),
             advertised: int(&s["advertised"]),
-            advertised_at_final: int(&s["advertisedAtFinal"]),
             final_size: int(&s["finalSize"]),
             reset_code: int(&s["resetCode"]),
             chunks: int(&s["chunks"]),
@@ -80,6 +82,9 @@ impl ModelState {
             connection_lost: boolean(&s["connectionLost"]),
             stop_sent: boolean(&s["stopSent"]),
             stop_code: int(&s["stopCode"]),
+            last_read: s["lastRead"].as_str().unwrap().to_owned(),
+            last_read_code: int(&s["lastReadCode"]),
+            last_read_bytes: int(&s["lastReadBytes"]),
             peer_released: int(&s["peerReleased"]),
             conn_received: int(&s["connReceived"]),
             conn_consumed: int(&s["connConsumed"]),
@@ -96,6 +101,9 @@ struct Driver {
     stream: Option<BoxedReceiveStream>,
     commands: mpsc::UnboundedReceiver<Command>,
     emitted_stop_code: Option<u64>,
+    last_read: String,
+    last_read_code: i64,
+    last_read_bytes: i64,
 }
 
 impl Driver {
@@ -135,6 +143,9 @@ impl Driver {
             stream: Some(stream),
             commands,
             emitted_stop_code: None,
+            last_read: "none".to_owned(),
+            last_read_code: -1,
+            last_read_bytes: 0,
         };
         driver.drain_commands();
         driver
@@ -186,6 +197,9 @@ impl Driver {
                 let waker = Waker::noop().clone();
                 let mut cx = Context::from_waker(&waker);
                 let mut remaining = k;
+                let mut bytes_read = 0;
+                let mut reset_code = None;
+                let mut no_data = "pending";
                 while remaining > 0 {
                     let mut buffer = vec![0; remaining];
                     let mut read_buf = ReadBuf::new(&mut buffer);
@@ -193,12 +207,39 @@ impl Driver {
                         Poll::Ready(Ok(())) => {
                             let read = read_buf.filled().len();
                             if read == 0 {
+                                no_data = "eof";
                                 break;
                             }
+                            bytes_read += read;
                             remaining -= read;
                         }
-                        Poll::Ready(Err(_)) | Poll::Pending => break,
+                        Poll::Ready(Err(ReadError::Reset(code))) => {
+                            reset_code = Some(code);
+                            break;
+                        }
+                        Poll::Ready(Err(ReadError::ConnectionLost)) => {
+                            no_data = "lost";
+                            break;
+                        }
+                        Poll::Ready(Err(other)) => panic!("unexpected read error {other}"),
+                        Poll::Pending => {
+                            no_data = "pending";
+                            break;
+                        }
                     }
+                }
+                if let Some(code) = reset_code {
+                    self.last_read = "reset".to_owned();
+                    self.last_read_code = i64::try_from(code).unwrap();
+                    self.last_read_bytes = 0;
+                } else if bytes_read > 0 {
+                    self.last_read = "data".to_owned();
+                    self.last_read_code = -1;
+                    self.last_read_bytes = i64::try_from(bytes_read).unwrap();
+                } else {
+                    self.last_read = no_data.to_owned();
+                    self.last_read_code = -1;
+                    self.last_read_bytes = 0;
                 }
             }
             "stop" => {
@@ -303,11 +344,9 @@ impl Driver {
         );
         assert_eq!(model.failed, failed, "failed");
         assert_eq!(model.session_closed, session_closed, "sessionClosed");
-        assert_eq!(
-            model.advertised_at_final != -1,
-            model.final_size != -1,
-            "advertisedAtFinal and finalSize"
-        );
+        assert_eq!(model.last_read, self.last_read, "lastRead");
+        assert_eq!(model.last_read_code, self.last_read_code, "lastReadCode");
+        assert_eq!(model.last_read_bytes, self.last_read_bytes, "lastReadBytes");
         let _ = model.prev_conn_advertised;
     }
 }

@@ -70,6 +70,11 @@ impl SendQuota {
         self.notify.notify_waiters();
     }
 
+    #[cfg(test)]
+    pub(crate) fn is_connection_lost(&self) -> bool {
+        self.state.lock().expect("send quota lock").connection_lost
+    }
+
     async fn stopped_or_lost(&self) -> Option<u64> {
         wait_until(&self.notify, || {
             let state = self.state.lock().expect("send quota lock");

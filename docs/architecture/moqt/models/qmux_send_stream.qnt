@@ -413,6 +413,80 @@ module qmux_send_stream {
     stutter,
   }
 
+  // Weighted for the model-based test: `stutter` is dropped; sends, wakeups,
+  // transmits and credit grants dominate so blocked sends resume and repeat,
+  // while the closing actions (`close`, `reset`, `senderDrop`,
+  // `connectionLost`) are gated to a rare pick.
+  action traceStep = {
+    nondet gate = 0.to(15).oneOf()
+    if (gate != 0) {
+      any {
+        nondet n = 0.to(QUEUE_LIMIT).oneOf()
+        sendCall(n),
+        nondet n = Set(1).oneOf()
+        sendCall(n),
+        nondet n = Set(1).oneOf()
+        sendCall(n),
+        nondet n = Set(1).oneOf()
+        sendCall(n),
+        nondet n = Set(2).oneOf()
+        sendCall(n),
+        nondet n = Set(2).oneOf()
+        sendCall(n),
+        wakeSend,
+        wakeSend,
+        wakeSend,
+        wakeSend,
+        wakeSend,
+        wakeSend,
+        nondet k = 1.to(QUEUE_LIMIT).oneOf()
+        transmit(k),
+        nondet k = 1.to(QUEUE_LIMIT).oneOf()
+        transmit(k),
+        nondet k = 1.to(QUEUE_LIMIT).oneOf()
+        transmit(k),
+        nondet k = 1.to(QUEUE_LIMIT).oneOf()
+        transmit(k),
+        nondet k = 1.to(QUEUE_LIMIT).oneOf()
+        transmit(k),
+        nondet k = 1.to(QUEUE_LIMIT).oneOf()
+        transmit(k),
+        nondet k = 1.to(QUEUE_LIMIT).oneOf()
+        transmit(k),
+        nondet k = 1.to(QUEUE_LIMIT).oneOf()
+        transmit(k),
+        wake,
+        wake,
+        wake,
+        nondet maximum = 0.to(STREAM_MAX_CREDIT).oneOf()
+        grantStreamCredit(maximum),
+        nondet maximum = 0.to(STREAM_MAX_CREDIT).oneOf()
+        grantStreamCredit(maximum),
+        nondet maximum = 0.to(CONN_MAX_CREDIT).oneOf()
+        grantConnCredit(maximum),
+        nondet maximum = 0.to(CONN_MAX_CREDIT).oneOf()
+        grantConnCredit(maximum),
+        pollStopped,
+        transmitFin,
+        transmitFin,
+        transmitFin,
+        transmitFin,
+        transmitFin,
+        transmitFin,
+        nondet code = 0.to(2).oneOf()
+        receiveStop(code),
+      }
+    } else {
+      any {
+        close,
+        nondet code = 0.to(2).oneOf()
+        reset(code),
+        senderDrop,
+        connectionLost,
+      }
+    }
+  }
+
   val queueInvariants: bool = and {
     0 <= s.offset and s.offset <= s.maxStreamData,
     s.maxStreamData <= STREAM_MAX_CREDIT,
@@ -580,7 +654,7 @@ module qmux_send_stream {
 }
 
 // expect: ok
-// mbt: modules::transport::qmux::qmux_send_stream::model_based_tests::the_code_follows_every_trace_of_the_model
+// mbt: modules::transport::qmux::qmux_send_stream::model_based_tests::the_code_follows_every_trace_of_the_model --step traceStep
 module qmux_send_stream_current {
   import qmux_send_stream(
     QUEUE_LIMIT = 2,

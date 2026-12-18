@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
 use tokio::sync::mpsc;
 
-use super::super::{IncomingStreams, Receiver};
+use super::{IncomingStreams, Receiver};
 use crate::modules::transport::{
     qmux::{frame::Frame, message_transport::MessageSource, session_state::SessionState},
     transport_connection::{BoxedReceiveStream, BoxedSendStream},
@@ -71,6 +71,14 @@ impl ReceiverHarness {
 
     pub(crate) fn connection_received(&self) -> u64 {
         self.receiver.connection_received
+    }
+
+    pub(crate) fn parameters_received(&self) -> bool {
+        self.receiver.parameters_received
+    }
+
+    pub(crate) fn peer_opened_unidirectional(&self) -> u64 {
+        self.receiver.peer_opened.unidirectional
     }
 
     pub(crate) fn take_unidirectional(&mut self) -> Option<BoxedReceiveStream> {

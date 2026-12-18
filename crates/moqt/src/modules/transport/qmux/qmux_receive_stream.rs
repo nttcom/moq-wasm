@@ -170,6 +170,14 @@ impl ReceiveShared {
             .connection_lost = true;
         self.waker.wake();
     }
+
+    #[cfg(test)]
+    pub(crate) fn is_connection_lost(&self) -> bool {
+        self.state
+            .lock()
+            .expect("receive stream lock")
+            .connection_lost
+    }
 }
 
 pub(crate) struct QmuxReceiveStream {
