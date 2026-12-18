@@ -5,8 +5,11 @@
 // `unsubscribe_namespace`, `withdraw_namespace_request`; the migration
 // re-sends `carried.namespaces` from domains/session/migration_task.rs).
 //
-// One namespace and one interest are modeled as one logical subscription
-// with its carried record `carried[id]`. `subscribe(id)` is
+// One namespace and one interest are modeled; each id in IDS is a logical
+// subscription for that same `(namespace, interest)` pair with its carried
+// record `carried[id]`. Two logical subscriptions for the pair share one
+// merged subscription on the new connection, which `migrateSubscribe` sends
+// once and `peerActive[1]` counts as one. `subscribe(id)` is
 // `subscribe_namespace_request` up to `subscribe_namespace_ok`: under the
 // carried read lock it sends the request on the current connection and
 // inserts the record; while waiting it is `InFlight`. `peerOk` /
@@ -31,13 +34,17 @@
 // the lock; `handleAnswer` waits for the lock as `read_carried().await` does.
 //
 // Switches:
-// - FIX_MOVED_FAILURE_WITHDRAWS: when a request on an old connection fails
-//   after the session moved past it (e.g. the old peer answers REQUEST_ERROR
-//   while the migration re-subscribes on the new connection), remove its
-//   record and, if no record of the namespace remains, withdraw the
-//   namespace subscription on the live connections. Off models today's code,
-//   which only drops the record and leaves the new connection's subscription
+// - FIX_MOVED_FAILURE_WITHDRAWS: when a request fails (e.g. on an old
+//   connection after the session moved past it), remove its carried record
+//   and, if no carried record of the same `(namespace, interest)` remains,
+//   withdraw the namespace subscription on the live connections. The removal
+//   and the decision are one action under the carried lock. Off models
+//   today's code, which only drops the record and leaves the subscription
 //   live and uncarried.
+// - CHECK_REMAINING_BEFORE_WITHDRAW: with FIX_MOVED_FAILURE_WITHDRAWS on,
+//   withdraw only when no other carried record remains (true in the fix).
+//   Off models a naive withdraw that breaks another logical subscription
+//   sharing the new connection's subscription.
 // - MIGRATE_RESUBSCRIBES: `migrate` re-sends every carried namespace on the
 //   new connection (true in the code). Off leaves the new connection without
 //   the subscription.
@@ -54,11 +61,12 @@
 // models: crates/moqt/src/modules/moqt/domains/subscriber/namespace.rs
 module subscribe_namespace_carried {
   const FIX_MOVED_FAILURE_WITHDRAWS: bool
+  const CHECK_REMAINING_BEFORE_WITHDRAW: bool
   const MIGRATE_RESUBSCRIBES: bool
   const FORGET_ON_FAILURE: bool
   const UNSUBSCRIBE_CLEARS_CARRIED: bool
 
-  pure val IDS = Set(0)
+  pure val IDS = Set(0, 1)
   pure val CONNS = Set(0, 1)
 
   // An answer the peer has not sent yet, or the one its connection gave.
@@ -173,8 +181,12 @@ module subscribe_namespace_carried {
 
   pure def failedState(st: State, id: int, conn: int): State = {
     val carriedAfter = if (FORGET_ON_FAILURE) st.carried.set(id, false) else st.carried
+    // Removing the record and checking whether another logical subscription
+    // for the same `(namespace, interest)` still carries it are one action,
+    // as they run under the carried lock.
     val remaining = IDS.exists(other => carriedAfter.get(other))
-    val withdraw = (FIX_MOVED_FAILURE_WITHDRAWS) and movedPast(st, conn) and not(remaining)
+    val withdraw = (FIX_MOVED_FAILURE_WITHDRAWS) and
+      (not(CHECK_REMAINING_BEFORE_WITHDRAW) or not(remaining))
     {
       ...st,
       reqs: st.reqs.set(id, RFailed),
@@ -315,6 +327,7 @@ module subscribe_namespace_carried {
 module subscribe_namespace_carried_current {
   import subscribe_namespace_carried(
     FIX_MOVED_FAILURE_WITHDRAWS = false,
+    CHECK_REMAINING_BEFORE_WITHDRAW = true,
     MIGRATE_RESUBSCRIBES = true,
     FORGET_ON_FAILURE = true,
     UNSUBSCRIBE_CLEARS_CARRIED = true,
@@ -325,6 +338,21 @@ module subscribe_namespace_carried_current {
 module subscribe_namespace_carried_fixed {
   import subscribe_namespace_carried(
     FIX_MOVED_FAILURE_WITHDRAWS = true,
+    CHECK_REMAINING_BEFORE_WITHDRAW = true,
+    MIGRATE_RESUBSCRIBES = true,
+    FORGET_ON_FAILURE = true,
+    UNSUBSCRIBE_CLEARS_CARRIED = true,
+  ).*
+}
+
+// expect: violation
+// Negative control: a moved request's failure withdraws the new
+// connection's subscription even while another logical subscription for the
+// same namespace and interest still carries it.
+module subscribe_namespace_carried_without_check_remaining {
+  import subscribe_namespace_carried(
+    FIX_MOVED_FAILURE_WITHDRAWS = true,
+    CHECK_REMAINING_BEFORE_WITHDRAW = false,
     MIGRATE_RESUBSCRIBES = true,
     FORGET_ON_FAILURE = true,
     UNSUBSCRIBE_CLEARS_CARRIED = true,
@@ -336,6 +364,7 @@ module subscribe_namespace_carried_fixed {
 module subscribe_namespace_carried_without_migrate_resubscribes {
   import subscribe_namespace_carried(
     FIX_MOVED_FAILURE_WITHDRAWS = true,
+    CHECK_REMAINING_BEFORE_WITHDRAW = true,
     MIGRATE_RESUBSCRIBES = false,
     FORGET_ON_FAILURE = true,
     UNSUBSCRIBE_CLEARS_CARRIED = true,
@@ -347,6 +376,7 @@ module subscribe_namespace_carried_without_migrate_resubscribes {
 module subscribe_namespace_carried_without_forget_on_failure {
   import subscribe_namespace_carried(
     FIX_MOVED_FAILURE_WITHDRAWS = true,
+    CHECK_REMAINING_BEFORE_WITHDRAW = true,
     MIGRATE_RESUBSCRIBES = true,
     FORGET_ON_FAILURE = false,
     UNSUBSCRIBE_CLEARS_CARRIED = true,
@@ -358,6 +388,7 @@ module subscribe_namespace_carried_without_forget_on_failure {
 module subscribe_namespace_carried_without_unsubscribe_clears {
   import subscribe_namespace_carried(
     FIX_MOVED_FAILURE_WITHDRAWS = true,
+    CHECK_REMAINING_BEFORE_WITHDRAW = true,
     MIGRATE_RESUBSCRIBES = true,
     FORGET_ON_FAILURE = true,
     UNSUBSCRIBE_CLEARS_CARRIED = false,
@@ -367,6 +398,7 @@ module subscribe_namespace_carried_without_unsubscribe_clears {
 module subscribe_namespace_carried_tests {
   import subscribe_namespace_carried(
     FIX_MOVED_FAILURE_WITHDRAWS = true,
+    CHECK_REMAINING_BEFORE_WITHDRAW = true,
     MIGRATE_RESUBSCRIBES = true,
     FORGET_ON_FAILURE = true,
     UNSUBSCRIBE_CLEARS_CARRIED = true,
@@ -402,6 +434,59 @@ module subscribe_namespace_carried_tests {
                 s.peerActive.get(1) == 1 and safety))
     .then(handleAnswer(0))
     .then(check(s.reqs.get(0) == RFailed and not(s.carried.get(0)) and
+                s.peerActive.get(1) == 0 and safety))
+
+  // Two logical subscriptions for the same namespace and interest share the
+  // migrated subscription: one failure after the move leaves the other one
+  // carried and the new connection subscribed.
+  run movedRejectionKeepsSharedCarriedTest = init
+    .then(subscribe(0))
+    .then(subscribe(1))
+    .then(migrateLock)
+    .then(migrateSubscribe)
+    .then(migrateFinish)
+    .then(peerReject(0))
+    .then(handleAnswer(0))
+    .then(check(s.reqs.get(0) == RFailed and not(s.carried.get(0)) and
+                s.carried.get(1) and s.peerActive.get(1) == 1))
+    .then(peerOk(1))
+    .then(handleAnswer(1))
+    .then(check(s.reqs.get(1) == ROk and s.carried.get(1) and
+                s.peerActive.get(1) == 1 and safety))
+
+  // Once the last logical subscription for the namespace and interest fails
+  // after the move, the new connection's subscription is withdrawn.
+  run movedRejectionWithdrawsLastCarriedTest = init
+    .then(subscribe(0))
+    .then(subscribe(1))
+    .then(migrateLock)
+    .then(migrateSubscribe)
+    .then(peerReject(0))
+    .then(peerReject(1))
+    .then(migrateFinish)
+    .then(handleAnswer(0))
+    .then(check(s.reqs.get(0) == RFailed and not(s.carried.get(0)) and
+                s.carried.get(1) and s.peerActive.get(1) == 1))
+    .then(handleAnswer(1))
+    .then(check(s.reqs.get(1) == RFailed and not(s.carried.get(1)) and
+                s.peerActive.get(1) == 0 and safety))
+
+  // After an old connection's failure kept the new subscription for a
+  // remaining carried record, failing the last record on the current
+  // connection withdraws the new connection's subscription too.
+  run currentFailureAfterMovedFailureWithdrawsTest = init
+    .then(subscribe(0))
+    .then(migrateLock)
+    .then(migrateSubscribe)
+    .then(peerReject(0))
+    .then(migrateFinish)
+    .then(subscribe(1))
+    .then(handleAnswer(0))
+    .then(check(s.reqs.get(0) == RFailed and not(s.carried.get(0)) and
+                s.carried.get(1) and s.peerActive.get(1) == 1))
+    .then(peerReject(1))
+    .then(handleAnswer(1))
+    .then(check(s.reqs.get(1) == RFailed and not(s.carried.get(1)) and
                 s.peerActive.get(1) == 0 and safety))
 
   // A lost connection after the move reports the re-subscribed request as
