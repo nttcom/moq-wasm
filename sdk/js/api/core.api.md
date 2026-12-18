@@ -67,20 +67,12 @@ export type MoqConnectOptions = {
 export class MoqFetch implements AsyncIterable<ReceivedObject> {
     // (undocumented)
     [Symbol.asyncIterator](): AsyncIterator<ReceivedObject>;
-    // Warning: (ae-forgotten-export) The symbol "WasmStream" needs to be exported by the entry point index.d.ts
-    //
-    // @internal
-    constructor(inner: WasmStream);
 }
 
 // @public (undocumented)
 export class MoqGroup implements AsyncIterable<ReceivedObject> {
     // (undocumented)
     [Symbol.asyncIterator](): AsyncIterator<ReceivedObject>;
-    // Warning: (ae-forgotten-export) The symbol "WasmGroup" needs to be exported by the entry point index.d.ts
-    //
-    // @internal
-    constructor(inner: WasmGroup);
     // (undocumented)
     readonly groupId: bigint;
     // (undocumented)
@@ -97,20 +89,12 @@ export type MoqLocation = {
 export class MoqNamespaceWatch implements AsyncIterable<NamespaceEvent> {
     // (undocumented)
     [Symbol.asyncIterator](): AsyncIterator<NamespaceEvent>;
-    // Warning: (ae-forgotten-export) The symbol "WasmNamespaceWatch" needs to be exported by the entry point index.d.ts
-    //
-    // @internal
-    constructor(inner: WasmNamespaceWatch, session?: MoqSession | undefined);
     // (undocumented)
     close(): Promise<void>;
 }
 
 // @public (undocumented)
 export class MoqSession {
-    // Warning: (ae-forgotten-export) The symbol "WasmSession" needs to be exported by the entry point index.d.ts
-    //
-    // @internal
-    constructor(inner: WasmSession);
     // Warning: (ae-forgotten-export) The symbol "Moqt" needs to be exported by the entry point index.d.ts
     //
     // (undocumented)
@@ -127,8 +111,6 @@ export class MoqSession {
     fetch(namespace: string[], track: string, start: MoqLocation, end: MoqLocation): Promise<MoqFetch>;
     // (undocumented)
     get isOpen(): boolean;
-    // @internal (undocumented)
-    mp4Broadcast(namespace: string[], index: Moqt.Mp4Index): Moqt.Mp4Broadcast;
     // (undocumented)
     publishTrack(namespace: string[], track: string, options?: PublishTrackOptions): Promise<Moqt.TrackWriter>;
     // (undocumented)
@@ -162,10 +144,6 @@ export type MoqSubscribeOptions = {
 export class MoqSubscription implements AsyncIterable<ReceivedObject> {
     // (undocumented)
     [Symbol.asyncIterator](): AsyncIterator<ReceivedObject>;
-    // Warning: (ae-forgotten-export) The symbol "WasmSubscription" needs to be exported by the entry point index.d.ts
-    //
-    // @internal
-    constructor(inner: WasmSubscription, session?: MoqSession | undefined);
     // (undocumented)
     close(): Promise<void>;
     // (undocumented)
