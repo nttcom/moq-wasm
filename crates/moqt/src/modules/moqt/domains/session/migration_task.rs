@@ -1121,14 +1121,15 @@ mod tests {
             },
             test_support::{
                 DISCONNECT_TIMEOUT, DRAFTS, HANDSHAKE_TIMEOUT, accept_namespace, accept_publish,
-                client_with_config, data_receiver, datagram_object, in_memory_connection, location,
-                native_client_with_config, next_datagram, next_event, next_subgroup, open_subgroup,
+                client_with_config, connected_sessions_following_go_away, data_receiver,
+                datagram_object, in_memory_connection, location, native_client_with_config,
+                next_datagram, next_event, next_subgroup, open_subgroup,
                 scripted_endpoint::ScriptedEndpoint, self_signed_server_config, send_payload,
                 sent_update, spawn_native_server, spawn_native_server_handshake, spawn_server,
                 subscribe_namespace_accepted, subscribed_track_reader, within,
             },
         },
-        namespace::NamespaceInterest,
+        namespace::{NamespaceInterest, SubscribeNamespaceHandler},
         object::{
             ContentExists, ExtensionHeaders, ForwardingPreference, Location, MalformedTrackError,
             Object, ObjectStatus, StreamDataSenderFactory, StreamReceiveError, TrackData,
@@ -2756,6 +2757,69 @@ mod tests {
         assert!(
             !withdrawn_after_subscribed(&changes),
             "the unsubscribe ended S1's subscription on A: {changes:?}"
+        );
+    }
+
+    /// Subscribes "room" as S0 and lets it time out unanswered on `server`,
+    /// which then sees S0's withdrawal. Returns S0's handler, to answer late.
+    async fn time_out_room(client: &Session, server: &Session) -> SubscribeNamespaceHandler {
+        let s0 = spawn_subscribe_room(client);
+        let SessionEvent::SubscribeNameSpace(unanswered) = next_event(server).await else {
+            panic!("expected S0 SUBSCRIBE_NAMESPACE");
+        };
+        tokio::time::pause();
+        let s0_result = s0.await.unwrap();
+        tokio::time::resume();
+        assert!(
+            matches!(s0_result, Err(RequestFailure::Timeout)),
+            "S0 got {s0_result:?}"
+        );
+        let SessionEvent::UnsubscribeNamespace(_) = next_event(server).await else {
+            panic!("expected S0's UNSUBSCRIBE_NAMESPACE");
+        };
+        unanswered
+    }
+
+    #[tokio::test]
+    async fn a_draft14_late_namespace_ok_keeps_a_subscription_sent_after_its_timeout() {
+        // Arrange: S0 times out on the server and is withdrawn, then S1 subscribes "room" and is accepted
+        let (client, server) =
+            connected_sessions_following_go_away("late-namespace-ok", Version::Draft14).await;
+        let late = time_out_room(&client, &server).await;
+        subscribe_namespace_accepted(&client, &server, &["room"], NamespaceInterest::Namespaces)
+            .await;
+
+        // Act: the server answers S0 late
+        late.ok().await.unwrap();
+        let withdrawn = tokio::time::timeout(NO_EVENT_TIMEOUT, next_event(&server)).await;
+
+        // Assert: draft-14 withdraws by prefix, so no UNSUBSCRIBE_NAMESPACE may follow
+        assert!(
+            withdrawn.is_err(),
+            "S0's late OK ended S1's subscription on the server: {withdrawn:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_namespace_subscription_sent_while_a_late_namespace_ok_is_withdrawn_stays_subscribed()
+    {
+        // Arrange: S0 times out on the server; withdrawing its late OK stops before its write
+        let (client, server) =
+            connected_sessions_following_go_away("late-namespace-ok-race", Version::Draft14).await;
+        let late = time_out_room(&client, &server).await;
+        client.context().namespace_withdraw_steps.hold();
+        let answering = tokio::spawn(async move { late.ok().await });
+
+        // Act: S1 subscribes "room" while the withdrawal waits, then the withdrawal goes on
+        let (answered, s1_result, changes) =
+            subscribe_while_withdrawal_waits(&client, &server, answering).await;
+
+        // Assert: S1 succeeds, and the server keeps S1's subscription
+        assert!(answered.is_ok(), "{answered:?}");
+        assert!(s1_result.is_ok(), "S1 got {s1_result:?}");
+        assert!(
+            !withdrawn_after_subscribed(&changes),
+            "S0's late OK ended S1's subscription on the server: {changes:?}"
         );
     }
 
