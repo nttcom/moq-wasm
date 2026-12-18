@@ -20,7 +20,9 @@ NODE_PATH = re.compile(r"\bnode\s+(tests/browser-e2e/[\w./-]+\.mjs)")
 BROWSER_JOBS = {
     "media": (
         "tests/browser-e2e/run-media-e2e.mjs",
+        "tests/browser-e2e/run-media-dred-e2e.mjs",
         "tests/browser-e2e/specs/media/media-e2e.spec.ts",
+        "tests/browser-e2e/specs/media/media-dred-e2e.spec.ts",
         "tests/browser-e2e/specs/media/media-cmaf-e2e.spec.ts",
         "tests/browser-e2e/specs/media/remote-broadcast-e2e.spec.ts",
     ),
