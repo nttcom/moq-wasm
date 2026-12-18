@@ -114,6 +114,17 @@ pub struct Track {
         skip_serializing_if = "Option::is_none"
     )]
     pub still_frame_repeat: Option<u64>,
+    /// A field of this project, not of draft-ietf-moq-msf-02 (§5 lets a
+    /// producer add fields): the publisher sends each object of the track in
+    /// a datagram of its own (Object Forwarding Preference Datagram,
+    /// draft-ietf-moq-transport-14 §10.3), so a player reads the track object
+    /// by object rather than by subgroup stream.
+    #[serde(
+        rename = "io.skyway.research.moqt.datagram",
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub datagram: bool,
 }
 
 impl Track {
@@ -170,19 +181,22 @@ impl Track {
             max_grp_sap_starting_type: None,
             max_obj_sap_starting_type: None,
             still_frame_repeat: None,
+            datagram: false,
         }
     }
 
     /// Every group and object starts on a SAP type 1 sample
     /// (draft-ietf-moq-cmsf-01 §3.5.2) and `altGroup` names the switching set
     /// (§3.2). The sibling does not inherit `initRef`; set its CMAF header
-    /// with `set_inline_init_data` (§3.1).
+    /// with `set_inline_init_data` (§3.1). Nor does it inherit `datagram`:
+    /// its objects travel on subgroup streams.
     pub fn cmaf_sibling(&self, name: &str, mime_type: &str, alt_group: Option<u64>) -> Self {
         Self {
             name: name.to_string(),
             packaging: Packaging::Known(KnownPackaging::Cmaf),
             alt_group,
             init_ref: None,
+            datagram: false,
             mime_type: Some(mime_type.to_string()),
             max_grp_sap_starting_type: Some(1),
             max_obj_sap_starting_type: Some(1),
@@ -409,6 +423,40 @@ mod tests {
         assert!(!plain_json.contains("stillFrameRepeat"));
         assert!(still_json.contains("\"io.skyway.research.moqt.stillFrameRepeat\":1000"));
         assert_eq!(serde_json::from_str::<Track>(&still_json).unwrap(), still);
+    }
+
+    #[test]
+    fn datagram_takes_a_name_outside_the_draft_and_is_absent_by_default() {
+        // Arrange
+        let plain = Track::new("audio", KnownPackaging::Loc, true);
+        let mut datagram = plain.clone();
+        datagram.datagram = true;
+
+        // Act
+        let plain_json = serde_json::to_string(&plain).unwrap();
+        let datagram_json = serde_json::to_string(&datagram).unwrap();
+
+        // Assert
+        assert!(!plain_json.contains("datagram"));
+        assert!(datagram_json.contains("\"io.skyway.research.moqt.datagram\":true"));
+        assert_eq!(
+            serde_json::from_str::<Track>(&datagram_json).unwrap(),
+            datagram
+        );
+        assert_eq!(serde_json::from_str::<Track>(&plain_json).unwrap(), plain);
+    }
+
+    #[test]
+    fn a_cmaf_sibling_of_a_datagram_track_travels_on_subgroups() {
+        // Arrange
+        let mut audio = Track::new("audio", KnownPackaging::Loc, true);
+        audio.datagram = true;
+
+        // Act
+        let sibling = audio.cmaf_sibling("audio_cmaf", "audio/mp4", None);
+
+        // Assert
+        assert!(!sibling.datagram);
     }
 
     #[test]
