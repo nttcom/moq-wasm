@@ -5,6 +5,8 @@ use auth_token::TEMPORARY_APP_ID_PREFIX;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::store::Document;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct App {
@@ -250,9 +252,25 @@ impl Apps {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+}
 
-    pub(crate) fn into_vec(self) -> Vec<App> {
+impl Document for Apps {
+    type Rows = Vec<App>;
+
+    fn parse(text: &str) -> anyhow::Result<Self> {
+        Apps::parse(text)
+    }
+
+    fn to_json(&self) -> anyhow::Result<Vec<u8>> {
+        Apps::to_json(self)
+    }
+
+    fn into_rows(self) -> Vec<App> {
         self.0
+    }
+
+    fn from_rows(rows: Vec<App>) -> anyhow::Result<Self> {
+        Apps::new(rows)
     }
 }
 

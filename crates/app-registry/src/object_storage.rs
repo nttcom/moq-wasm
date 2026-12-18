@@ -6,10 +6,7 @@ use object_store::{
     UpdateVersion, path::Path,
 };
 
-use crate::{
-    app::Apps,
-    store::{Generation, Snapshot, Uploaded},
-};
+use crate::store::{Generation, Loaded, Uploaded};
 
 pub(crate) struct ObjectStorage {
     store: Arc<dyn ObjectStore>,
@@ -21,7 +18,7 @@ impl ObjectStorage {
         Self { store, path }
     }
 
-    pub(crate) async fn load(&self) -> anyhow::Result<Snapshot> {
+    pub(crate) async fn load(&self) -> anyhow::Result<Loaded> {
         let object = self
             .store
             .get(&self.path)
@@ -35,28 +32,27 @@ impl ObjectStorage {
             .bytes()
             .await
             .with_context(|| format!("cannot read {}", self.path))?;
-        let text = std::str::from_utf8(&bytes)
-            .with_context(|| format!("the registry object {} is not UTF-8", self.path))?;
-        Ok(Snapshot {
-            apps: Apps::parse(text)?,
+        let text = String::from_utf8(bytes.to_vec())
+            .with_context(|| format!("the object {} is not UTF-8", self.path))?;
+        Ok(Loaded {
+            text,
             generation: Generation::Object(version),
         })
     }
 
     pub(crate) async fn store(
         &self,
-        apps: &Apps,
+        json: Vec<u8>,
         if_generation_match: Generation,
     ) -> anyhow::Result<Uploaded> {
         let Generation::Object(version) = if_generation_match else {
-            bail!("the registry object backend cannot use a file generation");
+            bail!("the object backend cannot use a file generation");
         };
-        let payload = PutPayload::from(apps.to_json()?);
         match self
             .store
             .put_opts(
                 &self.path,
-                payload,
+                PutPayload::from(json),
                 PutOptions {
                     mode: PutMode::Update(version),
                     attributes: Attributes::from_iter([(
@@ -98,7 +94,7 @@ mod tests {
 
         // Assert
         assert_eq!(
-            snapshot.apps,
+            snapshot.document,
             Apps::new(vec![App {
                 secret: "s".into(),
                 ..app("a", None)

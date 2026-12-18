@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{marker::PhantomData, sync::Arc};
 
 use anyhow::{Context, bail};
 use object_store::{
@@ -7,16 +7,30 @@ use object_store::{
     path::Path,
 };
 
-use crate::{
-    app::{App, Apps},
-    file::RegistryFile,
-    location::Location,
-    object_storage::ObjectStorage,
-};
+use crate::{app::Apps, file::DocumentFile, location::Location, object_storage::ObjectStorage};
 
 const REQUEST_TIMEOUT: &str = "2s";
 
 const MAX_UPDATE_ATTEMPTS: usize = 5;
+
+/// A JSON document a `DocumentStore` keeps, parsed and validated as a whole on every load and
+/// before every write.
+pub trait Document: Clone + PartialEq + Sized {
+    /// The editable form `DocumentStore::update` hands to its change.
+    type Rows;
+
+    fn parse(text: &str) -> anyhow::Result<Self>;
+
+    fn to_json(&self) -> anyhow::Result<Vec<u8>>;
+
+    fn into_rows(self) -> Self::Rows;
+
+    /// Fails when the rows break the document's rules.
+    fn from_rows(rows: Self::Rows) -> anyhow::Result<Self>;
+}
+
+/// The app registry: the JSON array of apps VTS, the console, and the gateways share.
+pub type RegistryStore = DocumentStore<Apps>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Generation {
@@ -30,19 +44,27 @@ pub(crate) enum Uploaded {
     Conflict,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Snapshot {
-    pub(crate) apps: Apps,
+pub(crate) struct Loaded {
+    pub(crate) text: String,
     pub(crate) generation: Generation,
 }
 
-pub struct RegistryStore {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Snapshot<D> {
+    pub(crate) document: D,
+    pub(crate) generation: Generation,
+}
+
+/// Keeps one JSON document in Cloud Storage or a local file and changes it with optimistic
+/// concurrency.
+pub struct DocumentStore<D> {
     backend: Backend,
+    document: PhantomData<fn() -> D>,
 }
 
 enum Backend {
     ObjectStorage(Box<ObjectStorage>),
-    File(RegistryFile),
+    File(DocumentFile),
 }
 
 fn cloud_storage_builder(bucket: &str) -> GoogleCloudStorageBuilder {
@@ -58,20 +80,27 @@ fn cloud_storage_builder(bucket: &str) -> GoogleCloudStorageBuilder {
         })
 }
 
-impl RegistryStore {
+impl<D: Document> DocumentStore<D> {
     pub fn new(location: Location) -> anyhow::Result<Self> {
         let backend = match location {
             Location::CloudStorage { bucket, object } => {
                 let store = cloud_storage_builder(&bucket)
                     .build()
-                    .with_context(|| format!("cannot use bucket {bucket} for the app registry"))?;
+                    .with_context(|| format!("cannot use bucket {bucket}"))?;
                 let path = Path::parse(&object)
-                    .with_context(|| format!("{object} is not a valid app registry object path"))?;
+                    .with_context(|| format!("{object} is not a valid object path"))?;
                 Backend::ObjectStorage(Box::new(ObjectStorage::new(Arc::new(store), path)))
             }
-            Location::File(path) => Backend::File(RegistryFile::new(path)),
+            Location::File(path) => Backend::File(DocumentFile::new(path)),
         };
-        Ok(Self { backend })
+        Ok(Self::with_backend(backend))
+    }
+
+    fn with_backend(backend: Backend) -> Self {
+        Self {
+            backend,
+            document: PhantomData,
+        }
     }
 
     #[cfg(test)]
@@ -80,55 +109,61 @@ impl RegistryStore {
         object: &str,
     ) -> anyhow::Result<Self> {
         let path = Path::parse(object)?;
-        Ok(Self {
-            backend: Backend::ObjectStorage(Box::new(ObjectStorage::new(store, path))),
+        Ok(Self::with_backend(Backend::ObjectStorage(Box::new(
+            ObjectStorage::new(store, path),
+        ))))
+    }
+
+    pub async fn load(&self) -> anyhow::Result<D> {
+        Ok(self.load_snapshot().await?.document)
+    }
+
+    pub(crate) async fn load_snapshot(&self) -> anyhow::Result<Snapshot<D>> {
+        let loaded = match &self.backend {
+            Backend::ObjectStorage(object) => object.load().await,
+            Backend::File(file) => file.load().await,
+        }?;
+        Ok(Snapshot {
+            document: D::parse(&loaded.text)?,
+            generation: loaded.generation,
         })
     }
 
-    pub async fn load(&self) -> anyhow::Result<Apps> {
-        Ok(self.load_snapshot().await?.apps)
-    }
-
-    pub(crate) async fn load_snapshot(&self) -> anyhow::Result<Snapshot> {
-        match &self.backend {
-            Backend::ObjectStorage(object) => object.load().await,
-            Backend::File(file) => file.load().await,
-        }
-    }
-
-    /// Runs `change` on the latest apps and stores the result only if `change` altered them and no
-    /// other writer stored the registry in between. When another writer did, it reloads and runs
-    /// `change` again, at most five runs in total, so `change` must have no side effects beyond the
-    /// apps it is given. Fails without storing when the registry does not exist, when `change` fails,
-    /// when the changed apps break the rules `Apps::new` checks, or when all five runs conflict.
+    /// Runs `change` on the rows of the latest document and stores the result only if `change`
+    /// altered them and no other writer stored the document in between. When another writer did,
+    /// it reloads and runs `change` again, at most five runs in total, so `change` must have no
+    /// side effects beyond the rows it is given. Fails without storing when the document does not
+    /// exist, when `change` fails, when the changed rows break the rules `Document::from_rows`
+    /// checks, or when all five runs conflict.
     pub async fn update<T>(
         &self,
-        mut change: impl FnMut(&mut Vec<App>) -> anyhow::Result<T>,
+        mut change: impl FnMut(&mut D::Rows) -> anyhow::Result<T>,
     ) -> anyhow::Result<T> {
         for _ in 0..MAX_UPDATE_ATTEMPTS {
             let snapshot = self.load_snapshot().await?;
-            let mut apps = snapshot.apps.clone().into_vec();
-            let outcome = change(&mut apps)?;
-            let apps = Apps::new(apps)?;
-            if apps == snapshot.apps {
+            let mut rows = snapshot.document.clone().into_rows();
+            let outcome = change(&mut rows)?;
+            let document = D::from_rows(rows)?;
+            if document == snapshot.document {
                 return Ok(outcome);
             }
-            match self.store(&apps, snapshot.generation).await? {
+            match self.store(&document, snapshot.generation).await? {
                 Uploaded::Written => return Ok(outcome),
                 Uploaded::Conflict => continue,
             }
         }
-        bail!("another writer kept changing the registry during {MAX_UPDATE_ATTEMPTS} attempts")
+        bail!("another writer kept changing the document during {MAX_UPDATE_ATTEMPTS} attempts")
     }
 
     pub(crate) async fn store(
         &self,
-        apps: &Apps,
+        document: &D,
         if_generation_match: Generation,
     ) -> anyhow::Result<Uploaded> {
+        let json = document.to_json()?;
         match &self.backend {
-            Backend::ObjectStorage(object) => object.store(apps, if_generation_match).await,
-            Backend::File(file) => file.store(apps, if_generation_match).await,
+            Backend::ObjectStorage(object) => object.store(json, if_generation_match).await,
+            Backend::File(file) => file.store(json, if_generation_match).await,
         }
     }
 }
