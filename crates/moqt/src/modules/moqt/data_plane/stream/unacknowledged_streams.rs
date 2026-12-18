@@ -3,29 +3,54 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+#[cfg(test)]
+use crate::modules::test_support::unacknowledged_steps::UnacknowledgedSteps;
 use crate::modules::transport::transport_connection::BoxedSendStream;
 
 pub(crate) type SharedSendStream = Arc<tokio::sync::Mutex<BoxedSendStream>>;
 
 /// Closing a QUIC connection discards unacknowledged stream data (RFC 9000 §10.2).
 #[derive(Clone, Debug, Default)]
-pub(crate) struct UnacknowledgedStreams(Arc<Mutex<Vec<SharedSendStream>>>);
+pub(crate) struct UnacknowledgedStreams {
+    streams: Arc<Mutex<Vec<SharedSendStream>>>,
+    #[cfg(test)]
+    pub(crate) steps: UnacknowledgedSteps,
+}
 
 impl UnacknowledgedStreams {
     pub(crate) fn hold(&self, stream: SharedSendStream) {
-        let mut streams = self.0.lock().expect("unacknowledged streams lock");
+        let mut streams = self.streams.lock().expect("unacknowledged streams lock");
         streams.retain(|held| !is_acknowledged(held));
         streams.push(stream);
     }
 
     pub(crate) async fn acknowledged(&self) {
-        let streams = std::mem::take(&mut *self.0.lock().expect("unacknowledged streams lock"));
+        let streams =
+            std::mem::take(&mut *self.streams.lock().expect("unacknowledged streams lock"));
+        #[cfg(test)]
+        let _awaiting = self.steps.track_awaiting();
+        #[cfg(test)]
+        let tracked = streams.clone();
+        #[cfg(not(test))]
         for stream in streams {
-            let mut stream = stream.lock().await;
-            poll_fn(|cx| stream.poll_stopped(cx).map(|_| ())).await;
+            wait_stopped(stream).await;
+        }
+        #[cfg(test)]
+        for (processed, stream) in streams.into_iter().enumerate() {
+            self.steps.set_awaiting(tracked[processed..].to_vec());
+            self.steps.before().await;
+            wait_stopped(stream).await;
         }
     }
 }
+
+async fn wait_stopped(stream: SharedSendStream) {
+    let mut stream = stream.lock().await;
+    poll_fn(|cx| stream.poll_stopped(cx).map(|_| ())).await;
+}
+
+#[cfg(test)]
+mod model_based_tests;
 
 fn is_acknowledged(stream: &SharedSendStream) -> bool {
     let Ok(mut stream) = stream.try_lock() else {
@@ -66,7 +91,7 @@ mod tests {
         );
         first.send(&BytesMut::from(&b"first"[..])).await.unwrap();
         first.close().await.unwrap();
-        let held = unacknowledged.0.lock().unwrap()[0].clone();
+        let held = unacknowledged.streams.lock().unwrap()[0].clone();
         within(async {
             while !is_acknowledged(&held) {
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -83,7 +108,7 @@ mod tests {
         second.close().await.unwrap();
 
         // Assert: only the second stream is held
-        assert_eq!(unacknowledged.0.lock().unwrap().len(), 1);
+        assert_eq!(unacknowledged.streams.lock().unwrap().len(), 1);
     }
 
     async fn stopped_wakes_after_the_next_close(scheme: &str) -> bool {

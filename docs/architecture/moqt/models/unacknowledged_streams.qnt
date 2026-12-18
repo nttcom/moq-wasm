@@ -49,7 +49,6 @@
 //   npx -y @informalsystems/quint@0.34.0 run --main=unacknowledged_streams_current --invariant=safety --max-samples=10000 --max-steps=20 --seed=1 unacknowledged_streams.qnt
 //   ./check.sh unacknowledged_streams.qnt
 //
-// models: crates/moqt/src/modules/moqt/data_plane/stream/unacknowledged_streams.rs
 module unacknowledged_streams {
   const TRY_LOCK_CONSERVATIVE: bool
   const AWAIT_ALL_HELD: bool
@@ -344,6 +343,7 @@ module unacknowledged_streams {
 }
 
 // expect: ok
+// mbt: modules::moqt::data_plane::stream::unacknowledged_streams::model_based_tests::the_code_follows_every_trace_of_the_model
 module unacknowledged_streams_current {
   import unacknowledged_streams(
     TRY_LOCK_CONSERVATIVE = true,

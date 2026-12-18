@@ -39,6 +39,11 @@ impl StreamSender {
         self.send_stream.lock().await
     }
 
+    #[cfg(test)]
+    pub(crate) fn shared(&self) -> SharedSendStream {
+        self.send_stream.clone()
+    }
+
     pub(crate) async fn queue(&self, bytes: BytesMut) -> QueuedMessage {
         QueuedMessage {
             stream: self.send_stream.clone().lock_owned().await,
