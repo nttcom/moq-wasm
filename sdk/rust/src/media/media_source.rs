@@ -73,6 +73,7 @@ impl MediaSource {
             cmaf: false,
             on_demand: options.on_demand,
             audio_delivery: options.audio_delivery,
+            audio_dred: false,
         };
         let source = broadcast::MediaSource::new(broadcast.clone(), config);
         Self {

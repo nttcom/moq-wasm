@@ -409,6 +409,11 @@ pub struct SourceTracks {
     /// demand (`Broadcast::publish_on_demand`) and report their demand here.
     pub demand_sender: Option<mpsc::UnboundedSender<TrackDemand>>,
     pub audio_delivery: AudioDelivery,
+    /// The source's Opus packets carry DRED (Deep REDundancy, libopus 1.5).
+    /// The catalog lists the audio with `io.skyway.research.moqt.dred`, so a
+    /// player decodes it with libopus and rebuilds lost packets; meant for
+    /// `AudioDelivery::Datagram`, since subgroup streams lose nothing.
+    pub audio_dred: bool,
 }
 
 /// How the audio track of a source carries its objects (draft-14 §10). The
@@ -445,6 +450,7 @@ impl Default for SourceTracks {
             keyframe_requests: None,
             demand_sender: None,
             audio_delivery: AudioDelivery::default(),
+            audio_dred: false,
         }
     }
 }
@@ -457,6 +463,7 @@ pub(crate) struct AudioTrackInfo {
     pub(crate) switching_set: String,
     pub(crate) source: String,
     pub(crate) delivery: AudioDelivery,
+    pub(crate) dred: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -483,6 +490,8 @@ pub struct VideoTrackInfo {
     pub source_audio: Option<String>,
     /// `SourceTracks::audio_delivery` of the track's source.
     pub source_audio_delivery: AudioDelivery,
+    /// `SourceTracks::audio_dred` of the track's source.
+    pub source_audio_dred: bool,
 }
 
 impl VideoTrackInfo {
@@ -514,6 +523,7 @@ impl VideoTrackInfo {
             source: VIDEO_TRACK_NAME.to_string(),
             source_audio: Some(AUDIO_TRACK_NAME.to_string()),
             source_audio_delivery: AudioDelivery::default(),
+            source_audio_dred: false,
         })
     }
 }
@@ -616,6 +626,7 @@ pub(crate) fn build_catalog(namespace_path: &str, metadata: &CatalogMetadata) ->
         audio.channel_config = Some(msf::channel_config(info.config.channels()));
         audio.bitrate = Some(audio_bitrate(&info.config));
         audio.datagram = info.delivery == AudioDelivery::Datagram;
+        audio.dred = info.dred;
         let mut audio_cmaf = None;
         if let AudioConfig::Aac(config) = &info.config {
             let audio_specific_config = general_purpose::STANDARD.encode(config.to_bytes());
@@ -678,6 +689,7 @@ fn audio_placeholder(
     // A player that subscribes to the placeholder keeps its reader once the
     // audio arrives.
     audio.datagram = video.source_audio_delivery == AudioDelivery::Datagram;
+    audio.dred = video.source_audio_dred;
     audio.render_group = render_group;
     audio.codec = Some("mp4a.40.2".to_string());
     audio.mime_type = Some("audio/aac".to_string());
@@ -879,6 +891,7 @@ mod tests {
                     switching_set: VIDEO_TRACK_NAME.to_string(),
                     source: VIDEO_TRACK_NAME.to_string(),
                     delivery: AudioDelivery::Subgroup,
+                    dred: false,
                 },
             )]),
             ..CatalogMetadata::default()
@@ -930,6 +943,7 @@ mod tests {
             source: switching_set.to_string(),
             source_audio: Some(AUDIO_TRACK_NAME.to_string()),
             source_audio_delivery: AudioDelivery::Subgroup,
+            source_audio_dred: false,
         }
     }
 
@@ -941,6 +955,7 @@ mod tests {
             switching_set: switching_set.to_string(),
             source: switching_set.to_string(),
             delivery: AudioDelivery::Subgroup,
+            dred: false,
         }
     }
 
@@ -1235,6 +1250,46 @@ mod tests {
     }
 
     #[test]
+    fn the_audio_placeholder_of_a_dred_source_is_marked_as_dred() {
+        // Arrange
+        let metadata = CatalogMetadata {
+            video_tracks: BTreeMap::from([(
+                "video".to_string(),
+                VideoTrackInfo {
+                    source_audio_delivery: AudioDelivery::Datagram,
+                    source_audio_dred: true,
+                    ..video("video")
+                },
+            )]),
+            ..CatalogMetadata::default()
+        };
+
+        // Act
+        let catalog = build_catalog("live/test", &metadata).unwrap();
+
+        // Assert
+        assert!(track_named(&catalog, "audio").dred);
+        assert!(!track_named(&catalog, "video").dred);
+    }
+
+    #[test]
+    fn a_dred_audio_is_marked_as_dred_and_its_cmaf_sibling_is_not() {
+        // Arrange
+        let mut metadata = metadata_with_video_and_audio();
+        let audio = metadata.audio_tracks.get_mut(AUDIO_TRACK_NAME).unwrap();
+        audio.delivery = AudioDelivery::Datagram;
+        audio.dred = true;
+
+        // Act
+        let catalog = build_catalog("live/test", &metadata).unwrap();
+
+        // Assert
+        assert!(track_named(&catalog, "audio").dred);
+        assert!(!track_named(&catalog, "audio_cmaf").dred);
+        assert!(!track_named(&catalog, "video").dred);
+    }
+
+    #[test]
     fn a_datagram_audio_is_marked_as_datagrams_and_its_cmaf_sibling_is_not() {
         // Arrange
         let mut metadata = metadata_with_video_and_audio();
@@ -1473,6 +1528,7 @@ mod tests {
                 switching_set: "screen".to_string(),
                 source: "screen".to_string(),
                 delivery: AudioDelivery::Subgroup,
+                dred: false,
             },
         );
 
@@ -1543,6 +1599,7 @@ mod tests {
                 switching_set: VIDEO_TRACK_NAME.to_string(),
                 source: VIDEO_TRACK_NAME.to_string(),
                 delivery: AudioDelivery::Subgroup,
+                dred: false,
             },
         );
 
@@ -1773,6 +1830,7 @@ mod tests {
                 cmaf: false,
                 on_demand: false,
                 audio_delivery: AudioDelivery::Subgroup,
+                audio_dred: false,
             },
         )
     }
