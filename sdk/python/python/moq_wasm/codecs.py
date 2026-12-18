@@ -187,6 +187,14 @@ def _pcm_layout(num_channels: int) -> str:
     return layout
 
 
+def _opus_lookahead(extradata: bytes | None) -> int:
+    """The libopus encoder's lookahead at OPUS_SAMPLE_RATE, from its OpusHead extradata
+    (RFC 7845 §5.1)."""
+    if extradata is None or not extradata.startswith(b"OpusHead") or len(extradata) < 12:
+        raise RuntimeError("the libopus encoder did not provide OpusHead extradata")
+    return int.from_bytes(extradata[10:12], "little")
+
+
 @dataclass(frozen=True)
 class AudioLevel:
     """An RFC 6464 §3 audio level: `level` in -dBov, from 0 (loudest) to 127 (silence), and
@@ -232,7 +240,7 @@ class OpusEncoder:
         self._suppressor_held = 0
         self._fifo = av.AudioFifo()
         self.frame_samples = self._encoder.frame_size
-        self._lookahead = np.zeros((self._encoder.initial_padding or 0) * channels, np.int16)
+        self._lookahead = np.zeros(_opus_lookahead(self._encoder.extradata) * channels, np.int16)
 
     def encode(self, pcm: bytes, sample_rate: int, num_channels: int = 1) -> list[bytes]:
         """Returns the packets `pcm`, 16-bit PCM at `sample_rate` with `num_channels` interleaved
