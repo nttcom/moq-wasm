@@ -634,85 +634,141 @@ test('a publisher clock stepping back by 60 s re-baselines the live edge and res
   expect(seek.groups.resolveSeekTarget(expectedEdgeMicros - 500 * MICROS_PER_MILLI)?.groupId).toBe(205n)
 })
 
-test('seeded clock steps and outliers recover the live edge and rewind within a bounded time', () => {
-  // Arrange: live audio arrivals once per second with 300 ms of arrival lag
-  const seek = audioOnlyTimeline()
+test('seeded clock steps, jitter and back-to-back outliers recover the live edge and rewind within a bounded time', () => {
+  // Arrange: live audio arrivals once per second with jitter under 10 s for each seed, including a seven-tick plateau near the limit
   const RECOVERY_BOUND_MS = 10_000
-  const random = seededRandom(0x5c10c)
-  let nowMs = FIRST_ENCODED_AT_MS + 100_000
-  let clockOffsetMs = 0
-  let nextGroupId = 100n
-  const advanceAndRecord = (captureOffsetMs = 0): void => {
-    nowMs += 1_000
-    environment.advanceTo(nowMs)
-    const captureMs = nowMs - ARRIVAL_LAG_MS + clockOffsetMs + captureOffsetMs
-    seek.groups.record(nextGroupId, locate(captureMs))
-    nextGroupId += 1n
-  }
-  for (let index = 0; index < 5; index += 1) {
-    advanceAndRecord()
-  }
+  const JITTER_MAX_MS = 9_900
+  const TICKS = 190
+  const seeds = [0x5c10c, 0x3a7f1, 0xc0ffee]
   const violations: string[] = []
-  let previousEdgeMicros = Number.NEGATIVE_INFINITY
-  let recoveredChecks = 0
   let steps = 0
   let outliers = 0
-  let lastEventMs = nowMs - RECOVERY_BOUND_MS
-  const eventKinds = ['step', 'outlier', 'step', 'outlier', 'step', 'outlier'] as const
-  let nextEvent = 0
+  let backToBackOutliers = 0
+  let jitterOnlyTicks = 0
+  let recoveredChecks = 0
 
-  // Act: inject seeded steps and single outliers, then let the live edge recover
-  for (let tick = 0; tick < 120; tick += 1) {
-    if (nextEvent < eventKinds.length && tick === nextEvent * 16 + 4) {
-      const kind = eventKinds[nextEvent]!
-      if (kind === 'step') {
-        const magnitudeMs = 20_000 + Math.floor(random() * 140_000)
-        clockOffsetMs += random() < 0.5 ? magnitudeMs : -magnitudeMs
-        advanceAndRecord()
-        steps += 1
-      } else {
-        const magnitudeMs = 60_000 + Math.floor(random() * 3_600_000)
-        advanceAndRecord(random() < 0.5 ? magnitudeMs : -magnitudeMs)
-        outliers += 1
+  for (const seed of seeds) {
+    const seek = audioOnlyTimeline()
+    const random = seededRandom(seed)
+    let nowMs = FIRST_ENCODED_AT_MS + 100_000
+    let clockOffsetMs = 0
+    let nextGroupId = 100n
+    const jitterMs = Array.from({ length: TICKS }, (_, tick) => {
+      if (tick === 0) {
+        return 0
       }
-      lastEventMs = nowMs
-      nextEvent += 1
-    } else {
-      advanceAndRecord()
+      if (tick <= 7) {
+        return JITTER_MAX_MS
+      }
+      return Math.floor(random() * (JITTER_MAX_MS + 1))
+    })
+    const stepByTick = new Map<number, number>()
+    for (const windowStart of [24, 64, 124]) {
+      const tick = windowStart + Math.floor(random() * 3)
+      const magnitudeMs = 20_000 + Math.floor(random() * 140_000)
+      stepByTick.set(tick, random() < 0.5 ? magnitudeMs : -magnitudeMs)
     }
-    const liveEdgeMicros = seek.groups.liveEdgeMicros
-    if (liveEdgeMicros === undefined) {
-      violations.push(`tick ${tick}: no live edge`)
-      continue
+    const outlierByTick = new Map<number, number>()
+    for (const base of [10, 84, 144]) {
+      const tick = base + Math.floor(random() * 2)
+      const magnitudeMs = 60_000 + Math.floor(random() * 3_540_000)
+      outlierByTick.set(tick, random() < 0.5 ? magnitudeMs : -magnitudeMs)
     }
-    if (nowMs - lastEventMs < RECOVERY_BOUND_MS) {
+    for (const base of [44, 104, 164]) {
+      const start = base + Math.floor(random() * 2)
+      const length = 2 + Math.floor(random() * 2)
+      const magnitudeMs = 60_000 + Math.floor(random() * 3_540_000)
+      const offsetMs = random() < 0.5 ? magnitudeMs : -magnitudeMs
+      for (let offset = 0; offset < length; offset += 1) {
+        outlierByTick.set(start + offset, offsetMs)
+      }
+      backToBackOutliers += 1
+    }
+    let expectedLagMs: number | undefined
+    let pendingStep: { confirmTick: number; minLagMs: number; dropsEdge: boolean } | undefined
+    let previousEdgeMicros = Number.NEGATIVE_INFINITY
+    let lastEventMs = nowMs
+
+    // Act: inject seeded clock steps, single outliers and back-to-back outliers with jitter
+    for (let tick = 0; tick < TICKS; tick += 1) {
+      nowMs += 1_000
+      environment.advanceTo(nowMs)
+      const stepDeltaMs = stepByTick.get(tick)
+      if (stepDeltaMs !== undefined) {
+        clockOffsetMs += stepDeltaMs
+        steps += 1
+        lastEventMs = nowMs
+      }
+      const outlierOffsetMs = outlierByTick.get(tick) ?? 0
+      if (outlierOffsetMs !== 0) {
+        outliers += 1
+        lastEventMs = nowMs
+      }
+      const jitter = jitterMs[tick]!
+      const captureMs = nowMs - ARRIVAL_LAG_MS - jitter + clockOffsetMs + outlierOffsetMs
+      seek.groups.record(nextGroupId, locate(captureMs))
+      nextGroupId += 1n
+      const observedLagMs = ARRIVAL_LAG_MS + jitter - clockOffsetMs - outlierOffsetMs
+      let pendingThisTick = false
+      let jitterOnlyThisTick = false
+      let allowBackward = false
+      if (stepDeltaMs !== undefined) {
+        pendingThisTick = true
+        pendingStep = { confirmTick: tick + 5, minLagMs: observedLagMs, dropsEdge: stepDeltaMs < 0 }
+      } else if (pendingStep && tick === pendingStep.confirmTick) {
+        pendingStep.minLagMs = Math.min(pendingStep.minLagMs, observedLagMs)
+        expectedLagMs = pendingStep.minLagMs
+        allowBackward = pendingStep.dropsEdge
+        pendingStep = undefined
+      } else if (pendingStep) {
+        pendingThisTick = true
+        pendingStep.minLagMs = Math.min(pendingStep.minLagMs, observedLagMs)
+      } else if (outlierOffsetMs !== 0) {
+        pendingThisTick = true
+      } else {
+        jitterOnlyThisTick = true
+        jitterOnlyTicks += 1
+        expectedLagMs = expectedLagMs === undefined ? observedLagMs : Math.min(expectedLagMs, observedLagMs)
+      }
+
+      const liveEdgeMicros = seek.groups.liveEdgeMicros
+      if (expectedLagMs === undefined || liveEdgeMicros === undefined) {
+        violations.push(`seed ${seed.toString(16)} tick ${tick}: no live edge`)
+        continue
+      }
+      const expectedEdgeMicros = (nowMs - expectedLagMs) * MICROS_PER_MILLI
+      if (liveEdgeMicros !== expectedEdgeMicros) {
+        const cause = jitterOnlyThisTick ? 'jitter re-baselined the live edge' : 'live edge disagrees with the expected lag'
+        violations.push(
+          `seed ${seed.toString(16)} tick ${tick}: ${cause}: ${liveEdgeMicros} is not ${expectedEdgeMicros} (lag ${expectedLagMs} ms)`
+        )
+      }
+      if (pendingThisTick && liveEdgeMicros < previousEdgeMicros) {
+        violations.push(`seed ${seed.toString(16)} tick ${tick}: live edge moved backwards while a shift was pending`)
+      }
+      if (!allowBackward && liveEdgeMicros < previousEdgeMicros) {
+        violations.push(`seed ${seed.toString(16)} tick ${tick}: live edge moved backwards`)
+      }
       previousEdgeMicros = liveEdgeMicros
-      continue
+      if (nowMs - lastEventMs >= RECOVERY_BOUND_MS) {
+        const axis = seek.axis()
+        if (!axis.seekable) {
+          violations.push(`seed ${seed.toString(16)} tick ${tick}: rewind is unavailable`)
+        }
+        const target = seek.groups.resolveSeekTarget(expectedEdgeMicros - 2_000 * MICROS_PER_MILLI)
+        if (target === undefined) {
+          violations.push(`seed ${seed.toString(16)} tick ${tick}: no replay target two seconds behind live`)
+        }
+        recoveredChecks += 1
+      }
     }
-    const expectedEdgeMicros = (nowMs - ARRIVAL_LAG_MS + clockOffsetMs) * MICROS_PER_MILLI
-    if (Math.abs(liveEdgeMicros - expectedEdgeMicros) > 1_000) {
-      violations.push(
-        `tick ${tick}: live edge ${liveEdgeMicros} is ${liveEdgeMicros - expectedEdgeMicros} us from ${expectedEdgeMicros}`
-      )
-    }
-    if (liveEdgeMicros < previousEdgeMicros) {
-      violations.push(`tick ${tick}: recovered live edge moved backwards`)
-    }
-    previousEdgeMicros = liveEdgeMicros
-    const axis = seek.axis()
-    if (!axis.seekable) {
-      violations.push(`tick ${tick}: rewind is unavailable`)
-    }
-    const target = seek.groups.resolveSeekTarget(expectedEdgeMicros - 2_000 * MICROS_PER_MILLI)
-    if (target === undefined) {
-      violations.push(`tick ${tick}: no replay target two seconds behind live`)
-    }
-    recoveredChecks += 1
   }
 
   // Assert
   expect(steps).toBeGreaterThan(0)
   expect(outliers).toBeGreaterThan(0)
+  expect(backToBackOutliers).toBeGreaterThan(0)
+  expect(jitterOnlyTicks).toBeGreaterThan(0)
   expect(recoveredChecks).toBeGreaterThan(0)
   expect(violations).toEqual([])
 })
