@@ -163,7 +163,8 @@ export class PlaybackGroup {
   }
 
   /// A position at or past the end of every live player's range (its live
-  /// edge, or the start of its newest open group) goes live. A seek keeps the
+  /// edge, or the start of its newest open group), including
+  /// `Number.POSITIVE_INFINITY` to always go live, goes live. A seek keeps the
   /// pause, including when it takes the group live; `goLive()` resumes. One
   /// before every player's range plays from the earliest start. Each player
   /// whose range covers the position plays from it; the others hold.

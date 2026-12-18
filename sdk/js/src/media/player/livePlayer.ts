@@ -874,17 +874,18 @@ export class LivePlayer {
     return shown ?? this.timeline.groups.latest?.captureMicros
   }
 
-  /// A position at or past the live edge goes live. In a live broadcast, a
-  /// position at or past the start of the newest group also goes live, since
-  /// that group may still be open and cannot be fetched from the relay cache.
-  /// Any other position is replayed from the closed keyframe group that holds
-  /// it: the frames before it are decoded without pacing and only the ones from
-  /// the position on are shown. Playback starts at the position once its frame
-  /// is decoded. A seek keeps the pause, both at the position and at the live
-  /// picture when the seek goes live; `goLive()` resumes. In a live broadcast,
-  /// a position before the oldest retained group is unavailable; in a broadcast
-  /// that is not live, a position before its first group plays from the first
-  /// group. In a `PlaybackGroup`, seeks the group.
+  /// A position at or past the live edge, including `Number.POSITIVE_INFINITY`
+  /// to always go live, goes live. In a live broadcast, a position at or past
+  /// the start of the newest group also goes live, since that group may still
+  /// be open and cannot be fetched from the relay cache. Any other position is
+  /// replayed from the closed keyframe group that holds it: the frames before
+  /// it are decoded without pacing and only the ones from the position on are
+  /// shown. Playback starts at the position once its frame is decoded. A seek
+  /// keeps the pause, both at the position and at the live picture when the
+  /// seek goes live; `goLive()` resumes. In a live broadcast, a position before
+  /// the oldest retained group is unavailable; in a broadcast that is not live,
+  /// a position before its first group plays from the first group. In a
+  /// `PlaybackGroup`, seeks the group.
   seek(captureMicros: number): void {
     if (this.group) {
       this.group.seek(captureMicros)

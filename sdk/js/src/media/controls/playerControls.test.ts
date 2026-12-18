@@ -72,22 +72,64 @@ class FakeContainer {
   }
 }
 
-function liveState(paused: boolean): LivePlayerState {
-  return {
-    isLive: true,
-    mode: 'live',
-    paused,
-    seek: {
-      liveEdgeSeconds: 100,
-      replayableStartSeconds: 40,
-      broadcastStartSeconds: undefined,
-      replayableSeconds: 60,
-      seekable: true,
-      anchorSeconds: undefined,
-      playheadSeconds: undefined,
-      shownSeconds: undefined
+/// Models the live seek: a position at or past the newest group start goes
+/// live, a position before the replayable start is unavailable, and anything
+/// else enters review. `Number.POSITIVE_INFINITY` always goes live.
+class FakeLivePlayer {
+  mode: 'live' | 'review' = 'live'
+  paused: boolean
+  boundarySeconds = 100
+  replayableStartSeconds = 40
+  liveEdgeSeconds = 100
+  anchorSeconds: number | undefined
+  rewindUnavailable = false
+  readonly seeks: number[] = []
+  goLiveCalls = 0
+
+  constructor(paused: boolean) {
+    this.paused = paused
+  }
+
+  get state(): LivePlayerState {
+    return {
+      isLive: true,
+      mode: this.mode,
+      paused: this.paused,
+      seek: {
+        liveEdgeSeconds: this.liveEdgeSeconds,
+        replayableStartSeconds: this.replayableStartSeconds,
+        broadcastStartSeconds: undefined,
+        replayableSeconds: Math.max(0, this.liveEdgeSeconds - this.replayableStartSeconds),
+        seekable: true,
+        anchorSeconds: this.anchorSeconds,
+        playheadSeconds: undefined,
+        shownSeconds: undefined
+      }
+    } as unknown as LivePlayerState
+  }
+
+  seek(captureMicros: number): void {
+    this.seeks.push(captureMicros)
+    const seconds = captureMicros / SECOND_MICROS
+    if (!Number.isFinite(seconds) || seconds >= this.boundarySeconds) {
+      this.mode = 'live'
+      this.anchorSeconds = undefined
+      return
     }
-  } as unknown as LivePlayerState
+    if (seconds < this.replayableStartSeconds) {
+      this.rewindUnavailable = true
+      return
+    }
+    this.mode = 'review'
+    this.anchorSeconds = seconds
+  }
+
+  goLive(): void {
+    this.goLiveCalls += 1
+    this.paused = false
+    this.mode = 'live'
+    this.anchorSeconds = undefined
+  }
 }
 
 let uninstallDocument = () => {}
@@ -112,43 +154,82 @@ test.afterEach(() => {
   uninstallDocument()
 })
 
-test('a seekbar drag to the right end seeks to live and keeps the pause while the LIVE button resumes', () => {
-  // Arrange: a paused live player and its controls
-  let state = liveState(true)
-  const seeks: number[] = []
-  let goLiveCalls = 0
-  const player = {
-    get state() {
-      return state
-    },
-    seek: (captureMicros: number) => {
-      seeks.push(captureMicros)
-    },
-    goLive: () => {
-      goLiveCalls += 1
-      state = liveState(false)
-    }
-  } as unknown as LivePlayer
+test('a seekbar drag to the right end goes live and keeps the pause while the LIVE button resumes', () => {
+  // Arrange: a paused live player whose newest group starts during the drag,
+  // moving the live seek boundary past the seekbar max rendered before it
+  const player = new FakeLivePlayer(true)
   const container = new FakeContainer()
-  const controls = new PlayerControls(container as unknown as HTMLElement, player, () => {})
-
-  // Act: drag the seekbar to its right end
+  const controls = new PlayerControls(container as unknown as HTMLElement, player as unknown as LivePlayer, () => {})
   const seekbar = container.part('seekbar')
   seekbar.max = '100'
   seekbar.valueAsNumber = 100
   seekbar.dispatch('input')
+  player.boundarySeconds = 101
+  player.liveEdgeSeconds = 101
+
+  // Act: release the drag at the right end
   seekbar.dispatch('change')
 
-  // Assert: the drag is a seek to live, not the LIVE button, so the player stays paused
-  expect(seeks).toEqual([100 * SECOND_MICROS])
-  expect(goLiveCalls).toBe(0)
-  expect(player.state.paused).toBe(true)
+  // Assert: the stale right end is still a seek to live, not a review of the closed group, and keeps the pause
+  expect(player.mode).toBe('live')
+  expect(player.seeks).toEqual([Number.POSITIVE_INFINITY])
+  expect(player.goLiveCalls).toBe(0)
+  expect(player.paused).toBe(true)
 
   // Act: click the LIVE button
   container.part('live').dispatch('click')
 
   // Assert: the explicit LIVE button resumes
-  expect(goLiveCalls).toBe(1)
-  expect(player.state.paused).toBe(false)
+  expect(player.goLiveCalls).toBe(1)
+  expect(player.paused).toBe(false)
+  controls.dispose()
+})
+
+test('End goes live even when the live seek boundary advanced after the seekbar max was rendered', () => {
+  // Arrange: a live player and controls rendered before a new group started
+  const player = new FakeLivePlayer(false)
+  const container = new FakeContainer()
+  const controls = new PlayerControls(container as unknown as HTMLElement, player as unknown as LivePlayer, () => {})
+  const seekbar = container.part('seekbar')
+  seekbar.max = '100'
+  player.boundarySeconds = 101
+  player.liveEdgeSeconds = 101
+
+  // Act: press End
+  let prevented = false
+  seekbar.dispatch('keydown', {
+    key: 'End',
+    preventDefault: () => {
+      prevented = true
+    }
+  })
+
+  // Assert: End goes live instead of reviewing the closed group before the new one
+  expect(prevented).toBe(true)
+  expect(player.mode).toBe('live')
+  expect(player.seeks).toEqual([Number.POSITIVE_INFINITY])
+  controls.dispose()
+})
+
+test('a seekbar drag to the right end goes live instead of becoming unavailable after the window aged out', () => {
+  // Arrange: a long silence aged the window out while the drag was held at the stale right end
+  const player = new FakeLivePlayer(true)
+  const container = new FakeContainer()
+  const controls = new PlayerControls(container as unknown as HTMLElement, player as unknown as LivePlayer, () => {})
+  const seekbar = container.part('seekbar')
+  seekbar.max = '100'
+  seekbar.valueAsNumber = 100
+  seekbar.dispatch('input')
+  player.boundarySeconds = 101
+  player.liveEdgeSeconds = 170
+  player.replayableStartSeconds = 110
+
+  // Act: release the drag at the right end
+  seekbar.dispatch('change')
+
+  // Assert: the stale right end still goes live and keeps the pause
+  expect(player.mode).toBe('live')
+  expect(player.rewindUnavailable).toBe(false)
+  expect(player.paused).toBe(true)
   controls.dispose()
 })
