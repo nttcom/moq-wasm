@@ -433,7 +433,7 @@ test('replays a participant who only chats beside one with video, from a chat be
   }
 
   // Act: open the recording in the player and seek half a second in
-  await openInPlayer(page, recorderServe.url, recording.id)
+  await openInPlayer(page, recorderServe.url, recording)
   await seekTo(page, 0.5)
 
   // Assert: no tile for carol, and the chat before the video shows
