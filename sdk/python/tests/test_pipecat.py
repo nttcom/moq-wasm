@@ -7602,3 +7602,97 @@ async def test_an_assistant_image_that_cannot_be_resized_is_reported_and_the_spe
     assert not [frame for frame in down if isinstance(frame, AssistantImageRawFrame)]
     assert len([frame for frame in down if isinstance(frame, OutputAudioRawFrame)]) >= 2 * 100 // 40
     await session.close()
+
+
+async def test_a_finished_utterance_ends_the_audio_group_and_the_next_speech_opens_a_new_one():
+    # Arrange
+    relay = FakeRelay()
+    session = await open_session(relay)
+    params = speaking_params(room=ROOM, video_out_enabled=False)
+    transport = MoqWasmTransport(session, params)
+    speech = OutputAudioRawFrame(audio=tone(0.04), sample_rate=SAMPLE_RATE, num_channels=1)
+    source = relay.sessions[0]
+
+    # Act: two utterances, each ended by a TTSStoppedFrame
+    await within(
+        run_test(
+            transport.output(),
+            frames_to_send=[speech, TTSStoppedFrame(), speech, TTSStoppedFrame(), SleepFrame(0.2)],
+        )
+    )
+
+    # Assert: each utterance's audio precedes its End of Group, and the next utterance follows it
+    calls = [call[0] for call in source.media_broadcasts[0].sources[0].calls]
+    ends = [index for index, kind in enumerate(calls) if kind == "end_audio_group"]
+    assert len(ends) == 2
+    assert any(kind == "push_audio" for kind in calls[: ends[0]])
+    assert any(kind == "push_audio" for kind in calls[ends[0] + 1 : ends[1]])
+    await session.close()
+
+
+async def test_an_interruption_ends_the_audio_group_before_the_next_speech():
+    # Arrange
+    relay = FakeRelay()
+    session = await open_session(relay)
+    room = Room(session, room_options(audio_out=True), RecordingSink())
+    await room.start("output")
+    source = relay.sessions[0].media_broadcasts[0].sources[0]
+
+    # Act
+    await room.write_audio(tone(0.04), SAMPLE_RATE)
+    room.interrupt_audio()
+    await room.write_audio(tone(0.04), SAMPLE_RATE)
+
+    # Assert
+    calls = [call[0] for call in source.calls]
+    end = calls.index("end_audio_group")
+    assert "push_audio" in calls[:end]
+    assert "push_audio" in calls[end + 1 :]
+    await room.stop("output")
+    await session.close()
+
+
+async def test_a_speech_end_frame_closes_the_bots_audio_group_for_a_subscriber_through_a_relay(relay_url):
+    # Arrange: a listener subscribed before the bot speaks
+    room = ["anon", f"room-{uuid.uuid4().hex[:8]}"]
+    bot_session = await moq_wasm.connect(relay_url, verify_certificate=False)
+    listener = await moq_wasm.connect(relay_url, verify_certificate=False)
+    params = speaking_params(room=room, video_out_enabled=False)
+    worker, running = await run_worker(MoqWasmTransport(bot_session, params).output())
+
+    async def subscribed():
+        while True:
+            try:
+                return (await listener.subscribe([*room, "bot"], "audio")).with_end_of_group()
+            except moq_wasm.RequestError:
+                await asyncio.sleep(0)
+
+    objects = await within(subscribed())
+    speech = OutputAudioRawFrame(audio=tone(0.5), sample_rate=SAMPLE_RATE, num_channels=1)
+
+    async def utterance():
+        received = []
+        while True:
+            obj = await within(anext(objects))
+            received.append(obj)
+            if obj.status == END_OF_GROUP:
+                return received
+
+    try:
+        # Act: the bot speaks, stops, then speaks again
+        await worker.queue_frames([speech, TTSStoppedFrame()])
+        first = await utterance()
+        await worker.queue_frames([speech, TTSStoppedFrame()])
+        second = await utterance()
+
+        # Assert: the first group ends with End of Group and no later object, and the next speech starts a new group
+        normal = [obj for obj in first if obj.status is None]
+        assert normal and {obj.group_id for obj in normal} == {first[-1].group_id}
+        assert (first[-1].status, first[-1].payload) == (END_OF_GROUP, b"")
+        assert second[0].group_id > first[0].group_id
+        assert second[0].object_id == 0
+    finally:
+        await worker.queue_frame(EndFrame())
+        await within(running)
+        for each in (listener, bot_session):
+            await each.close()

@@ -9,6 +9,7 @@ from PIL import Image
 from pipecat.audio.filters.base_audio_filter import BaseAudioFilter
 from pipecat.frames.frames import (
     AssistantImageRawFrame,
+    BotStoppedSpeakingFrame,
     CancelFrame,
     DataFrame,
     EndFrame,
@@ -488,7 +489,10 @@ class MoqWasmOutputTransport(_OneRun, BaseOutputTransport):
             return
         audio_in = self._audio_in if self._params.audio_out_enabled else None
         if isinstance(frame, InterruptionFrame):
-            self._room.interrupt_audio()
+            try:
+                self._room.interrupt_audio()
+            except Exception as error:
+                await self._report_write_failure(f"cannot write the end of the speech: {error}", error)
             sender = self._media_senders.get(None)
             if isinstance(sender, _MediaSender):
                 sender.drop_interruptible_audio()
@@ -630,7 +634,10 @@ class MoqWasmOutputTransport(_OneRun, BaseOutputTransport):
             return
         sender = self._media_senders.get(frame.transport_destination)
         downstream = direction == FrameDirection.DOWNSTREAM
-        if isinstance(frame, (TTSStoppedFrame, StopFrame, PipelineFlushFrame)) and downstream:
+        if (
+            isinstance(frame, (TTSStoppedFrame, BotStoppedSpeakingFrame, StopFrame, PipelineFlushFrame))
+            and downstream
+        ):
             await self._finish_speech()
         if isinstance(frame, (StopFrame, PipelineFlushFrame)) and downstream and isinstance(sender, _MediaSender):
             await sender.write_given_pictures(frame)
