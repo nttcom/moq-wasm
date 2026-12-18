@@ -3,6 +3,7 @@ import concurrent.futures
 from functools import partial
 
 import haas_asr
+import haas_asr.fast
 import numpy as np
 import torch
 
@@ -16,6 +17,9 @@ class HaasTranscriber:
     def __init__(self, model: str):
         self._executor = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="haas-model")
         self._model = self._executor.submit(haas_asr.load_model, model).result()
+        # The fast engine (compiled encoder, fused kernels) serves transcribe_longform and StreamSession while
+        # this reference keeps it alive; one utterance or stream at a time needs few warmed batch shapes.
+        self._fast = self._executor.submit(partial(haas_asr.fast.accelerate, self._model, batch_hint=8)).result()
         # The first call on the GPU compiles kernels, so a warm-up keeps that off the first utterance.
         silence = np.zeros(SAMPLE_RATE, dtype=np.float32)
         self._executor.submit(self._transcribe, silence, MODES[0]).result()
