@@ -39,7 +39,6 @@
 //   while a `recv` borrow is live is impossible in Rust, so `dropReceiver`
 //   only runs while the receiver is idle.
 //
-// models: crates/moqt/src/modules/moqt/domains/namespace_watchers.rs
 //
 // Prefixes: watcher 0 watches ["room"] and receives namespaces 0
 // ["room", "alice"] and 1 ["room", "bob"]; watcher 1 watches ["other"] and
@@ -319,16 +318,68 @@ module namespace_watchers {
   action step = {
     nondet w = WATCHERS.oneOf()
     nondet n = NAMESPACES.oneOf()
+    nondet flag = Set(true, false).oneOf()
     any {
       watch(w),
-      notify(n, true),
-      notify(n, false),
+      notify(n, flag),
       sessionEnd,
       closeReceiver(w),
       dropReceiver(w),
       recv(w),
       recvCapture(w),
       recvResume(w),
+    }
+  }
+
+  // `step` for the model-based test: session end and receiver teardown end a
+  // trace early, so they have low weight and watch/notify/recv/resume are
+  // repeated. Notify and session end only run when they can change state.
+  action traceStep = {
+    nondet w = WATCHERS.oneOf()
+    nondet n = NAMESPACES.oneOf()
+    nondet flag = Set(true, false).oneOf()
+    any {
+      watch(w), watch(w), watch(w), watch(w),
+      all {
+        WATCHERS.exists(x => s.registered.get(x) and s.receiver.get(x) == Live),
+        notify(n, flag),
+      },
+      all {
+        WATCHERS.exists(x => s.registered.get(x) and s.receiver.get(x) == Live),
+        notify(n, flag),
+      },
+      all {
+        WATCHERS.exists(x => s.registered.get(x) and s.receiver.get(x) == Live),
+        notify(n, flag),
+      },
+      all {
+        WATCHERS.exists(x => s.registered.get(x) and s.receiver.get(x) == Live),
+        notify(n, flag),
+      },
+      all {
+        WATCHERS.exists(x => s.registered.get(x) and s.receiver.get(x) == Live),
+        notify(n, flag),
+      },
+      all {
+        WATCHERS.exists(x => s.registered.get(x) and s.receiver.get(x) == Live),
+        notify(n, flag),
+      },
+      all {
+        WATCHERS.exists(x => s.registered.get(x) and s.receiver.get(x) == Live),
+        notify(n, flag),
+      },
+      all {
+        WATCHERS.exists(x => s.registered.get(x) and s.receiver.get(x) == Live),
+        notify(n, flag),
+      },
+      all { not(s.registryClosed), sessionEnd },
+      closeReceiver(w), closeReceiver(w),
+      dropReceiver(w), dropReceiver(w),
+      recv(w), recv(w), recv(w), recv(w),
+      recv(w), recv(w), recv(w), recv(w),
+      recvCapture(w),
+      recvResume(w), recvResume(w), recvResume(w), recvResume(w),
+      recvResume(w), recvResume(w), recvResume(w), recvResume(w),
     }
   }
 
@@ -567,6 +618,7 @@ module namespace_watchers {
 }
 
 // expect: ok
+// mbt: modules::moqt::domains::namespace_watchers::model_based_tests::the_code_follows_every_trace_of_the_model --step traceStep
 module namespace_watchers_current {
   import namespace_watchers(
     CAPTURE_BEFORE_CHECK = true,

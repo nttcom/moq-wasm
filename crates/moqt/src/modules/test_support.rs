@@ -8,11 +8,13 @@ pub(crate) mod holding_close;
 pub(crate) mod namespace_steps;
 pub(crate) mod object_strategies;
 pub(crate) mod pending_fetch_steps;
+pub(crate) mod route_steps;
 pub(crate) mod scripted_endpoint;
 pub(crate) mod stream_open_gate;
 pub(crate) mod subscription_steps;
 pub(crate) mod task_steps;
 pub(crate) mod track_reader_steps;
+pub(crate) mod unacknowledged_steps;
 pub(crate) mod update_steps;
 
 pub(crate) use ::model_traces;

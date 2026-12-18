@@ -223,7 +223,8 @@ mod tests {
                 send_subgroup_object, send_until_stopped, send_without_waiting, sent_update,
                 spawn_connected_draft18_sessions, spawn_connected_native_sessions,
                 spawn_connected_native_sessions_following_go_away, start_subscribe_group_start,
-                subscribe_namespace_accepted, subscribed_track, update_steps::RecordedUpdate,
+                subscribe_namespace_accepted, subscribed_track,
+                update_steps::{UpdateOption, UpdateStep},
                 wait_for_control_delivery, wait_for_draft14_response, within,
             },
             transport::transport_send_stream::TransportSendError,
@@ -1488,14 +1489,23 @@ mod tests {
         }
     }
 
-    async fn recorded_updates(client: &Session) -> Vec<(tokio::task::Id, RecordedUpdate)> {
+    async fn recorded_updates(client: &Session) -> Vec<(tokio::task::Id, UpdateOption)> {
         // A later update of this subscription waits on the update lock, so the
         // count stops growing once whoever reached the step is held.
         within(async {
             let mut held = Vec::new();
             loop {
                 tokio::task::yield_now().await;
-                let next = client.context().update_steps.held();
+                let next: Vec<_> = client
+                    .context()
+                    .update_steps
+                    .held()
+                    .into_iter()
+                    .filter_map(|(task, step)| match step {
+                        UpdateStep::Computed(option) => Some((task, option)),
+                        _ => None,
+                    })
+                    .collect();
                 if !next.is_empty() && next.len() == held.len() {
                     break;
                 }

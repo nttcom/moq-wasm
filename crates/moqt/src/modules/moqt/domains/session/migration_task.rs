@@ -11,6 +11,8 @@ use tracing::Span;
 use crate::modules::extensions::mutex::lock_ignoring_poison;
 #[cfg(test)]
 use crate::modules::test_support::namespace_steps::NamespaceStep;
+#[cfg(test)]
+use crate::modules::test_support::update_steps::{UpdateCarried, UpdateStep};
 use crate::{
     RequestFailure, SessionEvent, TerminationErrorCode, TrackNamespace,
     modules::{
@@ -501,11 +503,18 @@ async fn migrate(
         .carried
         .as_ref()
         .context("a session that follows GOAWAY carries its requests")?;
+    #[cfg(test)]
+    session.update_steps.before(UpdateStep::MigrateWait).await;
     let mut migrating = carried.write().await;
     #[cfg(test)]
     session
         .namespace_steps
         .before(NamespaceStep::MigrateFinish)
+        .await;
+    #[cfg(test)]
+    session
+        .update_steps
+        .before(UpdateStep::MigrateAcquire)
         .await;
     let carried = migrating.get_mut().expect("carried requests poisoned");
     let moved_from = session.connection();
@@ -570,6 +579,33 @@ async fn migrate(
         .iter()
         .map(|(request_id, subscription)| (*request_id, subscription))
         .collect();
+    #[cfg(test)]
+    {
+        let carried = carried.subscriptions.values().next().map_or(
+            UpdateCarried {
+                present: false,
+                forward: false,
+                priority: 0,
+                filter_end: 0,
+                filter_start: 0,
+            },
+            |subscription| UpdateCarried {
+                present: true,
+                forward: subscription.option.forward,
+                priority: subscription.option.subscriber_priority,
+                filter_end: subscription.option.filter_type.update_end_group(),
+                filter_start: match subscription.option.filter_type {
+                    FilterType::AbsoluteStart { location }
+                    | FilterType::AbsoluteRange { location, .. } => location.group_id,
+                    FilterType::LargestObject | FilterType::NextGroupStart => 0,
+                },
+            },
+        );
+        session
+            .update_steps
+            .before(UpdateStep::MigrateRead { carried })
+            .await;
+    }
     let carried_over = join_all(subscriptions.into_iter().map(|(request_id, subscription)| {
         carry_subscription(&moved_from, &connection, request_id, subscription, deadline)
     }))
@@ -587,6 +623,11 @@ async fn migrate(
             }
         }
     }
+    #[cfg(test)]
+    session
+        .update_steps
+        .before(UpdateStep::MigrateResubscribed)
+        .await;
     session.move_to(connection.clone());
     drop(migrating);
     Ok(Migrated {

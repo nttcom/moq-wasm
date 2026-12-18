@@ -89,8 +89,6 @@
 //   npx -y @informalsystems/quint@0.34.0 run --main=client_routes_current --invariant=safety --max-samples=10000 --max-steps=20 --seed=1 client_routes.qnt
 //   ./check.sh client_routes.qnt
 //
-// models: crates/moqt/src/modules/client/routes.rs
-// models: crates/moqt/src/modules/client/event_loop_task.rs
 module client_routes {
   const HANDLER_ADD_ORDER: bool
   const CONSUME_STOPS: bool
@@ -480,6 +478,72 @@ module client_routes {
     }
   }
 
+  // `step` for the model-based test: terminal actions and writer churn end a
+  // trace or loop after the route ends, so they have low weight; event
+  // handling (handlers, origin, watchers, answer) is repeated to reach the
+  // deep stages. A served SUBSCRIBE is not repeated while a wake is pending
+  // because the model collapses subscriber permits to one flag.
+  action traceStep = {
+    nondet h = HANDLERS.oneOf()
+    nondet consume = Set(true, false).oneOf()
+    any {
+      all { not(s.writer and s.wakePending), receive(Subscribe) },
+      all { not(s.writer and s.wakePending), receive(Subscribe) },
+      all { not(s.writer and s.wakePending), receive(Subscribe) },
+      all { not(s.writer and s.wakePending), receive(Subscribe) },
+      receive(Publish), receive(Publish), receive(Publish), receive(Publish),
+      receive(SubscribeNamespace), receive(SubscribeNamespace),
+      receive(SubscribeNamespace), receive(SubscribeNamespace),
+      receive(NamespaceAnnounce(true)), receive(NamespaceAnnounce(true)),
+      receive(NamespaceAnnounce(true)), receive(NamespaceAnnounce(true)),
+      receive(NamespaceAnnounce(false)), receive(NamespaceAnnounce(false)),
+      receive(NamespaceAnnounce(false)),
+      receive(Other), receive(Other), receive(Other),
+      receive(Disconnected),
+      callHandler(consume), callHandler(consume), callHandler(consume), callHandler(consume),
+      callHandler(consume), callHandler(consume), callHandler(consume), callHandler(consume),
+      callHandler(consume), callHandler(consume), callHandler(consume), callHandler(consume),
+      callHandler(consume), callHandler(consume), callHandler(consume), callHandler(consume),
+      callHandler(consume), callHandler(consume), callHandler(consume), callHandler(consume),
+      callHandler(consume), callHandler(consume), callHandler(consume), callHandler(consume),
+      callHandler(consume), callHandler(consume), callHandler(consume), callHandler(consume),
+      callHandler(consume), callHandler(consume), callHandler(consume), callHandler(consume),
+      callHandler(consume), callHandler(consume), callHandler(consume), callHandler(consume),
+      originStep, originStep, originStep, originStep, originStep, originStep, originStep,
+      originStep, originStep, originStep, originStep, originStep, originStep, originStep,
+      originStep, originStep, originStep, originStep, originStep, originStep, originStep,
+      originStep, originStep, originStep, originStep, originStep, originStep, originStep,
+      originStep, originStep, originStep, originStep,
+      watchersStep, watchersStep, watchersStep, watchersStep, watchersStep, watchersStep,
+      watchersStep, watchersStep, watchersStep, watchersStep, watchersStep, watchersStep,
+      watchersStep, watchersStep, watchersStep, watchersStep, watchersStep, watchersStep,
+      watchersStep, watchersStep, watchersStep, watchersStep, watchersStep, watchersStep,
+      watchersStep, watchersStep, watchersStep, watchersStep, watchersStep, watchersStep,
+      watchersStep, watchersStep,
+      answerStep, answerStep, answerStep, answerStep, answerStep, answerStep, answerStep,
+      answerStep, answerStep, answerStep, answerStep, answerStep, answerStep, answerStep,
+      answerStep, answerStep, answerStep, answerStep, answerStep, answerStep, answerStep,
+      answerStep, answerStep, answerStep, answerStep, answerStep, answerStep, answerStep,
+      answerStep, answerStep, answerStep, answerStep,
+      abortTask,
+      all { not(s.routesEnded), closeSession },
+      dropSession,
+      all { s.stage != Finished and s.stage != Aborted, watchNamespaces },
+      all { s.stage != Finished and s.stage != Aborted, watchTrack },
+      all { s.stage != Finished and s.stage != Aborted, dropWriter },
+      all {
+        s.nextResult != NextFalse or not(s.subscriberClosed),
+        nextSubscriber,
+      },
+      all { s.stage != Finished and s.stage != Aborted, registerTrack },
+      all { s.stage != Finished and s.stage != Aborted, endTrack },
+      all { s.stage != Finished and s.stage != Aborted, addHandler(h) },
+      all { s.stage != Finished and s.stage != Aborted, addHandler(h) },
+      all { s.stage != Finished and s.stage != Aborted, removeHandler(h) },
+      all { s.stage != Finished and s.stage != Aborted, removeHandler(h) },
+    }
+  }
+
   // Observable assertions on the last completed event.
   pure def calledPrefixOfSnapshot(l: Last): bool = match l {
     | NoEvent => true
@@ -772,6 +836,7 @@ module client_routes {
 }
 
 // expect: ok
+// mbt: modules::client::routes::model_based_tests::the_code_follows_every_trace_of_the_model --step traceStep
 // Today's code: registrations after `Routes::end` are closed or dropped at
 // once, and dropping the client `Session` runs `Routes::end`.
 module client_routes_current {
