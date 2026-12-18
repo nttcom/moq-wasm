@@ -7,7 +7,7 @@ import { callPage } from './internal/callPage'
 import { getErrorMessage } from './internal/status'
 import { BroadcastCatalog } from './player/broadcastCatalog'
 import { LivePlayer, type LivePlayerStats } from './player/livePlayer'
-import type { LogLevel } from './player/trackContext'
+import type { PlayerLogLevel } from './player/trackContext'
 import { type CatalogSource, catalogSources, liveSource } from './sourceNames'
 
 const TARGET = 'moq-wasm::media::remote_broadcast'
@@ -69,7 +69,7 @@ export type RemoteBroadcastListener = {
 export type RemoteBroadcastOptions = {
   /// Receives the logs of the broadcast's catalog and players instead of the
   /// console. What it throws is reported with `reportError`.
-  onLog?: (level: LogLevel, message: string) => void
+  onLog?: (level: PlayerLogLevel, message: string) => void
   /// Unsubscribes the video of a view whose element is off screen, detached
   /// or hidden, until it shows again; the audio plays on. On by default.
   pauseHiddenVideo?: boolean
@@ -93,7 +93,7 @@ export class RemoteBroadcast {
   private readonly listeners = new Set<RemoteBroadcastListener>()
   private readonly broadcastCatalog: BroadcastCatalog
   private readonly unlistenCatalog: () => void
-  private readonly log: (level: LogLevel, message: string) => void
+  private readonly log: (level: PlayerLogLevel, message: string) => void
   private disposed = false
 
   constructor(
@@ -212,7 +212,7 @@ class View implements SourceView {
 
   constructor(
     source: CatalogSource,
-    log: (level: LogLevel, message: string) => void,
+    log: (level: PlayerLogLevel, message: string) => void,
     options: RemoteBroadcastOptions,
     onAudioLevel: (level: AudioLevel) => void
   ) {

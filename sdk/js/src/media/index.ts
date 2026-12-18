@@ -52,7 +52,7 @@ export {
   type PlayerStatusDetail,
   LivePlayer
 } from './player/livePlayer'
-export type { LogLevel } from './player/trackContext'
+export type { PlayerLogLevel } from './player/trackContext'
 export type { SeekAxis } from './player/seekTimeline'
 export type { ReviewFetchWindow } from './player/reviewSession'
 export type { StatusState } from './internal/status'

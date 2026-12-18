@@ -7,7 +7,7 @@ import { PUBLISHER_RENDEZVOUS_MS, type PublisherAbsence, publisherAbsence } from
 import { type DeliveryObserver, UNOBSERVED_DELIVERIES } from './deliveryObserver'
 import { TextTracks } from './textTrack'
 import { CATALOG_PRIORITY } from './trackPriority'
-import type { LogLevel, TrackContext } from './trackContext'
+import type { PlayerLogLevel, TrackContext } from './trackContext'
 
 const PUBLISHER_RETRY_MS = 2_000
 const LOG_TARGET = 'moq-wasm::media::broadcast_catalog'
@@ -16,7 +16,7 @@ export type BroadcastCatalogOptions = {
   deliveryObserver?: DeliveryObserver
   /// Receives the catalog's logs instead of the console. What it throws is
   /// reported with `reportError`.
-  onLog?: (level: LogLevel, message: string) => void
+  onLog?: (level: PlayerLogLevel, message: string) => void
 }
 
 /// What a listener throws is reported with `reportError`, as an exception of an

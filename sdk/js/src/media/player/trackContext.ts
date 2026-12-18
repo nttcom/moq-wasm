@@ -15,7 +15,7 @@ export type Packaging = 'loc' | 'cmaf'
 
 export type { MediaKind } from '../internal/encoders/sourceEncoding'
 
-export type LogLevel = 'info' | 'warn' | 'error'
+export type PlayerLogLevel = 'info' | 'warn' | 'error'
 
 export type PlayedTrack = { name: string; track: MediaCatalogTrack }
 
@@ -27,7 +27,7 @@ export type TrackContext = {
   session: MoqSession | undefined
   namespace: string[]
   observer: DeliveryObserver
-  log: (level: LogLevel, message: string) => void
+  log: (level: PlayerLogLevel, message: string) => void
 }
 
 export function sessionOf(context: TrackContext): MoqSession {
