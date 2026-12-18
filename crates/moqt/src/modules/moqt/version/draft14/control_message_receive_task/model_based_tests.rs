@@ -20,7 +20,7 @@ use crate::{
             control_plane::{
                 control_messages::{
                     control_message_type::ControlMessageType,
-                    messages::subscribe::Subscribe,
+                    messages::{go_away::GoAway, subscribe::Subscribe},
                 },
                 enums::RequestId,
                 handler::track_status_handler::TrackStatusHandler,
@@ -486,3 +486,216 @@ mod inbound_request_id {
     }
 }
 
+mod goaway_received {
+    use super::*;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Phase {
+        NotReceived,
+        Received,
+        Violation,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Reason {
+        None,
+        SecondGoAway,
+        ServerUri,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Observed {
+        phase: Phase,
+        flag: bool,
+        events: i64,
+        received_messages: i64,
+        accepted_uri: bool,
+        closed: bool,
+        reason: Reason,
+    }
+
+    struct ModelState {
+        action: String,
+        uri_non_empty: Option<bool>,
+        phase: Phase,
+        flag: bool,
+        events: i64,
+        received_messages: i64,
+        accepted_uri: bool,
+        closed: bool,
+        reason: Reason,
+    }
+
+    fn phase_of(value: &Value) -> Phase {
+        match tag(value) {
+            "NotReceived" => Phase::NotReceived,
+            "Received" => Phase::Received,
+            "Violation" => Phase::Violation,
+            other => panic!("unknown Phase {other}"),
+        }
+    }
+
+    fn reason_of(value: &Value) -> Reason {
+        match tag(value) {
+            "RNone" => Reason::None,
+            "RSecondGoAway" => Reason::SecondGoAway,
+            "RServerUri" => Reason::ServerUri,
+            other => panic!("unknown Reason {other}"),
+        }
+    }
+
+    fn model_state(state: &Value) -> ModelState {
+        let s = var(state, "s");
+        ModelState {
+            action: action(state).to_owned(),
+            uri_non_empty: nondet(state, "uri").map(boolean),
+            phase: phase_of(&s["phase"]),
+            flag: boolean(&s["flag"]),
+            events: int(&s["events"]),
+            received_messages: int(&s["receivedMessages"]),
+            accepted_uri: boolean(&s["acceptedUri"]),
+            closed: boolean(&s["closed"]),
+            reason: reason_of(&s["reason"]),
+        }
+    }
+
+    struct Replay {
+        driver: Driver,
+        go_away_events: i64,
+        received_messages: i64,
+        accepted_uri: bool,
+    }
+
+    impl Replay {
+        async fn new(is_server: bool) -> Self {
+            Self {
+                driver: Driver::new(is_server, if is_server { 1 } else { 0 }, None).await,
+                go_away_events: 0,
+                received_messages: 0,
+                accepted_uri: false,
+            }
+        }
+
+        fn observe(&self) -> Observed {
+            let flag = self.driver.connection.go_away_received();
+            let (closed, reason) = match self.driver.close() {
+                None => (false, Reason::None),
+                Some((code, reason)) => {
+                    let protocol_violation = code
+                        == Some(
+                            Version::Draft14
+                                .termination_code(TerminationErrorCode::ProtocolViolation),
+                        );
+                    assert!(
+                        protocol_violation,
+                        "a GOAWAY violation closes with PROTOCOL_VIOLATION, got {code:?}"
+                    );
+                    let reason = match reason.as_str() {
+                        "received a second GOAWAY" => Reason::SecondGoAway,
+                        "GOAWAY sent to a server carries a New Session URI" => Reason::ServerUri,
+                        other => panic!("unexpected GOAWAY violation reason: {other:?}"),
+                    };
+                    (true, reason)
+                }
+            };
+            let phase = if closed {
+                Phase::Violation
+            } else if flag {
+                Phase::Received
+            } else {
+                Phase::NotReceived
+            };
+            Observed {
+                phase,
+                flag,
+                events: self.go_away_events,
+                received_messages: self.received_messages,
+                accepted_uri: self.accepted_uri,
+                closed,
+                reason,
+            }
+        }
+
+        async fn step(&mut self, after: &ModelState) {
+            let uri = if after.uri_non_empty.expect("each step picks the URI") {
+                "https://relay.example/next"
+            } else {
+                ""
+            };
+            let bytes = encode(
+                ControlMessageType::GoAway,
+                GoAway::new(uri.to_string()).encode().unwrap(),
+            );
+            self.driver.send(bytes);
+            settle().await;
+            self.received_messages += 1;
+            for event in self.driver.drain_events() {
+                match event {
+                    SessionEvent::GoAway(handler) => {
+                        self.go_away_events += 1;
+                        if !handler.new_session_uri().is_empty() {
+                            self.accepted_uri = true;
+                        }
+                    }
+                    SessionEvent::ProtocolViolation() => {}
+                    other => panic!("unexpected session event: {other:?}"),
+                }
+            }
+        }
+    }
+
+    impl ModelState {
+        fn observed(&self) -> Observed {
+            Observed {
+                phase: self.phase,
+                flag: self.flag,
+                events: self.events,
+                received_messages: self.received_messages,
+                accepted_uri: self.accepted_uri,
+                closed: self.closed,
+                reason: self.reason,
+            }
+        }
+    }
+
+    async fn replay(trace: &Trace) {
+        let states: Vec<ModelState> = trace.states.iter().map(model_state).collect();
+        // Client and server traces differ only when a GOAWAY carries a New
+        // Session URI; without one the role is irrelevant.
+        let is_server = states.iter().any(|state| state.reason == Reason::ServerUri);
+        let mut replay = Replay::new(is_server).await;
+        assert_eq!(
+            replay.observe(),
+            states[0].observed(),
+            "{}: the initial state",
+            trace.path.display()
+        );
+        for (index, pair) in states.windows(2).enumerate() {
+            let [_, after] = pair else {
+                unreachable!("windows of two states")
+            };
+            assert_eq!(after.action, "step");
+            replay.step(after).await;
+            assert_eq!(
+                replay.observe(),
+                after.observed(),
+                "{} step {}: receive uri_non_empty={:?}",
+                trace.path.display(),
+                index + 1,
+                after.uri_non_empty
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
+    async fn the_code_follows_every_trace_of_the_model() {
+        // Arrange
+        let traces = traces();
+
+        // Act / Assert
+        for trace in &traces {
+            replay(trace).await;
+        }
+    }
+}
