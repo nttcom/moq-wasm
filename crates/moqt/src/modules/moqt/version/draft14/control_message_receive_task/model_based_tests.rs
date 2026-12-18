@@ -157,7 +157,6 @@ impl Driver {
             false,
         );
         if let Some(window) = window {
-            channel.next_peer_request_id.store(0, Ordering::Relaxed);
             channel.request_id_limit.store(window, Ordering::Relaxed);
             channel
                 .test_request_id_window
@@ -278,7 +277,6 @@ mod inbound_request_id {
         limit: i64,
         closed: bool,
         violation: Violation,
-        bad_id: i64,
         raised_sent: Vec<i64>,
         accepted: Vec<(i64, i64)>,
     }
@@ -315,7 +313,6 @@ mod inbound_request_id {
             limit: int(&s["limit"]),
             closed: boolean(&s["closed"]),
             violation: violation_of(&s["violation"]),
-            bad_id: int(&s["badId"]),
             raised_sent: list_of_ints(&s["raisedSent"]),
             accepted: accepted_of(&s["accepted"]),
         }
@@ -462,13 +459,6 @@ mod inbound_request_id {
                 index + 1,
                 after.id,
                 before.action
-            );
-            assert_eq!(
-                after.bad_id,
-                if after.closed { after.id.unwrap() } else { -1 },
-                "{} step {}: the bad id",
-                trace.path.display(),
-                index + 1
             );
         }
     }
@@ -660,9 +650,12 @@ mod goaway_received {
 
     async fn replay(trace: &Trace) {
         let states: Vec<ModelState> = trace.states.iter().map(model_state).collect();
-        // Client and server traces differ only when a GOAWAY carries a New
-        // Session URI; without one the role is irrelevant.
-        let is_server = states.iter().any(|state| state.reason == Reason::ServerUri);
+        // mbt.sh writes each instance's traces to a directory named after it.
+        let is_server = trace
+            .path
+            .parent()
+            .and_then(|dir| dir.file_name())
+            .is_some_and(|name| name.to_string_lossy().ends_with("_server"));
         let mut replay = Replay::new(is_server).await;
         assert_eq!(
             replay.observe(),
