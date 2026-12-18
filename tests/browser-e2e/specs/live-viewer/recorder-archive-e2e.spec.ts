@@ -358,3 +358,91 @@ test('records chat and another event timeline written through the SDK and replay
     await replay.close()
   }
 })
+
+test('replays a participant who only chats beside one with video, from a chat before the first video', async ({
+  recorderServe,
+  page
+}) => {
+  // Arrange: carol publishes a chat timeline and no media, and chats before alice starts her camera
+  const roomName = `chat-only-${Date.now()}`
+  const recording = await recorderServe.start(`anon/${roomName}`, 'combined', false, 'moq')
+  await page.goto('/moq-wasm/')
+  const publish = (step: string, namespace: string[]) =>
+    page.evaluate(
+      async ({ relay, step, namespace }) => {
+        const moduleUrl = '/moq-wasm/test-pages/recording-publisher.ts'
+        const publisher = await import(/* @vite-ignore */ moduleUrl)
+        if (step === 'chat-only') {
+          await publisher.publishChatOnly(relay, namespace)
+        } else if (step === 'early-chat') {
+          await publisher.sendChat('before the video')
+        } else {
+          await publisher.publishEventTimelines(relay, namespace)
+        }
+      },
+      { relay: liveViewerE2EConfig.moqtUrl, step, namespace }
+    )
+  await publish('chat-only', ['anon', roomName, 'carol'])
+  // The recorder subscribes to carol's chat once it reads her catalog.
+  await sleep(3_000)
+  await publish('early-chat', [])
+  await sleep(3_000)
+  await publish('camera', ['anon', roomName, 'alice'])
+  await sleep(5_000)
+  await recorderServe.stop(recording)
+  const replay = await recorderServe.publish(recording)
+  const prefix = `anon/${roomName}/recordings/${recording.id}`
+  const carol = `${prefix}/carol/camera/0`
+  const alice = `${prefix}/alice/camera/0`
+  try {
+    // Act
+    const result = await page.evaluate(
+      async ({ relay, prefix, carol, alice }) => {
+        const moduleUrl = '/moq-wasm/test-pages/recording-replay.ts'
+        const { readReplay, replayInGroup } = await import(/* @vite-ignore */ moduleUrl)
+        const [catalog] = await readReplay(relay, prefix.split('/'), carol.split('/'), ['catalog'])
+        return {
+          catalog,
+          group: await replayInGroup(relay, [
+            { namespace: alice.split('/'), participant: 'alice', media: true },
+            { namespace: carol.split('/'), participant: 'carol', media: false }
+          ])
+        }
+      },
+      { relay: liveViewerE2EConfig.moqtUrl, prefix, carol, alice }
+    )
+
+    // Assert: carol's replay catalog lists her chat alone, without a duration
+    expect(result.catalog.isComplete).toBe(true)
+    expect(result.catalog.tracks).toEqual([
+      expect.objectContaining({ name: 'chat', packaging: 'eventtimeline', isLive: false })
+    ])
+    expect(result.catalog.tracks[0].trackDuration).toBeUndefined()
+
+    // Assert: both participants' events are read, carol's before the first video
+    const { group } = result
+    const texts = group.events.map(
+      ({ participant, text }: { participant: string; text: string }) => `${participant}: ${text}`
+    )
+    expect(texts).toEqual(expect.arrayContaining(['carol: before the video', 'alice: archive chat message']))
+    const early = group.events.find(({ text }: { text: string }) => text === 'before the video')
+    expect(early.atMicros).toBeLessThan(group.mediaStartMicros - 1_000_000)
+
+    // Assert: the group's range reaches the early chat, and a seek to it shows it
+    expect(group.range.startMicros).toBe(early.atMicros)
+    expect(group.positionMicros).toBe(early.atMicros)
+    expect(group.shown).toEqual(['carol: before the video'])
+  } finally {
+    await replay.close()
+  }
+
+  // Act: the recording player shows no tile for carol, and its seek bar starts at her chat
+  await openInPlayer(page, recorderServe.url, recording.id)
+  await seekTo(page, 0.5)
+
+  // Assert
+  await expect(page.locator('#videos [data-participant]')).toHaveCount(1)
+  await expect(page.locator('#videos [data-participant="alice"]')).toHaveCount(1)
+  await expect(page.locator('#chat li')).toHaveCount(1)
+  await expect(page.locator('#chat')).toContainText('before the video')
+})
