@@ -92,7 +92,7 @@ Each entry names the explicit states. Where a Quint model exists under [`models/
 | --- | --- | --- | --- |
 | `StreamOpenQueue` | `waiting` ordered by rank and arrival, one shared `in_flight` future, per-waiter wakers | `Unborn`, `Runnable`, `Sleeping`, `Opened`, `Cancelled` | [`stream_open_queue.qnt`](models/stream_open_queue.qnt) |
 | `StreamDataSender<HeaderSent>` | `payload_remaining`, per-connection `streams` | `BetweenObjects`, `InPayload`, `Closed` | [`stream_data_sender.qnt`](models/stream_data_sender.qnt) |
-| `StreamDataReceiver` | `header_returned`, `first_part`, `open`, `arriving`, `failed` | `AwaitHeader`, `HeaderPeeked`, `Objects`, `InPayload`, `Failed`, `Ended` | [`stream_data_receiver.qnt`](models/stream_data_receiver.qnt) |
+| `StreamDataReceiver` | `header_returned`, `first_part`, `open`, `arriving`, `pending`, `failed` | `AwaitHeader`, `HeaderPeeked`, `Objects`, `InPayload`, `Failed`, `Ended` | [`stream_data_receiver.qnt`](models/stream_data_receiver.qnt) |
 | `FetchDataReceiver` | `carry`, `request_end`, `ledger` | `Reading`, `Resumed`, `Ended`, `Failed` | [`fetch_data_receiver.qnt`](models/fetch_data_receiver.qnt) |
 | `ObjectLedger` entry | map per `Location` | `Absent`, `Recorded` | [`object_ledger.qnt`](models/object_ledger.qnt) |
 | QMux session / streams | `closed` watch, `ended`, `SendQuota`, receive counters | session `Handshaking`, `Open`, `Closed`; send `Open`, `Finished`, `Reset`, `Stopped`, `Lost`; receive derived from `final_size`/`reset_code` | [`qmux_session.qnt`](models/qmux_session.qnt), [`qmux_send_stream.qnt`](models/qmux_send_stream.qnt), [`qmux_receive_stream.qnt`](models/qmux_receive_stream.qnt) |

@@ -17,8 +17,9 @@
 // - `deliverPeek`: hands the stored `first_part` to the caller after the
 //   header. An inline/status `Object` is checked by immutable properties and
 //   the ledger and returned. An `ObjectStart` checks immutable properties
-//   immediately and records `arriving` (with the payload hasher) for the
-//   ledger; its payload is streamed.
+//   immediately, records `arriving` (with the payload hasher) for the ledger,
+//   and in whole-object `receive` stores the pending object and partial
+//   payload on the receiver; its payload is streamed.
 // - `receiveFrame`: decodes one object frame between objects. A complete
 //   object is checked and returned; a start enters `inPayload`. In `receive`
 //   (`parts = false`) the `ObjectStart` is internal and the next action is
@@ -26,14 +27,17 @@
 //   is returned as `SubgroupPart::ObjectStart`.
 // - `payloadChunk(k)`: decodes the next payload bytes. A non-final chunk is
 //   returned as `Payload { last: false }` in `into_parts` and is internal to
-//   `receive`. On the final chunk, `check` takes `arriving` and calls
-//   `ledger.check_hashed`; a conflict returns `MalformedTrack` and the final
-//   part/object is not returned. On success the object is complete.
+//   `receive`. A cancelled `receive` future leaves the receiver in
+//   `inPayload` (dropping it is not a transition); its next `receive` resumes
+//   the pending object and continues with `payloadChunk`. On the final chunk,
+//   `check` takes `arriving` and calls `ledger.check_hashed`; a conflict
+//   returns `MalformedTrack` and the final part/object is not returned. On
+//   success the object is complete.
 // - `terminate(kind)`: stream FIN, reset/connection loss, or decode error.
 //   FIN between objects returns `Ok(None)`; FIN inside a payload is a decode
-//   error; any reset/error fails. `receive_part` clears `open` whenever the
-//   result is not `Ok(Some(part))` (None or an error), and `Drop` drops
-//   `open` and the receiver.
+//   error; any reset/error fails and stays failed. `receive_part` clears
+//   `open` whenever the result is not `Ok(Some(part))` (None or an error),
+//   and `Drop` drops `open` and the receiver.
 // - `dropReceiver`: the caller drops the receiver while it is live.
 //
 // `hasLedger` is whether `check_with` attached an `ObjectLedger`. Rust's
@@ -42,10 +46,13 @@
 // set. With a ledger, a streamed object sets `arriving` at `ObjectStart`, the
 // final chunk clears it before the ledger check, and a stream that terminates
 // inside a payload does not run `check`, so `arriving` can remain set in
-// `failed` (it is dropped when the receiver is dropped). `open` is the
-// `Option<OpenSubgroup>` counter guard (set by `count_in`); the model assumes
-// it is set while the receiver is live, and releases it on termination or
-// drop.
+// `failed` (it is dropped when the receiver is dropped). `pending` and its
+// partial payload exist in whole-object `receive` with or without a ledger,
+// abstracted here by `inPayload`. The first error (decode, protocol, or
+// malformed track) is sticky and moves the receiver to `failed`; later calls
+// keep returning it. `open` is the `Option<OpenSubgroup>` counter guard (set
+// by `count_in`); the model assumes it is set while the receiver is live, and
+// releases it on termination or drop.
 //
 // Bounds: Object IDs 0..MAX_OBJ increase strictly, payload lengths 0..MAX_PAYLOAD
 // and chunks 1..MAX_PAYLOAD. `immBad` stands for a failed immutable
