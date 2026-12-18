@@ -1,5 +1,7 @@
 import { alawToAudioData, isPcmAlawCodec } from '../internal/alaw'
+import type { AudioLevel } from '../internal/loc'
 import { AudioPlayout } from './audioPlayout'
+import { PlayingAudioLevel } from './playingAudioLevel'
 import { syncOffsetMs } from './playoutClock'
 import type { ClockFollower, ReviewClock } from './reviewClock'
 import { VideoPlayout } from './videoPlayout'
@@ -12,6 +14,7 @@ export class ReviewPlayout implements ClockFollower {
     (driftMs) => this.clock.drift(this, driftMs),
     (sampleRate) => this.clock.audioContext(sampleRate)
   )
+  private readonly audioLevels = new PlayingAudioLevel()
   private readonly video: VideoPlayout
   private audioDecoder: AudioDecoder | undefined
   /// The decoder stamps its outputs from the sample count it has produced, so
@@ -48,6 +51,7 @@ export class ReviewPlayout implements ClockFollower {
     this.video.flush()
     this.video.setPaused(false)
     this.audio.flush()
+    this.audioLevels.clear()
     this.audio.setPaused(false)
     this.audioDecoder?.close()
     this.audioDecoder = undefined
@@ -101,6 +105,11 @@ export class ReviewPlayout implements ClockFollower {
       this.heldAudio.push({ chunks, config })
       return
     }
+    for (const chunk of chunks) {
+      if (chunk.captureMicros !== undefined) {
+        this.audioLevels.record(chunk.captureMicros, chunk.audioLevel)
+      }
+    }
     this.audio.prepare(config.sampleRate)
     if (isPcmAlawCodec(config.codec)) {
       for (const chunk of chunks) {
@@ -131,6 +140,16 @@ export class ReviewPlayout implements ClockFollower {
 
   setVolume(volume: number): void {
     this.audio.setVolume(volume)
+  }
+
+  /// The LOC Audio Level (draft-ietf-moq-loc-04 §2.3.3.2) of the reviewed
+  /// audio object playing now; `undefined` when paused, held behind another
+  /// review, or nothing plays.
+  playingAudioLevel(): AudioLevel | undefined {
+    if (this.clock.paused || this.clock.held) {
+      return undefined
+    }
+    return this.audioLevels.levelAt(this.audio.positionMicrosAt(performance.now()))
   }
 
   async waitUntilDue(

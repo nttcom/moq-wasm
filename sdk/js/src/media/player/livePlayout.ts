@@ -1,5 +1,7 @@
 import { AudioPlayout } from './audioPlayout'
+import type { AudioLevel } from '../internal/loc'
 import { type BufferPolicy, JitterBuffer } from './jitterBuffer'
+import { PlayingAudioLevel } from './playingAudioLevel'
 import { PlayoutClock, syncOffsetMs, type PlayoutOrigin } from './playoutClock'
 import type { MediaKind } from './trackContext'
 import { VideoPlayout } from './videoPlayout'
@@ -30,6 +32,7 @@ export class LivePlayout {
   private readonly clock: PlayoutClock
   private readonly jitterBuffer = new JitterBuffer(DEFAULT_BUFFER_POLICY)
   private readonly audio: AudioPlayout
+  private readonly audioLevels = new PlayingAudioLevel()
   private readonly video: VideoPlayout
   private warmup: { timer: ReturnType<typeof setTimeout>; held: Held[] } | undefined
   private newestAudioCaptureMicros: number | undefined
@@ -167,6 +170,22 @@ export class LivePlayout {
     return this.audio.positionMicrosAt(performance.now())
   }
 
+  /// Records the LOC Audio Level of a live audio object captured at
+  /// `captureMicros`; `undefined` records that the object carries none.
+  recordAudioLevel(captureMicros: number, audioLevel: AudioLevel | undefined): void {
+    this.audioLevels.record(captureMicros, audioLevel)
+  }
+
+  /// The LOC Audio Level (draft-ietf-moq-loc-04 §2.3.3.2) of the live audio
+  /// object playing now; `undefined` when paused, nothing plays, or the object
+  /// carries no level.
+  playingAudioLevel(): AudioLevel | undefined {
+    if (this.paused) {
+      return undefined
+    }
+    return this.audioLevels.levelAt(this.audioPositionMicros())
+  }
+
   targetBufferMs(): number {
     const audio = this.audioActive()
     return this.jitterBuffer.targetMs(audio ? this.audio.scheduleAheadMs() : 0, audio ? this.audioFloorMs() : 0)
@@ -218,6 +237,7 @@ export class LivePlayout {
   reset(): void {
     this.video.flush()
     this.audio.flush()
+    this.audioLevels.clear()
     this.dropHeld()
     this.resetClock()
   }

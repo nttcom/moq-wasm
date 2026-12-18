@@ -47,6 +47,10 @@ export interface SourceView {
   listen(listener: SourceViewListener): () => void
   setVolume(volume: number): void
   stats(): LivePlayerStats
+  /// The LOC Audio Level (draft-ietf-moq-loc-04 §2.3.3.2) of the audio object
+  /// playing at the current position, live or in review, as
+  /// `LivePlayer.playingAudioLevel`.
+  playingAudioLevel(): AudioLevel | undefined
   /// `false` unsubscribes the video and keeps the audio. Showing the view
   /// again does not turn back on a video the page turned off.
   setVideoEnabled(enabled: boolean): Promise<void>
@@ -263,6 +267,10 @@ class View implements SourceView {
 
   stats(): LivePlayerStats {
     return this.player.stats()
+  }
+
+  playingAudioLevel(): AudioLevel | undefined {
+    return this.player.playingAudioLevel()
   }
 
   async setVideoEnabled(enabled: boolean): Promise<void> {

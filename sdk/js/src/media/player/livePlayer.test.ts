@@ -15,14 +15,14 @@ import { CATALOG_TRACK_NAME } from '../catalog'
 import { buildLocHeader } from '../internal/testing/locHeader'
 import { LivePlayer } from './livePlayer'
 import { PlaybackGroup } from './playbackGroup'
-import { FakeMediaEnvironment } from './testing/fakeMediaEnvironment'
+import { FakeMediaEnvironment, fakeAudioData } from './testing/fakeMediaEnvironment'
 import { FakePictureContainer, installFakePictureDocument } from './testing/fakePictureDocument'
 import { FakeTextTrackSession } from './testing/fakeTextTrackSession'
 import { collectFakeWorkers } from './testing/fakeWorker'
 
 const PAGE_GLOBALS = ['ResizeObserver', 'HTMLMediaElement', 'VideoDecoder'] as const
 
-collectFakeWorkers()
+const workers = collectFakeWorkers()
 
 let uninstallDocument = () => {}
 test.beforeEach(() => {
@@ -87,10 +87,18 @@ const MICROS_PER_SECOND = 1_000_000
 const MICROS_PER_MILLI = 1_000
 const AUDIO_LAG_MS = 300
 
-function audioCatalog(): string {
+function audioCatalog(codec?: string): string {
   return JSON.stringify({
     version: 'draft-02',
-    tracks: [{ name: 'audio', packaging: 'loc', role: 'audio', isLive: true }]
+    tracks: [
+      {
+        name: 'audio',
+        packaging: 'loc',
+        role: 'audio',
+        isLive: true,
+        ...(codec && { codec, samplerate: 48_000, channelConfig: 'mono' })
+      }
+    ]
   })
 }
 
@@ -101,7 +109,7 @@ class AudioOnlySession extends FakeTextTrackSession {
   readonly mediaFetches: string[] = []
   fetchFailure: Error | undefined
 
-  deliverAudio(groupId: bigint, captureMs: number): void {
+  deliverAudio(groupId: bigint, captureMs: number, audioLevel?: { level: number; voiceActivity: boolean }): void {
     const payload = new Uint8Array([1])
     this.audioQueue.push({
       groupId,
@@ -110,7 +118,7 @@ class AudioOnlySession extends FakeTextTrackSession {
       objectStatus: undefined,
       objectPayload: payload,
       objectPayloadLength: payload.byteLength,
-      locHeader: buildLocHeader({ timestampMicros: captureMs * MICROS_PER_MILLI })
+      locHeader: buildLocHeader({ timestampMicros: captureMs * MICROS_PER_MILLI, audioLevel })
     })
     this.wakeAudio()
   }
@@ -228,10 +236,14 @@ async function flushEnvironment(environment: FakeMediaEnvironment): Promise<void
   }
 }
 
-async function audioOnlyPlayer(environment: FakeMediaEnvironment, session: AudioOnlySession): Promise<LivePlayer> {
+async function audioOnlyPlayer(
+  environment: FakeMediaEnvironment,
+  session: AudioOnlySession,
+  catalog = audioCatalog()
+): Promise<LivePlayer> {
   const player = new LivePlayer({ container: new FakePictureContainer() as unknown as HTMLElement })
   await player.start(session.session, ['room'])
-  session.open(CATALOG_TRACK_NAME)[0].deliver(1n, audioCatalog())
+  session.open(CATALOG_TRACK_NAME)[0].deliver(1n, catalog)
   await flushEnvironment(environment)
   return player
 }
@@ -240,10 +252,11 @@ async function deliverAudio(
   environment: FakeMediaEnvironment,
   session: AudioOnlySession,
   groupId: bigint,
-  captureMs: number
+  captureMs: number,
+  audioLevel?: { level: number; voiceActivity: boolean }
 ): Promise<void> {
   environment.advanceTo(captureMs + AUDIO_LAG_MS)
-  session.deliverAudio(groupId, captureMs)
+  session.deliverAudio(groupId, captureMs, audioLevel)
   await flushEnvironment(environment)
 }
 
@@ -770,6 +783,151 @@ test('a review of the newest audio group ended by End of Group plays it and retu
     environment.uninstall()
   }
 })
+
+test('playingAudioLevel follows the live LOC audio objects at the playout position', async () => {
+  // Arrange: two live LOC audio objects with levels, decoded and scheduled on the live clock
+  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0.04 })
+  try {
+    const session = new AudioOnlySession()
+    const player = await audioOnlyPlayer(environment, session)
+    const audioWorker = workers.at(-1)!
+    const baseMs = 1_759_924_100_000
+    const captureMicros = baseMs * MICROS_PER_MILLI
+    const levelA = { level: 20, voiceActivity: true }
+    const levelB = { level: 64, voiceActivity: false }
+    const beforeAudio = player.playingAudioLevel()
+    await deliverAudio(environment, session, 100n, baseMs, levelA)
+    await deliverAudio(environment, session, 100n, baseMs + 20, levelB)
+    audioWorker.post({
+      type: 'audioData',
+      audioData: fakeAudioData(48_000, 960),
+      captureTimestampMicros: captureMicros
+    })
+    audioWorker.post({
+      type: 'audioData',
+      audioData: fakeAudioData(48_000, 960),
+      captureTimestampMicros: captureMicros + 20_000
+    })
+
+    // Act: the playout position is 10 ms into the first object, then 10 ms into the second
+    const startMicros = player.stats().audioCaptureMicros!
+    environment.advanceTo(environment.nowMs + Math.round((captureMicros + 10_000 - startMicros) / MICROS_PER_MILLI))
+    const duringFirst = player.playingAudioLevel()
+    environment.advanceTo(environment.nowMs + 20)
+    const duringSecond = player.playingAudioLevel()
+    environment.advanceTo(environment.nowMs + 200)
+    const stalePosition = player.stats().audioCaptureMicros
+    const stale = player.playingAudioLevel()
+    player.setPaused(true)
+    const paused = player.playingAudioLevel()
+
+    // Assert
+    expect(beforeAudio).toBeUndefined()
+    expect(duringFirst).toEqual(levelA)
+    expect(duringSecond).toEqual(levelB)
+    expect(stalePosition).toBeGreaterThan(captureMicros + 20_000 + 100_000)
+    expect(stale).toBeUndefined()
+    expect(paused).toBeUndefined()
+    await player.dispose()
+  } finally {
+    environment.uninstall()
+  }
+})
+
+test('playingAudioLevel follows the fetched audio object level during review', async () => {
+  // Arrange: an audio-only broadcast whose ended newest group is fetched with levels
+  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0.04 })
+  const globals = globalThis as Record<string, unknown>
+  globals.AudioDecoder = class {
+    state = 'configured'
+    private readonly output: (audioData: AudioData) => void
+
+    constructor(init: AudioDecoderInit) {
+      this.output = init.output
+    }
+
+    configure(): void {}
+
+    decode(): void {
+      queueMicrotask(() => this.output(fakeAudioData(48_000, 960)))
+    }
+
+    close(): void {
+      this.state = 'closed'
+    }
+  }
+  globals.EncodedAudioChunk = class {
+    constructor(init: object) {
+      Object.assign(this, init)
+    }
+  }
+  try {
+    const session = new LevelReviewSession()
+    const player = await audioOnlyPlayer(environment, session, audioCatalog('opus'))
+    const baseMs = 1_759_924_100_000
+    const captureMicros = baseMs * MICROS_PER_MILLI
+    await deliverAudio(environment, session, 108n, baseMs - 1_000)
+    await deliverAudio(environment, session, 109n, baseMs)
+    session.deliverEndOfGroup(109n, baseMs)
+    await flushEnvironment(environment)
+    environment.advanceTo(environment.nowMs + 1_000)
+    await flushEnvironment(environment)
+    const seekAtMs = environment.nowMs
+
+    // Act: seek into the ended group and let the fetched frames decode onto the review clock
+    player.seek(captureMicros)
+    const modeAtSeek = player.state.mode
+    await flushEnvironment(environment)
+    environment.advanceTo(seekAtMs + 160)
+    const modeDuringReview = player.state.mode
+    const duringReview = player.playingAudioLevel()
+    environment.advanceTo(seekAtMs + 170)
+    await flushEnvironment(environment)
+    const modeAfterReview = player.state.mode
+    const afterReview = player.playingAudioLevel()
+
+    // Assert
+    expect(modeAtSeek).toBe('review')
+    expect(modeDuringReview).toBe('review')
+    expect(duringReview).toEqual({ level: 20, voiceActivity: true })
+    expect(modeAfterReview).toBe('live')
+    expect(afterReview).toBeUndefined()
+    await player.dispose()
+  } finally {
+    environment.uninstall()
+    Reflect.deleteProperty(globals, 'AudioDecoder')
+    Reflect.deleteProperty(globals, 'EncodedAudioChunk')
+  }
+})
+
+class LevelReviewSession extends AudioOnlySession {
+  override async fetch(_namespace: string[], track: string, start: MoqLocation, end: MoqLocation): Promise<MoqFetch> {
+    this.mediaFetches.push(`${track} ${start.groupId}-${end.groupId}`)
+    const objects: ReceivedObject[] = []
+    for (let groupId = start.groupId; groupId <= end.groupId; groupId += 1n) {
+      for (let objectId = 0n; objectId < 2n; objectId += 1n) {
+        const captureMicros = 1_759_924_100_000_000 + Number(objectId) * 20_000
+        objects.push({
+          groupId,
+          subgroupId: 0n,
+          objectId,
+          objectStatus: undefined,
+          objectPayload: new Uint8Array([1]),
+          objectPayloadLength: 1,
+          locHeader: buildLocHeader({
+            timestampMicros: captureMicros,
+            audioLevel: objectId === 0n ? { level: 20, voiceActivity: true } : { level: 64, voiceActivity: false }
+          })
+        })
+      }
+    }
+    return {
+      async *[Symbol.asyncIterator]() {
+        yield* objects
+      }
+    } as unknown as MoqFetch
+  }
+}
 
 class ReviewableAudioSession extends AudioOnlySession {
   override async fetch(_namespace: string[], track: string, start: MoqLocation, end: MoqLocation): Promise<MoqFetch> {

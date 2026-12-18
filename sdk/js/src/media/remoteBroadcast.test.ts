@@ -99,3 +99,26 @@ test('a source that leaves and returns is removed before it is added again, its 
     await remote.dispose()
   }
 })
+
+test('a source view forwards playingAudioLevel to its player', async () => {
+  // Arrange
+  const remote = new RemoteBroadcast(new FakeTextTrackSession().session, ['room', 'alice'], {
+    pauseHiddenVideo: false,
+    onLog: () => {}
+  })
+  const internals = remote as unknown as Internals
+  internals.applySources([CAMERA])
+  const view = [...remote.sources.values()][0]!
+  const level = { level: 30, voiceActivity: true }
+  view.player.playingAudioLevel = () => level
+
+  try {
+    // Act
+    const playing = view.playingAudioLevel()
+
+    // Assert
+    expect(playing).toEqual(level)
+  } finally {
+    await remote.dispose()
+  }
+})

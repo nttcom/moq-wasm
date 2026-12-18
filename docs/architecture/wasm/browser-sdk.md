@@ -128,7 +128,7 @@ Chrome は静止した画面共有や canvas の capture を変化時しか出�
 | --- | --- | --- |
 | source 指定 | `LivePlayerOptions.source` (`{ video, audio? }`)。rendition は `altGroup` (§5.2.13) から発見（番号に意味が無い `renderGroup` は使わない） | カメラと画面共有を別 player 化。映像ミュート中も音声継続 |
 | 表示高さ上限 ABR | container の CSS px 高さで ladder を上限カット（`devicePixelRatio` 不乗算） | 小さいタイルは低 rendition を受信 |
-| Audio Level | `onAudioLevel?(level: AudioLevel)`（LOC §2.3.3.2） | 話者検出 (`dominantSpeaker.ts`) |
+| Audio Level | `onAudioLevel?(level: AudioLevel)`（ライブ音声オブジェクト到着時、LOC §2.3.3.2）と `playingAudioLevel(): AudioLevel \| undefined`（再生位置の音声、ライブ・レビュー共通。一時停止・無音・Audio Level なし・100 ms より古い位置は `undefined`） | 話者検出 (`dominantSpeaker.ts`)、音声エージェント例の bot レベル計 |
 | 優先度 | 固定 Subscriber Priority: catalog `0`, text `16`, audio `32`, video `128`。映像間は `setVideoPriority(0..255)` で動的変更（`SUBSCRIBE_UPDATE`） | 下り輻輳時に小 track やピン留め映像がブロックされるのを防ぐ |
 | `DELIVERY TIMEOUT` | `deliveryTimeoutMs`（既定 `2000`, `null` 無効、範囲外 `RangeError`）。映像・音声・media timeline・`addAudioTrack` に適用（catalog/字幕/`addTextTrack` 除外）。`LivePlayer.setDeliveryTimeout` で再生中に変えると選択中の映像・音声を購読し直す（media timeline と追加済みの `addAudioTrack` は元の値のまま） | 遅れた Group を relay でリセットさせ送信バッファ詰まりを防ぐ |
 | `Group Order` | `groupOrder`: `'ascending'`（既定） / `'descending'`（`SUBSCRIBE` 後の変更不可） | 遅延増大よりフレーム飛びを許容するライブ視聴 |
@@ -179,7 +179,7 @@ const remotes = await watchBroadcasts(session, ['room'], {
 ### 受ける側: `watchBroadcasts` / `RemoteBroadcast`
 - **`watchBroadcasts(session, prefix, { filter?, onBotChange?, onAdd, onRemove })`**: ハンドラを引数で受け取り取りこぼしを防止（例外は `reportError` で報告し監視は継続）。自 session の `createBroadcast` namespace は自動除外。`filter` は公開時のみ呼ばれ、withdraw 時は片付け（失敗時も）後に `onRemove`、再公開時は `onRemove` → `filter` 通過時のみ `onAdd`。`close()` は全 `RemoteBroadcast` を破棄（`onRemove`/`onBotChange` 呼ばず）。
 - **`onBotChange(botType, present)`**: `botTypeOf(prefix, ns)` に一致する bot namespace の公開/撤回を通知（重複 `SUBSCRIBE_NAMESPACE` による `NAMESPACE_PREFIX_OVERLAP` を避けるため同一 watch から送出）。再生要否は `filter` と独立（自 session の bot は通知のみで再生しない）。
-- **`RemoteBroadcast` / view**: `listen`（登録時に既存 source を再送）、`sources`、`catalog`、`dispose`。view は `name`, `label`, `element`, `state` (`{ video, audio, videoSize? }`), `setVolume`, `stats`, `setVideoEnabled`, `player`。`onSourceRemove` は source が `sources` から外れ element がページから外れた時点で同期的に呼び（player の破棄は裏で続く）、同名 source が戻る場合も `onSourceAdd` より先に届く。
+- **`RemoteBroadcast` / view**: `listen`（登録時に既存 source を再送）、`sources`、`catalog`、`dispose`。view は `name`, `label`, `element`, `state` (`{ video, audio, videoSize? }`), `setVolume`, `stats`, `playingAudioLevel`, `setVideoEnabled`, `player`。`onSourceRemove` は source が `sources` から外れ element がページから外れた時点で同期的に呼び（player の破棄は裏で続く）、同名 source が戻る場合も `onSourceAdd` より先に届く。
 - **`view.element`**: `--moq-object-fit`（既定 `contain`）、`data-source`/`data-video`/`data-audio` 属性。`IntersectionObserver` で画面外の映像購読を自動停止（opt-out 可、手動 `setVideoEnabled(false)` は上書きしない）。同一タスク内の DOM 移動では再生停止しない。
 - **音声出力・後始末**: ページが user gesture で resume した単一 `AudioContext` を `audioContext` option で渡す（`setSinkId` や close もページ管理）。`pagehide` 自動 close は不要（Chrome が WebTransport を自動で閉じる）。meeting は `createBroadcast` + `watchBroadcasts`（`filter` と `onBotChange`）に加え、`subscribeTranscript` を使用する。
 

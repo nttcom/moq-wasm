@@ -1,5 +1,5 @@
 import { ArrivalLag } from './arrivalLag'
-import { type LocHeader, readLocHeader } from '../internal/loc'
+import { type AudioLevel, type LocHeader, readLocHeader } from '../internal/loc'
 
 const MICROS_PER_SECOND = 1_000_000
 
@@ -235,6 +235,7 @@ export type ReviewFrame = {
   objectId: bigint
   data: Uint8Array
   captureMicros?: number
+  audioLevel?: AudioLevel
   deliveryId?: bigint
 }
 
@@ -249,11 +250,13 @@ export function toReviewFrame(message: {
     return undefined
   }
 
+  const { timestampMicros, audioLevel } = readLocHeader(message.locHeader)
   return {
     groupId: message.groupId,
     objectId: message.objectId,
     data,
-    captureMicros: readLocHeader(message.locHeader).timestampMicros
+    captureMicros: timestampMicros,
+    ...(audioLevel && { audioLevel })
   }
 }
 
