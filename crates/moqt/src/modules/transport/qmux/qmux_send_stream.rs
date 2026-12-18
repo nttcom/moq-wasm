@@ -13,6 +13,9 @@ use tokio::sync::Notify;
 use super::session_state::{Command, SessionState, wait_until};
 use crate::modules::transport::transport_send_stream::{TransportSendError, TransportSendStream};
 
+#[cfg(test)]
+mod model_based_tests;
+
 const STREAM_SEND_QUEUE_LIMIT: usize = 64 * 1024;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -65,6 +68,11 @@ impl SendQuota {
     pub(crate) fn connection_lost(&self) {
         self.state.lock().expect("send quota lock").connection_lost = true;
         self.notify.notify_waiters();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_connection_lost(&self) -> bool {
+        self.state.lock().expect("send quota lock").connection_lost
     }
 
     async fn stopped_or_lost(&self) -> Option<u64> {

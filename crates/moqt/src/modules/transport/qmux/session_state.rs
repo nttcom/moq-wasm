@@ -272,6 +272,9 @@ impl SessionState {
     }
 }
 
+#[cfg(test)]
+mod model_based_tests;
+
 pub(crate) struct TransportEnded(pub(crate) Arc<SessionState>);
 
 impl Drop for TransportEnded {
@@ -289,5 +292,18 @@ pub(crate) async fn wait_until<T>(notify: &Notify, mut check: impl FnMut() -> Op
             return value;
         }
         notified.await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::Ordering;
+
+    use super::SessionState;
+
+    impl SessionState {
+        pub(crate) fn consumed_total(&self) -> u64 {
+            self.consumed.load(Ordering::Acquire)
+        }
     }
 }

@@ -477,3 +477,6 @@ impl<S: MessageSource> Receiver<S> {
             .remove(&stream_id);
     }
 }
+
+#[cfg(test)]
+pub(crate) mod test_support;

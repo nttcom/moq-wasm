@@ -17,6 +17,9 @@ use crate::modules::transport::{
     read_error::ReadError, transport_receive_stream::TransportReceiveStream,
 };
 
+#[cfg(test)]
+mod model_based_tests;
+
 pub(crate) struct ReceiveShared {
     state: Mutex<ReceiveState>,
     waker: AtomicWaker,
@@ -166,6 +169,14 @@ impl ReceiveShared {
             .expect("receive stream lock")
             .connection_lost = true;
         self.waker.wake();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_connection_lost(&self) -> bool {
+        self.state
+            .lock()
+            .expect("receive stream lock")
+            .connection_lost
     }
 }
 

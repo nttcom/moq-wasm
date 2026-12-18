@@ -43,7 +43,9 @@
 // - `grantReleased`: send task sends MAX_STREAMS `LOCAL_MAX_UNI + released`.
 // - `localClose` / `peerClose(code)` / `transportLost`: first close wins;
 //   local close has no code (TransportClose.code None), peer close carries the
-//   application code, transport loss/ProtocolViolation have no code.
+//   application code, transport loss/ProtocolViolation have no code. A peer
+//   close before the parameters is the first-frame violation like any other
+//   frame.
 // - `insertSendQuota` / `checkSendQuotaClosed` and `insertReceiveStream` /
 //   `checkReceiveStreamClosed`: `register_send_stream` / `register_receive_stream`
 //   insert the resource into the session map, then check `is_closed`. A close
@@ -67,9 +69,6 @@
 //   npx -y @informalsystems/quint@0.34.0 test --main=qmux_session_current qmux_session.qnt
 //   npx -y @informalsystems/quint@0.34.0 run --main=qmux_session_current --invariant=safety --max-samples=10000 --max-steps=20 --seed=1 qmux_session.qnt
 //   ./check.sh qmux_session.qnt
-// models: crates/moqt/src/modules/transport/qmux/session_state.rs
-// models: crates/moqt/src/modules/transport/qmux/tasks/qmux_receive_task.rs
-// models: crates/moqt/src/modules/transport/qmux/tasks/qmux_send_task.rs
 module qmux_session {
   const LOCAL_MAX_UNI: int
   const MAX_PEER_INDEX: int
@@ -109,6 +108,7 @@ module qmux_session {
   var s: State
 
   pure def maxVal(a: int, b: int): int = if (a > b) a else b
+  pure def minVal(a: int, b: int): int = if (a < b) a else b
 
   pure def phase(st: State): str =
     if (st.closedSource != "none") "Closed"
@@ -290,6 +290,8 @@ module qmux_session {
     0 <= code and code <= 16,
     if (s.closedSource != "none") all {
       s' = s
+    } else if (not(s.peerParams)) all {
+      s' = closedWith(s, "violation", -1, "first_frame_not_parameters")
     } else all {
       s' = closedWith(s, "peer", code, "peer")
     },
@@ -309,7 +311,7 @@ module qmux_session {
       ...s,
       sendQuotaExists: true,
       sendQuotaChecked: false,
-      sendQuotaLost: false,
+      sendQuotaLost: s.closedSource != "none",
     },
   }
 
@@ -328,7 +330,7 @@ module qmux_session {
       ...s,
       recvStreamExists: true,
       recvStreamChecked: false,
-      recvStreamLost: false,
+      recvStreamLost: s.closedSource != "none",
     },
   }
 
@@ -368,6 +370,120 @@ module qmux_session {
     insertReceiveStream,
     checkReceiveStreamClosed,
     stutter,
+  }
+
+  // Weighted for the model-based test: `stutter` is dropped; parameters and
+  // progress actions dominate so most traces reach the open state and release
+  // slots, while closing or violating actions are gated to a rare pick.
+  action traceStep = if (s.closedSource != "none") {
+    any {
+      nondet kind = Set("bidi", "uni").oneOf()
+      tryAllocate(kind),
+      nondet kind = Set("bidi", "uni").oneOf()
+      tryAllocate(kind),
+      nondet kind = Set("bidi", "uni").oneOf()
+      tryAllocate(kind),
+      insertSendQuota,
+      checkSendQuotaClosed,
+      insertReceiveStream,
+      checkReceiveStreamClosed,
+      localClose,
+      nondet code = 0.to(2).oneOf()
+      peerClose(code),
+      transportLost,
+    }
+  } else if (not(s.peerParams)) {
+    nondet gate = 0.to(7).oneOf()
+    if (gate != 0) {
+      any {
+        nondet maxBidi = 0.to(MAX_STREAMS_CREDIT).oneOf()
+        nondet maxUni = 0.to(MAX_STREAMS_CREDIT).oneOf()
+        receiveParameters(maxBidi, maxUni),
+      }
+    } else {
+      any {
+        nondet kind = Set("bidi", "uni").oneOf()
+        nondet maximum = 0.to(MAX_STREAMS_CREDIT).oneOf()
+        receiveMaxStreams(kind, maximum),
+        nondet index = Set(s.peerOpened).oneOf()
+        peerStream(index),
+        localClose,
+        nondet code = 0.to(2).oneOf()
+        peerClose(code),
+        transportLost,
+      }
+    }
+  } else {
+    nondet gate = 0.to(63).oneOf()
+    if (gate != 0) {
+      any {
+        nondet kind = Set("bidi", "uni").oneOf()
+        tryAllocate(kind),
+        nondet kind = Set("bidi", "uni").oneOf()
+        tryAllocate(kind),
+        nondet kind = Set("bidi", "uni").oneOf()
+        tryAllocate(kind),
+        nondet kind = Set("bidi", "uni").oneOf()
+        nondet maximum = 0.to(MAX_STREAMS_CREDIT).oneOf()
+        receiveMaxStreams(kind, maximum),
+        nondet kind = Set("bidi", "uni").oneOf()
+        nondet maximum = 0.to(MAX_STREAMS_CREDIT).oneOf()
+        receiveMaxStreams(kind, maximum),
+        nondet index = Set(minVal(s.peerOpened, MAX_PEER_INDEX)).oneOf()
+        all {
+          s.peerOpened <= MAX_PEER_INDEX,
+          s.peerOpened < LOCAL_MAX_UNI + s.released.size(),
+          peerStream(index),
+        },
+        nondet index = Set(minVal(s.peerOpened, MAX_PEER_INDEX)).oneOf()
+        all {
+          s.peerOpened <= MAX_PEER_INDEX,
+          s.peerOpened < LOCAL_MAX_UNI + s.released.size(),
+          peerStream(index),
+        },
+        nondet index = Set(minVal(s.peerOpened, MAX_PEER_INDEX)).oneOf()
+        all {
+          s.peerOpened <= MAX_PEER_INDEX,
+          s.peerOpened < LOCAL_MAX_UNI + s.released.size(),
+          peerStream(index),
+        },
+        nondet index = 0.to(MAX_PEER_INDEX).oneOf()
+        peerFinish(index),
+        nondet index = 0.to(MAX_PEER_INDEX).oneOf()
+        peerFinish(index),
+        nondet index = 0.to(MAX_PEER_INDEX).oneOf()
+        peerFinish(index),
+        nondet index = 0.to(MAX_PEER_INDEX).oneOf()
+        peerDrop(index),
+        nondet index = 0.to(MAX_PEER_INDEX).oneOf()
+        peerDrop(index),
+        nondet index = 0.to(MAX_PEER_INDEX).oneOf()
+        peerDrop(index),
+        grantReleased,
+        grantReleased,
+        grantReleased,
+        insertSendQuota,
+        checkSendQuotaClosed,
+        insertSendQuota,
+        checkSendQuotaClosed,
+        insertReceiveStream,
+        checkReceiveStreamClosed,
+        insertReceiveStream,
+        checkReceiveStreamClosed,
+      }
+    } else {
+      any {
+        nondet maxBidi = 0.to(MAX_STREAMS_CREDIT).oneOf()
+        nondet maxUni = 0.to(MAX_STREAMS_CREDIT).oneOf()
+        receiveParameters(maxBidi, maxUni),
+        nondet index = 0.to(MAX_PEER_INDEX).oneOf()
+        peerStream(index),
+        localClose,
+        nondet code = 0.to(2).oneOf()
+        peerClose(code),
+        transportLost,
+      }
+    }
   }
 
   val phaseInvariants: bool = and {
@@ -475,6 +591,21 @@ module qmux_session {
     .then(receiveMaxStreams("uni", 1))
     .expect(s.closedSource == "violation" and s.closeDetail == "first_frame_not_parameters" and safety)
 
+  // A peer close before parameters is also the first-frame violation, not an
+  // application close.
+  run peerCloseBeforeParametersTest = init
+    .then(peerClose(16))
+    .expect(s.closedSource == "violation" and s.closeCode == -1 and
+            s.closeDetail == "first_frame_not_parameters" and safety)
+
+  // A resource registered after close starts lost.
+  run insertAfterCloseTest = init
+    .then(localClose)
+    .then(insertSendQuota)
+    .expect(s.sendQuotaExists and s.sendQuotaLost and not(s.sendQuotaChecked) and safety)
+    .then(checkSendQuotaClosed)
+    .expect(s.sendQuotaChecked and s.sendQuotaLost and safety)
+
   // A new peer stream past the local MAX_STREAMS credit violates; opening
   // index 0, releasing it, then opening index 2 stays within credit and sends
   // MAX_STREAMS once.
@@ -542,6 +673,7 @@ module qmux_session {
     .expect(s.closedSource == "local" and safety)
 
   run peerCloseTest = init
+    .then(receiveParameters(1, 1))
     .then(insertSendQuota)
     .then(checkSendQuotaClosed)
     .then(peerClose(16))
@@ -559,6 +691,7 @@ module qmux_session {
 }
 
 // expect: ok
+// mbt: modules::transport::qmux::session_state::model_based_tests::the_code_follows_every_trace_of_the_model --step traceStep
 module qmux_session_current {
   import qmux_session(
     LOCAL_MAX_UNI = 2,

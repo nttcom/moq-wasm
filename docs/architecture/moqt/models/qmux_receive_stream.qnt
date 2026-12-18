@@ -36,8 +36,10 @@
 //   the window (`replenish` skips after a final size is known), then
 //   `session.consumed` may raise `MAX_DATA` the same way. With no chunk it
 //   yields EOF if `finalSize == received`, otherwise `ConnectionLost` after
-//   `connectionLost`, otherwise Pending. The model omits the return-value ghost
-//   for those no-state-change cases and keeps the state unchanged.
+//   `connectionLost`, otherwise Pending. The model keeps the state unchanged
+//   for those no-state-change cases and records every read outcome in the
+//   `lastRead`/`lastReadCode`/`lastReadBytes` ghosts (`none`, `data`, `reset`,
+//   `eof`, `lost`, `pending`).
 // - `stop(code)`: `QmuxReceiveStream::stop` sends STOP_SENDING once while the
 //   stream has not ended. Sending the command after the session closed still
 //   sets `stop_sent` before the ignored send error.
@@ -74,9 +76,6 @@
 //   npx -y @informalsystems/quint@0.34.0 test --main=qmux_receive_stream_current qmux_receive_stream.qnt
 //   npx -y @informalsystems/quint@0.34.0 run --main=qmux_receive_stream_current --invariant=safety --max-samples=10000 --max-steps=20 --seed=1 qmux_receive_stream.qnt
 //   ./check.sh qmux_receive_stream.qnt
-// models: crates/moqt/src/modules/transport/qmux/qmux_receive_stream.rs
-// models: crates/moqt/src/modules/transport/qmux/tasks/qmux_receive_task.rs
-// models: crates/moqt/src/modules/transport/qmux/session_state.rs
 module qmux_receive_stream {
   const STREAM_WINDOW: int
   const CONN_WINDOW: int
@@ -99,6 +98,9 @@ module qmux_receive_stream {
     connectionLost: bool,
     stopSent: bool,
     stopCode: int,
+    lastRead: str,
+    lastReadCode: int,
+    lastReadBytes: int,
     peerReleased: int,
     connReceived: int,
     connConsumed: int,
@@ -137,6 +139,9 @@ module qmux_receive_stream {
       connectionLost: false,
       stopSent: false,
       stopCode: -1,
+      lastRead: "none",
+      lastReadCode: -1,
+      lastReadBytes: 0,
       peerReleased: 0,
       connReceived: 0,
       connConsumed: 0,
@@ -245,6 +250,12 @@ module qmux_receive_stream {
   }
 
   action read(k: int): bool = {
+    val result =
+      if (s.resetCode != -1) "reset"
+      else if (s.chunks > 0) "data"
+      else if (s.finalSize != -1 and s.finalSize == s.received) "eof"
+      else if (s.connectionLost) "lost"
+      else "pending"
     val after =
       if (s.resetCode != -1) s
       else if (s.chunks > 0) {
@@ -267,7 +278,13 @@ module qmux_receive_stream {
     all {
       not(s.failed), not(s.dropped),
       1 <= k and k <= STREAM_WINDOW,
-      s' = { ...after, prevConnAdvertised: s.connAdvertised },
+      s' = {
+        ...after,
+        prevConnAdvertised: s.connAdvertised,
+        lastRead: result,
+        lastReadCode: if (result == "reset") s.resetCode else -1,
+        lastReadBytes: if (result == "data") minVal(k, s.chunks) else 0,
+      },
     }
   }
 
@@ -336,6 +353,91 @@ module qmux_receive_stream {
     stutter,
   }
 
+  // Weighted for the model-based test: `stutter` is dropped; most steps push
+  // at the received offset with short lengths or read anyway, a few resets
+  // pick a final size within the advertised window, and the terminal actions
+  // and failing inputs are gated to rare picks.
+  action traceStep = {
+    nondet gate = 0.to(127).oneOf()
+    if (gate < 112) {
+      any {
+        nondet offset = Set(s.received).oneOf()
+        nondet len = Set(1).oneOf()
+        nondet fin = Set(false).oneOf()
+        push(offset, len, fin),
+        nondet offset = Set(s.received).oneOf()
+        nondet len = Set(1).oneOf()
+        nondet fin = Set(false).oneOf()
+        push(offset, len, fin),
+        nondet offset = Set(s.received).oneOf()
+        nondet len = Set(1).oneOf()
+        nondet fin = Set(false).oneOf()
+        push(offset, len, fin),
+        nondet offset = Set(s.received).oneOf()
+        nondet len = Set(1).oneOf()
+        nondet fin = Set(false).oneOf()
+        push(offset, len, fin),
+        nondet offset = Set(s.received).oneOf()
+        nondet len = Set(0).oneOf()
+        nondet fin = Set(false, true).oneOf()
+        push(offset, len, fin),
+        nondet offset = Set(s.received).oneOf()
+        nondet len = 0.to(1).oneOf()
+        nondet fin = Set(true).oneOf()
+        push(offset, len, fin),
+        nondet k = 1.to(STREAM_WINDOW).oneOf()
+        read(k),
+        nondet k = 1.to(STREAM_WINDOW).oneOf()
+        read(k),
+        nondet k = 1.to(STREAM_WINDOW).oneOf()
+        read(k),
+        nondet k = 1.to(STREAM_WINDOW).oneOf()
+        read(k),
+        nondet k = 1.to(STREAM_WINDOW).oneOf()
+        read(k),
+        nondet k = 1.to(STREAM_WINDOW).oneOf()
+        read(k),
+        nondet k = 1.to(STREAM_WINDOW).oneOf()
+        read(k),
+        nondet k = 1.to(STREAM_WINDOW).oneOf()
+        read(k),
+        nondet k = 1.to(STREAM_WINDOW).oneOf()
+        read(k),
+        nondet k = 1.to(STREAM_WINDOW).oneOf()
+        read(k),
+        nondet finalSize = s.received.to(minVal(s.advertised, MAX_TOTAL)).oneOf()
+        nondet errorCode = 0.to(2).oneOf()
+        reset(finalSize, errorCode),
+        nondet finalSize = s.received.to(minVal(s.advertised, MAX_TOTAL)).oneOf()
+        nondet errorCode = 0.to(2).oneOf()
+        reset(finalSize, errorCode),
+        nondet finalSize = s.received.to(minVal(s.advertised, MAX_TOTAL)).oneOf()
+        nondet errorCode = 0.to(2).oneOf()
+        reset(finalSize, errorCode),
+        nondet finalSize = s.received.to(minVal(s.advertised, MAX_TOTAL)).oneOf()
+        nondet errorCode = 0.to(2).oneOf()
+        reset(finalSize, errorCode),
+      }
+    } else if (gate < 120) {
+      any {
+        nondet errorCode = 0.to(2).oneOf()
+        stop(errorCode),
+        dropHandle,
+        connectionLost,
+      }
+    } else {
+      any {
+        nondet offset = 0.to(MAX_TOTAL).oneOf()
+        nondet len = 0.to(2).oneOf()
+        nondet fin = Set(false, true).oneOf()
+        push(offset, len, fin),
+        nondet finalSize = 0.to(MAX_TOTAL).oneOf()
+        nondet errorCode = 0.to(2).oneOf()
+        reset(finalSize, errorCode),
+      }
+    }
+  }
+
   val streamInvariants: bool = and {
     0 <= s.received and s.received <= MAX_TOTAL,
     0 <= s.consumed and s.consumed <= s.received,
@@ -355,6 +457,12 @@ module qmux_receive_stream {
       (s.peerReleased == (if (ended(s) and s.dropped) 1 else 0)),
     s.peerReleased > 0 implies ended(s),
     s.stopSent == (s.stopCode != -1),
+    Set("none", "data", "reset", "eof", "lost", "pending").contains(s.lastRead),
+    s.lastRead == "none" implies
+      (s.lastReadCode == -1 and s.lastReadBytes == 0),
+    s.lastRead == "reset" implies s.lastReadCode == s.resetCode,
+    s.lastRead != "reset" implies s.lastReadCode == -1,
+    s.lastRead != "data" implies s.lastReadBytes == 0,
     s.connectionLost implies (s.inMap or s.failed),
     s.failed implies s.sessionClosed,
   }
@@ -518,6 +626,7 @@ module qmux_receive_stream {
 }
 
 // expect: ok
+// mbt: modules::transport::qmux::qmux_receive_stream::model_based_tests::the_code_follows_every_trace_of_the_model --step traceStep
 module qmux_receive_stream_current {
   import qmux_receive_stream(
     STREAM_WINDOW = 2,
