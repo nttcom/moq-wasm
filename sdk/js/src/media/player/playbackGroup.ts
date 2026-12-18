@@ -107,20 +107,27 @@ export class PlaybackGroup {
   /// Widens the group's range to the times of recorded events, such as those
   /// of a participant who only chatted and has no player: a seek before every
   /// player's range plays from the earliest event, and the group ends only
-  /// past the last. Like a VOD player joining, events added to a live group
-  /// start it at the earliest start. Events added again widen the range
-  /// further; an empty list changes nothing.
+  /// past the last. Like a VOD player joining, events added to a group with
+  /// no live player start it at the earliest start, and a group that ended
+  /// before the new last event is no longer ended. Events added again widen
+  /// the range further; an empty list changes nothing.
   addEvents(events: readonly RecordedEvent[]): void {
     if (events.length === 0) {
       return
     }
-    const times = events.map(({ atMicros }) => atMicros)
-    const startMicros = Math.min(...times, this.events?.startMicros ?? Infinity)
-    const endMicros = Math.max(...times, this.events?.endMicros ?? -Infinity)
+    let { startMicros, endMicros } = this.events ?? { startMicros: Infinity, endMicros: -Infinity }
+    for (const { atMicros } of events) {
+      startMicros = Math.min(startMicros, atMicros)
+      endMicros = Math.max(endMicros, atMicros)
+    }
     this.events = { startMicros, endMicros }
-    if (!this.reviewing) {
+    if (!this.reviewing && !this.hasLivePlayer()) {
       this.seek(0)
       return
+    }
+    const positionMicros = this.clock.positionMicros()
+    if (this.ended && positionMicros !== undefined && positionMicros < endMicros) {
+      this.ended = false
     }
     this.watch()
     this.changed()
@@ -188,10 +195,13 @@ export class PlaybackGroup {
     }
   }
 
-  /// Does nothing while a player is VOD, or once events were added: neither
-  /// has a live edge.
+  /// Does nothing while a player is VOD, or once events were added to a group
+  /// with no live player: neither has a live edge.
   goLive(): void {
-    if (this.events || [...this.members.values()].some(({ member }) => member.range()?.live === false)) {
+    if (
+      (this.events && !this.hasLivePlayer()) ||
+      [...this.members.values()].some(({ member }) => member.range()?.live === false)
+    ) {
       return
     }
     this.reviewing = false
@@ -289,6 +299,10 @@ export class PlaybackGroup {
       this.ended = true
       this.setPaused(true)
     }
+  }
+
+  private hasLivePlayer(): boolean {
+    return [...this.members.values()].some(({ member }) => member.range()?.live === true)
   }
 
   private pageAudioContext(): AudioContext | undefined {

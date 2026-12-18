@@ -472,3 +472,38 @@ test('events alone make a group playable, and it refuses to go live', () => {
   // Assert
   expect(group.state).toMatchObject({ ended: true, paused: true })
 })
+
+test('events added beside a live player leave the group live, and it still goes live from a rewind', () => {
+  // Arrange
+  const camera = new FakeMember(live(0, 60))
+  const group = groupOf(camera)
+
+  // Act
+  group.addEvents([chatAt(1)])
+
+  // Assert
+  expect(group.state.mode).toBe('live')
+
+  // Act
+  group.seek(T0 + 1 * SECOND)
+  group.seek(T0 + 60 * SECOND)
+
+  // Assert
+  expect(group.state.mode).toBe('live')
+  expect(camera.last).toEqual({ kind: 'live' })
+})
+
+test('a group that ended before a newly added event is no longer ended', () => {
+  // Arrange
+  const group = groupOf(new FakeMember(vod(0, 1)))
+  advanceSeconds(1.5)
+
+  // Act
+  group.addEvents([chatAt(3)])
+  group.play()
+  advanceSeconds(1)
+
+  // Assert: it plays on from where it stopped
+  expect(group.state).toMatchObject({ ended: false, paused: false })
+  expect(group.state.positionMicros).toBeGreaterThan(T0 + 2 * SECOND)
+})
