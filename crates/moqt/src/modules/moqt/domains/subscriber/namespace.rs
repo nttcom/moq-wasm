@@ -1,5 +1,7 @@
 use crate::modules::moqt::names::TrackNamespace;
 use crate::modules::telemetry::current_trace_context;
+#[cfg(test)]
+use crate::modules::test_support::namespace_withdraw_steps::NamespaceWithdrawStep;
 use std::sync::Arc;
 
 use crate::{
@@ -132,6 +134,11 @@ impl Subscriber {
                 } else {
                     Vec::new()
                 };
+                #[cfg(test)]
+                self.session
+                    .namespace_withdraw_steps
+                    .before(NamespaceWithdrawStep::Write)
+                    .await;
                 if let Err(error) = self
                     .send_unsubscribe_namespace(withdrawals, &namespace)
                     .await
@@ -170,6 +177,11 @@ impl Subscriber {
                     .retain(|_, (carried, _)| *carried != namespace)
             });
         }
+        #[cfg(test)]
+        self.session
+            .namespace_withdraw_steps
+            .before(NamespaceWithdrawStep::Write)
+            .await;
         let mut ended = Vec::new();
         for connection in self.session.live_connections() {
             ended.extend(
