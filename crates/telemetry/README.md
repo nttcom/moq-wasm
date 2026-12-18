@@ -2,13 +2,13 @@
 
 Shared JSON wire schemas connecting clients, relays, and `services/observability`.
 
-> **Workspace crate**: Internal schema contract used by [`telemetry-report`](../telemetry-report/README.md), [`services/relay`](../../services/relay/README.md), [`services/observability`](../../docs/architecture/observability/architecture.md), and `examples/rust/moq-cli`. No async runtime or exporter dependencies (only `anyhow`, `serde`, and `serde_json`); compiles on native targets and `wasm32`.
+> **Workspace crate**: Internal schema contract used by [`telemetry-report`](../telemetry-report/README.md), [`services/relay`](../../services/relay/README.md), and [`services/observability`](../../docs/architecture/observability/architecture.md). No async runtime or exporter dependencies (only `anyhow`, `serde`, and `serde_json`); compiles on native targets and `wasm32`.
 
 ## Modules
 
 | Module | Wire contract | Producers → Consumer |
 | --- | --- | --- |
-| `telemetry::client_report` | `POST /api/client-telemetry` payload (`ClientReport`, `ClientLog`, `ClientSpan`, `PlayerStats`, `PublisherStats`) | Browser SDK, Python SDK, `moq-cli` → `services/observability` |
+| `telemetry::client_report` | `POST /api/client-telemetry` payload (`ClientReport`, `ClientLog`, `ClientSpan`, `PlayerStats`, `PublisherStats`) | Browser SDK, Python SDK, Rust SDK (including `moq-cli`) → `services/observability` |
 | `telemetry::relay_stats` | 1 Hz `relay.stats.snapshot` record (`RelaySnapshot`, `ProcessStats`, `SessionStats`, `TrackStats`, `SubscriptionStats`) | `services/relay` (via `telemetry-otlp::EventLogger`) → `services/observability` |
 
 ## Usage

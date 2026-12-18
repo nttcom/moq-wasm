@@ -1,53 +1,49 @@
 mod cli;
 mod publish;
 mod subscribe;
-mod telemetry;
 mod track;
 mod transport;
 
 use anyhow::Result;
 use clap::Parser;
+use moq_wasm::telemetry::{self, TelemetryOptions};
 use tracing_subscriber::{
     EnvFilter, Layer, filter::LevelFilter, layer::SubscriberExt, util::SubscriberInitExt,
 };
 
 use cli::{Cli, Command};
-use telemetry::{ReportTarget, ReportTask};
-use telemetry_report::{ReportBuffer, report_layer};
 
 #[tokio::main]
 async fn main() {
     let cli = Cli::parse();
-    let report_target = cli
-        .telemetry
-        .endpoint(&cli.command.relay().url)
-        .map(|endpoint| ReportTarget {
-            endpoint,
-            page: cli.command.name(),
-            relay: cli.command.relay().clone(),
-        });
-    let buffer = ReportBuffer::default();
     let stderr_layer = tracing_subscriber::fmt::layer()
         .with_writer(std::io::stderr)
         .with_filter(EnvFilter::from_default_env().add_directive(tracing::Level::INFO.into()));
-    let report_layer = report_target
-        .is_some()
-        .then(|| report_layer(buffer.clone()).with_filter(LevelFilter::INFO));
+    let telemetry_options = cli
+        .telemetry
+        .server_url(&cli.command.relay().url)
+        .map(|url| TelemetryOptions {
+            url,
+            page: cli.command.name().to_string(),
+        });
+    let (telemetry_layer, telemetry) = match telemetry_options {
+        Some(options) => {
+            let (layer, telemetry) = telemetry::layer(options);
+            (Some(layer.with_filter(LevelFilter::INFO)), Some(telemetry))
+        }
+        None => (None, None),
+    };
     tracing_subscriber::registry()
         .with(stderr_layer)
-        .with(report_layer)
+        .with(telemetry_layer)
         .init();
-    if report_target.is_some() {
-        moqt::set_trace_context_provider(telemetry_report::current_traceparent);
-    }
-    let report_task = report_target.map(|target| ReportTask::run(target, buffer));
 
     let result = run(cli.command).await;
     if let Err(error) = &result {
         tracing::error!(error = format!("{error:#}"), "moq-cli failed");
     }
-    if let Some(report_task) = report_task {
-        report_task.finish().await;
+    if let Some(telemetry) = telemetry {
+        telemetry.flush().await;
     }
     if result.is_err() {
         // A pending blocking read on stdin would otherwise keep the runtime

@@ -173,7 +173,7 @@ Versions are `0.x` independent of other SDKs; minor versions may break API. See 
 
 ### Platforms, Docs & Consequences
 - **Platforms & toolchain**: Linux x86_64, Linux aarch64 (Jetson / Raspberry Pi 64-bit), macOS arm64. Requires Rust ≥ 1.85 (edition 2024) and a C compiler/cross-toolchain for `aws-lc-sys` ([`decisions/aws-lc-rs.md`](../decisions/aws-lc-rs.md)).
-- **Docs & example**: `sdk/rust/README.md` is `#![doc = include_str!(...)]`; `examples/browser` `npm run docs` publishes `cargo doc -p moq-wasm --no-deps` to `examples/browser/public/docs/rust`; `examples/rust/moq-broadcast` demonstrates `publish`/`watch` using only this crate.
+- **Docs & examples**: `sdk/rust/README.md` is `#![doc = include_str!(...)]`; `examples/browser` `npm run docs` publishes `cargo doc -p moq-wasm --no-deps` to `examples/browser/public/docs/rust`; `examples/rust/moq-broadcast` and `examples/rust/moq-cli` build on this crate, with `moq-cli` also using `moq_wasm::telemetry`.
 - **Consequences**: One dependency with full core/media/robotics helpers; trade-offs are maintaining `moqt::client` parity across Rust/Python, two `moq_wasm` targets in the workspace (`sdk/rust` lib vs `sdk/python` cdylib), and C toolchain requirement for `aws-lc-sys`.
 
 ### Alternatives Considered
