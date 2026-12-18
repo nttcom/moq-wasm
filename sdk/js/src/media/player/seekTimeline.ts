@@ -98,6 +98,33 @@ export class SeekTimeline {
     return this.live ? this.groups.liveSeekBoundaryMicros : undefined
   }
 
+  /// Where a skip back from live lands: the requested capture time, unless the
+  /// target is past the newest group's start and no live object has arrived
+  /// past it (silence after an idle newest group, or an audio-only group with
+  /// no data past the target). Then it lands at the newest closed group's
+  /// start so the last replayable group plays instead of going live. A skip
+  /// back inside the data an open newest group has received keeps the target.
+  skipBackFromLiveMicros(targetMicros: number): number {
+    const boundary = this.liveSeekBoundaryMicros()
+    if (boundary === undefined || targetMicros < boundary) {
+      return targetMicros
+    }
+    const latestObject = this.latestLiveObjectMicros()
+    if (latestObject !== undefined && latestObject > targetMicros) {
+      return targetMicros
+    }
+    return this.groups.newestClosed?.captureMicros ?? targetMicros
+  }
+
+  private latestLiveObjectMicros(): number | undefined {
+    const liveEdge = this.groups.liveEdgeMicros
+    const latestObjects = [this.groups.latestLiveObjectMicros, this.audio.latestLiveObjectMicros].filter(
+      (captureMicros): captureMicros is number =>
+        captureMicros !== undefined && (liveEdge === undefined || captureMicros <= liveEdge)
+    )
+    return latestObjects.length === 0 ? undefined : Math.max(...latestObjects)
+  }
+
   axis(): SeekAxis {
     const snapshot = this.groups.snapshot()
     if (!this.live) {

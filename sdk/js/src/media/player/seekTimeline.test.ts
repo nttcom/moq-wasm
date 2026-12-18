@@ -334,6 +334,74 @@ test('clampToReplayableStart leaves a position alone on an empty timeline', () =
   expect(clamped).toBe(position)
 })
 
+test('a live skip back in silence lands at the newest closed group while one before the newest group stays put', () => {
+  // Arrange: two retained audio groups with 1 s between their starts
+  const { seek, newStartMs } = audioTimelineAfterGap()
+  const liveEdgeMicros = seek.groups.liveEdgeMicros ?? 0
+
+  // Act
+  const inSilence = seek.skipBackFromLiveMicros(liveEdgeMicros + 5_000 * MICROS_PER_MILLI)
+  const insideNewestClosed = seek.skipBackFromLiveMicros((newStartMs + 500) * MICROS_PER_MILLI)
+  const inOpenNewest = seek.skipBackFromLiveMicros((newStartMs + 1_000) * MICROS_PER_MILLI)
+
+  // Assert
+  expect(inSilence).toBe(newStartMs * MICROS_PER_MILLI)
+  expect(insideNewestClosed).toBe((newStartMs + 500) * MICROS_PER_MILLI)
+  expect(inOpenNewest).toBe(newStartMs * MICROS_PER_MILLI)
+})
+
+test('a live skip back inside an active open video group keeps its target instead of landing on the closed group', () => {
+  // Arrange: two 30 s video groups, with the newest still receiving a frame 5 s before live
+  const seek = followingVideoTimeline()
+  const baseMs = FIRST_ENCODED_AT_MS + 10_000
+  const deliver = (groupId: bigint, captureMs: number): void => {
+    environment.advanceTo(captureMs + ARRIVAL_LAG_MS)
+    seek.groups.record(groupId, locate(captureMs))
+  }
+  deliver(99n, baseMs - 10_000)
+  deliver(100n, baseMs)
+  deliver(101n, baseMs + 30_000)
+  deliver(101n, baseMs + 38_000)
+  const targetMicros = (baseMs + 33_000) * MICROS_PER_MILLI
+
+  // Act: skip back 5 s from the live edge, still inside the open video group's received data
+  const activeTarget = seek.skipBackFromLiveMicros(targetMicros)
+
+  // Assert: the active open group keeps normal skip semantics rather than jumping to group 100
+  expect(activeTarget).toBe(targetMicros)
+
+  // Act: the open group goes idle for 10 s and the skip target falls past its last frame
+  environment.advanceTo(baseMs + 48_000 + ARRIVAL_LAG_MS)
+  const silentTarget = (seek.groups.liveEdgeMicros ?? 0) - 5_000 * MICROS_PER_MILLI
+
+  // Assert: silence after the newest group lands at the newest closed group's start
+  expect(seek.skipBackFromLiveMicros(silentTarget)).toBe(baseMs * MICROS_PER_MILLI)
+})
+
+test('a live skip back inside an active open audio-only group keeps its target instead of landing on the closed group', () => {
+  // Arrange: two 30 s audio-only groups, with the newest receiving sound up to live
+  const seek = audioOnlyTimeline()
+  const baseMs = FIRST_ENCODED_AT_MS + 10_000
+  const deliver = (groupId: bigint, captureMs: number): void => {
+    environment.advanceTo(captureMs + ARRIVAL_LAG_MS)
+    seek.groups.record(groupId, locate(captureMs))
+  }
+  deliver(99n, baseMs - 10_000)
+  deliver(100n, baseMs)
+  deliver(101n, baseMs + 30_000)
+  deliver(101n, baseMs + 38_000)
+  const targetMicros = (baseMs + 33_000) * MICROS_PER_MILLI
+
+  // Act
+  const activeTarget = seek.skipBackFromLiveMicros(targetMicros)
+
+  // Assert: the active audio group keeps the target; after silence the closed group's start is used
+  expect(activeTarget).toBe(targetMicros)
+  environment.advanceTo(baseMs + 48_000 + ARRIVAL_LAG_MS)
+  const silentTarget = (seek.groups.liveEdgeMicros ?? 0) - 5_000 * MICROS_PER_MILLI
+  expect(seek.skipBackFromLiveMicros(silentTarget)).toBe(baseMs * MICROS_PER_MILLI)
+})
+
 test('a cached joining frame does not move the live edge backwards or resurrect listed groups', () => {
   // Arrange: a 70 s silent gap has aged out the first burst
   const { seek, oldStartMs, newStartMs } = audioTimelineAfterGap()
@@ -503,5 +571,206 @@ test('a live timeline keeps one retention horizon and a monotonic live edge as l
 
   // Assert
   expect(boundaryProbes).toBeGreaterThan(0)
+  expect(violations).toEqual([])
+})
+
+test('a far-future capture timestamp does not skew the live edge or poison the timeline', () => {
+  // Arrange: live audio groups with 300 ms of arrival lag
+  const seek = audioOnlyTimeline()
+  const baseMs = FIRST_ENCODED_AT_MS + 100_000
+  const deliver = (groupId: bigint, captureMs: number): void => {
+    environment.advanceTo(captureMs + ARRIVAL_LAG_MS)
+    seek.groups.record(groupId, locate(captureMs))
+  }
+  deliver(100n, baseMs)
+  deliver(101n, baseMs + 1_000)
+  deliver(102n, baseMs + 2_000)
+
+  // Act: one group arrives with a timestamp an hour ahead of the wall clock
+  environment.advanceTo(baseMs + 3_000 + ARRIVAL_LAG_MS)
+  const outlierCaptureMs = environment.nowMs + 3_600_000
+  seek.groups.record(103n, locate(outlierCaptureMs))
+  const liveEdgeAfterOutlier = seek.groups.liveEdgeMicros
+  const beforeNextGroup = seek.groups.resolveSeekTarget((baseMs + 1_500) * MICROS_PER_MILLI)
+
+  // Assert: the outlier is not a mark, the live edge stays on the wall clock and rewind is available
+  expect(liveEdgeAfterOutlier).toBeCloseTo((baseMs + 3_000) * MICROS_PER_MILLI, 0)
+  expect(seek.groups.startOf(103n)).toBeUndefined()
+  expect(beforeNextGroup?.groupId).toBe(101n)
+  expect(seek.axis().seekable).toBe(true)
+
+  // Act / Assert: the next normal group is accepted again
+  deliver(104n, baseMs + 4_000)
+  expect(seek.groups.liveEdgeMicros).toBeCloseTo((baseMs + 4_000) * MICROS_PER_MILLI, 0)
+  expect(seek.groups.startOf(104n)).toBeDefined()
+})
+
+test('a publisher clock stepping back by 60 s re-baselines the live edge and restores rewind', () => {
+  // Arrange: live audio groups, then the publisher clock steps back 60 s
+  const seek = audioOnlyTimeline()
+  const baseMs = FIRST_ENCODED_AT_MS + 100_000
+  environment.advanceTo(baseMs + ARRIVAL_LAG_MS)
+  seek.groups.record(100n, locate(baseMs))
+  for (let second = 1; second <= 3; second += 1) {
+    environment.advanceTo(baseMs + second * 1_000 + ARRIVAL_LAG_MS)
+    seek.groups.record(BigInt(100 + second), locate(baseMs + second * 1_000))
+  }
+  const stepBackMs = 60_000
+  const stepAtMs = baseMs + 4_000
+
+  // Act: groups keep arriving for 6 s on the clock that stepped back
+  for (let elapsedMs = 0; elapsedMs <= 6_000; elapsedMs += 1_000) {
+    environment.advanceTo(stepAtMs + elapsedMs + ARRIVAL_LAG_MS)
+    const captureMs = environment.nowMs - ARRIVAL_LAG_MS - stepBackMs
+    seek.groups.record(BigInt(200 + elapsedMs / 1_000), locate(captureMs))
+  }
+
+  // Assert: the live edge follows the new capture clock, old future marks are gone and rewind works
+  const expectedEdgeMicros = (stepAtMs + 6_000 - stepBackMs) * MICROS_PER_MILLI
+  expect(seek.groups.liveEdgeMicros).toBe(expectedEdgeMicros)
+  expect(seek.groups.oldest?.groupId).toBe(205n)
+  expect(seek.groups.latest?.groupId).toBe(206n)
+  expect(seek.axis().seekable).toBe(true)
+  expect(seek.groups.resolveSeekTarget(expectedEdgeMicros - 500 * MICROS_PER_MILLI)?.groupId).toBe(205n)
+})
+
+test('seeded clock steps, jitter and back-to-back outliers recover the live edge and rewind within a bounded time', () => {
+  // Arrange: live audio arrivals once per second with jitter under 10 s for each seed, including a seven-tick plateau near the limit
+  const RECOVERY_BOUND_MS = 10_000
+  const JITTER_MAX_MS = 9_900
+  const TICKS = 190
+  const seeds = [0x5c10c, 0x3a7f1, 0xc0ffee]
+  const violations: string[] = []
+  let steps = 0
+  let outliers = 0
+  let backToBackOutliers = 0
+  let jitterOnlyTicks = 0
+  let recoveredChecks = 0
+
+  for (const seed of seeds) {
+    const seek = audioOnlyTimeline()
+    const random = seededRandom(seed)
+    let nowMs = FIRST_ENCODED_AT_MS + 100_000
+    let clockOffsetMs = 0
+    let nextGroupId = 100n
+    const jitterMs = Array.from({ length: TICKS }, (_, tick) => {
+      if (tick === 0) {
+        return 0
+      }
+      if (tick <= 7) {
+        return JITTER_MAX_MS
+      }
+      return Math.floor(random() * (JITTER_MAX_MS + 1))
+    })
+    const stepByTick = new Map<number, number>()
+    for (const windowStart of [24, 64, 124]) {
+      const tick = windowStart + Math.floor(random() * 3)
+      const magnitudeMs = 20_000 + Math.floor(random() * 140_000)
+      stepByTick.set(tick, random() < 0.5 ? magnitudeMs : -magnitudeMs)
+    }
+    const outlierByTick = new Map<number, number>()
+    for (const base of [10, 84, 144]) {
+      const tick = base + Math.floor(random() * 2)
+      const magnitudeMs = 60_000 + Math.floor(random() * 3_540_000)
+      outlierByTick.set(tick, random() < 0.5 ? magnitudeMs : -magnitudeMs)
+    }
+    for (const base of [44, 104, 164]) {
+      const start = base + Math.floor(random() * 2)
+      const length = 2 + Math.floor(random() * 2)
+      const magnitudeMs = 60_000 + Math.floor(random() * 3_540_000)
+      const offsetMs = random() < 0.5 ? magnitudeMs : -magnitudeMs
+      for (let offset = 0; offset < length; offset += 1) {
+        outlierByTick.set(start + offset, offsetMs)
+      }
+      backToBackOutliers += 1
+    }
+    let expectedLagMs: number | undefined
+    let pendingStep: { confirmTick: number; minLagMs: number; dropsEdge: boolean } | undefined
+    let previousEdgeMicros = Number.NEGATIVE_INFINITY
+    let lastEventMs = nowMs
+
+    // Act: inject seeded clock steps, single outliers and back-to-back outliers with jitter
+    for (let tick = 0; tick < TICKS; tick += 1) {
+      nowMs += 1_000
+      environment.advanceTo(nowMs)
+      const stepDeltaMs = stepByTick.get(tick)
+      if (stepDeltaMs !== undefined) {
+        clockOffsetMs += stepDeltaMs
+        steps += 1
+        lastEventMs = nowMs
+      }
+      const outlierOffsetMs = outlierByTick.get(tick) ?? 0
+      if (outlierOffsetMs !== 0) {
+        outliers += 1
+        lastEventMs = nowMs
+      }
+      const jitter = jitterMs[tick]!
+      const captureMs = nowMs - ARRIVAL_LAG_MS - jitter + clockOffsetMs + outlierOffsetMs
+      seek.groups.record(nextGroupId, locate(captureMs))
+      nextGroupId += 1n
+      const observedLagMs = ARRIVAL_LAG_MS + jitter - clockOffsetMs - outlierOffsetMs
+      let pendingThisTick = false
+      let jitterOnlyThisTick = false
+      let allowBackward = false
+      if (stepDeltaMs !== undefined) {
+        pendingThisTick = true
+        pendingStep = { confirmTick: tick + 5, minLagMs: observedLagMs, dropsEdge: stepDeltaMs < 0 }
+      } else if (pendingStep && tick === pendingStep.confirmTick) {
+        pendingStep.minLagMs = Math.min(pendingStep.minLagMs, observedLagMs)
+        expectedLagMs = pendingStep.minLagMs
+        allowBackward = pendingStep.dropsEdge
+        pendingStep = undefined
+      } else if (pendingStep) {
+        pendingThisTick = true
+        pendingStep.minLagMs = Math.min(pendingStep.minLagMs, observedLagMs)
+      } else if (outlierOffsetMs !== 0) {
+        pendingThisTick = true
+      } else {
+        jitterOnlyThisTick = true
+        jitterOnlyTicks += 1
+        expectedLagMs = expectedLagMs === undefined ? observedLagMs : Math.min(expectedLagMs, observedLagMs)
+      }
+
+      const liveEdgeMicros = seek.groups.liveEdgeMicros
+      if (expectedLagMs === undefined || liveEdgeMicros === undefined) {
+        violations.push(`seed ${seed.toString(16)} tick ${tick}: no live edge`)
+        continue
+      }
+      const expectedEdgeMicros = (nowMs - expectedLagMs) * MICROS_PER_MILLI
+      if (liveEdgeMicros !== expectedEdgeMicros) {
+        const cause = jitterOnlyThisTick
+          ? 'jitter re-baselined the live edge'
+          : 'live edge disagrees with the expected lag'
+        violations.push(
+          `seed ${seed.toString(16)} tick ${tick}: ${cause}: ${liveEdgeMicros} is not ${expectedEdgeMicros} (lag ${expectedLagMs} ms)`
+        )
+      }
+      if (pendingThisTick && liveEdgeMicros < previousEdgeMicros) {
+        violations.push(`seed ${seed.toString(16)} tick ${tick}: live edge moved backwards while a shift was pending`)
+      }
+      if (!allowBackward && liveEdgeMicros < previousEdgeMicros) {
+        violations.push(`seed ${seed.toString(16)} tick ${tick}: live edge moved backwards`)
+      }
+      previousEdgeMicros = liveEdgeMicros
+      if (nowMs - lastEventMs >= RECOVERY_BOUND_MS) {
+        const axis = seek.axis()
+        if (!axis.seekable) {
+          violations.push(`seed ${seed.toString(16)} tick ${tick}: rewind is unavailable`)
+        }
+        const target = seek.groups.resolveSeekTarget(expectedEdgeMicros - 2_000 * MICROS_PER_MILLI)
+        if (target === undefined) {
+          violations.push(`seed ${seed.toString(16)} tick ${tick}: no replay target two seconds behind live`)
+        }
+        recoveredChecks += 1
+      }
+    }
+  }
+
+  // Assert
+  expect(steps).toBeGreaterThan(0)
+  expect(outliers).toBeGreaterThan(0)
+  expect(backToBackOutliers).toBeGreaterThan(0)
+  expect(jitterOnlyTicks).toBeGreaterThan(0)
+  expect(recoveredChecks).toBeGreaterThan(0)
   expect(violations).toEqual([])
 })

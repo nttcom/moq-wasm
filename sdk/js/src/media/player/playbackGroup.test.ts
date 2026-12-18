@@ -37,9 +37,15 @@ class FakeMember implements GroupMember {
     this.calls.push({ kind: 'leave', positionMicros })
   }
 
-  goLive(): void {
+  goLive(_keepPaused: boolean): void {
     this.calls.push({ kind: 'live' })
   }
+
+  skipBackFromLiveMicros(targetMicros: number): number {
+    return this.liveSkipTargetMicros ?? targetMicros
+  }
+
+  liveSkipTargetMicros: number | undefined
 
   align(positionMicros: number): void {
     this.calls.push({ kind: 'align', positionMicros })
@@ -191,6 +197,34 @@ test('a skip while live rewinds every player from the newest position one shows'
   ])
 })
 
+test('a skip while live lets each player snap a silent skip back to its newest closed group', () => {
+  // Arrange: a live player whose newest group is idle after the closed group at 30 s
+  const member = new FakeMember(live(0, 60), T0 + 58 * SECOND)
+  member.liveSkipTargetMicros = T0 + 30 * SECOND
+  const group = groupOf(member)
+
+  // Act
+  group.skip(-10)
+
+  // Assert: the group seeks to the snapped position in review instead of going live
+  expect(group.state).toMatchObject({ mode: 'review', positionMicros: T0 + 30 * SECOND })
+  expect(member.last).toEqual({ kind: 'align', positionMicros: T0 + 30 * SECOND })
+})
+
+test('a skip while live stays at the target when any player does not snap a silent skip back', () => {
+  // Arrange: one player snaps and another keeps the target (it has data past it)
+  const silent = new FakeMember(live(0, 60), T0 + 58 * SECOND)
+  silent.liveSkipTargetMicros = T0 + 30 * SECOND
+  const active = new FakeMember(live(0, 60), T0 + 58 * SECOND)
+  const group = groupOf(silent, active)
+
+  // Act
+  group.skip(-10)
+
+  // Assert: the group takes the unadjusted target
+  expect(group.state).toMatchObject({ mode: 'review', positionMicros: T0 + 48 * SECOND })
+})
+
 test('a seek at or past the live edge of every live player takes them live, each at its own edge', () => {
   // Arrange
   const first = new FakeMember(live(0, 60))
@@ -209,6 +243,43 @@ test('a seek at or past the live edge of every live player takes them live, each
   ])
 })
 
+test('a seek at the live edge of a paused group keeps the pause while goLive resumes', () => {
+  // Arrange: the group is reviewing and paused
+  const member = new FakeMember(live(0, 60))
+  const group = groupOf(member)
+  group.seek(T0 + 30 * SECOND)
+  group.pause()
+
+  // Act: a seek to the live edge takes the group live
+  group.seek(T0 + 60 * SECOND)
+
+  // Assert
+  expect(group.state).toMatchObject({ mode: 'live', paused: true })
+  expect(member.paused).toBe(true)
+
+  // Act: an explicit goLive resumes
+  group.goLive()
+
+  // Assert
+  expect(group.state).toMatchObject({ mode: 'live', paused: false })
+  expect(member.paused).toBe(false)
+})
+
+test('a skip from review that reaches the live edge of a paused group keeps the pause', () => {
+  // Arrange: the group is reviewing and paused
+  const member = new FakeMember(live(0, 60))
+  const group = groupOf(member)
+  group.seek(T0 + 30 * SECOND)
+  group.pause()
+
+  // Act
+  group.skip(40)
+
+  // Assert
+  expect(group.state).toMatchObject({ mode: 'live', paused: true })
+  expect(member.paused).toBe(true)
+})
+
 test('goLive does nothing while a player is VOD', () => {
   // Arrange
   const member = new FakeMember(vod(0, 60))
@@ -220,6 +291,22 @@ test('goLive does nothing while a player is VOD', () => {
   // Assert
   expect(group.state.mode).toBe('review')
   expect(member.kinds).toEqual(['align'])
+})
+
+test('a seek past every live edge does nothing while a player is VOD', () => {
+  // Arrange
+  const liveMember = new FakeMember(live(0, 60))
+  const vodMember = new FakeMember(vod(0, 30))
+  const group = groupOf(liveMember, vodMember)
+  const vodBefore = vodMember.kinds.length
+  const liveBefore = liveMember.kinds.length
+
+  // Act
+  group.seek(Number.POSITIVE_INFINITY)
+
+  // Assert
+  expect(vodMember.kinds.slice(vodBefore)).toEqual([])
+  expect(liveMember.kinds.slice(liveBefore)).toEqual([])
 })
 
 test('a player added while the group reviews is aligned to its position and takes its pause', () => {

@@ -295,8 +295,11 @@ export class PlayerControls {
   private seekTo(captureSeconds: number): void {
     const state = this.player.state
     if (state.isLive) {
+      // The seekbar max is frozen during a drag and between renders, so the
+      // right end goes live even when a newer group moved the boundary past it.
+      // It is a seek, so it keeps a pause; the LIVE button resumes.
       if (captureSeconds >= Number(this.seekbar.max)) {
-        this.goLive()
+        this.player.seek(Number.POSITIVE_INFINITY)
         return
       }
       // The drag started before groups aged out, so its left edge is stale.

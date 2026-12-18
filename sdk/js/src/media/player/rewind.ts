@@ -29,9 +29,12 @@ export class GroupTimeline {
   constructor(private readonly retentionMicros: number) {}
 
   record(groupId: bigint, locHeader: LocHeader | undefined, cached = false): void {
-    const captureMicros = this.arrivalLag.observe(locHeader, cached)
-    if (captureMicros !== undefined) {
-      this.recordCapture(groupId, captureMicros)
+    const observation = this.arrivalLag.observe(locHeader, cached)
+    if (observation.resynced) {
+      this.rebaseLiveEdge()
+    }
+    if (observation.accepted && observation.captureMicros !== undefined) {
+      this.recordCapture(groupId, observation.captureMicros)
     }
   }
 
@@ -78,10 +81,15 @@ export class GroupTimeline {
 
   /// The capture time the live edge has reached: the wall clock adjusted by
   /// the fastest observed capture-to-arrival lag, so it advances while a
-  /// silent publisher sends no groups and never moves backwards. Falls back to
-  /// the newest group before any lag has been observed.
+  /// silent publisher sends no groups and does not move backwards as jitter
+  /// varies; a sustained capture clock step re-baselines it. Falls back to the
+  /// newest group before any lag has been observed.
   get liveEdgeMicros(): number | undefined {
     return this.current().liveEdgeMicros
+  }
+
+  get latestLiveObjectMicros(): number | undefined {
+    return this.arrivalLag.latestLiveObjectMicros
   }
 
   /// The capture time at or past which a live seek goes live: the start of the
@@ -156,6 +164,19 @@ export class GroupTimeline {
       this.evictBefore(liveEdgeMicros - this.retentionMicros)
     }
     return { marks: this.cachedMarks(), liveEdgeMicros }
+  }
+
+  /// A recovered capture clock may move backwards from old clock marks that
+  /// would otherwise hold the live edge ahead of it, so lower the floor to the
+  /// new clock and drop marks beyond it.
+  private rebaseLiveEdge(): void {
+    const liveEdgeMicros = this.arrivalLag.liveCaptureMicros()
+    if (liveEdgeMicros === undefined) {
+      return
+    }
+    this.liveEdgeFloorMicros = liveEdgeMicros
+    this.marks = this.marks.filter((mark) => mark.captureMicros <= liveEdgeMicros)
+    this.listed = this.listed.filter((mark) => mark.captureMicros <= liveEdgeMicros)
   }
 
   /// Both observed marks and listed groups age out at the same capture-time

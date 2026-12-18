@@ -163,7 +163,7 @@ test('audio groups recorded out of ID order cover a window by their IDs', () => 
 })
 
 test('audio groups that started more than twice the relay cache lifetime before the newest audio cover no window', () => {
-  // Arrange: the relay keeps groups for 60 s
+  // Arrange: the relay keeps groups for 60 s, and each group arrives live with the same 300 ms delay
   const audio = new AudioGroups()
   for (const [groupId, startSeconds] of [
     [1n, 100],
@@ -171,6 +171,7 @@ test('audio groups that started more than twice the relay cache lifetime before 
     [3n, 225],
     [4n, 230]
   ] as const) {
+    environment.advanceTo(seconds(startSeconds) / MICROS_PER_MILLI + ARRIVAL_LAG_MS)
     audio.record(groupId, buildLocHeader({ timestampMicros: seconds(startSeconds) }))
   }
 
@@ -181,6 +182,30 @@ test('audio groups that started more than twice the relay cache lifetime before 
   // Assert: group 2 started exactly 120 s before the newest audio
   expect(forgotten).toBeUndefined()
   expect(kept).toEqual({ start: 2n, end: 2n })
+})
+
+test('a far-future audio timestamp is not a group start and does not forget retained starts', () => {
+  // Arrange: two live audio groups, then one group with a timestamp an hour ahead
+  const audio = new AudioGroups()
+  const firstStartMicros = 1_759_924_100_000 * MICROS_PER_MILLI
+  const firstStartMs = firstStartMicros / MICROS_PER_MILLI
+  environment.advanceTo(firstStartMs + ARRIVAL_LAG_MS)
+  audio.record(5n, buildLocHeader({ timestampMicros: firstStartMicros }))
+  environment.advanceTo(firstStartMs + 1_000 + ARRIVAL_LAG_MS)
+  audio.record(6n, buildLocHeader({ timestampMicros: firstStartMicros + seconds(1) }))
+
+  // Act: a far-future timestamp arrives for group 7
+  environment.advanceTo(firstStartMs + 2_000 + ARRIVAL_LAG_MS)
+  audio.record(7n, buildLocHeader({ timestampMicros: firstStartMicros + seconds(3_600) }))
+
+  // Assert: groups 5 and 6 still cover the window and the outlier is not group 7's start
+  expect(audio.covering(firstStartMicros, firstStartMicros + seconds(1.5))).toEqual({ start: 5n, end: 6n })
+  const videoStarts = new Map([
+    [5n, firstStartMicros],
+    [6n, firstStartMicros + seconds(1)],
+    [7n, firstStartMicros + seconds(2)]
+  ])
+  expect(audio.sharesVideoIds((groupId) => videoStarts.get(groupId))).toBe(true)
 })
 
 test('a group TRACK_STATUS reports as the largest starts where the live audio has reached', () => {

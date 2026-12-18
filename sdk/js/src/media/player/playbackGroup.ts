@@ -163,9 +163,12 @@ export class PlaybackGroup {
   }
 
   /// A position at or past the end of every live player's range (its live
-  /// edge, or the start of its newest open group) goes live. One before every
-  /// player's range plays from the earliest start. Each player whose range
-  /// covers the position plays from it; the others hold.
+  /// edge, or the start of its newest open group), including
+  /// `Number.POSITIVE_INFINITY` to always go live, goes live. A seek keeps the
+  /// pause, including when it takes the group live; `goLive()` resumes. While
+  /// the group cannot go live (see `goLive()`), such a position does nothing. One
+  /// before every player's range plays from the earliest start. Each player
+  /// whose range covers the position plays from it; the others hold.
   seek(captureMicros: number): void {
     const ranges = this.ranges()
     if (ranges.length === 0) {
@@ -173,7 +176,9 @@ export class PlaybackGroup {
     }
     const liveEdges = ranges.filter(({ live }) => live).map(({ endMicros }) => endMicros)
     if (liveEdges.length > 0 && liveEdges.every((edgeMicros) => captureMicros >= edgeMicros)) {
-      this.goLive()
+      if (this.canGoLive()) {
+        this.enterLive()
+      }
       return
     }
     const positionMicros = Math.max(captureMicros, Math.min(...ranges.map(({ startMicros }) => startMicros)))
@@ -186,26 +191,42 @@ export class PlaybackGroup {
   }
 
   /// Skips from the position, or while live from the newest position a player
-  /// shows.
+  /// shows, landing a live skip back in silence at the newest closed group
+  /// like a standalone player. A skip keeps the pause.
   skip(seconds: number): void {
     const fromMicros = this.reviewing ? this.clock.positionMicros() : this.newestLivePositionMicros()
-    if (fromMicros !== undefined) {
-      this.seek(fromMicros + seconds * MICROS_PER_SECOND)
-    }
-  }
-
-  /// Does nothing while a player is VOD, or once events were added to a group
-  /// with no live player: neither has a live edge.
-  goLive(): void {
-    if (
-      (this.events && !this.hasLivePlayer()) ||
-      [...this.members.values()].some(({ member }) => member.range()?.live === false)
-    ) {
+    if (fromMicros === undefined) {
       return
     }
+    let targetMicros = fromMicros + seconds * MICROS_PER_SECOND
+    if (!this.reviewing && seconds < 0) {
+      const adjusted = [...this.members.values()].map(({ member }) => member.skipBackFromLiveMicros(targetMicros))
+      targetMicros = Math.max(...adjusted)
+    }
+    this.seek(targetMicros)
+  }
+
+  /// Takes the group live and resumes playback. Does nothing while a player
+  /// is VOD, or once events were added to a group with no live player: neither
+  /// has a live edge.
+  goLive(): void {
+    if (!this.canGoLive()) {
+      return
+    }
+    this.paused = false
+    this.enterLive()
+  }
+
+  private canGoLive(): boolean {
+    return (
+      !(this.events && !this.hasLivePlayer()) &&
+      ![...this.members.values()].some(({ member }) => member.range()?.live === false)
+    )
+  }
+
+  private enterLive(): void {
     this.reviewing = false
     this.ended = false
-    this.paused = false
     this.clock.reset()
     this.placeAll()
     this.changed()
@@ -232,7 +253,7 @@ export class PlaybackGroup {
     if (!this.reviewing) {
       if (placement !== 'live') {
         entry.placement = 'live'
-        member.goLive()
+        member.goLive(this.paused)
         member.setPaused(this.paused)
       }
       return
