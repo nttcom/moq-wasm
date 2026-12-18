@@ -37,7 +37,6 @@ impl BotTokenSigner {
             now,
             BOT_TOKEN_LIFETIME,
         );
-        let _preload = self.registry.load().await?;
         if let Some(signing) =
             temporary_signing_secret(app_id, self.temporary_app_secret.as_deref())
         {
