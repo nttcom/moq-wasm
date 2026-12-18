@@ -11,6 +11,83 @@ pub struct Selection {
     pub audio: Option<AudioTrack>,
 }
 
+/// Which tracks `select_track` takes: every field given must match. This is
+/// the generic MSF catalog query of the SDKs; `TrackChoice` selects the media
+/// source `BroadcastReader` reads.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TrackQuery<'a> {
+    /// The `role`, such as `video`, `audio` or `eventtimeline`.
+    pub role: Option<&'a str>,
+    /// The `packaging`, such as `loc` or `eventtimeline`.
+    pub packaging: Option<&'a str>,
+    /// The codec string or its first element: `avc1` matches `avc1.42e01f`.
+    pub codec: Option<&'a str>,
+    /// Which matching track to take; `None` takes the first in the catalog.
+    pub prefer: Option<BitratePreference>,
+}
+
+/// Which bitrate `TrackQuery::prefer` picks. A track without a bitrate,
+/// which draft-ietf-moq-msf-02 requires only of audio and video, counts as
+/// the highest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BitratePreference {
+    Lowest,
+    Highest,
+}
+
+/// The fields of one track that `select_track` matches.
+#[derive(Debug, Clone, Copy)]
+pub struct TrackFields<'a> {
+    pub role: Option<&'a str>,
+    pub packaging: Option<&'a str>,
+    pub codec: Option<&'a str>,
+    pub bitrate: Option<u64>,
+}
+
+impl<'a> TrackFields<'a> {
+    /// The fields of `track` that `select_track` matches.
+    pub fn of(track: &'a Track) -> Self {
+        Self {
+            role: track.role.as_ref().map(|role| role.as_str()),
+            packaging: Some(track.packaging.as_str()),
+            codec: track.codec.as_deref(),
+            bitrate: track.bitrate,
+        }
+    }
+}
+
+/// The index of the track `query` takes among `tracks`: the first match, or
+/// the lowest or highest bitrate among matches. A track without a bitrate
+/// counts as the highest; on a tie `Lowest` takes the first and `Highest` the
+/// last.
+pub fn select_track<'a>(
+    tracks: impl IntoIterator<Item = TrackFields<'a>>,
+    query: &TrackQuery<'_>,
+) -> Option<usize> {
+    let mut matching = tracks
+        .into_iter()
+        .enumerate()
+        .filter(|(_, track)| query_matches(query, *track));
+    let bitrate = |(_, track): &(usize, TrackFields<'_>)| track.bitrate.unwrap_or(u64::MAX);
+    match query.prefer {
+        None => matching.next().map(|(index, _)| index),
+        Some(BitratePreference::Lowest) => matching.min_by_key(bitrate).map(|(index, _)| index),
+        Some(BitratePreference::Highest) => matching.max_by_key(bitrate).map(|(index, _)| index),
+    }
+}
+
+fn query_matches(query: &TrackQuery<'_>, track: TrackFields<'_>) -> bool {
+    query.role.is_none_or(|role| track.role == Some(role))
+        && query
+            .packaging
+            .is_none_or(|packaging| track.packaging == Some(packaging))
+        && query.codec.is_none_or(|codec| {
+            track
+                .codec
+                .is_some_and(|own| own == codec || own.split('.').next() == Some(codec))
+        })
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct VideoTrack {
     pub name: String,
@@ -869,5 +946,153 @@ mod tests {
             select_tracks(&catalog, choice(SourceChoice::Main, 720)).unwrap(),
             None
         );
+    }
+
+    fn query_catalog() -> Catalog {
+        catalog(vec![
+            sized_video("video", "avc1.42e01f", 720, 2_000_000),
+            sized_video("video_low", "avc1.42e01e", 180, 300_000),
+            opus_track("audio", 64_000),
+        ])
+    }
+
+    fn select_query<'a>(catalog: &'a Catalog, query: &TrackQuery<'_>) -> Option<&'a Track> {
+        select_track(catalog.tracks.iter().map(TrackFields::of), query)
+            .map(|index| &catalog.tracks[index])
+    }
+
+    #[test]
+    fn select_track_takes_the_first_match_or_the_preferred_bitrate() {
+        // Arrange
+        let catalog = query_catalog();
+        let video = |prefer| TrackQuery {
+            role: Some("video"),
+            prefer,
+            ..TrackQuery::default()
+        };
+
+        // Act
+        let first = select_query(&catalog, &video(None));
+        let lowest = select_query(&catalog, &video(Some(BitratePreference::Lowest)));
+        let highest = select_query(&catalog, &video(Some(BitratePreference::Highest)));
+
+        // Assert
+        assert_eq!(first.map(|track| track.name.as_str()), Some("video"));
+        assert_eq!(lowest.map(|track| track.name.as_str()), Some("video_low"));
+        assert_eq!(highest.map(|track| track.name.as_str()), Some("video"));
+    }
+
+    #[test]
+    fn a_codec_matches_its_first_element_and_every_field_must_match() {
+        // Arrange
+        let catalog = query_catalog();
+
+        // Act
+        let by_codec = select_query(
+            &catalog,
+            &TrackQuery {
+                codec: Some("opus"),
+                packaging: Some("loc"),
+                ..TrackQuery::default()
+            },
+        );
+        let avc = select_query(
+            &catalog,
+            &TrackQuery {
+                codec: Some("avc1"),
+                role: Some("audio"),
+                ..TrackQuery::default()
+            },
+        );
+
+        // Assert
+        assert_eq!(by_codec.map(|track| track.name.as_str()), Some("audio"));
+        assert!(avc.is_none());
+    }
+
+    mod query_proptest {
+        use proptest::prelude::*;
+
+        use super::*;
+
+        const ROLES: [&str; 3] = ["video", "audio", "subtitle"];
+        const PACKAGINGS: [&str; 2] = ["loc", "cmaf"];
+        const TRACK_CODECS: [&str; 3] = ["opus", "avc1.42e01f", "avc1.640028"];
+        const QUERY_CODECS: [&str; 3] = ["opus", "avc1", "avc1.42e01f"];
+        const PREFERENCES: [BitratePreference; 2] =
+            [BitratePreference::Lowest, BitratePreference::Highest];
+
+        type GeneratedTrack = (Option<usize>, Option<usize>, Option<usize>, Option<u64>);
+
+        fn generated_track() -> impl Strategy<Value = GeneratedTrack> {
+            (
+                prop::option::of(0..ROLES.len()),
+                prop::option::of(0..PACKAGINGS.len()),
+                prop::option::of(0..TRACK_CODECS.len()),
+                prop::option::of(0..5u64),
+            )
+        }
+
+        #[test]
+        fn select_track_matches_the_brute_force_query_model() {
+            proptest!(|(
+                tracks in prop::collection::vec(generated_track(), 0..8),
+                role in prop::option::of(0..ROLES.len()),
+                packaging in prop::option::of(0..PACKAGINGS.len()),
+                codec in prop::option::of(0..QUERY_CODECS.len()),
+                prefer in prop::option::of(0..PREFERENCES.len()),
+            )| {
+                // Arrange
+                let fields: Vec<TrackFields<'_>> = tracks
+                    .iter()
+                    .map(|(role, packaging, codec, bitrate)| TrackFields {
+                        role: role.map(|index| ROLES[index]),
+                        packaging: packaging.map(|index| PACKAGINGS[index]),
+                        codec: codec.map(|index| TRACK_CODECS[index]),
+                        bitrate: *bitrate,
+                    })
+                    .collect();
+                let query = TrackQuery {
+                    role: role.map(|index| ROLES[index]),
+                    packaging: packaging.map(|index| PACKAGINGS[index]),
+                    codec: codec.map(|index| QUERY_CODECS[index]),
+                    prefer: prefer.map(|index| PREFERENCES[index]),
+                };
+                let matching: Vec<usize> = fields
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, track)| {
+                        query.role.is_none_or(|wanted| track.role == Some(wanted))
+                            && query
+                                .packaging
+                                .is_none_or(|wanted| track.packaging == Some(wanted))
+                            && query.codec.is_none_or(|wanted| {
+                                track.codec.is_some_and(|own| {
+                                    own == wanted || own.split('.').next() == Some(wanted)
+                                })
+                            })
+                    })
+                    .map(|(index, _)| index)
+                    .collect();
+                let bitrate = |index: usize| fields[index].bitrate.unwrap_or(u64::MAX);
+                let expected = match query.prefer {
+                    None => matching.first().copied(),
+                    Some(BitratePreference::Lowest) => matching
+                        .iter()
+                        .copied()
+                        .min_by_key(|&index| bitrate(index)),
+                    Some(BitratePreference::Highest) => matching
+                        .iter()
+                        .copied()
+                        .max_by_key(|&index| bitrate(index)),
+                };
+
+                // Act
+                let selected = select_track(fields.iter().copied(), &query);
+
+                // Assert
+                prop_assert_eq!(selected, expected);
+            });
+        }
     }
 }

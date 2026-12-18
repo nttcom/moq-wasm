@@ -11,8 +11,11 @@ mod remote_broadcast;
 mod watch_broadcasts;
 
 pub use annexb_splitter::AnnexBSplitter;
-pub use broadcast::{MediaSourceError, TrackKind};
-pub use catalog::{BitratePreference, Catalog, TrackQuery};
+pub use broadcast::{
+    MediaSourceError, TrackKind,
+    selection::{BitratePreference, TrackQuery},
+};
+pub use catalog::Catalog;
 pub use event_timeline::EventTimeline;
 pub use loc_timestamp::{loc_timestamp_headers, loc_timestamp_micros};
 pub use local_broadcast::{BroadcastBuilder, LocalBroadcast, create_broadcast};
