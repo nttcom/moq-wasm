@@ -83,6 +83,15 @@ def voice_pipeline(
     return pipeline, user
 
 
+async def handle_client_disconnected(
+    listener: Listener, user_transcript: transcript.UserTranscript, participant_id: str
+) -> None:
+    was_listened = listener.current == participant_id
+    listener.left(participant_id)
+    if was_listened:
+        await user_transcript.speaker_left()
+
+
 async def talk_in_session(gemini: GeminiServices, job: BotJob, session: moq_wasm.Session) -> None:
     # The page publishes its microphone one level under the room, and the bot its voice and transcript
     # at `<room>/bots/voice-agent` (examples/browser/examples/moq-ai-voice-agent/main.ts).
@@ -116,10 +125,7 @@ async def talk_in_session(gemini: GeminiServices, job: BotJob, session: moq_wasm
 
     @transport.event_handler("on_client_disconnected")
     async def on_client_disconnected(_, participant_id: str):
-        was_listened = listener.current == participant_id
-        listener.left(participant_id)
-        if was_listened:
-            await user_transcript.speaker_left()
+        await handle_client_disconnected(listener, user_transcript, participant_id)
     # serve_bot_job owns SIGINT and SIGTERM.
     runner = WorkerRunner(handle_sigint=False)
 
