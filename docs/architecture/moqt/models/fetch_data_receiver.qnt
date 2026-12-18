@@ -13,8 +13,9 @@
 //   without `response_ended()`, without clearing `ledger`, and without
 //   advancing the remainder; the reader stays live and the next `receive`
 //   returns the next object. The malformed object itself is not returned.
-// - `unknownRange`: `Fetch::UnknownRange` changes neither the carry nor the
-//   ledger nor the request end.
+// - `unknownRange`: `Fetch::UnknownRange` (draft-18 only) advances the decoded
+//   position to the range end in a later group but changes neither the carry
+//   nor the ledger nor the request end.
 // - `endStream`: `Fetch::End` calls `response_ended()`, clears `ledger`, and
 //   returns End.
 // - `closedError(restFails, resumeHasRequestEnd)`: the reader fails with a
@@ -218,14 +219,16 @@ module fetch_data_receiver {
 
   action unknownRange(g: int, o: int): bool = all {
     phase == "reading", not(dropped),
+    hasRequestEnd,
     0 <= g and g <= MAX_GROUP, 0 <= o and o <= MAX_OBJECT,
+    inCount == 0 or g > inG,
     phase' = phase, carry' = carry, hasRequestEnd' = hasRequestEnd,
     sessionGen' = sessionGen, arrivalGen' = arrivalGen,
     ledger' = ledger, requestEnd' = requestEnd, dropped' = dropped,
     rangeG' = rangeG, rangeO' = rangeO, endG' = endG, endO' = endO,
     remG' = remG, remO' = remO,
     lastG' = lastG, lastO' = lastO, returnedCount' = returnedCount,
-    inG' = inG, inO' = inO, inCount' = inCount,
+    inG' = g, inO' = o, inCount' = inCount + 1,
     resumeLog' = resumeLog, resumableClosed' = resumableClosed,
   }
 
@@ -411,8 +414,9 @@ module fetch_data_receiver {
     .expect(phase == "reading" and ledger and requestEnd == "pending" and safety)
     .then(object(0, 0, false))
     .expect(remG == 0 and remO == 1 and returnedCount == 1 and safety)
-    .then(unknownRange(0, 1))
-    .expect(remG == 0 and remO == 1 and safety)
+    .then(unknownRange(1, 0))
+    .expect(remG == 0 and remO == 1 and returnedCount == 1 and
+            inG == 1 and inO == 0 and safety)
     .then(migrate)
     .expect(sessionGen == 1 and arrivalGen == 0 and safety)
     .then(closedError(false, true))
@@ -420,8 +424,8 @@ module fetch_data_receiver {
             requestEnd == "pending" and resumeLog.length() == 1 and
             resumeLog[0].startG == 0 and resumeLog[0].startO == 1 and
             not(resumeLog[0].failed) and safety)
-    .then(object(0, 1, false))
-    .expect(remG == 0 and remO == 2 and returnedCount == 2 and safety)
+    .then(object(1, 1, false))
+    .expect(remG == 1 and remO == 2 and returnedCount == 2 and safety)
     .then(endStream)
     .expect(phase == "ended" and not(ledger) and requestEnd == "finished" and safety)
     .then(dropReceiver)
