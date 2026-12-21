@@ -2947,6 +2947,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn namespaces_heard_on_one_subscription_each_get_their_own_request_id() {
+        // Arrange
+        let (client, server) =
+            spawn_connected_draft18_sessions("draft18-heard-namespace-request-ids", "moqt").await;
+
+        // Act
+        let heard = namespaces_heard(
+            &client,
+            &server,
+            &[
+                TrackNamespace::from(["live", "room"]),
+                TrackNamespace::from(["live", "hall"]),
+            ],
+        )
+        .await;
+
+        // Assert
+        assert_ne!(heard[0].request_id(), heard[1].request_id());
+    }
+
+    #[tokio::test]
     async fn a_held_namespace_with_an_empty_field_is_refused_and_the_others_still_arrive() {
         // Arrange: the SUBSCRIBE_NAMESPACE is unanswered, so namespaces are held
         let (client, server) =
