@@ -8,10 +8,9 @@ use std::{
 };
 
 use async_trait::async_trait;
-use bytes::BytesMut;
 use tokio::io::ReadBuf;
 
-use super::connection_wrapper::ConnectionWrapper;
+use super::connection_wrapper::{ConnectionWrapper, SendStreamWrapper};
 use super::in_memory_draft18_sessions_wrapping;
 use crate::{
     Session,
@@ -19,7 +18,7 @@ use crate::{
         read_error::ReadError,
         transport_connection::{BoxedConnection, BoxedReceiveStream, BoxedSendStream},
         transport_receive_stream::TransportReceiveStream,
-        transport_send_stream::{TransportSendError, TransportSendStream},
+        transport_send_stream::TransportSendError,
     },
 };
 
@@ -141,29 +140,13 @@ impl fmt::Debug for OpensGateOnReset {
 }
 
 #[async_trait]
-impl TransportSendStream for OpensGateOnReset {
-    async fn send(&mut self, buffer: &BytesMut) -> Result<(), TransportSendError> {
-        self.inner.send(buffer).await
-    }
-
-    fn close(&mut self) -> Result<(), TransportSendError> {
-        self.inner.close()
+impl SendStreamWrapper for OpensGateOnReset {
+    fn inner_mut(&mut self) -> &mut BoxedSendStream {
+        &mut self.inner
     }
 
     async fn reset(&mut self, error_code: u64) -> Result<(), TransportSendError> {
         self.gate.open();
         self.inner.reset(error_code).await
-    }
-
-    fn set_priority(&mut self, priority: i32) -> Result<(), TransportSendError> {
-        self.inner.set_priority(priority)
-    }
-
-    fn poll_stopped(&mut self, cx: &mut Context<'_>) -> Poll<Option<u64>> {
-        self.inner.poll_stopped(cx)
-    }
-
-    fn is_stopped(&mut self) -> bool {
-        self.inner.is_stopped()
     }
 }

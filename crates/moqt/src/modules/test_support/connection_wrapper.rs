@@ -1,4 +1,7 @@
-use std::fmt::Debug;
+use std::{
+    fmt::Debug,
+    task::{Context, Poll},
+};
 
 use async_trait::async_trait;
 use bytes::BytesMut;
@@ -10,6 +13,7 @@ use crate::modules::transport::{
         BoxedConnection, BoxedReceiveStream, BoxedSendStream, DatagramDelivery, TransportClose,
         TransportConnection,
     },
+    transport_send_stream::{TransportSendError, TransportSendStream},
     transport_stats::TransportStats,
 };
 
@@ -116,5 +120,63 @@ impl<W: ConnectionWrapper> TransportConnection for W {
 
     fn negotiated_protocol(&self) -> NegotiatedProtocol {
         ConnectionWrapper::negotiated_protocol(self)
+    }
+}
+
+/// A test send stream around `inner`: it overrides the methods it changes and
+/// passes the others through.
+#[async_trait]
+pub(crate) trait SendStreamWrapper: Send + Sync + Debug + 'static {
+    fn inner_mut(&mut self) -> &mut BoxedSendStream;
+
+    async fn send(&mut self, buffer: &BytesMut) -> Result<(), TransportSendError> {
+        self.inner_mut().send(buffer).await
+    }
+
+    fn close(&mut self) -> Result<(), TransportSendError> {
+        self.inner_mut().close()
+    }
+
+    async fn reset(&mut self, error_code: u64) -> Result<(), TransportSendError> {
+        self.inner_mut().reset(error_code).await
+    }
+
+    fn set_priority(&mut self, priority: i32) -> Result<(), TransportSendError> {
+        self.inner_mut().set_priority(priority)
+    }
+
+    fn poll_stopped<'a>(&mut self, cx: &mut Context<'a>) -> Poll<Option<u64>> {
+        self.inner_mut().poll_stopped(cx)
+    }
+
+    fn is_stopped(&mut self) -> bool {
+        self.inner_mut().is_stopped()
+    }
+}
+
+#[async_trait]
+impl<W: SendStreamWrapper> TransportSendStream for W {
+    async fn send(&mut self, buffer: &BytesMut) -> Result<(), TransportSendError> {
+        SendStreamWrapper::send(self, buffer).await
+    }
+
+    fn close(&mut self) -> Result<(), TransportSendError> {
+        SendStreamWrapper::close(self)
+    }
+
+    async fn reset(&mut self, error_code: u64) -> Result<(), TransportSendError> {
+        SendStreamWrapper::reset(self, error_code).await
+    }
+
+    fn set_priority(&mut self, priority: i32) -> Result<(), TransportSendError> {
+        SendStreamWrapper::set_priority(self, priority)
+    }
+
+    fn poll_stopped<'a>(&mut self, cx: &mut Context<'a>) -> Poll<Option<u64>> {
+        SendStreamWrapper::poll_stopped(self, cx)
+    }
+
+    fn is_stopped(&mut self) -> bool {
+        SendStreamWrapper::is_stopped(self)
     }
 }
