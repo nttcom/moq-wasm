@@ -14,7 +14,7 @@ Async Python SDK for Media over QUIC Transport (MoQT). Connect to a relay over Q
 
 - **Session (`connect`)**: Connects via `moqt://` (QUIC) or `https://` (WebTransport), follows `GOAWAY`, and auto-reconnects for up to 60 s.
 - **Namespace & track**: A `namespace` is a list of path segments (e.g. `["anon", "room-1"]`). Public demo namespaces start with `"anon"`; authenticated apps use a JWT whose `appId` is the first segment.
-- **Broadcast (MSF)**: A namespace carrying a `catalog` track plus video, audio, or event timeline tracks (`create_broadcast` / `watch_broadcasts`).
+- **Broadcast (MSF)**: A namespace carrying a `catalog` track plus video, audio, or event timeline tracks (`create_broadcast` / `watch_broadcasts`), optionally end-to-end encrypted with a `KeyRing`.
 
 ## Install
 
@@ -107,6 +107,33 @@ async def main():
 ```
 
 Token refresh runs 5 minutes before `exp` (or halfway through shorter lifetimes) and retries until expiry. `connect` reads `appId` and `exp` from the JWT without verifying the signature and rejects a refreshed token from a different `appId`.
+
+## End-to-end encryption
+
+Attach a `KeyRing` to a broadcast to encrypt every object (catalog, media, raw tracks, and event timelines) and to a `RemoteBroadcast` to decrypt one. Both require MoQT draft-18. Rotate by adding the new key on every endpoint before switching the publisher's send key:
+
+```python
+from moq_wasm.media import KeyRing, LocalBroadcast, RemoteBroadcast
+
+keys = KeyRing.with_send_key(1, b"\x01" * 16)
+keys.add_key(2, b"\x02" * 16)
+keys.set_send_key(2)
+
+def on_rotation(event):
+    print(f"rotate key {event.key_id} for {'/'.join(event.namespace)}/{event.track_name}")
+
+unsubscribe = keys.on_key_rotation_needed(on_rotation)
+
+async with LocalBroadcast(publisher, ["anon", "room"], keys=keys) as broadcast:
+    media = broadcast.add_media_source(label="camera")
+    media.configure_video("vp8")
+    await broadcast.published()
+    ...
+
+remote = RemoteBroadcast(subscriber, ["anon", "room"], keys=keys)
+```
+
+On the subscriber, `remote.catalogs()`, `remote.follow(name)`, and `remote.event_timeline(name)` decrypt in native Rust before yielding objects; `watch_broadcasts(..., keys=keys)` passes the ring to each remote broadcast. Undecryptable objects are dropped without ending the subscription, so a subscriber without the key receives nothing decodable. Decrypted LOC properties (including `VIDEO_CONFIG` and `AUDIO_LEVEL`) appear in `Object.extension_headers`, and `TrackWriter.write(..., extension_headers=...)` publishes them on raw tracks. `KeyRing.with_send_key` / `receive_only` reject keys that are not 16 bytes, `set_send_key` rejects unknown key IDs, and `remove_key` refuses the active send key (all `ValueError`).
 
 ## Build a Pipecat voice bot
 

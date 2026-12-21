@@ -34,6 +34,7 @@ flowchart LR
 
 - **Bindings**: Built with PyO3 + maturin targeting `abi3-py311`. Method names mirror JS `MoqSession`.
 - **Tokio runtime**: Async methods return asyncio awaitables via `pyo3-async-runtimes`. The module enters that Tokio runtime before creating the `quinn` endpoint so sockets bind to the right runtime.
+- **End-to-end encryption**: `_native.KeyRing` wraps `broadcast::NamespaceKeys` (key bytes stay in Rust) and exposes a rotation watch; `_native.Session` subscriptions and `fetch` take an optional `KeyRing` and call `broadcast::unprotect_received_object` before yielding `Object`, while `_native.MediaBroadcast` uses `Broadcast::with_keys` and `Broadcast::publish_track` so all broadcast tracks encrypt with the same keys.
 - **Excluded**: Server `listen`, raw request handlers, and peer-initiated `PUBLISH` (rejected as `Uninterested`). Full method list is in [sdk.md](sdk.md) ("Core: `moq_wasm`").
 
 ```python
