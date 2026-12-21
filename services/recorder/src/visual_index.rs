@@ -1,7 +1,6 @@
 use std::{collections::VecDeque, path::Path as LocalPath, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, ensure};
-use aws_lc_rs::digest::{self, SHA256};
 use broadcast::selection::{self, AudioChoice, SourceChoice, TrackChoice, VideoChoice};
 use mediapack::{
     MediaEvent, Timestamp,
@@ -12,6 +11,7 @@ use transcode::{EventSource, SampledFrame};
 
 use crate::{
     VisualIndexArgs,
+    archive_chunks::digest,
     archive_reader::{StoredRecording, StoredTrack, TrackObjects, latest_listed_track},
     composite::{Kind, MemberFiles, PlacedFiles, events, placed_files, room_origin},
     manifest::download_all_strict,
@@ -126,11 +126,7 @@ fn source_name(namespace: &str, content: Content) -> String {
 }
 
 fn short_hash(input: &str) -> String {
-    let digest = digest::digest(&SHA256, input.as_bytes());
-    digest.as_ref()[..4]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    digest(input.as_bytes())[..8].to_string()
 }
 
 fn frame_name(start_ms: u64, source: &str, identity: &str) -> String {
@@ -571,6 +567,13 @@ mod tests {
             search_embedding_url: Some(url::Url::parse(server_url).unwrap()),
             search_qdrant_api_key: Some("testkey".to_string()),
         }
+    }
+
+    #[test]
+    fn short_hash_is_the_sha256_prefix() {
+        // Act / Assert
+        assert_eq!(short_hash("hello"), "2cf24dba");
+        assert_eq!(short_hash("anon/room/alice/camera"), "f1c4df41");
     }
 
     #[test]
