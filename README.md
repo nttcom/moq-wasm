@@ -8,7 +8,7 @@ Self-hostable **Media over QUIC Transport (MoQT)** stack for low-latency video, 
 
 - **Try in browser**: [MoQT Playground](https://nttcom.github.io/moq-wasm/) — meetings, live streaming, AI voice agents, camera monitoring, and more (no install)
 - **Build**: [JavaScript SDK](sdk/js/README.md) · [Python SDK](sdk/python/README.md) · [Rust SDK](sdk/rust/README.md)
-- **Self-host**: [Local demos](#try-it-locally) · [Relay setup](services/relay/README.md) · [Kubernetes (Helm chart)](deploy/helm/moq-wasm/README.md)
+- **Self-host**: [Local demos](#try-it-locally) · [Relay setup](services/relay/README.md) · [Prebuilt images](services/relay/README.md#run-the-prebuilt-image) · [Kubernetes (Helm chart)](deploy/helm/moq-wasm/README.md)
 
 ## Highlights
 
