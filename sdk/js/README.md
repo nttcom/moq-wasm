@@ -34,6 +34,33 @@ Exclude `moq-wasm` from Vite pre-bundling in `vite.config.mjs` so Vite can load 
 export default { optimizeDeps: { exclude: ['moq-wasm'] } }
 ```
 
+### Other bundlers
+
+Webpack 5 loads the SDK's `.wasm` binary and workers with no SDK-specific configuration:
+
+```js
+// webpack.config.mjs
+export default { mode: 'production' }
+```
+
+Next.js (App Router) needs only a client component that calls `MoqSession.connect` from an effect, with no `next.config` changes:
+
+```tsx
+'use client'
+
+import { useEffect } from 'react'
+import { MoqSession } from 'moq-wasm'
+
+export default function Page() {
+  useEffect(() => {
+    MoqSession.connect('https://relay-1.moqt.research.skyway.io:443').then((session) => {
+      // use session
+    })
+  }, [])
+  return null
+}
+```
+
 ## Quickstart: Publish your camera
 
 Create `index.html`:
