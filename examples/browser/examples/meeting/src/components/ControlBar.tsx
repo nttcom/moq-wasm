@@ -46,6 +46,7 @@ interface ControlBarProps {
   onLeave: () => void
   recording: RoomRecordingControls | null
   captions: CaptionsControls | null
+  e2ee: boolean
 }
 
 export function ControlBar(props: ControlBarProps) {
@@ -122,7 +123,7 @@ export function ControlBar(props: ControlBarProps) {
       </div>
       <div className="flex items-center gap-2">
         {(props.recording || props.captions) && (
-          <ActivitiesButton recording={props.recording} captions={props.captions} />
+          <ActivitiesButton recording={props.recording} captions={props.captions} e2ee={props.e2ee} />
         )}
         <BarButton
           label={props.view === 'gallery' ? t('スピーカー表示', 'Speaker view') : t('ギャラリー表示', 'Gallery view')}
@@ -218,10 +219,12 @@ function DeviceToggle({
 
 function ActivitiesButton({
   recording,
-  captions
+  captions,
+  e2ee
 }: {
   recording: RoomRecordingControls | null
   captions: CaptionsControls | null
+  e2ee: boolean
 }) {
   const menu = useMenu()
   const recordingLive = recording?.active !== undefined
@@ -243,12 +246,19 @@ function ActivitiesButton({
           {recording && (
             <>
               <ReplaySection recording={recording} onChoose={menu.close} />
-              {recording.canRecord && (
+              {e2ee ? (
+                <>
+                  <MenuDivider />
+                  <MenuNote testId="record-e2ee-unavailable">
+                    {t('E2EE ルームでは録画は利用できません', 'Recording is not available in E2EE rooms')}
+                  </MenuNote>
+                </>
+              ) : recording.canRecord ? (
                 <>
                   <MenuDivider />
                   <RecordSection recording={recording} onChoose={menu.close} />
                 </>
-              )}
+              ) : null}
             </>
           )}
           {recording && captions && <MenuDivider />}

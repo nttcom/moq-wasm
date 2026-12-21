@@ -2,7 +2,14 @@ import { Circle, CircleStop, ExternalLink } from 'lucide-react'
 import { RECORDING_CHOICES, type RoomRecordingControls, pendingRecordingLabel } from '../hooks/useRoomRecording'
 import { t } from '../../../../utils/i18n'
 
-export function RecordPanel({ recording }: { recording: RoomRecordingControls | null }) {
+export function RecordPanel({ recording, e2ee }: { recording: RoomRecordingControls | null; e2ee: boolean }) {
+  if (e2ee) {
+    return (
+      <p data-testid="record-e2ee-unavailable" className="mt-4 text-sm text-muted">
+        {t('E2EE ルームでは録画は利用できません', 'Recording is not available in E2EE rooms')}
+      </p>
+    )
+  }
   if (!recording) {
     return <p className="mt-4 text-sm text-muted">{t('録画は利用できません', 'Recording is not available')}</p>
   }

@@ -69,6 +69,7 @@ interface MemberGridProps {
   unreadChatMessageCount: number
   recording: RoomRecordingControls | null
   captions: CaptionsControls | null
+  e2ee: boolean
   onToggleChat: () => void
   onLeave: () => void
 }
@@ -114,6 +115,7 @@ export function MemberGrid({
   unreadChatMessageCount,
   recording,
   captions,
+  e2ee,
   onToggleChat,
   onLeave
 }: MemberGridProps) {
@@ -247,6 +249,7 @@ export function MemberGrid({
         onLeave={onLeave}
         recording={recording}
         captions={captions}
+        e2ee={e2ee}
       />
       {isDeviceModalOpen && (
         <DeviceModal title={t('デバイス設定', 'Device settings')} onClose={() => setIsDeviceModalOpen(false)}>

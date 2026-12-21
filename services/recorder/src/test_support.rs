@@ -18,7 +18,7 @@ use mediapack::{
 };
 use moqt::{
     Endpoint, NATIVE, RequestErrorCode, SessionEvent, TrackName, TrackObject,
-    publish::{OriginalPublisher, OutgoingObject, Retention},
+    publish::{GroupBoundary, OriginalPublisher, OutgoingObject, Retention},
     server::{CertificateFiles, ServerConfig, write_self_signed_cert},
 };
 use serde_json::{Value, json};
@@ -287,6 +287,64 @@ pub(crate) fn stored_object(
         payload: payload.into(),
         ends_group: false,
     }
+}
+
+pub(crate) fn protected_catalog_object(namespace: &str) -> moqt::object::Object {
+    use secure_objects::{
+        CipherSuite, DerivedTrackKey, FullTrackName, KeyId, KeyUsage, ObjectMetadata, PlainObject,
+        TrackBaseKey,
+    };
+
+    let track = FullTrackName::new(
+        parse_namespace_path(namespace),
+        TrackName::from(msf::CATALOG_TRACK_NAME),
+    )
+    .unwrap();
+    let key = TrackBaseKey::from_bytes(CipherSuite::Aes128GcmSha256_128, &[7; 16]).unwrap();
+    let derived = DerivedTrackKey::new(&track, KeyId::new(1), &key, Arc::new(KeyUsage::new()));
+    let catalog = serde_json::to_vec(&msf::Catalog::new(Vec::new(), 0)).unwrap();
+    let protected = derived
+        .protect(
+            ObjectMetadata {
+                location: moqt::object::Location {
+                    group_id: 1,
+                    object_id: 0,
+                },
+                publisher_priority: 0,
+            },
+            &PlainObject::plain(catalog.into()),
+        )
+        .unwrap()
+        .object;
+    let mut object = stored_object(1, 0, protected.payload);
+    object.extension_headers = protected.extension_headers;
+    object
+}
+
+pub(crate) async fn encrypted_catalog_publisher(namespace: &str) -> FakePublisher {
+    let publisher = FakePublisher::spawn();
+    let catalog = protected_catalog_object(namespace);
+    let namespace = parse_namespace_path(namespace);
+    let name = TrackName::from(msf::CATALOG_TRACK_NAME);
+    publisher
+        .origin
+        .ensure_track(&namespace, &name, 0, Retention::NewestOnly)
+        .await
+        .unwrap();
+    publisher
+        .origin
+        .write(
+            &namespace,
+            &name,
+            OutgoingObject {
+                group: GroupBoundary::Next,
+                extension_headers: catalog.extension_headers,
+                payload: catalog.payload,
+            },
+        )
+        .await
+        .unwrap();
+    publisher
 }
 
 pub(crate) fn recorded_object(group_id: u64, timestamp_us: u64) -> moqt::object::Object {

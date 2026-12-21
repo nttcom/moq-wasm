@@ -126,13 +126,13 @@ enum PartEnd {
 
 async fn record_part(
     source: &ArchiveSource<'_>,
-    path: Option<PathBuf>,
+    mut path: Option<PathBuf>,
     options: &BroadcastOptions,
-    chunks: Option<ChunkWriter>,
+    mut chunks: Option<ChunkWriter>,
     clock: Option<RecordingClock>,
     mut stop: impl Future<Output = ()> + Unpin,
 ) -> Result<(Option<object_store::path::Path>, PartEnd)> {
-    let mut archive = Archive::create(path, source.namespace, chunks).await?;
+    let mut archive: Option<Archive> = None;
     let mut catalog = source.catalog.reader()?;
     let (mut video, mut audio): (Option<ArchiveTrack>, Option<ArchiveTrack>) = (None, None);
     let mut selected = Selection::default();
@@ -157,6 +157,12 @@ async fn record_part(
                         end = PartEnd::Replaced;
                         break;
                     }
+                    let archive = match &mut archive {
+                        Some(archive) => archive,
+                        None => archive.insert(
+                            Archive::create(path.take(), source.namespace, chunks.take()).await?,
+                        ),
+                    };
                     archive.write_event("catalog", event).await?;
                     let (Some(document), Some(selection)) = (document, selection) else { continue };
                     if options.content == Content::Camera {
@@ -192,7 +198,7 @@ async fn record_part(
                     if matches!(event, Event::Object(_)) && recorded.video.is_none() {
                         recorded.video = selected.video.clone();
                     }
-                    archive.write_event(&track.name, event).await?;
+                    open_archive(&mut archive)?.write_event(&track.name, event).await?;
                 },
                 None => video = None,
             },
@@ -201,12 +207,12 @@ async fn record_part(
                     if matches!(event, Event::Object(_)) && recorded.audio.is_none() {
                         recorded.audio = selected.audio.clone();
                     }
-                    archive.write_event(&track.name, event).await?;
+                    open_archive(&mut archive)?.write_event(&track.name, event).await?;
                 },
                 None => audio = None,
             },
             (index, item) = next_of(&mut event_timelines) => match item? {
-                Some(event) => archive.write_event(&event_timelines[index].name, event_timeline_on_clock(clock, event)).await?,
+                Some(event) => open_archive(&mut archive)?.write_event(&event_timelines[index].name, event_timeline_on_clock(clock, event)).await?,
                 None => event_timelines.remove(index).close().await,
             },
         }
@@ -218,7 +224,17 @@ async fn record_part(
         track.close().await;
     }
     drop(catalog);
+    let archive = match archive {
+        Some(archive) => archive,
+        None => Archive::create(path, source.namespace, chunks).await?,
+    };
     Ok((archive.finish().await?, end))
+}
+
+fn open_archive(archive: &mut Option<Archive>) -> Result<&mut Archive> {
+    archive
+        .as_mut()
+        .context("media arrived before the archive's catalog")
 }
 
 struct MediaOnClock {
@@ -526,6 +542,61 @@ mod tests {
         assert!(draft_02.unwrap().is_some());
         assert!(draft_03.unwrap().is_none());
         assert!(malformed.is_err());
+    }
+
+    #[tokio::test]
+    async fn an_encrypted_catalog_fails_the_archive_before_creating_a_file() {
+        // Arrange
+        let dir = scratch_dir();
+        let path = dir.join("archive.jsonl");
+        let namespace = "anon/test";
+        let publisher = crate::test_support::encrypted_catalog_publisher(namespace).await;
+        let connection = crate::relay::RelayConnection::connect(&publisher.url, false, None)
+            .await
+            .unwrap();
+        let feed = CatalogFeed::subscribe(&connection.session, namespace, CurrentGroup::Required)
+            .await
+            .unwrap();
+        let source = ArchiveSource {
+            session: &connection.session,
+            namespace,
+            catalog: &feed,
+        };
+        let options = BroadcastOptions {
+            content: Content::Camera,
+            video_track: None,
+            max_video_height: 720,
+            audio_track: None,
+            layout: crate::recording::Layout::Combined,
+            from_cache: false,
+            segment_length: None,
+            upload: None,
+        };
+
+        // Act
+        let error = tokio::time::timeout(
+            Duration::from_secs(5),
+            record_broadcast(
+                &source,
+                Some(path.clone()),
+                &options,
+                None,
+                None,
+                std::future::pending(),
+            ),
+        )
+        .await
+        .expect("the encrypted catalog did not fail the archive")
+        .unwrap_err();
+
+        // Assert
+        assert_eq!(
+            format!("{error:#}"),
+            crate::archive_receiver::E2EE_RECORDING_UNSUPPORTED
+        );
+        assert!(!path.exists());
+        connection.close().await;
+        tokio::fs::remove_dir_all(dir).await.unwrap();
     }
 
     #[tokio::test]

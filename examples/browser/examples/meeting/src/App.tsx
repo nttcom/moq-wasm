@@ -13,10 +13,11 @@ function App() {
     roomName: string,
     userName: string,
     relayUrl: string,
-    audioDelivery: SourceInput['audioDelivery']
+    audioDelivery: SourceInput['audioDelivery'],
+    passphrase: string
   ) => {
     try {
-      await connect({ roomName, userName, relayUrl, audioDelivery })
+      await connect({ roomName, userName, relayUrl, audioDelivery, passphrase })
       setJoinError(null)
     } catch (error) {
       console.error('Failed to join room:', error)

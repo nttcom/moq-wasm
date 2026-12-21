@@ -1,5 +1,6 @@
 import { MoqSession, type MoqSubscription, type ReceivedObject } from 'moq-wasm'
 import {
+  KeyRing,
   type BroadcastWatch,
   type RemoteBroadcast,
   type SourceInput,
@@ -16,6 +17,7 @@ import { RemotePlayers } from '../media/remotePlayers'
 import { type LiveCaption, parseLiveCaption, parseTranscriberStatus, type TranscriberStatus } from '../media/transcript'
 import { connectOptions } from '../../../../utils/access'
 import { warnUnlessSessionClosed } from '../../../../utils/sessionClosed'
+import { ROOM_KEY_ID, deriveRoomKey } from './roomKey'
 import {
   type ParsedTrackNamespace,
   TRANSCRIBER_BOT_TYPE,
@@ -30,6 +32,7 @@ export interface LocalSessionOptions {
   userName: string
   relayUrl: string
   audioDelivery: SourceInput['audioDelivery']
+  passphrase?: string
 }
 
 const CHAT_TRACK_NAME = 'chat'
@@ -56,6 +59,8 @@ export class LocalSession {
   readonly localMember: LocalMember
   readonly publisher: MediaPublisher
   readonly players = new RemotePlayers()
+  private readonly passphrase: string | undefined
+  private keys: KeyRing | null = null
   /// Publishes the member's media and chat and subscribes to the others' chat;
   /// `players` play the others' media on it.
   private session: MoqSession | null = null
@@ -67,11 +72,12 @@ export class LocalSession {
   private readonly subscriptions = new Map<bigint, MoqSubscription | TranscriptSubscription>()
   private nextSubscriptionId = 0n
 
-  constructor({ roomName, userName, relayUrl, audioDelivery }: LocalSessionOptions) {
+  constructor({ roomName, userName, relayUrl, audioDelivery, passphrase }: LocalSessionOptions) {
     this.roomName = roomName
     this.relayUrl = relayUrl
     this.localMember = { id: userName, name: userName }
     this.publisher = new MediaPublisher(this.trackNamespace, audioDelivery)
+    this.passphrase = passphrase?.trim() ? passphrase : undefined
   }
 
   get status(): LocalSessionState {
@@ -84,6 +90,10 @@ export class LocalSession {
 
   get trackNamespacePrefix(): string[] {
     return buildNamespacePrefix(this.roomName)
+  }
+
+  get e2ee(): boolean {
+    return this.passphrase !== undefined
   }
 
   setRoomWatchHandlers(handlers: RoomWatchHandlers | null): void {
@@ -103,13 +113,14 @@ export class LocalSession {
     try {
       const session = await MoqSession.connect(this.relayUrl, connectOptions())
       this.session = session
+      this.keys = this.passphrase ? KeyRing.withSendKey(ROOM_KEY_ID, await deriveRoomKey(this.passphrase)) : null
       void session.closed.then((close) => {
         if (this.session === session) {
           console.info('[meeting][moqt] connection closed', close)
           this.state = LocalSessionState.Disconnected
         }
       })
-      await this.publisher.start(session)
+      await this.publisher.start(session, this.keys ?? undefined)
       this.state = LocalSessionState.Ready
     } catch (error) {
       this.session?.close()
@@ -161,6 +172,7 @@ export class LocalSession {
       return
     }
     const watching = watchBroadcasts(this.connected('watch room'), this.trackNamespacePrefix, {
+      ...(this.keys ? { keys: this.keys } : {}),
       filter: (namespace) => this.state === LocalSessionState.Ready && this.roomMember(namespace) !== null,
       onBotChange: (botType, present) => {
         if (botType === TRANSCRIBER_BOT_TYPE) {
@@ -217,7 +229,10 @@ export class LocalSession {
   async subscribeChat(trackNamespace: string[], onEnded: (subscribeId: bigint) => void): Promise<bigint> {
     const session = this.connected('subscribe chat')
     const sender = parseTrackNamespace(trackNamespace)?.userName ?? CHAT_TRACK_NAME
-    const handle = await session.subscribe(trackNamespace, CHAT_TRACK_NAME, { filter: 'largestObject' })
+    const handle = await session.subscribe(trackNamespace, CHAT_TRACK_NAME, {
+      filter: 'largestObject',
+      ...(this.keys ? { keys: this.keys } : {})
+    })
     const id = this.track(handle, () => onEnded(id))
     this.read(id, handle, (object) => this.receiveChat(id, sender, trackNamespace, object))
     return id

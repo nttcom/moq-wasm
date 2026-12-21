@@ -19,6 +19,7 @@ interface ChatSidebarProps {
   transcribing: boolean
   /// `null` while the recorder has not answered.
   recording: RoomRecordingControls | null
+  e2ee: boolean
 }
 
 export function ChatSidebar({
@@ -29,7 +30,8 @@ export function ChatSidebar({
   onToggle,
   captions,
   transcribing,
-  recording
+  recording,
+  e2ee
 }: ChatSidebarProps) {
   const [tab, setTab] = useState<'chat' | 'transcription' | 'record'>('chat')
   return (
@@ -63,7 +65,7 @@ export function ChatSidebar({
       </div>
       <div className="flex min-h-0 flex-1 flex-col px-4 pb-4">
         {tab === 'record' ? (
-          <RecordPanel recording={recording} />
+          <RecordPanel recording={recording} e2ee={e2ee} />
         ) : tab === 'transcription' ? (
           transcribing && captions ? (
             <TranscriptPanel records={captions.records} />

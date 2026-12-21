@@ -22,6 +22,7 @@ Open `http://localhost:5173/moq-wasm/examples/meeting/` in two tabs, select the 
 - **Stats**: Per-participant modal charting bitrate, buffer, capture-to-display delay, and A/V offset.
 - **Recording & captions**: In temporary-app rooms, **Activities** starts the [recorder](../../../../services/recorder/README.md) (MoQ archive with chat and transcript, composite MP4, or one file per participant or per track; `make recorder-serve` lists recordings and finished MoQ archives open in [Recording Player](../recording-player/)) or [transcriber](../../../python/moq-meeting-transcriber/README.md) via `temporary-apps` → [`bot-dispatcher`](../../../../services/bot-dispatcher/README.md). Override URLs with `?temporaryAppsUrl=` and `?recorderUrl=`.
 - **Chat**: Sidebar text chat.
+- **E2EE**: The join form accepts an optional room passphrase. The example derives a 16-byte key locally with SHA-256 (example-only key distribution) and passes a `KeyRing` to the broadcast, players, catalog, and chat; the header shows an `E2EE` badge. Server-side recording is unavailable in E2EE rooms, matching the recorder's fail-fast on encrypted broadcasts.
 
 Note: Recording start requires a temporary app (registered apps start bots from their own server); listing recordings requires a token (temporary app or `?jwt=`) whose `subscribe` claim covers the room; the transcriber can join public and temporary-app rooms (not `?jwt=`), though only a temporary-app page starts it.
 
