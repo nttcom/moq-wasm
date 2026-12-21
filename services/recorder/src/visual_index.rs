@@ -889,7 +889,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_embedding_failure_keeps_the_earlier_points_and_sends_no_delete() {
+    async fn an_embedding_failure_keeps_earlier_points_leaves_failing_frames_and_sends_no_delete() {
         // Arrange: two sources; the first embeds and upserts, the second fails
         let dir = scratch_dir();
         let store_dir = dir.join("store");
@@ -942,7 +942,8 @@ mod tests {
         // Act
         let error = run(args).await.unwrap_err();
 
-        // Assert: the first source was upserted, the second failed, and no delete ran
+        // Assert: the first source was upserted, the second failed, its frame stays in the
+        // store as an orphan, and no delete ran
         let requests = server.requests.lock().unwrap().clone();
         assert!(error.to_string().contains("500"), "{error:#}");
         assert!(
@@ -958,6 +959,9 @@ mod tests {
         let points = upserts[0].body["points"].as_array().unwrap();
         assert_eq!(points.len(), 1);
         assert_eq!(points[0]["payload"]["source"], "anon/room/a/camera");
+        let start_ms = points[0]["payload"]["start_ms"].as_u64().unwrap();
+        let orphan = frame_name(start_ms, "anon/room/b/camera", "anon/room/b/camera");
+        assert!(store.read_frame(&key, &orphan).await.unwrap().is_some());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -628,7 +628,8 @@ impl SearchIndex {
     /// Upserts the embedded visual points under deterministic point IDs
     /// (`wait=true`) and returns those IDs. The caller deletes stale points
     /// after every source has been upserted, so a failed run keeps the points
-    /// already written.
+    /// already upserted, deletes nothing, and leaves the failing source's
+    /// already-written frames in the store (a rerun overwrites them).
     pub(crate) async fn upsert_visual(
         &self,
         key: &RecordingKey,
