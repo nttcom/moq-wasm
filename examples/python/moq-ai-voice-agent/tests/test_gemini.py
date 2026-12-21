@@ -1,10 +1,10 @@
 from pipecat.transcriptions.language import Language
 
-from moq_ai_voice_agent.gemini import GeminiServices, VertexProject
+from moq_ai_voice_agent.gemini import VERTEX_LOCATION, GeminiServices, VertexProject
 
 
 class OfflineVertexProject(VertexProject):
-    def client(self, location: str = "global"):
+    def client(self, location: str = VERTEX_LOCATION):
         return location
 
 
