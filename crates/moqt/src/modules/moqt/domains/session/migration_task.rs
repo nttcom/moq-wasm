@@ -2805,7 +2805,7 @@ mod tests {
         let steps = &client.context().namespace_withdraw_steps;
         let withdrawing = within(async {
             loop {
-                if let Some((task, _)) = steps.held().first() {
+                if let Some((Some(task), _)) = steps.held().first() {
                     break *task;
                 }
                 tokio::task::yield_now().await;

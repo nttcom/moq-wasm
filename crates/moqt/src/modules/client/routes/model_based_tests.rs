@@ -272,7 +272,7 @@ impl Driver {
     fn route_held(&self) -> Option<RouteStep> {
         self.routes
             .route_steps
-            .held()
+            .held_live()
             .into_iter()
             .next()
             .map(|(_, step)| step)
@@ -423,7 +423,7 @@ impl Driver {
         self.inject(&event).await;
         self.routes
             .route_steps
-            .release_where(|step| *step == RouteStep::Waiting);
+            .release_live_step(RouteStep::Waiting);
         for _ in 0..100_000 {
             tokio::task::yield_now().await;
             if let Some(step) = self.route_held()
@@ -476,7 +476,7 @@ impl Driver {
         if let Some(RouteStep::Snapshot { first, second }) = self.route_held() {
             self.routes
                 .route_steps
-                .release_where(|step| *step == RouteStep::Snapshot { first, second });
+                .release_live_step(RouteStep::Snapshot { first, second });
             for _ in 0..100_000 {
                 tokio::task::yield_now().await;
                 if matches!(self.route_held(), Some(RouteStep::Handler { .. })) {
@@ -501,7 +501,7 @@ impl Driver {
         }
         self.routes
             .route_steps
-            .release_where(|step| *step == RouteStep::Handler { id });
+            .release_live_step(RouteStep::Handler { id });
         if consume {
             self.wait_route(|step| step == RouteStep::Waiting).await;
             self.finish(Outcome::ConsumedBy(name));
@@ -521,7 +521,7 @@ impl Driver {
     async fn origin_step(&mut self) {
         self.routes
             .route_steps
-            .release_where(|step| *step == RouteStep::BeforeOrigin);
+            .release_live_step(RouteStep::BeforeOrigin);
         for _ in 0..100_000 {
             tokio::task::yield_now().await;
             if let Some(step) = self.route_held()
@@ -543,7 +543,7 @@ impl Driver {
     async fn watchers_step(&mut self) {
         self.routes
             .route_steps
-            .release_where(|step| *step == RouteStep::BeforeWatchers);
+            .release_live_step(RouteStep::BeforeWatchers);
         for _ in 0..100_000 {
             tokio::task::yield_now().await;
             if let Some(step) = self.route_held()
@@ -590,7 +590,7 @@ impl Driver {
             .clone();
         self.routes
             .route_steps
-            .release_where(|step| *step == RouteStep::BeforeAnswer);
+            .release_live_step(RouteStep::BeforeAnswer);
         if event == Event::Disconnected {
             for _ in 0..100_000 {
                 tokio::task::yield_now().await;

@@ -285,7 +285,7 @@ impl Driver {
             "appOkAdvance" => {
                 self.channel()
                     .fetch_steps
-                    .release_where(|step| *step == FetchStep::OkAdvance);
+                    .release_step(FetchStep::OkAdvance);
             }
             "appError" => {
                 let answered = within(
@@ -332,7 +332,7 @@ impl Driver {
             "reportEnded" => {
                 self.channel()
                     .fetch_steps
-                    .release_where(|step| *step == FetchStep::ReportEnded);
+                    .release_step(FetchStep::ReportEnded);
                 self.reported = true;
             }
             "peerStop" => {
@@ -347,7 +347,7 @@ impl Driver {
             "noticeStop" => {
                 self.channel()
                     .fetch_steps
-                    .release_where(|step| *step == FetchStep::NoticeStop);
+                    .release_step(FetchStep::NoticeStop);
             }
             other => panic!("unknown action {other}"),
         }

@@ -250,7 +250,7 @@ impl Driver {
             .pending_fetch_steps
             .held()
             .into_iter()
-            .find(|(held, _)| *held == task)
+            .find(|(held, _)| *held == Some(task))
             .map(|(_, step)| step)
     }
 
@@ -335,7 +335,7 @@ impl Driver {
             }
             "notify" => {
                 let steps = &self.slots[c].connection.pending_fetch_steps;
-                let [(task, PendingFetchStep::Notify)] = steps.held()[..] else {
+                let [(Some(task), PendingFetchStep::Notify)] = steps.held()[..] else {
                     panic!("no notifier of slot {c} holds a sender");
                 };
                 steps.release(task);

@@ -50,11 +50,11 @@ impl UnacknowledgedSteps {
 
     /// Whether a task waits after `wait_stopped` for the test to release it.
     pub(crate) fn held_at_wait(&self) -> bool {
-        !self.inner.steps.held().is_empty()
+        !self.inner.steps.held_live().is_empty()
     }
 
     pub(crate) fn release(&self) {
-        self.inner.steps.release_where(|_| true);
+        self.inner.steps.release_oldest();
     }
 
     pub(crate) fn track_awaiting(&self) -> AwaitingGuard {

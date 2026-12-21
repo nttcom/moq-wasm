@@ -57,7 +57,7 @@ impl FollowSteps {
     /// not one.
     pub(crate) fn held(&self) -> Vec<FollowStep> {
         self.steps
-            .held()
+            .held_live()
             .into_iter()
             .map(|(_, step)| step)
             .collect()
@@ -69,6 +69,6 @@ impl FollowSteps {
 
     /// Releases every task waiting at `step`.
     pub(crate) fn release(&self, step: FollowStep) {
-        self.steps.release_all_where(|held| *held == step);
+        self.steps.release_all_live_steps(step);
     }
 }

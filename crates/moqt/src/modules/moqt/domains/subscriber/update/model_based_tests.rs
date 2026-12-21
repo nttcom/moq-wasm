@@ -418,10 +418,10 @@ impl Driver {
             .update_steps
             .held()
             .into_iter()
-            .find_map(|(task, step)| (task == id).then_some(step))
+            .find_map(|(task, step)| (task == Some(id)).then_some(step))
     }
 
-    fn migration_held(&self) -> Option<(task::Id, UpdateStep)> {
+    fn migration_held(&self) -> Option<(Option<task::Id>, UpdateStep)> {
         self.session
             .context()
             .update_steps
@@ -443,7 +443,7 @@ impl Driver {
             panic!("no migration task is held");
         };
         assert!(matches(step), "the migration is held at {step:?}");
-        task
+        task.expect("the migration task runs in a spawned task")
     }
 
     async fn wait_held(
