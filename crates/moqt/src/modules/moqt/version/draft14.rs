@@ -984,7 +984,7 @@ mod tests {
                 DISCONNECT_TIMEOUT, HANDSHAKE_TIMEOUT, StallingSendStream, accept_publish,
                 connected_sessions, next_event, notify_datagram, register_and_take_data_receiver,
                 spawn_connected_native_sessions, spawn_connected_native_sessions_following_go_away,
-                unread_events_at_the_limit, use_up_bidi_streams, within,
+                unread_events_at_the_limit, use_up_bidi_streams, wait_for_control_delivery, within,
             },
         },
         namespace::NamespaceInterest,
@@ -1844,6 +1844,23 @@ mod tests {
             receive_track_status(&server).await.request_id(),
             REQUEST_ID_WINDOW
         );
+    }
+
+    #[tokio::test]
+    async fn peer_within_half_the_window_gets_no_raised_maximum_request_id() {
+        // Arrange
+        let (client, server) = spawn_connected_native_sessions("request-id-not-raised").await;
+        let client_limit = ControlChannel::of(&connection_of(&client))
+            .peer_request_id_limit
+            .subscribe();
+
+        // Act: a control message the server sends after it accepted the client's first request
+        send_track_status(&client, 0).await;
+        let _first = receive_track_status(&server).await;
+        wait_for_control_delivery(&server, &client).await;
+
+        // Assert
+        assert_eq!(*client_limit.borrow(), REQUEST_ID_WINDOW);
     }
 
     #[tokio::test]
