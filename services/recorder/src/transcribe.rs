@@ -106,10 +106,14 @@ pub(crate) async fn transcribe_member(
     let Some(audio) = events(audio, Kind::Audio) else {
         return Ok(Vec::new());
     };
-    let pcm =
-        tokio::task::spawn_blocking(move || transcode::decode_pcm(audio, SAMPLE_RATE)).await??;
+    let (pcm, ranges) = tokio::task::spawn_blocking(move || {
+        let pcm = transcode::decode_pcm(audio, SAMPLE_RATE)?;
+        let ranges = pieces(&pcm, SAMPLE_RATE);
+        Ok::<_, anyhow::Error>((pcm, ranges))
+    })
+    .await??;
     let speaker = member.namespace.clone();
-    let transcriptions = pieces(&pcm, SAMPLE_RATE).into_iter().map(|range| {
+    let transcriptions = ranges.into_iter().map(|range| {
         let pcm = &pcm[range.clone()];
         let offset_ms = samples_to_ms(range.start, SAMPLE_RATE);
         let speaker = speaker.clone();
@@ -156,8 +160,12 @@ pub(crate) fn pieces(pcm: &[i16], rate: u32) -> Vec<Range<usize>> {
             let last_window = limit - window;
             let mut best_start = low;
             let mut best_energy = window_energy(pcm, low, window);
+            let mut energy = best_energy;
             for candidate in low + 1..=last_window {
-                let energy = window_energy(pcm, candidate, window);
+                let leaving = i128::from(pcm[candidate - 1]);
+                let entering = i128::from(pcm[candidate + window - 1]);
+                energy -= (leaving * leaving) as u128;
+                energy += (entering * entering) as u128;
                 if energy < best_energy {
                     best_energy = energy;
                     best_start = candidate;
@@ -362,6 +370,25 @@ mod tests {
         // Assert
         assert_eq!(ranges.len(), 1);
         assert_eq!(ranges[0], 0..16_000);
+    }
+
+    #[test]
+    fn splits_three_nine_minute_pieces_at_16_khz() {
+        // Arrange
+        let pcm = vec![1i16; 3 * PIECE_SECONDS * SAMPLE_RATE as usize];
+
+        // Act
+        let ranges = pieces(&pcm, SAMPLE_RATE);
+
+        // Assert
+        assert_eq!(ranges.first().map(|range| range.start), Some(0));
+        assert_eq!(ranges.last().map(|range| range.end), Some(pcm.len()));
+        assert!(ranges.windows(2).all(|pair| pair[0].end == pair[1].start));
+        assert!(
+            ranges
+                .iter()
+                .all(|range| range.end - range.start <= PIECE_SECONDS * SAMPLE_RATE as usize)
+        );
     }
 
     fn pcm_case() -> impl Strategy<Value = (u32, Vec<i16>)> {
