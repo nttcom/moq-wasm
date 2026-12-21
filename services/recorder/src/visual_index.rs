@@ -7,12 +7,12 @@ use mediapack::{
     MediaEvent, Timestamp,
     loc::{self, LocObject},
 };
-use msf::{CATALOG_TRACK_NAME, Catalog, KnownTrackRole};
+use msf::KnownTrackRole;
 use transcode::{EventSource, SampledFrame};
 
 use crate::{
     VisualIndexArgs,
-    archive_reader::{StoredRecording, StoredTrack, TrackObjects},
+    archive_reader::{StoredRecording, StoredTrack, TrackObjects, latest_listed_track},
     composite::{Kind, MemberFiles, PlacedFiles, events, placed_files, room_origin},
     manifest::download_all_strict,
     recorder::Content,
@@ -304,12 +304,7 @@ async fn mp4_sources(
 async fn moq_video_sources(recording: Arc<StoredRecording>) -> Result<Vec<VideoSource>> {
     let mut sources = Vec::new();
     for namespace in recording.namespaces() {
-        let tracks: Vec<Arc<StoredTrack>> = recording
-            .tracks
-            .iter()
-            .filter(|track| track.namespace == namespace)
-            .cloned()
-            .collect();
+        let tracks = recording.namespace_tracks(namespace);
         let Some(first) = tracks.first() else {
             continue;
         };
@@ -338,43 +333,18 @@ async fn video_track(
     recording: &StoredRecording,
     tracks: &[Arc<StoredTrack>],
 ) -> Result<Option<(Arc<StoredTrack>, loc::VideoCodec)>> {
-    let Some(catalog_track) = tracks.iter().find(|track| track.name == CATALOG_TRACK_NAME) else {
-        return Ok(None);
-    };
-    let catalogs: Vec<Catalog> = recording
-        .documents(catalog_track, |payload| serde_json::from_slice(payload))
-        .await?;
-    let mut selected = None;
-    for catalog in catalogs.iter().rev() {
-        for listed in catalog.loc_tracks() {
-            if !listed.has_role(KnownTrackRole::Video) {
-                continue;
-            }
-            let Some(track) = tracks.iter().find(|track| track.name == listed.name) else {
-                continue;
-            };
-            let Some(video) = selection::select_video(
-                catalog,
-                TrackChoice {
-                    source: SourceChoice::Main,
-                    video: VideoChoice::Named(&listed.name),
-                    audio: AudioChoice::Off,
-                },
-            )?
-            else {
-                continue;
-            };
-            selected = Some((Arc::clone(track), video.codec));
-            break;
-        }
-        if selected.is_some() {
-            break;
-        }
-    }
-    let Some((track, codec)) = selected else {
-        return Ok(None);
-    };
-    Ok(Some((track, codec)))
+    let catalogs = recording.catalogs(tracks).await?;
+    latest_listed_track(&catalogs, tracks, KnownTrackRole::Video, |catalog, name| {
+        selection::select_video(
+            catalog,
+            TrackChoice {
+                source: SourceChoice::Main,
+                video: VideoChoice::Named(name),
+                audio: AudioChoice::Off,
+            },
+        )
+        .map(|video| video.map(|video| video.codec))
+    })
 }
 
 async fn video_events(

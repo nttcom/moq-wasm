@@ -8,6 +8,7 @@ use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use bytes::Bytes;
 use moqt::object::{ExtensionHeaders, ForwardingPreference, Location, Object, ObjectStatus};
+use msf::{CATALOG_TRACK_NAME, Catalog, KnownTrackRole};
 use object_store::{ObjectStore, ObjectStoreExt, path::Path};
 use serde_json::Value;
 
@@ -376,6 +377,23 @@ impl StoredRecording {
         namespaces
     }
 
+    pub(crate) fn namespace_tracks(&self, namespace: &str) -> Vec<Arc<StoredTrack>> {
+        self.tracks
+            .iter()
+            .filter(|track| track.namespace == namespace)
+            .cloned()
+            .collect()
+    }
+
+    pub(crate) async fn catalogs(&self, tracks: &[Arc<StoredTrack>]) -> Result<Vec<Catalog>> {
+        let Some(catalog_track) = tracks.iter().find(|track| track.name == CATALOG_TRACK_NAME)
+        else {
+            return Ok(Vec::new());
+        };
+        self.documents(catalog_track, |payload| serde_json::from_slice(payload))
+            .await
+    }
+
     #[cfg(test)]
     pub(crate) async fn objects(&self, chunk: &Value) -> Result<Vec<Object>> {
         let data = self.checked_bytes(chunk, "data").await?;
@@ -579,6 +597,31 @@ impl StoredRecording {
         ensure!(bytes.len() <= limit, "archive object is too large");
         Ok(bytes)
     }
+}
+
+/// The newest catalog that lists a recorded track with `role` and selects it
+/// through `select`, with the stored track.
+pub(crate) fn latest_listed_track<T>(
+    catalogs: &[Catalog],
+    tracks: &[Arc<StoredTrack>],
+    role: KnownTrackRole,
+    select: impl Fn(&Catalog, &str) -> Result<Option<T>>,
+) -> Result<Option<(Arc<StoredTrack>, T)>> {
+    for catalog in catalogs.iter().rev() {
+        for listed in catalog.loc_tracks() {
+            if !listed.has_role(role.clone()) {
+                continue;
+            }
+            let Some(track) = tracks.iter().find(|track| track.name == listed.name) else {
+                continue;
+            };
+            let Some(selected) = select(catalog, &listed.name)? else {
+                continue;
+            };
+            return Ok(Some((Arc::clone(track), selected)));
+        }
+    }
+    Ok(None)
 }
 
 fn member_replay_prefix(room: &str, id: &str, namespace: &str) -> Result<String> {
