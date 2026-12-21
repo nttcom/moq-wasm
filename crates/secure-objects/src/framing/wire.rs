@@ -167,17 +167,10 @@ pub(crate) struct UnprotectInputs {
     pub(crate) mutable_headers: ExtensionHeaders,
 }
 
-pub(crate) fn parse_unprotect(
-    metadata: ObjectMetadata,
-    protected: &ProtectedObject,
-) -> Result<UnprotectInputs, UnprotectError> {
-    let object_id = u32::try_from(metadata.location.object_id).map_err(|_| {
-        UnprotectError::ObjectIdOutOfRange {
-            object_id: metadata.location.object_id,
-        }
-    })?;
-    let mut immutable_blocks = protected
-        .extension_headers
+pub(crate) fn parse_immutable_properties(
+    headers: &ExtensionHeaders,
+) -> Result<(KeyId, Bytes, Vec<KeyValuePair>), UnprotectError> {
+    let mut immutable_blocks = headers
         .key_value_pairs
         .iter()
         .filter(|pair| pair.key == IMMUTABLE_PROPERTIES);
@@ -207,11 +200,25 @@ pub(crate) fn parse_unprotect(
         }
     }
     let key_id = key_id.ok_or(UnprotectError::MissingKeyId)?;
+    Ok((key_id, immutable_bytes.clone(), immutable_properties))
+}
+
+pub(crate) fn parse_unprotect(
+    metadata: ObjectMetadata,
+    protected: &ProtectedObject,
+) -> Result<UnprotectInputs, UnprotectError> {
+    let object_id = u32::try_from(metadata.location.object_id).map_err(|_| {
+        UnprotectError::ObjectIdOutOfRange {
+            object_id: metadata.location.object_id,
+        }
+    })?;
+    let (key_id, immutable_bytes, immutable_properties) =
+        parse_immutable_properties(&protected.extension_headers)?;
     let aad = cipher::build_aad(
         metadata.location.group_id,
         object_id,
         metadata.publisher_priority,
-        immutable_bytes,
+        &immutable_bytes,
     );
     let mutable_headers = ExtensionHeaders::new(
         protected

@@ -3,7 +3,7 @@ use moqt::object::{ExtensionHeaders, KeyValuePair, VariantType};
 use moqt::wire::draft18;
 use moqt::{TrackName, TrackNamespace};
 
-use super::super::{FullTrackName, PlainObject, has_key_id, partition_loc_headers};
+use super::super::{FullTrackName, PlainObject, key_id as parse_key_id, partition_loc_headers};
 use super::{
     base_key, keys_for, metadata, plaintext_with_inner, seal_plaintext_with_immutable, track,
 };
@@ -74,7 +74,7 @@ fn partition_loc_headers_splits_loc_properties() {
 }
 
 #[test]
-fn has_key_id_detects_key_id_in_immutable_properties() {
+fn key_id_parses_present_key_id_and_rejects_missing_or_malformed() {
     // Arrange
     let track = track();
     let key_id = KeyId::new(7);
@@ -106,12 +106,25 @@ fn has_key_id_detects_key_id_in_immutable_properties() {
         value: VariantType::Even(0),
     }]);
 
-    // Act / Assert
-    assert!(has_key_id(&protected.extension_headers));
-    assert!(!has_key_id(&without_key_id));
-    assert!(!has_key_id(&malformed));
-    assert!(!has_key_id(&even_value));
-    assert!(!has_key_id(&ExtensionHeaders::default()));
+    // Act
+    let present = parse_key_id(&protected.extension_headers);
+    let missing = parse_key_id(&without_key_id);
+    let malformed_decode = parse_key_id(&malformed);
+    let non_odd_block = parse_key_id(&even_value);
+    let absent_block = parse_key_id(&ExtensionHeaders::default());
+
+    // Assert
+    assert_eq!(present, Ok(KeyId::new(7)));
+    assert_eq!(missing, Err(UnprotectError::MissingKeyId));
+    assert_eq!(
+        malformed_decode,
+        Err(UnprotectError::MalformedImmutableProperties)
+    );
+    assert_eq!(
+        non_odd_block,
+        Err(UnprotectError::MalformedImmutableProperties)
+    );
+    assert_eq!(absent_block, Err(UnprotectError::MissingKeyId));
 }
 
 #[test]

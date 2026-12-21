@@ -10,9 +10,8 @@ use anyhow::Result;
 use bytes::Bytes;
 use moqt::{
     Version, client, executor,
-    object::{ExtensionHeaders, Location, VariantType},
+    object::{ExtensionHeaders, Location},
     publish::{GroupBoundary, OutgoingObject, WriteOutcome},
-    wire::draft18,
 };
 use secure_objects::{
     DerivedTrackKey, FullTrackName, InvalidTrackName, KeyError, KeyId, KeyUsage, NamespaceKeySet,
@@ -20,8 +19,6 @@ use secure_objects::{
     UnprotectError, UnprotectedObject,
 };
 
-const IMMUTABLE_PROPERTIES: u64 = 0x0B;
-const KEY_ID_PROPERTY: u64 = 0x02;
 const UNKNOWN_KEY_CAP_PER_TRACK: usize = 64;
 const ROTATION_CHANNEL_CAPACITY: usize = 16;
 const LAST_OBJECT_IN_GROUP: u64 = u32::MAX as u64;
@@ -196,12 +193,7 @@ impl NamespaceKeys {
         metadata: ObjectMetadata,
         protected: &ProtectedObject,
     ) -> Result<UnprotectedObject, UnprotectError> {
-        if u32::try_from(metadata.location.object_id).is_err() {
-            return Err(UnprotectError::ObjectIdOutOfRange {
-                object_id: metadata.location.object_id,
-            });
-        }
-        let key_id = object_key_id(&protected.extension_headers)?;
+        let key_id = secure_objects::key_id(&protected.extension_headers)?;
         let derived = {
             let mut state = self.write_state();
             derived_for(&mut state, track, key_id)
@@ -295,36 +287,6 @@ fn derived_for(
     let derived = Arc::new(DerivedTrackKey::new(track, key_id, &base_key, usage));
     state.derived.insert(cache_key, derived.clone());
     Some(derived)
-}
-
-fn object_key_id(headers: &ExtensionHeaders) -> Result<KeyId, UnprotectError> {
-    let mut immutable_blocks = headers
-        .key_value_pairs
-        .iter()
-        .filter(|pair| pair.key == IMMUTABLE_PROPERTIES);
-    let block = immutable_blocks
-        .next()
-        .ok_or(UnprotectError::MissingKeyId)?;
-    if immutable_blocks.next().is_some() {
-        return Err(UnprotectError::MalformedImmutableProperties);
-    }
-    let VariantType::Odd(immutable_bytes) = &block.value else {
-        return Err(UnprotectError::MalformedImmutableProperties);
-    };
-    let properties = draft18::decode_properties(immutable_bytes.clone())
-        .map_err(|_| UnprotectError::MalformedImmutableProperties)?;
-    let mut key_id = None;
-    for property in properties {
-        if property.key == KEY_ID_PROPERTY {
-            let VariantType::Even(value) = property.value else {
-                return Err(UnprotectError::MalformedImmutableProperties);
-            };
-            if key_id.is_none() {
-                key_id = Some(KeyId::new(value));
-            }
-        }
-    }
-    key_id.ok_or(UnprotectError::MissingKeyId)
 }
 
 /// Decrypts a received object and flattens its LOC headers.
@@ -922,9 +884,7 @@ mod tests {
         let catalog = Catalog::parse(&decrypted_catalog.payload).unwrap();
 
         // Assert: the relay only saw Key ID and ciphertext
-        assert!(secure_objects::has_key_id(
-            &catalog_object.extension_headers
-        ));
+        assert!(secure_objects::key_id(&catalog_object.extension_headers).is_ok());
         assert_eq!(
             key_id_in_headers(&catalog_object.extension_headers),
             Some(1)
@@ -1036,7 +996,7 @@ mod tests {
             .into_iter()
             .max_by_key(|object| object.group_id)
             .expect("a catalog must arrive");
-        assert!(secure_objects::has_key_id(&wire.extension_headers));
+        assert!(secure_objects::key_id(&wire.extension_headers).is_ok());
 
         // Arrange: a draft-18 publisher serves the relay's ciphertext unchanged
         let publisher = FakePublisher::spawn_draft18("e2ee-follow-catalog-reader");

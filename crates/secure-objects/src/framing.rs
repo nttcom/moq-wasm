@@ -1,8 +1,8 @@
 use bytes::Bytes;
-use moqt::object::{ExtensionHeaders, KeyValuePair, VariantType};
+use moqt::object::{ExtensionHeaders, KeyValuePair};
 use moqt::wire::draft18;
 
-use crate::error::InvalidTrackName;
+use crate::error::{InvalidTrackName, UnprotectError};
 use crate::keys::KeyId;
 
 pub(crate) mod wire;
@@ -168,19 +168,9 @@ pub(crate) fn partition_loc_headers(headers: ExtensionHeaders) -> PartitionedHea
     partitioned
 }
 
-/// Returns `true` if `headers` contains an `0x0B` Immutable Properties block carrying Key ID (`0x02`).
-pub fn has_key_id(headers: &ExtensionHeaders) -> bool {
-    headers.key_value_pairs.iter().any(|pair| {
-        pair.key == IMMUTABLE_PROPERTIES
-            && matches!(&pair.value, VariantType::Odd(bytes) if
-                draft18::decode_properties(bytes.clone()).is_ok_and(|properties| {
-                    properties.iter().any(|property| {
-                        property.key == KEY_ID_PROPERTY
-                            && matches!(&property.value, VariantType::Even(_))
-                    })
-                })
-            )
-    })
+/// Parses the Key ID (`0x02`) from the `0x0B` Immutable Properties block.
+pub fn key_id(headers: &ExtensionHeaders) -> Result<KeyId, UnprotectError> {
+    wire::parse_immutable_properties(headers).map(|(key_id, _, _)| key_id)
 }
 
 #[cfg(test)]
