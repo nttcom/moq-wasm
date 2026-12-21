@@ -256,6 +256,39 @@ impl RecordingStore {
         ))
     }
 
+    /// `None` for a name that is not one path element, so a frame name can
+    /// never leave the recording's `frames/` directory.
+    pub(crate) fn frame_key(&self, key: &RecordingKey, name: &str) -> Option<Path> {
+        valid_frame_name(name).then(|| self.recording_dir(key).join("frames").join(name))
+    }
+
+    pub(crate) async fn write_frame(
+        &self,
+        key: &RecordingKey,
+        name: &str,
+        jpeg: &[u8],
+    ) -> Result<String> {
+        let path = self
+            .frame_key(key, name)
+            .with_context(|| format!("invalid frame name {name:?}"))?;
+        self.store
+            .put(&path, PutPayload::from(jpeg.to_vec()))
+            .await
+            .with_context(|| format!("cannot write {path}"))?;
+        Ok(path.to_string())
+    }
+
+    pub(crate) async fn read_frame(
+        &self,
+        key: &RecordingKey,
+        name: &str,
+    ) -> Result<Option<bytes::Bytes>> {
+        let Some(path) = self.frame_key(key, name) else {
+            return Ok(None);
+        };
+        self.get(&path).await
+    }
+
     async fn list_recursively(&self, prefix: &Path) -> Result<Vec<ObjectMeta>> {
         let mut pending = vec![prefix.clone()];
         let mut objects = Vec::new();
@@ -305,6 +338,10 @@ impl RecordingStore {
     fn room_dir(&self, app: &str, namespace_prefix: &str) -> Path {
         self.app_dir(app).join("rooms").join(namespace_prefix)
     }
+}
+
+pub(crate) fn valid_frame_name(name: &str) -> bool {
+    !name.is_empty() && name != "." && !name.contains('/') && !name.contains("..")
 }
 
 fn app_of(namespace_prefix: &str) -> &str {

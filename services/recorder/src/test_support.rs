@@ -400,6 +400,49 @@ pub(crate) fn recorded_audio_archive(start_us: u64) -> StoredArchive<'static> {
     ]
 }
 
+/// The media fixture's H.264 video as LOC objects starting at `start_us` on the
+/// recording clock, with a catalog listing the video track.
+pub(crate) fn recorded_video_archive(start_us: u64) -> StoredArchive<'static> {
+    let fixture = fixture();
+    let video = loc_track("video", msf::KnownTrackRole::Video);
+    let catalog = msf::Catalog::new(vec![video], 1);
+    let first_pts = fixture
+        .events
+        .iter()
+        .find_map(|event| match event {
+            MediaEvent::Video(sample) => Some(sample.pts),
+            _ => None,
+        })
+        .unwrap_or(Timestamp::ZERO);
+    let muxer = loc::Muxer::new(Timestamp::from_micros(start_us));
+    let mut objects = Vec::new();
+    let mut group_id = 0u64;
+    for event in fixture.events {
+        let MediaEvent::Video(mut sample) = event else {
+            continue;
+        };
+        sample.pts = sample.pts.saturating_sub(first_pts);
+        sample.dts = sample.dts.saturating_sub(first_pts);
+        let is_keyframe = sample.is_keyframe;
+        let Some(object) = muxer.push(&MediaEvent::Video(sample)) else {
+            continue;
+        };
+        if is_keyframe {
+            group_id += 1;
+        }
+        let mut stored = stored_object(group_id, objects.len() as u64, object.payload);
+        stored.extension_headers = loc::to_extension_headers(&object.extensions);
+        objects.push(stored);
+    }
+    vec![
+        (
+            "catalog",
+            vec![stored_object(0, 0, serde_json::to_vec(&catalog).unwrap())],
+        ),
+        ("video", objects),
+    ]
+}
+
 /// A `loc` track of `role` with the fields draft-ietf-moq-msf-02 §5.2.4.1 requires.
 fn loc_track(name: &str, role: msf::KnownTrackRole) -> msf::Track {
     let mut track = msf::Track::new(name, msf::KnownPackaging::Loc, true);
@@ -502,6 +545,10 @@ pub(crate) fn recordings(max_replays: usize) -> Recordings {
         serve_args(max_replays, None),
         RecordingStore::open(&store_url).unwrap(),
     )
+}
+
+pub(crate) fn recordings_with_store(store: RecordingStore) -> Recordings {
+    Recordings::new(serve_args(1, None), store)
 }
 
 /// Recordings that verify tokens at `vts_url` and hold one finished
