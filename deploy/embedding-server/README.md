@@ -4,7 +4,7 @@
 
 The image pins llama.cpp release `b13537` and model revision `6ea3e3a309d12a4779cfda98b8c19800d2d5da71` (`embeddinggemma-2-Q8_0.gguf`, 309,855,456 bytes; `mmproj-embeddinggemma-2-Q8_0.gguf`, 554,821,056 bytes) and checks both files' SHA-256 at build time. The GGUF carries mean pooling, the 768-dimensional output, and the dense projection, so the server needs no model-specific flags. It sets `--embeddings`, `-ub 2048`, and `-b 2048` because llama-server rejects inputs over 512 tokens by default while passages and queries can be longer.
 
-The entrypoint adds `--mmproj /models/mmproj-embeddinggemma-2-Q8_0.gguf --image-max-tokens 70` and `-t ${LLAMA_THREADS:-1}`. Set `LLAMA_THREADS` to the Cloud Run vCPU count: extra threads oversubscribe the instance (8 threads on 1 vCPU raised a 280-token image from 14.6 s to 37.2 s).
+The entrypoint adds `--mmproj /models/mmproj-embeddinggemma-2-Q8_0.gguf --image-max-tokens 70`, and the image sets `LLAMA_ARG_THREADS=1` (llama.cpp's `-t`). The thread count should not exceed the Cloud Run vCPU count: extra threads oversubscribe the instance (8 threads on 1 vCPU raised a 280-token image from 14.6 s to 37.2 s).
 
 ## Build and run
 

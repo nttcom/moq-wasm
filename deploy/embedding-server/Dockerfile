@@ -14,5 +14,6 @@ RUN mkdir -p /models \
     && echo "${MMPROJ_SHA256}  /models/mmproj-embeddinggemma-2-Q8_0.gguf" | sha256sum -c -
 
 EXPOSE 8080
+ENV LLAMA_ARG_THREADS=1
 # Cloud Run sets PORT; local runs default to 8080.
-ENTRYPOINT ["sh", "-c", "exec /app/llama-server --embeddings -ub 2048 -b 2048 -m /models/embeddinggemma-2-Q8_0.gguf --mmproj /models/mmproj-embeddinggemma-2-Q8_0.gguf --image-max-tokens 70 -t ${LLAMA_THREADS:-1} --host 0.0.0.0 --port ${PORT:-8080}"]
+ENTRYPOINT ["sh", "-c", "exec /app/llama-server --embeddings -ub 2048 -b 2048 -m /models/embeddinggemma-2-Q8_0.gguf --mmproj /models/mmproj-embeddinggemma-2-Q8_0.gguf --image-max-tokens 70 --host 0.0.0.0 --port ${PORT:-8080}"]
