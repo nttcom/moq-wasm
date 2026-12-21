@@ -3,16 +3,7 @@
 {{- $name := printf "%s-ingest-gateway" .Release.Name }}
 {{- $rtmp := .Values.ingestGateway.rtmp.enabled }}
 {{- $rtmpsSecret := .Values.relay.tls.secretName }}
-apiVersion: v1
-kind: ServiceAccount
-metadata:
-  name: {{ $name }}
-  labels:
-    {{- include "moq-wasm.labels" . | nindent 4 }}
-  {{- with .Values.ingestGateway.serviceAccount.annotations }}
-  annotations:
-    {{- toYaml . | nindent 4 }}
-  {{- end }}
+{{ include "moq-wasm.serviceAccount" (dict "root" . "name" "ingest-gateway" "annotations" .Values.ingestGateway.serviceAccount.annotations) }}
 ---
 apiVersion: apps/v1
 kind: Deployment
