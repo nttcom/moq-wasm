@@ -1111,6 +1111,102 @@ mod tests {
     }
 
     #[test]
+    fn aligns_a_stream_that_starts_long_after_the_first_by_its_report() {
+        // Arrange: audio arrives 15 s after video, and its report agrees
+        let (packets, description) = events_at(1_000, 1_000);
+        let mut demuxer = Demuxer::new(&description).unwrap();
+        let mut events = Vec::new();
+        let video_arrival = at_micros(0);
+        let audio_arrival = at_micros(15_000_000);
+
+        // Act
+        push_kind(
+            &mut demuxer,
+            &packets,
+            MediaKind::Video,
+            video_arrival,
+            &mut events,
+        );
+        events.extend(
+            demuxer
+                .push_rtcp(
+                    &report_at(&packets, MediaKind::Video, video_arrival),
+                    video_arrival,
+                )
+                .unwrap(),
+        );
+        push_kind(
+            &mut demuxer,
+            &packets,
+            MediaKind::Audio,
+            audio_arrival,
+            &mut events,
+        );
+        events.extend(
+            demuxer
+                .push_rtcp(
+                    &report_at(&packets, MediaKind::Audio, audio_arrival),
+                    audio_arrival,
+                )
+                .unwrap(),
+        );
+        events.extend(demuxer.finish().unwrap());
+
+        // Assert
+        let video = video_samples(&events);
+        let audio = audio_samples(&events);
+        assert_eq!(
+            audio[0].pts.micros() as i128 - video[0].pts.micros() as i128,
+            15_000_000
+        );
+    }
+
+    #[test]
+    fn places_a_stream_captured_the_largest_skew_before_the_first_at_zero() {
+        // Arrange: audio arrives with video, but its report says it was captured 10 s earlier,
+        // the largest skew from arrival that is trusted
+        let (packets, description) = events_at(1_000, 1_000);
+        let mut demuxer = Demuxer::new(&description).unwrap();
+        let mut events = Vec::new();
+        let arrival = at_micros(0);
+
+        // Act
+        push_kind(
+            &mut demuxer,
+            &packets,
+            MediaKind::Video,
+            arrival,
+            &mut events,
+        );
+        events.extend(
+            demuxer
+                .push_rtcp(&report_at(&packets, MediaKind::Video, arrival), arrival)
+                .unwrap(),
+        );
+        push_kind(
+            &mut demuxer,
+            &packets,
+            MediaKind::Audio,
+            arrival,
+            &mut events,
+        );
+        let captured = at_micros(-10_000_000);
+        events.extend(
+            demuxer
+                .push_rtcp(&report_at(&packets, MediaKind::Audio, captured), arrival)
+                .unwrap(),
+        );
+        events.extend(demuxer.finish().unwrap());
+
+        // Assert: the audio takes up the whole 10 s lead of the video
+        assert_eq!(
+            video_samples(&events)[0].pts,
+            Timestamp::from_micros(LEAD_US)
+        );
+        assert_eq!(audio_samples(&events)[0].pts, Timestamp::ZERO);
+    }
+
+    #[test]
     fn a_later_report_does_not_move_a_published_stream() {
         // Arrange
         let (packets, description) = mux(&source_events());
@@ -1381,6 +1477,39 @@ mod tests {
         assert_eq!(video.len(), 1);
         assert_eq!(video[0].pts, Timestamp::from_millis(66));
         assert_eq!(audio_samples(&events).len(), 2);
+    }
+
+    #[test]
+    fn counts_a_loss_found_while_its_stream_is_held_or_after_its_release() {
+        for later_arrival in [at_micros(0), at_micros(HOLD_TIMEOUT_US as i64)] {
+            // Arrange: the frames are 300 ms apart, so the lost second one is given up once the
+            // fourth arrives
+            let mut events = h264_aac_configs();
+            events.extend([1_000, 1_300, 1_600, 1_900].map(|pts_ms| {
+                MediaEvent::Audio(AudioSample {
+                    data: Bytes::from_static(&[0x21, 0x10, 0x04]),
+                    pts: Timestamp::from_millis(pts_ms),
+                    audio_level: None,
+                })
+            }));
+            let (packets, description) = mux(&events);
+            let mut audio = packets
+                .iter()
+                .filter(|packet| packet.kind == MediaKind::Audio);
+            let first = audio.next().unwrap();
+            audio.next();
+            let mut demuxer = Demuxer::new(&description).unwrap();
+            demuxer.push_arrived(&first.data, at_micros(0)).unwrap();
+
+            // Act
+            for packet in audio {
+                demuxer.push_arrived(&packet.data, later_arrival).unwrap();
+            }
+            demuxer.finish().unwrap();
+
+            // Assert
+            assert_eq!(demuxer.discontinuities(), 1, "{later_arrival:?}");
+        }
     }
 
     fn after_an_unterminated_access_unit(

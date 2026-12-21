@@ -143,7 +143,13 @@ pub(crate) async fn connect(url: &str) -> Arc<Session> {
 pub(crate) struct FakePublisher {
     pub(crate) url: String,
     pub(crate) origin: OriginalPublisher,
-    served: mpsc::UnboundedReceiver<String>,
+    served: mpsc::UnboundedReceiver<ReceivedSubscribe>,
+}
+
+pub(crate) struct ReceivedSubscribe {
+    pub(crate) track_name: String,
+    pub(crate) priority: u8,
+    pub(crate) delivery_timeout_ms: Option<u64>,
 }
 
 impl FakePublisher {
@@ -158,14 +164,16 @@ impl FakePublisher {
             let session = handshake.accept(&tracing::Span::current()).await.unwrap();
             while let Ok(event) = session.receive_event().await {
                 let subscribed = match &event {
-                    SessionEvent::Subscribe(handler) => {
-                        Some(utf8_name(&handler.track_name).to_string())
-                    }
+                    SessionEvent::Subscribe(handler) => Some(ReceivedSubscribe {
+                        track_name: utf8_name(&handler.track_name).to_string(),
+                        priority: handler.subscriber_priority,
+                        delivery_timeout_ms: handler.delivery_timeout,
+                    }),
                     _ => None,
                 };
                 serving.handle(event).await;
-                if let Some(track_name) = subscribed {
-                    let _ = served_sender.send(track_name);
+                if let Some(subscribe) = subscribed {
+                    let _ = served_sender.send(subscribe);
                 }
             }
         });
@@ -177,6 +185,10 @@ impl FakePublisher {
     }
 
     pub(crate) async fn next_served(&mut self) -> String {
+        self.next_subscribe().await.track_name
+    }
+
+    pub(crate) async fn next_subscribe(&mut self) -> ReceivedSubscribe {
         tokio::time::timeout(Duration::from_secs(5), self.served.recv())
             .await
             .expect("no track was subscribed")

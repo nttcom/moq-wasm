@@ -295,6 +295,20 @@ mod tests {
         assert!(result.is_err());
     }
 
+    #[test]
+    fn holds_16_mib_without_a_start_code_and_fails_past_them() {
+        // Arrange
+        let mut demuxer = ElementaryStreamDemuxer::new();
+
+        // Act
+        let within = demuxer.push(&vec![0xFF; 16 * 1024 * 1024]);
+        let past = demuxer.push(&[0xFF]);
+
+        // Assert
+        assert!(within.unwrap().is_empty());
+        assert!(past.is_err());
+    }
+
     mod properties {
         use bytes::Bytes;
         use proptest::prelude::*;

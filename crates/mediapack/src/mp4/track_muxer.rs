@@ -223,6 +223,38 @@ mod tests {
     }
 
     #[test]
+    fn numbers_the_fragments_of_each_track_from_one_in_order() {
+        // Arrange
+        let mut audio = Fmp4TrackMuxer::audio(AudioConfig::Aac(mono_48k()));
+        let mut video = Fmp4TrackMuxer::video(VideoConfig::Avc(fixture_record()));
+        let sequence_numbers = |fragments: &[Bytes]| -> Vec<u32> {
+            fragments
+                .iter()
+                .map(|fragment| {
+                    let moof = boxes(fragment)[0].1;
+                    let mfhd = boxes(moof)[0].1;
+                    u32::from_be_bytes(mfhd[4..8].try_into().unwrap())
+                })
+                .collect()
+        };
+
+        // Act
+        let mut audio_fragments = Vec::new();
+        for pts_ms in [0, 21, 42] {
+            audio_fragments.extend(audio.push(&audio_event(pts_ms)).unwrap());
+        }
+        let mut video_fragments = Vec::new();
+        for (dts_ms, is_keyframe) in [(0, true), (40, false), (80, false)] {
+            video_fragments.extend(video.push(&video_event(dts_ms, is_keyframe)).unwrap());
+        }
+        video_fragments.extend(video.finish().unwrap());
+
+        // Assert
+        assert_eq!(sequence_numbers(&audio_fragments), [1, 2, 3]);
+        assert_eq!(sequence_numbers(&video_fragments), [1, 2, 3]);
+    }
+
+    #[test]
     fn rejects_samples_of_the_other_track_kind() {
         // Arrange
         let mut video_muxer = Fmp4TrackMuxer::video(VideoConfig::Avc(fixture_record()));
