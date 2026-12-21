@@ -5,7 +5,7 @@
 ```ts
 
 // @public (undocumented)
-export type CompositeState = 'waiting' | 'composing' | 'done' | 'skipped' | 'failed';
+export type CompositeState = 'waiting' | 'running' | 'done' | 'skipped' | 'failed';
 
 // @public (undocumented)
 export function listRecordings(recorder: Recorder, namespacePrefix: string): Promise<RoomRecording[]>;

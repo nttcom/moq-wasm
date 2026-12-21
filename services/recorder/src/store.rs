@@ -12,7 +12,7 @@ use url::Url;
 
 use crate::{
     manifest::{MANIFEST_NAME, Manifest},
-    room_state::{CompositeState, RoomRecord},
+    room_state::{JobState, RoomRecord},
 };
 
 /// Everything of an app lives under `<app>/`: `state/<id>.json`,
@@ -103,19 +103,12 @@ impl RecordingStore {
         Ok(record.filter(|record| record_key(record).is_ok_and(|stored| stored == *key)))
     }
 
-    pub(crate) async fn write_composite(
-        &self,
-        key: &RecordingKey,
-        state: &CompositeState,
-    ) -> Result<()> {
+    pub(crate) async fn write_composite(&self, key: &RecordingKey, state: &JobState) -> Result<()> {
         self.put_json(&self.state_key(key, "composite.json"), state)
             .await
     }
 
-    pub(crate) async fn read_composite(
-        &self,
-        key: &RecordingKey,
-    ) -> Result<Option<CompositeState>> {
+    pub(crate) async fn read_composite(&self, key: &RecordingKey) -> Result<Option<JobState>> {
         self.get_json(&self.state_key(key, "composite.json")).await
     }
 
@@ -339,7 +332,7 @@ mod tests {
         // Act
         store.write_state(&record).await.unwrap();
         store
-            .write_composite(&recording, &CompositeState::Done)
+            .write_composite(&recording, &JobState::Done)
             .await
             .unwrap();
         store.add_to_room(&record).await.unwrap();

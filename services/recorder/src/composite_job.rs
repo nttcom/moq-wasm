@@ -10,7 +10,7 @@ use crate::{
     composite::{MemberFiles, composite_room},
     manifest::ManifestFile,
     recording::RecordedFile,
-    room_state::CompositeState,
+    room_state::JobState,
     store::{RecordingKey, RecordingStore},
     upload_task::{Upload, UploadTask},
 };
@@ -20,19 +20,17 @@ pub(crate) const COMPOSITE_FILE_NAME: &str = "composite.mp4";
 pub(crate) async fn run(args: CompositeArgs) -> Result<()> {
     let key = RecordingKey::new(&args.app, &args.id).context("--app and --id must not be empty")?;
     let store = RecordingStore::open(&args.store)?;
-    store
-        .write_composite(&key, &CompositeState::Composing)
-        .await?;
+    store.write_composite(&key, &JobState::Running).await?;
     let work_dir = args.work_dir.join(&args.id);
     let result = composite(&store, &key, &work_dir).await;
     if let Err(error) = tokio::fs::remove_dir_all(&work_dir).await {
         tracing::warn!(file_path = %work_dir.display(), %error, "cannot remove the work directory");
     }
     let state = match &result {
-        Ok(()) => CompositeState::Done,
+        Ok(()) => JobState::Done,
         Err(error) => {
             tracing::error!(error = format!("{error:#}"), "compositing failed");
-            CompositeState::Failed(format!("{error:#}"))
+            JobState::Failed(format!("{error:#}"))
         }
     };
     store.write_composite(&key, &state).await?;

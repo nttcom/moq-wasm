@@ -19,7 +19,7 @@ use crate::{
     recordings::recording_id,
     relay::ServiceToken,
     room_recording::{RecordingLimits, RoomConfig, lock, record},
-    room_state::{CompositeState, RecordingFormat, RecordingOptions, RoomRecord, RoomState},
+    room_state::{JobState, RecordingFormat, RecordingOptions, RoomRecord, RoomState},
     state_sync_task::{StateSyncTask, bot_state, now_ms},
     store::{RecordingKey, RecordingStore},
     token_renewal::TokenRenewal,
@@ -236,7 +236,7 @@ impl RecordingJob {
                     launch_composite(&self.launcher, &self.key, &self.store_url, &self.output_dir)
                         .await
                 }
-                Err(_) => Some(CompositeState::Skipped("the recording failed".to_string())),
+                Err(_) => Some(JobState::Skipped("the recording failed".to_string())),
             };
             if let Some(composite) = composite {
                 self.store.write_composite(&self.key, &composite).await?;
@@ -251,7 +251,7 @@ async fn launch_composite(
     key: &RecordingKey,
     store_url: &Url,
     work_dir: &Path,
-) -> Option<CompositeState> {
+) -> Option<JobState> {
     let id = key.id();
     let command = vec![
         "composite".to_string(),
@@ -274,7 +274,7 @@ async fn launch_composite(
                 error = format!("{error:#}"),
                 "cannot launch the composite job"
             );
-            Some(CompositeState::Failed(format!(
+            Some(JobState::Failed(format!(
                 "cannot launch the composite job: {error:#}"
             )))
         }
@@ -331,7 +331,7 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
         assert!(matches!(written.state, RoomState::Failed(_)));
         assert!((before..=now_ms()).contains(&written.updated_at_ms));
-        assert!(matches!(composite, Some(CompositeState::Skipped(_))));
+        assert!(matches!(composite, Some(JobState::Skipped(_))));
         assert!(result.is_err());
     }
 }

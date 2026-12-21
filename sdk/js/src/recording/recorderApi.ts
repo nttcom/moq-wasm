@@ -6,7 +6,7 @@ export type RecordingFormat = 'mp4' | 'moq'
 
 export type RoomRecordingState = 'starting' | 'recording' | 'stopping' | 'finished' | 'failed'
 
-export type CompositeState = 'waiting' | 'composing' | 'done' | 'skipped' | 'failed'
+export type CompositeState = 'waiting' | 'running' | 'done' | 'skipped' | 'failed'
 
 export interface RoomRecording {
   id: string

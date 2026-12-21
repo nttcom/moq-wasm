@@ -19,7 +19,7 @@ use crate::{
     recording::Layout,
     relay::ServiceToken,
     replay::{RENEW_AFTER, ReplayLease, ReplayTask},
-    room_state::{CompositeState, MemberStatus, RecordingFormat, RoomRecord, RoomState},
+    room_state::{JobState, MemberStatus, RecordingFormat, RoomRecord, RoomState},
     state_sync_task::{HEARTBEAT_INTERVAL, now_ms},
     store::{RecordingKey, RecordingStore},
     token_renewal::TokenRenewal,
@@ -243,9 +243,9 @@ impl Recordings {
             Some(match self.store.read_composite(key).await? {
                 Some(composite) => composite,
                 None if matches!(state, RoomState::Failed(_)) => {
-                    CompositeState::Skipped("the recording failed".to_string())
+                    JobState::Skipped("the recording failed".to_string())
                 }
-                None => CompositeState::Waiting,
+                None => JobState::Waiting,
             })
         } else {
             None
@@ -273,7 +273,7 @@ struct RecordingView {
     #[serde(flatten)]
     state: RoomState,
     members: Vec<MemberStatus>,
-    composite: Option<CompositeState>,
+    composite: Option<JobState>,
 }
 
 fn effective_state(record: &RoomRecord, now_ms: u64) -> RoomState {
