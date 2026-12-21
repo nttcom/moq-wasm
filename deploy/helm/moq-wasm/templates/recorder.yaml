@@ -28,7 +28,7 @@ data:
   # `recorder composite` stops by itself; six hours only ends one that hangs.
   composite-job.json: {{ include "moq-wasm.job" (dict "root" . "type" "composite" "image" $image "serviceAccountName" $name "maxSeconds" 21600 "resources" .Values.recorder.composite.resources "volumes" (include "moq-wasm.recorder.volumes" . | fromYamlArray) "volumeMounts" (include "moq-wasm.recorder.volumeMounts" . | fromYamlArray) "securityContext" (include "moq-wasm.recorder.securityContext" . | fromYaml)) | fromYaml | toJson | quote }}
   # `recorder transcribe` stops by itself; two hours only ends one that hangs.
-  transcribe-job.json: {{ include "moq-wasm.job" (dict "root" . "type" "transcribe" "image" $image "serviceAccountName" $name "maxSeconds" 7200 "resources" .Values.recorder.transcribe.resources "volumes" (include "moq-wasm.recorder.volumes" . | fromYamlArray) "volumeMounts" (include "moq-wasm.recorder.volumeMounts" . | fromYamlArray) "securityContext" (include "moq-wasm.recorder.securityContext" . | fromYaml)) | fromYaml | toJson | quote }}
+  transcribe-job.json: {{ include "moq-wasm.job" (dict "root" . "type" "transcribe" "image" $image "serviceAccountName" $name "maxSeconds" 7200 "resources" .Values.recorder.transcribe.resources "volumes" (include "moq-wasm.recorder.volumes" . | fromYamlArray) "volumeMounts" (include "moq-wasm.recorder.volumeMounts" . | fromYamlArray) "securityContext" (include "moq-wasm.recorder.securityContext" . | fromYaml) "extraEnv" (include "moq-wasm.recorder.searchEnv" . | fromYamlArray)) | fromYaml | toJson | quote }}
 ---
 apiVersion: apps/v1
 kind: Deployment

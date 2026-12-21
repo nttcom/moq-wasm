@@ -8,6 +8,9 @@ use std::{
 
 use base64::Engine as _;
 use broadcast::parse_namespace_path;
+use http_body_util::BodyExt;
+use http_server::{HttpServer, json_response};
+use hyper::{Request, StatusCode as HttpStatus, body::Incoming};
 use mediapack::{
     AudioConfig, AudioSample, MediaEvent, Timestamp, VideoSample,
     loc::{self, LocObject},
@@ -18,7 +21,10 @@ use moqt::{
     publish::{OriginalPublisher, OutgoingObject, Retention},
     server::{CertificateFiles, ServerConfig, write_self_signed_cert},
 };
-use tokio::sync::{mpsc, oneshot};
+use tokio::{
+    net::TcpListener,
+    sync::{mpsc, oneshot},
+};
 
 use object_store::{ObjectStoreExt, PutPayload};
 
@@ -32,6 +38,7 @@ use crate::{
     recording::Layout,
     recordings::Recordings,
     room_state::{RecordingFormat, RoomRecord, RoomState},
+    search_index::COLLECTION,
     store::{RecordingKey, RecordingStore},
 };
 
@@ -731,4 +738,118 @@ pub(crate) fn reset_stream_publisher(
         let _ = session.closed().await;
     });
     (url, proceed_sender)
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Recorded {
+    pub(crate) method: String,
+    pub(crate) uri: String,
+    pub(crate) authorization: Option<String>,
+    pub(crate) api_key: Option<String>,
+    pub(crate) body: serde_json::Value,
+}
+
+pub(crate) struct FakeSearchServer {
+    pub(crate) url: String,
+    pub(crate) requests: Arc<Mutex<Vec<Recorded>>>,
+    _server: HttpServer,
+}
+
+pub(crate) async fn fake_search_server(dimensions: usize) -> FakeSearchServer {
+    fake_search_server_with(dimensions, false).await
+}
+
+pub(crate) async fn fake_search_server_with(
+    dimensions: usize,
+    conflict_on_create: bool,
+) -> FakeSearchServer {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let requests: Arc<Mutex<Vec<Recorded>>> = Arc::default();
+    let exists = Arc::new(Mutex::new(false));
+    let recorded = Arc::clone(&requests);
+    let exists_in_handler = Arc::clone(&exists);
+    let server = HttpServer::run(listener, move |request: Request<Incoming>, _peer| {
+        let recorded = Arc::clone(&recorded);
+        let exists = Arc::clone(&exists_in_handler);
+        async move {
+            let (parts, body) = request.into_parts();
+            let bytes = body
+                .collect()
+                .await
+                .map(|collected| collected.to_bytes())
+                .unwrap_or_default();
+            let body: serde_json::Value =
+                serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+            let method = parts.method.to_string();
+            let uri = parts.uri.to_string();
+            let authorization = parts
+                .headers
+                .get("authorization")
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_string);
+            let api_key = parts
+                .headers
+                .get("api-key")
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_string);
+            recorded.lock().unwrap().push(Recorded {
+                method: method.clone(),
+                uri: uri.clone(),
+                authorization,
+                api_key,
+                body: body.clone(),
+            });
+            if uri == "/v1/embeddings" {
+                let inputs = body["input"].as_array().cloned().unwrap_or_default();
+                let data: Vec<serde_json::Value> = inputs
+                    .iter()
+                    .enumerate()
+                    .map(|(index, _)| {
+                        serde_json::json!({
+                            "index": index,
+                            "embedding": vec![index as f32; dimensions],
+                        })
+                    })
+                    .collect();
+                return json_response(HttpStatus::OK, &serde_json::json!({"data": data}));
+            }
+            let collection = format!("/collections/{COLLECTION}");
+            if uri == collection {
+                return match method.as_str() {
+                    "GET" => {
+                        if *exists.lock().unwrap() {
+                            json_response(HttpStatus::OK, &serde_json::json!({"result": {}}))
+                        } else {
+                            json_response(
+                                HttpStatus::NOT_FOUND,
+                                &serde_json::json!({"status": {"error": "not found"}}),
+                            )
+                        }
+                    }
+                    "PUT" => {
+                        *exists.lock().unwrap() = true;
+                        if conflict_on_create {
+                            json_response(
+                                HttpStatus::CONFLICT,
+                                &serde_json::json!({"status": {"error": "already exists"}}),
+                            )
+                        } else {
+                            json_response(HttpStatus::OK, &serde_json::json!({"result": true}))
+                        }
+                    }
+                    _ => json_response(HttpStatus::BAD_REQUEST, &serde_json::json!({})),
+                };
+            }
+            json_response(
+                HttpStatus::OK,
+                &serde_json::json!({"result": {"status": "ok"}}),
+            )
+        }
+    });
+    FakeSearchServer {
+        url,
+        requests,
+        _server: server,
+    }
 }

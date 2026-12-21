@@ -20,6 +20,7 @@ use crate::{
     recording_clock::MICROS_PER_MILLI,
     room_recording::is_under,
     room_state::{JobState, RecordingFormat},
+    search_index::{SearchIndex, index_if_configured},
     store::{RecordingKey, RecordingStore},
     transcribe::{AsrClient, transcribe_events, transcribe_member},
     transcript::{Transcript, TranscriptSegment},
@@ -28,6 +29,7 @@ use crate::{
 pub(crate) async fn run(args: TranscribeArgs) -> Result<()> {
     let key = RecordingKey::new(&args.app, &args.id).context("--app and --id must not be empty")?;
     let store = RecordingStore::open(&args.store)?;
+    let search = SearchIndex::from_args(&args.search)?;
     store
         .write_transcript_state(&key, &JobState::Running)
         .await?;
@@ -47,6 +49,9 @@ pub(crate) async fn run(args: TranscribeArgs) -> Result<()> {
         }
     };
     store.write_transcript_state(&key, &state).await?;
+    if result.is_ok() {
+        index_if_configured(&store, &key, search.as_ref()).await;
+    }
     result
 }
 
@@ -205,14 +210,26 @@ mod tests {
 
     use super::*;
     use crate::{
+        SearchArgs,
         room_state::RoomState,
+        search_index::EMBEDDING_DIMENSIONS,
         test_support::{
-            recorded_audio_archive, room_record, scratch_dir, stored_room_in, write_fixture_fmp4,
+            fake_search_server, recorded_audio_archive, room_record, scratch_dir, stored_room_in,
+            write_fixture_fmp4,
         },
     };
 
     const ORIGIN_US: u64 = 1_700_000_000_000_000;
     const EARLIER_ORIGIN_US: u64 = 1_699_999_999_000_000;
+    const START_US: u64 = 600_000_000;
+
+    fn no_search() -> SearchArgs {
+        SearchArgs {
+            search_qdrant_url: None,
+            search_embedding_url: None,
+            search_qdrant_api_key: None,
+        }
+    }
 
     async fn arrange() -> (
         std::path::PathBuf,
@@ -256,6 +273,40 @@ mod tests {
             asr_url: String::new(),
             asr_model: "cohere-transcribe-2".to_string(),
             asr_identity_token: false,
+            search: no_search(),
+        };
+        (dir, store_dir, store, args)
+    }
+
+    async fn arrange_moq() -> (
+        std::path::PathBuf,
+        std::path::PathBuf,
+        RecordingStore,
+        TranscribeArgs,
+    ) {
+        let dir = scratch_dir();
+        let store_dir = dir.join("store");
+        let store = RecordingStore::open(&Url::from_directory_path(&store_dir).unwrap()).unwrap();
+        stored_room_in(
+            &store,
+            vec![
+                ("anon/room/alice", vec![recorded_audio_archive(START_US)]),
+                ("anon/room/bots/policy", vec![recorded_audio_archive(0)]),
+            ],
+        )
+        .await;
+        let mut record = room_record(RoomState::Finished);
+        record.format = RecordingFormat::Moq;
+        store.write_state(&record).await.unwrap();
+        let args = TranscribeArgs {
+            app: "anon".to_string(),
+            id: "id".to_string(),
+            store: Url::from_directory_path(&store_dir).unwrap(),
+            work_dir: dir.join("work"),
+            asr_url: String::new(),
+            asr_model: "cohere-transcribe-2".to_string(),
+            asr_identity_token: false,
+            search: no_search(),
         };
         (dir, store_dir, store, args)
     }
@@ -362,35 +413,13 @@ mod tests {
     async fn transcribes_the_camera_audio_of_a_moq_archive_on_media_time() {
         // Arrange: AAC audio starting 10 minutes into the recording, so the
         // first piece is silence and the second piece keeps media time
-        const START_US: u64 = 600_000_000;
-        let dir = scratch_dir();
-        let store_dir = dir.join("store");
-        let store = RecordingStore::open(&Url::from_directory_path(&store_dir).unwrap()).unwrap();
-        stored_room_in(
-            &store,
-            vec![
-                ("anon/room/alice", vec![recorded_audio_archive(START_US)]),
-                ("anon/room/bots/policy", vec![recorded_audio_archive(0)]),
-            ],
-        )
-        .await;
-        let mut record = room_record(RoomState::Finished);
-        record.format = RecordingFormat::Moq;
-        store.write_state(&record).await.unwrap();
+        let (dir, store_dir, _store, mut args) = arrange_moq().await;
         let answer = json!({
             "text": "こんにちは。",
             "words": [{ "word": "こんにちは", "start": 0.5, "end": 1.2 }],
         });
         let asr = StubServer::run(StatusCode::OK, answer.to_string()).await;
-        let args = TranscribeArgs {
-            app: "anon".to_string(),
-            id: "id".to_string(),
-            store: Url::from_directory_path(&store_dir).unwrap(),
-            work_dir: dir.join("work"),
-            asr_url: asr.url().to_string(),
-            asr_model: "cohere-transcribe-2".to_string(),
-            asr_identity_token: false,
-        };
+        args.asr_url = asr.url().to_string();
 
         // Act
         run(args).await.unwrap();
@@ -425,5 +454,139 @@ mod tests {
         );
         assert!(!work_left);
         assert_eq!(requests.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn reindexes_a_finished_moq_recording_after_transcribing() {
+        // Arrange: a MoQ archive, canned ASR output and a fake search index
+        let (dir, store_dir, _store, mut args) = arrange_moq().await;
+        let answer = json!({
+            "text": "こんにちは。",
+            "words": [{ "word": "こんにちは", "start": 0.5, "end": 1.2 }],
+        });
+        let asr = StubServer::run(StatusCode::OK, answer.to_string()).await;
+        let search = fake_search_server(EMBEDDING_DIMENSIONS).await;
+        args.asr_url = asr.url().to_string();
+        args.search = SearchArgs {
+            search_qdrant_url: Some(Url::parse(&search.url).unwrap()),
+            search_embedding_url: Some(Url::parse(&search.url).unwrap()),
+            search_qdrant_api_key: Some("testkey".to_string()),
+        };
+
+        // Act
+        run(args).await.unwrap();
+
+        // Assert: the batch transcript is embedded and upserted into Qdrant
+        let state =
+            std::fs::read_to_string(store_dir.join("anon/state/id.transcript.json")).unwrap();
+        let requests = search.requests.lock().unwrap().clone();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&state).unwrap(),
+            json!({ "state": "done", "error": null })
+        );
+        let embedding = requests
+            .iter()
+            .find(|request| request.uri == "/v1/embeddings")
+            .unwrap();
+        assert_eq!(
+            embedding.body["input"],
+            json!(["title: alice | text: こんにちは。"])
+        );
+        let upsert = requests
+            .iter()
+            .find(|request| request.uri.ends_with("/points?wait=true"))
+            .unwrap();
+        let points = upsert.body["points"].as_array().unwrap();
+        assert_eq!(points.len(), 1);
+        assert_eq!(points[0]["payload"]["app"], "anon");
+        assert_eq!(points[0]["payload"]["recording_id"], "id");
+        assert_eq!(points[0]["payload"]["text"], "こんにちは。");
+    }
+
+    #[tokio::test]
+    async fn does_not_reindex_without_search_configured() {
+        // Arrange: a MoQ archive, canned ASR output and no search settings
+        let (dir, store_dir, _store, mut args) = arrange_moq().await;
+        let answer = json!({
+            "text": "こんにちは。",
+            "words": [{ "word": "こんにちは", "start": 0.5, "end": 1.2 }],
+        });
+        let asr = StubServer::run(StatusCode::OK, answer.to_string()).await;
+        args.asr_url = asr.url().to_string();
+
+        // Act
+        let result = run(args).await;
+
+        // Assert: transcription finishes done without a search index
+        let transcript_exists = store_dir
+            .join("anon/recordings/id/transcript.json")
+            .exists();
+        let state =
+            std::fs::read_to_string(store_dir.join("anon/state/id.transcript.json")).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(result.is_ok());
+        assert!(transcript_exists);
+        assert_eq!(
+            serde_json::from_str::<Value>(&state).unwrap(),
+            json!({ "state": "done", "error": null })
+        );
+    }
+
+    #[tokio::test]
+    async fn skips_reindex_for_a_recording_that_is_not_indexable() {
+        // Arrange: an MP4 recording and a fake search index
+        let (dir, _store_dir, _store, mut args) = arrange().await;
+        let answer = json!({
+            "text": "こんにちは。",
+            "words": [{ "word": "こんにちは", "start": 0.5, "end": 1.2 }],
+        });
+        let asr = StubServer::run(StatusCode::OK, answer.to_string()).await;
+        let search = fake_search_server(EMBEDDING_DIMENSIONS).await;
+        args.asr_url = asr.url().to_string();
+        args.search = SearchArgs {
+            search_qdrant_url: Some(Url::parse(&search.url).unwrap()),
+            search_embedding_url: Some(Url::parse(&search.url).unwrap()),
+            search_qdrant_api_key: None,
+        };
+
+        // Act
+        run(args).await.unwrap();
+
+        // Assert: the search index receives no request
+        let requests = search.requests.lock().unwrap().clone();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(requests.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_indexing_failure_keeps_the_transcript_done() {
+        // Arrange: a MoQ archive and an unreachable search index
+        let (dir, store_dir, _store, mut args) = arrange_moq().await;
+        let answer = json!({
+            "text": "こんにちは。",
+            "words": [{ "word": "こんにちは", "start": 0.5, "end": 1.2 }],
+        });
+        let asr = StubServer::run(StatusCode::OK, answer.to_string()).await;
+        let unreachable = Url::parse("http://127.0.0.1:1").unwrap();
+        args.asr_url = asr.url().to_string();
+        args.search = SearchArgs {
+            search_qdrant_url: Some(unreachable.clone()),
+            search_embedding_url: Some(unreachable),
+            search_qdrant_api_key: None,
+        };
+
+        // Act
+        let result = run(args).await;
+
+        // Assert: the transcript stays done and the job still succeeds
+        let state =
+            std::fs::read_to_string(store_dir.join("anon/state/id.transcript.json")).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(result.is_ok());
+        assert_eq!(
+            serde_json::from_str::<Value>(&state).unwrap(),
+            json!({ "state": "done", "error": null })
+        );
     }
 }
