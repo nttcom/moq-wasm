@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 
 import {
+  ApiError,
   api,
   describeError,
   formatBytes,
@@ -179,9 +180,7 @@ export function RecordingsPage({ app }: { app: ConsoleApp }) {
           <p className="mt-3 text-sm text-muted">「{searchedQuery}」に一致する発言はありませんでした。</p>
         )}
       </Card>
-      {selectedHit && (
-        <SearchTranscript appId={app.appId} hit={selectedHit.hit} startMs={selectedHit.startMs} />
-      )}
+      {selectedHit && <SearchTranscript appId={app.appId} hit={selectedHit.hit} startMs={selectedHit.startMs} />}
       {searchResults && searchResults.length > 0 && (
         <div className="mb-4.5 flex flex-col gap-4">
           {searchResults.map((hit) => (
@@ -198,11 +197,7 @@ export function RecordingsPage({ app }: { app: ConsoleApp }) {
                       onClick={() => openPassage(hit, passage.start_ms)}
                       className="w-full rounded-md px-2 py-1 text-left hover:bg-brand-50"
                     >
-                      <span className="font-mono text-xs text-muted tabular-nums">
-                        [{formatClock(passage.start_ms)}]
-                      </span>{' '}
-                      <span className="font-bold text-strong">{speakerName(passage.speaker)}:</span>{' '}
-                      <span className="text-body">{passage.text}</span>
+                      <PassageContent speaker={passage.speaker} startMs={passage.start_ms} text={passage.text} />
                     </button>
                   </li>
                 ))}
@@ -473,21 +468,39 @@ function passageSegmentIndex(segments: TranscriptSegment[], startMs: number): nu
   return found
 }
 
+function PassageContent({ speaker, startMs, text }: { speaker: string; startMs: number; text: string }) {
+  return (
+    <>
+      <span className="font-mono text-xs text-muted tabular-nums">[{formatClock(startMs)}]</span>{' '}
+      <span className="font-bold text-strong">{speakerName(speaker)}:</span> <span className="text-body">{text}</span>
+    </>
+  )
+}
+
 function SearchTranscript({ appId, hit, startMs }: { appId: string; hit: RecordingHits; startMs: number }) {
   const [transcript, setTranscript] = useState<Transcript | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [missing, setMissing] = useState(false)
 
   useEffect(() => {
     let stopped = false
     setTranscript(null)
     setError(null)
+    setMissing(false)
     api
       .transcript(appId, hit.recording_id)
       .then((answer) => {
         if (!stopped) setTranscript(answer)
       })
       .catch((reason: unknown) => {
-        if (!stopped) setError(describeError(reason))
+        if (stopped) {
+          return
+        }
+        if (reason instanceof ApiError && reason.code === 'no_transcript') {
+          setMissing(true)
+          return
+        }
+        setError(describeError(reason))
       })
     return () => {
       stopped = true
@@ -507,7 +520,19 @@ function SearchTranscript({ appId, hit, startMs }: { appId: string; hit: Recordi
         <TranscriptList segments={transcript.segments} highlightedIndex={highlightedIndex} />
       )}
       {transcript && transcript.segments.length === 0 && <p className="text-xs text-muted">文字起こしはありません。</p>}
-      {!transcript && !error && <p className="text-xs text-muted">読み込み中…</p>}
+      {missing && (
+        <>
+          <p className="text-xs text-muted">全文の文字起こしはまだありません。検索に一致した箇所だけ表示します。</p>
+          <ol className="mt-2 flex flex-col gap-1 text-[13px]">
+            {hit.passages.map((passage, index) => (
+              <li key={`${passage.start_ms}-${index}`}>
+                <PassageContent speaker={passage.speaker} startMs={passage.start_ms} text={passage.text} />
+              </li>
+            ))}
+          </ol>
+        </>
+      )}
+      {!transcript && !missing && !error && <p className="text-xs text-muted">読み込み中…</p>}
     </Card>
   )
 }
