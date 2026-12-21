@@ -1,4 +1,6 @@
-from moq_ai_voice_agent.bot import handle_client_disconnected
+from pipecat.frames.frames import TTSSpeakFrame
+
+from moq_ai_voice_agent.bot import GREETING, greet_first_participant, handle_client_disconnected
 from moq_ai_voice_agent.listener import Listener
 
 
@@ -38,3 +40,21 @@ async def test_the_listened_participant_leaving_retracts_their_open_turn():
     # Assert
     assert user_transcript.left == 1
     assert listener.current == "bob"
+
+
+async def test_the_first_participant_joining_queues_the_fixed_greeting_without_an_llm_run():
+    # Arrange
+    listener = Listener()
+    queued = []
+
+    async def queue_frame(frame) -> None:
+        queued.append(frame)
+
+    # Act
+    await greet_first_participant(listener, "alice", queue_frame)
+
+    # Assert: the greeting is spoken directly and no LLM frame asks for a reply
+    assert len(queued) == 1
+    assert isinstance(queued[0], TTSSpeakFrame)
+    assert queued[0].text == GREETING
+    assert queued[0].append_to_context

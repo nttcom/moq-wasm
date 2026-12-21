@@ -1,6 +1,7 @@
 import argparse
 import asyncio
 import os
+from collections.abc import Awaitable, Callable
 from functools import partial
 
 import moq_wasm
@@ -8,7 +9,7 @@ from moq_bot_job.bot_job import BotDispatcher, BotJob, add_bot_job_arguments, se
 from moq_system_one_bot.relay import stay_connected
 from moq_wasm.pipecat import MoqWasmParams, MoqWasmTransport
 from pipecat.audio.vad.silero import SileroVADAnalyzer
-from pipecat.frames.frames import LLMMessagesAppendFrame
+from pipecat.frames.frames import Frame, TTSSpeakFrame
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineWorker, ProcessorUnusablePolicy
 from pipecat.processors.aggregators.llm_context import LLMContext
@@ -35,9 +36,10 @@ SYSTEM_INSTRUCTION = (
     "あなたの返答は音声合成で読み上げられるので、記号、箇条書き、Markdown、絵文字を使わず、"
     "話し言葉の短い文で、1 回に 2、3 文までで答えてください。"
 )
-# Sent as a user message when someone joins a room the bot is alone in, so the bot greets first and
-# the person knows they can talk. The page shows only the bot's replies, not this message.
-GREETING_REQUEST = "ルームに入りました。一言で挨拶して、話しかけてくださいと伝えてください。"
+# Spoken by TTS when someone joins a room the bot is alone in, so the bot greets first and the
+# person knows they can talk. The page shows it as the bot's turn, and pipecat adds it to the LLM
+# context as an assistant message.
+GREETING = "こんにちは。何でも気軽に話しかけてくださいね。"
 
 
 def parse_args() -> argparse.Namespace:
@@ -92,6 +94,13 @@ async def handle_client_disconnected(
         await user_transcript.speaker_left()
 
 
+async def greet_first_participant(
+    listener: Listener, participant_id: str, queue_frame: Callable[[Frame], Awaitable[None]]
+) -> None:
+    if listener.joined(participant_id):
+        await queue_frame(TTSSpeakFrame(GREETING))
+
+
 async def talk_in_session(gemini: GeminiServices, job: BotJob, session: moq_wasm.Session) -> None:
     # The page publishes its microphone one level under the room, and the bot its voice and transcript
     # at `<room>/bots/voice-agent` (examples/browser/examples/moq-ai-voice-agent/main.ts).
@@ -118,10 +127,7 @@ async def talk_in_session(gemini: GeminiServices, job: BotJob, session: moq_wasm
 
     @transport.event_handler("on_client_connected")
     async def on_client_connected(_, participant_id: str):
-        if listener.joined(participant_id):
-            await worker.queue_frame(
-                LLMMessagesAppendFrame([{"role": "user", "content": GREETING_REQUEST}], run_llm=True)
-            )
+        await greet_first_participant(listener, participant_id, worker.queue_frame)
 
     @transport.event_handler("on_client_disconnected")
     async def on_client_disconnected(_, participant_id: str):
