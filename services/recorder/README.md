@@ -36,7 +36,7 @@ cargo run -p recorder -- \
 
 ## Recording API (`recorder serve`)
 
-`bot-dispatcher` runs room recordings as `recorder bot` jobs (which report `output.recording_id` in heartbeats once the recording exists) and composites as `recorder composite` jobs ([design](../../docs/architecture/bot-dispatcher/architecture.md)); `recorder transcribe --app APP --id ID --store URL --asr-url URL` transcribes a finished room recording into `<store>/<app>/recordings/<id>/transcript.json`. `recorder serve` reads their state from the store (`make recorder-serve` locally):
+`bot-dispatcher` runs room recordings as `recorder bot` jobs (which report `output.recording_id` in heartbeats once the recording exists), composites as `recorder composite` jobs, and, when the recording options include `"transcribe": "cohere-transcribe-2"`, transcriptions as `recorder transcribe` jobs ([design](../../docs/architecture/bot-dispatcher/architecture.md)). `recorder transcribe --app APP --id ID --store URL --asr-url URL [--asr-model NAME] [--asr-identity-token]` transcribes a finished MP4 or MoQ room recording into `<store>/<app>/recordings/<id>/transcript.json`. `recorder serve` reads their state from the store (`make recorder-serve` locally):
 
 ```bash
 cargo run -p recorder -- serve \
@@ -68,7 +68,7 @@ cargo run -p recorder -- serve \
 | `--store` (`RECORDER_STORE_URL`) | — | `gs://<bucket>/<prefix>` or `file:///<dir>/` |
 | `--relay`, `--insecure-skip-tls-verify` | | Target relay for replays |
 
-For `recorder bot` flags (`--relay`, `--store`, `--output-dir`, `--segment-seconds`, `--max-video-height`, `--launcher`, `--composite-job`, plus `bot-dispatcher` args), see "Started by `bot-dispatcher`" in the architecture document.
+For `recorder bot` flags (`--relay`, `--store`, `--output-dir`, `--segment-seconds`, `--max-video-height`, `--launcher`, `--composite-job`, `--transcribe-job`, `--asr-url`, `--asr-identity-token`, plus `bot-dispatcher` args) and its `--options` JSON keys (`layout`, `composite`, `format`, `transcribe`), see "Composite, `bot-dispatcher` & Token Refresh" in the architecture document.
 
 ## E2E
 

@@ -206,7 +206,7 @@ pub(crate) struct BotArgs {
     #[arg(long, value_name = "SECONDS")]
     pub(crate) max_seconds: u64,
 
-    /// `layout`, `composite` and `format` of the recording, as a JSON object
+    /// `layout`, `composite`, `format` and `transcribe` of the recording, as a JSON object
     #[arg(long, value_name = "JSON")]
     pub(crate) options: Option<String>,
 
@@ -232,6 +232,21 @@ pub(crate) struct BotArgs {
     /// the file holding its Job manifest in JSON
     #[arg(long, env = "RECORDER_COMPOSITE_JOB")]
     pub(crate) composite_job: Option<String>,
+
+    /// The job running `recorder transcribe`: for `cloud-run` the job as
+    /// `projects/<project>/locations/<region>/jobs/<job>`, for `kubernetes`
+    /// the file holding its Job manifest in JSON
+    #[arg(long, env = "RECORDER_TRANSCRIBE_JOB")]
+    pub(crate) transcribe_job: Option<String>,
+
+    /// OpenAI-compatible speech recognition service base URL the transcribe job uses
+    #[arg(long, env = "RECORDER_ASR_URL")]
+    pub(crate) asr_url: Option<String>,
+
+    /// Authorize to the speech recognition service with a Google ID token from
+    /// the metadata server (Cloud Run)
+    #[arg(long, env = "RECORDER_ASR_IDENTITY_TOKEN")]
+    pub(crate) asr_identity_token: bool,
 
     #[command(flatten)]
     pub(crate) search: SearchArgs,

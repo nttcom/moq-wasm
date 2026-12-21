@@ -32,6 +32,13 @@ recorder:
   store: gs://bucket/recordings
   allowedOrigins: ["https://app.example.com"]
   searchEmbeddingUrl: https://embedding.example.com
+  transcribe:
+    asrUrl: https://asr.example.com
+    asrIdentityToken: true
+    resources:
+      requests:
+        cpu: "1"
+        memory: 1Gi
   service:
     annotations:
       cloud.google.com/backend-config: '{"default": "recorder"}'
