@@ -99,9 +99,9 @@ export type Transcript = {
 
 export type PassageHit = {
   kind: 'speech' | 'visual'
-  speaker: string
+  speaker?: string
   start_ms: number
-  text: string
+  text?: string
   source?: string
   thumbnail?: string
   score: number
