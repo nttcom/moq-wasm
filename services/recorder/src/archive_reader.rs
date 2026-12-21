@@ -96,6 +96,29 @@ impl StoredRecording {
         recording_key: &RecordingKey,
         room: &str,
     ) -> Result<Self> {
+        let recording = Self::load(store, recording_key, room).await?;
+        ensure!(
+            !recording.tracks.is_empty(),
+            "recording contains no objects"
+        );
+        Ok(recording)
+    }
+
+    /// `None` when the recording has no tracks, as an empty MoQ room does.
+    pub(crate) async fn open_if_any(
+        store: &RecordingStore,
+        recording_key: &RecordingKey,
+        room: &str,
+    ) -> Result<Option<Self>> {
+        let recording = Self::load(store, recording_key, room).await?;
+        Ok((!recording.tracks.is_empty()).then_some(recording))
+    }
+
+    async fn load(
+        store: &RecordingStore,
+        recording_key: &RecordingKey,
+        room: &str,
+    ) -> Result<Self> {
         let mut recording = Self {
             store: store.object_store(),
             prefix: store.recording_dir(recording_key),
@@ -196,10 +219,6 @@ impl StoredRecording {
                 }
             }
         }
-        ensure!(
-            !recording.tracks.is_empty(),
-            "recording contains no objects"
-        );
         Ok(recording)
     }
 

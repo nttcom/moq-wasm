@@ -1,6 +1,7 @@
-use std::{path::Path as LocalPath, time::Duration};
+use std::{path::Path as LocalPath, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, bail, ensure};
+use aws_lc_rs::digest::{self, SHA256};
 use broadcast::selection::{self, AudioChoice, SourceChoice, TrackChoice, VideoChoice};
 use mediapack::{
     Timestamp,
@@ -28,6 +29,36 @@ const DUPLICATE_THRESHOLD: f32 = 0.08;
 const LUMA_WIDTH: usize = 64;
 const LUMA_HEIGHT: usize = 36;
 const LUMA_BYTES: usize = LUMA_WIDTH * LUMA_HEIGHT;
+
+struct VideoSource {
+    source: String,
+    identity: String,
+    events: SourceEvents,
+}
+
+enum SourceEvents {
+    Mp4(PlacedFiles),
+    Moq {
+        recording: Arc<StoredRecording>,
+        track: Arc<StoredTrack>,
+        codec: loc::VideoCodec,
+    },
+}
+
+impl VideoSource {
+    async fn materialize(&self) -> Result<EventSource> {
+        match &self.events {
+            SourceEvents::Mp4(files) => {
+                events(files.clone(), Kind::Video).context("a video source has no files")
+            }
+            SourceEvents::Moq {
+                recording,
+                track,
+                codec,
+            } => video_events(recording, track, *codec).await,
+        }
+    }
+}
 
 fn luma_difference(a: &[u8], b: &[u8]) -> f32 {
     debug_assert_eq!(a.len(), LUMA_BYTES);
@@ -94,6 +125,25 @@ fn source_name(namespace: &str, content: Content) -> String {
     format!("{namespace}/{content}")
 }
 
+fn short_hash(input: &str) -> String {
+    let digest = digest::digest(&SHA256, input.as_bytes());
+    digest.as_ref()[..4]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn frame_name(start_ms: u64, source: &str, identity: &str) -> String {
+    let prefix = format!("{start_ms}-");
+    let suffix = format!("-{}.jpg", short_hash(identity));
+    let slug_limit = MAX_FRAME_NAME_BYTES.saturating_sub(prefix.len() + suffix.len());
+    let mut slug = source_slug(source);
+    if slug.len() > slug_limit {
+        slug.truncate(slug_limit);
+    }
+    format!("{prefix}{slug}{suffix}")
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum VisualIndexOutcome {
     Indexed,
@@ -141,18 +191,26 @@ async fn index_sources(
             }
         },
         RecordingFormat::Moq => {
-            let recording = StoredRecording::open(store, key, &state.namespace_prefix).await?;
-            (
-                moq_video_sources(&recording).await?,
-                recording.started_at_ms,
-            )
+            let Some(recording) =
+                StoredRecording::open_if_any(store, key, &state.namespace_prefix).await?
+            else {
+                tracing::warn!(
+                    recording_id = %key.id(),
+                    "visual index skipped because the recording has no media"
+                );
+                return Ok(VisualIndexOutcome::Skipped);
+            };
+            let recording = Arc::new(recording);
+            let started_at_ms = recording.started_at_ms;
+            (moq_video_sources(recording).await?, started_at_ms)
         }
     };
     let mut sampled_frame_count = 0usize;
     let mut kept_frame_count = 0usize;
-    let mut pending = Vec::new();
-    let mut jpegs = Vec::new();
-    for (source, events) in sources {
+    let mut keep_ids = Vec::new();
+    let mut indexed_frame_count = 0usize;
+    for source in sources {
+        let events = source.materialize().await?;
         let frames = tokio::task::spawn_blocking(move || {
             transcode::sample_frames(events, SAMPLE_INTERVAL, MAX_FRAME_SIDE)
         })
@@ -160,34 +218,47 @@ async fn index_sources(
         sampled_frame_count += frames.len();
         let kept = keep_distinct(frames);
         kept_frame_count += kept.len();
-        let slug = source_slug(&source);
+        let mut pending = Vec::with_capacity(kept.len());
+        let mut jpegs = Vec::with_capacity(kept.len());
         for frame in kept {
             let start_ms = frame.timestamp_us / 1_000;
-            let name = format!("{start_ms}-{slug}.jpg");
+            let name = frame_name(start_ms, &source.source, &source.identity);
             let thumbnail = store.write_frame(key, &name, &frame.jpeg).await?;
-            pending.push((start_ms, source.clone(), thumbnail));
+            pending.push((
+                start_ms,
+                source.source.clone(),
+                source.identity.clone(),
+                thumbnail,
+            ));
             jpegs.push(frame.jpeg);
         }
+        let vectors = search.embed_images(&jpegs).await?;
+        let points: Vec<VisualPoint> = pending
+            .into_iter()
+            .zip(vectors)
+            .map(
+                |((start_ms, source, source_id, thumbnail), vector)| VisualPoint {
+                    vector,
+                    start_ms,
+                    source,
+                    source_id,
+                    thumbnail,
+                },
+            )
+            .collect();
+        indexed_frame_count += points.len();
+        keep_ids.extend(
+            search
+                .upsert_visual(key, &state.namespace_prefix, recorded_at_ms, &points)
+                .await?,
+        );
     }
-    let vectors = search.embed_images(&jpegs).await?;
-    let points: Vec<VisualPoint> = pending
-        .into_iter()
-        .zip(vectors)
-        .map(|((start_ms, source, thumbnail), vector)| VisualPoint {
-            vector,
-            start_ms,
-            source,
-            thumbnail,
-        })
-        .collect();
-    search
-        .replace_visual(key, &state.namespace_prefix, recorded_at_ms, &points)
-        .await?;
+    search.delete_stale_visual(key, &keep_ids).await?;
     tracing::info!(
         recording_id = %key.id(),
         sampled_frame_count,
         kept_frame_count,
-        indexed_frame_count = points.len(),
+        indexed_frame_count,
         "recording visual index finished"
     );
     Ok(VisualIndexOutcome::Indexed)
@@ -197,7 +268,7 @@ async fn mp4_sources(
     store: &RecordingStore,
     key: &RecordingKey,
     work_dir: &LocalPath,
-) -> Result<Option<(Vec<(String, EventSource)>, u64)>> {
+) -> Result<Option<(Vec<VideoSource>, u64)>> {
     let manifest = store
         .read_manifest(key)
         .await?
@@ -219,25 +290,35 @@ async fn mp4_sources(
     let mut sources = Vec::new();
     for member in &members {
         let (camera, _) = placed_files(&member.files, origin).await?;
-        if let Some(events) = events(camera, Kind::Video) {
-            sources.push((source_name(&member.namespace, Content::Camera), events));
+        if !camera.is_empty() {
+            let source = source_name(&member.namespace, Content::Camera);
+            sources.push(VideoSource {
+                identity: source.clone(),
+                source,
+                events: SourceEvents::Mp4(camera),
+            });
         }
         let (screen_share, _) = placed_files(&member.screen_share, origin).await?;
-        if let Some(events) = events(screen_share, Kind::Video) {
-            sources.push((source_name(&member.namespace, Content::ScreenShare), events));
+        if !screen_share.is_empty() {
+            let source = source_name(&member.namespace, Content::ScreenShare);
+            sources.push(VideoSource {
+                identity: source.clone(),
+                source,
+                events: SourceEvents::Mp4(screen_share),
+            });
         }
     }
     Ok(Some((sources, origin.micros() / 1_000)))
 }
 
-async fn moq_video_sources(recording: &StoredRecording) -> Result<Vec<(String, EventSource)>> {
+async fn moq_video_sources(recording: Arc<StoredRecording>) -> Result<Vec<VideoSource>> {
     let mut sources = Vec::new();
     for namespace in recording.namespaces() {
-        let tracks: Vec<&StoredTrack> = recording
+        let tracks: Vec<Arc<StoredTrack>> = recording
             .tracks
             .iter()
             .filter(|track| track.namespace == namespace)
-            .map(AsRef::as_ref)
+            .cloned()
             .collect();
         let Some(first) = tracks.first() else {
             continue;
@@ -245,18 +326,28 @@ async fn moq_video_sources(recording: &StoredRecording) -> Result<Vec<(String, E
         if is_under(&recording.room, &first.source_namespace, "bots") {
             continue;
         }
-        let Some(video) = video_events(recording, &tracks).await? else {
+        let Some((track, codec)) = video_track(&recording, &tracks).await? else {
             continue;
         };
-        sources.push((source_name(&first.source_namespace, first.content), video));
+        let source = source_name(&first.source_namespace, first.content);
+        let identity = format!("{}/{}", track.namespace, track.name);
+        sources.push(VideoSource {
+            source,
+            identity,
+            events: SourceEvents::Moq {
+                recording: Arc::clone(&recording),
+                track,
+                codec,
+            },
+        });
     }
     Ok(sources)
 }
 
-async fn video_events(
+async fn video_track(
     recording: &StoredRecording,
-    tracks: &[&StoredTrack],
-) -> Result<Option<EventSource>> {
+    tracks: &[Arc<StoredTrack>],
+) -> Result<Option<(Arc<StoredTrack>, loc::VideoCodec)>> {
     let Some(catalog_track) = tracks.iter().find(|track| track.name == CATALOG_TRACK_NAME) else {
         return Ok(None);
     };
@@ -283,7 +374,7 @@ async fn video_events(
             else {
                 continue;
             };
-            selected = Some((*track, video.codec));
+            selected = Some((Arc::clone(track), video.codec));
             break;
         }
         if selected.is_some() {
@@ -293,6 +384,14 @@ async fn video_events(
     let Some((track, codec)) = selected else {
         return Ok(None);
     };
+    Ok(Some((track, codec)))
+}
+
+async fn video_events(
+    recording: &StoredRecording,
+    track: &StoredTrack,
+    codec: loc::VideoCodec,
+) -> Result<EventSource> {
     let mut demuxer = loc::Demuxer::video(codec).with_capture_origin(Timestamp::ZERO);
     let mut events = Vec::new();
     for object in recording.track_objects(track).await? {
@@ -302,7 +401,7 @@ async fn video_events(
         };
         events.extend(demuxer.push(&object)?);
     }
-    Ok(Some(Box::new(events.into_iter().map(Ok))))
+    Ok(Box::new(events.into_iter().map(Ok)))
 }
 
 pub(crate) async fn run(args: VisualIndexArgs) -> Result<()> {
@@ -526,6 +625,39 @@ mod tests {
         }
     }
 
+    #[test]
+    fn frame_names_hash_the_full_source_identity() {
+        // Arrange: distinct sources whose slugs collide, and two archives of one member
+        let left = frame_name(1_000, "anon/room/a_b/camera", "anon/room/a_b/camera");
+        let right = frame_name(1_000, "anon/room/a/b/camera", "anon/room/a/b/camera");
+        let archive_0 = frame_name(
+            1_000,
+            "anon/room/alice/camera",
+            "anon/room/recordings/id/alice/camera/0/video",
+        );
+        let archive_1 = frame_name(
+            1_000,
+            "anon/room/alice/camera",
+            "anon/room/recordings/id/alice/camera/1/video",
+        );
+
+        // Act / Assert
+        assert_ne!(left, right);
+        assert_ne!(archive_0, archive_1);
+        assert_eq!(
+            left,
+            frame_name(1_000, "anon/room/a_b/camera", "anon/room/a_b/camera")
+        );
+        assert!(left.ends_with(".jpg"));
+        let long = frame_name(
+            1_000,
+            &format!("anon/room/{}", "a".repeat(300)),
+            &format!("anon/room/{}", "a".repeat(300)),
+        );
+        assert!(long.len() <= MAX_FRAME_NAME_BYTES);
+        assert!(crate::store::valid_frame_name(&long));
+    }
+
     #[tokio::test]
     async fn indexes_mp4_video_frames_of_each_member_and_screen_share_on_the_room_timeline() {
         // Arrange: two members' camera files and a screen share, shifted 3 s and 5 s
@@ -589,11 +721,15 @@ mod tests {
 
         // Assert: one point per source with room-timeline start_ms and stored thumbnails
         let requests = server.requests.lock().unwrap().clone();
-        let upsert = requests
+        let upserts: Vec<_> = requests
             .iter()
-            .find(|request| request.uri.ends_with("/points?wait=true"))
-            .unwrap();
-        let points = upsert.body["points"].as_array().unwrap();
+            .filter(|request| request.uri.ends_with("/points?wait=true"))
+            .collect();
+        assert_eq!(upserts.len(), 3);
+        let points: Vec<serde_json::Value> = upserts
+            .iter()
+            .flat_map(|request| request.body["points"].as_array().unwrap().iter().cloned())
+            .collect();
         assert_eq!(points.len(), 3);
         let find = |source: &str| {
             points
@@ -610,21 +746,16 @@ mod tests {
         assert!(start_a < 2_000, "{start_a}");
         assert_eq!(start_b - start_a, 3_000);
         assert_eq!(start_share - start_a, 5_000);
-        for point in points {
+        for point in &points {
             assert_eq!(point["payload"]["kind"], "visual");
             assert_eq!(point["payload"]["app"], "anon");
             assert_eq!(point["payload"]["recording_id"], "id");
             assert_eq!(point["payload"]["room"], "anon/room");
             assert_eq!(point["payload"]["recorded_at"], ORIGIN_US / 1_000);
             let thumbnail = point["payload"]["thumbnail"].as_str().unwrap();
-            let frames_dir = store.recording_dir(&key).join("frames");
-            assert!(
-                thumbnail.starts_with(&format!("{frames_dir}/")),
-                "{thumbnail}"
-            );
+            assert!(!thumbnail.contains('/'), "{thumbnail}");
             assert!(thumbnail.ends_with(".jpg"));
-            let name = thumbnail.rsplit('/').next().unwrap();
-            let stored = store.read_frame(&key, name).await.unwrap().unwrap();
+            let stored = store.read_frame(&key, thumbnail).await.unwrap().unwrap();
             assert!(stored.starts_with(&[0xff, 0xd8]), "{thumbnail}");
         }
         let embeddings: Vec<_> = requests
@@ -651,6 +782,13 @@ mod tests {
         assert_eq!(
             delete.body["filter"]["must"][2],
             serde_json::json!({"key": "kind", "match": {"value": "visual"}})
+        );
+        assert_eq!(
+            delete.body["filter"]["must_not"][0]["has_id"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
         );
         assert!(!dir.join("work/id").exists());
         std::fs::remove_dir_all(&dir).unwrap();
@@ -698,14 +836,87 @@ mod tests {
         assert!((2_000..3_000).contains(&start_ms), "{start_ms}");
         assert_eq!(points[0]["payload"]["recorded_at"], 1_700_000_000_000_u64);
         let thumbnail = points[0]["payload"]["thumbnail"].as_str().unwrap();
-        let name = thumbnail.rsplit('/').next().unwrap();
+        assert!(!thumbnail.contains('/'), "{thumbnail}");
         assert!(
             store
-                .read_frame(&room_record_key(), name)
+                .read_frame(&room_record_key(), thumbnail)
                 .await
                 .unwrap()
                 .is_some()
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_embedding_failure_keeps_the_earlier_points_and_sends_no_delete() {
+        // Arrange: two sources; the first embeds and upserts, the second fails
+        let dir = scratch_dir();
+        let store_dir = dir.join("store");
+        let source = dir.join("fixture.mp4");
+        write_fixture_fmp4(&source);
+        let store =
+            RecordingStore::open(&url::Url::from_directory_path(&store_dir).unwrap()).unwrap();
+        let key = room_record_key();
+        let record = room_record(RoomState::Finished);
+        store.write_state(&record).await.unwrap();
+        let bytes = std::fs::read(&source).unwrap();
+        let camera_a_key = store.recording_dir(&key).join("a.mp4");
+        let camera_b_key = store.recording_dir(&key).join("b.mp4");
+        for path in [&camera_a_key, &camera_b_key] {
+            store
+                .object_store()
+                .put(path, PutPayload::from(bytes.clone()))
+                .await
+                .unwrap();
+        }
+        let manifest = serde_json::json!({ "members": [
+            {
+                "namespace": "anon/room/a",
+                "files": [{ "key": camera_a_key.as_ref(), "capture_origin_us": ORIGIN_US }],
+            },
+            {
+                "namespace": "anon/room/b",
+                "files": [{ "key": camera_b_key.as_ref(), "capture_origin_us": ORIGIN_US }],
+            },
+        ] });
+        store
+            .object_store()
+            .put(
+                &store.recording_dir(&key).join("manifest.json"),
+                PutPayload::from(manifest.to_string()),
+            )
+            .await
+            .unwrap();
+        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
+        server.fail_embeddings_after(1);
+        let args = VisualIndexArgs {
+            app: "anon".to_string(),
+            id: Some(key.id().to_string()),
+            all: false,
+            store: url::Url::from_directory_path(&store_dir).unwrap(),
+            work_dir: dir.join("work"),
+            search: search_args(&server.url),
+        };
+
+        // Act
+        let error = run(args).await.unwrap_err();
+
+        // Assert: the first source was upserted, the second failed, and no delete ran
+        let requests = server.requests.lock().unwrap().clone();
+        assert!(error.to_string().contains("500"), "{error:#}");
+        assert!(
+            !requests
+                .iter()
+                .any(|request| request.uri.ends_with("/points/delete?wait=true"))
+        );
+        let upserts: Vec<_> = requests
+            .iter()
+            .filter(|request| request.uri.ends_with("/points?wait=true"))
+            .collect();
+        assert_eq!(upserts.len(), 1);
+        let points = upserts[0].body["points"].as_array().unwrap();
+        assert_eq!(points.len(), 1);
+        assert_eq!(points[0]["payload"]["source"], "anon/room/a/camera");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -746,6 +957,43 @@ mod tests {
 
         // Assert: only the unreadable state fails; no request reached the server
         assert_eq!(error.to_string(), "visual index failed for 1 recording(s)");
+        assert!(server.requests.lock().unwrap().is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn backfill_skips_an_empty_finished_moq_room() {
+        // Arrange: a finished MoQ recording whose manifest lists no members
+        let dir = scratch_dir();
+        let root = dir.join("store");
+        let store = RecordingStore::open(&url::Url::from_directory_path(&root).unwrap()).unwrap();
+        let key = room_record_key();
+        let mut record = room_record(RoomState::Finished);
+        record.format = RecordingFormat::Moq;
+        store.write_state(&record).await.unwrap();
+        let manifest = serde_json::json!({"version": 2, "format": "moq", "started_at_ms": "1700000000000", "members": []});
+        store
+            .object_store()
+            .put(
+                &store.recording_dir(&key).join("manifest.json"),
+                PutPayload::from(manifest.to_string()),
+            )
+            .await
+            .unwrap();
+        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
+        let args = VisualIndexArgs {
+            app: "anon".to_string(),
+            id: None,
+            all: true,
+            store: url::Url::from_directory_path(&root).unwrap(),
+            work_dir: dir.join("work"),
+            search: search_args(&server.url),
+        };
+
+        // Act
+        run(args).await.unwrap();
+
+        // Assert: skipped instead of failing, with no request to the server
         assert!(server.requests.lock().unwrap().is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }

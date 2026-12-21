@@ -868,6 +868,7 @@ pub(crate) struct FakeSearchServer {
     pub(crate) requests: Arc<Mutex<Vec<Recorded>>>,
     groups: Arc<Mutex<Value>>,
     fail_deletes: Arc<Mutex<usize>>,
+    fail_embeddings_after: Arc<Mutex<Option<usize>>>,
     request_count: watch::Sender<usize>,
     _server: HttpServer,
 }
@@ -879,6 +880,10 @@ impl FakeSearchServer {
 
     pub(crate) fn fail_next_deletes(&self, count: usize) {
         *self.fail_deletes.lock().unwrap() = count;
+    }
+
+    pub(crate) fn fail_embeddings_after(&self, successes: usize) {
+        *self.fail_embeddings_after.lock().unwrap() = Some(successes);
     }
 
     pub(crate) async fn wait_for_requests(&self, count: usize) {
@@ -916,17 +921,20 @@ async fn fake_search_server_with_flags(
     let exists = Arc::new(Mutex::new(false));
     let groups = Arc::new(Mutex::new(json!({"result": {"groups": []}})));
     let fail_deletes = Arc::new(Mutex::new(0usize));
+    let fail_embeddings_after = Arc::new(Mutex::new(None));
     let (request_count, _) = watch::channel(0usize);
     let recorded = Arc::clone(&requests);
     let exists_in_handler = Arc::clone(&exists);
     let groups_in_handler = Arc::clone(&groups);
     let fail_deletes_in_handler = Arc::clone(&fail_deletes);
+    let fail_embeddings_after_in_handler = Arc::clone(&fail_embeddings_after);
     let request_count_in_handler = request_count.clone();
     let server = HttpServer::run(listener, move |request: Request<Incoming>, _peer| {
         let recorded = Arc::clone(&recorded);
         let exists = Arc::clone(&exists_in_handler);
         let groups = Arc::clone(&groups_in_handler);
         let fail_deletes = Arc::clone(&fail_deletes_in_handler);
+        let fail_embeddings_after = Arc::clone(&fail_embeddings_after_in_handler);
         let request_count = request_count_in_handler.clone();
         async move {
             let (parts, body) = request.into_parts();
@@ -958,6 +966,17 @@ async fn fake_search_server_with_flags(
             let count = recorded.lock().unwrap().len();
             request_count.send_replace(count);
             if uri == "/v1/embeddings" {
+                let mut allowed = fail_embeddings_after.lock().unwrap();
+                if let Some(remaining) = *allowed {
+                    if remaining == 0 {
+                        return json_response(
+                            HttpStatus::INTERNAL_SERVER_ERROR,
+                            &json!({"status": {"error": "failed"}}),
+                        );
+                    }
+                    *allowed = Some(remaining - 1);
+                }
+                drop(allowed);
                 let inputs = body["input"].as_array().cloned().unwrap_or_default();
                 let data: Vec<Value> = inputs
                     .iter()
@@ -1025,6 +1044,7 @@ async fn fake_search_server_with_flags(
         requests,
         groups,
         fail_deletes,
+        fail_embeddings_after,
         request_count,
         _server: server,
     }

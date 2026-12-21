@@ -275,7 +275,7 @@ impl RecordingStore {
             .put(&path, PutPayload::from(jpeg.to_vec()))
             .await
             .with_context(|| format!("cannot write {path}"))?;
-        Ok(path.to_string())
+        Ok(name.to_string())
     }
 
     pub(crate) async fn read_frame(

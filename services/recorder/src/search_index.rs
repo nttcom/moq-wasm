@@ -42,6 +42,7 @@ pub(crate) struct VisualPoint {
     pub(crate) vector: Vec<f32>,
     pub(crate) start_ms: u64,
     pub(crate) source: String,
+    pub(crate) source_id: String,
     pub(crate) thumbnail: String,
 }
 
@@ -139,7 +140,7 @@ fn point_id(key: &RecordingKey, index: usize) -> String {
     uuid_from_seed(&input)
 }
 
-fn visual_point_id(key: &RecordingKey, source: &str, start_ms: u64) -> String {
+fn visual_point_id(key: &RecordingKey, source_id: &str, start_ms: u64) -> String {
     let mut input = Vec::new();
     input.extend_from_slice(key.app().as_bytes());
     input.push(0);
@@ -147,7 +148,7 @@ fn visual_point_id(key: &RecordingKey, source: &str, start_ms: u64) -> String {
     input.push(0);
     input.extend_from_slice(b"visual");
     input.push(0);
-    input.extend_from_slice(source.as_bytes());
+    input.extend_from_slice(source_id.as_bytes());
     input.push(0);
     input.extend_from_slice(&start_ms.to_le_bytes());
     uuid_from_seed(&input)
@@ -534,59 +535,67 @@ impl SearchIndex {
         self.delete_recording(key, &ids).await
     }
 
-    /// Upserts the embedded visual points under deterministic point IDs, then
-    /// deletes the recording's other visual points (`wait=true`). Running it
-    /// twice converges.
-    pub(crate) async fn replace_visual(
+    /// Upserts the embedded visual points under deterministic point IDs
+    /// (`wait=true`) and returns those IDs. The caller deletes stale points
+    /// after every source has been upserted, so a failed run keeps the points
+    /// already written.
+    pub(crate) async fn upsert_visual(
         &self,
         key: &RecordingKey,
         room: &str,
         recorded_at_ms: u64,
         points: &[VisualPoint],
-    ) -> Result<()> {
+    ) -> Result<Vec<String>> {
         self.ensure_collection().await?;
         let ids: Vec<String> = points
             .iter()
-            .map(|point| visual_point_id(key, &point.source, point.start_ms))
+            .map(|point| visual_point_id(key, &point.source_id, point.start_ms))
             .collect();
-        if !points.is_empty() {
-            let scopes = scopes(room);
-            let body_points: Vec<Value> = points
-                .iter()
-                .zip(&ids)
-                .map(|(point, id)| {
-                    json!({
-                        "id": id,
-                        "vector": point.vector,
-                        "payload": {
-                            "app": key.app(),
-                            "recording_id": key.id(),
-                            "room": room,
-                            "scopes": scopes.clone(),
-                            "kind": PointKind::Visual,
-                            "source": &point.source,
-                            "start_ms": point.start_ms,
-                            "thumbnail": &point.thumbnail,
-                            "recorded_at": recorded_at_ms,
-                        },
-                    })
-                })
-                .collect();
-            let url = format!("{}/points?wait=true", self.collection_url());
-            for chunk in body_points.chunks(UPSERT_BATCH_SIZE) {
-                self.send_json(
-                    Method::PUT,
-                    &url,
-                    &json!({"points": chunk}),
-                    "upsert points",
-                )
-                .await?;
-            }
+        if points.is_empty() {
+            return Ok(ids);
         }
-        self.delete_visual(key, &ids).await
+        let scopes = scopes(room);
+        let body_points: Vec<Value> = points
+            .iter()
+            .zip(&ids)
+            .map(|(point, id)| {
+                json!({
+                    "id": id,
+                    "vector": point.vector,
+                    "payload": {
+                        "app": key.app(),
+                        "recording_id": key.id(),
+                        "room": room,
+                        "scopes": scopes.clone(),
+                        "kind": PointKind::Visual,
+                        "source": &point.source,
+                        "start_ms": point.start_ms,
+                        "thumbnail": &point.thumbnail,
+                        "recorded_at": recorded_at_ms,
+                    },
+                })
+            })
+            .collect();
+        let url = format!("{}/points?wait=true", self.collection_url());
+        for chunk in body_points.chunks(UPSERT_BATCH_SIZE) {
+            self.send_json(
+                Method::PUT,
+                &url,
+                &json!({"points": chunk}),
+                "upsert points",
+            )
+            .await?;
+        }
+        Ok(ids)
     }
 
-    async fn delete_visual(&self, key: &RecordingKey, keep: &[String]) -> Result<()> {
+    /// Deletes the recording's visual points whose IDs are not in `keep`.
+    pub(crate) async fn delete_stale_visual(
+        &self,
+        key: &RecordingKey,
+        keep: &[String],
+    ) -> Result<()> {
+        self.ensure_collection().await?;
         let url = format!("{}/points/delete?wait=true", self.collection_url());
         let must = json!([
             {"key": "app", "match": {"value": key.app()}},
@@ -1419,20 +1428,21 @@ mod tests {
                 vector: vec![0.5; EMBEDDING_DIMENSIONS],
                 start_ms: 1_000,
                 source: "app/room/alice/camera".to_string(),
-                thumbnail: "app/recordings/rec-1/frames/1000-app_room_alice_camera.jpg".to_string(),
+                source_id: "app/room/recordings/rec-1/alice/camera/0/video".to_string(),
+                thumbnail: "1000-app_room_alice_camera.jpg".to_string(),
             },
             VisualPoint {
                 vector: vec![0.25; EMBEDDING_DIMENSIONS],
                 start_ms: 2_000,
                 source: "app/room/alice/screen_share".to_string(),
-                thumbnail: "app/recordings/rec-1/frames/2000-app_room_alice_screen_share.jpg"
-                    .to_string(),
+                source_id: "app/room/recordings/rec-1/alice/screen_share/0/video".to_string(),
+                thumbnail: "2000-app_room_alice_screen_share.jpg".to_string(),
             },
         ]
     }
 
     #[tokio::test]
-    async fn replace_visual_upserts_visual_payloads_and_deletes_only_visual_points() {
+    async fn upsert_and_delete_stale_visual_write_visual_payloads_and_keep_their_ids() {
         // Arrange
         let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
         let index = index(&server);
@@ -1440,12 +1450,13 @@ mod tests {
         let points = sample_visual_points();
 
         // Act
-        index
-            .replace_visual(&key, "app/rooms/r1", 1_700_000_000_000, &points)
+        let ids = index
+            .upsert_visual(&key, "app/rooms/r1", 1_700_000_000_000, &points)
             .await
             .unwrap();
+        index.delete_stale_visual(&key, &ids).await.unwrap();
 
-        // Assert: no embedding request, upsert then delete scoped to kind=visual
+        // Assert: no embedding request, returned ids match, upsert then delete scoped to kind=visual
         let requests = server.requests.lock().unwrap().clone();
         let collection = format!("/collections/{COLLECTION}");
         assert!(
@@ -1478,7 +1489,7 @@ mod tests {
                 "kind": "visual",
                 "source": "app/room/alice/camera",
                 "start_ms": 1_000,
-                "thumbnail": "app/recordings/rec-1/frames/1000-app_room_alice_camera.jpg",
+                "thumbnail": "1000-app_room_alice_camera.jpg",
                 "recorded_at": 1_700_000_000_000_u64,
             })
         );
@@ -1491,7 +1502,12 @@ mod tests {
         );
         assert_eq!(stored[1]["payload"]["start_ms"], 2_000);
 
-        let new_ids: Vec<&Value> = stored.iter().map(|point| &point["id"]).collect();
+        let new_ids: Vec<String> = stored
+            .iter()
+            .map(|point| point["id"].as_str().unwrap().to_string())
+            .collect();
+        let new_id_values: Vec<&Value> = stored.iter().map(|point| &point["id"]).collect();
+        assert_eq!(ids, new_ids);
         let delete = &requests[delete_at];
         assert_eq!(
             delete.body["filter"]["must"],
@@ -1503,7 +1519,7 @@ mod tests {
         );
         assert_eq!(
             delete.body["filter"]["must_not"],
-            json!([{"has_id": new_ids}])
+            json!([{"has_id": new_id_values}])
         );
     }
 
@@ -1514,10 +1530,12 @@ mod tests {
         let speech: Vec<String> = (0..=2).map(|index| point_id(&key, index)).collect();
 
         // Act
-        let visual = visual_point_id(&key, "app/room/alice/camera", 0);
-        let repeated = visual_point_id(&key, "app/room/alice/camera", 0);
-        let other_source = visual_point_id(&key, "app/room/alice/screen_share", 0);
-        let other_start = visual_point_id(&key, "app/room/alice/camera", 1);
+        let visual = visual_point_id(&key, "app/room/recordings/rec-1/alice/camera/0/video", 0);
+        let repeated = visual_point_id(&key, "app/room/recordings/rec-1/alice/camera/0/video", 0);
+        let other_source =
+            visual_point_id(&key, "app/room/recordings/rec-1/alice/camera/1/video", 0);
+        let other_start =
+            visual_point_id(&key, "app/room/recordings/rec-1/alice/camera/0/video", 1);
 
         // Assert: deterministic, distinct per source and start, and never a speech id
         assert_eq!(visual, repeated);
@@ -1530,17 +1548,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn replace_visual_with_no_points_deletes_all_visual_points_of_the_recording() {
+    async fn delete_stale_visual_with_no_points_deletes_all_visual_points_of_the_recording() {
         // Arrange
         let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
         let index = index(&server);
         let key = RecordingKey::new("app", "rec-1").unwrap();
 
         // Act
-        index
-            .replace_visual(&key, "app/room", 0, &[])
-            .await
-            .unwrap();
+        index.delete_stale_visual(&key, &[]).await.unwrap();
 
         // Assert: no embedding or upsert, and the delete filter names kind=visual
         let requests = server.requests.lock().unwrap().clone();
