@@ -1,5 +1,6 @@
 import {
   type AudioLevel,
+  type CatalogDecryptionError,
   type LivePlayer,
   type LivePlayerStats,
   type MediaCatalogTrack,
@@ -33,6 +34,7 @@ export type RemoteSourceView = {
 
 export type RemoteMemberView = {
   catalog: CatalogState
+  decryptionError: CatalogDecryptionError | undefined
   camera: RemoteSourceView
   screenshare: RemoteSourceView
   audioTracks: MediaCatalogTrack[]
@@ -49,6 +51,7 @@ export type RemotePlayersHandlers = {
 type MemberPlayers = {
   broadcast: RemoteBroadcast
   catalogState: CatalogState
+  decryptionError: CatalogDecryptionError | undefined
   unlisten: () => void
   /// Applied to a source's view once the catalog lists it.
   shown: Record<RemoteVideoSource, boolean>
@@ -83,6 +86,7 @@ export class RemotePlayers {
     const member: MemberPlayers = {
       broadcast,
       catalogState: 'loading',
+      decryptionError: undefined,
       unlisten: () => {},
       shown: { camera: false, screenshare: false },
       viewKey: '',
@@ -90,17 +94,24 @@ export class RemotePlayers {
     }
     this.members.set(memberId, member)
     const unlistenCatalog = broadcast.catalog.listen({
-      onCatalog: () => this.setCatalogState(member, 'loaded'),
+      onCatalog: () => {
+        member.decryptionError = undefined
+        this.setCatalogState(member, 'loaded')
+      },
       onPublisherAbsent: () => this.setCatalogState(member, 'absent')
     })
     const unlistenSources = broadcast.listen({
-      onSourceAdd: (view) => this.sourceAdded(memberId, member, view),
+      onSourceAdd: (view) => {
+        member.decryptionError = undefined
+        this.sourceAdded(memberId, member, view)
+      },
       onSourceRemove: () => this.notify(member),
       onAudioLevel: (view, audioLevel) => {
         if (sourceOf(view) === 'camera') {
           this.handlers.onAudioLevel?.(memberId, audioLevel)
         }
-      }
+      },
+      onDecryptionError: (reason) => this.setDecryptionError(member, reason)
     })
     member.unlisten = () => {
       unlistenCatalog()
@@ -213,6 +224,11 @@ export class RemotePlayers {
     this.notify(member)
   }
 
+  private setDecryptionError(member: MemberPlayers, reason: CatalogDecryptionError): void {
+    member.decryptionError = reason
+    this.notify(member)
+  }
+
   /// Calls `onChange` only when the view changes: each player reports its
   /// playback position several times a second, which the view does not show.
   private notify(member: MemberPlayers): void {
@@ -235,10 +251,11 @@ function viewOf(broadcast: RemoteBroadcast, source: RemoteVideoSource): SourceVi
   return [...broadcast.sources.values()].find((view) => sourceOf(view) === source)
 }
 
-function memberView({ catalogState, broadcast }: MemberPlayers): RemoteMemberView {
+function memberView({ catalogState, decryptionError, broadcast }: MemberPlayers): RemoteMemberView {
   const camera = viewOf(broadcast, 'camera')?.player.state
   return {
     catalog: catalogState,
+    decryptionError,
     camera: sourceView(viewOf(broadcast, 'camera')),
     screenshare: sourceView(viewOf(broadcast, 'screenshare')),
     audioTracks: camera?.audioTracks ?? [],
