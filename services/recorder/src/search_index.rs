@@ -159,7 +159,6 @@ fn visual_point_id(key: &RecordingKey, source_id: &str, start_ms: u64) -> String
 struct Embedder {
     base: Url,
     http: reqwest::Client,
-    retry: RetryPolicy,
 }
 
 #[derive(Deserialize)]
@@ -173,20 +172,20 @@ struct EmbeddingItem {
 }
 
 impl Embedder {
-    fn new(base: Url, http: reqwest::Client, retry: RetryPolicy) -> Self {
-        Self { base, http, retry }
+    fn new(base: Url, http: reqwest::Client) -> Self {
+        Self { base, http }
     }
 
     fn base_url(&self) -> &str {
         self.base.as_str().trim_end_matches('/')
     }
 
-    async fn token(&self) -> Result<Option<String>> {
+    async fn token(&self, policy: RetryPolicy) -> Result<Option<String>> {
         if self.base.scheme() != "https" {
             return Ok(None);
         }
         let audience = self.base.origin().ascii_serialization();
-        let mut retry = RetryBudget::new(self.retry);
+        let mut retry = RetryBudget::new(policy);
         loop {
             match google_cloud::identity_token(&self.http, &audience).await {
                 Ok(token) => return Ok(Some(token)),
@@ -207,29 +206,34 @@ impl Embedder {
         }
     }
 
-    async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
-        let token = self.token().await?;
+    async fn embed(&self, texts: &[String], policy: RetryPolicy) -> Result<Vec<Vec<f32>>> {
+        let token = self.token(policy).await?;
         let mut vectors = Vec::with_capacity(texts.len());
         for batch in texts.chunks(EMBEDDING_BATCH_SIZE) {
-            vectors.extend(self.embed_batch(batch, token.as_deref()).await?);
+            vectors.extend(self.embed_batch(batch, token.as_deref(), policy).await?);
         }
         Ok(vectors)
     }
 
-    async fn embed_batch(&self, input: &[String], token: Option<&str>) -> Result<Vec<Vec<f32>>> {
+    async fn embed_batch(
+        &self,
+        input: &[String],
+        token: Option<&str>,
+        policy: RetryPolicy,
+    ) -> Result<Vec<Vec<f32>>> {
         let url = format!("{}/v1/embeddings", self.base_url());
         let body = json!({
             "input": input,
             "model": EMBEDDING_MODEL,
         });
-        self.request(&url, &body, input.len(), token).await
+        self.request(&url, &body, input.len(), token, policy).await
     }
 
     /// The embedding server documents one image content object per request, so
     /// images are embedded one request at a time. The ID token is fetched per
     /// request because metadata-server tokens expire after an hour.
-    async fn embed_image(&self, jpeg: &[u8]) -> Result<Vec<f32>> {
-        let token = self.token().await?;
+    async fn embed_image(&self, jpeg: &[u8], policy: RetryPolicy) -> Result<Vec<f32>> {
+        let token = self.token(policy).await?;
         let url = format!("{}/v1/embeddings", self.base_url());
         let image = format!("data:image/jpeg;base64,{}", STANDARD.encode(jpeg));
         let body = json!({
@@ -241,7 +245,7 @@ impl Embedder {
             }],
             "model": EMBEDDING_MODEL,
         });
-        self.request(&url, &body, 1, token.as_deref())
+        self.request(&url, &body, 1, token.as_deref(), policy)
             .await?
             .into_iter()
             .next()
@@ -254,8 +258,9 @@ impl Embedder {
         body: &Value,
         input_count: usize,
         token: Option<&str>,
+        policy: RetryPolicy,
     ) -> Result<Vec<Vec<f32>>> {
-        let mut retry = RetryBudget::new(self.retry);
+        let mut retry = RetryBudget::new(policy);
         loop {
             let mut request = self.http.post(url).json(body).timeout(EMBEDDING_TIMEOUT);
             if let Some(token) = token {
@@ -358,6 +363,7 @@ pub(crate) struct SearchIndex {
     embedder: Embedder,
     http: reqwest::Client,
     indexes_ensured: AtomicBool,
+    retry: RetryPolicy,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -430,9 +436,10 @@ impl SearchIndex {
             qdrant,
             collection: COLLECTION.to_string(),
             api_key,
-            embedder: Embedder::new(embedding_url, http.clone(), RetryPolicy::STANDARD),
+            embedder: Embedder::new(embedding_url, http.clone()),
             http,
             indexes_ensured: AtomicBool::new(false),
+            retry: RetryPolicy::STANDARD,
         })
     }
 
@@ -444,7 +451,7 @@ impl SearchIndex {
         retry: RetryPolicy,
     ) -> Result<Self> {
         let mut index = Self::new(qdrant, embedding_url, api_key)?;
-        index.embedder.retry = retry;
+        index.retry = retry;
         Ok(index)
     }
 
@@ -465,7 +472,7 @@ impl SearchIndex {
     pub(crate) async fn embed_images(&self, images: &[Vec<u8>]) -> Result<Vec<Vec<f32>>> {
         let mut vectors = Vec::with_capacity(images.len());
         for image in images {
-            vectors.push(self.embedder.embed_image(image).await?);
+            vectors.push(self.embedder.embed_image(image, self.retry).await?);
         }
         Ok(vectors)
     }
@@ -581,7 +588,7 @@ impl SearchIndex {
         let vectors = if passages.is_empty() {
             Vec::new()
         } else {
-            self.embedder.embed(&texts).await?
+            self.embedder.embed(&texts, self.retry).await?
         };
         self.ensure_collection().await?;
         let ids: Vec<String> = (0..passages.len())
@@ -729,7 +736,7 @@ impl SearchIndex {
     ) -> Result<Vec<RecordingHits>> {
         let vector = self
             .embedder
-            .embed(&[query_text(query)])
+            .embed(&[query_text(query)], RetryPolicy::NONE)
             .await?
             .into_iter()
             .next()
@@ -2336,6 +2343,28 @@ mod tests {
         assert!(requests.iter().any(|request| {
             request.uri == format!("/collections/{COLLECTION}/points/query/groups")
         }));
+    }
+
+    #[tokio::test]
+    async fn search_gives_up_on_503_without_retrying() {
+        // Arrange: the embedding server keeps answering 503
+        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
+        server.script_embeddings(vec![(503, None); 100]);
+        let search = index_with_retry(&server, fast_retry());
+
+        // Act
+        let error = search.search("app", None, "hello", 10).await.unwrap_err();
+
+        // Assert: the query embedding is attempted once and not retried
+        assert!(error.to_string().contains("503"), "{error:#}");
+        let attempts = server
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|request| request.uri == "/v1/embeddings")
+            .count();
+        assert_eq!(attempts, 1);
     }
 
     #[tokio::test]

@@ -19,6 +19,12 @@ impl RetryPolicy {
         max_elapsed: RETRY_MAX_ELAPSED,
     };
 
+    pub(crate) const NONE: Self = Self {
+        initial_delay: Duration::ZERO,
+        max_delay: Duration::ZERO,
+        max_elapsed: Duration::ZERO,
+    };
+
     pub(crate) fn delay(
         &self,
         attempt: u32,
