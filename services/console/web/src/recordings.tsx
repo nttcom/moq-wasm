@@ -35,6 +35,7 @@ const TRANSCRIPT_STATE_LABELS: Record<JobState['state'], string> = {
 }
 
 type Playback = { recordingId: string; startMs: number }
+type SelectedHit = { hit: RecordingHits; startMs: number }
 
 export function RecordingsPage({ app }: { app: ConsoleApp }) {
   const [recordings, setRecordings] = useState<Recording[] | null>(null)
@@ -47,7 +48,7 @@ export function RecordingsPage({ app }: { app: ConsoleApp }) {
   const [searching, setSearching] = useState(false)
   const [playback, setPlayback] = useState<Playback | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
-  const [selectedHit, setSelectedHit] = useState<RecordingHits | null>(null)
+  const [selectedHit, setSelectedHit] = useState<SelectedHit | null>(null)
   const searchRequestRef = useRef(0)
 
   const load = useCallback(() => {
@@ -130,7 +131,7 @@ export function RecordingsPage({ app }: { app: ConsoleApp }) {
     setSelectedId(hit.recording_id)
     if (!recording) {
       setPlayback(null)
-      setSelectedHit(hit)
+      setSelectedHit({ hit, startMs })
       return
     }
     setSelectedHit(null)
@@ -178,7 +179,9 @@ export function RecordingsPage({ app }: { app: ConsoleApp }) {
           <p className="mt-3 text-sm text-muted">「{searchedQuery}」に一致する発言はありませんでした。</p>
         )}
       </Card>
-      {selectedHit && <SearchTranscript appId={app.appId} hit={selectedHit} />}
+      {selectedHit && (
+        <SearchTranscript appId={app.appId} hit={selectedHit.hit} startMs={selectedHit.startMs} />
+      )}
       {searchResults && searchResults.length > 0 && (
         <div className="mb-4.5 flex flex-col gap-4">
           {searchResults.map((hit) => (
@@ -430,11 +433,27 @@ function RecordingCard({
   )
 }
 
-function TranscriptList({ segments }: { segments: TranscriptSegment[] }) {
+function TranscriptList({
+  segments,
+  highlightedIndex = -1
+}: {
+  segments: TranscriptSegment[]
+  highlightedIndex?: number
+}) {
+  const highlightedRef = useRef<HTMLLIElement | null>(null)
+
+  useEffect(() => {
+    highlightedRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  }, [highlightedIndex, segments])
+
   return (
     <ol className="mt-2 flex flex-col gap-1 text-[13px]">
       {segments.map((segment, index) => (
-        <li key={`${segment.start_ms}-${index}`} className="flex gap-2">
+        <li
+          key={`${segment.start_ms}-${index}`}
+          ref={index === highlightedIndex ? highlightedRef : undefined}
+          className={`flex gap-2${index === highlightedIndex ? ' -mx-2 rounded-md bg-brand-50 px-2' : ''}`}
+        >
           <span className="shrink-0 font-mono text-xs text-muted tabular-nums">{formatClock(segment.start_ms)}</span>
           <span className="shrink-0 font-bold text-strong">{speakerName(segment.speaker)}</span>
           <span className="text-body">{segment.text}</span>
@@ -444,7 +463,17 @@ function TranscriptList({ segments }: { segments: TranscriptSegment[] }) {
   )
 }
 
-function SearchTranscript({ appId, hit }: { appId: string; hit: RecordingHits }) {
+function passageSegmentIndex(segments: TranscriptSegment[], startMs: number): number {
+  let found = -1
+  for (let index = 0; index < segments.length; index += 1) {
+    if (segments[index].start_ms <= startMs) {
+      found = index
+    }
+  }
+  return found
+}
+
+function SearchTranscript({ appId, hit, startMs }: { appId: string; hit: RecordingHits; startMs: number }) {
   const [transcript, setTranscript] = useState<Transcript | null>(null)
   const [error, setError] = useState<string | null>(null)
 
@@ -465,6 +494,8 @@ function SearchTranscript({ appId, hit }: { appId: string; hit: RecordingHits })
     }
   }, [appId, hit.recording_id])
 
+  const highlightedIndex = transcript ? passageSegmentIndex(transcript.segments, startMs) : -1
+
   return (
     <Card
       title={`${roomName(hit.room)} の文字起こし`}
@@ -472,7 +503,9 @@ function SearchTranscript({ appId, hit }: { appId: string; hit: RecordingHits })
       className="mb-4.5"
     >
       <ErrorText message={error} />
-      {transcript && transcript.segments.length > 0 && <TranscriptList segments={transcript.segments} />}
+      {transcript && transcript.segments.length > 0 && (
+        <TranscriptList segments={transcript.segments} highlightedIndex={highlightedIndex} />
+      )}
       {transcript && transcript.segments.length === 0 && <p className="text-xs text-muted">文字起こしはありません。</p>}
       {!transcript && !error && <p className="text-xs text-muted">読み込み中…</p>}
     </Card>
