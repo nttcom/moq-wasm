@@ -534,9 +534,66 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn skips_reindex_for_a_recording_that_is_not_indexable() {
-        // Arrange: an MP4 recording and a fake search index
-        let (dir, _store_dir, _store, mut args) = arrange().await;
+    async fn reindexes_a_finished_mp4_recording_after_transcribing() {
+        // Arrange: an MP4 recording, canned ASR output and a fake search index
+        let (dir, store_dir, _store, mut args) = arrange().await;
+        let answer = json!({
+            "text": "こんにちは。",
+            "words": [{ "word": "こんにちは", "start": 0.5, "end": 1.2 }],
+        });
+        let asr = StubServer::run(StatusCode::OK, answer.to_string()).await;
+        let search = fake_search_server(EMBEDDING_DIMENSIONS).await;
+        args.asr_url = asr.url().to_string();
+        args.search = SearchArgs {
+            search_qdrant_url: Some(Url::parse(&search.url).unwrap()),
+            search_embedding_url: Some(Url::parse(&search.url).unwrap()),
+            search_qdrant_api_key: Some("testkey".to_string()),
+        };
+
+        // Act
+        run(args).await.unwrap();
+
+        // Assert: the batch transcript is embedded and upserted with its origin as recorded_at
+        let state =
+            std::fs::read_to_string(store_dir.join("anon/state/1.transcript.json")).unwrap();
+        let requests = search.requests.lock().unwrap().clone();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&state).unwrap(),
+            json!({ "state": "done", "error": null })
+        );
+        let embedding = requests
+            .iter()
+            .find(|request| request.uri == "/v1/embeddings")
+            .unwrap();
+        assert_eq!(
+            embedding.body["input"],
+            json!(["title: a | text: こんにちは。"])
+        );
+        let upsert = requests
+            .iter()
+            .find(|request| request.uri.ends_with("/points?wait=true"))
+            .unwrap();
+        let points = upsert.body["points"].as_array().unwrap();
+        assert_eq!(points.len(), 1);
+        assert_eq!(points[0]["payload"]["app"], "anon");
+        assert_eq!(points[0]["payload"]["recording_id"], "1");
+        assert_eq!(points[0]["payload"]["room"], "anon/room");
+        assert_eq!(points[0]["payload"]["speaker"], "a");
+        assert_eq!(points[0]["payload"]["text"], "こんにちは。");
+        assert_eq!(
+            points[0]["payload"]["recorded_at"],
+            EARLIER_ORIGIN_US / 1000
+        );
+    }
+
+    #[tokio::test]
+    async fn skips_reindex_for_a_recording_that_is_not_finished() {
+        // Arrange: an MP4 recording still in the Recording state and a fake search index
+        let (dir, _store_dir, store, mut args) = arrange().await;
+        let mut record = room_record(RoomState::Recording);
+        record.id = "1".to_string();
+        store.write_state(&record).await.unwrap();
         let answer = json!({
             "text": "こんにちは。",
             "words": [{ "word": "こんにちは", "start": 0.5, "end": 1.2 }],

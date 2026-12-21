@@ -577,12 +577,13 @@ fn lines(records: &[(u64, Value)]) -> Vec<(u64, &str, &str)> {
 }
 
 pub(crate) fn indexable(state: &RoomRecord) -> bool {
-    state.format == RecordingFormat::Moq && state.state == RoomState::Finished
+    state.state == RoomState::Finished
 }
 
-/// Indexes a stored MoQ recording's transcript passages. The room comes from
-/// the stored recording state and `recorded_at` from the manifest's
-/// `started_at_ms`.
+/// Indexes a finished recording's transcript passages. The room comes from the
+/// stored recording state, and `recorded_at` from the manifest's `started_at_ms`
+/// for MoQ or `transcript.origin_unix_us / 1000` for MP4. An MP4 recording with
+/// no transcript yet is skipped.
 pub(crate) async fn index_recording(
     store: &RecordingStore,
     key: &RecordingKey,
@@ -592,17 +593,25 @@ pub(crate) async fn index_recording(
         .read_state(key)
         .await?
         .with_context(|| format!("recording {} has no state", key.id()))?;
-    let recording = StoredRecording::open(store, key, &state.namespace_prefix).await?;
-    let records = transcript::records(&recording).await?;
+    let (records, recorded_at_ms) = match state.format {
+        RecordingFormat::Moq => {
+            let recording = StoredRecording::open(store, key, &state.namespace_prefix).await?;
+            let records = transcript::records(&recording).await?;
+            (records, recording.started_at_ms)
+        }
+        RecordingFormat::Mp4 => {
+            let Some(transcript) = store.read_transcript(key).await? else {
+                tracing::debug!(recording_id = %key.id(), "recording has no transcript yet");
+                return Ok(());
+            };
+            let records = transcript::records_from_transcript(&transcript);
+            (records, transcript.origin_unix_us / 1000)
+        }
+    };
     let lines = lines(&records);
     let passages = passages(&lines);
     search
-        .replace(
-            key,
-            &state.namespace_prefix,
-            recording.started_at_ms,
-            &passages,
-        )
+        .replace(key, &state.namespace_prefix, recorded_at_ms, &passages)
         .await?;
     tracing::info!(
         recording_id = %key.id(),
@@ -612,7 +621,7 @@ pub(crate) async fn index_recording(
     Ok(())
 }
 
-/// Indexes a finished MoQ recording when search is configured, logging a
+/// Indexes a finished recording when search is configured, logging a
 /// failure or timeout at `ERROR` instead of returning it.
 pub(crate) async fn index_if_configured(
     store: &RecordingStore,
@@ -671,10 +680,7 @@ pub(crate) async fn run(args: IndexArgs) -> Result<()> {
                 .read_state(&key)
                 .await?
                 .with_context(|| format!("recording {id} has no state"))?;
-            ensure!(
-                indexable(&state),
-                "recording {id} is not a finished MoQ archive"
-            );
+            ensure!(indexable(&state), "recording {id} is not finished");
             index_recording(&store, &key, &search).await
         }
         (None, true) => {
@@ -726,7 +732,8 @@ mod tests {
         room_state::RoomRecord,
         test_support::{
             FakeSearchServer, Recorded, fake_search_server, fake_search_server_with,
-            missing_collection_server, room_record, search_index, stored_object, stored_room,
+            missing_collection_server, room_record, room_record_key, search_index, stored_object,
+            stored_room,
         },
     };
 
@@ -972,7 +979,7 @@ mod tests {
     }
 
     #[test]
-    fn indexable_requires_a_finished_moq_recording() {
+    fn indexable_requires_a_finished_recording() {
         // Arrange
         let finished_moq = RoomRecord {
             format: RecordingFormat::Moq,
@@ -995,7 +1002,26 @@ mod tests {
         ];
 
         // Assert
-        assert_eq!(results, [true, false, false]);
+        assert_eq!(results, [true, false, true]);
+    }
+
+    #[tokio::test]
+    async fn an_mp4_recording_without_a_transcript_sends_no_request() {
+        // Arrange: a finished MP4 recording with no transcript.json
+        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
+        let search = index(&server);
+        let store = RecordingStore::open(&Url::parse("memory:///").unwrap()).unwrap();
+        store
+            .write_state(&room_record(RoomState::Finished))
+            .await
+            .unwrap();
+        let key = room_record_key();
+
+        // Act
+        index_recording(&store, &key, &search).await.unwrap();
+
+        // Assert
+        assert!(server.requests.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
