@@ -120,6 +120,16 @@ Each object has one writer, requiring no database or CAS (identical on `file://`
 
 *Open questions for MoQ archives*: common-clock error bounds, retention, partial viewing, chat/transcript edit/delete, MP4 export from archives, and cost vs. per-participant MP4.
 
+## Recording search index
+
+Finished MoQ recordings are split into passages and embedded for natural-language search (no search route yet):
+
+- **Flow**: after `recorder bot` finishes a MoQ recording, and from `recorder index --store <url> --app <app> (--id <id> | --all)` for backfill or retry, `search_index` reads the transcript records (`<room>/bots/transcriber`), joins consecutive lines of one speaker into passages (at most 400 characters and 60 s after the passage start; a longer single line is its own passage), embeds each as `title: {speaker} | text: {text}` with EmbeddingGemma 2, and writes them to Qdrant. Indexing runs in-process; a failure logs `ERROR` without changing the recording's state or result. `--search-qdrant-url` (`RECORDER_SEARCH_QDRANT_URL`) and `--search-embedding-url` (`RECORDER_SEARCH_EMBEDDING_URL`) must both be set or both omitted.
+- **Collection**: `recording_passages_embeddinggemma2_q8` (768 dimensions, Cosine, int8 scalar quantization) with payload indexes on `app` (keyword, `is_tenant`), `recording_id` (keyword), `scopes` (keyword), and `recorded_at` (integer).
+- **Payload**: `app`, `recording_id`, `room` (the recording's namespace prefix), `scopes` (every ancestor of `room` including itself, e.g. `app`, `app/rooms`, `app/rooms/r1` for `app/rooms/r1`; one subscribe prefix matches `scopes` exactly), `speaker`, `start_ms`, `text`, `recorded_at` (Unix ms from the manifest's `started_at_ms`).
+- **Idempotent replace**: every run deletes the recording's points by a `recording_id` filter, then upserts its passages with `wait=true`, so running it twice converges.
+- **MoQ only for now**: MP4 recordings and the standalone `recorder` CLI are not indexed.
+
 ## Composite, `bot-dispatcher` & Token Refresh
 
 - **Composite (`"composite": true`)**: After recording ends, launches `recorder composite --app <app> --id <id>` via `--launcher` (`local` child process, `cloud-run` job, or `kubernetes` Job from the manifest file `--composite-job` names). Downloads manifest files into `--work-dir/<id>/`, computes speaker loudness (`transcode::Loudness`), shifts samples to the room's earliest `capture_origin_us`, composites active speaker / screen share + strip + mixed audio (`transcode::Compositor`), uploads `<app>/recordings/<id>/composite.mp4`, and cleans up. States: `waiting` → `running` → `done` | `skipped` | `failed` (legacy stored `composing` reads as `running`).

@@ -20,6 +20,7 @@ use crate::{
     relay::ServiceToken,
     room_recording::{RecordingLimits, RoomConfig, lock, record},
     room_state::{JobState, RecordingFormat, RecordingOptions, RoomRecord, RoomState},
+    search_index::{SearchIndex, index_recording},
     state_sync_task::{StateSyncTask, bot_state, now_ms},
     store::{RecordingKey, RecordingStore},
     token_renewal::TokenRenewal,
@@ -70,6 +71,7 @@ struct RecordingJob {
     token: ServiceToken,
     output_dir: PathBuf,
     dispatcher: Arc<BotDispatcherClient>,
+    search: Option<SearchIndex>,
 }
 
 async fn prepare(args: BotArgs, dispatcher: &Arc<BotDispatcherClient>) -> Result<RecordingJob> {
@@ -82,6 +84,7 @@ async fn prepare(args: BotArgs, dispatcher: &Arc<BotDispatcherClient>) -> Result
         !(options.composite && options.format == RecordingFormat::Moq),
         "composite requires mp4 format"
     );
+    let search = SearchIndex::from_args(&args.search)?;
     let token = dispatcher
         .token()
         .await
@@ -129,6 +132,7 @@ async fn prepare(args: BotArgs, dispatcher: &Arc<BotDispatcherClient>) -> Result
         },
         output_dir: args.output_dir,
         dispatcher: Arc::clone(dispatcher),
+        search,
     })
 }
 
@@ -230,6 +234,13 @@ impl RecordingJob {
             );
         }
         tracing::info!(recording_id = %id, bot_state = ?bot_state(&finished.state), error, "recording job finished");
+        if result.is_ok()
+            && format == RecordingFormat::Moq
+            && let Some(search) = &self.search
+            && let Err(error) = index_recording(&self.store, &self.key, search).await
+        {
+            tracing::error!(recording_id = %id, error = format!("{error:#}"), "search indexing failed");
+        }
         if composite {
             let composite = match &result {
                 Ok(()) => {
@@ -319,6 +330,7 @@ mod tests {
             },
             output_dir: dir.join("out"),
             dispatcher: unreachable_dispatcher(),
+            search: None,
         };
         let before = now_ms();
 
