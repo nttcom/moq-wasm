@@ -13,13 +13,14 @@ use url::Url;
 use crate::{
     manifest::{MANIFEST_NAME, Manifest},
     room_state::{JobState, RoomRecord},
+    transcript::{TRANSCRIPT_FILE_NAME, Transcript},
 };
 
 /// Everything of an app lives under `<app>/`: `state/<id>.json`,
-/// `state/<id>.composite.json`, `rooms/<namespace prefix>/<id>` and the files
-/// under `recordings/<id>/`. A namespace prefix is one path element (its `/`
-/// percent-encoded), so the room `anon/a` and the room `anon/a/b` never nest
-/// in a directory store.
+/// `state/<id>.composite.json`, `state/<id>.transcript.json`,
+/// `rooms/<namespace prefix>/<id>` and the files under `recordings/<id>/`. A
+/// namespace prefix is one path element (its `/` percent-encoded), so the
+/// room `anon/a` and the room `anon/a/b` never nest in a directory store.
 #[derive(Clone)]
 pub(crate) struct RecordingStore {
     store: Arc<dyn ObjectStore>,
@@ -104,12 +105,56 @@ impl RecordingStore {
     }
 
     pub(crate) async fn write_composite(&self, key: &RecordingKey, state: &JobState) -> Result<()> {
-        self.put_json(&self.state_key(key, "composite.json"), state)
-            .await
+        self.write_job_state(key, "composite.json", state).await
     }
 
     pub(crate) async fn read_composite(&self, key: &RecordingKey) -> Result<Option<JobState>> {
-        self.get_json(&self.state_key(key, "composite.json")).await
+        self.read_job_state(key, "composite.json").await
+    }
+
+    pub(crate) async fn write_transcript_state(
+        &self,
+        key: &RecordingKey,
+        state: &JobState,
+    ) -> Result<()> {
+        self.write_job_state(key, "transcript.json", state).await
+    }
+
+    pub(crate) async fn read_transcript_state(
+        &self,
+        key: &RecordingKey,
+    ) -> Result<Option<JobState>> {
+        self.read_job_state(key, "transcript.json").await
+    }
+
+    pub(crate) async fn write_transcript(
+        &self,
+        key: &RecordingKey,
+        transcript: &Transcript,
+    ) -> Result<()> {
+        self.put_json(
+            &self.recording_dir(key).join(TRANSCRIPT_FILE_NAME),
+            transcript,
+        )
+        .await
+    }
+
+    pub(crate) async fn read_transcript(&self, key: &RecordingKey) -> Result<Option<Transcript>> {
+        self.get_json(&self.recording_dir(key).join(TRANSCRIPT_FILE_NAME))
+            .await
+    }
+
+    async fn write_job_state(
+        &self,
+        key: &RecordingKey,
+        file: &str,
+        state: &JobState,
+    ) -> Result<()> {
+        self.put_json(&self.state_key(key, file), state).await
+    }
+
+    async fn read_job_state(&self, key: &RecordingKey, file: &str) -> Result<Option<JobState>> {
+        self.get_json(&self.state_key(key, file)).await
     }
 
     pub(crate) async fn read_manifest(&self, key: &RecordingKey) -> Result<Option<Manifest>> {
@@ -335,6 +380,22 @@ mod tests {
             .write_composite(&recording, &JobState::Done)
             .await
             .unwrap();
+        store
+            .write_transcript_state(&recording, &JobState::Done)
+            .await
+            .unwrap();
+        store
+            .write_transcript(
+                &recording,
+                &Transcript {
+                    version: 1,
+                    asr: "cohere-transcribe-2".to_string(),
+                    origin_unix_us: 0,
+                    segments: Vec::new(),
+                },
+            )
+            .await
+            .unwrap();
         store.add_to_room(&record).await.unwrap();
         store
             .object_store()
@@ -355,9 +416,11 @@ mod tests {
             files,
             [
                 "anon/recordings/1700000000000-a1b2c3/manifest.json",
+                "anon/recordings/1700000000000-a1b2c3/transcript.json",
                 "anon/rooms/anon%2Fresearch/1700000000000-a1b2c3",
                 "anon/state/1700000000000-a1b2c3.composite.json",
                 "anon/state/1700000000000-a1b2c3.json",
+                "anon/state/1700000000000-a1b2c3.transcript.json",
             ]
         );
         assert_eq!(read, Some(record));

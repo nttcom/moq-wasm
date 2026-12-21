@@ -224,6 +224,15 @@ impl Recordings {
         Ok(url.map(|url| json!({ "url": url.as_str() })))
     }
 
+    pub(crate) async fn transcript(&self, key: &RecordingKey) -> Result<Option<Value>> {
+        Ok(self
+            .store
+            .read_transcript(key)
+            .await?
+            .map(serde_json::to_value)
+            .transpose()?)
+    }
+
     fn service_token(&self, namespace_prefix: &str, bearer: Option<&str>) -> ServiceToken {
         let temporary = namespace_prefix.starts_with(TEMPORARY_APP_ID_PREFIX);
         ServiceToken {
@@ -239,16 +248,20 @@ impl Recordings {
 
     async fn view(&self, key: &RecordingKey, record: RoomRecord) -> Result<Value> {
         let state = effective_state(&record, now_ms());
+        let failed = matches!(state, RoomState::Failed(_));
         let composite = if record.composite {
             Some(match self.store.read_composite(key).await? {
                 Some(composite) => composite,
-                None if matches!(state, RoomState::Failed(_)) => {
-                    JobState::Skipped("the recording failed".to_string())
-                }
+                None if failed => JobState::Skipped("the recording failed".to_string()),
                 None => JobState::Waiting,
             })
         } else {
             None
+        };
+        let transcript = match self.store.read_transcript_state(key).await? {
+            Some(transcript) => transcript,
+            None if failed => JobState::Skipped("the recording failed".to_string()),
+            None => JobState::Waiting,
         };
         Ok(serde_json::to_value(RecordingView {
             requested_at_ms: minted_ms(&record.id),
@@ -259,6 +272,7 @@ impl Recordings {
             state,
             members: record.members,
             composite,
+            transcript,
         })?)
     }
 }
@@ -274,6 +288,7 @@ struct RecordingView {
     state: RoomState,
     members: Vec<MemberStatus>,
     composite: Option<JobState>,
+    transcript: JobState,
 }
 
 fn effective_state(record: &RoomRecord, now_ms: u64) -> RoomState {
@@ -396,6 +411,70 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reads_a_stored_transcript_and_its_job_state() {
+        // Arrange
+        let recordings = recordings(1);
+        let key = RecordingKey::new("app", "1").unwrap();
+        let transcript = crate::transcript::Transcript {
+            version: 1,
+            asr: "cohere-transcribe-2".to_string(),
+            origin_unix_us: 1_792_399_956_554_000,
+            segments: vec![crate::transcript::TranscriptSegment {
+                speaker: "app/room/alice".to_string(),
+                start_ms: 1_200,
+                end_ms: 4_800,
+                text: "こんにちは。".to_string(),
+            }],
+        };
+
+        // Act
+        let missing = recordings.transcript(&key).await.unwrap();
+        recordings
+            .store
+            .write_transcript(&key, &transcript)
+            .await
+            .unwrap();
+        recordings
+            .store
+            .write_transcript_state(&key, &JobState::Done)
+            .await
+            .unwrap();
+        let found = recordings.transcript(&key).await.unwrap().unwrap();
+        let record = RoomRecord {
+            id: "1".to_string(),
+            namespace_prefix: "app/room".to_string(),
+            layout: Layout::Combined,
+            format: RecordingFormat::Mp4,
+            composite: false,
+            state: RoomState::Finished,
+            members: Vec::new(),
+            updated_at_ms: now_ms(),
+        };
+        let view = recordings.view(&key, record).await.unwrap();
+
+        // Assert
+        assert!(missing.is_none());
+        assert_eq!(
+            found,
+            json!({
+                "version": 1,
+                "asr": "cohere-transcribe-2",
+                "origin_unix_us": 1_792_399_956_554_000_u64,
+                "segments": [{
+                    "speaker": "app/room/alice",
+                    "start_ms": 1_200,
+                    "end_ms": 4_800,
+                    "text": "こんにちは。",
+                }],
+            })
+        );
+        assert_eq!(
+            view["transcript"],
+            json!({ "state": "done", "error": null })
+        );
+    }
+
+    #[tokio::test]
     async fn a_recording_view_keeps_its_json_shape() {
         // Arrange: composited, but the composite job has not written its state yet
         let recordings = recordings(1);
@@ -427,7 +506,8 @@ mod tests {
                 r#"{"composite":{"error":null,"state":"waiting"},"error":null,"format":"mp4","#,
                 r#""id":"1700000000000-000001","layout":"per-track","members":[{"error":"relay gone","#,
                 r#""finished":true,"namespace":"app/room/a","started_at_ms":1700000000100}],"#,
-                r#""namespace_prefix":"app/room","requested_at_ms":1700000000000,"state":"finished"}"#,
+                r#""namespace_prefix":"app/room","requested_at_ms":1700000000000,"state":"finished","#,
+                r#""transcript":{"error":null,"state":"waiting"}}"#,
             )
         );
     }

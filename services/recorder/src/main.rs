@@ -27,6 +27,9 @@ mod store;
 mod test_support;
 mod token_renewal;
 mod track_list;
+mod transcribe;
+mod transcribe_job;
+mod transcript;
 mod upload_task;
 mod vod;
 
@@ -252,6 +255,45 @@ pub(crate) struct CompositeArgs {
     pub(crate) work_dir: PathBuf,
 }
 
+/// Transcribe the camera audio of one room recording, then exit
+#[derive(Parser, Debug)]
+#[command(
+    name = "recorder transcribe",
+    bin_name = "recorder transcribe",
+    version
+)]
+pub(crate) struct TranscribeArgs {
+    /// App of the recording, the first element of its room
+    #[arg(long)]
+    pub(crate) app: String,
+
+    /// Id of the recording; the store holds its manifest
+    #[arg(long)]
+    pub(crate) id: String,
+
+    /// Object store holding the recordings and their state, e.g.
+    /// gs://bucket/prefix or file:///directory
+    #[arg(long, env = "RECORDER_STORE_URL", value_name = "URL")]
+    pub(crate) store: url::Url,
+
+    /// Directory the recording's files are downloaded to while transcribing
+    #[arg(long, default_value = "transcripts")]
+    pub(crate) work_dir: PathBuf,
+
+    /// OpenAI-compatible speech recognition service base URL
+    #[arg(long, env = "RECORDER_ASR_URL")]
+    pub(crate) asr_url: String,
+
+    /// Model name sent to the speech recognition service and stored in transcript.json
+    #[arg(long, default_value = "cohere-transcribe-2")]
+    pub(crate) asr_model: String,
+
+    /// Authorize to the speech recognition service with a Google ID token from
+    /// the metadata server (Cloud Run)
+    #[arg(long)]
+    pub(crate) asr_identity_token: bool,
+}
+
 #[derive(clap::Args, Debug, Clone)]
 pub(crate) struct RoomArgs {
     /// MoQT relay URL the recording connects to
@@ -297,6 +339,7 @@ async fn main() -> Result<()> {
         Some("serve") => serve::serve(ServeArgs::parse_from(mode_args())).await,
         Some("bot") => bot_job::run(BotArgs::parse_from(mode_args())).await,
         Some("composite") => composite_job::run(CompositeArgs::parse_from(mode_args())).await,
+        Some("transcribe") => transcribe_job::run(TranscribeArgs::parse_from(mode_args())).await,
         _ => recorder::run(Args::parse()).await,
     }
 }

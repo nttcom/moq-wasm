@@ -6,7 +6,9 @@ export type RecordingFormat = 'mp4' | 'moq'
 
 export type RoomRecordingState = 'starting' | 'recording' | 'stopping' | 'finished' | 'failed'
 
-export type CompositeState = 'waiting' | 'running' | 'done' | 'skipped' | 'failed'
+export type JobState = 'waiting' | 'running' | 'done' | 'skipped' | 'failed'
+
+export type CompositeState = JobState
 
 export interface RoomRecording {
   id: string
@@ -17,7 +19,8 @@ export interface RoomRecording {
   error: string | null
   members: { namespace: string; started_at_ms: number; finished: boolean; error: string | null }[]
   /// `null` unless the recording was started with `composite`.
-  composite: { state: CompositeState; error: string | null } | null
+  composite: { state: JobState; error: string | null } | null
+  transcript: { state: JobState; error: string | null }
 }
 
 /// A recorder and the bearer token its requests carry, read on every request so a refreshed one is used.

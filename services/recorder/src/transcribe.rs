@@ -1,0 +1,574 @@
+use std::{ops::Range, time::Duration};
+
+use anyhow::{Context, Result, bail};
+use futures_util::{StreamExt, TryStreamExt};
+use mediapack::Timestamp;
+use serde::Deserialize;
+
+use crate::{
+    composite::{Kind, MemberFiles, events, placed_files},
+    transcript::TranscriptSegment,
+};
+
+pub(crate) const SAMPLE_RATE: u32 = 16_000;
+const PIECE_SECONDS: usize = 9 * 60;
+const QUIET_SEARCH_SECONDS: usize = 60;
+const WINDOW_SECONDS: usize = 1;
+const MAX_IN_FLIGHT: usize = 2;
+const ASR_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CharTime {
+    pub(crate) start_ms: u64,
+    pub(crate) end_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Cue {
+    pub(crate) start_ms: u64,
+    pub(crate) end_ms: u64,
+    pub(crate) text: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct Word {
+    pub(crate) word: String,
+    pub(crate) start: f64,
+    pub(crate) end: f64,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct AsrResponse {
+    pub(crate) text: String,
+    #[serde(default)]
+    pub(crate) words: Vec<Word>,
+}
+
+pub(crate) struct AsrClient {
+    http: reqwest::Client,
+    url: String,
+    model: String,
+    identity_token: bool,
+}
+
+impl AsrClient {
+    pub(crate) fn new(url: &str, model: &str, identity_token: bool) -> Self {
+        Self {
+            http: reqwest::Client::new(),
+            url: url.trim_end_matches('/').to_string(),
+            model: model.to_string(),
+            identity_token,
+        }
+    }
+
+    async fn transcribe(&self, pcm: &[i16]) -> Result<AsrResponse> {
+        let file = reqwest::multipart::Part::bytes(wav(pcm, SAMPLE_RATE))
+            .file_name("piece.wav")
+            .mime_str("audio/wav")
+            .context("invalid WAV content type")?;
+        let form = reqwest::multipart::Form::new()
+            .part("file", file)
+            .text("model", self.model.clone())
+            .text("language", "ja")
+            .text("response_format", "verbose_json")
+            .text("timestamp_granularities[]", "word");
+        let url = format!("{}/v1/audio/transcriptions", self.url);
+        let mut request = self.http.post(&url).timeout(ASR_TIMEOUT).multipart(form);
+        if self.identity_token {
+            let token = google_cloud::identity_token(&self.http, &self.url)
+                .await
+                .context("cannot get an ID token for the ASR service")?;
+            request = request.bearer_auth(token);
+        }
+        let response = request
+            .send()
+            .await
+            .with_context(|| format!("cannot reach {url}"))?;
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            bail!("ASR service answered {status}: {body}");
+        }
+        response
+            .json()
+            .await
+            .with_context(|| format!("ASR service answered malformed JSON from {url}"))
+    }
+}
+
+/// Transcribes a member's camera audio on the room timeline starting at `origin`.
+pub(crate) async fn transcribe_member(
+    asr: &AsrClient,
+    member: &MemberFiles,
+    origin: Timestamp,
+) -> Result<Vec<TranscriptSegment>> {
+    let (_, audio) = placed_files(&member.files, origin).await?;
+    let Some(audio) = events(audio, Kind::Audio) else {
+        return Ok(Vec::new());
+    };
+    let pcm =
+        tokio::task::spawn_blocking(move || transcode::decode_pcm(audio, SAMPLE_RATE)).await??;
+    let speaker = member.namespace.clone();
+    let transcriptions = pieces(&pcm, SAMPLE_RATE).into_iter().map(|range| {
+        let pcm = &pcm[range.clone()];
+        let offset_ms = samples_to_ms(range.start, SAMPLE_RATE);
+        let speaker = speaker.clone();
+        async move {
+            let response = asr.transcribe(pcm).await?;
+            let times = align(&response.text, &response.words);
+            Ok::<_, anyhow::Error>(
+                cues(&response.text, &times, offset_ms)
+                    .into_iter()
+                    .map(|cue| TranscriptSegment {
+                        speaker: speaker.clone(),
+                        start_ms: cue.start_ms,
+                        end_ms: cue.end_ms,
+                        text: cue.text,
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        }
+    });
+    let segments = futures_util::stream::iter(transcriptions)
+        .buffer_unordered(MAX_IN_FLIGHT)
+        .try_collect::<Vec<_>>()
+        .await?;
+    Ok(segments.into_iter().flatten().collect())
+}
+
+/// Consecutive pieces of at most 9 minutes, cut at the quietest 1 s window in
+/// the last 60 s before the limit. All-zero pieces are dropped.
+pub(crate) fn pieces(pcm: &[i16], rate: u32) -> Vec<Range<usize>> {
+    if pcm.is_empty() || rate == 0 {
+        return Vec::new();
+    }
+    let max = PIECE_SECONDS * rate as usize;
+    let search = QUIET_SEARCH_SECONDS * rate as usize;
+    let window = WINDOW_SECONDS * rate as usize;
+    let mut pieces = Vec::new();
+    let mut start = 0;
+    while start < pcm.len() {
+        let end = if pcm.len() - start <= max {
+            pcm.len()
+        } else {
+            let limit = start + max;
+            let low = limit - search;
+            let last_window = limit - window;
+            let mut best_start = low;
+            let mut best_energy = window_energy(pcm, low, window);
+            for candidate in low + 1..=last_window {
+                let energy = window_energy(pcm, candidate, window);
+                if energy < best_energy {
+                    best_energy = energy;
+                    best_start = candidate;
+                }
+            }
+            best_start + window / 2
+        };
+        if pcm[start..end].iter().any(|&sample| sample != 0) {
+            pieces.push(start..end);
+        }
+        start = end;
+    }
+    pieces
+}
+
+fn window_energy(pcm: &[i16], start: usize, len: usize) -> u128 {
+    pcm[start..start + len]
+        .iter()
+        .map(|&sample| {
+            let sample = i128::from(sample);
+            (sample * sample) as u128
+        })
+        .sum()
+}
+
+/// Aligns each `text` char to the time of the word char it matches. Words are
+/// a subsequence of `text`; unmatched text chars take the previous matched
+/// char's time, or the first word's start before the first match.
+pub(crate) fn align(text: &str, words: &[Word]) -> Vec<CharTime> {
+    let text_chars: Vec<char> = text.chars().collect();
+    let word_chars: Vec<(char, CharTime)> = words
+        .iter()
+        .flat_map(|word| {
+            let time = CharTime {
+                start_ms: seconds_to_ms(word.start),
+                end_ms: seconds_to_ms(word.end),
+            };
+            word.word.chars().map(move |ch| (ch, time))
+        })
+        .collect();
+    let first_start = words.first().map_or(0, |word| seconds_to_ms(word.start));
+    let first = CharTime {
+        start_ms: first_start,
+        end_ms: first_start,
+    };
+    let mut times = vec![first; text_chars.len()];
+    let mut next_text = 0;
+    let mut last = first;
+    for (ch, time) in word_chars {
+        let Some(offset) = text_chars[next_text..]
+            .iter()
+            .position(|&candidate| candidate == ch)
+        else {
+            continue;
+        };
+        let index = next_text + offset;
+        for slot in &mut times[next_text..index] {
+            *slot = last;
+        }
+        times[index] = time;
+        last = time;
+        next_text = index + 1;
+    }
+    for slot in &mut times[next_text..] {
+        *slot = last;
+    }
+    times
+}
+
+/// Splits `text` after sentence marks, keeping the mark, with ms times on the
+/// room clock.
+pub(crate) fn cues(text: &str, times: &[CharTime], offset_ms: u64) -> Vec<Cue> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut cues = Vec::new();
+    let mut start = 0;
+    let mut index = 0;
+    while index < chars.len() {
+        let boundary = matches!(chars[index], '。' | '！' | '？' | '!' | '?');
+        index += 1;
+        if !boundary && index < chars.len() {
+            continue;
+        }
+        let mut begin = start;
+        let mut end = index;
+        while begin < end && chars[begin].is_whitespace() {
+            begin += 1;
+        }
+        while end > begin && chars[end - 1].is_whitespace() {
+            end -= 1;
+        }
+        if begin < end {
+            cues.push(Cue {
+                start_ms: offset_ms.saturating_add(times[begin].start_ms),
+                end_ms: offset_ms.saturating_add(times[end - 1].end_ms),
+                text: chars[begin..end].iter().collect(),
+            });
+        }
+        start = index;
+    }
+    cues
+}
+
+fn seconds_to_ms(seconds: f64) -> u64 {
+    if !seconds.is_finite() || seconds <= 0.0 {
+        return 0;
+    }
+    (seconds * 1000.0).round() as u64
+}
+
+fn samples_to_ms(samples: usize, rate: u32) -> u64 {
+    if rate == 0 {
+        return 0;
+    }
+    (samples as u128 * 1000 / u128::from(rate)) as u64
+}
+
+pub(crate) fn wav(pcm: &[i16], sample_rate: u32) -> Vec<u8> {
+    let data_bytes = u32::try_from(pcm.len().saturating_mul(2)).unwrap_or(u32::MAX);
+    let mut bytes = Vec::with_capacity(44usize.saturating_add(pcm.len().saturating_mul(2)));
+    bytes.extend_from_slice(&wav_header(data_bytes, sample_rate));
+    for &sample in pcm {
+        bytes.extend_from_slice(&sample.to_le_bytes());
+    }
+    bytes
+}
+
+fn wav_header(data_bytes: u32, sample_rate: u32) -> [u8; 44] {
+    let mut header = [0u8; 44];
+    header[0..4].copy_from_slice(b"RIFF");
+    header[4..8].copy_from_slice(&36u32.wrapping_add(data_bytes).to_le_bytes());
+    header[8..12].copy_from_slice(b"WAVE");
+    header[12..16].copy_from_slice(b"fmt ");
+    header[16..20].copy_from_slice(&16u32.to_le_bytes());
+    header[20..22].copy_from_slice(&1u16.to_le_bytes());
+    header[22..24].copy_from_slice(&1u16.to_le_bytes());
+    header[24..28].copy_from_slice(&sample_rate.to_le_bytes());
+    header[28..32].copy_from_slice(&sample_rate.saturating_mul(2).to_le_bytes());
+    header[32..34].copy_from_slice(&2u16.to_le_bytes());
+    header[34..36].copy_from_slice(&16u16.to_le_bytes());
+    header[36..40].copy_from_slice(b"data");
+    header[40..44].copy_from_slice(&data_bytes.to_le_bytes());
+    header
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    fn time(start_ms: u64, end_ms: u64) -> CharTime {
+        CharTime { start_ms, end_ms }
+    }
+
+    #[test]
+    fn cuts_at_the_quietest_second_in_the_last_minute() {
+        // Arrange: rate 2 (2 samples per second), 700 s of loud audio with
+        // quiet seconds at 100 s (too early), 500 s, and 520 s (quietest)
+        let rate = 2;
+        let mut pcm = vec![10_000i16; 700 * rate as usize];
+        let quiet = |pcm: &mut Vec<i16>, second: usize, level: i16| {
+            let at = second * rate as usize;
+            pcm[at..at + rate as usize].fill(level);
+        };
+        quiet(&mut pcm, 100, 0);
+        quiet(&mut pcm, 500, 500);
+        quiet(&mut pcm, 520, 100);
+
+        // Act
+        let ranges = pieces(&pcm, rate);
+
+        // Assert: the limit is 540 s; the cut is at the center of the 520 s window
+        let cut = 520 * rate as usize + rate as usize / 2;
+        assert_eq!(ranges, [0..cut, cut..pcm.len()]);
+    }
+
+    #[test]
+    fn drops_pieces_without_audio() {
+        // Arrange: a silent prefix longer than 9 min, then 10 s of audio
+        let rate = 1;
+        let max = PIECE_SECONDS * rate as usize;
+        let mut pcm = vec![0i16; max + 10];
+        pcm[max..].fill(1_000);
+
+        // Act
+        let ranges = pieces(&pcm, rate);
+
+        // Assert: the silent piece is dropped, every nonzero sample stays covered
+        assert_eq!(ranges.len(), 1);
+        assert_eq!(ranges[0], max - 60 * rate as usize..max + 10);
+        assert!(pieces(&[0i16; 100], rate).is_empty());
+    }
+
+    #[test]
+    fn keeps_a_short_non_silent_recording_whole() {
+        // Arrange
+        let pcm = vec![1i16; 16_000];
+
+        // Act
+        let ranges = pieces(&pcm, 16_000);
+
+        // Assert
+        assert_eq!(ranges.len(), 1);
+        assert_eq!(ranges[0], 0..16_000);
+    }
+
+    fn pcm_case() -> impl Strategy<Value = (u32, Vec<i16>)> {
+        (1u32..=4).prop_flat_map(|rate| {
+            let max = PIECE_SECONDS * rate as usize;
+            let boundary = prop_oneof![
+                Just(0isize),
+                Just(1),
+                Just(max as isize - 1),
+                Just(max as isize),
+                Just(max as isize + 1),
+                Just(2 * max as isize - 1),
+                Just(2 * max as isize),
+                Just(2 * max as isize + 1),
+            ];
+            let length = prop_oneof![
+                (boundary, -2isize..=2).prop_map(|(base, delta)| (base + delta).max(0) as usize),
+                (0usize..=3 * max + 8),
+            ];
+            let samples = prop::collection::vec(
+                prop_oneof![Just(0i16), Just(0), Just(0), any::<i16>()],
+                0..=3 * max + 8,
+            );
+            (length, samples).prop_map(move |(length, mut pcm)| {
+                pcm.truncate(length);
+                pcm.resize(length, 0);
+                (rate, pcm)
+            })
+        })
+    }
+
+    proptest! {
+        #[test]
+        fn pieces_stay_within_the_limit_and_cover_every_nonzero_sample(
+            (rate, pcm) in pcm_case()
+        ) {
+            let max = PIECE_SECONDS * rate as usize;
+            let ranges = pieces(&pcm, rate);
+            for pair in ranges.windows(2) {
+                prop_assert!(pair[0].end <= pair[1].start);
+            }
+            for range in &ranges {
+                prop_assert!(range.start < range.end);
+                prop_assert!(range.end <= pcm.len());
+                prop_assert!(range.end - range.start <= max);
+                prop_assert!(pcm[range.clone()].iter().any(|&sample| sample != 0));
+            }
+            for (index, &sample) in pcm.iter().enumerate() {
+                if sample != 0 {
+                    prop_assert!(
+                        ranges.iter().any(|range| range.contains(&index)),
+                        "sample {index} is not covered by {ranges:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unmatched_chars_take_the_previous_matched_time() {
+        // Arrange: words drop "は" and "！", and the text starts with an extra mark
+        let words = [
+            Word {
+                word: "今日".to_string(),
+                start: 1.5,
+                end: 2.0,
+            },
+            Word {
+                word: "晴れ".to_string(),
+                start: 2.5,
+                end: 3.0,
+            },
+        ];
+
+        // Act
+        let times = align("。今日は晴れ！", &words);
+
+        // Assert: leading "。" takes the first word's start; "は" and "！" take the previous char's time
+        assert_eq!(
+            times,
+            [
+                time(1_500, 1_500),
+                time(1_500, 2_000),
+                time(1_500, 2_000),
+                time(1_500, 2_000),
+                time(2_500, 3_000),
+                time(2_500, 3_000),
+                time(2_500, 3_000),
+            ]
+        );
+    }
+
+    fn distinct_text_and_kept() -> impl Strategy<Value = (String, Vec<bool>)> {
+        (
+            prop::collection::vec(any::<u32>(), 26),
+            0usize..=26,
+            prop::collection::vec(any::<bool>(), 26),
+        )
+            .prop_map(|(keys, length, kept)| {
+                let mut chars: Vec<char> = ('a'..='z').collect();
+                chars.sort_by_key(|ch| keys[usize::from(*ch as u8 - b'a')]);
+                chars.truncate(length);
+                let text: String = chars.iter().collect();
+                (text, kept.into_iter().take(length).collect())
+            })
+    }
+
+    proptest! {
+        #[test]
+        fn kept_chars_keep_their_word_time((text, kept) in distinct_text_and_kept()) {
+            let words: Vec<Word> = text
+                .chars()
+                .zip(&kept)
+                .enumerate()
+                .filter(|(_, (_, keep))| **keep)
+                .map(|(index, (ch, _))| Word {
+                    word: ch.to_string(),
+                    start: index as f64,
+                    end: index as f64 + 0.5,
+                })
+                .collect();
+            let first_kept = kept.iter().position(|keep| *keep);
+            let first_start = first_kept.map_or(0, |index| index as u64 * 1_000);
+
+            let times = align(&text, &words);
+
+            prop_assert_eq!(times.len(), text.chars().count());
+            let mut last = time(first_start, first_start);
+            for (index, keep) in kept.iter().enumerate() {
+                let expected = if *keep {
+                    let own = time(index as u64 * 1_000, index as u64 * 1_000 + 500);
+                    last = own;
+                    own
+                } else {
+                    last
+                };
+                prop_assert_eq!(times[index], expected);
+            }
+        }
+    }
+
+    #[test]
+    fn splits_cues_after_sentence_marks_on_the_room_clock() {
+        // Arrange: three cues, the last without a mark, and a trailing blank cue
+        let text = "あ。い！う? ";
+        let times: Vec<CharTime> = (0..text.chars().count() as u64)
+            .map(|index| time(index * 100, index * 100 + 50))
+            .collect();
+
+        // Act
+        let split = cues(text, &times, 1_000);
+
+        // Assert
+        assert_eq!(
+            split,
+            [
+                Cue {
+                    start_ms: 1_000,
+                    end_ms: 1_150,
+                    text: "あ。".to_string(),
+                },
+                Cue {
+                    start_ms: 1_200,
+                    end_ms: 1_350,
+                    text: "い！".to_string(),
+                },
+                Cue {
+                    start_ms: 1_400,
+                    end_ms: 1_550,
+                    text: "う?".to_string(),
+                },
+            ]
+        );
+        assert!(cues("", &[], 0).is_empty());
+        assert!(cues("   ", &[time(0, 0), time(0, 0), time(0, 0)], 0).is_empty());
+    }
+
+    #[test]
+    fn writes_a_16_bit_mono_wav() {
+        // Arrange
+        let pcm = [0x0102i16, -1i16];
+
+        // Act
+        let bytes = wav(&pcm, 16_000);
+
+        // Assert: the 44-byte header, then little-endian samples
+        assert_eq!(bytes.len(), 44 + 4);
+        assert_eq!(&bytes[0..4], b"RIFF");
+        assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), 40);
+        assert_eq!(&bytes[8..12], b"WAVE");
+        assert_eq!(&bytes[12..16], b"fmt ");
+        assert_eq!(u32::from_le_bytes(bytes[16..20].try_into().unwrap()), 16);
+        assert_eq!(u16::from_le_bytes(bytes[20..22].try_into().unwrap()), 1);
+        assert_eq!(u16::from_le_bytes(bytes[22..24].try_into().unwrap()), 1);
+        assert_eq!(
+            u32::from_le_bytes(bytes[24..28].try_into().unwrap()),
+            16_000
+        );
+        assert_eq!(
+            u32::from_le_bytes(bytes[28..32].try_into().unwrap()),
+            32_000
+        );
+        assert_eq!(u16::from_le_bytes(bytes[32..34].try_into().unwrap()), 2);
+        assert_eq!(u16::from_le_bytes(bytes[34..36].try_into().unwrap()), 16);
+        assert_eq!(&bytes[36..40], b"data");
+        assert_eq!(u32::from_le_bytes(bytes[40..44].try_into().unwrap()), 4);
+        assert_eq!(&bytes[44..46], &0x0102i16.to_le_bytes());
+        assert_eq!(&bytes[46..48], &(-1i16).to_le_bytes());
+    }
+}

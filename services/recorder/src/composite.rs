@@ -20,13 +20,17 @@ pub(crate) struct MemberFiles {
     pub(crate) screen_share: Vec<RecordedFile>,
 }
 
-pub(crate) async fn composite_room(members: &[MemberFiles], output: &Path) -> Result<Timestamp> {
-    let Some(origin) = members
+/// Earliest capture origin of the room's files, including screen shares.
+pub(crate) fn room_origin(members: &[MemberFiles]) -> Option<Timestamp> {
+    members
         .iter()
         .flat_map(|member| member.files.iter().chain(&member.screen_share))
         .filter_map(|file| file.capture_origin)
         .min()
-    else {
+}
+
+pub(crate) async fn composite_room(members: &[MemberFiles], output: &Path) -> Result<Timestamp> {
+    let Some(origin) = room_origin(members) else {
         bail!("the room recording wrote no media");
     };
     let mut placed = Vec::with_capacity(members.len());
@@ -62,9 +66,9 @@ pub(crate) async fn composite_room(members: &[MemberFiles], output: &Path) -> Re
     Ok(origin)
 }
 
-type PlacedFiles = Vec<(PathBuf, Timestamp)>;
+pub(crate) type PlacedFiles = Vec<(PathBuf, Timestamp)>;
 
-async fn placed_files(
+pub(crate) async fn placed_files(
     files: &[RecordedFile],
     origin: Timestamp,
 ) -> Result<(PlacedFiles, PlacedFiles)> {
@@ -88,12 +92,12 @@ async fn placed_files(
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Kind {
+pub(crate) enum Kind {
     Video,
     Audio,
 }
 
-fn events(files: PlacedFiles, kind: Kind) -> Option<EventSource> {
+pub(crate) fn events(files: PlacedFiles, kind: Kind) -> Option<EventSource> {
     (!files.is_empty()).then(|| {
         Box::new(FileEvents {
             files: files.into(),
