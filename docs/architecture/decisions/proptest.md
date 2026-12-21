@@ -93,3 +93,9 @@ Verifies `ArrivalClamp` across generated interleaved video and audio streams (pa
 - Once the shift of a track settles, no capture time lies after its arrival time.
 
 `ArrivalClamp` pulls the presentation timestamps of both tracks toward the earliest observed arrival. Whether timestamps stay monotonic depends on the ratio between audio and video packet durations, the correction step, and initial sample lateness. Single-case unit tests missed a bug that stalled 10 ms audio and moved 30 fps video backward beside 5 ms audio. The generated durations are weighted toward real camera intervals (audio: 5, 10, and 20 ms; video: 33.3 and 40 ms).
+
+### `transcode`
+
+Verifies interval frame sampling (`sample_frames`). `select_slot_frames` takes the first frame at or after each slot start: at most one frame per slot, each chosen frame is the first at or after its slot start, chosen timestamps are monotonic, and an empty input selects nothing.
+
+The generator biases toward duplicate timestamps, gaps longer than an interval, and backward steps, and includes a start at `0` and `u64::MAX`.

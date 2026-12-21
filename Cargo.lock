@@ -5056,6 +5056,7 @@ dependencies = [
  "gstreamer",
  "gstreamer-app",
  "mediapack",
+ "proptest",
  "tokio",
 ]
 

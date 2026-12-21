@@ -13,3 +13,4 @@ tokio = { workspace = true, features = ["sync"] }
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
 bytes = { workspace = true }
+proptest = { workspace = true, features = ["std"] }

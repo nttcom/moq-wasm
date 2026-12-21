@@ -8,7 +8,11 @@ use mediapack::{
     loc, mpegts,
 };
 
-use crate::{Rendition, TranscodedEvent, Transcoder, compositor::EventSource};
+use crate::{
+    Rendition, TranscodedEvent, Transcoder,
+    compositor::EventSource,
+    pipeline::{app_sink, launch},
+};
 
 const FIXTURE_TS: &[u8] = include_bytes!("../../mediapack/fixtures/testsrc.ts");
 pub(crate) const FIXTURE_VP8_IVF: &[u8] =
@@ -149,4 +153,41 @@ pub(crate) fn shifted(events: Vec<MediaEvent>, shift: Timestamp) -> Vec<MediaEve
 
 pub(crate) fn ms(millis: u64) -> gst::ClockTime {
     gst::ClockTime::from_mseconds(millis)
+}
+
+/// Encodes `frames` frames of 160x90 30 fps synthetic video with `codec` and
+/// wraps the access units in LOC events at 30 fps timestamps.
+pub(crate) fn synthetic_video_events(codec: loc::VideoCodec, frames: usize) -> Vec<MediaEvent> {
+    let description = match codec {
+        loc::VideoCodec::H264 => format!(
+            "videotestsrc num-buffers={frames} ! \
+             video/x-raw,format=I420,width=160,height=90,framerate=30/1 ! \
+             x264enc tune=zerolatency speed-preset=ultrafast ! h264parse config-interval=-1 ! \
+             video/x-h264,stream-format=byte-stream,alignment=au ! appsink name=sink sync=false"
+        ),
+        loc::VideoCodec::Vp8 => format!(
+            "videotestsrc num-buffers={frames} ! \
+             video/x-raw,format=I420,width=160,height=90,framerate=30/1 ! \
+             vp8enc deadline=1 cpu-used=8 ! appsink name=sink sync=false"
+        ),
+        other => panic!("unsupported synthetic codec: {other:?}"),
+    };
+    let pipeline = launch(&description, "synthetic").unwrap();
+    let sink = app_sink(&pipeline, "sink").unwrap();
+    pipeline.set_state(gst::State::Playing).unwrap();
+    let mut payloads = Vec::new();
+    loop {
+        if let Some(sample) = sink.try_pull_sample(gst::ClockTime::from_seconds(10)) {
+            let buffer = sample.buffer().unwrap();
+            let map = buffer.map_readable().unwrap();
+            payloads.push(Bytes::copy_from_slice(map.as_slice()));
+        } else if sink.is_eos() {
+            break;
+        } else {
+            panic!("synthetic video encoder did not finish");
+        }
+    }
+    pipeline.set_state(gst::State::Null).unwrap();
+    assert_eq!(payloads.len(), frames);
+    loc_events(codec, payloads)
 }
