@@ -51,7 +51,7 @@ cargo run -p recorder -- serve \
 | `GET /apps/APP/recordings` | Up to 100 MP4 recordings with file lists, newest first |
 | `GET /apps/APP/recordings/{id}/file?name=<name>` | `{"url"}` signed for 15 min (requires a `gs://` store with signing credentials and an existing `.mp4` file; local `file://` stores cannot sign URLs) |
 | `GET /apps/APP/recordings/{id}/transcript` | `transcript.json` (`404` when missing) |
-| `GET /apps/APP/recordings/{id}/frames/{name}` | Visual index thumbnail JPEG (`404` when missing, `400` for a name with `/` or `..`) |
+| `GET /apps/APP/recordings/{id}/frames/{name}` | Visual index thumbnail JPEG (`404` when missing, `400` for `..`, an empty name, or a name over 200 bytes) |
 | `POST /apps/APP/recordings/{id}/publish` | Replays a finished MoQ recording to `<room>/recordings/<id>` while the NDJSON stream stays open (driven by `openRecording` in `moq-wasm/recording`) |
 | `GET /apps/APP/search?q=<text>&limit=<n>` | Natural-language search over recorded transcripts and video frames: `{"results":[{recording_id, room, recorded_at, score, passages:[{kind, speaker?, start_ms, text?, source?, thumbnail?, score}]}]}`; speech and visual hits are grouped by recording and ranked together; `q` at most 1000 characters, `limit` 1–50 (default 10); `503` when search is not configured |
 
