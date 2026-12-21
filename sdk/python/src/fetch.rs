@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::{e2ee, scope::SessionScope};
+use crate::scope::SessionScope;
 use broadcast::TrackDecryption;
 use moqt::client;
 use pyo3::{exceptions::PyStopAsyncIteration, prelude::*};
@@ -42,7 +42,8 @@ impl Fetch {
             loop {
                 match fetch.next().await.map_err(anyhow::Error::from)? {
                     Some(object) => {
-                        if let Some(object) = e2ee::decrypt(decryption.as_ref(), object) {
+                        if let Some(object) = TrackDecryption::decrypt(decryption.as_ref(), object)
+                        {
                             return Ok(Object::from(object));
                         }
                     }

@@ -532,9 +532,13 @@ impl Drop for ToneBroadcast {
 /// The dominant frequency of two seconds of the phone's audio, from its
 /// zero crossings.
 async fn phone_frequency(page: &client::Session, namespace: &str) -> Result<f64> {
-    let mut reader =
-        BroadcastReader::run_with_subscriber(page.subscriber(), namespace, TrackChoice::default())
-            .await?;
+    let mut reader = BroadcastReader::run_with_subscriber(
+        page.subscriber(),
+        namespace,
+        TrackChoice::default(),
+        None,
+    )
+    .await?;
     let (pipeline, mut pcm) = pipeline_output(
         "appsrc name=source format=time is-live=true do-timestamp=true \
            caps=audio/x-opus,channel-mapping-family=(int)0,rate=(int)48000,channels=(int)1 \

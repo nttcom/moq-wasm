@@ -124,7 +124,7 @@ async fn forward(
         ..TrackChoice::default()
     };
     let mut reader =
-        BroadcastReader::run_with_subscriber(session.subscriber(), namespace, choice).await?;
+        BroadcastReader::run_with_subscriber(session.subscriber(), namespace, choice, None).await?;
     tracing::info!(track_namespace = namespace, "peer audio subscribed");
     while let Some(event) = reader.next_event().await {
         let audio = match event {

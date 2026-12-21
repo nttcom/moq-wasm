@@ -1,10 +1,7 @@
 use std::sync::Arc;
 
 use broadcast::{E2eeError, KeyRotationNeeded, NamespaceKeys, TrackDecryption};
-use moqt::{
-    TrackName, TrackNamespace, Version,
-    client::{self, ReceivedObject},
-};
+use moqt::{TrackName, TrackNamespace, Version, client};
 use pyo3::{exceptions::PyValueError, prelude::*};
 use secure_objects::{CipherSuite, FullTrackName, KeyError, KeyId, TrackBaseKey};
 use tokio::sync::{Mutex, broadcast::error::RecvError};
@@ -16,15 +13,6 @@ pub(crate) fn version_name(version: Version) -> &'static str {
         Version::Draft14 => "draft-14",
         Version::Draft18 => "draft-18",
         _ => "unknown",
-    }
-}
-
-pub(crate) fn ensure_draft18(session: &client::Session) -> PyResult<()> {
-    let version = session.version();
-    if version == Version::Draft18 {
-        Ok(())
-    } else {
-        Err(py_error(E2eeError::UnsupportedMoqtVersion(version)))
     }
 }
 
@@ -146,25 +134,16 @@ pub(crate) fn decryption(
     namespace: &[String],
     name: &str,
 ) -> PyResult<Option<TrackDecryption>> {
-    let Some(keys) = keys else {
-        return Ok(None);
-    };
-    ensure_draft18(session)?;
-    let decryption = TrackDecryption::new(
-        keys.keys(),
+    TrackDecryption::for_track(
+        keys.map(KeyRing::keys).as_ref(),
+        session.version(),
         TrackNamespace::from(namespace),
         TrackName::from(name),
     )
-    .map_err(|error| PyValueError::new_err(error.to_string()))?;
-    Ok(Some(decryption))
-}
-
-pub(crate) fn decrypt(
-    decryption: Option<&TrackDecryption>,
-    object: ReceivedObject,
-) -> Option<ReceivedObject> {
-    match decryption {
-        Some(decryption) => decryption.unprotect(object),
-        None => Some(object),
-    }
+    .map_err(|error| match error {
+        E2eeError::UnsupportedMoqtVersion(version) => {
+            py_error(E2eeError::UnsupportedMoqtVersion(version))
+        }
+        error => PyValueError::new_err(error.to_string()),
+    })
 }

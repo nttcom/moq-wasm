@@ -457,7 +457,7 @@ mod tests {
     use crate::test_support::{
         connected_sessions, recorded_camera, stored_object, stored_recording,
     };
-    use broadcast::CatalogReader;
+    use broadcast::following::CatalogStream;
     use bytes::Bytes;
     use moqt::{
         fetch::{Fetch, FetchOption},
@@ -770,7 +770,7 @@ mod tests {
     async fn a_subscriber_joining_the_replay_reads_the_vod_catalog_and_the_full_timeline() {
         // Arrange
         let recording = recorded_camera().await;
-        let namespace = recording.tracks[0].namespace.clone();
+        let namespace_path = recording.tracks[0].namespace.clone();
         let tracks = Arc::new(ReplayTracks::open(recording).await.unwrap());
         let pair = connected_sessions().await;
         let server = pair.server.clone();
@@ -778,7 +778,16 @@ mod tests {
         tokio::spawn(async move { serve(&server, tracks, lease_receiver).await });
 
         // Act
-        let mut catalogs = CatalogReader::open(&pair.client.session, &namespace)
+        let session = moqt::client::Session::new(
+            Arc::into_inner(pair.client.session).expect("the test holds the only reference"),
+        );
+        let namespace: Vec<String> = parse_namespace_path(&namespace_path)
+            .utf8_fields()
+            .expect("the recorded namespace is UTF-8")
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let mut catalogs = CatalogStream::open(&session, &namespace, None, None)
             .await
             .unwrap();
         let catalog = tokio::time::timeout(Duration::from_secs(5), catalogs.next())
@@ -786,12 +795,10 @@ mod tests {
             .unwrap()
             .unwrap()
             .unwrap();
-        let (_, mut timeline) = pair
-            .client
-            .session
+        let (_, mut timeline) = session
             .subscriber()
             .subscribe_current_group(
-                parse_namespace_path(&namespace),
+                parse_namespace_path(&namespace_path),
                 "video_timeline".into(),
                 SubscribeOption::default(),
             )
@@ -815,6 +822,6 @@ mod tests {
             serde_json::from_slice(&timeline.payload).unwrap();
         let groups: Vec<u64> = records.iter().map(|record| record.location().0).collect();
         assert_eq!(groups, [10, 11, 12]);
-        pair.client.close().await;
+        session.close().await;
     }
 }

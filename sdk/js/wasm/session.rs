@@ -866,7 +866,7 @@ impl Subscription {
             let event = self.scope.run(self.subscription.next_event()).await?;
             return Ok(match event {
                 Some(SubscriptionEvent::Object(object)) => {
-                    match e2ee::decrypt(self.decryption.as_ref(), object) {
+                    match TrackDecryption::decrypt(self.decryption.as_ref(), object) {
                         Some(object) => MoqObject(object).into(),
                         None => continue,
                     }
@@ -992,7 +992,8 @@ impl FetchStream {
                 .map_err(fetch_read_error)?;
             match object {
                 Some(object) => {
-                    if let Some(object) = e2ee::decrypt(self.decryption.as_ref(), object) {
+                    if let Some(object) = TrackDecryption::decrypt(self.decryption.as_ref(), object)
+                    {
                         return Ok(Some(MoqObject(object)));
                     }
                 }
@@ -1035,7 +1036,8 @@ impl Group {
                 .map_err(group_read_error)?;
             match object {
                 Some(object) => {
-                    if let Some(object) = e2ee::decrypt(self.decryption.as_ref(), object) {
+                    if let Some(object) = TrackDecryption::decrypt(self.decryption.as_ref(), object)
+                    {
                         return Ok(Some(MoqObject(object)));
                     }
                 }

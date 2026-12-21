@@ -10,7 +10,7 @@ use moqt::{
 use msf::Catalog;
 use serde_json::Value;
 
-use crate::e2ee::{E2eeError, NamespaceKeys, TrackDecryption, ensure_draft18};
+use crate::e2ee::{E2eeError, NamespaceKeys, TrackDecryption};
 
 /// How long a followed track waits before subscribing again after the track
 /// ends or a `SUBSCRIBE` fails.
@@ -70,24 +70,17 @@ impl TrackFollower {
 
     /// Requires MoQT draft-18 and a track name accepted by Secure Objects.
     pub fn with_keys(mut self, keys: NamespaceKeys) -> Result<Self, E2eeError> {
-        ensure_draft18(self.client.version())?;
-        self.decryption = Some(TrackDecryption::new(
-            keys,
+        self.decryption = TrackDecryption::for_track(
+            Some(&keys),
+            self.client.version(),
             TrackNamespace::from(self.namespace.as_slice()),
             TrackName::from(self.track_name.as_str()),
-        )?);
+        )?;
         Ok(self)
     }
 
     fn track_namespace(&self) -> String {
         self.namespace.join("/")
-    }
-
-    fn unprotect(&self, object: ReceivedObject) -> Option<ReceivedObject> {
-        match &self.decryption {
-            Some(decryption) => decryption.unprotect(object),
-            None => Some(object),
-        }
     }
 
     /// The next object. It never ends by itself.
@@ -104,7 +97,9 @@ impl TrackFollower {
             if let Some(subscription) = &self.subscription {
                 match subscription.next().await {
                     Ok(Some(object)) => {
-                        if let Some(object) = self.unprotect(object) {
+                        if let Some(object) =
+                            TrackDecryption::decrypt(self.decryption.as_ref(), object)
+                        {
                             return object;
                         }
                         continue;
@@ -164,38 +159,17 @@ impl CatalogStream {
     /// Subscribes to the broadcast's catalog track from its current group,
     /// skipping catalogs from groups older than `newest_group` (the newest
     /// group an earlier stream yielded) and from groups older than the newest
-    /// one yielded here.
+    /// one yielded here. With `keys`, decrypts with them; requires MoQT
+    /// draft-18 and a namespace accepted by Secure Objects.
     pub async fn open(
         client: &client::Session,
         namespace: &[String],
         newest_group: Option<u64>,
-    ) -> Result<Self, RequestError> {
-        let subscription = client
-            .subscribe_current_group(
-                namespace,
-                msf::CATALOG_TRACK_NAME,
-                GroupStartOptions::default(),
-            )
-            .await?;
-        Ok(Self {
-            subscription,
-            track_namespace: namespace.join("/"),
-            newest_group,
-            decryption: None,
-        })
-    }
-
-    /// Like [`Self::open`], decrypting with `keys`; requires MoQT draft-18
-    /// and a namespace accepted by Secure Objects.
-    pub async fn open_with_keys(
-        client: &client::Session,
-        namespace: &[String],
-        newest_group: Option<u64>,
-        keys: NamespaceKeys,
+        keys: Option<NamespaceKeys>,
     ) -> Result<Self, E2eeError> {
-        ensure_draft18(client.version())?;
-        let decryption = TrackDecryption::new(
-            keys,
+        let decryption = TrackDecryption::for_track(
+            keys.as_ref(),
+            client.version(),
             TrackNamespace::from(namespace),
             TrackName::from(msf::CATALOG_TRACK_NAME),
         )?;
@@ -210,7 +184,7 @@ impl CatalogStream {
             subscription,
             track_namespace: namespace.join("/"),
             newest_group,
-            decryption: Some(decryption),
+            decryption,
         })
     }
 
@@ -224,12 +198,8 @@ impl CatalogStream {
     /// track ends.
     pub async fn next(&mut self) -> anyhow::Result<Option<Catalog>> {
         while let Some(object) = self.subscription.next().await? {
-            let object = match &self.decryption {
-                Some(decryption) => match decryption.unprotect(object) {
-                    Some(object) => object,
-                    None => continue,
-                },
-                None => object,
+            let Some(object) = TrackDecryption::decrypt(self.decryption.as_ref(), object) else {
+                continue;
             };
             if self
                 .newest_group
@@ -441,7 +411,7 @@ mod tests {
         let session = client_session(&publisher).await;
         let catalog = Bytes::from(msf::Catalog::new(Vec::new(), 0).to_json());
         write_track(&publisher, "catalog", 0, &catalog, GroupBoundary::Next).await;
-        let mut catalogs = CatalogStream::open(&session, &namespace(), None)
+        let mut catalogs = CatalogStream::open(&session, &namespace(), None, None)
             .await
             .unwrap();
 
@@ -469,7 +439,7 @@ mod tests {
             GroupBoundary::Next,
         )
         .await;
-        let mut catalogs = CatalogStream::open(&session, &namespace(), Some(43))
+        let mut catalogs = CatalogStream::open(&session, &namespace(), Some(43), None)
             .await
             .unwrap();
 

@@ -5,14 +5,14 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use mediapack::{MediaEvent, StreamSet, Timestamp};
 use moqt::{
-    Session, Subscriber, Subscription, TrackName, client,
+    Session, Subscriber, Subscription, TrackName,
     subscribe::{FilterType, SubscribeOption},
 };
 use tokio::sync::mpsc;
 
 use crate::{
     CatalogReader,
-    e2ee::{NamespaceKeys, TrackDecryption, ensure_draft18},
+    e2ee::{NamespaceKeys, TrackDecryption},
     namespace_path::parse_namespace_path,
     reader::track_receive_task::{StartPoint, TrackKind, TrackReceiveTask},
     selection::TrackChoice,
@@ -36,9 +36,15 @@ impl BroadcastReader {
     /// Reads the catalog of the broadcast at `namespace` until it lists a track
     /// `choice` selects, then subscribes to the selected tracks. Fails when the
     /// catalog cannot be read or parsed, ends before it lists such a track, lists
-    /// a selected track `select_tracks` rejects, or a SUBSCRIBE fails.
-    pub async fn run(session: &Session, namespace: &str, choice: TrackChoice<'_>) -> Result<Self> {
-        Self::run_with_subscriber(session.subscriber(), namespace, choice).await
+    /// a selected track `select_tracks` rejects, or a SUBSCRIBE fails. With
+    /// `keys`, decrypts with them; requires MoQT draft-18.
+    pub async fn run(
+        session: &Session,
+        namespace: &str,
+        choice: TrackChoice<'_>,
+        keys: Option<NamespaceKeys>,
+    ) -> Result<Self> {
+        Self::run_with_subscriber(session.subscriber(), namespace, choice, keys).await
     }
 
     /// Reads the same catalog and tracks as [`Self::run`] using only the
@@ -47,34 +53,11 @@ impl BroadcastReader {
         subscriber: Subscriber,
         namespace: &str,
         choice: TrackChoice<'_>,
-    ) -> Result<Self> {
-        Self::run_inner(subscriber, namespace, choice, None).await
-    }
-
-    /// Like [`Self::run`], decrypting with `keys`; requires MoQT draft-18.
-    pub async fn run_with_keys(
-        session: &client::Session,
-        namespace: &str,
-        choice: TrackChoice<'_>,
-        keys: NamespaceKeys,
-    ) -> Result<Self> {
-        ensure_draft18(session.version())?;
-        Self::run_inner(session.subscriber(), namespace, choice, Some(keys)).await
-    }
-
-    async fn run_inner(
-        subscriber: Subscriber,
-        namespace: &str,
-        choice: TrackChoice<'_>,
         keys: Option<NamespaceKeys>,
     ) -> Result<Self> {
-        let mut catalog = match &keys {
-            Some(keys) => {
-                CatalogReader::open_with_subscriber_and_keys(subscriber, namespace, keys.clone())
-                    .await?
-            }
-            None => CatalogReader::open_with_subscriber(subscriber, namespace).await?,
-        };
+        let version = subscriber.version();
+        let mut catalog =
+            CatalogReader::open_with_subscriber(subscriber, namespace, keys.clone()).await?;
         let tracks = catalog.next_selection(choice).await;
         let mut subscriber = catalog.into_subscriber().await;
         let tracks = tracks?.context("catalog track ended before it listed a track to read")?;
@@ -120,16 +103,12 @@ impl BroadcastReader {
             };
             let subscription = subscribe(&mut subscriber, namespace, &name, filter_type).await?;
             let reader = subscriber.track_reader(&subscription);
-            let decryption = keys
-                .as_ref()
-                .map(|keys| {
-                    TrackDecryption::new(
-                        keys.clone(),
-                        track_namespace.clone(),
-                        TrackName::from(name.as_str()),
-                    )
-                })
-                .transpose()?;
+            let decryption = TrackDecryption::for_track(
+                keys.as_ref(),
+                version,
+                track_namespace.clone(),
+                TrackName::from(name.as_str()),
+            )?;
             tasks.push(TrackReceiveTask::run(
                 name,
                 reader,
@@ -311,7 +290,7 @@ mod tests {
 
         // Act
         let mut reader =
-            BroadcastReader::run_with_subscriber(session.subscriber(), NAMESPACE, choice)
+            BroadcastReader::run_with_subscriber(session.subscriber(), NAMESPACE, choice, None)
                 .await
                 .unwrap();
 
@@ -385,7 +364,7 @@ mod tests {
         let relay = connect(&publisher.url).await;
         let session = relay.clone();
         let reading = tokio::spawn(async move {
-            BroadcastReader::run(&session, NAMESPACE, TrackChoice::default()).await
+            BroadcastReader::run(&session, NAMESPACE, TrackChoice::default(), None).await
         });
         assert_eq!(publisher.next_served().await, msf::CATALOG_TRACK_NAME);
         write_catalog(GroupBoundary::Within).await.unwrap();

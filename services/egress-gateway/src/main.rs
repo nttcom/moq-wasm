@@ -140,7 +140,7 @@ fn normalize_namespace(text: &str) -> Result<String> {
 }
 
 async fn run(session: &Session, namespace: &str, output: &RtpOutput) -> Result<()> {
-    let mut reader = BroadcastReader::run(session, namespace, TrackChoice::default()).await?;
+    let mut reader = BroadcastReader::run(session, namespace, TrackChoice::default(), None).await?;
     tokio::select! {
         result = rtp::run_rtp_output(&mut reader, output) => result,
         close = session.closed() => bail!("relay session ended: {close}"),
