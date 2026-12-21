@@ -19,7 +19,9 @@ class RecordingPublication:
     def __init__(self):
         self._writes: asyncio.Queue[tuple[bool, Any]] = asyncio.Queue()
 
-    async def write(self, payload: bytes, *, new_group: bool = False) -> None:
+    async def write(
+        self, payload: bytes, *, new_group: bool = False, extension_headers: object = None
+    ) -> None:
         self._writes.put_nowait((new_group, json.loads(payload)))
 
     async def next_write(self, timeout: float = READ_TIMEOUT_SECONDS) -> tuple[bool, Any]:

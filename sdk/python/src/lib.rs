@@ -1,4 +1,5 @@
 mod catalog;
+mod e2ee;
 mod errors;
 mod fetch;
 mod location;
@@ -28,6 +29,8 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
         module
     )?)?;
     module.add_class::<session::Session>()?;
+    module.add_class::<e2ee::KeyRing>()?;
+    module.add_class::<e2ee::KeyRotationWatch>()?;
     module.add_class::<errors::CloseInfo>()?;
     module.add_class::<errors::TransportStats>()?;
     module.add(

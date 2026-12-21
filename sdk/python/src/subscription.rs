@@ -1,6 +1,10 @@
 use std::sync::Arc;
 
-use crate::scope::{RuntimeHandle, SessionScope};
+use crate::{
+    e2ee,
+    scope::{RuntimeHandle, SessionScope},
+};
+use broadcast::TrackDecryption;
 use mediapack::loc::{LocObject, LocValue, from_extension_headers};
 use moqt::{
     client::{self, ReceivedObject, SubscriptionEvent},
@@ -97,13 +101,19 @@ pub struct PublishDone {
 pub struct Subscription {
     subscription: RuntimeHandle<client::Subscription>,
     scope: SessionScope,
+    decryption: Option<TrackDecryption>,
 }
 
 impl Subscription {
-    pub(crate) fn new(subscription: client::Subscription, scope: SessionScope) -> Self {
+    pub(crate) fn new(
+        subscription: client::Subscription,
+        scope: SessionScope,
+        decryption: Option<TrackDecryption>,
+    ) -> Self {
         Self {
             subscription: RuntimeHandle::new(subscription),
             scope,
+            decryption,
         }
     }
 }
@@ -116,10 +126,17 @@ impl Subscription {
 
     fn __anext__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let subscription = self.subscription.arc();
+        let decryption = self.decryption.clone();
         self.scope.future_into_py(py, async move {
-            match subscription.next().await? {
-                Some(object) => Ok(Object::from(object)),
-                None => Err(PyStopAsyncIteration::new_err("the track ended")),
+            loop {
+                match subscription.next().await? {
+                    Some(object) => {
+                        if let Some(object) = e2ee::decrypt(decryption.as_ref(), object) {
+                            return Ok(Object::from(object));
+                        }
+                    }
+                    None => return Err(PyStopAsyncIteration::new_err("the track ended")),
+                }
             }
         })
     }
@@ -143,6 +160,7 @@ impl Subscription {
         ObjectsWithEndOfGroup {
             subscription: self.subscription.clone(),
             scope: self.scope,
+            decryption: self.decryption.clone(),
         }
     }
 
@@ -150,6 +168,7 @@ impl Subscription {
         Groups {
             subscription: self.subscription.clone(),
             scope: self.scope,
+            decryption: self.decryption.clone(),
         }
     }
 
@@ -202,6 +221,7 @@ impl Subscription {
 pub struct ObjectsWithEndOfGroup {
     subscription: RuntimeHandle<client::Subscription>,
     scope: SessionScope,
+    decryption: Option<TrackDecryption>,
 }
 
 #[pymethods]
@@ -212,10 +232,16 @@ impl ObjectsWithEndOfGroup {
 
     fn __anext__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let subscription = self.subscription.arc();
+        let decryption = self.decryption.clone();
         self.scope.future_into_py(py, async move {
             loop {
                 return match subscription.next_event().await? {
-                    Some(SubscriptionEvent::Object(object)) => Ok(Object::from(object)),
+                    Some(SubscriptionEvent::Object(object)) => {
+                        match e2ee::decrypt(decryption.as_ref(), object) {
+                            Some(object) => Ok(Object::from(object)),
+                            None => continue,
+                        }
+                    }
                     Some(SubscriptionEvent::EndOfGroup {
                         group_id,
                         subgroup_id,
@@ -234,6 +260,7 @@ impl ObjectsWithEndOfGroup {
 pub struct Groups {
     subscription: RuntimeHandle<client::Subscription>,
     scope: SessionScope,
+    decryption: Option<TrackDecryption>,
 }
 
 #[pymethods]
@@ -245,6 +272,7 @@ impl Groups {
     fn __anext__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let subscription = self.subscription.arc();
         let scope = self.scope;
+        let decryption = self.decryption.clone();
         self.scope.future_into_py(py, async move {
             match subscription.next_group().await? {
                 Some(group) => Ok(Group {
@@ -252,6 +280,7 @@ impl Groups {
                     subgroup_id: group.subgroup_id(),
                     group: Arc::new(group),
                     scope,
+                    decryption,
                 }),
                 None => Err(PyStopAsyncIteration::new_err("the track ended")),
             }
@@ -269,6 +298,7 @@ pub struct Group {
     subgroup_id: u64,
     group: Arc<client::Group>,
     scope: SessionScope,
+    decryption: Option<TrackDecryption>,
 }
 
 #[pymethods]
@@ -279,10 +309,17 @@ impl Group {
 
     fn __anext__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let group = self.group.clone();
+        let decryption = self.decryption.clone();
         self.scope.future_into_py(py, async move {
-            match group.next().await.map_err(anyhow::Error::from)? {
-                Some(object) => Ok(Object::from(object)),
-                None => Err(PyStopAsyncIteration::new_err("the stream ended")),
+            loop {
+                match group.next().await.map_err(anyhow::Error::from)? {
+                    Some(object) => {
+                        if let Some(object) = e2ee::decrypt(decryption.as_ref(), object) {
+                            return Ok(Object::from(object));
+                        }
+                    }
+                    None => return Err(PyStopAsyncIteration::new_err("the stream ended")),
+                }
             }
         })
     }

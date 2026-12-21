@@ -3381,6 +3381,7 @@ dependencies = [
  "pyo3",
  "pyo3-async-runtimes",
  "pyo3-build-config",
+ "secure-objects",
  "serde_json",
  "telemetry-report",
  "tokio",

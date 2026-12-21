@@ -13,6 +13,7 @@ from moq_wasm._session import (
     _namespace_key,
 )
 from moq_wasm.media._catalog import CATALOG_TRACK_NAME
+from moq_wasm.media._e2ee import KeyRing, key_handle, validate_key_ring
 from moq_wasm.media._event_timeline import EventTimeline
 from moq_wasm.media._media_source import AudioDelivery, MediaSource
 
@@ -29,9 +30,11 @@ class LocalBroadcast:
     If publishing fails, all tracks raise that error on write, and normal exit re-raises it if not yet raised.
     """
 
-    def __init__(self, session: Session, namespace: list[str]):
+    def __init__(self, session: Session, namespace: list[str], *, keys: KeyRing | None = None):
+        validate_key_ring(session, keys)
         self._namespace = tuple(namespace)
         self._session = session
+        self._keys = keys
         self._pending: list[TrackWriter] = []
         self._batching = True
         self._publishing: asyncio.Task[Announcement] | None = None
@@ -76,6 +79,8 @@ class LocalBroadcast:
                 self._session, self.namespace, name, retention_seconds, datagram=datagram, priority=priority
             )
             self._session._on_end_while_held(writer, TrackWriter._end_with)
+        if self._keys is not None:
+            writer._broadcast = self._media_broadcast
         self._writers.append(writer)
         writer._on_closed.append(lambda: self._forget(writer))
         if self._failure is not None:
@@ -203,10 +208,21 @@ class LocalBroadcast:
         self._session._own(self.namespace)
         try:
             self._session._claim_tracks(self._namespace, self._declared_tracks())
+            if self._keys is not None:
+                self._media_broadcast = self._session._connected().media_broadcast(
+                    self.namespace, keys=key_handle(self._keys)
+                )
         except BaseException:
+            if self._media_broadcast is not None:
+                self._session._release_later(
+                    _namespace_key(self.namespace), self._withdraw_media(self._media_broadcast)
+                )
+            self._session._release_tracks(self._namespace, self._declared_tracks())
             self._session._disown(self.namespace)
             raise
         for writer in self._writers:
+            if self._keys is not None:
+                writer._broadcast = self._media_broadcast
             self._session._forget_end_while_held(writer)
             writer._end_with_session()
         for source in self._media_sources:
@@ -220,7 +236,7 @@ class LocalBroadcast:
             while self._pending:
                 await self._session._register(self._pending.pop(0))
             self._batching = False
-            if self._media_sources:
+            if self._media_sources or self._keys is not None:
                 announcement = await self._session._announce(
                     self.namespace,
                     lambda native: self._build_media(native).announce(),
@@ -249,8 +265,14 @@ class LocalBroadcast:
         self._failure_raised = True
 
     def _build_media(self, native: _native.Session) -> _native.MediaBroadcast:
-        broadcast = native.media_broadcast(self.namespace)
-        self._media_broadcast = broadcast
+        broadcast = self._media_broadcast
+        if broadcast is None:
+            broadcast = (
+                native.media_broadcast(self.namespace)
+                if self._keys is None
+                else native.media_broadcast(self.namespace, keys=key_handle(self._keys))
+            )
+            self._media_broadcast = broadcast
         try:
             for source in self._media_sources:
                 source._build(broadcast, self._session._done)
@@ -342,6 +364,6 @@ def _media_retentions(names: Iterable[str]) -> dict[str, float]:
     return {name: 0.0 if name == CATALOG_TRACK_NAME else MEDIA_RETENTION_SECONDS for name in names}
 
 
-def create_broadcast(session: Session, namespace: list[str]) -> LocalBroadcast:
+def create_broadcast(session: Session, namespace: list[str], *, keys: KeyRing | None = None) -> LocalBroadcast:
     """Use it with `async with`: entering publishes the namespace, leaving withdraws it."""
-    return LocalBroadcast(session, namespace)
+    return LocalBroadcast(session, namespace, keys=keys)

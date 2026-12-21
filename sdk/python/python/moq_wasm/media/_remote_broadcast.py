@@ -12,6 +12,7 @@ from moq_wasm._once import retrieve, wait_through_cancellation
 from moq_wasm._session import NamespaceWatch, Session, _subscription_key
 from moq_wasm._subscription import Subscription
 from moq_wasm.media._catalog import CATALOG_TRACK_NAME, Catalog
+from moq_wasm.media._e2ee import KeyRing, validate_key_ring
 from moq_wasm.media._event_timeline import EventRecord
 
 logger = logging.getLogger("moq_wasm")
@@ -108,6 +109,7 @@ class _Subscriptions(Following[Following[Object]]):
         priority: int | None,
         delivery_timeout: float | None,
         end_of_group: bool,
+        keys: KeyRing | None = None,
     ):
         super().__init__(f"the subscriptions to {name}")
         self._end_of_group = end_of_group
@@ -119,6 +121,7 @@ class _Subscriptions(Following[Following[Object]]):
             session.subscribe_current_group if from_group_start else session.subscribe,
             priority=priority,
             delivery_timeout=delivery_timeout,
+            keys=keys,
         )
         self._owned = _Owned(session)
         self._accepted: _Objects | None = None
@@ -240,7 +243,12 @@ class _Catalogs(Following[Catalog]):
         session = broadcast._session
         if self._owned.subscription is None:
             subscribing = self._owned.subscribe(
-                lambda: _subscribe(session, session.subscribe_current_group, broadcast.namespace, CATALOG_TRACK_NAME)
+                lambda: _subscribe(
+                    session,
+                    partial(session.subscribe_current_group, keys=broadcast._keys),
+                    broadcast.namespace,
+                    CATALOG_TRACK_NAME,
+                )
             )
             await asyncio.wait([subscribing])
             self._owned.subscription = self._owned.take()
@@ -266,9 +274,11 @@ class RemoteBroadcast:
     """A remote publisher's broadcast. In `watch_broadcasts`, withdrawal cancels the handler (ending its
     `catalogs()`, `follow()`, and `event_timeline()` iterators); republishing yields a new `RemoteBroadcast`."""
 
-    def __init__(self, session: Session, namespace: list[str]):
+    def __init__(self, session: Session, namespace: list[str], *, keys: KeyRing | None = None):
+        validate_key_ring(session, keys)
         self.namespace = list(namespace)
         self._session = session
+        self._keys = keys
         self._newest_catalog_group: int | None = None
 
     def catalogs(self) -> Following[Catalog]:
@@ -349,7 +359,15 @@ class RemoteBroadcast:
     ) -> _Subscriptions:
         namespace = list(self.namespace if namespace is None else namespace)
         return _Subscriptions(
-            self._session, namespace, name, on_subscribed, from_group_start, priority, delivery_timeout, end_of_group
+            self._session,
+            namespace,
+            name,
+            on_subscribed,
+            from_group_start,
+            priority,
+            delivery_timeout,
+            end_of_group,
+            self._keys,
         )
 
 
@@ -372,6 +390,7 @@ async def watch_broadcasts(
     *,
     filter: Callable[[list[str]], bool] | None = None,
     empty_timeout: float | None = None,
+    keys: KeyRing | None = None,
 ) -> None:
     """Run `handler(RemoteBroadcast)` as a task for each remote namespace under `prefix` accepted by `filter`
     (including namespaces already published before the call, skipping this session's own).
@@ -380,8 +399,9 @@ async def watch_broadcasts(
     exceptions. Raises `SessionEnded` if the session ends, returns if `empty_timeout` elapses with no active
     broadcasts, and raises `RuntimeError` if `SUBSCRIBE_NAMESPACE` fails.
     """
+    validate_key_ring(session, keys)
     watch = await session.watch_namespaces(prefix)
-    await follow_watch(session, watch, handler, filter=filter, empty_timeout=empty_timeout)
+    await follow_watch(session, watch, handler, filter=filter, empty_timeout=empty_timeout, keys=keys)
 
 
 async def follow_watch(
@@ -391,7 +411,9 @@ async def follow_watch(
     *,
     filter: Callable[[list[str]], bool] | None = None,
     empty_timeout: float | None = None,
+    keys: KeyRing | None = None,
 ) -> None:
+    validate_key_ring(session, keys)
     running: dict[tuple[str, ...], asyncio.Task] = {}
     leaving: dict[tuple[str, ...], asyncio.Task] = {}
     loop = asyncio.get_running_loop()
@@ -415,7 +437,7 @@ async def follow_watch(
                     previous.cancel()
                 else:
                     previous = leaving.pop(key, None)
-                broadcast = RemoteBroadcast(session, event.namespace)
+                broadcast = RemoteBroadcast(session, event.namespace, keys=keys)
                 running[key] = asyncio.create_task(_run(handler, broadcast, previous))
                 # A cancelled handler's traceback keeps its locals, as its pipeline: kept here
                 # until the next event, they would outlive it.
