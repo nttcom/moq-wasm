@@ -37,6 +37,15 @@ impl Launcher {
             Self::Token(token) => token.permits(Access::Bots, namespace_prefix),
         }
     }
+
+    /// Whether the caller may read type metadata, which no room scopes: any
+    /// launch token with a `bots` claim may.
+    pub(crate) fn may_read_types(&self) -> bool {
+        match self {
+            Self::Anyone => true,
+            Self::Token(token) => !token.is_relay && token.claims.bots.is_some(),
+        }
+    }
 }
 
 pub(crate) enum LaunchAuth {
@@ -81,6 +90,14 @@ impl LaunchAuth {
             .await
             .map(|token| Launcher::Token(Box::new(token)))
             .map_err(rejection)
+    }
+
+    pub(crate) async fn authorize_types(&self, headers: &HeaderMap) -> Result<(), Rejection> {
+        if self.authenticate(headers).await?.may_read_types() {
+            Ok(())
+        } else {
+            Err(rejected(StatusCode::FORBIDDEN, "forbidden"))
+        }
     }
 }
 

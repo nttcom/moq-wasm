@@ -159,6 +159,7 @@ bots:
   #     env: {}
   #     envFromSecret: ""   # Secret whose keys become environment variables
   #     options: {}         # allowed values per option
+  #     choices: []         # selectable option sets ({id, label, options}), instead of options
   #     resources: {}
   #     serviceAccount:
   #       annotations: {}

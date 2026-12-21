@@ -76,6 +76,7 @@ Pass the launch token as `Authorization: Bearer <token>` on the routes below (`n
 | `POST /bots/{type}` `{"namespace_prefix", "options", "stay_when_empty"}` | `201` bot record |
 | `GET /bots?namespace_prefix=` | `200 {"bots": […]}` latest bot of each configured type that had one in that room (type-name order; `[]` if none) |
 | `GET /bots?namespace_prefix=&state=running` | `200 {"bots": […]}` bots of the token's app that have not ended (`starting`, `running`, `stopping`) in rooms at or under the prefix; pass `namespace_prefix=<appId>` to list the whole app (type-name, then launch order) |
+| `GET /bot-types/{type}` | `200 {"choices": [{"id", "label", "options"}]}` selectable option sets of the type (`[]` if none), or `404` |
 | `GET /bots/{type}?namespace_prefix=` | `200` latest bot for that room/type, or `404` |
 | `GET /bots/{type}/{id}` | `200` bot record |
 | `DELETE /bots/{type}/{id}` | `202` (stops on next heartbeat) |
@@ -104,12 +105,12 @@ While a bot's latest heartbeat reports a type-specific JSON object as `output`, 
 | --- | --- | --- |
 | `400` | `invalid_request` | Invalid JSON body (e.g. non-boolean `stay_when_empty`), missing `namespace_prefix`, or a `state` other than `running` |
 | `400` | `invalid_room` | `namespace_prefix` has fewer than 2 segments or an empty segment |
-| `400` | `invalid_options` | `options` is not an object, names an unlisted key, or uses a disallowed value for a type with an `options` table (creates no bot) |
+| `400` | `invalid_options` | `options` is not an object, names an unlisted key, or uses a disallowed value for a type with an `options` table, or does not equal one of a type's `choices` (creates no bot) |
 | `401` | `a bearer token is required` | Missing `Authorization: Bearer` header |
 | `401` | `invalid_token` | Signature verification failed |
 | `401` | `invalid_token_lifetime` | Expired, lifetime > 5 min, missing `iat`/`exp`, or empty segment in `bots` |
 | `403` | `forbidden` | `bots` claim missing or doesn't cover the room, or app is a relay |
-| `404` | `not_found` | Unknown bot type or bot ID; on `/bots/{type}/{id}` also a bot the token may not manage, so a token check failing answers `401` and an out-of-scope bot `404` whether or not the ID exists |
+| `404` | `not_found` | Unknown bot type or bot ID (including `/bot-types/{type}`); on `/bots/{type}/{id}` also a bot the token may not manage, so a token check failing answers `401` and an out-of-scope bot `404` whether or not the ID exists |
 | `401` | `unauthorized` | `/token` or `/heartbeat` without the bot's key or ID token, or for an unknown bot ID |
 | `410` | `ended` | `/token` or `/heartbeat` for a bot that has ended |
 | `409` | `conflict` | A bot of this type is already active in the room |
@@ -137,13 +138,15 @@ Deployed types come from `BOT_DISPATCHER_TYPES`. Built-in bots:
 | Type | Purpose | `options` |
 | --- | --- | --- |
 | `recorder` | Records every participant ([`services/recorder`](../recorder/README.md)) | `layout`: `combined` (default) or `per-track`; `composite`: `true` to also mix everyone into `composite.mp4` (default `false`); `format`: `mp4` (default) or `moq` (replayable through the relay) |
-| `transcriber` | Live captions ([`moq-meeting-transcriber`](../../examples/python/moq-meeting-transcriber/README.md)) | `asr`: `whisper` (default) or another configured recognizer |
+| `transcriber` | Live captions ([`moq-meeting-transcriber`](../../examples/python/moq-meeting-transcriber/README.md)) | `asr`: `whisper` (default) or another configured recognizer; pages usually read the offered choices from `GET /bot-types/transcriber` |
 | `chat-moderation` | Chat moderation ([`moq-chat-moderation`](../../examples/python/moq-chat-moderation/README.md)) | — |
 | `camera-detection` | Camera Q&A and bounding boxes ([`moq-camera-detection`](../../examples/python/moq-camera-detection/README.md)) | — |
 | `ptz-tracking` | PTZ camera auto-tracking ([`moq-ptz-tracking`](../../examples/python/moq-ptz-tracking/README.md)) | — |
 | `voice-agent` | Conversational voice agent ([`moq-ai-voice-agent`](../../examples/python/moq-ai-voice-agent/README.md)) | — |
 
 If a type defines an `options` table in `BOT_DISPATCHER_TYPES`, `POST /bots/{type}` rejects non-object `options`, unknown keys, or disallowed values with `400 invalid_options` without creating a bot (omitted/`null` `options` or a subset of keys pass). Types without a table forward `options` unchecked. Cross-option constraints cannot be expressed in the table, so invalid combinations (such as `composite: true` with `format: "moq"`) still launch and put the bot in `failed` with the reason in `error`.
+
+A type may instead define `choices`, a non-empty array of `{"id", "label", "options"}` (mutually exclusive with `options`). `POST /bots/{type}` then accepts only an `options` object exactly equal to one choice's `options` (omitted options is `400 invalid_options`), and `GET /bot-types/{type}` returns `{"choices": [...]}` for pages to render. Choice IDs are unique `[a-z0-9.-]` strings, labels non-empty, and options objects; malformed lists fail startup.
 
 Note: a recorder bot's `id` differs from its recording ID. Once the recording exists, the bot reports `"output": {"recording_id": "<id>"}` (absent if it fails before creating the recording); pass `output.recording_id` to `GET /apps/{app}/recordings/{id}` on `recorder serve` (`{app}` is the first element of the room) (or list via `GET /recordings?namespace_prefix=`).
 
@@ -190,7 +193,28 @@ Bots join with a 1-hour token that subscribes to `<room>` and publishes only und
 - `launcher`: `{"kind": "cloud-run", "job": ...}` (requires `run.jobs.runWithOverrides`), `{"kind": "kubernetes", "job": <batch/v1 Job manifest>}` or `{"kind": "local", "program": <path>}`.
 - A `kubernetes` bot is a Job in `bot-dispatcher`'s own namespace: the manifest with `args` and the arguments below appended to its first container's, named `metadata.generateName` followed by the bot ID (keep the prefix within 31 characters). The service account of `bot-dispatcher` needs to create Jobs and Secrets and to delete Jobs there; [`deploy/helm`](../../deploy/helm) sets this up.
 - `options` (optional): map from option name to a non-empty array of allowed JSON scalars (string, boolean, number). Malformed tables fail startup.
-- `bot-dispatcher` appends `--bot-type`, `--bot-id`, `--bot-dispatcher-url`, `--namespace-prefix`, `--grace-seconds` (`max_seconds` when `stay_when_empty` is `true`), `--max-seconds`, and (if present) `--options <JSON>` to `args`. `local` and `kubernetes` bots receive their auth key in `BOT_DISPATCHER_BOT_KEY` (for `kubernetes` from a Secret deleted with the Job), which they send alone as the bearer. `cloud-run` bots receive a per-bot binding key in `BOT_DISPATCHER_BOT_BINDING_KEY` as an execution environment override and must send it in `X-Bot-Binding-Key` alongside their Google ID token bearer; the key alone is refused.
+- `choices` (optional): non-empty array of `{"id", "label", "options"}` (mutually exclusive with `options`). Malformed lists fail startup.
+- `bot-dispatcher` appends `--bot-type`, `--bot-id`, `--bot-dispatcher-url`, `--namespace-prefix`, `--grace-seconds` (`max_seconds` when `stay_when_empty` is `true`), `--max-seconds`, and (if present) `--options <JSON>` to `args`.
+- `local` and `kubernetes` bots receive their auth key in `BOT_DISPATCHER_BOT_KEY` (for `kubernetes` from a Secret deleted with the Job), which they send alone as the bearer. `cloud-run` bots receive a per-bot binding key in `BOT_DISPATCHER_BOT_BINDING_KEY` as an execution environment override and must send it in `X-Bot-Binding-Key` alongside their Google ID token bearer; the key alone is refused.
+
+A type whose pages choose among option sets declares them as `choices`, for example:
+
+```json
+{
+  "transcriber": {
+    "launcher": { "kind": "local", "program": "<path>" },
+    "args": ["-m", "moq_meeting_transcriber.bot", "--asr", "haas-ja=<URL>"],
+    "grace_seconds": 30,
+    "max_seconds": 3600,
+    "max_running": 2,
+    "choices": [
+      { "id": "haas-ja", "label": "Haas-ja (GPU)", "options": { "asr": "haas-ja" } },
+      { "id": "haas-ja-intended", "label": "Haas-ja intended (GPU)",
+        "options": { "asr": "haas-ja", "style": "intended" } }
+    ]
+  }
+}
+```
 
 ## Running locally
 

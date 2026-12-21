@@ -1,9 +1,14 @@
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
 
 use anyhow::{Context, Result, ensure};
 use google_cloud::MetadataToken;
 use job_launcher::JobLauncher;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub(crate) struct BotType {
@@ -13,6 +18,7 @@ pub(crate) struct BotType {
     pub(crate) max_run: Duration,
     pub(crate) max_running: usize,
     options: Option<BTreeMap<String, Vec<Value>>>,
+    choices: Option<Vec<BotChoice>>,
 }
 
 impl BotType {
@@ -24,6 +30,10 @@ impl BotType {
     }
 
     pub(crate) fn accepts(&self, options: Option<&Value>) -> bool {
+        if let Some(choices) = &self.choices {
+            return options
+                .is_some_and(|options| choices.iter().any(|choice| choice.options == *options));
+        }
         let (Some(table), Some(options)) = (&self.options, options) else {
             return true;
         };
@@ -35,6 +45,10 @@ impl BotType {
                 .get(name)
                 .is_some_and(|allowed| allowed.contains(value))
         })
+    }
+
+    pub(crate) fn choices(&self) -> &[BotChoice] {
+        self.choices.as_deref().unwrap_or_default()
     }
 }
 
@@ -50,6 +64,15 @@ struct BotTypeEntry {
     max_seconds: u64,
     max_running: usize,
     options: Option<BTreeMap<String, Vec<Value>>>,
+    choices: Option<Vec<BotChoice>>,
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BotChoice {
+    pub(crate) id: String,
+    pub(crate) label: String,
+    pub(crate) options: Value,
 }
 
 #[derive(Deserialize)]
@@ -74,6 +97,43 @@ impl BotTypes {
                         || byte == b'-'),
                 "bot type {name:?} is not one element of [a-z0-9-]"
             );
+            ensure!(
+                entry.options.is_none() || entry.choices.is_none(),
+                "bot type {name:?} has both options and choices"
+            );
+            if let Some(choices) = &entry.choices {
+                ensure!(
+                    !choices.is_empty(),
+                    "choices of bot type {name:?} are empty"
+                );
+                let mut ids = BTreeSet::new();
+                for choice in choices {
+                    ensure!(
+                        !choice.id.is_empty()
+                            && choice.id.bytes().all(|byte| byte.is_ascii_lowercase()
+                                || byte.is_ascii_digit()
+                                || byte == b'-'
+                                || byte == b'.'),
+                        "choice id {:?} of bot type {name:?} is not made of [a-z0-9.-]",
+                        choice.id
+                    );
+                    ensure!(
+                        ids.insert(choice.id.as_str()),
+                        "choice id {:?} of bot type {name:?} is repeated",
+                        choice.id
+                    );
+                    ensure!(
+                        !choice.label.trim().is_empty(),
+                        "choice {:?} of bot type {name:?} has no label",
+                        choice.id
+                    );
+                    ensure!(
+                        choice.options.is_object(),
+                        "options of choice {:?} of bot type {name:?} is not an object",
+                        choice.id
+                    );
+                }
+            }
             for (option, values) in entry.options.iter().flatten() {
                 ensure!(
                     !values.is_empty()
@@ -104,6 +164,7 @@ impl BotTypes {
                     max_run: Duration::from_secs(entry.max_seconds),
                     max_running: entry.max_running,
                     options: entry.options,
+                    choices: entry.choices,
                 },
             );
         }
@@ -218,6 +279,73 @@ mod tests {
         assert!(!recorder.accepts(Some(&serde_json::json!({ "format": "mp4" }))));
         assert!(!recorder.accepts(Some(&serde_json::json!({ "layout": "grid" }))));
         assert!(!recorder.accepts(Some(&serde_json::json!({ "composite": "true" }))));
+    }
+
+    fn with_choices(choices: &str) -> Result<BotTypes> {
+        parse(&format!(
+            r#"{{"transcriber": {{"launcher": {{"kind": "local", "program": "/bin/x"}},
+                 "grace_seconds": 1, "max_seconds": 1, "max_running": 1, "choices": {choices}}}}}"#
+        ))
+    }
+
+    #[test]
+    fn a_type_with_choices_accepts_only_an_exact_choice_options() {
+        // Arrange
+        let types = with_choices(
+            r#"[{"id": "haas-ja", "label": "Haas-ja (GPU)", "options": {"asr": "haas-ja"}},
+                {"id": "haas-ja-intended", "label": "Haas-ja intended (GPU)",
+                 "options": {"asr": "haas-ja", "style": "intended"}}]"#,
+        )
+        .unwrap();
+        let transcriber = types.get("transcriber").unwrap();
+
+        // Act / Assert
+        assert_eq!(
+            transcriber.choices()[0],
+            BotChoice {
+                id: "haas-ja".to_string(),
+                label: "Haas-ja (GPU)".to_string(),
+                options: serde_json::json!({ "asr": "haas-ja" }),
+            }
+        );
+        assert!(transcriber.accepts(Some(&serde_json::json!({ "asr": "haas-ja" }))));
+        assert!(transcriber.accepts(Some(
+            &serde_json::json!({ "style": "intended", "asr": "haas-ja" })
+        )));
+        assert!(!transcriber.accepts(None));
+        assert!(!transcriber.accepts(Some(
+            &serde_json::json!({ "asr": "haas-ja", "style": "verbatim" })
+        )));
+        assert!(!transcriber.accepts(Some(&serde_json::json!({ "asr": "cohere-transcribe-2" }))));
+        assert!(!transcriber.accepts(Some(&serde_json::json!("haas-ja"))));
+    }
+
+    #[test]
+    fn malformed_choices_fail_startup() {
+        // Arrange / Act / Assert
+        for invalid in [
+            r#"[]"#,
+            r#"[{"id": "Haas", "label": "Haas", "options": {"asr": "haas-ja"}}]"#,
+            r#"[{"id": "haas ja", "label": "Haas", "options": {"asr": "haas-ja"}}]"#,
+            r#"[{"id": "haas-ja", "label": " ", "options": {"asr": "haas-ja"}}]"#,
+            r#"[{"id": "haas-ja", "label": "Haas", "options": "haas-ja"}]"#,
+            r#"[{"id": "haas-ja", "label": "Haas", "options": {}},
+                {"id": "haas-ja", "label": "Again", "options": {}}]"#,
+        ] {
+            assert!(with_choices(invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn a_type_cannot_have_both_options_and_choices() {
+        // Arrange
+        let text = r#"{"transcriber": {"launcher": {"kind": "local", "program": "/bin/x"},
+                       "grace_seconds": 1, "max_seconds": 1, "max_running": 1,
+                       "options": {"asr": ["haas-ja"]},
+                       "choices": [{"id": "haas-ja", "label": "Haas-ja", "options": {"asr": "haas-ja"}}]}}"#;
+
+        // Act / Assert
+        assert!(parse(text).is_err());
     }
 
     #[test]

@@ -72,13 +72,18 @@ async function main() {
     const asrPort = await findFreePort();
     const temporaryAppsUrl = await startBotDispatcher(
       {
-        transcriber: localPythonBot("moq_meeting_transcriber.bot", [
-          "--relay-url",
-          moqtUrl,
-          "--insecure",
-          "--asr",
-          `haas-ja=http://127.0.0.1:${asrPort}`,
-        ]),
+        transcriber: {
+          ...localPythonBot("moq_meeting_transcriber.bot", [
+            "--relay-url",
+            moqtUrl,
+            "--insecure",
+            "--asr",
+            `haas-ja=http://127.0.0.1:${asrPort}`,
+          ]),
+          choices: [
+            { id: "e2e-haas-ja", label: "E2E Haas-ja (GPU)", options: { asr: "haas-ja" } },
+          ],
+        },
       },
       childProcesses,
     );

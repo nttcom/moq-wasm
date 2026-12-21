@@ -16,7 +16,7 @@ import {
   Video,
   VideoOff
 } from 'lucide-react'
-import { ASR_CHOICES, type CaptionsControls } from '../hooks/useCaptions'
+import type { CaptionsControls } from '../hooks/useCaptions'
 import { RECORDING_CHOICES, type RoomRecordingControls, pendingRecordingLabel } from '../hooks/useRoomRecording'
 import type { StageView } from '../utils/stageLayout'
 import { t } from '../../../../utils/i18n'
@@ -344,7 +344,15 @@ function TranscriptionSection({ captions, onChoose }: { captions: CaptionsContro
           }
         }
       ]
-    : ASR_CHOICES.map(({ id, options, label }) => ({ id, label, onClick: () => captions.start(options) }))
+    : captions.choices.state === 'ready'
+      ? captions.choices.choices.map(({ id, options, label }) => ({
+          id,
+          label,
+          onClick: () => captions.start(options)
+        }))
+      : captions.choices.state === 'error'
+        ? [{ id: 'retry', label: t('再試行', 'Retry'), onClick: captions.retryChoices }]
+        : []
   return (
     <>
       <MenuHeading>{t('文字起こし', 'STT')}</MenuHeading>
@@ -361,6 +369,17 @@ function TranscriptionSection({ captions, onChoose }: { captions: CaptionsContro
           {label}
         </MenuItem>
       ))}
+      {!captions.active && captions.choices.state === 'loading' && (
+        <MenuNote testId="captions-choices-loading">{t('選択肢を読み込み中…', 'Loading options…')}</MenuNote>
+      )}
+      {!captions.active && captions.choices.state === 'ready' && captions.choices.choices.length === 0 && (
+        <MenuNote testId="captions-unavailable">
+          {t('文字起こしは利用できません', 'Transcription is not available')}
+        </MenuNote>
+      )}
+      {!captions.active && captions.choices.state === 'error' && (
+        <MenuNote testId="captions-choices-error">{captions.choices.message}</MenuNote>
+      )}
       {!captions.active && captions.error && <MenuNote testId="captions-error">{captions.error}</MenuNote>}
     </>
   )

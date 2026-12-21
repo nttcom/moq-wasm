@@ -87,16 +87,17 @@ Bots never see app secrets, launch tokens, or user tokens.
 | `GET /bots?namespace_prefix=` | App server | `{"bots": […]}` latest bot per configured type in room (type-name order) |
 | `GET /bots?namespace_prefix=&state=running` | App server | `{"bots": […]}` the app's bots that have not ended in rooms at or under the prefix (`namespace_prefix=<app>` for the whole app; type-name then launch order); other `state` values `400` |
 | `GET /bots/{type}?namespace_prefix=` | App server | Room's latest bot of `{type}` |
+| `GET /bot-types/{type}` | App server | `{"choices": [{"id", "label", "options"}]}` selectable option sets of the type (`[]` if none); unknown type `404` |
 | `GET /bots/{type}/{id}` | App server | Bot record |
 | `DELETE /bots/{type}/{id}` | App server | `202` (stops on next heartbeat) |
 | `POST /bots/{type}/{id}/token` | Bot | Fresh bot token |
 | `POST /bots/{type}/{id}/heartbeat` `{state, error?, output?}` | Bot | `{stop}` |
 
-Unknown types or type/ID mismatches return `404`. App comes from the launch token's `appId`; `SignedToken::permits` checks `bots` covers `namespace_prefix`. `/bots/{type}/{id}` authenticates the launch token (`VtsClient::authenticate`) before the lookup and answers a bot outside its `bots` claim with the same `404` as a missing one, so no caller can probe for IDs. `/token` and `/heartbeat` answer an unknown bot ID with the `401` of wrong credentials, since the credentials live in the record. Relay URL, store, and limits are server-configured; no CORS headers are sent (server-to-server only).
+Unknown types or type/ID mismatches return `404`. App comes from the launch token's `appId`; `SignedToken::permits` checks `bots` covers `namespace_prefix`. `GET /bot-types/{type}` is not room-scoped: any launch token carrying a `bots` claim may read it. `/bots/{type}/{id}` authenticates the launch token (`VtsClient::authenticate`) before the lookup and answers a bot outside its `bots` claim with the same `404` as a missing one, so no caller can probe for IDs. `/token` and `/heartbeat` answer an unknown bot ID with the `401` of wrong credentials, since the credentials live in the record. Relay URL, store, and limits are server-configured; no CORS headers are sent (server-to-server only).
 
 ### Temporary apps
 `temporary-apps` holds the temporary app secret and serves as app server for all temporary apps:
-- Exposes the app-server `/bots/{type}` routes to pages authenticated with their own `Authorization: Bearer` token.
+- Exposes the app-server `/bots/{type}` and `GET /bot-types/{type}` routes to pages authenticated with their own `Authorization: Bearer` token.
 - Verifies the page token (as in `POST /tokens/refresh`), mints a launch token (`bots` = `""`, whole app root), and forwards to `bot-dispatcher`.
 - Enforces allowed types (`TEMPORARY_APPS_BOT_TYPES`), per-IP fixed-window rate limits, and refuses `stay_when_empty: true` with `403 forbidden`.
 
@@ -115,12 +116,25 @@ Unknown types or type/ID mismatches return `404`. App comes from the launch toke
       "composite": [true, false],
       "format": ["mp4", "moq"]
     }
+  },
+  "transcriber": {
+    "launcher": { "kind": "cloud-run", "job": "projects/<p>/locations/<r>/jobs/transcriber" },
+    "args": ["bot", "--asr", "haas-ja=https://asr.example"],
+    "grace_seconds": 30,
+    "max_seconds": 3600,
+    "max_running": 2,
+    "choices": [
+      { "id": "haas-ja", "label": "Haas-ja (GPU)", "options": { "asr": "haas-ja" } },
+      { "id": "haas-ja-intended", "label": "Haas-ja intended (GPU)",
+        "options": { "asr": "haas-ja", "style": "intended" } }
+    ]
   }
 }
 ```
 - **Local launcher**: Use `{"kind": "local", "program": "<path>"}` for local dev.
 - **Kubernetes launcher**: `{"kind": "kubernetes", "job": <batch/v1 Job manifest>}` creates that Job in `bot-dispatcher`'s own namespace with the bot's arguments appended to its first container's (malformed manifests fail startup). Its `metadata.generateName` plus the 32-character bot ID must fit a Job name (63 characters).
 - **Option allow-list (`options`)**: Optional map from option key to non-empty array of allowed JSON scalars (malformed tables fail startup). `POST /bots/{type}` returns `400 invalid_options` before taking the room on non-objects, unknown keys, or unlisted values (cross-option checks like `composite: true` + `format: "moq"` stay in the bot; types without a table forward unchecked).
+- **Selectable choices (`choices`)**: Optional non-empty array of `{id, label, options}` (mutually exclusive with `options`; unique `[a-z0-9.-]` IDs, non-empty labels and object options; malformed lists fail startup). With choices, `POST /bots/{type}` accepts only an `options` object exactly equal to one choice's `options` (omitted options is `400 invalid_options`), and `GET /bot-types/{type}` returns the list for pages to render.
 - **CLI args & spend bounds**: Bots receive `args` + `--bot-type`, `--bot-id`, `--bot-dispatcher-url`, `--namespace-prefix`, `--grace-seconds` (`max_seconds` when `stay_when_empty: true`), `--max-seconds`, and optional `--options <JSON>`. No per-app limits or opening hours: `max_running`, idle grace (unless `stay_when_empty: true`), `max_seconds`, and the Job quota when the deployment sets one (Helm `jobs.quota`, a cap on the Job Pods' requests) bound spend.
 
 | Env var | Purpose |
@@ -137,7 +151,7 @@ Unknown types or type/ID mismatches return `404`. App comes from the launch toke
 
 | Module | Key type | Responsibility |
 | --- | --- | --- |
-| `bot_types.rs` | `BotTypes` | Parses `BOT_DISPATCHER_TYPES`, launchers, limits, and optional `options` table |
+| `bot_types.rs` | `BotTypes` | Parses `BOT_DISPATCHER_TYPES`, launchers, limits, and optional `options` table or `choices` |
 | `launch_auth.rs` | `LaunchAuth` | Verifies launch tokens via `VtsClient` (≤ 5 min, non-relay, `bots` covers room) |
 | `startup.rs` | `retry_while_unreachable` | Retries the first registry read until a new instance's network is up |
 | `signer.rs` | `BotTokenSigner` | Signs bot tokens using `app-registry`'s shared signing secret rule, refusing relay apps |

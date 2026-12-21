@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { getErrorMessage } from '../../../../utils/page'
-import { latestBot, startBot, stopBot } from '../../../../utils/roomBots'
+import { type BotChoice, botChoices, latestBot, startBot, stopBot } from '../../../../utils/roomBots'
 import type { TranscriptRecord } from 'moq-wasm/media'
 import { type LiveCaptions, type TranscriberStatus, freshCaptions, transcriptRecordKey } from '../media/transcript'
 import type { LocalSession } from '../session/localSession'
@@ -10,30 +10,19 @@ import { t } from '../../../../utils/i18n'
 /// How often a page that started the transcriber asks `bot-dispatcher` whether it failed before joining the room.
 const STARTING_POLL_INTERVAL_MS = 5_000
 
-/// The transcriber's start options (docs/architecture/ai-bots/meeting-transcriber.md); `style: 'intended'`
-/// (Haas-ja only) drops fillers and restarts.
-export type TranscriberOptions = { asr: string; style?: 'verbatim' | 'intended' }
-
-/// The recognizers the deployed transcriber offers.
-export const ASR_CHOICES: { id: string; options: TranscriberOptions; label: string }[] = [
-  { id: 'haas-ja', options: { asr: 'haas-ja' }, label: 'Haas-ja (GPU)' },
-  { id: 'haas-ja-intended', options: { asr: 'haas-ja', style: 'intended' }, label: 'Haas-ja intended (GPU)' },
-  { id: 'cohere-transcribe-2', options: { asr: 'cohere-transcribe-2' }, label: 'Cohere Transcribe 2 (GPU)' },
-  {
-    id: 'cohere-transcribe-2.0-nano',
-    options: { asr: 'cohere-transcribe-2.0-nano' },
-    label: 'Cohere Transcribe 2.0 Nano (CPU)'
-  },
-  { id: 'kanaria-v1.0', options: { asr: 'kanaria-v1.0' }, label: 'Kanaria v1.0 (CPU)' }
-]
+export type TranscriberChoices =
+  { state: 'loading' } | { state: 'ready'; choices: BotChoice[] } | { state: 'error'; message: string }
 
 export type CaptionsControls = {
   /// Whether the transcriber is in the room or this page has started it.
   active: boolean
   /// Whether this page shows captions on the tiles: while `active`, unless hidden with `show(false)`.
   on: boolean
+  /// The recognizers the deployed transcriber offers (GET /bot-types/transcriber).
+  choices: TranscriberChoices
+  retryChoices: () => void
   /// Starts the transcriber with `options`; a transcriber already in the room keeps its own.
-  start: (options: TranscriberOptions) => void
+  start: (options: BotChoice['options']) => void
   /// Stops the transcriber for everyone in the room.
   stop: () => void
   /// Affects this page's tile captions only.
@@ -57,6 +46,8 @@ export function useCaptions(session: LocalSession, transcriberPresent: boolean):
   const [hidden, setHidden] = useState(false)
   const active = transcriberPresent || startingId !== undefined
   const on = active && !hidden
+  const [choices, setChoices] = useState<TranscriberChoices>({ state: 'loading' })
+  const [choicesAttempt, setChoicesAttempt] = useState(0)
   const [status, setStatus] = useState<TranscriberStatus>()
   const [error, setError] = useState<string>()
   const [records, setRecords] = useState<TranscriptRecord[]>([])
@@ -64,6 +55,29 @@ export function useCaptions(session: LocalSession, transcriberPresent: boolean):
   const [liveCaptions, setLiveCaptions] = useState<LiveCaptions>(new Map())
   const [now, setNow] = useState(() => Date.now())
   const namespacePrefix = session.trackNamespacePrefix.join('/')
+
+  useEffect(() => {
+    if (!TRANSCRIBER_AVAILABLE) {
+      return
+    }
+    let cancelled = false
+    setChoices({ state: 'loading' })
+    botChoices(TRANSCRIBER_BOT_TYPE)
+      .then((choices) => {
+        if (!cancelled) {
+          setChoices({ state: 'ready', choices })
+        }
+      })
+      .catch((caught) => {
+        if (!cancelled) {
+          console.warn('[meeting][captions] cannot read the transcriber choices', caught)
+          setChoices({ state: 'error', message: getErrorMessage(caught) })
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [choicesAttempt])
 
   useEffect(() => {
     if (transcriberPresent) {
@@ -152,6 +166,8 @@ export function useCaptions(session: LocalSession, transcriberPresent: boolean):
   return {
     active,
     on,
+    choices,
+    retryChoices: () => setChoicesAttempt((attempt) => attempt + 1),
     start: (options) => {
       setError(undefined)
       setHidden(false)

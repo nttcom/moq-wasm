@@ -18,7 +18,14 @@ const TEST_TYPES: &str = r#"{"recorder": {"launcher": {"kind": "local", "program
                          "options": {"layout": ["combined", "per-track"], "composite": [true, false],
                                      "format": ["mp4", "moq"]}},
             "agent": {"launcher": {"kind": "local", "program": "/usr/bin/true"},
-                      "grace_seconds": 30, "max_seconds": 60, "max_running": 2}}"#;
+                      "grace_seconds": 30, "max_seconds": 60, "max_running": 2},
+            "transcriber": {"launcher": {"kind": "local", "program": "/usr/bin/true"},
+                            "grace_seconds": 30, "max_seconds": 60, "max_running": 2,
+                            "choices": [
+                              {"id": "haas-ja", "label": "Haas-ja (GPU)", "options": {"asr": "haas-ja"}},
+                              {"id": "haas-ja-intended", "label": "Haas-ja intended (GPU)",
+                               "options": {"asr": "haas-ja", "style": "intended"}}
+                            ]}}"#;
 const ID_TOKEN_AUDIENCE: &str = "http://bot-dispatcher.test";
 const SERVICE_ACCOUNT: &str = "bot@project.iam.gserviceaccount.com";
 const ID_TOKEN_EXPIRES_AT: u64 = 1_800_000_600;

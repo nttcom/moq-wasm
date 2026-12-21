@@ -39,7 +39,7 @@ async function joinWithCaptionsOn(browser: Browser, token: string, room: string,
   const client = await arrangeAppClient(browser, token)
   await joinRoom(client.page, room, user, 'a')
   await client.page.page.getByTestId('activities-button').click()
-  await client.page.page.getByTestId('captions-haas-ja').click()
+  await client.page.page.getByTestId('captions-e2e-haas-ja').click()
   return client
 }
 
@@ -155,7 +155,7 @@ test('a GPU recognizer that is starting is announced, then its text reaches the 
 
   // Act
   await alice.page.page.getByTestId('activities-button').click()
-  await alice.page.page.getByTestId('captions-haas-ja').click()
+  await alice.page.page.getByTestId('captions-e2e-haas-ja').click()
 
   // Assert: the badge and one transcript record say the recognizer is starting
   await expect(badge).toHaveText('CC 準備中', { timeout: BOT_JOIN_TIMEOUT_MS })
