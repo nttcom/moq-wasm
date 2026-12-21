@@ -17,6 +17,12 @@ struct FileUrl {
     url: String,
 }
 
+pub(crate) enum SearchAnswer {
+    Results(Bytes),
+    InvalidQuery,
+    Unavailable,
+}
+
 impl RecorderClient {
     pub(crate) fn new(base_url: &str) -> anyhow::Result<Self> {
         let base_url = Url::parse(base_url).context("CONSOLE_RECORDER_URL is not a URL")?;
@@ -79,6 +85,30 @@ impl RecorderClient {
         match response.status() {
             StatusCode::OK => Ok(Some(response.bytes().await?)),
             StatusCode::NOT_FOUND => Ok(None),
+            status => anyhow::bail!("the recorder answered {status}"),
+        }
+    }
+
+    pub(crate) async fn search(
+        &self,
+        token: &str,
+        app_id: &str,
+        q: &str,
+        limit: Option<&str>,
+    ) -> anyhow::Result<SearchAnswer> {
+        let mut url = self.url(&["apps", app_id, "search"]);
+        {
+            let mut pairs = url.query_pairs_mut();
+            pairs.append_pair("q", q);
+            if let Some(limit) = limit {
+                pairs.append_pair("limit", limit);
+            }
+        }
+        let response = self.get(url, token).await?;
+        match response.status() {
+            StatusCode::OK => Ok(SearchAnswer::Results(response.bytes().await?)),
+            StatusCode::BAD_REQUEST => Ok(SearchAnswer::InvalidQuery),
+            StatusCode::SERVICE_UNAVAILABLE => Ok(SearchAnswer::Unavailable),
             status => anyhow::bail!("the recorder answered {status}"),
         }
     }

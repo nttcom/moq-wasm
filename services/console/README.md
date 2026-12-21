@@ -26,6 +26,7 @@ Backend for the internal MoQ console. Runs behind IAP on Cloud Run, reads user i
 | `GET /api/apps/{appId}/usage` | | Usage stats proxied from `CONSOLE_OBSERVABILITY_URL` (`503` if unset) |
 | `GET /api/apps/{appId}/recordings` | | MP4 recording list proxied from `CONSOLE_RECORDER_URL` (`503` if unset) |
 | `GET /api/apps/{appId}/recordings/{id}/file?name=<name>` | | `302` redirect to signed Cloud Storage URL from `CONSOLE_RECORDER_URL` |
+| `GET /api/apps/{appId}/search?q=<text>&limit=<n>` | | Recording search proxied from `CONSOLE_RECORDER_URL` (`400` invalid query, `503` when unavailable) |
 
 Non-`GET` requests require `X-Console-Request`. The `/api/apps/{appId}` routes need membership of the app's project; a caller outside it gets `404`. The app `secret` is returned only on creation and rotation, and a stream key `secret` only on creation. `GET /api/projects` moves the caller's apps from before projects into a project named after their email.
 

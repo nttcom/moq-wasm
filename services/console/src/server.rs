@@ -30,7 +30,7 @@ use crate::{
     identity::{Caller, Identity},
     input::{CreateStreamKeyRequest, InvalidInput, IssueTokenRequest},
     projects::Projects,
-    recordings::RecorderClient,
+    recordings::{RecorderClient, SearchAnswer},
     static_files::StaticFiles,
     usage::{ObservabilityClient, UsageAnswer},
 };
@@ -167,6 +167,7 @@ async fn route(
             (Method::GET, ["recordings", id, "transcript"]) => {
                 recording_transcript(headers, app_id, id, state).await
             }
+            (Method::GET, ["search"]) => app_search(headers, query, app_id, state).await,
             (Method::GET, ["stream-keys"]) => list_stream_keys(headers, app_id, state).await,
             (Method::POST, ["stream-keys"]) => {
                 create_stream_key(headers, body, app_id, state).await
@@ -443,6 +444,32 @@ async fn recording_transcript(
                 error = format!("{error:#}"),
                 "transcript not read"
             );
+            Err(RECORDER_UNAVAILABLE)
+        }
+    }
+}
+
+async fn app_search(
+    headers: &HeaderMap,
+    query: Option<&str>,
+    app_id: &str,
+    state: &ConsoleState,
+) -> Result<JsonResponse, Refusal> {
+    let caller = authenticate(headers, state).await?;
+    let recorder = state.recorder.as_ref().ok_or(RECORDER_UNAVAILABLE)?;
+    let mut params = query_params(query);
+    let q = params.remove("q").unwrap_or_default();
+    let limit = params.remove("limit");
+    let token = app_read_token(&caller, app_id, state).await?;
+    match recorder.search(&token, app_id, &q, limit.as_deref()).await {
+        Ok(SearchAnswer::Results(body)) => Ok(raw_json_response(StatusCode::OK, body)),
+        Ok(SearchAnswer::InvalidQuery) => Err(Refusal(StatusCode::BAD_REQUEST, "invalid_query")),
+        Ok(SearchAnswer::Unavailable) => Err(Refusal(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "search_unavailable",
+        )),
+        Err(error) => {
+            tracing::warn!(app_id, error = format!("{error:#}"), "search not read");
             Err(RECORDER_UNAVAILABLE)
         }
     }
@@ -1444,6 +1471,106 @@ mod tests {
             &console,
             reqwest::Method::GET,
             "/api/apps/app-2/recordings/1700000000000-000001/transcript",
+            None,
+        )
+        .await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(response.json::<Value>().await.unwrap()["error"], "no_app");
+        assert!(recorder.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_apps_recordings_can_be_searched_with_a_token_for_the_whole_app() {
+        // Arrange
+        let results = r#"{"results":[{"recording_id":"rec-1","room":"app-1/room","recorded_at":1700000000000,"score":0.9,"passages":[{"speaker":"alice","start_ms":1000,"text":"hello","score":0.9}]}]}"#;
+        let recorder = StubServer::run(StatusCode::OK, results).await;
+        let console = start_console_with_recorder(&recorder).await;
+
+        // Act
+        let response = send(
+            &console,
+            reqwest::Method::GET,
+            "/api/apps/app-1/search?q=hello%20world&limit=5",
+            None,
+        )
+        .await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.text().await.unwrap(), results);
+        let requests = recorder.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].uri, "/apps/app-1/search?q=hello+world&limit=5");
+        let claims = bearer_claims(&requests[0]);
+        assert_eq!(claims["appId"], "app-1");
+        assert_eq!(claims["subscribe"], "");
+        assert!(claims.get("publish").is_none());
+    }
+
+    #[tokio::test]
+    async fn an_invalid_recording_search_query_is_rejected() {
+        // Arrange
+        let recorder =
+            StubServer::run(StatusCode::BAD_REQUEST, r#"{"error":"q is required"}"#).await;
+        let console = start_console_with_recorder(&recorder).await;
+
+        // Act
+        let response = send(
+            &console,
+            reqwest::Method::GET,
+            "/api/apps/app-1/search?q=",
+            None,
+        )
+        .await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            response.json::<Value>().await.unwrap()["error"],
+            "invalid_query"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_recording_search_without_configured_search_is_unavailable() {
+        // Arrange
+        let recorder = StubServer::run(
+            StatusCode::SERVICE_UNAVAILABLE,
+            r#"{"error":"search is not configured"}"#,
+        )
+        .await;
+        let console = start_console_with_recorder(&recorder).await;
+
+        // Act
+        let response = send(
+            &console,
+            reqwest::Method::GET,
+            "/api/apps/app-1/search?q=hello",
+            None,
+        )
+        .await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            response.json::<Value>().await.unwrap()["error"],
+            "search_unavailable"
+        );
+    }
+
+    #[tokio::test]
+    async fn another_employees_app_has_no_recordings_to_search() {
+        // Arrange
+        let recorder = StubServer::run(StatusCode::OK, "{}").await;
+        let console = start_console_with_recorder(&recorder).await;
+
+        // Act
+        let response = send(
+            &console,
+            reqwest::Method::GET,
+            "/api/apps/app-2/search?q=hello",
             None,
         )
         .await;
