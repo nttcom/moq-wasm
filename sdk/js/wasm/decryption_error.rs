@@ -1,8 +1,6 @@
 use moqt::client::ReceivedObject;
 use secure_objects::UnprotectError;
 
-/// Maps an unprotect failure on the catalog track to the reason reported to
-/// the page; errors without a page-facing cause return `None`.
 pub(crate) fn catalog_decryption_error(error: &UnprotectError) -> Option<&'static str> {
     match error {
         UnprotectError::MissingKeyId => Some("not-encrypted"),
@@ -13,8 +11,6 @@ pub(crate) fn catalog_decryption_error(error: &UnprotectError) -> Option<&'stati
     }
 }
 
-/// Whether `object` carries a Secure Objects Key ID in its Immutable
-/// Properties, which a keyless reader sees as ciphertext.
 pub(crate) fn is_encrypted(object: &ReceivedObject) -> bool {
     secure_objects::key_id(&object.extension_headers).is_ok()
 }

@@ -366,8 +366,8 @@ impl TrackDecryption {
         })
     }
 
-    /// Decrypts `object` and flattens its LOC headers, returning why an object
-    /// could not be decrypted. Status objects pass through unchanged.
+    /// Decrypts `object` and flattens its LOC headers. Status objects pass
+    /// through unchanged.
     pub fn try_unprotect(
         &self,
         object: client::ReceivedObject,

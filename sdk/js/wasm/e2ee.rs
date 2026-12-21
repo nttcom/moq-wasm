@@ -209,8 +209,6 @@ pub(crate) fn decrypt(
     }
 }
 
-/// Calls the page's decryption outcome listener with a mapped reason, or
-/// without arguments when an object decrypted or arrived in plaintext.
 pub(crate) fn notify_decryption_outcome(listener: &Function, reason: Option<&str>) {
     let result = match reason {
         Some(reason) => listener

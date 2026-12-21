@@ -13,7 +13,6 @@ import { type KeyRing, validateKeyRing } from '../keyRing'
 const PUBLISHER_RETRY_MS = 2_000
 const LOG_TARGET = 'moq-wasm::media::broadcast_catalog'
 
-/// Why the catalog could not be decrypted.
 export type CatalogDecryptionError = 'missing-key' | 'wrong-key' | 'not-encrypted'
 
 export type BroadcastCatalogOptions = {
