@@ -14,7 +14,7 @@ use crate::{
     archive_reader::{StoredRecording, StoredTrack},
     recorder::Content,
     recording_clock::MICROS_PER_MILLI,
-    room_recording::TRANSCRIPT_TRACK_NAME,
+    transcript::{self, TRANSCRIPT_TRACK_NAME},
 };
 
 const TRANSCRIPT_EVENT_TYPE: &str = "io.skyway.research.moqt.transcript.v1";
@@ -76,10 +76,9 @@ async fn namespace_tracks(
     let Some(catalog_track) = stored.iter().find(|track| track.name == CATALOG_TRACK_NAME) else {
         return Ok(Vec::new());
     };
-    let catalogs: Vec<Catalog> = documents(recording, catalog_track, |payload| {
-        serde_json::from_slice(payload)
-    })
-    .await?;
+    let catalogs: Vec<Catalog> = recording
+        .documents(catalog_track, |payload| serde_json::from_slice(payload))
+        .await?;
     let mut names: Vec<&str> = stored
         .iter()
         .map(|track| track.name.as_str())
@@ -181,31 +180,7 @@ async fn namespace_tracks(
 }
 
 async fn transcripts(recording: &StoredRecording) -> Result<HashMap<&str, Vec<Value>>> {
-    let mut records = BTreeMap::new();
-    if let Some(transcript) = recording.transcript().await? {
-        for segment in transcript.segments {
-            let speaker = segment.speaker.rsplit('/').next().unwrap_or_default();
-            let record = serde_json::json!({
-                "M": segment.start_ms,
-                "data": { "speaker": speaker, "text": segment.text },
-            });
-            records.insert((segment.start_ms, record.to_string()), record);
-        }
-    } else {
-        for track in recording
-            .transcriber
-            .iter()
-            .filter(|track| track.name == TRANSCRIPT_TRACK_NAME)
-        {
-            let documents: Vec<Vec<Value>> =
-                documents(recording, track, |payload| serde_json::from_slice(payload)).await?;
-            for record in documents.into_iter().flatten() {
-                if let Some(m) = record["M"].as_u64() {
-                    records.insert((m, record.to_string()), record);
-                }
-            }
-        }
-    }
+    let records = transcript::records(recording).await?;
     let sessions: Vec<(&str, &str, (u64, u64))> = recording
         .namespaces()
         .into_iter()
@@ -224,7 +199,7 @@ async fn transcripts(recording: &StoredRecording) -> Result<HashMap<&str, Vec<Va
         })
         .collect();
     let mut split: HashMap<&str, Vec<Value>> = HashMap::new();
-    for ((m, _), record) in records {
+    for (m, record) in records {
         let Some(speaker) = record["data"]["speaker"].as_str() else {
             continue;
         };
@@ -247,30 +222,6 @@ fn transcript_track() -> Track {
     track.label = Some("Transcript".to_string());
     track.mime_type = Some("application/json".to_string());
     track
-}
-
-pub(crate) async fn documents<T>(
-    recording: &StoredRecording,
-    track: &StoredTrack,
-    parse: impl Fn(&[u8]) -> serde_json::Result<T>,
-) -> Result<Vec<T>> {
-    Ok(recording
-        .payloads(track)
-        .await?
-        .iter()
-        .filter_map(|payload| match parse(payload) {
-            Ok(document) => Some(document),
-            Err(error) => {
-                tracing::warn!(
-                    track_namespace = %track.namespace,
-                    track_name = %track.name,
-                    %error,
-                    "stored object is not the JSON the track carries; left out"
-                );
-                None
-            }
-        })
-        .collect())
 }
 
 struct Listed {

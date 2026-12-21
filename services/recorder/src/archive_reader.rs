@@ -272,6 +272,30 @@ impl StoredRecording {
         }
     }
 
+    pub(crate) async fn documents<T>(
+        &self,
+        track: &StoredTrack,
+        parse: impl Fn(&[u8]) -> serde_json::Result<T>,
+    ) -> Result<Vec<T>> {
+        Ok(self
+            .payloads(track)
+            .await?
+            .iter()
+            .filter_map(|payload| match parse(payload) {
+                Ok(document) => Some(document),
+                Err(error) => {
+                    tracing::warn!(
+                        track_namespace = %track.namespace,
+                        track_name = %track.name,
+                        %error,
+                        "stored object is not the JSON the track carries; left out"
+                    );
+                    None
+                }
+            })
+            .collect())
+    }
+
     pub(crate) async fn entries(
         &self,
         track: &StoredTrack,
