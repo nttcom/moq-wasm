@@ -164,11 +164,20 @@ impl NamespaceKeys {
         metadata: ObjectMetadata,
         plain: &PlainObject,
     ) -> Result<ProtectResult, ProtectError> {
-        let (derived, key_id) = {
-            let mut state = self.write_state();
+        let (key_id, cached) = {
+            let state = self.read_state();
             let (key_id, _) = state.keys.send_key().ok_or(ProtectError::NoSendKey)?;
-            let derived = derived_for(&mut state, track, key_id).ok_or(ProtectError::NoSendKey)?;
-            (derived, key_id)
+            (key_id, cached_derived(&state, track, key_id))
+        };
+        let (derived, key_id) = match cached {
+            Some(derived) => (derived, key_id),
+            None => {
+                let mut state = self.write_state();
+                let (key_id, _) = state.keys.send_key().ok_or(ProtectError::NoSendKey)?;
+                let derived =
+                    derived_for(&mut state, track, key_id).ok_or(ProtectError::NoSendKey)?;
+                (derived, key_id)
+            }
         };
         let result = derived.protect(metadata, plain)?;
         if result.key_rotation_needed {
@@ -194,9 +203,16 @@ impl NamespaceKeys {
         protected: &ProtectedObject,
     ) -> Result<UnprotectedObject, UnprotectError> {
         let key_id = secure_objects::key_id(&protected.extension_headers)?;
-        let derived = {
-            let mut state = self.write_state();
-            derived_for(&mut state, track, key_id)
+        let cached = {
+            let state = self.read_state();
+            cached_derived(&state, track, key_id)
+        };
+        let derived = match cached {
+            Some(derived) => Some(derived),
+            None => {
+                let mut state = self.write_state();
+                derived_for(&mut state, track, key_id)
+            }
         };
         let Some(derived) = derived else {
             if self.record_unknown_key(track, key_id) {
@@ -287,6 +303,14 @@ fn derived_for(
     let derived = Arc::new(DerivedTrackKey::new(track, key_id, &base_key, usage));
     state.derived.insert(cache_key, derived.clone());
     Some(derived)
+}
+
+fn cached_derived(
+    state: &KeyState,
+    track: &FullTrackName,
+    key_id: KeyId,
+) -> Option<Arc<DerivedTrackKey>> {
+    state.derived.get(&(track.clone(), key_id)).cloned()
 }
 
 /// Decrypts a received object and flattens its LOC headers.
