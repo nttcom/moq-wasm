@@ -28,7 +28,7 @@ import {
   transcriptTurns
 } from './transcript'
 import { ResponseLatency, formatLatency } from './responseLatency'
-import { AcousticMonitor } from './acoustic'
+import { AcousticMonitor, type MeterElements } from './acoustic'
 import { RewindControls, type RewindSnapshot } from './rewind'
 import { type ReplayWindow, isTurnReplayable, replayWindow } from './rewindWindow'
 import { lang, t } from '../../utils/i18n'
@@ -70,19 +70,21 @@ const botButton = new RoomBotButton(BOT_TYPE, ROOM_NAMESPACE, element('botBtn'),
   }
 })
 const latencyOutput = element<HTMLOutputElement>('response-latency')
+
+function meterElements(prefix: string): MeterElements {
+  return {
+    meter: element(`${prefix}-meter`),
+    fill: element(`${prefix}-level-fill`),
+    peak: element(`${prefix}-level-peak`),
+    rms: element(`${prefix}-rms`),
+    peakValue: element(`${prefix}-peak`),
+    speaking: element(`${prefix}-speaking`)
+  }
+}
+
 const acoustic = new AcousticMonitor({
-  micMeter: element('mic-meter'),
-  micFill: element('mic-level-fill'),
-  micPeak: element('mic-level-peak'),
-  micRms: element('mic-rms'),
-  micPeakValue: element('mic-peak'),
-  micSpeaking: element('mic-speaking'),
-  botMeter: element('bot-meter'),
-  botFill: element('bot-level-fill'),
-  botPeak: element('bot-level-peak'),
-  botRms: element('bot-rms'),
-  botPeakValue: element('bot-peak'),
-  botSpeaking: element('bot-speaking'),
+  mic: meterElements('mic'),
+  bot: meterElements('bot'),
   micWaveform: element('mic-waveform'),
   botWaveform: element('bot-waveform')
 })

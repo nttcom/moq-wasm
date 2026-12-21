@@ -3,7 +3,6 @@ import { Lock, MoreHorizontal } from 'lucide-react'
 import type { CatalogDecryptionError } from 'moq-wasm/media'
 import { MediaStreamVideo, PictureFrame } from './MediaStreamElements'
 import { t } from '../../../../utils/i18n'
-import { CATALOG_DECRYPTION_MESSAGES } from '../utils/catalogDecryption'
 
 interface ParticipantTileProps {
   name: string
@@ -95,8 +94,21 @@ export function ParticipantTile({
 }
 
 function catalogDecryptionMessage(reason: CatalogDecryptionError): string {
-  const message = CATALOG_DECRYPTION_MESSAGES[reason]
-  return t(message.ja, message.en)
+  switch (reason) {
+    case 'missing-key':
+      return t(
+        'E2EE ルームです。パスフレーズを入れて参加してください',
+        'This is an E2EE room. Join with the passphrase.'
+      )
+    case 'wrong-key':
+      return t('パスフレーズが違うため再生できません', 'Cannot play: the passphrase is wrong.')
+    case 'not-encrypted':
+      return t('この参加者は暗号化していません', 'This participant is not using encryption.')
+    default: {
+      const exhaustive: never = reason
+      return exhaustive
+    }
+  }
 }
 
 function Avatar({ name }: { name: string }) {

@@ -1,5 +1,3 @@
-import type { AudioLevel } from 'moq-wasm/media'
-import { locLevelToDbfs, meterPercent } from './acousticLevels'
 import { type ReplayWindow, projectCaptureSeconds } from './rewindWindow'
 
 export const AUDIO_BIN_SECONDS = 0.1
@@ -68,13 +66,6 @@ export class AudioLevelHistory {
 
   entries(): AudioLevelBin[] {
     return [...this.bins.entries()].sort(([a], [b]) => a - b).map(([index, percent]) => ({ index, percent }))
-  }
-}
-
-/// Keeps the loudest incoming LOC Audio Level of each absolute 100 ms bin.
-export class BotAudioLevels extends AudioLevelHistory {
-  observe(level: AudioLevel, edgeSeconds: number, window: ReplayWindow | undefined): boolean {
-    return this.observePercent(meterPercent(locLevelToDbfs(level.level)), edgeSeconds, window)
   }
 }
 
