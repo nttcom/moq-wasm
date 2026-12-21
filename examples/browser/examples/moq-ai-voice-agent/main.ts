@@ -61,8 +61,13 @@ const acoustic = new AcousticMonitor({
   botRms: element('bot-rms'),
   botPeakValue: element('bot-peak'),
   botSpeaking: element('bot-speaking'),
+  micWaveform: element('mic-waveform'),
   botWaveform: element('bot-waveform')
 })
+const rewindRuler = document.querySelector<HTMLElement>('.voice-agent-wave-ruler')
+if (!rewindRuler) {
+  throw new Error('missing element: .voice-agent-wave-ruler')
+}
 const rewindControls = new RewindControls(
   {
     container: element('rewind'),
@@ -73,7 +78,8 @@ const rewindControls = new RewindControls(
     play: element('rewind-play'),
     live: element('rewind-live'),
     cursor: element('rewind-cursor'),
-    edge: element('rewind-edge')
+    edge: element('rewind-edge'),
+    ruler: rewindRuler
   },
   (snapshot) => handleRewindUpdate(snapshot)
 )

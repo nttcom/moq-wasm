@@ -1,11 +1,6 @@
 import { expect, test } from '@playwright/test'
 import type { SourceView } from 'moq-wasm/media'
 
-Object.defineProperty(globalThis, 'document', {
-  value: { documentElement: { lang: 'ja' } },
-  configurable: true
-})
-
 type Listener = (event: unknown) => void
 
 class FakeElement {
@@ -17,9 +12,15 @@ class FakeElement {
   min = ''
   max = ''
   value = ''
+  clientWidth = 0
+  children: FakeElement[] = []
   style: Record<string, string> = {}
   private readonly attributes = new Map<string, string>()
   private readonly listeners = new Map<string, Listener[]>()
+
+  replaceChildren(...children: FakeElement[]): void {
+    this.children = children
+  }
 
   addEventListener(type: string, listener: Listener): void {
     const handlers = this.listeners.get(type) ?? []
@@ -45,6 +46,14 @@ class FakeElement {
     return this.attributes.get(name) ?? null
   }
 }
+
+Object.defineProperty(globalThis, 'document', {
+  value: {
+    documentElement: { lang: 'ja' },
+    createElement: () => new FakeElement()
+  },
+  configurable: true
+})
 
 type PlayerState = {
   mode: 'live' | 'review'
@@ -137,6 +146,8 @@ function makeElements() {
   const live = new FakeElement()
   const cursor = new FakeElement()
   const edge = new FakeElement()
+  const ruler = new FakeElement()
+  ruler.clientWidth = 400
   return {
     elements: {
       container: container as unknown as HTMLElement,
@@ -147,9 +158,10 @@ function makeElements() {
       play: play as unknown as HTMLButtonElement,
       live: live as unknown as HTMLButtonElement,
       cursor: cursor as unknown as HTMLElement,
-      edge: edge as unknown as HTMLElement
+      edge: edge as unknown as HTMLElement,
+      ruler: ruler as unknown as HTMLElement
     },
-    nodes: { container, state, offset, scrubber, back, play, live, cursor, edge }
+    nodes: { container, state, offset, scrubber, back, play, live, cursor, edge, ruler }
   }
 }
 
@@ -439,6 +451,7 @@ test('an attached view waits for audio, then shows live bars before seeking beco
     expect(nodes.live.disabled).toBe(true)
     expect(nodes.cursor.hidden).toBe(true)
     expect(nodes.edge.hidden).toBe(true)
+    expect(nodes.ruler.hidden).toBe(true)
 
     // Act: audio arrives before a closed group makes the window seekable
     player.state.seek = { replayableStartSeconds: 95, liveEdgeSeconds: 100, seekable: false }
@@ -450,6 +463,16 @@ test('an attached view waits for audio, then shows live bars before seeking beco
     expect(nodes.offset.textContent).toBe('0.0 s')
     expect(nodes.cursor.hidden).toBe(false)
     expect(nodes.edge.hidden).toBe(false)
+    expect(nodes.ruler.hidden).toBe(false)
+    expect(nodes.ruler.children.map((tick) => tick.textContent)).toEqual([
+      '−5 s',
+      '−4.2 s',
+      '−3.3 s',
+      '−2.5 s',
+      '−1.7 s',
+      '−0.8 s',
+      '0 s'
+    ])
     expect(nodes.cursor.style.left).toBe('100.00%')
     expect(nodes.scrubber.disabled).toBe(true)
     expect(nodes.back.disabled).toBe(true)
@@ -549,6 +572,55 @@ test('a scrub freezes the canvas projection to its starting axis', async () => {
     // Assert: the projection follows the live window again
     expect(nodes.scrubber.max).toBe('110')
     expect(nodes.cursor.style.left).toBe('25.00%')
+  } finally {
+    controls.detach()
+  }
+})
+
+test('the ruler stays frozen with the projection during a drag and follows the window after release', async () => {
+  // Arrange: a 10 s window with a wide plot shows six intervals
+  const RewindControls = await loadControls()
+  const { elements, nodes } = makeElements()
+  const player = new FakePlayer({
+    mode: 'review',
+    seek: {
+      replayableStartSeconds: 90,
+      liveEdgeSeconds: 100,
+      seekable: true,
+      anchorSeconds: 95,
+      playheadSeconds: 95
+    }
+  })
+  const view = new FakeView(player)
+  const controls = new RewindControls(elements)
+  controls.attach(view as unknown as SourceView)
+  try {
+    expect(nodes.ruler.children.map((tick) => tick.textContent)).toEqual([
+      '−10 s',
+      '−8.3 s',
+      '−6.7 s',
+      '−5 s',
+      '−3.3 s',
+      '−1.7 s',
+      '0 s'
+    ])
+
+    // Act: start a drag, then let the live edge advance under it
+    nodes.scrubber.value = '95'
+    nodes.scrubber.dispatch('input')
+    player.state.seek.liveEdgeSeconds = 110
+    view.notifyPlayerChange()
+
+    // Assert: the ruler keeps the drag's axis while the offset uses the current edge
+    expect(nodes.ruler.children[0].textContent).toBe('−10 s')
+    expect(nodes.offset.textContent).toBe('−15.0 s')
+
+    // Act: release the same value without a change event
+    nodes.scrubber.dispatch('pointerup')
+    view.notifyPlayerChange()
+
+    // Assert: the ruler follows the live window again
+    expect(nodes.ruler.children[0].textContent).toBe('−20 s')
   } finally {
     controls.detach()
   }
