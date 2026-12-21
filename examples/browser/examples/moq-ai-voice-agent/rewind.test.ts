@@ -13,9 +13,11 @@ class FakeElement {
   textContent = ''
   hidden = false
   disabled = false
+  title = ''
   min = ''
   max = ''
   value = ''
+  style: Record<string, string> = {}
   private readonly attributes = new Map<string, string>()
   private readonly listeners = new Map<string, Listener[]>()
 
@@ -80,6 +82,11 @@ class FakePlayer {
 
   seek(micros: number): void {
     this.calls.push(`seek:${micros}`)
+    const seconds = micros / 1_000_000
+    this.state.mode = 'review'
+    this.state.seek.anchorSeconds = seconds
+    this.state.seek.playheadSeconds = seconds
+    this.state.seek.shownSeconds = seconds
   }
 
   skip(seconds: number): void {
@@ -128,6 +135,8 @@ function makeElements() {
   const back = new FakeElement()
   const play = new FakeElement()
   const live = new FakeElement()
+  const cursor = new FakeElement()
+  const edge = new FakeElement()
   return {
     elements: {
       container: container as unknown as HTMLElement,
@@ -136,9 +145,11 @@ function makeElements() {
       scrubber: scrubber as unknown as HTMLInputElement,
       back: back as unknown as HTMLButtonElement,
       play: play as unknown as HTMLButtonElement,
-      live: live as unknown as HTMLButtonElement
+      live: live as unknown as HTMLButtonElement,
+      cursor: cursor as unknown as HTMLElement,
+      edge: edge as unknown as HTMLElement
     },
-    nodes: { container, state, offset, scrubber, back, play, live }
+    nodes: { container, state, offset, scrubber, back, play, live, cursor, edge }
   }
 }
 
@@ -280,6 +291,264 @@ test('releasing a scrub at its starting value stops scrubbing without a change e
     expect(nodes.scrubber.max).toBe('105')
     expect(nodes.scrubber.value).toBe('95')
     expect(nodes.scrubber.getAttribute('aria-valuetext')).toBe('−10.0 s')
+  } finally {
+    controls.detach()
+  }
+})
+
+test('keyboard keys step, clamp and go live at the right edge', async () => {
+  // Arrange
+  const RewindControls = await loadControls()
+  const { elements, nodes } = makeElements()
+  const player = new FakePlayer({
+    mode: 'review',
+    seek: {
+      replayableStartSeconds: 80,
+      liveEdgeSeconds: 100,
+      seekable: true,
+      anchorSeconds: 95,
+      playheadSeconds: 95
+    }
+  })
+  const view = new FakeView(player)
+  const controls = new RewindControls(elements)
+  controls.attach(view as unknown as SourceView)
+  try {
+    const press = (key: string): void => {
+      let prevented = false
+      nodes.scrubber.dispatch('keydown', {
+        key,
+        preventDefault: () => {
+          prevented = true
+        }
+      })
+      expect(prevented).toBe(true)
+    }
+
+    // Act: one step each way, ten seconds each way, oldest, then clamped at the start
+    press('ArrowLeft')
+    press('ArrowDown')
+    press('ArrowRight')
+    press('ArrowUp')
+    press('PageDown')
+    press('PageUp')
+    press('Home')
+    press('ArrowLeft')
+
+    // Assert
+    expect(player.calls).toEqual([
+      'seek:94000000',
+      'seek:93000000',
+      'seek:94000000',
+      'seek:95000000',
+      'seek:85000000',
+      'seek:95000000',
+      'seek:80000000',
+      'seek:80000000'
+    ])
+
+    // Act: PageUp steps from the oldest, then reaches the live edge
+    press('PageUp')
+    expect(player.calls.at(-1)).toBe('seek:90000000')
+    press('PageUp')
+
+    // Assert
+    expect(player.calls.at(-1)).toBe('goLive')
+    expect(nodes.state.textContent).toBe('ライブ')
+    expect(nodes.scrubber.getAttribute('aria-valuetext')).toBe('ライブ')
+  } finally {
+    controls.detach()
+  }
+})
+
+test('the play button names and shows the action that a press will take', async () => {
+  // Arrange
+  const RewindControls = await loadControls()
+  const { elements, nodes } = makeElements()
+  const player = new FakePlayer({
+    mode: 'review',
+    seek: {
+      replayableStartSeconds: 90,
+      liveEdgeSeconds: 100,
+      seekable: true,
+      anchorSeconds: 95,
+      playheadSeconds: 95
+    }
+  })
+  const view = new FakeView(player)
+  const controls = new RewindControls(elements)
+  controls.attach(view as unknown as SourceView)
+  try {
+    // Assert: a playing review offers Pause
+    expect(nodes.play.dataset.action).toBe('pause')
+    expect(nodes.play.getAttribute('aria-label')).toBe('一時停止')
+    expect(nodes.play.title).toBe('一時停止')
+    expect(nodes.play.disabled).toBe(false)
+
+    // Act: pause the review
+    nodes.play.dispatch('click')
+
+    // Assert: the button now offers Play
+    expect(player.calls).toEqual(['setPaused:true'])
+    expect(nodes.play.dataset.action).toBe('play')
+    expect(nodes.play.getAttribute('aria-label')).toBe('再生')
+    expect(nodes.play.title).toBe('再生')
+
+    // Act: resume the review
+    nodes.play.dispatch('click')
+
+    // Assert
+    expect(player.calls).toEqual(['setPaused:true', 'setPaused:false'])
+    expect(nodes.play.dataset.action).toBe('pause')
+    expect(nodes.play.getAttribute('aria-label')).toBe('一時停止')
+    expect(nodes.play.title).toBe('一時停止')
+
+    // Act: live mode disables the control
+    player.state.mode = 'live'
+    player.state.paused = false
+    view.notifyPlayerChange()
+
+    // Assert: live keeps the disabled pause glyph
+    expect(nodes.play.disabled).toBe(true)
+    expect(nodes.play.dataset.action).toBe('pause')
+    expect(nodes.play.getAttribute('aria-label')).toBe('一時停止')
+  } finally {
+    controls.detach()
+  }
+})
+
+test('an attached view waits for audio, then shows live bars before seeking becomes possible', async () => {
+  // Arrange: the view has no audio yet
+  const RewindControls = await loadControls()
+  const { elements, nodes } = makeElements()
+  const player = new FakePlayer({
+    mode: 'live',
+    seek: { replayableStartSeconds: 0, liveEdgeSeconds: 0, seekable: false }
+  })
+  const view = new FakeView(player)
+  const controls = new RewindControls(elements)
+  controls.attach(view as unknown as SourceView)
+  try {
+    // Assert: waiting disables every control and hides the cursor
+    expect(nodes.state.dataset.state).toBe('idle')
+    expect(nodes.state.textContent).toBe('音声待ち')
+    expect(nodes.offset.textContent).toBe('—')
+    expect(nodes.scrubber.disabled).toBe(true)
+    expect(nodes.back.disabled).toBe(true)
+    expect(nodes.play.disabled).toBe(true)
+    expect(nodes.live.disabled).toBe(true)
+    expect(nodes.cursor.hidden).toBe(true)
+    expect(nodes.edge.hidden).toBe(true)
+
+    // Act: audio arrives before a closed group makes the window seekable
+    player.state.seek = { replayableStartSeconds: 95, liveEdgeSeconds: 100, seekable: false }
+    view.notifyPlayerChange()
+
+    // Assert: live shows the cursor at the right edge but keeps controls disabled
+    expect(nodes.state.dataset.state).toBe('ok')
+    expect(nodes.state.textContent).toBe('ライブ')
+    expect(nodes.offset.textContent).toBe('0.0 s')
+    expect(nodes.cursor.hidden).toBe(false)
+    expect(nodes.edge.hidden).toBe(false)
+    expect(nodes.cursor.style.left).toBe('100.00%')
+    expect(nodes.scrubber.disabled).toBe(true)
+    expect(nodes.back.disabled).toBe(true)
+    expect(nodes.play.disabled).toBe(true)
+    expect(nodes.live.disabled).toBe(true)
+
+    // Act: the window becomes seekable
+    player.state.seek = { replayableStartSeconds: 90, liveEdgeSeconds: 100, seekable: true }
+    view.notifyPlayerChange()
+
+    // Assert: back and the range enable while play and go live stay disabled
+    expect(nodes.scrubber.disabled).toBe(false)
+    expect(nodes.back.disabled).toBe(false)
+    expect(nodes.play.disabled).toBe(true)
+    expect(nodes.live.disabled).toBe(true)
+  } finally {
+    controls.detach()
+  }
+})
+
+test('paused review shows the play glyph and keeps the absolute cursor as live advances', async () => {
+  // Arrange
+  const RewindControls = await loadControls()
+  const { elements, nodes } = makeElements()
+  const player = new FakePlayer({
+    mode: 'review',
+    paused: true,
+    seek: {
+      replayableStartSeconds: 90,
+      liveEdgeSeconds: 100,
+      seekable: true,
+      anchorSeconds: 95,
+      playheadSeconds: 95
+    }
+  })
+  const view = new FakeView(player)
+  const controls = new RewindControls(elements)
+  controls.attach(view as unknown as SourceView)
+  try {
+    // Assert
+    expect(nodes.state.dataset.state).toBe('paused')
+    expect(nodes.state.textContent).toBe('一時停止中')
+    expect(nodes.play.dataset.action).toBe('play')
+    expect(nodes.play.getAttribute('aria-label')).toBe('再生')
+    expect(nodes.scrubber.disabled).toBe(false)
+    expect(nodes.back.disabled).toBe(false)
+    expect(nodes.live.disabled).toBe(false)
+    expect(nodes.cursor.style.left).toBe('50.00%')
+
+    // Act: the live edge advances while the review stays paused
+    player.state.seek.liveEdgeSeconds = 110
+    view.notifyPlayerChange()
+
+    // Assert: the offset grows and the cursor shifts left while the absolute position stays
+    expect(nodes.scrubber.value).toBe('95')
+    expect(nodes.offset.textContent).toBe('−15.0 s')
+    expect(nodes.offset.dataset.behindSeconds).toBe('15.0')
+    expect(nodes.cursor.style.left).toBe('25.00%')
+  } finally {
+    controls.detach()
+  }
+})
+
+test('a scrub freezes the canvas projection to its starting axis', async () => {
+  // Arrange
+  const RewindControls = await loadControls()
+  const { elements, nodes } = makeElements()
+  const player = new FakePlayer({
+    mode: 'review',
+    seek: {
+      replayableStartSeconds: 90,
+      liveEdgeSeconds: 100,
+      seekable: true,
+      anchorSeconds: 95,
+      playheadSeconds: 95
+    }
+  })
+  const view = new FakeView(player)
+  const controls = new RewindControls(elements)
+  controls.attach(view as unknown as SourceView)
+  try {
+    // Act: start a drag, then let the live edge advance under it
+    nodes.scrubber.value = '95'
+    nodes.scrubber.dispatch('input')
+    player.state.seek.liveEdgeSeconds = 110
+    view.notifyPlayerChange()
+
+    // Assert: the projection stays on the drag's axis while the offset uses the current edge
+    expect(nodes.scrubber.max).toBe('100')
+    expect(nodes.cursor.style.left).toBe('50.00%')
+    expect(nodes.offset.textContent).toBe('−15.0 s')
+
+    // Act: release the same value without a change event
+    nodes.scrubber.dispatch('pointerup')
+    view.notifyPlayerChange()
+
+    // Assert: the projection follows the live window again
+    expect(nodes.scrubber.max).toBe('110')
+    expect(nodes.cursor.style.left).toBe('25.00%')
   } finally {
     controls.detach()
   }

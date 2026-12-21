@@ -63,6 +63,15 @@ export function behindLiveSeconds(positionSeconds: number, window: ReplayWindow)
   return Math.max(0, window.endSeconds - positionSeconds)
 }
 
+/// Projects a capture time onto the replayable window, from its start (0) to the live edge (1).
+export function projectCaptureSeconds(seconds: number, window: ReplayWindow): number {
+  const span = window.endSeconds - window.startSeconds
+  if (!(span > 0)) {
+    return 1
+  }
+  return Math.min(1, Math.max(0, (seconds - window.startSeconds) / span))
+}
+
 export function formatBehind(seconds: number): string {
   return seconds < 0.05 ? '0.0 s' : `−${seconds.toFixed(1)} s`
 }

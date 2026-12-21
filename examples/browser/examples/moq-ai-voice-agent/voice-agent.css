@@ -105,37 +105,314 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   background: var(--bg-subtle);
+  container-type: inline-size;
 }
 
 .voice-agent-rewind-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  gap: 6px 10px;
+}
+
+.voice-agent-transport-title {
+  font-size: 0.875rem;
+  font-weight: 600;
 }
 
 .voice-agent-rewind-head .status-dot {
-  font-size: 0.82rem;
+  min-width: 0;
+  margin-left: auto;
+  gap: 7px;
+  font-size: 0.8125rem;
+}
+
+.voice-agent-rewind-head .status-dot::before {
+  width: 7px;
+  height: 7px;
+}
+
+.voice-agent-rewind-head .status-dot[data-state='idle'] {
+  --dot: var(--text-muted);
+}
+
+.voice-agent-rewind-head .status-dot[data-state='review'] {
+  --dot: var(--accent);
+}
+
+.voice-agent-rewind-head .status-dot[data-state='paused'] {
+  --dot: var(--warning);
 }
 
 .voice-agent-rewind-offset {
+  flex: none;
   color: var(--text-muted);
   font-family: var(--font-mono);
-  font-size: 0.8rem;
+  font-size: 0.8125rem;
   font-variant-numeric: tabular-nums;
 }
 
-.voice-agent-rewind-scrubber {
+.voice-agent-transport {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.voice-agent-play {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  min-height: 0;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--on-accent);
+  cursor: pointer;
+  transition:
+    background 0.15s ease,
+    transform 0.1s ease;
+}
+
+.voice-agent-play:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+.voice-agent-play:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.voice-agent-play:disabled {
+  border-color: var(--border-strong);
+  background: var(--surface-sunken);
+  color: var(--text-muted);
+  opacity: 1;
+  cursor: default;
+}
+
+.voice-agent-play:focus-visible,
+.voice-agent-rewind .compact-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.voice-agent-play svg {
+  display: block;
+  width: 20px;
+  height: 20px;
+}
+
+.voice-agent-play [data-icon] {
+  display: none;
+}
+
+.voice-agent-play[data-action='pause'] [data-icon='pause'],
+.voice-agent-play[data-action='play'] [data-icon='play'] {
+  display: inline;
+}
+
+.voice-agent-wave {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 48px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunken);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.voice-agent-wave-plot {
+  position: absolute;
+  inset: 0 8px;
+  pointer-events: none;
+}
+
+.voice-agent-wave-plot .acoustic-canvas {
+  position: absolute;
+  inset: 0;
   width: 100%;
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  pointer-events: none;
+}
+
+.voice-agent-wave-edge,
+.voice-agent-wave-cursor {
+  position: absolute;
+  top: 50%;
+  width: 2px;
+  height: 36px;
+  transform: translate(-50%, -50%);
+}
+
+.voice-agent-wave-edge {
+  left: 100%;
+  background: var(--accent);
+}
+
+.voice-agent-wave-cursor {
+  left: 100%;
+  background: var(--text);
+  box-shadow: 0 0 0 2px var(--surface-sunken);
+}
+
+.voice-agent-wave-cursor::after {
+  position: absolute;
+  inset: 13px -4px;
+  border-radius: 50%;
+  background: inherit;
+  box-shadow: 0 0 0 2px var(--surface-sunken);
+  content: '';
+}
+
+.voice-agent-rewind-scrubber {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  appearance: none;
+  -webkit-appearance: none;
+  cursor: pointer;
 }
 
 .voice-agent-rewind-scrubber:disabled {
-  opacity: 0.5;
+  cursor: default;
 }
 
-.voice-agent-rewind .button-row {
-  gap: 8px;
+.voice-agent-rewind-scrubber:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.voice-agent-rewind-scrubber::-webkit-slider-runnable-track {
+  height: 48px;
+  border: 0;
+  background: transparent;
+}
+
+.voice-agent-rewind-scrubber::-webkit-slider-thumb {
+  width: 16px;
+  height: 48px;
+  margin-top: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.voice-agent-rewind-scrubber::-moz-range-track {
+  height: 48px;
+  border: 0;
+  background: transparent;
+}
+
+.voice-agent-rewind-scrubber::-moz-range-thumb {
+  width: 16px;
+  height: 48px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.voice-agent-transport-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.voice-agent-transport-footer .compact-button {
+  flex: none;
+}
+
+.voice-agent-wave-note {
+  flex: 1 1 12rem;
+  min-width: 0;
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  line-height: 1.4;
+  text-align: center;
+}
+
+@container (max-width: 460px) {
+  .voice-agent-wave-note {
+    order: 3;
+    flex-basis: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .voice-agent-play {
+    transition: none;
+  }
+
+  .voice-agent-play:active:not(:disabled) {
+    transform: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .voice-agent-play {
+    border-color: ButtonText;
+    background: ButtonFace;
+    color: ButtonText;
+  }
+
+  .voice-agent-play:disabled {
+    border-color: GrayText;
+    background: Canvas;
+    color: GrayText;
+  }
+
+  .voice-agent-wave {
+    border: 1px solid CanvasText;
+    background: Canvas;
+  }
+
+  .voice-agent-wave-edge,
+  .voice-agent-wave-cursor {
+    display: none;
+  }
+
+  .voice-agent-rewind-scrubber::-webkit-slider-runnable-track {
+    height: 2px;
+    background: ButtonText;
+  }
+
+  .voice-agent-rewind-scrubber::-webkit-slider-thumb {
+    width: 16px;
+    height: 16px;
+    border: 1px solid ButtonText;
+    border-radius: 50%;
+    background: ButtonText;
+  }
+
+  .voice-agent-rewind-scrubber::-moz-range-track {
+    height: 2px;
+    background: ButtonText;
+  }
+
+  .voice-agent-rewind-scrubber::-moz-range-thumb {
+    width: 16px;
+    height: 16px;
+    border: 1px solid ButtonText;
+    border-radius: 50%;
+    background: ButtonText;
+  }
 }
 
 @keyframes voice-agent-typing {
@@ -239,10 +516,8 @@
 .acoustic-canvas {
   display: block;
   width: 100%;
-  height: 48px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--surface-sunken);
+  height: 100%;
+  pointer-events: none;
 }
 
 .acoustic-latency {

@@ -1,15 +1,5 @@
 import { expect, test } from '@playwright/test'
-import {
-  FLOOR_DB,
-  SPECTRUM_FALL_PER_SECOND,
-  dbfs,
-  formatDb,
-  locLevelToDbfs,
-  meterPercent,
-  nextRms,
-  nextSpectrumBar,
-  spectrumLevel
-} from './acousticLevels'
+import { FLOOR_DB, dbfs, formatDb, locLevelToDbfs, meterPercent, nextRms } from './acousticLevels'
 
 test('decibels clamp full scale at 0 dBFS and the meter floor at -60 dBFS', () => {
   // Arrange / Act / Assert
@@ -97,16 +87,4 @@ test('the meter settles exactly on the floor after a fall', () => {
 
   // Assert
   expect(rms).toBe(FLOOR_DB)
-})
-
-test('spectrum bars span their floor to ceiling and hold their height before falling', () => {
-  // Arrange / Act / Assert
-  expect(spectrumLevel(-120)).toBe(0)
-  expect(spectrumLevel(-110)).toBe(0)
-  expect(spectrumLevel(-60)).toBe(0.5)
-  expect(spectrumLevel(-10)).toBe(1)
-  expect(spectrumLevel(0)).toBe(1)
-  expect(nextSpectrumBar(0.2, 0.6, 0.016)).toBe(0.6)
-  expect(nextSpectrumBar(0.6, 0, 0.1)).toBeCloseTo(0.6 - SPECTRUM_FALL_PER_SECOND * 0.1)
-  expect(nextSpectrumBar(0.1, 0, 1)).toBe(0)
 })

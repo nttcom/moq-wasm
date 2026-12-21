@@ -2,9 +2,6 @@ export const FLOOR_DB = -60
 export const SPEAKING_DB = -45
 export const RMS_ATTACK_SECONDS = 0.05
 export const RMS_RELEASE_SECONDS = 0.2
-export const SPECTRUM_FLOOR_DB = -110
-export const SPECTRUM_CEILING_DB = -10
-export const SPECTRUM_FALL_PER_SECOND = 1.2
 /// Below the readout's 0.1 dB resolution, so snapping never shows.
 const RMS_SNAP_DB = 0.01
 
@@ -43,15 +40,4 @@ export function nextRms(current: number, target: number, dtSeconds: number): num
   const factor = 1 - Math.exp(-dtSeconds / seconds)
   const next = current + (target - current) * factor
   return Math.abs(target - next) < RMS_SNAP_DB ? target : next
-}
-
-export function spectrumLevel(db: number): number {
-  return Math.min(1, Math.max(0, (db - SPECTRUM_FLOOR_DB) / (SPECTRUM_CEILING_DB - SPECTRUM_FLOOR_DB)))
-}
-
-export function nextSpectrumBar(previous: number, level: number, dtSeconds: number): number {
-  if (level >= previous) {
-    return level
-  }
-  return Math.max(level, previous - SPECTRUM_FALL_PER_SECOND * Math.max(0, dtSeconds))
 }

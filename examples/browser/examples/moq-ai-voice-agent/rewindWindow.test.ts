@@ -4,6 +4,7 @@ import {
   behindLiveSeconds,
   formatBehind,
   isTurnReplayable,
+  projectCaptureSeconds,
   replayWindow,
   scrubAction,
   scrubAxis,
@@ -131,4 +132,17 @@ test('formatBehind words the offset with a true minus sign and keeps live at zer
   expect(formatBehind(0)).toBe('0.0 s')
   expect(formatBehind(0.04)).toBe('0.0 s')
   expect(formatBehind(-1)).toBe('0.0 s')
+})
+
+test('capture time projects from the window start to the live edge and clamps outside it', () => {
+  // Arrange
+  const window = windowAt(1_700_000_000, 1_700_000_060)
+
+  // Act / Assert
+  expect(projectCaptureSeconds(1_700_000_000, window)).toBe(0)
+  expect(projectCaptureSeconds(1_700_000_015, window)).toBeCloseTo(0.25, 6)
+  expect(projectCaptureSeconds(1_700_000_060, window)).toBe(1)
+  expect(projectCaptureSeconds(1_699_999_990, window)).toBe(0)
+  expect(projectCaptureSeconds(1_700_000_075, window)).toBe(1)
+  expect(projectCaptureSeconds(1_700_000_030, windowAt(1_700_000_030, 1_700_000_030))).toBe(1)
 })
