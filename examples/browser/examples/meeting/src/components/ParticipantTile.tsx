@@ -1,7 +1,9 @@
 import type { ReactNode } from 'react'
-import { MoreHorizontal } from 'lucide-react'
+import { Lock, MoreHorizontal } from 'lucide-react'
+import type { CatalogDecryptionError } from 'moq-wasm/media'
 import { MediaStreamVideo, PictureFrame } from './MediaStreamElements'
 import { t } from '../../../../utils/i18n'
+import { CATALOG_DECRYPTION_MESSAGES } from '../utils/catalogDecryption'
 
 interface ParticipantTileProps {
   name: string
@@ -18,6 +20,9 @@ interface ParticipantTileProps {
   /// When set, the tile shows a details button that calls it.
   onOpenDetails?: () => void
   menuTestId?: string
+  /// Why the member's catalog cannot be decrypted; the tile shows a lock and
+  /// this reason instead of media.
+  decryptionError?: CatalogDecryptionError
 }
 
 export function ParticipantTile({
@@ -30,7 +35,8 @@ export function ParticipantTile({
   caption,
   footer,
   onOpenDetails,
-  menuTestId
+  menuTestId,
+  decryptionError
 }: ParticipantTileProps) {
   const avatar = <Avatar name={name} />
   return (
@@ -40,7 +46,16 @@ export function ParticipantTile({
         speaking ? 'ring-3 ring-success' : 'ring-1 ring-line'
       }`}
     >
-      {picture !== undefined ? (
+      {decryptionError ? (
+        <div
+          data-testid="tile-decryption-error"
+          data-decryption-error={decryptionError}
+          className="flex h-full w-full flex-col items-center justify-center gap-2 px-4 text-center text-sm text-zinc-200"
+        >
+          <Lock data-testid="tile-decryption-lock" className="h-8 w-8" aria-hidden="true" />
+          <span>{catalogDecryptionMessage(decryptionError)}</span>
+        </div>
+      ) : picture !== undefined ? (
         <PictureFrame element={picture.element} shown={picture.shown} placeholder={avatar} />
       ) : stream ? (
         <MediaStreamVideo stream={stream} muted fill />
@@ -77,6 +92,11 @@ export function ParticipantTile({
       )}
     </div>
   )
+}
+
+function catalogDecryptionMessage(reason: CatalogDecryptionError): string {
+  const message = CATALOG_DECRYPTION_MESSAGES[reason]
+  return t(message.ja, message.en)
 }
 
 function Avatar({ name }: { name: string }) {

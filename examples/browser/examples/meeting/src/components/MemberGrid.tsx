@@ -168,6 +168,7 @@ export function MemberGrid({
         testId={`member-card-${member.name}`}
         menuTestId={`member-menu-${member.name}`}
         picture={picture}
+        decryptionError={view?.decryptionError}
         speaking={speakingMemberIds.has(member.id)}
         caption={captions?.captions.get(member.name)}
         footer={

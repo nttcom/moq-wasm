@@ -1037,6 +1037,44 @@ test('two clients with the same room passphrase play encrypted video, audio, and
   }
 })
 
+test('a member tile shows why its encrypted catalog cannot be decrypted', async ({ browser }) => {
+  // Arrange
+  const alice = await arrangeMeetingClient(browser)
+  const wrongKey = await arrangeMeetingClient(browser)
+  const keyless = await arrangeMeetingClient(browser)
+  const passphrase = `e2e-e2ee-key-${Date.now()}`
+  const roomName = `e2e-e2ee-errors-${Date.now()}`
+
+  try {
+    await joinRoom(alice.page, roomName, 'alice', 'a', { passphrase })
+    await enableMedia(alice.page)
+
+    // Act
+    await joinRoom(wrongKey.page, roomName, 'wrong', 'a', { passphrase: `${passphrase}-wrong` })
+    await joinRoom(keyless.page, roomName, 'keyless', 'a')
+
+    // Assert: wrong passphrase, missing keys, and a plaintext member are each named
+    const wrongKeyTile = getMemberCard(wrongKey.page.page, 'alice')
+    await expect(wrongKeyTile.getByTestId('tile-decryption-error')).toContainText(
+      'パスフレーズが違うため再生できません',
+      { timeout: 30_000 }
+    )
+    await expect(wrongKeyTile.getByTestId('tile-decryption-lock')).toBeVisible()
+    await expect(getMemberCard(keyless.page.page, 'alice').getByTestId('tile-decryption-error')).toContainText(
+      'E2EE ルームです。パスフレーズを入れて参加してください',
+      { timeout: 30_000 }
+    )
+    await expect(getMemberCard(alice.page.page, 'keyless').getByTestId('tile-decryption-error')).toContainText(
+      'この参加者は暗号化していません',
+      { timeout: 30_000 }
+    )
+  } finally {
+    await alice.context.close()
+    await wrongKey.context.close()
+    await keyless.context.close()
+  }
+})
+
 test('an invalid token is rejected by the relay with a surfaced reason', async ({ browser }) => {
   // Arrange
   const client = await arrangeMeetingClient(browser, { jwt: 'not-a-jwt' })
