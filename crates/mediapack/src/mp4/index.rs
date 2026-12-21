@@ -609,6 +609,21 @@ mod tests {
     }
 
     #[test]
+    fn rejects_uniform_samples_that_add_up_past_the_file_even_when_each_ends_inside_it() {
+        // Arrange: the video's ten samples become 1500 bytes each; every chunk still ends inside
+        // the 11980-byte file, but the samples overlap and add up to 15000 bytes
+        let mut moov = moov(FIXTURE_PROGRESSIVE_MP4).to_vec();
+        let stsz = atom_offsets(&moov, b"stsz")[0];
+        moov[stsz + 12..stsz + 16].copy_from_slice(&1500u32.to_be_bytes());
+
+        // Act
+        let result = Mp4Index::parse(&moov, FIXTURE_PROGRESSIVE_MP4.len() as u64);
+
+        // Assert
+        assert!(result.is_err());
+    }
+
+    #[test]
     fn rejects_a_moov_header_with_an_invalid_size() {
         for size in [2u32, 3, 4, 5, 6, 7] {
             // Arrange
