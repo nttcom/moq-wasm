@@ -23,6 +23,8 @@ from moq_meeting_transcriber.cohere import load_cohere
 from moq_meeting_transcriber.cpu_model import SharedCpuModel, Transcribe
 from moq_meeting_transcriber.granite import NAME as GRANITE
 from moq_meeting_transcriber.granite import load_granite
+from moq_meeting_transcriber.kanaria import NAME as KANARIA
+from moq_meeting_transcriber.kanaria import load_kanaria
 from moq_meeting_transcriber.room import Room
 from moq_meeting_transcriber.stt import Recognizer, SharedWhisper
 
@@ -31,6 +33,7 @@ DEFAULT_ASR = "whisper"
 CPU_MODELS: dict[str, Callable[[], Transcribe]] = {
     GRANITE: load_granite,
     COHERE: load_cohere,
+    KANARIA: load_kanaria,
 }
 
 
