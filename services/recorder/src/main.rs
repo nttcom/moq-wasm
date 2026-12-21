@@ -332,7 +332,16 @@ pub(crate) struct SearchArgs {
     /// Base URL of the embedding server; set with --search-qdrant-url
     #[arg(long, env = "RECORDER_SEARCH_EMBEDDING_URL", value_name = "URL")]
     pub(crate) search_embedding_url: Option<url::Url>,
-}}
+
+    /// API key of the Qdrant server
+    #[arg(
+        long,
+        env = "RECORDER_SEARCH_QDRANT_API_KEY",
+        value_name = "KEY",
+        hide_env_values = true
+    )]
+    pub(crate) search_qdrant_api_key: Option<String>,
+}
 
 #[derive(clap::Args, Debug, Clone)]
 pub(crate) struct RoomArgs {

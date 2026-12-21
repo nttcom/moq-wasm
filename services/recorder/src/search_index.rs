@@ -1,4 +1,7 @@
+use std::time::Duration;
+
 use anyhow::{Context, Result, bail, ensure};
+use aws_lc_rs::digest::{self, SHA256};
 use reqwest::{Method, StatusCode};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -7,7 +10,7 @@ use url::Url;
 use crate::{
     IndexArgs, SearchArgs,
     archive_reader::StoredRecording,
-    room_state::{RecordingFormat, RoomState},
+    room_state::{RecordingFormat, RoomRecord, RoomState},
     store::{RecordingKey, RecordingStore},
     transcript,
 };
@@ -16,6 +19,7 @@ const COLLECTION: &str = "recording_passages_embeddinggemma2_q8";
 const EMBEDDING_MODEL: &str = "embeddinggemma-2";
 const EMBEDDING_DIMENSIONS: usize = 768;
 const EMBEDDING_BATCH_SIZE: usize = 32;
+const UPSERT_BATCH_SIZE: usize = 256;
 const MAX_PASSAGE_CHARS: usize = 400;
 const MAX_PASSAGE_MS: u64 = 60_000;
 const LINE_SEPARATOR: &str = "\n";
@@ -28,11 +32,22 @@ pub(crate) struct Passage {
 }
 
 /// Consecutive lines of one speaker, joined until adding the next line would
-/// pass 400 characters or 60 s after the passage start. A single longer line
-/// is its own passage.
+/// pass 400 characters or 60 s after the passage start. A longer line is split
+/// into 400-character chunks with the same start time.
 pub(crate) fn passages(lines: &[(u64, &str, &str)]) -> Vec<Passage> {
     let mut passages: Vec<Passage> = Vec::new();
     for &(start_ms, speaker, text) in lines {
+        let chars: Vec<char> = text.chars().collect();
+        if chars.len() > MAX_PASSAGE_CHARS {
+            for chunk in chars.chunks(MAX_PASSAGE_CHARS) {
+                passages.push(Passage {
+                    speaker: speaker.to_string(),
+                    start_ms,
+                    text: chunk.iter().collect(),
+                });
+            }
+            continue;
+        }
         if let Some(current) = passages.last_mut()
             && current.speaker == speaker
         {
@@ -72,20 +87,26 @@ fn document_text(speaker: &str, text: &str) -> String {
     format!("title: {speaker} | text: {text}")
 }
 
-fn point_id(key: &RecordingKey, index: usize) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    let bytes = key
-        .app()
-        .bytes()
-        .chain([0])
-        .chain(key.id().bytes())
-        .chain([0])
-        .chain(index.to_le_bytes());
-    for byte in bytes {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    hash
+fn point_id(key: &RecordingKey, index: usize) -> String {
+    let mut input = Vec::new();
+    input.extend_from_slice(key.app().as_bytes());
+    input.push(0);
+    input.extend_from_slice(key.id().as_bytes());
+    input.push(0);
+    input.extend_from_slice(&(index as u64).to_le_bytes());
+    let digest = digest::digest(&SHA256, &input);
+    let hex: String = digest.as_ref()[..16]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    )
 }
 
 struct Embedder {
@@ -114,8 +135,9 @@ impl Embedder {
 
     async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
         let token = if self.base.scheme() == "https" {
+            let audience = self.base.origin().ascii_serialization();
             Some(
-                google_cloud::identity_token(&self.http, self.base_url())
+                google_cloud::identity_token(&self.http, &audience)
                     .await
                     .context("cannot get an ID token from the metadata server")?,
             )
@@ -173,28 +195,35 @@ impl Embedder {
 pub(crate) struct SearchIndex {
     qdrant: Url,
     collection: String,
+    api_key: Option<String>,
     embedder: Embedder,
     http: reqwest::Client,
 }
 
 impl SearchIndex {
-    pub(crate) fn new(qdrant: Url, embedding_url: Url) -> Self {
-        let http = reqwest::Client::new();
-        Self {
+    pub(crate) fn new(qdrant: Url, embedding_url: Url, api_key: Option<String>) -> Result<Self> {
+        let http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(120))
+            .build()?;
+        Ok(Self {
             qdrant,
             collection: COLLECTION.to_string(),
+            api_key,
             embedder: Embedder::new(embedding_url, http.clone()),
             http,
-        }
+        })
     }
 
     /// Both URLs enable the index, neither disables it, and one alone is a
     /// startup error.
     pub(crate) fn from_args(args: &SearchArgs) -> Result<Option<Self>> {
         match (&args.search_qdrant_url, &args.search_embedding_url) {
-            (Some(qdrant), Some(embedding)) => {
-                Ok(Some(Self::new(qdrant.clone(), embedding.clone())))
-            }
+            (Some(qdrant), Some(embedding)) => Ok(Some(Self::new(
+                qdrant.clone(),
+                embedding.clone(),
+                args.search_qdrant_api_key.clone(),
+            )?)),
             (None, None) => Ok(None),
             _ => bail!("--search-qdrant-url and --search-embedding-url must be set together"),
         }
@@ -208,12 +237,19 @@ impl SearchIndex {
         )
     }
 
+    fn qdrant(&self, method: Method, url: &str) -> reqwest::RequestBuilder {
+        let request = self.http.request(method, url);
+        match &self.api_key {
+            Some(key) => request.header("api-key", key),
+            None => request,
+        }
+    }
+
     /// Creates the collection and payload indexes if missing (idempotent).
     async fn ensure_collection(&self) -> Result<()> {
         let url = self.collection_url();
         let response = self
-            .http
-            .get(&url)
+            .qdrant(Method::GET, &url)
             .send()
             .await
             .with_context(|| format!("cannot reach Qdrant at {url}"))?;
@@ -224,8 +260,7 @@ impl SearchIndex {
                     "vectors": {"size": EMBEDDING_DIMENSIONS, "distance": "Cosine"},
                     "quantization_config": {"scalar": {"type": "int8"}},
                 });
-                self.send_json(Method::PUT, &url, &body, "create collection")
-                    .await?;
+                self.create_collection(&url, &body).await?;
             }
             status => {
                 let body = response.text().await.unwrap_or_default();
@@ -250,10 +285,25 @@ impl SearchIndex {
         Ok(())
     }
 
+    /// Creates the collection, treating a concurrent creation (409) as success.
+    async fn create_collection(&self, url: &str, body: &Value) -> Result<()> {
+        let response = self
+            .qdrant(Method::PUT, url)
+            .json(body)
+            .send()
+            .await
+            .with_context(|| format!("cannot reach Qdrant at {url}"))?;
+        let status = response.status();
+        if status.is_success() || status == StatusCode::CONFLICT {
+            return Ok(());
+        }
+        let body = response.text().await.unwrap_or_default();
+        bail!("cannot create collection: Qdrant answered {status} at {url}: {body}");
+    }
+
     async fn send_json(&self, method: Method, url: &str, body: &Value, action: &str) -> Result<()> {
         let response = self
-            .http
-            .request(method, url)
+            .qdrant(method, url)
             .json(body)
             .send()
             .await
@@ -266,8 +316,9 @@ impl SearchIndex {
         Ok(())
     }
 
-    /// Deletes every point of the recording, then upserts its passages
-    /// (`wait=true`). Running it twice converges.
+    /// Embeds the passages, upserts them under deterministic point IDs, then
+    /// deletes the recording's other points (`wait=true`). Running it twice
+    /// converges.
     pub(crate) async fn replace(
         &self,
         key: &RecordingKey,
@@ -275,7 +326,6 @@ impl SearchIndex {
         recorded_at_ms: u64,
         passages: &[Passage],
     ) -> Result<()> {
-        self.ensure_collection().await?;
         let texts: Vec<String> = passages
             .iter()
             .map(|passage| document_text(&passage.speaker, &passage.text))
@@ -285,50 +335,59 @@ impl SearchIndex {
         } else {
             self.embedder.embed(&texts).await?
         };
-        self.delete_recording(key).await?;
-        if passages.is_empty() {
-            return Ok(());
-        }
-        let scopes = scopes(room);
-        let points: Vec<Value> = passages
-            .iter()
-            .zip(vectors)
-            .enumerate()
-            .map(|(index, (passage, vector))| {
-                json!({
-                    "id": point_id(key, index),
-                    "vector": vector,
-                    "payload": {
-                        "app": key.app(),
-                        "recording_id": key.id(),
-                        "room": room,
-                        "scopes": scopes.clone(),
-                        "speaker": &passage.speaker,
-                        "start_ms": passage.start_ms,
-                        "text": &passage.text,
-                        "recorded_at": recorded_at_ms,
-                    },
-                })
-            })
+        self.ensure_collection().await?;
+        let ids: Vec<String> = (0..passages.len())
+            .map(|index| point_id(key, index))
             .collect();
-        let url = format!("{}/points?wait=true", self.collection_url());
-        self.send_json(
-            Method::PUT,
-            &url,
-            &json!({"points": points}),
-            "upsert points",
-        )
-        .await
+        if !passages.is_empty() {
+            let scopes = scopes(room);
+            let points: Vec<Value> = passages
+                .iter()
+                .zip(vectors)
+                .zip(&ids)
+                .map(|((passage, vector), id)| {
+                    json!({
+                        "id": id,
+                        "vector": vector,
+                        "payload": {
+                            "app": key.app(),
+                            "recording_id": key.id(),
+                            "room": room,
+                            "scopes": scopes.clone(),
+                            "speaker": &passage.speaker,
+                            "start_ms": passage.start_ms,
+                            "text": &passage.text,
+                            "recorded_at": recorded_at_ms,
+                        },
+                    })
+                })
+                .collect();
+            let url = format!("{}/points?wait=true", self.collection_url());
+            for chunk in points.chunks(UPSERT_BATCH_SIZE) {
+                self.send_json(
+                    Method::PUT,
+                    &url,
+                    &json!({"points": chunk}),
+                    "upsert points",
+                )
+                .await?;
+            }
+        }
+        self.delete_recording(key, &ids).await
     }
 
-    async fn delete_recording(&self, key: &RecordingKey) -> Result<()> {
+    async fn delete_recording(&self, key: &RecordingKey, keep: &[String]) -> Result<()> {
         let url = format!("{}/points/delete?wait=true", self.collection_url());
-        let body = json!({
-            "filter": {"must": [
-                {"key": "app", "match": {"value": key.app()}},
-                {"key": "recording_id", "match": {"value": key.id()}},
-            ]},
-        });
+        let must = json!([
+            {"key": "app", "match": {"value": key.app()}},
+            {"key": "recording_id", "match": {"value": key.id()}},
+        ]);
+        let filter = if keep.is_empty() {
+            json!({"must": must})
+        } else {
+            json!({"must": must, "must_not": [{"has_id": keep}]})
+        };
+        let body = json!({"filter": filter});
         self.send_json(Method::POST, &url, &body, "delete points")
             .await
     }
@@ -338,13 +397,17 @@ fn lines(records: &[(u64, Value)]) -> Vec<(u64, &str, &str)> {
     records
         .iter()
         .filter_map(|(m, record)| {
-            Some((
-                *m,
-                record["data"]["speaker"].as_str()?,
-                record["data"]["text"].as_str()?,
-            ))
+            let text = record["data"]["text"].as_str()?;
+            if text.trim().is_empty() {
+                return None;
+            }
+            Some((*m, record["data"]["speaker"].as_str()?, text))
         })
         .collect()
+}
+
+pub(crate) fn indexable(state: &RoomRecord) -> bool {
+    state.format == RecordingFormat::Moq && state.state == RoomState::Finished
 }
 
 /// Indexes a stored MoQ recording's transcript passages. The room comes from
@@ -393,25 +456,33 @@ pub(crate) async fn run(args: IndexArgs) -> Result<()> {
                 .await?
                 .with_context(|| format!("recording {id} has no state"))?;
             ensure!(
-                state.format == RecordingFormat::Moq,
-                "recording {id} is not a MoQ archive"
-            );
-            ensure!(
-                state.state == RoomState::Finished,
-                "recording {id} is not finished"
+                indexable(&state),
+                "recording {id} is not a finished MoQ archive"
             );
             index_recording(&store, &key, &search).await
         }
         (None, true) => {
+            let mut failures = 0usize;
             for key in store.app_recordings(&args.app).await? {
                 let Some(state) = store.read_state(&key).await? else {
                     continue;
                 };
-                if state.format != RecordingFormat::Moq || state.state != RoomState::Finished {
+                if !indexable(&state) {
                     continue;
                 }
-                index_recording(&store, &key, &search).await?;
+                if let Err(error) = index_recording(&store, &key, &search).await {
+                    tracing::warn!(
+                        recording_id = %key.id(),
+                        error = format!("{error:#}"),
+                        "search indexing failed"
+                    );
+                    failures += 1;
+                }
             }
+            ensure!(
+                failures == 0,
+                "search indexing failed for {failures} recording(s)"
+            );
             Ok(())
         }
         _ => bail!("give either --id <id> or --all"),
@@ -439,6 +510,7 @@ mod tests {
         method: String,
         uri: String,
         authorization: Option<String>,
+        api_key: Option<String>,
         body: Value,
     }
 
@@ -449,6 +521,10 @@ mod tests {
     }
 
     async fn fake_server(dimensions: usize) -> FakeServer {
+        fake_server_with(dimensions, false).await
+    }
+
+    async fn fake_server_with(dimensions: usize, conflict_on_create: bool) -> FakeServer {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let requests: Arc<Mutex<Vec<Recorded>>> = Arc::default();
@@ -473,10 +549,16 @@ mod tests {
                     .get("authorization")
                     .and_then(|value| value.to_str().ok())
                     .map(str::to_string);
+                let api_key = parts
+                    .headers
+                    .get("api-key")
+                    .and_then(|value| value.to_str().ok())
+                    .map(str::to_string);
                 recorded.lock().unwrap().push(Recorded {
                     method: method.clone(),
                     uri: uri.clone(),
                     authorization,
+                    api_key,
                     body: body.clone(),
                 });
                 if uri == "/v1/embeddings" {
@@ -508,7 +590,14 @@ mod tests {
                         }
                         "PUT" => {
                             *exists.lock().unwrap() = true;
-                            json_response(HttpStatus::OK, &json!({"result": true}))
+                            if conflict_on_create {
+                                json_response(
+                                    HttpStatus::CONFLICT,
+                                    &json!({"status": {"error": "already exists"}}),
+                                )
+                            } else {
+                                json_response(HttpStatus::OK, &json!({"result": true}))
+                            }
                         }
                         _ => json_response(HttpStatus::BAD_REQUEST, &json!({})),
                     };
@@ -527,7 +616,9 @@ mod tests {
         SearchIndex::new(
             Url::parse(&server.url).unwrap(),
             Url::parse(&server.url).unwrap(),
+            Some("testkey".to_string()),
         )
+        .unwrap()
     }
 
     fn sample_passages() -> Vec<Passage> {
@@ -624,18 +715,24 @@ mod tests {
     }
 
     #[test]
-    fn keeps_a_single_long_line_as_its_own_passage() {
+    fn splits_a_long_line_into_400_character_chunks_with_the_same_start_ms() {
         // Arrange
         let long = "あ".repeat(401);
-        let lines = [(0, "alice", long.as_str()), (1_000, "alice", "next")];
+        let lines = [(0, "alice", long.as_str()), (1_000, "bob", "next")];
 
         // Act
         let result = passages(&lines);
 
         // Assert
-        assert_eq!(result.len(), 2);
-        assert_eq!(result[0].text, long);
-        assert_eq!(result[1].text, "next");
+        assert_eq!(result.len(), 3);
+        assert_eq!(result[0].speaker, "alice");
+        assert_eq!(result[0].start_ms, 0);
+        assert_eq!(result[0].text, "あ".repeat(400));
+        assert_eq!(result[1].speaker, "alice");
+        assert_eq!(result[1].start_ms, 0);
+        assert_eq!(result[1].text, "あ");
+        assert_eq!(result[2].text, "next");
+        assert_eq!(result[2].start_ms, 1_000);
     }
 
     #[test]
@@ -651,14 +748,17 @@ mod tests {
         let neither = SearchArgs {
             search_qdrant_url: None,
             search_embedding_url: None,
+            search_qdrant_api_key: None,
         };
         let only_one = SearchArgs {
             search_qdrant_url: Some(url.clone()),
             search_embedding_url: None,
+            search_qdrant_api_key: None,
         };
         let both = SearchArgs {
             search_qdrant_url: Some(url.clone()),
             search_embedding_url: Some(url),
+            search_qdrant_api_key: Some("key".to_string()),
         };
 
         // Act / Assert
@@ -667,8 +767,35 @@ mod tests {
         assert!(SearchIndex::from_args(&both).unwrap().is_some());
     }
 
+    #[test]
+    fn indexable_requires_a_finished_moq_recording() {
+        // Arrange
+        let finished_moq = RoomRecord {
+            format: RecordingFormat::Moq,
+            ..room_record(RoomState::Finished)
+        };
+        let recording_moq = RoomRecord {
+            format: RecordingFormat::Moq,
+            ..room_record(RoomState::Recording)
+        };
+        let finished_mp4 = RoomRecord {
+            format: RecordingFormat::Mp4,
+            ..room_record(RoomState::Finished)
+        };
+
+        // Act
+        let results = [
+            indexable(&finished_moq),
+            indexable(&recording_moq),
+            indexable(&finished_mp4),
+        ];
+
+        // Assert
+        assert_eq!(results, [true, false, false]);
+    }
+
     #[tokio::test]
-    async fn replace_creates_the_collection_deletes_old_points_and_upserts_passages() {
+    async fn replace_creates_the_collection_and_payload_indexes_when_missing() {
         // Arrange
         let server = fake_server(EMBEDDING_DIMENSIONS).await;
         let index = index(&server);
@@ -680,16 +807,11 @@ mod tests {
             .replace(&key, "app/rooms/r1", 1_700_000_000_000, &passages)
             .await
             .unwrap();
-        let first = server.requests.lock().unwrap().clone();
-        index
-            .replace(&key, "app/rooms/r1", 1_700_000_000_000, &passages)
-            .await
-            .unwrap();
-        let all = server.requests.lock().unwrap().clone();
 
         // Assert: the collection is created only when missing, with payload indexes
+        let requests = server.requests.lock().unwrap().clone();
         let collection = format!("/collections/{COLLECTION}");
-        let created: Vec<&Recorded> = all
+        let created: Vec<&Recorded> = requests
             .iter()
             .filter(|request| request.method == "PUT" && request.uri == collection)
             .collect();
@@ -702,18 +824,18 @@ mod tests {
             created[0].body["quantization_config"],
             json!({"scalar": {"type": "int8"}})
         );
-        let index_requests: Vec<&Recorded> = all
+        let payload_indexes: Vec<&Recorded> = requests
             .iter()
             .filter(|request| request.uri == format!("{collection}/index"))
             .collect();
-        let fields: Vec<&str> = index_requests
+        let fields: Vec<&str> = payload_indexes
             .iter()
             .filter_map(|request| request.body["field_name"].as_str())
             .collect();
         for field in ["app", "recording_id", "scopes", "recorded_at"] {
             assert!(fields.contains(&field), "{field}");
         }
-        let app_index = index_requests
+        let app_index = payload_indexes
             .iter()
             .find(|request| request.body["field_name"] == "app")
             .unwrap();
@@ -721,9 +843,26 @@ mod tests {
             app_index.body["field_schema"],
             json!({"type": "keyword", "is_tenant": true})
         );
+    }
+
+    #[tokio::test]
+    async fn replace_embeds_first_then_upserts_and_deletes_old_points() {
+        // Arrange
+        let server = fake_server(EMBEDDING_DIMENSIONS).await;
+        let index = index(&server);
+        let key = RecordingKey::new("app", "rec-1").unwrap();
+        let passages = sample_passages();
+
+        // Act
+        index
+            .replace(&key, "app/rooms/r1", 1_700_000_000_000, &passages)
+            .await
+            .unwrap();
 
         // Assert: the embedding request carries the document prompts without auth for http
-        let embeddings: Vec<&Recorded> = first
+        let requests = server.requests.lock().unwrap().clone();
+        let collection = format!("/collections/{COLLECTION}");
+        let embeddings: Vec<&Recorded> = requests
             .iter()
             .filter(|request| request.uri == "/v1/embeddings")
             .collect();
@@ -738,31 +877,48 @@ mod tests {
         );
         assert_eq!(embeddings[0].authorization, None);
 
-        // Assert: delete by recording_id happens before the upsert
-        let delete_uri = format!("{collection}/points/delete?wait=true");
+        // Assert: embedding happens before any Qdrant request, and upsert before delete
+        let embedding_at = requests
+            .iter()
+            .position(|request| request.uri == "/v1/embeddings")
+            .unwrap();
+        let first_qdrant_at = requests
+            .iter()
+            .position(|request| request.uri.starts_with("/collections/"))
+            .unwrap();
         let upsert_uri = format!("{collection}/points?wait=true");
-        let delete = first
-            .iter()
-            .find(|request| request.method == "POST" && request.uri == delete_uri)
-            .unwrap();
-        let must = delete.body["filter"]["must"].as_array().unwrap();
-        assert!(must.iter().any(|clause| {
-            clause["key"] == "recording_id" && clause["match"]["value"] == "rec-1"
-        }));
-        let delete_at = first
-            .iter()
-            .position(|request| request.method == "POST" && request.uri == delete_uri)
-            .unwrap();
-        let upsert_at = first
+        let upsert_at = requests
             .iter()
             .position(|request| request.method == "PUT" && request.uri == upsert_uri)
             .unwrap();
-        assert!(delete_at < upsert_at);
+        let delete_uri = format!("{collection}/points/delete?wait=true");
+        let delete_at = requests
+            .iter()
+            .position(|request| request.method == "POST" && request.uri == delete_uri)
+            .unwrap();
+        assert!(embedding_at < first_qdrant_at);
+        assert!(upsert_at < delete_at);
+
+        // Assert: delete keeps the new point IDs and filters by app and recording_id
+        let delete = &requests[delete_at];
+        let must = delete.body["filter"]["must"].as_array().unwrap();
+        assert!(
+            must.iter()
+                .any(|clause| { clause["key"] == "app" && clause["match"]["value"] == "app" })
+        );
+        assert!(must.iter().any(|clause| {
+            clause["key"] == "recording_id" && clause["match"]["value"] == "rec-1"
+        }));
 
         // Assert: payloads, scopes and vectors
-        let upsert = &first[upsert_at];
+        let upsert = &requests[upsert_at];
         let points = upsert.body["points"].as_array().unwrap();
         assert_eq!(points.len(), 2);
+        let new_ids: Vec<&Value> = points.iter().map(|point| &point["id"]).collect();
+        assert_eq!(
+            delete.body["filter"]["must_not"],
+            json!([{"has_id": new_ids}])
+        );
         assert_eq!(
             points[0]["payload"],
             json!({
@@ -780,21 +936,103 @@ mod tests {
         assert_eq!(points[1]["payload"]["text"], "こんにちは");
         assert_eq!(points[0]["vector"].as_array().unwrap().len(), 768);
         assert_ne!(points[0]["id"], points[1]["id"]);
+    }
 
-        // Assert: the second replace skips the collection GET's create and upserts the same points
+    #[tokio::test]
+    async fn second_replace_is_idempotent_and_a_create_conflict_is_tolerated() {
+        // Arrange
+        let server = fake_server(EMBEDDING_DIMENSIONS).await;
+        let search = index(&server);
+        let key = RecordingKey::new("app", "rec-1").unwrap();
+        let passages = sample_passages();
+        search
+            .replace(&key, "app/rooms/r1", 1_700_000_000_000, &passages)
+            .await
+            .unwrap();
+        let first = server.requests.lock().unwrap().clone();
+        let conflict_server = fake_server_with(EMBEDDING_DIMENSIONS, true).await;
+        let conflict_index = index(&conflict_server);
+
+        // Act
+        search
+            .replace(&key, "app/rooms/r1", 1_700_000_000_000, &passages)
+            .await
+            .unwrap();
+        let all = server.requests.lock().unwrap().clone();
+        conflict_index
+            .replace(&key, "app/rooms/r1", 1_700_000_000_000, &passages)
+            .await
+            .unwrap();
+        let conflict_requests = conflict_server.requests.lock().unwrap().clone();
+
+        // Assert: the second run skips creating the collection and upserts the same points
+        let collection = format!("/collections/{COLLECTION}");
         let second = &all[first.len()..];
+        assert_eq!(
+            second
+                .iter()
+                .filter(|request| request.method == "PUT" && request.uri == collection)
+                .count(),
+            0
+        );
+        let upsert_uri = format!("{collection}/points?wait=true");
+        let first_upsert = first
+            .iter()
+            .find(|request| request.method == "PUT" && request.uri == upsert_uri)
+            .unwrap();
         let second_upsert = second
             .iter()
             .find(|request| request.method == "PUT" && request.uri == upsert_uri)
             .unwrap();
-        assert_eq!(second_upsert.body, upsert.body);
+        assert_eq!(second_upsert.body, first_upsert.body);
+
+        // Assert: a 409 from the create PUT is treated as success
+        assert!(
+            conflict_requests
+                .iter()
+                .any(|request| { request.method == "PUT" && request.uri == collection })
+        );
         assert_eq!(
-            second
+            conflict_requests
                 .iter()
                 .filter(|request| request.method == "GET" && request.uri == collection)
                 .count(),
             1
         );
+    }
+
+    #[tokio::test]
+    async fn sends_the_qdrant_api_key_only_to_qdrant() {
+        // Arrange
+        let server = fake_server(EMBEDDING_DIMENSIONS).await;
+        let index = index(&server);
+        let key = RecordingKey::new("app", "rec-1").unwrap();
+
+        // Act
+        index
+            .replace(&key, "app/rooms/r1", 0, &sample_passages())
+            .await
+            .unwrap();
+
+        // Assert: every Qdrant request carries api-key and embeddings carry none
+        let requests = server.requests.lock().unwrap().clone();
+        assert!(
+            requests
+                .iter()
+                .any(|request| request.uri == "/v1/embeddings")
+        );
+        assert!(
+            requests
+                .iter()
+                .any(|request| request.uri.starts_with("/collections/"))
+        );
+        for request in &requests {
+            if request.uri == "/v1/embeddings" {
+                assert_eq!(request.api_key, None);
+            } else if request.uri.starts_with("/collections/") {
+                assert_eq!(request.api_key.as_deref(), Some("testkey"));
+            }
+        }
     }
 
     #[tokio::test]
@@ -830,6 +1068,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn upserts_points_in_chunks_of_256() {
+        // Arrange
+        let server = fake_server(EMBEDDING_DIMENSIONS).await;
+        let index = index(&server);
+        let key = RecordingKey::new("app", "rec-5").unwrap();
+        let passages: Vec<Passage> = (0..257)
+            .map(|i| Passage {
+                speaker: "alice".to_string(),
+                start_ms: i,
+                text: format!("line {i}"),
+            })
+            .collect();
+
+        // Act
+        index.replace(&key, "app/room", 0, &passages).await.unwrap();
+
+        // Assert
+        let requests = server.requests.lock().unwrap().clone();
+        let upserts: Vec<usize> = requests
+            .iter()
+            .filter(|request| request.uri.ends_with("/points?wait=true"))
+            .map(|request| request.body["points"].as_array().unwrap().len())
+            .collect();
+        assert_eq!(upserts, [256, 1]);
+        let delete = requests
+            .iter()
+            .find(|request| request.uri.ends_with("/points/delete?wait=true"))
+            .unwrap();
+        assert_eq!(
+            delete.body["filter"]["must_not"][0]["has_id"]
+                .as_array()
+                .unwrap()
+                .len(),
+            257
+        );
+    }
+
+    #[tokio::test]
     async fn replace_with_no_passages_still_deletes_the_recordings_points() {
         // Arrange
         let server = fake_server(EMBEDDING_DIMENSIONS).await;
@@ -841,11 +1117,19 @@ mod tests {
 
         // Assert
         let requests = server.requests.lock().unwrap().clone();
+        let delete = requests
+            .iter()
+            .find(|request| request.uri.ends_with("/points/delete?wait=true"))
+            .unwrap();
+        let must = delete.body["filter"]["must"].as_array().unwrap();
         assert!(
-            requests
-                .iter()
-                .any(|request| request.uri.ends_with("/points/delete?wait=true"))
+            must.iter()
+                .any(|clause| { clause["key"] == "app" && clause["match"]["value"] == "app" })
         );
+        assert!(must.iter().any(|clause| {
+            clause["key"] == "recording_id" && clause["match"]["value"] == "rec-3"
+        }));
+        assert!(delete.body["filter"].get("must_not").is_none());
         assert!(
             !requests
                 .iter()
@@ -877,13 +1161,15 @@ mod tests {
 
     #[tokio::test]
     async fn indexes_only_complete_transcript_records_from_a_stored_recording() {
-        // Arrange: records missing M, speaker or text, plus two valid ones
+        // Arrange: records missing M, speaker or text, or with blank text, plus two valid ones
         let server = fake_server(EMBEDDING_DIMENSIONS).await;
         let search = index(&server);
         let documents = json!([
             {"M": 1_000, "data": {"speaker": "alice", "text": "hello"}},
+            {"M": 1_500, "data": {"speaker": "alice", "text": "   "}},
             {"data": {"speaker": "alice", "text": "no time"}},
             {"M": 2_000, "data": {"speaker": "bob"}},
+            {"M": 2_500, "data": {"speaker": "bob", "text": ""}},
             {"M": 3_000, "data": {"speaker": "bob", "text": "world"}},
         ]);
         let transcript = vec![stored_object(7, 0, documents.to_string())];
@@ -1002,15 +1288,35 @@ mod tests {
         proptest! {
             #[test]
             fn passages_partition_lines_within_the_caps(lines in test_lines()) {
+                // Arrange: each input line is split into 400-character chunks
                 let input: Vec<(u64, &str, &str)> = lines
                     .iter()
                     .map(|line| (line.start_ms, line.speaker.as_str(), line.text.as_str()))
+                    .collect();
+                let expected: Vec<(u64, &str, String)> = lines
+                    .iter()
+                    .flat_map(|line| {
+                        let start_ms = line.start_ms;
+                        let speaker = line.speaker.as_str();
+                        let chars: Vec<char> = line.text.chars().collect();
+                        let chunks: Vec<String> = if chars.is_empty() {
+                            vec![String::new()]
+                        } else {
+                            chars
+                                .chunks(MAX_PASSAGE_CHARS)
+                                .map(|chunk| chunk.iter().collect())
+                                .collect()
+                        };
+                        chunks
+                            .into_iter()
+                            .map(move |text| (start_ms, speaker, text))
+                    })
                     .collect();
 
                 // Act
                 let result = passages(&input);
 
-                // Assert: every input line appears once, in order, under its speaker
+                // Assert: every chunk appears once, in order, under its speaker
                 let mut flat = Vec::new();
                 let mut offsets = Vec::new();
                 for passage in &result {
@@ -1019,15 +1325,15 @@ mod tests {
                         flat.push((passage.speaker.as_str(), text));
                     }
                 }
-                let expected: Vec<(&str, &str)> = lines
+                let expected_flat: Vec<(&str, &str)> = expected
                     .iter()
-                    .map(|line| (line.speaker.as_str(), line.text.as_str()))
+                    .map(|(_, speaker, text)| (*speaker, text.as_str()))
                     .collect();
-                prop_assert_eq!(&flat, &expected);
+                prop_assert_eq!(&flat, &expected_flat);
 
-                // Assert: start_ms is the first line's M and is non-decreasing
+                // Assert: start_ms is the first chunk's M and is non-decreasing
                 for (passage, &offset) in result.iter().zip(&offsets) {
-                    prop_assert_eq!(passage.start_ms, lines[offset].start_ms);
+                    prop_assert_eq!(passage.start_ms, expected[offset].0);
                 }
                 prop_assert!(
                     result
@@ -1035,14 +1341,12 @@ mod tests {
                         .all(|pair| pair[0].start_ms <= pair[1].start_ms)
                 );
 
-                // Assert: caps hold unless the passage is a single line
+                // Assert: every passage stays within the character and duration caps
                 for (passage, &offset) in result.iter().zip(&offsets) {
-                    let line_count = passage.text.split('\n').count();
-                    if line_count > 1 {
-                        prop_assert!(passage.text.chars().count() <= MAX_PASSAGE_CHARS);
-                        let last = offset + line_count - 1;
-                        prop_assert!(lines[last].start_ms - passage.start_ms <= MAX_PASSAGE_MS);
-                    }
+                    let chunk_count = passage.text.split('\n').count();
+                    prop_assert!(passage.text.chars().count() <= MAX_PASSAGE_CHARS);
+                    let last = offset + chunk_count - 1;
+                    prop_assert!(expected[last].0 - passage.start_ms <= MAX_PASSAGE_MS);
                 }
             }
         }

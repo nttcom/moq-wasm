@@ -20,7 +20,7 @@ use crate::{
     relay::ServiceToken,
     room_recording::{RecordingLimits, RoomConfig, lock, record},
     room_state::{JobState, RecordingFormat, RecordingOptions, RoomRecord, RoomState},
-    search_index::{SearchIndex, index_recording},
+    search_index::{SearchIndex, index_recording, indexable},
     state_sync_task::{StateSyncTask, bot_state, now_ms},
     store::{RecordingKey, RecordingStore},
     token_renewal::TokenRenewal,
@@ -234,12 +234,22 @@ impl RecordingJob {
             );
         }
         tracing::info!(recording_id = %id, bot_state = ?bot_state(&finished.state), error, "recording job finished");
-        if result.is_ok()
-            && format == RecordingFormat::Moq
-            && let Some(search) = &self.search
-            && let Err(error) = index_recording(&self.store, &self.key, search).await
+        if let Some(search) = &self.search
+            && indexable(&finished)
         {
-            tracing::error!(recording_id = %id, error = format!("{error:#}"), "search indexing failed");
+            let error = match tokio::time::timeout(
+                Duration::from_secs(600),
+                index_recording(&self.store, &self.key, search),
+            )
+            .await
+            {
+                Ok(Ok(())) => None,
+                Ok(Err(error)) => Some(format!("{error:#}")),
+                Err(_) => Some("search indexing timed out after 600 seconds".to_string()),
+            };
+            if let Some(error) = error {
+                tracing::error!(recording_id = %id, error = %error, "search indexing failed");
+            }
         }
         if composite {
             let composite = match &result {
