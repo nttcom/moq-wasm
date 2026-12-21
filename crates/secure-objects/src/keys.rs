@@ -193,6 +193,18 @@ impl KeyUsage {
         }
     }
 
+    /// A counter that already billed `encrypted_blocks` blocks.
+    ///
+    /// Available with the `test-support` feature so dependent crates can
+    /// exercise the rotation threshold without encrypting 75% of the limit.
+    #[cfg(feature = "test-support")]
+    pub fn with_encrypted_blocks(encrypted_blocks: u64) -> Self {
+        Self {
+            encrypted_blocks: AtomicU64::new(encrypted_blocks),
+            rotation_signaled: AtomicBool::new(false),
+        }
+    }
+
     pub(crate) fn reserve(&self, blocks: u64, max_blocks: u64) -> Option<u64> {
         self.encrypted_blocks
             .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {

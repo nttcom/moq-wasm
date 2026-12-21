@@ -157,6 +157,7 @@ impl NamespaceKeySet {
 - **Counter lifetime & placement**:
   - Counters live in `broadcast::NamespaceKeys` (`HashMap<(FullTrackName, KeyId), Arc<KeyUsage>>`), separate from the derived-key cache, so evicting or rebuilding a `DerivedTrackKey` reattaches the existing `Arc<KeyUsage>` and never resets its block count. A counter is dropped only when its `KeyId` is removed or replaced with new key material.
   - Counters are in-memory and per process, so they reset on restart; applications reusing a `(Key ID, TrackBaseKey)` across restarts must rotate keys on their own schedule.
+  - The `test-support` feature exposes `KeyUsage::with_encrypted_blocks` so dependent crates' tests can start a counter near the 75% threshold without encrypting that volume.
 
 ### Protect / Unprotect Signatures & Error Enums
 `crates/moqt` defines only an internal `pub(crate) type FullTrackName = (TrackNamespace, TrackName)` (`crates/moqt/src/modules/moqt/names.rs`), so `secure-objects` exposes `FullTrackName` and `PlainObject` to bundle track identity and plaintext inputs. `FullTrackName` has private fields and validates/serializes once in `new`, so an unvalidated name cannot be constructed and `DerivedTrackKey::new` stays infallible:
