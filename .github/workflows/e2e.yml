@@ -44,6 +44,7 @@ on:
       - "crates/mediapack/**"
       - "crates/msf/**"
       - "crates/broadcast/**"
+      - "crates/secure-objects/**"
       - "crates/transcode/**"
       - "services/vts/**"
       - "services/console/**"
@@ -158,7 +159,7 @@ jobs:
             # Shared by every browser suite except console. A path under one example
             # selects only the jobs whose pages load its files.
             case "$path" in
-              docker/rust-service.Dockerfile|.github/workflows/e2e.yml|.github/actions/setup-wasm-pack/*|.github/actions/install-playwright-chromium/*|tests/browser-e2e/setup-media-e2e.mjs|tests/browser-e2e/process.mjs|tests/browser-e2e/vts-dev.mjs|tests/browser-e2e/helpers.mjs|tests/browser-e2e/relay-dev.mjs|tests/browser-e2e/playwright.config.ts|tests/browser-e2e/playwright.helpers.ts|tests/browser-e2e/package.json|scripts/dev-env.mjs|scripts/ensure-relay-certs.mjs|scripts/resolve-local-relay-url.mjs|sdk/js/*|services/relay/*|crates/app-registry/*|crates/auth-token/*|crates/http-server/*|crates/telemetry/*|crates/telemetry-otlp/*|crates/telemetry-report/*|crates/moqt/*|crates/mediapack/*|crates/msf/*|crates/broadcast/*|services/vts/*|Cargo.toml|rust-toolchain|examples/browser/lib/*|examples/browser/utils/*|examples/browser/public/*|examples/browser/index.html|package.json|package-lock.json|examples/browser/package.json|examples/browser/vite.config.mjs|examples/browser/tsconfig.json|examples/browser/postcss.config.cjs)
+              docker/rust-service.Dockerfile|.github/workflows/e2e.yml|.github/actions/setup-wasm-pack/*|.github/actions/install-playwright-chromium/*|tests/browser-e2e/setup-media-e2e.mjs|tests/browser-e2e/process.mjs|tests/browser-e2e/vts-dev.mjs|tests/browser-e2e/helpers.mjs|tests/browser-e2e/relay-dev.mjs|tests/browser-e2e/playwright.config.ts|tests/browser-e2e/playwright.helpers.ts|tests/browser-e2e/package.json|scripts/dev-env.mjs|scripts/ensure-relay-certs.mjs|scripts/resolve-local-relay-url.mjs|sdk/js/*|services/relay/*|crates/app-registry/*|crates/auth-token/*|crates/http-server/*|crates/telemetry/*|crates/telemetry-otlp/*|crates/telemetry-report/*|crates/moqt/*|crates/mediapack/*|crates/msf/*|crates/broadcast/*|crates/secure-objects/*|services/vts/*|Cargo.toml|rust-toolchain|examples/browser/lib/*|examples/browser/utils/*|examples/browser/public/*|examples/browser/index.html|package.json|package-lock.json|examples/browser/package.json|examples/browser/vite.config.mjs|examples/browser/tsconfig.json|examples/browser/postcss.config.cjs)
                 media=true
                 message=true
                 robot_teleop=true
@@ -234,7 +235,7 @@ jobs:
 
             # Shared by every compose suite.
             case "$path" in
-              docker/rust-service.Dockerfile|.github/workflows/e2e.yml|.github/workflows/relay-image.yml|scripts/dev-env.mjs|scripts/ensure-relay-certs.mjs|scripts/resolve-local-relay-url.mjs|docker-compose.yml|tests/compose-relays.sh|services/relay/*|crates/app-registry/*|crates/auth-token/*|crates/http-server/*|crates/telemetry/*|crates/telemetry-otlp/*|crates/moqt/*|crates/mediapack/*|crates/msf/*|crates/broadcast/*|crates/transcode/*|services/vts/*|Cargo.toml|rust-toolchain)
+              docker/rust-service.Dockerfile|.github/workflows/e2e.yml|.github/workflows/relay-image.yml|scripts/dev-env.mjs|scripts/ensure-relay-certs.mjs|scripts/resolve-local-relay-url.mjs|docker-compose.yml|tests/compose-relays.sh|services/relay/*|crates/app-registry/*|crates/auth-token/*|crates/http-server/*|crates/telemetry/*|crates/telemetry-otlp/*|crates/moqt/*|crates/mediapack/*|crates/msf/*|crates/broadcast/*|crates/secure-objects/*|crates/transcode/*|services/vts/*|Cargo.toml|rust-toolchain)
                 compose_suites+=(cascading-relay auth cache-eviction fetch multiple-publishers moqtsink object-dedup live-translate)
                 ;;
             esac
