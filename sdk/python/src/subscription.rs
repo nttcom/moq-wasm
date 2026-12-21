@@ -1,9 +1,10 @@
 use std::sync::Arc;
 
 use crate::{
-    e2ee::{self, Decryption},
+    e2ee,
     scope::{RuntimeHandle, SessionScope},
 };
+use broadcast::TrackDecryption;
 use mediapack::loc::{LocObject, LocValue, from_extension_headers};
 use moqt::{
     client::{self, ReceivedObject, SubscriptionEvent},
@@ -100,14 +101,14 @@ pub struct PublishDone {
 pub struct Subscription {
     subscription: RuntimeHandle<client::Subscription>,
     scope: SessionScope,
-    decryption: Option<Decryption>,
+    decryption: Option<TrackDecryption>,
 }
 
 impl Subscription {
     pub(crate) fn new(
         subscription: client::Subscription,
         scope: SessionScope,
-        decryption: Option<Decryption>,
+        decryption: Option<TrackDecryption>,
     ) -> Self {
         Self {
             subscription: RuntimeHandle::new(subscription),
@@ -220,7 +221,7 @@ impl Subscription {
 pub struct ObjectsWithEndOfGroup {
     subscription: RuntimeHandle<client::Subscription>,
     scope: SessionScope,
-    decryption: Option<Decryption>,
+    decryption: Option<TrackDecryption>,
 }
 
 #[pymethods]
@@ -259,7 +260,7 @@ impl ObjectsWithEndOfGroup {
 pub struct Groups {
     subscription: RuntimeHandle<client::Subscription>,
     scope: SessionScope,
-    decryption: Option<Decryption>,
+    decryption: Option<TrackDecryption>,
 }
 
 #[pymethods]
@@ -297,7 +298,7 @@ pub struct Group {
     subgroup_id: u64,
     group: Arc<client::Group>,
     scope: SessionScope,
-    decryption: Option<Decryption>,
+    decryption: Option<TrackDecryption>,
 }
 
 #[pymethods]

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use broadcast::{E2eeError, KeyRotationNeeded, NamespaceKeys, unprotect_received_object};
+use broadcast::{E2eeError, KeyRotationNeeded, NamespaceKeys, TrackDecryption};
 use moqt::{
     TrackName, TrackNamespace, Version,
     client::{self, ReceivedObject},
@@ -24,10 +24,7 @@ pub(crate) fn ensure_draft18(session: &client::Session) -> PyResult<()> {
     if version == Version::Draft18 {
         Ok(())
     } else {
-        Err(PyValueError::new_err(format!(
-            "end-to-end encryption requires MoQT draft-18; the session negotiated {}",
-            version_name(version)
-        )))
+        Err(py_error(E2eeError::UnsupportedMoqtVersion(version)))
     }
 }
 
@@ -145,28 +142,6 @@ impl KeyRotationWatch {
     }
 }
 
-/// Decrypts objects of one track with a shared key ring.
-#[derive(Clone)]
-pub(crate) struct Decryption {
-    track: FullTrackName,
-    keys: NamespaceKeys,
-}
-
-impl Decryption {
-    fn new(keys: NamespaceKeys, namespace: &[String], name: &str) -> PyResult<Self> {
-        let track = FullTrackName::new(TrackNamespace::from(namespace), TrackName::from(name))
-            .map_err(|error| PyValueError::new_err(error.to_string()))?;
-        Ok(Self { track, keys })
-    }
-
-    fn unprotect(&self, object: ReceivedObject) -> Option<ReceivedObject> {
-        if object.status.is_some() {
-            return Some(object);
-        }
-        unprotect_received_object(&self.track, &self.keys, object).ok()
-    }
-}
-
 /// Builds the decryption for a subscription or FETCH when `keys` is given,
 /// rejecting MoQT versions other than draft-18 and invalid track names.
 pub(crate) fn decryption(
@@ -174,16 +149,22 @@ pub(crate) fn decryption(
     session: &client::Session,
     namespace: &[String],
     name: &str,
-) -> PyResult<Option<Decryption>> {
+) -> PyResult<Option<TrackDecryption>> {
     let Some(keys) = keys else {
         return Ok(None);
     };
     ensure_draft18(session)?;
-    Ok(Some(Decryption::new(keys.keys(), namespace, name)?))
+    let decryption = TrackDecryption::new(
+        keys.keys(),
+        TrackNamespace::from(namespace),
+        TrackName::from(name),
+    )
+    .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    Ok(Some(decryption))
 }
 
 pub(crate) fn decrypt(
-    decryption: Option<&Decryption>,
+    decryption: Option<&TrackDecryption>,
     object: ReceivedObject,
 ) -> Option<ReceivedObject> {
     match decryption {

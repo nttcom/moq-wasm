@@ -1,9 +1,7 @@
 use std::sync::Arc;
 
-use crate::{
-    e2ee::{self, Decryption},
-    scope::SessionScope,
-};
+use crate::{e2ee, scope::SessionScope};
+use broadcast::TrackDecryption;
 use moqt::client;
 use pyo3::{exceptions::PyStopAsyncIteration, prelude::*};
 
@@ -14,14 +12,14 @@ use crate::subscription::Object;
 pub struct Fetch {
     fetch: Arc<client::Fetch>,
     scope: SessionScope,
-    decryption: Option<Decryption>,
+    decryption: Option<TrackDecryption>,
 }
 
 impl Fetch {
     pub(crate) fn new(
         fetch: client::Fetch,
         scope: SessionScope,
-        decryption: Option<Decryption>,
+        decryption: Option<TrackDecryption>,
     ) -> Self {
         Self {
             fetch: Arc::new(fetch),
