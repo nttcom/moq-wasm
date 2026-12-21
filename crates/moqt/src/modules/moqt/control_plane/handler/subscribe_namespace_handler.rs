@@ -107,12 +107,49 @@ impl SubscribeNamespaceHandler {
 
 #[cfg(test)]
 mod tests {
-    use crate::TrackNamespace;
     use crate::{
-        SessionEvent,
-        modules::test_support::{connect_sessions, next_event, spawn_native_server},
+        Redirect, RequestErrorCode, SessionEvent, Version,
+        modules::test_support::{
+            connect_sessions, connected_sessions, next_event, spawn_native_server, within,
+        },
         namespace::NamespaceInterest,
     };
+    use crate::{TrackName, TrackNamespace};
+
+    #[tokio::test]
+    async fn a_redirected_subscribe_namespace_fails_with_the_target_on_draft18() {
+        // Arrange
+        let (client, server) =
+            connected_sessions("subscribe-namespace-handler-redirect", Version::Draft18).await;
+        let request = tokio::spawn(async move {
+            client
+                .subscriber()
+                .subscribe_namespace(
+                    TrackNamespace::from(["room"]),
+                    NamespaceInterest::Namespaces,
+                )
+                .await
+        });
+        let SessionEvent::SubscribeNameSpace(handler) = next_event(&server).await else {
+            panic!("expected SUBSCRIBE_NAMESPACE from the client");
+        };
+        let target = Redirect {
+            connect_uri: "moqt://relay-b.example".to_string(),
+            track_namespace: TrackNamespace::from(["lobby"]),
+            track_name: TrackName::from(""),
+        };
+
+        // Act
+        let sent = handler.redirect(target.clone(), "moved".to_string()).await;
+        let Err(failure) = within(request).await.unwrap() else {
+            panic!("expected the SUBSCRIBE_NAMESPACE to be redirected");
+        };
+
+        // Assert: draft-18 §10.6.1
+        sent.unwrap();
+        assert_eq!(failure.code(), RequestErrorCode::Redirect, "{failure}");
+        assert_eq!(failure.redirect(), Some(&target));
+    }
 
     #[tokio::test]
     async fn exposes_the_track_namespace_prefix_fields_as_sent() {

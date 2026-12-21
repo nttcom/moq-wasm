@@ -2400,6 +2400,7 @@ mod tests {
                     plain(GroupBoundary::At(FIRST_GROUP_ID), b"y"),
                 )
                 .await;
+            let largest = track_status(&peers, &TRACK).await.unwrap().content_exists;
             let next = origin
                 .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"h"))
                 .await
@@ -2414,6 +2415,12 @@ mod tests {
             assert_eq!(first, sent(FIRST_GROUP_ID, 0, true));
             assert_eq!(within_closed, WriteOutcome::NotSent);
             assert!(at_closed.is_err());
+            assert_eq!(
+                largest,
+                ContentExists::True {
+                    location: location(FIRST_GROUP_ID, 0)
+                }
+            );
             assert_eq!(next, sent(FIRST_GROUP_ID + 1, 0, true));
             assert_eq!(
                 received

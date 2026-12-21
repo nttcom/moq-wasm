@@ -1698,6 +1698,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_old_server_is_kept_past_the_grace_period_while_its_group_still_arrives() {
+        for version in DRAFTS {
+            // Arrange: group 1 stays open on A, and B delivers no group
+            let (port_a, accept_a) = spawn_server("session-migration-past-grace-a", version);
+            let (port_b, accept_b) = spawn_server("session-migration-past-grace-b", version);
+            let client = connect(port_a, version).await;
+            let server_a = accept_a.await.unwrap();
+            let (subscription, sender_a, _) = subscribe(&client, &server_a).await;
+            let mut group_1_a = open_subgroup(&sender_a, 1).await;
+            send_payload(&mut group_1_a, b"a1-0").await;
+            let mut reader = subscribed_track_reader(&client, &subscription).await;
+            assert_eq!(next_payload(&mut reader).await, payload(1, b"a1-0"));
+            server_a
+                .go_away(format!("moqt://127.0.0.1:{port_b}"))
+                .await
+                .unwrap();
+            let server_b = accept_b.await.unwrap();
+            let _ = serve_subscribe(&server_b).await;
+            assert!(within(client.moved_past(0)).await);
+
+            // Act
+            let still_open =
+                tokio::time::timeout(PREVIOUS_CONNECTION_GRACE * 2, server_a.closed()).await;
+            send_payload(&mut group_1_a, b"a1-1").await;
+            let previous_tail = next_payload(&mut reader).await;
+
+            // Assert: the track has neither cut over to B nor gone idle on A
+            assert!(
+                still_open.is_err(),
+                "A closed while group 1 still arrived: {version:?}"
+            );
+            assert_eq!(previous_tail, payload(1, b"a1-1"), "{version:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn the_old_server_is_kept_for_a_group_that_starts_after_its_track_was_idle() {
         for version in DRAFTS {
             // Arrange: audio keeps A open while the video is between groups
@@ -2485,6 +2521,117 @@ mod tests {
                 Version::Draft18 => assert!(event.is_err(), "{version:?}: A got {event:?}"),
             }
         }
+    }
+
+    fn spawn_subscribe_room_namespaces_and_tracks(
+        client: &Session,
+    ) -> tokio::task::JoinHandle<Result<(), RequestFailure>> {
+        let subscriber = client.subscriber();
+        tokio::spawn(async move {
+            subscriber
+                .subscribe_namespace(
+                    TrackNamespace::from(["room"]),
+                    NamespaceInterest::NamespacesAndTracks,
+                )
+                .await
+        })
+    }
+
+    async fn refuse_the_tracks_half(server: &Session) {
+        for _ in 0..2 {
+            let SessionEvent::SubscribeNameSpace(handler) = next_event(server).await else {
+                panic!("expected SUBSCRIBE_NAMESPACE or SUBSCRIBE_TRACKS");
+            };
+            if handler.interest == NamespaceInterest::Tracks {
+                handler
+                    .error(RequestErrorCode::NamespacePrefixOverlap, "overlap".into())
+                    .await
+                    .unwrap();
+            } else {
+                handler.ok().await.unwrap();
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_draft18_namespace_subscription_whose_tracks_half_is_refused_withdraws_only_its_namespaces_half()
+     {
+        // Arrange: room's tracks are already subscribed on their own
+        let Migration {
+            client, server_a, ..
+        } = Migration::connect(
+            "session-namespace-half-refused",
+            Hop::within(Version::Draft18),
+        )
+        .await;
+        subscribe_namespace_accepted(&client, &server_a, &["room"], NamespaceInterest::Tracks)
+            .await;
+        let subscribed = spawn_subscribe_room_namespaces_and_tracks(&client);
+
+        // Act
+        refuse_the_tracks_half(&server_a).await;
+        let result = within(subscribed).await.unwrap();
+        let withdrawn = next_event(&server_a).await;
+        let after = tokio::time::timeout(NO_EVENT_TIMEOUT, server_a.receive_event()).await;
+
+        // Assert: the earlier tracks subscription stays
+        assert!(
+            matches!(result, Err(RequestFailure::Rejected { .. })),
+            "{result:?}"
+        );
+        let SessionEvent::UnsubscribeNamespace(withdrawn) = withdrawn else {
+            panic!("expected UNSUBSCRIBE_NAMESPACE on A, got {withdrawn:?}");
+        };
+        assert_eq!(
+            withdrawn.track_namespace_prefix,
+            TrackNamespace::from(["room"])
+        );
+        assert_eq!(withdrawn.interest, NamespaceInterest::Namespaces);
+        assert!(after.is_err(), "A got {after:?}");
+    }
+
+    #[tokio::test]
+    async fn a_refused_namespace_subscription_leaves_other_namespaces_to_subscribe_again_after_go_away()
+     {
+        // Arrange: other is subscribed for namespaces, then room's tracks half is refused
+        let Migration {
+            client,
+            server_a,
+            server_b,
+        } = Migration::connect(
+            "session-namespace-half-refused-carried",
+            Hop::within(Version::Draft18),
+        )
+        .await;
+        subscribe_namespace_accepted(
+            &client,
+            &server_a,
+            &["other"],
+            NamespaceInterest::Namespaces,
+        )
+        .await;
+        let subscribed = spawn_subscribe_room_namespaces_and_tracks(&client);
+        refuse_the_tracks_half(&server_a).await;
+        within(subscribed).await.unwrap().unwrap_err();
+        let SessionEvent::UnsubscribeNamespace(_) = next_event(&server_a).await else {
+            panic!("expected room's namespaces half withdrawn on A");
+        };
+
+        // Act
+        let server_b = server_b.named_by(&server_a).await;
+        let SessionEvent::SubscribeNameSpace(resubscribed) = next_event(&server_b).await else {
+            panic!("expected SUBSCRIBE_NAMESPACE on B");
+        };
+        resubscribed.ok().await.unwrap();
+        let after = tokio::time::timeout(NO_EVENT_TIMEOUT, server_b.receive_event()).await;
+
+        // Assert
+        assert_eq!(
+            resubscribed.track_namespace_prefix,
+            TrackNamespace::from(["other"])
+        );
+        assert_eq!(resubscribed.interest, NamespaceInterest::Namespaces);
+        assert!(after.is_err(), "B got {after:?}");
     }
 
     #[tokio::test]
@@ -3827,6 +3974,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_subscription_the_new_server_refuses_at_first_moves_when_sent_again() {
+        // Arrange
+        let Migration {
+            client,
+            server_a,
+            server_b,
+        } = Migration::connect(
+            "migration-refused-then-served",
+            Hop::within(Version::Draft14),
+        )
+        .await;
+        let (subscription, sender_a, _) = subscribe(&client, &server_a).await;
+        let mut group_1_a = open_subgroup(&sender_a, 1).await;
+        send_payload(&mut group_1_a, b"a1-0").await;
+        group_1_a.sender.close().await.unwrap();
+        let mut reader = subscribed_track_reader(&client, &subscription).await;
+        assert_eq!(next_payload(&mut reader).await, payload(1, b"a1-0"));
+        let server_b = server_b.named_by(&server_a).await;
+
+        // Act: B refuses the first SUBSCRIBE, as before its publisher arrives, and serves the next
+        let SessionEvent::Subscribe(refused) = next_event(&server_b).await else {
+            panic!("expected SUBSCRIBE on B");
+        };
+        refused
+            .error(RequestErrorCode::TrackDoesNotExist, "not yet".to_string())
+            .await
+            .unwrap();
+        let (sender_b, _, _) = serve_subscribe(&server_b).await;
+        let mut group_2_b = open_subgroup(&sender_b, 2).await;
+        send_payload(&mut group_2_b, b"b2-0").await;
+        let delivered = next_payload(&mut reader).await;
+
+        // Assert
+        assert_eq!(delivered, payload(2, b"b2-0"));
+        assert!(within(client.moved_past(0)).await);
+    }
+
+    #[tokio::test]
     async fn a_subscription_the_new_server_refuses_ends_like_publish_done_with_the_old_server() {
         // Arrange
         let Migration {
@@ -4536,32 +4721,64 @@ mod tests {
         name: &str,
         version: Version,
     ) -> (u16, AcceptedSessions, tokio::task::JoinHandle<()>) {
+        let (port, sessions, accept, _) = spawn_answering_server(name, version, Vec::new());
+        (port, sessions, accept)
+    }
+
+    /// A server that answers its CLIENT_SETUPs in turn with `answers`,
+    /// `None` accepting and `Some` refusing with that code, and accepts every
+    /// one after them. Also returns the number it refused.
+    fn spawn_answering_server(
+        name: &str,
+        version: Version,
+        answers: Vec<Option<TerminationErrorCode>>,
+    ) -> (
+        u16,
+        AcceptedSessions,
+        tokio::task::JoinHandle<()>,
+        Arc<AtomicU64>,
+    ) {
         let server = Endpoint::<NATIVE>::create_server(&ServerConfig {
             versions: vec![version],
             ..self_signed_server_config(name)
         })
         .unwrap();
         let port = server.local_port().unwrap();
-        let (sessions, accept) = accept_sessions(Arc::new(server));
-        (port, sessions, accept)
+        let (sessions, accept, refused) = accept_sessions(Arc::new(server), answers);
+        (port, sessions, accept, refused)
     }
 
     fn accept_sessions(
         server: Arc<Endpoint<NATIVE>>,
-    ) -> (AcceptedSessions, tokio::task::JoinHandle<()>) {
+        answers: Vec<Option<TerminationErrorCode>>,
+    ) -> (
+        AcceptedSessions,
+        tokio::task::JoinHandle<()>,
+        Arc<AtomicU64>,
+    ) {
+        let refused = Arc::new(AtomicU64::new(0));
         let (session_sender, sessions) = mpsc::unbounded_channel();
-        let accept = tokio::spawn(async move {
-            while let Ok(accepting) = server.accept().await {
-                let Ok(handshake) = accepting.await else {
-                    continue;
-                };
-                let tokens = handshake.authorization_tokens().to_vec();
-                if let Ok(session) = handshake.accept(&tracing::Span::current()).await {
-                    let _ = session_sender.send((tokens, session));
+        let accept = tokio::spawn({
+            let refused = refused.clone();
+            async move {
+                let mut answers = answers.into_iter();
+                while let Ok(accepting) = server.accept().await {
+                    let Ok(handshake) = accepting.await else {
+                        continue;
+                    };
+                    if let Some(code) = answers.next().flatten() {
+                        refused.fetch_add(1, Ordering::SeqCst);
+                        handshake.reject(code, "refused").await;
+                        continue;
+                    }
+                    let tokens = handshake.authorization_tokens().to_vec();
+                    if let Ok(session) = handshake.accept(&tracing::Span::current()).await {
+                        let _ = session_sender.send((tokens, session));
+                    }
                 }
             }
         });
-        (sessions, accept)
+        (sessions, accept, refused)
     }
 
     struct RestartingServer {
@@ -4586,7 +4803,7 @@ mod tests {
                 port: endpoint.local_port().unwrap(),
                 ..config
             };
-            let (sessions, accept) = accept_sessions(endpoint.clone());
+            let (sessions, accept, _) = accept_sessions(endpoint.clone(), Vec::new());
             Self {
                 config,
                 endpoint,
@@ -4847,6 +5064,53 @@ mod tests {
             event.unwrap().unwrap(),
             SessionEvent::Disconnected()
         ));
+    }
+
+    #[tokio::test]
+    async fn a_reconnect_whose_token_is_refused_twice_ends_the_session() {
+        // Arrange
+        let token_refused = Some(TerminationErrorCode::Unauthorized);
+        let (port, mut sessions, _accept, refused) = spawn_answering_server(
+            "session-reconnect-token-refused",
+            Version::Draft14,
+            vec![None, token_refused, token_refused, token_refused],
+        );
+        let client = connect_with(port, numbered_tokens(Arc::new(AtomicU64::new(0)))).await;
+        let (_, first) = next_session(&mut sessions).await;
+
+        // Act
+        first.close_with_error(TerminationErrorCode::ExpiredAuthToken, "expired");
+        let close =
+            tokio::time::timeout(RECONNECT_LIMIT + DISCONNECT_TIMEOUT, client.closed()).await;
+
+        // Assert: a refused token is replaced once, and its replacement's refusal ends the session
+        assert!(close.is_ok(), "the session must end");
+        assert_eq!(refused.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_go_away_target_that_refuses_the_setup_twice_is_tried_a_third_time() {
+        // Arrange
+        let (port_a, accept_a) = spawn_server("migration-setup-refused-a", Version::Draft14);
+        let client = connect(port_a, Version::Draft14).await;
+        let server_a = accept_a.await.unwrap();
+        let setup_refused = Some(TerminationErrorCode::InternalError);
+        let (port_b, _sessions_b, _accept_b, refused) = spawn_answering_server(
+            "migration-setup-refused-b",
+            Version::Draft14,
+            vec![setup_refused, setup_refused],
+        );
+
+        // Act
+        server_a
+            .go_away(format!("moqt://127.0.0.1:{port_b}"))
+            .await
+            .unwrap();
+        let moved = within(client.moved_past(0)).await;
+
+        // Assert: refusals other than of the token do not count against the attempts
+        assert!(moved);
+        assert_eq!(refused.load(Ordering::SeqCst), 2);
     }
 
     async fn lose_after_request(first: Session, sessions: &mut AcceptedSessions) -> Session {
