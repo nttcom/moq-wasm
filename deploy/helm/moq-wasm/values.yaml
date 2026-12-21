@@ -1,7 +1,9 @@
 image:
   # Where this repository's images are: a service's image is <registry>/<service>:<tag>.
-  registry: ""
-  tag: ""
+  # The defaults are the images published from master; services not published
+  # there need your own registry and tag.
+  registry: ghcr.io/nttcom/moq-wasm
+  tag: master
   pullPolicy: IfNotPresent
 
 # Secret holding `relay-token` (a JWT signed by an `isRelay` app) and, unless
