@@ -12,8 +12,8 @@ use transcode::{EventSource, SampledFrame};
 use crate::{
     VisualIndexArgs,
     archive_reader::{StoredRecording, StoredTrack},
-    composite::{Kind, MemberFiles, events, placed_files, room_origin},
-    manifest::download_all,
+    composite::{Kind, MemberFiles, PlacedFiles, events, placed_files, room_origin},
+    manifest::download_all_strict,
     recorder::Content,
     room_recording::is_under,
     room_state::{RecordingFormat, RoomRecord},
@@ -212,8 +212,8 @@ async fn mp4_sources(
     for member in manifest.members {
         members.push(MemberFiles {
             namespace: member.namespace,
-            files: download_all(store, member.files, work_dir).await,
-            screen_share: download_all(store, member.screen_share, work_dir).await,
+            files: download_all_strict(store, member.files, work_dir).await?,
+            screen_share: download_all_strict(store, member.screen_share, work_dir).await?,
         });
     }
     let Some(origin) = room_origin(&members) else {
