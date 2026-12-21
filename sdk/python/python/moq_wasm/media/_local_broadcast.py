@@ -3,6 +3,7 @@ import logging
 from collections.abc import Iterable
 
 from moq_wasm import _native
+from moq_wasm._e2ee import KeyRing, key_handle, validate_key_ring
 from moq_wasm._once import Once
 from moq_wasm._session import (
     DEFAULT_PRIORITY,
@@ -13,7 +14,6 @@ from moq_wasm._session import (
     _namespace_key,
 )
 from moq_wasm.media._catalog import CATALOG_TRACK_NAME
-from moq_wasm.media._e2ee import KeyRing, key_handle, validate_key_ring
 from moq_wasm.media._event_timeline import EventTimeline
 from moq_wasm.media._media_source import AudioDelivery, MediaSource
 

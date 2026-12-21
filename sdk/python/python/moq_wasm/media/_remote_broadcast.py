@@ -6,13 +6,13 @@ from collections import deque
 from collections.abc import Awaitable, Callable
 from functools import partial
 
+from moq_wasm._e2ee import KeyRing, validate_key_ring
 from moq_wasm._following import Following
 from moq_wasm._native import Object
 from moq_wasm._once import retrieve, wait_through_cancellation
 from moq_wasm._session import NamespaceWatch, Session, _subscription_key
 from moq_wasm._subscription import Subscription
 from moq_wasm.media._catalog import CATALOG_TRACK_NAME, Catalog
-from moq_wasm.media._e2ee import KeyRing, validate_key_ring
 from moq_wasm.media._event_timeline import EventRecord
 
 logger = logging.getLogger("moq_wasm")
