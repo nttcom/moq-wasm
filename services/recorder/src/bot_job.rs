@@ -341,7 +341,7 @@ impl RecordingJob {
         }
         match visual_index {
             VisualIndexLaunch::Skipped => {
-                tracing::warn!(
+                tracing::debug!(
                     recording_id = id,
                     "visual index skipped because it is not configured"
                 );
