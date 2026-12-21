@@ -18,7 +18,7 @@ Async Python SDK for Media over QUIC Transport (MoQT). Connect to a relay over Q
 
 ## Install
 
-Requires Python 3.11+ on Linux (x86_64/aarch64, glibc 2.28+) or macOS (Apple silicon):
+Requires Python 3.11+ on Linux (x86_64/aarch64, glibc 2.28+), macOS (Apple silicon), or Windows (x64):
 
 ```shell
 python -m pip install "moq-wasm==0.2.0" \

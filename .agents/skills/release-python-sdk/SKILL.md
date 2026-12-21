@@ -29,4 +29,4 @@ Reference: `docs/architecture/python/sdk.md` ("Package").
    - Body: list included PRs; omit all `## リリースノート*` sections.
 8. After the user merges, confirm with them, verify `<merge commit>`'s `sdk/python/pyproject.toml` has `<version>` (workflow fails otherwise), then tag and push:
    `git tag python-sdk-v<version> <merge commit> && git push origin python-sdk-v<version>`
-9. Wait for `Python SDK release` (`gh run list --workflow python-release.yml`), then report the GitHub Release URL and its three wheels (`moq_wasm-<version>-cp311-abi3-{manylinux_2_28_x86_64,manylinux_2_28_aarch64,macosx_11_0_arm64}.whl`).
+9. Wait for `Python SDK release` (`gh run list --workflow python-release.yml`), then report the GitHub Release URL and its four wheels (`moq_wasm-<version>-cp311-abi3-{manylinux_2_28_x86_64,manylinux_2_28_aarch64,macosx_11_0_arm64,win_amd64}.whl`).
