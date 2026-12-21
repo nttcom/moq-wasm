@@ -5,17 +5,18 @@ import { workerLog } from '../../../core/log'
 const TARGET = 'moq-wasm::media::dred_playout'
 const MICROS_PER_SECOND = 1_000_000
 
-/// How a frame with no packet of its own was made: rebuilt from the DRED of
-/// a later packet, or concealed.
-export type DredRecovery = 'dred' | 'concealed'
+/// How a frame with no packet of its own was made: rebuilt from the in-band
+/// FEC (LBRR) of a later packet, from its DRED, or concealed.
+export type DredRecovery = 'lbrr' | 'dred' | 'concealed'
 
-/// Plays an Opus track whose packets carry DRED: decodes each frame with
-/// libopus as its packet arrives, from its packet, from the DRED of the
-/// packet that follows a lost one, or by concealment.
+/// Plays an Opus track whose packets carry DRED and LBRR: decodes each frame
+/// with libopus as its packet arrives, from its packet, from the LBRR of the
+/// packet that follows an immediately lost frame, from the DRED of the packet
+/// that follows a lost one, or by concealment.
 export class DredPlayout {
   private readonly gapFiller = new DredGapFiller(DRED_DURATION_MS)
-  /// The packet whose DRED the decoder read last, and how far back it reaches.
-  private parsed: { packet: Uint8Array; reach: number } | undefined
+  /// The packet whose DRED and LBRR the decoder read last.
+  private parsed: { packet: Uint8Array; reach: number; hasLbrr: boolean } | undefined
 
   constructor(
     private readonly decoder: DredDecoder,
@@ -46,12 +47,19 @@ export class DredPlayout {
     try {
       if (frame.kind === 'packet') {
         pcm = this.decoder.decode(frame.packet)
-      } else if (this.reach(frame.from) >= toSamples(frame.offsetMicros)) {
-        pcm = this.decoder.recover(toSamples(frame.offsetMicros), frameSize)
-        recovery = 'dred'
       } else {
-        pcm = this.decoder.conceal(frameSize)
-        recovery = 'concealed'
+        const packet = this.inspect(frame.from)
+        const adjacent = Math.abs(frame.offsetMicros - frame.durationMicros) <= frame.durationMicros / 2
+        if (adjacent && packet.hasLbrr) {
+          pcm = this.decoder.decodeFec(frame.from, frameSize)
+          recovery = 'lbrr'
+        } else if (packet.reach >= toSamples(frame.offsetMicros)) {
+          pcm = this.decoder.recover(toSamples(frame.offsetMicros), frameSize)
+          recovery = 'dred'
+        } else {
+          pcm = this.decoder.conceal(frameSize)
+          recovery = 'concealed'
+        }
       }
     } catch (error) {
       workerLog('warn', TARGET, 'Opus decode failed, so the frame is concealed', { error })
@@ -70,11 +78,11 @@ export class DredPlayout {
     this.output(audioData, recovery)
   }
 
-  private reach(packet: Uint8Array): number {
+  private inspect(packet: Uint8Array): { reach: number; hasLbrr: boolean } {
     if (this.parsed?.packet !== packet) {
-      this.parsed = { packet, reach: this.decoder.parse(packet) }
+      this.parsed = { packet, reach: this.decoder.parse(packet), hasLbrr: this.decoder.hasLbrr(packet) }
     }
-    return this.parsed.reach
+    return this.parsed
   }
 }
 

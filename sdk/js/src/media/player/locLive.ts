@@ -42,8 +42,9 @@ export type LiveStats = {
   syncOffsetMs: number | undefined
   audioBreaks: number
   audioConcealedMs: number
-  /// Since playback started: audio rebuilt from the Deep REDundancy (DRED,
-  /// Opus 1.5) of a later packet, on a track whose catalog entry marks it.
+  /// Since playback started: audio rebuilt from the in-band FEC (LBRR) or the
+  /// Deep REDundancy (DRED, Opus 1.5) of a later packet, on a track whose
+  /// catalog entry marks it.
   audioRecoveredMs: number
   /// Since playback started: video frames never shown, and frames shown more than a frame period late.
   videoDroppedFrames: number
@@ -88,7 +89,7 @@ export class LocLive {
     })
   }
   /// Audio the decode worker made for frames that had no packet.
-  private readonly madeAudioMs: Record<DredRecovery, number> = { dred: 0, concealed: 0 }
+  private readonly madeAudioMs: Record<DredRecovery, number> = { lbrr: 0, dred: 0, concealed: 0 }
   shownCaptureMicros: number | undefined
   frameSize: { width: number; height: number } | undefined
 
@@ -232,7 +233,7 @@ export class LocLive {
       syncOffsetMs: this.playout.syncOffsetMs(),
       audioBreaks: this.playout.audioBreaks(),
       audioConcealedMs: this.playout.audioConcealedMs() + this.madeAudioMs.concealed,
-      audioRecoveredMs: this.madeAudioMs.dred,
+      audioRecoveredMs: this.madeAudioMs.lbrr + this.madeAudioMs.dred,
       videoDroppedFrames: this.playout.videoDroppedFrames(),
       videoLateFrames: this.playout.videoLateFrames(),
       audioDroppedLateSamples: this.playout.droppedLateAudio,

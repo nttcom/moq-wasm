@@ -91,31 +91,57 @@ export type DredEncoderOptions = {
   packetLossPercent: number
 }
 
+function allocate(opus: OpusExports, size: number): number {
+  const pointer = opus.malloc(size)
+  if (pointer === 0) {
+    throw new Error(`opus malloc failed for ${size} bytes`)
+  }
+  return pointer
+}
+
 export class DredEncoder {
   private readonly encoder: number
   private readonly pcm: number
   private readonly packet: number
+  private closed = false
 
   constructor(
     private readonly opus: EncoderExports,
     readonly channels: number,
     options: DredEncoderOptions
   ) {
-    this.encoder = opus.dred_encoder_create(
+    const encoder = opus.dred_encoder_create(
       channels,
       options.bitrate,
       Math.round(options.dredDurationMs / 10),
       options.packetLossPercent
     )
-    if (this.encoder === 0) {
+    if (encoder === 0) {
       throw new Error(`opus_encoder_create failed for ${channels} channels`)
     }
-    this.pcm = opus.malloc(MAX_FRAME_SAMPLES * channels * Float32Array.BYTES_PER_ELEMENT)
-    this.packet = opus.malloc(MAX_PACKET_BYTES)
+    let pcm: number
+    try {
+      pcm = allocate(opus, MAX_FRAME_SAMPLES * channels * Float32Array.BYTES_PER_ELEMENT)
+    } catch (error) {
+      opus.dred_encoder_destroy(encoder)
+      throw error
+    }
+    let packet: number
+    try {
+      packet = allocate(opus, MAX_PACKET_BYTES)
+    } catch (error) {
+      opus.free(pcm)
+      opus.dred_encoder_destroy(encoder)
+      throw error
+    }
+    this.encoder = encoder
+    this.pcm = pcm
+    this.packet = packet
   }
 
   /// Encodes one frame of interleaved 48 kHz samples, at most 120 ms.
   encode(pcm: Float32Array): Uint8Array {
+    this.checkOpen()
     if (pcm.length > MAX_FRAME_SAMPLES * this.channels) {
       throw new Error(`an Opus frame holds at most ${MAX_FRAME_SAMPLES} samples per channel`)
     }
@@ -134,9 +160,19 @@ export class DredEncoder {
   }
 
   close(): void {
+    if (this.closed) {
+      return
+    }
+    this.closed = true
     this.opus.dred_encoder_destroy(this.encoder)
     this.opus.free(this.pcm)
     this.opus.free(this.packet)
+  }
+
+  private checkOpen(): void {
+    if (this.closed) {
+      throw new Error('the DRED encoder is closed')
+    }
   }
 }
 
@@ -146,17 +182,34 @@ export class DredDecoder {
   private readonly decoder: number
   private readonly pcm: number
   private readonly packet: number
+  private closed = false
 
   constructor(
     private readonly opus: DecoderExports,
     readonly channels: number
   ) {
-    this.decoder = opus.dred_decoder_create(channels)
-    if (this.decoder === 0) {
+    const decoder = opus.dred_decoder_create(channels)
+    if (decoder === 0) {
       throw new Error(`opus_decoder_create failed for ${channels} channels`)
     }
-    this.pcm = opus.malloc(MAX_FRAME_SAMPLES * channels * Float32Array.BYTES_PER_ELEMENT)
-    this.packet = opus.malloc(MAX_PACKET_BYTES)
+    let pcm: number
+    try {
+      pcm = allocate(opus, MAX_FRAME_SAMPLES * channels * Float32Array.BYTES_PER_ELEMENT)
+    } catch (error) {
+      opus.dred_decoder_destroy(decoder)
+      throw error
+    }
+    let packet: number
+    try {
+      packet = allocate(opus, MAX_PACKET_BYTES)
+    } catch (error) {
+      opus.free(pcm)
+      opus.dred_decoder_destroy(decoder)
+      throw error
+    }
+    this.decoder = decoder
+    this.pcm = pcm
+    this.packet = packet
   }
 
   /// Samples per channel `packet` decodes to.
@@ -179,8 +232,11 @@ export class DredDecoder {
   }
 
   /// Decodes the frame of `frameSize` samples per channel just before
-  /// `packet` from its LBRR (in-band FEC).
-  decodeFec(packet: Uint8Array, frameSize: number): Float32Array {
+  /// `packet` from its LBRR (in-band FEC). `frameSize` must be at most 120 ms
+  /// of 48 kHz samples, the buffer libopus writes.
+  decodeFec(packet: Uint8Array, frameSize: number): Float32Array<ArrayBuffer> {
+    this.checkOpen()
+    this.checkFrameSize(frameSize)
     const length = this.write(packet)
     return this.samples(
       'opus_decode_float',
@@ -190,6 +246,8 @@ export class DredDecoder {
 
   /// Packet loss concealment for a frame of `frameSize` samples per channel.
   conceal(frameSize: number): Float32Array<ArrayBuffer> {
+    this.checkOpen()
+    this.checkFrameSize(frameSize)
     return this.samples('opus_decode_float', this.opus.dred_decoder_conceal(this.decoder, this.pcm, frameSize))
   }
 
@@ -203,6 +261,8 @@ export class DredDecoder {
   /// Decodes the frame of `frameSize` samples per channel that starts
   /// `offset` samples before the packet `parse` read last, from its DRED.
   recover(offset: number, frameSize: number): Float32Array<ArrayBuffer> {
+    this.checkOpen()
+    this.checkFrameSize(frameSize)
     return this.samples(
       'opus_decoder_dred_decode_float',
       this.opus.dred_decoder_recover(this.decoder, offset, this.pcm, frameSize)
@@ -210,12 +270,17 @@ export class DredDecoder {
   }
 
   close(): void {
+    if (this.closed) {
+      return
+    }
+    this.closed = true
     this.opus.dred_decoder_destroy(this.decoder)
     this.opus.free(this.pcm)
     this.opus.free(this.packet)
   }
 
   private write(packet: Uint8Array): number {
+    this.checkOpen()
     if (packet.length > MAX_PACKET_BYTES) {
       throw new Error(`an Opus packet of ${packet.length} bytes is over ${MAX_PACKET_BYTES}`)
     }
@@ -224,6 +289,7 @@ export class DredDecoder {
   }
 
   private samples(call: string, frameSize: number): Float32Array<ArrayBuffer> {
+    this.checkOpen()
     const length = this.checked(call, frameSize) * this.channels
     return new Float32Array(this.opus.memory.buffer, this.pcm, length).slice()
   }
@@ -233,5 +299,17 @@ export class DredDecoder {
       throw new Error(`${call} failed: ${result}`)
     }
     return result
+  }
+
+  private checkOpen(): void {
+    if (this.closed) {
+      throw new Error('the DRED decoder is closed')
+    }
+  }
+
+  private checkFrameSize(frameSize: number): void {
+    if (!Number.isInteger(frameSize) || frameSize < 1 || frameSize > MAX_FRAME_SAMPLES) {
+      throw new RangeError(`an Opus frame holds 1 to ${MAX_FRAME_SAMPLES} samples per channel, got ${frameSize}`)
+    }
   }
 }
