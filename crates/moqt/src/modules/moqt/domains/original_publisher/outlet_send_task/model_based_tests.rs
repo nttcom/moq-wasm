@@ -35,7 +35,9 @@ use crate::{
             transport_send_stream::{TransportSendError, TransportSendStream},
         },
     },
-    object::{DataReceiver, ObjectStatus, StreamDataReceiver, Subgroup, TrackData},
+    object::{
+        DataReceiver, ExtensionHeaders, ObjectStatus, StreamDataReceiver, Subgroup, TrackData,
+    },
     publish::PublishOption,
 };
 
@@ -231,7 +233,10 @@ impl Driver {
             PayloadKind::Object => {
                 Payload::Object(OutgoingObject::plain(boundary, Bytes::from_static(b"o")))
             }
-            PayloadKind::Group => Payload::Group(Bytes::from_static(b"g")),
+            PayloadKind::Group => Payload::Group {
+                payload: Bytes::from_static(b"g"),
+                extension_headers: ExtensionHeaders::default(),
+            },
         };
         self.faults.open.store(model.open_fails, Ordering::SeqCst);
         self.faults.write.store(model.write_fails, Ordering::SeqCst);

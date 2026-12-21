@@ -25,6 +25,8 @@ pub struct ReceivedObject {
     /// 0 for an object that arrived in a datagram.
     pub subgroup_id: u64,
     pub object_id: u64,
+    /// The Publisher Priority (draft-14 §7.1) the object arrived with.
+    pub publisher_priority: u8,
     /// The Object Status (draft-14 §10.2.1.1) of an object without a payload;
     /// `None` for one with a payload.
     pub status: Option<ObjectStatus>,
@@ -38,6 +40,7 @@ impl From<TrackObject> for ReceivedObject {
             group_id: object.group_id,
             subgroup_id: subgroup_id(object.forwarding),
             object_id: object.object_id,
+            publisher_priority: object.publisher_priority,
             status: None,
             payload: object.payload,
             extension_headers: object.extension_headers,
@@ -51,6 +54,7 @@ impl From<Object> for ReceivedObject {
             group_id: object.location.group_id,
             subgroup_id: subgroup_id(object.forwarding),
             object_id: object.location.object_id,
+            publisher_priority: object.publisher_priority,
             status: object.payload.is_empty().then_some(object.status),
             payload: object.payload,
             extension_headers: object.extension_headers,

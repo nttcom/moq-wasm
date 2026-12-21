@@ -6,6 +6,7 @@ use crate::{
     ClientConfig, Endpoint, RefreshToken, Session as MoqtSession, Subscriber,
     Subscription as MoqtSubscription, TerminationErrorCode, TokenClaimsReader, TokenKeeper,
     TrackName, TrackNamespace, TrackReader, TransferredBytes, TransportClose, TransportStats,
+    Version,
     fetch::FetchOption,
     modules::{
         client::{
@@ -566,6 +567,10 @@ impl Session {
         self.session.url_scheme()
     }
 
+    pub fn version(&self) -> Version {
+        self.session.version()
+    }
+
     /// Resolves once the session's last connection has closed.
     pub fn closed(&self) -> impl Future<Output = TransportClose> + use<> {
         let session = self.session.clone();
@@ -605,10 +610,11 @@ mod tests {
         modules::{
             client::subscription::ReceivedObject,
             test_support::{
-                DRAFTS, TEST_VERSIONS, connected_client_sessions, connected_sessions,
-                data_receiver, insecure_client_config, next_datagram, next_event, next_subgroup,
+                DRAFTS, TEST_VERSIONS, connect_sessions_from, connected_client_sessions,
+                connected_sessions, data_receiver, insecure_client_config,
+                native_client_with_config, next_datagram, next_event, next_subgroup,
                 object_with_extensions, spawn_native_server,
-                spawn_native_server_handshake_offering, within,
+                spawn_native_server_handshake_offering, spawn_native_server_offering, within,
             },
         },
         namespace::NamespaceEvent,
@@ -1011,6 +1017,72 @@ mod tests {
         assert_eq!(within(server.closed()).await.code, Some(0));
     }
 
+    #[tokio::test]
+    async fn version_reports_the_negotiated_version() {
+        for version in DRAFTS {
+            // Arrange: the client offers both drafts and the server takes one
+            let (port, accept) =
+                spawn_native_server_offering(&format!("client-version-{version:?}"), &[version]);
+            let endpoint = native_client_with_config(ClientConfig {
+                versions: DRAFTS.into_iter().collect(),
+                ..insecure_client_config()
+            });
+            let (client, server) = within(connect_sessions_from(
+                &endpoint,
+                &format!("moqt://127.0.0.1:{port}"),
+                accept,
+            ))
+            .await
+            .unwrap();
+            let client = Session::new(client);
+            let server = Session::new(server);
+
+            // Act / Assert
+            assert_eq!(client.version(), version);
+            assert_eq!(server.version(), version);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_received_object_carries_the_publisher_priority() {
+        for version in DRAFTS {
+            for datagram in [false, true] {
+                // Arrange
+                let (client, server) = connected_sessions("client-priority", version).await;
+                let client = Session::new(client);
+                let server = Session::new(server);
+                let writer = server
+                    .publish_track(
+                        NAMESPACE,
+                        "chat",
+                        PublishTrackOptions {
+                            datagram,
+                            priority: 42,
+                            ..PublishTrackOptions::default()
+                        },
+                    )
+                    .await
+                    .unwrap();
+                let subscription =
+                    within(client.subscribe(NAMESPACE, "chat", SubscribeOptions::default()))
+                        .await
+                        .unwrap();
+
+                // Act
+                within(writer.write(Bytes::from_static(b"o0"), true, ExtensionHeaders::default()))
+                    .await
+                    .unwrap();
+                let object = within(subscription.next()).await.unwrap().unwrap();
+
+                // Assert
+                assert_eq!(
+                    object.publisher_priority, 42,
+                    "{version:?}, datagram: {datagram}"
+                );
+            }
+        }
+    }
+
     async fn connect_refused_with(version: Version, code: TerminationErrorCode) -> ConnectError {
         let (port, accept) = spawn_native_server_handshake_offering(
             &format!("client-connect-refused-{version:?}-{code:?}"),
@@ -1080,6 +1152,7 @@ mod tests {
                 group_id: group_id.unwrap(),
                 subgroup_id: 0,
                 object_id: 0,
+                publisher_priority: DEFAULT_PRIORITY,
                 status: None,
                 payload: Bytes::from_static(b"o0"),
                 extension_headers,

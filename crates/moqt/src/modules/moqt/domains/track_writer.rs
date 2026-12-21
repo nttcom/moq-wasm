@@ -113,10 +113,12 @@ impl TrackWriter {
         group_id: u64,
         prior_group_id_gap: u64,
         payload: Bytes,
+        extension_headers: ExtensionHeaders,
     ) -> anyhow::Result<()> {
         self.numbering.skip_to(group_id)?;
         self.numbering.set_gap(prior_group_id_gap);
-        self.write_group(payload).await
+        self.write_group_with_extension_headers(payload, extension_headers)
+            .await
     }
 
     /// Each of `immutable_extensions` is the Key-Value-Pairs of one
@@ -153,11 +155,20 @@ impl TrackWriter {
     }
 
     pub async fn write_group(&mut self, payload: Bytes) -> anyhow::Result<()> {
+        self.write_group_with_extension_headers(payload, ExtensionHeaders::default())
+            .await
+    }
+
+    async fn write_group_with_extension_headers(
+        &mut self,
+        payload: Bytes,
+        extension_headers: ExtensionHeaders,
+    ) -> anyhow::Result<()> {
         self.finish_current_group().await;
         let mut group = self.open_group().await?;
         let extension_headers = self
             .numbering
-            .with_pending_gap(group.group_id, ExtensionHeaders::default());
+            .with_pending_gap(group.group_id, extension_headers);
         group.write_object(payload, extension_headers).await?;
         group.finish().await
     }
