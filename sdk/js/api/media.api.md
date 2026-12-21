@@ -97,6 +97,7 @@ export type BroadcastCatalogListener = {
     onCatalog(text: string): void;
     onPublisherAbsent(done: PublishDone | undefined): void;
     onClosed?(): void;
+    onDecryptionError?(reason: CatalogDecryptionError): void;
 };
 
 // @public (undocumented)
@@ -123,6 +124,9 @@ export function buildMsfCatalogJson(tracks: MsfTrack[], initDataList?: MsfInitDa
 
 // @public (undocumented)
 export const CATALOG_TRACK_NAME = "catalog";
+
+// @public (undocumented)
+export type CatalogDecryptionError = 'missing-key' | 'wrong-key' | 'not-encrypted';
 
 // @public (undocumented)
 export type CatalogTrackRole = 'video' | 'audio' | 'mediatimeline';
@@ -808,6 +812,7 @@ export type RemoteBroadcastListener = {
     onSourceAdd?(view: SourceView): void;
     onSourceRemove?(view: SourceView): void;
     onAudioLevel?(view: SourceView, level: AudioLevel): void;
+    onDecryptionError?(reason: CatalogDecryptionError): void;
 };
 
 // @public (undocumented)

@@ -136,46 +136,67 @@ function subscriberSnapshot() {
   }
 }
 
-let keylessSession: MoqSession | undefined
+let wrongKeySession: MoqSession | undefined
 let keylessWireSession: MoqSession | undefined
-let keylessKeys: KeyRing | undefined
+let wrongKeyRemote: RemoteBroadcast | undefined
+let wrongKeySources: string[] = []
+let wrongKeyAudioLevels = 0
+let wrongKeyCatalogs = 0
+let wrongKeyLogs: string[] = []
+let wrongKeyDecryptionErrors: string[] = []
+
+async function startWrongKey(url: string, namespace: string[]): Promise<void> {
+  wrongKeySession = await MoqSession.connect(url, connectOptions())
+  const keys = KeyRing.receiveOnly()
+  keys.addKey(1n, new Uint8Array(16).fill(9))
+  wrongKeyRemote = new RemoteBroadcast(wrongKeySession, namespace, {
+    keys,
+    pauseHiddenVideo: false,
+    onLog: (level, message) => wrongKeyLogs.push(`${level}:${message}`)
+  })
+  wrongKeyRemote.catalog.listen({
+    onCatalog: () => {
+      wrongKeyCatalogs += 1
+    },
+    onPublisherAbsent: () => {}
+  })
+  wrongKeyRemote.listen({
+    onSourceAdd: (view) => {
+      wrongKeySources.push(view.name)
+    },
+    onAudioLevel: () => {
+      wrongKeyAudioLevels += 1
+    },
+    onDecryptionError: (reason) => wrongKeyDecryptionErrors.push(reason)
+  })
+}
+
+function wrongKeySnapshot() {
+  return {
+    sources: [...wrongKeySources],
+    audioLevels: wrongKeyAudioLevels,
+    catalogs: wrongKeyCatalogs,
+    logs: [...wrongKeyLogs],
+    decryptionErrors: [...wrongKeyDecryptionErrors]
+  }
+}
+
+let keylessSession: MoqSession | undefined
 let keylessRemote: RemoteBroadcast | undefined
-let keylessSources: string[] = []
-let keylessAudioLevels = 0
-let keylessCatalogs = 0
-let keylessLogs: string[] = []
+let keylessDecryptionErrors: string[] = []
 
 async function startKeyless(url: string, namespace: string[]): Promise<void> {
   keylessSession = await MoqSession.connect(url, connectOptions())
   keylessWireSession = await MoqSession.connect(url, connectOptions())
-  keylessKeys = KeyRing.receiveOnly()
-  keylessRemote = new RemoteBroadcast(keylessSession, namespace, {
-    keys: keylessKeys,
-    pauseHiddenVideo: false,
-    onLog: (level, message) => keylessLogs.push(`${level}:${message}`)
-  })
-  keylessRemote.catalog.listen({
-    onCatalog: () => {
-      keylessCatalogs += 1
-    },
-    onPublisherAbsent: () => {}
-  })
+  keylessRemote = new RemoteBroadcast(keylessSession, namespace, { pauseHiddenVideo: false })
   keylessRemote.listen({
-    onSourceAdd: (view) => {
-      keylessSources.push(view.name)
-    },
-    onAudioLevel: () => {
-      keylessAudioLevels += 1
-    }
+    onDecryptionError: (reason) => keylessDecryptionErrors.push(reason)
   })
 }
 
 function keylessSnapshot() {
   return {
-    sources: [...keylessSources],
-    audioLevels: keylessAudioLevels,
-    catalogs: keylessCatalogs,
-    logs: [...keylessLogs]
+    decryptionErrors: [...keylessDecryptionErrors]
   }
 }
 
@@ -247,6 +268,8 @@ const api = {
   subscribeChat,
   prepareSubscriberKey2,
   subscriberSnapshot,
+  startWrongKey,
+  wrongKeySnapshot,
   startKeyless,
   keylessSnapshot,
   probeWire
@@ -263,6 +286,7 @@ window.e2eeE2E = api
 window.addEventListener('pagehide', () => {
   publisherSession?.close()
   subscriberSession?.close()
+  wrongKeySession?.close()
   keylessSession?.close()
   keylessWireSession?.close()
 })

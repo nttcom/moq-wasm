@@ -14,10 +14,12 @@ test('an encrypted broadcast decrypts for keyed pages, rotates keys, and stays o
   const publisher = await context.newPage()
   const subscriber = await context.newPage()
   const keyless = await context.newPage()
+  const wrongKey = await context.newPage()
   await Promise.all([
     publisher.goto(PAGE_PATH, { waitUntil: 'domcontentloaded' }),
     subscriber.goto(PAGE_PATH, { waitUntil: 'domcontentloaded' }),
-    keyless.goto(PAGE_PATH, { waitUntil: 'domcontentloaded' })
+    keyless.goto(PAGE_PATH, { waitUntil: 'domcontentloaded' }),
+    wrongKey.goto(PAGE_PATH, { waitUntil: 'domcontentloaded' })
   ])
 
   try {
@@ -61,20 +63,31 @@ test('an encrypted broadcast decrypts for keyed pages, rotates keys, and stays o
     expect(before.audioObjects).toBeGreaterThan(0)
     expect(before.chatErrors).toEqual([])
 
-    // Act: a page without the key sees only ciphertext
+    // Act: a page with the wrong key and a page without keys see only ciphertext
+    await wrongKey.evaluate(({ url, ns }) => window.e2eeE2E.startWrongKey(url, ns), {
+      url: mediaE2EConfig.moqtUrl,
+      ns: namespace
+    })
     await keyless.evaluate(({ url, ns }) => window.e2eeE2E.startKeyless(url, ns), {
       url: mediaE2EConfig.moqtUrl,
       ns: namespace
     })
+    const wrongKeySnapshot = () => wrongKey.evaluate(() => window.e2eeE2E.wrongKeySnapshot())
     const keylessSnapshot = () => keyless.evaluate(() => window.e2eeE2E.keylessSnapshot())
     const wire = await keyless.evaluate((ns) => window.e2eeE2E.probeWire(ns), namespace)
     await keyless.waitForTimeout(1_000)
-    const opaque = await keylessSnapshot()
+    const opaque = await wrongKeySnapshot()
 
-    // Assert: nothing decoded, and wire objects are not catalog JSON, chat records, or LOC levels
+    // Assert: nothing decoded, each viewer is told why, and wire objects are not catalog JSON, chat records, or LOC levels
     expect(opaque.sources).toEqual([])
     expect(opaque.catalogs).toBe(0)
     expect(opaque.audioLevels).toBe(0)
+    await expect
+      .poll(async () => (await wrongKeySnapshot()).decryptionErrors, { timeout: 30_000 })
+      .toEqual(['wrong-key'])
+    await expect
+      .poll(async () => (await keylessSnapshot()).decryptionErrors, { timeout: 30_000 })
+      .toEqual(['missing-key'])
     expect(wire.catalogCount).toBe(1)
     expect(wire.catalogParsed).toBe(false)
     expect(wire.catalogHasTracks).toBe(false)

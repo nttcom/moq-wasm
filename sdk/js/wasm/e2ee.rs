@@ -4,6 +4,7 @@ use std::sync::{
 };
 
 use broadcast::{E2eeError, KeyRotationNeeded, NamespaceKeys, TrackDecryption};
+use js_sys::Function;
 use moqt::{
     TrackName, TrackNamespace, Version,
     client::{self, ReceivedObject},
@@ -205,5 +206,17 @@ pub(crate) fn decrypt(
     match decryption {
         Some(decryption) => decryption.unprotect(object),
         None => Some(object),
+    }
+}
+
+pub(crate) fn notify_decryption_outcome(listener: &Function, reason: Option<&str>) {
+    let result = match reason {
+        Some(reason) => listener
+            .call1(&JsValue::NULL, &JsValue::from_str(reason))
+            .map(|_| ()),
+        None => listener.call0(&JsValue::NULL).map(|_| ()),
+    };
+    if let Err(error) = result {
+        tracing::warn!(?error, "decryption outcome listener failed");
     }
 }

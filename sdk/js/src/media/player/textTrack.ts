@@ -7,6 +7,7 @@ import {
 import { type TrackContext, nextDeliveryId, observedObjectHandler, sessionOf } from './trackContext'
 import { getErrorMessage } from '../internal/status'
 import { TEXT_PRIORITY } from './trackPriority'
+import type { CatalogDecryptionError } from './broadcastCatalog'
 
 export type TextTrackHandler = (text: string, groupId: bigint) => void
 
@@ -16,6 +17,7 @@ type TextTrackOptions = {
   priority?: number
   delivery?: Pick<MoqSubscribeOptions, 'deliveryTimeoutMs' | 'groupOrder'>
   rendezvousTimeoutMs?: number
+  onDecryptionOutcome?: (reason: CatalogDecryptionError | undefined) => void
 }
 
 type TextSubscription = { deliveryId: bigint; name: string; handle: MoqSubscription }
@@ -41,6 +43,9 @@ export class TextTracks {
     const handle = options.currentGroup
       ? await session.subscribeCurrentGroup(namespace, name, subscribe)
       : await session.subscribe(namespace, name, subscribe)
+    if (options.onDecryptionOutcome) {
+      handle.setDecryptionOutcomeListener(options.onDecryptionOutcome)
+    }
     const subscription = { deliveryId: nextDeliveryId(), name, handle }
     this.subscribed.push(subscription)
     const observed = observedObjectHandler(

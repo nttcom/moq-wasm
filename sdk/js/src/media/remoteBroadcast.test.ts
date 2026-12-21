@@ -122,3 +122,44 @@ test('a source view forwards playingAudioLevel to its player', async () => {
     await remote.dispose()
   }
 })
+
+test('RemoteBroadcast relays catalog decryption errors, tells a late listener, and resets on decrypt', async () => {
+  // Arrange
+  const fake = new FakeTextTrackSession()
+  const remote = new RemoteBroadcast(fake.session, ['room', 'alice'], {
+    pauseHiddenVideo: false,
+    onLog: () => {}
+  })
+  const first: string[] = []
+  remote.listen({ onDecryptionError: (reason) => first.push(reason) })
+  await remote.catalog.start()
+  const [subscription] = fake.open('catalog')
+
+  try {
+    // Act
+    subscription.outcome('missing-key')
+    subscription.outcome('missing-key')
+    await settle()
+
+    // Assert
+    expect(first).toEqual(['missing-key'])
+
+    // Act
+    const late: string[] = []
+    remote.listen({ onDecryptionError: (reason) => late.push(reason) })
+
+    // Assert
+    expect(late).toEqual(['missing-key'])
+
+    // Act
+    subscription.outcome(undefined)
+    subscription.outcome('missing-key')
+    await settle()
+
+    // Assert
+    expect(first).toEqual(['missing-key', 'missing-key'])
+    expect(late).toEqual(['missing-key', 'missing-key'])
+  } finally {
+    await remote.dispose()
+  }
+})
