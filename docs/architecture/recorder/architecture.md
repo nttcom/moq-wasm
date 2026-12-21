@@ -120,6 +120,16 @@ Each object has one writer, requiring no database or CAS (identical on `file://`
 
 *Open questions for MoQ archives*: common-clock error bounds, retention, partial viewing, chat/transcript edit/delete, MP4 export from archives, and cost vs. per-participant MP4.
 
+## Recording search index
+
+Finished MoQ recordings are split into passages and embedded for natural-language search (no search route yet):
+
+- **Flow**: after `recorder bot` writes the final recording state and sends its final heartbeat to `bot-dispatcher`, and from `recorder index --store <url> --app <app> (--id <id> | --all)` for backfill or retry, `search_index` reads the transcript records (`<room>/bots/transcriber`), skips empty or whitespace-only text, joins consecutive lines of one speaker into passages (at most 400 characters and 60 s after the passage start; a longer line is split into 400-character chunks with the same start time), embeds each as `title: {speaker} | text: {text}` with EmbeddingGemma 2, and writes them to Qdrant. Indexing runs in-process; a failure or timeout (600 s in `recorder bot`) logs `ERROR` without changing the recording's state or result. `--search-qdrant-url` (`RECORDER_SEARCH_QDRANT_URL`) and `--search-embedding-url` (`RECORDER_SEARCH_EMBEDDING_URL`) must both be set or both omitted; `--search-qdrant-api-key` (`RECORDER_SEARCH_QDRANT_API_KEY`) sends the `api-key` header to Qdrant only, never to the embedding server. HTTP requests time out after 10 s to connect and 120 s in total.
+- **Collection**: `recording_passages_embeddinggemma2_q8` (768 dimensions, Cosine, int8 scalar quantization) with payload indexes on `app` (keyword, `is_tenant`), `recording_id` (keyword), `scopes` (keyword), and `recorded_at` (integer).
+- **Payload**: `app`, `recording_id`, `room` (the recording's namespace prefix), `scopes` (every ancestor of `room` including itself, e.g. `app`, `app/rooms`, `app/rooms/r1` for `app/rooms/r1`; one subscribe prefix matches `scopes` exactly), `speaker`, `start_ms`, `text`, `recorded_at` (Unix ms from the manifest's `started_at_ms`).
+- **Idempotent replace**: every run embeds before touching Qdrant, upserts the recording's passages in chunks of 256 points with `wait=true` under deterministic UUID point IDs (SHA-256 of app, recording id, and passage index), then deletes the recording's other points by an `app` + `recording_id` filter excluding the new IDs (`must_not` `has_id`), so a concurrent search never sees the recording empty; with no passages it deletes all points of the recording. Running it twice converges.
+- **MoQ only for now**: MP4 recordings and the standalone `recorder` CLI are not indexed.
+
 ## Composite, `bot-dispatcher` & Token Refresh
 
 - **Composite (`"composite": true`)**: After recording ends, launches `recorder composite --app <app> --id <id>` via `--launcher` (`local` child process, `cloud-run` job, or `kubernetes` Job from the manifest file `--composite-job` names). Downloads manifest files into `--work-dir/<id>/`, computes speaker loudness (`transcode::Loudness`), shifts samples to the room's earliest `capture_origin_us`, composites active speaker / screen share + strip + mixed audio (`transcode::Compositor`), uploads `<app>/recordings/<id>/composite.mp4`, and cleans up. States: `waiting` → `running` → `done` | `skipped` | `failed` (legacy stored `composing` reads as `running`).

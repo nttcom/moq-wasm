@@ -23,6 +23,7 @@ Use only field names from this table; add new names here before using them:
 | `sip_call_id` / `sip_status` | SIP dialog Call-ID and response status |
 | `bot_id` / `bot_type` / `bot_state` | Bot ID, type (`recorder`, …), and reported state (`running`, `finished`, …) |
 | `recording_id` / `stop_reason` | Recorder recording ID and why it stopped (`SIGTERM`, `bot-dispatcher`, a limit) |
+| `passage_count` | Number of search passages indexed for a recording |
 | `file_path` / `object_key` | Local file path and object storage key |
 | `track_alias` | Track alias on the session |
 | `group_id` / `subgroup_id` / `object_id` | Object Group ID, Subgroup ID, and Object ID |
