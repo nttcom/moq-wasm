@@ -299,7 +299,18 @@ impl LocalRelay {
             key_path,
             ..
         } = self_signed_server_config(name);
-        let port = free_udp_port();
+        // A port free when picked can be taken by another test before the
+        // relay binds it, so a failed bind retries on a new port.
+        for _ in 1..SPAWN_ATTEMPTS {
+            if let Ok(relay) = Self::try_spawn(name, &key_path, &cert_path).await {
+                return relay;
+            }
+        }
+        Self::try_spawn(name, &key_path, &cert_path).await.unwrap()
+    }
+
+    async fn try_spawn(name: &str, key_path: &str, cert_path: &str) -> anyhow::Result<Self> {
+        let port = free_udp_and_tcp_port();
         let config = RelayConfig {
             relay_id: format!("relay-{name}"),
             advertise_host: "127.0.0.1".to_string(),
@@ -316,17 +327,15 @@ impl LocalRelay {
             rendezvous_timeout: TEST_TIMEOUT,
             moqt_versions: moqt::DEFAULT_VERSIONS.to_vec(),
         };
-        let server = RelayServer::new_with_config(&key_path, &cert_path, config)
-            .await
-            .unwrap();
-        let transport = server.spawn_client_transport::<NATIVE>(port).unwrap();
+        let server = RelayServer::new_with_config(key_path, cert_path, config).await?;
+        let transport = server.spawn_client_transport::<NATIVE>(port)?;
         tokio::spawn(async move {
             let _serving = (server, transport);
             std::future::pending::<()>().await
         });
-        Self {
+        Ok(Self {
             url: format!("moqt://127.0.0.1:{port}"),
-        }
+        })
     }
 
     pub(crate) async fn connect(&self) -> Session {
@@ -335,6 +344,18 @@ impl LocalRelay {
             ..ConnectOptions::default()
         };
         connect(&self.url, options).await.unwrap()
+    }
+}
+
+const SPAWN_ATTEMPTS: usize = 5;
+
+/// A port free for both UDP (QUIC) and TCP (the relay's WebSocket fallback).
+fn free_udp_and_tcp_port() -> u16 {
+    loop {
+        let port = free_udp_port();
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
     }
 }
 
