@@ -8,6 +8,7 @@ from pipecat.frames.frames import (
     Frame,
     InterimTranscriptionFrame,
     InterruptionFrame,
+    LLMAssistantPushAggregationFrame,
     LLMFullResponseEndFrame,
     OutputTransportMessageUrgentFrame,
     TranscriptionFrame,
@@ -20,6 +21,8 @@ from pipecat.utils.string import TextPartForConcatenation, concatenate_aggregate
 TRACK_NAME = "transcript"
 USER = "user"
 ASSISTANT = "assistant"
+# An answer ends with LLMFullResponseEndFrame; TTS ends a standalone TTSSpeakFrame with this instead.
+_ANSWER_END_FRAMES = (LLMFullResponseEndFrame, LLMAssistantPushAggregationFrame)
 
 
 def transcript_record(
@@ -192,7 +195,7 @@ class AnswerTranscript:
             # Everything shown has played, so this sentence plays as soon as its audio arrives.
             if len(self._answers) == 1 and 0 < self._shown == self._played:
                 await self._show_through(self._shown + 1, send)
-        elif isinstance(frame, LLMFullResponseEndFrame):
+        elif isinstance(frame, _ANSWER_END_FRAMES):
             self._answers.append([])
         elif isinstance(frame, InterruptionFrame):
             self._forget()
@@ -203,7 +206,7 @@ class AnswerTranscript:
         elif isinstance(frame, TTSTextFrame) and frame.text.strip():
             self._played += 1
             await self._show_through(self._played + 1, send)
-        elif isinstance(frame, LLMFullResponseEndFrame):
+        elif isinstance(frame, _ANSWER_END_FRAMES):
             if len(self._answers) > 1:
                 self._answers.popleft()
             self._shown = self._played = 0

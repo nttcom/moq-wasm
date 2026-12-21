@@ -7,37 +7,22 @@ from pipecat.frames.frames import (
     Frame,
     InterimTranscriptionFrame,
     InterruptionFrame,
+    LLMAssistantPushAggregationFrame,
     LLMFullResponseEndFrame,
     OutputTransportMessageUrgentFrame,
     SystemFrame,
     TranscriptionFrame,
-    TTSTextFrame,
 )
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineWorker
 from pipecat.processors.aggregators.llm_response_universal import UserTurnStoppedMessage
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
-from pipecat.tests.utils import SleepFrame, run_test
+from pipecat.tests.utils import SleepFrame
 from pipecat.workers.runner import WorkerRunner
 
 import moq_ai_voice_agent.transcript as transcript_module
 from moq_ai_voice_agent.transcript import ASSISTANT, USER, AnswerTranscript, UserTranscript, transcript_record
-
-
-class RecordingTimeline:
-    """The records the taps send toward the output transport, in order."""
-
-    def __init__(self):
-        self.records: list[dict] = []
-
-    def add(self, frame) -> None:
-        if isinstance(frame, OutputTransportMessageUrgentFrame):
-            self.records.append(frame.message.record)
-
-    async def run(self, tap, frames, direction: FrameDirection = FrameDirection.DOWNSTREAM) -> None:
-        downstream, upstream = await run_test(tap, frames_to_send=frames, frames_to_send_direction=direction)
-        for frame in [*downstream, *upstream]:
-            self.add(frame)
+from tests.helpers import RecordingTimeline, answers, sentence
 
 
 class FakeUserAggregator:
@@ -131,19 +116,6 @@ def interim(text: str) -> InterimTranscriptionFrame:
 
 def transcription(text: str) -> TranscriptionFrame:
     return TranscriptionFrame(text, "alice", "2026-01-01T00:00:00Z")
-
-
-def sentence(text: str) -> TTSTextFrame:
-    return TTSTextFrame(text, text_type="sentence")
-
-
-def answers(timeline: RecordingTimeline) -> list[tuple[int, str]]:
-    """Each record's text with the index of its answer, in order of appearance."""
-    turns: list[int] = []
-    for record in timeline.records:
-        if record["data"]["turn"] not in turns:
-            turns.append(record["data"]["turn"])
-    return [(turns.index(record["data"]["turn"]) + 1, record["data"]["text"]) for record in timeline.records]
 
 
 def test_a_record_of_an_answer_carries_its_turn():
@@ -474,3 +446,36 @@ async def test_an_interruption_drops_the_sentences_not_yet_shown():
 
     # Assert
     assert answers(timeline) == [(1, "途中まで。")]
+
+
+async def test_two_greetings_with_no_interruption_between_them_are_separate_turns():
+    # Arrange
+    timeline = RecordingTimeline()
+    answer = AnswerTranscript()
+    await timeline.run(
+        answer.synthesized,
+        [
+            sentence("こんにちは。"),
+            LLMAssistantPushAggregationFrame(),
+            sentence("こんにちは。"),
+            LLMAssistantPushAggregationFrame(),
+        ],
+    )
+
+    # Act: each TTSSpeakFrame plays and ends with an assistant push aggregation frame
+    await timeline.run(
+        answer.spoken,
+        [
+            BotStartedSpeakingFrame(),
+            SleepFrame(),
+            sentence("こんにちは。"),
+            LLMAssistantPushAggregationFrame(),
+            BotStartedSpeakingFrame(),
+            SleepFrame(),
+            sentence("こんにちは。"),
+            LLMAssistantPushAggregationFrame(),
+        ],
+    )
+
+    # Assert
+    assert answers(timeline) == [(1, "こんにちは。"), (2, "こんにちは。")]
