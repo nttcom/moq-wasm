@@ -2755,7 +2755,7 @@ mod tests {
     #[tokio::test]
     async fn unsubscribing_a_namespace_gives_up_waiting_after_the_control_timeout() {
         // Arrange
-        let (client, server, _gate) = in_memory_draft18_sessions_holding_accepted_close().await;
+        let (client, server, gate) = in_memory_draft18_sessions_holding_accepted_close().await;
         let subscriber = server.subscriber();
         let subscribing = tokio::spawn(async move {
             subscriber
@@ -2779,7 +2779,7 @@ mod tests {
         let elapsed = started.elapsed();
         tokio::time::resume();
 
-        // Assert: the wait is bounded by the control timeout
+        // Assert: the wait is bounded by the control timeout, after which the old stream is stopped
         assert!(ended.is_empty(), "{ended:?}");
         let timeout = crate::modules::moqt::version::CONTROL_MESSAGE_RESPONSE_TIMEOUT;
         assert!(elapsed >= timeout, "{elapsed:?}");
@@ -2787,6 +2787,7 @@ mod tests {
             elapsed < timeout + std::time::Duration::from_secs(1),
             "{elapsed:?}"
         );
+        assert_eq!(within(gate.stopped()).await, Some(super::cancelled()));
     }
 
     #[tokio::test]

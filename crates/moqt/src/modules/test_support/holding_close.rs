@@ -1,5 +1,6 @@
 use std::{
     fmt,
+    future::poll_fn,
     sync::Arc,
     task::{Context, Poll},
 };
@@ -22,13 +23,22 @@ use crate::{
 #[derive(Debug)]
 pub(crate) struct CloseGate {
     open: watch::Sender<bool>,
+    stopped: watch::Sender<Option<u64>>,
 }
 
 impl CloseGate {
     fn new() -> Self {
         Self {
             open: watch::channel(false).0,
+            stopped: watch::channel(None).0,
         }
+    }
+
+    /// The STOP_SENDING code of the first held stream the peer stopped.
+    pub(crate) async fn stopped(&self) -> Option<u64> {
+        let mut stopped = self.stopped.subscribe();
+        let _ = stopped.wait_for(Option::is_some).await;
+        *stopped.borrow()
     }
 
     pub(crate) fn open(&self) {
@@ -113,7 +123,13 @@ impl TransportSendStream for HeldCloseSend {
         }
         let gate = self.gate.clone();
         tokio::spawn(async move {
-            gate.wait().await;
+            tokio::select! {
+                () = gate.wait() => {}
+                Some(code) = poll_fn(|cx| inner.poll_stopped(cx)) => {
+                    gate.stopped.send_replace(Some(code));
+                    gate.wait().await;
+                }
+            }
             if let Err(error) = inner.close() {
                 tracing::debug!(%error, "held stream close failed");
             }
