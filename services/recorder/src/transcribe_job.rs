@@ -1,4 +1,7 @@
-use std::path::{Path as LocalPath, PathBuf};
+use std::{
+    path::{Path as LocalPath, PathBuf},
+    sync::Arc,
+};
 
 use anyhow::{Context, Result};
 use broadcast::selection::{self, AudioChoice, SourceChoice, TrackChoice, VideoChoice};
@@ -6,13 +9,13 @@ use mediapack::{
     Timestamp,
     loc::{self, LocObject},
 };
-use msf::{CATALOG_TRACK_NAME, Catalog, KnownTrackRole};
+use msf::KnownTrackRole;
 use object_store::path::Path;
 use transcode::EventSource;
 
 use crate::{
     TranscribeArgs,
-    archive_reader::{StoredRecording, StoredTrack},
+    archive_reader::{StoredRecording, StoredTrack, latest_listed_track},
     composite::{MemberFiles, room_origin},
     manifest::download_all,
     recorder::Content,
@@ -136,12 +139,7 @@ async fn transcribe_archive(
 ) -> Result<Vec<TranscriptSegment>> {
     let mut segments = Vec::new();
     for namespace in recording.namespaces() {
-        let tracks: Vec<&StoredTrack> = recording
-            .tracks
-            .iter()
-            .filter(|track| track.namespace == namespace)
-            .map(AsRef::as_ref)
-            .collect();
+        let tracks = recording.namespace_tracks(namespace);
         let Some(first) = tracks.first() else {
             continue;
         };
@@ -160,47 +158,27 @@ async fn transcribe_archive(
 
 async fn audio_events(
     recording: &StoredRecording,
-    tracks: &[&StoredTrack],
+    tracks: &[Arc<StoredTrack>],
 ) -> Result<Option<EventSource>> {
-    let Some(catalog_track) = tracks.iter().find(|track| track.name == CATALOG_TRACK_NAME) else {
-        return Ok(None);
-    };
-    let catalogs: Vec<Catalog> = recording
-        .documents(catalog_track, |payload| serde_json::from_slice(payload))
-        .await?;
-    let mut selected = None;
-    for catalog in catalogs.iter().rev() {
-        for listed in catalog.loc_tracks() {
-            if !listed.has_role(KnownTrackRole::Audio) {
-                continue;
-            }
-            let Some(track) = tracks.iter().find(|track| track.name == listed.name) else {
-                continue;
-            };
-            let Some(audio) = selection::select_audio(
+    let catalogs = recording.catalogs(tracks).await?;
+    let Some((track, config)) =
+        latest_listed_track(&catalogs, tracks, KnownTrackRole::Audio, |catalog, name| {
+            selection::select_audio(
                 catalog,
                 TrackChoice {
                     source: SourceChoice::Main,
                     video: VideoChoice::Off,
-                    audio: AudioChoice::Named(&listed.name),
+                    audio: AudioChoice::Named(name),
                 },
-            )?
-            else {
-                continue;
-            };
-            selected = Some((*track, audio.config));
-            break;
-        }
-        if selected.is_some() {
-            break;
-        }
-    }
-    let Some((track, config)) = selected else {
+            )
+            .map(|audio| audio.map(|audio| audio.config))
+        })?
+    else {
         return Ok(None);
     };
     let mut demuxer = loc::Demuxer::audio(config).with_capture_origin(Timestamp::ZERO);
     let mut events = Vec::new();
-    for object in recording.track_objects(track).await? {
+    for object in recording.track_objects(&track).await? {
         let object = LocObject {
             extensions: loc::from_extension_headers(&object.extension_headers),
             payload: object.payload,

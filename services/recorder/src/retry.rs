@@ -36,7 +36,7 @@ impl RetryPolicy {
         }
         let exponential = self
             .initial_delay
-            .saturating_mul(1u32 << attempt.saturating_sub(1).min(5));
+            .saturating_mul(1u32 << attempt.saturating_sub(1).min(u32::BITS - 1));
         let delay = retry_after
             .map(|seconds| Duration::from_secs(seconds.max(1)))
             .unwrap_or(exponential)

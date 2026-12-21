@@ -1,24 +1,24 @@
 use std::{collections::VecDeque, path::Path as LocalPath, sync::Arc, time::Duration};
 
-use anyhow::{Context, Result, bail, ensure};
-use aws_lc_rs::digest::{self, SHA256};
+use anyhow::{Context, Result, ensure};
 use broadcast::selection::{self, AudioChoice, SourceChoice, TrackChoice, VideoChoice};
 use mediapack::{
     MediaEvent, Timestamp,
     loc::{self, LocObject},
 };
-use msf::{CATALOG_TRACK_NAME, Catalog, KnownTrackRole};
+use msf::KnownTrackRole;
 use transcode::{EventSource, SampledFrame};
 
 use crate::{
     VisualIndexArgs,
-    archive_reader::{StoredRecording, StoredTrack, TrackObjects},
+    archive_chunks::digest,
+    archive_reader::{StoredRecording, StoredTrack, TrackObjects, latest_listed_track},
     composite::{Kind, MemberFiles, PlacedFiles, events, placed_files, room_origin},
     manifest::download_all_strict,
     recorder::Content,
     room_recording::is_under,
     room_state::{RecordingFormat, RoomRecord},
-    search_index::{SearchIndex, VisualPoint, indexable},
+    search_index::{BackfillKind, IndexOutcome, SearchIndex, VisualPoint, backfill},
     store::{MAX_FRAME_NAME_BYTES, RecordingKey, RecordingStore},
     work_dir::{job_work_dir, remove_work_dir},
 };
@@ -126,11 +126,7 @@ fn source_name(namespace: &str, content: Content) -> String {
 }
 
 fn short_hash(input: &str) -> String {
-    let digest = digest::digest(&SHA256, input.as_bytes());
-    digest.as_ref()[..4]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    digest(input.as_bytes())[..8].to_string()
 }
 
 fn frame_name(start_ms: u64, source: &str, identity: &str) -> String {
@@ -144,30 +140,18 @@ fn frame_name(start_ms: u64, source: &str, identity: &str) -> String {
     format!("{prefix}{slug}{suffix}")
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum VisualIndexOutcome {
-    Indexed,
-    Skipped,
-}
-
 /// Indexes the video frames of a finished recording. The room comes from the
 /// stored recording state, and `recorded_at` from the manifest's `started_at_ms`
 /// for MoQ or the room's earliest capture origin for MP4.
 pub(crate) async fn index_visual_recording(
     store: &RecordingStore,
     key: &RecordingKey,
+    state: &RoomRecord,
     search: &SearchIndex,
     work_root: &LocalPath,
-) -> Result<VisualIndexOutcome> {
-    let state = store
-        .read_state(key)
-        .await?
-        .with_context(|| format!("recording {} has no state", key.id()))?;
-    if !indexable(&state) {
-        return Ok(VisualIndexOutcome::Skipped);
-    }
+) -> Result<IndexOutcome> {
     let work_dir = job_work_dir(work_root, key.id(), "visual");
-    let result = index_sources(store, key, &state, search, &work_dir).await;
+    let result = index_sources(store, key, state, search, &work_dir).await;
     remove_work_dir(&work_dir).await;
     result
 }
@@ -178,7 +162,7 @@ async fn index_sources(
     state: &RoomRecord,
     search: &SearchIndex,
     work_dir: &LocalPath,
-) -> Result<VisualIndexOutcome> {
+) -> Result<IndexOutcome> {
     let (sources, recorded_at_ms) = match state.format {
         RecordingFormat::Mp4 => match mp4_sources(store, key, work_dir).await? {
             Some(found) => found,
@@ -187,7 +171,7 @@ async fn index_sources(
                     recording_id = %key.id(),
                     "visual index skipped because the recording has no media"
                 );
-                return Ok(VisualIndexOutcome::Skipped);
+                return Ok(IndexOutcome::Skipped);
             }
         },
         RecordingFormat::Moq => {
@@ -198,7 +182,7 @@ async fn index_sources(
                     recording_id = %key.id(),
                     "visual index skipped because the recording has no media"
                 );
-                return Ok(VisualIndexOutcome::Skipped);
+                return Ok(IndexOutcome::Skipped);
             };
             let recording = Arc::new(recording);
             let started_at_ms = recording.started_at_ms;
@@ -263,7 +247,7 @@ async fn index_sources(
         indexed_frame_count,
         "recording visual index finished"
     );
-    Ok(VisualIndexOutcome::Indexed)
+    Ok(IndexOutcome::Indexed)
 }
 
 async fn mp4_sources(
@@ -316,12 +300,7 @@ async fn mp4_sources(
 async fn moq_video_sources(recording: Arc<StoredRecording>) -> Result<Vec<VideoSource>> {
     let mut sources = Vec::new();
     for namespace in recording.namespaces() {
-        let tracks: Vec<Arc<StoredTrack>> = recording
-            .tracks
-            .iter()
-            .filter(|track| track.namespace == namespace)
-            .cloned()
-            .collect();
+        let tracks = recording.namespace_tracks(namespace);
         let Some(first) = tracks.first() else {
             continue;
         };
@@ -350,43 +329,18 @@ async fn video_track(
     recording: &StoredRecording,
     tracks: &[Arc<StoredTrack>],
 ) -> Result<Option<(Arc<StoredTrack>, loc::VideoCodec)>> {
-    let Some(catalog_track) = tracks.iter().find(|track| track.name == CATALOG_TRACK_NAME) else {
-        return Ok(None);
-    };
-    let catalogs: Vec<Catalog> = recording
-        .documents(catalog_track, |payload| serde_json::from_slice(payload))
-        .await?;
-    let mut selected = None;
-    for catalog in catalogs.iter().rev() {
-        for listed in catalog.loc_tracks() {
-            if !listed.has_role(KnownTrackRole::Video) {
-                continue;
-            }
-            let Some(track) = tracks.iter().find(|track| track.name == listed.name) else {
-                continue;
-            };
-            let Some(video) = selection::select_video(
-                catalog,
-                TrackChoice {
-                    source: SourceChoice::Main,
-                    video: VideoChoice::Named(&listed.name),
-                    audio: AudioChoice::Off,
-                },
-            )?
-            else {
-                continue;
-            };
-            selected = Some((Arc::clone(track), video.codec));
-            break;
-        }
-        if selected.is_some() {
-            break;
-        }
-    }
-    let Some((track, codec)) = selected else {
-        return Ok(None);
-    };
-    Ok(Some((track, codec)))
+    let catalogs = recording.catalogs(tracks).await?;
+    latest_listed_track(&catalogs, tracks, KnownTrackRole::Video, |catalog, name| {
+        selection::select_video(
+            catalog,
+            TrackChoice {
+                source: SourceChoice::Main,
+                video: VideoChoice::Named(name),
+                audio: AudioChoice::Off,
+            },
+        )
+        .map(|video| video.map(|video| video.codec))
+    })
 }
 
 async fn video_events(
@@ -449,67 +403,17 @@ pub(crate) async fn run(args: VisualIndexArgs) -> Result<()> {
         .context("--search-qdrant-url and --search-embedding-url are required for indexing")?;
     ensure!(!args.app.is_empty(), "--app must not be empty");
     let store = RecordingStore::open(&args.store)?;
-    match (&args.id, args.all) {
-        (Some(id), false) => {
-            let key =
-                RecordingKey::new(&args.app, id).context("--app and --id must not be empty")?;
-            let state = store
-                .read_state(&key)
-                .await?
-                .with_context(|| format!("recording {id} has no state"))?;
-            ensure!(indexable(&state), "recording {id} is not finished");
-            index_visual_recording(&store, &key, &search, &args.work_dir).await?;
-            Ok(())
-        }
-        (None, true) => {
-            let mut indexed = 0usize;
-            let mut skipped = 0usize;
-            let mut failed = 0usize;
-            for key in store.app_recordings(&args.app).await? {
-                let state = match store.read_state(&key).await {
-                    Ok(Some(state)) => state,
-                    Ok(None) => {
-                        skipped += 1;
-                        continue;
-                    }
-                    Err(error) => {
-                        tracing::warn!(
-                            recording_id = %key.id(),
-                            error = format!("{error:#}"),
-                            "visual index failed"
-                        );
-                        failed += 1;
-                        continue;
-                    }
-                };
-                if !indexable(&state) {
-                    skipped += 1;
-                    continue;
-                }
-                match index_visual_recording(&store, &key, &search, &args.work_dir).await {
-                    Ok(VisualIndexOutcome::Indexed) => indexed += 1,
-                    Ok(VisualIndexOutcome::Skipped) => skipped += 1,
-                    Err(error) => {
-                        tracing::warn!(
-                            recording_id = %key.id(),
-                            error = format!("{error:#}"),
-                            "visual index failed"
-                        );
-                        failed += 1;
-                    }
-                }
-            }
-            tracing::info!(
-                indexed_count = indexed,
-                skipped_count = skipped,
-                failed_count = failed,
-                "recording visual index backfill finished"
-            );
-            ensure!(failed == 0, "visual index failed for {failed} recording(s)");
-            Ok(())
-        }
-        _ => bail!("give either --id <id> or --all"),
-    }
+    backfill(
+        &store,
+        &args.app,
+        args.id.as_deref(),
+        args.all,
+        BackfillKind::Visual,
+        async |key, state| {
+            index_visual_recording(&store, key, state, &search, &args.work_dir).await
+        },
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -663,6 +567,13 @@ mod tests {
             search_embedding_url: Some(url::Url::parse(server_url).unwrap()),
             search_qdrant_api_key: Some("testkey".to_string()),
         }
+    }
+
+    #[test]
+    fn short_hash_is_the_sha256_prefix() {
+        // Act / Assert
+        assert_eq!(short_hash("hello"), "2cf24dba");
+        assert_eq!(short_hash("anon/room/alice/camera"), "f1c4df41");
     }
 
     #[test]

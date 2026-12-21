@@ -67,18 +67,8 @@ async fn namespace_tracks(
     namespace: &str,
     transcript: Vec<Value>,
 ) -> Result<Vec<BuiltTrack>> {
-    let stored: Vec<&StoredTrack> = recording
-        .tracks
-        .iter()
-        .filter(|track| track.namespace == namespace)
-        .map(AsRef::as_ref)
-        .collect();
-    let Some(catalog_track) = stored.iter().find(|track| track.name == CATALOG_TRACK_NAME) else {
-        return Ok(Vec::new());
-    };
-    let catalogs: Vec<Catalog> = recording
-        .documents(catalog_track, |payload| serde_json::from_slice(payload))
-        .await?;
+    let stored = recording.namespace_tracks(namespace);
+    let catalogs = recording.catalogs(&stored).await?;
     let mut names: Vec<&str> = stored
         .iter()
         .map(|track| track.name.as_str())
@@ -104,7 +94,12 @@ async fn namespace_tracks(
     }) {
         return Ok(Vec::new());
     }
-    let stored_track = |name: &str| stored.iter().find(|track| track.name == name);
+    let stored_track = |name: &str| {
+        stored
+            .iter()
+            .find(|track| track.name == name)
+            .map(AsRef::as_ref)
+    };
     let mut built = Vec::new();
     for timeline in listed
         .tracks
@@ -181,21 +176,16 @@ async fn namespace_tracks(
 
 async fn transcripts(recording: &StoredRecording) -> Result<HashMap<&str, Vec<Value>>> {
     let records = transcript::records(recording).await?;
-    let sessions: Vec<(&str, &str, (u64, u64))> = recording
+    let sessions: Vec<(&str, String, (u64, u64))> = recording
         .namespaces()
         .into_iter()
         .filter_map(|namespace| {
-            let tracks: Vec<&StoredTrack> = recording
-                .tracks
-                .iter()
-                .filter(|track| track.namespace == namespace)
-                .map(AsRef::as_ref)
-                .collect();
+            let tracks = recording.namespace_tracks(namespace);
             let first = tracks
                 .first()
                 .filter(|track| track.content == Content::Camera)?;
             let recorded = span(tracks.iter().filter_map(|track| track.timestamp_range_us()))?;
-            Some((namespace, first.source_namespace.as_str(), recorded))
+            Some((namespace, first.source_namespace.clone(), recorded))
         })
         .collect();
     let mut split: HashMap<&str, Vec<Value>> = HashMap::new();
@@ -207,7 +197,7 @@ async fn transcripts(recording: &StoredRecording) -> Result<HashMap<&str, Vec<Va
         let m_us = m.saturating_mul(MICROS_PER_MILLI);
         if let Some((namespace, _, _)) = sessions
             .iter()
-            .find(|(_, source, (start, end))| *source == member && (*start..=*end).contains(&m_us))
+            .find(|(_, source, (start, end))| source == &member && (*start..=*end).contains(&m_us))
         {
             split.entry(namespace).or_default().push(record);
         }
@@ -304,7 +294,7 @@ fn listed_tracks(catalogs: &[Catalog], names: &[&str]) -> Listed {
 /// The presentation time is floored to milliseconds and the wallclock is 0,
 /// as draft-ietf-moq-msf-02 §7.1.1 asks of VOD.
 fn recorded_timeline<'a>(
-    tracks: impl Iterator<Item = &'a &'a StoredTrack>,
+    tracks: impl Iterator<Item = &'a StoredTrack>,
 ) -> Result<Vec<MediaTimelineRecord>> {
     let mut starts: BTreeMap<u64, (u64, u64)> = BTreeMap::new();
     for track in tracks {
@@ -488,7 +478,7 @@ mod tests {
         );
 
         // Act
-        let timeline = recorded_timeline([&video, &audio].iter()).unwrap();
+        let timeline = recorded_timeline([&video, &audio].into_iter()).unwrap();
 
         // Assert: presentation times are floored to milliseconds
         assert_eq!(
