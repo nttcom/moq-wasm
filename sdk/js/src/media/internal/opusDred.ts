@@ -3,11 +3,10 @@
 /// fetched the first time a worker asks for it.
 
 export const OPUS_SAMPLE_RATE = 48_000
-/// How far back a publisher's DRED reaches, and how long a player waits for a
-/// later packet to rebuild a lost one from: a player cannot use redundancy
-/// that reaches further back than it waits, nor wait for more than there is.
-/// At 64 kbps with in-band FEC and 20% loss, libopus reaches 95 ms back for
-/// this.
+/// How far back a publisher's DRED reaches, and how far back a player rebuilds
+/// the frames lost before a packet from it: a player cannot use redundancy
+/// that reaches further back than this. At 64 kbps with in-band FEC and 20%
+/// loss, libopus reaches 95 ms back for this.
 export const DRED_DURATION_MS = 100
 /// 120 ms, the longest an Opus packet decodes to.
 const MAX_FRAME_SAMPLES = 5_760

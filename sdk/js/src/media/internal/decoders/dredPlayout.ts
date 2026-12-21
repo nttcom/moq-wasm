@@ -1,4 +1,4 @@
-import { type DredFrame, DredJitterBuffer } from '../dredJitterBuffer'
+import { type DredFrame, DredGapFiller } from '../dredGapFiller'
 import { DRED_DURATION_MS, type DredDecoder, OPUS_SAMPLE_RATE } from '../opusDred'
 import { workerLog } from '../../../core/log'
 
@@ -9,12 +9,11 @@ const MICROS_PER_SECOND = 1_000_000
 /// a later packet, or concealed.
 export type DredRecovery = 'dred' | 'concealed'
 
-/// Plays an Opus track whose packets carry DRED: holds the packets in a
-/// `DredJitterBuffer` and decodes each frame with libopus when it is due,
-/// from its packet, from the DRED of a later one, or by concealment.
+/// Plays an Opus track whose packets carry DRED: decodes each frame with
+/// libopus as its packet arrives, from its packet, from the DRED of the
+/// packet that follows a lost one, or by concealment.
 export class DredPlayout {
-  private readonly buffer = new DredJitterBuffer(DRED_DURATION_MS)
-  private timer: ReturnType<typeof setTimeout> | undefined
+  private readonly gapFiller = new DredGapFiller(DRED_DURATION_MS)
   /// The packet whose DRED the decoder read last, and how far back it reaches.
   private parsed: { packet: Uint8Array; reach: number } | undefined
 
@@ -31,22 +30,13 @@ export class DredPlayout {
       workerLog('warn', TARGET, 'dropped an object that is not an Opus packet', { error })
       return
     }
-    this.buffer.push({ captureMicros, durationMicros: toMicros(samples), packet }, performance.now())
-    this.pump()
+    for (const frame of this.gapFiller.push({ captureMicros, durationMicros: toMicros(samples), packet })) {
+      this.play(frame)
+    }
   }
 
   close(): void {
-    clearTimeout(this.timer)
     this.decoder.close()
-  }
-
-  private pump(): void {
-    clearTimeout(this.timer)
-    for (const frame of this.buffer.take(performance.now())) {
-      this.play(frame)
-    }
-    const dueMs = this.buffer.nextDueMs()
-    this.timer = dueMs === undefined ? undefined : setTimeout(() => this.pump(), dueMs - performance.now())
   }
 
   private play(frame: DredFrame): void {
@@ -56,7 +46,7 @@ export class DredPlayout {
     try {
       if (frame.kind === 'packet') {
         pcm = this.decoder.decode(frame.packet)
-      } else if (frame.kind === 'recover' && this.reach(frame.from) >= toSamples(frame.offsetMicros)) {
+      } else if (this.reach(frame.from) >= toSamples(frame.offsetMicros)) {
         pcm = this.decoder.recover(toSamples(frame.offsetMicros), frameSize)
         recovery = 'dred'
       } else {
