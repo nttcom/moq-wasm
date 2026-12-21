@@ -23,7 +23,8 @@ pub use broadcast::{
 };
 pub use catalog_reader::CatalogReader;
 pub use e2ee::{
-    BroadcastTrackWriter, E2eeError, KeyRotationNeeded, NamespaceKeys, unprotect_received_object,
+    BroadcastTrackWriter, E2eeError, KeyRotationNeeded, NamespaceKeys, TrackDecryption,
+    unprotect_received_object,
 };
 pub use media_source::{
     DemandChanges, MediaRendition, MediaSource, MediaSourceConfig, MediaSourceError, TrackKind,

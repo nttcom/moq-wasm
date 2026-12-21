@@ -304,11 +304,17 @@ fn cached_derived(
 
 /// Decrypts `object` and flattens its LOC headers. Callers should drop `Err`
 /// objects without resetting the stream; unknown Key IDs warn once per `(track, key_id)`.
+/// Status objects (e.g., End of Group and End of Track) carry no payload and
+/// are not encrypted (draft-ietf-moq-secure-objects-01 §6.5), so they pass
+/// through unchanged.
 pub fn unprotect_received_object(
     track: &FullTrackName,
     keys: &NamespaceKeys,
     object: client::ReceivedObject,
 ) -> Result<client::ReceivedObject, UnprotectError> {
+    if object.status.is_some() {
+        return Ok(object);
+    }
     let client::ReceivedObject {
         group_id,
         subgroup_id,
@@ -342,13 +348,14 @@ pub fn unprotect_received_object(
     })
 }
 
-pub(crate) struct TrackDecryption {
+#[derive(Clone)]
+pub struct TrackDecryption {
     keys: NamespaceKeys,
     track: FullTrackName,
 }
 
 impl TrackDecryption {
-    pub(crate) fn new(
+    pub fn new(
         keys: NamespaceKeys,
         namespace: TrackNamespace,
         track_name: TrackName,
@@ -359,10 +366,7 @@ impl TrackDecryption {
         })
     }
 
-    pub(crate) fn unprotect(
-        &self,
-        object: client::ReceivedObject,
-    ) -> Option<client::ReceivedObject> {
+    pub fn unprotect(&self, object: client::ReceivedObject) -> Option<client::ReceivedObject> {
         unprotect_received_object(&self.track, &self.keys, object).ok()
     }
 }
@@ -491,7 +495,7 @@ mod tests {
     use moqt::{
         TrackName, Version,
         client::{self, GroupStartOptions, PublishTrackOptions, ReceivedObject, SubscribeOptions},
-        object::{ExtensionHeaders, KeyValuePair, Location, VariantType},
+        object::{ExtensionHeaders, KeyValuePair, Location, ObjectStatus, VariantType},
         publish::{GroupBoundary, OutgoingObject, Retention},
         wire::draft18,
     };
@@ -737,6 +741,32 @@ mod tests {
 
         // Assert
         assert!(accepted.is_ok(), "{:?}", accepted.err());
+    }
+
+    #[test]
+    fn status_object_passes_through_track_decryption_unchanged() {
+        // Arrange
+        let decryption = TrackDecryption::new(
+            keys_with_send_key(1, 1),
+            parse_namespace_path(NAMESPACE),
+            TrackName::from(VIDEO_TRACK_NAME),
+        )
+        .unwrap();
+        let status_object = ReceivedObject {
+            group_id: 3,
+            subgroup_id: 0,
+            object_id: 7,
+            publisher_priority: 128,
+            status: Some(ObjectStatus::EndOfGroup),
+            extension_headers: ExtensionHeaders::default(),
+            payload: Bytes::new(),
+        };
+
+        // Act
+        let received = decryption.unprotect(status_object.clone());
+
+        // Assert
+        assert_eq!(received, Some(status_object));
     }
 
     #[tokio::test]
