@@ -19,6 +19,7 @@ fn track() -> FullTrackName {
         TrackNamespace::from(["example.com", "meeting-123"]),
         TrackName::from("video"),
     )
+    .unwrap()
 }
 
 fn metadata(group_id: u64, object_id: u64, publisher_priority: u8) -> ObjectMetadata {

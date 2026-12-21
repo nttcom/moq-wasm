@@ -16,7 +16,8 @@ fn encrypted_blocks_and_derived_protect_bill_the_formula() {
     let suite = CipherSuite::Aes128GcmSha256_128;
     assert_eq!(suite.encrypted_blocks(80), 7);
     assert_eq!(suite.encrypted_blocks(2 * 1024 * 1024), 131_074);
-    let track = FullTrackName::new(TrackNamespace::from(["room"]), TrackName::from("audio"));
+    let track =
+        FullTrackName::new(TrackNamespace::from(["room"]), TrackName::from("audio")).unwrap();
     let key_id = KeyId::new(1);
     let base_key = vector_base_key();
     let usage = Arc::new(KeyUsage::new());
@@ -56,7 +57,8 @@ fn rotation_flag_fires_once_at_75_percent() {
     // Arrange
     let suite = CipherSuite::Aes128GcmSha256_128;
     let threshold = suite.rotation_threshold_blocks();
-    let track = FullTrackName::new(TrackNamespace::from(["room"]), TrackName::from("video"));
+    let track =
+        FullTrackName::new(TrackNamespace::from(["room"]), TrackName::from("video")).unwrap();
     let key_id = KeyId::new(1);
     let base_key = vector_base_key();
     let usage = Arc::new(KeyUsage::new());
@@ -88,7 +90,8 @@ fn aead_limit_rejects_before_encrypting_at_100_percent() {
     // Arrange
     let suite = CipherSuite::Aes128GcmSha256_128;
     let max = suite.max_encrypted_blocks();
-    let track = FullTrackName::new(TrackNamespace::from(["room"]), TrackName::from("video"));
+    let track =
+        FullTrackName::new(TrackNamespace::from(["room"]), TrackName::from("video")).unwrap();
     let key_id = KeyId::new(1);
     let base_key = vector_base_key();
     let usage = Arc::new(KeyUsage::new());
@@ -127,7 +130,8 @@ fn aead_limit_rejects_before_encrypting_at_100_percent() {
 fn rebuilt_derived_track_key_keeps_block_count() {
     // Arrange
     let suite = CipherSuite::Aes128GcmSha256_128;
-    let track = FullTrackName::new(TrackNamespace::from(["room"]), TrackName::from("video"));
+    let track =
+        FullTrackName::new(TrackNamespace::from(["room"]), TrackName::from("video")).unwrap();
     let key_id = KeyId::new(1);
     let base_key = vector_base_key();
     let usage = Arc::new(KeyUsage::new());

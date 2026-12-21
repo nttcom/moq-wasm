@@ -4,6 +4,7 @@ use bytes::Bytes;
 use moqt::object::{ExtensionHeaders, KeyValuePair, VariantType};
 use moqt::wire::draft18;
 
+use crate::error::InvalidTrackName;
 use crate::keys::KeyId;
 
 pub(crate) mod wire;
@@ -38,18 +39,46 @@ fn is_protected_property(key: u64) -> bool {
 }
 
 /// Full track name: the MoQT Track Namespace and Track Name bound into HKDF.
+///
+/// Validated and serialized once at construction so HKDF labels never re-encode
+/// or fail per call.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FullTrackName {
-    pub namespace: moqt::TrackNamespace,
-    pub track_name: moqt::TrackName,
+    namespace: moqt::TrackNamespace,
+    track_name: moqt::TrackName,
+    serialized: Bytes,
 }
 
 impl FullTrackName {
-    pub fn new(namespace: moqt::TrackNamespace, track_name: moqt::TrackName) -> Self {
-        Self {
+    /// Validates and serializes the full track name for HKDF key/salt labels.
+    ///
+    /// Fails when a namespace field is empty or the full track name exceeds the
+    /// draft-18 §2.4.1 limits.
+    pub fn new(
+        namespace: moqt::TrackNamespace,
+        track_name: moqt::TrackName,
+    ) -> Result<Self, InvalidTrackName> {
+        let serialized = draft18::encode_full_track_name(&namespace, &track_name)
+            .map_err(|_| InvalidTrackName)?;
+        Ok(Self {
             namespace,
             track_name,
-        }
+            serialized,
+        })
+    }
+
+    /// The MoQT Track Namespace bound into HKDF.
+    pub fn namespace(&self) -> &moqt::TrackNamespace {
+        &self.namespace
+    }
+
+    /// The MoQT Track Name bound into HKDF.
+    pub fn track_name(&self) -> &moqt::TrackName {
+        &self.track_name
+    }
+
+    pub(crate) fn serialized(&self) -> &Bytes {
+        &self.serialized
     }
 }
 

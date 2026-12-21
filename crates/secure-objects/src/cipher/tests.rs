@@ -16,6 +16,7 @@ fn vector_track() -> FullTrackName {
         TrackNamespace::from(["example.com", "meeting-123"]),
         TrackName::from("video"),
     )
+    .unwrap()
 }
 
 fn vector_base_key() -> TrackBaseKey {

@@ -12,7 +12,7 @@ mod framing;
 mod keys;
 
 pub use cipher::{DerivedTrackKey, protect, unprotect};
-pub use error::{KeyError, ProtectError, UnprotectError};
+pub use error::{InvalidTrackName, KeyError, ProtectError, UnprotectError};
 pub use framing::{
     FullTrackName, ObjectMetadata, PartitionedHeaders, PlainObject, ProtectResult, ProtectedObject,
     UnprotectedObject, has_key_id, partition_loc_headers,

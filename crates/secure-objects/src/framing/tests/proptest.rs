@@ -44,12 +44,12 @@ fn non_empty_track_name() -> impl Strategy<Value = TrackName> {
 
 fn full_track_name() -> impl Strategy<Value = FullTrackName> {
     (track_namespace(), track_name())
-        .prop_map(|(namespace, track_name)| FullTrackName::new(namespace, track_name))
+        .prop_map(|(namespace, track_name)| FullTrackName::new(namespace, track_name).unwrap())
 }
 
 fn tamper_track() -> impl Strategy<Value = FullTrackName> {
     (non_empty_track_namespace(), non_empty_track_name())
-        .prop_map(|(namespace, track_name)| FullTrackName::new(namespace, track_name))
+        .prop_map(|(namespace, track_name)| FullTrackName::new(namespace, track_name).unwrap())
 }
 
 fn key_id() -> impl Strategy<Value = KeyId> {
@@ -407,7 +407,7 @@ proptest! {
                 (track, tampered_metadata, protected)
             }
             TamperTarget::Namespace => {
-                let mut fields = track.namespace.fields().to_vec();
+                let mut fields = track.namespace().fields().to_vec();
                 let field_index = (selector as usize) % fields.len();
                 let mut bytes = fields[field_index].to_vec();
                 let byte_index = ((selector >> 32) as usize) % bytes.len();
@@ -415,18 +415,20 @@ proptest! {
                 fields[field_index] = Bytes::from(bytes);
                 let tampered_track = FullTrackName::new(
                     TrackNamespace::from_fields(fields),
-                    track.track_name,
-                );
+                    track.track_name().clone(),
+                )
+                .unwrap();
                 (tampered_track, metadata, protected)
             }
             TamperTarget::TrackName => {
-                let mut bytes = track.track_name.as_bytes().to_vec();
+                let mut bytes = track.track_name().as_bytes().to_vec();
                 let index = (selector as usize) % bytes.len();
                 bytes[index] ^= 1 << bit;
                 let tampered_track = FullTrackName::new(
-                    track.namespace,
+                    track.namespace().clone(),
                     TrackName::from(bytes),
-                );
+                )
+                .unwrap();
                 (tampered_track, metadata, protected)
             }
         };

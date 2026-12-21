@@ -1,8 +1,9 @@
 use bytes::{Buf, Bytes};
 use moqt::object::{ExtensionHeaders, KeyValuePair, VariantType};
 use moqt::wire::draft18;
+use moqt::{TrackName, TrackNamespace};
 
-use super::super::{PlainObject, has_key_id, partition_loc_headers};
+use super::super::{FullTrackName, PlainObject, has_key_id, partition_loc_headers};
 use super::{
     base_key, keys_for, metadata, plaintext_with_inner, seal_plaintext_with_immutable, track,
 };
@@ -10,6 +11,23 @@ use crate::cipher::{self, TrackMaterial};
 use crate::error::UnprotectError;
 use crate::keys::KeyId;
 use crate::{protect, unprotect};
+
+#[test]
+fn full_track_name_rejects_invalid_names() {
+    // Arrange
+    let empty_field = (
+        TrackNamespace::from(["example.com", ""]),
+        TrackName::from("video"),
+    );
+    let oversized = (
+        TrackNamespace::from(["example.com"]),
+        TrackName::from(vec![b't'; 4097]),
+    );
+
+    // Act / Assert
+    assert!(FullTrackName::new(empty_field.0, empty_field.1).is_err());
+    assert!(FullTrackName::new(oversized.0, oversized.1).is_err());
+}
 
 #[test]
 fn partition_loc_headers_splits_loc_properties() {

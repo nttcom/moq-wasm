@@ -66,7 +66,7 @@ Catalog, media timeline, CMAF, and event timeline objects carry no LOC propertie
 2. §4.3 defines Padding Property `Length (16)` (2-byte big-endian), while §4.3.1 prose mentions a 4-byte length.
 
 `secure-objects` pins the wire format for draft-18 relay interop:
-- **Serialized Full Track Name (§3.3.1)**: draft-18 `vi64` namespace field count, each field as `vi64(len) || bytes`, then `vi64(track_name.len()) || track_name_bytes`. Matches Appendix B.1 byte-for-byte.
+- **Serialized Full Track Name (§3.3.1)**: draft-18 `vi64` namespace field count, each field as `vi64(len) || bytes`, then `vi64(track_name.len()) || track_name_bytes`. Matches Appendix B.1 byte-for-byte. `FullTrackName::new` validates the draft-18 §2.4.1 limits (rejecting empty namespace fields and names over 4096 bytes) and stores the serialized bytes once, so HKDF key and salt labels reuse them without re-encoding.
 - **HKDF Key & Salt Derivation (§3.7)**: `moq_secret = HKDF-Extract("", track_base_key)`; `moq_key_label = "MOQ 1.0 Secure Objects Secret key " || serialized_full_track_name || cipher_suite(u16 BE) || key_id(u64 BE)`; `moq_salt_label = "MOQ 1.0 Secret salt " || serialized_full_track_name || cipher_suite(u16 BE) || key_id(u64 BE)`. Matches Appendix B.2 byte-for-byte.
 - **CTR & Nonce (§3.6, §3.8)**: `ctr = group_id(u64 BE) || object_id(u32 BE)` (12 bytes); `nonce = ctr XOR moq_salt`. Matches Appendix B.3 byte-for-byte.
 - **Immutable Properties (`0x0B`) & AAD (§3.5, §4.1)**: One `KeyValuePair { key: 0x0B, value: Odd(immutable_bytes) }` in `ExtensionHeaders`. `immutable_bytes` is a draft-18 delta-encoded `Key-Value-Pair` sequence sorted by ascending key: Key ID (`0x02`, even `vi64`) followed by any immutable LOC properties (`0x08`, `0x10`). `SECURE_OBJECT_AAD = group_id(u64 BE) || object_id(u32 BE) || publisher_priority(u8) || immutable_bytes`.
@@ -159,19 +159,26 @@ impl NamespaceKeySet {
   - Counters are in-memory and per process, so they reset on restart; applications reusing a `(Key ID, TrackBaseKey)` across restarts must rotate keys on their own schedule.
 
 ### Protect / Unprotect Signatures & Error Enums
-`crates/moqt` defines only an internal `pub(crate) type FullTrackName = (TrackNamespace, TrackName)` (`crates/moqt/src/modules/moqt/names.rs`), so `secure-objects` exposes `FullTrackName` and `PlainObject` to bundle track identity and plaintext inputs:
+`crates/moqt` defines only an internal `pub(crate) type FullTrackName = (TrackNamespace, TrackName)` (`crates/moqt/src/modules/moqt/names.rs`), so `secure-objects` exposes `FullTrackName` and `PlainObject` to bundle track identity and plaintext inputs. `FullTrackName` has private fields and validates/serializes once in `new`, so an unvalidated name cannot be constructed and `DerivedTrackKey::new` stays infallible:
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FullTrackName {
-    pub namespace: moqt::TrackNamespace,
-    pub track_name: moqt::TrackName,
+    namespace: moqt::TrackNamespace,
+    track_name: moqt::TrackName,
+    serialized: bytes::Bytes,
 }
 
 impl FullTrackName {
-    pub fn new(namespace: moqt::TrackNamespace, track_name: moqt::TrackName) -> Self {
-        Self { namespace, track_name }
-    }
+    /// Validates and serializes the full track name for HKDF key/salt labels.
+    /// Fails when a namespace field is empty or the full track name exceeds the
+    /// draft-18 §2.4.1 limits.
+    pub fn new(
+        namespace: moqt::TrackNamespace,
+        track_name: moqt::TrackName,
+    ) -> Result<Self, InvalidTrackName>;
+    pub fn namespace(&self) -> &moqt::TrackNamespace;
+    pub fn track_name(&self) -> &moqt::TrackName;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -265,6 +272,11 @@ pub fn unprotect(
 `DerivedTrackKey` exposes `protect(&self, metadata: ObjectMetadata, plain: &PlainObject) -> Result<ProtectResult, ProtectError>` and `unprotect(&self, metadata: ObjectMetadata, protected: &ProtectedObject) -> Result<UnprotectedObject, UnprotectError>` to skip per-object HKDF on the media hot path while accounting encrypted blocks in `Arc<KeyUsage>`.
 
 ```rust
+/// Errors constructing a `FullTrackName`.
+#[derive(Debug, thiserror::Error)]
+#[error("invalid full track name: empty namespace field or draft-18 §2.4.1 length limit exceeded")]
+pub struct InvalidTrackName;
+
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum KeyError {

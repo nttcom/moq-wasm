@@ -13,8 +13,6 @@ use hkdf::Hkdf;
 use sha2::Sha256;
 use zeroize::Zeroize;
 
-use moqt::wire::draft18;
-
 use crate::error::{ProtectError, UnprotectError};
 use crate::framing::{
     self, FullTrackName, ObjectMetadata, PlainObject, ProtectResult, ProtectedObject,
@@ -99,20 +97,20 @@ pub(crate) fn derive_secret(track_base_key: &[u8]) -> [u8; 32] {
 }
 
 pub(crate) fn key_label(track: &FullTrackName, suite: CipherSuite, key_id: KeyId) -> Bytes {
-    let serialized = draft18::encode_full_track_name(&track.namespace, &track.track_name);
+    let serialized = track.serialized();
     let mut label = BytesMut::with_capacity(KEY_LABEL_PREFIX.len() + serialized.len() + 10);
     label.put_slice(KEY_LABEL_PREFIX);
-    label.put_slice(&serialized);
+    label.put_slice(serialized);
     label.put_u16(suite.id());
     label.put_u64(key_id.get());
     label.freeze()
 }
 
 pub(crate) fn salt_label(track: &FullTrackName, suite: CipherSuite, key_id: KeyId) -> Bytes {
-    let serialized = draft18::encode_full_track_name(&track.namespace, &track.track_name);
+    let serialized = track.serialized();
     let mut label = BytesMut::with_capacity(SALT_LABEL_PREFIX.len() + serialized.len() + 10);
     label.put_slice(SALT_LABEL_PREFIX);
-    label.put_slice(&serialized);
+    label.put_slice(serialized);
     label.put_u16(suite.id());
     label.put_u64(key_id.get());
     label.freeze()
