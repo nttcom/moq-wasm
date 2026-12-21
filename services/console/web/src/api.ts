@@ -78,6 +78,25 @@ export type Usage = {
 
 export type RecordingState = 'starting' | 'recording' | 'stopping' | 'finished' | 'failed'
 
+export type JobState = {
+  state: 'waiting' | 'running' | 'done' | 'skipped' | 'failed'
+  error: string | null
+}
+
+export type TranscriptSegment = {
+  speaker: string
+  start_ms: number
+  end_ms: number
+  text: string
+}
+
+export type Transcript = {
+  version: number
+  asr: string
+  origin_unix_us: number
+  segments: TranscriptSegment[]
+}
+
 export type Recording = {
   id: string
   requested_at_ms: number | null
@@ -86,6 +105,7 @@ export type Recording = {
   error: string | null
   members: { namespace: string; started_at_ms: number; finished: boolean; error: string | null }[]
   files: { name: string; size_bytes: number }[]
+  transcript: JobState | null
 }
 
 export class ApiError extends Error {
@@ -120,6 +140,7 @@ const messages: Record<string, string> = {
   invalid_ttl: '期限は 24 時間までで指定してください。',
   invalid_request: 'リクエストの形が正しくありません。',
   invalid_range: '期間は 7 日以内で指定してください。',
+  no_transcript: 'この録画には文字起こしがありません。',
   observability_unavailable: '通信量を読めませんでした。しばらくしてから試してください。',
   recorder_unavailable: '録画を読めませんでした。しばらくしてから試してください。'
 }
@@ -176,6 +197,8 @@ export const api = {
   usage: (appId: string, fromMs: number, toMs: number, points: number) =>
     request<Usage>('GET', `${appPath(appId)}/usage?from=${fromMs}&to=${toMs}&points=${points}`),
   recordings: (appId: string) => request<{ recordings: Recording[] }>('GET', `${appPath(appId)}/recordings`),
+  transcript: (appId: string, id: string) =>
+    request<Transcript>('GET', `${appPath(appId)}/recordings/${encodeURIComponent(id)}/transcript`),
   streamKeys: (appId: string) => request<{ streamKeys: StreamKey[] }>('GET', `${appPath(appId)}/stream-keys`),
   createStreamKey: (appId: string, key: { namespace: string; name?: string }) =>
     request<StreamKeyWithSecret>('POST', `${appPath(appId)}/stream-keys`, key),
