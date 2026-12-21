@@ -12,7 +12,7 @@ import {
 } from 'moq-wasm/media'
 import { connectOptions, withNamespaceRoot } from '../../utils/access'
 import { pageRoomId } from '../../utils/roomId'
-import { RoomBotButton } from '../../utils/roomBots'
+import { type BotOptionTable, RoomBotButton, botOptionTable } from '../../utils/roomBots'
 import { element, getErrorMessage, setStatus } from '../../utils/page'
 import { startPageTelemetry } from '../../utils/pageTelemetry'
 import { warnUnlessSessionClosed } from '../../utils/sessionClosed'
@@ -31,7 +31,8 @@ import { ResponseLatency, formatLatency } from './responseLatency'
 import { AcousticMonitor } from './acoustic'
 import { RewindControls, type RewindSnapshot } from './rewind'
 import { type ReplayWindow, isTurnReplayable, replayWindow } from './rewindWindow'
-import { t } from '../../utils/i18n'
+import { lang, t } from '../../utils/i18n'
+import { BotSettingsPanel } from './settingsPanel'
 
 const ROOM = pageRoomId()
 const ROOM_NAMESPACE = withNamespaceRoot(['anon', 'moq-ai-voice-agent', ROOM])
@@ -46,7 +47,28 @@ const muteButton = element<HTMLButtonElement>('muteBtn')
 const transcriptList = element<HTMLOListElement>('transcript')
 const transcriptEmpty = element<HTMLParagraphElement>('transcript-empty')
 const botPlayer = element<HTMLDivElement>('bot-player')
-const botButton = new RoomBotButton(BOT_TYPE, ROOM_NAMESPACE, element('botBtn'), element('bot-room'))
+const settingsPanel = new BotSettingsPanel({
+  section: element('bot-settings'),
+  situationField: element('situation-field'),
+  situationOptions: element('situation-options'),
+  languageField: element('language-field'),
+  languageOptions: element('language-options'),
+  advanced: element('advanced-settings'),
+  sttField: element('stt-field'),
+  sttSelect: element('stt-select'),
+  llmField: element('llm-field'),
+  llmSelect: element('llm-select'),
+  ttsField: element('tts-field'),
+  ttsSelect: element('tts-select'),
+  summary: element('bot-settings-summary')
+})
+const botButton = new RoomBotButton(BOT_TYPE, ROOM_NAMESPACE, element('botBtn'), element('bot-room'), {
+  options: () => settingsPanel.options(),
+  onChange: (presence, startedWith) => {
+    settingsPanel.setLocked(presence === 'starting' || presence === 'present')
+    settingsPanel.setStartedWith(presence === 'present' ? startedWith : undefined)
+  }
+})
 const latencyOutput = element<HTMLOutputElement>('response-latency')
 const acoustic = new AcousticMonitor({
   micMeter: element('mic-meter'),
@@ -98,9 +120,20 @@ const responseLatency = new ResponseLatency()
 
 startPageTelemetry('moq-ai-voice-agent', () => urlInput.value.trim())
 setUpRelayUrlControls(urlInput, element('urlPresets'))
+void loadBotSettings()
 joinButton.addEventListener('click', () => void join())
 leaveButton.addEventListener('click', () => void leave(t('未接続', 'Not connected'), 'idle'))
 muteButton.addEventListener('click', () => void toggleMute())
+
+async function loadBotSettings(): Promise<void> {
+  let table: BotOptionTable = {}
+  try {
+    table = await botOptionTable(BOT_TYPE)
+  } catch (error) {
+    console.warn('[moq-ai-voice-agent] bot option table unavailable', error)
+  }
+  settingsPanel.applyTable(table, lang)
+}
 
 async function join(): Promise<void> {
   joinButton.disabled = true

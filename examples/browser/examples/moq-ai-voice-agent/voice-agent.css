@@ -644,3 +644,208 @@
     grid-template-columns: 1fr;
   }
 }
+
+.voice-agent-settings {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.voice-agent-settings[hidden],
+.voice-agent-field[hidden],
+.voice-agent-advanced[hidden],
+.voice-agent-model[hidden],
+.voice-agent-settings-summary[hidden] {
+  display: none;
+}
+
+.voice-agent-settings > h3 {
+  margin: 0;
+  font-size: 0.9rem;
+}
+
+.voice-agent-field {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.voice-agent-field > legend {
+  margin-bottom: 6px;
+  padding: 0;
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.voice-agent-situation-options {
+  display: grid;
+  gap: 6px;
+}
+
+.voice-agent-situation-option {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 8px;
+  min-width: 0;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  font-size: 0.8125rem;
+  font-weight: 400;
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    background 0.15s ease;
+}
+
+.voice-agent-situation-option:hover {
+  border-color: var(--border-strong);
+}
+
+.voice-agent-situation-option:has(input:checked) {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.voice-agent-situation-option input {
+  margin-top: 3px;
+}
+
+.voice-agent-situation-text {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+
+.voice-agent-situation-label {
+  color: var(--text);
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.voice-agent-situation-desc {
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  line-height: 1.35;
+}
+
+.voice-agent-segmented-options {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 4px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-sunken);
+}
+
+.voice-agent-segmented-option {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background 0.15s ease,
+    color 0.15s ease;
+}
+
+.voice-agent-segmented-option input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.voice-agent-segmented-option:has(input:checked) {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.voice-agent-segmented-option:has(input:focus-visible) {
+  box-shadow: var(--focus-ring);
+}
+
+.voice-agent-advanced {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+}
+
+.voice-agent-advanced > summary {
+  padding: 7px 10px;
+  color: var(--text-muted);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  cursor: pointer;
+  list-style: none;
+}
+
+.voice-agent-advanced > summary::-webkit-details-marker {
+  display: none;
+}
+
+.voice-agent-advanced > summary::before {
+  display: inline-block;
+  margin-right: 6px;
+  content: '\203A';
+  transition: transform 0.15s ease;
+}
+
+.voice-agent-advanced[open] > summary::before {
+  transform: rotate(90deg);
+}
+
+.voice-agent-models {
+  display: grid;
+  gap: 8px;
+  padding: 0 10px 10px;
+}
+
+.voice-agent-model {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.voice-agent-model > select {
+  width: 100%;
+  max-width: none;
+  min-height: 32px;
+  padding: 5px 8px;
+  font-size: 0.8125rem;
+  font-weight: 400;
+}
+
+.voice-agent-settings-summary {
+  overflow-wrap: anywhere;
+  font-size: 0.8125rem;
+}
+
+.voice-agent-settings :is(input, select):disabled,
+.voice-agent-situation-option:has(input:disabled),
+.voice-agent-segmented-option:has(input:disabled) {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
