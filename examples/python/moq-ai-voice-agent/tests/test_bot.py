@@ -1,7 +1,10 @@
-from pipecat.frames.frames import TTSSpeakFrame
+from pipecat.frames.frames import BotStartedSpeakingFrame, LLMAssistantPushAggregationFrame, TTSSpeakFrame
+from pipecat.tests.utils import SleepFrame
 
 from moq_ai_voice_agent.bot import GREETING, greet_first_participant, handle_client_disconnected
 from moq_ai_voice_agent.listener import Listener
+from moq_ai_voice_agent.transcript import AnswerTranscript
+from tests.helpers import RecordingTimeline, answers, sentence
 
 
 class FakeUserTranscript:
@@ -42,7 +45,7 @@ async def test_the_listened_participant_leaving_retracts_their_open_turn():
     assert listener.current == "bob"
 
 
-async def test_the_first_participant_joining_queues_the_fixed_greeting_without_an_llm_run():
+async def test_the_first_participant_joining_queues_a_greeting_recorded_as_one_turn():
     # Arrange
     listener = Listener()
     queued = []
@@ -53,8 +56,17 @@ async def test_the_first_participant_joining_queues_the_fixed_greeting_without_a
     # Act
     await greet_first_participant(listener, "alice", queue_frame)
 
-    # Assert: the greeting is spoken directly and no LLM frame asks for a reply
+    # Assert: the greeting is spoken directly, and TTS speaking it records one assistant turn
     assert len(queued) == 1
-    assert isinstance(queued[0], TTSSpeakFrame)
-    assert queued[0].text == GREETING
-    assert queued[0].append_to_context
+    greeting = queued[0]
+    assert isinstance(greeting, TTSSpeakFrame)
+    assert greeting.text == GREETING
+    assert greeting.append_to_context
+    timeline = RecordingTimeline()
+    answer = AnswerTranscript()
+    await timeline.run(answer.synthesized, [sentence(greeting.text), LLMAssistantPushAggregationFrame()])
+    await timeline.run(
+        answer.spoken,
+        [BotStartedSpeakingFrame(), SleepFrame(), sentence(greeting.text), LLMAssistantPushAggregationFrame()],
+    )
+    assert answers(timeline) == [(1, GREETING)]
