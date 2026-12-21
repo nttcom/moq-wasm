@@ -29,12 +29,15 @@ Each bot gained a `serve` HTTP mode on Cloud Run that runs one asyncio bot task 
 ### Running a Bot per HTTP Request on Cloud Run
 The voice agent can run as a Cloud Run service with concurrency 1. Its container default `CMD` is
 `python -m moq_bot_job.serve moq_ai_voice_agent.bot`; the server listens on `0.0.0.0:$PORT` (default
-8080), answers `GET /` for the startup probe, and starts one bot per `POST /run` with
-`{"args": [string...], "env": {string: string}}`. The response streams `started`, a blank line every
-20 s, and `exited <returncode>` until the bot exits; a second `/run` while a bot is alive returns
-`409`, malformed bodies return `400` with a fixed body, and `SIGTERM` is forwarded to the bot.
-Cloud Run IAM authenticates callers, and the held request keeps the bot's instance busy so the next
-bot is routed to another instance.
+8080), and starts one bot per `POST /run` with `{"args": [string...], "env": {string: string}}`.
+At startup it spawns a warm child that imports the bot module ahead of the request while Cloud Run
+still allocates CPU; `GET /` answers `503` until that import finishes (`200` if the child dies first,
+and `/run` then falls back to a fresh process). `/run` hands the request to the warm child, ready or
+still importing, and serve spawns the next warm child after the bot exits. The response streams
+`started`, a blank line every 20 s, and `exited <returncode>` until the bot exits; a second `/run`
+while a bot is alive returns `409`, malformed bodies return `400` with a fixed body, and `SIGTERM`
+is forwarded to the bot. Cloud Run IAM authenticates callers, and the held request keeps the bot's
+instance busy so the next bot is routed to another instance.
 
 ### Rooms in the Namespace
 Room IDs (`1–32` chars of `[a-z0-9-]`, taken from `?room=` or auto-generated into the URL) sit under the demo prefix (already covered by `anon/**`):

@@ -3,6 +3,8 @@
 `python -m moq_bot_job.serve <module>` listens on `0.0.0.0:$PORT` (default 8080). `POST /run`
 starts `[sys.executable, "-m", <module>, *args]` with the request's environment and streams
 `started`, a blank line every keep-alive interval, and `exited <returncode>` until the bot exits.
+At startup it spawns one warm child that imports the module ahead of the request, so the import
+runs while Cloud Run still allocates CPU. `GET /` answers 503 until that import finishes.
 """
 
 import argparse
@@ -22,6 +24,7 @@ KEEPALIVE_SECONDS_ENV = "MOQ_BOT_JOB_KEEPALIVE_SECONDS"
 TERM_WAIT_SECONDS = 10.0
 
 OK = "ok\n"
+STARTING = "starting\n"
 BAD_REQUEST = "invalid body\n"
 CONFLICT = "a bot is already running\n"
 NOT_FOUND = "not found\n"
@@ -31,6 +34,7 @@ START_FAILED = "cannot start bot\n"
 @dataclass
 class _RunningBot:
     process: subprocess.Popen
+    ready_fd: int | None = None
     exited: threading.Event = field(default_factory=threading.Event)
     returncode: int | None = None
 
@@ -42,20 +46,48 @@ class _BotServer(ThreadingHTTPServer):
         self.module = module
         self.keepalive_seconds = keepalive_seconds
         self._lock = threading.Lock()
+        self._start_lock = threading.Lock()
         self._active: _RunningBot | None = None
+        self._warm: _RunningBot | None = None
+        self._probe_ok = threading.Event()
+        self._closing = False
         super().__init__(address, _Handler)
+        self._spawn_warm()
+
+    def is_ready(self) -> bool:
+        return self._probe_ok.is_set()
+
+    def begin_shutdown(self) -> None:
+        with self._lock:
+            self._closing = True
 
     def start_bot(self, args: list[str], env: dict[str, str]) -> _RunningBot | None:
-        with self._lock:
-            if self._active is not None:
-                return None
-            process = subprocess.Popen(
-                [sys.executable, "-m", self.module, *args],
-                env={**os.environ, **env},
-                start_new_session=True,
-            )
-            bot = _RunningBot(process)
-            self._active = bot
+        with self._start_lock:
+            with self._lock:
+                if self._active is not None:
+                    return None
+                warm = self._warm
+                self._warm = None
+                if warm is not None:
+                    self._active = warm
+            if warm is not None:
+                try:
+                    _send_warm_request(warm, args, env)
+                    return warm
+                except OSError:
+                    with self._lock:
+                        if self._active is warm:
+                            self._active = None
+            with self._lock:
+                if self._active is not None:
+                    return None
+                process = subprocess.Popen(
+                    [sys.executable, "-m", self.module, *args],
+                    env={**os.environ, **env},
+                    start_new_session=True,
+                )
+                bot = _RunningBot(process)
+                self._active = bot
         threading.Thread(target=self._watch, args=(bot,), daemon=True).start()
         return bot
 
@@ -63,12 +95,60 @@ class _BotServer(ThreadingHTTPServer):
         with self._lock:
             return self._active
 
+    def _spawn_warm(self) -> None:
+        with self._lock:
+            if self._closing or self._warm is not None:
+                return
+            read_fd, write_fd = os.pipe()
+            try:
+                process = subprocess.Popen(
+                    [sys.executable, "-m", "moq_bot_job.warm", self.module, str(write_fd)],
+                    pass_fds=(write_fd,),
+                    stdin=subprocess.PIPE,
+                    start_new_session=True,
+                )
+            except OSError as error:
+                os.close(read_fd)
+                self._log(f"cannot start warm child for {self.module}: {error}\n")
+                self._probe_ok.set()
+                return
+            finally:
+                os.close(write_fd)
+            bot = _RunningBot(process, ready_fd=read_fd)
+            self._warm = bot
+        threading.Thread(target=self._watch, args=(bot,), daemon=True).start()
+        threading.Thread(target=self._watch_ready, args=(bot,), daemon=True).start()
+
+    def _watch_ready(self, bot: _RunningBot) -> None:
+        assert bot.ready_fd is not None
+        try:
+            ready = os.read(bot.ready_fd, 1)
+        except OSError:
+            ready = b""
+        finally:
+            os.close(bot.ready_fd)
+        if not ready:
+            with self._lock:
+                closing = self._closing
+            if not closing:
+                self._log(f"warm child for {self.module} exited before it was ready\n")
+        self._probe_ok.set()
+
     def _watch(self, bot: _RunningBot) -> None:
         bot.returncode = bot.process.wait()
+        with self._lock:
+            active = self._active is bot
+            if self._warm is bot:
+                self._warm = None
+        if active:
+            self._spawn_warm()
         with self._lock:
             if self._active is bot:
                 self._active = None
         bot.exited.set()
+
+    def _log(self, message: str) -> None:
+        print(message, file=sys.stderr, flush=True)
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -86,6 +166,9 @@ class _Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if self.path != "/":
             self._send_text(404, NOT_FOUND)
+            return
+        if not self._bot_server.is_ready():
+            self._send_text(503, STARTING)
             return
         self._send_text(200, OK)
 
@@ -183,10 +266,21 @@ def _parse_run_request(body: Any) -> tuple[list[str], dict[str, str]] | None:
     return args, env
 
 
+def _send_warm_request(bot: _RunningBot, args: list[str], env: dict[str, str]) -> None:
+    assert bot.process.stdin is not None
+    data = json.dumps({"args": args, "env": env}).encode() + b"\n"
+    try:
+        bot.process.stdin.write(data)
+        bot.process.stdin.flush()
+    finally:
+        bot.process.stdin.close()
+
+
 def serve(module: str, port: int, keepalive_seconds: float) -> None:
     server = _BotServer(("0.0.0.0", port), module, keepalive_seconds)
 
     def handle_term(signum: int, frame: Any) -> None:
+        server.begin_shutdown()
         bot = server.active_bot()
         if bot is not None:
             try:
