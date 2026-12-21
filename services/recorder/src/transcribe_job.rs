@@ -679,18 +679,20 @@ mod tests {
 
     #[tokio::test]
     async fn an_indexing_failure_keeps_the_transcript_done() {
-        // Arrange: a MoQ archive and an unreachable search index
+        // Arrange: a MoQ archive and an embedding server that answers 500
         let (dir, store_dir, _store, mut args) = arrange_moq().await;
         let answer = json!({
             "text": "こんにちは。",
             "words": [{ "word": "こんにちは", "start": 0.5, "end": 1.2 }],
         });
         let asr = StubServer::run(StatusCode::OK, answer.to_string()).await;
-        let unreachable = Url::parse("http://127.0.0.1:1").unwrap();
+        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
+        server.fail_embeddings_after(0);
+        let search_url = Url::parse(&server.url).unwrap();
         args.asr_url = asr.url().to_string();
         args.search = SearchArgs {
-            search_qdrant_url: Some(unreachable.clone()),
-            search_embedding_url: Some(unreachable),
+            search_qdrant_url: Some(search_url.clone()),
+            search_embedding_url: Some(search_url),
             search_qdrant_api_key: None,
         };
 

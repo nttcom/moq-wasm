@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -863,12 +863,15 @@ pub(crate) struct Recorded {
     pub(crate) body: Value,
 }
 
+type EmbeddingResponses = Arc<Mutex<VecDeque<(HttpStatus, Option<u64>)>>>;
+
 pub(crate) struct FakeSearchServer {
     pub(crate) url: String,
     pub(crate) requests: Arc<Mutex<Vec<Recorded>>>,
     groups: Arc<Mutex<Value>>,
     fail_deletes: Arc<Mutex<usize>>,
     fail_embeddings_after: Arc<Mutex<Option<usize>>>,
+    embedding_responses: EmbeddingResponses,
     request_count: watch::Sender<usize>,
     _server: HttpServer,
 }
@@ -884,6 +887,16 @@ impl FakeSearchServer {
 
     pub(crate) fn fail_embeddings_after(&self, successes: usize) {
         *self.fail_embeddings_after.lock().unwrap() = Some(successes);
+    }
+
+    pub(crate) fn script_embeddings(&self, responses: Vec<(u16, Option<u64>)>) {
+        let mut queue = self.embedding_responses.lock().unwrap();
+        queue.extend(responses.into_iter().map(|(status, retry_after)| {
+            (
+                HttpStatus::from_u16(status).expect("valid HTTP status"),
+                retry_after,
+            )
+        }));
     }
 
     pub(crate) async fn wait_for_requests(&self, count: usize) {
@@ -922,12 +935,14 @@ async fn fake_search_server_with_flags(
     let groups = Arc::new(Mutex::new(json!({"result": {"groups": []}})));
     let fail_deletes = Arc::new(Mutex::new(0usize));
     let fail_embeddings_after = Arc::new(Mutex::new(None));
+    let embedding_responses: EmbeddingResponses = Arc::default();
     let (request_count, _) = watch::channel(0usize);
     let recorded = Arc::clone(&requests);
     let exists_in_handler = Arc::clone(&exists);
     let groups_in_handler = Arc::clone(&groups);
     let fail_deletes_in_handler = Arc::clone(&fail_deletes);
     let fail_embeddings_after_in_handler = Arc::clone(&fail_embeddings_after);
+    let embedding_responses_in_handler = Arc::clone(&embedding_responses);
     let request_count_in_handler = request_count.clone();
     let server = HttpServer::run(listener, move |request: Request<Incoming>, _peer| {
         let recorded = Arc::clone(&recorded);
@@ -935,6 +950,7 @@ async fn fake_search_server_with_flags(
         let groups = Arc::clone(&groups_in_handler);
         let fail_deletes = Arc::clone(&fail_deletes_in_handler);
         let fail_embeddings_after = Arc::clone(&fail_embeddings_after_in_handler);
+        let embedding_responses = Arc::clone(&embedding_responses_in_handler);
         let request_count = request_count_in_handler.clone();
         async move {
             let (parts, body) = request.into_parts();
@@ -966,6 +982,18 @@ async fn fake_search_server_with_flags(
             let count = recorded.lock().unwrap().len();
             request_count.send_replace(count);
             if uri == "/v1/embeddings" {
+                let scripted = embedding_responses.lock().unwrap().pop_front();
+                if let Some((status, retry_after)) = scripted {
+                    let mut response =
+                        json_response(status, &json!({"status": {"error": "scripted"}}));
+                    if let Some(seconds) = retry_after {
+                        response.headers_mut().insert(
+                            hyper::header::RETRY_AFTER,
+                            seconds.to_string().parse().unwrap(),
+                        );
+                    }
+                    return response;
+                }
                 let mut allowed = fail_embeddings_after.lock().unwrap();
                 if let Some(remaining) = *allowed {
                     if remaining == 0 {
@@ -1045,6 +1073,7 @@ async fn fake_search_server_with_flags(
         groups,
         fail_deletes,
         fail_embeddings_after,
+        embedding_responses,
         request_count,
         _server: server,
     }

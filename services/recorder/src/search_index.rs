@@ -14,6 +14,7 @@ use url::Url;
 use crate::{
     IndexArgs, SearchArgs,
     archive_reader::StoredRecording,
+    retry::{RetryBudget, RetryPolicy, delay_ms, retry_after_seconds},
     room_state::{RecordingFormat, RoomRecord, RoomState},
     store::{RecordingKey, RecordingStore},
     transcript,
@@ -29,6 +30,7 @@ const MAX_PASSAGE_CHARS: usize = 400;
 const MAX_PASSAGE_MS: u64 = 60_000;
 const LINE_SEPARATOR: &str = "\n";
 const INDEX_TIMEOUT: Duration = Duration::from_secs(600);
+const EMBEDDING_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Passage {
@@ -157,6 +159,7 @@ fn visual_point_id(key: &RecordingKey, source_id: &str, start_ms: u64) -> String
 struct Embedder {
     base: Url,
     http: reqwest::Client,
+    retry: RetryPolicy,
 }
 
 #[derive(Deserialize)]
@@ -170,8 +173,8 @@ struct EmbeddingItem {
 }
 
 impl Embedder {
-    fn new(base: Url, http: reqwest::Client) -> Self {
-        Self { base, http }
+    fn new(base: Url, http: reqwest::Client, retry: RetryPolicy) -> Self {
+        Self { base, http, retry }
     }
 
     fn base_url(&self) -> &str {
@@ -183,11 +186,25 @@ impl Embedder {
             return Ok(None);
         }
         let audience = self.base.origin().ascii_serialization();
-        Ok(Some(
-            google_cloud::identity_token(&self.http, &audience)
-                .await
-                .context("cannot get an ID token from the metadata server")?,
-        ))
+        let mut retry = RetryBudget::new(self.retry);
+        loop {
+            match google_cloud::identity_token(&self.http, &audience).await {
+                Ok(token) => return Ok(Some(token)),
+                Err(error) => {
+                    let Some((attempt, delay)) = retry.next(None) else {
+                        return Err(error)
+                            .context("cannot get an ID token from the metadata server");
+                    };
+                    tracing::warn!(
+                        error = %format!("{error:#}"),
+                        retry_delay_ms = delay_ms(delay),
+                        attempt,
+                        "retrying the ID token fetch"
+                    );
+                    tokio::time::sleep(delay).await;
+                }
+            }
+        }
     }
 
     async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
@@ -238,39 +255,100 @@ impl Embedder {
         input_count: usize,
         token: Option<&str>,
     ) -> Result<Vec<Vec<f32>>> {
-        let mut request = self.http.post(url).json(body);
-        if let Some(token) = token {
-            request = request.bearer_auth(token);
-        }
-        let response = request
-            .send()
-            .await
-            .with_context(|| format!("cannot reach the embedding service at {url}"))?;
-        let status = response.status();
-        if !status.is_success() {
-            bail!("embedding service answered {status} at {url}");
-        }
-        let body: EmbeddingResponse = response
-            .json()
-            .await
-            .with_context(|| format!("embedding service answered invalid JSON at {url}"))?;
-        ensure!(
-            body.data.len() == input_count,
-            "embedding service returned {} vectors for {} inputs",
-            body.data.len(),
-            input_count
-        );
-        let mut vectors = Vec::with_capacity(body.data.len());
-        for item in body.data {
-            ensure!(
-                item.embedding.len() == EMBEDDING_DIMENSIONS,
-                "embedding has {} dimensions, expected {EMBEDDING_DIMENSIONS}",
-                item.embedding.len()
+        let mut retry = RetryBudget::new(self.retry);
+        loop {
+            let mut request = self.http.post(url).json(body).timeout(EMBEDDING_TIMEOUT);
+            if let Some(token) = token {
+                request = request.bearer_auth(token);
+            }
+            let response = match request.send().await {
+                Ok(response) => response,
+                Err(error) if retryable_transport(&error) => {
+                    let Some((attempt, delay)) = retry.next(None) else {
+                        return Err(error).with_context(|| {
+                            format!("cannot reach the embedding service at {url}")
+                        });
+                    };
+                    tracing::warn!(
+                        error = %format!("{error:#}"),
+                        retry_delay_ms = delay_ms(delay),
+                        attempt,
+                        "retrying the embedding request"
+                    );
+                    tokio::time::sleep(delay).await;
+                    continue;
+                }
+                Err(error) => {
+                    return Err(error)
+                        .with_context(|| format!("cannot reach the embedding service at {url}"));
+                }
+            };
+            let status = response.status();
+            if status.is_success() {
+                let body: EmbeddingResponse = match response.json().await {
+                    Ok(body) => body,
+                    Err(error) if retryable_transport(&error) => {
+                        let Some((attempt, delay)) = retry.next(None) else {
+                            return Err(error).with_context(|| {
+                                format!("embedding service answered invalid JSON at {url}")
+                            });
+                        };
+                        tracing::warn!(
+                            error = %format!("{error:#}"),
+                            retry_delay_ms = delay_ms(delay),
+                            attempt,
+                            "retrying the embedding request"
+                        );
+                        tokio::time::sleep(delay).await;
+                        continue;
+                    }
+                    Err(error) => {
+                        return Err(error).with_context(|| {
+                            format!("embedding service answered invalid JSON at {url}")
+                        });
+                    }
+                };
+                ensure!(
+                    body.data.len() == input_count,
+                    "embedding service returned {} vectors for {} inputs",
+                    body.data.len(),
+                    input_count
+                );
+                let mut vectors = Vec::with_capacity(body.data.len());
+                for item in body.data {
+                    ensure!(
+                        item.embedding.len() == EMBEDDING_DIMENSIONS,
+                        "embedding has {} dimensions, expected {EMBEDDING_DIMENSIONS}",
+                        item.embedding.len()
+                    );
+                    vectors.push(item.embedding);
+                }
+                return Ok(vectors);
+            }
+            let retry_after = retry_after_seconds(&response);
+            let body = response.text().await.unwrap_or_default();
+            if !matches!(
+                status,
+                StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
+            ) {
+                bail!("embedding service answered {status} at {url}: {body}");
+            }
+            let Some((attempt, delay)) = retry.next(retry_after) else {
+                bail!("embedding service answered {status} at {url}: {body}");
+            };
+            tracing::warn!(
+                http_status = status.as_u16(),
+                retry_delay_ms = delay_ms(delay),
+                attempt,
+                "retrying the embedding request"
             );
-            vectors.push(item.embedding);
+            tokio::time::sleep(delay).await;
         }
-        Ok(vectors)
     }
+}
+
+fn retryable_transport(error: &reqwest::Error) -> bool {
+    error.is_timeout() || error.is_connect()
 }
 
 pub(crate) struct SearchIndex {
@@ -352,10 +430,22 @@ impl SearchIndex {
             qdrant,
             collection: COLLECTION.to_string(),
             api_key,
-            embedder: Embedder::new(embedding_url, http.clone()),
+            embedder: Embedder::new(embedding_url, http.clone(), RetryPolicy::STANDARD),
             http,
             indexes_ensured: AtomicBool::new(false),
         })
+    }
+
+    #[cfg(test)]
+    fn with_retry(
+        qdrant: Url,
+        embedding_url: Url,
+        api_key: Option<String>,
+        retry: RetryPolicy,
+    ) -> Result<Self> {
+        let mut index = Self::new(qdrant, embedding_url, api_key)?;
+        index.embedder.retry = retry;
+        Ok(index)
     }
 
     /// Both URLs enable the index, neither disables it, and one alone is a
@@ -942,6 +1032,24 @@ mod tests {
             Url::parse(&server.url).unwrap(),
             Url::parse(&server.url).unwrap(),
             Some("testkey".to_string()),
+        )
+        .unwrap()
+    }
+
+    fn fast_retry() -> RetryPolicy {
+        RetryPolicy {
+            initial_delay: Duration::from_millis(1),
+            max_delay: Duration::from_millis(5),
+            max_elapsed: Duration::from_millis(100),
+        }
+    }
+
+    fn index_with_retry(server: &FakeSearchServer, retry: RetryPolicy) -> SearchIndex {
+        SearchIndex::with_retry(
+            Url::parse(&server.url).unwrap(),
+            Url::parse(&server.url).unwrap(),
+            Some("testkey".to_string()),
+            retry,
         )
         .unwrap()
     }
@@ -1623,6 +1731,52 @@ mod tests {
             assert_eq!(request.api_key, None);
         }
         assert!(index.embed_images(&[]).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn retries_embedding_429_and_503_then_succeeds() {
+        // Arrange: the embedding server answers 429, then 503, then success
+        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
+        server.script_embeddings(vec![(429, None), (503, Some(1))]);
+        let index = index_with_retry(&server, fast_retry());
+
+        // Act
+        let vectors = index.embed_images(&[vec![1, 2, 3]]).await.unwrap();
+
+        // Assert: the retry succeeds after three embedding requests
+        assert_eq!(vectors.len(), 1);
+        assert_eq!(vectors[0].len(), EMBEDDING_DIMENSIONS);
+        let requests = server.requests.lock().unwrap().clone();
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|request| request.uri == "/v1/embeddings")
+                .count(),
+            3
+        );
+    }
+
+    #[tokio::test]
+    async fn embedding_retry_stops_when_the_budget_is_spent() {
+        // Arrange: the embedding server keeps answering 503
+        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
+        server.script_embeddings(vec![(503, None); 100]);
+        let index = index_with_retry(&server, fast_retry());
+
+        // Act
+        let error = index.embed_images(&[vec![1, 2, 3]]).await.unwrap_err();
+
+        // Assert: retries stop at the budget and the last status is reported
+        assert!(error.to_string().contains("503"), "{error:#}");
+        let attempts = server
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|request| request.uri == "/v1/embeddings")
+            .count();
+        assert!(attempts >= 2, "attempts {attempts}");
+        assert!(attempts < 100, "attempts {attempts}");
     }
 
     #[tokio::test]
