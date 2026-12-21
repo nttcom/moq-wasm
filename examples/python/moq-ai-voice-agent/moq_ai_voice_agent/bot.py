@@ -28,7 +28,9 @@ VOICE = "Kore"
 # Gemini Live closes a session that gets no audio for a minute, and pipecat's Gemini STT gives up after
 # three such closes in a row. Nobody may speak for longer than that: before the first participant
 # joins, or while the one the bot listens to is muted. Silence sent after this many seconds without
-# audio keeps the session open.
+# audio keeps the session open. Only Gemini Live STT receives this keepalive: pipecat's
+# GoogleSTTService (chirp_3) does not implement it and reconnects after inactivity (see
+# GeminiServices.stt).
 STT_KEEPALIVE_SECONDS = 10.0
 
 

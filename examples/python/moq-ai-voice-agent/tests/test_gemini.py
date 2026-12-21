@@ -2,12 +2,16 @@ import pipecat.services.google.stt as stt_module
 import pipecat.services.google.tts as tts_module
 import pipecat.services.google.vertex.llm as vertex_llm_module
 import pytest
+from pipecat.processors.frame_processor import FrameProcessor
 from pipecat.services.google.gemini_live.stt import GeminiSTTService
+from pipecat.services.google.llm import GoogleLLMService
 from pipecat.services.google.stt import GoogleSTTService
 from pipecat.services.google.tts import GeminiTTSService, GoogleTTSService
 from pipecat.transcriptions.language import Language
 
+from moq_ai_voice_agent.bot import voice_pipeline
 from moq_ai_voice_agent.gemini import STT_LOCATION, VERTEX_LOCATION, GeminiServices, VertexProject
+from moq_ai_voice_agent.listener import Listener
 from moq_ai_voice_agent.options import LLM_MODELS, STT_MODELS, TTS_MODELS, BotOptions
 
 
@@ -18,6 +22,14 @@ class OfflineVertexProject(VertexProject):
 
 class _FakeCredentials:
     pass
+
+
+class FakeTransport:
+    def input(self) -> FrameProcessor:
+        return FrameProcessor()
+
+    def output(self) -> FrameProcessor:
+        return FrameProcessor()
 
 
 @pytest.fixture
@@ -112,7 +124,8 @@ def test_the_situation_prompt_reaches_the_llm_system_instruction(offline_clients
     services = GeminiServices(options, vertex=OfflineVertexProject("project"))
 
     # Act
-    llm = services.llm(options.prompt)
+    pipeline, _ = voice_pipeline(services, FakeTransport(), Listener())
+    llm = next(processor for processor in pipeline.processors if isinstance(processor, GoogleLLMService))
 
     # Assert
     assert llm._settings.system_instruction == options.prompt
@@ -156,3 +169,51 @@ def test_tts_uses_the_selected_language(language, code, enum, offline_clients):
     assert gemini_tts._settings.language == enum
     assert cloud_tts._settings.language == code
     assert cloud_tts._settings.voice == f"{code}-Chirp3-HD-Kore"
+
+
+@pytest.mark.parametrize("language", ["ja", "en"])
+def test_english_teacher_uses_english_stt_and_tts_whatever_language_is_chosen(language, offline_clients):
+    # Arrange
+    cloud_services = GeminiServices(
+        BotOptions(situation="english-teacher", language=language, stt="chirp_3", tts="chirp3-hd"),
+        vertex=OfflineVertexProject("project"),
+    )
+    gemini_services = GeminiServices(
+        BotOptions(situation="english-teacher", language=language),
+        vertex=OfflineVertexProject("project"),
+    )
+
+    # Act
+    cloud_stt = cloud_services.stt()
+    cloud_tts = cloud_services.tts("Kore")
+    gemini_stt = gemini_services.stt()
+    gemini_tts = gemini_services.tts("Kore")
+
+    # Assert
+    assert cloud_stt._settings.languages == [Language.EN_US]
+    assert cloud_tts._settings.language == "en-US"
+    assert cloud_tts._settings.voice == "en-US-Chirp3-HD-Kore"
+    assert gemini_stt._build_live_config().input_audio_transcription.language_codes == ["en-US"]
+    assert gemini_tts._settings.language == Language.EN_US
+
+
+def test_gemini_live_stt_receives_the_keepalive_timeout(offline_clients):
+    # Arrange
+    services = GeminiServices(BotOptions(), vertex=OfflineVertexProject("project"))
+
+    # Act
+    stt = services.stt(keepalive_timeout=10.0)
+
+    # Assert
+    assert stt._keepalive_timeout == 10.0
+
+
+def test_cloud_stt_does_not_receive_a_keepalive_timeout(offline_clients):
+    # Arrange
+    services = GeminiServices(BotOptions(stt="chirp_3"), vertex=OfflineVertexProject("project"))
+
+    # Act
+    stt = services.stt(keepalive_timeout=10.0)
+
+    # Assert: pipecat's GoogleSTTService never starts its keepalive task
+    assert stt._keepalive_timeout is None

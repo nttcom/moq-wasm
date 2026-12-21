@@ -57,7 +57,7 @@ Vertex AI を使う場合は `GOOGLE_API_KEY` の代わりに `args` へ `--vert
 | `llm` | `gemini-4-hydrogen` | 応答モデル。`gemini-4-hydrogen`、`gemini-3.8-flash`、`gemini-3.1-pro-preview` |
 | `tts` | `gemini-3.8-flash-lite-tts` | 音声合成モデル。`gemini-3.8-flash-lite-tts`、`gemini-3.8-flash-tts`、`chirp3-hd`（Chirp 3 HD、声は `Kore`） |
 | `situation` | `assistant` | bot の役割。`assistant`、`english-teacher`、`mental-health`、`online-friend`、`moq-wasm-support`、`clinic-reception` |
-| `language` | `ja` | 言語。`ja` または `en`。STT・TTS の言語、システムプロンプト、固定の挨拶に使う |
+| `language` | `ja` | 言語。`ja` または `en`。システムプロンプト、STT・TTS の言語、固定の挨拶に使う（`english-teacher` は学習者が英語を話すため、STT・TTS・挨拶は常に `en`） |
 
 - システムプロンプトと挨拶は bot 側のレジストリにあり、`--options` からプロンプト本文は渡せません。
 - `chirp_3` と `chirp3-hd` は Google Cloud の ADC で認証するため、`--vertex-project` と同じ認証情報が必要です。

@@ -31,6 +31,19 @@ def test_defaults_match_todays_behaviour():
     assert (DEFAULT_STT, DEFAULT_LLM, DEFAULT_TTS) == (options.stt, options.llm, options.tts)
 
 
+def test_default_prompt_and_greeting_match_the_original_assistant():
+    # Act
+    options = BotOptions()
+
+    # Assert
+    assert options.prompt == (
+        "あなたはユーザーと音声で会話するアシスタントです。"
+        "あなたの返答は音声合成で読み上げられるので、記号、箇条書き、Markdown、絵文字を使わず、"
+        "話し言葉の短い文で、1 回に 2、3 文までで答えてください。"
+    )
+    assert options.greeting == "こんにちは。何でも気軽に話しかけてくださいね。"
+
+
 @pytest.mark.parametrize("stt", list(STT_MODELS))
 def test_every_stt_model_is_accepted(stt):
     # Act
@@ -122,3 +135,59 @@ def test_each_situation_has_a_prompt_and_greeting_in_both_languages(situation, l
     assert 1 <= len(re.findall(r"[。．.!?？]", greeting)) <= 2
     assert SITUATIONS[situation]["prompt"]["ja"] != SITUATIONS[situation]["prompt"]["en"]
     assert SITUATIONS[situation]["greeting"]["ja"] != SITUATIONS[situation]["greeting"]["en"]
+
+
+@pytest.mark.parametrize("language", LANGUAGES)
+def test_english_teacher_speaks_english_whatever_language_is_chosen(language):
+    # Arrange / Act
+    options = BotOptions(situation="english-teacher", language=language)
+
+    # Assert: the learner speaks English, and language only chooses the prompt policy
+    assert options.speech_language == "en"
+    assert options.speech_language_code == "en-US"
+    assert options.greeting == SITUATIONS["english-teacher"]["greeting"]["en"]
+
+
+@pytest.mark.parametrize("situation", ["mental-health", "online-friend"])
+@pytest.mark.parametrize("language", LANGUAGES)
+def test_disclosed_ai_prompts_never_claim_to_be_human(situation, language):
+    # Act
+    prompt = BotOptions(situation=situation, language=language).prompt
+
+    # Assert
+    assert "AI" in prompt
+    if language == "en":
+        assert "Never claim to be human" in prompt
+    else:
+        assert "人間だと名乗" in prompt
+
+
+def test_mental_health_prompt_is_a_supportive_listener_with_verified_crisis_numbers():
+    # Arrange
+    ja = BotOptions(situation="mental-health", language="ja").prompt
+    en = BotOptions(situation="mental-health", language="en").prompt
+
+    # Assert
+    assert "カウンセラー" not in ja
+    assert "counsellor" not in en
+    assert "サポーティブリスナー" in ja
+    assert "supportive listener" in en
+    assert "専門家によるケアの代わりにはならない" in ja
+    assert "not a substitute for professional care" in en
+    assert "0570-783-556" in ja
+    assert "0120-279-338" in ja
+    assert "0800-300-8355" in en
+    assert "119" in ja and "119" in en
+
+
+def test_clinic_reception_greeting_says_demo_and_asks_for_no_real_personal_details():
+    # Arrange
+    ja = BotOptions(situation="clinic-reception", language="ja")
+    en = BotOptions(situation="clinic-reception", language="en")
+
+    # Assert
+    assert "架空" in ja.greeting and "デモ" in ja.greeting and "実在の個人情報" in ja.greeting
+    assert "fictional clinic" in en.greeting and "demo" in en.greeting
+    assert "real personal details" in en.greeting
+    assert "作り話" in ja.prompt
+    assert "made-up" in en.prompt

@@ -1,6 +1,10 @@
+import sys
+
+import pytest
 from pipecat.frames.frames import BotStartedSpeakingFrame, LLMAssistantPushAggregationFrame, TTSSpeakFrame
 from pipecat.tests.utils import SleepFrame
 
+from moq_ai_voice_agent import bot
 from moq_ai_voice_agent.bot import greet_first_participant, handle_client_disconnected
 from moq_ai_voice_agent.listener import Listener
 from moq_ai_voice_agent.options import BotOptions
@@ -72,3 +76,45 @@ async def test_the_first_participant_joining_queues_a_greeting_recorded_as_one_t
         [BotStartedSpeakingFrame(), SleepFrame(), sentence(greeting.text), LLMAssistantPushAggregationFrame()],
     )
     assert answers(timeline) == [(1, greeting_text)]
+
+
+@pytest.mark.parametrize(
+    ("raw_options", "error"),
+    [
+        ('{"situation": "pirate"}', "invalid --options: unknown situation 'pirate'"),
+        ('["assistant"]', "invalid --options: options must be a JSON object"),
+    ],
+)
+async def test_main_exits_with_a_clear_error_on_bad_options_before_building_services(raw_options, error, monkeypatch):
+    # Arrange
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "moq-ai-voice-agent",
+            "--bot-type",
+            "voice-agent",
+            "--bot-id",
+            "bot-1",
+            "--bot-dispatcher-url",
+            "https://example.test",
+            "--namespace-prefix",
+            "app/room",
+            "--grace-seconds",
+            "30",
+            "--options",
+            raw_options,
+        ],
+    )
+
+    def fail_if_built(*args, **kwargs):
+        raise AssertionError("services must not be built for invalid options")
+
+    monkeypatch.setattr(bot, "GeminiServices", fail_if_built)
+
+    # Act
+    with pytest.raises(SystemExit) as exit_info:
+        await bot.main()
+
+    # Assert
+    assert str(exit_info.value).startswith(error)

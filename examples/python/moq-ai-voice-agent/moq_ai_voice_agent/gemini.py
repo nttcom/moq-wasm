@@ -39,17 +39,20 @@ class GeminiServices:
 
     @property
     def language(self) -> Language:
-        return LANGUAGE_ENUMS[self.options.language]
+        return LANGUAGE_ENUMS[self.options.speech_language]
 
-    def stt(self, **kwargs) -> GeminiSTTService | GoogleSTTService:
+    def stt(self, *, keepalive_timeout: float | None = None) -> GeminiSTTService | GoogleSTTService:
         kind = STT_MODELS[self.options.stt]
         if kind == "cloud-speech":
+            # pipecat's GoogleSTTService accepts keepalive_timeout but never starts a keepalive task and
+            # does not implement _send_keepalive. Without audio for about 10 s the stream aborts with a
+            # 409 error and reconnects, so keepalive_timeout is not passed to it.
             settings = GoogleSTTService.Settings(model=self.options.stt, languages=[self.language])
-            return GoogleSTTService(location=STT_LOCATION, settings=settings, **kwargs)
+            return GoogleSTTService(location=STT_LOCATION, settings=settings)
         settings = GeminiSTTService.Settings(model=self.options.stt, languages=[self.language])
         if self.vertex is None:
-            return GeminiSTTService(api_key=self.api_key, settings=settings, **kwargs)
-        return _VertexGeminiSTTService(self.vertex, settings=settings, **kwargs)
+            return GeminiSTTService(api_key=self.api_key, settings=settings, keepalive_timeout=keepalive_timeout)
+        return _VertexGeminiSTTService(self.vertex, settings=settings, keepalive_timeout=keepalive_timeout)
 
     def llm(self, system_instruction: str) -> GoogleLLMService:
         if self.vertex is None:
@@ -61,7 +64,7 @@ class GeminiServices:
     def tts(self, voice: str) -> GeminiTTSService | GoogleTTSService:
         kind = TTS_MODELS[self.options.tts]
         if kind == "cloud-tts":
-            language_code = self.options.language_code
+            language_code = self.options.speech_language_code
             settings = GoogleTTSService.Settings(
                 model=self.options.tts,
                 voice=f"{language_code}-Chirp3-HD-{voice}",
