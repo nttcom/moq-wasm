@@ -327,20 +327,11 @@ pub(crate) async fn send_subscribe_namespace(
     namespace: TrackNamespace,
     interest: NamespaceInterest,
 ) -> Result<RequestId, RequestFailure> {
-    let (request_id, pending) = begin_subscribe_namespace(connection, &namespace, interest).await?;
-    subscribe_namespace_ok(request_id, &namespace, pending).await
-}
-
-async fn begin_subscribe_namespace(
-    connection: &Arc<Connection>,
-    namespace: &TrackNamespace,
-    interest: NamespaceInterest,
-) -> Result<(RequestId, PendingResponse), RequestFailure> {
     let reservation = connection.reserve_request_id().await?;
     let request_id = reservation.request_id();
     let pending =
-        send_subscribe_namespace_request(connection, reservation, namespace, interest).await?;
-    Ok((request_id, pending))
+        send_subscribe_namespace_request(connection, reservation, &namespace, interest).await?;
+    subscribe_namespace_ok(request_id, &namespace, pending).await
 }
 
 async fn send_subscribe_namespace_request(
