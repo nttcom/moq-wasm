@@ -64,21 +64,45 @@ pub(crate) async fn download_all(
 ) -> Vec<RecordedFile> {
     let mut files = Vec::new();
     for file in listed {
-        let key = Path::from(file.key);
-        let capture_origin = Timestamp::from_micros(file.capture_origin_us);
-        let path = work_dir.join(key.as_ref().replace('/', "_"));
-        match download(store, &key, &path).await {
-            Ok(()) => files.push(RecordedFile {
-                path,
-                key: Some(key),
-                capture_origin: Some(capture_origin),
-            }),
+        let key = file.key.clone();
+        match download_one(store, file, work_dir).await {
+            Ok(recorded) => files.push(recorded),
             Err(error) => {
                 tracing::warn!(object_key = %key, error = format!("{error:#}"), "leaving out a file that cannot be read");
             }
         }
     }
     files
+}
+
+pub(crate) async fn download_all_strict(
+    store: &RecordingStore,
+    listed: Vec<ManifestFile>,
+    work_dir: &LocalPath,
+) -> Result<Vec<RecordedFile>> {
+    let mut files = Vec::with_capacity(listed.len());
+    for file in listed {
+        files.push(download_one(store, file, work_dir).await?);
+    }
+    Ok(files)
+}
+
+async fn download_one(
+    store: &RecordingStore,
+    file: ManifestFile,
+    work_dir: &LocalPath,
+) -> Result<RecordedFile> {
+    let key = Path::from(file.key);
+    let capture_origin = Timestamp::from_micros(file.capture_origin_us);
+    let path = work_dir.join(key.as_ref().replace('/', "_"));
+    download(store, &key, &path)
+        .await
+        .with_context(|| format!("cannot read {key}"))?;
+    Ok(RecordedFile {
+        path,
+        key: Some(key),
+        capture_origin: Some(capture_origin),
+    })
 }
 
 async fn download(store: &RecordingStore, key: &Path, path: &PathBuf) -> Result<()> {
@@ -100,7 +124,7 @@ mod tests {
     use serde_json::{from_value, json, to_value};
 
     use super::*;
-    use crate::recording::RecordedFile;
+    use crate::{recording::RecordedFile, test_support::scratch_dir};
 
     fn file(name: &str, key: Option<&str>, origin_us: Option<u64>) -> RecordedFile {
         RecordedFile {
@@ -185,5 +209,44 @@ mod tests {
         // Assert
         assert_eq!(members[0].files.len(), 1);
         assert!(members[0].screen_share.is_empty());
+    }
+
+    #[tokio::test]
+    async fn strict_download_fails_on_a_missing_file_while_tolerant_download_leaves_it_out() {
+        // Arrange: one listed file exists and another is missing
+        let dir = scratch_dir();
+        let store =
+            RecordingStore::open(&url::Url::from_directory_path(dir.join("store")).unwrap())
+                .unwrap();
+        let key = crate::store::RecordingKey::new("anon", "1").unwrap();
+        let present = store.recording_dir(&key).join("present.mp4");
+        let missing = store.recording_dir(&key).join("missing.mp4");
+        store
+            .object_store()
+            .put(&present, object_store::PutPayload::from("data"))
+            .await
+            .unwrap();
+        let listed = || {
+            vec![
+                ManifestFile {
+                    key: present.to_string(),
+                    capture_origin_us: 1_000,
+                },
+                ManifestFile {
+                    key: missing.to_string(),
+                    capture_origin_us: 2_000,
+                },
+            ]
+        };
+
+        // Act
+        let tolerant = download_all(&store, listed(), &dir).await;
+        let strict = download_all_strict(&store, listed(), &dir).await;
+
+        // Assert: tolerant drops the missing file; strict fails and names it
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(tolerant.len(), 1);
+        let error = strict.unwrap_err();
+        assert!(format!("{error:#}").contains("missing.mp4"), "{error:#}");
     }
 }

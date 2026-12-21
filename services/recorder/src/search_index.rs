@@ -5,6 +5,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use aws_lc_rs::digest::{self, SHA256};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use reqwest::{Method, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -13,6 +14,7 @@ use url::Url;
 use crate::{
     IndexArgs, SearchArgs,
     archive_reader::StoredRecording,
+    retry::{RetryBudget, RetryPolicy, delay_ms, retry_after_seconds},
     room_state::{RecordingFormat, RoomRecord, RoomState},
     store::{RecordingKey, RecordingStore},
     transcript,
@@ -28,12 +30,22 @@ const MAX_PASSAGE_CHARS: usize = 400;
 const MAX_PASSAGE_MS: u64 = 60_000;
 const LINE_SEPARATOR: &str = "\n";
 const INDEX_TIMEOUT: Duration = Duration::from_secs(600);
+const EMBEDDING_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Passage {
     pub(crate) speaker: String,
     pub(crate) start_ms: u64,
     pub(crate) text: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct VisualPoint {
+    pub(crate) vector: Vec<f32>,
+    pub(crate) start_ms: u64,
+    pub(crate) source: String,
+    pub(crate) source_id: String,
+    pub(crate) thumbnail: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -104,14 +116,8 @@ fn query_text(query: &str) -> String {
     format!("task: search result | query: {query}")
 }
 
-fn point_id(key: &RecordingKey, index: usize) -> String {
-    let mut input = Vec::new();
-    input.extend_from_slice(key.app().as_bytes());
-    input.push(0);
-    input.extend_from_slice(key.id().as_bytes());
-    input.push(0);
-    input.extend_from_slice(&(index as u64).to_le_bytes());
-    let digest = digest::digest(&SHA256, &input);
+fn uuid_from_seed(input: &[u8]) -> String {
+    let digest = digest::digest(&SHA256, input);
     let hex: String = digest.as_ref()[..16]
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -124,6 +130,30 @@ fn point_id(key: &RecordingKey, index: usize) -> String {
         &hex[16..20],
         &hex[20..32]
     )
+}
+
+fn point_id(key: &RecordingKey, index: usize) -> String {
+    let mut input = Vec::new();
+    input.extend_from_slice(key.app().as_bytes());
+    input.push(0);
+    input.extend_from_slice(key.id().as_bytes());
+    input.push(0);
+    input.extend_from_slice(&(index as u64).to_le_bytes());
+    uuid_from_seed(&input)
+}
+
+fn visual_point_id(key: &RecordingKey, source_id: &str, start_ms: u64) -> String {
+    let mut input = Vec::new();
+    input.extend_from_slice(key.app().as_bytes());
+    input.push(0);
+    input.extend_from_slice(key.id().as_bytes());
+    input.push(0);
+    input.extend_from_slice(b"visual");
+    input.push(0);
+    input.extend_from_slice(source_id.as_bytes());
+    input.push(0);
+    input.extend_from_slice(&start_ms.to_le_bytes());
+    uuid_from_seed(&input)
 }
 
 struct Embedder {
@@ -150,62 +180,180 @@ impl Embedder {
         self.base.as_str().trim_end_matches('/')
     }
 
-    async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
-        let token = if self.base.scheme() == "https" {
-            let audience = self.base.origin().ascii_serialization();
-            Some(
-                google_cloud::identity_token(&self.http, &audience)
-                    .await
-                    .context("cannot get an ID token from the metadata server")?,
-            )
-        } else {
-            None
-        };
+    async fn token(&self, policy: RetryPolicy) -> Result<Option<String>> {
+        if self.base.scheme() != "https" {
+            return Ok(None);
+        }
+        let audience = self.base.origin().ascii_serialization();
+        let mut retry = RetryBudget::new(policy);
+        loop {
+            match google_cloud::identity_token(&self.http, &audience).await {
+                Ok(token) => return Ok(Some(token)),
+                Err(error) => {
+                    let Some((attempt, delay)) = retry.next(None) else {
+                        return Err(error)
+                            .context("cannot get an ID token from the metadata server");
+                    };
+                    tracing::warn!(
+                        error = %format!("{error:#}"),
+                        retry_delay_ms = delay_ms(delay),
+                        attempt,
+                        "retrying the ID token fetch"
+                    );
+                    tokio::time::sleep(delay).await;
+                }
+            }
+        }
+    }
+
+    async fn embed(&self, texts: &[String], policy: RetryPolicy) -> Result<Vec<Vec<f32>>> {
+        let token = self.token(policy).await?;
         let mut vectors = Vec::with_capacity(texts.len());
         for batch in texts.chunks(EMBEDDING_BATCH_SIZE) {
-            vectors.extend(self.embed_batch(batch, token.as_deref()).await?);
+            vectors.extend(self.embed_batch(batch, token.as_deref(), policy).await?);
         }
         Ok(vectors)
     }
 
-    async fn embed_batch(&self, input: &[String], token: Option<&str>) -> Result<Vec<Vec<f32>>> {
+    async fn embed_batch(
+        &self,
+        input: &[String],
+        token: Option<&str>,
+        policy: RetryPolicy,
+    ) -> Result<Vec<Vec<f32>>> {
         let url = format!("{}/v1/embeddings", self.base_url());
-        let mut request = self.http.post(&url).json(&json!({
+        let body = json!({
             "input": input,
             "model": EMBEDDING_MODEL,
-        }));
-        if let Some(token) = token {
-            request = request.bearer_auth(token);
-        }
-        let response = request
-            .send()
-            .await
-            .with_context(|| format!("cannot reach the embedding service at {url}"))?;
-        let status = response.status();
-        if !status.is_success() {
-            bail!("embedding service answered {status} at {url}");
-        }
-        let body: EmbeddingResponse = response
-            .json()
-            .await
-            .with_context(|| format!("embedding service answered invalid JSON at {url}"))?;
-        ensure!(
-            body.data.len() == input.len(),
-            "embedding service returned {} vectors for {} inputs",
-            body.data.len(),
-            input.len()
-        );
-        let mut vectors = Vec::with_capacity(body.data.len());
-        for item in body.data {
-            ensure!(
-                item.embedding.len() == EMBEDDING_DIMENSIONS,
-                "embedding has {} dimensions, expected {EMBEDDING_DIMENSIONS}",
-                item.embedding.len()
-            );
-            vectors.push(item.embedding);
-        }
-        Ok(vectors)
+        });
+        self.request(&url, &body, input.len(), token, policy).await
     }
+
+    /// The embedding server documents one image content object per request, so
+    /// images are embedded one request at a time. The ID token is fetched per
+    /// request because metadata-server tokens expire after an hour.
+    async fn embed_image(&self, jpeg: &[u8], policy: RetryPolicy) -> Result<Vec<f32>> {
+        let token = self.token(policy).await?;
+        let url = format!("{}/v1/embeddings", self.base_url());
+        let image = format!("data:image/jpeg;base64,{}", STANDARD.encode(jpeg));
+        let body = json!({
+            "input": [{
+                "content": [{
+                    "type": "image_url",
+                    "image_url": {"url": image},
+                }],
+            }],
+            "model": EMBEDDING_MODEL,
+        });
+        self.request(&url, &body, 1, token.as_deref(), policy)
+            .await?
+            .into_iter()
+            .next()
+            .context("embedding service returned no image vector")
+    }
+
+    async fn request(
+        &self,
+        url: &str,
+        body: &Value,
+        input_count: usize,
+        token: Option<&str>,
+        policy: RetryPolicy,
+    ) -> Result<Vec<Vec<f32>>> {
+        let mut retry = RetryBudget::new(policy);
+        loop {
+            let mut request = self.http.post(url).json(body).timeout(EMBEDDING_TIMEOUT);
+            if let Some(token) = token {
+                request = request.bearer_auth(token);
+            }
+            let response = match request.send().await {
+                Ok(response) => response,
+                Err(error) if retryable_transport(&error) => {
+                    let Some((attempt, delay)) = retry.next(None) else {
+                        return Err(error).with_context(|| {
+                            format!("cannot reach the embedding service at {url}")
+                        });
+                    };
+                    tracing::warn!(
+                        error = %format!("{error:#}"),
+                        retry_delay_ms = delay_ms(delay),
+                        attempt,
+                        "retrying the embedding request"
+                    );
+                    tokio::time::sleep(delay).await;
+                    continue;
+                }
+                Err(error) => {
+                    return Err(error)
+                        .with_context(|| format!("cannot reach the embedding service at {url}"));
+                }
+            };
+            let status = response.status();
+            if status.is_success() {
+                let body: EmbeddingResponse = match response.json().await {
+                    Ok(body) => body,
+                    Err(error) if retryable_transport(&error) => {
+                        let Some((attempt, delay)) = retry.next(None) else {
+                            return Err(error).with_context(|| {
+                                format!("embedding service answered invalid JSON at {url}")
+                            });
+                        };
+                        tracing::warn!(
+                            error = %format!("{error:#}"),
+                            retry_delay_ms = delay_ms(delay),
+                            attempt,
+                            "retrying the embedding request"
+                        );
+                        tokio::time::sleep(delay).await;
+                        continue;
+                    }
+                    Err(error) => {
+                        return Err(error).with_context(|| {
+                            format!("embedding service answered invalid JSON at {url}")
+                        });
+                    }
+                };
+                ensure!(
+                    body.data.len() == input_count,
+                    "embedding service returned {} vectors for {} inputs",
+                    body.data.len(),
+                    input_count
+                );
+                let mut vectors = Vec::with_capacity(body.data.len());
+                for item in body.data {
+                    ensure!(
+                        item.embedding.len() == EMBEDDING_DIMENSIONS,
+                        "embedding has {} dimensions, expected {EMBEDDING_DIMENSIONS}",
+                        item.embedding.len()
+                    );
+                    vectors.push(item.embedding);
+                }
+                return Ok(vectors);
+            }
+            let retry_after = retry_after_seconds(&response);
+            let body = response.text().await.unwrap_or_default();
+            if !matches!(
+                status,
+                StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
+            ) {
+                bail!("embedding service answered {status} at {url}: {body}");
+            }
+            let Some((attempt, delay)) = retry.next(retry_after) else {
+                bail!("embedding service answered {status} at {url}: {body}");
+            };
+            tracing::warn!(
+                http_status = status.as_u16(),
+                retry_delay_ms = delay_ms(delay),
+                attempt,
+                "retrying the embedding request"
+            );
+            tokio::time::sleep(delay).await;
+        }
+    }
+}
+
+fn retryable_transport(error: &reqwest::Error) -> bool {
+    error.is_timeout() || error.is_connect()
 }
 
 pub(crate) struct SearchIndex {
@@ -215,6 +363,7 @@ pub(crate) struct SearchIndex {
     embedder: Embedder,
     http: reqwest::Client,
     indexes_ensured: AtomicBool,
+    retry: RetryPolicy,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -290,7 +439,20 @@ impl SearchIndex {
             embedder: Embedder::new(embedding_url, http.clone()),
             http,
             indexes_ensured: AtomicBool::new(false),
+            retry: RetryPolicy::STANDARD,
         })
+    }
+
+    #[cfg(test)]
+    fn with_retry(
+        qdrant: Url,
+        embedding_url: Url,
+        api_key: Option<String>,
+        retry: RetryPolicy,
+    ) -> Result<Self> {
+        let mut index = Self::new(qdrant, embedding_url, api_key)?;
+        index.retry = retry;
+        Ok(index)
     }
 
     /// Both URLs enable the index, neither disables it, and one alone is a
@@ -305,6 +467,14 @@ impl SearchIndex {
             (None, None) => Ok(None),
             _ => bail!("--search-qdrant-url and --search-embedding-url must be set together"),
         }
+    }
+
+    pub(crate) async fn embed_images(&self, images: &[Vec<u8>]) -> Result<Vec<Vec<f32>>> {
+        let mut vectors = Vec::with_capacity(images.len());
+        for image in images {
+            vectors.push(self.embedder.embed_image(image, self.retry).await?);
+        }
+        Ok(vectors)
     }
 
     fn collection_url(&self) -> String {
@@ -418,7 +588,7 @@ impl SearchIndex {
         let vectors = if passages.is_empty() {
             Vec::new()
         } else {
-            self.embedder.embed(&texts).await?
+            self.embedder.embed(&texts, self.retry).await?
         };
         self.ensure_collection().await?;
         let ids: Vec<String> = (0..passages.len())
@@ -462,6 +632,83 @@ impl SearchIndex {
         self.delete_recording(key, &ids).await
     }
 
+    /// Upserts the embedded visual points under deterministic point IDs
+    /// (`wait=true`) and returns those IDs. The caller deletes stale points
+    /// after every source has been upserted, so a failed run keeps the points
+    /// already upserted, deletes nothing, and leaves the failing source's
+    /// already-written frames in the store (a rerun overwrites them).
+    pub(crate) async fn upsert_visual(
+        &self,
+        key: &RecordingKey,
+        room: &str,
+        recorded_at_ms: u64,
+        points: &[VisualPoint],
+    ) -> Result<Vec<String>> {
+        self.ensure_collection().await?;
+        let ids: Vec<String> = points
+            .iter()
+            .map(|point| visual_point_id(key, &point.source_id, point.start_ms))
+            .collect();
+        if points.is_empty() {
+            return Ok(ids);
+        }
+        let scopes = scopes(room);
+        let body_points: Vec<Value> = points
+            .iter()
+            .zip(&ids)
+            .map(|(point, id)| {
+                json!({
+                    "id": id,
+                    "vector": point.vector,
+                    "payload": {
+                        "app": key.app(),
+                        "recording_id": key.id(),
+                        "room": room,
+                        "scopes": scopes.clone(),
+                        "kind": PointKind::Visual,
+                        "source": &point.source,
+                        "start_ms": point.start_ms,
+                        "thumbnail": &point.thumbnail,
+                        "recorded_at": recorded_at_ms,
+                    },
+                })
+            })
+            .collect();
+        let url = format!("{}/points?wait=true", self.collection_url());
+        for chunk in body_points.chunks(UPSERT_BATCH_SIZE) {
+            self.send_json(
+                Method::PUT,
+                &url,
+                &json!({"points": chunk}),
+                "upsert points",
+            )
+            .await?;
+        }
+        Ok(ids)
+    }
+
+    /// Deletes the recording's visual points whose IDs are not in `keep`.
+    pub(crate) async fn delete_stale_visual(
+        &self,
+        key: &RecordingKey,
+        keep: &[String],
+    ) -> Result<()> {
+        self.ensure_collection().await?;
+        let url = format!("{}/points/delete?wait=true", self.collection_url());
+        let must = json!([
+            {"key": "app", "match": {"value": key.app()}},
+            {"key": "recording_id", "match": {"value": key.id()}},
+            {"key": "kind", "match": {"value": PointKind::Visual}},
+        ]);
+        let mut filter = json!({"must": must});
+        if !keep.is_empty() {
+            filter["must_not"] = json!([{"has_id": keep}]);
+        }
+        let body = json!({"filter": filter});
+        self.send_json(Method::POST, &url, &body, "delete points")
+            .await
+    }
+
     async fn delete_recording(&self, key: &RecordingKey, keep: &[String]) -> Result<()> {
         let url = format!("{}/points/delete?wait=true", self.collection_url());
         let must = json!([
@@ -489,7 +736,7 @@ impl SearchIndex {
     ) -> Result<Vec<RecordingHits>> {
         let vector = self
             .embedder
-            .embed(&[query_text(query)])
+            .embed(&[query_text(query)], RetryPolicy::NONE)
             .await?
             .into_iter()
             .next()
@@ -793,6 +1040,24 @@ mod tests {
             Url::parse(&server.url).unwrap(),
             Url::parse(&server.url).unwrap(),
             Some("testkey".to_string()),
+        )
+        .unwrap()
+    }
+
+    fn fast_retry() -> RetryPolicy {
+        RetryPolicy {
+            initial_delay: Duration::from_millis(1),
+            max_delay: Duration::from_millis(5),
+            max_elapsed: Duration::from_millis(100),
+        }
+    }
+
+    fn index_with_retry(server: &FakeSearchServer, retry: RetryPolicy) -> SearchIndex {
+        SearchIndex::with_retry(
+            Url::parse(&server.url).unwrap(),
+            Url::parse(&server.url).unwrap(),
+            Some("testkey".to_string()),
+            retry,
         )
         .unwrap()
     }
@@ -1271,6 +1536,255 @@ mod tests {
         assert_eq!(points[1]["payload"]["text"], "こんにちは");
         assert_eq!(points[0]["vector"].as_array().unwrap().len(), 768);
         assert_ne!(points[0]["id"], points[1]["id"]);
+    }
+
+    fn sample_visual_points() -> Vec<VisualPoint> {
+        vec![
+            VisualPoint {
+                vector: vec![0.5; EMBEDDING_DIMENSIONS],
+                start_ms: 1_000,
+                source: "app/room/alice/camera".to_string(),
+                source_id: "app/room/recordings/rec-1/alice/camera/0/video".to_string(),
+                thumbnail: "1000-app_room_alice_camera.jpg".to_string(),
+            },
+            VisualPoint {
+                vector: vec![0.25; EMBEDDING_DIMENSIONS],
+                start_ms: 2_000,
+                source: "app/room/alice/screen_share".to_string(),
+                source_id: "app/room/recordings/rec-1/alice/screen_share/0/video".to_string(),
+                thumbnail: "2000-app_room_alice_screen_share.jpg".to_string(),
+            },
+        ]
+    }
+
+    #[tokio::test]
+    async fn upsert_and_delete_stale_visual_write_visual_payloads_and_keep_their_ids() {
+        // Arrange
+        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
+        let index = index(&server);
+        let key = RecordingKey::new("app", "rec-1").unwrap();
+        let points = sample_visual_points();
+
+        // Act
+        let ids = index
+            .upsert_visual(&key, "app/rooms/r1", 1_700_000_000_000, &points)
+            .await
+            .unwrap();
+        index.delete_stale_visual(&key, &ids).await.unwrap();
+
+        // Assert: no embedding request, returned ids match, upsert then delete scoped to kind=visual
+        let requests = server.requests.lock().unwrap().clone();
+        let collection = format!("/collections/{COLLECTION}");
+        assert!(
+            !requests
+                .iter()
+                .any(|request| request.uri == "/v1/embeddings")
+        );
+        let upsert_uri = format!("{collection}/points?wait=true");
+        let upsert_at = requests
+            .iter()
+            .position(|request| request.method == "PUT" && request.uri == upsert_uri)
+            .unwrap();
+        let delete_uri = format!("{collection}/points/delete?wait=true");
+        let delete_at = requests
+            .iter()
+            .position(|request| request.method == "POST" && request.uri == delete_uri)
+            .unwrap();
+        assert!(upsert_at < delete_at);
+
+        let upsert = &requests[upsert_at];
+        let stored = upsert.body["points"].as_array().unwrap();
+        assert_eq!(stored.len(), 2);
+        assert_eq!(
+            stored[0]["payload"],
+            json!({
+                "app": "app",
+                "recording_id": "rec-1",
+                "room": "app/rooms/r1",
+                "scopes": ["app", "app/rooms", "app/rooms/r1"],
+                "kind": "visual",
+                "source": "app/room/alice/camera",
+                "start_ms": 1_000,
+                "thumbnail": "1000-app_room_alice_camera.jpg",
+                "recorded_at": 1_700_000_000_000_u64,
+            })
+        );
+        assert!(stored[0]["payload"].get("speaker").is_none());
+        assert!(stored[0]["payload"].get("text").is_none());
+        assert_eq!(stored[0]["vector"].as_array().unwrap().len(), 768);
+        assert_eq!(
+            stored[1]["payload"]["source"],
+            "app/room/alice/screen_share"
+        );
+        assert_eq!(stored[1]["payload"]["start_ms"], 2_000);
+
+        let new_ids: Vec<String> = stored
+            .iter()
+            .map(|point| point["id"].as_str().unwrap().to_string())
+            .collect();
+        let new_id_values: Vec<&Value> = stored.iter().map(|point| &point["id"]).collect();
+        assert_eq!(ids, new_ids);
+        let delete = &requests[delete_at];
+        assert_eq!(
+            delete.body["filter"]["must"],
+            json!([
+                {"key": "app", "match": {"value": "app"}},
+                {"key": "recording_id", "match": {"value": "rec-1"}},
+                {"key": "kind", "match": {"value": "visual"}},
+            ])
+        );
+        assert_eq!(
+            delete.body["filter"]["must_not"],
+            json!([{"has_id": new_id_values}])
+        );
+    }
+
+    #[tokio::test]
+    async fn visual_point_ids_differ_from_speech_ids_and_each_other() {
+        // Arrange
+        let key = RecordingKey::new("app", "rec-1").unwrap();
+        let speech: Vec<String> = (0..=2).map(|index| point_id(&key, index)).collect();
+
+        // Act
+        let visual = visual_point_id(&key, "app/room/recordings/rec-1/alice/camera/0/video", 0);
+        let repeated = visual_point_id(&key, "app/room/recordings/rec-1/alice/camera/0/video", 0);
+        let other_source =
+            visual_point_id(&key, "app/room/recordings/rec-1/alice/camera/1/video", 0);
+        let other_start =
+            visual_point_id(&key, "app/room/recordings/rec-1/alice/camera/0/video", 1);
+
+        // Assert: deterministic, distinct per source and start, and never a speech id
+        assert_eq!(visual, repeated);
+        assert_ne!(visual, other_source);
+        assert_ne!(visual, other_start);
+        for index in 0..=2 {
+            assert_ne!(visual, point_id(&key, index), "speech index {index}");
+        }
+        assert!(!speech.contains(&visual));
+    }
+
+    #[tokio::test]
+    async fn delete_stale_visual_with_no_points_deletes_all_visual_points_of_the_recording() {
+        // Arrange
+        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
+        let index = index(&server);
+        let key = RecordingKey::new("app", "rec-1").unwrap();
+
+        // Act
+        index.delete_stale_visual(&key, &[]).await.unwrap();
+
+        // Assert: no embedding or upsert, and the delete filter names kind=visual
+        let requests = server.requests.lock().unwrap().clone();
+        assert!(
+            !requests
+                .iter()
+                .any(|request| request.uri == "/v1/embeddings")
+        );
+        assert!(
+            !requests
+                .iter()
+                .any(|request| request.uri.ends_with("/points?wait=true"))
+        );
+        let delete = requests
+            .iter()
+            .find(|request| request.uri.ends_with("/points/delete?wait=true"))
+            .unwrap();
+        assert_eq!(
+            delete.body,
+            json!({
+                "filter": {
+                    "must": [
+                        {"key": "app", "match": {"value": "app"}},
+                        {"key": "recording_id", "match": {"value": "rec-1"}},
+                        {"key": "kind", "match": {"value": "visual"}},
+                    ],
+                },
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn embeds_images_one_request_each_in_order() {
+        // Arrange
+        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
+        let index = index(&server);
+        let images = vec![vec![1u8, 2, 3], vec![4u8, 5]];
+
+        // Act
+        let vectors = index.embed_images(&images).await.unwrap();
+
+        // Assert: one image per request, each a JPEG data URI with no prompt or auth
+        assert_eq!(vectors.len(), 2);
+        assert!(vectors.iter().all(|vector| vector.len() == 768));
+        let requests = server.requests.lock().unwrap().clone();
+        assert_eq!(requests.len(), 2);
+        for (request, image) in requests.iter().zip(&images) {
+            assert_eq!(request.uri, "/v1/embeddings");
+            assert_eq!(request.body["model"], "embeddinggemma-2");
+            assert_eq!(
+                request.body["input"],
+                json!([{
+                    "content": [{
+                        "type": "image_url",
+                        "image_url": {
+                            "url": format!(
+                                "data:image/jpeg;base64,{}",
+                                STANDARD.encode(image)
+                            ),
+                        },
+                    }],
+                }])
+            );
+            assert_eq!(request.authorization, None);
+            assert_eq!(request.api_key, None);
+        }
+        assert!(index.embed_images(&[]).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn retries_embedding_429_and_503_then_succeeds() {
+        // Arrange: the embedding server answers 429, then 503, then success
+        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
+        server.script_embeddings(vec![(429, None), (503, Some(1))]);
+        let index = index_with_retry(&server, fast_retry());
+
+        // Act
+        let vectors = index.embed_images(&[vec![1, 2, 3]]).await.unwrap();
+
+        // Assert: the retry succeeds after three embedding requests
+        assert_eq!(vectors.len(), 1);
+        assert_eq!(vectors[0].len(), EMBEDDING_DIMENSIONS);
+        let requests = server.requests.lock().unwrap().clone();
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|request| request.uri == "/v1/embeddings")
+                .count(),
+            3
+        );
+    }
+
+    #[tokio::test]
+    async fn embedding_retry_stops_when_the_budget_is_spent() {
+        // Arrange: the embedding server keeps answering 503
+        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
+        server.script_embeddings(vec![(503, None); 100]);
+        let index = index_with_retry(&server, fast_retry());
+
+        // Act
+        let error = index.embed_images(&[vec![1, 2, 3]]).await.unwrap_err();
+
+        // Assert: retries stop at the budget and the last status is reported
+        assert!(error.to_string().contains("503"), "{error:#}");
+        let attempts = server
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|request| request.uri == "/v1/embeddings")
+            .count();
+        assert!(attempts >= 2, "attempts {attempts}");
+        assert!(attempts < 100, "attempts {attempts}");
     }
 
     #[tokio::test]
@@ -1829,6 +2343,28 @@ mod tests {
         assert!(requests.iter().any(|request| {
             request.uri == format!("/collections/{COLLECTION}/points/query/groups")
         }));
+    }
+
+    #[tokio::test]
+    async fn search_gives_up_on_503_without_retrying() {
+        // Arrange: the embedding server keeps answering 503
+        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
+        server.script_embeddings(vec![(503, None); 100]);
+        let search = index_with_retry(&server, fast_retry());
+
+        // Act
+        let error = search.search("app", None, "hello", 10).await.unwrap_err();
+
+        // Assert: the query embedding is attempted once and not retried
+        assert!(error.to_string().contains("503"), "{error:#}");
+        let attempts = server
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|request| request.uri == "/v1/embeddings")
+            .count();
+        assert_eq!(attempts, 1);
     }
 
     #[tokio::test]

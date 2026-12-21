@@ -18,6 +18,7 @@ mod recordings;
 mod relay;
 mod replay;
 mod replay_stream;
+mod retry;
 mod room_recording;
 mod room_state;
 mod search_index;
@@ -33,7 +34,9 @@ mod transcribe;
 mod transcribe_job;
 mod transcript;
 mod upload_task;
+mod visual_index;
 mod vod;
+mod work_dir;
 
 use std::{net::SocketAddr, path::PathBuf};
 
@@ -253,6 +256,12 @@ pub(crate) struct BotArgs {
     #[arg(long, env = "RECORDER_TRANSCRIBE_JOB")]
     pub(crate) transcribe_job: Option<String>,
 
+    /// The job running `recorder index-visual`: for `cloud-run` the job as
+    /// `projects/<project>/locations/<region>/jobs/<job>`, for `kubernetes`
+    /// the file holding its Job manifest in JSON
+    #[arg(long, env = "RECORDER_VISUAL_INDEX_JOB")]
+    pub(crate) visual_index_job: Option<String>,
+
     /// OpenAI-compatible speech recognition service base URL the transcribe job uses
     #[arg(long, env = "RECORDER_ASR_URL")]
     pub(crate) asr_url: Option<String>,
@@ -368,6 +377,39 @@ pub(crate) struct IndexArgs {
     pub(crate) search: SearchArgs,
 }
 
+/// Index the video frames of one or all finished recordings for search, then exit
+#[derive(Parser, Debug)]
+#[command(
+    name = "recorder index-visual",
+    bin_name = "recorder index-visual",
+    version
+)]
+pub(crate) struct VisualIndexArgs {
+    /// App of the recording, the first element of its room
+    #[arg(long)]
+    pub(crate) app: String,
+
+    /// Id of the recording; the store holds its manifest
+    #[arg(long, conflicts_with = "all", required_unless_present = "all")]
+    pub(crate) id: Option<String>,
+
+    /// Index every finished recording of the app
+    #[arg(long, conflicts_with = "id")]
+    pub(crate) all: bool,
+
+    /// Object store holding the recordings and their state, e.g.
+    /// gs://bucket/prefix or file:///directory
+    #[arg(long, env = "RECORDER_STORE_URL", value_name = "URL")]
+    pub(crate) store: url::Url,
+
+    /// Directory the recording's files are downloaded to while indexing
+    #[arg(long, default_value = "visual-index")]
+    pub(crate) work_dir: PathBuf,
+
+    #[command(flatten)]
+    pub(crate) search: SearchArgs,
+}
+
 #[derive(clap::Args, Debug, Clone)]
 pub(crate) struct SearchArgs {
     /// Qdrant URL of the recording search index; set with --search-embedding-url
@@ -435,6 +477,7 @@ async fn main() -> Result<()> {
         Some("composite") => composite_job::run(CompositeArgs::parse_from(mode_args())).await,
         Some("transcribe") => transcribe_job::run(TranscribeArgs::parse_from(mode_args())).await,
         Some("index") => search_index::run(IndexArgs::parse_from(mode_args())).await,
+        Some("index-visual") => visual_index::run(VisualIndexArgs::parse_from(mode_args())).await,
         _ => recorder::run(Args::parse()).await,
     }
 }

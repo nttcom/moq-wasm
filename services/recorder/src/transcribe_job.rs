@@ -24,6 +24,7 @@ use crate::{
     store::{RecordingKey, RecordingStore},
     transcribe::{AsrClient, transcribe_events, transcribe_member},
     transcript::{Transcript, TranscriptSegment},
+    work_dir::{job_work_dir, remove_work_dir},
 };
 
 pub(crate) async fn run(args: TranscribeArgs) -> Result<()> {
@@ -33,7 +34,7 @@ pub(crate) async fn run(args: TranscribeArgs) -> Result<()> {
     store
         .write_transcript_state(&key, &JobState::Running)
         .await?;
-    let work_dir = args.work_dir.join(&args.id);
+    let work_dir = job_work_dir(&args.work_dir, &args.id, "transcribe");
     let result = async {
         let record = store
             .read_state(&key)
@@ -52,11 +53,7 @@ pub(crate) async fn run(args: TranscribeArgs) -> Result<()> {
         transcribe(&store, &key, &record, &work_dir, &asr, &args.asr_model).await
     }
     .await;
-    if let Err(error) = tokio::fs::remove_dir_all(&work_dir).await
-        && error.kind() != std::io::ErrorKind::NotFound
-    {
-        tracing::warn!(file_path = %work_dir.display(), %error, "cannot remove the work directory");
-    }
+    remove_work_dir(&work_dir).await;
     let state = match &result {
         Ok(()) => JobState::Done,
         Err(error) => {
@@ -350,7 +347,8 @@ mod tests {
             std::fs::read_to_string(store_dir.join("anon/recordings/1/transcript.json")).unwrap();
         let state =
             std::fs::read_to_string(store_dir.join("anon/state/1.transcript.json")).unwrap();
-        let work_left = dir.join("work/1").exists();
+        let work_left = dir.join("work/1/transcribe").exists();
+        let recording_dir_left = dir.join("work/1").is_dir();
         let requests = asr.requests();
         let key = RecordingKey::new("anon", "1").unwrap();
         let stored = store.read_transcript(&key).await.unwrap();
@@ -374,6 +372,7 @@ mod tests {
             json!({ "state": "done", "error": null })
         );
         assert!(!work_left);
+        assert!(recording_dir_left);
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].method, hyper::Method::POST);
         assert_eq!(requests[0].uri, "/v1/audio/transcriptions");
@@ -460,7 +459,8 @@ mod tests {
             &std::fs::read_to_string(store_dir.join("anon/state/1.transcript.json")).unwrap(),
         )
         .unwrap();
-        let work_left = dir.join("work/1").exists();
+        let work_left = dir.join("work/1/transcribe").exists();
+        let recording_dir_left = dir.join("work/1").is_dir();
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(result.is_err());
         assert!(!transcript_exists);
@@ -471,6 +471,7 @@ mod tests {
                 .is_some_and(|error| !error.is_empty())
         );
         assert!(!work_left);
+        assert!(recording_dir_left);
     }
 
     #[tokio::test]
@@ -682,18 +683,20 @@ mod tests {
 
     #[tokio::test]
     async fn an_indexing_failure_keeps_the_transcript_done() {
-        // Arrange: a MoQ archive and an unreachable search index
+        // Arrange: a MoQ archive and an embedding server that answers 500
         let (dir, store_dir, _store, mut args) = arrange_moq().await;
         let answer = json!({
             "text": "こんにちは。",
             "words": [{ "word": "こんにちは", "start": 0.5, "end": 1.2 }],
         });
         let asr = StubServer::run(StatusCode::OK, answer.to_string()).await;
-        let unreachable = Url::parse("http://127.0.0.1:1").unwrap();
+        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
+        server.fail_embeddings_after(0);
+        let search_url = Url::parse(&server.url).unwrap();
         args.asr_url = asr.url().to_string();
         args.search = SearchArgs {
-            search_qdrant_url: Some(unreachable.clone()),
-            search_embedding_url: Some(unreachable),
+            search_qdrant_url: Some(search_url.clone()),
+            search_embedding_url: Some(search_url),
             search_qdrant_api_key: None,
         };
 

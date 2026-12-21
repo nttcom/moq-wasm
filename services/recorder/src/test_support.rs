@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -400,6 +400,49 @@ pub(crate) fn recorded_audio_archive(start_us: u64) -> StoredArchive<'static> {
     ]
 }
 
+/// The media fixture's H.264 video as LOC objects starting at `start_us` on the
+/// recording clock, with a catalog listing the video track.
+pub(crate) fn recorded_video_archive(start_us: u64) -> StoredArchive<'static> {
+    let fixture = fixture();
+    let video = loc_track("video", msf::KnownTrackRole::Video);
+    let catalog = msf::Catalog::new(vec![video], 1);
+    let first_pts = fixture
+        .events
+        .iter()
+        .find_map(|event| match event {
+            MediaEvent::Video(sample) => Some(sample.pts),
+            _ => None,
+        })
+        .unwrap_or(Timestamp::ZERO);
+    let muxer = loc::Muxer::new(Timestamp::from_micros(start_us));
+    let mut objects = Vec::new();
+    let mut group_id = 0u64;
+    for event in fixture.events {
+        let MediaEvent::Video(mut sample) = event else {
+            continue;
+        };
+        sample.pts = sample.pts.saturating_sub(first_pts);
+        sample.dts = sample.dts.saturating_sub(first_pts);
+        let is_keyframe = sample.is_keyframe;
+        let Some(object) = muxer.push(&MediaEvent::Video(sample)) else {
+            continue;
+        };
+        if is_keyframe {
+            group_id += 1;
+        }
+        let mut stored = stored_object(group_id, objects.len() as u64, object.payload);
+        stored.extension_headers = loc::to_extension_headers(&object.extensions);
+        objects.push(stored);
+    }
+    vec![
+        (
+            "catalog",
+            vec![stored_object(0, 0, serde_json::to_vec(&catalog).unwrap())],
+        ),
+        ("video", objects),
+    ]
+}
+
 /// A `loc` track of `role` with the fields draft-ietf-moq-msf-02 §5.2.4.1 requires.
 fn loc_track(name: &str, role: msf::KnownTrackRole) -> msf::Track {
     let mut track = msf::Track::new(name, msf::KnownPackaging::Loc, true);
@@ -502,6 +545,10 @@ pub(crate) fn recordings(max_replays: usize) -> Recordings {
         serve_args(max_replays, None),
         RecordingStore::open(&store_url).unwrap(),
     )
+}
+
+pub(crate) fn recordings_with_store(store: RecordingStore) -> Recordings {
+    Recordings::new(serve_args(1, None), store)
 }
 
 /// Recordings that verify tokens at `vts_url` and hold one finished
@@ -816,11 +863,15 @@ pub(crate) struct Recorded {
     pub(crate) body: Value,
 }
 
+type EmbeddingResponses = Arc<Mutex<VecDeque<(HttpStatus, Option<u64>)>>>;
+
 pub(crate) struct FakeSearchServer {
     pub(crate) url: String,
     pub(crate) requests: Arc<Mutex<Vec<Recorded>>>,
     groups: Arc<Mutex<Value>>,
     fail_deletes: Arc<Mutex<usize>>,
+    fail_embeddings_after: Arc<Mutex<Option<usize>>>,
+    embedding_responses: EmbeddingResponses,
     request_count: watch::Sender<usize>,
     _server: HttpServer,
 }
@@ -832,6 +883,20 @@ impl FakeSearchServer {
 
     pub(crate) fn fail_next_deletes(&self, count: usize) {
         *self.fail_deletes.lock().unwrap() = count;
+    }
+
+    pub(crate) fn fail_embeddings_after(&self, successes: usize) {
+        *self.fail_embeddings_after.lock().unwrap() = Some(successes);
+    }
+
+    pub(crate) fn script_embeddings(&self, responses: Vec<(u16, Option<u64>)>) {
+        let mut queue = self.embedding_responses.lock().unwrap();
+        queue.extend(responses.into_iter().map(|(status, retry_after)| {
+            (
+                HttpStatus::from_u16(status).expect("valid HTTP status"),
+                retry_after,
+            )
+        }));
     }
 
     pub(crate) async fn wait_for_requests(&self, count: usize) {
@@ -869,17 +934,23 @@ async fn fake_search_server_with_flags(
     let exists = Arc::new(Mutex::new(false));
     let groups = Arc::new(Mutex::new(json!({"result": {"groups": []}})));
     let fail_deletes = Arc::new(Mutex::new(0usize));
+    let fail_embeddings_after = Arc::new(Mutex::new(None));
+    let embedding_responses: EmbeddingResponses = Arc::default();
     let (request_count, _) = watch::channel(0usize);
     let recorded = Arc::clone(&requests);
     let exists_in_handler = Arc::clone(&exists);
     let groups_in_handler = Arc::clone(&groups);
     let fail_deletes_in_handler = Arc::clone(&fail_deletes);
+    let fail_embeddings_after_in_handler = Arc::clone(&fail_embeddings_after);
+    let embedding_responses_in_handler = Arc::clone(&embedding_responses);
     let request_count_in_handler = request_count.clone();
     let server = HttpServer::run(listener, move |request: Request<Incoming>, _peer| {
         let recorded = Arc::clone(&recorded);
         let exists = Arc::clone(&exists_in_handler);
         let groups = Arc::clone(&groups_in_handler);
         let fail_deletes = Arc::clone(&fail_deletes_in_handler);
+        let fail_embeddings_after = Arc::clone(&fail_embeddings_after_in_handler);
+        let embedding_responses = Arc::clone(&embedding_responses_in_handler);
         let request_count = request_count_in_handler.clone();
         async move {
             let (parts, body) = request.into_parts();
@@ -911,6 +982,29 @@ async fn fake_search_server_with_flags(
             let count = recorded.lock().unwrap().len();
             request_count.send_replace(count);
             if uri == "/v1/embeddings" {
+                let scripted = embedding_responses.lock().unwrap().pop_front();
+                if let Some((status, retry_after)) = scripted {
+                    let mut response =
+                        json_response(status, &json!({"status": {"error": "scripted"}}));
+                    if let Some(seconds) = retry_after {
+                        response.headers_mut().insert(
+                            hyper::header::RETRY_AFTER,
+                            seconds.to_string().parse().unwrap(),
+                        );
+                    }
+                    return response;
+                }
+                let mut allowed = fail_embeddings_after.lock().unwrap();
+                if let Some(remaining) = *allowed {
+                    if remaining == 0 {
+                        return json_response(
+                            HttpStatus::INTERNAL_SERVER_ERROR,
+                            &json!({"status": {"error": "failed"}}),
+                        );
+                    }
+                    *allowed = Some(remaining - 1);
+                }
+                drop(allowed);
                 let inputs = body["input"].as_array().cloned().unwrap_or_default();
                 let data: Vec<Value> = inputs
                     .iter()
@@ -978,6 +1072,8 @@ async fn fake_search_server_with_flags(
         requests,
         groups,
         fail_deletes,
+        fail_embeddings_after,
+        embedding_responses,
         request_count,
         _server: server,
     }

@@ -24,6 +24,7 @@ Use only field names from this table; add new names here before using them:
 | `bot_id` / `bot_type` / `bot_state` | Bot ID, type (`recorder`, …), and reported state (`running`, `finished`, …) |
 | `recording_id` / `stop_reason` | Recorder recording ID and why it stopped (`SIGTERM`, `bot-dispatcher`, a limit) |
 | `passage_count` | Number of search passages indexed for a recording |
+| `sampled_frame_count` / `kept_frame_count` / `indexed_frame_count` | Video frames sampled for visual search indexing, frames kept after near-duplicate filtering, and visual points indexed |
 | `indexed_count` / `skipped_count` / `failed_count` | Recordings indexed, skipped, and failed by a search backfill |
 | `result_count` | Number of recording groups a recording search returned |
 | `deleted_before_ms` | Unix ms before which a search retention run deleted passages |

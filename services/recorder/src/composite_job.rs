@@ -9,6 +9,7 @@ use crate::{
     room_state::JobState,
     store::{RecordingKey, RecordingStore},
     upload_task::{Upload, UploadTask},
+    work_dir::{job_work_dir, remove_work_dir},
 };
 
 pub(crate) const COMPOSITE_FILE_NAME: &str = "composite.mp4";
@@ -17,11 +18,9 @@ pub(crate) async fn run(args: CompositeArgs) -> Result<()> {
     let key = RecordingKey::new(&args.app, &args.id).context("--app and --id must not be empty")?;
     let store = RecordingStore::open(&args.store)?;
     store.write_composite(&key, &JobState::Running).await?;
-    let work_dir = args.work_dir.join(&args.id);
+    let work_dir = job_work_dir(&args.work_dir, &args.id, "composite");
     let result = composite(&store, &key, &work_dir).await;
-    if let Err(error) = tokio::fs::remove_dir_all(&work_dir).await {
-        tracing::warn!(file_path = %work_dir.display(), %error, "cannot remove the work directory");
-    }
+    remove_work_dir(&work_dir).await;
     let state = match &result {
         Ok(()) => JobState::Done,
         Err(error) => {
@@ -115,7 +114,8 @@ mod tests {
         // Assert
         let composite = store_dir.join("anon/recordings/1/composite.mp4").exists();
         let state = std::fs::read_to_string(store_dir.join("anon/state/1.composite.json")).unwrap();
-        let work_left = dir.join("work/1").exists();
+        let work_left = dir.join("work/1/composite").exists();
+        let recording_dir_left = dir.join("work/1").is_dir();
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(composite);
         assert_eq!(
@@ -123,5 +123,6 @@ mod tests {
             json!({ "state": "done", "error": null })
         );
         assert!(!work_left);
+        assert!(recording_dir_left);
     }
 }
