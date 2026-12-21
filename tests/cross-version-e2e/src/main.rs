@@ -25,12 +25,12 @@
 //! `MOQT_E2E_RELAY_URL=moqt://127.0.0.1:<port> cargo run -p cross-version-e2e`.
 
 use std::{
-    env,
     sync::Mutex,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context as _, bail, ensure};
+use e2e_client::{relay_url, subgroup_zero};
 use moqt::{
     CertificateVerification, ClientConfig, Endpoint, QUIC, RequestErrorCode, RequestFailure,
     Session, SessionEvent, Subscription, TrackName, TrackNamespace, TrackObject, TrackProperties,
@@ -38,13 +38,12 @@ use moqt::{
     fetch::{Fetch, FetchOption, FetchParams},
     object::{
         ContentExists, ExtensionHeaders, ForwardingPreference, KeyValuePair, Location, Object,
-        ObjectStatus, SubgroupStart, VariantType,
+        ObjectStatus, VariantType,
     },
     publish::PublishOption,
     subscribe::SubscribeOption,
 };
 
-const DEFAULT_RELAY_URL: &str = "moqt://127.0.0.1:4433";
 const TRACK_NAME: &str = "data";
 const PUBLISHER_PRIORITY: u8 = 128;
 const OBJECTS_PER_GROUP: u64 = 2;
@@ -54,10 +53,6 @@ const RECEIVE_TIMEOUT: Duration = Duration::from_secs(5);
 const CONVERTED_DATAGRAM_SUBGROUPS: u64 = 1 << 61;
 /// Lets the relay finish answering a SUBSCRIBE before the publisher sends.
 const SETTLE: Duration = Duration::from_millis(300);
-
-fn relay_url() -> String {
-    env::var("MOQT_E2E_RELAY_URL").unwrap_or_else(|_| DEFAULT_RELAY_URL.to_string())
-}
 
 async fn connect(version: Version) -> anyhow::Result<Session> {
     let endpoint = Endpoint::<QUIC>::create_client(&ClientConfig {
@@ -125,12 +120,7 @@ impl ServedTrack {
         let mut stream = factory
             .next(moqt::object::StreamPriority::NEUTRAL)
             .await?
-            .start(SubgroupStart {
-                group_id,
-                subgroup_id: 0,
-                publisher_priority: PUBLISHER_PRIORITY,
-                ends_group: false,
-            })
+            .start(subgroup_zero(group_id))
             .await?;
         for object_id in 0..OBJECTS_PER_GROUP {
             stream

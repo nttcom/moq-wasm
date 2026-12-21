@@ -273,7 +273,7 @@ jobs:
             esac
             # Builds the relay and VTS from source, so no relay image is needed.
             case "$path" in
-              docker/rust-service.Dockerfile|.github/workflows/e2e.yml|.cargo/config.toml|services/relay/*|crates/auth-token/*|crates/http-server/*|crates/telemetry/*|crates/telemetry-otlp/*|crates/moqt/*|services/vts/*|crates/app-registry/*|tests/cross-version-e2e/*|Cargo.toml|rust-toolchain)
+              docker/rust-service.Dockerfile|.github/workflows/e2e.yml|.cargo/config.toml|services/relay/*|crates/auth-token/*|crates/http-server/*|crates/telemetry/*|crates/telemetry-otlp/*|crates/moqt/*|services/vts/*|crates/app-registry/*|tests/cross-version-e2e/*|tests/e2e-client/*|Cargo.toml|rust-toolchain)
                 cross_version=true
                 ;;
             esac
