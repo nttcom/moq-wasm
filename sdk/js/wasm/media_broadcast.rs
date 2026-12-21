@@ -45,21 +45,14 @@ impl MediaBroadcast {
         session: &Arc<client::Session>,
         namespace: Vec<String>,
         scope: SessionScope,
-    ) -> Self {
-        Self {
-            broadcast: Broadcast::new(session, namespace),
-            scope,
-        }
-    }
-
-    pub(crate) fn with_keys(
-        session: &Arc<client::Session>,
-        namespace: Vec<String>,
-        scope: SessionScope,
-        keys: &KeyRing,
+        keys: Option<&KeyRing>,
     ) -> Result<Self, JsValue> {
-        let broadcast =
-            Broadcast::with_keys(session, namespace, keys.keys()).map_err(e2ee::e2ee_error)?;
+        let broadcast = match keys {
+            Some(keys) => {
+                Broadcast::with_keys(session, namespace, keys.keys()).map_err(e2ee::e2ee_error)?
+            }
+            None => Broadcast::new(session, namespace),
+        };
         Ok(Self { broadcast, scope })
     }
 }

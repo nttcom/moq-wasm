@@ -107,6 +107,11 @@ impl KeyRing {
             notify: Arc::new(Notify::new()),
         }
     }
+
+    /// A key ring with the same key set; changes to either ring are visible to both.
+    pub fn share(&self) -> KeyRing {
+        KeyRing { keys: self.keys() }
+    }
 }
 
 /// One track whose encrypted blocks reached 75% of the AEAD limit.
