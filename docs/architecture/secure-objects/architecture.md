@@ -23,17 +23,17 @@ flowchart LR
     subgraph Publisher["Publisher Endpoint (SDK)"]
         AppPub["App supplies NamespaceKeys"] --> MediaPub["MediaSource / Catalog / EventTimeline"]
         MediaPub -->|"Plaintext payload + flat LOC headers"| BroadcastPub["broadcast::ConnectedRelay"]
-        BroadcastPub -->|"Partition LOC + protect(location, priority)"| SecPub["secure-objects::protect"]
-        SecPub -->|"Ciphertext + 0x0B(KeyID, Timestamp, Timescale)"| Origin["moqt::OriginalPublisher (write_transform)"]
+        BroadcastPub -->|"Partition LOC into PlainObject + protect(FullTrackName, metadata)"| SecPub["secure-objects::protect"]
+        SecPub -->|"ProtectedObject: ciphertext + 0x0B(KeyID, Timestamp, Timescale)"| Origin["moqt::OriginalPublisher (write_transform)"]
     end
 
     Origin -->|"MoQT draft-18 (TLS HBH)"| Relay["services/relay (payload-opaque cache & forward)"]
 
     subgraph Subscriber["Subscriber Endpoint (SDK)"]
         Relay -->|"MoQT draft-18 (unchanged 0x0B & priority)"| MoqSub["moqt::TrackReader / client::Subscription"]
-        MoqSub -->|"ReceivedObject (with publisher_priority)"| BroadcastSub["broadcast::unprotect_object"]
+        MoqSub -->|"ReceivedObject (with publisher_priority)"| BroadcastSub["broadcast::unprotect_received_object"]
         AppSub["App supplies NamespaceKeys"] --> BroadcastSub
-        BroadcastSub -->|"unprotect + flatten 0x0B & 0x0A"| SecSub["secure-objects::unprotect"]
+        BroadcastSub -->|"unprotect(FullTrackName, ProtectedObject) + flatten 0x0B & 0x0A"| SecSub["secure-objects::unprotect"]
         SecSub -->|"Plaintext payload + flat LOC headers"| Consumer["Catalog / LocDemuxer / LivePlayer / EventTimeline"]
     end
 ```
@@ -94,11 +94,13 @@ pub enum CipherSuite {
 impl CipherSuite {
     pub const fn id(self) -> u16;
     pub fn from_id(id: u16) -> Option<Self>;
-    pub const fn key_len(self) -> usize;         // 16
-    pub const fn nonce_len(self) -> usize;       // 12
-    pub const fn tag_len(self) -> usize;         // 16
-    pub const fn max_encryptions(self) -> u64;   // 1 << 23 (draft-irtf-cfrg-aead-limits)
-    pub const fn max_decrypt_failures(self) -> u64; // 1 << 36
+    pub const fn key_len(self) -> usize;              // 16
+    pub const fn nonce_len(self) -> usize;            // 12
+    pub const fn tag_len(self) -> usize;              // 16
+    pub const fn max_encrypted_blocks(self) -> u64;   // 1 << 36 (draft-irtf-cfrg-aead-limits)
+    /// Number of 16-byte AES blocks billed for an encoded Secure Objects plaintext of `plaintext_len` bytes:
+    /// `ceil((plaintext_len + 16) / 16) + 1` (equivalently `plaintext_len.div_ceil(16) + 2`).
+    pub const fn encrypted_blocks(self, plaintext_len: usize) -> u64;
 }
 
 /// Carries both the cipher suite and exact-length key material.
@@ -141,13 +143,40 @@ impl NamespaceKeySet {
 ```
 
 ### Derived Track Context & AEAD Invocation Limits (§6.3)
-`DerivedTrackKey` caches the HKDF-derived `moq_key` (as a pre-expanded `Aes128Gcm` key schedule) and 12-byte `moq_salt` per `(TrackNamespace, TrackName, KeyId)`, plus atomic counters (`encryptions: AtomicU64`, `decrypt_failures: AtomicU64`).
-- Before encrypting, `DerivedTrackKey` checks `encryptions < suite.max_encryptions()` (`2^23` ≈ 8.39M objects per track per key: ~77 h at 30 fps video or ~46 h at 50 fps audio). At 75% it emits a one-time `WARN`; at 100% it returns `ProtectError::AeadLimitReached`.
-- On failed decryption, `DerivedTrackKey` increments `decrypt_failures`; once it reaches `suite.max_decrypt_failures()` (`2^36`), further decryptions under that key return `UnprotectError::AeadLimitReached`.
+`DerivedTrackKey` caches the HKDF-derived `moq_key` (as a pre-expanded `Aes128Gcm` key schedule) and 12-byte `moq_salt` per `(FullTrackName, KeyId)`, and holds a shared `Arc<KeyUsage>` tracking `encrypted_blocks: AtomicU64` and `rotation_signaled: AtomicBool`.
+
+- **Why blocks, not object count**: AES-GCM's confidentiality limit depends on the total number of 16-byte AES block-cipher invocations under one key, not the number of messages. Objects in `broadcast` range from ~80-byte Opus audio frames to multi-megabyte CMAF fragments, so a fixed object count is not a sound proxy.
+- **Exact block formula & `draft-irtf-cfrg-aead-limits` arithmetic**:
+  - For each encrypted object whose encoded Secure Objects plaintext `pt` has length `plaintext_len` bytes (`vi64(payload.len()) + payload.len()` plus any `0x0A` Encrypted Properties List), `KeyUsage` bills:
+    `blocks(plaintext_len) = ceil((plaintext_len + 16) / 16) + 1` (equivalently `plaintext_len.div_ceil(16) + 2`), which upper-bounds the `ceil(plaintext_len / 16)` CTR keystream blocks, the `J0` tag-mask block, and the per-key hash-subkey block `H = E_K(0^128)` (`sum_i (ceil(pt_len_i / 16) + 2) >= 1 + sum_i (ceil(pt_len_i / 16) + 1)` for every `q >= 1`).
+  - Per `draft-irtf-cfrg-aead-limits` for AES-GCM with unique 96-bit nonces, the PRP/PRF switching bound gives confidentiality distinguishing advantage `<= B^2 / 2^(128 + 1) = B^2 / 2^129` after `B` block-cipher invocations. Capping `B <= 2^36` blocks (`68,719,476,736` blocks ≈ 1 TiB of encrypted plaintext per derived key) holds the advantage to:
+    `(2^36)^2 / 2^129 = 2^72 / 2^129 = 2^-57`.
+  - Practical runway per `(FullTrackName, KeyId)`: ~488 hours of 5 Mbps video (30 fps), ~3.6 years of 64 kbps audio (50 fps), or ~262,144 4 MiB CMAF fragments (~72 hours at 1 fragment/s).
+- **75% signal & 100% hard stop**:
+  - Before encrypting, `DerivedTrackKey::protect` checks `current_blocks + needed <= suite.max_encrypted_blocks()` (`2^36`). If it would exceed `2^36`, encryption is refused with `ProtectError::AeadLimitReached`.
+  - When `current_blocks + needed` crosses 75% (`3 * 2^34` blocks), `rotation_signaled` atomically transitions `false -> true` once and `ProtectResult.key_rotation_needed` is `true`, so `broadcast::NamespaceKeys` emits a one-time `WARN` log and fires the SDK-visible key-rotation signal (§3).
+- **No decryption-failure counter for AES-GCM in v1**: Per `draft-ietf-moq-secure-objects-01` §6.3, confidentiality (encryption volume) is the primary concern for AES-GCM, whereas decryption counts apply to the AES-CTR-HMAC suites (`0x0001`–`0x0003`), which are deferred from v1. A decryption counter and `UnprotectError::AeadLimitReached` will be added alongside those suites.
+- **Counter lifetime & placement**:
+  - Counters live with the key state in `broadcast::NamespaceKeys` (in a `HashMap<(FullTrackName, KeyId), Arc<KeyUsage>>`), separate from the derived-key cache, so evicting or rebuilding a `DerivedTrackKey` entry reattaches the existing `Arc<KeyUsage>` and **never** resets its block count. A counter is dropped only when its `KeyId` is removed or replaced with new key material.
+  - Counters are in-memory and per process, so they reset on process restart. An application that reuses the same `(Key ID, TrackBaseKey)` across restarts must rotate keys on its own schedule.
 
 ### Protect / Unprotect Signatures & Error Enums
 
+`crates/moqt` defines only an internal `pub(crate) type FullTrackName = (TrackNamespace, TrackName)` alias (`crates/moqt/src/modules/moqt/names.rs`), so `secure-objects` defines a public `FullTrackName` struct to bundle namespace and track name across `protect`, `unprotect`, `broadcast` helpers, and cache keys, and `PlainObject` to bundle the plaintext inputs:
+
 ```rust
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct FullTrackName {
+    pub namespace: moqt::TrackNamespace,
+    pub track_name: moqt::TrackName,
+}
+
+impl FullTrackName {
+    pub fn new(namespace: moqt::TrackNamespace, track_name: moqt::TrackName) -> Self {
+        Self { namespace, track_name }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ObjectMetadata {
     pub location: moqt::object::Location,
@@ -155,9 +184,31 @@ pub struct ObjectMetadata {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlainObject {
+    pub mutable_headers: moqt::object::ExtensionHeaders,
+    pub immutable_properties: Vec<moqt::object::KeyValuePair>,
+    pub encrypted_properties: Vec<moqt::object::KeyValuePair>,
+    pub payload: bytes::Bytes,
+}
+
+impl PlainObject {
+    /// Constructs a `PlainObject` with no LOC properties (for catalog, media timeline, CMAF, and event timelines).
+    pub fn plain(payload: bytes::Bytes) -> Self;
+    /// Partitions flat LOC `ExtensionHeaders` per LOC §3.1 and bundles them with `payload`.
+    pub fn from_loc(headers: moqt::object::ExtensionHeaders, payload: bytes::Bytes) -> Self;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProtectedObject {
     pub extension_headers: moqt::object::ExtensionHeaders,
     pub payload: bytes::Bytes,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProtectResult {
+    pub object: ProtectedObject,
+    /// `true` once per `(FullTrackName, KeyId)` when billed encrypted blocks cross 75% of `max_encrypted_blocks`.
+    pub key_rotation_needed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -195,29 +246,23 @@ pub fn has_key_id(headers: &moqt::object::ExtensionHeaders) -> bool;
 
 /// Pure one-shot protect (derives key/salt per call). Used by tests and `DerivedTrackKey`.
 pub fn protect(
-    namespace: &moqt::TrackNamespace,
-    track_name: &moqt::TrackName,
+    track: &FullTrackName,
     key_id: KeyId,
     base_key: &TrackBaseKey,
     metadata: ObjectMetadata,
-    mutable_headers: moqt::object::ExtensionHeaders,
-    immutable_properties: &[moqt::object::KeyValuePair],
-    encrypted_properties: &[moqt::object::KeyValuePair],
-    payload: &[u8],
+    plain: &PlainObject,
 ) -> Result<ProtectedObject, ProtectError>;
 
 /// Pure one-shot unprotect (derives key/salt per call).
 pub fn unprotect(
-    namespace: &moqt::TrackNamespace,
-    track_name: &moqt::TrackName,
+    track: &FullTrackName,
     keys: &NamespaceKeySet,
     metadata: ObjectMetadata,
-    extension_headers: &moqt::object::ExtensionHeaders,
-    ciphertext: &[u8],
+    protected: &ProtectedObject,
 ) -> Result<UnprotectedObject, UnprotectError>;
 ```
 
-`DerivedTrackKey` exposes `protect_with_cache` and `unprotect_with_cache` with the same inputs/outputs to avoid per-object HKDF on the media hot path.
+`DerivedTrackKey` exposes `protect(&self, metadata: ObjectMetadata, plain: &PlainObject) -> Result<ProtectResult, ProtectError>` and `unprotect(&self, metadata: ObjectMetadata, protected: &ProtectedObject) -> Result<UnprotectedObject, UnprotectError>` to avoid per-object HKDF on the media hot path while accounting encrypted blocks in its `Arc<KeyUsage>`.
 
 ```rust
 #[derive(Debug, thiserror::Error)]
@@ -257,14 +302,14 @@ pub enum UnprotectError {
     MalformedImmutableProperties,
     #[error("unknown key id {}", .key_id.get())]
     UnknownKeyId { key_id: KeyId },
-    #[error("AEAD invocation limit reached for key id {}", .key_id.get())]
-    AeadLimitReached { key_id: KeyId },
     #[error("AEAD authentication failed for key id {}", .key_id.get())]
     AuthenticationFailed { key_id: KeyId },
     #[error("malformed decrypted plaintext or Encrypted Properties List")]
     MalformedPlaintext,
 }
 ```
+
+(`UnprotectError` is `#[non_exhaustive]`, so `AeadLimitReached` will be added cleanly when CTR-HMAC suites are implemented.)
 
 ### Lower-Layer Prerequisites in `crates/moqt`
 `moqt` stays completely unaware of cryptography, but three small gaps in `moqt` must be closed first:
@@ -285,27 +330,30 @@ pub enum UnprotectError {
 ## 3. `broadcast` Integration, SDK APIs & Unknown Key ID Policy
 
 ### Shared Key Container (`broadcast::NamespaceKeys`)
-`broadcast` defines a cloneable `NamespaceKeys` handle backed by `Arc<std::sync::RwLock<KeyState>>` (never held across `.await`). `KeyState` holds a `NamespaceKeySet` and a cache of `(TrackNamespace, TrackName, KeyId) -> DerivedTrackKey` invalidated whenever a key is replaced or removed.
+`broadcast` defines a cloneable `NamespaceKeys` handle backed by `Arc<std::sync::RwLock<KeyState>>` (never held across `.await`). `KeyState` holds:
+- `keys: NamespaceKeySet`
+- `usage: HashMap<(FullTrackName, KeyId), Arc<KeyUsage>>` — persistent per-key encrypted-block counters (dropped only when that `KeyId` is removed or replaced with new key material; never reset when a derived-key cache entry is evicted or rebuilt)
+- `derived: HashMap<(FullTrackName, KeyId), Arc<DerivedTrackKey>>` — derived key/salt cache invalidated whenever a key is replaced or removed
+- `rotation_needed: tokio::sync::broadcast::Sender<KeyRotationNeeded>` — a minimal one-event channel (no policy engine) that emits `KeyRotationNeeded { key_id: KeyId, track: FullTrackName }` once per `(FullTrackName, KeyId)` when billed encrypted blocks cross 75% (`3 * 2^34` blocks), alongside a one-time `WARN` log (`tracing::warn!(%track_namespace, %track_name, key_id = key_id.get(), "AEAD encryption limit approaching; key rotation needed")`). At 100% (`2^36` blocks), `protect` hard-fails with `ProtectError::AeadLimitReached`.
 
 Sharing one `NamespaceKeys` across multiple participant namespaces in a room (e.g. `<room>/alice` and `<room>/bob`) is cryptographically safe because HKDF binds `Serialized Full Track Name` (`namespace || track_name`). Applications may equally construct distinct `NamespaceKeys` per participant namespace.
 
 ### Publish Path in `crates/broadcast`
-- `Broadcast::with_keys(session: &Arc<client::Session>, namespace: Vec<String>, keys: NamespaceKeys) -> Result<Self, E2eeError>`: checks `session.version() == Version::Draft18`, otherwise returns `Err(E2eeError::UnsupportedMoqtVersion(Version::Draft14))`. Stores `Some(keys)` on `ConnectedRelay`.
-- **`ConnectedRelay::send_object`**: When `keys` is `Some`, calls `origin.write_transform(...)`, splits `object.extension_headers` with `partition_loc_headers`, and encrypts with `keys.protect(...)`. All `TrackPublisher` tracks (LOC video, LOC audio stream/datagram, CMAF siblings, `<video>_timeline`), `RenditionTrack`, `CmafVideo`, and direct `Broadcast::send_object` callers pass through here automatically.
-- **`CatalogTrack::send` & `ConnectedRelay::send_group`**: When `keys` is `Some`, calls `origin.write_group_transform(...)` with empty `immutable_properties` and `encrypted_properties`, producing `0x0B(Key ID)` + encrypted catalog JSON.
-- **Event timelines & custom tracks (`Broadcast::publish_track`)**: Today `sdk/rust` (`LocalBroadcast::event_timeline` / `publish_track`), `sdk/python` (`LocalBroadcast.event_timeline` / `publish_track`), and `sdk/js` (`EventTimelineWriter`) call `client::Session::publish_track` directly, bypassing `ConnectedRelay`. Add `Broadcast::publish_track(&self, name: &str, options: PublishTrackOptions) -> Result<BroadcastTrackWriter>` in `broadcast` whose `write` / `write_group` route through `ConnectedRelay::send_object` / `send_group`. All three SDKs route `LocalBroadcast::publish_track` and `event_timeline` (`chat` and custom timelines) through `Broadcast::publish_track`, ensuring every track under an E2EE broadcast is encrypted through one path.
+- `Broadcast::with_keys(session: &Arc<client::Session>, namespace: Vec<String>, keys: NamespaceKeys) -> Result<Self, E2eeError>`: checks `session.version() == Version::Draft18`, otherwise returns `Err(E2eeError::UnsupportedMoqtVersion(Version::Draft14))`. Stores `Some(keys)` on `ConnectedRelay`. On an E2EE broadcast, public `Broadcast::send_object` rejects `GroupBoundary::At(_)` so external callers cannot supply an explicit first Group ID (§4); crate-internal media writers (`TrackPublisher`, `RenditionTrack`, `CmafVideo`) use an internal wall-clock-aligned helper (`GroupAlignment::new(wall_clock().micros())`).
+- **`ConnectedRelay::send_object`**: When `keys` is `Some`, calls `origin.write_transform(...)`, builds `PlainObject::from_loc(object.extension_headers, object.payload)`, and encrypts with `keys.protect(&track, metadata, &plain)`. All `TrackPublisher` tracks (LOC video, LOC audio stream/datagram, CMAF siblings, `<video>_timeline`), `RenditionTrack`, `CmafVideo`, and direct `Broadcast::send_object` callers pass through here automatically.
+- **`CatalogTrack::send` & `ConnectedRelay::send_group`**: When `keys` is `Some`, calls `origin.write_group_transform(...)` with `PlainObject::plain(payload)`, producing `0x0B(Key ID)` + encrypted catalog JSON.
+- **Event timelines & custom tracks (`Broadcast::publish_track`)**: Today `sdk/rust` (`LocalBroadcast::event_timeline` / `publish_track`), `sdk/python` (`LocalBroadcast.event_timeline` / `publish_track`), and `sdk/js` (`EventTimelineWriter`) call `client::Session::publish_track` directly, bypassing `ConnectedRelay`. Add `Broadcast::publish_track(&self, name: &str, options: PublishTrackOptions) -> Result<BroadcastTrackWriter>` in `broadcast` whose `write` / `write_group` route through `ConnectedRelay::send_object` / `send_group`. `Broadcast::publish_track` seeds the track's first Group ID from `wall_clock().micros()` (never `0`), exposes only `GroupBoundary::Next` / `GroupBoundary::Within`, and handles `u32::MAX` group rollover in one place (§4, §5). All three SDKs route `LocalBroadcast::publish_track` and `event_timeline` (`chat` and custom timelines) through `Broadcast::publish_track`, ensuring every track under an E2EE broadcast is encrypted through one path.
 
 ### Receive Path in `crates/broadcast`
 `broadcast` provides one receive helper used everywhere:
 ```rust
 pub fn unprotect_received_object(
-    namespace: &TrackNamespace,
-    track_name: &TrackName,
+    track: &FullTrackName,
     keys: &NamespaceKeys,
     object: moqt::client::ReceivedObject,
 ) -> Result<moqt::client::ReceivedObject, UnprotectError>
 ```
-(and `unprotect_track_object` for `moqt::TrackObject`). On success it replaces `payload` with the decrypted plaintext and replaces `extension_headers` with `UnprotectedObject::into_flat_extension_headers()`, so every downstream consumer (`msf::Catalog::parse`, `mediapack::loc::Demuxer`, `LivePlayer`, `PlayingAudioLevel`, `videoDecoder`, Python `codecs.py`) sees the exact same flat LOC headers (`TIMESTAMP_ID`, `TIMESCALE_ID`, `AUDIO_LEVEL_ID`, `VIDEO_CONFIG_ID`) as in a plaintext room.
+(and `unprotect_track_object` taking `&FullTrackName` for `moqt::TrackObject`). On success it replaces `payload` with the decrypted plaintext and replaces `extension_headers` with `UnprotectedObject::into_flat_extension_headers()`, so every downstream consumer (`msf::Catalog::parse`, `mediapack::loc::Demuxer`, `LivePlayer`, `PlayingAudioLevel`, `videoDecoder`, Python `codecs.py`) sees the exact same flat LOC headers (`TIMESTAMP_ID`, `TIMESCALE_ID`, `AUDIO_LEVEL_ID`, `VIDEO_CONFIG_ID`) as in a plaintext room.
 
 Wired into:
 - `CatalogReader::open_with_keys` and `BroadcastReader::run_with_keys` (passes `keys` to `CatalogReader` and every `TrackReceiveTask`).
@@ -314,21 +362,45 @@ Wired into:
 
 ### SDK Public APIs
 
-| SDK | Key Container | Publish Entry Point | Subscribe Entry Point |
-| --- | --- | --- | --- |
-| **Rust** (`sdk/rust`, `moq_wasm::e2ee`) | `NamespaceKeys` (`new`, `receive_only`, `add_key`, `rotate_send_key`, `set_send_key`, `remove_key`) | `create_broadcast(&session, ns).with_keys(keys)?` | `remote_broadcast.with_keys(keys)?` |
-| **JS / Browser** (`sdk/js/src`, `moq-wasm/media`, via `sdk/js/wasm`) | `KeyRing` (`new KeyRing(initial?)`, `addKey`, `rotateSendKey`, `removeKey`) | `createBroadcast(session, ns, { keys })` | `new RemoteBroadcast(session, ns, { keys })`, `new LivePlayer({ ..., keys })`, `new BroadcastCatalog(session, ns, { keys })` |
-| **Python** (`sdk/python`, `moq_wasm.media`) | `KeyRing` (`KeyRing(key_id?, key?)`, `add_key`, `rotate_send_key`, `remove_key`) | `LocalBroadcast(session, ns, keys=key_ring)` | `RemoteBroadcast(session, ns, keys=key_ring)` |
+All three SDKs mirror the same illegal-state-free key container shape — a sender constructor requiring `(key_id, key)` and a separate receive-only constructor (so a half-specified sender is unrepresentable) — and expose one 75%-limit rotation signal (`Key ID` + track) without a policy engine:
+
+| SDK | Key Container & Constructors | Rotation Signal (75% Limit) | Publish Entry Point | Subscribe Entry Point |
+| --- | --- | --- | --- | --- |
+| **Rust** (`sdk/rust`, `moq_wasm::e2ee`) | `NamespaceKeys::new(key_id, key)` / `NamespaceKeys::receive_only()` (`add_key`, `rotate_send_key`, `set_send_key`, `remove_key`) | `keys.key_rotation_needed() -> broadcast::Receiver<KeyRotationNeeded>` (`{ key_id, track }`) | `create_broadcast(&session, ns).with_keys(keys)?` | `remote_broadcast.with_keys(keys)?` |
+| **JS / Browser** (`sdk/js/src`, `moq-wasm/media`, via `sdk/js/wasm`) | `KeyRing.withSendKey(keyId, key)` / `KeyRing.receiveOnly()` (private constructor; `addKey`, `rotateSendKey`, `setSendKey`, `removeKey`) | `keyRing.onKeyRotationNeeded((event) => ...)` (`{ keyId, namespace, trackName }`, returns unsubscribe) | `createBroadcast(session, ns, { keys })` | `new RemoteBroadcast(session, ns, { keys })`, `new LivePlayer({ ..., keys })`, `new BroadcastCatalog(session, ns, { keys })` |
+| **Python** (`sdk/python`, `moq_wasm.media`) | `KeyRing.with_send_key(key_id, key)` / `KeyRing.receive_only()` (no optional-arg constructor; `add_key`, `rotate_send_key`, `set_send_key`, `remove_key`) | `key_ring.on_key_rotation_needed(callback)` (`KeyRotationNeeded(key_id, namespace, track_name)`, returns unsubscribe) | `LocalBroadcast(session, ns, keys=key_ring)` | `RemoteBroadcast(session, ns, keys=key_ring)` |
 
 In JS and Python, `KeyRing` holds only an opaque handle to `broadcast::NamespaceKeys`; raw key bytes are copied into Rust/WASM memory on load and never readable back from JS/Python.
 
 ### Unknown Key ID & Decryption Failure Policy (draft §3.9)
-- **Unknown Key ID**: **Discard immediately and log at `WARN` (do not buffer).**
+- **Unknown Key ID**: **Discard immediately (do not buffer) and rate-limit `WARN` logging.**
   - Buffering unauthenticated ciphertexts creates a memory-exhaustion vector for a malicious relay injecting bogus Key IDs and adds latency to real-time media that expires within hundreds of milliseconds.
   - Under application-supplied rotation, receivers call `add_key(new_id, key)` before senders call `rotate_send_key(new_id, key)`. If a rotation races, at most a few frames drop until `add_key` runs and video recovers at the next group; for `catalog`, re-opening `CatalogStream` (or waiting for the ≤ 30 s refresh) fetches the cached catalog from the relay immediately once the key is installed.
-- **Indistinguishable discard (§3.9 SHOULD, §6.1.1)**: On any `UnprotectError` (`MissingKeyId`, `MalformedImmutableProperties`, `UnknownKeyId`, `AuthenticationFailed`, `MalformedPlaintext`, `ObjectIdOutOfRange`, `AeadLimitReached`), the subscriber drops the object silently without resetting the QUIC stream, sending `UNSUBSCRIBE`, or closing the session, preventing a relay from using transport reactions as a forgery oracle.
+  - **Flood-safe logging (AGENTS.md §7)**: Logging `WARN` on every dropped object at 50 objects/s floods logs. Instead, track seen unknown Key IDs per track (capped at 64 entries per track so a malicious relay spraying random Key IDs cannot exhaust memory or re-trigger `WARN` floods):
+    - On the first drop for `(FullTrackName, KeyId)`, emit one `WARN` with a fixed message and structured fields from `.agents/rules/log-fields.md`:
+      `tracing::warn!(%track_namespace, %track_name, key_id = key_id.get(), "discarded object with unknown key id");`
+    - On subsequent drops for the same `(FullTrackName, KeyId)` (or any unseen Key ID once the per-track cap is reached), increment a counter without logging at `WARN`.
+    - When `add_key` installs that `KeyId` or the track subscription ends, if any additional drops were counted, emit a `DEBUG` summary carrying `track_namespace`, `track_name`, `key_id`, and `dropped_objects`.
+- **Indistinguishable discard (§3.9 SHOULD, §6.1.1)**: On any `UnprotectError` (`MissingKeyId`, `MalformedImmutableProperties`, `UnknownKeyId`, `AuthenticationFailed`, `MalformedPlaintext`, `ObjectIdOutOfRange`), the subscriber drops the object silently without resetting the QUIC stream, sending `UNSUBSCRIBE`, or closing the session, preventing a relay from using transport reactions as a forgery oracle.
 
-## 4. Object ID (32-bit) & Group ID (64-bit) Bounds (draft §3.6)
+## 4. Nonce Uniqueness Invariant
+
+In Secure Objects (§3.6–§3.8), `nonce = moq_salt XOR (group_id(u64 BE) || object_id(u32 BE))`, and `(moq_key, moq_salt)` are deterministically derived via HKDF from `(track_base_key, Serialized Full Track Name, cipher_suite, Key ID)`. Consequently:
+
+> **Invariant**: Under a given `track_base_key`, no publisher may ever encrypt two distinct objects with the same `(Key ID, Full Track Name, Group ID, Object ID)` — either within one session or across publisher restarts and reconnects.
+
+Reusing a `(moq_key, nonce)` pair under AES-GCM catastrophically breaks both confidentiality (XOR of plaintexts leaks) and integrity (the GHASH authentication key `H` can be recovered, enabling arbitrary forgeries).
+
+How `moqt` and `broadcast` uphold this invariant:
+1. **Within one session**: `ObjectNumbering` (`crates/moqt/src/modules/moqt/domains/original_publisher/object_numbering.rs`) enforces strictly increasing `Location`s per track and refuses any reused `(group_id, object_id)` or non-advancing `GroupBoundary::At`.
+2. **Across publisher restarts and reconnects**: Every E2EE track **must** seed its first Group ID from wall-clock microseconds (`wall_clock().micros()` / `executor::system_time().as_micros() as u64`) and **never** start at `0`:
+   - Media tracks already do this via `GroupAlignment::new(wall_clock().micros())` in `crates/broadcast/src/track_publisher.rs`, and `ensure_origin_track` in `crates/broadcast/src/relay_connection.rs` seeds `OriginalPublisher::ensure_track` with wall-clock microseconds for `catalog`, `<video>_timeline`, and all broadcast tracks.
+   - `Broadcast::publish_track` (for event timelines and custom tracks) **must** seed its first Group ID from `wall_clock().micros()` (never `0`) and expose only `GroupBoundary::Next` / `GroupBoundary::Within`.
+   - `Broadcast::with_keys` **must** reject any public path that would let a caller pick an explicit first Group ID: specifically, public `Broadcast::send_object` rejects `GroupBoundary::At(_)` on an E2EE broadcast (because `ObjectNumbering::place` otherwise allows an initial `GroupBoundary::At(g)` to override `first_group_id`), while crate-internal media writers (`TrackPublisher`, `RenditionTrack`, `CmafVideo`) use an internal aligned-send path fed solely by `GroupAlignment::new(wall_clock().micros())`.
+   - Applications that run multiple concurrent publishers on the same namespace or cannot rule out backward host-clock steps across rapid restarts must assign distinct namespaces or rotate to a fresh `Key ID` per session.
+3. **Renditions, CMAF siblings, and aligned audio**: Video renditions (`RenditionTrack`), CMAF siblings (`CmafVideo`), and video-aligned audio share `Group ID`s with their source video track for seamless switching, but each has a distinct `TrackName` (`video`, `video_720p`, `video_cmaf`, `audio`). Because HKDF binds `Serialized Full Track Name` (`namespace || track_name`), each track derives independent `(moq_key, moq_salt)` values and cannot collide on a key/nonce pair.
+
+## 5. Object ID (32-bit) & Group ID (64-bit) Bounds (draft §3.6)
 
 | `broadcast` Track Kind | Group Assignment | Can Object ID exceed `u32::MAX`? |
 | --- | --- | --- |
@@ -337,16 +409,16 @@ In JS and Python, `KeyRing` holds only an opaque handle to `broadcast::Namespace
 | LOC Audio (following video) | Follows video keyframe groups | Only if video sends zero keyframes for ~2.7 years at 50 fps |
 | LOC Audio-only (stream or datagram) | New group every `AUDIO_ONLY_GROUP_DURATION_US` (1 s) in `TrackPublisher::audio_group` | No (~50 objects/group even for `AudioDelivery::Datagram`) |
 | Catalog (`catalog`) & Media Timeline (`<video>_timeline`) | Every write uses `GroupBoundary::Next` (`object_id == 0`) | No (always `0`) |
-| Event Timelines (`chat`, robotics, custom) | Currently opens one group (`new_group = true`) then writes `GroupBoundary::Within` indefinitely | **Yes**, on long-lived high-rate timelines (~49.7 days at 1,000 events/s) |
+| Event Timelines (`chat`, robotics, custom) | Opens one group (`GroupBoundary::Next`) then writes `GroupBoundary::Within` | **Yes** without rollover, on long-lived high-rate timelines (~49.7 days at 1,000 events/s) |
 
 Group IDs are seeded from `wall_clock().micros()` (~1.77 × 10^15 ≈ 2^50.6) and increment by 1, fitting 64 bits for millennia.
 
 **Handling**:
 1. `secure-objects::protect` and `unprotect` strictly validate `u32::try_from(location.object_id)`, returning `ProtectError::ObjectIdOutOfRange` / `UnprotectError::ObjectIdOutOfRange` and refusing to encrypt or process any object with `object_id > u32::MAX` (draft §3.6 MUST NOT).
 2. `OriginalPublisher::write_transform` previews the placement before mutating `ObjectNumbering`, so an `ObjectIdOutOfRange` error fails the write cleanly without advancing the counter.
-3. For SDK `EventTimeline` writers (`sdk/js` `EventTimelineWriter`, `sdk/rust` `EventTimeline`, `sdk/python` `EventTimeline`), start a new group (`new_group = true`) when the current group's object count reaches a safe rollover cap (e.g. `u32::MAX`) so long-running high-rate timelines never hit the 32-bit limit. Media tracks fail the write rather than opening a non-keyframe video group.
+3. **Single-layer rollover in `broadcast`**: `BroadcastTrackWriter` (returned by `Broadcast::publish_track` in `crates/broadcast`) opens a new group (`GroupBoundary::Next`) whenever the next `GroupBoundary::Within` write in the current group would exceed `u32::MAX` (i.e., after writing `object_id == u32::MAX`). This logic lives in one place in `broadcast` — not duplicated across the Rust, JS, and Python SDKs — so every SDK's `EventTimeline` and `publish_track` writer inherits it automatically. Media tracks fail the write with `ProtectError::ObjectIdOutOfRange` rather than opening a non-keyframe video group.
 
-## 5. MoQT Versions (`draft-14` vs `draft-18`) & Relay Verification
+## 6. MoQT Versions (`draft-14` vs `draft-18`) & Relay Verification
 
 ### `draft-14` vs `draft-18` Immutable Properties
 Both drafts use extension/property type `0x0B` (`ExtensionHeaderType::ImmutableExtensions` in draft-14 §11.2; `IMMUTABLE_PROPERTIES` in draft-18 §12.7), but their inner encodings are mutually incompatible:
@@ -367,9 +439,9 @@ Code inspection of `services/relay` confirms it requires **no changes** for draf
 - **Disk cache** (`cache/disk_cache.rs`, `cache/cached_object.rs`): spills only `object.payload` to disk (`without_memory_payload()`); `extension_headers` and `publisher_priority` stay in RAM and are reattached verbatim on `CachedObject::load()`.
 - **Egress** (`egress/group_sender.rs`, `egress/fetch_delivery.rs`, `crates/moqt/src/modules/moqt/version/draft18/objects.rs`): `SubgroupEncoder::header` and `encode_datagram` always write `publisher_priority` explicitly (never `SUBGROUP_DEFAULT_PRIORITY` / `DATAGRAM_DEFAULT_PRIORITY`); `FetchEncoder` emits `FETCH_PRIORITY` on the first object and on any change; `put_properties` stable-sorts top-level pairs without modifying the inner `Bytes` of `0x0B`.
 
-## 6. Recorder (`services/recorder`)
+## 7. Recorder (`services/recorder`)
 
-**Decision: Server-side recording (`services/recorder`, both MP4 and MoQ archive/replay) is unsupported in E2EE rooms in v1.**
+**Decision: Server-side recording (`services/recorder`, both MP4 and MoQ archive/replay) is unsupported in E2EE rooms in v1.** LOC `Timestamp` (`0x10`) and `Timescale` (`0x08`) remain in `0x0B` Immutable Properties so a later ciphertext-recording step does not need a wire format change.
 
 Why not ciphertext MoQ archiving in v1:
 1. **No track discovery without `catalog`**: `archive.rs` and `recorder.rs` parse `catalog` JSON to discover track names, codecs, and config switches; `room_recording.rs` currently rejects forwarded `PUBLISH` with `UNINTERESTED`.
@@ -381,7 +453,7 @@ Why not ciphertext MoQ archiving in v1:
 - In `services/recorder` (`recorder.rs`, `archive.rs`, `track_list.rs`): before calling `msf::Catalog::parse`, check `secure_objects::has_key_id(&object.extension_headers)`. When true, return an explicit non-retryable error (`"broadcast is end-to-end encrypted; server-side recording is unsupported"`) instead of looping on malformed JSON errors.
 - In `room_recording.rs`: surface that error cleanly in `RoomRecord` rather than waiting for `--max-seconds`.
 
-## 7. Plaintext Consumers Audit
+## 8. Plaintext Consumers Audit
 
 | Component | Reads | Behavior in an E2EE Room |
 | --- | --- | --- |
@@ -404,7 +476,7 @@ Why not ciphertext MoQ archiving in v1:
 | `examples/rust/moq-cli` | `catalog`, raw tracks (`subscribe.rs`) | Plaintext by default; optional `--e2ee-key` flag in final PR |
 | `examples/browser/examples/meeting` (and `media`) | `LocalBroadcast`, `RemoteBroadcast`, `LivePlayer` | **E2EE-capable** via `KeyRing` (wired in final PR) |
 
-## 8. RFC 2119 Scope Proposal (`draft-ietf-moq-secure-objects-01`)
+## 9. RFC 2119 Scope Proposal (`draft-ietf-moq-secure-objects-01`)
 
 For user review before implementation:
 
@@ -415,7 +487,7 @@ For user review before implementation:
 | §3.5 | Serialized Immutable Properties `MUST` include the Secure Object Key ID property | **Implement** | `protect` always encodes `0x02` inside `0x0B` before constructing AAD. |
 | §3.6 | Fail if Group ID > 2^64-1 or Object ID > 2^32-1; object `MUST NOT` be processed further | **Implement** | `u32::try_from(object_id)` rejects out-of-range IDs before crypto or delivery. |
 | §3.9 | Missing or unparsable Key ID property in Immutable Properties `MUST` discard object | **Implement** | Returns `MissingKeyId` / `MalformedImmutableProperties`; `broadcast` drops object. |
-| §3.9 | Unknown Key ID `MAY` buffer ciphertext and retry when key arrives | **Defer** | Discard immediately with `WARN` to avoid unauthenticated buffer DoS and media staleness. |
+| §3.9 | Unknown Key ID `MAY` buffer ciphertext and retry when key arrives | **Defer** | Discard immediately with rate-limited `WARN` (once per `(track, Key ID)`, counting subsequent drops) to avoid unauthenticated buffer DoS, log floods, and media staleness. |
 | §3.9 | Decryption failure for any other reason `MUST` discard ciphertext | **Implement** | All `UnprotectError` variants drop the object before decoders or parsers. |
 | §3.9 | Invalid ciphertexts `SHOULD` be discarded indistinguishably from valid ones | **Implement** | Constant-time AES-GCM verification plus silent drop (no stream reset, unsubscribe, or close). |
 | §4.1 | All protected objects `MUST` include Key ID property (`0x02`) in Immutable Properties | **Implement** | Enforced unconditionally by `protect` on every track including `catalog`. |
@@ -424,24 +496,24 @@ For user review before implementation:
 | §4.3 | Padding Property `MUST` be the last property in Encrypted Properties List if present | **Implement** | `unprotect` rejects bytes after `0x32` with `MalformedPlaintext`. |
 | §5 | Track-associated data needing E2E auth `SHOULD` go in first object's Immutable Properties | **Not applicable** | Track metadata lives in the encrypted MSF `catalog` track rather than MoQT Track Properties. |
 | §6.1.1 | Large fan-out (`2^x` clients, `2^y` messages) `SHOULD` use `(x+y)`-bit longer keys | **Defer** | v1 ships `AES_128_GCM_SHA256_128` (`0x0004`); `TrackBaseKey` allows adding `0x0005` (256-bit) without API changes. |
-| §6.3 | Implementations `MUST` track AEAD encryption/decryption counts per `moq_key` within `[AEAD-LIMITS]` | **Implement** | `DerivedTrackKey` tracks atomic encrypt (`2^23`) and decrypt-failure (`2^36`) counts per key. |
-| §6.3 | When approaching limits, implementations `MUST` arrange new keying material before exceeding | **Implement** | Emit `WARN` at 75% and hard-fail with `AeadLimitReached` at 100% so caller/MLS rotates keys. |
+| §6.3 | Implementations `MUST` track AEAD encryption/decryption counts per `moq_key` within `[AEAD-LIMITS]` | **Implement (AES-GCM blocks)** | `NamespaceKeys` tracks per-`(FullTrackName, KeyId)` encrypted 16-byte AES blocks (`ceil((plaintext_len + 16) / 16) + 1` per object) up to `2^36` blocks (`draft-irtf-cfrg-aead-limits`, advantage `<= 2^-57`); decryption counters arrive with the deferred CTR-HMAC suites. |
+| §6.3 | When approaching limits, implementations `MUST` arrange new keying material before exceeding | **Implement** | Fire one SDK-visible `key_rotation_needed` signal (`key_rotation_needed` / `onKeyRotationNeeded` / `on_key_rotation_needed`) and one `WARN` log per `(FullTrackName, KeyId)` at 75% (`3 * 2^34` blocks), and hard-fail with `ProtectError::AeadLimitReached` at 100% (`2^36` blocks). |
 | §6.4.2 | Non-sequential IDs with intentional gaps `MUST` put Prior Group/Object ID Gap in Immutable Properties | **Defer** | `moqt::TrackWriter` emits `0x3C` as a mutable header; relay deletion detection is deferred from v1. |
 | §6.4.2 | Absent Prior Group/Object ID Gap `MUST` assume gap of 1 (for deletion detection) | **Not applicable** | Optional relay deletion detection (§6.4) is not enabled in v1. |
 | §6.5 | `RECOMMENDED` to signal completion; publishers `SHOULD` send End of Group (`0x3`) and End of Track (`0x4`) | **Partial / defer `0x4`** | `moqt::TrackWriter` already sends `EndOfGroup` (`0x3`); `EndOfTrack` (`0x4`) is deferred (`PUBLISH_DONE` used today). |
 | §7.2 | Implementations `MUST` support `AES_128_GCM_SHA256_128` (`0x0004`) | **Implement** | Implemented as `CipherSuite::Aes128GcmSha256_128`. |
 | §7.2 | Implementations `SHOULD` support `AES_128_CTR_HMAC_SHA256_80` (`0x0001`) | **Defer** | Not needed for LOC; `CipherSuite` / `TrackBaseKey` are `#[non_exhaustive]` for future addition. |
 
-## 9. Delivery Plan
+## 10. Delivery Plan
 
 Each PR is small, self-contained, and stacked lower layers first. All unit tests follow Arrange / Act / Assert (`.agents/rules/testing.md`).
 
 | PR | Scope & Key Files | What It Proves | Tests |
 | --- | --- | --- | --- |
 | **1. `moqt` prerequisites** | `crates/moqt`: `object_numbering.rs` (`preview`/`commit`), `original_publisher.rs` (`write_transform`, `write_group_transform`), `track_reader.rs` & `client/subscription.rs` (`pub publisher_priority: u8`), `client/session.rs` (`version() -> Version`). | `OriginalPublisher` can run a pure fallible transform with assigned `(Location, publisher_priority)` without advancing numbering on error; subscribers receive `publisher_priority` on subgroup, datagram, and FETCH objects. | Unit tests for `preview`/`commit` rollback, `write_transform`/`write_group_transform`, and `publisher_priority` propagation across draft-14 and draft-18; `proptest` on `ObjectNumbering` preview-then-commit equivalence; `cargo clippy --target wasm32-unknown-unknown`. |
-| **2. `crates/secure-objects`** | `Cargo.toml` (workspace), `crates/secure-objects/Cargo.toml`, `src/{lib,keys,cipher,framing,error}.rs`. | Spec-compliant `0x0004` HKDF, CTR/nonce, AAD, draft-18 `0x0B`/`0x0A` framing, `0x32` padding skip, `u32` Object ID check, AEAD invocation limits, and LOC header partitioning on native and `wasm32`. | Exact Appendix B.1, B.2, B.3, and B.4 test vectors; Arrange/Act/Assert unit tests for every `ProtectError`/`UnprotectError` variant and key rotation/removal invariants; `proptest` round-trip over arbitrary namespaces/tracks/LOC headers/payloads, single-bit tamper rejection on ciphertext/AAD/`publisher_priority`/Group ID/Object ID/track name, and boundary generators (`object_id` at `0`, `u32::MAX`, `u32::MAX + 1`; empty payloads; varint edges); `wasm32` clippy check. |
-| **3. `crates/broadcast` E2EE** | `crates/broadcast/Cargo.toml`, `src/{e2ee.rs,broadcast.rs,relay_connection.rs,relay_connection/catalog_track.rs,catalog_reader.rs,reader.rs,reader/track_receive_task.rs,following.rs}`. | `NamespaceKeys`, `Broadcast::with_keys`, `Broadcast::publish_track`, encrypted catalog/media/CMAF/timelines on send, `unprotect_received_object` + flat LOC reassembly on receive, draft-14 rejection, and silent discard on unknown/invalid keys. | Unit tests with `FakeRelay` covering encrypted `Broadcast` → `BroadcastReader` and `following` (`CatalogStream`, `TrackFollower`, `EventTimelineFollower`), key rotation across in-flight objects, unknown-key discard without stream reset, `AUDIO_LEVEL`/`VIDEO_CONFIG` absent from wire `0x0B` and restored after `unprotect`, and `draft-14` rejection. |
-| **4. Rust SDK (`sdk/rust`)** | `sdk/rust/Cargo.toml`, `src/{lib.rs,e2ee.rs,media/local_broadcast.rs,media/remote_broadcast.rs,media/event_timeline.rs}`. | `BroadcastBuilder::with_keys`, `RemoteBroadcast::with_keys`, `EventTimeline` routing through `Broadcast::publish_track` with group rollover before `u32::MAX`. | Integration test against a real `services/relay` binary: Rust publisher → relay (verifying relay cache holds ciphertext and `0x0B` with Key ID + Timestamp only, no `AUDIO_LEVEL`/`VIDEO_CONFIG` or plaintext catalog JSON) → Rust subscriber decrypting catalog, LOC media, and event timeline across a key rotation. |
-| **5. Python SDK (`sdk/python`)** | `sdk/python/Cargo.toml`, `src/{lib.rs,e2ee.rs,media_broadcast.rs,session.rs,subscription.rs}`, `python/moq_wasm/media/{__init__.py,_e2ee.py,_local_broadcast.py,_remote_broadcast.py}`. | `KeyRing` exposed to Python; `LocalBroadcast(..., keys=)` and `RemoteBroadcast(..., keys=)` encrypt/decrypt all tracks including `event_timeline` and `publish_track`; `codecs.py` sees decrypted `VIDEO_CONFIG_ID`. | `uv run pyright && uv run pytest` covering `KeyRing` validation/rotation, round-trip encrypt/decrypt through native bindings, and unknown-key discard; real-relay cross-SDK test (Rust ↔ Python). |
-| **6. Browser SDK (`sdk/js` + `wasm`)** | `sdk/js/wasm/{Cargo.toml,lib.rs,e2ee.rs,media_broadcast.rs,session.rs}`, `sdk/js/src/media/{index.ts,keyRing.ts,localBroadcast.ts,remoteBroadcast.ts,eventTimelineWriter.ts,player/livePlayer.ts,player/broadcastCatalog.ts,player/trackSubscriptions.ts}`. | `KeyRing` in `moq-wasm/media`; `createBroadcast`, `RemoteBroadcast`, `LivePlayer`, `BroadcastCatalog`, and `EventTimelineWriter` encrypt/decrypt in WASM while keeping `LivePlayer.playingAudioLevel()`, `onAudioLevel`, `videoDecoder`, and `DeliveryObserver` working transparently. | `npm run wasm -w moq-wasm && npm run build -w moq-wasm`, `npm test --workspaces`, Prettier check, and browser E2E test (`tests/browser-e2e/`) through a real relay verifying E2EE video, audio + audio level, chat, and key rotation between two browser tabs (plus browser ↔ Rust/Python interop). |
+| **2. `crates/secure-objects`** | `Cargo.toml` (workspace), `crates/secure-objects/Cargo.toml`, `src/{lib,keys,cipher,framing,error}.rs`. | Spec-compliant `0x0004` HKDF, CTR/nonce, AAD, draft-18 `0x0B`/`0x0A` framing, `0x32` padding skip, `u32` Object ID check, `FullTrackName` / `PlainObject` data shapes, per-block AEAD limit (`2^36` blocks, 75% rotation signal, 100% hard-fail), and LOC header partitioning on native and `wasm32`. | Exact Appendix B.1, B.2, B.3, and B.4 test vectors; Arrange/Act/Assert unit tests for every `ProtectError`/`UnprotectError` variant, `encrypted_blocks` accounting (small audio to multi-MiB CMAF, 75% one-shot signal, 100% hard-fail), and key rotation/removal invariants; `proptest` round-trip over arbitrary `FullTrackName`s/LOC headers/payloads, single-bit tamper rejection on ciphertext/AAD/`publisher_priority`/Group ID/Object ID/track name, and boundary generators (`object_id` at `0`, `u32::MAX`, `u32::MAX + 1`; empty payloads; varint edges); `wasm32` clippy check. |
+| **3. `crates/broadcast` E2EE** | `crates/broadcast/Cargo.toml`, `src/{e2ee.rs,broadcast.rs,relay_connection.rs,relay_connection/catalog_track.rs,catalog_reader.rs,reader.rs,reader/track_receive_task.rs,following.rs}`. | `NamespaceKeys` (persistent `KeyUsage` counters, `key_rotation_needed` signal), `Broadcast::with_keys`, `Broadcast::publish_track` (wall-clock seeding + `u32::MAX` rollover), encrypted catalog/media/CMAF/timelines on send, `unprotect_received_object` + flat LOC reassembly on receive, draft-14 rejection, and rate-limited silent discard on unknown/invalid keys. | Unit tests with `FakeRelay` covering encrypted `Broadcast` → `BroadcastReader` and `following` (`CatalogStream`, `TrackFollower`, `EventTimelineFollower`), two sequential publisher sessions with the same key never producing the same `(group_id, object_id)` on a track, `Broadcast::with_keys` rejecting caller-supplied `GroupBoundary::At(_)`, `BroadcastTrackWriter` rolling over to a new group when the next Object ID would exceed `u32::MAX`, `KeyUsage` surviving derived-key cache rebuilds and firing `KeyRotationNeeded` once at 75%, key rotation across in-flight objects, unknown-key discard logging `WARN` once per `(track, Key ID)` and counting subsequent drops without stream reset, `AUDIO_LEVEL`/`VIDEO_CONFIG` absent from wire `0x0B` and restored after `unprotect`, and `draft-14` rejection. |
+| **4. Rust SDK (`sdk/rust`)** | `sdk/rust/Cargo.toml`, `src/{lib.rs,e2ee.rs,media/local_broadcast.rs,media/remote_broadcast.rs,media/event_timeline.rs}`. | `BroadcastBuilder::with_keys`, `RemoteBroadcast::with_keys`, `NamespaceKeys::key_rotation_needed()`, and `EventTimeline` routing through `Broadcast::publish_track` (inheriting wall-clock seeding and `u32::MAX` rollover from `broadcast`). | Integration test against a real `services/relay` binary: Rust publisher → relay (verifying relay cache holds ciphertext and `0x0B` with Key ID + Timestamp only, no `AUDIO_LEVEL`/`VIDEO_CONFIG` or plaintext catalog JSON) → Rust subscriber decrypting catalog, LOC media, and event timeline across a key rotation. |
+| **5. Python SDK (`sdk/python`)** | `sdk/python/Cargo.toml`, `src/{lib.rs,e2ee.rs,media_broadcast.rs,session.rs,subscription.rs}`, `python/moq_wasm/media/{__init__.py,_e2ee.py,_local_broadcast.py,_remote_broadcast.py}`. | `KeyRing.with_send_key` / `KeyRing.receive_only` and `on_key_rotation_needed` exposed to Python; `LocalBroadcast(..., keys=)` and `RemoteBroadcast(..., keys=)` encrypt/decrypt all tracks including `event_timeline` and `publish_track`; `codecs.py` sees decrypted `VIDEO_CONFIG_ID`. | `uv run pyright && uv run pytest` covering `KeyRing` constructors/validation/rotation/signal, round-trip encrypt/decrypt through native bindings, and unknown-key discard; real-relay cross-SDK test (Rust ↔ Python). |
+| **6. Browser SDK (`sdk/js` + `wasm`)** | `sdk/js/wasm/{Cargo.toml,lib.rs,e2ee.rs,media_broadcast.rs,session.rs}`, `sdk/js/src/media/{index.ts,keyRing.ts,localBroadcast.ts,remoteBroadcast.ts,eventTimelineWriter.ts,player/livePlayer.ts,player/broadcastCatalog.ts,player/trackSubscriptions.ts}`. | `KeyRing.withSendKey` / `KeyRing.receiveOnly` and `onKeyRotationNeeded` in `moq-wasm/media`; `createBroadcast`, `RemoteBroadcast`, `LivePlayer`, `BroadcastCatalog`, and `EventTimelineWriter` encrypt/decrypt in WASM while keeping `LivePlayer.playingAudioLevel()`, `onAudioLevel`, `videoDecoder`, and `DeliveryObserver` working transparently. | `npm run wasm -w moq-wasm && npm run build -w moq-wasm`, `npm test --workspaces`, Prettier check, and browser E2E test (`tests/browser-e2e/`) through a real relay verifying E2EE video, audio + audio level, chat, and key rotation between two browser tabs (plus browser ↔ Rust/Python interop). |
 | **7. Recorder fail-fast & example wiring** | `services/recorder/Cargo.toml`, `services/recorder/src/{recorder.rs,archive.rs,track_list.rs,room_recording.rs}`; `examples/browser/examples/meeting/` (optional E2EE room key UI) & `examples/rust/moq-cli/` (optional `--e2ee-key`). | Recorder fails fast with a clear error when pointed at an E2EE broadcast; browser meeting example demonstrates E2EE end to end. | Recorder unit tests feeding a `secure-objects`-protected catalog to `recorder`, `archive`, and `track_list` asserting immediate `Err` with clear message; end-to-end smoke test of encrypted meeting room through a real relay. |

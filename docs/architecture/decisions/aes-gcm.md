@@ -40,5 +40,5 @@ This is an explicit, scoped exception to [aws-lc-rs.md](aws-lc-rs.md) driven by 
 ## Consequences
 
 - **One code path everywhere**: Native and `wasm32` run identical cryptographic logic and share the same unit tests, Appendix B test vectors, and `proptest` suites.
-- **WASM bundle size**: Pure-Rust `aes-gcm` + `hkdf` + `sha2` adds a small, predictable footprint (~20–30 KiB gzipped) to `moq-wasm` with zero JS interop per frame.
+- **WASM bundle size**: Pure-Rust `aes-gcm` + `hkdf` + `sha2` adds a modest footprint to `moq-wasm` (exact delta to be measured once linked) with zero JS interop per frame.
 - **Scoped crypto exception**: Native binaries that link both `moqt` (TLS via `aws-lc-rs`) and `broadcast` (`secure-objects` via RustCrypto) link both libraries; no other crate should add RustCrypto primitives where `aws-lc-rs` suffices on native-only targets.

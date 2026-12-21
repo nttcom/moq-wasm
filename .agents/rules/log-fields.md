@@ -103,7 +103,7 @@ Use only field names from this table; add new names here before using them:
 | `drain_timeout_secs` | Shutdown drain timeout in seconds |
 | `track_count` | Number of tracks a departing upstream relay fed |
 | `disk_cache_dir` / `disk_cache_max_bytes` | Disk cache directory and byte limit |
-| `dropped_objects` | Objects left in memory because the disk cache write queue was full |
+| `dropped_objects` | Objects left in memory because the disk cache write queue was full, or discarded during E2EE decryption |
 | `lagged_messages` | Broadcast messages skipped by a lagging receiver |
 | `error_code` | MoQT request or termination error code |
 | `error_reason` | Reason phrase sent with a MoQT error or rejection |
@@ -111,3 +111,4 @@ Use only field names from this table; add new names here before using them:
 | `last_location` | Last `Location` of a range a `FETCH` reports as unknown |
 | `http.request.method` / `url.path` / `http.response.status_code` | HTTP request method, path, and response status of a request span (OpenTelemetry semantic conventions) |
 | `sdp_port` | RTP port of an SDP media section that is not bridged |
+| `key_id` | Secure Object Key ID (draft-ietf-moq-secure-objects-01 §4.1) |
