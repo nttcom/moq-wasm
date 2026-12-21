@@ -148,7 +148,8 @@ impl MediaSource {
         removal.await
     }
 
-    /// Resolves when a subscriber sends `NEW_GROUP_REQUEST` or the broadcast needs a keyframe
+    /// Resolves when a subscriber sends `NEW_GROUP_REQUEST`, when one starts taking the video or
+    /// a rendition of an `on_demand` source, or when the broadcast needs a keyframe
     /// (encode the next video and rendition frames as keyframes). Does not resolve on session end; select against `Session::closed()`.
     pub async fn keyframe_request(&self) -> anyhow::Result<()> {
         until_closed(&self.broadcast, self.keyframe_requests.notified()).await
@@ -234,10 +235,13 @@ impl Rendition {
 
 #[cfg(test)]
 mod tests {
-    use std::{sync::Arc, time::Duration};
+    use std::{
+        sync::Arc,
+        time::{Duration, Instant},
+    };
 
     use bytes::Bytes;
-    use moqt::object::ForwardingPreference;
+    use moqt::{client::GroupStartOptions, object::ForwardingPreference};
     use tokio::{sync::mpsc, time::timeout};
 
     use super::*;
@@ -248,6 +252,107 @@ mod tests {
 
     fn vp8_keyframe() -> Bytes {
         Bytes::from_static(&[0x00, 0x00, 0x00, 0x9d, 0x01, 0x2a, 64, 0, 48, 0])
+    }
+
+    fn vp8_delta() -> Bytes {
+        Bytes::from_static(&[0x01, 0x00, 0x00, 0x00])
+    }
+
+    /// Pushes a frame to the video and its rendition every 33 ms, a keyframe
+    /// only after `keyframe_request()`, as an encoder whose periodic keyframe
+    /// is due long after the test. Ends once the broadcast is gone.
+    async fn encode_on_request(source: MediaSource, mut rendition: Rendition) {
+        let mut frames = tokio::time::interval(Duration::from_millis(33));
+        frames.tick().await;
+        let mut timestamp_micros = 0;
+        let mut keyframe = false;
+        loop {
+            tokio::select! {
+                requested = source.keyframe_request() => match requested {
+                    Ok(()) => keyframe = true,
+                    Err(_) => return,
+                },
+                _ = frames.tick() => {
+                    timestamp_micros += 33_333;
+                    let frame = if std::mem::take(&mut keyframe) { vp8_keyframe() } else { vp8_delta() };
+                    if source.push_video(frame.clone(), timestamp_micros).is_err()
+                        || rendition.push_video(frame, timestamp_micros).is_err()
+                    {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    /// How long a viewer that joins `track` of an on-demand source
+    /// `join_after` its first keyframe, as a player's first video
+    /// subscription does, waits for a keyframe; `None` past `TEST_TIMEOUT`.
+    async fn keyframe_wait(track: &'static str, join_after: Duration) -> Option<Duration> {
+        let namespace = ["anon", "camera"];
+        let relay =
+            LocalRelay::spawn(&format!("keyframe-wait-{track}-{}", join_after.as_millis())).await;
+        let publisher = relay.connect().await;
+        let viewer = relay.connect().await;
+        let broadcast = create_broadcast(&publisher, &namespace)
+            .announce()
+            .await
+            .unwrap();
+        let source = broadcast.add_media_source(MediaSourceOptions::new("camera"));
+        let mut rendition = source
+            .add_rendition("low", "camera low", None, None)
+            .unwrap();
+        source.configure_video("vp8").unwrap();
+        rendition.configure_video("vp8").unwrap();
+        source.push_video(vp8_keyframe(), 0).unwrap();
+        rendition.push_video(vp8_keyframe(), 0).unwrap();
+        let _encoding = tokio::spawn(encode_on_request(source, rendition));
+        tokio::time::sleep(join_after).await;
+
+        let subscription = viewer
+            .subscribe_group_start(&namespace, track, 60, GroupStartOptions::default())
+            .await
+            .unwrap();
+        let joined = Instant::now();
+        timeout(TEST_TIMEOUT, async {
+            while subscription.next().await.unwrap().unwrap().object_id != 0 {}
+        })
+        .await
+        .ok()?;
+        Some(joined.elapsed())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_viewer_joining_an_on_demand_video_mid_group_gets_a_keyframe_at_once() {
+        // Arrange: the relay holds none of the group the viewer joins, since nobody took the track before
+        let joins = [
+            ("video", 80),
+            ("video", 1_000),
+            ("video", 3_000),
+            ("video_low", 80),
+            ("video_low", 1_000),
+            ("video_low", 3_000),
+        ];
+
+        // Act
+        let viewers = joins.map(|(track, join_after)| {
+            tokio::spawn(keyframe_wait(track, Duration::from_millis(join_after)))
+        });
+        let mut waits = Vec::new();
+        for viewer in viewers {
+            waits.push(viewer.await.unwrap());
+        }
+
+        // Assert: well before the 2 s a held NEW_GROUP_REQUEST takes, let alone the next periodic keyframe
+        let late: Vec<_> = joins
+            .iter()
+            .zip(&waits)
+            .filter(|(_, wait)| !wait.is_some_and(|wait| wait < Duration::from_secs(1)))
+            .collect();
+        assert!(
+            late.is_empty(),
+            "(track, ms after the first keyframe), wait: {late:?}"
+        );
     }
 
     async fn announced(relay: &mut TestRelay, session: &crate::Session) -> LocalBroadcast {
