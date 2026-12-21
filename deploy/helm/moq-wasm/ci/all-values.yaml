@@ -92,6 +92,8 @@ observability:
       requests:
         cpu: 200m
         memory: 1Gi
+qdrant:
+  enabled: true
 ingress:
   enabled: true
   className: nginx
