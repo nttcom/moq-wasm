@@ -2,8 +2,8 @@ use std::{collections::HashMap, future::pending, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
 use moq_wasm::{
-    PublishTrackOptions, Retention, Session, TrackWriter,
-    media::{Catalog, RemoteBroadcast, create_broadcast},
+    PublishTrackOptions, Retention, Session,
+    media::{BroadcastTrackWriter, Catalog, RemoteBroadcast, create_broadcast},
 };
 use tokio::{
     sync::{Semaphore, mpsc},
@@ -59,7 +59,7 @@ impl TrackKey {
     }
 }
 
-/// One report of `TrackWriter::demand_change`. `generation` drops reports
+/// One report of `BroadcastTrackWriter::demand_change`. `generation` drops reports
 /// still queued from a writer that `TranslatedTracks::end` replaced.
 struct DemandChange {
     key: TrackKey,
@@ -68,7 +68,7 @@ struct DemandChange {
 }
 
 struct OnDemandTrack {
-    writer: Arc<TrackWriter>,
+    writer: Arc<BroadcastTrackWriter>,
     generation: u64,
     wanted: bool,
     demand_watch: JoinHandle<()>,
@@ -78,7 +78,7 @@ impl OnDemandTrack {
     fn watch(
         session: &Session,
         key: TrackKey,
-        writer: TrackWriter,
+        writer: BroadcastTrackWriter,
         generation: u64,
         demand_sender: mpsc::UnboundedSender<DemandChange>,
     ) -> Self {
@@ -242,7 +242,7 @@ impl TranslatedTracks {
         self.tracks.get(&key).is_some_and(|track| track.wanted)
     }
 
-    fn writer(&self, key: TrackKey) -> Option<Arc<TrackWriter>> {
+    fn writer(&self, key: TrackKey) -> Option<Arc<BroadcastTrackWriter>> {
         self.tracks.get(&key).map(|track| track.writer.clone())
     }
 
@@ -410,14 +410,18 @@ impl Serving {
         let Ok(capacity_permit) = self.capacity.clone().try_acquire_owned() else {
             return Err(StartRefusal::Capacity);
         };
-        let source_audio = self.source_audio.get_or_insert_with(|| {
-            SourceAudio::run(
-                &self.session,
-                &self.source,
-                &self.source_track_name,
-                self.source_channels,
-            )
-        });
+        let source_audio = match &self.source_audio {
+            Some(source_audio) => source_audio,
+            None => self.source_audio.insert(
+                SourceAudio::run(
+                    &self.session,
+                    &self.source,
+                    &self.source_track_name,
+                    self.source_channels,
+                )
+                .map_err(StartRefusal::Failed)?,
+            ),
+        };
         let translation = LanguageTranslation::run(
             &self.session,
             &self.engine,

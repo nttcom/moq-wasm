@@ -3,10 +3,14 @@ use std::{sync::Arc, time::Duration};
 use broadcast::following::{
     CatalogStream, DEFAULT_DELIVERY_TIMEOUT, EventTimelineFollower, TrackFollower, TrackStart,
 };
-use moqt::client::{self, GroupStartOptions, ReceivedObject, RequestError, SubscribeOptions};
+use moqt::{
+    Version,
+    client::{self, GroupStartOptions, ReceivedObject, SubscribeOptions},
+};
 use serde_json::Value;
 
 use super::catalog::Catalog;
+use crate::e2ee::{E2eeError, NamespaceKeys};
 
 /// A namespace another publisher publishes, handed to a `watch_broadcasts`
 /// handler.
@@ -14,6 +18,7 @@ use super::catalog::Catalog;
 pub struct RemoteBroadcast {
     client: Arc<client::Session>,
     namespace: Vec<String>,
+    keys: Option<NamespaceKeys>,
 }
 
 /// How `RemoteBroadcast::follow` subscribes.
@@ -57,7 +62,21 @@ impl Default for EventTimelineOptions {
 
 impl RemoteBroadcast {
     pub(super) fn new(client: Arc<client::Session>, namespace: Vec<String>) -> Self {
-        Self { client, namespace }
+        Self {
+            client,
+            namespace,
+            keys: None,
+        }
+    }
+
+    /// Decrypts every object with `keys`; requires MoQT draft-18.
+    pub fn with_keys(mut self, keys: NamespaceKeys) -> Result<Self, E2eeError> {
+        let version = self.client.version();
+        if version != Version::Draft18 {
+            return Err(E2eeError::UnsupportedMoqtVersion(version));
+        }
+        self.keys = Some(keys);
+        Ok(self)
     }
 
     pub fn namespace(&self) -> &[String] {
@@ -66,38 +85,56 @@ impl RemoteBroadcast {
 
     /// Each catalog the publisher writes, starting from the one the relay
     /// holds (a joining FETCH). Fails when the SUBSCRIBE fails.
-    pub async fn catalogs(&self) -> Result<Catalogs, RequestError> {
-        let stream = CatalogStream::open(&self.client, &self.namespace, None).await?;
+    pub async fn catalogs(&self) -> Result<Catalogs, E2eeError> {
+        let stream = match &self.keys {
+            Some(keys) => {
+                CatalogStream::open_with_keys(&self.client, &self.namespace, None, keys.clone())
+                    .await?
+            }
+            None => CatalogStream::open(&self.client, &self.namespace, None).await?,
+        };
         Ok(Catalogs { stream })
     }
 
     /// Subscribe to objects written after subscribe, retrying 1 s after track end or failure.
-    pub fn follow(&self, name: &str, options: FollowOptions) -> FollowedTrack {
-        FollowedTrack {
-            follower: TrackFollower::new(
-                self.client.clone(),
-                self.namespace.clone(),
-                name,
-                TrackStart::LargestObject {
-                    priority: options.priority,
-                    delivery_timeout: options.delivery_timeout,
-                },
-            ),
-        }
+    pub fn follow(&self, name: &str, options: FollowOptions) -> Result<FollowedTrack, E2eeError> {
+        let follower = TrackFollower::new(
+            self.client.clone(),
+            self.namespace.clone(),
+            name,
+            TrackStart::LargestObject {
+                priority: options.priority,
+                delivery_timeout: options.delivery_timeout,
+            },
+        );
+        Ok(FollowedTrack {
+            follower: match &self.keys {
+                Some(keys) => follower.with_keys(keys.clone())?,
+                None => follower,
+            },
+        })
     }
 
     /// Subscribe to an MSF event timeline (`draft-ietf-moq-msf-02` §8) from the current group via joining `FETCH`,
     /// retrying on end/failure like `follow()`.
-    pub fn event_timeline(&self, name: &str, options: EventTimelineOptions) -> RemoteEventTimeline {
-        RemoteEventTimeline {
-            follower: EventTimelineFollower::new(
-                self.client.clone(),
-                self.namespace.clone(),
-                name,
-                options.priority,
-                options.delivery_timeout,
-            ),
-        }
+    pub fn event_timeline(
+        &self,
+        name: &str,
+        options: EventTimelineOptions,
+    ) -> Result<RemoteEventTimeline, E2eeError> {
+        let follower = EventTimelineFollower::new(
+            self.client.clone(),
+            self.namespace.clone(),
+            name,
+            options.priority,
+            options.delivery_timeout,
+        );
+        Ok(RemoteEventTimeline {
+            follower: match &self.keys {
+                Some(keys) => follower.with_keys(keys.clone())?,
+                None => follower,
+            },
+        })
     }
 }
 
@@ -137,5 +174,39 @@ impl RemoteEventTimeline {
     /// skipped. It never ends by itself.
     pub async fn next(&mut self) -> Value {
         self.follower.next().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        e2ee::{CipherSuite, KeyId, NamespaceKeys, TrackBaseKey},
+        test_support::TestRelay,
+    };
+
+    fn base_key(byte: u8) -> TrackBaseKey {
+        TrackBaseKey::from_bytes(CipherSuite::Aes128GcmSha256_128, &[byte; 16]).unwrap()
+    }
+
+    #[tokio::test]
+    async fn with_keys_refuses_draft14_on_a_remote_broadcast() {
+        // Arrange: TestRelay speaks draft-14 only
+        let relay = TestRelay::spawn("e2ee-draft14-remote");
+        let session = relay.connect().await;
+        let remote = RemoteBroadcast::new(
+            session.client().clone(),
+            vec!["anon".to_string(), "room".to_string()],
+        );
+        let keys = NamespaceKeys::new(KeyId::new(1), base_key(1));
+
+        // Act
+        let result = remote.with_keys(keys);
+
+        // Assert
+        assert!(matches!(
+            result,
+            Err(E2eeError::UnsupportedMoqtVersion(Version::Draft14))
+        ));
     }
 }
