@@ -4527,7 +4527,10 @@ mod tests {
         let event = next_event(&client).await;
 
         // Assert
-        assert!(matches!(event, SessionEvent::PublishDone(_)), "{event:?}");
+        let SessionEvent::PublishDone(done) = event else {
+            panic!("expected PUBLISH_DONE, got {event:?}");
+        };
+        assert_eq!(done.status_code(), PublishDoneCode::UpdateFailed);
     }
 
     #[tokio::test]

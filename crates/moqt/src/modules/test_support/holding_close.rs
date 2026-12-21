@@ -126,7 +126,11 @@ impl TransportSendStream for HeldCloseSend {
             tokio::select! {
                 () = gate.wait() => {}
                 Some(code) = poll_fn(|cx| inner.poll_stopped(cx)) => {
-                    gate.stopped.send_replace(Some(code));
+                    gate.stopped.send_if_modified(|stopped| {
+                        let first = stopped.is_none();
+                        stopped.get_or_insert(code);
+                        first
+                    });
                     gate.wait().await;
                 }
             }
