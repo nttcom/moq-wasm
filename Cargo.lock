@@ -451,9 +451,12 @@ dependencies = [
  "moqt",
  "msf",
  "proptest",
+ "secure-objects",
  "serde_json",
+ "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

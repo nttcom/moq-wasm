@@ -18,6 +18,7 @@ use crate::{
         timeline_track_name,
     },
     cmaf_video::CmafVideo,
+    e2ee::first_group_id,
     group_alignment::{GroupAlignment, StartedGroups},
     media_timeline::MediaTimeline,
 };
@@ -35,7 +36,7 @@ impl SharedTiming {
     fn new() -> Self {
         Self {
             capture_origin: Arc::new(OnceLock::new()),
-            alignment: Arc::new(GroupAlignment::new(wall_clock().micros())),
+            alignment: Arc::new(GroupAlignment::new(first_group_id())),
         }
     }
 
@@ -235,7 +236,7 @@ impl TrackPublisher {
         );
         let written = self
             .broadcast
-            .send_object(
+            .send_aligned_object(
                 &self.tracks.video,
                 OutgoingObject {
                     group,
@@ -282,7 +283,7 @@ impl TrackPublisher {
         self.timeline
             .record(group_id, captured_at.micros(), captured_at.millis());
         self.broadcast
-            .send_object(
+            .send_aligned_object(
                 &timeline_track_name(&self.tracks.video),
                 OutgoingObject::plain(GroupBoundary::Next, Bytes::from(self.timeline.document()?)),
             )
@@ -315,7 +316,7 @@ impl TrackPublisher {
         let bytes = object.payload.len();
         let written = self
             .broadcast
-            .send_object(
+            .send_aligned_object(
                 &audio,
                 OutgoingObject {
                     group,
@@ -364,7 +365,7 @@ impl TrackPublisher {
             return Ok(());
         };
         self.broadcast
-            .send_object(
+            .send_aligned_object(
                 &cmaf_track_name(audio),
                 OutgoingObject::plain(group, fragment),
             )
