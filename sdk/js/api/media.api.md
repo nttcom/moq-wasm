@@ -102,6 +102,7 @@ export type BroadcastCatalogListener = {
 // @public (undocumented)
 export type BroadcastCatalogOptions = {
     deliveryObserver?: DeliveryObserver;
+    keys?: KeyRing;
     onLog?: (level: PlayerLogLevel, message: string) => void;
 };
 
@@ -222,6 +223,29 @@ export function extractCatalogTracks(catalog: unknown, role?: CatalogTrackRole):
 export function formatLiveStats(stats: LiveStats): string;
 
 // @public (undocumented)
+export class KeyRing {
+    // (undocumented)
+    addKey(keyId: bigint, key: Uint8Array): void;
+    // (undocumented)
+    onKeyRotationNeeded(callback: (event: KeyRotationNeeded) => void): () => void;
+    // (undocumented)
+    static receiveOnly(): KeyRing;
+    // (undocumented)
+    removeKey(keyId: bigint): void;
+    // (undocumented)
+    setSendKey(keyId: bigint): void;
+    // (undocumented)
+    static withSendKey(keyId: bigint, key: Uint8Array): KeyRing;
+}
+
+// @public (undocumented)
+export type KeyRotationNeeded = {
+    readonly keyId: bigint;
+    readonly namespace: string[];
+    readonly trackName: string;
+};
+
+// @public (undocumented)
 export type LatencyTolerance = 'low' | 'high' | number;
 
 // @public (undocumented)
@@ -304,6 +328,7 @@ export type LivePlayerOptions = {
     container: HTMLElement;
     callbacks?: LivePlayerCallbacks;
     deliveryObserver?: DeliveryObserver;
+    keys?: KeyRing;
     livePicture?: LivePictureKind;
     keepLiveWhileReviewing?: boolean;
     deliveryTimeoutMs?: number | null;
@@ -414,6 +439,7 @@ export interface LocalBroadcast {
 
 // @public (undocumented)
 export type LocalBroadcastOptions = {
+    keys?: KeyRing;
     offerChat?: boolean;
     eventTimelines?: EventTimelineOffer[];
     onError?: (error: unknown) => void;
@@ -786,6 +812,7 @@ export type RemoteBroadcastListener = {
 
 // @public (undocumented)
 export type RemoteBroadcastOptions = {
+    keys?: KeyRing;
     onLog?: (level: PlayerLogLevel, message: string) => void;
     pauseHiddenVideo?: boolean;
     audioContext?: AudioContext;

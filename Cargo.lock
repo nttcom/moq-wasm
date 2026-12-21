@@ -5254,6 +5254,7 @@ dependencies = [
  "mediapack",
  "moqt",
  "msf",
+ "secure-objects",
  "serde-wasm-bindgen",
  "telemetry-report",
  "tokio",

@@ -42,7 +42,8 @@ export async function fetchFrames(
       context.namespace,
       trackName,
       { groupId: start, objectId: 0n },
-      { groupId: end, objectId: 0n }
+      { groupId: end, objectId: 0n },
+      context.keys ? { keys: context.keys } : {}
     )
   } catch (error) {
     if (!isCurrent()) {

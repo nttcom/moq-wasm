@@ -93,15 +93,18 @@ export class TrackSubscriptions {
     const forward = !this.forwardPaused
     const joining = groupStart && forward
     const priority = this.priorityOf(kind)
+    const keys = this.context.keys ? { keys: this.context.keys } : {}
     const handle = joining
       ? await session.subscribeGroupStart(namespace, wireName, FETCHED_GROUP_OBJECTS, {
           priority,
-          ...this.sent
+          ...this.sent,
+          ...keys
         })
       : await session.subscribe(namespace, wireName, {
           forward,
           priority,
-          ...this.sent
+          ...this.sent,
+          ...keys
         })
     const subscription: TrackSubscription = {
       deliveryId: nextDeliveryId(),

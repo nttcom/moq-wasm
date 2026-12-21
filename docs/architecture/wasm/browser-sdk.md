@@ -11,6 +11,7 @@ Web 開発者が npm パッケージ1つで、MoQ のメディア PubSub（接�
 | 接続 | `MoqSession.connect(url, { token, versions })`（`versions` 省略時は `draft-18`, `draft-14` の順） |
 | 再生 | `moq-wasm/media` の `new LivePlayer({ container, callbacks? })` / `start(session, namespace)` |
 | 配信 | `moq-wasm/media` の `createBroadcast(session, namespace)` / `addSource(name, input)` |
+| E2EE | `moq-wasm/media` の `KeyRing.withSendKey(keyId, key)` / `KeyRing.receiveOnly()` と、各 API の `keys` option |
 | track 単位 PubSub | `MoqSession` の `subscribe` / `fetch` / `publishTrack`（handle と async iteration） |
 | パッケージ | `sdk/js` の `moq-wasm`（examples は `source` condition で TS を直接参照。`npm run build` が `dist`/`types` を生成し、CI が新規 Vite プロジェクトで `npm pack` tarball を検証） |
 
@@ -67,7 +68,7 @@ for await (const ev of await session.watchNamespaces(['room-1'])) {
 | Subpath | 公開内容 |
 | --- | --- |
 | `moq-wasm` | core: `init`, `MoqSession`, `MoqSubscription`, `MoqGroup`, `MoqFetch`, `MoqNamespaceWatch`, `TrackWriter`, `RequestError`, `SessionClosedError`, 型 |
-| `moq-wasm/media` | `createBroadcast`, `watchBroadcasts`, `RemoteBroadcast`, `BroadcastCatalog`, `botNamespace`, `botTypeOf`, `subscribeTranscript`, `PhoneCall`, `LivePlayer`, `PlaybackGroup`, `PlayerControls`, `parseCatalog`, `Mp4Broadcast`, `openMp4`, `Mp4File`, `readRecordedEvents`, `encodeChatPayload`, `decodeChatPayload` |
+| `moq-wasm/media` | `createBroadcast`, `watchBroadcasts`, `RemoteBroadcast`, `BroadcastCatalog`, `KeyRing`, `KeyRotationNeeded`, `botNamespace`, `botTypeOf`, `subscribeTranscript`, `PhoneCall`, `LivePlayer`, `PlaybackGroup`, `PlayerControls`, `parseCatalog`, `Mp4Broadcast`, `openMp4`, `Mp4File`, `readRecordedEvents`, `encodeChatPayload`, `decodeChatPayload` |
 | `moq-wasm/media/{player,controls}.css` | プレイヤー / コントロール用スタイル |
 | `moq-wasm/recording` | `openRecording`, `Recording`, `RecorderError`, `listRecordings`, `Recorder`, `RoomRecording`（recorder HTTP API のみ。wasm/media 非依存） |
 | `moq-wasm/element` | `<moq-player>`（import 時に `customElements.define` を実行） |
@@ -116,7 +117,7 @@ Chrome は静止した画面共有や canvas の capture を変化時しか出�
 - **encoder / 再生 / テスト**: H.264 Annex-B・Opus encode はそのまま使用。再生は `MediaStreamTrackGenerator` 不在のため canvas sink。Playwright WebKit は WebTransport 非対応のため実機確認。
 
 ### `MediaBroadcast` とデータ専用 track
-`MediaBroadcast` は `addSource` ごとに `broadcast::MediaSource`（Python SDK と共有）を作り、track を `<name>` / `<name>_audio` として単一 catalog に載せる。チャット等の非メディア配信は `session.publishTrack` で直接 `OriginalPublisher` に書く（catalog 掲載には `createBroadcast(..., { offerChat: true })`）。
+`MediaBroadcast` は `addSource` ごとに `broadcast::MediaSource`（Python SDK と共有）を作り、track を `<name>` / `<name>_audio` として単一 catalog に載せる。イベントタイムラインは `createBroadcast(..., { offerChat: true })` / `eventTimelines` で catalog に載せ、`eventTimeline(name)` の writer が `MediaBroadcast.publishTrack`（`Broadcast::publish_track`）で書く。その他の非メディア配信は `session.publishTrack` で直接 `OriginalPublisher` に書く。
 
 ## 会議の再生を `LivePlayer` に載せる
 
@@ -189,6 +190,16 @@ const remotes = await watchBroadcasts(session, ['room'], {
 - **`RemoteBroadcast` / view**: `listen`（登録時に既存 source を再送）、`sources`、`catalog`、`dispose`。view は `name`, `label`, `element`, `state` (`{ video, audio, videoSize? }`), `setVolume`, `stats`, `playingAudioLevel`, `setVideoEnabled`, `player`。`onSourceRemove` は source が `sources` から外れ element がページから外れた時点で同期的に呼び（player の破棄は裏で続く）、同名 source が戻る場合も `onSourceAdd` より先に届く。
 - **`view.element`**: `--moq-object-fit`（既定 `contain`）、`data-source`/`data-video`/`data-audio` 属性。`IntersectionObserver` で画面外の映像購読を自動停止（opt-out 可、手動 `setVideoEnabled(false)` は上書きしない）。同一タスク内の DOM 移動では再生停止しない。
 - **音声出力・後始末**: ページが user gesture で resume した単一 `AudioContext` を `audioContext` option で渡す（`setSinkId` や close もページ管理）。`pagehide` 自動 close は不要（Chrome が WebTransport を自動で閉じる）。meeting は `createBroadcast` + `watchBroadcasts`（`filter` と `onBotChange`）に加え、`subscribeTranscript` を使用する。
+
+## エンドツーエンド暗号化 (`KeyRing`)
+
+`moq-wasm/media` の `KeyRing` が `broadcast::NamespaceKeys` の不透明な handle を持ち、鍵バイト列は wasm にコピーした後は読み出せない。`KeyRing.withSendKey(keyId: bigint, key: Uint8Array)` で送信鍵付き、`KeyRing.receiveOnly()` で受信専用に作り（private constructor）、`addKey` / `setSendKey` / `removeKey` で回転する。`keyId` は u64 の `bigint`、鍵は 16 バイトの `Uint8Array` で、長さ・型は TypeScript 側と wasm 側で検証する（長さは `RangeError`、未知の鍵 ID と active send key の削除は wasm のエラー）。`onKeyRotationNeeded((event) => ...)` は `{ keyId, namespace, trackName }` を 75% AEAD 上限で track・鍵ごとに一度だけ通知し、unsubscribe 関数を返す。wasm module の読み込み後（`MoqSession.connect` や `init()` の後）に作る。
+
+- **送信**: `createBroadcast(session, namespace, { keys })` が `Session.broadcastWithKeys` 経由で `Broadcast::with_keys` を作り、catalog・media・media timeline・`eventTimeline(name)`（`MediaBroadcast.publishTrack` → `Broadcast::publish_track`）を wasm 内で暗号化する。`EventTimelineWriter` は broadcast の `publishTrack` を使うため keys を引き継ぐ。
+- **受信**: `new RemoteBroadcast(session, namespace, { keys })`、`watchBroadcasts(session, prefix, { ..., keys })`、`new LivePlayer({ ..., keys })`、`new BroadcastCatalog(session, namespace, { keys })`、および `MoqSession.subscribe*` / `fetch` の `keys` option が wasm の `Session.subscribe*WithKeys` / `fetchWithKeys` を呼び、`broadcast::TrackDecryption` で購読・FETCH の object を復号する。復号できない object は stream を reset せず drop する。共有 `BroadcastCatalog` と `LivePlayer` の両方に同じ `keys` を渡す。
+- **復号後の互換性**: `unprotect_received_object` と同じ経路で LOC の flat header（`AUDIO_LEVEL` / `VIDEO_CONFIG` / `TIMESTAMP` 等）を復元してから `MoqObject.locHeader` を返すため、`LivePlayer.playingAudioLevel()` / `onAudioLevel`、映像 decoder の config、`DeliveryObserver` は平文の部屋と同じように動く。
+- **draft-18 必須**: keys を付けた `createBroadcast` / `RemoteBroadcast` / `watchBroadcasts` / `LivePlayer.start` / `BroadcastCatalog` / `subscribe*` / `fetch` は、negotiate した draft が draft-18 でなければ即座にエラーになる。keys なしの経路は従来どおり draft-14 でも動く。
+- **回転**: 全 endpoint が `addKey(newId, key)` してから送信側が `setSendKey(newId)` する。既存の購読は共有 `NamespaceKeys` を通じて新しい鍵を見るため、catalog の再購読を待たずに復号が続く。
 
 ### room の bot と文字起こし
 

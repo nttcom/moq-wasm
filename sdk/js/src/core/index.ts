@@ -6,6 +6,7 @@ export { RequestError, RequestErrorCode } from './requestError'
 export {
   type CloseInfo,
   type MoqConnectOptions,
+  type MoqFetchOptions,
   type MoqVersion,
   type MoqLocation,
   type MoqSubscribeGroupStartOptions,

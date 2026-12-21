@@ -35,7 +35,8 @@ export class TextTracks {
     const subscribe = {
       priority: options.priority ?? TEXT_PRIORITY,
       rendezvousTimeoutMs: options.rendezvousTimeoutMs,
-      ...options.delivery
+      ...options.delivery,
+      ...(this.context.keys ? { keys: this.context.keys } : {})
     }
     const handle = options.currentGroup
       ? await session.subscribeCurrentGroup(namespace, name, subscribe)

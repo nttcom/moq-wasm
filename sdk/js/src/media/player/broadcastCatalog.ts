@@ -8,12 +8,15 @@ import { type DeliveryObserver, UNOBSERVED_DELIVERIES } from './deliveryObserver
 import { TextTracks } from './textTrack'
 import { CATALOG_PRIORITY } from './trackPriority'
 import type { PlayerLogLevel, TrackContext } from './trackContext'
+import { type KeyRing, validateKeyRing } from '../keyRing'
 
 const PUBLISHER_RETRY_MS = 2_000
 const LOG_TARGET = 'moq-wasm::media::broadcast_catalog'
 
 export type BroadcastCatalogOptions = {
   deliveryObserver?: DeliveryObserver
+  /// Decrypts the catalog track with these keys; requires MoQT draft-18.
+  keys?: KeyRing
   /// Receives the catalog's logs instead of the console. What it throws is
   /// reported with `reportError`.
   onLog?: (level: PlayerLogLevel, message: string) => void
@@ -56,10 +59,12 @@ export class BroadcastCatalog {
     readonly namespace: string[],
     options: BroadcastCatalogOptions = {}
   ) {
+    validateKeyRing(session, options.keys)
     const onLog = options.onLog
     this.context = {
       session,
       namespace,
+      keys: options.keys,
       observer: options.deliveryObserver ?? UNOBSERVED_DELIVERIES,
       log: (level, message) => {
         if (onLog) {

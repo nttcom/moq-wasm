@@ -1,5 +1,7 @@
 use std::{sync::Arc, time::Duration};
 
+use broadcast::{BroadcastTrackWriter, TrackDecryption};
+use bytes::Bytes;
 use js_sys::{Function, Promise, Uint8Array};
 use mediapack::loc::{LocExtension, from_extension_headers, to_extension_headers};
 use moqt::{
@@ -19,7 +21,12 @@ use wasm_bindgen::{JsCast, prelude::*};
 use wasm_bindgen_futures::{JsFuture, future_to_promise};
 
 use crate::{
-    anyhow_error, js_error, log_sink::SessionScope, media_broadcast::MediaBroadcast, mp4::Mp4Index,
+    anyhow_error,
+    e2ee::{self, KeyRing},
+    js_error,
+    log_sink::SessionScope,
+    media_broadcast::MediaBroadcast,
+    mp4::Mp4Index,
     mp4_broadcast::Mp4Broadcast,
 };
 
@@ -145,6 +152,12 @@ impl Session {
         self.scope.token()
     }
 
+    /// `"draft-14"` or `"draft-18"`, the draft the session negotiated.
+    #[wasm_bindgen(getter)]
+    pub fn version(&self) -> String {
+        e2ee::version_name(self.session.version()).to_string()
+    }
+
     /// The byte counts span every connection; RTT is the current connection's.
     #[wasm_bindgen(js_name = transportStats)]
     pub fn transport_stats(&self) -> TransportStats {
@@ -179,30 +192,47 @@ impl Session {
         rendezvous_timeout_ms: Option<u32>,
         group_order: Option<String>,
     ) -> Result<Subscription, JsValue> {
-        self.scope
-            .scoped(async {
-                let delivery = group_start_options(
-                    priority,
-                    delivery_timeout_ms,
-                    rendezvous_timeout_ms,
-                    group_order.as_deref(),
-                )?;
-                let options = SubscribeOptions {
-                    filter: filter_type(filter.as_deref())?,
-                    forward: forward.unwrap_or(true),
-                    priority: delivery.priority,
-                    delivery_timeout: delivery.delivery_timeout,
-                    rendezvous_timeout: delivery.rendezvous_timeout,
-                    group_order: delivery.group_order,
-                };
-                let subscription = self
-                    .session
-                    .subscribe(&namespace, &track, options)
-                    .await
-                    .map_err(request_error)?;
-                Ok(Subscription::new(subscription, self.scope))
-            })
-            .await
+        self.subscribe_inner(
+            namespace,
+            track,
+            filter,
+            forward,
+            priority,
+            delivery_timeout_ms,
+            rendezvous_timeout_ms,
+            group_order,
+            None,
+        )
+        .await
+    }
+
+    /// `subscribe` decrypting objects with `keys`; requires MoQT draft-18.
+    #[wasm_bindgen(js_name = subscribeWithKeys)]
+    #[allow(clippy::too_many_arguments)]
+    pub async fn subscribe_with_keys(
+        &self,
+        namespace: Vec<String>,
+        track: String,
+        filter: Option<String>,
+        forward: Option<bool>,
+        priority: Option<u8>,
+        delivery_timeout_ms: Option<u32>,
+        rendezvous_timeout_ms: Option<u32>,
+        group_order: Option<String>,
+        keys: &KeyRing,
+    ) -> Result<Subscription, JsValue> {
+        self.subscribe_inner(
+            namespace,
+            track,
+            filter,
+            forward,
+            priority,
+            delivery_timeout_ms,
+            rendezvous_timeout_ms,
+            group_order,
+            Some(keys),
+        )
+        .await
     }
 
     /// Subscribes and reads the group the largest object is in from its first
@@ -219,22 +249,41 @@ impl Session {
         rendezvous_timeout_ms: Option<u32>,
         group_order: Option<String>,
     ) -> Result<Subscription, JsValue> {
-        self.scope
-            .scoped(async {
-                let options = group_start_options(
-                    priority,
-                    delivery_timeout_ms,
-                    rendezvous_timeout_ms,
-                    group_order.as_deref(),
-                )?;
-                let subscription = self
-                    .session
-                    .subscribe_current_group(&namespace, &track, options)
-                    .await
-                    .map_err(request_error)?;
-                Ok(Subscription::new(subscription, self.scope))
-            })
-            .await
+        self.subscribe_current_group_inner(
+            namespace,
+            track,
+            priority,
+            delivery_timeout_ms,
+            rendezvous_timeout_ms,
+            group_order,
+            None,
+        )
+        .await
+    }
+
+    /// `subscribeCurrentGroup` decrypting objects with `keys`; requires MoQT draft-18.
+    #[wasm_bindgen(js_name = subscribeCurrentGroupWithKeys)]
+    #[allow(clippy::too_many_arguments)]
+    pub async fn subscribe_current_group_with_keys(
+        &self,
+        namespace: Vec<String>,
+        track: String,
+        priority: Option<u8>,
+        delivery_timeout_ms: Option<u32>,
+        rendezvous_timeout_ms: Option<u32>,
+        group_order: Option<String>,
+        keys: &KeyRing,
+    ) -> Result<Subscription, JsValue> {
+        self.subscribe_current_group_inner(
+            namespace,
+            track,
+            priority,
+            delivery_timeout_ms,
+            rendezvous_timeout_ms,
+            group_order,
+            Some(keys),
+        )
+        .await
     }
 
     /// Subscribes and reads the track from the first object of a group
@@ -256,22 +305,44 @@ impl Session {
         rendezvous_timeout_ms: Option<u32>,
         group_order: Option<String>,
     ) -> Result<Subscription, JsValue> {
-        self.scope
-            .scoped(async {
-                let options = group_start_options(
-                    priority,
-                    delivery_timeout_ms,
-                    rendezvous_timeout_ms,
-                    group_order.as_deref(),
-                )?;
-                let subscription = self
-                    .session
-                    .subscribe_group_start(&namespace, &track, new_group_after.into(), options)
-                    .await
-                    .map_err(request_error)?;
-                Ok(Subscription::new(subscription, self.scope))
-            })
-            .await
+        self.subscribe_group_start_inner(
+            namespace,
+            track,
+            new_group_after,
+            priority,
+            delivery_timeout_ms,
+            rendezvous_timeout_ms,
+            group_order,
+            None,
+        )
+        .await
+    }
+
+    /// `subscribeGroupStart` decrypting objects with `keys`; requires MoQT draft-18.
+    #[wasm_bindgen(js_name = subscribeGroupStartWithKeys)]
+    #[allow(clippy::too_many_arguments)]
+    pub async fn subscribe_group_start_with_keys(
+        &self,
+        namespace: Vec<String>,
+        track: String,
+        new_group_after: u32,
+        priority: Option<u8>,
+        delivery_timeout_ms: Option<u32>,
+        rendezvous_timeout_ms: Option<u32>,
+        group_order: Option<String>,
+        keys: &KeyRing,
+    ) -> Result<Subscription, JsValue> {
+        self.subscribe_group_start_inner(
+            namespace,
+            track,
+            new_group_after,
+            priority,
+            delivery_timeout_ms,
+            rendezvous_timeout_ms,
+            group_order,
+            Some(keys),
+        )
+        .await
     }
 
     /// A Standalone FETCH (draft-14 §9.16.1). `end_object` is the End
@@ -285,33 +356,41 @@ impl Session {
         end_group: u64,
         end_object: u64,
     ) -> Result<FetchStream, JsValue> {
-        self.scope
-            .scoped(async {
-                let fetch = self
-                    .session
-                    .fetch(
-                        &namespace,
-                        &track,
-                        Location {
-                            group_id: start_group,
-                            object_id: start_object,
-                        },
-                        Location {
-                            group_id: end_group,
-                            object_id: end_object,
-                        },
-                    )
-                    .await
-                    .map_err(|error| match error {
-                        FetchError::Request(error) => request_error(error),
-                        error => anyhow_error(error.into()),
-                    })?;
-                Ok(FetchStream {
-                    fetch,
-                    scope: self.scope,
-                })
-            })
-            .await
+        self.fetch_inner(
+            namespace,
+            track,
+            start_group,
+            start_object,
+            end_group,
+            end_object,
+            None,
+        )
+        .await
+    }
+
+    /// `fetch` decrypting objects with `keys`; requires MoQT draft-18.
+    #[wasm_bindgen(js_name = fetchWithKeys)]
+    #[allow(clippy::too_many_arguments)]
+    pub async fn fetch_with_keys(
+        &self,
+        namespace: Vec<String>,
+        track: String,
+        start_group: u64,
+        start_object: u64,
+        end_group: u64,
+        end_object: u64,
+        keys: &KeyRing,
+    ) -> Result<FetchStream, JsValue> {
+        self.fetch_inner(
+            namespace,
+            track,
+            start_group,
+            start_object,
+            end_group,
+            end_object,
+            Some(keys),
+        )
+        .await
     }
 
     /// TRACK_STATUS (draft-14 §9.20). Resolves to the track's largest
@@ -402,10 +481,7 @@ impl Session {
                     .publish_track(&namespace, &track, options)
                     .await
                     .map_err(|error| anyhow_error(error.into()))?;
-                Ok(TrackWriter {
-                    writer,
-                    scope: self.scope,
-                })
+                Ok(TrackWriter::from_session(writer, self.scope))
             })
             .await
     }
@@ -414,6 +490,17 @@ impl Session {
     pub fn broadcast(&self, namespace: Vec<String>) -> MediaBroadcast {
         self.scope
             .in_scope(|| MediaBroadcast::new(&self.session, namespace, self.scope))
+    }
+
+    /// `broadcast` encrypting every object with `keys`; requires MoQT draft-18.
+    #[wasm_bindgen(js_name = broadcastWithKeys)]
+    pub fn broadcast_with_keys(
+        &self,
+        namespace: Vec<String>,
+        keys: &KeyRing,
+    ) -> Result<MediaBroadcast, JsValue> {
+        self.scope
+            .in_scope(|| MediaBroadcast::with_keys(&self.session, namespace, self.scope, keys))
     }
 
     /// Fails when `index` has no H.264 video.
@@ -435,6 +522,151 @@ impl Session {
     }
 }
 
+impl Session {
+    #[allow(clippy::too_many_arguments)]
+    async fn subscribe_inner(
+        &self,
+        namespace: Vec<String>,
+        track: String,
+        filter: Option<String>,
+        forward: Option<bool>,
+        priority: Option<u8>,
+        delivery_timeout_ms: Option<u32>,
+        rendezvous_timeout_ms: Option<u32>,
+        group_order: Option<String>,
+        keys: Option<&KeyRing>,
+    ) -> Result<Subscription, JsValue> {
+        let decryption = e2ee::decryption(keys, &self.session, &namespace, &track)?;
+        self.scope
+            .scoped(async {
+                let delivery = group_start_options(
+                    priority,
+                    delivery_timeout_ms,
+                    rendezvous_timeout_ms,
+                    group_order.as_deref(),
+                )?;
+                let options = SubscribeOptions {
+                    filter: filter_type(filter.as_deref())?,
+                    forward: forward.unwrap_or(true),
+                    priority: delivery.priority,
+                    delivery_timeout: delivery.delivery_timeout,
+                    rendezvous_timeout: delivery.rendezvous_timeout,
+                    group_order: delivery.group_order,
+                };
+                let subscription = self
+                    .session
+                    .subscribe(&namespace, &track, options)
+                    .await
+                    .map_err(request_error)?;
+                Ok(Subscription::new(subscription, self.scope, decryption))
+            })
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn subscribe_current_group_inner(
+        &self,
+        namespace: Vec<String>,
+        track: String,
+        priority: Option<u8>,
+        delivery_timeout_ms: Option<u32>,
+        rendezvous_timeout_ms: Option<u32>,
+        group_order: Option<String>,
+        keys: Option<&KeyRing>,
+    ) -> Result<Subscription, JsValue> {
+        let decryption = e2ee::decryption(keys, &self.session, &namespace, &track)?;
+        self.scope
+            .scoped(async {
+                let options = group_start_options(
+                    priority,
+                    delivery_timeout_ms,
+                    rendezvous_timeout_ms,
+                    group_order.as_deref(),
+                )?;
+                let subscription = self
+                    .session
+                    .subscribe_current_group(&namespace, &track, options)
+                    .await
+                    .map_err(request_error)?;
+                Ok(Subscription::new(subscription, self.scope, decryption))
+            })
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn subscribe_group_start_inner(
+        &self,
+        namespace: Vec<String>,
+        track: String,
+        new_group_after: u32,
+        priority: Option<u8>,
+        delivery_timeout_ms: Option<u32>,
+        rendezvous_timeout_ms: Option<u32>,
+        group_order: Option<String>,
+        keys: Option<&KeyRing>,
+    ) -> Result<Subscription, JsValue> {
+        let decryption = e2ee::decryption(keys, &self.session, &namespace, &track)?;
+        self.scope
+            .scoped(async {
+                let options = group_start_options(
+                    priority,
+                    delivery_timeout_ms,
+                    rendezvous_timeout_ms,
+                    group_order.as_deref(),
+                )?;
+                let subscription = self
+                    .session
+                    .subscribe_group_start(&namespace, &track, new_group_after.into(), options)
+                    .await
+                    .map_err(request_error)?;
+                Ok(Subscription::new(subscription, self.scope, decryption))
+            })
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn fetch_inner(
+        &self,
+        namespace: Vec<String>,
+        track: String,
+        start_group: u64,
+        start_object: u64,
+        end_group: u64,
+        end_object: u64,
+        keys: Option<&KeyRing>,
+    ) -> Result<FetchStream, JsValue> {
+        let decryption = e2ee::decryption(keys, &self.session, &namespace, &track)?;
+        self.scope
+            .scoped(async {
+                let fetch = self
+                    .session
+                    .fetch(
+                        &namespace,
+                        &track,
+                        Location {
+                            group_id: start_group,
+                            object_id: start_object,
+                        },
+                        Location {
+                            group_id: end_group,
+                            object_id: end_object,
+                        },
+                    )
+                    .await
+                    .map_err(|error| match error {
+                        FetchError::Request(error) => request_error(error),
+                        error => anyhow_error(error.into()),
+                    })?;
+                Ok(FetchStream {
+                    fetch,
+                    scope: self.scope,
+                    decryption,
+                })
+            })
+            .await
+    }
+}
+
 #[wasm_bindgen]
 pub struct Announcement {
     announcement: client::Announcement,
@@ -451,8 +683,29 @@ impl Announcement {
 
 #[wasm_bindgen]
 pub struct TrackWriter {
-    writer: client::TrackWriter,
+    writer: TrackWriterKind,
     scope: SessionScope,
+}
+
+enum TrackWriterKind {
+    Session(client::TrackWriter),
+    Broadcast(BroadcastTrackWriter),
+}
+
+impl TrackWriter {
+    pub(crate) fn from_session(writer: client::TrackWriter, scope: SessionScope) -> Self {
+        Self {
+            writer: TrackWriterKind::Session(writer),
+            scope,
+        }
+    }
+
+    pub(crate) fn from_broadcast(writer: BroadcastTrackWriter, scope: SessionScope) -> Self {
+        Self {
+            writer: TrackWriterKind::Broadcast(writer),
+            scope,
+        }
+    }
 }
 
 #[wasm_bindgen]
@@ -470,11 +723,18 @@ impl TrackWriter {
         let extensions: Option<Vec<LocExtension>> = serde_wasm_bindgen::from_value(loc_header)
             .map_err(|err| js_error(format!("invalid loc header: {err}")))?;
         let extension_headers = to_extension_headers(&extensions.unwrap_or_default());
+        let payload = Bytes::from(payload);
         self.scope
-            .run(
-                self.writer
-                    .write(payload.into(), new_group, extension_headers),
-            )
+            .run(async {
+                match &self.writer {
+                    TrackWriterKind::Session(writer) => {
+                        writer.write(payload, new_group, extension_headers).await
+                    }
+                    TrackWriterKind::Broadcast(writer) => {
+                        writer.write(payload, new_group, extension_headers).await
+                    }
+                }
+            })
             .await
     }
 
@@ -483,8 +743,14 @@ impl TrackWriter {
     /// subscriber took it, and to `undefined` otherwise.
     #[wasm_bindgen(js_name = writeGroup)]
     pub async fn write_group(&self, payload: Vec<u8>) -> Result<Option<u64>, JsValue> {
+        let payload = Bytes::from(payload);
         self.scope
-            .run(self.writer.write_group(payload.into()))
+            .run(async {
+                match &self.writer {
+                    TrackWriterKind::Session(writer) => writer.write_group(payload).await,
+                    TrackWriterKind::Broadcast(writer) => writer.write_group(payload).await,
+                }
+            })
             .await
     }
 
@@ -493,7 +759,10 @@ impl TrackWriter {
     /// subscriber needs, since its SUBSCRIBE starts after the largest object.
     #[wasm_bindgen(js_name = nextSubscriber)]
     pub async fn next_subscriber(&self) -> bool {
-        self.writer.next_subscriber().await
+        match &self.writer {
+            TrackWriterKind::Session(writer) => writer.next_subscriber().await,
+            TrackWriterKind::Broadcast(writer) => writer.next_subscriber().await,
+        }
     }
 
     /// Ends every subscription to the track with PUBLISH_DONE (draft-14
@@ -501,7 +770,14 @@ impl TrackWriter {
     /// `publishTrack` of the same track makes it subscribable again. Rejects
     /// when sending a PUBLISH_DONE fails, after every subscription was ended.
     pub async fn end(&self) -> Result<(), JsValue> {
-        self.scope.run(self.writer.end()).await
+        self.scope
+            .run(async {
+                match &self.writer {
+                    TrackWriterKind::Session(writer) => writer.end().await,
+                    TrackWriterKind::Broadcast(writer) => writer.end().await,
+                }
+            })
+            .await
     }
 }
 
@@ -511,14 +787,20 @@ pub struct Subscription {
     subscription: client::Subscription,
     scope: SessionScope,
     done: Promise,
+    decryption: Option<TrackDecryption>,
 }
 
 impl Subscription {
-    fn new(subscription: client::Subscription, scope: SessionScope) -> Self {
+    fn new(
+        subscription: client::Subscription,
+        scope: SessionScope,
+        decryption: Option<TrackDecryption>,
+    ) -> Self {
         let done = subscription.done();
         Self {
             subscription,
             scope,
+            decryption,
             done: future_to_promise(scope.scoped(async move {
                 Ok(match done.await {
                     Some(done) => PublishDoneInfo {
@@ -552,10 +834,17 @@ impl Subscription {
     /// Objects of one subgroup come in order; status objects are skipped.
     /// Rejects once `nextGroup` read the subscription.
     pub async fn next(&self) -> Result<Option<MoqObject>, JsValue> {
-        self.scope
-            .run(self.subscription.next())
-            .await
-            .map(|object| object.map(MoqObject))
+        loop {
+            let object = self.scope.run(self.subscription.next()).await?;
+            match object {
+                Some(object) => {
+                    if let Some(object) = e2ee::decrypt(self.decryption.as_ref(), object) {
+                        return Ok(Some(MoqObject(object)));
+                    }
+                }
+                None => return Ok(None),
+            }
+        }
     }
 
     /// `next`, with a `StreamReset` for each subgroup stream the publisher
@@ -565,7 +854,12 @@ impl Subscription {
         loop {
             let event = self.scope.run(self.subscription.next_event()).await?;
             return Ok(match event {
-                Some(SubscriptionEvent::Object(object)) => MoqObject(object).into(),
+                Some(SubscriptionEvent::Object(object)) => {
+                    match e2ee::decrypt(self.decryption.as_ref(), object) {
+                        Some(object) => MoqObject(object).into(),
+                        None => continue,
+                    }
+                }
                 Some(SubscriptionEvent::Reset { group_id, code }) => StreamReset {
                     group_id,
                     code: code.name().to_string(),
@@ -589,6 +883,7 @@ impl Subscription {
                 group.map(|group| Group {
                     group,
                     scope: self.scope,
+                    decryption: self.decryption.clone(),
                 })
             })
     }
@@ -636,6 +931,7 @@ impl Subscription {
 pub struct FetchStream {
     fetch: client::Fetch,
     scope: SessionScope,
+    decryption: Option<TrackDecryption>,
 }
 
 #[wasm_bindgen]
@@ -644,11 +940,21 @@ impl FetchStream {
     /// Rejects when the stream was reset, with an `Error` whose
     /// `streamResetCode` names the reset code.
     pub async fn next(&self) -> Result<Option<MoqObject>, JsValue> {
-        self.scope
-            .scoped(self.fetch.next())
-            .await
-            .map(|object| object.map(MoqObject))
-            .map_err(fetch_read_error)
+        loop {
+            let object = self
+                .scope
+                .scoped(self.fetch.next())
+                .await
+                .map_err(fetch_read_error)?;
+            match object {
+                Some(object) => {
+                    if let Some(object) = e2ee::decrypt(self.decryption.as_ref(), object) {
+                        return Ok(Some(MoqObject(object)));
+                    }
+                }
+                None => return Ok(None),
+            }
+        }
     }
 }
 
@@ -657,6 +963,7 @@ impl FetchStream {
 pub struct Group {
     group: client::Group,
     scope: SessionScope,
+    decryption: Option<TrackDecryption>,
 }
 
 #[wasm_bindgen]
@@ -676,11 +983,21 @@ impl Group {
     /// stream was reset, with an `Error` whose `streamResetCode` names the
     /// reset code.
     pub async fn next(&self) -> Result<Option<MoqObject>, JsValue> {
-        self.scope
-            .scoped(self.group.next())
-            .await
-            .map(|object| object.map(MoqObject))
-            .map_err(group_read_error)
+        loop {
+            let object = self
+                .scope
+                .scoped(self.group.next())
+                .await
+                .map_err(group_read_error)?;
+            match object {
+                Some(object) => {
+                    if let Some(object) = e2ee::decrypt(self.decryption.as_ref(), object) {
+                        return Ok(Some(MoqObject(object)));
+                    }
+                }
+                None => return Ok(None),
+            }
+        }
     }
 }
 

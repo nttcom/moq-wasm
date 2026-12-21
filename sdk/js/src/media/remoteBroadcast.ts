@@ -9,6 +9,7 @@ import { BroadcastCatalog } from './player/broadcastCatalog'
 import { LivePlayer, type LivePlayerStats } from './player/livePlayer'
 import type { PlayerLogLevel } from './player/trackContext'
 import { type CatalogSource, catalogSources, liveSource } from './sourceNames'
+import { type KeyRing, validateKeyRing } from './keyRing'
 
 const TARGET = 'moq-wasm::media::remote_broadcast'
 const VIDEO_SIZE_CHECK_MS = 500
@@ -71,6 +72,9 @@ export type RemoteBroadcastListener = {
 }
 
 export type RemoteBroadcastOptions = {
+  /// Decrypts the catalog and every view's tracks with these keys; requires
+  /// MoQT draft-18.
+  keys?: KeyRing
   /// Receives the logs of the broadcast's catalog and players instead of the
   /// console. What it throws is reported with `reportError`.
   onLog?: (level: PlayerLogLevel, message: string) => void
@@ -105,11 +109,15 @@ export class RemoteBroadcast {
     readonly namespace: string[],
     private readonly options: RemoteBroadcastOptions = {}
   ) {
+    validateKeyRing(session, options.keys)
     const onLog = options.onLog
     this.log = onLog
       ? (level, message) => callPage(() => onLog(level, message))
       : (level, message) => sdkLog(session, level, TARGET, message)
-    this.broadcastCatalog = new BroadcastCatalog(session, namespace, { onLog: options.onLog })
+    this.broadcastCatalog = new BroadcastCatalog(session, namespace, {
+      onLog: options.onLog,
+      keys: options.keys
+    })
     this.unlistenCatalog = this.broadcastCatalog.listen({
       onCatalog: (text) => this.applyCatalog(text),
       onPublisherAbsent: () => this.applySources([])
@@ -233,6 +241,7 @@ class View implements SourceView {
       keepLiveWhileReviewing: options.keepLiveWhileReviewing,
       deliveryTimeoutMs: options.deliveryTimeoutMs,
       groupOrder: options.groupOrder,
+      keys: options.keys,
       callbacks: {
         onStateChange: () => {
           for (const listener of this.listeners) {

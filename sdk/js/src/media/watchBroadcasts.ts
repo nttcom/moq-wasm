@@ -1,6 +1,7 @@
 import type { MoqSession } from '../core/session'
 import { followNamespaces } from './internal/followNamespaces'
 import { RemoteBroadcast, type RemoteBroadcastOptions } from './remoteBroadcast'
+import { validateKeyRing } from './keyRing'
 
 /// What a callback throws is reported with `reportError`, as an exception of
 /// an event listener is, and the watch goes on with the next callback and
@@ -47,6 +48,7 @@ export async function watchBroadcasts(
   prefix: string[],
   options: WatchBroadcastsOptions
 ): Promise<BroadcastWatch> {
+  validateKeyRing(session, options.keys)
   const watch = await session.watchNamespaces(prefix)
   const broadcasts = new Map<string, RemoteBroadcast>()
   let closed = false

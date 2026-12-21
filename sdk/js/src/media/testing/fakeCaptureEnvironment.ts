@@ -116,6 +116,9 @@ class FakeMediaBroadcast {
   declaring: Promise<void> = Promise.resolve()
   private readonly declared = Promise.withResolvers<void>()
   readonly declareCalled = this.declared.promise
+  namespace: string[] = []
+  publishTrackFailure: Error | undefined
+  readonly publishedTracks: FakePublishedTrack[] = []
 
   readonly eventTimelines: [string, string, number | undefined, number | undefined][] = []
 
@@ -150,6 +153,26 @@ class FakeMediaBroadcast {
     this.sources.push(source)
     return source
   }
+
+  async publishTrack(
+    name: string,
+    retentionMs?: number,
+    _publish?: boolean,
+    _datagram?: boolean,
+    priority?: number
+  ): Promise<FakeTrackWriter> {
+    if (this.publishTrackFailure) {
+      throw this.publishTrackFailure
+    }
+    const writer = new FakeTrackWriter()
+    this.publishedTracks.push({
+      namespace: [...this.namespace],
+      track: name,
+      options: { priority, retentionMs },
+      writer
+    })
+    return writer
+  }
 }
 
 export type FakeTrackWrite = { payload: string; newGroup: boolean }
@@ -174,16 +197,26 @@ export class FakeCaptureEnvironment {
   readonly workers: FakeWorker[] = []
   readonly capturedTracks: FakeTrack[] = []
   readonly broadcast = new FakeMediaBroadcast()
-  readonly publishedTracks: FakePublishedTrack[] = []
-  publishTrackFailure: Error | undefined
+  get publishedTracks(): FakePublishedTrack[] {
+    return this.broadcast.publishedTracks
+  }
+  get publishTrackFailure(): Error | undefined {
+    return this.broadcast.publishTrackFailure
+  }
+  set publishTrackFailure(failure: Error | undefined) {
+    this.broadcast.publishTrackFailure = failure
+  }
   readonly session = {
-    broadcast: () => this.broadcast,
+    broadcast: (namespace: string[]) => {
+      this.broadcast.namespace = namespace
+      return this.broadcast
+    },
     publishTrack: async (namespace: string[], track: string, options: PublishTrackOptions = {}) => {
       if (this.publishTrackFailure) {
         throw this.publishTrackFailure
       }
       const writer = new FakeTrackWriter()
-      this.publishedTracks.push({ namespace: [...namespace], track, options, writer })
+      this.broadcast.publishedTracks.push({ namespace: [...namespace], track, options, writer })
       return writer
     }
   } as unknown as MoqSession

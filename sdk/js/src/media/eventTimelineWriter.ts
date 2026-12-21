@@ -1,5 +1,4 @@
 import type * as Moqt from '../../pkg/moqt'
-import type { MoqSession } from '../core/session'
 import type { EventTimelineOffer } from './localBroadcast'
 
 /// A writer for an event timeline the broadcast offers in its catalog
@@ -22,14 +21,15 @@ export interface ChatTimeline extends EventTimeline {
 
 export type EventTimelineSettings = Pick<EventTimelineOffer, 'priority' | 'retentionMs'>
 
+export type EventTimelineTrackPublisher = (name: string, settings: EventTimelineSettings) => Promise<Moqt.TrackWriter>
+
 export class EventTimelineWriter implements ChatTimeline {
   private readonly opened: Promise<Moqt.TrackWriter>
   private queue: Promise<void> = Promise.resolve()
   private closed = false
 
   constructor(
-    private readonly session: Pick<MoqSession, 'publishTrack'>,
-    private readonly namespace: string[],
+    private readonly publishTrack: EventTimelineTrackPublisher,
     private readonly name: string,
     private readonly settings: EventTimelineSettings
   ) {
@@ -72,10 +72,7 @@ export class EventTimelineWriter implements ChatTimeline {
   }
 
   private async open(): Promise<Moqt.TrackWriter> {
-    const writer = await this.session.publishTrack(this.namespace, this.name, {
-      priority: this.settings.priority,
-      retentionMs: this.settings.retentionMs
-    })
+    const writer = await this.publishTrack(this.name, this.settings)
     await writer.write(encode([]), true, undefined)
     return writer
   }

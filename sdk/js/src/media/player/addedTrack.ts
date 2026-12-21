@@ -10,7 +10,10 @@ export async function subscribeAddedTrack(
   onObject: ObjectHandler,
   onEnded: ((done: PublishDone) => void) | undefined
 ): Promise<() => Promise<void>> {
-  const subscription = await sessionOf(context).subscribeCurrentGroup(namespace, name, options)
+  const subscription = await sessionOf(context).subscribeCurrentGroup(namespace, name, {
+    ...options,
+    ...(context.keys ? { keys: context.keys } : {})
+  })
   let closed = false
   void readObjects(context, nextDeliveryId(), subscription, (groupId, object, cached) => {
     if (!closed) {

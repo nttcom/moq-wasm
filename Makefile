@@ -44,7 +44,7 @@ EGRESS_GATEWAY_SDP ?= assets/egress.sdp
 GST_NAMESPACE ?= anon/live/test
 GST_PLUGIN_FILE := target/debug/libgstmoqt.$(if $(filter Darwin,$(shell uname -s)),dylib,so)
 
-.PHONY: relay browser chrome chrome\:linux ingest-gateway ingest-gateway-transcode ingest-gateway-stats ingest-gateway-rtp ingest-gateway-rtmps egress-gateway gst-plugin gst-srt-publish onvif recorder recorder-serve ffmpeg-rtmp ffmpeg-rtmps ffmpeg-srt ffmpeg-rtp ffmpeg-srt-bbb-local ffmpeg-srt-bbb-remote test lint lint-fix format relay-certs browser-e2e-media browser-e2e-meeting browser-e2e-meeting-headed browser-e2e-live-viewer browser-e2e-live-translate
+.PHONY: relay browser chrome chrome\:linux ingest-gateway ingest-gateway-transcode ingest-gateway-stats ingest-gateway-rtp ingest-gateway-rtmps egress-gateway gst-plugin gst-srt-publish onvif recorder recorder-serve ffmpeg-rtmp ffmpeg-rtmps ffmpeg-srt ffmpeg-rtp ffmpeg-srt-bbb-local ffmpeg-srt-bbb-remote test lint lint-fix format relay-certs browser-e2e-media browser-e2e-e2ee browser-e2e-meeting browser-e2e-meeting-headed browser-e2e-live-viewer browser-e2e-live-translate
 
 # Applications
 VTS_APPS_FILE ?= services/vts/apps.example.json
@@ -230,6 +230,10 @@ format:
 browser-e2e-media:
 	node tests/browser-e2e/setup-media-e2e.mjs
 	node tests/browser-e2e/run-media-e2e.mjs
+
+browser-e2e-e2ee:
+	node tests/browser-e2e/setup-media-e2e.mjs
+	node tests/browser-e2e/run-e2ee-e2e.mjs
 
 browser-e2e-live-viewer:
 	node tests/browser-e2e/run-live-viewer-e2e.mjs

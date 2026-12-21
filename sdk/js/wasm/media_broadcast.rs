@@ -12,7 +12,12 @@ use mediapack::AudioLevel;
 use moqt::client;
 use wasm_bindgen::prelude::*;
 
-use crate::{js_error, log_sink::SessionScope, session::retention};
+use crate::{
+    e2ee::{self, KeyRing},
+    js_error,
+    log_sink::SessionScope,
+    session::{TrackWriter, retention},
+};
 use demand_task::DemandTask;
 use keyframe_request_task::KeyframeRequestTask;
 
@@ -46,6 +51,17 @@ impl MediaBroadcast {
             scope,
         }
     }
+
+    pub(crate) fn with_keys(
+        session: &Arc<client::Session>,
+        namespace: Vec<String>,
+        scope: SessionScope,
+        keys: &KeyRing,
+    ) -> Result<Self, JsValue> {
+        let broadcast =
+            Broadcast::with_keys(session, namespace, keys.keys()).map_err(e2ee::e2ee_error)?;
+        Ok(Self { broadcast, scope })
+    }
 }
 
 #[wasm_bindgen]
@@ -71,6 +87,35 @@ impl MediaBroadcast {
     pub async fn declare_tracks(&self, track_names: Vec<String>) -> Result<(), JsValue> {
         self.scope
             .run(self.broadcast.declare_tracks(&track_names))
+            .await
+    }
+
+    /// Registers a track on this broadcast; writes encrypt when the broadcast
+    /// has keys. Options are as in `Session.publishTrack`.
+    #[wasm_bindgen(js_name = publishTrack)]
+    pub async fn publish_track(
+        &self,
+        name: String,
+        retention_ms: Option<f64>,
+        publish: Option<bool>,
+        datagram: Option<bool>,
+        priority: Option<u8>,
+    ) -> Result<TrackWriter, JsValue> {
+        let defaults = moqt::client::PublishTrackOptions::default();
+        let options = moqt::client::PublishTrackOptions {
+            retention: retention(retention_ms),
+            publish: publish.unwrap_or(false),
+            datagram: datagram.unwrap_or(false),
+            priority: priority.unwrap_or(defaults.priority),
+            on_demand: false,
+        };
+        let broadcast = self.broadcast.clone();
+        let scope = self.scope;
+        scope
+            .run(async move {
+                let writer = broadcast.publish_track(&name, options).await?;
+                Ok(TrackWriter::from_broadcast(writer, scope))
+            })
             .await
     }
 

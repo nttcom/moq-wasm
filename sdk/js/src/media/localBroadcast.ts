@@ -5,6 +5,7 @@ import { registerPublisherStats } from '../core/telemetry'
 import { audioTrackName, rejectedName, sourceTrackNames } from './sourceNames'
 import { noteOwnBroadcast } from './ownBroadcasts'
 import { callPage } from './internal/callPage'
+import { type KeyRing, validateKeyRing } from './keyRing'
 import { RESEND_AFTER_MS, capturesOnlyOnChange } from './internal/encoders/stillFrameResend'
 import {
   type MediaKind,
@@ -47,6 +48,9 @@ export type EventTimelineOffer = {
 }
 
 export type LocalBroadcastOptions = {
+  /// Encrypts every object of the broadcast (catalog, media, and event
+  /// timelines); requires MoQT draft-18.
+  keys?: KeyRing
   /// Lists the `chat` track in the catalog; write it with
   /// `broadcast.eventTimeline('chat')`.
   offerChat?: boolean
@@ -162,10 +166,11 @@ export async function createBroadcast(
   namespace: string[],
   options: LocalBroadcastOptions = {}
 ): Promise<LocalBroadcast> {
+  validateKeyRing(session, options.keys)
   for (const timeline of options.eventTimelines ?? []) {
     checkInteger('publisher priority', timeline.priority, 0, 0xff)
   }
-  const broadcast = session.broadcast(namespace)
+  const broadcast = session.broadcast(namespace, options.keys)
   await broadcast.announce()
   noteOwnBroadcast(session, namespace)
   const offers = new Map<string, EventTimelineSettings>()
@@ -224,7 +229,11 @@ class Broadcast implements LocalBroadcast {
     }
     let timeline = this.timelines.get(name)
     if (!timeline) {
-      timeline = new EventTimelineWriter(this.session, this.namespace, name, settings)
+      timeline = new EventTimelineWriter(
+        (track, options) => this.broadcast.publishTrack(track, options.retentionMs, false, false, options.priority),
+        name,
+        settings
+      )
       this.timelines.set(name, timeline)
     }
     return timeline
