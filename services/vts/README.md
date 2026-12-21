@@ -63,6 +63,16 @@ AUTH_TOKEN_SECRET="$(jq -r '.[] | select(.appId == "11111111-2222-3333-4444-5555
 
 To use your own apps in Compose, override `VTS_APPS_FILE` and mint a distinct token per relay (`--relay-id relay-a` and `--relay-id relay-b`) via a Compose override rather than a single `AUTH_RELAY_TOKEN` in `.env` (which would apply the same token to both relays).
 
+## Run the prebuilt image
+
+```shell
+docker run --rm -p 8081:8081 \
+  -v "$PWD/services/vts/apps.example.json:/etc/vts/apps.json:ro" \
+  ghcr.io/nttcom/moq-wasm/vts:master
+```
+
+Mount your app registry at `/etc/vts/apps.json` or set `VTS_APPS_FILE` to another path. `VTS_PORT` defaults to `8081`. Set `VTS_TEMPORARY_APP_SECRET` to enable `temp-*` apps.
+
 ## Deployment
 
 - Keep VTS on a private network reachable only by relays (`AUTH_VTS_URL=http://<vts-host>:8081/verify`) and services that verify tokens (such as `bot-dispatcher` and `recorder serve`).
