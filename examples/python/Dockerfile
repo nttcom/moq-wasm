@@ -62,6 +62,10 @@ COPY examples/python/moq-system-one-bot/moq_system_one_bot moq-system-one-bot/mo
 COPY examples/python/moq-ai-voice-agent/moq_ai_voice_agent moq-ai-voice-agent/moq_ai_voice_agent
 RUN uv sync --frozen --no-dev --package moq-ai-voice-agent --inexact --no-install-package moq-wasm \
     && ln -s ../.venv moq-ai-voice-agent/.venv
+# The Cloud Run service runs one bot per held HTTP request. The GKE Job passes its own args,
+# which override this CMD.
+ENV PATH="/app/.venv/bin:$PATH"
+CMD ["python", "-m", "moq_bot_job.serve", "moq_ai_voice_agent.bot"]
 
 FROM rust:1.100.0-slim-trixie@sha256:6f14b2b4b278ec0d50aa1d69541c304ce0f95e0f6268487aa9924af1c2e9aebe AS bot-dispatcher
 WORKDIR /workspace
