@@ -27,6 +27,7 @@ mod store;
 mod test_support;
 mod token_renewal;
 mod track_list;
+mod transcript;
 mod upload_task;
 mod vod;
 

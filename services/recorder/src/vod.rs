@@ -14,7 +14,7 @@ use crate::{
     archive_reader::{StoredRecording, StoredTrack},
     recorder::Content,
     recording_clock::MICROS_PER_MILLI,
-    room_recording::TRANSCRIPT_TRACK_NAME,
+    transcript::{self, TRANSCRIPT_TRACK_NAME},
 };
 
 const TRANSCRIPT_EVENT_TYPE: &str = "io.skyway.research.moqt.transcript.v1";
@@ -181,20 +181,7 @@ async fn namespace_tracks(
 }
 
 async fn transcripts(recording: &StoredRecording) -> Result<HashMap<&str, Vec<Value>>> {
-    let mut records = BTreeMap::new();
-    for track in recording
-        .transcriber
-        .iter()
-        .filter(|track| track.name == TRANSCRIPT_TRACK_NAME)
-    {
-        let documents: Vec<Vec<Value>> =
-            documents(recording, track, |payload| serde_json::from_slice(payload)).await?;
-        for record in documents.into_iter().flatten() {
-            if let Some(m) = record["M"].as_u64() {
-                records.insert((m, record.to_string()), record);
-            }
-        }
-    }
+    let records = transcript::records(recording).await?;
     let sessions: Vec<(&str, &str, (u64, u64))> = recording
         .namespaces()
         .into_iter()
@@ -213,7 +200,10 @@ async fn transcripts(recording: &StoredRecording) -> Result<HashMap<&str, Vec<Va
         })
         .collect();
     let mut split: HashMap<&str, Vec<Value>> = HashMap::new();
-    for ((m, _), record) in records {
+    for record in records {
+        let Some(m) = record["M"].as_u64() else {
+            continue;
+        };
         let Some(speaker) = record["data"]["speaker"].as_str() else {
             continue;
         };
@@ -238,7 +228,7 @@ fn transcript_track() -> Track {
     track
 }
 
-async fn documents<T>(
+pub(crate) async fn documents<T>(
     recording: &StoredRecording,
     track: &StoredTrack,
     parse: impl Fn(&[u8]) -> serde_json::Result<T>,
