@@ -17,7 +17,7 @@ use crate::modules::moqt::domains::session_events::SessionEventReceiver;
 use crate::modules::moqt::domains::token_claims::TokenClaimsReader;
 use crate::modules::moqt::names::TrackNamespace;
 use crate::modules::moqt::runtime::tasks::connection_tasks::ConnectionTasks;
-use crate::modules::moqt::version::{ControlReceiver, Notification};
+use crate::modules::moqt::version::{ControlReceiver, Notification, Version};
 use crate::modules::transport::{
     application_protocol::NegotiatedProtocol,
     transport_addresses::TransportAddresses,
@@ -98,6 +98,10 @@ impl Session {
 
     pub(crate) fn context(&self) -> &Arc<SessionContext> {
         &self.inner
+    }
+
+    pub(crate) fn version(&self) -> Version {
+        self.inner.connection().control.version()
     }
 
     pub fn publisher(&self) -> Publisher {
