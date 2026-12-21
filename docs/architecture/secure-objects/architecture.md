@@ -94,7 +94,6 @@ pub enum CipherSuite {
 
 impl CipherSuite {
     pub const fn id(self) -> u16;
-    pub fn from_id(id: u16) -> Option<Self>;
     pub const fn key_len(self) -> usize;              // 16
     pub const fn nonce_len(self) -> usize;            // 12
     pub const fn tag_len(self) -> usize;              // 16
@@ -132,8 +131,6 @@ impl NamespaceKeySet {
     pub fn receive_only() -> Self;
     /// Adds or replaces a decryption key without changing the active send key.
     pub fn add_key(&mut self, key_id: KeyId, key: TrackBaseKey);
-    /// Atomically adds `key_id` and switches the active send key to it; retains prior keys for in-flight decryption.
-    pub fn rotate_send_key(&mut self, key_id: KeyId, key: TrackBaseKey);
     /// Switches the active send key to an already-present `key_id`.
     pub fn set_send_key(&mut self, key_id: KeyId) -> Result<(), KeyError>;
     /// Removes a retired key; refuses to remove the active send key.
@@ -349,7 +346,7 @@ pub fn unprotect_received_object(
     object: moqt::client::ReceivedObject,
 ) -> Result<moqt::client::ReceivedObject, UnprotectError>
 ```
-(and `unprotect_track_object` for `moqt::TrackObject`). On success it replaces `payload` with plaintext and `extension_headers` with `UnprotectedObject::into_flat_extension_headers()`, so downstream consumers (`msf::Catalog::parse`, `mediapack::loc::Demuxer`, `LivePlayer`, `PlayingAudioLevel`, `videoDecoder`, Python `codecs.py`) see the same flat LOC headers (`TIMESTAMP_ID`, `TIMESCALE_ID`, `AUDIO_LEVEL_ID`, `VIDEO_CONFIG_ID`) as in a plaintext room.
+(`moqt::TrackObject` converts into `ReceivedObject`, so one helper serves both). On success it replaces `payload` with plaintext and `extension_headers` with `UnprotectedObject::into_flat_extension_headers()`, so downstream consumers (`msf::Catalog::parse`, `mediapack::loc::Demuxer`, `LivePlayer`, `PlayingAudioLevel`, `videoDecoder`, Python `codecs.py`) see the same flat LOC headers (`TIMESTAMP_ID`, `TIMESCALE_ID`, `AUDIO_LEVEL_ID`, `VIDEO_CONFIG_ID`) as in a plaintext room.
 
 Wired into:
 - `CatalogReader::open_with_keys` and `BroadcastReader::run_with_keys` (passes `keys` to `CatalogReader` and every `TrackReceiveTask`).
@@ -361,20 +358,19 @@ Each SDK separates sender construction `(key_id, key)` from receive-only constru
 
 | SDK | Key Container & Constructors | Rotation Signal (75% Limit) | Publish Entry Point | Subscribe Entry Point |
 | --- | --- | --- | --- | --- |
-| **Rust** (`sdk/rust`, `moq_wasm::e2ee`) | `NamespaceKeys::new(key_id, key)` / `NamespaceKeys::receive_only()` (`add_key`, `rotate_send_key`, `set_send_key`, `remove_key`) | `keys.key_rotation_needed() -> broadcast::Receiver<KeyRotationNeeded>` (`{ key_id, track }`) | `create_broadcast(&session, ns).with_keys(keys)?` | `remote_broadcast.with_keys(keys)?` |
-| **JS / Browser** (`sdk/js/src`, `moq-wasm/media`, via `sdk/js/wasm`) | `KeyRing.withSendKey(keyId, key)` / `KeyRing.receiveOnly()` (private constructor; `addKey`, `rotateSendKey`, `setSendKey`, `removeKey`) | `keyRing.onKeyRotationNeeded((event) => ...)` (`{ keyId, namespace, trackName }`, returns unsubscribe) | `createBroadcast(session, ns, { keys })` | `new RemoteBroadcast(session, ns, { keys })`, `new LivePlayer({ ..., keys })`, `new BroadcastCatalog(session, ns, { keys })` |
-| **Python** (`sdk/python`, `moq_wasm.media`) | `KeyRing.with_send_key(key_id, key)` / `KeyRing.receive_only()` (no optional-arg constructor; `add_key`, `rotate_send_key`, `set_send_key`, `remove_key`) | `key_ring.on_key_rotation_needed(callback)` (`KeyRotationNeeded(key_id, namespace, track_name)`, returns unsubscribe) | `LocalBroadcast(session, ns, keys=key_ring)` | `RemoteBroadcast(session, ns, keys=key_ring)` |
+| **Rust** (`sdk/rust`, `moq_wasm::e2ee`) | `NamespaceKeys::new(key_id, key)` / `NamespaceKeys::receive_only()` (`add_key`, `set_send_key`, `remove_key`) | `keys.key_rotation_needed() -> broadcast::Receiver<KeyRotationNeeded>` (`{ key_id, track }`) | `create_broadcast(&session, ns).with_keys(keys)?` | `remote_broadcast.with_keys(keys)?` |
+| **JS / Browser** (`sdk/js/src`, `moq-wasm/media`, via `sdk/js/wasm`) | `KeyRing.withSendKey(keyId, key)` / `KeyRing.receiveOnly()` (private constructor; `addKey`, `setSendKey`, `removeKey`) | `keyRing.onKeyRotationNeeded((event) => ...)` (`{ keyId, namespace, trackName }`, returns unsubscribe) | `createBroadcast(session, ns, { keys })` | `new RemoteBroadcast(session, ns, { keys })`, `new LivePlayer({ ..., keys })`, `new BroadcastCatalog(session, ns, { keys })` |
+| **Python** (`sdk/python`, `moq_wasm.media`) | `KeyRing.with_send_key(key_id, key)` / `KeyRing.receive_only()` (no optional-arg constructor; `add_key`, `set_send_key`, `remove_key`) | `key_ring.on_key_rotation_needed(callback)` (`KeyRotationNeeded(key_id, namespace, track_name)`, returns unsubscribe) | `LocalBroadcast(session, ns, keys=key_ring)` | `RemoteBroadcast(session, ns, keys=key_ring)` |
 
 In JS and Python, `KeyRing` holds an opaque handle to `broadcast::NamespaceKeys`; raw key bytes are copied into Rust/WASM memory on load and are never readable back.
 
 ### Unknown Key ID & Decryption Failure Policy (draft §3.9)
 - **Unknown Key ID**: Discard immediately (no buffering) with rate-limited `WARN` logging.
   - Buffering unauthenticated ciphertexts lets a malicious relay exhaust memory with bogus Key IDs and adds latency to real-time media.
-  - During rotation, receivers call `add_key(new_id, key)` before senders call `rotate_send_key(new_id, key)`. If rotation races, a few frames drop until `add_key` runs and video recovers at the next group; for `catalog`, reopening `CatalogStream` (or waiting for the ≤ 30 s refresh) fetches the cached catalog once the key is installed.
+  - During rotation, every endpoint calls `add_key(new_id, key)` first, then the sender calls `set_send_key(new_id)`. If rotation races, a few frames drop until `add_key` runs and video recovers at the next group; for `catalog`, reopening `CatalogStream` (or waiting for the ≤ 30 s refresh) fetches the cached catalog once the key is installed.
   - **Flood-safe logging (AGENTS.md §7)**: Track seen unknown Key IDs per track, capped at 64 entries per track so a relay spraying random Key IDs cannot exhaust memory or flood `WARN`:
     - First drop for `(FullTrackName, KeyId)`: emit one `WARN` (`tracing::warn!(%track_namespace, %track_name, key_id = key_id.get(), "discarded object with unknown key id")`).
     - Subsequent drops for the same `(FullTrackName, KeyId)` (or any unseen Key ID past the 64-entry cap): increment a counter without logging at `WARN`.
-    - When `add_key` installs that `KeyId` or the track subscription ends, if additional drops were counted, emit a `DEBUG` summary with `track_namespace`, `track_name`, `key_id`, and `dropped_objects`.
 - **Indistinguishable discard (§3.9 SHOULD, §6.1.1)**: On any `UnprotectError` (`MissingKeyId`, `MalformedImmutableProperties`, `UnknownKeyId`, `AuthenticationFailed`, `MalformedPlaintext`, `ObjectIdOutOfRange`), the subscriber drops the object silently without resetting the QUIC stream, sending `UNSUBSCRIBE`, or closing the session, preventing a relay from using transport reactions as a forgery oracle.
 
 ## 4. Nonce Uniqueness Invariant
@@ -467,7 +463,7 @@ Why ciphertext MoQ archiving is deferred from v1:
 | `sdk/gstreamer` (`gst-plugin-moqt`) | Publishes via `Broadcast` | Plaintext in v1 (can opt into `Broadcast::with_keys` later) |
 | `examples/python/moq-meeting-transcriber`, `moq-ai-voice-agent`, `moq-camera-detection`, `moq-chat-moderation`, `moq-ptz-tracking` | `catalog`, LOC audio/video, `chat` via `moq_wasm.pipecat` | Unsupported in E2EE rooms (server-side AI bots hold no keys) |
 | `examples/rust/live-translate` | `catalog`, LOC audio via `RemoteBroadcast` | Unsupported in E2EE rooms (server-side translation holds no keys) |
-| `examples/rust/moq-cli` | `catalog`, raw tracks (`subscribe.rs`) | Plaintext by default; optional `--e2ee-key` flag in final PR |
+| `examples/rust/moq-cli` | `catalog`, raw tracks (`subscribe.rs`) | Plaintext only in v1 |
 | `examples/browser/examples/meeting` (and `media`) | `LocalBroadcast`, `RemoteBroadcast`, `LivePlayer` | E2EE-capable via `KeyRing` (wired in final PR) |
 
 ## 9. RFC 2119 Scope (`draft-ietf-moq-secure-objects-01`)
@@ -508,4 +504,4 @@ PRs are small, self-contained, and stacked lower layers first. Unit tests follow
 | **4. Rust SDK (`sdk/rust`)** | `sdk/rust/Cargo.toml`, `src/{lib.rs,e2ee.rs,media/local_broadcast.rs,media/remote_broadcast.rs,media/event_timeline.rs}`. | `BroadcastBuilder::with_keys`, `RemoteBroadcast::with_keys`, `NamespaceKeys::key_rotation_needed()`, and `EventTimeline` routing through `Broadcast::publish_track`. | Integration test against `services/relay`: Rust publisher → relay (cache holds ciphertext and `0x0B` with Key ID + Timestamp only, no `AUDIO_LEVEL`/`VIDEO_CONFIG` or plaintext catalog JSON) → Rust subscriber decrypting catalog, LOC media, and event timeline across key rotation. |
 | **5. Python SDK (`sdk/python`)** | `sdk/python/Cargo.toml`, `src/{lib.rs,e2ee.rs,media_broadcast.rs,session.rs,subscription.rs}`, `python/moq_wasm/media/{__init__.py,_e2ee.py,_local_broadcast.py,_remote_broadcast.py}`. | `KeyRing.with_send_key` / `KeyRing.receive_only` and `on_key_rotation_needed`; `LocalBroadcast(..., keys=)` and `RemoteBroadcast(..., keys=)` encrypt/decrypt all tracks including `event_timeline` and `publish_track`; `codecs.py` sees decrypted `VIDEO_CONFIG_ID`. | `uv run pyright && uv run pytest` for `KeyRing` constructors/validation/rotation/signal, round-trip encrypt/decrypt, and unknown-key discard; real-relay cross-SDK test (Rust ↔ Python). |
 | **6. Browser SDK (`sdk/js` + `wasm`)** | `sdk/js/Cargo.toml`, `sdk/js/wasm/{lib.rs,e2ee.rs,media_broadcast.rs,session.rs}`, `sdk/js/src/media/{index.ts,keyRing.ts,localBroadcast.ts,remoteBroadcast.ts,eventTimelineWriter.ts,player/livePlayer.ts,player/broadcastCatalog.ts,player/trackSubscriptions.ts}`. | `KeyRing.withSendKey` / `KeyRing.receiveOnly` and `onKeyRotationNeeded` in `moq-wasm/media`; `createBroadcast`, `RemoteBroadcast`, `LivePlayer`, `BroadcastCatalog`, and `EventTimelineWriter` encrypt/decrypt in WASM while keeping `LivePlayer.playingAudioLevel()`, `onAudioLevel`, `videoDecoder`, and `DeliveryObserver` working. | `npm run wasm -w moq-wasm && npm run build -w moq-wasm`, `npm test --workspaces`, Prettier check, and browser E2E (`tests/browser-e2e/`) through a real relay testing E2EE video, audio + audio level, chat, and key rotation between two browser tabs (plus browser ↔ Rust/Python interop). |
-| **7. Recorder fail-fast & example wiring** | `services/recorder/Cargo.toml`, `services/recorder/src/{recorder.rs,archive.rs,track_list.rs,room_recording.rs}`; `examples/browser/examples/meeting/` (optional E2EE room key UI) & `examples/rust/moq-cli/` (optional `--e2ee-key`). | Recorder fails fast on an E2EE broadcast; browser meeting example exercises E2EE end to end. | Recorder unit tests feeding a `secure-objects`-protected catalog to `recorder`, `archive`, and `track_list` asserting immediate `Err`; end-to-end smoke test of an encrypted meeting room through a real relay. |
+| **7. Recorder fail-fast & example wiring** | `services/recorder/Cargo.toml`, `services/recorder/src/{recorder.rs,archive.rs,track_list.rs,room_recording.rs}`; `examples/browser/examples/meeting/` (optional E2EE room key UI). | Recorder fails fast on an E2EE broadcast; browser meeting example exercises E2EE end to end. | Recorder unit tests feeding a `secure-objects`-protected catalog to `recorder`, `archive`, and `track_list` asserting immediate `Err`; end-to-end smoke test of an encrypted meeting room through a real relay. |

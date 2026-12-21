@@ -103,7 +103,7 @@ Use only field names from this table; add new names here before using them:
 | `drain_timeout_secs` | Shutdown drain timeout in seconds |
 | `track_count` | Number of tracks a departing upstream relay fed |
 | `disk_cache_dir` / `disk_cache_max_bytes` | Disk cache directory and byte limit |
-| `dropped_objects` | Objects left in memory because the disk cache write queue was full, or discarded during E2EE decryption |
+| `dropped_objects` | Objects left in memory because the disk cache write queue was full |
 | `lagged_messages` | Broadcast messages skipped by a lagging receiver |
 | `error_code` | MoQT request or termination error code |
 | `error_reason` | Reason phrase sent with a MoQT error or rejection |
