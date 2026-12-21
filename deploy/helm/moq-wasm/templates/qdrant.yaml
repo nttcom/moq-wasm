@@ -1,13 +1,31 @@
 {{- if .Values.qdrant.enabled }}
 {{- $selector := dict "root" . "name" "qdrant" }}
+{{- $qdrant := printf "%s-qdrant" .Release.Name }}
+{{- /*
+The Qdrant API key. Kept across upgrades: clients mount this Secret.
+*/ -}}
+{{- $existing := lookup "v1" "Secret" .Release.Namespace $qdrant }}
+{{- $apiKey := randAlphaNum 32 }}
+{{- if $existing }}
+{{- $apiKey = index $existing.data "api-key" | b64dec }}
+{{- end }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $qdrant }}
+  labels:
+    {{- include "moq-wasm.labels" . | nindent 4 }}
+stringData:
+  api-key: {{ $apiKey }}
+---
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
-  name: {{ .Release.Name }}-qdrant
+  name: {{ $qdrant }}
   labels:
     {{- include "moq-wasm.componentLabels" $selector | nindent 4 }}
 spec:
-  serviceName: {{ .Release.Name }}-qdrant
+  serviceName: {{ $qdrant }}
   replicas: 1
   selector:
     matchLabels:
@@ -17,9 +35,20 @@ spec:
       labels:
         {{- include "moq-wasm.selector" $selector | nindent 8 }}
     spec:
+      # The image runs as uid 1000, which must be able to write the volume.
+      securityContext:
+        fsGroup: 1000
       containers:
         - name: qdrant
           image: {{ .Values.qdrant.image }}
+          env:
+            - name: QDRANT__TELEMETRY_DISABLED
+              value: "true"
+            - name: QDRANT__SERVICE__API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $qdrant }}
+                  key: api-key
           ports:
             - name: http
               containerPort: 6333

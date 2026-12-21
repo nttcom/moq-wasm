@@ -11,4 +11,4 @@ RUN mkdir -p /models \
 
 EXPOSE 8080
 # Cloud Run sets PORT; local runs default to 8080.
-ENTRYPOINT ["sh", "-c", "exec /app/llama-server --embeddings -m /models/embeddinggemma-2-Q8_0.gguf --host 0.0.0.0 --port ${PORT:-8080}"]
+ENTRYPOINT ["sh", "-c", "exec /app/llama-server --embeddings -ub 2048 -b 2048 -m /models/embeddinggemma-2-Q8_0.gguf --host 0.0.0.0 --port ${PORT:-8080}"]

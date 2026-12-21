@@ -273,7 +273,7 @@ observability:
 # in the object store, so it needs no backups.
 qdrant:
   enabled: false
-  image: qdrant/qdrant:v1.20.4@sha256:82ffd84c4e2fff9634e7d2ef1e48c17f397585e0f96e6d90362b95c89d8e6439
+  image: qdrant/qdrant:v1.20.4-unprivileged@sha256:da8c67842e3d12bf4c553f43187e5777a23eaa73a40ed9014a14f6d7198a048c
   storage: 10Gi
   resources:
     requests:
