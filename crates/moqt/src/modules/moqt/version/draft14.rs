@@ -483,18 +483,27 @@ impl ControlChannel {
                 );
                 (ControlMessageType::PublishNamespaceCancel, cancel.encode())
             }
-            Notification::UnsubscribeNamespace {
-                track_namespace_prefix,
-                ..
-            } => (
-                ControlMessageType::UnSubscribeNamespace,
-                UnsubscribeNamespace::new(track_namespace_prefix).encode(),
-            ),
             Notification::GoAway(m) => (ControlMessageType::GoAway, m.encode()),
             Notification::MaxRequestId(m) => (ControlMessageType::MaxRequestId, m.encode()),
             Notification::RequestsBlocked(m) => (ControlMessageType::RequestsBlocked, m.encode()),
         };
         self.send_answer(message_type, payload).await
+    }
+
+    pub(super) async fn unsubscribe_namespace(
+        &self,
+        track_namespace_prefix: TrackNamespace,
+    ) -> Result<(), TransportSendError> {
+        let result = self
+            .send_answer(
+                ControlMessageType::UnSubscribeNamespace,
+                UnsubscribeNamespace::new(track_namespace_prefix).encode(),
+            )
+            .await;
+        match result {
+            Err(TransportSendError::ConnectionLost { .. }) => Ok(()),
+            result => result,
+        }
     }
 
     async fn send_answer(

@@ -43,7 +43,7 @@ use crate::{
                 session_context::{
                     CarriedSubscription, PublishDoneInfo, PublishSubscriptionTarget, SessionContext,
                 },
-                session_creator::{ClientEndpoint, SetupRejected},
+                session_creator::{ClientEndpoint, refuses_token},
                 session_events::{self, MAX_UNREAD_EVENTS, SessionEventReceiver},
                 subscriber::{namespace::send_subscribe_namespace, subscribe::send_subscribe},
             },
@@ -598,7 +598,7 @@ async fn reconnect(
             Ok(migrated) => return Ok(migrated),
             Err(error) => error,
         };
-        if rejects_token(&error) {
+        if refuses_token(&error) {
             if token_retried {
                 return Err(error);
             }
@@ -616,12 +616,6 @@ async fn reconnect(
         executor::sleep(retry_at.saturating_sub(executor::now())).await;
         delay = (delay * 2).min(RECONNECT_MAX_DELAY);
     }
-}
-
-fn rejects_token(error: &anyhow::Error) -> bool {
-    error
-        .downcast_ref::<SetupRejected>()
-        .is_some_and(SetupRejected::refuses_token)
 }
 
 async fn migrate(

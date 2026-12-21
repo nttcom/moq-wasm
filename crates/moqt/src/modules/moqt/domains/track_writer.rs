@@ -187,16 +187,12 @@ impl TrackWriter {
     }
 
     pub async fn finish(mut self) -> anyhow::Result<()> {
-        self.end_open_group().await
+        self.end_group().await
     }
 
     /// Ends the open group with an End of Group status object and closes its
     /// stream. The next object must open a new group.
     pub async fn end_group(&mut self) -> anyhow::Result<()> {
-        self.end_open_group().await
-    }
-
-    async fn end_open_group(&mut self) -> anyhow::Result<()> {
         self.reset_abandoned_group().await;
         match self.slot.take_open() {
             Some(group) => group.finish().await,
@@ -219,7 +215,7 @@ impl TrackWriter {
     }
 
     async fn finish_current_group(&mut self) {
-        if let Err(error) = self.end_open_group().await {
+        if let Err(error) = self.end_group().await {
             tracing::debug!(?error, "previous group could not be finished");
         }
     }

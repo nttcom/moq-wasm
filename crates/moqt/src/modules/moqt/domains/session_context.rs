@@ -155,6 +155,18 @@ struct Connections {
 }
 
 impl Connections {
+    fn all(&self) -> impl Iterator<Item = &Arc<Connection>> {
+        std::iter::once(&self.current)
+            .chain(self.previous.iter())
+            .chain(self.migrating.iter())
+    }
+
+    fn is_migrating(&self, connection: &Connection) -> bool {
+        self.migrating
+            .as_ref()
+            .is_some_and(|migrating| std::ptr::eq(&**migrating, connection))
+    }
+
     fn retire(&mut self, connection: &Connection) {
         self.retired = self.retired.add(connection.transport.stats());
     }
@@ -457,13 +469,10 @@ impl SessionContext {
         logical_id: LogicalId,
     ) -> Option<(Arc<Connection>, RequestId)> {
         let connections = lock_ignoring_poison(&self.connections);
-        std::iter::once(&connections.current)
-            .chain(connections.previous.iter())
-            .chain(connections.migrating.iter())
-            .find_map(|connection| {
-                let wire_id = connection.issued_request_id(logical_id)?;
-                Some((connection.clone(), wire_id))
-            })
+        connections.all().find_map(|connection| {
+            let wire_id = connection.issued_request_id(logical_id)?;
+            Some((connection.clone(), wire_id))
+        })
     }
 
     /// Makes `connection` the target of requests received while a migration
@@ -476,11 +485,7 @@ impl SessionContext {
     pub(crate) fn clear_migrating(&self, connection: &Connection) {
         let cleared = {
             let mut connections = lock_ignoring_poison(&self.connections);
-            if connections
-                .migrating
-                .as_ref()
-                .is_some_and(|migrating| std::ptr::eq(&**migrating, connection))
-            {
+            if connections.is_migrating(connection) {
                 connections.migrating = None;
                 true
             } else {
@@ -504,11 +509,7 @@ impl SessionContext {
     }
 
     fn is_migrating(&self, connection: &Connection) -> bool {
-        let connections = lock_ignoring_poison(&self.connections);
-        connections
-            .migrating
-            .as_ref()
-            .is_some_and(|migrating| std::ptr::eq(&**migrating, connection))
+        lock_ignoring_poison(&self.connections).is_migrating(connection)
     }
 
     fn has_migrating_connection(&self) -> bool {
@@ -673,10 +674,7 @@ impl SessionContext {
     /// it, including one a migration attempt is preparing.
     pub(crate) fn stop_serving(&self, request_id: LogicalId) {
         let connections = lock_ignoring_poison(&self.connections);
-        for connection in std::iter::once(&connections.current)
-            .chain(connections.previous.iter())
-            .chain(connections.migrating.iter())
-        {
+        for connection in connections.all() {
             connection.stop_serving(request_id);
         }
     }
