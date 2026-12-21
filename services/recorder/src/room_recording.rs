@@ -821,6 +821,61 @@ mod tests {
         assert_one_live_subscription_per_track(false).await;
     }
 
+    async fn assert_encrypted_catalog_fails_member(archive: bool) {
+        // Arrange
+        let namespace = "anon/room/alice";
+        let publisher = crate::test_support::encrypted_catalog_publisher(namespace).await;
+        let connection = RelayConnection::connect(&publisher.url, false, None)
+            .await
+            .unwrap();
+        let target = archive.then(|| {
+            Arc::new(ArchiveTarget {
+                store: Arc::new(object_store::memory::InMemory::new()),
+                prefix: Path::from("archive"),
+                clock: RecordingClock::started_at(0),
+            })
+        });
+        let dir = crate::test_support::scratch_dir();
+        let record_state = Arc::new(record_state(RoomState::Recording));
+        let (_stop_sender, stop) = watch::channel(false);
+        let recording = record_member(
+            Arc::clone(&connection.session),
+            namespace.to_string(),
+            &dir,
+            Arc::new(camera_options()),
+            target,
+            stop,
+            Arc::clone(&record_state),
+        );
+
+        // Act
+        let files = tokio::time::timeout(Duration::from_secs(5), recording)
+            .await
+            .expect("the encrypted catalog did not fail the member");
+
+        // Assert
+        assert!(files.files.is_empty());
+        assert!(files.screen_share.is_empty());
+        let members = lock(&record_state).members.clone();
+        assert_eq!(
+            members[0].error.as_deref(),
+            Some(crate::archive_receiver::E2EE_RECORDING_UNSUPPORTED)
+        );
+        assert!(members[0].finished);
+        connection.close().await;
+        tokio::fs::remove_dir_all(dir).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_encrypted_catalog_surfaces_the_error_in_the_room_record() {
+        assert_encrypted_catalog_fails_member(false).await;
+    }
+
+    #[tokio::test]
+    async fn an_encrypted_catalog_surfaces_the_error_in_the_room_archive() {
+        assert_encrypted_catalog_fails_member(true).await;
+    }
+
     #[tokio::test]
     async fn a_participant_is_listed_as_soon_as_its_recording_is_created() {
         // Arrange

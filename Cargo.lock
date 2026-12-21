@@ -3620,6 +3620,7 @@ dependencies = [
  "object_store",
  "proptest",
  "reqwest",
+ "secure-objects",
  "serde",
  "serde_json",
  "telemetry-otlp",

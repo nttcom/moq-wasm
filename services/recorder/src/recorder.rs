@@ -5,12 +5,9 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use broadcast::{
-    CatalogReader,
-    selection::{
-        AudioChoice, Selection, SourceChoice, TrackChoice, VideoChoice, keeps, select_audio,
-        select_tracks, select_video,
-    },
+use broadcast::selection::{
+    AudioChoice, Selection, SourceChoice, TrackChoice, VideoChoice, keeps, select_audio,
+    select_tracks, select_video,
 };
 use mediapack::Timestamp;
 use moqt::{
@@ -137,11 +134,19 @@ async fn record_until_interrupted(session: &Session, args: &Args) -> Result<()> 
 }
 
 async fn list_tracks(session: &Session, namespace: &str) -> Result<()> {
-    let catalog = CatalogReader::open(session, namespace)
-        .await?
-        .next()
-        .await?
-        .context("catalog track ended")?;
+    let feed = CatalogFeed::subscribe(session, namespace, CurrentGroup::Optional).await?;
+    let mut catalog = feed.reader()?;
+    let catalog = loop {
+        match catalog.next().await? {
+            Some(Event::Object(object))
+                if object.status == ObjectStatus::Normal && !object.payload.is_empty() =>
+            {
+                break Catalog::parse(&object.payload).context("catalog is not MSF JSON")?;
+            }
+            Some(_) => {}
+            None => anyhow::bail!("catalog track ended"),
+        }
+    };
     println!("{}", track_table(&catalog));
     Ok(())
 }
@@ -565,5 +570,82 @@ mod tests {
         // Assert
         assert!(status.success());
         assert!(received.is_ok(), "the SIGINT was lost");
+    }
+
+    #[tokio::test]
+    async fn an_encrypted_catalog_fails_the_recording_before_creating_a_file() {
+        // Arrange
+        let dir = crate::test_support::scratch_dir();
+        let path = dir.join("out.mp4");
+        let namespace = "anon/test";
+        let publisher = crate::test_support::encrypted_catalog_publisher(namespace).await;
+        let connection = crate::relay::RelayConnection::connect(&publisher.url, false, None)
+            .await
+            .unwrap();
+        let feed = CatalogFeed::subscribe(&connection.session, namespace, CurrentGroup::Optional)
+            .await
+            .unwrap();
+        let options = BroadcastOptions {
+            content: Content::Camera,
+            video_track: None,
+            max_video_height: 720,
+            audio_track: None,
+            layout: crate::recording::Layout::Combined,
+            from_cache: false,
+            segment_length: None,
+            upload: None,
+        };
+        let (_stop_sender, stop) = watch::channel(false);
+
+        // Act
+        let error = tokio::time::timeout(
+            Duration::from_secs(5),
+            record_broadcast(
+                &connection.session,
+                namespace,
+                path.clone(),
+                &options,
+                &feed,
+                stop,
+            ),
+        )
+        .await
+        .expect("the encrypted catalog did not fail the recording")
+        .unwrap_err();
+
+        // Assert
+        assert_eq!(
+            format!("{error:#}"),
+            crate::archive_receiver::E2EE_RECORDING_UNSUPPORTED
+        );
+        assert!(!path.exists());
+        connection.close().await;
+        tokio::fs::remove_dir_all(dir).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_encrypted_catalog_fails_listing_tracks_immediately() {
+        // Arrange
+        let namespace = "anon/test";
+        let publisher = crate::test_support::encrypted_catalog_publisher(namespace).await;
+        let connection = crate::relay::RelayConnection::connect(&publisher.url, false, None)
+            .await
+            .unwrap();
+
+        // Act
+        let error = tokio::time::timeout(
+            Duration::from_secs(5),
+            list_tracks(&connection.session, namespace),
+        )
+        .await
+        .expect("the encrypted catalog did not fail listing tracks")
+        .unwrap_err();
+
+        // Assert
+        assert_eq!(
+            format!("{error:#}"),
+            crate::archive_receiver::E2EE_RECORDING_UNSUPPORTED
+        );
+        connection.close().await;
     }
 }

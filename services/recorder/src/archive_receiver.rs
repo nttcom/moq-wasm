@@ -7,10 +7,29 @@ use moqt::{
     executor::{self, AbortOnDrop},
     fetch::{Fetch, FetchOption},
     object::ContentExists,
-    object::{Object, Subgroup, SubgroupStart, TrackData},
+    object::{Object, ObjectStatus, Subgroup, SubgroupStart, TrackData},
     subscribe::{FilterType, SubscribeOption},
 };
+use secure_objects::KeyId;
 use tokio::{sync::mpsc, task::JoinSet};
+
+pub(crate) const E2EE_RECORDING_UNSUPPORTED: &str =
+    "broadcast is end-to-end encrypted; server-side recording is unsupported";
+
+/// Returns the Key ID of an encrypted catalog object, whose payload is not
+/// plaintext MSF JSON.
+fn encrypted_catalog_key_id(event: &Event) -> Option<KeyId> {
+    let Event::Object(object) = event else {
+        return None;
+    };
+    if object.status != ObjectStatus::Normal || object.payload.is_empty() {
+        return None;
+    }
+    let key_id = secure_objects::key_id(&object.extension_headers).ok()?;
+    msf::Catalog::parse(&object.payload)
+        .is_err()
+        .then_some(key_id)
+}
 
 #[derive(Clone)]
 pub(crate) enum Event {
@@ -216,6 +235,7 @@ impl CatalogFeed {
             current_group,
         )
         .await?;
+        let track_namespace = namespace.to_owned();
         let (readers, mut new_readers) =
             mpsc::unbounded_channel::<mpsc::UnboundedSender<Result<Event, String>>>();
         let task = executor::spawn("recorder-archive-catalog", async move {
@@ -244,6 +264,20 @@ impl CatalogFeed {
                     },
                     item = track.next(), if open => match item {
                         Ok(Some(event)) => {
+                            if let Some(key_id) = encrypted_catalog_key_id(&event) {
+                                tracing::warn!(
+                                    track_namespace = %track_namespace,
+                                    key_id = key_id.get(),
+                                    "broadcast is end-to-end encrypted; server-side recording is unsupported"
+                                );
+                                open = false;
+                                let message = E2EE_RECORDING_UNSUPPORTED.to_string();
+                                for reader in readers.drain(..) {
+                                    let _ = reader.send(Err(message.clone()));
+                                }
+                                failure = Some(message);
+                                continue;
+                            }
                             if matches!(&event, Event::Object(object) if !object.payload.is_empty()) {
                                 latest = Some(event.clone());
                             }
@@ -745,6 +779,30 @@ mod tests {
 
         // Assert
         assert_eq!(payload.as_deref(), Some(&b"second"[..]));
+        connection.close().await;
+    }
+
+    #[tokio::test]
+    async fn an_encrypted_catalog_fails_the_feed_with_a_clear_error() {
+        // Arrange
+        let object = crate::test_support::protected_catalog_object("anon/test");
+        let url = datagram_publisher(vec![object]);
+        let connection = RelayConnection::connect(&url, false, None).await.unwrap();
+        let feed = CatalogFeed::subscribe(&connection.session, "anon/test", CurrentGroup::Required)
+            .await
+            .unwrap();
+        let mut reader = feed.reader().unwrap();
+
+        // Act
+        let result = tokio::time::timeout(Duration::from_secs(5), reader.next())
+            .await
+            .expect("the encrypted catalog did not fail the feed");
+
+        // Assert
+        let Err(error) = result else {
+            panic!("the encrypted catalog was delivered");
+        };
+        assert_eq!(format!("{error:#}"), E2EE_RECORDING_UNSUPPORTED);
         connection.close().await;
     }
 }

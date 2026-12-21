@@ -22,6 +22,7 @@ moqt = { path = "../../crates/moqt" }
 msf = { path = "../../crates/msf" }
 object_store = { workspace = true, features = ["fs", "gcp"] }
 reqwest = { workspace = true, features = ["json", "multipart", "rustls"] }
+secure-objects = { path = "../../crates/secure-objects" }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["full"] }
