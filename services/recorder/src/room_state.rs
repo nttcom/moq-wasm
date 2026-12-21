@@ -29,34 +29,32 @@ pub(crate) struct RecordingOptions {
 }
 
 impl RecordingOptions {
-    pub(crate) fn from_json(body: &Value) -> Result<Self, &'static str> {
+    pub(crate) fn from_json(body: &Value) -> Result<Self, String> {
         let layout = match body.get("layout").and_then(Value::as_str) {
             None => Layout::Combined,
-            Some(name) => {
-                Layout::from_str(name, false).map_err(|_| "layout must be combined or per-track")?
-            }
+            Some(name) => Layout::from_str(name, false)
+                .map_err(|_| "layout must be combined or per-track".to_string())?,
         };
         let composite = match body.get("composite") {
             None => false,
             Some(Value::Bool(composite)) => *composite,
-            Some(_) => return Err("composite must be a boolean"),
+            Some(_) => return Err("composite must be a boolean".to_string()),
         };
         let format = match body.get("format") {
             None => RecordingFormat::Mp4,
-            Some(Value::String(name)) => {
-                RecordingFormat::from_str(name, false).map_err(|_| "format must be mp4 or moq")?
-            }
-            Some(_) => return Err("format must be mp4 or moq"),
+            Some(Value::String(name)) => RecordingFormat::from_str(name, false)
+                .map_err(|_| "format must be mp4 or moq".to_string())?,
+            Some(_) => return Err("format must be mp4 or moq".to_string()),
         };
         let transcribe = match body.get("transcribe") {
             None => None,
             Some(Value::String(name)) if name == "cohere-transcribe-2" => Some(name.clone()),
-            Some(_) => return Err("transcribe must be cohere-transcribe-2"),
+            Some(_) => return Err("transcribe must be cohere-transcribe-2".to_string()),
         };
         let transcribe_language = match body.get("transcribe_language") {
             None => default_transcribe_language(),
             Some(Value::String(language)) if valid_language(language) => language.clone(),
-            Some(_) => return Err(LANGUAGE_ERROR),
+            Some(_) => return Err(format!("transcribe_language {LANGUAGE_ERROR}")),
         };
         Ok(Self {
             layout,
@@ -214,7 +212,7 @@ mod tests {
                 transcribe_language: "ja".to_string(),
             }
         );
-        assert_eq!(invalid, Err("format must be mp4 or moq"));
+        assert_eq!(invalid, Err("format must be mp4 or moq".to_string()));
     }
 
     #[test]
@@ -235,8 +233,14 @@ mod tests {
                 transcribe_language: "ja".to_string(),
             }
         );
-        assert_eq!(wrong_model, Err("transcribe must be cohere-transcribe-2"));
-        assert_eq!(wrong_type, Err("transcribe must be cohere-transcribe-2"));
+        assert_eq!(
+            wrong_model,
+            Err("transcribe must be cohere-transcribe-2".to_string())
+        );
+        assert_eq!(
+            wrong_type,
+            Err("transcribe must be cohere-transcribe-2".to_string())
+        );
     }
 
     #[test]
@@ -259,7 +263,10 @@ mod tests {
         // Assert
         assert_eq!(english.unwrap().transcribe_language, "en".to_string());
         for body in invalid {
-            assert_eq!(RecordingOptions::from_json(&body), Err(LANGUAGE_ERROR));
+            assert_eq!(
+                RecordingOptions::from_json(&body),
+                Err(format!("transcribe_language {LANGUAGE_ERROR}"))
+            );
         }
     }
 

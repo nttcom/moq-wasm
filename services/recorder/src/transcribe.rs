@@ -369,10 +369,10 @@ fn word_cues(words: &[Word], offset_ms: u64) -> Vec<Cue> {
         let time = word_time(word);
         let first = word.word.chars().next();
         if !chars.is_empty()
-            && first.is_some_and(|ch| !ch.is_whitespace() && ch.is_ascii_alphanumeric())
-            && chars
-                .last()
-                .is_some_and(|ch: &char| ch.is_ascii_alphanumeric())
+            && first.is_some_and(|ch| ch.is_ascii_alphanumeric())
+            && chars.last().is_some_and(|ch: &char| {
+                ch.is_ascii_alphanumeric() || matches!(*ch, '.' | ',' | '!' | '?' | ';' | ':')
+            })
         {
             chars.push(' ');
             times.push(time);
@@ -1014,6 +1014,48 @@ mod tests {
         );
     }
 
+    #[test]
+    fn joins_english_word_cues_after_punctuation() {
+        // Arrange: three words with punctuation at the joins
+        let words = [
+            Word {
+                word: "Hello,".to_string(),
+                start: 0.0,
+                end: 0.5,
+            },
+            Word {
+                word: "world.".to_string(),
+                start: 0.6,
+                end: 1.0,
+            },
+            Word {
+                word: "Next".to_string(),
+                start: 1.1,
+                end: 1.5,
+            },
+        ];
+
+        // Act
+        let cues = word_cues(&words, 0);
+
+        // Assert: the words read as two spaced cues split after the sentence period
+        assert_eq!(
+            cues,
+            [
+                Cue {
+                    start_ms: 0,
+                    end_ms: 1_000,
+                    text: "Hello, world.".to_string(),
+                },
+                Cue {
+                    start_ms: 1_100,
+                    end_ms: 1_500,
+                    text: "Next".to_string(),
+                },
+            ]
+        );
+    }
+
     fn dropped_text_and_words() -> impl Strategy<Value = (String, Vec<Word>, u64)> {
         let ch = prop_oneof![
             6 => Just('あ'),
@@ -1111,9 +1153,8 @@ mod tests {
                 .count();
             prop_assume!(significant > 0);
             let dropped = significant - kept;
-            prop_assume!(dropped * 2 != significant);
             let actual = piece_cues(&text, &words, offset);
-            if dropped * 2 < significant {
+            if dropped * 2 <= significant {
                 let expected = cues(&text, &align(&text, &words), offset);
                 prop_assert_eq!(actual, expected);
             } else {
@@ -1162,7 +1203,7 @@ mod tests {
 
     #[test]
     fn splits_english_cues_after_sentence_periods_only() {
-        // Arrange: decimal and initial-like periods are not sentence ends
+        // Arrange: a decimal and a period with no following space are not sentence ends
         let text = "Hello everyone. Today we cover 3.5 items. Thanks.";
         let times: Vec<CharTime> = (0..text.chars().count() as u64)
             .map(|index| time(index * 100, index * 100 + 50))
@@ -1171,7 +1212,7 @@ mod tests {
         // Act
         let split = cues(text, &times, 0);
 
-        // Assert: three cues and no split inside 3.5 or e.g.x
+        // Assert: three cues and no split inside 3.5 or after a period with no following space
         assert_eq!(
             split
                 .iter()
