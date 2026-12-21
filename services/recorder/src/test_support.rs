@@ -6,6 +6,7 @@ use std::{
     },
 };
 
+use base64::Engine as _;
 use broadcast::parse_namespace_path;
 use mediapack::{
     AudioConfig, AudioSample, MediaEvent, Timestamp, VideoSample,
@@ -211,6 +212,14 @@ pub(crate) async fn stored_room(
     members: Vec<(&str, Vec<StoredArchive<'_>>)>,
 ) -> (RecordingStore, StoredRecording) {
     let store = RecordingStore::open(&url::Url::parse("memory:///").unwrap()).unwrap();
+    let recording = stored_room_in(&store, members).await;
+    (store, recording)
+}
+
+pub(crate) async fn stored_room_in(
+    store: &RecordingStore,
+    members: Vec<(&str, Vec<StoredArchive<'_>>)>,
+) -> StoredRecording {
     let key = room_record_key();
     let prefix = store.recording_dir(&key);
     let mut listed = Vec::new();
@@ -247,10 +256,9 @@ pub(crate) async fn stored_room(
         )
         .await
         .unwrap();
-    let recording = StoredRecording::open(&store, &key, "anon/room")
+    StoredRecording::open(store, &key, "anon/room")
         .await
-        .unwrap();
-    (store, recording)
+        .unwrap()
 }
 
 pub(crate) fn stored_object(
@@ -273,14 +281,55 @@ pub(crate) fn stored_object(
 }
 
 pub(crate) fn recorded_object(group_id: u64, timestamp_us: u64) -> moqt::object::Object {
+    media_object(group_id, 0, timestamp_us, "frame")
+}
+
+pub(crate) fn media_object(
+    group_id: u64,
+    object_id: u64,
+    timestamp_us: u64,
+    payload: impl Into<bytes::Bytes>,
+) -> moqt::object::Object {
     use mediapack::loc::{LocExtension, TIMESCALE_ID, TIMESTAMP_ID, to_extension_headers};
 
-    let mut object = stored_object(group_id, 0, "frame");
+    let mut object = stored_object(group_id, object_id, payload);
     object.extension_headers = to_extension_headers(&[
         LocExtension::varint(TIMESTAMP_ID, timestamp_us),
         LocExtension::varint(TIMESCALE_ID, 1_000_000),
     ]);
     object
+}
+
+/// The media fixture's AAC audio as LOC objects starting at `start_us` on the
+/// recording clock, with a catalog listing the audio track.
+pub(crate) fn recorded_audio_archive(start_us: u64) -> StoredArchive<'static> {
+    let fixture = fixture();
+    let config = fixture.audio_config.aac().unwrap();
+    let mut audio = loc_track("audio", msf::KnownTrackRole::Audio);
+    audio.codec = Some(config.codec_string());
+    audio.sample_rate = Some(config.sample_rate);
+    audio.channel_config = Some("mono".to_string());
+    let init_data = audio
+        .set_inline_init_data(base64::engine::general_purpose::STANDARD.encode(config.to_bytes()));
+    let mut catalog = msf::Catalog::new(vec![audio], 1);
+    catalog.init_data_list = Some(vec![init_data]);
+    let audio_objects = fixture
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            MediaEvent::Audio(sample) => Some((sample.pts, sample.data.clone())),
+            _ => None,
+        })
+        .enumerate()
+        .map(|(index, (pts, data))| media_object(0, index as u64, start_us + pts.micros(), data))
+        .collect();
+    vec![
+        (
+            "catalog",
+            vec![stored_object(0, 0, serde_json::to_vec(&catalog).unwrap())],
+        ),
+        ("audio", audio_objects),
+    ]
 }
 
 /// A `loc` track of `role` with the fields draft-ietf-moq-msf-02 §5.2.4.1 requires.
@@ -325,6 +374,12 @@ pub(crate) async fn recorded_camera() -> StoredRecording {
 }
 
 pub(crate) async fn recorded_meeting(documents: Vec<serde_json::Value>) -> StoredRecording {
+    recorded_meeting_with_store(documents).await.1
+}
+
+pub(crate) async fn recorded_meeting_with_store(
+    documents: Vec<serde_json::Value>,
+) -> (RecordingStore, StoredRecording) {
     use msf::{Catalog, KnownPackaging, KnownTrackRole, Track};
 
     let session = |start_s: u64, with_audio: bool| {
@@ -356,7 +411,7 @@ pub(crate) async fn recorded_meeting(documents: Vec<serde_json::Value>) -> Store
             stored_object(7, object_id as u64, serde_json::to_vec(records).unwrap())
         })
         .collect();
-    let (_store, recording) = stored_room(vec![
+    stored_room(vec![
         ("anon/room/alice", vec![session(0, true), session(10, true)]),
         ("anon/room/bob", vec![session(0, false)]),
         (
@@ -364,8 +419,7 @@ pub(crate) async fn recorded_meeting(documents: Vec<serde_json::Value>) -> Store
             vec![vec![("transcript", transcript)]],
         ),
     ])
-    .await;
-    recording
+    .await
 }
 
 pub(crate) fn transcript_record(m_ms: u64, speaker: &str) -> serde_json::Value {

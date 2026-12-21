@@ -1,18 +1,28 @@
 use std::path::{Path as LocalPath, PathBuf};
 
 use anyhow::{Context, Result};
-use mediapack::Timestamp;
+use broadcast::selection::{self, AudioChoice, SourceChoice, TrackChoice, VideoChoice};
+use mediapack::{
+    Timestamp,
+    loc::{self, LocObject},
+};
+use msf::{CATALOG_TRACK_NAME, Catalog, KnownTrackRole};
 use object_store::path::Path;
+use transcode::EventSource;
 
 use crate::{
     TranscribeArgs,
+    archive_reader::{StoredRecording, StoredTrack},
     composite::{MemberFiles, room_origin},
     manifest::download_all,
+    recorder::Content,
     recording::RecordedFile,
-    room_state::JobState,
+    recording_clock::MICROS_PER_MILLI,
+    room_recording::is_under,
+    room_state::{JobState, RecordingFormat},
     store::{RecordingKey, RecordingStore},
-    transcribe::{AsrClient, transcribe_member},
-    transcript::Transcript,
+    transcribe::{AsrClient, transcribe_events, transcribe_member},
+    transcript::{Transcript, TranscriptSegment},
 };
 
 pub(crate) async fn run(args: TranscribeArgs) -> Result<()> {
@@ -24,7 +34,9 @@ pub(crate) async fn run(args: TranscribeArgs) -> Result<()> {
     let work_dir = args.work_dir.join(&args.id);
     let asr = AsrClient::new(&args.asr_url, &args.asr_model, args.asr_identity_token);
     let result = transcribe(&store, &key, &work_dir, &asr, &args.asr_model).await;
-    if let Err(error) = tokio::fs::remove_dir_all(&work_dir).await {
+    if let Err(error) = tokio::fs::remove_dir_all(&work_dir).await
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
         tracing::warn!(file_path = %work_dir.display(), %error, "cannot remove the work directory");
     }
     let state = match &result {
@@ -46,47 +58,141 @@ async fn transcribe(
     model: &str,
 ) -> Result<()> {
     let id = key.id();
-    let manifest = store
-        .read_manifest(key)
+    let record = store
+        .read_state(key)
         .await?
-        .with_context(|| format!("recording {id} has no manifest"))?;
-    tokio::fs::create_dir_all(work_dir)
-        .await
-        .with_context(|| format!("cannot create {}", work_dir.display()))?;
-    let mut members = Vec::new();
-    for member in manifest.members {
-        let files = download_all(store, member.files, work_dir).await;
-        let screen_share = member
-            .screen_share
-            .into_iter()
-            .map(|file| RecordedFile {
-                path: PathBuf::new(),
-                key: Some(Path::from(file.key)),
-                capture_origin: Some(Timestamp::from_micros(file.capture_origin_us)),
-            })
-            .collect();
-        members.push(MemberFiles {
-            namespace: member.namespace,
-            files,
-            screen_share,
-        });
-    }
-    let origin = room_origin(&members).context("the room recording wrote no media")?;
+        .with_context(|| format!("recording {id} has no state"))?;
     tracing::info!(recording_id = id, "transcribing the room");
-    let mut segments = Vec::new();
-    for member in &members {
-        segments.extend(transcribe_member(asr, member, origin).await?);
-    }
+    let (origin_unix_us, mut segments) = match record.format {
+        RecordingFormat::Mp4 => {
+            let manifest = store
+                .read_manifest(key)
+                .await?
+                .with_context(|| format!("recording {id} has no manifest"))?;
+            tokio::fs::create_dir_all(work_dir)
+                .await
+                .with_context(|| format!("cannot create {}", work_dir.display()))?;
+            let mut members = Vec::new();
+            for member in manifest.members {
+                let files = download_all(store, member.files, work_dir).await;
+                let screen_share = member
+                    .screen_share
+                    .into_iter()
+                    .map(|file| RecordedFile {
+                        path: PathBuf::new(),
+                        key: Some(Path::from(file.key)),
+                        capture_origin: Some(Timestamp::from_micros(file.capture_origin_us)),
+                    })
+                    .collect();
+                members.push(MemberFiles {
+                    namespace: member.namespace,
+                    files,
+                    screen_share,
+                });
+            }
+            let origin = room_origin(&members).context("the room recording wrote no media")?;
+            let mut segments = Vec::new();
+            for member in &members {
+                segments.extend(transcribe_member(asr, member, origin).await?);
+            }
+            (origin.micros(), segments)
+        }
+        RecordingFormat::Moq => {
+            let recording = StoredRecording::open(store, key, &record.namespace_prefix).await?;
+            let segments = transcribe_archive(asr, &recording).await?;
+            (recording.started_at_ms * MICROS_PER_MILLI, segments)
+        }
+    };
     segments.sort_by_key(|segment| segment.start_ms);
     let transcript = Transcript {
         version: 1,
         asr: model.to_string(),
-        origin_unix_us: origin.micros(),
+        origin_unix_us,
         segments,
     };
     store.write_transcript(key, &transcript).await?;
     tracing::info!(recording_id = id, "room transcribed");
     Ok(())
+}
+
+async fn transcribe_archive(
+    asr: &AsrClient,
+    recording: &StoredRecording,
+) -> Result<Vec<TranscriptSegment>> {
+    let mut segments = Vec::new();
+    for namespace in recording.namespaces() {
+        let tracks: Vec<&StoredTrack> = recording
+            .tracks
+            .iter()
+            .filter(|track| track.namespace == namespace)
+            .map(AsRef::as_ref)
+            .collect();
+        let Some(first) = tracks.first() else {
+            continue;
+        };
+        if first.content != Content::Camera
+            || is_under(&recording.room, &first.source_namespace, "bots")
+        {
+            continue;
+        }
+        let Some(audio) = audio_events(recording, &tracks).await? else {
+            continue;
+        };
+        segments.extend(transcribe_events(asr, &first.source_namespace, audio).await?);
+    }
+    Ok(segments)
+}
+
+async fn audio_events(
+    recording: &StoredRecording,
+    tracks: &[&StoredTrack],
+) -> Result<Option<EventSource>> {
+    let Some(catalog_track) = tracks.iter().find(|track| track.name == CATALOG_TRACK_NAME) else {
+        return Ok(None);
+    };
+    let catalogs: Vec<Catalog> = recording
+        .documents(catalog_track, |payload| serde_json::from_slice(payload))
+        .await?;
+    let mut selected = None;
+    for catalog in catalogs.iter().rev() {
+        for listed in catalog.loc_tracks() {
+            if !listed.has_role(KnownTrackRole::Audio) {
+                continue;
+            }
+            let Some(track) = tracks.iter().find(|track| track.name == listed.name) else {
+                continue;
+            };
+            let Some(audio) = selection::select_audio(
+                catalog,
+                TrackChoice {
+                    source: SourceChoice::Main,
+                    video: VideoChoice::Off,
+                    audio: AudioChoice::Named(&listed.name),
+                },
+            )?
+            else {
+                continue;
+            };
+            selected = Some((*track, audio.config));
+            break;
+        }
+        if selected.is_some() {
+            break;
+        }
+    }
+    let Some((track, config)) = selected else {
+        return Ok(None);
+    };
+    let mut demuxer = loc::Demuxer::audio(config).with_capture_origin(Timestamp::ZERO);
+    let mut events = Vec::new();
+    for object in recording.track_objects(track).await? {
+        let object = LocObject {
+            extensions: loc::from_extension_headers(&object.extension_headers),
+            payload: object.payload,
+        };
+        events.extend(demuxer.push(&object)?);
+    }
+    Ok(Some(Box::new(events.into_iter().map(Ok))))
 }
 
 #[cfg(test)]
@@ -98,7 +204,12 @@ mod tests {
     use url::Url;
 
     use super::*;
-    use crate::test_support::{scratch_dir, write_fixture_fmp4};
+    use crate::{
+        room_state::RoomState,
+        test_support::{
+            recorded_audio_archive, room_record, scratch_dir, stored_room_in, write_fixture_fmp4,
+        },
+    };
 
     const ORIGIN_US: u64 = 1_700_000_000_000_000;
     const EARLIER_ORIGIN_US: u64 = 1_699_999_999_000_000;
@@ -115,6 +226,9 @@ mod tests {
         write_fixture_fmp4(&source);
         let store = RecordingStore::open(&Url::from_directory_path(&store_dir).unwrap()).unwrap();
         let recording = RecordingKey::new("anon", "1").unwrap();
+        let mut record = room_record(RoomState::Finished);
+        record.id = "1".to_string();
+        store.write_state(&record).await.unwrap();
         let camera = store.recording_dir(&recording).join("a.mp4");
         store
             .object_store()
@@ -242,5 +356,74 @@ mod tests {
                 .is_some_and(|error| !error.is_empty())
         );
         assert!(!work_left);
+    }
+
+    #[tokio::test]
+    async fn transcribes_the_camera_audio_of_a_moq_archive_on_media_time() {
+        // Arrange: AAC audio starting 10 minutes into the recording, so the
+        // first piece is silence and the second piece keeps media time
+        const START_US: u64 = 600_000_000;
+        let dir = scratch_dir();
+        let store_dir = dir.join("store");
+        let store = RecordingStore::open(&Url::from_directory_path(&store_dir).unwrap()).unwrap();
+        stored_room_in(
+            &store,
+            vec![
+                ("anon/room/alice", vec![recorded_audio_archive(START_US)]),
+                ("anon/room/bots/policy", vec![recorded_audio_archive(0)]),
+            ],
+        )
+        .await;
+        let mut record = room_record(RoomState::Finished);
+        record.format = RecordingFormat::Moq;
+        store.write_state(&record).await.unwrap();
+        let answer = json!({
+            "text": "こんにちは。",
+            "words": [{ "word": "こんにちは", "start": 0.5, "end": 1.2 }],
+        });
+        let asr = StubServer::run(StatusCode::OK, answer.to_string()).await;
+        let args = TranscribeArgs {
+            app: "anon".to_string(),
+            id: "id".to_string(),
+            store: Url::from_directory_path(&store_dir).unwrap(),
+            work_dir: dir.join("work"),
+            asr_url: asr.url().to_string(),
+            asr_model: "cohere-transcribe-2".to_string(),
+            asr_identity_token: false,
+        };
+
+        // Act
+        run(args).await.unwrap();
+
+        // Assert: the 480.5 s piece offset plus the 0.5 s word is on media time,
+        // the speaker is the source namespace, and the bot archive is skipped
+        let transcript =
+            std::fs::read_to_string(store_dir.join("anon/recordings/id/transcript.json")).unwrap();
+        let state =
+            std::fs::read_to_string(store_dir.join("anon/state/id.transcript.json")).unwrap();
+        let work_left = dir.join("work/id").exists();
+        let requests = asr.requests();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let transcript: Value = serde_json::from_str(&transcript).unwrap();
+        assert_eq!(
+            transcript,
+            json!({
+                "version": 1,
+                "asr": "cohere-transcribe-2",
+                "origin_unix_us": ORIGIN_US,
+                "segments": [{
+                    "speaker": "anon/room/alice",
+                    "start_ms": 481_000,
+                    "end_ms": 481_700,
+                    "text": "こんにちは。",
+                }],
+            })
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&state).unwrap(),
+            json!({ "state": "done", "error": null })
+        );
+        assert!(!work_left);
+        assert_eq!(requests.len(), 1);
     }
 }

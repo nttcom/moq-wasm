@@ -12,6 +12,7 @@ use crate::{
     recorder::Content,
     room_recording::TRANSCRIBER_MEMBER,
     store::{RecordingKey, RecordingStore},
+    transcript::{TRANSCRIPT_FILE_NAME, Transcript},
 };
 
 const MAX_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
@@ -229,7 +230,16 @@ impl StoredRecording {
     }
 
     pub(crate) async fn payloads(&self, track: &StoredTrack) -> Result<Vec<Bytes>> {
-        let mut payloads = Vec::new();
+        Ok(self
+            .track_objects(track)
+            .await?
+            .into_iter()
+            .map(|object| object.payload)
+            .collect())
+    }
+
+    pub(crate) async fn track_objects(&self, track: &StoredTrack) -> Result<Vec<Object>> {
+        let mut objects = Vec::new();
         let mut cached_chunk = None;
         let mut data = Bytes::new();
         for entry in self
@@ -242,10 +252,24 @@ impl StoredRecording {
             }
             let object = decode_object(&entry.value, &data)?;
             if object.status == ObjectStatus::Normal {
-                payloads.push(object.payload);
+                objects.push(object);
             }
         }
-        Ok(payloads)
+        Ok(objects)
+    }
+
+    pub(crate) async fn transcript(&self) -> Result<Option<Transcript>> {
+        let key = self.prefix.clone().join(TRANSCRIPT_FILE_NAME);
+        match self.store.get(&key).await {
+            Ok(object) => {
+                let bytes = object.bytes().await?;
+                Ok(Some(
+                    serde_json::from_slice(&bytes).with_context(|| format!("malformed {key}"))?,
+                ))
+            }
+            Err(object_store::Error::NotFound { .. }) => Ok(None),
+            Err(error) => Err(error).with_context(|| format!("cannot read {key}")),
+        }
     }
 
     pub(crate) async fn documents<T>(

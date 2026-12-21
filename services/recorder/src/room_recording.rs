@@ -307,7 +307,7 @@ fn member_finished(
     }
 }
 
-fn is_under(prefix: &str, namespace: &str, element: &str) -> bool {
+pub(crate) fn is_under(prefix: &str, namespace: &str, element: &str) -> bool {
     namespace
         .strip_prefix(prefix)
         .and_then(|suffix| suffix.strip_prefix('/'))

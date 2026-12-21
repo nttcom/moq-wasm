@@ -4,6 +4,7 @@ use anyhow::{Context, Result, bail};
 use futures_util::{StreamExt, TryStreamExt};
 use mediapack::Timestamp;
 use serde::Deserialize;
+use transcode::EventSource;
 
 use crate::{
     composite::{Kind, MemberFiles, events, placed_files},
@@ -107,13 +108,23 @@ pub(crate) async fn transcribe_member(
     let Some(audio) = events(audio, Kind::Audio) else {
         return Ok(Vec::new());
     };
+    transcribe_events(asr, &member.namespace, audio).await
+}
+
+/// Transcribes a member's audio source whose timestamps are on the room
+/// timeline, attributing every segment to `speaker`.
+pub(crate) async fn transcribe_events(
+    asr: &AsrClient,
+    speaker: &str,
+    audio: EventSource,
+) -> Result<Vec<TranscriptSegment>> {
     let (pcm, ranges) = tokio::task::spawn_blocking(move || {
         let pcm = transcode::decode_pcm(audio, SAMPLE_RATE)?;
         let ranges = pieces(&pcm, SAMPLE_RATE);
         Ok::<_, anyhow::Error>((pcm, ranges))
     })
     .await??;
-    let speaker = member.namespace.clone();
+    let speaker = speaker.to_string();
     let transcriptions = ranges.into_iter().map(|range| {
         let pcm = &pcm[range.clone()];
         let offset_ms = samples_to_ms(range.start, SAMPLE_RATE);
