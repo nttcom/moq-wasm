@@ -177,19 +177,14 @@ type WasmSession = Pick<
   | 'version'
   | 'transportStats'
   | 'subscribe'
-  | 'subscribeWithKeys'
   | 'subscribeCurrentGroup'
-  | 'subscribeCurrentGroupWithKeys'
   | 'subscribeGroupStart'
-  | 'subscribeGroupStartWithKeys'
   | 'fetch'
-  | 'fetchWithKeys'
   | 'trackStatus'
   | 'watchNamespaces'
   | 'announce'
   | 'publishTrack'
   | 'broadcast'
-  | 'broadcastWithKeys'
   | 'mp4Broadcast'
   | 'close'
 >
@@ -272,30 +267,18 @@ export class MoqSession {
 
   async subscribe(namespace: string[], track: string, options: MoqSubscribeOptions = {}): Promise<MoqSubscription> {
     checkSubscribeNumbers(options)
-    const keys = options.keys
     const subscription = await request('SUBSCRIBE', () =>
-      keys
-        ? this.inner.subscribeWithKeys(
-            namespace,
-            track,
-            options.filter,
-            options.forward,
-            options.priority,
-            options.deliveryTimeoutMs,
-            options.rendezvousTimeoutMs,
-            options.groupOrder,
-            keys.handle
-          )
-        : this.inner.subscribe(
-            namespace,
-            track,
-            options.filter,
-            options.forward,
-            options.priority,
-            options.deliveryTimeoutMs,
-            options.rendezvousTimeoutMs,
-            options.groupOrder
-          )
+      this.inner.subscribe(
+        namespace,
+        track,
+        options.filter,
+        options.forward,
+        options.priority,
+        options.deliveryTimeoutMs,
+        options.rendezvousTimeoutMs,
+        options.groupOrder,
+        options.keys?.handle.share()
+      )
     )
     return new MoqSubscription(subscription, this)
   }
@@ -308,26 +291,16 @@ export class MoqSession {
     options: MoqSubscribeGroupStartOptions = {}
   ): Promise<MoqSubscription> {
     checkSubscribeNumbers(options)
-    const keys = options.keys
     const subscription = await request('SUBSCRIBE', () =>
-      keys
-        ? this.inner.subscribeCurrentGroupWithKeys(
-            namespace,
-            track,
-            options.priority,
-            options.deliveryTimeoutMs,
-            options.rendezvousTimeoutMs,
-            options.groupOrder,
-            keys.handle
-          )
-        : this.inner.subscribeCurrentGroup(
-            namespace,
-            track,
-            options.priority,
-            options.deliveryTimeoutMs,
-            options.rendezvousTimeoutMs,
-            options.groupOrder
-          )
+      this.inner.subscribeCurrentGroup(
+        namespace,
+        track,
+        options.priority,
+        options.deliveryTimeoutMs,
+        options.rendezvousTimeoutMs,
+        options.groupOrder,
+        options.keys?.handle.share()
+      )
     )
     return new MoqSubscription(subscription, this)
   }
@@ -342,28 +315,17 @@ export class MoqSession {
   ): Promise<MoqSubscription> {
     checkSubscribeNumbers(options)
     checkInteger('new group after', newGroupAfter, 0, 0xffff_ffff)
-    const keys = options.keys
     const subscription = await request('SUBSCRIBE', () =>
-      keys
-        ? this.inner.subscribeGroupStartWithKeys(
-            namespace,
-            track,
-            newGroupAfter,
-            options.priority,
-            options.deliveryTimeoutMs,
-            options.rendezvousTimeoutMs,
-            options.groupOrder,
-            keys.handle
-          )
-        : this.inner.subscribeGroupStart(
-            namespace,
-            track,
-            newGroupAfter,
-            options.priority,
-            options.deliveryTimeoutMs,
-            options.rendezvousTimeoutMs,
-            options.groupOrder
-          )
+      this.inner.subscribeGroupStart(
+        namespace,
+        track,
+        newGroupAfter,
+        options.priority,
+        options.deliveryTimeoutMs,
+        options.rendezvousTimeoutMs,
+        options.groupOrder,
+        options.keys?.handle.share()
+      )
     )
     return new MoqSubscription(subscription, this)
   }
@@ -377,19 +339,16 @@ export class MoqSession {
     end: MoqLocation,
     options: MoqFetchOptions = {}
   ): Promise<MoqFetch> {
-    const keys = options.keys
     const stream = await request('FETCH', () =>
-      keys
-        ? this.inner.fetchWithKeys(
-            namespace,
-            track,
-            start.groupId,
-            start.objectId,
-            end.groupId,
-            end.objectId,
-            keys.handle
-          )
-        : this.inner.fetch(namespace, track, start.groupId, start.objectId, end.groupId, end.objectId)
+      this.inner.fetch(
+        namespace,
+        track,
+        start.groupId,
+        start.objectId,
+        end.groupId,
+        end.objectId,
+        options.keys?.handle.share()
+      )
     )
     return new MoqFetch(stream)
   }
@@ -428,7 +387,7 @@ export class MoqSession {
   /// To publish a MediaStream, use `createBroadcast` from `moq-wasm/media`,
   /// which feeds this broadcast.
   broadcast(namespace: string[], keys?: KeyRing): Moqt.MediaBroadcast {
-    return keys ? this.inner.broadcastWithKeys(namespace, keys.handle) : this.inner.broadcast(namespace)
+    return this.inner.broadcast(namespace, keys?.handle.share())
   }
 
   /// Throws when `index` has no H.264 video.

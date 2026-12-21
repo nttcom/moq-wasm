@@ -16,7 +16,7 @@ use crate::{
     e2ee::{self, KeyRing},
     js_error,
     log_sink::SessionScope,
-    session::{TrackWriter, retention},
+    session::{TrackWriter, publish_track_options, retention},
 };
 use demand_task::DemandTask;
 use keyframe_request_task::KeyframeRequestTask;
@@ -45,21 +45,14 @@ impl MediaBroadcast {
         session: &Arc<client::Session>,
         namespace: Vec<String>,
         scope: SessionScope,
-    ) -> Self {
-        Self {
-            broadcast: Broadcast::new(session, namespace),
-            scope,
-        }
-    }
-
-    pub(crate) fn with_keys(
-        session: &Arc<client::Session>,
-        namespace: Vec<String>,
-        scope: SessionScope,
-        keys: &KeyRing,
+        keys: Option<&KeyRing>,
     ) -> Result<Self, JsValue> {
-        let broadcast =
-            Broadcast::with_keys(session, namespace, keys.keys()).map_err(e2ee::e2ee_error)?;
+        let broadcast = match keys {
+            Some(keys) => {
+                Broadcast::with_keys(session, namespace, keys.keys()).map_err(e2ee::e2ee_error)?
+            }
+            None => Broadcast::new(session, namespace),
+        };
         Ok(Self { broadcast, scope })
     }
 }
@@ -101,14 +94,7 @@ impl MediaBroadcast {
         datagram: Option<bool>,
         priority: Option<u8>,
     ) -> Result<TrackWriter, JsValue> {
-        let defaults = moqt::client::PublishTrackOptions::default();
-        let options = moqt::client::PublishTrackOptions {
-            retention: retention(retention_ms),
-            publish: publish.unwrap_or(false),
-            datagram: datagram.unwrap_or(false),
-            priority: priority.unwrap_or(defaults.priority),
-            on_demand: false,
-        };
+        let options = publish_track_options(retention_ms, publish, datagram, priority);
         let broadcast = self.broadcast.clone();
         let scope = self.scope;
         scope
