@@ -82,14 +82,13 @@ async fn route(request: Request<Incoming>, state: &ApiState) -> ApiResponse {
     let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
     let foreign_page = request.headers().contains_key(ORIGIN) && origin.is_none();
     let headers = request.headers().clone();
-    let (scope, search_scope) =
-        match authorized_scope(&method, &segments, &query, &headers, state).await {
-            Ok(authorized) => authorized,
-            Err(Refusal::Status(status, message)) => {
-                return with_cors(error_response(status, message), origin);
-            }
-            Err(Refusal::Internal(error)) => return with_cors(internal_error(&error), origin),
-        };
+    let scope = match authorized_scope(&method, &segments, &query, &headers, state).await {
+        Ok(scope) => scope,
+        Err(Refusal::Status(status, message)) => {
+            return with_cors(error_response(status, message), origin);
+        }
+        Err(Refusal::Internal(error)) => return with_cors(internal_error(&error), origin),
+    };
     let response = match (&method, segments.as_slice(), &scope) {
         (&Method::POST, _, _) if foreign_page => {
             error_response(StatusCode::FORBIDDEN, "origin not allowed")
@@ -135,8 +134,8 @@ async fn route(request: Request<Incoming>, state: &ApiState) -> ApiResponse {
                 Err(error) => internal_error(&error),
             }
         }
-        (&Method::GET, ["apps", _, "search"], Scope::Search(app)) => {
-            search(state, app, &search_scope, &query).await
+        (&Method::GET, ["apps", _, "search"], Scope::Search { app, scope }) => {
+            search(state, app, scope, &query).await
         }
         (&Method::POST, ["apps", _, "recordings", _, "publish"], Scope::Recording(key)) => {
             match state.recordings.publish(key, bearer_token(&headers)).await {
@@ -167,7 +166,7 @@ enum Scope {
     Open,
     Namespace(String),
     Recording(RecordingKey),
-    Search(String),
+    Search { app: String, scope: SearchScope },
 }
 
 async fn authorized_scope(
@@ -176,13 +175,12 @@ async fn authorized_scope(
     query: &HashMap<String, String>,
     headers: &HeaderMap,
     state: &ApiState,
-) -> Result<(Scope, SearchScope), Refusal> {
+) -> Result<Scope, Refusal> {
     if method == Method::OPTIONS {
-        return Ok((Scope::Open, SearchScope::Nothing));
+        return Ok(Scope::Open);
     }
     let scope = scope(method, segments, query)?;
-    let search_scope = authorize(&scope, headers, state).await?;
-    Ok((scope, search_scope))
+    authorize(scope, headers, state).await
 }
 
 fn scope(
@@ -205,35 +203,39 @@ fn scope(
             "namespace_prefix is required",
         )
         .map(Scope::Namespace),
-        ["apps", app_id, "search"] => non_empty(app_id, "app_id is required").map(Scope::Search),
+        ["apps", app_id, "search"] => {
+            non_empty(app_id, "app_id is required").map(|app| Scope::Search {
+                app,
+                scope: SearchScope::Nothing,
+            })
+        }
         _ => Ok(Scope::Open),
     }
 }
 
 /// Checks the token before the lookup and answers an out-of-scope recording
 /// like a missing one (404), so no caller can probe for IDs.
-async fn authorize(
-    scope: &Scope,
-    headers: &HeaderMap,
-    state: &ApiState,
-) -> Result<SearchScope, Refusal> {
+async fn authorize(scope: Scope, headers: &HeaderMap, state: &ApiState) -> Result<Scope, Refusal> {
     match scope {
-        Scope::Open => Ok(SearchScope::Nothing),
+        Scope::Open => Ok(Scope::Open),
         Scope::Namespace(namespace) => {
-            state.recordings.authorize(headers, namespace).await?;
-            Ok(SearchScope::Nothing)
+            state.recordings.authorize(headers, &namespace).await?;
+            Ok(Scope::Namespace(namespace))
         }
         Scope::Recording(key) => {
             let viewer = state.recordings.viewer(headers).await?;
-            match state.recordings.namespace(key).await {
-                Ok(Some(namespace)) if viewer.may_view(&namespace) => Ok(SearchScope::Nothing),
+            match state.recordings.namespace(&key).await {
+                Ok(Some(namespace)) if viewer.may_view(&namespace) => Ok(Scope::Recording(key)),
                 Ok(_) => Err(Refusal::Status(StatusCode::NOT_FOUND, "no such recording")),
                 Err(error) => Err(Refusal::Internal(error)),
             }
         }
-        Scope::Search(_) => {
+        Scope::Search { app, .. } => {
             let viewer = state.recordings.viewer(headers).await?;
-            Ok(viewer.search_scope())
+            Ok(Scope::Search {
+                app,
+                scope: viewer.search_scope(),
+            })
         }
     }
 }
@@ -363,7 +365,9 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::test_support::{authorized_recordings, fake_server, recordings, search_index};
+    use crate::test_support::{
+        authorized_recordings, fake_search_server, recordings, search_index,
+    };
 
     #[test]
     fn a_route_naming_an_empty_app_or_room_is_refused_before_authorization() {
@@ -408,7 +412,10 @@ mod tests {
         );
         assert_eq!(
             scope(&["apps", "app", "search"], &no_query),
-            Ok(Scope::Search("app".to_string()))
+            Ok(Scope::Search {
+                app: "app".to_string(),
+                scope: SearchScope::Nothing,
+            })
         );
         assert_eq!(scope(&["healthz"], &no_query), Ok(Scope::Open));
     }
@@ -543,7 +550,7 @@ mod tests {
     #[tokio::test]
     async fn search_refuses_missing_blank_and_too_long_queries() {
         // Arrange
-        let fake = fake_server(768).await;
+        let fake = fake_search_server(768).await;
         let api =
             ApiClient::with_recordings(recordings(1), None, Some(Arc::new(search_index(&fake))))
                 .await;
@@ -593,7 +600,7 @@ mod tests {
         })
         .to_string();
         let vts = StubServer::run(StatusCode::OK, token).await;
-        let fake = fake_server(768).await;
+        let fake = fake_search_server(768).await;
         fake.set_groups(json!([{
             "id": "rec-1",
             "hits": [{
@@ -678,7 +685,7 @@ mod tests {
         })
         .to_string();
         let vts = StubServer::run(StatusCode::OK, relay).await;
-        let fake = fake_server(768).await;
+        let fake = fake_search_server(768).await;
         let api = ApiClient::with_recordings(
             authorized_recordings(&format!("{}/verify", vts.url())).await,
             Some("jwt"),

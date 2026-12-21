@@ -1,4 +1,7 @@
-use std::time::Duration;
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 
 use anyhow::{Context, Result, bail, ensure};
 use aws_lc_rs::digest::{self, SHA256};
@@ -75,8 +78,8 @@ pub(crate) fn passages(lines: &[(u64, &str, &str)]) -> Vec<Passage> {
 fn scopes(room: &str) -> Vec<String> {
     let mut scopes = Vec::new();
     let mut prefix = String::new();
-    for segment in room.split('/').filter(|segment| !segment.is_empty()) {
-        if !prefix.is_empty() {
+    for (index, segment) in room.split('/').enumerate() {
+        if index > 0 {
             prefix.push('/');
         }
         prefix.push_str(segment);
@@ -172,8 +175,7 @@ impl Embedder {
             .with_context(|| format!("cannot reach the embedding service at {url}"))?;
         let status = response.status();
         if !status.is_success() {
-            let body = response.text().await.unwrap_or_default();
-            bail!("embedding service answered {status} at {url}: {body}");
+            bail!("embedding service answered {status} at {url}");
         }
         let body: EmbeddingResponse = response
             .json()
@@ -204,6 +206,7 @@ pub(crate) struct SearchIndex {
     api_key: Option<String>,
     embedder: Embedder,
     http: reqwest::Client,
+    indexes_ensured: AtomicBool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -267,6 +270,7 @@ impl SearchIndex {
             api_key,
             embedder: Embedder::new(embedding_url, http.clone()),
             http,
+            indexes_ensured: AtomicBool::new(false),
         })
     }
 
@@ -300,7 +304,9 @@ impl SearchIndex {
         }
     }
 
-    /// Creates the collection and payload indexes if missing (idempotent).
+    /// Creates the collection when missing, and creates the payload indexes
+    /// when the collection was just created, a concurrent create won (409), or
+    /// this is the first call in the process. Index creation is idempotent.
     async fn ensure_collection(&self) -> Result<()> {
         let url = self.collection_url();
         let response = self
@@ -308,34 +314,38 @@ impl SearchIndex {
             .send()
             .await
             .with_context(|| format!("cannot reach Qdrant at {url}"))?;
-        match response.status() {
-            StatusCode::OK => {}
+        let created = match response.status() {
+            StatusCode::OK => false,
             StatusCode::NOT_FOUND => {
                 let body = json!({
                     "vectors": {"size": EMBEDDING_DIMENSIONS, "distance": "Cosine"},
                     "quantization_config": {"scalar": {"type": "int8"}},
                 });
                 self.create_collection(&url, &body).await?;
-                for (field, schema) in [
-                    ("app", json!({"type": "keyword", "is_tenant": true})),
-                    ("recording_id", json!("keyword")),
-                    ("scopes", json!("keyword")),
-                    ("recorded_at", json!("integer")),
-                ] {
-                    let body = json!({"field_name": field, "field_schema": schema});
-                    self.send_json(
-                        Method::PUT,
-                        &format!("{url}/index"),
-                        &body,
-                        "create payload index",
-                    )
-                    .await?;
-                }
+                true
             }
             status => {
                 let body = response.text().await.unwrap_or_default();
                 bail!("Qdrant answered {status} at {url}: {body}");
             }
+        };
+        if created || !self.indexes_ensured.load(Ordering::Acquire) {
+            for (field, schema) in [
+                ("app", json!({"type": "keyword", "is_tenant": true})),
+                ("recording_id", json!("keyword")),
+                ("scopes", json!("keyword")),
+                ("recorded_at", json!("integer")),
+            ] {
+                let body = json!({"field_name": field, "field_schema": schema});
+                self.send_json(
+                    Method::PUT,
+                    &format!("{url}/index"),
+                    &body,
+                    "create payload index",
+                )
+                .await?;
+            }
+            self.indexes_ensured.store(true, Ordering::Release);
         }
         Ok(())
     }
@@ -707,14 +717,16 @@ pub(crate) async fn run(args: IndexArgs) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use auth_token::{Claims, SignedToken};
     use proptest::prelude::*;
 
     use super::*;
     use crate::{
+        api_auth::{SearchScope, Viewer},
         room_state::RoomRecord,
         test_support::{
             FakeSearchServer, Recorded, fake_search_server, fake_search_server_with,
-            missing_collection_server, room_record, stored_object, stored_room,
+            missing_collection_server, room_record, search_index, stored_object, stored_room,
         },
     };
 
@@ -747,6 +759,92 @@ mod tests {
         // Act / Assert
         assert_eq!(scopes("app/rooms/r1"), ["app", "app/rooms", "app/rooms/r1"]);
         assert_eq!(scopes("app"), ["app"]);
+        assert_eq!(scopes("app//x"), ["app", "app/", "app//x"]);
+        assert_eq!(scopes("app/room/"), ["app", "app/room", "app/room/"]);
+    }
+
+    fn viewer_token(app_id: &str, is_relay: bool, subscribe: Option<&str>) -> Viewer {
+        Viewer::Token(Box::new(SignedToken {
+            app_id: app_id.to_string(),
+            is_relay,
+            claims: Claims {
+                app_id: app_id.to_string(),
+                publish: None,
+                subscribe: subscribe.map(str::to_string),
+                bots: None,
+                calls: None,
+                iat: None,
+                exp: None,
+                relay_id: None,
+            },
+        }))
+    }
+
+    fn room_tail_element() -> impl Strategy<Value = &'static str> {
+        prop_oneof![
+            2 => Just("site"),
+            2 => Just("room"),
+            2 => Just("room2"),
+            1 => Just("x"),
+        ]
+    }
+
+    fn token_shapes() -> impl Strategy<Value = Viewer> {
+        prop_oneof![
+            Just(Viewer::Anyone),
+            Just(viewer_token("app", false, Some(""))),
+            Just(viewer_token("app", false, Some("site/room"))),
+            Just(viewer_token("app", false, None)),
+            Just(viewer_token("app", true, Some("site/room"))),
+            Just(viewer_token("other", false, Some("site/room"))),
+        ]
+    }
+
+    fn rooms() -> impl Strategy<Value = String> {
+        prop_oneof![
+            4 => (
+                prop_oneof![Just("app"), Just("other")],
+                prop_oneof![Just("site"), Just("room")],
+                room_tail_element(),
+                prop::collection::vec(room_tail_element(), 0..=1),
+            )
+                .prop_map(|(app, before, after, mut rest)| {
+                    let mut elements = vec![app, before, "", after];
+                    elements.append(&mut rest);
+                    elements.join("/")
+                }),
+            2 => prop::collection::vec(room_tail_element(), 0..=3).prop_map(|mut elements| {
+                elements.insert(0, "app");
+                elements.push("");
+                elements.join("/")
+            }),
+            1 => prop::collection::vec(room_tail_element(), 1..=3).prop_map(|mut elements| {
+                elements.insert(0, "");
+                elements.insert(1, "app");
+                elements.join("/")
+            }),
+        ]
+    }
+
+    proptest! {
+        #[test]
+        fn search_scope_matches_may_view_for_rooms_with_empty_elements(
+            viewer in token_shapes(),
+            room in rooms(),
+        ) {
+            // Arrange
+            let may_view = viewer.may_view(&room);
+
+            // Act
+            let scoped = match viewer.search_scope() {
+                SearchScope::Everything => true,
+                SearchScope::Prefix(prefix) => scopes(&room).contains(&prefix),
+                SearchScope::Nothing => false,
+            };
+
+            // Assert
+            prop_assert_eq!(scoped, may_view, "room = {:?}", room);
+        }
     }
 
     #[test]
@@ -1111,6 +1209,67 @@ mod tests {
                 .filter(|request| request.method == "GET" && request.uri == collection)
                 .count(),
             1
+        );
+        let fields: Vec<&str> = conflict_requests
+            .iter()
+            .filter(|request| request.uri == format!("{collection}/index"))
+            .filter_map(|request| request.body["field_name"].as_str())
+            .collect();
+        for field in ["app", "recording_id", "scopes", "recorded_at"] {
+            assert!(fields.contains(&field), "{field}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_process_ensures_payload_indexes_once_when_the_collection_already_exists() {
+        // Arrange: the first process creates the collection, then a new process starts
+        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
+        let key = RecordingKey::new("app", "rec-1").unwrap();
+        let passages = sample_passages();
+        search_index(&server)
+            .replace(&key, "app/rooms/r1", 1_700_000_000_000, &passages)
+            .await
+            .unwrap();
+        server.requests.lock().unwrap().clear();
+        let restarted = search_index(&server);
+        let collection = format!("/collections/{COLLECTION}");
+        let index_uri = format!("{collection}/index");
+
+        // Act: the first call in the new process runs the idempotent index loop
+        restarted
+            .replace(&key, "app/rooms/r1", 1_700_000_000_000, &passages)
+            .await
+            .unwrap();
+        let first = server.requests.lock().unwrap().clone();
+        restarted
+            .replace(&key, "app/rooms/r1", 1_700_000_000_000, &passages)
+            .await
+            .unwrap();
+        let all = server.requests.lock().unwrap().clone();
+
+        // Assert: the collection is not created again, and indexes are ensured once
+        assert_eq!(
+            first
+                .iter()
+                .filter(|request| request.method == "PUT" && request.uri == collection)
+                .count(),
+            0
+        );
+        let fields: Vec<&str> = first
+            .iter()
+            .filter(|request| request.uri == index_uri)
+            .filter_map(|request| request.body["field_name"].as_str())
+            .collect();
+        for field in ["app", "recording_id", "scopes", "recorded_at"] {
+            assert!(fields.contains(&field), "{field}");
+        }
+        let second = &all[first.len()..];
+        assert_eq!(
+            second
+                .iter()
+                .filter(|request| request.uri == index_uri)
+                .count(),
+            0
         );
     }
 

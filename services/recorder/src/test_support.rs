@@ -26,7 +26,6 @@ use tokio::{
     net::TcpListener,
     sync::{mpsc, oneshot, watch},
 };
-};
 
 use object_store::{ObjectStoreExt, PutPayload};
 
@@ -761,6 +760,7 @@ pub(crate) struct FakeSearchServer {
     pub(crate) url: String,
     pub(crate) requests: Arc<Mutex<Vec<Recorded>>>,
     groups: Arc<Mutex<Value>>,
+    fail_deletes: Arc<Mutex<usize>>,
     request_count: watch::Sender<usize>,
     _server: HttpServer,
 }
@@ -768,6 +768,10 @@ pub(crate) struct FakeSearchServer {
 impl FakeSearchServer {
     pub(crate) fn set_groups(&self, groups: Value) {
         *self.groups.lock().unwrap() = json!({"result": {"groups": groups}});
+    }
+
+    pub(crate) fn fail_next_deletes(&self, count: usize) {
+        *self.fail_deletes.lock().unwrap() = count;
     }
 
     pub(crate) async fn wait_for_requests(&self, count: usize) {
@@ -804,15 +808,18 @@ async fn fake_search_server_with_flags(
     let requests: Arc<Mutex<Vec<Recorded>>> = Arc::default();
     let exists = Arc::new(Mutex::new(false));
     let groups = Arc::new(Mutex::new(json!({"result": {"groups": []}})));
+    let fail_deletes = Arc::new(Mutex::new(0usize));
     let (request_count, _) = watch::channel(0usize);
     let recorded = Arc::clone(&requests);
     let exists_in_handler = Arc::clone(&exists);
     let groups_in_handler = Arc::clone(&groups);
+    let fail_deletes_in_handler = Arc::clone(&fail_deletes);
     let request_count_in_handler = request_count.clone();
     let server = HttpServer::run(listener, move |request: Request<Incoming>, _peer| {
         let recorded = Arc::clone(&recorded);
         let exists = Arc::clone(&exists_in_handler);
         let groups = Arc::clone(&groups_in_handler);
+        let fail_deletes = Arc::clone(&fail_deletes_in_handler);
         let request_count = request_count_in_handler.clone();
         async move {
             let (parts, body) = request.into_parts();
@@ -864,6 +871,16 @@ async fn fake_search_server_with_flags(
                 );
             }
             let collection = format!("/collections/{COLLECTION}");
+            if uri == format!("{collection}/points/delete?wait=true") {
+                let mut remaining = fail_deletes.lock().unwrap();
+                if *remaining > 0 {
+                    *remaining -= 1;
+                    return json_response(
+                        HttpStatus::INTERNAL_SERVER_ERROR,
+                        &json!({"status": {"error": "failed"}}),
+                    );
+                }
+            }
             if uri == collection {
                 return match method.as_str() {
                     "GET" => {
@@ -900,7 +917,17 @@ async fn fake_search_server_with_flags(
         url,
         requests,
         groups,
+        fail_deletes,
         request_count,
         _server: server,
     }
+}
+
+pub(crate) fn search_index(server: &FakeSearchServer) -> crate::search_index::SearchIndex {
+    crate::search_index::SearchIndex::new(
+        url::Url::parse(&server.url).unwrap(),
+        url::Url::parse(&server.url).unwrap(),
+        Some("testkey".to_string()),
+    )
+    .unwrap()
 }

@@ -40,6 +40,7 @@ pub(crate) async fn authenticate(
         .map_err(AuthError::from)
 }
 
+#[derive(Debug, Clone)]
 pub(crate) enum Viewer {
     /// `--insecure-skip-auth`.
     Anyone,
