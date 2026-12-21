@@ -9,7 +9,8 @@ use serde_json::Value;
 
 use crate::rate_limit::RateLimit;
 
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+// Must exceed bot-dispatcher's Cloud Run service start timeout (30 s) plus its token and launch steps.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(40);
 
 pub struct BotProxy {
     client: reqwest::Client,
