@@ -94,16 +94,9 @@ impl RecorderClient {
         token: &str,
         app_id: &str,
         q: &str,
-        limit: Option<&str>,
     ) -> anyhow::Result<SearchAnswer> {
         let mut url = self.url(&["apps", app_id, "search"]);
-        {
-            let mut pairs = url.query_pairs_mut();
-            pairs.append_pair("q", q);
-            if let Some(limit) = limit {
-                pairs.append_pair("limit", limit);
-            }
-        }
+        url.query_pairs_mut().append_pair("q", q);
         let response = self.get(url, token).await?;
         match response.status() {
             StatusCode::OK => Ok(SearchAnswer::Results(response.bytes().await?)),

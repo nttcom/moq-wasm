@@ -123,7 +123,7 @@ sequenceDiagram
 | `GET /api/apps/{appId}/recordings` | `200` MP4 list; `404 no_app`; `503 recorder_unavailable` |
 | `GET /api/apps/{appId}/recordings/{id}/file?name=` | `302` to 15-min signed GCS URL; `400 no_name`; `404 no_app`/`no_file`; `503 recorder_unavailable` |
 | `GET /api/apps/{appId}/recordings/{id}/transcript` | `200` transcript JSON; `404 no_app`/`no_transcript`; `503 recorder_unavailable` |
-| `GET /api/apps/{appId}/search?q=&limit=` | `200` search results JSON; `400 invalid_query`; `404 no_app`; `503 search_unavailable`/`recorder_unavailable` |
+| `GET /api/apps/{appId}/search?q=` | `200` search results JSON; `400 invalid_query`; `404 no_app`; `503 search_unavailable`/`recorder_unavailable` |
 | `GET /api/apps/{appId}/usage?from=&to=[&points=]` | `200` usage data; `400 invalid_range`; `404 no_app`; `503 observability_unavailable` |
 
 `role` is `owner` or `member`. Project routes answer `404 no_project` to a caller who is not a member and `403 not_owner` to a member calling an owner-only route; per-app routes answer `404 no_app` for an app outside the caller's projects.
@@ -132,7 +132,7 @@ sequenceDiagram
 
 ## Downstream Service Access (Usage & Recordings)
 - **Usage**: Console signs a 60 s token (`subscribe: ""`) with the app's secret and sends it to `observability`, which verifies via VTS and scopes the answer to that app. Console holds no privileged observability credential; operators view cross-app and relay metrics in HyperDX.
-- **Recordings**: Same per-app token flow against `recorder`. Video bytes bypass the console: `/file` fetches a signed Cloud Storage URL and responds with `302`, so `<video>` streams via range requests straight from GCS. The UI requests signed URLs lazily on play/open because `recorder` signs each via IAM. `/transcript` proxies `transcript.json` with the same app token and answers `404 no_transcript` when the recorder has none. `/search` proxies the recorder's app-level search with `q` and `limit` URL-encoded; the recorder's `400` and `503` become `invalid_query` and `search_unavailable`.
+- **Recordings**: Same per-app token flow against `recorder`. Video bytes bypass the console: `/file` fetches a signed Cloud Storage URL and responds with `302`, so `<video>` streams via range requests straight from GCS. The UI requests signed URLs lazily on play/open because `recorder` signs each via IAM. `/transcript` proxies `transcript.json` with the same app token and answers `404 no_transcript` when the recorder has none. `/search` proxies the recorder's app-level search with `q` URL-encoded; the recorder's `400` and `503` become `invalid_query` and `search_unavailable`.
 
 ## Configuration
 

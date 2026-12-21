@@ -459,9 +459,8 @@ async fn app_search(
     let recorder = state.recorder.as_ref().ok_or(RECORDER_UNAVAILABLE)?;
     let mut params = query_params(query);
     let q = params.remove("q").unwrap_or_default();
-    let limit = params.remove("limit");
     let token = app_read_token(&caller, app_id, state).await?;
-    match recorder.search(&token, app_id, &q, limit.as_deref()).await {
+    match recorder.search(&token, app_id, &q).await {
         Ok(SearchAnswer::Results(body)) => Ok(raw_json_response(StatusCode::OK, body)),
         Ok(SearchAnswer::InvalidQuery) => Err(Refusal(StatusCode::BAD_REQUEST, "invalid_query")),
         Ok(SearchAnswer::Unavailable) => Err(Refusal(
@@ -1492,7 +1491,7 @@ mod tests {
         let response = send(
             &console,
             reqwest::Method::GET,
-            "/api/apps/app-1/search?q=hello%20world&limit=5",
+            "/api/apps/app-1/search?q=hello%20world",
             None,
         )
         .await;
@@ -1502,7 +1501,7 @@ mod tests {
         assert_eq!(response.text().await.unwrap(), results);
         let requests = recorder.requests();
         assert_eq!(requests.len(), 1);
-        assert_eq!(requests[0].uri, "/apps/app-1/search?q=hello+world&limit=5");
+        assert_eq!(requests[0].uri, "/apps/app-1/search?q=hello+world");
         let claims = bearer_claims(&requests[0]);
         assert_eq!(claims["appId"], "app-1");
         assert_eq!(claims["subscribe"], "");

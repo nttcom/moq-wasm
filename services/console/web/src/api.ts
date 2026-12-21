@@ -216,11 +216,8 @@ export const api = {
   recordings: (appId: string) => request<{ recordings: Recording[] }>('GET', `${appPath(appId)}/recordings`),
   transcript: (appId: string, id: string) =>
     request<Transcript>('GET', `${appPath(appId)}/recordings/${encodeURIComponent(id)}/transcript`),
-  searchRecordings: (appId: string, q: string, limit = 10) =>
-    request<{ results: RecordingHits[] }>(
-      'GET',
-      `${appPath(appId)}/search?${new URLSearchParams({ q, limit: String(limit) })}`
-    ),
+  searchRecordings: (appId: string, q: string) =>
+    request<{ results: RecordingHits[] }>('GET', `${appPath(appId)}/search?${new URLSearchParams({ q })}`),
   streamKeys: (appId: string) => request<{ streamKeys: StreamKey[] }>('GET', `${appPath(appId)}/stream-keys`),
   createStreamKey: (appId: string, key: { namespace: string; name?: string }) =>
     request<StreamKeyWithSecret>('POST', `${appPath(appId)}/stream-keys`, key),
