@@ -167,6 +167,7 @@ export class RoomBotButton {
     this.inRoom = inRoom
     if (!inRoom) {
       this.presence = 'absent'
+      this.startedWith = undefined
       this.notice.style.display = 'none'
     }
     this.render()
@@ -187,6 +188,8 @@ export class RoomBotButton {
     try {
       await startBot(this.type, this.room.join('/'), options)
     } catch (error) {
+      // On a 409 the room's bot was started by someone else, with settings this page does not know.
+      this.startedWith = undefined
       if (!this.inRoom) {
         return
       }
