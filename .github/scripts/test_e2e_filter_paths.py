@@ -5,8 +5,9 @@ import re
 import unittest
 from pathlib import Path
 
+from e2e_workflow import WORKFLOW, case_blocks
+
 REPO = Path(__file__).resolve().parents[2]
-WORKFLOW = REPO / ".github/workflows/e2e.yml"
 BROWSER_ROOTS = ("tests/browser-e2e/", "examples/browser/test-pages/")
 IMPORT = re.compile(r"""(?:from\s+|import\s*\(\s*|import\s+)["']([^"']+)["']""")
 TEST_PAGE = re.compile(r"""["']/moq-wasm/test-pages/([^"']+)["']""")
@@ -120,25 +121,12 @@ def workflow_commands():
 
 def case_patterns():
     """Maps each changes-job output variable to the path patterns that set it."""
-    lines = WORKFLOW.read_text(encoding="utf-8").splitlines()
     patterns = {}
-    index = 0
-    while index < len(lines):
-        if lines[index].strip() != 'case "$path" in':
-            index += 1
-            continue
-        pattern_line = lines[index + 1].strip()
-        if not pattern_line.endswith(")"):
-            index += 2
-            continue
-        block_patterns = pattern_line[:-1].split("|")
-        index += 2
-        while index < len(lines) and lines[index].strip() != "esac":
-            match = re.fullmatch(r"([a-z_]+)=true", lines[index].strip())
+    for block_patterns, body, _ in case_blocks():
+        for statement in body:
+            match = re.fullmatch(r"([a-z_]+)=true", statement)
             if match:
                 patterns.setdefault(match.group(1), []).extend(block_patterns)
-            index += 1
-        index += 1
     return patterns
 
 
