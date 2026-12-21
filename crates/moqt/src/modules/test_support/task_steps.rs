@@ -29,6 +29,11 @@ impl<S: Copy + Debug> TaskSteps<S> {
         *self.held.lock().unwrap() = Some(Vec::new());
     }
 
+    /// Releases every held task and lets the later ones pass.
+    pub(crate) fn pass(&self) {
+        *self.held.lock().unwrap() = None;
+    }
+
     pub(crate) async fn before(&self, step: S) {
         let released_receiver = {
             let mut held = self.held.lock().unwrap();
@@ -46,11 +51,13 @@ impl<S: Copy + Debug> TaskSteps<S> {
         let _ = released_receiver.await;
     }
 
-    /// The held tasks, in the order they reached their step.
+    /// The held tasks, in the order they reached their step. A task aborted
+    /// while held is not one.
     pub(crate) fn held(&self) -> Vec<(task::Id, S)> {
         let held = self.held.lock().unwrap();
         held.iter()
             .flatten()
+            .filter(|held| !held.release_sender.is_closed())
             .map(|held| (held.task, held.step))
             .collect()
     }
@@ -60,8 +67,37 @@ impl<S: Copy + Debug> TaskSteps<S> {
         let held = held.as_mut().expect("the test holds the steps");
         let index = held
             .iter()
-            .position(|held| held.task == task)
+            .position(|held| held.task == task && !held.release_sender.is_closed())
             .expect("the task waits at a step");
         let _ = held.remove(index).release_sender.send(());
+    }
+
+    /// Releases the first task waiting at a step `matches` accepts and returns
+    /// that step.
+    pub(crate) fn release_where(&self, matches: impl Fn(&S) -> bool) -> S {
+        let mut held = self.held.lock().unwrap();
+        let held = held.as_mut().expect("the test holds the steps");
+        let index = held
+            .iter()
+            .position(|held| !held.release_sender.is_closed() && matches(&held.step))
+            .expect("a task waits at the step");
+        let held = held.remove(index);
+        let _ = held.release_sender.send(());
+        held.step
+    }
+
+    /// Releases every task waiting at a step `matches` accepts.
+    pub(crate) fn release_all_where(&self, matches: impl Fn(&S) -> bool) {
+        let mut held = self.held.lock().unwrap();
+        let held = held.as_mut().expect("the test holds the steps");
+        let (released, kept): (Vec<_>, Vec<_>) = held
+            .drain(..)
+            .filter(|held| !held.release_sender.is_closed())
+            .partition(|held| matches(&held.step));
+        assert!(!released.is_empty(), "a task waits at the step");
+        *held = kept;
+        for held in released {
+            let _ = held.release_sender.send(());
+        }
     }
 }

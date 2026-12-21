@@ -297,7 +297,11 @@ impl Driver {
                     handler.ok(false, end_location).await
                 }));
             }
-            "appOkAdvance" => self.channel().fetch_steps.release(FetchStep::OkAdvance),
+            "appOkAdvance" => {
+                self.channel()
+                    .fetch_steps
+                    .release_where(|step| *step == FetchStep::OkAdvance);
+            }
             "appError" => {
                 let answered = within(
                     self.handler
@@ -341,7 +345,9 @@ impl Driver {
                 assert!(sent.is_err(), "the peer stopped the response");
             }
             "reportEnded" => {
-                self.channel().fetch_steps.release(FetchStep::ReportEnded);
+                self.channel()
+                    .fetch_steps
+                    .release_where(|step| *step == FetchStep::ReportEnded);
                 self.reported = true;
             }
             "peerStop" => {
@@ -353,7 +359,11 @@ impl Driver {
                 self.peer_stopped = true;
                 self.peer_stopped_data = after.peer_stopped_data;
             }
-            "noticeStop" => self.channel().fetch_steps.release(FetchStep::NoticeStop),
+            "noticeStop" => {
+                self.channel()
+                    .fetch_steps
+                    .release_where(|step| *step == FetchStep::NoticeStop);
+            }
             other => panic!("unknown action {other}"),
         }
         settle().await;
@@ -366,7 +376,13 @@ impl Driver {
     }
 
     fn observe(&self) -> State<'static> {
-        let held = self.channel().fetch_steps.held();
+        let held: Vec<_> = self
+            .channel()
+            .fetch_steps
+            .held()
+            .into_iter()
+            .map(|(_, step)| step)
+            .collect();
         let fetch = self
             .channel()
             .requests()

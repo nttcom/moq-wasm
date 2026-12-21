@@ -542,11 +542,20 @@ impl Driver {
     }
 
     fn held(&self) -> Vec<SubscriptionStep> {
-        self.client.context().subscription_steps.held()
+        self.client
+            .context()
+            .subscription_steps
+            .held()
+            .into_iter()
+            .map(|(_, step)| step)
+            .collect()
     }
 
     fn release(&self, matches: impl Fn(&SubscriptionStep) -> bool) -> SubscriptionStep {
-        self.client.context().subscription_steps.release(matches)
+        self.client
+            .context()
+            .subscription_steps
+            .release_where(matches)
     }
 
     async fn settle(&mut self) {

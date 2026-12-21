@@ -1,6 +1,6 @@
 use std::sync::Mutex;
 
-use tokio::sync::oneshot;
+use super::task_steps::TaskSteps;
 
 /// Where the model-based test of `docs/architecture/moqt/models/track_follower.qnt`
 /// stops the follow task of a `TrackFollower` and the client session's event
@@ -32,78 +32,43 @@ pub(crate) enum FollowerKind {
     FollowingWithHandover,
 }
 
-struct HeldStep {
-    step: FollowStep,
-    release_sender: oneshot::Sender<()>,
-}
-
-#[derive(Default)]
-struct State {
-    held: Option<Vec<HeldStep>>,
-    follower: Option<FollowerKind>,
-}
-
 /// Lets every task pass until `hold`.
 #[derive(Default)]
 pub(crate) struct FollowSteps {
-    state: Mutex<State>,
+    steps: TaskSteps<FollowStep>,
+    follower: Mutex<Option<FollowerKind>>,
 }
 
 impl FollowSteps {
     pub(crate) fn hold(&self) {
-        self.state.lock().unwrap().held = Some(Vec::new());
+        self.steps.hold();
     }
 
     /// The follow task starts a turn of its loop with `follower`.
     pub(crate) fn turn(&self, follower: FollowerKind) {
-        self.state.lock().unwrap().follower = Some(follower);
+        *self.follower.lock().unwrap() = Some(follower);
     }
 
     pub(crate) async fn before(&self, step: FollowStep) {
-        let released_receiver = {
-            let mut state = self.state.lock().unwrap();
-            let Some(held) = state.held.as_mut() else {
-                return;
-            };
-            let (release_sender, released_receiver) = oneshot::channel();
-            held.push(HeldStep {
-                step,
-                release_sender,
-            });
-            released_receiver
-        };
-        let _ = released_receiver.await;
+        self.steps.before(step).await;
     }
 
     /// The steps a task waits at; a `select!` branch dropped at its stop is
     /// not one.
     pub(crate) fn held(&self) -> Vec<FollowStep> {
-        let state = self.state.lock().unwrap();
-        state
-            .held
-            .iter()
-            .flatten()
-            .filter(|held| !held.release_sender.is_closed())
-            .map(|held| held.step)
+        self.steps
+            .held()
+            .into_iter()
+            .map(|(_, step)| step)
             .collect()
     }
 
     pub(crate) fn follower(&self) -> Option<FollowerKind> {
-        self.state.lock().unwrap().follower
+        *self.follower.lock().unwrap()
     }
 
     /// Releases every task waiting at `step`.
     pub(crate) fn release(&self, step: FollowStep) {
-        let mut state = self.state.lock().unwrap();
-        let held = state.held.as_mut().expect("the test holds the steps");
-        let (released, kept): (Vec<_>, Vec<_>) = held
-            .drain(..)
-            .filter(|held| !held.release_sender.is_closed())
-            .partition(|held| held.step == step);
-        assert!(!released.is_empty(), "no task waits at {step:?}");
-        *held = kept;
-        for held in released {
-            let _ = held.release_sender.send(());
-        }
+        self.steps.release_all_where(|held| *held == step);
     }
 }

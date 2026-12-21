@@ -270,7 +270,12 @@ impl Driver {
     }
 
     fn route_held(&self) -> Option<RouteStep> {
-        self.routes.route_steps.held().into_iter().next()
+        self.routes
+            .route_steps
+            .held()
+            .into_iter()
+            .next()
+            .map(|(_, step)| step)
     }
 
     async fn wait_route(&mut self, matches: impl Fn(RouteStep) -> bool) {
@@ -416,7 +421,9 @@ impl Driver {
 
     async fn receive(&mut self, event: Event) {
         self.inject(&event).await;
-        self.routes.route_steps.release(RouteStep::Waiting);
+        self.routes
+            .route_steps
+            .release_where(|step| *step == RouteStep::Waiting);
         for _ in 0..100_000 {
             tokio::task::yield_now().await;
             if let Some(step) = self.route_held()
@@ -469,7 +476,7 @@ impl Driver {
         if let Some(RouteStep::Snapshot { first, second }) = self.route_held() {
             self.routes
                 .route_steps
-                .release(RouteStep::Snapshot { first, second });
+                .release_where(|step| *step == RouteStep::Snapshot { first, second });
             for _ in 0..100_000 {
                 tokio::task::yield_now().await;
                 if matches!(self.route_held(), Some(RouteStep::Handler { .. })) {
@@ -492,7 +499,9 @@ impl Driver {
         if consume {
             dispatch.consumed_at = Some(name.clone());
         }
-        self.routes.route_steps.release(RouteStep::Handler { id });
+        self.routes
+            .route_steps
+            .release_where(|step| *step == RouteStep::Handler { id });
         if consume {
             self.wait_route(|step| step == RouteStep::Waiting).await;
             self.finish(Outcome::ConsumedBy(name));
@@ -510,7 +519,9 @@ impl Driver {
     }
 
     async fn origin_step(&mut self) {
-        self.routes.route_steps.release(RouteStep::BeforeOrigin);
+        self.routes
+            .route_steps
+            .release_where(|step| *step == RouteStep::BeforeOrigin);
         for _ in 0..100_000 {
             tokio::task::yield_now().await;
             if let Some(step) = self.route_held()
@@ -530,7 +541,9 @@ impl Driver {
     }
 
     async fn watchers_step(&mut self) {
-        self.routes.route_steps.release(RouteStep::BeforeWatchers);
+        self.routes
+            .route_steps
+            .release_where(|step| *step == RouteStep::BeforeWatchers);
         for _ in 0..100_000 {
             tokio::task::yield_now().await;
             if let Some(step) = self.route_held()
@@ -575,7 +588,9 @@ impl Driver {
             .expect("an event is in flight")
             .event
             .clone();
-        self.routes.route_steps.release(RouteStep::BeforeAnswer);
+        self.routes
+            .route_steps
+            .release_where(|step| *step == RouteStep::BeforeAnswer);
         if event == Event::Disconnected {
             for _ in 0..100_000 {
                 tokio::task::yield_now().await;
