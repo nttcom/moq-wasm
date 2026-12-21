@@ -111,22 +111,22 @@ pub(crate) struct MemberStatus {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(into = "StateFields", try_from = "StateFields")]
-pub(crate) enum CompositeState {
+pub(crate) enum JobState {
     Waiting,
-    Composing,
+    Running,
     Done,
     Skipped(String),
     Failed(String),
 }
 
-impl From<CompositeState> for StateFields {
-    fn from(state: CompositeState) -> Self {
+impl From<JobState> for StateFields {
+    fn from(state: JobState) -> Self {
         let (state, error) = match state {
-            CompositeState::Waiting => ("waiting", None),
-            CompositeState::Composing => ("composing", None),
-            CompositeState::Done => ("done", None),
-            CompositeState::Skipped(reason) => ("skipped", Some(reason)),
-            CompositeState::Failed(error) => ("failed", Some(error)),
+            JobState::Waiting => ("waiting", None),
+            JobState::Running => ("running", None),
+            JobState::Done => ("done", None),
+            JobState::Skipped(reason) => ("skipped", Some(reason)),
+            JobState::Failed(error) => ("failed", Some(error)),
         };
         Self {
             state: state.to_string(),
@@ -135,18 +135,18 @@ impl From<CompositeState> for StateFields {
     }
 }
 
-impl TryFrom<StateFields> for CompositeState {
+impl TryFrom<StateFields> for JobState {
     type Error = String;
 
     fn try_from(fields: StateFields) -> Result<Self, String> {
         let error = fields.error.unwrap_or_default();
         Ok(match fields.state.as_str() {
             "waiting" => Self::Waiting,
-            "composing" => Self::Composing,
+            "running" | "composing" => Self::Running,
             "done" => Self::Done,
             "skipped" => Self::Skipped(error),
             "failed" => Self::Failed(error),
-            other => return Err(format!("unknown composite state {other}")),
+            other => return Err(format!("unknown job state {other}")),
         })
     }
 }
@@ -227,7 +227,7 @@ mod tests {
     }
 
     #[test]
-    fn a_record_and_a_composite_state_keep_their_json_shape() {
+    fn a_record_and_a_job_state_keep_their_json_shape() {
         // Arrange
         let record = RoomRecord {
             id: "1700000000000-a1b2c3".to_string(),
@@ -247,8 +247,8 @@ mod tests {
 
         // Act
         let record_json = to_value(&record).unwrap().to_string();
-        let waiting = to_value(CompositeState::Waiting).unwrap().to_string();
-        let skipped = to_value(CompositeState::Skipped("no media".to_string()))
+        let waiting = to_value(JobState::Waiting).unwrap().to_string();
+        let skipped = to_value(JobState::Skipped("no media".to_string()))
             .unwrap()
             .to_string();
 
@@ -264,6 +264,14 @@ mod tests {
         );
         assert_eq!(waiting, r#"{"error":null,"state":"waiting"}"#);
         assert_eq!(skipped, r#"{"error":"no media","state":"skipped"}"#);
+        assert_eq!(
+            to_value(JobState::Running).unwrap().to_string(),
+            r#"{"error":null,"state":"running"}"#
+        );
+        assert_eq!(
+            from_value::<JobState>(json!({ "state": "composing" })).unwrap(),
+            JobState::Running
+        );
     }
 
     #[test]
@@ -276,11 +284,11 @@ mod tests {
             "state": "failed",
             "members": [{ "namespace": "anon/research/ucchy", "started_at_ms": 1 }],
         });
-        let composite = json!({ "state": "failed" });
+        let job_state = json!({ "state": "failed" });
 
         // Act
         let record: RoomRecord = from_value(record).unwrap();
-        let composite: CompositeState = from_value(composite).unwrap();
+        let job_state: JobState = from_value(job_state).unwrap();
 
         // Assert
         assert_eq!(
@@ -301,7 +309,7 @@ mod tests {
                 updated_at_ms: 0,
             }
         );
-        assert_eq!(composite, CompositeState::Failed(String::new()));
-        assert!(from_value::<CompositeState>(json!({ "state": "lost" })).is_err());
+        assert_eq!(job_state, JobState::Failed(String::new()));
+        assert!(from_value::<JobState>(json!({ "state": "lost" })).is_err());
     }
 }

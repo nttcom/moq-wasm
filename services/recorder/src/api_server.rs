@@ -119,6 +119,13 @@ async fn route(request: Request<Incoming>, state: &ApiState) -> ApiResponse {
                 Err(error) => internal_error(&error),
             }
         }
+        (&Method::GET, ["apps", _, "recordings", _, "transcript"], Scope::Recording(key)) => {
+            match state.recordings.transcript(key).await {
+                Ok(Some(transcript)) => json_response(StatusCode::OK, &transcript),
+                Ok(None) => error_response(StatusCode::NOT_FOUND, "no such transcript"),
+                Err(error) => internal_error(&error),
+            }
+        }
         (&Method::POST, ["apps", _, "recordings", _, "publish"], Scope::Recording(key)) => {
             match state.recordings.publish(key, bearer_token(&headers)).await {
                 Ok(Some(replay)) => replay_response(replay),
@@ -366,6 +373,7 @@ mod tests {
                 Method::GET,
                 "apps/{app}/recordings/{id}/file?name=video.mp4",
             ),
+            (Method::GET, "apps/{app}/recordings/{id}/transcript"),
             (Method::POST, "apps/{app}/recordings/{id}/publish"),
         ];
         let url =
@@ -401,6 +409,13 @@ mod tests {
         assert_eq!(
             viewer
                 .send(&Method::GET, "apps/other/recordings/id")
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            viewer
+                .send(&Method::GET, "apps/anon/recordings/id/transcript")
                 .await
                 .0,
             StatusCode::NOT_FOUND

@@ -5,7 +5,7 @@
 ```ts
 
 // @public (undocumented)
-export type CompositeState = 'waiting' | 'composing' | 'done' | 'skipped' | 'failed';
+export type JobState = 'waiting' | 'running' | 'done' | 'skipped' | 'failed';
 
 // @public (undocumented)
 export function listRecordings(recorder: Recorder, namespacePrefix: string): Promise<RoomRecording[]>;
@@ -65,7 +65,7 @@ export type RecordingToken = string | (() => string | undefined | Promise<string
 export interface RoomRecording {
     // (undocumented)
     composite: {
-        state: CompositeState;
+        state: JobState;
         error: string | null;
     } | null;
     // (undocumented)
@@ -87,6 +87,11 @@ export interface RoomRecording {
     namespace_prefix: string;
     // (undocumented)
     state: RoomRecordingState;
+    // (undocumented)
+    transcript: {
+        state: JobState;
+        error: string | null;
+    } | null;
 }
 
 // @public (undocumented)

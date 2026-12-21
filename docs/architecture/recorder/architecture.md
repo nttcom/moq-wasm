@@ -58,7 +58,7 @@ Builds an `ObjectStore` via `object_store::parse_url_opts` + env credentials ([o
 
 ## Recording API
 
-`bot-dispatcher` starts/stops room recordings (`recorder bot`), which in turn launch composites (`recorder composite`); `recorder serve` (`api_server::ApiServer` on `http_server::HttpServer`; [hyper.md](../decisions/hyper.md)) is a stateless HTTP read/replay API sharing state through `--store` (`gs://` or `file://`).
+`bot-dispatcher` starts/stops room recordings (`recorder bot`), which in turn launch composites (`recorder composite`); `recorder transcribe` is a standalone job for transcribing a finished MP4 room recording; `recorder serve` (`api_server::ApiServer` on `http_server::HttpServer`; [hyper.md](../decisions/hyper.md)) is a stateless HTTP read/replay API sharing state through `--store` (`gs://` or `file://`).
 
 ```mermaid
 flowchart LR
@@ -78,9 +78,11 @@ Each object has one writer, requiring no database or CAS (identical on `file://`
 | Object | Writer | Holds |
 | --- | --- | --- |
 | `<app>/state/<id>.json` | Recording job | `RoomRecord` (id, prefix, layout, format `mp4`/`moq`, composite flag, state, members, `updated_at_ms`) |
-| `<app>/state/<id>.composite.json` | Composite job (or recording job on launch failure) | Composite status |
+| `<app>/state/<id>.composite.json` | Composite job (or recording job on launch failure) | Composite job status |
+| `<app>/state/<id>.transcript.json` | Transcribe job | Transcription job status |
 | `<app>/rooms/<prefix>/<id>` | Recording job | Empty marker for per-room listing |
 | `<app>/recordings/<id>/<namespace>/...`, `<app>/recordings/<id>/manifest.json` | Recording job | Uploaded files and manifest (`files`, `screen_share_files`, `capture_origin_us`) |
+| `<app>/recordings/<id>/transcript.json` | Transcribe job | `Transcript`: `version`, `asr`, `origin_unix_us`, `segments` sorted by `start_ms` |
 
 `GET /apps/{app}/recordings` lists the children of `<app>/recordings/`, which is why the files sit one level below `<app>/`, apart from `state/` and `rooms/`.
 
@@ -92,7 +94,7 @@ Each object has one writer, requiring no database or CAS (identical on `file://`
 
 ### Auth, Listing & Signed URLs
 - Every request authorizes its Bearer token via `auth_token::VtsClient::authorize` against `AUTH_VTS_URL` (a non-relay token whose `subscribe` claim covers the room element-wise; `--insecure-skip-auth` bypasses for local dev). Routes naming a recording (`/apps/{app}/recordings/{id}…`) authenticate the token (`VtsClient::authenticate`) before looking up the recording's room under `<app>/`, then answer a recording outside the token's scope with the same 404 as a missing one, so no caller can probe for IDs. A URL whose app is not the recording's finds nothing and answers 404 too. An empty app or id answers 400 before authorization. Replays forward the caller's token (`relay::ServiceToken`, renewed via `--temporary-apps-url` for temp apps). Tokens are never persisted.
-- `GET /apps/{app}/recordings` lists MP4 recordings with uploaded files under `<app>/recordings/`. `GET /apps/{app}/recordings/{id}/file?name=` returns a 15-minute GCS V4 signed URL (signed lazily via IAM `signBlob`, requiring `iam.serviceAccounts.signBlob` on self).
+- `GET /apps/{app}/recordings` lists MP4 recordings with uploaded files under `<app>/recordings/`. `GET /apps/{app}/recordings/{id}/file?name=` returns a 15-minute GCS V4 signed URL (signed lazily via IAM `signBlob`, requiring `iam.serviceAccounts.signBlob` on self). `GET /apps/{app}/recordings/{id}/transcript` returns `transcript.json` as JSON (`404` when missing). The recording view carries a `transcript` job state next to `composite`.
 - `POST` checks `Origin` against `--allowed-origin` (blocks preflight-free `text/plain` CSRF). Relay URL and store are server-pinned.
 
 ## MoQ Archives & Replay
@@ -120,7 +122,8 @@ Each object has one writer, requiring no database or CAS (identical on `file://`
 
 ## Composite, `bot-dispatcher` & Token Refresh
 
-- **Composite (`"composite": true`)**: After recording ends, launches `recorder composite --app <app> --id <id>` via `--launcher` (`local` child process, `cloud-run` job, or `kubernetes` Job from the manifest file `--composite-job` names). Downloads manifest files into `--work-dir/<id>/`, computes speaker loudness (`transcode::Loudness`), shifts samples to the room's earliest `capture_origin_us`, composites active speaker / screen share + strip + mixed audio (`transcode::Compositor`), uploads `<app>/recordings/<id>/composite.mp4`, and cleans up. States: `waiting` → `composing` → `done` | `skipped` | `failed`.
+- **Composite (`"composite": true`)**: After recording ends, launches `recorder composite --app <app> --id <id>` via `--launcher` (`local` child process, `cloud-run` job, or `kubernetes` Job from the manifest file `--composite-job` names). Downloads manifest files into `--work-dir/<id>/`, computes speaker loudness (`transcode::Loudness`), shifts samples to the room's earliest `capture_origin_us`, composites active speaker / screen share + strip + mixed audio (`transcode::Compositor`), uploads `<app>/recordings/<id>/composite.mp4`, and cleans up. States: `waiting` → `running` → `done` | `skipped` | `failed` (legacy stored `composing` reads as `running`).
+- **Transcribe (`recorder transcribe`)**: Downloads the manifest's camera `files` into `--work-dir/<id>/` (not screen-share files), decodes each member's camera audio to 16 kHz mono PCM (`transcode::decode_pcm`) on the same room clock as `composite.mp4` (the earliest `capture_origin_us` over all files including screen shares), and transcribes each member separately so `speaker` is the member namespace. Pieces are at most 9 minutes (vLLM rejects audio over 600 s and Cloud Run rejects bodies over 32 MiB), cut at the quietest 1 s window (lowest RMS) in the last 60 s before the limit; all-zero pieces are dropped. Each piece becomes a 16-bit mono WAV sent by multipart `POST <asr-url>/v1/audio/transcriptions` (`file`, `model`, `language=ja`, `response_format=verbose_json`, `timestamp_granularities[]=word`), with at most two pieces in flight per job, a 10-minute request timeout for cold starts, and an optional Google ID token (`--asr-identity-token`). Transcript text comes from `text`, never by joining `words`: `words` drops some kanji that `text` has, so each `text` char is aligned greedily to the joined `words` chars and an unmatched char takes the previous matched char's time (leading ones take the first word's start). Cues split after `。！？!?` (keeping the mark); segments are sorted by `start_ms` and written in one put after every member succeeds. Rerunning overwrites `transcript.json` and state; nothing partial is written before the final put. States: `waiting` → `running` → `done` | `skipped` | `failed`.
 - **`recorder bot` (`bot-dispatcher` integration)**: Runs via `bot_job::run`, authenticates to `bot-dispatcher` with `BOT_DISPATCHER_BOT_KEY` as its bearer (`local` and `kubernetes` launchers) or a Google ID token (`google_cloud::identity_token`) plus `BOT_DISPATCHER_BOT_BINDING_KEY` in the `X-Bot-Binding-Key` header (Cloud Run bot jobs), fetches/renews bot tokens (`POST /bots/{type}/{id}/token`), announces `<room>/bots/<type>`, and heartbeats every 5 s (`StateSyncTask`, attaching `output: {"recording_id": "<id>"}` once initial recording state is written; omitted on pre-recording failure).
 - **Token refresh (`moqt::TokenKeeper`)**: Asks `TokenRenewal` (`File`, `Issuer`, `BotDispatcher`) for the next token 5 min before expiry ([`moqt/architecture.md`](../moqt/architecture.md) "Token refresh"), and sends it as the relay's in-session refresh ([`relay/architecture.md`](../relay/architecture.md) "Token refresh"); later connections present it.
 
@@ -133,5 +136,5 @@ Each object has one writer, requiring no database or CAS (identical on `file://`
 
 **Recording & composite**
 - Screen-share detection relies on default camera track names (`video*`/`camera*`/`audio`); at most one non-main source is recorded as screen share.
-- Failed room recordings skip compositing (`skipped`); crashed composite jobs stay `composing` (no heartbeat).
+- Failed room recordings skip compositing (`skipped`); crashed composite jobs stay `running` (no heartbeat), and transcribe jobs have no heartbeat either.
 - Single `--upload` recordings write no manifest; participant device clock skew shifts composite alignment.

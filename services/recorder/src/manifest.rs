@@ -1,8 +1,12 @@
-use std::path::PathBuf;
+use std::path::{Path as LocalPath, PathBuf};
 
+use anyhow::{Context, Result};
+use mediapack::Timestamp;
+use object_store::{ObjectStoreExt, buffered::BufReader, path::Path};
 use serde::{Deserialize, Serialize};
+use tokio::io::AsyncWriteExt;
 
-use crate::{composite::MemberFiles, recording::RecordedFile};
+use crate::{composite::MemberFiles, recording::RecordedFile, store::RecordingStore};
 
 pub(crate) const MANIFEST_NAME: &str = "manifest.json";
 
@@ -51,6 +55,42 @@ pub(crate) fn manifest(members: &[MemberFiles], failed_uploads: &[PathBuf]) -> M
         })
         .collect();
     Manifest { members }
+}
+
+pub(crate) async fn download_all(
+    store: &RecordingStore,
+    listed: Vec<ManifestFile>,
+    work_dir: &LocalPath,
+) -> Vec<RecordedFile> {
+    let mut files = Vec::new();
+    for file in listed {
+        let key = Path::from(file.key);
+        let capture_origin = Timestamp::from_micros(file.capture_origin_us);
+        let path = work_dir.join(key.as_ref().replace('/', "_"));
+        match download(store, &key, &path).await {
+            Ok(()) => files.push(RecordedFile {
+                path,
+                key: Some(key),
+                capture_origin: Some(capture_origin),
+            }),
+            Err(error) => {
+                tracing::warn!(object_key = %key, error = format!("{error:#}"), "leaving out a file that cannot be read");
+            }
+        }
+    }
+    files
+}
+
+async fn download(store: &RecordingStore, key: &Path, path: &PathBuf) -> Result<()> {
+    let object_store = store.object_store();
+    let meta = object_store.head(key).await?;
+    let mut reader = BufReader::new(object_store, &meta);
+    let mut file = tokio::fs::File::create(path)
+        .await
+        .with_context(|| format!("cannot create {}", path.display()))?;
+    tokio::io::copy(&mut reader, &mut file).await?;
+    file.flush().await?;
+    Ok(())
 }
 
 #[cfg(test)]

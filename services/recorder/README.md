@@ -36,7 +36,7 @@ cargo run -p recorder -- \
 
 ## Recording API (`recorder serve`)
 
-`bot-dispatcher` runs room recordings as `recorder bot` jobs (which report `output.recording_id` in heartbeats once the recording exists) and composites as `recorder composite` jobs ([design](../../docs/architecture/bot-dispatcher/architecture.md)). `recorder serve` reads their state from the store (`make recorder-serve` locally):
+`bot-dispatcher` runs room recordings as `recorder bot` jobs (which report `output.recording_id` in heartbeats once the recording exists) and composites as `recorder composite` jobs ([design](../../docs/architecture/bot-dispatcher/architecture.md)); `recorder transcribe --app APP --id ID --store URL --asr-url URL` transcribes a finished room recording into `<store>/<app>/recordings/<id>/transcript.json`. `recorder serve` reads their state from the store (`make recorder-serve` locally):
 
 ```bash
 cargo run -p recorder -- serve \
@@ -46,10 +46,11 @@ cargo run -p recorder -- serve \
 
 | Route | Response |
 | --- | --- |
-| `GET /apps/APP/recordings/{id}` | `state` (`starting`, `recording`, `stopping`, `finished`, `failed`), participant namespaces, and `composite` state |
+| `GET /apps/APP/recordings/{id}` | `state` (`starting`, `recording`, `stopping`, `finished`, `failed`), participant namespaces, and `composite` and `transcript` job states |
 | `GET /recordings?namespace_prefix=APP/research` | Recordings under that prefix |
 | `GET /apps/APP/recordings` | Up to 100 MP4 recordings with file lists, newest first |
 | `GET /apps/APP/recordings/{id}/file?name=<name>` | `{"url"}` signed for 15 min (requires a `gs://` store with signing credentials and an existing `.mp4` file; local `file://` stores cannot sign URLs) |
+| `GET /apps/APP/recordings/{id}/transcript` | `transcript.json` (`404` when missing) |
 | `POST /apps/APP/recordings/{id}/publish` | Replays a finished MoQ recording to `<room>/recordings/<id>` while the NDJSON stream stays open (driven by `openRecording` in `moq-wasm/recording`) |
 
 - Records every participant namespace under the prefix from the moment it is published (main source and screen share separately) into `<store>/<app>/recordings/<recording id>/<namespace>/<track>/`, with `manifest.json` and `composite.mp4` in the recording root. The recording's state and room marker are under `<store>/<app>/` too (`state/`, `rooms/`), where `<app>` is the first element of the room.

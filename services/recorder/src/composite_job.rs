@@ -1,16 +1,12 @@
-use std::path::{Path as LocalPath, PathBuf};
+use std::path::Path as LocalPath;
 
 use anyhow::{Context, Result};
-use mediapack::Timestamp;
-use object_store::{ObjectStoreExt, buffered::BufReader, path::Path};
-use tokio::io::AsyncWriteExt;
 
 use crate::{
     CompositeArgs,
     composite::{MemberFiles, composite_room},
-    manifest::ManifestFile,
-    recording::RecordedFile,
-    room_state::CompositeState,
+    manifest::download_all,
+    room_state::JobState,
     store::{RecordingKey, RecordingStore},
     upload_task::{Upload, UploadTask},
 };
@@ -20,19 +16,17 @@ pub(crate) const COMPOSITE_FILE_NAME: &str = "composite.mp4";
 pub(crate) async fn run(args: CompositeArgs) -> Result<()> {
     let key = RecordingKey::new(&args.app, &args.id).context("--app and --id must not be empty")?;
     let store = RecordingStore::open(&args.store)?;
-    store
-        .write_composite(&key, &CompositeState::Composing)
-        .await?;
+    store.write_composite(&key, &JobState::Running).await?;
     let work_dir = args.work_dir.join(&args.id);
     let result = composite(&store, &key, &work_dir).await;
     if let Err(error) = tokio::fs::remove_dir_all(&work_dir).await {
         tracing::warn!(file_path = %work_dir.display(), %error, "cannot remove the work directory");
     }
     let state = match &result {
-        Ok(()) => CompositeState::Done,
+        Ok(()) => JobState::Done,
         Err(error) => {
             tracing::error!(error = format!("{error:#}"), "compositing failed");
-            CompositeState::Failed(format!("{error:#}"))
+            JobState::Failed(format!("{error:#}"))
         }
     };
     store.write_composite(&key, &state).await?;
@@ -72,45 +66,9 @@ async fn composite(store: &RecordingStore, key: &RecordingKey, work_dir: &LocalP
     Ok(())
 }
 
-async fn download_all(
-    store: &RecordingStore,
-    listed: Vec<ManifestFile>,
-    work_dir: &LocalPath,
-) -> Vec<RecordedFile> {
-    let mut files = Vec::new();
-    for file in listed {
-        let key = Path::from(file.key);
-        let capture_origin = Timestamp::from_micros(file.capture_origin_us);
-        let path = work_dir.join(key.as_ref().replace('/', "_"));
-        match download(store, &key, &path).await {
-            Ok(()) => files.push(RecordedFile {
-                path,
-                key: Some(key),
-                capture_origin: Some(capture_origin),
-            }),
-            Err(error) => {
-                tracing::warn!(object_key = %key, error = format!("{error:#}"), "leaving out a file that cannot be read");
-            }
-        }
-    }
-    files
-}
-
-async fn download(store: &RecordingStore, key: &Path, path: &PathBuf) -> Result<()> {
-    let object_store = store.object_store();
-    let meta = object_store.head(key).await?;
-    let mut reader = BufReader::new(object_store, &meta);
-    let mut file = tokio::fs::File::create(path)
-        .await
-        .with_context(|| format!("cannot create {}", path.display()))?;
-    tokio::io::copy(&mut reader, &mut file).await?;
-    file.flush().await?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
-    use object_store::PutPayload;
+    use object_store::{ObjectStoreExt, PutPayload};
     use serde_json::json;
     use url::Url;
 
