@@ -1,5 +1,6 @@
 import type { MoqSession } from 'moq-wasm'
 import {
+  type KeyRing,
   type LocalBroadcast,
   type LocalSource,
   type MediaKind,
@@ -59,8 +60,9 @@ export class MediaPublisher {
   ) {}
 
   /// Announces the member's namespace on `session`; call before starting a device.
-  async start(session: MoqSession): Promise<void> {
+  async start(session: MoqSession, keys?: KeyRing): Promise<void> {
     this.broadcast = await createBroadcast(session, this.trackNamespace, {
+      ...(keys ? { keys } : {}),
       offerChat: true,
       onError: (error) => this.handlers.onPublishError?.(getErrorMessage(error))
     })

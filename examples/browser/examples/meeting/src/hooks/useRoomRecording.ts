@@ -82,7 +82,8 @@ export interface RoomRecordingControls {
 export function useRoomRecording(
   recorderUrl: string,
   relayUrl: string,
-  namespacePrefix: string
+  namespacePrefix: string,
+  e2ee: boolean
 ): RoomRecordingControls | null {
   const [reachable, setReachable] = useState(false)
   const [active, setActive] = useState<ActiveRecording | undefined>()
@@ -140,10 +141,12 @@ export function useRoomRecording(
 
   const start = useCallback(
     (layout: RecordingLayout, composite: boolean, format: RecordingFormat = 'mp4') =>
-      run(async () =>
-        activeRecording(await startBot(RECORDER_BOT_TYPE, namespacePrefix, { layout, composite, format }))
-      ),
-    [namespacePrefix, run]
+      e2ee
+        ? Promise.resolve()
+        : run(async () =>
+            activeRecording(await startBot(RECORDER_BOT_TYPE, namespacePrefix, { layout, composite, format }))
+          ),
+    [e2ee, namespacePrefix, run]
   )
   const stop = useCallback(async () => {
     const id = active?.id
@@ -158,7 +161,7 @@ export function useRoomRecording(
   if (!reachable) {
     return null
   }
-  return { active, canRecord: temporaryAppToken() !== undefined, busy, error, start, stop, replays }
+  return { active, canRecord: !e2ee && temporaryAppToken() !== undefined, busy, error, start, stop, replays }
 }
 
 function replayUrl(recorderUrl: string, relayUrl: string, namespacePrefix: string, id: string): string {

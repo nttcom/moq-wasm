@@ -70,6 +70,7 @@ function createMeetingClientPageModel(page: Page) {
     relayARadio: page.getByTestId('join-relay-a-radio'),
     relayBRadio: page.getByTestId('join-relay-b-radio'),
     audioDatagramCheckbox: page.getByTestId('join-audio-datagram-checkbox'),
+    e2eePassphraseInput: page.getByTestId('join-e2ee-passphrase-input'),
     submitButton: page.getByTestId('join-submit-button'),
     roomName: page.getByTestId('room-name'),
     leaveButton: page.getByTestId('room-leave-button'),
@@ -156,11 +157,12 @@ export async function joinRoom(
   roomName: string,
   userName: string,
   relay: 'a' | 'b',
-  { audioDatagram = false } = {}
+  { audioDatagram = false, passphrase = '' } = {}
 ): Promise<void> {
   await model.roomNameInput.fill(roomName)
   await model.userNameInput.fill(userName)
   await model.audioDatagramCheckbox.setChecked(audioDatagram)
+  await model.e2eePassphraseInput.fill(passphrase)
   await model.relayPickerToggle.click()
   await model.localRelayTab.click()
   if (relay === 'b') {

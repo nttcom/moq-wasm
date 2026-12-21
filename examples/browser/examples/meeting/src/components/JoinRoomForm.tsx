@@ -1,6 +1,6 @@
 import { useState, FormEvent, ChangeEvent } from 'react'
 import type { SourceInput } from 'moq-wasm/media'
-import { Loader2, LogIn, User, Users } from 'lucide-react'
+import { Loader2, Lock, LogIn, User, Users } from 'lucide-react'
 import { LOAD_BALANCED_RELAY_PRESET } from '../../../../utils/relayPresets'
 import { Button } from '../../../../lib/ui/button'
 import { Input } from '../../../../lib/ui/input'
@@ -9,7 +9,13 @@ import { RelayPicker } from '../../../../lib/ui/relay-picker'
 import { t } from '../../../../utils/i18n'
 
 interface JoinRoomFormProps {
-  onJoin: (roomName: string, userName: string, relayUrl: string, audioDelivery: SourceInput['audioDelivery']) => void
+  onJoin: (
+    roomName: string,
+    userName: string,
+    relayUrl: string,
+    audioDelivery: SourceInput['audioDelivery'],
+    passphrase: string
+  ) => void
   joinError: Error | null
   connecting: boolean
 }
@@ -22,11 +28,12 @@ export function JoinRoomForm({ onJoin, joinError, connecting }: JoinRoomFormProp
   const [userName, setUserName] = useState('')
   const [relayUrl, setRelayUrl] = useState<string>(LOAD_BALANCED_RELAY_PRESET.value)
   const [audioDatagram, setAudioDatagram] = useState(false)
+  const [passphrase, setPassphrase] = useState('')
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault()
     if (roomName.trim() && userName.trim()) {
-      onJoin(roomName.trim(), userName.trim(), relayUrl, audioDatagram ? 'datagram' : 'stream')
+      onJoin(roomName.trim(), userName.trim(), relayUrl, audioDatagram ? 'datagram' : 'stream', passphrase)
     }
   }
 
@@ -71,6 +78,28 @@ export function JoinRoomForm({ onJoin, joinError, connecting }: JoinRoomFormProp
           </div>
         </div>
         <RelayPicker value={relayUrl} onChange={setRelayUrl} className="text-fg" />
+        <div className="space-y-2">
+          <Label htmlFor="e2eePassphrase">{t('E2EE パスフレーズ（任意）', 'E2EE passphrase (optional)')}</Label>
+          <div className="relative">
+            <Lock className={INPUT_ICON_CLASS_NAME} aria-hidden="true" />
+            <Input
+              type="password"
+              id="e2eePassphrase"
+              data-testid="join-e2ee-passphrase-input"
+              value={passphrase}
+              onChange={(e: ChangeEvent<HTMLInputElement>) => setPassphrase(e.target.value)}
+              placeholder={t('ルームの鍵', 'Room key')}
+              autoComplete="off"
+              className={INPUT_CLASS_NAME}
+            />
+          </div>
+          <p className="text-xs text-muted">
+            {t(
+              '例示用の鍵共有です。パスフレーズから端末内で SHA-256 により 16 バイトの鍵を導出します。',
+              'Example-only key sharing: derives a 16-byte key locally from the passphrase with SHA-256.'
+            )}
+          </p>
+        </div>
         <label className="flex items-center justify-between gap-2 text-sm text-fg">
           <span>{t('マイクの音声を datagram で送る', 'Send microphone audio in datagrams')}</span>
           <input

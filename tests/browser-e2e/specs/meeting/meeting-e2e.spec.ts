@@ -1000,6 +1000,43 @@ test('chat message sent by one client is displayed on the receiving client', asy
   }
 })
 
+test('two clients with the same room passphrase play encrypted video, audio, and chat', async ({ browser }) => {
+  // Arrange
+  const alice = await arrangeMeetingClient(browser)
+  const bob = await arrangeMeetingClient(browser)
+  const passphrase = `e2e-e2ee-key-${Date.now()}`
+
+  try {
+    const roomName = `e2e-e2ee-${Date.now()}`
+
+    // Act: both join the same E2EE room and publish media
+    await joinRoom(alice.page, roomName, 'alice', 'a', { passphrase })
+    await enableMedia(alice.page)
+    await joinRoom(bob.page, roomName, 'bob', 'a', { passphrase })
+    await enableMedia(bob.page)
+
+    // Assert: the room shows E2EE and the keyed viewer receives media and chat
+    await expect(alice.page.page.getByTestId('e2ee-badge')).toBeVisible()
+    await expect(bob.page.page.getByTestId('e2ee-badge')).toBeVisible()
+    await expectCatalogStatus(bob.page.page, 'alice', 'subscribed', 60_000)
+    await subscribeMedia(bob.page.page, 'alice')
+    await expectVideoPlaying(getMemberVideo(bob.page.page, 'alice'))
+    await expectAudioPlaying(getMemberStats(bob.page.page, 'alice'))
+    await expectTrackStatus(bob.page.page, 'chat', 'alice', 'subscribed', 60_000)
+    const message = `encrypted-hello-${Date.now()}`
+    await sendChatMessage(alice.page, message)
+    await openChat(bob.page)
+    await expect(getChatMessageByText(bob.page.page, message)).toBeVisible({ timeout: 30_000 })
+
+    // Assert: recording is unavailable in the E2EE room
+    await bob.page.page.getByTestId('record-tab').click()
+    await expect(bob.page.page.getByTestId('record-e2ee-unavailable')).toBeVisible()
+  } finally {
+    await alice.context.close()
+    await bob.context.close()
+  }
+})
+
 test('an invalid token is rejected by the relay with a surfaced reason', async ({ browser }) => {
   // Arrange
   const client = await arrangeMeetingClient(browser, { jwt: 'not-a-jwt' })

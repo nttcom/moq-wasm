@@ -30,10 +30,12 @@ const SIDEBAR_STATS_HISTORY_LIMIT = 120
 export function MeetingRoom({ session, onLeave }: MeetingRoomProps) {
   const roomName = session.roomName
   const userName = session.localMember.name
+  const e2ee = session.e2ee
   const recording = useRoomRecording(
     resolveRecorderUrl(window.location.search, session.relayUrl),
     session.relayUrl,
-    session.trackNamespacePrefix.join('/')
+    session.trackNamespacePrefix.join('/'),
+    e2ee
   )
   const [transcriberPresent, setTranscriberPresent] = useState(false)
   const captions = useCaptions(session, transcriberPresent)
@@ -249,6 +251,7 @@ export function MeetingRoom({ session, onLeave }: MeetingRoomProps) {
     <div className="flex h-[calc(100dvh-var(--shell-height))] flex-col bg-canvas text-fg">
       <RoomHeader
         roomName={roomName}
+        e2ee={e2ee}
         recording={recording?.active?.state}
         transcriber={captions?.active ? (captions.status?.state === 'ready' ? 'ready' : 'preparing') : undefined}
         members={Array.from(room.remoteMembers.values()).map((member) => ({
@@ -303,6 +306,7 @@ export function MeetingRoom({ session, onLeave }: MeetingRoomProps) {
             onLeave={onLeave}
             recording={recording}
             captions={captions}
+            e2ee={e2ee}
           />
         </main>
         {isSidebarOpen && (
@@ -315,6 +319,7 @@ export function MeetingRoom({ session, onLeave }: MeetingRoomProps) {
             captions={captions}
             transcribing={transcriberPresent}
             recording={recording}
+            e2ee={e2ee}
           />
         )}
       </div>
