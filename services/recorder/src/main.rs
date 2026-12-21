@@ -254,6 +254,12 @@ pub(crate) struct BotArgs {
     #[arg(long, env = "RECORDER_TRANSCRIBE_JOB")]
     pub(crate) transcribe_job: Option<String>,
 
+    /// The job running `recorder index-visual`: for `cloud-run` the job as
+    /// `projects/<project>/locations/<region>/jobs/<job>`, for `kubernetes`
+    /// the file holding its Job manifest in JSON
+    #[arg(long, env = "RECORDER_VISUAL_INDEX_JOB")]
+    pub(crate) visual_index_job: Option<String>,
+
     /// OpenAI-compatible speech recognition service base URL the transcribe job uses
     #[arg(long, env = "RECORDER_ASR_URL")]
     pub(crate) asr_url: Option<String>,

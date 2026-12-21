@@ -39,6 +39,12 @@ recorder:
       requests:
         cpu: "1"
         memory: 1Gi
+  visualIndex:
+    enabled: true
+    resources:
+      requests:
+        cpu: "1"
+        memory: 2Gi
   searchRetentionDays: 14
   service:
     annotations:

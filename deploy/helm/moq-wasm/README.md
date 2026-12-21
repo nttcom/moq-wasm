@@ -98,7 +98,7 @@ To keep a collector you already run, leave `observability.enabled` off and set `
 
 ## Limiting bots and recordings
 
-`maxRunning` limits each bot type, but not the composite and transcribe Jobs or the total. `jobs.quota` limits what all these Jobs request together; the relays and the services are not counted. While the quota is full, a composite or transcribe Job waits for room, and a bot that cannot start within 5 minutes is reported as `failed`.
+`maxRunning` limits each bot type, but not the composite, transcribe and visual index Jobs or the total. `jobs.quota` limits what all these Jobs request together; the relays and the services are not counted. While the quota is full, a composite, transcribe or visual index Job waits for room, and a bot that cannot start within 5 minutes is reported as `failed`.
 
 ## HTTP services
 

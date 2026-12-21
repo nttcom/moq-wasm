@@ -169,6 +169,15 @@ recorder:
         cpu: "1"
         memory: 1Gi
         ephemeral-storage: 10Gi
+  # One Job per finished recording, sampling and embedding video frames for
+  # search. Enabled by default when search is configured.
+  visualIndex:
+    enabled: true
+    resources:
+      requests:
+        cpu: "1"
+        memory: 1Gi
+        ephemeral-storage: 10Gi
 
 bots:
   # More bot types, each a Job of its own image that `bot-dispatcher` starts

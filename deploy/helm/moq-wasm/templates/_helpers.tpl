@@ -170,9 +170,21 @@ fsGroup: 65532
 {{- end -}}
 {{- end -}}
 
+{{- define "moq-wasm.recorder.searchEnabled" -}}
+{{- if and .Values.qdrant.enabled .Values.recorder.searchEmbeddingUrl -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{- define "moq-wasm.recorder.visualIndex.enabled" -}}
+{{- if and (include "moq-wasm.recorder.searchEnabled" .) .Values.recorder.visualIndex.enabled -}}
+true
+{{- end -}}
+{{- end -}}
+
 {{/* RECORDER_SEARCH_* env for the recording Jobs; an empty list when search is not configured. */}}
 {{- define "moq-wasm.recorder.searchEnv" -}}
-{{- if and .Values.qdrant.enabled .Values.recorder.searchEmbeddingUrl -}}
+{{- if include "moq-wasm.recorder.searchEnabled" . -}}
 - name: RECORDER_SEARCH_QDRANT_URL
   value: http://{{ .Release.Name }}-qdrant:6333
 - name: RECORDER_SEARCH_EMBEDDING_URL

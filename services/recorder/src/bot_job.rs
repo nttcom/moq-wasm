@@ -65,6 +65,7 @@ struct RecordingJob {
     store_url: Url,
     launcher: JobLauncher,
     transcribe: Option<TranscribeLaunch>,
+    visual_index: Option<VisualIndexLaunch>,
     key: RecordingKey,
     record_state: RoomRecord,
     room: RoomArgs,
@@ -84,6 +85,12 @@ enum TranscribeLaunch {
         launcher: JobLauncher,
     },
     Skipped(String),
+    Failed(String),
+}
+
+enum VisualIndexLaunch {
+    Ready { launcher: JobLauncher },
+    Skipped,
     Failed(String),
 }
 
@@ -130,11 +137,13 @@ async fn prepare(args: BotArgs, dispatcher: &Arc<BotDispatcherClient>) -> Result
     let transcribe = options
         .transcribe
         .map(|model| transcribe_launch(&args, model, options.transcribe_language.clone()));
+    let visual_index = Some(visual_index_launch(&args));
     Ok(RecordingJob {
         store,
         store_url: args.store,
         launcher,
         transcribe,
+        visual_index,
         key,
         record_state,
         room: args.room,
@@ -206,6 +215,25 @@ fn transcribe_launch(args: &BotArgs, model: String, language: String) -> Transcr
         },
         Err(error) => {
             TranscribeLaunch::Failed(format!("cannot prepare the transcribe job: {error:#}"))
+        }
+    }
+}
+
+fn visual_index_launch(args: &BotArgs) -> VisualIndexLaunch {
+    if args.search.search_qdrant_url.is_none() || args.search.search_embedding_url.is_none() {
+        return VisualIndexLaunch::Skipped;
+    }
+    if args.launcher != LauncherKind::Local && args.visual_index_job.is_none() {
+        return VisualIndexLaunch::Skipped;
+    }
+    match launcher(
+        args.launcher,
+        args.visual_index_job.as_deref(),
+        "visual-index-job",
+    ) {
+        Ok(launcher) => VisualIndexLaunch::Ready { launcher },
+        Err(error) => {
+            VisualIndexLaunch::Failed(format!("cannot prepare the visual index job: {error:#}"))
         }
     }
 }
@@ -296,7 +324,61 @@ impl RecordingJob {
                 "cannot write the transcript state"
             );
         }
+        if let Some(visual_index) = &self.visual_index {
+            self.launch_visual_index(visual_index, &result).await;
+        }
         result
+    }
+
+    async fn launch_visual_index(&self, visual_index: &VisualIndexLaunch, result: &Result<()>) {
+        let id = self.key.id();
+        if result.is_err() {
+            tracing::warn!(
+                recording_id = id,
+                "visual index skipped because the recording failed"
+            );
+            return;
+        }
+        match visual_index {
+            VisualIndexLaunch::Skipped => {
+                tracing::warn!(
+                    recording_id = id,
+                    "visual index skipped because it is not configured"
+                );
+            }
+            VisualIndexLaunch::Failed(error) => {
+                tracing::error!(
+                    recording_id = id,
+                    error = %error,
+                    "cannot launch the visual index job"
+                );
+            }
+            VisualIndexLaunch::Ready { launcher } => {
+                let command = vec![
+                    "index-visual".to_string(),
+                    "--app".to_string(),
+                    self.key.app().to_string(),
+                    "--id".to_string(),
+                    id.to_string(),
+                    "--store".to_string(),
+                    self.store_url.to_string(),
+                    "--work-dir".to_string(),
+                    self.output_dir.display().to_string(),
+                ];
+                match launcher.launch(id, command, Vec::new()).await {
+                    Ok(()) => {
+                        tracing::info!(recording_id = id, "visual index job launched");
+                    }
+                    Err(error) => {
+                        tracing::error!(
+                            recording_id = id,
+                            error = format!("{error:#}"),
+                            "cannot launch the visual index job"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     async fn write_composite_state(&self, result: &Result<()>) -> Result<()> {
@@ -464,6 +546,7 @@ mod tests {
             launcher,
             composite_job: None,
             transcribe_job: transcribe_job.map(str::to_string),
+            visual_index_job: None,
             asr_url: asr_url.map(str::to_string),
             asr_identity_token: false,
             search: crate::SearchArgs {
@@ -487,6 +570,7 @@ mod tests {
             store_url,
             launcher,
             transcribe,
+            visual_index: None,
             search: None,
             key: room_record_key(),
             record_state: room_record(RoomState::Starting),
@@ -558,6 +642,7 @@ mod tests {
                     program: PathBuf::from("unused"),
                 },
             }),
+            visual_index: None,
             key: room_record_key(),
             record_state: RoomRecord {
                 composite: true,
@@ -832,5 +917,83 @@ mod tests {
         assert!(matches!(composite, Some(JobState::Failed(_))));
         assert_eq!(transcript, Some(JobState::Waiting));
         assert_eq!(args.first().map(String::as_str), Some("transcribe"));
+    }
+
+    #[test]
+    fn visual_index_launch_skips_without_search_or_a_job_template() {
+        // Arrange
+        let mut without_search = bot_args(
+            LauncherKind::Kubernetes,
+            Some("/etc/recorder/transcribe-job.json"),
+            None,
+        );
+        without_search.visual_index_job = Some("/etc/recorder/visual-index-job.json".to_string());
+        let mut without_template = bot_args(
+            LauncherKind::Kubernetes,
+            Some("/etc/recorder/transcribe-job.json"),
+            None,
+        );
+        without_template.search = crate::SearchArgs {
+            search_qdrant_url: Some(Url::parse("http://qdrant.invalid").unwrap()),
+            search_embedding_url: Some(Url::parse("http://embedding.invalid").unwrap()),
+            search_qdrant_api_key: None,
+        };
+        let mut local = bot_args(LauncherKind::Local, None, None);
+        local.search = without_template.search.clone();
+
+        // Act
+        let skipped_search = visual_index_launch(&without_search);
+        let skipped_template = visual_index_launch(&without_template);
+        let ready = visual_index_launch(&local);
+
+        // Assert
+        assert!(matches!(skipped_search, VisualIndexLaunch::Skipped));
+        assert!(matches!(skipped_template, VisualIndexLaunch::Skipped));
+        assert!(matches!(ready, VisualIndexLaunch::Ready { .. }));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_finished_recording_launches_the_visual_index_job() {
+        // Arrange
+        let dir = scratch_dir();
+        let store_url = Url::from_directory_path(dir.join("store")).unwrap();
+        let store = RecordingStore::open(&store_url).unwrap();
+        let args_file = dir.join("args.txt");
+        let launcher = fake_job(&dir, &args_file);
+        let mut job = recording_job(
+            &dir,
+            store.clone(),
+            store_url.clone(),
+            namespace_accepting_relay().await,
+            JobLauncher::Local {
+                program: PathBuf::from("unused"),
+            },
+            None,
+        );
+        job.visual_index = Some(VisualIndexLaunch::Ready { launcher });
+        let work_dir = dir.join("out").display().to_string();
+
+        // Act
+        let result = job.record().await;
+        let args = wait_for_args(&args_file).await;
+
+        // Assert
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(result.is_ok());
+        assert_eq!(
+            args,
+            vec![
+                "index-visual".to_string(),
+                "--app".to_string(),
+                "anon".to_string(),
+                "--id".to_string(),
+                "id".to_string(),
+                "--store".to_string(),
+                store_url.to_string(),
+                "--work-dir".to_string(),
+                work_dir,
+            ]
+        );
     }
 }

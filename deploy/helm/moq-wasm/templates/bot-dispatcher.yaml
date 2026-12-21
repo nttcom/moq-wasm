@@ -4,6 +4,9 @@
 {{- $types := dict }}
 {{- if .Values.recorder.enabled }}
 {{- $args := concat (list "bot") (include "moq-wasm.recorder.args" . | fromYamlArray) (list "--output-dir" "/tmp/recordings" "--launcher" "kubernetes" "--composite-job" "/etc/recorder/composite-job.json" "--transcribe-job" "/etc/recorder/transcribe-job.json") }}
+{{- if include "moq-wasm.recorder.visualIndex.enabled" . }}
+{{- $args = concat $args (list "--visual-index-job" "/etc/recorder/visual-index-job.json") }}
+{{- end }}
 {{- if .Values.recorder.transcribe.asrUrl }}
 {{- $args = concat $args (list "--asr-url" .Values.recorder.transcribe.asrUrl) }}
 {{- end }}
