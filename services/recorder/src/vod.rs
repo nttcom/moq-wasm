@@ -182,16 +182,27 @@ async fn namespace_tracks(
 
 async fn transcripts(recording: &StoredRecording) -> Result<HashMap<&str, Vec<Value>>> {
     let mut records = BTreeMap::new();
-    for track in recording
-        .transcriber
-        .iter()
-        .filter(|track| track.name == TRANSCRIPT_TRACK_NAME)
-    {
-        let documents: Vec<Vec<Value>> =
-            documents(recording, track, |payload| serde_json::from_slice(payload)).await?;
-        for record in documents.into_iter().flatten() {
-            if let Some(m) = record["M"].as_u64() {
-                records.insert((m, record.to_string()), record);
+    if let Some(transcript) = recording.transcript().await? {
+        for segment in transcript.segments {
+            let speaker = segment.speaker.rsplit('/').next().unwrap_or_default();
+            let record = serde_json::json!({
+                "M": segment.start_ms,
+                "data": { "speaker": speaker, "text": segment.text },
+            });
+            records.insert((segment.start_ms, record.to_string()), record);
+        }
+    } else {
+        for track in recording
+            .transcriber
+            .iter()
+            .filter(|track| track.name == TRANSCRIPT_TRACK_NAME)
+        {
+            let documents: Vec<Vec<Value>> =
+                documents(recording, track, |payload| serde_json::from_slice(payload)).await?;
+            for record in documents.into_iter().flatten() {
+                if let Some(m) = record["M"].as_u64() {
+                    records.insert((m, record.to_string()), record);
+                }
             }
         }
     }
@@ -238,7 +249,7 @@ fn transcript_track() -> Track {
     track
 }
 
-async fn documents<T>(
+pub(crate) async fn documents<T>(
     recording: &StoredRecording,
     track: &StoredTrack,
     parse: impl Fn(&[u8]) -> serde_json::Result<T>,
@@ -375,8 +386,12 @@ fn span(ranges: impl Iterator<Item = (u64, u64)>) -> Option<(u64, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{
-        recorded_camera, recorded_meeting, stored_object, stored_recording, transcript_record,
+    use crate::{
+        test_support::{
+            recorded_camera, recorded_meeting, recorded_meeting_with_store, room_record_key,
+            stored_object, stored_recording, transcript_record,
+        },
+        transcript::{Transcript, TranscriptSegment},
     };
     use serde_json::json;
 
@@ -683,6 +698,53 @@ mod tests {
 
         // Assert
         assert!(built.iter().all(|track| track.name != "transcript"));
+    }
+
+    #[tokio::test]
+    async fn serves_the_batch_transcript_instead_of_the_live_transcriber() {
+        // Arrange: live transcriber records and a batch transcript covering both sessions
+        let (store, recording) =
+            recorded_meeting_with_store(vec![json!([transcript_record(1_000, "alice")])]).await;
+        store
+            .write_transcript(
+                &room_record_key(),
+                &Transcript {
+                    version: 1,
+                    asr: "cohere-transcribe-2".to_string(),
+                    origin_unix_us: 0,
+                    segments: vec![
+                        TranscriptSegment {
+                            speaker: "anon/room/alice".to_string(),
+                            start_ms: 2_000,
+                            end_ms: 3_000,
+                            text: "batch one".to_string(),
+                        },
+                        TranscriptSegment {
+                            speaker: "anon/room/alice".to_string(),
+                            start_ms: 11_000,
+                            end_ms: 12_000,
+                            text: "batch two".to_string(),
+                        },
+                    ],
+                },
+            )
+            .await
+            .unwrap();
+
+        // Act
+        let built = build_tracks(&recording).await.unwrap();
+
+        // Assert: the transcript track carries the batch records in the live shape, without the live record
+        let batch =
+            |m: u64, text: &str| json!({ "M": m, "data": { "speaker": "alice", "text": text } });
+        assert_eq!(
+            transcript_in(&built, ALICE_FIRST),
+            Some(vec![batch(2_000, "batch one")])
+        );
+        assert_eq!(
+            transcript_in(&built, ALICE_SECOND),
+            Some(vec![batch(11_000, "batch two")])
+        );
     }
 
     #[tokio::test]
