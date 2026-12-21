@@ -22,11 +22,15 @@ pub(crate) struct BotType {
 }
 
 impl BotType {
-    /// Whether the launcher's execution overrides are readable by whoever can
-    /// view them, so the bot's key only binds its Google ID token to this bot
-    /// instead of authenticating alone.
+    /// Whether the bot's key is a binding key paired with its Google ID token
+    /// instead of a standalone credential. Cloud Run bots read their ID token
+    /// from the metadata server; a Cloud Run Job's environment override is
+    /// readable by whoever can view executions.
     pub(crate) fn key_binds_id_token(&self) -> bool {
-        matches!(self.launcher, JobLauncher::CloudRun { .. })
+        matches!(
+            self.launcher,
+            JobLauncher::CloudRun { .. } | JobLauncher::CloudRunService { .. }
+        )
     }
 
     pub(crate) fn accepts(&self, options: Option<&Value>) -> bool {
@@ -80,6 +84,7 @@ pub(crate) struct BotChoice {
 enum LauncherEntry {
     Local { program: PathBuf },
     CloudRun { job: String },
+    CloudRunService { url: String },
     Kubernetes { job: Value },
 }
 
@@ -151,6 +156,10 @@ impl BotTypes {
                     client: client.clone(),
                     metadata_token: Arc::clone(metadata_token),
                 },
+                LauncherEntry::CloudRunService { url } => JobLauncher::CloudRunService {
+                    url,
+                    client: client.clone(),
+                },
                 LauncherEntry::Kubernetes { job } => {
                     JobLauncher::kubernetes(job).with_context(|| format!("bot type {name:?}"))?
                 }
@@ -194,12 +203,14 @@ mod tests {
         let text = r#"{
             "recorder": {"launcher": {"kind": "cloud-run", "job": "projects/p/locations/r/jobs/rec"},
                          "args": ["record"], "grace_seconds": 300, "max_seconds": 7200, "max_running": 5},
+            "agent": {"launcher": {"kind": "cloud-run-service", "url": "https://bot.example"},
+                      "grace_seconds": 30, "max_seconds": 3600, "max_running": 1},
             "chat": {"launcher": {"kind": "local", "program": "/bin/chat"},
                      "grace_seconds": 30, "max_seconds": 3600, "max_running": 1},
-            "agent": {"launcher": {"kind": "kubernetes", "job": {
-                          "metadata": {"generateName": "agent-"},
+            "kubernetes": {"launcher": {"kind": "kubernetes", "job": {
+                               "metadata": {"generateName": "kubernetes-"},
                           "spec": {"template": {"spec": {"containers": [{"image": "agent"}]}}}}},
-                      "grace_seconds": 30, "max_seconds": 3600, "max_running": 1}
+                           "grace_seconds": 30, "max_seconds": 3600, "max_running": 1}
         }"#;
 
         // Act
@@ -210,8 +221,9 @@ mod tests {
         assert!(recorder.key_binds_id_token());
         assert_eq!(recorder.args, ["record"]);
         assert_eq!(recorder.grace, Duration::from_secs(300));
+        assert!(types.get("agent").unwrap().key_binds_id_token());
         assert!(!types.get("chat").unwrap().key_binds_id_token());
-        assert!(!types.get("agent").unwrap().key_binds_id_token());
+        assert!(!types.get("kubernetes").unwrap().key_binds_id_token());
     }
 
     #[test]

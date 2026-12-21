@@ -796,11 +796,13 @@ mod tests {
     }
 
     #[test]
-    fn a_cloud_run_launch_uses_a_binding_key_while_local_and_kubernetes_use_the_key_alone() {
+    fn cloud_run_launches_use_a_binding_key_while_local_and_kubernetes_use_the_key_alone() {
         // Arrange
         let types = BotTypes::parse(
             r#"{"cloud": {"launcher": {"kind": "cloud-run", "job": "projects/p/locations/r/jobs/j"},
                           "grace_seconds": 30, "max_seconds": 60, "max_running": 1},
+                "service": {"launcher": {"kind": "cloud-run-service", "url": "https://bot.example"},
+                            "grace_seconds": 30, "max_seconds": 60, "max_running": 1},
                 "local": {"launcher": {"kind": "local", "program": "/usr/bin/true"},
                           "grace_seconds": 30, "max_seconds": 60, "max_running": 1},
                 "kubernetes": {"launcher": {"kind": "kubernetes", "job": {
@@ -817,6 +819,7 @@ mod tests {
 
         // Act
         let (cloud_auth, cloud_env) = launched_with(types.get("cloud").unwrap(), key);
+        let (service_auth, service_env) = launched_with(types.get("service").unwrap(), key);
         let (local_auth, local_env) = launched_with(types.get("local").unwrap(), key);
         let (kubernetes_auth, kubernetes_env) =
             launched_with(types.get("kubernetes").unwrap(), key);
@@ -830,6 +833,8 @@ mod tests {
             }
         );
         assert!(!serde_json::to_string(&cloud_auth).unwrap().contains(key));
+        assert_eq!(service_env, BOT_BINDING_KEY_ENV);
+        assert_eq!(service_auth, cloud_auth);
         assert_eq!(local_env, BOT_KEY_ENV);
         assert_eq!(local_auth, hash);
         assert_eq!(kubernetes_env, BOT_KEY_ENV);

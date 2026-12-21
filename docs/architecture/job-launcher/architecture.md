@@ -6,6 +6,7 @@
 | --- | --- |
 | `Local` | Spawns a child process locally (development). |
 | `CloudRun` | Triggers a Cloud Run Job execution via the Admin API (`jobs:run`), overrides container arguments and environment, and authenticates with the workload's service account (`google-cloud`). |
+| `CloudRunService` | Sends one `POST {url}/run` request to a Cloud Run service with a Google ID token for `url` as its audience and `args` and `env` in the JSON body. Returns once the service answers with a 2xx response head; a task then reads the streamed body until the bot exits. |
 | `Kubernetes` | Creates a `batch/v1` Job from a manifest in the Pod's own namespace via the Kubernetes API, appends the arguments to the first container's, and authenticates with the Pod's service account (`KubernetesApi`). |
 
 ## Kubernetes Jobs
@@ -14,7 +15,7 @@
 - The service account's token, CA and namespace are read at every launch: the token rotates.
 
 ## Security Note
-Job arguments and Cloud Run environment overrides are visible to anyone with permission to view job executions or Job manifests. Environment passed to a Cloud Run job must therefore not be sufficient on its own (a bot's binding key only works together with its Google ID token); on Kubernetes it is readable only with permission to read Secrets.
+Job arguments and Cloud Run environment overrides are visible to anyone with permission to view job executions or Job manifests. Environment passed to a Cloud Run job must therefore not be sufficient on its own (a bot's binding key only works together with its Google ID token); on Kubernetes it is readable only with permission to read Secrets. A Cloud Run service launch sends its environment in the request body, which only the service receives, but the bot still uses a binding key rather than a sufficient credential on its own.
 
 ## Callers
 - `recorder` — starts `recorder composite`.

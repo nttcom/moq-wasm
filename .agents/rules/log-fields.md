@@ -107,6 +107,7 @@ Use only field names from this table; add new names here before using them:
 | `dropped_objects` | Objects left in memory because the disk cache write queue was full |
 | `lagged_messages` | Broadcast messages skipped by a lagging receiver |
 | `error_code` | MoQT request or termination error code |
+| `exit_code` | Process exit code a Cloud Run service bot reports when its stream ends |
 | `error_reason` | Reason phrase sent with a MoQT error or rejection |
 | `publish_done_status_code` | `PUBLISH_DONE` status code |
 | `last_location` | Last `Location` of a range a `FETCH` reports as unknown |
