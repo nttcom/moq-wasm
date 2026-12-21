@@ -5,8 +5,94 @@ use gstreamer_app::AppSink;
 use crate::compositor::{EventSource, feed_audio, source_properties, with_samples};
 use crate::pipeline::{app_sink, app_source, launch};
 
-const PULL_TIMEOUT: gst::ClockTime = gst::ClockTime::from_mseconds(100);
 const NANOS_PER_SECOND: u128 = 1_000_000_000;
+const PULL_TIMEOUT: gst::ClockTime = gst::ClockTime::from_mseconds(100);
+
+/// Decodes into interleaved mono samples of `format` at `rate`, calling
+/// `on_buffer` with each buffer's timestamp and raw bytes.
+pub(crate) fn decode_audio(
+    events: EventSource,
+    format: &str,
+    rate: u32,
+    name: &str,
+    mut on_buffer: impl FnMut(gst::ClockTime, &[u8]),
+) -> Result<()> {
+    let Some(events) = with_samples(events)? else {
+        return Ok(());
+    };
+    let pipeline = launch(
+        &format!(
+            "appsrc name=audio {} ! decodebin3 ! audioconvert ! audioresample ! \
+             audio/x-raw,format={format},layout=interleaved,channels=1,rate={rate} ! \
+             appsink name=sink sync=false",
+            source_properties()
+        ),
+        name,
+    )?;
+    let source = app_source(&pipeline, "audio")?;
+    let sink = app_sink(&pipeline, "sink")?;
+    let bus = pipeline
+        .bus()
+        .with_context(|| format!("{name} pipeline has no bus"))?;
+    pipeline
+        .set_state(gst::State::Playing)
+        .with_context(|| format!("start {name} pipeline"))?;
+    let (failure_sender, failure_receiver) = std::sync::mpsc::channel();
+    let feeder = std::thread::Builder::new()
+        .name(format!("{name}-audio"))
+        .spawn(move || {
+            if let Err(error) = feed_audio(&source, events) {
+                let _ = failure_sender.send(error);
+            }
+        })
+        .with_context(|| format!("spawn {name} feeder"))?;
+    let decoded = pull_audio(&sink, &bus, &failure_receiver, name, &mut on_buffer);
+    // Unblocks a feeder still pushing into a stopped pipeline.
+    let _ = pipeline.set_state(gst::State::Null);
+    feeder
+        .join()
+        .map_err(|_| anyhow!("{name} feeder panicked"))?;
+    decoded
+}
+
+/// A feeder that fails leaves `appsrc` without EOS, so `appsink` alone would
+/// wait forever.
+fn pull_audio(
+    sink: &AppSink,
+    bus: &gst::Bus,
+    failure_receiver: &std::sync::mpsc::Receiver<anyhow::Error>,
+    name: &str,
+    on_buffer: &mut impl FnMut(gst::ClockTime, &[u8]),
+) -> Result<()> {
+    loop {
+        if let Some(sample) = sink.try_pull_sample(PULL_TIMEOUT) {
+            let buffer = sample
+                .buffer()
+                .with_context(|| format!("{name} sample without a buffer"))?;
+            let pts = buffer.pts().context("decoded audio without a timestamp")?;
+            let map = buffer
+                .map_readable()
+                .map_err(|_| anyhow!("cannot read decoded audio"))?;
+            on_buffer(pts, map.as_slice());
+            continue;
+        }
+        if let Ok(error) = failure_receiver.try_recv() {
+            return Err(error.context(format!("feed {name} audio")));
+        }
+        if let Some(message) = bus.pop_filtered(&[gst::MessageType::Error])
+            && let gst::MessageView::Error(error) = message.view()
+        {
+            bail!(
+                "{name} pipeline error: {} ({:?})",
+                error.error(),
+                error.debug()
+            );
+        }
+        if sink.is_eos() {
+            return Ok(());
+        }
+    }
+}
 
 /// Decodes an audio source whose timestamps are on a shared timeline into
 /// 16-bit mono PCM at `sample_rate`. Sample `i` is timeline time `i / sample_rate`:
@@ -14,88 +100,25 @@ const NANOS_PER_SECOND: u128 = 1_000_000_000;
 /// Blocks until the whole source is read. Returns an empty Vec for a source
 /// without audio samples. Fails when the source or the decoder fails.
 pub fn decode_pcm(events: EventSource, sample_rate: u32) -> Result<Vec<i16>> {
-    let Some(events) = with_samples(events)? else {
-        return Ok(Vec::new());
-    };
-    let pipeline = launch(
-        &format!(
-            "appsrc name=audio {} ! decodebin3 ! audioconvert ! audioresample ! \
-             audio/x-raw,format=S16LE,layout=interleaved,channels=1,rate={sample_rate} ! \
-             appsink name=sink sync=false",
-            source_properties()
-        ),
-        "pcm",
-    )?;
-    let source = app_source(&pipeline, "audio")?;
-    let sink = app_sink(&pipeline, "sink")?;
-    let bus = pipeline.bus().context("pcm pipeline has no bus")?;
-    pipeline
-        .set_state(gst::State::Playing)
-        .context("start pcm pipeline")?;
-    let (failure_sender, failure_receiver) = std::sync::mpsc::channel();
-    let feeder = std::thread::Builder::new()
-        .name("pcm-audio".to_string())
-        .spawn(move || {
-            if let Err(error) = feed_audio(&source, events) {
-                let _ = failure_sender.send(error);
-            }
-        })
-        .context("spawn pcm feeder")?;
-    let decoded = pull_pcm(&sink, &bus, &failure_receiver, sample_rate);
-    // Unblocks a feeder still pushing into a stopped pipeline.
-    let _ = pipeline.set_state(gst::State::Null);
-    feeder.join().map_err(|_| anyhow!("pcm feeder panicked"))?;
-    decoded
-}
-
-/// A feeder that fails leaves `appsrc` without EOS, so `appsink` alone would
-/// wait forever.
-fn pull_pcm(
-    sink: &AppSink,
-    bus: &gst::Bus,
-    failure_receiver: &std::sync::mpsc::Receiver<anyhow::Error>,
-    sample_rate: u32,
-) -> Result<Vec<i16>> {
     let mut pcm = Vec::new();
-    loop {
-        if let Some(sample) = sink.try_pull_sample(PULL_TIMEOUT) {
-            let buffer = sample.buffer().context("pcm sample without a buffer")?;
-            let pts = buffer.pts().context("decoded audio without a timestamp")?;
-            let first =
-                (u128::from(pts.nseconds()) * u128::from(sample_rate) / NANOS_PER_SECOND) as usize;
-            let map = buffer
-                .map_readable()
-                .map_err(|_| anyhow!("cannot read decoded audio"))?;
-            let (samples, _) = map.as_slice().as_chunks::<2>();
-            let end = first + samples.len();
-            if end > pcm.len() {
-                pcm.resize(end, 0);
-            }
-            for (offset, bytes) in samples.iter().enumerate() {
-                pcm[first + offset] = i16::from_le_bytes(*bytes);
-            }
-            continue;
+    decode_audio(events, "S16LE", sample_rate, "pcm", |pts, bytes| {
+        let first =
+            (u128::from(pts.nseconds()) * u128::from(sample_rate) / NANOS_PER_SECOND) as usize;
+        let (samples, _) = bytes.as_chunks::<2>();
+        let end = first + samples.len();
+        if end > pcm.len() {
+            pcm.resize(end, 0);
         }
-        if let Ok(error) = failure_receiver.try_recv() {
-            return Err(error.context("feed pcm audio"));
+        for (offset, bytes) in samples.iter().enumerate() {
+            pcm[first + offset] = i16::from_le_bytes(*bytes);
         }
-        if let Some(message) = bus.pop_filtered(&[gst::MessageType::Error])
-            && let gst::MessageView::Error(error) = message.view()
-        {
-            bail!(
-                "pcm pipeline error: {} ({:?})",
-                error.error(),
-                error.debug()
-            );
-        }
-        if sink.is_eos() {
-            return Ok(pcm);
-        }
-    }
+    })?;
+    Ok(pcm)
 }
 
 #[cfg(test)]
 mod tests {
+    use anyhow::anyhow;
     use mediapack::{MediaEvent, Timestamp};
 
     use super::*;
