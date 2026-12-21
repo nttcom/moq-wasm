@@ -44,7 +44,7 @@ recorder:
     resources:
       requests:
         cpu: "1"
-        memory: 2Gi
+        memory: 1Gi
   searchRetentionDays: 14
   service:
     annotations:

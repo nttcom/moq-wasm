@@ -170,7 +170,7 @@ recorder:
         memory: 1Gi
         ephemeral-storage: 10Gi
   # One Job per finished recording, sampling and embedding video frames for
-  # search. Enabled by default when search is configured.
+  # search one source at a time. Enabled by default when search is configured.
   visualIndex:
     enabled: true
     resources:
