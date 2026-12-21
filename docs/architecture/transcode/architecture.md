@@ -15,20 +15,22 @@ See [`crates/transcode/README.md`](../../../crates/transcode/README.md) for usag
 
 ## Blocking Decode Pipelines
 
-`decode_pcm` and `sample_frames` take an `EventSource`, run a blocking
-`appsrc ! decodebin3 ! ... ! appsink` pipeline on the calling thread, and are
-called from `spawn_blocking`. Both use `compositor::with_samples` to return an
-empty result without starting a pipeline when the source has no samples.
-Decoder selection matches the compositor: `decodebin3` picks the decoder for
-H.264, H.265, VP8, VP9, and AV1.
+`decode_pcm` and `sample_frames` take an `EventSource`, spawn a feeder thread
+that pushes samples into an `appsrc ! decodebin3 ! ... ! appsink` pipeline, and
+pull decoded output on the calling thread. They are called from `spawn_blocking`
+and both use `compositor::with_samples` to return an empty result without
+starting a pipeline when the source has no samples. Decoder selection matches
+the compositor: `decodebin3` picks the decoder for H.264, H.265, VP8, VP9, and
+AV1.
 
 ### Frame Sampling
 
-`sample_frames(events, interval, max_side)` returns one `SampledFrame` per
-interval slot, taking the first decoded frame at or after the slot start
-(`first_pts + k * interval`). A pad probe on the decoded raw video drops frames
-between slots before the `tee`, so only selected frames reach the two branches:
-`videoscale ! jpegenc` for a JPEG (quality 85, longer side at most `max_side`,
-aspect kept) and `videoscale ! videoconvert` for a 64×36 `GRAY8` luma
-thumbnail. `SlotSelector` drives the streaming selection; the pure
+`sample_frames(events, interval, max_side)` returns one `SampledFrame` for each
+interval slot that has a frame, taking the first decoded frame at or after the
+slot start (`first_pts + k * interval`); slots with no frames get no frame. A
+pad probe on an `identity` gate after `decodebin3` drops frames between slots
+before `videoconvert` and the `tee`, so only selected frames reach the two
+branches: `videoscale ! jpegenc` for a JPEG (quality 85, longer side at most
+`max_side`, aspect kept) and `videoscale ! videoconvert` for a 64×36 `GRAY8`
+luma thumbnail. `SlotSelector` drives the streaming selection; the pure
 `select_slot_frames` function exposes the same slot logic to the property test.

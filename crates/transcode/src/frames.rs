@@ -26,9 +26,11 @@ pub struct SampledFrame {
     pub luma: Vec<u8>,
 }
 
-/// Decodes a video event source and returns one frame per `interval`.
+/// Decodes a video event source and returns one frame per non-empty `interval` slot.
 /// For each interval slot it takes the first decoded frame at or after the slot
-/// start (slot k starts at first_pts + k*interval).
+/// start (slot k starts at first_pts + k*interval); slots with no frames get no frame.
+/// Output ignores pixel aspect ratio.
+/// The luma thumbnail is stretched to 64x36.
 /// Blocks until the whole source is read. Returns an empty Vec for a source
 /// without video frames. Fails when the source or the decoder fails.
 pub fn sample_frames(
