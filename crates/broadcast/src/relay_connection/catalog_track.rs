@@ -45,15 +45,9 @@ impl CatalogTrack {
         let payload = Bytes::from(catalog.to_json());
         tracing::debug!(track_namespace = %track_namespace, catalog = %String::from_utf8_lossy(&payload), "catalog snapshot");
         self.context.state.lock().await.catalog_sent_since_tick = Some(true);
-        let bytes = payload.len();
-        let outcome = self
+        let (outcome, bytes) = self
             .context
-            .origin
-            .write_group(
-                track_namespace,
-                &TrackName::from(CATALOG_TRACK_NAME),
-                payload,
-            )
+            .write_group(CATALOG_TRACK_NAME, payload)
             .await
             .context("send catalog group")?;
         self.context

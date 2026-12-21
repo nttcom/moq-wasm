@@ -13,15 +13,16 @@ use bytes::Bytes;
 use moqt::{
     RequestErrorCode, SessionEvent, TrackName, TrackNamespace, TransportStats,
     client::{self, EventHandler, HandlerId},
-    executor,
-    publish::{OriginalPublisher, OutgoingObject, Retention, TrackDemand},
+    publish::{OriginalPublisher, OutgoingObject, Retention, TrackDemand, WriteOutcome},
     subscribe::SubscribeHandler,
 };
 use msf::{CATALOG_TRACK_NAME, Track};
+use secure_objects::{FullTrackName, ObjectMetadata, PlainObject};
 use tokio::sync::{Mutex, Notify, mpsc, watch};
 
 use crate::{
     broadcast::{AnnounceError, AudioDelivery, CatalogMetadata, build_catalog},
+    e2ee::{BroadcastTrackWriter, E2eeError, NamespaceKeys, first_group_id},
     namespace_path::join_namespace,
     stream_ledger::{StreamLedger, StreamRecord},
 };
@@ -141,13 +142,14 @@ impl NamespaceState {
     }
 }
 
-struct BroadcastContext {
+pub(crate) struct BroadcastContext {
     client: Arc<client::Session>,
     origin: OriginalPublisher,
     namespace: Vec<String>,
     track_namespace: TrackNamespace,
     state: Arc<Mutex<NamespaceState>>,
     ledger: StreamLedger,
+    keys: Option<NamespaceKeys>,
 }
 
 impl BroadcastContext {
@@ -158,6 +160,134 @@ impl BroadcastContext {
 
     async fn ensure_track(&self, track_name: &str, retention: Retention) -> Result<()> {
         ensure_origin_track(&self.origin, &self.track_namespace, track_name, retention).await
+    }
+
+    async fn origin_track(&self, track_name: &str) -> Result<()> {
+        let (retention, unstated_delivery) = {
+            let state = self.state.lock().await;
+            state.ensure_open()?;
+            (
+                state.retention(track_name),
+                (!state.delivery_stated.contains(track_name))
+                    .then(|| state.sends_datagrams(track_name)),
+            )
+        };
+        self.ensure_track(track_name, retention).await?;
+        if let Some(datagrams) = unstated_delivery {
+            self.origin
+                .set_delivery(
+                    &self.track_namespace,
+                    &TrackName::from(track_name),
+                    datagrams,
+                )
+                .await?;
+            self.state
+                .lock()
+                .await
+                .delivery_stated
+                .insert(track_name.to_string());
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn send_object(
+        &self,
+        track_name: &str,
+        object: OutgoingObject,
+    ) -> Result<(WriteOutcome, bool)> {
+        self.origin_track(track_name).await?;
+        let (outcome, bytes) = self.write_object(track_name, object).await?;
+        let sent = self.ledger.record_object(track_name, &outcome, bytes);
+        Ok((outcome, sent))
+    }
+
+    pub(crate) async fn send_group(
+        &self,
+        track_name: &str,
+        payload: Bytes,
+    ) -> Result<(WriteOutcome, bool)> {
+        self.origin_track(track_name).await?;
+        let (outcome, bytes) = self.write_group(track_name, payload).await?;
+        let sent = self.ledger.record_group(track_name, &outcome, bytes);
+        Ok((outcome, sent))
+    }
+
+    async fn write_object(
+        &self,
+        track_name: &str,
+        object: OutgoingObject,
+    ) -> Result<(WriteOutcome, usize)> {
+        let track = TrackName::from(track_name);
+        let mut bytes = object.payload.len();
+        let outcome = if let Some(keys) = &self.keys {
+            let full_track_name = FullTrackName::new(self.track_namespace.clone(), track.clone())?;
+            let OutgoingObject {
+                group,
+                extension_headers,
+                payload,
+            } = object;
+            let plain = PlainObject::from_loc(extension_headers, payload);
+            let outcome = self
+                .origin
+                .write_transform(
+                    &self.track_namespace,
+                    &track,
+                    group,
+                    |location, publisher_priority| {
+                        let result = keys.protect(
+                            &full_track_name,
+                            ObjectMetadata {
+                                location,
+                                publisher_priority,
+                            },
+                            &plain,
+                        )?;
+                        bytes = result.object.payload.len();
+                        Ok::<_, E2eeError>((result.object.extension_headers, result.object.payload))
+                    },
+                )
+                .await?;
+            outcome?
+        } else {
+            self.origin
+                .write(&self.track_namespace, &track, object)
+                .await?
+        };
+        Ok((outcome, bytes))
+    }
+
+    async fn write_group(&self, track_name: &str, payload: Bytes) -> Result<(WriteOutcome, usize)> {
+        let track = TrackName::from(track_name);
+        let mut bytes = payload.len();
+        let outcome = if let Some(keys) = &self.keys {
+            let full_track_name = FullTrackName::new(self.track_namespace.clone(), track.clone())?;
+            let plain = PlainObject::plain(payload);
+            let outcome = self
+                .origin
+                .write_group_transform(
+                    &self.track_namespace,
+                    &track,
+                    |location, publisher_priority| {
+                        let result = keys.protect(
+                            &full_track_name,
+                            ObjectMetadata {
+                                location,
+                                publisher_priority,
+                            },
+                            &plain,
+                        )?;
+                        bytes = result.object.payload.len();
+                        Ok::<_, E2eeError>((result.object.extension_headers, result.object.payload))
+                    },
+                )
+                .await?;
+            outcome?
+        } else {
+            self.origin
+                .write_group(&self.track_namespace, &track, payload)
+                .await?
+        };
+        Ok((outcome, bytes))
     }
 }
 
@@ -181,7 +311,11 @@ struct RelayEvents {
 impl ConnectedRelay {
     // The browser session is !Send, but wasm32 runs on one thread.
     #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
-    pub(crate) fn new(client: &Arc<client::Session>, namespace: Vec<String>) -> Self {
+    pub(crate) fn new(
+        client: &Arc<client::Session>,
+        namespace: Vec<String>,
+        keys: Option<NamespaceKeys>,
+    ) -> Self {
         let context = Arc::new(BroadcastContext {
             client: client.clone(),
             origin: client.original_publisher().clone(),
@@ -189,6 +323,7 @@ impl ConnectedRelay {
             namespace,
             state: Arc::new(Mutex::new(NamespaceState::default())),
             ledger: StreamLedger::default(),
+            keys,
         });
         let handler = client.add_handler(Arc::new(RelayEvents {
             origin: context.origin.clone(),
@@ -302,78 +437,57 @@ impl ConnectedRelay {
         track_name: &str,
         object: OutgoingObject,
     ) -> Result<bool> {
-        self.origin_track(track_name).await?;
-        let bytes = object.payload.len();
-        let outcome = self
-            .context
-            .origin
-            .write(
-                &self.context.track_namespace,
-                &TrackName::from(track_name),
-                object,
-            )
-            .await?;
-        Ok(self
-            .context
-            .ledger
-            .record_object(track_name, &outcome, bytes))
+        Ok(self.context.send_object(track_name, object).await?.1)
     }
 
     pub(crate) async fn send_group(&self, track_name: &str, payload: Bytes) -> Result<bool> {
-        self.origin_track(track_name).await?;
-        let bytes = payload.len();
-        let outcome = self
-            .context
-            .origin
-            .write_group(
-                &self.context.track_namespace,
-                &TrackName::from(track_name),
-                payload,
-            )
+        Ok(self.context.send_group(track_name, payload).await?.1)
+    }
+
+    pub(crate) fn has_keys(&self) -> bool {
+        self.context.keys.is_some()
+    }
+
+    pub(crate) async fn publish_track(
+        &self,
+        track_name: &str,
+        options: client::PublishTrackOptions,
+    ) -> Result<BroadcastTrackWriter> {
+        self.context.state.lock().await.ensure_open()?;
+        self.context
+            .ensure_track(track_name, options.retention)
             .await?;
-        Ok(self
+        self.context
+            .state
+            .lock()
+            .await
+            .offered_retentions
+            .insert(track_name.to_string(), options.retention);
+        let writer = self
             .context
-            .ledger
-            .record_group(track_name, &outcome, bytes))
+            .client
+            .publish_track(&self.context.namespace, track_name, options)
+            .await?;
+        self.context
+            .state
+            .lock()
+            .await
+            .delivery_stated
+            .insert(track_name.to_string());
+        Ok(BroadcastTrackWriter::new(
+            self.context.clone(),
+            track_name.to_string(),
+            writer,
+        ))
     }
 
     pub(crate) async fn end_group(&self, track_name: &str) -> Result<()> {
-        self.origin_track(track_name).await?;
+        self.context.origin_track(track_name).await?;
         self.context
             .origin
             .end_group(&self.context.track_namespace, &TrackName::from(track_name))
             .await?;
         self.context.ledger.finish(track_name);
-        Ok(())
-    }
-
-    async fn origin_track(&self, track_name: &str) -> Result<()> {
-        let (retention, unstated_delivery) = {
-            let state = self.context.state.lock().await;
-            state.ensure_open()?;
-            (
-                state.retention(track_name),
-                (!state.delivery_stated.contains(track_name))
-                    .then(|| state.sends_datagrams(track_name)),
-            )
-        };
-        self.context.ensure_track(track_name, retention).await?;
-        if let Some(datagrams) = unstated_delivery {
-            self.context
-                .origin
-                .set_delivery(
-                    &self.context.track_namespace,
-                    &TrackName::from(track_name),
-                    datagrams,
-                )
-                .await?;
-            self.context
-                .state
-                .lock()
-                .await
-                .delivery_stated
-                .insert(track_name.to_string());
-        }
         Ok(())
     }
 
@@ -625,7 +739,7 @@ async fn ensure_origin_track(
         .ensure_track(
             track_namespace,
             &TrackName::from(track_name),
-            executor::system_time().as_micros() as u64,
+            first_group_id(),
             retention,
         )
         .await?;

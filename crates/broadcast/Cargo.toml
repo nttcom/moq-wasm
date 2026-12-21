@@ -12,11 +12,15 @@ bytes = { workspace = true }
 msf = { path = "../msf" }
 mediapack = { path = "../mediapack", features = ["moqt"] }
 moqt = { path = "../moqt" }
+secure-objects = { path = "../secure-objects" }
 serde_json = { workspace = true }
+thiserror = { workspace = true }
 tokio = { workspace = true, features = ["macros", "sync"] }
 tracing = { workspace = true }
 
 [dev-dependencies]
 moqt = { path = "../moqt", features = ["self-signed-cert"] }
 proptest = { workspace = true, features = ["std"] }
+secure-objects = { path = "../secure-objects", features = ["test-support"] }
 tokio = { workspace = true, features = ["macros", "rt", "test-util", "time"] }
+tracing-subscriber = { workspace = true, default-features = true }

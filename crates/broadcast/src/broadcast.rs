@@ -11,7 +11,7 @@ use bytes::Bytes;
 use mediapack::{AudioConfig, VideoConfig, loc::VideoCodec, mp4::Fmp4TrackMuxer};
 use moqt::{
     TransportStats, client, executor,
-    publish::{OutgoingObject, Retention, TrackDemand},
+    publish::{GroupBoundary, OutgoingObject, Retention, TrackDemand},
 };
 use msf::{
     Catalog, Dependency, Track,
@@ -21,7 +21,10 @@ use msf::{
 use tokio::sync::{Notify, mpsc, watch};
 
 use crate::{
-    media_source::SourceEnding, relay_connection::ConnectedRelay, stream_ledger::StreamRecord,
+    e2ee::{BroadcastTrackWriter, E2eeError, NamespaceKeys, ensure_draft18},
+    media_source::SourceEnding,
+    relay_connection::ConnectedRelay,
+    stream_ledger::StreamRecord,
 };
 
 pub const VIDEO_TRACK_NAME: &str = "video";
@@ -101,11 +104,29 @@ impl Broadcast {
     /// session's `OriginalPublisher`; `close` or dropping the last clone
     /// removes it. Natively, call inside a tokio runtime: it spawns the
     /// catalog refresh.
+    pub fn new(session: &Arc<client::Session>, namespace: Vec<String>) -> Self {
+        Self::from_relay(ConnectedRelay::new(session, namespace, None))
+    }
+
+    /// Like [`Self::new`], encrypting every object; requires MoQT draft-18.
+    pub fn with_keys(
+        session: &Arc<client::Session>,
+        namespace: Vec<String>,
+        keys: NamespaceKeys,
+    ) -> Result<Self, E2eeError> {
+        ensure_draft18(session.version())?;
+        Ok(Self::from_relay(ConnectedRelay::new(
+            session,
+            namespace,
+            Some(keys),
+        )))
+    }
+
     // The browser session is !Send, but wasm32 runs on one thread.
     #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
-    pub fn new(session: &Arc<client::Session>, namespace: Vec<String>) -> Self {
+    fn from_relay(relay: ConnectedRelay) -> Self {
         Self {
-            relay: Arc::new(ConnectedRelay::new(session, namespace)),
+            relay: Arc::new(relay),
             lifecycle: Arc::new(Lifecycle {
                 closed: watch::Sender::new(false),
                 close_result: watch::Sender::new(None),
@@ -241,7 +262,31 @@ impl Broadcast {
     /// `false` when nothing was sent: the peer stopped the stream, or the
     /// write ended in `WriteOutcome::NotSent`.
     pub async fn send_object(&self, track_name: &str, object: OutgoingObject) -> Result<bool> {
+        if self.relay.has_keys() && matches!(object.group, GroupBoundary::At(_)) {
+            return Err(E2eeError::GroupBoundaryAt.into());
+        }
         self.relay.send_object(track_name, object).await
+    }
+
+    /// Bypasses the E2EE `GroupBoundary::At` check for internal
+    /// wall-clock-aligned writers.
+    pub(crate) async fn send_aligned_object(
+        &self,
+        track_name: &str,
+        object: OutgoingObject,
+    ) -> Result<bool> {
+        self.relay.send_object(track_name, object).await
+    }
+
+    /// Registers a track on this broadcast; fails if closed. Writes encrypt
+    /// when keys are attached.
+    pub async fn publish_track(
+        &self,
+        name: &str,
+        options: client::PublishTrackOptions,
+    ) -> Result<BroadcastTrackWriter> {
+        self.ensure_open()?;
+        self.relay.publish_track(name, options).await
     }
 
     /// Sends `payload` as a group of its own whose stream ends at once, so

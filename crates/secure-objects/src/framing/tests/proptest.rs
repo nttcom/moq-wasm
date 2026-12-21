@@ -7,7 +7,7 @@ use proptest::sample::select;
 
 use super::super::{
     FullTrackName, ObjectMetadata, PROTECTED_PROPERTY_KEYS, PlainObject, ProtectedObject,
-    has_key_id, partition_loc_headers,
+    key_id as parse_key_id, partition_loc_headers,
 };
 use super::{keys_for, metadata};
 use crate::cipher::{protect, unprotect};
@@ -259,7 +259,7 @@ proptest! {
         let unprotected = unprotect(&track, &keys, metadata, &protected).unwrap();
 
         // Assert
-        prop_assert!(has_key_id(&protected.extension_headers));
+        prop_assert!(parse_key_id(&protected.extension_headers).is_ok());
         prop_assert_eq!(unprotected.key_id, key_id);
         prop_assert_eq!(&unprotected.payload, &payload);
         prop_assert_eq!(&unprotected.mutable_headers, &expected.mutable);

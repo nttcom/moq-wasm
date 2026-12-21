@@ -6,9 +6,12 @@ use mediapack::{
 };
 use moqt::{
     TrackReader,
+    client::ReceivedObject,
     executor::{self, AbortOnDrop},
 };
 use tokio::sync::mpsc;
+
+use crate::e2ee::TrackDecryption;
 
 pub(super) enum TrackKind {
     Video(loc::VideoCodec),
@@ -56,10 +59,11 @@ impl TrackReceiveTask {
         kind: TrackKind,
         start: Arc<StartPoint>,
         media_sender: mpsc::Sender<MediaEvent>,
+        decryption: Option<TrackDecryption>,
     ) -> Self {
         let handle = executor::spawn(
             "broadcast-track-receive",
-            receive_track(name, reader, kind, start, media_sender),
+            receive_track(name, reader, kind, start, media_sender, decryption),
         )
         .abort_on_drop();
         Self { _handle: handle }
@@ -72,6 +76,7 @@ async fn receive_track(
     kind: TrackKind,
     start: Arc<StartPoint>,
     media_sender: mpsc::Sender<MediaEvent>,
+    decryption: Option<TrackDecryption>,
 ) {
     let mut demuxer = None;
     loop {
@@ -86,7 +91,17 @@ async fn receive_track(
                 break;
             }
         };
-        let object = LocObject::from(&object);
+        let (extension_headers, payload) = match &decryption {
+            Some(decryption) => match decryption.unprotect(ReceivedObject::from(object)) {
+                Some(object) => (object.extension_headers, object.payload),
+                None => continue,
+            },
+            None => (object.extension_headers, object.payload),
+        };
+        let object = LocObject {
+            extensions: loc::from_extension_headers(&extension_headers),
+            payload,
+        };
         if !start.admits(&kind, &object) {
             continue;
         }

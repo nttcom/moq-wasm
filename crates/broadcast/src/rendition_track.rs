@@ -125,7 +125,7 @@ impl RenditionTrack {
                 let muxer = LocMuxer::new(capture_origin).with_video_codec(self.video_codec);
                 if let Some(object) = muxer.push(&MediaEvent::Video(sample.clone())) {
                     self.broadcast
-                        .send_object(
+                        .send_aligned_object(
                             track,
                             OutgoingObject {
                                 group,

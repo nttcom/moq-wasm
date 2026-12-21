@@ -29,7 +29,9 @@ impl CmafVideo {
         capture_origin: Timestamp,
     ) -> Result<()> {
         if let Some(fragment) = self.push(sample, group, capture_origin)? {
-            broadcast.send_object(&self.track_name, fragment).await?;
+            broadcast
+                .send_aligned_object(&self.track_name, fragment)
+                .await?;
         }
         Ok(())
     }
@@ -38,7 +40,9 @@ impl CmafVideo {
     /// track ends or a new `CmafVideo` replaces this one.
     pub(crate) async fn send_held(&mut self, broadcast: &Broadcast) -> Result<()> {
         if let Some(fragment) = self.finish()? {
-            broadcast.send_object(&self.track_name, fragment).await?;
+            broadcast
+                .send_aligned_object(&self.track_name, fragment)
+                .await?;
         }
         Ok(())
     }

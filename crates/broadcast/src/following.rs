@@ -1,6 +1,7 @@
 use std::{collections::VecDeque, sync::Arc, time::Duration};
 
 use moqt::{
+    TrackName, TrackNamespace,
     client::{
         self, GroupStartOptions, ReceivedObject, RequestError, SubscribeOptions, Subscription,
     },
@@ -8,6 +9,8 @@ use moqt::{
 };
 use msf::Catalog;
 use serde_json::Value;
+
+use crate::e2ee::{E2eeError, NamespaceKeys, TrackDecryption, ensure_draft18};
 
 /// How long a followed track waits before subscribing again after the track
 /// ends or a `SUBSCRIBE` fails.
@@ -43,6 +46,7 @@ pub struct TrackFollower {
     track_name: String,
     start: TrackStart,
     subscription: Option<Subscription>,
+    decryption: Option<TrackDecryption>,
 }
 
 impl TrackFollower {
@@ -60,11 +64,30 @@ impl TrackFollower {
             track_name: track_name.into(),
             start,
             subscription: None,
+            decryption: None,
         }
+    }
+
+    /// Requires MoQT draft-18 and a track name accepted by Secure Objects.
+    pub fn with_keys(mut self, keys: NamespaceKeys) -> Result<Self, E2eeError> {
+        ensure_draft18(self.client.version())?;
+        self.decryption = Some(TrackDecryption::new(
+            keys,
+            TrackNamespace::from(self.namespace.as_slice()),
+            TrackName::from(self.track_name.as_str()),
+        )?);
+        Ok(self)
     }
 
     fn track_namespace(&self) -> String {
         self.namespace.join("/")
+    }
+
+    fn unprotect(&self, object: ReceivedObject) -> Option<ReceivedObject> {
+        match &self.decryption {
+            Some(decryption) => decryption.unprotect(object),
+            None => Some(object),
+        }
     }
 
     /// The next object. It never ends by itself.
@@ -80,7 +103,12 @@ impl TrackFollower {
             }
             if let Some(subscription) = &self.subscription {
                 match subscription.next().await {
-                    Ok(Some(object)) => return object,
+                    Ok(Some(object)) => {
+                        if let Some(object) = self.unprotect(object) {
+                            return object;
+                        }
+                        continue;
+                    }
                     end => {
                         tracing::info!(error = ?end.err().map(|error| format!("{error:#}")), track_namespace = self.track_namespace(), track_name = self.track_name, "track ended, subscribing again")
                     }
@@ -129,6 +157,7 @@ pub struct CatalogStream {
     subscription: Subscription,
     track_namespace: String,
     newest_group: Option<u64>,
+    decryption: Option<TrackDecryption>,
 }
 
 impl CatalogStream {
@@ -152,6 +181,36 @@ impl CatalogStream {
             subscription,
             track_namespace: namespace.join("/"),
             newest_group,
+            decryption: None,
+        })
+    }
+
+    /// Like [`Self::open`], decrypting with `keys`; requires MoQT draft-18
+    /// and a namespace accepted by Secure Objects.
+    pub async fn open_with_keys(
+        client: &client::Session,
+        namespace: &[String],
+        newest_group: Option<u64>,
+        keys: NamespaceKeys,
+    ) -> Result<Self, E2eeError> {
+        ensure_draft18(client.version())?;
+        let decryption = TrackDecryption::new(
+            keys,
+            TrackNamespace::from(namespace),
+            TrackName::from(msf::CATALOG_TRACK_NAME),
+        )?;
+        let subscription = client
+            .subscribe_current_group(
+                namespace,
+                msf::CATALOG_TRACK_NAME,
+                GroupStartOptions::default(),
+            )
+            .await?;
+        Ok(Self {
+            subscription,
+            track_namespace: namespace.join("/"),
+            newest_group,
+            decryption: Some(decryption),
         })
     }
 
@@ -165,6 +224,13 @@ impl CatalogStream {
     /// track ends.
     pub async fn next(&mut self) -> anyhow::Result<Option<Catalog>> {
         while let Some(object) = self.subscription.next().await? {
+            let object = match &self.decryption {
+                Some(decryption) => match decryption.unprotect(object) {
+                    Some(object) => object,
+                    None => continue,
+                },
+                None => object,
+            };
             if self
                 .newest_group
                 .is_some_and(|newest| object.group_id < newest)
@@ -228,6 +294,12 @@ impl EventTimelineFollower {
             track_namespace: namespace.join("/"),
             track_name,
         }
+    }
+
+    /// Requires MoQT draft-18 and a track name accepted by Secure Objects.
+    pub fn with_keys(mut self, keys: NamespaceKeys) -> Result<Self, E2eeError> {
+        self.follower = self.follower.with_keys(keys)?;
+        Ok(self)
     }
 
     /// The next record. An object that is not a JSON array is logged and

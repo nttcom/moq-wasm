@@ -16,3 +16,6 @@ zeroize = "1.9"
 
 [dev-dependencies]
 proptest = { workspace = true, features = ["std"] }
+
+[features]
+test-support = []

@@ -1,6 +1,7 @@
 mod broadcast;
 mod catalog_reader;
 mod cmaf_video;
+mod e2ee;
 pub mod following;
 mod group_alignment;
 mod media_source;
@@ -21,6 +22,10 @@ pub use broadcast::{
     AnnounceError, AudioDelivery, Broadcast, SourceTracks, VIDEO_TRACK_NAME, VideoTrackInfo,
 };
 pub use catalog_reader::CatalogReader;
+pub use e2ee::{
+    BroadcastTrackWriter, E2eeError, KeyRotationNeeded, NamespaceKeys, TrackDecryption,
+    unprotect_received_object,
+};
 pub use media_source::{
     DemandChanges, MediaRendition, MediaSource, MediaSourceConfig, MediaSourceError, TrackKind,
 };

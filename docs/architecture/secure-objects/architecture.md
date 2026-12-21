@@ -157,6 +157,7 @@ impl NamespaceKeySet {
 - **Counter lifetime & placement**:
   - Counters live in `broadcast::NamespaceKeys` (`HashMap<(FullTrackName, KeyId), Arc<KeyUsage>>`), separate from the derived-key cache, so evicting or rebuilding a `DerivedTrackKey` reattaches the existing `Arc<KeyUsage>` and never resets its block count. A counter is dropped only when its `KeyId` is removed or replaced with new key material.
   - Counters are in-memory and per process, so they reset on restart; applications reusing a `(Key ID, TrackBaseKey)` across restarts must rotate keys on their own schedule.
+  - The `test-support` feature exposes `KeyUsage::with_encrypted_blocks` so dependent crates' tests can start a counter near the 75% threshold without encrypting that volume.
 
 ### Protect / Unprotect Signatures & Error Enums
 `crates/moqt` defines only an internal `pub(crate) type FullTrackName = (TrackNamespace, TrackName)` (`crates/moqt/src/modules/moqt/names.rs`), so `secure-objects` exposes `FullTrackName` and `PlainObject` to bundle track identity and plaintext inputs. `FullTrackName` has private fields and validates/serializes once in `new`, so an unvalidated name cannot be constructed and `DerivedTrackKey::new` stays infallible:
@@ -234,8 +235,9 @@ impl UnprotectedObject {
     pub fn into_flat_extension_headers(self) -> (moqt::object::ExtensionHeaders, bytes::Bytes);
 }
 
-/// Returns `true` if `headers` contains an `0x0B` Immutable Properties block carrying Key ID (`0x02`).
-pub fn has_key_id(headers: &moqt::object::ExtensionHeaders) -> bool;
+/// Parses Key ID (`0x02`) from the `0x0B` Immutable Properties block, failing
+/// with `MissingKeyId` or `MalformedImmutableProperties`.
+pub fn key_id(headers: &moqt::object::ExtensionHeaders) -> Result<KeyId, UnprotectError>;
 ```
 
 LOC partitioning (`partition_loc_headers` / `PartitionedHeaders`) is `pub(crate)`; callers reach it only through `PlainObject::from_loc`. It routes `0x0C` (Audio Level) and `0x0D` (Video Config) to `encrypted`, `0x08` (Timescale) and `0x10` (Timestamp) to `immutable`, drops other protected keys (`0x02`, `0x0A`, `0x0B`, `0x32`), and puts all remaining pairs in `mutable`.
@@ -428,7 +430,7 @@ Why ciphertext MoQ archiving is deferred from v1:
 4. **HKDF Full Track Name binding**: `replay.rs` serves archives under a replay namespace (`<room>/recordings/<id>/<member>/<content>/<index>`), which differs from the original `TrackNamespace` bound into `moq_key_label` (draft §3.7). Replaying ciphertext would require out-of-band original-namespace metadata, client-side wall-clock timeline reconstruction, and application key escrow.
 
 **Fail-fast in v1**:
-- In `services/recorder/src/{recorder.rs,archive.rs,track_list.rs}`: check `secure_objects::has_key_id(&object.extension_headers)` before `msf::Catalog::parse`, returning a non-retryable error (`"broadcast is end-to-end encrypted; server-side recording is unsupported"`) instead of looping on malformed JSON.
+- In `services/recorder/src/{recorder.rs,archive.rs,track_list.rs}`: check `secure_objects::key_id(&object.extension_headers).is_ok()` before `msf::Catalog::parse`, returning a non-retryable error (`"broadcast is end-to-end encrypted; server-side recording is unsupported"`) instead of looping on malformed JSON.
 - In `services/recorder/src/room_recording.rs`: surface that error in `RoomRecord` rather than waiting for `--max-seconds`.
 
 ## 8. Plaintext Consumers Audit

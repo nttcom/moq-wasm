@@ -1,4 +1,9 @@
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    io,
+    path::PathBuf,
+    sync::{Arc, LazyLock, Mutex},
+    time::Duration,
+};
 
 use bytes::Bytes;
 use mediapack::{
@@ -116,6 +121,13 @@ pub(crate) fn rendition_config(keyframes: RenditionKeyframes) -> RenditionConfig
 }
 
 pub(crate) fn self_signed_server_config(name: &str) -> ServerConfig {
+    self_signed_server_config_with_versions(name, vec![moqt::Version::Draft14])
+}
+
+fn self_signed_server_config_with_versions(
+    name: &str,
+    versions: Vec<moqt::Version>,
+) -> ServerConfig {
     let dir: PathBuf =
         std::env::temp_dir().join(format!("broadcast-test-{name}-{}", std::process::id()));
     let CertificateFiles {
@@ -127,8 +139,50 @@ pub(crate) fn self_signed_server_config(name: &str) -> ServerConfig {
         cert_path,
         key_path,
         keep_alive_interval_sec: 5,
-        versions: vec![moqt::Version::Draft14],
+        versions,
     }
+}
+
+static SECOND_DISPATCHER: LazyLock<tracing::Dispatch> =
+    LazyLock::new(|| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default()));
+
+pub(crate) struct CapturedLogs {
+    buffer: Arc<Mutex<Vec<u8>>>,
+}
+
+impl CapturedLogs {
+    pub(crate) fn text(&self) -> String {
+        String::from_utf8_lossy(&self.buffer.lock().unwrap()).into_owned()
+    }
+}
+
+struct SharedWriter(Arc<Mutex<Vec<u8>>>);
+
+impl io::Write for SharedWriter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+pub(crate) fn capture_logs(
+    level: tracing::Level,
+) -> (CapturedLogs, tracing::subscriber::DefaultGuard) {
+    LazyLock::force(&SECOND_DISPATCHER);
+    let buffer = Arc::new(Mutex::new(Vec::new()));
+    let logs = CapturedLogs {
+        buffer: buffer.clone(),
+    };
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(level)
+        .with_ansi(false)
+        .with_writer(move || SharedWriter(buffer.clone()))
+        .finish();
+    (logs, tracing::subscriber::set_default(subscriber))
 }
 
 pub(crate) async fn connect(url: &str) -> Arc<Session> {
@@ -154,7 +208,18 @@ pub(crate) struct ReceivedSubscribe {
 
 impl FakePublisher {
     pub(crate) fn spawn(name: &str) -> Self {
-        let endpoint = Endpoint::<NATIVE>::create_server(&self_signed_server_config(name)).unwrap();
+        Self::spawn_with_versions(name, vec![moqt::Version::Draft14])
+    }
+
+    pub(crate) fn spawn_draft18(name: &str) -> Self {
+        Self::spawn_with_versions(name, vec![moqt::Version::Draft18])
+    }
+
+    fn spawn_with_versions(name: &str, versions: Vec<moqt::Version>) -> Self {
+        let endpoint = Endpoint::<NATIVE>::create_server(&self_signed_server_config_with_versions(
+            name, versions,
+        ))
+        .unwrap();
         let url = format!("moqt://127.0.0.1:{}", endpoint.local_port().unwrap());
         let origin = OriginalPublisher::default();
         let (served_sender, served) = mpsc::unbounded_channel();
