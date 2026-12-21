@@ -31,6 +31,8 @@ Since 2026-09-08. Decodes incoming H.264 access units and re-encodes them in-pro
 
 `tee` fans out to N `videoscale ! x264enc` branches with native back-pressure. Replacing `x264enc` with `vtenc_h264` or `nvh264enc` changes only the pipeline description. `mediapack` and the bridges compile without GStreamer unless they opt in to `transcode`.
 
+The crate also runs offline compositing, PCM decoding, and video frame sampling (`sample_frames`) through GStreamer pipelines. `sample_frames` needs `jpegenc` from `gst-plugins-good` in addition to the base plugins the compositor uses.
+
 ### `gst-plugin-moqt`
 
 Since 2026-09-18. A `cdylib` GStreamer plugin with the `moqtsink` element. Operators who repackage SRT, RTMP, or file inputs into MoQT define pipelines in `gst-launch-1.0` (for example `srtsrc ! tsdemux ! h264parse`) and let GStreamer demux and parse. `broadcast` already implements the MoQT session, MSF catalog, LOC and CMAF objects, and FETCH cache. The element converts GStreamer buffers into `mediapack::MediaEvent`s.

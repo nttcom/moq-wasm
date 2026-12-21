@@ -321,14 +321,14 @@ pub(crate) fn feed_audio(source: &AppSrc, events: EventSource) -> Result<()> {
     end_of_stream(source)
 }
 
-fn push(source: &AppSrc, buffer: gst::Buffer) -> Result<()> {
+pub(crate) fn push(source: &AppSrc, buffer: gst::Buffer) -> Result<()> {
     source
         .push_buffer(buffer)
         .map(|_| ())
-        .map_err(|error| anyhow!("push sample into compositor: {error:?}"))
+        .map_err(|error| anyhow!("push sample into pipeline: {error:?}"))
 }
 
-fn video_caps(config: &VideoConfig) -> gst::Caps {
+pub(crate) fn video_caps(config: &VideoConfig) -> gst::Caps {
     match config {
         VideoConfig::Avc(_) => gst::Caps::builder("video/x-h264")
             .field("stream-format", "byte-stream")

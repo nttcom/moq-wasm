@@ -13,8 +13,9 @@ The docs of a package live in `docs/architecture/<package>/`, where `<package>` 
 | `crates/broadcast` | `broadcast` | [Architecture](broadcast/architecture.md) |
 | `crates/secure-objects` | `secure-objects` | [Architecture](secure-objects/architecture.md) |
 | `crates/robotics` | `robotics` | [Architecture](robotics/architecture.md) |
+| `crates/transcode` | `transcode` | [Architecture](transcode/architecture.md) |
 
-`crates/msf`, `crates/transcode`, and `crates/noise-suppressor` have no architecture doc; see [crates/README.md](../../crates/README.md) and [AGENTS.md](../../AGENTS.md#draft-governed-components).
+`crates/msf` and `crates/noise-suppressor` have no architecture doc; see [crates/README.md](../../crates/README.md) and [AGENTS.md](../../AGENTS.md#draft-governed-components).
 
 ## SDKs and plugins
 
@@ -95,7 +96,7 @@ The `Used by` column lists the packages whose use the ADR records. `cargo tree -
 | `nnnoiseless` | [nnnoiseless.md](decisions/nnnoiseless.md) | `noise-suppressor` |
 | `object_store` | [object_store.md](decisions/object_store.md) | `recorder`, `bot-dispatcher`, `app-registry` |
 | `opentelemetry` and its OTLP crates | [opentelemetry.md](decisions/opentelemetry.md) | `telemetry-otlp` |
-| `proptest` | [proptest.md](decisions/proptest.md) | `moqt`, `mediapack`, `broadcast`, `relay`, `recorder`, `ingest-gateway` |
+| `proptest` | [proptest.md](decisions/proptest.md) | `moqt`, `mediapack`, `broadcast`, `relay`, `recorder`, `ingest-gateway`, `transcode` |
 | `pyo3`, `pyo3-build-config`, `maturin` | [pyo3.md](decisions/pyo3.md) | `python` |
 | `pyo3-async-runtimes` | [pyo3-async-runtimes.md](decisions/pyo3-async-runtimes.md) | `python` |
 | `reqwest` | [reqwest.md](decisions/reqwest.md) | `auth-token`, `observability`, `recorder`, `google-cloud`, `console`, `moq-wasm`, `bot-dispatcher`, `temporary-apps` |

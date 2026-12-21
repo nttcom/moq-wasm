@@ -4,6 +4,7 @@ In-process GStreamer video processing over [`mediapack::MediaEvent`](../mediapac
 
 1. **`Transcoder`**: Live H.264 adaptive-bitrate (ABR) ladder transcoder with keyframe alignment (`draft-ietf-moq-cmsf-01` §3.2), used by `ingest-gateway`.
 2. **`Compositor`**: Offline multi-participant MP4 compositor with active-speaker layout, used by `recorder`.
+3. **`sample_frames`**: Blocking video frame sampler returning JPEG frames and 64×36 luma thumbnails for search indexing.
 
 Native-only; requires GStreamer 1.20+.
 
@@ -23,6 +24,8 @@ Install GStreamer 1.20+ (`brew install gstreamer` on macOS; on Debian/Ubuntu ins
 | `gst-plugins-bad` | `h264parse` | `h264parse`, `av1dec` (or `dav1ddec`), `av1parse`, `opusparse` |
 | `gst-plugins-ugly` | `x264enc` | `x264enc` |
 | `gst-libav` | H.264 decoder (or platform decoder) | `avdec_h264`, `avenc_aac` |
+
+`sample_frames` needs `appsrc`, `appsink`, `decodebin3`, `videoconvert`, and `videoscale` from `gst-plugins-base`, plus `jpegenc` from `gst-plugins-good`.
 
 ## Live ABR transcoding (`Transcoder`)
 
@@ -78,9 +81,26 @@ let mut compositor = Compositor::start(inputs, output_path)?;
 compositor.finished().await?; // dropping `compositor` cancels the job
 ```
 
+## Video frame sampling (`sample_frames`)
+
+Decodes a video source once and samples one frame per `interval`: for each interval slot it takes the first decoded frame at or after the slot start (`first_pts + k * interval`). Frames between slots are dropped before encoding. Inside an `async fn` returning `anyhow::Result<()>`:
+
+```rust
+use std::time::Duration;
+use transcode::sample_frames;
+
+let frames = tokio::task::spawn_blocking(move || {
+    sample_frames(video_events, Duration::from_secs(2), 640)
+})
+.await??;
+for frame in frames {
+    // frame.timestamp_us, frame.jpeg, frame.luma (64×36 GRAY8, 2304 bytes)
+}
+```
+
 ## Key caveats
 
-- **Codecs**: `Transcoder` accepts H.264 Annex-B only (`x264enc tune=zerolatency speed-preset=veryfast`). `Compositor` accepts H.264, H.265, VP8, VP9, AV1 video (including mid-stream resolution changes) and AAC, Opus, A-law, MP3 audio.
+- **Codecs**: `Transcoder` accepts H.264 Annex-B only (`x264enc tune=zerolatency speed-preset=veryfast`). `Compositor` accepts H.264, H.265, VP8, VP9, AV1 video (including mid-stream resolution changes) and AAC, Opus, A-law, MP3 audio. `sample_frames` accepts the same video codecs as `Compositor`.
 - **Backpressure & cleanup**: Input `appsrc` blocks at 4 MiB; dropping `Transcoder` or `Compositor` transitions the GStreamer pipeline to `Null`.
 - **Active speaker & hiding**: `Loudness::measure` computes 100 ms RMS windows (1 s speech to switch speaker, 1.5 s pause hold). Tiles hide after > 1 s camera gap or > 5 s screen-share gap.
 - **Compositor inputs**: `Compositor::start` requires a UTF-8 `output` path and at least one non-empty input stream.
