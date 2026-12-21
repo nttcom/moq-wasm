@@ -1,3 +1,5 @@
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+mod decryption_error;
 #[cfg(target_arch = "wasm32")]
 mod e2ee;
 #[cfg(target_arch = "wasm32")]

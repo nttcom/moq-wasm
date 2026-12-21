@@ -5,7 +5,7 @@ import { parseCatalog } from '../../pkg/moqt'
 import type { AudioLevel } from './internal/loc'
 import { callPage } from './internal/callPage'
 import { getErrorMessage } from './internal/status'
-import { BroadcastCatalog } from './player/broadcastCatalog'
+import { BroadcastCatalog, type CatalogDecryptionError } from './player/broadcastCatalog'
 import { LivePlayer, type LivePlayerStats } from './player/livePlayer'
 import type { PlayerLogLevel } from './player/trackContext'
 import { type CatalogSource, catalogSources, liveSource } from './sourceNames'
@@ -69,6 +69,9 @@ export type RemoteBroadcastListener = {
   /// The LOC Audio Level (draft-ietf-moq-loc-04 §2.3.3.2) of each live audio
   /// object that carries one.
   onAudioLevel?(view: SourceView, level: AudioLevel): void
+  /// The catalog could not be decrypted for `reason`; a listener added later
+  /// is told the current unresolved reasons.
+  onDecryptionError?(reason: CatalogDecryptionError): void
 }
 
 export type RemoteBroadcastOptions = {
@@ -120,7 +123,8 @@ export class RemoteBroadcast {
     })
     this.unlistenCatalog = this.broadcastCatalog.listen({
       onCatalog: (text) => this.applyCatalog(text),
-      onPublisherAbsent: () => this.applySources([])
+      onPublisherAbsent: () => this.applySources([]),
+      onDecryptionError: (reason) => this.onDecryptionError(reason)
     })
     this.broadcastCatalog.start().catch((error: unknown) => this.log('error', `catalog: ${getErrorMessage(error)}`))
   }
@@ -140,6 +144,9 @@ export class RemoteBroadcast {
     this.listeners.add(listener)
     for (const view of this.views.values()) {
       callPage(() => listener.onSourceAdd?.(view))
+    }
+    for (const reason of this.broadcastCatalog.unresolvedDecryptionErrors()) {
+      callPage(() => listener.onDecryptionError?.(reason))
     }
     return () => this.listeners.delete(listener)
   }
@@ -205,6 +212,12 @@ export class RemoteBroadcast {
   private audioLevel(view: View, level: AudioLevel): void {
     for (const listener of this.listeners) {
       callPage(() => listener.onAudioLevel?.(view, level))
+    }
+  }
+
+  private onDecryptionError(reason: CatalogDecryptionError): void {
+    for (const listener of this.listeners) {
+      callPage(() => listener.onDecryptionError?.(reason))
     }
   }
 }

@@ -60,6 +60,7 @@ export type { StatusState } from './internal/status'
 export {
   type BroadcastCatalogListener,
   type BroadcastCatalogOptions,
+  type CatalogDecryptionError,
   BroadcastCatalog
 } from './player/broadcastCatalog'
 export { type PlaybackGroupCallbacks, type PlaybackGroupState, PlaybackGroup } from './player/playbackGroup'

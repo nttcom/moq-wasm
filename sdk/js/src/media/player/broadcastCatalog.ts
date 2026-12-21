@@ -13,6 +13,9 @@ import { type KeyRing, validateKeyRing } from '../keyRing'
 const PUBLISHER_RETRY_MS = 2_000
 const LOG_TARGET = 'moq-wasm::media::broadcast_catalog'
 
+/// Why the catalog could not be decrypted.
+export type CatalogDecryptionError = 'missing-key' | 'wrong-key' | 'not-encrypted'
+
 export type BroadcastCatalogOptions = {
   deliveryObserver?: DeliveryObserver
   /// Decrypts the catalog track with these keys; requires MoQT draft-18.
@@ -37,6 +40,9 @@ export type BroadcastCatalogListener = {
   /// `close()` unsubscribed the catalog. A later `start` still notifies the
   /// listener.
   onClosed?(): void
+  /// A catalog object could not be decrypted for `reason`; told once per
+  /// reason until a catalog object decrypts or arrives in plaintext.
+  onDecryptionError?(reason: CatalogDecryptionError): void
 }
 
 type Latest = { kind: 'catalog'; text: string } | { kind: 'absent'; done: PublishDone | undefined }
@@ -53,6 +59,7 @@ export class BroadcastCatalog {
   private newestGroupId: bigint | undefined
   private starting: Promise<void> | undefined
   private generation = 0
+  private readonly decryptionErrors = new Set<CatalogDecryptionError>()
 
   constructor(
     readonly session: MoqSession,
@@ -96,6 +103,9 @@ export class BroadcastCatalog {
     if (this.latest) {
       tell(listener, this.latest)
     }
+    for (const reason of this.decryptionErrors) {
+      callPage(() => listener.onDecryptionError?.(reason))
+    }
     return () => this.listeners.delete(listener)
   }
 
@@ -106,6 +116,7 @@ export class BroadcastCatalog {
     this.generation += 1
     this.newestGroupId = undefined
     this.latest = undefined
+    this.decryptionErrors.clear()
     const unsubscribing = this.textTracks.unsubscribeAll()
     for (const listener of [...this.listeners]) {
       callPage(() => listener.onClosed?.())
@@ -135,7 +146,8 @@ export class BroadcastCatalog {
         currentGroup: true,
         priority: CATALOG_PRIORITY,
         rendezvousTimeoutMs,
-        onEnded: (done) => this.publisherLeft(generation, done)
+        onEnded: (done) => this.publisherLeft(generation, done),
+        onDecryptionOutcome: (reason) => this.onDecryptionOutcome(reason)
       })
     } catch (error) {
       const absence = publisherAbsence(error)
@@ -189,6 +201,25 @@ export class BroadcastCatalog {
     for (const listener of this.listeners) {
       tell(listener, latest)
     }
+  }
+
+  private onDecryptionOutcome(reason: CatalogDecryptionError | undefined): void {
+    if (reason === undefined) {
+      this.decryptionErrors.clear()
+      return
+    }
+    if (this.decryptionErrors.has(reason)) {
+      return
+    }
+    this.decryptionErrors.add(reason)
+    for (const listener of this.listeners) {
+      callPage(() => listener.onDecryptionError?.(reason))
+    }
+  }
+
+  /** @internal */
+  unresolvedDecryptionErrors(): readonly CatalogDecryptionError[] {
+    return [...this.decryptionErrors]
   }
 }
 

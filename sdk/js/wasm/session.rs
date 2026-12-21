@@ -1,4 +1,4 @@
-use std::{sync::Arc, time::Duration};
+use std::{cell::RefCell, sync::Arc, time::Duration};
 
 use broadcast::{BroadcastTrackWriter, TrackDecryption};
 use bytes::Bytes;
@@ -788,6 +788,7 @@ pub struct Subscription {
     scope: SessionScope,
     done: Promise,
     decryption: Option<TrackDecryption>,
+    decryption_outcome_listener: RefCell<Option<Function>>,
 }
 
 impl Subscription {
@@ -801,6 +802,7 @@ impl Subscription {
             subscription,
             scope,
             decryption,
+            decryption_outcome_listener: RefCell::new(None),
             done: future_to_promise(scope.scoped(async move {
                 Ok(match done.await {
                     Some(done) => PublishDoneInfo {
@@ -830,6 +832,14 @@ impl Subscription {
         self.done.clone()
     }
 
+    /// Internal: reports a catalog object's decryption outcome to the page, a
+    /// mapped reason when it could not be decrypted and no argument when it
+    /// decrypted or arrived in plaintext.
+    #[wasm_bindgen(js_name = setDecryptionOutcomeListener)]
+    pub fn set_decryption_outcome_listener(&self, listener: Function) {
+        *self.decryption_outcome_listener.borrow_mut() = Some(listener);
+    }
+
     /// The next object; `undefined` once the track has no more streams.
     /// Objects of one subgroup come in order; status objects are skipped.
     /// Rejects once `nextGroup` read the subscription.
@@ -838,7 +848,7 @@ impl Subscription {
             let object = self.scope.run(self.subscription.next()).await?;
             match object {
                 Some(object) => {
-                    if let Some(object) = e2ee::decrypt(self.decryption.as_ref(), object) {
+                    if let Some(object) = self.decrypt(object) {
                         return Ok(Some(MoqObject(object)));
                     }
                 }
@@ -924,6 +934,36 @@ impl Subscription {
 
     pub async fn close(&self) -> Result<(), JsValue> {
         self.scope.run(self.subscription.close()).await
+    }
+}
+
+impl Subscription {
+    fn decrypt(&self, object: ReceivedObject) -> Option<ReceivedObject> {
+        let listener = self.decryption_outcome_listener.borrow().clone();
+        let Some(decryption) = self.decryption.as_ref() else {
+            if let Some(listener) = listener.as_ref() {
+                let reason =
+                    crate::decryption_error::is_encrypted(&object).then_some("missing-key");
+                e2ee::notify_decryption_outcome(listener, reason);
+            }
+            return Some(object);
+        };
+        match decryption.try_unprotect(object) {
+            Ok(object) => {
+                if let Some(listener) = listener.as_ref() {
+                    e2ee::notify_decryption_outcome(listener, None);
+                }
+                Some(object)
+            }
+            Err(error) => {
+                if let Some(reason) = crate::decryption_error::catalog_decryption_error(&error)
+                    && let Some(listener) = listener.as_ref()
+                {
+                    e2ee::notify_decryption_outcome(listener, Some(reason));
+                }
+                None
+            }
+        }
     }
 }
 

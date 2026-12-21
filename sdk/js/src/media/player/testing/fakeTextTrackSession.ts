@@ -9,6 +9,7 @@ import type {
   ReceivedObject
 } from '../../../core/session'
 import { RequestError, RequestErrorCode } from '../../../core/requestError'
+import type { CatalogDecryptionError } from '../broadcastCatalog'
 
 export type FakeTextSubscription = {
   namespace: string[]
@@ -17,6 +18,7 @@ export type FakeTextSubscription = {
   closed: boolean
   deliver(groupId: bigint, text: string, objectId?: bigint): void
   end(done: PublishDone | undefined): void
+  outcome(reason: CatalogDecryptionError | undefined): void
 }
 
 export type FakeNamespaceWatch = {
@@ -96,6 +98,7 @@ export class FakeTextTrackSession {
     let wake = () => {}
     let ended = false
     let endDone = (_done: PublishDone | undefined) => {}
+    let outcomeListener: ((reason: CatalogDecryptionError | undefined) => void) | undefined
     const done = new Promise<PublishDone | undefined>((resolve) => {
       endDone = resolve
     })
@@ -112,6 +115,9 @@ export class FakeTextTrackSession {
         ended = true
         endDone(published)
         wake()
+      },
+      outcome: (reason) => {
+        outcomeListener?.(reason)
       }
     }
     this.subscriptions.push(subscription)
@@ -135,6 +141,9 @@ export class FakeTextTrackSession {
       close: async () => {
         subscription.closed = true
         wake()
+      },
+      setDecryptionOutcomeListener: (listener: (reason: CatalogDecryptionError | undefined) => void) => {
+        outcomeListener = listener
       }
     } as unknown as MoqSubscription
   }

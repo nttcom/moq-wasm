@@ -281,3 +281,82 @@ test('close tells listeners onClosed and a later start still notifies them', asy
   expect(closed).toBe(1)
   expect(catalogs).toEqual(['v1'])
 })
+
+test('a decryption error is told once per reason until a catalog object arrives', async () => {
+  // Arrange
+  const fake = new FakeTextTrackSession()
+  const catalog = new BroadcastCatalog(fake.session, ['room', 'alice'])
+  const errors: string[] = []
+  catalog.listen({
+    onCatalog: () => {},
+    onPublisherAbsent: () => {},
+    onDecryptionError: (reason) => errors.push(reason)
+  })
+  await catalog.start()
+  const [subscription] = fake.open('catalog')
+
+  // Act
+  subscription.outcome('wrong-key')
+  subscription.outcome('wrong-key')
+  subscription.outcome('not-encrypted')
+  await settle()
+
+  // Assert
+  expect(errors).toEqual(['wrong-key', 'not-encrypted'])
+
+  // Act
+  subscription.outcome(undefined)
+  subscription.outcome('wrong-key')
+  await settle()
+
+  // Assert
+  expect(errors).toEqual(['wrong-key', 'not-encrypted', 'wrong-key'])
+})
+
+test('a listener added after a decryption error is told the unresolved reasons', async () => {
+  // Arrange
+  const fake = new FakeTextTrackSession()
+  const catalog = new BroadcastCatalog(fake.session, ['room', 'alice'])
+  await catalog.start()
+  fake.open('catalog')[0].outcome('missing-key')
+  const errors: string[] = []
+
+  // Act
+  catalog.listen({
+    onCatalog: () => {},
+    onPublisherAbsent: () => {},
+    onDecryptionError: (reason) => errors.push(reason)
+  })
+
+  // Assert
+  expect(errors).toEqual(['missing-key'])
+})
+
+test('a listener whose onDecryptionError throws is reported and every listener still hears the error', async () => {
+  // Arrange
+  const fake = new FakeTextTrackSession()
+  const catalog = new BroadcastCatalog(fake.session, ['room', 'alice'])
+  const error = new Error('onDecryptionError bug')
+  const errors: string[] = []
+  catalog.listen({
+    onCatalog: () => {},
+    onPublisherAbsent: () => {},
+    onDecryptionError: () => {
+      throw error
+    }
+  })
+  catalog.listen({
+    onCatalog: () => {},
+    onPublisherAbsent: () => {},
+    onDecryptionError: (reason) => errors.push(reason)
+  })
+  await catalog.start()
+
+  // Act
+  fake.open('catalog')[0].outcome('wrong-key')
+  await settle()
+
+  // Assert
+  expect(reported).toEqual([error])
+  expect(errors).toEqual(['wrong-key'])
+})

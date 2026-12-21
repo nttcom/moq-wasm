@@ -3,6 +3,7 @@ import { loadMoqt } from './init'
 import { RequestError } from './requestError'
 import { bindLogToken, sdkLog } from './log'
 import type { KeyRing } from '../media/keyRing'
+import type { CatalogDecryptionError } from '../media/player/broadcastCatalog'
 
 const TARGET = 'moq-wasm::core::session'
 
@@ -199,6 +200,7 @@ type WasmSubscription = Pick<
   | 'next'
   | 'nextEvent'
   | 'nextGroup'
+  | 'setDecryptionOutcomeListener'
   | 'setForward'
   | 'setPriority'
   | 'requestNewGroup'
@@ -467,6 +469,11 @@ export class MoqSubscription implements AsyncIterable<ReceivedObject> {
       done.free()
       return info
     })
+  }
+
+  /// @internal
+  setDecryptionOutcomeListener(listener: (reason: CatalogDecryptionError | undefined) => void): void {
+    this.inner.setDecryptionOutcomeListener(listener)
   }
 
   /// Every object, status objects excepted; ordered within a subgroup only.

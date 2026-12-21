@@ -366,8 +366,17 @@ impl TrackDecryption {
         })
     }
 
+    /// Decrypts `object` and flattens its LOC headers, returning why an object
+    /// could not be decrypted. Status objects pass through unchanged.
+    pub fn try_unprotect(
+        &self,
+        object: client::ReceivedObject,
+    ) -> Result<client::ReceivedObject, UnprotectError> {
+        unprotect_received_object(&self.track, &self.keys, object)
+    }
+
     pub fn unprotect(&self, object: client::ReceivedObject) -> Option<client::ReceivedObject> {
-        unprotect_received_object(&self.track, &self.keys, object).ok()
+        self.try_unprotect(object).ok()
     }
 }
 
@@ -767,6 +776,75 @@ mod tests {
 
         // Assert
         assert_eq!(received, Some(status_object));
+    }
+
+    #[test]
+    fn try_unprotect_reports_why_an_object_is_dropped() {
+        // Arrange
+        let track = full_track_name(NAMESPACE, VIDEO_TRACK_NAME);
+        let decryption = TrackDecryption::new(
+            keys_with_send_key(1, 1),
+            parse_namespace_path(NAMESPACE),
+            TrackName::from(VIDEO_TRACK_NAME),
+        )
+        .unwrap();
+        let plaintext =
+            received_object(1, 0, ExtensionHeaders::default(), Bytes::from_static(b"x"));
+
+        // Act
+        let missing = decryption.try_unprotect(plaintext.clone());
+
+        // Assert
+        assert!(matches!(missing, Err(UnprotectError::MissingKeyId)));
+        assert_eq!(decryption.unprotect(plaintext), None);
+
+        // Arrange
+        let producer = keys_with_send_key(1, 1);
+        let protected = producer
+            .protect(
+                &track,
+                metadata(1, 0),
+                &PlainObject::plain(Bytes::from_static(b"x")),
+            )
+            .unwrap()
+            .object;
+        let wrong_decryption = TrackDecryption::new(
+            keys_with_send_key(1, 2),
+            parse_namespace_path(NAMESPACE),
+            TrackName::from(VIDEO_TRACK_NAME),
+        )
+        .unwrap();
+        let object = received_object(1, 0, protected.extension_headers, protected.payload);
+
+        // Act
+        let failed = wrong_decryption.try_unprotect(object);
+
+        // Assert
+        assert!(matches!(
+            failed,
+            Err(UnprotectError::AuthenticationFailed { key_id }) if key_id == KeyId::new(1)
+        ));
+
+        // Arrange
+        let producer = keys_with_send_key(2, 2);
+        let protected = producer
+            .protect(
+                &track,
+                metadata(1, 1),
+                &PlainObject::plain(Bytes::from_static(b"x")),
+            )
+            .unwrap()
+            .object;
+        let object = received_object(1, 1, protected.extension_headers, protected.payload);
+
+        // Act
+        let unknown = decryption.try_unprotect(object);
+
+        // Assert
+        assert!(matches!(
+            unknown,
+            Err(UnprotectError::UnknownKeyId { key_id }) if key_id == KeyId::new(2)
+        ));
     }
 
     #[tokio::test]
