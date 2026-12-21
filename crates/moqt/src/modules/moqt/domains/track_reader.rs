@@ -29,6 +29,8 @@ pub struct TrackObject {
     pub group_id: u64,
     pub forwarding: ForwardingPreference,
     pub object_id: u64,
+    /// The Publisher Priority (draft-14 §7.1) the object arrived with.
+    pub publisher_priority: u8,
     pub extension_headers: ExtensionHeaders,
     pub payload: Bytes,
 }
@@ -43,6 +45,7 @@ impl TrackObject {
             group_id: object.location.group_id,
             forwarding: object.forwarding,
             object_id: object.location.object_id,
+            publisher_priority: object.publisher_priority,
             extension_headers: object.extension_headers,
             payload: object.payload,
         })
@@ -391,11 +394,13 @@ mod tests {
         TrackEvent, TrackObject, TrackReader,
         modules::moqt::data_plane::object::subgroup::{SubgroupId, SubgroupObject},
         modules::test_support::{
-            datagram_object, open_raw_subgroup, open_subgroup, published_track, send_payload,
-            send_raw_payload, subscribed_track_reader, within,
+            DRAFTS, datagram_object, open_raw_subgroup, open_subgroup, published_track,
+            published_track_over, send_payload, send_raw_payload, send_subgroup_object,
+            subscribed_track_reader, within,
         },
         object::{
-            DataStreamResetCode, ForwardingPreference, Location, MalformedTrackError, ObjectStatus,
+            DataStreamResetCode, ExtensionHeaders, ForwardingPreference, Location,
+            MalformedTrackError, Object, ObjectStatus,
         },
     };
 
@@ -634,6 +639,57 @@ mod tests {
 
         // Assert
         assert_eq!(next.unwrap().unwrap().payload, Bytes::from_static(b"g1-o0"));
+    }
+
+    #[tokio::test]
+    async fn objects_carry_the_wire_publisher_priority() {
+        for version in DRAFTS {
+            for datagrams in [false, true] {
+                // Arrange
+                let track = published_track_over(
+                    &format!("reader-priority-{version:?}-{datagrams}"),
+                    version,
+                )
+                .await;
+                let object = Object {
+                    location: Location {
+                        group_id: 0,
+                        object_id: 0,
+                    },
+                    forwarding: if datagrams {
+                        ForwardingPreference::Datagram
+                    } else {
+                        ForwardingPreference::Subgroup { subgroup_id: 0 }
+                    },
+                    publisher_priority: 42,
+                    status: ObjectStatus::Normal,
+                    extension_headers: ExtensionHeaders::default(),
+                    payload: Bytes::from_static(b"o"),
+                    ends_group: false,
+                };
+                if datagrams {
+                    track
+                        .client
+                        .publisher()
+                        .create_datagram(&track.published)
+                        .send_object(&object)
+                        .await
+                        .unwrap();
+                } else {
+                    send_subgroup_object(&track.client, &track.published, &object).await;
+                }
+                let mut reader = subscribed_track_reader(&track.server, &track.accepted).await;
+
+                // Act
+                let received = within(reader.next_object()).await.unwrap().unwrap();
+
+                // Assert
+                assert_eq!(
+                    received.publisher_priority, 42,
+                    "{version:?}, datagrams: {datagrams}"
+                );
+            }
+        }
     }
 
     #[tokio::test]

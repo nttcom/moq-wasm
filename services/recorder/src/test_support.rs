@@ -97,6 +97,7 @@ pub(crate) fn track_object(group_id: u64, object_id: u64, object: LocObject) -> 
         group_id,
         forwarding: moqt::object::ForwardingPreference::Subgroup { subgroup_id: 0 },
         object_id,
+        publisher_priority: 128,
         extension_headers: loc::to_extension_headers(&object.extensions),
         payload: object.payload,
     }

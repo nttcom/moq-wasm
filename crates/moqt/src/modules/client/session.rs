@@ -1011,6 +1011,46 @@ mod tests {
         assert_eq!(within(server.closed()).await.code, Some(0));
     }
 
+    #[tokio::test]
+    async fn a_received_object_carries_the_publisher_priority() {
+        for version in DRAFTS {
+            for datagram in [false, true] {
+                // Arrange
+                let (client, server) = connected_sessions("client-priority", version).await;
+                let client = Session::new(client);
+                let server = Session::new(server);
+                let writer = server
+                    .publish_track(
+                        NAMESPACE,
+                        "chat",
+                        PublishTrackOptions {
+                            datagram,
+                            priority: 42,
+                            ..PublishTrackOptions::default()
+                        },
+                    )
+                    .await
+                    .unwrap();
+                let subscription =
+                    within(client.subscribe(NAMESPACE, "chat", SubscribeOptions::default()))
+                        .await
+                        .unwrap();
+
+                // Act
+                within(writer.write(Bytes::from_static(b"o0"), true, ExtensionHeaders::default()))
+                    .await
+                    .unwrap();
+                let object = within(subscription.next()).await.unwrap().unwrap();
+
+                // Assert
+                assert_eq!(
+                    object.publisher_priority, 42,
+                    "{version:?}, datagram: {datagram}"
+                );
+            }
+        }
+    }
+
     async fn connect_refused_with(version: Version, code: TerminationErrorCode) -> ConnectError {
         let (port, accept) = spawn_native_server_handshake_offering(
             &format!("client-connect-refused-{version:?}-{code:?}"),
@@ -1080,6 +1120,7 @@ mod tests {
                 group_id: group_id.unwrap(),
                 subgroup_id: 0,
                 object_id: 0,
+                publisher_priority: DEFAULT_PRIORITY,
                 status: None,
                 payload: Bytes::from_static(b"o0"),
                 extension_headers,
