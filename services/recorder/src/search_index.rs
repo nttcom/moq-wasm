@@ -36,6 +36,45 @@ pub(crate) struct Passage {
     pub(crate) text: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum PointKind {
+    #[default]
+    Speech,
+    Visual,
+}
+
+/// Vector input of an [`IndexedPoint`].
+///
+/// TODO: visual points will embed sampled frame images through a second variant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PointInput {
+    Text(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct IndexedPoint {
+    pub(crate) input: PointInput,
+    pub(crate) start_ms: u64,
+    pub(crate) speaker: Option<String>,
+    pub(crate) source: Option<String>,
+    pub(crate) text: Option<String>,
+    pub(crate) thumbnail: Option<String>,
+}
+
+impl From<&Passage> for IndexedPoint {
+    fn from(passage: &Passage) -> Self {
+        Self {
+            input: PointInput::Text(document_text(&passage.speaker, &passage.text)),
+            start_ms: passage.start_ms,
+            speaker: Some(passage.speaker.clone()),
+            source: None,
+            text: Some(passage.text.clone()),
+            thumbnail: None,
+        }
+    }
+}
+
 /// Consecutive lines of one speaker, joined until adding the next line would
 /// pass 400 characters or 60 s after the passage start. A longer line is split
 /// into 400-character chunks with the same start time.
@@ -96,13 +135,16 @@ fn query_text(query: &str) -> String {
     format!("task: search result | query: {query}")
 }
 
-fn point_id(key: &RecordingKey, index: usize) -> String {
+fn point_id(key: &RecordingKey, kind: PointKind, index: usize) -> String {
     let mut input = Vec::new();
     input.extend_from_slice(key.app().as_bytes());
     input.push(0);
     input.extend_from_slice(key.id().as_bytes());
     input.push(0);
     input.extend_from_slice(&(index as u64).to_le_bytes());
+    if kind == PointKind::Visual {
+        input.extend_from_slice(b"\0visual");
+    }
     let digest = digest::digest(&SHA256, &input);
     let hex: String = digest.as_ref()[..16]
         .iter()
@@ -116,6 +158,51 @@ fn point_id(key: &RecordingKey, index: usize) -> String {
         &hex[16..20],
         &hex[20..32]
     )
+}
+
+fn point_payload(
+    key: &RecordingKey,
+    kind: PointKind,
+    room: &str,
+    recorded_at_ms: u64,
+    scopes: &[String],
+    point: &IndexedPoint,
+) -> Result<Value> {
+    let mut payload = json!({
+        "app": key.app(),
+        "recording_id": key.id(),
+        "room": room,
+        "scopes": scopes,
+        "kind": kind,
+        "start_ms": point.start_ms,
+        "recorded_at": recorded_at_ms,
+    });
+    match kind {
+        PointKind::Speech => {
+            payload["speaker"] = json!(
+                point
+                    .speaker
+                    .as_deref()
+                    .context("speech point needs a speaker")?
+            );
+            payload["text"] = json!(point.text.as_deref().context("speech point needs text")?);
+        }
+        PointKind::Visual => {
+            payload["source"] = json!(
+                point
+                    .source
+                    .as_deref()
+                    .context("visual point needs a source")?
+            );
+            payload["thumbnail"] = json!(
+                point
+                    .thumbnail
+                    .as_deref()
+                    .context("visual point needs a thumbnail")?
+            );
+        }
+    }
+    Ok(payload)
 }
 
 struct Embedder {
@@ -220,9 +307,14 @@ pub(crate) struct RecordingHits {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct PassageHit {
+    pub(crate) kind: PointKind,
     pub(crate) speaker: String,
     pub(crate) start_ms: u64,
     pub(crate) text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) thumbnail: Option<String>,
     pub(crate) score: f32,
 }
 
@@ -253,9 +345,15 @@ struct Payload {
     recording_id: String,
     room: String,
     recorded_at: u64,
+    #[serde(default)]
+    kind: PointKind,
+    #[serde(default)]
     speaker: String,
     start_ms: u64,
+    #[serde(default)]
     text: String,
+    source: Option<String>,
+    thumbnail: Option<String>,
 }
 
 impl SearchIndex {
@@ -335,6 +433,7 @@ impl SearchIndex {
                 ("recording_id", json!("keyword")),
                 ("scopes", json!("keyword")),
                 ("recorded_at", json!("integer")),
+                ("kind", json!("keyword")),
             ] {
                 let body = json!({"field_name": field, "field_schema": schema});
                 self.send_json(
@@ -381,54 +480,49 @@ impl SearchIndex {
         Ok(())
     }
 
-    /// Embeds the passages, upserts them under deterministic point IDs, then
-    /// deletes the recording's other points (`wait=true`). Running it twice
-    /// converges.
+    /// Embeds `points` of `kind`, upserts them under deterministic point IDs,
+    /// then deletes the recording's other points of that kind (`wait=true`).
+    /// Running it twice converges.
     pub(crate) async fn replace(
         &self,
         key: &RecordingKey,
+        kind: PointKind,
         room: &str,
         recorded_at_ms: u64,
-        passages: &[Passage],
+        points: &[IndexedPoint],
     ) -> Result<()> {
-        let texts: Vec<String> = passages
+        let texts: Vec<String> = points
             .iter()
-            .map(|passage| document_text(&passage.speaker, &passage.text))
+            .map(|point| match &point.input {
+                PointInput::Text(text) => text.clone(),
+            })
             .collect();
-        let vectors = if passages.is_empty() {
+        let vectors = if points.is_empty() {
             Vec::new()
         } else {
             self.embedder.embed(&texts).await?
         };
         self.ensure_collection().await?;
-        let ids: Vec<String> = (0..passages.len())
-            .map(|index| point_id(key, index))
+        let ids: Vec<String> = (0..points.len())
+            .map(|index| point_id(key, kind, index))
             .collect();
-        if !passages.is_empty() {
+        if !points.is_empty() {
             let scopes = scopes(room);
-            let points: Vec<Value> = passages
+            let values: Vec<Value> = points
                 .iter()
                 .zip(vectors)
                 .zip(&ids)
-                .map(|((passage, vector), id)| {
-                    json!({
+                .map(|((point, vector), id)| {
+                    let payload = point_payload(key, kind, room, recorded_at_ms, &scopes, point)?;
+                    Ok(json!({
                         "id": id,
                         "vector": vector,
-                        "payload": {
-                            "app": key.app(),
-                            "recording_id": key.id(),
-                            "room": room,
-                            "scopes": scopes.clone(),
-                            "speaker": &passage.speaker,
-                            "start_ms": passage.start_ms,
-                            "text": &passage.text,
-                            "recorded_at": recorded_at_ms,
-                        },
-                    })
+                        "payload": payload,
+                    }))
                 })
-                .collect();
+                .collect::<Result<Vec<Value>>>()?;
             let url = format!("{}/points?wait=true", self.collection_url());
-            for chunk in points.chunks(UPSERT_BATCH_SIZE) {
+            for chunk in values.chunks(UPSERT_BATCH_SIZE) {
                 self.send_json(
                     Method::PUT,
                     &url,
@@ -438,20 +532,36 @@ impl SearchIndex {
                 .await?;
             }
         }
-        self.delete_recording(key, &ids).await
+        self.delete_recording(key, kind, &ids).await
     }
 
-    async fn delete_recording(&self, key: &RecordingKey, keep: &[String]) -> Result<()> {
+    async fn delete_recording(
+        &self,
+        key: &RecordingKey,
+        kind: PointKind,
+        keep: &[String],
+    ) -> Result<()> {
         let url = format!("{}/points/delete?wait=true", self.collection_url());
-        let must = json!([
-            {"key": "app", "match": {"value": key.app()}},
-            {"key": "recording_id", "match": {"value": key.id()}},
-        ]);
-        let filter = if keep.is_empty() {
-            json!({"must": must})
-        } else {
-            json!({"must": must, "must_not": [{"has_id": keep}]})
-        };
+        let mut must = vec![
+            json!({"key": "app", "match": {"value": key.app()}}),
+            json!({"key": "recording_id", "match": {"value": key.id()}}),
+        ];
+        let mut must_not = Vec::new();
+        if !keep.is_empty() {
+            must_not.push(json!({"has_id": keep}));
+        }
+        match kind {
+            PointKind::Speech => {
+                must_not.push(json!({"key": "kind", "match": {"value": PointKind::Visual}}));
+            }
+            PointKind::Visual => {
+                must.push(json!({"key": "kind", "match": {"value": PointKind::Visual}}));
+            }
+        }
+        let mut filter = json!({"must": must});
+        if !must_not.is_empty() {
+            filter["must_not"] = json!(must_not);
+        }
         let body = json!({"filter": filter});
         self.send_json(Method::POST, &url, &body, "delete points")
             .await
@@ -517,9 +627,12 @@ impl SearchIndex {
                         metadata = Some((payload.recording_id, payload.room, payload.recorded_at));
                     }
                     passages.push(PassageHit {
+                        kind: payload.kind,
                         speaker: payload.speaker,
                         start_ms: payload.start_ms,
                         text: payload.text,
+                        source: payload.source,
+                        thumbnail: payload.thumbnail,
                         score: point.score,
                     });
                 }
@@ -618,8 +731,15 @@ pub(crate) async fn index_recording(
     };
     let lines = lines(&records);
     let passages = passages(&lines);
+    let points: Vec<IndexedPoint> = passages.iter().map(IndexedPoint::from).collect();
     search
-        .replace(key, &state.namespace_prefix, recorded_at_ms, &passages)
+        .replace(
+            key,
+            PointKind::Speech,
+            &state.namespace_prefix,
+            recorded_at_ms,
+            &points,
+        )
         .await?;
     tracing::info!(
         recording_id = %key.id(),
@@ -788,6 +908,10 @@ mod tests {
         ]
     }
 
+    fn sample_points() -> Vec<IndexedPoint> {
+        sample_passages().iter().map(IndexedPoint::from).collect()
+    }
+
     #[test]
     fn scopes_are_every_ancestor_of_the_room() {
         // Act / Assert
@@ -795,6 +919,20 @@ mod tests {
         assert_eq!(scopes("app"), ["app"]);
         assert_eq!(scopes("app//x"), ["app", "app/", "app//x"]);
         assert_eq!(scopes("app/room/"), ["app", "app/room", "app/room/"]);
+    }
+
+    #[test]
+    fn speech_point_ids_are_unchanged() {
+        // Arrange
+        let key = RecordingKey::new("app", "rec-1").unwrap();
+
+        // Act
+        let speech = point_id(&key, PointKind::Speech, 0);
+        let visual = point_id(&key, PointKind::Visual, 0);
+
+        // Assert: speech ids hash app, recording id and index only, and visual ids differ
+        assert_eq!(speech, "d68cb4cb-fd84-1c0c-cb11-e313e9998305");
+        assert_ne!(visual, speech);
     }
 
     fn viewer_token(app_id: &str, is_relay: bool, subscribe: Option<&str>) -> Viewer {
@@ -1090,11 +1228,17 @@ mod tests {
         let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
         let index = index(&server);
         let key = RecordingKey::new("app", "rec-1").unwrap();
-        let passages = sample_passages();
+        let points = sample_points();
 
         // Act
         index
-            .replace(&key, "app/rooms/r1", 1_700_000_000_000, &passages)
+            .replace(
+                &key,
+                PointKind::Speech,
+                "app/rooms/r1",
+                1_700_000_000_000,
+                &points,
+            )
             .await
             .unwrap();
 
@@ -1122,7 +1266,7 @@ mod tests {
             .iter()
             .filter_map(|request| request.body["field_name"].as_str())
             .collect();
-        for field in ["app", "recording_id", "scopes", "recorded_at"] {
+        for field in ["app", "recording_id", "scopes", "recorded_at", "kind"] {
             assert!(fields.contains(&field), "{field}");
         }
         let app_index = payload_indexes
@@ -1133,6 +1277,11 @@ mod tests {
             app_index.body["field_schema"],
             json!({"type": "keyword", "is_tenant": true})
         );
+        let kind_index = payload_indexes
+            .iter()
+            .find(|request| request.body["field_name"] == "kind")
+            .unwrap();
+        assert_eq!(kind_index.body["field_schema"], json!("keyword"));
     }
 
     #[tokio::test]
@@ -1141,11 +1290,17 @@ mod tests {
         let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
         let index = index(&server);
         let key = RecordingKey::new("app", "rec-1").unwrap();
-        let passages = sample_passages();
+        let points = sample_points();
 
         // Act
         index
-            .replace(&key, "app/rooms/r1", 1_700_000_000_000, &passages)
+            .replace(
+                &key,
+                PointKind::Speech,
+                "app/rooms/r1",
+                1_700_000_000_000,
+                &points,
+            )
             .await
             .unwrap();
 
@@ -1207,7 +1362,10 @@ mod tests {
         let new_ids: Vec<&Value> = points.iter().map(|point| &point["id"]).collect();
         assert_eq!(
             delete.body["filter"]["must_not"],
-            json!([{"has_id": new_ids}])
+            json!([
+                {"has_id": new_ids},
+                {"key": "kind", "match": {"value": "visual"}},
+            ])
         );
         assert_eq!(
             points[0]["payload"],
@@ -1216,6 +1374,7 @@ mod tests {
                 "recording_id": "rec-1",
                 "room": "app/rooms/r1",
                 "scopes": ["app", "app/rooms", "app/rooms/r1"],
+                "kind": "speech",
                 "speaker": "alice",
                 "start_ms": 1_000,
                 "text": "hello",
@@ -1229,14 +1388,129 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn speech_replace_deletes_legacy_and_speech_points_but_not_visual() {
+        // Arrange
+        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
+        let search = index(&server);
+        let key = RecordingKey::new("app", "rec-1").unwrap();
+
+        // Act
+        search
+            .replace(
+                &key,
+                PointKind::Speech,
+                "app/room",
+                1_700_000_000_000,
+                &sample_points(),
+            )
+            .await
+            .unwrap();
+
+        // Assert: the delete filter excludes visual points and keeps the new speech ids
+        let requests = server.requests.lock().unwrap().clone();
+        let delete = requests
+            .iter()
+            .find(|request| request.uri.ends_with("/points/delete?wait=true"))
+            .unwrap();
+        assert_eq!(
+            delete.body["filter"]["must"],
+            json!([
+                {"key": "app", "match": {"value": "app"}},
+                {"key": "recording_id", "match": {"value": "rec-1"}},
+            ])
+        );
+        let must_not = delete.body["filter"]["must_not"].as_array().unwrap();
+        assert_eq!(must_not.len(), 2);
+        assert!(must_not[0]["has_id"].is_array());
+        assert_eq!(
+            must_not[1],
+            json!({"key": "kind", "match": {"value": "visual"}})
+        );
+    }
+
+    #[tokio::test]
+    async fn visual_replace_upserts_visual_payload_and_deletes_only_visual_points() {
+        // Arrange
+        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
+        let search = index(&server);
+        let key = RecordingKey::new("app", "rec-1").unwrap();
+        let points = vec![IndexedPoint {
+            input: PointInput::Text("frame".to_string()),
+            start_ms: 5_000,
+            speaker: None,
+            source: Some("screen".to_string()),
+            text: None,
+            thumbnail: Some("app/recordings/rec-1/thumbs/5000.jpg".to_string()),
+        }];
+
+        // Act
+        search
+            .replace(
+                &key,
+                PointKind::Visual,
+                "app/room",
+                1_700_000_000_000,
+                &points,
+            )
+            .await
+            .unwrap();
+
+        // Assert: the delete filter matches this recording's visual points only
+        let requests = server.requests.lock().unwrap().clone();
+        let delete = requests
+            .iter()
+            .find(|request| request.uri.ends_with("/points/delete?wait=true"))
+            .unwrap();
+        assert_eq!(
+            delete.body["filter"]["must"],
+            json!([
+                {"key": "app", "match": {"value": "app"}},
+                {"key": "recording_id", "match": {"value": "rec-1"}},
+                {"key": "kind", "match": {"value": "visual"}},
+            ])
+        );
+        let upsert = requests
+            .iter()
+            .find(|request| request.uri.ends_with("/points?wait=true"))
+            .unwrap();
+        let new_id = &upsert.body["points"][0]["id"];
+        assert_eq!(
+            delete.body["filter"]["must_not"],
+            json!([{"has_id": [new_id]}])
+        );
+        assert_eq!(
+            upsert.body["points"][0]["payload"],
+            json!({
+                "app": "app",
+                "recording_id": "rec-1",
+                "room": "app/room",
+                "scopes": ["app", "app/room"],
+                "kind": "visual",
+                "source": "screen",
+                "start_ms": 5_000,
+                "thumbnail": "app/recordings/rec-1/thumbs/5000.jpg",
+                "recorded_at": 1_700_000_000_000_u64,
+            })
+        );
+        let expected_id = point_id(&key, PointKind::Visual, 0);
+        assert_eq!(new_id.as_str(), Some(expected_id.as_str()));
+    }
+
+    #[tokio::test]
     async fn second_replace_is_idempotent_and_a_create_conflict_is_tolerated() {
         // Arrange
         let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
         let search = index(&server);
         let key = RecordingKey::new("app", "rec-1").unwrap();
-        let passages = sample_passages();
+        let points = sample_points();
         search
-            .replace(&key, "app/rooms/r1", 1_700_000_000_000, &passages)
+            .replace(
+                &key,
+                PointKind::Speech,
+                "app/rooms/r1",
+                1_700_000_000_000,
+                &points,
+            )
             .await
             .unwrap();
         let first = server.requests.lock().unwrap().clone();
@@ -1245,12 +1519,24 @@ mod tests {
 
         // Act
         search
-            .replace(&key, "app/rooms/r1", 1_700_000_000_000, &passages)
+            .replace(
+                &key,
+                PointKind::Speech,
+                "app/rooms/r1",
+                1_700_000_000_000,
+                &points,
+            )
             .await
             .unwrap();
         let all = server.requests.lock().unwrap().clone();
         conflict_index
-            .replace(&key, "app/rooms/r1", 1_700_000_000_000, &passages)
+            .replace(
+                &key,
+                PointKind::Speech,
+                "app/rooms/r1",
+                1_700_000_000_000,
+                &points,
+            )
             .await
             .unwrap();
         let conflict_requests = conflict_server.requests.lock().unwrap().clone();
@@ -1301,7 +1587,7 @@ mod tests {
             .filter(|request| request.uri == format!("{collection}/index"))
             .filter_map(|request| request.body["field_name"].as_str())
             .collect();
-        for field in ["app", "recording_id", "scopes", "recorded_at"] {
+        for field in ["app", "recording_id", "scopes", "recorded_at", "kind"] {
             assert!(fields.contains(&field), "{field}");
         }
     }
@@ -1311,9 +1597,15 @@ mod tests {
         // Arrange: the first process creates the collection, then a new process starts
         let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
         let key = RecordingKey::new("app", "rec-1").unwrap();
-        let passages = sample_passages();
+        let points = sample_points();
         search_index(&server)
-            .replace(&key, "app/rooms/r1", 1_700_000_000_000, &passages)
+            .replace(
+                &key,
+                PointKind::Speech,
+                "app/rooms/r1",
+                1_700_000_000_000,
+                &points,
+            )
             .await
             .unwrap();
         server.requests.lock().unwrap().clear();
@@ -1323,12 +1615,24 @@ mod tests {
 
         // Act: the first call in the new process runs the idempotent index loop
         restarted
-            .replace(&key, "app/rooms/r1", 1_700_000_000_000, &passages)
+            .replace(
+                &key,
+                PointKind::Speech,
+                "app/rooms/r1",
+                1_700_000_000_000,
+                &points,
+            )
             .await
             .unwrap();
         let first = server.requests.lock().unwrap().clone();
         restarted
-            .replace(&key, "app/rooms/r1", 1_700_000_000_000, &passages)
+            .replace(
+                &key,
+                PointKind::Speech,
+                "app/rooms/r1",
+                1_700_000_000_000,
+                &points,
+            )
             .await
             .unwrap();
         let all = server.requests.lock().unwrap().clone();
@@ -1346,7 +1650,7 @@ mod tests {
             .filter(|request| request.uri == index_uri)
             .filter_map(|request| request.body["field_name"].as_str())
             .collect();
-        for field in ["app", "recording_id", "scopes", "recorded_at"] {
+        for field in ["app", "recording_id", "scopes", "recorded_at", "kind"] {
             assert!(fields.contains(&field), "{field}");
         }
         let second = &all[first.len()..];
@@ -1368,7 +1672,7 @@ mod tests {
 
         // Act
         index
-            .replace(&key, "app/rooms/r1", 0, &sample_passages())
+            .replace(&key, PointKind::Speech, "app/rooms/r1", 0, &sample_points())
             .await
             .unwrap();
 
@@ -1406,9 +1710,13 @@ mod tests {
                 text: format!("line {i}"),
             })
             .collect();
+        let points: Vec<IndexedPoint> = passages.iter().map(IndexedPoint::from).collect();
 
         // Act
-        index.replace(&key, "app/room", 0, &passages).await.unwrap();
+        index
+            .replace(&key, PointKind::Speech, "app/room", 0, &points)
+            .await
+            .unwrap();
 
         // Assert
         let requests = server.requests.lock().unwrap().clone();
@@ -1438,9 +1746,13 @@ mod tests {
                 text: format!("line {i}"),
             })
             .collect();
+        let points: Vec<IndexedPoint> = passages.iter().map(IndexedPoint::from).collect();
 
         // Act
-        index.replace(&key, "app/room", 0, &passages).await.unwrap();
+        index
+            .replace(&key, PointKind::Speech, "app/room", 0, &points)
+            .await
+            .unwrap();
 
         // Assert
         let requests = server.requests.lock().unwrap().clone();
@@ -1471,7 +1783,10 @@ mod tests {
         let key = RecordingKey::new("app", "rec-3").unwrap();
 
         // Act
-        index.replace(&key, "app/room", 0, &[]).await.unwrap();
+        index
+            .replace(&key, PointKind::Speech, "app/room", 0, &[])
+            .await
+            .unwrap();
 
         // Assert
         let requests = server.requests.lock().unwrap().clone();
@@ -1487,7 +1802,10 @@ mod tests {
         assert!(must.iter().any(|clause| {
             clause["key"] == "recording_id" && clause["match"]["value"] == "rec-3"
         }));
-        assert!(delete.body["filter"].get("must_not").is_none());
+        assert_eq!(
+            delete.body["filter"]["must_not"],
+            json!([{"key": "kind", "match": {"value": "visual"}}])
+        );
         assert!(
             !requests
                 .iter()
@@ -1509,7 +1827,7 @@ mod tests {
 
         // Act
         let error = index
-            .replace(&key, "app/room", 0, &sample_passages())
+            .replace(&key, PointKind::Speech, "app/room", 0, &sample_points())
             .await
             .unwrap_err();
 
@@ -1667,21 +1985,79 @@ mod tests {
             hits[0].passages,
             [
                 PassageHit {
+                    kind: PointKind::Speech,
                     speaker: "alice".to_string(),
                     start_ms: 1_000,
                     text: "こんにちは".to_string(),
+                    source: None,
+                    thumbnail: None,
                     score: 0.9,
                 },
                 PassageHit {
+                    kind: PointKind::Speech,
                     speaker: "alice".to_string(),
                     start_ms: 3_000,
                     text: "二番目".to_string(),
+                    source: None,
+                    thumbnail: None,
                     score: 0.5,
                 },
             ]
         );
         assert_eq!(hits[1].recording_id, "rec-low");
         assert_eq!(hits[1].score, 0.4);
+    }
+
+    #[tokio::test]
+    async fn search_json_carries_kind_and_omits_absent_optional_fields() {
+        // Arrange: a legacy speech point without kind and a visual point with optional fields
+        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
+        server.set_groups(json!([{
+            "id": "rec-1",
+            "hits": [{
+                "id": "speech-1",
+                "score": 0.9,
+                "payload": {
+                    "app": "app", "recording_id": "rec-1", "room": "app/room",
+                    "scopes": ["app", "app/room"],
+                    "speaker": "alice", "start_ms": 1_000, "text": "こんにちは",
+                    "recorded_at": 1_700_000_000_000_u64,
+                }
+            }, {
+                "id": "visual-1",
+                "score": 0.8,
+                "payload": {
+                    "app": "app", "recording_id": "rec-1", "room": "app/room",
+                    "scopes": ["app", "app/room"],
+                    "kind": "visual", "source": "screen", "start_ms": 2_000,
+                    "thumbnail": "app/recordings/rec-1/thumbs/2000.jpg",
+                    "recorded_at": 1_700_000_000_000_u64,
+                }
+            }]
+        }]));
+        let search = index(&server);
+
+        // Act
+        let hits = search.search("app", None, "hello", 10).await.unwrap();
+
+        // Assert: legacy points read as speech, and absent optional fields are omitted
+        let json = serde_json::to_value(&hits).unwrap();
+        let passages = json[0]["passages"].as_array().unwrap();
+        let speech = passages
+            .iter()
+            .find(|passage| passage["speaker"] == "alice")
+            .unwrap();
+        assert_eq!(speech["kind"], "speech");
+        assert_eq!(speech["text"], "こんにちは");
+        assert!(speech.get("source").is_none());
+        assert!(speech.get("thumbnail").is_none());
+        let visual = passages
+            .iter()
+            .find(|passage| passage["kind"] == "visual")
+            .unwrap();
+        assert_eq!(visual["text"], "");
+        assert_eq!(visual["source"], "screen");
+        assert_eq!(visual["thumbnail"], "app/recordings/rec-1/thumbs/2000.jpg");
     }
 
     #[tokio::test]
@@ -1724,7 +2100,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn forget_before_deletes_points_recorded_before_the_cutoff() {
+    async fn forget_before_deletes_points_of_every_kind_before_the_cutoff() {
         // Arrange
         let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
         let search = index(&server);
@@ -1732,7 +2108,7 @@ mod tests {
         // Act
         search.forget_before(1_700_000_000_000).await.unwrap();
 
-        // Assert
+        // Assert: the filter matches recorded_at only, so speech and visual points expire alike
         let requests = server.requests.lock().unwrap().clone();
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].method, "POST");
