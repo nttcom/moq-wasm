@@ -211,9 +211,14 @@ spec:
         - name: main
           image: {{ .image }}
           imagePullPolicy: {{ .root.Values.image.pullPolicy }}
-          {{- with .env }}
+          {{- if or .env .extraEnv }}
           env:
+            {{- with .env }}
             {{- include "moq-wasm.env" . | nindent 12 }}
+            {{- end }}
+            {{- with .extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
           {{- end }}
           {{- with .envFromSecret }}
           envFrom:
