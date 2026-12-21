@@ -76,7 +76,7 @@ Pass the launch token as `Authorization: Bearer <token>` on the routes below (`n
 | `POST /bots/{type}` `{"namespace_prefix", "options", "stay_when_empty"}` | `201` bot record |
 | `GET /bots?namespace_prefix=` | `200 {"bots": […]}` latest bot of each configured type that had one in that room (type-name order; `[]` if none) |
 | `GET /bots?namespace_prefix=&state=running` | `200 {"bots": […]}` bots of the token's app that have not ended (`starting`, `running`, `stopping`) in rooms at or under the prefix; pass `namespace_prefix=<appId>` to list the whole app (type-name, then launch order) |
-| `GET /bot-types/{type}` | `200 {"choices": [{"id", "label", "options"}]}` selectable option sets of the type (`[]` if none), or `404` |
+| `GET /bot-types/{type}` | `200 {"choices": [{"id", "label", "options"}], "options": {key: [values]}}` selectable option sets (`[]` if none) and the option allow-list (`{}` if none), or `404` |
 | `GET /bots/{type}?namespace_prefix=` | `200` latest bot for that room/type, or `404` |
 | `GET /bots/{type}/{id}` | `200` bot record |
 | `DELETE /bots/{type}/{id}` | `202` (stops on next heartbeat) |
@@ -144,9 +144,9 @@ Deployed types come from `BOT_DISPATCHER_TYPES`. Built-in bots:
 | `ptz-tracking` | PTZ camera auto-tracking ([`moq-ptz-tracking`](../../examples/python/moq-ptz-tracking/README.md)) | — |
 | `voice-agent` | Conversational voice agent ([`moq-ai-voice-agent`](../../examples/python/moq-ai-voice-agent/README.md)) | — |
 
-If a type defines an `options` table in `BOT_DISPATCHER_TYPES`, `POST /bots/{type}` rejects non-object `options`, unknown keys, or disallowed values with `400 invalid_options` without creating a bot (omitted/`null` `options` or a subset of keys pass). Types without a table forward `options` unchecked. Cross-option constraints cannot be expressed in the table, so invalid combinations (such as `composite: true` with `format: "moq"`) still launch and put the bot in `failed` with the reason in `error`.
+If a type defines an `options` table in `BOT_DISPATCHER_TYPES`, `POST /bots/{type}` rejects non-object `options`, unknown keys, or disallowed values with `400 invalid_options` without creating a bot (omitted/`null` `options` or a subset of keys pass). Types without a table forward `options` unchecked. `GET /bot-types/{type}` returns the table as `options` so pages can render it. Cross-option constraints cannot be expressed in the table, so invalid combinations (such as `composite: true` with `format: "moq"`) still launch and put the bot in `failed` with the reason in `error`.
 
-A type may instead define `choices`, a non-empty array of `{"id", "label", "options"}` (mutually exclusive with `options`). `POST /bots/{type}` then accepts only an `options` object exactly equal to one choice's `options` (omitted options is `400 invalid_options`), and `GET /bot-types/{type}` returns `{"choices": [...]}` for pages to render. Choice IDs are unique `[a-z0-9.-]` strings, labels non-empty, and options objects; malformed lists fail startup.
+A type may instead define `choices`, a non-empty array of `{"id", "label", "options"}` (mutually exclusive with `options`). `POST /bots/{type}` then accepts only an `options` object exactly equal to one choice's `options` (omitted options is `400 invalid_options`), and `GET /bot-types/{type}` returns them in `choices` for pages to render. Choice IDs are unique `[a-z0-9.-]` strings, labels non-empty, and options objects; malformed lists fail startup.
 
 Note: a recorder bot's `id` differs from its recording ID. Once the recording exists, the bot reports `"output": {"recording_id": "<id>"}` (absent if it fails before creating the recording); pass `output.recording_id` to `GET /apps/{app}/recordings/{id}` on `recorder serve` (`{app}` is the first element of the room) (or list via `GET /recordings?namespace_prefix=`).
 
