@@ -58,14 +58,17 @@ export function startRelayAndPage(pagePath, { timeoutMs, onCleanup } = {}) {
 }
 
 /// The spec reads the relay URL from `<PAGE>_E2E_MOQT_URL`; `env` entries
-/// override the defaults. Sets `process.exitCode = 1` on failure.
-export function runPageE2E(page, env = {}) {
+/// override the defaults, and `pagePath` overrides `examples/<page>`. Sets
+/// `process.exitCode = 1` on failure.
+export function runPageE2E(
+  page,
+  env = {},
+  pagePath = `/moq-wasm/examples/${page}/index.html`,
+) {
   const main = async () => {
     ensureLinuxEnvironment();
     assertE2EPrerequisites();
-    const { cleanup, ready } = startRelayAndPage(
-      `/moq-wasm/examples/${page}/index.html`,
-    );
+    const { cleanup, ready } = startRelayAndPage(pagePath);
     try {
       await ready;
       await runCommand(resolveCommandName("npm"), ["run", `e2e:${page}`], {
