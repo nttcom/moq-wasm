@@ -48,7 +48,15 @@ jobs:
             platform: macosx_11_0_arm64
             uv-checksum: e0b1d4743ce64c55d9f0f4a444afa6b81125680070ee04e853fcd0f6c1ebf8f1
             pytest-args: --deselect tests/test_session.py::test_a_subscription_continues_on_the_relay_a_draining_relay_names
+          # The binding tests start workspace binaries as Unix executables and Redis in a Linux
+          # container, so Windows only builds the wheel and checks its import.
+          - runner: windows-2025
+            platform: win_amd64
+            uv-checksum: ccec7508a07d9933d7cb1261880633efcf1f30d6e6eddab21823f1dae6f23225
     runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
     env:
       WHEEL: moq_wasm-${{ needs.version.outputs.version }}-cp311-abi3-${{ matrix.platform }}.whl
     steps:
@@ -77,6 +85,7 @@ jobs:
           if-no-files-found: error
       # The tests start a relay and a VTS built from this workspace.
       - name: Setup Rust toolchain
+        if: runner.os != 'Windows'
         # dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 = v1
         uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
         with:
@@ -90,17 +99,26 @@ jobs:
           save-cache: false
       # Python 3.11 is the oldest the abi3 wheel takes; --no-install-project keeps the tests on the wheel.
       - name: Install the wheel and the test dependencies
+        if: runner.os != 'Windows'
         working-directory: sdk/python
         run: |
           uv sync --locked --no-install-project --python 3.11
           uv pip install --no-deps "dist/${WHEEL}"
           uv run --no-sync python -c "import moq_wasm; assert 'site-packages' in moq_wasm.__file__, moq_wasm.__file__"
+      - name: Install the wheel and check the import
+        if: runner.os == 'Windows'
+        working-directory: sdk/python
+        run: |
+          uv venv --python 3.11
+          uv pip install --no-deps "dist/${WHEEL}"
+          uv run --no-sync python -c "import moq_wasm; assert 'site-packages' in moq_wasm.__file__, moq_wasm.__file__"
       - name: Run binding tests
+        if: runner.os != 'Windows'
         working-directory: sdk/python
         # A fixed basetemp so the relay, VTS and Redis logs can be uploaded.
         run: uv run --no-sync pytest --basetemp="${RUNNER_TEMP}/pytest" ${{ matrix.pytest-args }}
       - name: Upload binding test logs
-        if: failure()
+        if: failure() && runner.os != 'Windows'
         # actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a = v7.0.1
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:

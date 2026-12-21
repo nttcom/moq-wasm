@@ -184,3 +184,41 @@ jobs:
         if: matrix.dependencies == 'lowest'
         working-directory: examples/python/haas-asr-server
         run: uv run -p 3.11 pytest
+
+  wheel-windows:
+    needs: changes
+    if: needs.changes.outputs.pytest == 'true'
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout repository
+        # actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 = v7.0.0
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+
+      - name: Build the wheel
+        # PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b = v1.51.0
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b
+        with:
+          maturin-version: v1.16.0
+          rust-toolchain: 1.100.0
+          working-directory: sdk/python
+          args: --release --locked --out dist
+
+      - name: Setup uv
+        # astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 = v10.2.0
+        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7
+        with:
+          version: 0.13.4
+          checksum: ccec7508a07d9933d7cb1261880633efcf1f30d6e6eddab21823f1dae6f23225
+          save-cache: false
+
+      - name: Install the wheel and check the import
+        working-directory: sdk/python
+        run: |
+          uv venv --python 3.11
+          uv pip install --no-deps dist/moq_wasm-*-cp311-abi3-win_amd64.whl
+          uv run --no-sync python -c "import moq_wasm; assert 'site-packages' in moq_wasm.__file__, moq_wasm.__file__"
