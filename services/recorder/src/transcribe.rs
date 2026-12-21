@@ -19,6 +19,9 @@ const WINDOW_SECONDS: usize = 1;
 const MAX_LOOKAHEAD: usize = 8;
 const MAX_IN_FLIGHT: usize = 2;
 const ASR_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+const RETRY_INITIAL_DELAY: Duration = Duration::from_secs(2);
+const RETRY_MAX_DELAY: Duration = Duration::from_secs(60);
+const RETRY_MAX_ELAPSED: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CharTime {
@@ -67,6 +70,42 @@ impl AsrClient {
     }
 
     async fn transcribe(&self, pcm: &[i16]) -> Result<AsrResponse> {
+        let url = format!("{}/v1/audio/transcriptions", self.url);
+        let started = tokio::time::Instant::now();
+        let mut attempt = 1u32;
+        loop {
+            let response = self.send(&url, pcm).await?;
+            let status = response.status();
+            if status.is_success() {
+                return response
+                    .json()
+                    .await
+                    .with_context(|| format!("ASR service answered malformed JSON from {url}"));
+            }
+            let retry_after = retry_after_seconds(&response);
+            let body = response.text().await.unwrap_or_default();
+            if !matches!(
+                status,
+                reqwest::StatusCode::TOO_MANY_REQUESTS | reqwest::StatusCode::SERVICE_UNAVAILABLE
+            ) {
+                bail!("ASR service answered {status}: {body}");
+            }
+            let remaining = RETRY_MAX_ELAPSED.saturating_sub(started.elapsed());
+            let Some(delay) = retry_delay(attempt, retry_after, remaining) else {
+                bail!("ASR service answered {status}: {body}");
+            };
+            tracing::warn!(
+                http_status = status.as_u16(),
+                retry_delay_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
+                attempt,
+                "retrying the ASR request"
+            );
+            tokio::time::sleep(delay).await;
+            attempt += 1;
+        }
+    }
+
+    async fn send(&self, url: &str, pcm: &[i16]) -> Result<reqwest::Response> {
         let file = reqwest::multipart::Part::bytes(wav(pcm, SAMPLE_RATE))
             .file_name("piece.wav")
             .mime_str("audio/wav")
@@ -77,28 +116,39 @@ impl AsrClient {
             .text("language", self.language.clone())
             .text("response_format", "verbose_json")
             .text("timestamp_granularities[]", "word");
-        let url = format!("{}/v1/audio/transcriptions", self.url);
-        let mut request = self.http.post(&url).timeout(ASR_TIMEOUT).multipart(form);
+        let mut request = self.http.post(url).timeout(ASR_TIMEOUT).multipart(form);
         if self.identity_token {
             let token = google_cloud::identity_token(&self.http, &self.url)
                 .await
                 .context("cannot get an ID token for the ASR service")?;
             request = request.bearer_auth(token);
         }
-        let response = request
+        request
             .send()
             .await
-            .with_context(|| format!("cannot reach {url}"))?;
-        let status = response.status();
-        if !status.is_success() {
-            let body = response.text().await.unwrap_or_default();
-            bail!("ASR service answered {status}: {body}");
-        }
-        response
-            .json()
-            .await
-            .with_context(|| format!("ASR service answered malformed JSON from {url}"))
+            .with_context(|| format!("cannot reach {url}"))
     }
+}
+
+fn retry_after_seconds(response: &reqwest::Response) -> Option<u64> {
+    response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse().ok())
+}
+
+fn retry_delay(attempt: u32, retry_after: Option<u64>, remaining: Duration) -> Option<Duration> {
+    if remaining.is_zero() {
+        return None;
+    }
+    let exponential = RETRY_INITIAL_DELAY.saturating_mul(1u32 << attempt.saturating_sub(1).min(5));
+    let delay = retry_after
+        .map(Duration::from_secs)
+        .unwrap_or(exponential)
+        .min(RETRY_MAX_DELAY)
+        .min(remaining);
+    Some(delay)
 }
 
 pub(crate) fn valid_language(language: &str) -> bool {
@@ -335,7 +385,18 @@ fn wav_header(data_bytes: u32, sample_rate: u32) -> [u8; 44] {
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        collections::VecDeque,
+        sync::{Arc, Mutex},
+    };
+
+    use http_body_util::Full;
+    use hyper::{
+        Response, StatusCode,
+        body::{Bytes, Incoming},
+    };
     use proptest::prelude::*;
+    use tracing_subscriber::prelude::*;
 
     use super::*;
 
@@ -655,6 +716,273 @@ mod tests {
         );
         assert!(cues("", &[], 0).is_empty());
         assert!(cues("   ", &[time(0, 0), time(0, 0), time(0, 0)], 0).is_empty());
+    }
+
+    struct ScriptedResponse {
+        status: StatusCode,
+        body: String,
+        retry_after: Option<u64>,
+    }
+
+    struct AsrStub {
+        url: String,
+        arrivals: tokio::sync::mpsc::UnboundedReceiver<tokio::time::Instant>,
+        _server: http_server::HttpServer,
+    }
+
+    async fn scripted_asr(responses: Vec<ScriptedResponse>) -> AsrStub {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let responses = Arc::new(Mutex::new(VecDeque::from(responses)));
+        let (sender, arrivals) = tokio::sync::mpsc::unbounded_channel();
+        let server = http_server::HttpServer::run(
+            listener,
+            move |_request: hyper::Request<Incoming>, _peer: std::net::SocketAddr| {
+                let responses = Arc::clone(&responses);
+                let sender = sender.clone();
+                async move {
+                    sender.send(tokio::time::Instant::now()).ok();
+                    let scripted =
+                        responses
+                            .lock()
+                            .unwrap()
+                            .pop_front()
+                            .unwrap_or(ScriptedResponse {
+                                status: StatusCode::INTERNAL_SERVER_ERROR,
+                                body: "no scripted response".to_string(),
+                                retry_after: None,
+                            });
+                    let mut builder = Response::builder().status(scripted.status);
+                    if let Some(seconds) = scripted.retry_after {
+                        builder = builder.header("retry-after", seconds.to_string());
+                    }
+                    builder.body(Full::new(Bytes::from(scripted.body))).unwrap()
+                }
+            },
+        );
+        AsrStub {
+            url,
+            arrivals,
+            _server: server,
+        }
+    }
+
+    fn ok_response() -> ScriptedResponse {
+        ScriptedResponse {
+            status: StatusCode::OK,
+            body: r#"{"text":"ok","words":[]}"#.to_string(),
+            retry_after: None,
+        }
+    }
+
+    struct RetryLog(tokio::sync::mpsc::UnboundedSender<()>);
+
+    impl<S> tracing_subscriber::Layer<S> for RetryLog
+    where
+        S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+    {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _context: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            if *event.metadata().level() != tracing::Level::WARN {
+                return;
+            }
+            let mut message = String::new();
+            struct Message<'a>(&'a mut String);
+            impl tracing::field::Visit for Message<'_> {
+                fn record_debug(
+                    &mut self,
+                    field: &tracing::field::Field,
+                    value: &dyn std::fmt::Debug,
+                ) {
+                    if field.name() == "message" {
+                        *self.0 = format!("{value:?}");
+                    }
+                }
+
+                fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                    if field.name() == "message" {
+                        *self.0 = value.to_string();
+                    }
+                }
+            }
+            event.record(&mut Message(&mut message));
+            if message.contains("retrying the ASR request") {
+                let _ = self.0.send(());
+            }
+        }
+    }
+
+    fn retry_harness() -> (
+        std::sync::mpsc::Sender<()>,
+        tokio::sync::mpsc::UnboundedReceiver<()>,
+        tracing::subscriber::DefaultGuard,
+    ) {
+        let (gate_sender, gate_receiver) = std::sync::mpsc::channel::<()>();
+        tokio::task::spawn_blocking(move || {
+            let _ = gate_receiver.recv();
+        });
+        let (warn_sender, warns) = tokio::sync::mpsc::unbounded_channel();
+        let guard = tracing::subscriber::set_default(
+            tracing_subscriber::registry().with(RetryLog(warn_sender)),
+        );
+        (gate_sender, warns, guard)
+    }
+
+    async fn wait_for_arrival(
+        task: &mut tokio::task::JoinHandle<Result<AsrResponse>>,
+        arrivals: &mut tokio::sync::mpsc::UnboundedReceiver<tokio::time::Instant>,
+    ) -> tokio::time::Instant {
+        tokio::select! {
+            instant = arrivals.recv() => instant.expect("the ASR stub stays alive"),
+            result = &mut *task => match result {
+                Ok(Ok(_)) => panic!("transcription finished before the next request"),
+                Ok(Err(error)) => panic!("transcription failed before the next request: {error:#}"),
+                Err(error) => panic!("transcription task failed: {error}"),
+            },
+        }
+    }
+
+    async fn wait_for_retry(
+        task: &mut tokio::task::JoinHandle<Result<AsrResponse>>,
+        warns: &mut tokio::sync::mpsc::UnboundedReceiver<()>,
+    ) {
+        tokio::select! {
+            warn = warns.recv() => assert!(warn.is_some(), "retry warning channel closed"),
+            result = &mut *task => match result {
+                Ok(Ok(_)) => panic!("transcription finished before retrying"),
+                Ok(Err(error)) => panic!("transcription failed before retrying: {error:#}"),
+                Err(error) => panic!("transcription task failed: {error}"),
+            },
+        }
+    }
+
+    #[test]
+    fn retry_delays_double_up_to_the_cap() {
+        // Act
+        let delays: Vec<Duration> = (1..=7)
+            .map(|attempt| retry_delay(attempt, None, Duration::from_secs(300)).unwrap())
+            .collect();
+
+        // Assert
+        assert_eq!(delays, [2, 4, 8, 16, 32, 60, 60].map(Duration::from_secs));
+        assert_eq!(
+            retry_delay(1, Some(7), Duration::from_secs(300)),
+            Some(Duration::from_secs(7))
+        );
+        assert_eq!(
+            retry_delay(1, Some(120), Duration::from_secs(300)),
+            Some(Duration::from_secs(60))
+        );
+        assert_eq!(
+            retry_delay(5, None, Duration::from_secs(5)),
+            Some(Duration::from_secs(5))
+        );
+        assert_eq!(retry_delay(1, None, Duration::ZERO), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retries_429_and_503_with_exponential_backoff() {
+        // Arrange: the service answers 429, then 503, then 200
+        let (_gate_sender, mut warns, _guard) = retry_harness();
+        let mut stub = scripted_asr(vec![
+            ScriptedResponse {
+                status: StatusCode::TOO_MANY_REQUESTS,
+                body: "busy".to_string(),
+                retry_after: None,
+            },
+            ScriptedResponse {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                body: "cold".to_string(),
+                retry_after: None,
+            },
+            ok_response(),
+        ])
+        .await;
+        let client = AsrClient::new(&stub.url, "cohere-transcribe-2", "ja", false);
+        let pcm = [1i16, 2, 3];
+
+        // Act
+        let mut task = tokio::spawn(async move { client.transcribe(&pcm).await });
+        let first = wait_for_arrival(&mut task, &mut stub.arrivals).await;
+        wait_for_retry(&mut task, &mut warns).await;
+        tokio::time::advance(Duration::from_secs(2)).await;
+        let second = wait_for_arrival(&mut task, &mut stub.arrivals).await;
+        wait_for_retry(&mut task, &mut warns).await;
+        tokio::time::advance(Duration::from_secs(4)).await;
+        let third = wait_for_arrival(&mut task, &mut stub.arrivals).await;
+        let response = task.await.unwrap().unwrap();
+
+        // Assert: the delays double from 2 s to 4 s
+        assert_eq!(second - first, Duration::from_secs(2));
+        assert_eq!(third - second, Duration::from_secs(4));
+        assert_eq!(response.text, "ok");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn honours_retry_after_up_to_the_cap() {
+        // Arrange: the service asks for 7 s and then 120 s
+        let (_gate_sender, mut warns, _guard) = retry_harness();
+        let mut stub = scripted_asr(vec![
+            ScriptedResponse {
+                status: StatusCode::TOO_MANY_REQUESTS,
+                body: "busy".to_string(),
+                retry_after: Some(7),
+            },
+            ScriptedResponse {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                body: "cold".to_string(),
+                retry_after: Some(120),
+            },
+            ok_response(),
+        ])
+        .await;
+        let client = AsrClient::new(&stub.url, "cohere-transcribe-2", "ja", false);
+
+        // Act
+        let mut task = tokio::spawn(async move { client.transcribe(&[1i16]).await });
+        let first = wait_for_arrival(&mut task, &mut stub.arrivals).await;
+        wait_for_retry(&mut task, &mut warns).await;
+        tokio::time::advance(Duration::from_secs(7)).await;
+        let second = wait_for_arrival(&mut task, &mut stub.arrivals).await;
+        wait_for_retry(&mut task, &mut warns).await;
+        tokio::time::advance(Duration::from_secs(60)).await;
+        let third = wait_for_arrival(&mut task, &mut stub.arrivals).await;
+        task.await.unwrap().unwrap();
+
+        // Assert: Retry-After is honoured and capped at 60 s
+        assert_eq!(second - first, Duration::from_secs(7));
+        assert_eq!(third - second, Duration::from_secs(60));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn does_not_retry_a_400_response() {
+        // Arrange
+        let (_gate_sender, _warns, _guard) = retry_harness();
+        let mut stub = scripted_asr(vec![ScriptedResponse {
+            status: StatusCode::BAD_REQUEST,
+            body: "bad request".to_string(),
+            retry_after: None,
+        }])
+        .await;
+        let client = AsrClient::new(&stub.url, "cohere-transcribe-2", "ja", false);
+
+        // Act
+        let Err(error) = client.transcribe(&[1i16]).await else {
+            panic!("a 400 response should fail");
+        };
+
+        // Assert: one request, with the status and body in the error
+        let mut arrivals = 0;
+        while stub.arrivals.try_recv().is_ok() {
+            arrivals += 1;
+        }
+        let error = format!("{error:#}");
+        assert_eq!(arrivals, 1);
+        assert!(error.contains("400 Bad Request"), "{error}");
+        assert!(error.contains("bad request"), "{error}");
     }
 
     #[test]
