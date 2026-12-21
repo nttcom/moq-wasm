@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 
 import {
+  ApiError,
   api,
   describeError,
   formatBytes,
@@ -9,7 +10,9 @@ import {
   type ConsoleApp,
   type JobState,
   type Recording,
-  type Transcript
+  type RecordingHits,
+  type Transcript,
+  type TranscriptSegment
 } from './api'
 import { PageHeading } from './pages'
 import { displayName } from './Sidebar'
@@ -32,10 +35,22 @@ const TRANSCRIPT_STATE_LABELS: Record<JobState['state'], string> = {
   failed: '失敗'
 }
 
+type Playback = { recordingId: string; startMs: number }
+type SelectedHit = { hit: RecordingHits; startMs: number }
+
 export function RecordingsPage({ app }: { app: ConsoleApp }) {
   const [recordings, setRecordings] = useState<Recording[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
+  const [query, setQuery] = useState('')
+  const [searchedQuery, setSearchedQuery] = useState('')
+  const [searchResults, setSearchResults] = useState<RecordingHits[] | null>(null)
+  const [searchError, setSearchError] = useState<string | null>(null)
+  const [searching, setSearching] = useState(false)
+  const [playback, setPlayback] = useState<Playback | null>(null)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [selectedHit, setSelectedHit] = useState<SelectedHit | null>(null)
+  const searchRequestRef = useRef(0)
 
   const load = useCallback(() => {
     let stopped = false
@@ -58,9 +73,76 @@ export function RecordingsPage({ app }: { app: ConsoleApp }) {
   }, [app.appId])
 
   useEffect(() => {
+    searchRequestRef.current += 1
     setRecordings(null)
+    setQuery('')
+    setSearchedQuery('')
+    setSearchResults(null)
+    setSearchError(null)
+    setSearching(false)
+    setPlayback(null)
+    setSelectedId(null)
+    setSelectedHit(null)
     return load()
   }, [load])
+
+  const clearSelection = () => {
+    setSelectedId(null)
+    setSelectedHit(null)
+  }
+
+  const submitSearch = (event: FormEvent) => {
+    event.preventDefault()
+    const text = query.trim()
+    if (text === '' || searching) {
+      return
+    }
+    const requestId = searchRequestRef.current + 1
+    searchRequestRef.current = requestId
+    setSearching(true)
+    setSearchError(null)
+    clearSelection()
+    api
+      .searchRecordings(app.appId, text)
+      .then((answer) => {
+        if (searchRequestRef.current !== requestId) {
+          return
+        }
+        clearSelection()
+        setSearchResults(answer.results)
+        setSearchedQuery(text)
+      })
+      .catch((reason: unknown) => {
+        if (searchRequestRef.current !== requestId) {
+          return
+        }
+        clearSelection()
+        setSearchResults(null)
+        setSearchError(describeError(reason))
+      })
+      .finally(() => {
+        if (searchRequestRef.current === requestId) {
+          setSearching(false)
+        }
+      })
+  }
+
+  const openPassage = (hit: RecordingHits, startMs: number) => {
+    const recording = recordings?.find((each) => each.id === hit.recording_id)
+    setSelectedId(hit.recording_id)
+    if (!recording) {
+      setPlayback(null)
+      setSelectedHit({ hit, startMs })
+      return
+    }
+    setSelectedHit(null)
+    if (recording.files.some((file) => file.name === 'composite.mp4')) {
+      setPlayback({ recordingId: recording.id, startMs })
+    } else {
+      setPlayback(null)
+    }
+    document.getElementById(`recording-${recording.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
 
   return (
     <>
@@ -76,6 +158,54 @@ export function RecordingsPage({ app }: { app: ConsoleApp }) {
       <div className="mb-4 flex items-center gap-2">
         <Badge tone="info">app: {displayName(app)}</Badge>
       </div>
+      <Card title="録画を検索" className="mb-4.5">
+        <form onSubmit={submitSearch} className="flex gap-2">
+          <input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="話された内容で検索"
+            aria-label="録画を検索"
+            className="flex-1 rounded-lg border border-line px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-primary"
+          />
+          <Button type="submit" variant="secondary" disabled={searching || query.trim() === ''}>
+            検索
+          </Button>
+        </form>
+        {searchError && (
+          <div className="mt-3">
+            <ErrorText message={searchError} />
+          </div>
+        )}
+        {searchResults !== null && searchResults.length === 0 && (
+          <p className="mt-3 text-sm text-muted">「{searchedQuery}」に一致する発言はありませんでした。</p>
+        )}
+      </Card>
+      {selectedHit && <SearchTranscript appId={app.appId} hit={selectedHit.hit} startMs={selectedHit.startMs} />}
+      {searchResults && searchResults.length > 0 && (
+        <div className="mb-4.5 flex flex-col gap-4">
+          {searchResults.map((hit) => (
+            <Card
+              key={hit.recording_id}
+              title={roomName(hit.room)}
+              aside={<span className="text-xs text-muted">{formatUnixTime(hit.recorded_at / 1000)}</span>}
+            >
+              <ol className="flex flex-col gap-1 text-[13px]">
+                {hit.passages.map((passage, index) => (
+                  <li key={`${passage.start_ms}-${index}`}>
+                    <button
+                      type="button"
+                      onClick={() => openPassage(hit, passage.start_ms)}
+                      className="w-full rounded-md px-2 py-1 text-left hover:bg-brand-50"
+                    >
+                      <PassageContent speaker={passage.speaker} startMs={passage.start_ms} text={passage.text} />
+                    </button>
+                  </li>
+                ))}
+              </ol>
+            </Card>
+          ))}
+        </div>
+      )}
       <ErrorText message={error} />
       {recordings && recordings.length === 0 && (
         <p className="py-8 text-center text-sm text-muted">
@@ -84,22 +214,70 @@ export function RecordingsPage({ app }: { app: ConsoleApp }) {
       )}
       <div className="flex flex-col gap-4.5">
         {recordings?.map((recording) => (
-          <RecordingCard key={recording.id} appId={app.appId} recording={recording} />
+          <RecordingCard
+            key={recording.id}
+            appId={app.appId}
+            recording={recording}
+            playback={playback}
+            selected={selectedId === recording.id}
+          />
         ))}
       </div>
     </>
   )
 }
 
-function RecordingCard({ appId, recording }: { appId: string; recording: Recording }) {
+function RecordingCard({
+  appId,
+  recording,
+  playback,
+  selected
+}: {
+  appId: string
+  recording: Recording
+  playback: Playback | null
+  selected: boolean
+}) {
   const [playing, setPlaying] = useState<string | null>(null)
   const [transcript, setTranscript] = useState<Transcript | null>(null)
   const [transcriptError, setTranscriptError] = useState<string | null>(null)
   const [vttUrl, setVttUrl] = useState<string | null>(null)
-  const room = recording.namespace_prefix.split('/').slice(1).join('/')
+  const [pendingSeekMs, setPendingSeekMs] = useState<number | null>(null)
+  const videoRef = useRef<HTMLVideoElement | null>(null)
+  const room = roomName(recording.namespace_prefix)
   const total = recording.files.reduce((sum, file) => sum + file.size_bytes, 0)
   const transcriptDone = recording.transcript?.state === 'done'
   const playingComposite = playing === 'composite.mp4'
+  const hasComposite = recording.files.some((file) => file.name === 'composite.mp4')
+  const playbackForThis = playback?.recordingId === recording.id ? playback : null
+
+  useEffect(() => {
+    if (!playbackForThis || !hasComposite) {
+      return
+    }
+    setPendingSeekMs(playbackForThis.startMs)
+    setPlaying('composite.mp4')
+  }, [playbackForThis, hasComposite])
+
+  useEffect(() => {
+    if (pendingSeekMs === null || !playingComposite) {
+      return
+    }
+    const video = videoRef.current
+    if (!video) {
+      return
+    }
+    const seek = () => {
+      video.currentTime = pendingSeekMs / 1000
+      setPendingSeekMs(null)
+    }
+    if (video.readyState >= 1) {
+      seek()
+      return
+    }
+    video.addEventListener('loadedmetadata', seek, { once: true })
+    return () => video.removeEventListener('loadedmetadata', seek)
+  }, [pendingSeekMs, playingComposite])
 
   useEffect(() => {
     setTranscript(null)
@@ -135,7 +313,9 @@ function RecordingCard({ appId, recording }: { appId: string; recording: Recordi
 
   return (
     <Card
+      id={`recording-${recording.id}`}
       title={room}
+      className={selected ? 'ring-2 ring-primary' : ''}
       aside={
         <div className="flex items-center gap-2 text-xs text-muted">
           <span>{formatUnixTime(recording.requested_at_ms === null ? null : recording.requested_at_ms / 1000)}</span>
@@ -165,7 +345,13 @@ function RecordingCard({ appId, recording }: { appId: string; recording: Recordi
                 <td className="py-2 pr-4">
                   <p className="font-mono text-xs break-all text-strong">{fileLabel(recording, file.name)}</p>
                   {playing === file.name && (
-                    <video className="mt-2 w-full max-w-[640px] rounded-lg bg-black" src={url} controls autoPlay>
+                    <video
+                      ref={videoRef}
+                      className="mt-2 w-full max-w-[640px] rounded-lg bg-black"
+                      src={url}
+                      controls
+                      autoPlay
+                    >
                       {file.name === 'composite.mp4' && vttUrl && (
                         <track kind="subtitles" src={vttUrl} label="文字起こし" srcLang="ja" default />
                       )}
@@ -179,7 +365,13 @@ function RecordingCard({ appId, recording }: { appId: string; recording: Recordi
                   <Button
                     variant="ghost"
                     size="sm"
-                    onClick={() => setPlaying(playing === file.name ? null : file.name)}
+                    onClick={() => {
+                      const next = playing === file.name ? null : file.name
+                      setPlaying(next)
+                      if (next !== 'composite.mp4') {
+                        setPendingSeekMs(null)
+                      }
+                    }}
                   >
                     {playing === file.name ? '閉じる' : '再生'}
                   </Button>
@@ -228,22 +420,119 @@ function RecordingCard({ appId, recording }: { appId: string; recording: Recordi
             )}
           </div>
           <ErrorText message={transcriptError} />
-          {transcript && transcript.segments.length > 0 && (
-            <ol className="mt-2 flex flex-col gap-1 text-[13px]">
-              {transcript.segments.map((segment, index) => (
-                <li key={`${segment.start_ms}-${index}`} className="flex gap-2">
-                  <span className="shrink-0 font-mono text-xs text-muted tabular-nums">
-                    {formatClock(segment.start_ms)}
-                  </span>
-                  <span className="shrink-0 font-bold text-strong">{speakerName(segment.speaker)}</span>
-                  <span className="text-body">{segment.text}</span>
-                </li>
-              ))}
-            </ol>
-          )}
+          {transcript && transcript.segments.length > 0 && <TranscriptList segments={transcript.segments} />}
           {transcriptDone && !transcript && !transcriptError && <p className="mt-2 text-xs text-muted">読み込み中…</p>}
         </section>
       )}
+    </Card>
+  )
+}
+
+function TranscriptList({
+  segments,
+  highlightedIndex = -1
+}: {
+  segments: TranscriptSegment[]
+  highlightedIndex?: number
+}) {
+  const highlightedRef = useRef<HTMLLIElement | null>(null)
+
+  useEffect(() => {
+    highlightedRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  }, [highlightedIndex, segments])
+
+  return (
+    <ol className="mt-2 flex flex-col gap-1 text-[13px]">
+      {segments.map((segment, index) => (
+        <li
+          key={`${segment.start_ms}-${index}`}
+          ref={index === highlightedIndex ? highlightedRef : undefined}
+          className={`flex gap-2${index === highlightedIndex ? ' -mx-2 rounded-md bg-brand-50 px-2' : ''}`}
+        >
+          <span className="shrink-0 font-mono text-xs text-muted tabular-nums">{formatClock(segment.start_ms)}</span>
+          <span className="shrink-0 font-bold text-strong">{speakerName(segment.speaker)}</span>
+          <span className="text-body">{segment.text}</span>
+        </li>
+      ))}
+    </ol>
+  )
+}
+
+function passageSegmentIndex(segments: TranscriptSegment[], startMs: number): number {
+  let found = -1
+  for (let index = 0; index < segments.length; index += 1) {
+    if (segments[index].start_ms <= startMs) {
+      found = index
+    }
+  }
+  return found
+}
+
+function PassageContent({ speaker, startMs, text }: { speaker: string; startMs: number; text: string }) {
+  return (
+    <>
+      <span className="font-mono text-xs text-muted tabular-nums">[{formatClock(startMs)}]</span>{' '}
+      <span className="font-bold text-strong">{speakerName(speaker)}:</span> <span className="text-body">{text}</span>
+    </>
+  )
+}
+
+function SearchTranscript({ appId, hit, startMs }: { appId: string; hit: RecordingHits; startMs: number }) {
+  const [transcript, setTranscript] = useState<Transcript | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [missing, setMissing] = useState(false)
+
+  useEffect(() => {
+    let stopped = false
+    setTranscript(null)
+    setError(null)
+    setMissing(false)
+    api
+      .transcript(appId, hit.recording_id)
+      .then((answer) => {
+        if (!stopped) setTranscript(answer)
+      })
+      .catch((reason: unknown) => {
+        if (stopped) {
+          return
+        }
+        if (reason instanceof ApiError && reason.code === 'no_transcript') {
+          setMissing(true)
+          return
+        }
+        setError(describeError(reason))
+      })
+    return () => {
+      stopped = true
+    }
+  }, [appId, hit.recording_id])
+
+  const highlightedIndex = transcript ? passageSegmentIndex(transcript.segments, startMs) : -1
+
+  return (
+    <Card
+      title={`${roomName(hit.room)} の文字起こし`}
+      aside={<span className="text-xs text-muted">{formatUnixTime(hit.recorded_at / 1000)}</span>}
+      className="mb-4.5"
+    >
+      <ErrorText message={error} />
+      {transcript && transcript.segments.length > 0 && (
+        <TranscriptList segments={transcript.segments} highlightedIndex={highlightedIndex} />
+      )}
+      {transcript && transcript.segments.length === 0 && <p className="text-xs text-muted">文字起こしはありません。</p>}
+      {missing && (
+        <>
+          <p className="text-xs text-muted">全文の文字起こしはまだありません。検索に一致した箇所だけ表示します。</p>
+          <ol className="mt-2 flex flex-col gap-1 text-[13px]">
+            {hit.passages.map((passage, index) => (
+              <li key={`${passage.start_ms}-${index}`}>
+                <PassageContent speaker={passage.speaker} startMs={passage.start_ms} text={passage.text} />
+              </li>
+            ))}
+          </ol>
+        </>
+      )}
+      {!transcript && !missing && !error && <p className="text-xs text-muted">読み込み中…</p>}
     </Card>
   )
 }
@@ -262,6 +551,10 @@ function downloadText(name: string, content: string, type: string) {
   anchor.download = name
   anchor.click()
   setTimeout(() => URL.revokeObjectURL(url), 0)
+}
+
+function roomName(namespace: string): string {
+  return namespace.split('/').slice(1).join('/')
 }
 
 function fileLabel(recording: Recording, name: string): string {
