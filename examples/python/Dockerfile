@@ -9,8 +9,8 @@ WORKDIR /workspace
 COPY . .
 RUN UV_PYTHON_DOWNLOADS=never uv build --wheel --python python3 --out-dir /wheels sdk/python
 
-# `bots`: every bot without the transcriber's models.
-FROM python:3.11-slim-trixie@sha256:0dd364ba7e10242f07755449e3a3d0e35f9efd987952737b90def6709ab0c5ce AS bots
+# What every bot image starts from: Python, uv, the workspace's manifests and the moq-wasm wheel.
+FROM python:3.11-slim-trixie@sha256:0dd364ba7e10242f07755449e3a3d0e35f9efd987952737b90def6709ab0c5ce AS bot-base
 COPY --from=uv /uv /usr/local/bin/uv
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
 RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
@@ -30,6 +30,9 @@ COPY examples/python/moq-ptz-tracking/pyproject.toml moq-ptz-tracking/
 COPY examples/python/moq-meeting-transcriber/pyproject.toml moq-meeting-transcriber/
 COPY examples/python/moq-ai-voice-agent/pyproject.toml moq-ai-voice-agent/
 COPY --from=moq-wasm-wheel /wheels /wheels
+
+# `bots`: every bot without the transcriber's models.
+FROM bot-base AS bots
 # This stage has no sdk/python for the lock's path source, so uv skips moq-wasm and the prebuilt
 # wheel is installed instead.
 RUN uv sync --frozen --no-dev --all-packages --no-install-workspace --no-install-package moq-wasm \
@@ -48,6 +51,17 @@ RUN uv sync --frozen --no-dev --all-packages --inexact --no-install-package moq-
 RUN for bot in moq-chat-moderation moq-camera-detection moq-ptz-tracking moq-meeting-transcriber moq-ai-voice-agent; do \
         ln -s ../.venv $bot/.venv || exit 1; \
     done
+
+# `voice-agent`: the voice agent alone. Its speech-to-text, LLM and text-to-speech run in the cloud, so it
+# leaves out the other bots' dependencies and the transcriber's models, and starts from a much smaller pull.
+FROM bot-base AS voice-agent
+RUN uv sync --frozen --no-dev --package moq-ai-voice-agent --no-install-workspace --no-install-package moq-wasm \
+    && uv pip install --no-deps /wheels/moq_wasm-*.whl
+COPY examples/python/moq-bot-job/moq_bot_job moq-bot-job/moq_bot_job
+COPY examples/python/moq-system-one-bot/moq_system_one_bot moq-system-one-bot/moq_system_one_bot
+COPY examples/python/moq-ai-voice-agent/moq_ai_voice_agent moq-ai-voice-agent/moq_ai_voice_agent
+RUN uv sync --frozen --no-dev --package moq-ai-voice-agent --inexact --no-install-package moq-wasm \
+    && ln -s ../.venv moq-ai-voice-agent/.venv
 
 FROM rust:1.100.0-slim-trixie@sha256:6f14b2b4b278ec0d50aa1d69541c304ce0f95e0f6268487aa9924af1c2e9aebe AS bot-dispatcher
 WORKDIR /workspace
