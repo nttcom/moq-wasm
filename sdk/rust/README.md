@@ -7,6 +7,7 @@ Async Rust SDK for Media over QUIC Transport (MoQT) relays, matching the [JavaSc
 | Module               | Use for                                                                               |
 | -------------------- | ------------------------------------------------------------------------------------- |
 | `moq_wasm::*`        | `connect`, `Session` (derefs to `moqt::client::Session`), raw tracks, token refresh   |
+| `moq_wasm::e2ee`     | End-to-end encryption keys, key rotation signal, and `E2eeError`                      |
 | `moq_wasm::media`    | MSF broadcasts (`create_broadcast`, `watch_broadcasts`), `MediaSource`, `EventTimeline` |
 | `moq_wasm::robotics` | Robot-room arbiter and action/state tracks (`run_robot`, `offer_actions`)             |
 | `moq_wasm::telemetry` | A `tracing` layer that sends logs and spans to client telemetry                      |
@@ -109,8 +110,8 @@ media::watch_broadcasts(session, &["anon", "room"], WatchOptions::default(), |re
         let audio = catalog.select(&TrackQuery { role: Some("audio"), ..Default::default() });
         println!("{:?} offers {:?}", remote.namespace(), audio.map(|track| &track.name));
     }
-    let mut events = remote.event_timeline("events", EventTimelineOptions::default());
-    let mut status = remote.follow("status", FollowOptions::default()); // optional track if the publisher adds one
+    let mut events = remote.event_timeline("events", EventTimelineOptions::default())?;
+    let mut status = remote.follow("status", FollowOptions::default())?; // optional track if the publisher adds one
     loop {
         tokio::select! {
             record = events.next() => println!("event {record}"),
@@ -124,6 +125,45 @@ media::watch_broadcasts(session, &["anon", "room"], WatchOptions::default(), |re
 ```
 
 See [`examples/rust/moq-broadcast`](https://github.com/nttcom/moq-wasm/blob/master/examples/rust/moq-broadcast/README.md) for a complete runnable publisher and watcher.
+
+## End-to-end encryption
+
+Attach `NamespaceKeys` to a broadcast to encrypt every object (catalog, LOC media and event timelines), and to a `RemoteBroadcast` to decrypt one. Both require MoQT draft-18. Rotate by adding the new key on every endpoint before switching the sender's active send key:
+
+```rust,no_run
+use moq_wasm::{
+    e2ee::{CipherSuite, KeyId, NamespaceKeys, TrackBaseKey},
+    media::{self, MediaSourceOptions},
+};
+
+# async fn run(publisher: &moq_wasm::Session) -> anyhow::Result<()> {
+let suite = CipherSuite::Aes128GcmSha256_128;
+let keys = NamespaceKeys::new(KeyId::new(1), TrackBaseKey::from_bytes(suite, &[1; 16])?);
+keys.add_key(KeyId::new(2), TrackBaseKey::from_bytes(suite, &[2; 16])?);
+keys.set_send_key(KeyId::new(2))?;
+
+let mut rotations = keys.key_rotation_needed();
+tokio::spawn(async move {
+    while let Ok(event) = rotations.recv().await {
+        eprintln!(
+            "rotate key {} for {}/{}",
+            event.key_id.get(),
+            event.track.namespace(),
+            event.track.track_name()
+        );
+    }
+});
+
+let builder = media::create_broadcast(publisher, &["anon", "room"]).with_keys(keys.clone())?;
+let broadcast = builder.announce().await?;
+let camera = broadcast.add_media_source(MediaSourceOptions::new("camera"));
+camera.configure_video("vp8")?;
+# let _ = (broadcast, camera);
+# Ok(())
+# }
+```
+
+On the subscriber, `remote.with_keys(keys)` decrypts `catalogs()`, `follow()` and `event_timeline()`; an object encrypted with an unknown key is dropped.
 
 ## A robot
 

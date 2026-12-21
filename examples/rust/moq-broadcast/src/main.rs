@@ -188,8 +188,8 @@ async fn watch_one(remote: RemoteBroadcast) -> anyhow::Result<()> {
         })
         .map(|track| track.name.clone())
         .context("the catalog lists no video")?;
-    let mut frames = remote.follow(&video, FollowOptions::default());
-    let mut events = remote.event_timeline("events", EventTimelineOptions::default());
+    let mut frames = remote.follow(&video, FollowOptions::default())?;
+    let mut events = remote.event_timeline("events", EventTimelineOptions::default())?;
     let mut report = tokio::time::interval(Duration::from_secs(1));
     let (mut count, mut bytes) = (0, 0);
     loop {

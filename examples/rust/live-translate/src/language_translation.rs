@@ -2,7 +2,10 @@ use std::{collections::VecDeque, sync::Arc};
 
 use anyhow::Result;
 use bytes::Bytes;
-use moq_wasm::{Session, TrackWriter, media::loc_timestamp_headers};
+use moq_wasm::{
+    Session,
+    media::{BroadcastTrackWriter, loc_timestamp_headers},
+};
 use tokio::{
     sync::{OwnedSemaphorePermit, broadcast, mpsc},
     task::JoinHandle,
@@ -22,14 +25,14 @@ const GROUP_DURATION_MICROS: u64 = 2_000_000;
 const ENGINE_CHANNEL_CAPACITY: usize = 64;
 
 pub(crate) struct LanguageTranslation {
-    source_text_sender: mpsc::UnboundedSender<Option<Arc<TrackWriter>>>,
+    source_text_sender: mpsc::UnboundedSender<Option<Arc<BroadcastTrackWriter>>>,
     join_handle: JoinHandle<()>,
 }
 
 /// The language's own tracks, which it writes for as long as it runs.
 pub(crate) struct LanguageWriters {
-    pub(crate) audio: Arc<TrackWriter>,
-    pub(crate) text: Arc<TrackWriter>,
+    pub(crate) audio: Arc<BroadcastTrackWriter>,
+    pub(crate) text: Arc<BroadcastTrackWriter>,
 }
 
 impl LanguageTranslation {
@@ -78,7 +81,7 @@ impl LanguageTranslation {
 
     /// Has the language also write the source transcript (`Some`), or stop
     /// writing it (`None`).
-    pub(crate) fn set_source_text(&self, writer: Option<Arc<TrackWriter>>) {
+    pub(crate) fn set_source_text(&self, writer: Option<Arc<BroadcastTrackWriter>>) {
         let _ = self.source_text_sender.send(writer);
     }
 }
@@ -93,7 +96,7 @@ struct Channels {
     source_pcm_receiver: broadcast::Receiver<SourcePcm>,
     translated_receiver: mpsc::Receiver<TranslationOutput>,
     packet_receiver: mpsc::UnboundedReceiver<Vec<u8>>,
-    source_text_receiver: mpsc::UnboundedReceiver<Option<Arc<TrackWriter>>>,
+    source_text_receiver: mpsc::UnboundedReceiver<Option<Arc<BroadcastTrackWriter>>>,
 }
 
 struct Translation {
@@ -242,12 +245,12 @@ enum Track {
 /// A track written in groups of `GROUP_DURATION_MICROS` of media time, each
 /// object carrying its LOC Timestamp.
 struct Writer {
-    track: Arc<TrackWriter>,
+    track: Arc<BroadcastTrackWriter>,
     group: Option<u64>,
 }
 
 impl Writer {
-    fn new(track: Arc<TrackWriter>) -> Self {
+    fn new(track: Arc<BroadcastTrackWriter>) -> Self {
         Self { track, group: None }
     }
 

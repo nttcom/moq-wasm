@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use bytes::Bytes;
-use moq_wasm::{Session, TrackWriter};
+use moq_wasm::{Session, media::BroadcastTrackWriter};
 use tokio::{sync::watch, task::JoinHandle};
 
 const CATALOG_REFRESH_INTERVAL: Duration = Duration::from_secs(10);
@@ -16,7 +16,7 @@ pub(crate) struct CatalogTrack {
 }
 
 impl CatalogTrack {
-    pub(crate) fn run(session: &Session, writer: TrackWriter, payload: Bytes) -> Self {
+    pub(crate) fn run(session: &Session, writer: BroadcastTrackWriter, payload: Bytes) -> Self {
         let (payload_sender, mut payload_receiver) = watch::channel(payload);
         let join_handle = tokio::spawn(session.scoped(async move {
             let mut refresh = tokio::time::interval(CATALOG_REFRESH_INTERVAL);

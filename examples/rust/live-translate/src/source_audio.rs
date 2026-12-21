@@ -38,7 +38,7 @@ impl SourceAudio {
         source: &RemoteBroadcast,
         track_name: &str,
         channels: u32,
-    ) -> Self {
+    ) -> Result<Self> {
         let (source_pcm_sender, _) = broadcast::channel(SOURCE_PCM_CAPACITY);
         let followed = source.follow(
             track_name,
@@ -46,7 +46,7 @@ impl SourceAudio {
                 delivery_timeout: Some(DELIVERY_TIMEOUT),
                 ..FollowOptions::default()
             },
-        );
+        )?;
         let track_namespace = source.namespace().join("/");
         let track_name = track_name.to_string();
         let sender = source_pcm_sender.clone();
@@ -56,10 +56,10 @@ impl SourceAudio {
                 tracing::warn!(track_namespace, track_name, ?error, "source audio stopped");
             }
         }));
-        Self {
+        Ok(Self {
             source_pcm_sender,
             join_handle,
-        }
+        })
     }
 
     pub(crate) fn subscribe(&self) -> broadcast::Receiver<SourcePcm> {

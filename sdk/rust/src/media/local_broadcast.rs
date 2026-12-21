@@ -1,15 +1,14 @@
-use broadcast::Broadcast;
-use moqt::{
-    client::{PublishTrackOptions, TrackWriter},
-    executor,
-    publish::Retention,
-};
+use broadcast::{Broadcast, BroadcastTrackWriter};
+use moqt::{client::PublishTrackOptions, executor, publish::Retention};
 
 use super::{
     event_timeline::EventTimeline,
     media_source::{MediaSource, MediaSourceOptions},
 };
-use crate::Session;
+use crate::{
+    Session,
+    e2ee::{E2eeError, NamespaceKeys},
+};
 
 /// A broadcast in `namespace`, published by `BroadcastBuilder::announce`.
 pub fn create_broadcast(session: &Session, namespace: &[impl AsRef<str>]) -> BroadcastBuilder {
@@ -28,18 +27,29 @@ pub struct BroadcastBuilder {
 }
 
 impl BroadcastBuilder {
+    /// Encrypts every object of this broadcast; requires MoQT draft-18.
+    pub fn with_keys(self, keys: NamespaceKeys) -> Result<Self, E2eeError> {
+        Ok(Self {
+            broadcast: Broadcast::with_keys(
+                self.broadcast.session(),
+                self.broadcast.namespace().to_vec(),
+                keys,
+            )?,
+        })
+    }
+
     /// Register a track to serve `SUBSCRIBE` and `FETCH`. Fails if `options.publish` is true
     /// (publish tracks after `announce()`).
     pub async fn publish_track(
         &self,
         name: &str,
         options: PublishTrackOptions,
-    ) -> anyhow::Result<TrackWriter> {
+    ) -> anyhow::Result<BroadcastTrackWriter> {
         anyhow::ensure!(
             !options.publish,
             "a PUBLISH follows the namespace: publish the track after announce"
         );
-        publish_track(&self.broadcast, name, options).await
+        self.broadcast.publish_track(name, options).await
     }
 
     pub async fn event_timeline(
@@ -72,8 +82,8 @@ impl LocalBroadcast {
         &self,
         name: &str,
         options: PublishTrackOptions,
-    ) -> anyhow::Result<TrackWriter> {
-        publish_track(&self.broadcast, name, options).await
+    ) -> anyhow::Result<BroadcastTrackWriter> {
+        self.broadcast.publish_track(name, options).await
     }
 
     pub async fn event_timeline(
@@ -118,17 +128,6 @@ impl Drop for LocalBroadcast {
     }
 }
 
-async fn publish_track(
-    broadcast: &Broadcast,
-    name: &str,
-    options: PublishTrackOptions,
-) -> anyhow::Result<TrackWriter> {
-    Ok(broadcast
-        .session()
-        .publish_track(broadcast.namespace(), name, options)
-        .await?)
-}
-
 async fn event_timeline(
     broadcast: &Broadcast,
     name: &str,
@@ -138,7 +137,7 @@ async fn event_timeline(
         retention,
         ..PublishTrackOptions::default()
     };
-    EventTimeline::open(publish_track(broadcast, name, options).await?).await
+    EventTimeline::open(broadcast.publish_track(name, options).await?).await
 }
 
 #[cfg(test)]

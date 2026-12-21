@@ -536,7 +536,7 @@ mod tests {
         })
         .await
         .unwrap();
-        let mut audio = remote.follow("audio", FollowOptions::default());
+        let mut audio = remote.follow("audio", FollowOptions::default()).unwrap();
         let object = timeout(TEST_TIMEOUT, audio.next()).await.unwrap();
 
         // Assert

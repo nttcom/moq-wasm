@@ -2603,6 +2603,7 @@ dependencies = [
  "relay",
  "reqwest",
  "robotics",
+ "secure-objects",
  "serde_json",
  "telemetry",
  "telemetry-otlp",

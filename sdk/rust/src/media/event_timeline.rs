@@ -1,5 +1,6 @@
+use broadcast::BroadcastTrackWriter;
 use bytes::Bytes;
-use moqt::{client::TrackWriter, object::ExtensionHeaders};
+use moqt::object::ExtensionHeaders;
 use serde_json::Value;
 
 /// Writes a draft-ietf-moq-msf-02 §8 event timeline as one group: it opens
@@ -8,11 +9,11 @@ use serde_json::Value;
 /// is the §8 JSON object, such as `{"T": milliseconds, "data": …}` or
 /// `{"L": [group, object], "data": …}`.
 pub struct EventTimeline {
-    writer: TrackWriter,
+    writer: BroadcastTrackWriter,
 }
 
 impl EventTimeline {
-    pub(super) async fn open(writer: TrackWriter) -> anyhow::Result<Self> {
+    pub(super) async fn open(writer: BroadcastTrackWriter) -> anyhow::Result<Self> {
         writer
             .write(encode(&[])?, true, ExtensionHeaders::default())
             .await?;
