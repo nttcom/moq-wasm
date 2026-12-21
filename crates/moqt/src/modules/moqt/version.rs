@@ -776,9 +776,6 @@ pub(crate) enum Notification {
         code: RequestErrorCode,
         reason: String,
     },
-    UnsubscribeNamespace {
-        track_namespace_prefix: TrackNamespace,
-    },
     GoAway(GoAway),
     MaxRequestId(MaxRequestId),
     RequestsBlocked(RequestsBlocked),
@@ -1049,10 +1046,8 @@ impl ControlChannel {
         interest: NamespaceInterest,
     ) -> Result<PendingUnsubscribeNamespace, TransportSendError> {
         match self {
-            Self::Draft14(_) => self
-                .notify_end(Notification::UnsubscribeNamespace {
-                    track_namespace_prefix,
-                })
+            Self::Draft14(channel) => channel
+                .unsubscribe_namespace(track_namespace_prefix)
                 .await
                 .map(|()| PendingUnsubscribeNamespace::Draft14),
             Self::Draft18(channel) => channel

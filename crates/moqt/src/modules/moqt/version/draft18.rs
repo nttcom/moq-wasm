@@ -794,11 +794,6 @@ impl ControlChannel {
                 let stream = Self::take_by_kind(&mut self.requests().incoming, &kind);
                 cancel_incoming(stream).await
             }
-            // Only draft-14 channels are sent this notification; draft-18
-            // withdraws through its own request streams.
-            Notification::UnsubscribeNamespace { .. } => {
-                unreachable!("UNSUBSCRIBE_NAMESPACE notifications are draft-14 only")
-            }
             Notification::GoAway(go_away) => {
                 let message = messages::encode_go_away(&messages::GoAwayMessage {
                     new_session_uri: go_away.new_session_uri,
