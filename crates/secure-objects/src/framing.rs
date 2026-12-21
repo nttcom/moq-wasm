@@ -17,6 +17,26 @@ const VIDEO_CONFIG_PROPERTY: u64 = 0x0D;
 const TIMESTAMP_PROPERTY: u64 = 0x10;
 const PADDING_PROPERTY: u64 = 0x32;
 
+/// Keys whose values Secure Objects authenticates, encrypts, or reserves.
+///
+/// Mutable headers carrying any of these keys are dropped because LOC readers
+/// take the first matching key and a relay could otherwise shadow the
+/// authenticated or decrypted value.
+const PROTECTED_PROPERTY_KEYS: [u64; 8] = [
+    KEY_ID_PROPERTY,
+    TIMESCALE_PROPERTY,
+    ENCRYPTED_PROPERTIES,
+    IMMUTABLE_PROPERTIES,
+    AUDIO_LEVEL_PROPERTY,
+    VIDEO_CONFIG_PROPERTY,
+    TIMESTAMP_PROPERTY,
+    PADDING_PROPERTY,
+];
+
+fn is_protected_property(key: u64) -> bool {
+    PROTECTED_PROPERTY_KEYS.contains(&key)
+}
+
 /// Full track name: the MoQT Track Namespace and Track Name bound into HKDF.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FullTrackName {
@@ -101,9 +121,16 @@ pub struct UnprotectedObject {
 
 impl UnprotectedObject {
     /// Merges mutable, immutable (without Key ID), and encrypted properties into
-    /// flat `ExtensionHeaders` so existing LOC readers work unchanged.
+    /// flat `ExtensionHeaders` so existing LOC readers work unchanged. Mutable
+    /// pairs whose keys are protected are dropped so they cannot shadow the
+    /// authenticated or decrypted values.
     pub fn into_flat_extension_headers(self) -> (ExtensionHeaders, Bytes) {
-        let mut pairs = self.mutable_headers.key_value_pairs;
+        let mut pairs: Vec<KeyValuePair> = self
+            .mutable_headers
+            .key_value_pairs
+            .into_iter()
+            .filter(|pair| !is_protected_property(pair.key))
+            .collect();
         pairs.extend(self.immutable_properties);
         pairs.extend(self.encrypted_properties);
         (ExtensionHeaders::new(pairs), self.payload)
@@ -128,6 +155,7 @@ pub fn partition_loc_headers(headers: ExtensionHeaders) -> PartitionedHeaders {
         match pair.key {
             AUDIO_LEVEL_PROPERTY | VIDEO_CONFIG_PROPERTY => partitioned.encrypted.push(pair),
             TIMESCALE_PROPERTY | TIMESTAMP_PROPERTY => partitioned.immutable.push(pair),
+            key if is_protected_property(key) => {}
             _ => partitioned.mutable.key_value_pairs.push(pair),
         }
     }

@@ -363,3 +363,74 @@ fn unprotected_object_flattens_headers_without_key_id() {
         ]
     );
 }
+
+#[test]
+fn protected_mutable_headers_cannot_override_authenticated_or_decrypted_values() {
+    // Arrange
+    let track = track();
+    let key_id = KeyId::new(7);
+    let base_key = base_key(9);
+    let metadata = metadata(42, 1, 128);
+    let headers = ExtensionHeaders::new(vec![
+        KeyValuePair {
+            key: 0x3C,
+            value: VariantType::Even(7),
+        },
+        KeyValuePair {
+            key: 0x10,
+            value: VariantType::Even(123),
+        },
+        KeyValuePair {
+            key: 0x0C,
+            value: VariantType::Even(42),
+        },
+    ]);
+    let plain = PlainObject::from_loc(headers, Bytes::from_static(b"payload"));
+    let mut protected = protect(&track, key_id, &base_key, metadata, &plain).unwrap();
+    protected.extension_headers.key_value_pairs.insert(
+        0,
+        KeyValuePair {
+            key: 0x0C,
+            value: VariantType::Even(77),
+        },
+    );
+    protected.extension_headers.key_value_pairs.insert(
+        0,
+        KeyValuePair {
+            key: 0x10,
+            value: VariantType::Even(999),
+        },
+    );
+    let keys = keys_for(key_id, &base_key);
+
+    // Act
+    let unprotected = unprotect(&track, &keys, metadata, &protected).unwrap();
+    let (flat_headers, payload) = unprotected.clone().into_flat_extension_headers();
+
+    // Assert: injected mutable values are dropped before and during flattening
+    assert_eq!(
+        unprotected.mutable_headers.key_value_pairs,
+        vec![KeyValuePair {
+            key: 0x3C,
+            value: VariantType::Even(7),
+        }]
+    );
+    assert_eq!(payload, Bytes::from_static(b"payload"));
+    assert_eq!(
+        flat_headers.key_value_pairs,
+        vec![
+            KeyValuePair {
+                key: 0x3C,
+                value: VariantType::Even(7),
+            },
+            KeyValuePair {
+                key: 0x10,
+                value: VariantType::Even(123),
+            },
+            KeyValuePair {
+                key: 0x0C,
+                value: VariantType::Even(42),
+            },
+        ]
+    );
+}

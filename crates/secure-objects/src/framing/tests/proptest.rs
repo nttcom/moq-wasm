@@ -6,7 +6,8 @@ use proptest::prelude::*;
 use proptest::sample::select;
 
 use super::super::{
-    FullTrackName, ObjectMetadata, PlainObject, ProtectedObject, has_key_id, partition_loc_headers,
+    FullTrackName, ObjectMetadata, PROTECTED_PROPERTY_KEYS, PlainObject, ProtectedObject,
+    has_key_id, partition_loc_headers,
 };
 use super::{keys_for, metadata};
 use crate::error::{ProtectError, UnprotectError};
@@ -165,6 +166,29 @@ fn loc_headers() -> impl Strategy<Value = ExtensionHeaders> {
     vec(loc_header_pair(), 0..=12).prop_map(ExtensionHeaders::new)
 }
 
+fn protected_key_pair() -> impl Strategy<Value = KeyValuePair> {
+    let even_keys: Vec<u64> = PROTECTED_PROPERTY_KEYS
+        .iter()
+        .copied()
+        .filter(|key| key.is_multiple_of(2))
+        .collect();
+    let odd_keys: Vec<u64> = PROTECTED_PROPERTY_KEYS
+        .iter()
+        .copied()
+        .filter(|key| !key.is_multiple_of(2))
+        .collect();
+    prop_oneof![
+        (select(even_keys), even_value()).prop_map(|(key, value)| KeyValuePair {
+            key,
+            value: VariantType::Even(value),
+        }),
+        (select(odd_keys), odd_value()).prop_map(|(key, value)| KeyValuePair {
+            key,
+            value: VariantType::Odd(value),
+        }),
+    ]
+}
+
 fn payload_len() -> impl Strategy<Value = usize> {
     prop_oneof![
         Just(0),
@@ -247,6 +271,40 @@ proptest! {
         expected_flat.extend(expected_immutable);
         expected_flat.extend(expected_encrypted);
         prop_assert_eq!(flat_headers.key_value_pairs, expected_flat);
+    }
+
+    #[test]
+    fn injected_protected_mutable_headers_do_not_change_flattened_headers(
+        track in full_track_name(),
+        key_id in key_id(),
+        base_key in track_base_key(),
+        metadata in object_metadata(),
+        headers in loc_headers(),
+        payload in payload(),
+        injected in protected_key_pair(),
+    ) {
+        // Arrange
+        let plain = PlainObject::from_loc(headers, payload);
+        let keys = keys_for(key_id, &base_key);
+        let protected = protect(&track, key_id, &base_key, metadata, &plain).unwrap();
+        let unprotected = unprotect(&track, &keys, metadata, &protected).unwrap();
+        let (baseline_headers, baseline_payload) =
+            unprotected.clone().into_flat_extension_headers();
+
+        // Act
+        let mut injected_object = unprotected;
+        injected_object
+            .mutable_headers
+            .key_value_pairs
+            .insert(0, injected);
+        let (flat_headers, flat_payload) = injected_object.into_flat_extension_headers();
+
+        // Assert
+        prop_assert_eq!(flat_payload, baseline_payload);
+        prop_assert_eq!(
+            flat_headers.key_value_pairs,
+            baseline_headers.key_value_pairs
+        );
     }
 
     #[test]

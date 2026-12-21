@@ -7,7 +7,7 @@ use moqt::wire::draft18;
 use super::{
     AUDIO_LEVEL_PROPERTY, ENCRYPTED_PROPERTIES, IMMUTABLE_PROPERTIES, KEY_ID_PROPERTY,
     ObjectMetadata, PADDING_PROPERTY, PlainObject, ProtectedObject, TIMESCALE_PROPERTY,
-    TIMESTAMP_PROPERTY, UnprotectedObject, VIDEO_CONFIG_PROPERTY,
+    TIMESTAMP_PROPERTY, UnprotectedObject, VIDEO_CONFIG_PROPERTY, is_protected_property,
 };
 use crate::cipher::{self, TrackMaterial};
 use crate::error::{ProtectError, UnprotectError};
@@ -152,21 +152,10 @@ fn validate_encrypted_property(pair: &KeyValuePair) -> Result<(), ProtectError> 
 }
 
 fn validate_mutable_header(pair: &KeyValuePair) -> Result<(), ProtectError> {
-    let reason = match pair.key {
-        KEY_ID_PROPERTY
-        | TIMESCALE_PROPERTY
-        | TIMESTAMP_PROPERTY
-        | AUDIO_LEVEL_PROPERTY
-        | VIDEO_CONFIG_PROPERTY => Some("LOC property must be partitioned out of mutable headers"),
-        ENCRYPTED_PROPERTIES | IMMUTABLE_PROPERTIES => {
-            Some("container property cannot be a mutable header")
-        }
-        _ => None,
-    };
-    if let Some(reason) = reason {
+    if is_protected_property(pair.key) {
         return Err(ProtectError::InvalidProperty {
             key: pair.key,
-            reason,
+            reason: "protected property cannot be a mutable header",
         });
     }
     validate_value_kind(pair)
@@ -231,7 +220,7 @@ pub(crate) fn parse_unprotect(
             .extension_headers
             .key_value_pairs
             .iter()
-            .filter(|pair| pair.key != IMMUTABLE_PROPERTIES)
+            .filter(|pair| !is_protected_property(pair.key))
             .cloned()
             .collect(),
     );

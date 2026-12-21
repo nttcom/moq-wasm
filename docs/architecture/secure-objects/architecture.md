@@ -56,6 +56,8 @@ Per `draft-ietf-moq-loc-04` §3.1 and §5 (constants in `crates/mediapack/src/lo
 | Video Config | `0x0D` | Encrypted Properties List (`0x0A`) | Encrypted & authenticated in AEAD plaintext |
 | Other mutable headers (e.g. `0x3C` Prior Group ID Gap) | — | Top-level mutable `ExtensionHeaders` | Visible, mutable by transport/relay, outside AAD |
 
+Any mutable header whose key is one of the protected keys (`0x02`, `0x08`, `0x0A`, `0x0B`, `0x0C`, `0x0D`, `0x10`, `0x32`) is dropped during partitioning, in `unprotect`, and in `into_flat_extension_headers`, so a relay cannot inject a mutable `TIMESTAMP`, `TIMESCALE`, `AUDIO_LEVEL`, or `VIDEO_CONFIG` that shadows the authenticated or decrypted value (LOC readers take the first matching key).
+
 Catalog, media timeline, CMAF, and event timeline objects carry no LOC properties: their `0x0B` Immutable Properties contain only Key ID (`0x02`) and their AEAD plaintext omits `0x0A`.
 
 ### Wire Encoding & Draft-01 Errata Resolution
@@ -219,7 +221,9 @@ pub struct UnprotectedObject {
 
 impl UnprotectedObject {
     /// Merges mutable, immutable (without Key ID), and encrypted properties into
-    /// flat `ExtensionHeaders` so existing LOC readers work unchanged.
+    /// flat `ExtensionHeaders` so existing LOC readers work unchanged; mutable
+    /// pairs whose keys are protected are dropped so they cannot shadow the
+    /// authenticated or decrypted values.
     pub fn into_flat_extension_headers(self) -> (moqt::object::ExtensionHeaders, bytes::Bytes);
 }
 
@@ -233,6 +237,7 @@ pub struct PartitionedHeaders {
 /// Splits flat LOC headers per LOC §3.1:
 /// `0x0C` (Audio Level) and `0x0D` (Video Config) -> `encrypted`;
 /// `0x08` (Timescale) and `0x10` (Timestamp) -> `immutable`;
+/// other protected keys (`0x02`, `0x0A`, `0x0B`, `0x32`) -> dropped;
 /// all other pairs -> `mutable`.
 pub fn partition_loc_headers(headers: moqt::object::ExtensionHeaders) -> PartitionedHeaders;
 
