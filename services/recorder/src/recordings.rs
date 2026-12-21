@@ -233,6 +233,14 @@ impl Recordings {
             .transpose()?)
     }
 
+    pub(crate) async fn frame(
+        &self,
+        key: &RecordingKey,
+        name: &str,
+    ) -> Result<Option<bytes::Bytes>> {
+        self.store.read_frame(key, name).await
+    }
+
     fn service_token(&self, namespace_prefix: &str, bearer: Option<&str>) -> ServiceToken {
         let temporary = namespace_prefix.starts_with(TEMPORARY_APP_ID_PREFIX);
         ServiceToken {

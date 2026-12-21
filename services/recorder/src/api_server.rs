@@ -19,7 +19,7 @@ use crate::{
     recordings::{PublishRejection, Recordings, Replay},
     replay_stream::replay_stream,
     search_index::SearchIndex,
-    store::RecordingKey,
+    store::{self, RecordingKey},
 };
 
 const MAX_SEARCH_QUERY_CHARS: usize = 1000;
@@ -132,6 +132,17 @@ async fn route(request: Request<Incoming>, state: &ApiState) -> ApiResponse {
                 Ok(Some(transcript)) => json_response(StatusCode::OK, &transcript),
                 Ok(None) => error_response(StatusCode::NOT_FOUND, "no such transcript"),
                 Err(error) => internal_error(&error),
+            }
+        }
+        (&Method::GET, ["apps", _, "recordings", _, "frames", name], Scope::Recording(key)) => {
+            if !store::valid_frame_name(name) {
+                error_response(StatusCode::BAD_REQUEST, "invalid frame name")
+            } else {
+                match state.recordings.frame(key, name).await {
+                    Ok(Some(jpeg)) => jpeg_response(jpeg),
+                    Ok(None) => error_response(StatusCode::NOT_FOUND, "no such frame"),
+                    Err(error) => internal_error(&error),
+                }
             }
         }
         (&Method::GET, ["apps", _, "search"], Scope::Search { app, scope }) => {
@@ -353,6 +364,14 @@ fn json_response(status: StatusCode, body: &Value) -> ApiResponse {
     http_server::json_response(status, body).map(Either::Left)
 }
 
+fn jpeg_response(body: Bytes) -> ApiResponse {
+    let mut response = Response::new(Either::Left(Full::new(body)));
+    response
+        .headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static("image/jpeg"));
+    response
+}
+
 fn error_response(status: StatusCode, message: &str) -> ApiResponse {
     http_server::error_response(status, message).map(Either::Left)
 }
@@ -457,6 +476,7 @@ mod tests {
                 "apps/{app}/recordings/{id}/file?name=video.mp4",
             ),
             (Method::GET, "apps/{app}/recordings/{id}/transcript"),
+            (Method::GET, "apps/{app}/recordings/{id}/frames/1000-a.jpg"),
             (Method::POST, "apps/{app}/recordings/{id}/publish"),
         ];
         let url =
@@ -544,6 +564,81 @@ mod tests {
             let response = request.send().await.unwrap();
             let status = StatusCode::from_u16(response.status().as_u16()).unwrap();
             (status, response.text().await.unwrap())
+        }
+
+        async fn send_bytes(&self, route: &str) -> (StatusCode, Option<String>, Vec<u8>) {
+            let response = self
+                .http
+                .get(format!("{}/{route}", self.base_url))
+                .send()
+                .await
+                .unwrap();
+            let status = StatusCode::from_u16(response.status().as_u16()).unwrap();
+            let content_type = response
+                .headers()
+                .get("content-type")
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_string);
+            let bytes = response.bytes().await.unwrap().to_vec();
+            (status, content_type, bytes)
+        }
+    }
+
+    #[tokio::test]
+    async fn serves_a_stored_frame_as_jpeg_and_rejects_missing_or_traversal_names() {
+        // Arrange: one stored frame under the recording
+        let dir = crate::test_support::scratch_dir();
+        let store =
+            crate::store::RecordingStore::open(&url::Url::from_directory_path(&dir).unwrap())
+                .unwrap();
+        let key = RecordingKey::new("anon", "id").unwrap();
+        store
+            .write_state(&crate::test_support::room_record(
+                crate::room_state::RoomState::Finished,
+            ))
+            .await
+            .unwrap();
+        let jpeg = vec![0xff, 0xd8, 0xff, 0xd9];
+        store
+            .write_frame(&key, "1000-anon_room_a_camera.jpg", &jpeg)
+            .await
+            .unwrap();
+        let api = ApiClient::with_recordings(
+            crate::test_support::recordings_with_store(store),
+            None,
+            None,
+        )
+        .await;
+
+        // Act
+        let (status, content_type, body) = api
+            .send_bytes("apps/anon/recordings/id/frames/1000-anon_room_a_camera.jpg")
+            .await;
+        let missing = api
+            .send_bytes("apps/anon/recordings/id/frames/missing.jpg")
+            .await;
+        let traversal = [
+            "apps/anon/recordings/id/frames/a..b.jpg",
+            "apps/anon/recordings/id/frames/..%2Fsecret.jpg",
+            "apps/anon/recordings/id/frames/a%2Fb.jpg",
+            "apps/anon/recordings/id/frames/%2e%2e%2fsecret.jpg",
+        ];
+        let mut traversal_statuses = Vec::new();
+        for route in traversal {
+            traversal_statuses.push(api.send_bytes(route).await.0);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        // Assert
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(content_type.as_deref(), Some("image/jpeg"));
+        assert_eq!(body, jpeg);
+        assert_eq!(missing.0, StatusCode::NOT_FOUND);
+        for status in traversal_statuses {
+            assert!(
+                status == StatusCode::BAD_REQUEST || status == StatusCode::NOT_FOUND,
+                "{status}"
+            );
         }
     }
 
