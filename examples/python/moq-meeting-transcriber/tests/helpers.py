@@ -23,7 +23,9 @@ class RecordingPublication:
     def __init__(self):
         self.writes: list[tuple[bool, object]] = []
 
-    async def write(self, payload: bytes, *, new_group: bool = False) -> None:
+    async def write(
+        self, payload: bytes, *, new_group: bool = False, extension_headers: object = None
+    ) -> None:
         self.writes.append((new_group, json.loads(payload)))
 
 
