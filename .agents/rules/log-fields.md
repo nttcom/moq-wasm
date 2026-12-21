@@ -115,3 +115,4 @@ Use only field names from this table; add new names here before using them:
 | `last_location` | Last `Location` of a range a `FETCH` reports as unknown |
 | `http.request.method` / `url.path` / `http.response.status_code` | HTTP request method, path, and response status of a request span (OpenTelemetry semantic conventions) |
 | `sdp_port` | RTP port of an SDP media section that is not bridged |
+| `key_id` | Secure Object Key ID (draft-ietf-moq-secure-objects-01 §4.1) |

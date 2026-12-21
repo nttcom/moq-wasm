@@ -11,6 +11,7 @@ The docs of a package live in `docs/architecture/<package>/`, where `<package>` 
 | `crates/moqt` | `moqt` | [Architecture](moqt/architecture.md), [state machines](moqt/state-machines.md), [session migration](moqt/session-migration.md) |
 | `crates/mediapack` | `mediapack` | [Architecture](mediapack/architecture.md) |
 | `crates/broadcast` | `broadcast` | [Architecture](broadcast/architecture.md) |
+| `crates/secure-objects` | `secure-objects` | [Architecture](secure-objects/architecture.md) |
 | `crates/robotics` | `robotics` | [Architecture](robotics/architecture.md) |
 
 `crates/msf`, `crates/transcode`, and `crates/noise-suppressor` have no architecture doc; see [crates/README.md](../../crates/README.md) and [AGENTS.md](../../AGENTS.md#draft-governed-components).
@@ -82,6 +83,7 @@ The `Used by` column lists the packages whose use the ADR records. `cargo tree -
 
 | Crate | ADR | Used by |
 | --- | --- | --- |
+| `aes-gcm`, `hkdf`, `sha2`, `zeroize` | [aes-gcm.md](decisions/aes-gcm.md) | `secure-objects` |
 | `aws-lc-rs` | [aws-lc-rs.md](decisions/aws-lc-rs.md) | `moqt`, `auth-token`, `console`, `temporary-apps`, `bot-dispatcher`, `google-cloud`, `recorder` |
 | `base64` | [base64.md](decisions/base64.md) | `mediapack`, `broadcast`, `auth-token`, `google-cloud`, `moqt` |
 | `clap` | [clap.md](decisions/clap.md) | `auth-token` |
