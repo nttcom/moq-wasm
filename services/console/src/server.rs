@@ -1560,6 +1560,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_recorder_error_during_recording_search_is_unavailable() {
+        // Arrange
+        let recorder = StubServer::run(StatusCode::INTERNAL_SERVER_ERROR, "{}").await;
+        let console = start_console_with_recorder(&recorder).await;
+
+        // Act
+        let response = send(
+            &console,
+            reqwest::Method::GET,
+            "/api/apps/app-1/search?q=hello",
+            None,
+        )
+        .await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            response.json::<Value>().await.unwrap()["error"],
+            "recorder_unavailable"
+        );
+    }
+
+    #[tokio::test]
     async fn another_employees_app_has_no_recordings_to_search() {
         // Arrange
         let recorder = StubServer::run(StatusCode::OK, "{}").await;
