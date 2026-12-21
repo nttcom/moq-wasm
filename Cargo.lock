@@ -302,6 +302,7 @@ dependencies = [
  "http-server",
  "hyper 1.12.0",
  "moqt",
+ "proptest",
  "reqwest",
  "serde",
  "serde_json",
