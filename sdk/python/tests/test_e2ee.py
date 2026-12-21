@@ -62,7 +62,7 @@ def test_key_ring_constructors_validate_keys_and_send_key_operations():
     ring.set_send_key(2)
     ring.remove_key(1)
 
-    # Assert: the retired key is gone, and receive-only rings refuse to send
+    # Assert: the retired key is gone; receive-only rings can remove keys and reject unknown send keys
     with pytest.raises(ValueError, match="not in the key set"):
         ring.remove_key(1)
     receive_only = KeyRing.receive_only()

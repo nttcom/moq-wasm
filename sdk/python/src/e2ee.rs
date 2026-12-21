@@ -60,8 +60,7 @@ fn track_name(track: &FullTrackName) -> String {
     String::from_utf8_lossy(track.track_name().as_bytes()).into_owned()
 }
 
-/// A key set for encrypting a local broadcast and decrypting remote objects.
-/// Raw key bytes are copied into Rust memory and never read back.
+/// Encryption/decryption key set; raw key bytes stay in Rust memory and are never read back.
 #[pyclass(module = "moq_wasm")]
 pub struct KeyRing {
     keys: NamespaceKeys,
@@ -111,9 +110,8 @@ impl KeyRing {
     }
 }
 
-/// One subscriber to a `KeyRing`'s rotation signals; each `next()` resolves
-/// with the next `(key_id, namespace, track_name)` or `None` once the ring is
-/// dropped.
+/// Each `next()` resolves with `(key_id, namespace, track_name)` or `None` once
+/// the `KeyRing` is dropped.
 #[pyclass(module = "moq_wasm")]
 pub struct KeyRotationWatch {
     receiver: Arc<Mutex<tokio::sync::broadcast::Receiver<KeyRotationNeeded>>>,
@@ -142,8 +140,6 @@ impl KeyRotationWatch {
     }
 }
 
-/// Builds the decryption for a subscription or FETCH when `keys` is given,
-/// rejecting MoQT versions other than draft-18 and invalid track names.
 pub(crate) fn decryption(
     keys: Option<&KeyRing>,
     session: &client::Session,

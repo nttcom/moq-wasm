@@ -133,7 +133,7 @@ async with LocalBroadcast(publisher, ["anon", "room"], keys=keys) as broadcast:
 remote = RemoteBroadcast(subscriber, ["anon", "room"], keys=keys)
 ```
 
-On the subscriber, `remote.catalogs()`, `remote.follow(name)`, and `remote.event_timeline(name)` decrypt in native Rust before yielding objects; `watch_broadcasts(..., keys=keys)` passes the ring to each remote broadcast. Undecryptable objects are dropped without ending the subscription, so a subscriber without the key receives nothing decodable. Decrypted LOC properties (including `VIDEO_CONFIG` and `AUDIO_LEVEL`) appear in `Object.extension_headers`, and `TrackWriter.write(..., extension_headers=...)` publishes them on raw tracks. `KeyRing.with_send_key` / `receive_only` reject keys that are not 16 bytes, `set_send_key` rejects unknown key IDs, and `remove_key` refuses the active send key (all `ValueError`).
+On the subscriber, `remote.catalogs()`, `remote.follow(name)`, `remote.subscriptions(name)`, and `remote.event_timeline(name)` decrypt before yielding objects; `watch_broadcasts(..., keys=keys)` passes the ring to each `RemoteBroadcast`, and `Session.subscribe*` / `fetch` accept `keys=` directly. Undecryptable objects are dropped without ending the subscription. Decrypted LOC properties (including `VIDEO_CONFIG` and `AUDIO_LEVEL`) appear in `Object.extension_headers`, and `TrackWriter.write(..., extension_headers=...)` publishes them on raw tracks. `KeyRing.with_send_key` and `add_key` reject keys that are not 16 bytes, `set_send_key` and `remove_key` reject unknown key IDs, and `remove_key` refuses the active send key (all `ValueError`).
 
 ## Build a Pipecat voice bot
 

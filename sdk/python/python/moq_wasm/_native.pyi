@@ -68,10 +68,9 @@ class KeyRing:
     def with_send_key(key_id: int, key: bytes) -> KeyRing:
         """Create a key set with `key` (16 bytes) as the active send key for `key_id`; raises `ValueError` for another length."""
     @staticmethod
-    def receive_only() -> KeyRing:
-        """Create a key set with no send key."""
+    def receive_only() -> KeyRing: ...
     def add_key(self, key_id: int, key: bytes) -> None:
-        """Add or replace a decryption key without changing the active send key; raises `ValueError` for another length."""
+        """Add or replace a 16-byte decryption key without changing the active send key; raises `ValueError` for another length."""
     def set_send_key(self, key_id: int) -> None:
         """Switch the active send key to a key already in the set; raises `ValueError` for an unknown `key_id`."""
     def remove_key(self, key_id: int) -> None:

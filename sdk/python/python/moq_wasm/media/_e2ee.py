@@ -28,8 +28,7 @@ class KeyRing:
 
     Create with `KeyRing.with_send_key(key_id, key)` to publish and decrypt, or `KeyRing.receive_only()`
     to decrypt. Rotate by adding the new key on every endpoint, then switching the publisher's send key
-    with `set_send_key`; the old key can be removed once no longer needed. Both encrypted broadcasts
-    require MoQT draft-18.
+    with `set_send_key`; the old key can be removed once no longer needed. Requires MoQT draft-18.
     """
 
     _handle: _native.KeyRing
@@ -55,13 +54,12 @@ class KeyRing:
 
     @classmethod
     def receive_only(cls) -> KeyRing:
-        """Create a key set with no send key."""
         return cls._from_handle(_native.KeyRing.receive_only())
 
     def add_key(self, key_id: int, key: bytes) -> None:
-        """Add or replace a decryption key without changing the active send key.
+        """Add or replace a 16-byte decryption key without changing the active send key.
 
-        Raises ValueError for a key of another length.
+        Raises ValueError for another length.
         """
         self._handle.add_key(key_id, key)
 
