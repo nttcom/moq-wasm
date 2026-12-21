@@ -96,40 +96,58 @@ impl SignedToken {
         Ok(())
     }
 
+    fn claimed_prefix(&self, access: Access) -> Option<String> {
+        let claim = match access {
+            Access::Publish => self.claims.publish.as_deref(),
+            Access::Subscribe => self.claims.subscribe.as_deref(),
+            Access::Bots => self.claims.bots.as_deref(),
+            Access::Calls => self.claims.calls.as_deref(),
+        }?;
+        Some(if claim.is_empty() {
+            self.app_id.clone()
+        } else {
+            format!("{}/{claim}", self.app_id)
+        })
+    }
+
+    /// The namespace prefix a client token's claim for `access` covers:
+    /// `app_id` for an empty claim, `app_id/claim` otherwise, and `None`
+    /// without the claim or for a relay token.
+    pub fn permitted_prefix(&self, access: Access) -> Option<String> {
+        if self.is_relay {
+            return None;
+        }
+        self.claimed_prefix(access)
+    }
+
+    fn within_prefix(prefix: &str, namespace: &str) -> bool {
+        namespace == prefix
+            || namespace
+                .strip_prefix(prefix)
+                .is_some_and(|suffix| suffix.starts_with('/'))
+    }
+
     /// Whether the claim for `access` covers `namespace`, a full namespace
     /// starting with the app id, element by element: `""` covers the whole
     /// app, `room` covers `<appId>/room` and below but not `<appId>/room2`.
     pub fn covers(&self, access: Access, namespace: &str) -> bool {
-        let claim = match access {
-            Access::Publish => &self.claims.publish,
-            Access::Subscribe => &self.claims.subscribe,
-            Access::Bots => &self.claims.bots,
-            Access::Calls => &self.claims.calls,
-        };
-        let Some(claim) = claim else {
-            return false;
-        };
-        let allowed = if claim.is_empty() {
-            self.app_id.clone()
-        } else {
-            format!("{}/{claim}", self.app_id)
-        };
-        namespace == allowed
-            || namespace
-                .strip_prefix(&allowed)
-                .is_some_and(|suffix| suffix.starts_with('/'))
+        self.claimed_prefix(access)
+            .is_some_and(|prefix| Self::within_prefix(&prefix, namespace))
     }
 
     /// Whether a client token's claim covers `access` on `namespace`. Always
     /// false for a relay token.
     pub fn permits(&self, access: Access, namespace: &str) -> bool {
-        !self.is_relay && self.covers(access, namespace)
+        self.permitted_prefix(access)
+            .is_some_and(|prefix| Self::within_prefix(&prefix, namespace))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, SystemTime};
+
+    use proptest::prelude::*;
 
     use super::*;
 
@@ -359,5 +377,82 @@ mod tests {
         assert!(token.covers(Access::Publish, "APP"));
         assert!(token.covers(Access::Publish, "APP/any/room"));
         assert!(!token.covers(Access::Publish, "APPX"));
+    }
+
+    #[test]
+    fn permitted_prefix_is_the_app_for_an_empty_claim_and_none_without_a_claim_or_for_a_relay() {
+        // Arrange
+        let empty_claim = signed(false, NOW_SECS, NOW_SECS + 60, Some(""));
+        let scoped = signed(false, NOW_SECS, NOW_SECS + 60, Some("site1/cam1"));
+        let no_claim = signed(false, NOW_SECS, NOW_SECS + 60, None);
+        let relay = signed(true, NOW_SECS, NOW_SECS + 60, Some("site1"));
+
+        // Act / Assert
+        assert_eq!(
+            empty_claim.permitted_prefix(Access::Publish),
+            Some("APP".to_string())
+        );
+        assert_eq!(
+            scoped.permitted_prefix(Access::Publish),
+            Some("APP/site1/cam1".to_string())
+        );
+        assert_eq!(no_claim.permitted_prefix(Access::Publish), None);
+        assert_eq!(
+            no_claim.permitted_prefix(Access::Subscribe),
+            Some("APP/site1".to_string())
+        );
+        assert_eq!(relay.permitted_prefix(Access::Publish), None);
+        assert_eq!(relay.permitted_prefix(Access::Subscribe), None);
+    }
+
+    proptest! {
+        #[test]
+        fn permits_holds_exactly_for_namespaces_at_or_under_the_permitted_prefix(
+            app_id in "[a-z]{1,4}",
+            claim in prop::option::of("[a-z]{0,3}(/[a-z]{1,3}){0,2}"),
+            access in prop_oneof![
+                Just(Access::Publish),
+                Just(Access::Subscribe),
+                Just(Access::Bots),
+                Just(Access::Calls),
+            ],
+            is_relay in any::<bool>(),
+            namespace in "[a-z]{1,4}(/[a-z]{1,3}){0,3}",
+        ) {
+            // Arrange
+            let claims = Claims {
+                app_id: app_id.clone(),
+                publish: None,
+                subscribe: None,
+                bots: None,
+                calls: None,
+                iat: None,
+                exp: None,
+                relay_id: None,
+            };
+            let claims = match access {
+                Access::Publish => Claims { publish: claim.clone(), ..claims },
+                Access::Subscribe => Claims { subscribe: claim.clone(), ..claims },
+                Access::Bots => Claims { bots: claim.clone(), ..claims },
+                Access::Calls => Claims { calls: claim.clone(), ..claims },
+            };
+            let token = SignedToken {
+                app_id,
+                is_relay,
+                claims,
+            };
+
+            // Act
+            let permitted = token.permits(access, &namespace);
+
+            // Assert
+            let expected = token.permitted_prefix(access).is_some_and(|prefix| {
+                namespace == prefix
+                    || namespace
+                        .strip_prefix(&prefix)
+                        .is_some_and(|suffix| suffix.starts_with('/'))
+            });
+            prop_assert_eq!(permitted, expected);
+        }
     }
 }
