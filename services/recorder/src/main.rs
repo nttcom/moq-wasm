@@ -321,9 +321,10 @@ pub(crate) struct TranscribeArgs {
     #[arg(long, default_value = "cohere-transcribe-2")]
     pub(crate) asr_model: String,
 
-    /// ISO 639-1 language code sent to the speech recognition service
-    #[arg(long, default_value = "ja", value_parser = parse_language)]
-    pub(crate) asr_language: String,
+    /// ISO 639-1 language code sent to the speech recognition service;
+    /// defaults to the recording's transcribe_language
+    #[arg(long, value_parser = parse_language)]
+    pub(crate) asr_language: Option<String>,
 
     /// Authorize to the speech recognition service with a Google ID token from
     /// the metadata server (Cloud Run)

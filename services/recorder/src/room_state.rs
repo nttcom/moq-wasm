@@ -2,7 +2,14 @@ use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{recording::Layout, transcribe::valid_language};
+use crate::{
+    recording::Layout,
+    transcribe::{LANGUAGE_ERROR, valid_language},
+};
+
+fn default_transcribe_language() -> String {
+    "ja".to_string()
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -47,11 +54,9 @@ impl RecordingOptions {
             Some(_) => return Err("transcribe must be cohere-transcribe-2"),
         };
         let transcribe_language = match body.get("transcribe_language") {
-            None => "ja".to_string(),
+            None => default_transcribe_language(),
             Some(Value::String(language)) if valid_language(language) => language.clone(),
-            Some(_) => {
-                return Err("transcribe_language must be 2 or 3 lowercase ASCII letters");
-            }
+            Some(_) => return Err(LANGUAGE_ERROR),
         };
         Ok(Self {
             layout,
@@ -176,6 +181,8 @@ pub(crate) struct RoomRecord {
     pub(crate) format: RecordingFormat,
     #[serde(default)]
     pub(crate) composite: bool,
+    #[serde(default = "default_transcribe_language")]
+    pub(crate) transcribe_language: String,
     #[serde(flatten)]
     pub(crate) state: RoomState,
     #[serde(default)]
@@ -233,15 +240,15 @@ mod tests {
     }
 
     #[test]
-    fn transcription_language_accepts_two_or_three_lowercase_letters() {
+    fn transcription_language_accepts_two_lowercase_letters() {
         // Act
         let english = RecordingOptions::from_json(&json!({
             "transcribe": "cohere-transcribe-2",
             "transcribe_language": "en",
         }));
-        let three_letters = RecordingOptions::from_json(&json!({ "transcribe_language": "fil" }));
         let invalid = [
             json!({ "transcribe_language": "EN" }),
+            json!({ "transcribe_language": "fil" }),
             json!({ "transcribe_language": "e" }),
             json!({ "transcribe_language": "engl" }),
             json!({ "transcribe_language": "ja-JP" }),
@@ -251,15 +258,8 @@ mod tests {
 
         // Assert
         assert_eq!(english.unwrap().transcribe_language, "en".to_string());
-        assert_eq!(
-            three_letters.unwrap().transcribe_language,
-            "fil".to_string()
-        );
         for body in invalid {
-            assert_eq!(
-                RecordingOptions::from_json(&body),
-                Err("transcribe_language must be 2 or 3 lowercase ASCII letters")
-            );
+            assert_eq!(RecordingOptions::from_json(&body), Err(LANGUAGE_ERROR));
         }
     }
 
@@ -272,6 +272,7 @@ mod tests {
             layout: Layout::PerTrack,
             format: RecordingFormat::Mp4,
             composite: true,
+            transcribe_language: "en".to_string(),
             state: RoomState::Failed("relay gone".to_string()),
             members: vec![MemberStatus {
                 namespace: "anon/research/ucchy".to_string(),
@@ -306,6 +307,7 @@ mod tests {
             layout: Layout::Combined,
             format: RecordingFormat::Moq,
             composite: false,
+            transcribe_language: "ja".to_string(),
             state: RoomState::Recording,
             members: vec![MemberStatus {
                 namespace: "anon/research/ucchy".to_string(),
@@ -330,7 +332,8 @@ mod tests {
                 r#"{"composite":false,"error":null,"format":"moq","id":"1700000000000-a1b2c3","#,
                 r#""layout":"combined","members":[{"error":null,"finished":false,"#,
                 r#""namespace":"anon/research/ucchy","started_at_ms":1700000000100}],"#,
-                r#""namespace_prefix":"anon/research","state":"recording","updated_at_ms":1700000030000}"#,
+                r#""namespace_prefix":"anon/research","state":"recording","#,
+                r#""transcribe_language":"ja","updated_at_ms":1700000030000}"#,
             )
         );
         assert_eq!(waiting, r#"{"error":null,"state":"waiting"}"#);
@@ -370,6 +373,7 @@ mod tests {
                 layout: Layout::PerTrack,
                 format: RecordingFormat::Mp4,
                 composite: false,
+                transcribe_language: "ja".to_string(),
                 state: RoomState::Failed(String::new()),
                 members: vec![MemberStatus {
                     namespace: "anon/research/ucchy".to_string(),

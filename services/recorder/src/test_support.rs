@@ -162,6 +162,7 @@ pub(crate) fn room_record(state: RoomState) -> RoomRecord {
         layout: Layout::Combined,
         format: RecordingFormat::Mp4,
         composite: false,
+        transcribe_language: "ja".to_string(),
         state,
         members: Vec::new(),
         updated_at_ms: 0,

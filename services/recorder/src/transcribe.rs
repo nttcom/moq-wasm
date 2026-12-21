@@ -12,7 +12,7 @@ use crate::{
 };
 
 pub(crate) const SAMPLE_RATE: u32 = 16_000;
-pub(crate) const LANGUAGE_ERROR: &str = "must be 2 or 3 lowercase ASCII letters";
+pub(crate) const LANGUAGE_ERROR: &str = "must be 2 lowercase ASCII letters";
 const PIECE_SECONDS: usize = 9 * 60;
 const QUIET_SEARCH_SECONDS: usize = 60;
 const WINDOW_SECONDS: usize = 1;
@@ -144,7 +144,7 @@ fn retry_delay(attempt: u32, retry_after: Option<u64>, remaining: Duration) -> O
     }
     let exponential = RETRY_INITIAL_DELAY.saturating_mul(1u32 << attempt.saturating_sub(1).min(5));
     let delay = retry_after
-        .map(Duration::from_secs)
+        .map(|seconds| Duration::from_secs(seconds.max(1)))
         .unwrap_or(exponential)
         .min(RETRY_MAX_DELAY)
         .min(remaining);
@@ -153,7 +153,7 @@ fn retry_delay(attempt: u32, retry_after: Option<u64>, remaining: Duration) -> O
 
 pub(crate) fn valid_language(language: &str) -> bool {
     let bytes = language.as_bytes();
-    (2..=3).contains(&bytes.len()) && bytes.iter().all(|byte| byte.is_ascii_lowercase())
+    bytes.len() == 2 && bytes.iter().all(|byte| byte.is_ascii_lowercase())
 }
 
 /// Transcribes a member's camera audio on the room timeline starting at `origin`.
@@ -362,16 +362,35 @@ fn has_enough_coverage(text: &str, matched: &[bool]) -> bool {
 }
 
 fn word_cues(words: &[Word], offset_ms: u64) -> Vec<Cue> {
-    let mut text = String::new();
+    let mut chars = Vec::new();
     let mut times = Vec::new();
-    for word in words {
+    let mut breaks = Vec::new();
+    for (index, word) in words.iter().enumerate() {
         let time = word_time(word);
-        for ch in word.word.chars() {
-            text.push(ch);
+        let first = word.word.chars().next();
+        if !chars.is_empty()
+            && first.is_some_and(|ch| !ch.is_whitespace() && ch.is_ascii_alphanumeric())
+            && chars
+                .last()
+                .is_some_and(|ch: &char| ch.is_ascii_alphanumeric())
+        {
+            chars.push(' ');
             times.push(time);
+            breaks.push(false);
+        }
+        for ch in word.word.chars() {
+            chars.push(ch);
+            times.push(time);
+            breaks.push(false);
+        }
+        if let Some(next) = words.get(index + 1)
+            && seconds_to_ms(next.start) > seconds_to_ms(word.end).saturating_add(1_000)
+            && let Some(last) = breaks.last_mut()
+        {
+            *last = true;
         }
     }
-    cues(&text, &times, offset_ms)
+    cues_with_breaks(&chars, &times, offset_ms, &breaks)
 }
 
 fn piece_cues(text: &str, words: &[Word], offset_ms: u64) -> Vec<Cue> {
@@ -388,6 +407,7 @@ fn collapse_repeats(cues: Vec<Cue>) -> Vec<Cue> {
     for cue in cues {
         if let Some(last) = collapsed.last_mut()
             && last.text == cue.text
+            && cue.start_ms <= last.end_ms.saturating_add(1_000)
         {
             last.end_ms = last.end_ms.max(cue.end_ms);
             continue;
@@ -418,11 +438,24 @@ fn piece_segments(
 /// room clock.
 pub(crate) fn cues(text: &str, times: &[CharTime], offset_ms: u64) -> Vec<Cue> {
     let chars: Vec<char> = text.chars().collect();
+    let breaks = vec![false; chars.len()];
+    cues_with_breaks(&chars, times, offset_ms, &breaks)
+}
+
+fn cues_with_breaks(
+    chars: &[char],
+    times: &[CharTime],
+    offset_ms: u64,
+    breaks: &[bool],
+) -> Vec<Cue> {
     let mut cues = Vec::new();
     let mut start = 0;
     let mut index = 0;
     while index < chars.len() {
-        let boundary = matches!(chars[index], '。' | '！' | '？' | '!' | '?');
+        let boundary = matches!(chars[index], '。' | '！' | '？' | '!' | '?')
+            || (chars[index] == '.'
+                && (index + 1 == chars.len() || chars[index + 1].is_whitespace()))
+            || breaks[index];
         index += 1;
         if !boundary && index < chars.len() {
             continue;
@@ -864,7 +897,124 @@ mod tests {
         );
     }
 
-    fn text_from_words() -> impl Strategy<Value = (String, Vec<Word>, u64)> {
+    #[test]
+    fn keeps_spaced_identical_segments_apart() {
+        // Arrange: three identical replies more than a second apart
+        let words = [
+            Word {
+                word: "はい。".to_string(),
+                start: 10.0,
+                end: 11.0,
+            },
+            Word {
+                word: "はい。".to_string(),
+                start: 95.0,
+                end: 96.0,
+            },
+            Word {
+                word: "はい。".to_string(),
+                start: 300.0,
+                end: 301.0,
+            },
+        ];
+
+        // Act
+        let segments = piece_segments("anon/room/a", "はい。はい。はい。", &words, 0);
+
+        // Assert: each reply keeps its own time range
+        assert_eq!(
+            segments,
+            [
+                TranscriptSegment {
+                    speaker: "anon/room/a".to_string(),
+                    start_ms: 10_000,
+                    end_ms: 11_000,
+                    text: "はい。".to_string(),
+                },
+                TranscriptSegment {
+                    speaker: "anon/room/a".to_string(),
+                    start_ms: 95_000,
+                    end_ms: 96_000,
+                    text: "はい。".to_string(),
+                },
+                TranscriptSegment {
+                    speaker: "anon/room/a".to_string(),
+                    start_ms: 300_000,
+                    end_ms: 301_000,
+                    text: "はい。".to_string(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn splits_punctuation_free_word_cues_at_long_pauses() {
+        // Arrange: two punctuation-free Japanese words with a 1.5 s gap
+        let words = [
+            Word {
+                word: "こんにちは".to_string(),
+                start: 0.0,
+                end: 1.0,
+            },
+            Word {
+                word: "さようなら".to_string(),
+                start: 2.5,
+                end: 3.5,
+            },
+        ];
+
+        // Act
+        let cues = word_cues(&words, 1_000);
+
+        // Assert: the pause splits the fallback into two cues without spaces
+        assert_eq!(
+            cues,
+            [
+                Cue {
+                    start_ms: 1_000,
+                    end_ms: 2_000,
+                    text: "こんにちは".to_string(),
+                },
+                Cue {
+                    start_ms: 3_500,
+                    end_ms: 4_500,
+                    text: "さようなら".to_string(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn joins_english_word_cues_with_spaces() {
+        // Arrange: two words without leading spaces
+        let words = [
+            Word {
+                word: "Hello".to_string(),
+                start: 0.0,
+                end: 0.5,
+            },
+            Word {
+                word: "world".to_string(),
+                start: 0.6,
+                end: 1.0,
+            },
+        ];
+
+        // Act
+        let cues = word_cues(&words, 0);
+
+        // Assert: the words read as one spaced cue
+        assert_eq!(
+            cues,
+            [Cue {
+                start_ms: 0,
+                end_ms: 1_000,
+                text: "Hello world".to_string(),
+            }]
+        );
+    }
+
+    fn dropped_text_and_words() -> impl Strategy<Value = (String, Vec<Word>, u64)> {
         let ch = prop_oneof![
             6 => Just('あ'),
             2 => Just('い'),
@@ -874,19 +1024,47 @@ mod tests {
             2 => Just('？'),
             1 => Just('!'),
             1 => Just('?'),
+            1 => Just('.'),
             1 => Just(' '),
             1 => Just('ー'),
+            1 => Just('a'),
+            1 => Just('b'),
         ];
-        (
-            prop::collection::vec(prop::collection::vec(ch, 1..=4), 0..=8),
-            0u64..=5_000,
-        )
-            .prop_map(|(pieces, offset)| {
+        let pieces = prop::collection::vec(prop::collection::vec(ch, 1..=4), 0..=8);
+        let drop_rate = prop_oneof![0.0f64..=0.45, 0.55f64..=1.0];
+        (pieces, drop_rate, 0u64..=5_000)
+            .prop_flat_map(|(pieces, rate, offset)| {
+                let significant = pieces
+                    .iter()
+                    .flatten()
+                    .filter(|ch| !ch.is_whitespace() && !is_punctuation(**ch))
+                    .count();
+                (
+                    prop::collection::vec(0.0f64..1.0, significant),
+                    Just(pieces),
+                    Just(rate),
+                    Just(offset),
+                )
+            })
+            .prop_map(|(draws, pieces, rate, offset)| {
+                let mut drops = draws.into_iter().map(|draw| draw < rate);
                 let mut text = String::new();
                 let mut words = Vec::new();
                 for (index, chars) in pieces.into_iter().enumerate() {
-                    let word: String = chars.into_iter().collect();
-                    text.push_str(&word);
+                    let mut word = String::new();
+                    for ch in chars {
+                        text.push(ch);
+                        if !ch.is_whitespace()
+                            && !is_punctuation(ch)
+                            && drops.next().unwrap_or(false)
+                        {
+                            continue;
+                        }
+                        word.push(ch);
+                    }
+                    if word.is_empty() {
+                        continue;
+                    }
                     let start = index as f64 * 0.5;
                     words.push(Word {
                         word,
@@ -898,13 +1076,51 @@ mod tests {
             })
     }
 
+    fn words_match_within_lookahead(text: &str, words: &[Word]) -> bool {
+        let text_chars: Vec<char> = text.chars().collect();
+        let mut next_text = 0usize;
+        for word in words {
+            for ch in word.word.chars() {
+                let window_end = next_text
+                    .saturating_add(MAX_LOOKAHEAD)
+                    .min(text_chars.len());
+                let Some(offset) = text_chars[next_text..window_end]
+                    .iter()
+                    .position(|&candidate| candidate == ch)
+                else {
+                    return false;
+                };
+                next_text += offset + 1;
+            }
+        }
+        true
+    }
+
     proptest! {
         #[test]
-        fn text_covered_by_words_keeps_the_current_cues((text, words, offset) in text_from_words()) {
-            let expected = cues(&text, &align(&text, &words), offset);
+        fn cues_follow_the_dropped_character_coverage((text, words, offset) in dropped_text_and_words()) {
+            prop_assume!(words_match_within_lookahead(&text, &words));
+            let significant = text
+                .chars()
+                .filter(|ch| !ch.is_whitespace() && !is_punctuation(*ch))
+                .count();
+            let kept = words
+                .iter()
+                .flat_map(|word| word.word.chars())
+                .filter(|ch| !ch.is_whitespace() && !is_punctuation(*ch))
+                .count();
+            prop_assume!(significant > 0);
+            let dropped = significant - kept;
+            prop_assume!(dropped * 2 != significant);
             let actual = piece_cues(&text, &words, offset);
-
-            prop_assert_eq!(actual, expected);
+            if dropped * 2 < significant {
+                let expected = cues(&text, &align(&text, &words), offset);
+                prop_assert_eq!(actual, expected);
+            } else {
+                prop_assume!(!words.is_empty());
+                let expected = word_cues(&words, offset);
+                prop_assert_eq!(actual, expected);
+            }
         }
     }
 
@@ -942,6 +1158,38 @@ mod tests {
         );
         assert!(cues("", &[], 0).is_empty());
         assert!(cues("   ", &[time(0, 0), time(0, 0), time(0, 0)], 0).is_empty());
+    }
+
+    #[test]
+    fn splits_english_cues_after_sentence_periods_only() {
+        // Arrange: decimal and initial-like periods are not sentence ends
+        let text = "Hello everyone. Today we cover 3.5 items. Thanks.";
+        let times: Vec<CharTime> = (0..text.chars().count() as u64)
+            .map(|index| time(index * 100, index * 100 + 50))
+            .collect();
+
+        // Act
+        let split = cues(text, &times, 0);
+
+        // Assert: three cues and no split inside 3.5 or e.g.x
+        assert_eq!(
+            split
+                .iter()
+                .map(|cue| cue.text.as_str())
+                .collect::<Vec<_>>(),
+            ["Hello everyone.", "Today we cover 3.5 items.", "Thanks.",]
+        );
+        let dotted = "e.g.x";
+        let dotted_times: Vec<CharTime> = (0..dotted.chars().count() as u64)
+            .map(|index| time(index * 100, index * 100 + 50))
+            .collect();
+        assert_eq!(
+            cues(dotted, &dotted_times, 0)
+                .iter()
+                .map(|cue| cue.text.as_str())
+                .collect::<Vec<_>>(),
+            ["e.g.x"]
+        );
     }
 
     struct ScriptedResponse {
@@ -1105,6 +1353,10 @@ mod tests {
         assert_eq!(
             retry_delay(5, None, Duration::from_secs(5)),
             Some(Duration::from_secs(5))
+        );
+        assert_eq!(
+            retry_delay(1, Some(0), Duration::from_secs(300)),
+            Some(Duration::from_secs(1))
         );
         assert_eq!(retry_delay(1, None, Duration::ZERO), None);
     }

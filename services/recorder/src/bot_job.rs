@@ -112,6 +112,7 @@ async fn prepare(args: BotArgs, dispatcher: &Arc<BotDispatcherClient>) -> Result
         layout: options.layout,
         format: options.format,
         composite: options.composite,
+        transcribe_language: options.transcribe_language.clone(),
         state: RoomState::Starting,
         members: Vec::new(),
         updated_at_ms: now_ms(),
