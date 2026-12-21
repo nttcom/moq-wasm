@@ -23,7 +23,8 @@ export const ASR_CHOICES: { id: string; options: TranscriberOptions; label: stri
     id: 'cohere-transcribe-2.0-nano',
     options: { asr: 'cohere-transcribe-2.0-nano' },
     label: 'Cohere Transcribe 2.0 Nano (CPU)'
-  }
+  },
+  { id: 'kanaria-v1.0', options: { asr: 'kanaria-v1.0' }, label: 'Kanaria v1.0 (CPU)' }
 ]
 
 export type CaptionsControls = {
