@@ -37,6 +37,8 @@ interface SituationCopy {
   labelEn: string
   descriptionJa: string
   descriptionEn: string
+  hintJa?: string
+  hintEn?: string
 }
 
 const SITUATION_COPY: Record<string, SituationCopy> = {
@@ -50,7 +52,9 @@ const SITUATION_COPY: Record<string, SituationCopy> = {
     labelJa: '英会話講師',
     labelEn: 'English tutor',
     descriptionJa: '英語で会話を練習する講師',
-    descriptionEn: 'An English tutor for conversation practice'
+    descriptionEn: 'An English tutor for conversation practice',
+    hintJa: '会話は英語。言語は解説の言語',
+    hintEn: 'Conversation in English; language sets explanations'
   },
   'mental-health': {
     labelJa: 'メンタルヘルスケア',
@@ -110,6 +114,11 @@ function situationLabel(value: string): string {
 function situationDescription(value: string): string {
   const copy = SITUATION_COPY[value]
   return copy ? t(copy.descriptionJa, copy.descriptionEn) : ''
+}
+
+function situationHint(value: string): string {
+  const copy = SITUATION_COPY[value]
+  return copy ? t(copy.hintJa ?? '', copy.hintEn ?? '') : ''
 }
 
 function languageLabel(value: string): string {
@@ -237,6 +246,13 @@ export class BotSettingsPanel {
         desc.className = 'voice-agent-situation-desc'
         desc.textContent = description
         text.append(desc)
+      }
+      const hint = situationHint(value)
+      if (hint) {
+        const note = document.createElement('span')
+        note.className = 'voice-agent-situation-desc'
+        note.textContent = hint
+        text.append(note)
       }
 
       label.append(input, text)
