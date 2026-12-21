@@ -1329,8 +1329,8 @@ mod tests {
                 .unwrap();
             writer.finish().await.unwrap();
             let mut reader = subscribed_track_reader(&track.server, &track.accepted).await;
-            let first = reader.next_object().await.unwrap().unwrap();
-            let second = reader.next_object().await.unwrap().unwrap();
+            let first = within(reader.next_object()).await.unwrap().unwrap();
+            let second = within(reader.next_object()).await.unwrap().unwrap();
 
             // Assert
             assert_eq!((first.group_id, first.object_id), (3, 0), "{scheme}");
