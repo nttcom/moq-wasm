@@ -16,8 +16,6 @@ use tokio::{sync::mpsc, task::JoinSet};
 pub(crate) const E2EE_RECORDING_UNSUPPORTED: &str =
     "broadcast is end-to-end encrypted; server-side recording is unsupported";
 
-/// Returns the Key ID of an encrypted catalog object, whose payload is not
-/// plaintext MSF JSON.
 fn encrypted_catalog_key_id(event: &Event) -> Option<KeyId> {
     let Event::Object(object) = event else {
         return None;

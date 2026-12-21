@@ -1,5 +1,4 @@
-/// Example-only key distribution: every participant derives the same 16-byte
-/// room key from the passphrase. Use a real key agreement in production.
+/// Example-only key distribution; use a real key agreement in production.
 export const ROOM_KEY_ID = 1n
 
 export async function deriveRoomKey(passphrase: string): Promise<Uint8Array> {

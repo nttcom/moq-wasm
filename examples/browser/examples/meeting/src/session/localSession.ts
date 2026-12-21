@@ -92,7 +92,6 @@ export class LocalSession {
     return buildNamespacePrefix(this.roomName)
   }
 
-  /// Whether the room encrypts its broadcasts with a room passphrase.
   get e2ee(): boolean {
     return this.passphrase !== undefined
   }

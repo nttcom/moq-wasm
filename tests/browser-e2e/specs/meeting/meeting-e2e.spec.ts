@@ -1009,13 +1009,13 @@ test('two clients with the same room passphrase play encrypted video, audio, and
   try {
     const roomName = `e2e-e2ee-${Date.now()}`
 
-    // Act: both join the same E2EE room and publish media
+    // Act
     await joinRoom(alice.page, roomName, 'alice', 'a', { passphrase })
     await enableMedia(alice.page)
     await joinRoom(bob.page, roomName, 'bob', 'a', { passphrase })
     await enableMedia(bob.page)
 
-    // Assert: the room shows E2EE and the keyed viewer receives media and chat
+    // Assert
     await expect(alice.page.page.getByTestId('e2ee-badge')).toBeVisible()
     await expect(bob.page.page.getByTestId('e2ee-badge')).toBeVisible()
     await expectCatalogStatus(bob.page.page, 'alice', 'subscribed', 60_000)

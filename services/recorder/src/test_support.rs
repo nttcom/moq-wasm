@@ -289,7 +289,6 @@ pub(crate) fn stored_object(
     }
 }
 
-/// A catalog object protected with Secure Objects, as an E2EE broadcast sends it.
 pub(crate) fn protected_catalog_object(namespace: &str) -> moqt::object::Object {
     use secure_objects::{
         CipherSuite, DerivedTrackKey, FullTrackName, KeyId, KeyUsage, ObjectMetadata, PlainObject,
