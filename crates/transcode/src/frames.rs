@@ -333,6 +333,7 @@ mod tests {
     const INTERVAL_US: u64 = 2_000_000;
     const MAX_SIDE: u32 = 80;
     const EXPECTED_JPEG_SIZE: (u32, u32) = (80, 45);
+    const FRAME_DURATION_US: u64 = 33_334;
 
     fn first_video_pts(events: &[MediaEvent]) -> u64 {
         events
@@ -378,6 +379,12 @@ mod tests {
                 frame.timestamp_us >= slot_start,
                 "{codec:?} slot {slot}: timestamp {} before slot start {slot_start}",
                 frame.timestamp_us
+            );
+            assert!(
+                frame.timestamp_us < slot_start + FRAME_DURATION_US,
+                "{codec:?} slot {slot}: timestamp {} at or after {}",
+                frame.timestamp_us,
+                slot_start + FRAME_DURATION_US
             );
             assert_eq!(
                 decode_jpeg_dimensions(&frame.jpeg),
@@ -443,6 +450,15 @@ mod tests {
         assert!(frames.is_empty());
     }
 
+    #[test]
+    fn rejects_a_source_that_fails() {
+        // Arrange
+        let events: EventSource = Box::new(std::iter::once(Err(anyhow!("broken file"))));
+
+        // Act / Assert
+        assert!(sample_frames(events, INTERVAL, MAX_SIDE).is_err());
+    }
+
     fn pts_and_interval() -> impl Strategy<Value = (u64, Vec<u64>)> {
         (1u64..=1_000_000).prop_flat_map(|interval_us| {
             let start = prop_oneof![Just(0u64), Just(u64::MAX), 0u64..=1_000_000];
@@ -472,7 +488,13 @@ mod tests {
         fn selects_the_first_frame_at_or_after_each_slot(
             (interval_us, pts) in pts_and_interval()
         ) {
-            let selected = select_slot_frames(&pts, u128::from(interval_us));
+            // Arrange
+            let interval = u128::from(interval_us);
+
+            // Act
+            let selected = select_slot_frames(&pts, interval);
+
+            // Assert
             if pts.is_empty() {
                 prop_assert!(selected.is_empty());
             } else {
@@ -484,19 +506,53 @@ mod tests {
                 for &index in &selected {
                     let frame_pts = pts[index];
                     prop_assert!(frame_pts >= first);
-                    let slot =
-                        (u128::from(frame_pts) - u128::from(first)) / u128::from(interval_us);
+                    let slot = (u128::from(frame_pts) - u128::from(first)) / interval;
                     prop_assert!(
                         slots.insert(slot, index).is_none(),
                         "slot {} has more than one frame",
                         slot
                     );
-                    let slot_start = u128::from(first) + slot * u128::from(interval_us);
+                    let slot_start = u128::from(first) + slot * interval;
                     let first_at_or_after = pts
                         .iter()
                         .position(|&pts| u128::from(pts) >= slot_start)
                         .expect("chosen frame is at or after its slot start");
                     prop_assert_eq!(index, first_at_or_after);
+                }
+            }
+        }
+
+        #[test]
+        fn selects_a_frame_for_every_slot_that_has_one(
+            (interval_us, pts) in pts_and_interval()
+        ) {
+            // Arrange
+            let interval = u128::from(interval_us);
+            let first = pts.first().copied();
+
+            // Act
+            let selected = select_slot_frames(&pts, interval);
+
+            // Assert: any unselected frame at or after the first has an earlier
+            // selected frame in the same or a later slot
+            if let Some(first) = first {
+                for (j, &pts_j) in pts.iter().enumerate() {
+                    if selected.contains(&j) || pts_j < first {
+                        continue;
+                    }
+                    let slot_j = (u128::from(pts_j) - u128::from(first)) / interval;
+                    let covered = selected.iter().any(|&i| {
+                        i < j && (u128::from(pts[i]) - u128::from(first)) / interval >= slot_j
+                    });
+                    prop_assert!(
+                        covered,
+                        "unselected frame {} at {} (slot {}) has no earlier selected frame in \
+                         that slot or later; selected {:?}",
+                        j,
+                        pts_j,
+                        slot_j,
+                        selected
+                    );
                 }
             }
         }
