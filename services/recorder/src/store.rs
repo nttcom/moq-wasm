@@ -332,6 +332,7 @@ mod tests {
             layout: Layout::Combined,
             format: RecordingFormat::Mp4,
             composite: false,
+            transcribe_language: "ja".to_string(),
             state: RoomState::Recording,
             members: vec![MemberStatus {
                 namespace: "anon/research/ucchy".to_string(),

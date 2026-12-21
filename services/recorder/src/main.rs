@@ -40,7 +40,7 @@ use std::{net::SocketAddr, path::PathBuf};
 use anyhow::Result;
 use clap::Parser;
 
-use crate::{bot_job::LauncherKind, recording::Layout};
+use crate::{bot_job::LauncherKind, recording::Layout, transcribe::valid_language};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -220,7 +220,7 @@ pub(crate) struct BotArgs {
     #[arg(long, value_name = "SECONDS")]
     pub(crate) max_seconds: u64,
 
-    /// `layout`, `composite`, `format` and `transcribe` of the recording, as a JSON object
+    /// `layout`, `composite`, `format`, `transcribe` and `transcribe_language` of the recording, as a JSON object
     #[arg(long, value_name = "JSON")]
     pub(crate) options: Option<String>,
 
@@ -321,6 +321,11 @@ pub(crate) struct TranscribeArgs {
     #[arg(long, default_value = "cohere-transcribe-2")]
     pub(crate) asr_model: String,
 
+    /// ISO 639-1 language code sent to the speech recognition service;
+    /// defaults to the recording's transcribe_language
+    #[arg(long, value_parser = parse_language)]
+    pub(crate) asr_language: Option<String>,
+
     /// Authorize to the speech recognition service with a Google ID token from
     /// the metadata server (Cloud Run)
     #[arg(long)]
@@ -328,6 +333,14 @@ pub(crate) struct TranscribeArgs {
 
     #[command(flatten)]
     pub(crate) search: SearchArgs,
+}
+
+fn parse_language(value: &str) -> Result<String, String> {
+    if valid_language(value) {
+        Ok(value.to_string())
+    } else {
+        Err(transcribe::LANGUAGE_ERROR.to_string())
+    }
 }
 
 /// Index one or all finished recordings of an app for search, then exit

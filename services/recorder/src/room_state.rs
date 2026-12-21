@@ -2,7 +2,14 @@ use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::recording::Layout;
+use crate::{
+    recording::Layout,
+    transcribe::{LANGUAGE_ERROR, valid_language},
+};
+
+fn default_transcribe_language() -> String {
+    "ja".to_string()
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -18,38 +25,43 @@ pub(crate) struct RecordingOptions {
     pub(crate) composite: bool,
     pub(crate) format: RecordingFormat,
     pub(crate) transcribe: Option<String>,
+    pub(crate) transcribe_language: String,
 }
 
 impl RecordingOptions {
-    pub(crate) fn from_json(body: &Value) -> Result<Self, &'static str> {
+    pub(crate) fn from_json(body: &Value) -> Result<Self, String> {
         let layout = match body.get("layout").and_then(Value::as_str) {
             None => Layout::Combined,
-            Some(name) => {
-                Layout::from_str(name, false).map_err(|_| "layout must be combined or per-track")?
-            }
+            Some(name) => Layout::from_str(name, false)
+                .map_err(|_| "layout must be combined or per-track".to_string())?,
         };
         let composite = match body.get("composite") {
             None => false,
             Some(Value::Bool(composite)) => *composite,
-            Some(_) => return Err("composite must be a boolean"),
+            Some(_) => return Err("composite must be a boolean".to_string()),
         };
         let format = match body.get("format") {
             None => RecordingFormat::Mp4,
-            Some(Value::String(name)) => {
-                RecordingFormat::from_str(name, false).map_err(|_| "format must be mp4 or moq")?
-            }
-            Some(_) => return Err("format must be mp4 or moq"),
+            Some(Value::String(name)) => RecordingFormat::from_str(name, false)
+                .map_err(|_| "format must be mp4 or moq".to_string())?,
+            Some(_) => return Err("format must be mp4 or moq".to_string()),
         };
         let transcribe = match body.get("transcribe") {
             None => None,
             Some(Value::String(name)) if name == "cohere-transcribe-2" => Some(name.clone()),
-            Some(_) => return Err("transcribe must be cohere-transcribe-2"),
+            Some(_) => return Err("transcribe must be cohere-transcribe-2".to_string()),
+        };
+        let transcribe_language = match body.get("transcribe_language") {
+            None => default_transcribe_language(),
+            Some(Value::String(language)) if valid_language(language) => language.clone(),
+            Some(_) => return Err(format!("transcribe_language {LANGUAGE_ERROR}")),
         };
         Ok(Self {
             layout,
             composite,
             format,
             transcribe,
+            transcribe_language,
         })
     }
 }
@@ -167,6 +179,8 @@ pub(crate) struct RoomRecord {
     pub(crate) format: RecordingFormat,
     #[serde(default)]
     pub(crate) composite: bool,
+    #[serde(default = "default_transcribe_language")]
+    pub(crate) transcribe_language: String,
     #[serde(flatten)]
     pub(crate) state: RoomState,
     #[serde(default)]
@@ -195,9 +209,10 @@ mod tests {
                 composite: false,
                 format: RecordingFormat::Mp4,
                 transcribe: None,
+                transcribe_language: "ja".to_string(),
             }
         );
-        assert_eq!(invalid, Err("format must be mp4 or moq"));
+        assert_eq!(invalid, Err("format must be mp4 or moq".to_string()));
     }
 
     #[test]
@@ -209,11 +224,50 @@ mod tests {
 
         // Assert
         assert_eq!(
-            accepted.unwrap().transcribe.as_deref(),
-            Some("cohere-transcribe-2")
+            accepted.unwrap(),
+            RecordingOptions {
+                layout: Layout::Combined,
+                composite: false,
+                format: RecordingFormat::Mp4,
+                transcribe: Some("cohere-transcribe-2".to_string()),
+                transcribe_language: "ja".to_string(),
+            }
         );
-        assert_eq!(wrong_model, Err("transcribe must be cohere-transcribe-2"));
-        assert_eq!(wrong_type, Err("transcribe must be cohere-transcribe-2"));
+        assert_eq!(
+            wrong_model,
+            Err("transcribe must be cohere-transcribe-2".to_string())
+        );
+        assert_eq!(
+            wrong_type,
+            Err("transcribe must be cohere-transcribe-2".to_string())
+        );
+    }
+
+    #[test]
+    fn transcription_language_accepts_two_lowercase_letters() {
+        // Act
+        let english = RecordingOptions::from_json(&json!({
+            "transcribe": "cohere-transcribe-2",
+            "transcribe_language": "en",
+        }));
+        let invalid = [
+            json!({ "transcribe_language": "EN" }),
+            json!({ "transcribe_language": "fil" }),
+            json!({ "transcribe_language": "e" }),
+            json!({ "transcribe_language": "engl" }),
+            json!({ "transcribe_language": "ja-JP" }),
+            json!({ "transcribe_language": "12" }),
+            json!({ "transcribe_language": true }),
+        ];
+
+        // Assert
+        assert_eq!(english.unwrap().transcribe_language, "en".to_string());
+        for body in invalid {
+            assert_eq!(
+                RecordingOptions::from_json(&body),
+                Err(format!("transcribe_language {LANGUAGE_ERROR}"))
+            );
+        }
     }
 
     #[test]
@@ -225,6 +279,7 @@ mod tests {
             layout: Layout::PerTrack,
             format: RecordingFormat::Mp4,
             composite: true,
+            transcribe_language: "en".to_string(),
             state: RoomState::Failed("relay gone".to_string()),
             members: vec![MemberStatus {
                 namespace: "anon/research/ucchy".to_string(),
@@ -259,6 +314,7 @@ mod tests {
             layout: Layout::Combined,
             format: RecordingFormat::Moq,
             composite: false,
+            transcribe_language: "ja".to_string(),
             state: RoomState::Recording,
             members: vec![MemberStatus {
                 namespace: "anon/research/ucchy".to_string(),
@@ -283,7 +339,8 @@ mod tests {
                 r#"{"composite":false,"error":null,"format":"moq","id":"1700000000000-a1b2c3","#,
                 r#""layout":"combined","members":[{"error":null,"finished":false,"#,
                 r#""namespace":"anon/research/ucchy","started_at_ms":1700000000100}],"#,
-                r#""namespace_prefix":"anon/research","state":"recording","updated_at_ms":1700000030000}"#,
+                r#""namespace_prefix":"anon/research","state":"recording","#,
+                r#""transcribe_language":"ja","updated_at_ms":1700000030000}"#,
             )
         );
         assert_eq!(waiting, r#"{"error":null,"state":"waiting"}"#);
@@ -323,6 +380,7 @@ mod tests {
                 layout: Layout::PerTrack,
                 format: RecordingFormat::Mp4,
                 composite: false,
+                transcribe_language: "ja".to_string(),
                 state: RoomState::Failed(String::new()),
                 members: vec![MemberStatus {
                     namespace: "anon/research/ucchy".to_string(),

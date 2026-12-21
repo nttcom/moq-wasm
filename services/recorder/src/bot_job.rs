@@ -78,6 +78,7 @@ struct RecordingJob {
 enum TranscribeLaunch {
     Ready {
         model: String,
+        language: String,
         asr_url: String,
         asr_identity_token: bool,
         launcher: JobLauncher,
@@ -111,6 +112,7 @@ async fn prepare(args: BotArgs, dispatcher: &Arc<BotDispatcherClient>) -> Result
         layout: options.layout,
         format: options.format,
         composite: options.composite,
+        transcribe_language: options.transcribe_language.clone(),
         state: RoomState::Starting,
         members: Vec::new(),
         updated_at_ms: now_ms(),
@@ -127,7 +129,7 @@ async fn prepare(args: BotArgs, dispatcher: &Arc<BotDispatcherClient>) -> Result
     let launcher = composite_launcher(&args)?;
     let transcribe = options
         .transcribe
-        .map(|model| transcribe_launch(&args, model));
+        .map(|model| transcribe_launch(&args, model, options.transcribe_language.clone()));
     Ok(RecordingJob {
         store,
         store_url: args.store,
@@ -183,7 +185,7 @@ fn composite_launcher(args: &BotArgs) -> Result<JobLauncher> {
     )
 }
 
-fn transcribe_launch(args: &BotArgs, model: String) -> TranscribeLaunch {
+fn transcribe_launch(args: &BotArgs, model: String, language: String) -> TranscribeLaunch {
     let Some(asr_url) = args.asr_url.clone() else {
         return TranscribeLaunch::Skipped("--asr-url is not configured".to_string());
     };
@@ -197,6 +199,7 @@ fn transcribe_launch(args: &BotArgs, model: String) -> TranscribeLaunch {
     ) {
         Ok(launcher) => TranscribeLaunch::Ready {
             model,
+            language,
             asr_url,
             asr_identity_token: args.asr_identity_token,
             launcher,
@@ -341,6 +344,7 @@ impl RecordingJob {
             }
             TranscribeLaunch::Ready {
                 model,
+                language,
                 asr_url,
                 asr_identity_token,
                 launcher,
@@ -362,6 +366,8 @@ impl RecordingJob {
                     asr_url.clone(),
                     "--asr-model".to_string(),
                     model.clone(),
+                    "--asr-language".to_string(),
+                    language.clone(),
                 ];
                 if *asr_identity_token {
                     command.push("--asr-identity-token".to_string());
@@ -545,6 +551,7 @@ mod tests {
             },
             transcribe: Some(TranscribeLaunch::Ready {
                 model: "cohere-transcribe-2".to_string(),
+                language: "ja".to_string(),
                 asr_url: "http://asr.invalid".to_string(),
                 asr_identity_token: false,
                 launcher: JobLauncher::Local {
@@ -604,14 +611,20 @@ mod tests {
                 None,
             ),
             "cohere-transcribe-2".to_string(),
+            "ja".to_string(),
         );
         let missing_job = transcribe_launch(
             &bot_args(LauncherKind::Kubernetes, None, Some("http://asr.invalid")),
             "cohere-transcribe-2".to_string(),
+            "ja".to_string(),
         );
         let mut local_args = bot_args(LauncherKind::Local, None, Some("http://asr.invalid"));
         local_args.asr_identity_token = true;
-        let local = transcribe_launch(&local_args, "cohere-transcribe-2".to_string());
+        let local = transcribe_launch(
+            &local_args,
+            "cohere-transcribe-2".to_string(),
+            "ja".to_string(),
+        );
 
         // Assert
         assert!(matches!(
@@ -644,6 +657,7 @@ mod tests {
                 None,
             ),
             "cohere-transcribe-2".to_string(),
+            "ja".to_string(),
         );
         let job = recording_job(
             &dir,
@@ -691,6 +705,7 @@ mod tests {
             },
             Some(TranscribeLaunch::Ready {
                 model: "cohere-transcribe-2".to_string(),
+                language: "en".to_string(),
                 asr_url: "http://asr.example".to_string(),
                 asr_identity_token: true,
                 launcher,
@@ -726,6 +741,8 @@ mod tests {
                 "http://asr.example".to_string(),
                 "--asr-model".to_string(),
                 "cohere-transcribe-2".to_string(),
+                "--asr-language".to_string(),
+                "en".to_string(),
                 "--asr-identity-token".to_string(),
             ]
         );
@@ -748,6 +765,7 @@ mod tests {
             },
             Some(TranscribeLaunch::Ready {
                 model: "cohere-transcribe-2".to_string(),
+                language: "ja".to_string(),
                 asr_url: "http://asr.example".to_string(),
                 asr_identity_token: false,
                 launcher: JobLauncher::Local {
@@ -791,6 +809,7 @@ mod tests {
             },
             Some(TranscribeLaunch::Ready {
                 model: "cohere-transcribe-2".to_string(),
+                language: "ja".to_string(),
                 asr_url: "http://asr.example".to_string(),
                 asr_identity_token: false,
                 launcher,

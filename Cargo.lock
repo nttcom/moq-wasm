@@ -3626,6 +3626,7 @@ dependencies = [
  "telemetry-otlp",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "transcode",
  "url",
 ]

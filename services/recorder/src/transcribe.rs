@@ -12,12 +12,16 @@ use crate::{
 };
 
 pub(crate) const SAMPLE_RATE: u32 = 16_000;
+pub(crate) const LANGUAGE_ERROR: &str = "must be 2 lowercase ASCII letters";
 const PIECE_SECONDS: usize = 9 * 60;
 const QUIET_SEARCH_SECONDS: usize = 60;
 const WINDOW_SECONDS: usize = 1;
 const MAX_LOOKAHEAD: usize = 8;
 const MAX_IN_FLIGHT: usize = 2;
 const ASR_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+const RETRY_INITIAL_DELAY: Duration = Duration::from_secs(2);
+const RETRY_MAX_DELAY: Duration = Duration::from_secs(60);
+const RETRY_MAX_ELAPSED: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CharTime {
@@ -50,20 +54,58 @@ pub(crate) struct AsrClient {
     http: reqwest::Client,
     url: String,
     model: String,
+    language: String,
     identity_token: bool,
 }
 
 impl AsrClient {
-    pub(crate) fn new(url: &str, model: &str, identity_token: bool) -> Self {
+    pub(crate) fn new(url: &str, model: &str, language: &str, identity_token: bool) -> Self {
         Self {
             http: reqwest::Client::new(),
             url: url.trim_end_matches('/').to_string(),
             model: model.to_string(),
+            language: language.to_string(),
             identity_token,
         }
     }
 
     async fn transcribe(&self, pcm: &[i16]) -> Result<AsrResponse> {
+        let url = format!("{}/v1/audio/transcriptions", self.url);
+        let started = tokio::time::Instant::now();
+        let mut attempt = 1u32;
+        loop {
+            let response = self.send(&url, pcm).await?;
+            let status = response.status();
+            if status.is_success() {
+                return response
+                    .json()
+                    .await
+                    .with_context(|| format!("ASR service answered malformed JSON from {url}"));
+            }
+            let retry_after = retry_after_seconds(&response);
+            let body = response.text().await.unwrap_or_default();
+            if !matches!(
+                status,
+                reqwest::StatusCode::TOO_MANY_REQUESTS | reqwest::StatusCode::SERVICE_UNAVAILABLE
+            ) {
+                bail!("ASR service answered {status}: {body}");
+            }
+            let remaining = RETRY_MAX_ELAPSED.saturating_sub(started.elapsed());
+            let Some(delay) = retry_delay(attempt, retry_after, remaining) else {
+                bail!("ASR service answered {status}: {body}");
+            };
+            tracing::warn!(
+                http_status = status.as_u16(),
+                retry_delay_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
+                attempt,
+                "retrying the ASR request"
+            );
+            tokio::time::sleep(delay).await;
+            attempt += 1;
+        }
+    }
+
+    async fn send(&self, url: &str, pcm: &[i16]) -> Result<reqwest::Response> {
         let file = reqwest::multipart::Part::bytes(wav(pcm, SAMPLE_RATE))
             .file_name("piece.wav")
             .mime_str("audio/wav")
@@ -71,31 +113,47 @@ impl AsrClient {
         let form = reqwest::multipart::Form::new()
             .part("file", file)
             .text("model", self.model.clone())
-            .text("language", "ja")
+            .text("language", self.language.clone())
             .text("response_format", "verbose_json")
             .text("timestamp_granularities[]", "word");
-        let url = format!("{}/v1/audio/transcriptions", self.url);
-        let mut request = self.http.post(&url).timeout(ASR_TIMEOUT).multipart(form);
+        let mut request = self.http.post(url).timeout(ASR_TIMEOUT).multipart(form);
         if self.identity_token {
             let token = google_cloud::identity_token(&self.http, &self.url)
                 .await
                 .context("cannot get an ID token for the ASR service")?;
             request = request.bearer_auth(token);
         }
-        let response = request
+        request
             .send()
             .await
-            .with_context(|| format!("cannot reach {url}"))?;
-        let status = response.status();
-        if !status.is_success() {
-            let body = response.text().await.unwrap_or_default();
-            bail!("ASR service answered {status}: {body}");
-        }
-        response
-            .json()
-            .await
-            .with_context(|| format!("ASR service answered malformed JSON from {url}"))
+            .with_context(|| format!("cannot reach {url}"))
     }
+}
+
+fn retry_after_seconds(response: &reqwest::Response) -> Option<u64> {
+    response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse().ok())
+}
+
+fn retry_delay(attempt: u32, retry_after: Option<u64>, remaining: Duration) -> Option<Duration> {
+    if remaining.is_zero() {
+        return None;
+    }
+    let exponential = RETRY_INITIAL_DELAY.saturating_mul(1u32 << attempt.saturating_sub(1).min(5));
+    let delay = retry_after
+        .map(|seconds| Duration::from_secs(seconds.max(1)))
+        .unwrap_or(exponential)
+        .min(RETRY_MAX_DELAY)
+        .min(remaining);
+    Some(delay)
+}
+
+pub(crate) fn valid_language(language: &str) -> bool {
+    let bytes = language.as_bytes();
+    bytes.len() == 2 && bytes.iter().all(|byte| byte.is_ascii_lowercase())
 }
 
 /// Transcribes a member's camera audio on the room timeline starting at `origin`.
@@ -131,18 +189,12 @@ pub(crate) async fn transcribe_events(
         let speaker = speaker.clone();
         async move {
             let response = asr.transcribe(pcm).await?;
-            let times = align(&response.text, &response.words);
-            Ok::<_, anyhow::Error>(
-                cues(&response.text, &times, offset_ms)
-                    .into_iter()
-                    .map(|cue| TranscriptSegment {
-                        speaker: speaker.clone(),
-                        start_ms: cue.start_ms,
-                        end_ms: cue.end_ms,
-                        text: cue.text,
-                    })
-                    .collect::<Vec<_>>(),
-            )
+            Ok::<_, anyhow::Error>(piece_segments(
+                &speaker,
+                &response.text,
+                &response.words,
+                offset_ms,
+            ))
         }
     });
     let segments = futures_util::stream::iter(transcriptions)
@@ -206,17 +258,21 @@ fn window_energy(pcm: &[i16], start: usize, len: usize) -> u128 {
 /// Aligns each `text` char to the time of the word char it matches. Words are
 /// a subsequence of `text`; unmatched text chars take the previous matched
 /// char's time, or the first word's start before the first match.
+#[cfg(test)]
 pub(crate) fn align(text: &str, words: &[Word]) -> Vec<CharTime> {
+    align_chars(text, words).times
+}
+
+struct AlignedChars {
+    times: Vec<CharTime>,
+    matched: Vec<bool>,
+}
+
+fn align_chars(text: &str, words: &[Word]) -> AlignedChars {
     let text_chars: Vec<char> = text.chars().collect();
     let word_chars: Vec<(char, CharTime)> = words
         .iter()
-        .flat_map(|word| {
-            let time = CharTime {
-                start_ms: seconds_to_ms(word.start),
-                end_ms: seconds_to_ms(word.end),
-            };
-            word.word.chars().map(move |ch| (ch, time))
-        })
+        .flat_map(|word| word.word.chars().map(move |ch| (ch, word_time(word))))
         .collect();
     let first_start = words.first().map_or(0, |word| seconds_to_ms(word.start));
     let first = CharTime {
@@ -224,6 +280,7 @@ pub(crate) fn align(text: &str, words: &[Word]) -> Vec<CharTime> {
         end_ms: first_start,
     };
     let mut times = vec![first; text_chars.len()];
+    let mut matched = vec![false; text_chars.len()];
     let mut next_text = 0usize;
     let mut last = first;
     for (ch, time) in word_chars {
@@ -241,24 +298,164 @@ pub(crate) fn align(text: &str, words: &[Word]) -> Vec<CharTime> {
             *slot = last;
         }
         times[index] = time;
+        matched[index] = true;
         last = time;
         next_text = index + 1;
     }
     for slot in &mut times[next_text..] {
         *slot = last;
     }
-    times
+    AlignedChars { times, matched }
+}
+
+fn word_time(word: &Word) -> CharTime {
+    CharTime {
+        start_ms: seconds_to_ms(word.start),
+        end_ms: seconds_to_ms(word.end),
+    }
+}
+
+fn is_punctuation(ch: char) -> bool {
+    ch.is_ascii_punctuation()
+        || matches!(
+            ch,
+            '。' | '、'
+                | '，'
+                | '．'
+                | '！'
+                | '？'
+                | '：'
+                | '；'
+                | '・'
+                | '…'
+                | '「'
+                | '」'
+                | '『'
+                | '』'
+                | '（'
+                | '）'
+                | '【'
+                | '】'
+                | '〈'
+                | '〉'
+                | '《'
+                | '》'
+                | '—'
+                | '–'
+                | '〜'
+        )
+}
+
+fn has_enough_coverage(text: &str, matched: &[bool]) -> bool {
+    let mut significant = 0usize;
+    let mut hit = 0usize;
+    for (ch, matched) in text.chars().zip(matched) {
+        if ch.is_whitespace() || is_punctuation(ch) {
+            continue;
+        }
+        significant += 1;
+        if *matched {
+            hit += 1;
+        }
+    }
+    significant == 0 || hit * 2 >= significant
+}
+
+fn word_cues(words: &[Word], offset_ms: u64) -> Vec<Cue> {
+    let mut chars = Vec::new();
+    let mut times = Vec::new();
+    let mut breaks = Vec::new();
+    for (index, word) in words.iter().enumerate() {
+        let time = word_time(word);
+        let first = word.word.chars().next();
+        if !chars.is_empty()
+            && first.is_some_and(|ch| ch.is_ascii_alphanumeric())
+            && chars.last().is_some_and(|ch: &char| {
+                ch.is_ascii_alphanumeric() || matches!(*ch, '.' | ',' | '!' | '?' | ';' | ':')
+            })
+        {
+            chars.push(' ');
+            times.push(time);
+            breaks.push(false);
+        }
+        for ch in word.word.chars() {
+            chars.push(ch);
+            times.push(time);
+            breaks.push(false);
+        }
+        if let Some(next) = words.get(index + 1)
+            && seconds_to_ms(next.start) > seconds_to_ms(word.end).saturating_add(1_000)
+            && let Some(last) = breaks.last_mut()
+        {
+            *last = true;
+        }
+    }
+    cues_with_breaks(&chars, &times, offset_ms, &breaks)
+}
+
+fn piece_cues(text: &str, words: &[Word], offset_ms: u64) -> Vec<Cue> {
+    let aligned = align_chars(text, words);
+    if !words.is_empty() && !has_enough_coverage(text, &aligned.matched) {
+        word_cues(words, offset_ms)
+    } else {
+        cues(text, &aligned.times, offset_ms)
+    }
+}
+
+fn collapse_repeats(cues: Vec<Cue>) -> Vec<Cue> {
+    let mut collapsed: Vec<Cue> = Vec::with_capacity(cues.len());
+    for cue in cues {
+        if let Some(last) = collapsed.last_mut()
+            && last.text == cue.text
+            && cue.start_ms <= last.end_ms.saturating_add(1_000)
+        {
+            last.end_ms = last.end_ms.max(cue.end_ms);
+            continue;
+        }
+        collapsed.push(cue);
+    }
+    collapsed
+}
+
+fn piece_segments(
+    speaker: &str,
+    text: &str,
+    words: &[Word],
+    offset_ms: u64,
+) -> Vec<TranscriptSegment> {
+    collapse_repeats(piece_cues(text, words, offset_ms))
+        .into_iter()
+        .map(|cue| TranscriptSegment {
+            speaker: speaker.to_string(),
+            start_ms: cue.start_ms,
+            end_ms: cue.end_ms,
+            text: cue.text,
+        })
+        .collect()
 }
 
 /// Splits `text` after sentence marks, keeping the mark, with ms times on the
 /// room clock.
 pub(crate) fn cues(text: &str, times: &[CharTime], offset_ms: u64) -> Vec<Cue> {
     let chars: Vec<char> = text.chars().collect();
+    let breaks = vec![false; chars.len()];
+    cues_with_breaks(&chars, times, offset_ms, &breaks)
+}
+
+fn cues_with_breaks(
+    chars: &[char],
+    times: &[CharTime],
+    offset_ms: u64,
+    breaks: &[bool],
+) -> Vec<Cue> {
     let mut cues = Vec::new();
     let mut start = 0;
     let mut index = 0;
     while index < chars.len() {
-        let boundary = matches!(chars[index], '。' | '！' | '？' | '!' | '?');
+        let boundary = matches!(chars[index], '。' | '！' | '？' | '!' | '?')
+            || (chars[index] == '.'
+                && (index + 1 == chars.len() || chars[index + 1].is_whitespace()))
+            || breaks[index];
         index += 1;
         if !boundary && index < chars.len() {
             continue;
@@ -327,7 +524,18 @@ fn wav_header(data_bytes: u32, sample_rate: u32) -> [u8; 44] {
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        collections::VecDeque,
+        sync::{Arc, Mutex},
+    };
+
+    use http_body_util::Full;
+    use hyper::{
+        Response, StatusCode,
+        body::{Bytes, Incoming},
+    };
     use proptest::prelude::*;
+    use tracing_subscriber::prelude::*;
 
     use super::*;
 
@@ -614,6 +822,350 @@ mod tests {
     }
 
     #[test]
+    fn falls_back_to_word_times_when_text_coverage_is_low() {
+        // Arrange: repeated loop text far outnumbers the short word list
+        let words = [
+            Word {
+                word: "アユーレイ。".to_string(),
+                start: 11.0,
+                end: 11.8,
+            },
+            Word {
+                word: "テスト。".to_string(),
+                start: 20.0,
+                end: 20.5,
+            },
+        ];
+        let text = "アユーレイ? アユーレイ? アユーレイ? アユーレイ?";
+
+        // Act
+        let segments = piece_segments("anon/room/a", text, &words, 1_000);
+
+        // Assert: segments come from the words, with their start times
+        assert_eq!(
+            segments,
+            [
+                TranscriptSegment {
+                    speaker: "anon/room/a".to_string(),
+                    start_ms: 12_000,
+                    end_ms: 12_800,
+                    text: "アユーレイ。".to_string(),
+                },
+                TranscriptSegment {
+                    speaker: "anon/room/a".to_string(),
+                    start_ms: 21_000,
+                    end_ms: 21_500,
+                    text: "テスト。".to_string(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn collapses_repeated_identical_segments_within_a_piece() {
+        // Arrange: three identical cues from an aligned text
+        let words = [
+            Word {
+                word: "あ。".to_string(),
+                start: 1.0,
+                end: 2.0,
+            },
+            Word {
+                word: "あ。".to_string(),
+                start: 3.0,
+                end: 4.0,
+            },
+            Word {
+                word: "あ。".to_string(),
+                start: 5.0,
+                end: 6.0,
+            },
+        ];
+
+        // Act
+        let segments = piece_segments("anon/room/a", "あ。あ。あ。", &words, 1_000);
+
+        // Assert: one segment spans the whole run
+        assert_eq!(
+            segments,
+            [TranscriptSegment {
+                speaker: "anon/room/a".to_string(),
+                start_ms: 2_000,
+                end_ms: 7_000,
+                text: "あ。".to_string(),
+            }]
+        );
+    }
+
+    #[test]
+    fn keeps_spaced_identical_segments_apart() {
+        // Arrange: three identical replies more than a second apart
+        let words = [
+            Word {
+                word: "はい。".to_string(),
+                start: 10.0,
+                end: 11.0,
+            },
+            Word {
+                word: "はい。".to_string(),
+                start: 95.0,
+                end: 96.0,
+            },
+            Word {
+                word: "はい。".to_string(),
+                start: 300.0,
+                end: 301.0,
+            },
+        ];
+
+        // Act
+        let segments = piece_segments("anon/room/a", "はい。はい。はい。", &words, 0);
+
+        // Assert: each reply keeps its own time range
+        assert_eq!(
+            segments,
+            [
+                TranscriptSegment {
+                    speaker: "anon/room/a".to_string(),
+                    start_ms: 10_000,
+                    end_ms: 11_000,
+                    text: "はい。".to_string(),
+                },
+                TranscriptSegment {
+                    speaker: "anon/room/a".to_string(),
+                    start_ms: 95_000,
+                    end_ms: 96_000,
+                    text: "はい。".to_string(),
+                },
+                TranscriptSegment {
+                    speaker: "anon/room/a".to_string(),
+                    start_ms: 300_000,
+                    end_ms: 301_000,
+                    text: "はい。".to_string(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn splits_punctuation_free_word_cues_at_long_pauses() {
+        // Arrange: two punctuation-free Japanese words with a 1.5 s gap
+        let words = [
+            Word {
+                word: "こんにちは".to_string(),
+                start: 0.0,
+                end: 1.0,
+            },
+            Word {
+                word: "さようなら".to_string(),
+                start: 2.5,
+                end: 3.5,
+            },
+        ];
+
+        // Act
+        let cues = word_cues(&words, 1_000);
+
+        // Assert: the pause splits the fallback into two cues without spaces
+        assert_eq!(
+            cues,
+            [
+                Cue {
+                    start_ms: 1_000,
+                    end_ms: 2_000,
+                    text: "こんにちは".to_string(),
+                },
+                Cue {
+                    start_ms: 3_500,
+                    end_ms: 4_500,
+                    text: "さようなら".to_string(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn joins_english_word_cues_with_spaces() {
+        // Arrange: two words without leading spaces
+        let words = [
+            Word {
+                word: "Hello".to_string(),
+                start: 0.0,
+                end: 0.5,
+            },
+            Word {
+                word: "world".to_string(),
+                start: 0.6,
+                end: 1.0,
+            },
+        ];
+
+        // Act
+        let cues = word_cues(&words, 0);
+
+        // Assert: the words read as one spaced cue
+        assert_eq!(
+            cues,
+            [Cue {
+                start_ms: 0,
+                end_ms: 1_000,
+                text: "Hello world".to_string(),
+            }]
+        );
+    }
+
+    #[test]
+    fn joins_english_word_cues_after_punctuation() {
+        // Arrange: three words with punctuation at the joins
+        let words = [
+            Word {
+                word: "Hello,".to_string(),
+                start: 0.0,
+                end: 0.5,
+            },
+            Word {
+                word: "world.".to_string(),
+                start: 0.6,
+                end: 1.0,
+            },
+            Word {
+                word: "Next".to_string(),
+                start: 1.1,
+                end: 1.5,
+            },
+        ];
+
+        // Act
+        let cues = word_cues(&words, 0);
+
+        // Assert: the words read as two spaced cues split after the sentence period
+        assert_eq!(
+            cues,
+            [
+                Cue {
+                    start_ms: 0,
+                    end_ms: 1_000,
+                    text: "Hello, world.".to_string(),
+                },
+                Cue {
+                    start_ms: 1_100,
+                    end_ms: 1_500,
+                    text: "Next".to_string(),
+                },
+            ]
+        );
+    }
+
+    fn dropped_text_and_words() -> impl Strategy<Value = (String, Vec<Word>, u64)> {
+        let ch = prop_oneof![
+            6 => Just('あ'),
+            2 => Just('い'),
+            2 => Just('う'),
+            4 => Just('。'),
+            2 => Just('！'),
+            2 => Just('？'),
+            1 => Just('!'),
+            1 => Just('?'),
+            1 => Just('.'),
+            1 => Just(' '),
+            1 => Just('ー'),
+            1 => Just('a'),
+            1 => Just('b'),
+        ];
+        let pieces = prop::collection::vec(prop::collection::vec(ch, 1..=4), 0..=8);
+        let drop_rate = prop_oneof![0.0f64..=0.45, 0.55f64..=1.0];
+        (pieces, drop_rate, 0u64..=5_000)
+            .prop_flat_map(|(pieces, rate, offset)| {
+                let significant = pieces
+                    .iter()
+                    .flatten()
+                    .filter(|ch| !ch.is_whitespace() && !is_punctuation(**ch))
+                    .count();
+                (
+                    prop::collection::vec(0.0f64..1.0, significant),
+                    Just(pieces),
+                    Just(rate),
+                    Just(offset),
+                )
+            })
+            .prop_map(|(draws, pieces, rate, offset)| {
+                let mut drops = draws.into_iter().map(|draw| draw < rate);
+                let mut text = String::new();
+                let mut words = Vec::new();
+                for (index, chars) in pieces.into_iter().enumerate() {
+                    let mut word = String::new();
+                    for ch in chars {
+                        text.push(ch);
+                        if !ch.is_whitespace()
+                            && !is_punctuation(ch)
+                            && drops.next().unwrap_or(false)
+                        {
+                            continue;
+                        }
+                        word.push(ch);
+                    }
+                    if word.is_empty() {
+                        continue;
+                    }
+                    let start = index as f64 * 0.5;
+                    words.push(Word {
+                        word,
+                        start,
+                        end: start + 0.4,
+                    });
+                }
+                (text, words, offset)
+            })
+    }
+
+    fn words_match_within_lookahead(text: &str, words: &[Word]) -> bool {
+        let text_chars: Vec<char> = text.chars().collect();
+        let mut next_text = 0usize;
+        for word in words {
+            for ch in word.word.chars() {
+                let window_end = next_text
+                    .saturating_add(MAX_LOOKAHEAD)
+                    .min(text_chars.len());
+                let Some(offset) = text_chars[next_text..window_end]
+                    .iter()
+                    .position(|&candidate| candidate == ch)
+                else {
+                    return false;
+                };
+                next_text += offset + 1;
+            }
+        }
+        true
+    }
+
+    proptest! {
+        #[test]
+        fn cues_follow_the_dropped_character_coverage((text, words, offset) in dropped_text_and_words()) {
+            prop_assume!(words_match_within_lookahead(&text, &words));
+            let significant = text
+                .chars()
+                .filter(|ch| !ch.is_whitespace() && !is_punctuation(*ch))
+                .count();
+            let kept = words
+                .iter()
+                .flat_map(|word| word.word.chars())
+                .filter(|ch| !ch.is_whitespace() && !is_punctuation(*ch))
+                .count();
+            prop_assume!(significant > 0);
+            let dropped = significant - kept;
+            let actual = piece_cues(&text, &words, offset);
+            if dropped * 2 <= significant {
+                let expected = cues(&text, &align(&text, &words), offset);
+                prop_assert_eq!(actual, expected);
+            } else {
+                prop_assume!(!words.is_empty());
+                let expected = word_cues(&words, offset);
+                prop_assert_eq!(actual, expected);
+            }
+        }
+    }
+
+    #[test]
     fn splits_cues_after_sentence_marks_on_the_room_clock() {
         // Arrange: three cues, the last without a mark, and a trailing blank cue
         let text = "あ。い！う? ";
@@ -647,6 +1199,309 @@ mod tests {
         );
         assert!(cues("", &[], 0).is_empty());
         assert!(cues("   ", &[time(0, 0), time(0, 0), time(0, 0)], 0).is_empty());
+    }
+
+    #[test]
+    fn splits_english_cues_after_sentence_periods_only() {
+        // Arrange: a decimal and a period with no following space are not sentence ends
+        let text = "Hello everyone. Today we cover 3.5 items. Thanks.";
+        let times: Vec<CharTime> = (0..text.chars().count() as u64)
+            .map(|index| time(index * 100, index * 100 + 50))
+            .collect();
+
+        // Act
+        let split = cues(text, &times, 0);
+
+        // Assert: three cues and no split inside 3.5 or after a period with no following space
+        assert_eq!(
+            split
+                .iter()
+                .map(|cue| cue.text.as_str())
+                .collect::<Vec<_>>(),
+            ["Hello everyone.", "Today we cover 3.5 items.", "Thanks.",]
+        );
+        let dotted = "e.g.x";
+        let dotted_times: Vec<CharTime> = (0..dotted.chars().count() as u64)
+            .map(|index| time(index * 100, index * 100 + 50))
+            .collect();
+        assert_eq!(
+            cues(dotted, &dotted_times, 0)
+                .iter()
+                .map(|cue| cue.text.as_str())
+                .collect::<Vec<_>>(),
+            ["e.g.x"]
+        );
+    }
+
+    struct ScriptedResponse {
+        status: StatusCode,
+        body: String,
+        retry_after: Option<u64>,
+    }
+
+    struct AsrStub {
+        url: String,
+        arrivals: tokio::sync::mpsc::UnboundedReceiver<tokio::time::Instant>,
+        _server: http_server::HttpServer,
+    }
+
+    async fn scripted_asr(responses: Vec<ScriptedResponse>) -> AsrStub {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let responses = Arc::new(Mutex::new(VecDeque::from(responses)));
+        let (sender, arrivals) = tokio::sync::mpsc::unbounded_channel();
+        let server = http_server::HttpServer::run(
+            listener,
+            move |_request: hyper::Request<Incoming>, _peer: std::net::SocketAddr| {
+                let responses = Arc::clone(&responses);
+                let sender = sender.clone();
+                async move {
+                    sender.send(tokio::time::Instant::now()).ok();
+                    let scripted =
+                        responses
+                            .lock()
+                            .unwrap()
+                            .pop_front()
+                            .unwrap_or(ScriptedResponse {
+                                status: StatusCode::INTERNAL_SERVER_ERROR,
+                                body: "no scripted response".to_string(),
+                                retry_after: None,
+                            });
+                    let mut builder = Response::builder().status(scripted.status);
+                    if let Some(seconds) = scripted.retry_after {
+                        builder = builder.header("retry-after", seconds.to_string());
+                    }
+                    builder.body(Full::new(Bytes::from(scripted.body))).unwrap()
+                }
+            },
+        );
+        AsrStub {
+            url,
+            arrivals,
+            _server: server,
+        }
+    }
+
+    fn ok_response() -> ScriptedResponse {
+        ScriptedResponse {
+            status: StatusCode::OK,
+            body: r#"{"text":"ok","words":[]}"#.to_string(),
+            retry_after: None,
+        }
+    }
+
+    struct RetryLog(tokio::sync::mpsc::UnboundedSender<()>);
+
+    impl<S> tracing_subscriber::Layer<S> for RetryLog
+    where
+        S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+    {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _context: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            if *event.metadata().level() != tracing::Level::WARN {
+                return;
+            }
+            let mut message = String::new();
+            struct Message<'a>(&'a mut String);
+            impl tracing::field::Visit for Message<'_> {
+                fn record_debug(
+                    &mut self,
+                    field: &tracing::field::Field,
+                    value: &dyn std::fmt::Debug,
+                ) {
+                    if field.name() == "message" {
+                        *self.0 = format!("{value:?}");
+                    }
+                }
+
+                fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                    if field.name() == "message" {
+                        *self.0 = value.to_string();
+                    }
+                }
+            }
+            event.record(&mut Message(&mut message));
+            if message.contains("retrying the ASR request") {
+                let _ = self.0.send(());
+            }
+        }
+    }
+
+    fn retry_harness() -> (
+        std::sync::mpsc::Sender<()>,
+        tokio::sync::mpsc::UnboundedReceiver<()>,
+        tracing::subscriber::DefaultGuard,
+    ) {
+        let (gate_sender, gate_receiver) = std::sync::mpsc::channel::<()>();
+        tokio::task::spawn_blocking(move || {
+            let _ = gate_receiver.recv();
+        });
+        let (warn_sender, warns) = tokio::sync::mpsc::unbounded_channel();
+        let guard = tracing::subscriber::set_default(
+            tracing_subscriber::registry().with(RetryLog(warn_sender)),
+        );
+        (gate_sender, warns, guard)
+    }
+
+    async fn wait_for_arrival(
+        task: &mut tokio::task::JoinHandle<Result<AsrResponse>>,
+        arrivals: &mut tokio::sync::mpsc::UnboundedReceiver<tokio::time::Instant>,
+    ) -> tokio::time::Instant {
+        tokio::select! {
+            instant = arrivals.recv() => instant.expect("the ASR stub stays alive"),
+            result = &mut *task => match result {
+                Ok(Ok(_)) => panic!("transcription finished before the next request"),
+                Ok(Err(error)) => panic!("transcription failed before the next request: {error:#}"),
+                Err(error) => panic!("transcription task failed: {error}"),
+            },
+        }
+    }
+
+    async fn wait_for_retry(
+        task: &mut tokio::task::JoinHandle<Result<AsrResponse>>,
+        warns: &mut tokio::sync::mpsc::UnboundedReceiver<()>,
+    ) {
+        tokio::select! {
+            warn = warns.recv() => assert!(warn.is_some(), "retry warning channel closed"),
+            result = &mut *task => match result {
+                Ok(Ok(_)) => panic!("transcription finished before retrying"),
+                Ok(Err(error)) => panic!("transcription failed before retrying: {error:#}"),
+                Err(error) => panic!("transcription task failed: {error}"),
+            },
+        }
+    }
+
+    #[test]
+    fn retry_delays_double_up_to_the_cap() {
+        // Act
+        let delays: Vec<Duration> = (1..=7)
+            .map(|attempt| retry_delay(attempt, None, Duration::from_secs(300)).unwrap())
+            .collect();
+
+        // Assert
+        assert_eq!(delays, [2, 4, 8, 16, 32, 60, 60].map(Duration::from_secs));
+        assert_eq!(
+            retry_delay(1, Some(7), Duration::from_secs(300)),
+            Some(Duration::from_secs(7))
+        );
+        assert_eq!(
+            retry_delay(1, Some(120), Duration::from_secs(300)),
+            Some(Duration::from_secs(60))
+        );
+        assert_eq!(
+            retry_delay(5, None, Duration::from_secs(5)),
+            Some(Duration::from_secs(5))
+        );
+        assert_eq!(
+            retry_delay(1, Some(0), Duration::from_secs(300)),
+            Some(Duration::from_secs(1))
+        );
+        assert_eq!(retry_delay(1, None, Duration::ZERO), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retries_429_and_503_with_exponential_backoff() {
+        // Arrange: the service answers 429, then 503, then 200
+        let (_gate_sender, mut warns, _guard) = retry_harness();
+        let mut stub = scripted_asr(vec![
+            ScriptedResponse {
+                status: StatusCode::TOO_MANY_REQUESTS,
+                body: "busy".to_string(),
+                retry_after: None,
+            },
+            ScriptedResponse {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                body: "cold".to_string(),
+                retry_after: None,
+            },
+            ok_response(),
+        ])
+        .await;
+        let client = AsrClient::new(&stub.url, "cohere-transcribe-2", "ja", false);
+        let pcm = [1i16, 2, 3];
+
+        // Act
+        let mut task = tokio::spawn(async move { client.transcribe(&pcm).await });
+        let first = wait_for_arrival(&mut task, &mut stub.arrivals).await;
+        wait_for_retry(&mut task, &mut warns).await;
+        tokio::time::advance(Duration::from_secs(2)).await;
+        let second = wait_for_arrival(&mut task, &mut stub.arrivals).await;
+        wait_for_retry(&mut task, &mut warns).await;
+        tokio::time::advance(Duration::from_secs(4)).await;
+        let third = wait_for_arrival(&mut task, &mut stub.arrivals).await;
+        let response = task.await.unwrap().unwrap();
+
+        // Assert: the delays double from 2 s to 4 s
+        assert_eq!(second - first, Duration::from_secs(2));
+        assert_eq!(third - second, Duration::from_secs(4));
+        assert_eq!(response.text, "ok");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn honours_retry_after_up_to_the_cap() {
+        // Arrange: the service asks for 7 s and then 120 s
+        let (_gate_sender, mut warns, _guard) = retry_harness();
+        let mut stub = scripted_asr(vec![
+            ScriptedResponse {
+                status: StatusCode::TOO_MANY_REQUESTS,
+                body: "busy".to_string(),
+                retry_after: Some(7),
+            },
+            ScriptedResponse {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                body: "cold".to_string(),
+                retry_after: Some(120),
+            },
+            ok_response(),
+        ])
+        .await;
+        let client = AsrClient::new(&stub.url, "cohere-transcribe-2", "ja", false);
+
+        // Act
+        let mut task = tokio::spawn(async move { client.transcribe(&[1i16]).await });
+        let first = wait_for_arrival(&mut task, &mut stub.arrivals).await;
+        wait_for_retry(&mut task, &mut warns).await;
+        tokio::time::advance(Duration::from_secs(7)).await;
+        let second = wait_for_arrival(&mut task, &mut stub.arrivals).await;
+        wait_for_retry(&mut task, &mut warns).await;
+        tokio::time::advance(Duration::from_secs(60)).await;
+        let third = wait_for_arrival(&mut task, &mut stub.arrivals).await;
+        task.await.unwrap().unwrap();
+
+        // Assert: Retry-After is honoured and capped at 60 s
+        assert_eq!(second - first, Duration::from_secs(7));
+        assert_eq!(third - second, Duration::from_secs(60));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn does_not_retry_a_400_response() {
+        // Arrange
+        let (_gate_sender, _warns, _guard) = retry_harness();
+        let mut stub = scripted_asr(vec![ScriptedResponse {
+            status: StatusCode::BAD_REQUEST,
+            body: "bad request".to_string(),
+            retry_after: None,
+        }])
+        .await;
+        let client = AsrClient::new(&stub.url, "cohere-transcribe-2", "ja", false);
+
+        // Act
+        let Err(error) = client.transcribe(&[1i16]).await else {
+            panic!("a 400 response should fail");
+        };
+
+        // Assert: one request, with the status and body in the error
+        let mut arrivals = 0;
+        while stub.arrivals.try_recv().is_ok() {
+            arrivals += 1;
+        }
+        let error = format!("{error:#}");
+        assert_eq!(arrivals, 1);
+        assert!(error.contains("400 Bad Request"), "{error}");
+        assert!(error.contains("bad request"), "{error}");
     }
 
     #[test]
