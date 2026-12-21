@@ -1,7 +1,7 @@
 # Design: AI Demo Bots Started per Room, on Demand
 
 ## Status
-Superseded by [`bot-dispatcher/architecture.md`](../bot-dispatcher/architecture.md) (which launches each bot as a job). Kept for historical context and the temporary-app token flow.
+Superseded by [`bot-dispatcher/architecture.md`](../bot-dispatcher/architecture.md) (which launches each bot as a job or, for the voice agent, as a Cloud Run service). Kept for historical context and the temporary-app token flow.
 
 ## Date
 2026-10-19
@@ -25,6 +25,16 @@ Previously, all three bots ran continuously on one weekday-scheduled VM (9:00–
 
 ## Decision
 Each bot gained a `serve` HTTP mode on Cloud Run that runs one asyncio bot task per room while at least one page holds a request open.
+
+### Running a Bot per HTTP Request on Cloud Run
+The voice agent can run as a Cloud Run service with concurrency 1. Its container default `CMD` is
+`python -m moq_bot_job.serve moq_ai_voice_agent.bot`; the server listens on `0.0.0.0:$PORT` (default
+8080), answers `GET /` for the startup probe, and starts one bot per `POST /run` with
+`{"args": [string...], "env": {string: string}}`. The response streams `started`, a blank line every
+20 s, and `exited <returncode>` until the bot exits; a second `/run` while a bot is alive returns
+`409`, malformed bodies return `400` with a fixed body, and `SIGTERM` is forwarded to the bot.
+Cloud Run IAM authenticates callers, and the held request keeps the bot's instance busy so the next
+bot is routed to another instance.
 
 ### Rooms in the Namespace
 Room IDs (`1–32` chars of `[a-z0-9-]`, taken from `?room=` or auto-generated into the URL) sit under the demo prefix (already covered by `anon/**`):
