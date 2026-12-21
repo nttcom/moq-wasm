@@ -65,7 +65,7 @@ struct RecordingJob {
     store_url: Url,
     launcher: JobLauncher,
     transcribe: Option<TranscribeLaunch>,
-    visual_index: Option<VisualIndexLaunch>,
+    visual_index: VisualIndexLaunch,
     key: RecordingKey,
     record_state: RoomRecord,
     room: RoomArgs,
@@ -137,7 +137,7 @@ async fn prepare(args: BotArgs, dispatcher: &Arc<BotDispatcherClient>) -> Result
     let transcribe = options
         .transcribe
         .map(|model| transcribe_launch(&args, model, options.transcribe_language.clone()));
-    let visual_index = Some(visual_index_launch(&args));
+    let visual_index = visual_index_launch(&args);
     Ok(RecordingJob {
         store,
         store_url: args.store,
@@ -324,9 +324,7 @@ impl RecordingJob {
                 "cannot write the transcript state"
             );
         }
-        if let Some(visual_index) = &self.visual_index {
-            self.launch_visual_index(visual_index, &result).await;
-        }
+        self.launch_visual_index(&self.visual_index, &result).await;
         result
     }
 
@@ -570,7 +568,7 @@ mod tests {
             store_url,
             launcher,
             transcribe,
-            visual_index: None,
+            visual_index: VisualIndexLaunch::Skipped,
             search: None,
             key: room_record_key(),
             record_state: room_record(RoomState::Starting),
@@ -642,7 +640,7 @@ mod tests {
                     program: PathBuf::from("unused"),
                 },
             }),
-            visual_index: None,
+            visual_index: VisualIndexLaunch::Skipped,
             key: room_record_key(),
             record_state: RoomRecord {
                 composite: true,
@@ -971,7 +969,7 @@ mod tests {
             },
             None,
         );
-        job.visual_index = Some(VisualIndexLaunch::Ready { launcher });
+        job.visual_index = VisualIndexLaunch::Ready { launcher };
         let work_dir = dir.join("out").display().to_string();
 
         // Act
