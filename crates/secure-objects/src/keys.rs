@@ -1,5 +1,3 @@
-//! Key identifiers, cipher-suite parameters, key sets, and AEAD block accounting.
-
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -26,7 +24,6 @@ impl KeyId {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum CipherSuite {
-    /// `AES_128_GCM_SHA256_128` (draft §7.2, required for v1).
     Aes128GcmSha256_128 = 0x0004,
 }
 
@@ -58,8 +55,8 @@ impl CipherSuite {
         1 << 36
     }
 
-    /// Number of 16-byte AES blocks billed for an encoded Secure Objects plaintext of
-    /// `plaintext_len` bytes: `ceil((plaintext_len + 16) / 16) + 1`.
+    /// 16-byte AES blocks billed for `plaintext_len` encoded plaintext bytes:
+    /// `ceil((plaintext_len + 16) / 16) + 1`.
     pub const fn encrypted_blocks(self, plaintext_len: usize) -> u64 {
         (plaintext_len as u64).div_ceil(16) + 2
     }
@@ -69,13 +66,10 @@ impl CipherSuite {
     }
 }
 
-/// A cipher suite and its exact-length base key.
-///
-/// `Debug` prints `[REDACTED]` and `Drop` zeroizes the key bytes.
+/// `Debug` prints `[REDACTED]`; `Drop` zeroizes the key bytes.
 #[derive(Clone)]
 #[non_exhaustive]
 pub enum TrackBaseKey {
-    /// `AES_128_GCM_SHA256_128` key material.
     Aes128GcmSha256_128([u8; 16]),
 }
 
@@ -131,7 +125,6 @@ pub struct NamespaceKeySet {
 }
 
 impl NamespaceKeySet {
-    /// Publisher (or bidirectional) key set with a guaranteed-present send key.
     pub fn new(send_key_id: KeyId, key: TrackBaseKey) -> Self {
         let mut keys = BTreeMap::new();
         keys.insert(send_key_id, key);
@@ -141,7 +134,6 @@ impl NamespaceKeySet {
         }
     }
 
-    /// Receive-only key set with no send key.
     pub fn receive_only() -> Self {
         Self {
             keys: BTreeMap::new(),
@@ -149,12 +141,12 @@ impl NamespaceKeySet {
         }
     }
 
-    /// Adds or replaces a decryption key without changing the active send key.
+    /// Adds or replaces a key without changing the active send key.
     pub fn add_key(&mut self, key_id: KeyId, key: TrackBaseKey) {
         self.keys.insert(key_id, key);
     }
 
-    /// Switches the active send key to an already-present `key_id`.
+    /// Switches the active send key; `key_id` must already be in the set.
     pub fn set_send_key(&mut self, key_id: KeyId) -> Result<(), KeyError> {
         if self.keys.contains_key(&key_id) {
             self.send_key_id = Some(key_id);
@@ -164,7 +156,7 @@ impl NamespaceKeySet {
         }
     }
 
-    /// Removes a retired key; refuses to remove the active send key.
+    /// Removes `key_id`; fails if it is the active send key or absent.
     pub fn remove_key(&mut self, key_id: KeyId) -> Result<(), KeyError> {
         if self.send_key_id == Some(key_id) {
             return Err(KeyError::ActiveSendKey(key_id));
@@ -186,7 +178,7 @@ impl NamespaceKeySet {
     }
 }
 
-/// Shared AEAD encryption block accounting for one `(FullTrackName, KeyId)`.
+/// Shared AEAD block counter for one `(FullTrackName, KeyId)`.
 #[derive(Debug, Default)]
 pub struct KeyUsage {
     pub(crate) encrypted_blocks: AtomicU64,
@@ -201,7 +193,6 @@ impl KeyUsage {
         }
     }
 
-    /// Reserves `blocks` when the total stays within `max_blocks`; returns the new total.
     pub(crate) fn reserve(&self, blocks: u64, max_blocks: u64) -> Option<u64> {
         self.encrypted_blocks
             .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
@@ -216,7 +207,6 @@ impl KeyUsage {
         self.encrypted_blocks.fetch_sub(blocks, Ordering::AcqRel);
     }
 
-    /// Flips the 75% rotation signal once; returns `true` only for the call that flipped it.
     pub(crate) fn signal_rotation_once(&self, total_blocks: u64, threshold: u64) -> bool {
         total_blocks >= threshold && !self.rotation_signaled.swap(true, Ordering::AcqRel)
     }

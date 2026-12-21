@@ -23,7 +23,6 @@ use crate::keys::{CipherSuite, KeyId, KeyUsage, TrackBaseKey};
 const KEY_LABEL_PREFIX: &[u8] = b"MOQ 1.0 Secure Objects Secret key ";
 const SALT_LABEL_PREFIX: &[u8] = b"MOQ 1.0 Secret salt ";
 
-/// Cached AEAD key and 12-byte salt for one `(FullTrackName, KeyId)`.
 pub(crate) struct TrackMaterial {
     cipher: Aes128Gcm,
     salt: [u8; 12],
@@ -134,7 +133,6 @@ pub(crate) fn expand_key_and_salt(
     (key, salt)
 }
 
-/// `CTR = group_id(u64 BE) || object_id(u32 BE)` (draft §3.6).
 pub(crate) fn ctr(group_id: u64, object_id: u32) -> [u8; 12] {
     let mut ctr = [0u8; 12];
     ctr[..8].copy_from_slice(&group_id.to_be_bytes());
@@ -142,7 +140,6 @@ pub(crate) fn ctr(group_id: u64, object_id: u32) -> [u8; 12] {
     ctr
 }
 
-/// `nonce = CTR XOR moq_salt` (draft §3.6, §3.8).
 pub(crate) fn nonce(salt: &[u8; 12], group_id: u64, object_id: u32) -> [u8; 12] {
     let ctr = ctr(group_id, object_id);
     let mut nonce = [0u8; 12];
@@ -152,8 +149,6 @@ pub(crate) fn nonce(salt: &[u8; 12], group_id: u64, object_id: u32) -> [u8; 12] 
     nonce
 }
 
-/// `SECURE_OBJECT_AAD = group_id(u64 BE) || object_id(u32 BE) ||
-/// publisher_priority(u8) || serialized_immutable_properties` (draft §3.5).
 pub(crate) fn build_aad(
     group_id: u64,
     object_id: u32,
@@ -205,7 +200,6 @@ impl fmt::Debug for DerivedTrackKey {
 }
 
 impl DerivedTrackKey {
-    /// Derives the key and salt for `(track, key_id)` and shares `usage` for block accounting.
     pub fn new(
         track: &FullTrackName,
         key_id: KeyId,
@@ -259,7 +253,7 @@ impl DerivedTrackKey {
         })
     }
 
-    /// Unprotects an object using the cached key and salt.
+    /// Unprotects an object; returns [`UnprotectError::UnknownKeyId`] if its Key ID does not match.
     pub fn unprotect(
         &self,
         metadata: ObjectMetadata,
@@ -275,8 +269,7 @@ impl DerivedTrackKey {
     }
 }
 
-/// Pure one-shot protect for crate tests (derives key/salt per call and skips
-/// [`KeyUsage`] accounting).
+/// One-shot test helper; derives key/salt per call and skips [`KeyUsage`].
 #[cfg(test)]
 pub(crate) fn protect(
     track: &FullTrackName,
@@ -297,7 +290,6 @@ pub(crate) fn protect(
     })
 }
 
-/// Pure one-shot unprotect for crate tests (derives key/salt per call).
 #[cfg(test)]
 pub(crate) fn unprotect(
     track: &FullTrackName,

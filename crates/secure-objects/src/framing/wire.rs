@@ -1,5 +1,3 @@
-//! Validation, property encoding, and plaintext framing for protect/unprotect.
-
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 use moqt::object::{ExtensionHeaders, KeyValuePair, VariantType};
 use moqt::wire::draft18;
@@ -88,7 +86,7 @@ fn encode_properties_checked(pairs: &[KeyValuePair]) -> Result<Bytes, ProtectErr
     for pair in pairs {
         validate_value_kind(pair)?;
     }
-    // Invariant: parity, odd value length, and ascending keys are validated, so encoding cannot fail.
+    // Invariant: parity and odd value length are validated above, and encode_properties sorts keys.
     Ok(draft18::encode_properties(pairs).expect("validated key-value pairs encode"))
 }
 

@@ -1,13 +1,9 @@
-//! Error types for `secure-objects`.
-
 use crate::keys::{CipherSuite, KeyId};
 
-/// Errors constructing a [`crate::FullTrackName`].
 #[derive(Debug, thiserror::Error, Clone, Copy, PartialEq, Eq)]
 #[error("invalid full track name: empty namespace field or draft-18 §2.4.1 length limit exceeded")]
 pub struct InvalidTrackName;
 
-/// Errors constructing key material or updating a [`crate::NamespaceKeySet`].
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum KeyError {
@@ -23,7 +19,6 @@ pub enum KeyError {
     ActiveSendKey(KeyId),
 }
 
-/// Errors protecting an object.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ProtectError {
@@ -39,7 +34,6 @@ pub enum ProtectError {
     EncryptFailed,
 }
 
-/// Errors unprotecting an object.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum UnprotectError {

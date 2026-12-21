@@ -1,10 +1,5 @@
 //! End-to-end object encryption for MoQT Secure Objects
 //! (`draft-ietf-moq-secure-objects-01`) over MoQT draft-18 object framing.
-//!
-//! [`DerivedTrackKey::protect`] encrypts and authenticates a MoQT object payload
-//! and its LOC properties, and [`DerivedTrackKey::unprotect`] reverses that.
-//! [`DerivedTrackKey`] caches the HKDF-derived key and salt and bills encrypted
-//! blocks to a shared [`KeyUsage`].
 
 mod cipher;
 mod error;
