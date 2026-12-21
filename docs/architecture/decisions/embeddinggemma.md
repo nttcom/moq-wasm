@@ -34,12 +34,14 @@ The prototype was measured on 2026-12-21 on aarch64 (Apple silicon, Lima VM); Cl
 
 Serve EmbeddingGemma 2 Q8_0 with the stock llama.cpp `llama-server --embeddings` image, with the GGUF baked in at build time, on Cloud Run CPU with `min-instances=0`. `recorder` calls `/v1/embeddings` with `reqwest` and keeps the prompts in Rust.
 
-The GGUF metadata covers mean pooling, the 768-dimensional output, and the dense projection, so the server needs no custom code. Its flags are `--embeddings`, `-ub 2048`, and `-b 2048`, where the larger batch sizes accept inputs over 512 tokens. Q8_0 keeps parity with the float32 reference and runs about 16x faster than BF16 on CPU.
+The GGUF metadata covers mean pooling, the 768-dimensional output, and the dense projection, so the server needs no custom code. Its flags are `--embeddings`, `-ub 2048`, `-b 2048`, `--mmproj /models/mmproj-embeddinggemma-2-Q8_0.gguf`, and `--image-max-tokens 70`, where the larger batch sizes accept inputs over 512 tokens. `LLAMA_ARG_THREADS=1` sets the thread count, which should not exceed the Cloud Run vCPU count. Q8_0 keeps parity with the float32 reference and runs about 16x faster than BF16 on CPU.
+
+The image also bakes `mmproj-embeddinggemma-2-Q8_0.gguf` (554,821,056 bytes), so `/v1/embeddings` embeds JPEG frames into the same 768-dimensional space as text; image inputs take no prompt prefix. The 70-token budget costs about 5.8x less CPU per frame than the default 280 and matched or beat it in retrieval (R@1 16/18 vs 14/18, R@5 18/18) on one film (147 frames, 18 queries); re-check on real recordings. Single frames are used instead of video clips: clips cost about 10x the latency, average away the timestamp, and need `--video-fps 1`. Frames are embedded directly instead of captioned by a VLM. Peak cgroup memory is about 1.0 GB after a 70-token image, so 1 vCPU / 2 GiB is enough.
 
 ## Consequences
 
 - **Positive:** No resident VM or GPU; the service scales to zero. The image uses the upstream llama.cpp server unchanged, and `recorder` adds no crate for embeddings.
-- **Negative:** A request after scale-to-zero waits for the instance to start, the image to load, and the model to load (1.2–3.8 s from local disk); Cloud Run cold start is not yet measured. CPU-only embedding of a large transcript backlog is slower than a GPU or BF16 batch run would be.
+- **Negative:** A request after scale-to-zero waits for the instance to start, the image to load, and the model to load (1.2–3.8 s from local disk; with the projector, about 0.3–0.5 s longer); Cloud Run cold start is not yet measured. CPU-only embedding of a large transcript backlog is slower than a GPU or BF16 batch run would be.
 - **Neutral:** The image pins the llama.cpp release and the model revision, so updating either is a deliberate change.
 
 ## References
