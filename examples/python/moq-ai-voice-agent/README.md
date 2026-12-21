@@ -19,7 +19,7 @@ flowchart LR
 
 | 役割 | Pipecat サービス | モデル |
 | --- | --- | --- |
-| 音声認識 | `GeminiSTTService` | `gemini-3.5-transcribe-live` |
+| 音声認識 | `GeminiSTTService` | `gemini-transcribe-live-1` |
 | 応答 | `GoogleLLMService`（Vertex AI は `GoogleVertexLLMService`） | `gemini-4-hydrogen` |
 | 音声合成 | `GeminiTTSService` | `gemini-3.8-flash-lite-tts`（声: `Kore`） |
 
