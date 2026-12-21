@@ -10,6 +10,17 @@ make relay
 
 Starts a local VTS, mints a relay token, and runs the relay at `https://127.0.0.1:4433` with a self-signed certificate in `services/relay/keys/`. For a two-relay setup, run `make relay-certs && docker compose build relay-common && docker compose up -d` (ports 4433 and 4434). The default stack starts Redis, VTS, and both relays; `docker compose --profile observability up -d` also starts the observability stack.
 
+## Run the prebuilt image
+
+```shell
+docker run --rm -p 4433:4433 -p 4433:4433/udp \
+  -v "$PWD/services/relay/keys:/certs:ro" -e RELAY_CERT_DIR=/certs \
+  -e RELAY_AUTH_DISABLED=true \
+  ghcr.io/nttcom/moq-wasm/relay:master
+```
+
+The published image ships no certificate. Mount a directory holding `cert.pem` and `key.pem` at `/certs`, or at `/workspace/services/relay/keys` (the image's default `RELAY_CERT_DIR`). `make relay-certs` generates a self-signed pair in `services/relay/keys`. `RELAY_AUTH_DISABLED=true` runs a standalone relay without authentication. For authenticated operation, set `AUTH_VTS_URL` and `AUTH_RELAY_TOKEN`.
+
 ## Configuration
 
 Empty values are treated as unset.

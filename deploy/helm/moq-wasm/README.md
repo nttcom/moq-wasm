@@ -11,12 +11,13 @@ Deploys MoQT [relays](../../../services/relay/README.md) with the [VTS](../../..
 | [Temporary apps](../../../services/temporary-apps/README.md) | `temporaryApps.enabled` | Token issuer for `temp-…` apps, with a generated signing secret |
 | [Ingest](../../../services/ingest-gateway/README.md) | `ingestGateway.enabled` | RTMP (TCP 1935), RTMPS (TCP 443) and SRT (UDP 9000) on a `LoadBalancer` Service |
 | [Observability](../../../services/observability/README.md) | `observability.enabled` | Statistics API, ClickHouse, an OpenTelemetry collector the services export to, and HyperDX |
+| [Qdrant](../../../docs/architecture/decisions/qdrant.md) | `qdrant.enabled` | Vector database for recording search, on a StatefulSet with a PVC |
 
 [`values.yaml`](values.yaml) documents every value.
 
 ## Install
 
-1. Build and push the images of the services you enable as `<registry>/<service>:<tag>`. VTS, temporary apps, bot-dispatcher, and observability share [`docker/rust-service.Dockerfile`](../../../docker/rust-service.Dockerfile) with `--build-arg PACKAGE=<service> --build-arg PORT=<port>`; the other services use `services/<service>/Dockerfile` (the relay with `--build-arg RELAY_BUILD_PROFILE=release`).
+1. Relay and VTS images are published to GHCR as `ghcr.io/nttcom/moq-wasm/relay:master` and `ghcr.io/nttcom/moq-wasm/vts:master`. The defaults use them, so skip this step unless you enable other services or want your own build. `master` moves with every push; pin production with `image.tag=<full commit SHA>`, which is published for every master commit. `image.registry` applies to every service, so enabling another service means building or mirroring the relay and VTS into your registry too. Build and push the images of the services you enable as `<registry>/<service>:<tag>`. VTS, temporary apps, bot-dispatcher, and observability share [`docker/rust-service.Dockerfile`](../../../docker/rust-service.Dockerfile) with `--build-arg PACKAGE=<service> --build-arg PORT=<port>`; the other services use `services/<service>/Dockerfile` (the relay with `--build-arg RELAY_BUILD_PROFILE=release`). Set `image.registry` and `image.tag` when you use your own images.
 2. Create the auth Secret: an `apps.json` registry with an `isRelay` app, and a relay token signed by it without `--relay-id` so all relays share it.
 
    ```shell
@@ -30,7 +31,6 @@ Deploys MoQT [relays](../../../services/relay/README.md) with the [VTS](../../..
 
    ```shell
    helm install moqt deploy/helm/moq-wasm \
-     --set image.registry=<registry>,image.tag=<tag> \
      --set relay.tls.secretName=<tls secret> \
      --set 'relay.publicHost=relay-$(POD_INDEX).example.com:443'
    kubectl get service -l app.kubernetes.io/instance=moqt   # EXTERNAL-IP of each relay
@@ -108,3 +108,4 @@ To keep a collector you already run, leave `observability.enabled` off and set `
 - The Secrets the chart generates (inner certificate, temporary-app secret, ClickHouse password, HyperDX secret) are read back from the cluster on upgrade. A tool that renders the chart without reaching the cluster makes new ones every time.
 - Signed download URLs of recordings need a `gs://` store.
 - `bot-dispatcher` keeps its records on a volume unless `botDispatcher.store` names an object store, and then runs as one replica.
+- Qdrant is a derived index with no backups; losing its volume needs a reindex from the transcripts.
