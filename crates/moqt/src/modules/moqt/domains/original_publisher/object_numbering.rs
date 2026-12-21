@@ -50,7 +50,6 @@ impl ObjectNumbering {
         self.closed
     }
 
-    /// Computes what `place` would return without changing the numbering.
     pub(super) fn preview(&self, boundary: GroupBoundary) -> Result<Option<Placement>> {
         match boundary {
             GroupBoundary::Within => self.preview_in_open_group(),
@@ -81,7 +80,6 @@ impl ObjectNumbering {
         }
     }
 
-    /// Applies a `Placement` returned by `preview`.
     pub(super) fn commit(&mut self, placement: Placement) {
         self.largest = Some(placement.location);
         self.closed = false;

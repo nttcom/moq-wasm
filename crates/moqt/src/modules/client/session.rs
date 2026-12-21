@@ -567,7 +567,6 @@ impl Session {
         self.session.url_scheme()
     }
 
-    /// The MoQT version the session negotiated with the peer.
     pub fn version(&self) -> Version {
         self.session.version()
     }

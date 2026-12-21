@@ -661,12 +661,10 @@ impl OriginalPublisher {
         Ok(())
     }
 
-    /// Sends an object built from the location it will get and the track's
-    /// Publisher Priority (draft-14 §7.1). `build` runs before the placement
-    /// is committed: if it returns `Err`, the track's numbering is unchanged,
-    /// nothing is cached or sent, and the error is returned as `Ok(Err(error))`.
-    /// When `build` returns `Ok`, the object is numbered, cached and sent as
-    /// `write` sends one.
+    /// Sends an object built from its assigned `Location` and the track's
+    /// Publisher Priority (draft-14 §7.1), with the same delivery semantics as
+    /// `write`. `build` runs before committing the placement: an `Err` leaves
+    /// numbering and cache untouched and returns `Ok(Err(error))`.
     pub async fn write_transform<E>(
         &self,
         namespace: &TrackNamespace,
@@ -702,12 +700,10 @@ impl OriginalPublisher {
         Ok(outcome)
     }
 
-    /// Sends a single-object group built from the location it will get and the
-    /// track's Publisher Priority (draft-14 §7.1), closing the group in the
-    /// numbering as `write_group` does. The returned extension headers are sent
-    /// on the group's object. As with `write_transform`, a failed `build`
-    /// leaves the numbering untouched, writes nothing and returns
-    /// `Ok(Err(error))`.
+    /// Sends a single-object group built from its assigned `Location` and the
+    /// track's Publisher Priority (draft-14 §7.1), closing the group as
+    /// `write_group` does. A failed `build` leaves numbering and cache
+    /// untouched and returns `Ok(Err(error))`.
     pub async fn write_group_transform<E>(
         &self,
         namespace: &TrackNamespace,
