@@ -15,19 +15,18 @@ import { t } from '../../utils/i18n'
 const PEAK_HOLD_MS = 700
 const PEAK_FALL_DB_PER_SECOND = 24
 
+export type MeterElements = {
+  meter: HTMLElement
+  fill: HTMLElement
+  peak: HTMLElement
+  rms: HTMLElement
+  peakValue: HTMLElement
+  speaking: HTMLElement
+}
+
 export type AcousticElements = {
-  micMeter: HTMLElement
-  micFill: HTMLElement
-  micPeak: HTMLElement
-  micRms: HTMLElement
-  micPeakValue: HTMLElement
-  micSpeaking: HTMLElement
-  botMeter: HTMLElement
-  botFill: HTMLElement
-  botPeak: HTMLElement
-  botRms: HTMLElement
-  botPeakValue: HTMLElement
-  botSpeaking: HTMLElement
+  mic: MeterElements
+  bot: MeterElements
   micWaveform: HTMLCanvasElement
   botWaveform: HTMLCanvasElement
 }
@@ -173,22 +172,10 @@ export class AcousticMonitor {
     this.waveform = undefined
     this.waveformDirty = true
     this.clearCanvases()
-    this.renderIdle(
-      this.elements.micMeter,
-      this.elements.micFill,
-      this.elements.micPeak,
-      this.elements.micRms,
-      this.elements.micPeakValue
-    )
-    this.setSpeaking(this.elements.micSpeaking, false)
-    this.renderIdle(
-      this.elements.botMeter,
-      this.elements.botFill,
-      this.elements.botPeak,
-      this.elements.botRms,
-      this.elements.botPeakValue
-    )
-    this.setSpeaking(this.elements.botSpeaking, false)
+    this.renderIdle(this.elements.mic)
+    this.setSpeaking(this.elements.mic.speaking, false)
+    this.renderIdle(this.elements.bot)
+    this.setSpeaking(this.elements.bot.speaking, false)
   }
 
   private disconnectMicrophone(): void {
@@ -206,30 +193,14 @@ export class AcousticMonitor {
 
     this.readMicrophone()
     this.mic = this.smooth(this.mic, this.micTarget, now, dt)
-    this.renderChannel(
-      this.elements.micMeter,
-      this.elements.micFill,
-      this.elements.micPeak,
-      this.elements.micRms,
-      this.elements.micPeakValue,
-      this.mic,
-      this.mic.speaking
-    )
-    this.setSpeaking(this.elements.micSpeaking, this.mic.speaking)
+    this.renderChannel(this.elements.mic, this.mic)
+    this.setSpeaking(this.elements.mic.speaking, this.mic.speaking)
     this.drawWaveform()
 
     this.readBot()
     this.bot = this.smooth(this.bot, this.botTarget, now, dt)
-    this.renderChannel(
-      this.elements.botMeter,
-      this.elements.botFill,
-      this.elements.botPeak,
-      this.elements.botRms,
-      this.elements.botPeakValue,
-      this.bot,
-      this.bot.speaking
-    )
-    this.setSpeaking(this.elements.botSpeaking, this.bot.speaking)
+    this.renderChannel(this.elements.bot, this.bot)
+    this.setSpeaking(this.elements.bot.speaking, this.bot.speaking)
 
     this.frame = requestAnimationFrame(this.tick)
   }
@@ -288,48 +259,34 @@ export class AcousticMonitor {
     return { rms, peakHold, peakHoldUntil, speaking: target.speaking || peakHold > SPEAKING_DB, silent: target.silent }
   }
 
-  private renderChannel(
-    meter: HTMLElement,
-    fill: HTMLElement,
-    peakMarker: HTMLElement,
-    rmsOutput: HTMLElement,
-    peakOutput: HTMLElement,
-    channel: Channel,
-    active: boolean
-  ): void {
-    fill.style.width = `${meterPercent(channel.rms).toFixed(1)}%`
-    peakMarker.style.left = `${Math.min(99.5, meterPercent(channel.peakHold)).toFixed(1)}%`
+  private renderChannel(meter: MeterElements, channel: Channel): void {
+    meter.fill.style.width = `${meterPercent(channel.rms).toFixed(1)}%`
+    meter.peak.style.left = `${Math.min(99.5, meterPercent(channel.peakHold)).toFixed(1)}%`
     const valueNow = channel.rms.toFixed(1)
-    if (meter.getAttribute('aria-valuenow') !== valueNow) {
-      meter.setAttribute('aria-valuenow', valueNow)
+    if (meter.meter.getAttribute('aria-valuenow') !== valueNow) {
+      meter.meter.setAttribute('aria-valuenow', valueNow)
     }
-    const activeText = String(active)
-    if (meter.dataset.active !== activeText) {
-      meter.dataset.active = activeText
+    const activeText = String(channel.speaking)
+    if (meter.meter.dataset.active !== activeText) {
+      meter.meter.dataset.active = activeText
     }
     const rmsText = formatDb(channel.rms, channel.silent && channel.rms <= FLOOR_DB)
-    if (rmsOutput.textContent !== rmsText) {
-      rmsOutput.textContent = rmsText
+    if (meter.rms.textContent !== rmsText) {
+      meter.rms.textContent = rmsText
     }
     const peakText = formatDb(channel.peakHold, channel.silent && channel.peakHold <= FLOOR_DB)
-    if (peakOutput.textContent !== peakText) {
-      peakOutput.textContent = peakText
+    if (meter.peakValue.textContent !== peakText) {
+      meter.peakValue.textContent = peakText
     }
   }
 
-  private renderIdle(
-    meter: HTMLElement,
-    fill: HTMLElement,
-    peakMarker: HTMLElement,
-    rmsOutput: HTMLElement,
-    peakOutput: HTMLElement
-  ): void {
-    fill.style.width = '0%'
-    peakMarker.style.left = '0%'
-    meter.setAttribute('aria-valuenow', String(FLOOR_DB))
-    delete meter.dataset.active
-    rmsOutput.textContent = '—'
-    peakOutput.textContent = '—'
+  private renderIdle(meter: MeterElements): void {
+    meter.fill.style.width = '0%'
+    meter.peak.style.left = '0%'
+    meter.meter.setAttribute('aria-valuenow', String(FLOOR_DB))
+    delete meter.meter.dataset.active
+    meter.rms.textContent = '—'
+    meter.peakValue.textContent = '—'
   }
 
   private setSpeaking(element: HTMLElement, speaking: boolean): void {

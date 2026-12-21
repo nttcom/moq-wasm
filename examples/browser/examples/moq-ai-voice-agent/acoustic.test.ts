@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import type { AudioLevel, SourceView } from 'moq-wasm/media'
-import type { AcousticElements } from './acoustic'
+import type { AcousticElements, MeterElements } from './acoustic'
 import { dbfs, meterPercent } from './acousticLevels'
 import { waveformBarHeight } from './botWaveform'
 
@@ -142,33 +142,29 @@ function makeElements(): {
   canvas: FakeCanvas
 } {
   const create = (): FakeElement => new FakeElement()
-  const botMeter = create()
-  const botFill = create()
-  const botRms = create()
-  const botSpeaking = create()
+  const meter = () => ({
+    meter: create(),
+    fill: create(),
+    peak: create(),
+    rms: create(),
+    peakValue: create(),
+    speaking: create()
+  })
+  const mic = meter()
+  const bot = meter()
   const micCanvas = new FakeCanvas()
   const canvas = new FakeCanvas()
   return {
     elements: {
-      micMeter: create() as unknown as HTMLElement,
-      micFill: create() as unknown as HTMLElement,
-      micPeak: create() as unknown as HTMLElement,
-      micRms: create() as unknown as HTMLElement,
-      micPeakValue: create() as unknown as HTMLElement,
-      micSpeaking: create() as unknown as HTMLElement,
-      botMeter: botMeter as unknown as HTMLElement,
-      botFill: botFill as unknown as HTMLElement,
-      botPeak: create() as unknown as HTMLElement,
-      botRms: botRms as unknown as HTMLElement,
-      botPeakValue: create() as unknown as HTMLElement,
-      botSpeaking: botSpeaking as unknown as HTMLElement,
+      mic: mic as unknown as MeterElements,
+      bot: bot as unknown as MeterElements,
       micWaveform: micCanvas as unknown as HTMLCanvasElement,
       botWaveform: canvas as unknown as HTMLCanvasElement
     },
-    botMeter,
-    botFill,
-    botRms,
-    botSpeaking,
+    botMeter: bot.meter,
+    botFill: bot.fill,
+    botRms: bot.rms,
+    botSpeaking: bot.speaking,
     micCanvas,
     canvas
   }
