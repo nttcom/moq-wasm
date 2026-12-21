@@ -15,31 +15,21 @@ from pipecat.pipeline.worker import PipelineWorker, ProcessorUnusablePolicy
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.aggregators.llm_response_universal import LLMContextAggregatorPair, LLMUserAggregatorParams
 from pipecat.processors.filters.function_filter import FunctionFilter
-from pipecat.transcriptions.language import Language
 from pipecat.workers.runner import WorkerRunner
 
 from moq_ai_voice_agent import transcript
 from moq_ai_voice_agent.gemini import GeminiServices, VertexProject
 from moq_ai_voice_agent.listener import Listener
+from moq_ai_voice_agent.options import parse_options
 
 # The transcript is kept for FETCH as long as the bot service lets a room's bot run.
 TRANSCRIPT_RETENTION_SECONDS = 60 * 60
-LANGUAGE = Language.JA_JP
 VOICE = "Kore"
 # Gemini Live closes a session that gets no audio for a minute, and pipecat's Gemini STT gives up after
 # three such closes in a row. Nobody may speak for longer than that: before the first participant
 # joins, or while the one the bot listens to is muted. Silence sent after this many seconds without
 # audio keeps the session open.
 STT_KEEPALIVE_SECONDS = 10.0
-SYSTEM_INSTRUCTION = (
-    "あなたはユーザーと音声で会話するアシスタントです。"
-    "あなたの返答は音声合成で読み上げられるので、記号、箇条書き、Markdown、絵文字を使わず、"
-    "話し言葉の短い文で、1 回に 2、3 文までで答えてください。"
-)
-# Spoken by TTS when someone joins a room the bot is alone in, so the bot greets first and the
-# person knows they can talk. The page shows it as the bot's turn, and pipecat adds it to the LLM
-# context as an assistant message.
-GREETING = "こんにちは。何でも気軽に話しかけてくださいね。"
 
 
 def parse_args() -> argparse.Namespace:
@@ -60,7 +50,7 @@ def voice_pipeline(
     gemini: GeminiServices, transport: MoqWasmTransport, listener: Listener
 ) -> tuple[Pipeline, transcript.UserTranscript]:
     stt = gemini.stt(keepalive_timeout=STT_KEEPALIVE_SECONDS)
-    llm = gemini.llm(SYSTEM_INSTRUCTION)
+    llm = gemini.llm(gemini.options.prompt)
     tts = gemini.tts(VOICE)
     aggregators = LLMContextAggregatorPair(
         LLMContext(), user_params=LLMUserAggregatorParams(vad_analyzer=SileroVADAnalyzer())
@@ -95,10 +85,10 @@ async def handle_client_disconnected(
 
 
 async def greet_first_participant(
-    listener: Listener, participant_id: str, queue_frame: Callable[[Frame], Awaitable[None]]
+    listener: Listener, participant_id: str, queue_frame: Callable[[Frame], Awaitable[None]], greeting: str
 ) -> None:
     if listener.joined(participant_id):
-        await queue_frame(TTSSpeakFrame(GREETING))
+        await queue_frame(TTSSpeakFrame(greeting))
 
 
 async def talk_in_session(gemini: GeminiServices, job: BotJob, session: moq_wasm.Session) -> None:
@@ -127,7 +117,7 @@ async def talk_in_session(gemini: GeminiServices, job: BotJob, session: moq_wasm
 
     @transport.event_handler("on_client_connected")
     async def on_client_connected(_, participant_id: str):
-        await greet_first_participant(listener, participant_id, worker.queue_frame)
+        await greet_first_participant(listener, participant_id, worker.queue_frame, gemini.options.greeting)
 
     @transport.event_handler("on_client_disconnected")
     async def on_client_disconnected(_, participant_id: str):
@@ -149,10 +139,14 @@ async def talk_in_room(args: argparse.Namespace, gemini: GeminiServices, job: Bo
 
 async def main():
     args = parse_args()
+    try:
+        options = parse_options(args.options)
+    except (TypeError, ValueError) as error:
+        raise SystemExit(f"invalid --options: {error}") from error
     if args.vertex_project:
-        gemini = GeminiServices(LANGUAGE, vertex=VertexProject(args.vertex_project))
+        gemini = GeminiServices(options, vertex=VertexProject(args.vertex_project))
     elif api_key := os.environ.get("GOOGLE_API_KEY"):
-        gemini = GeminiServices(LANGUAGE, api_key=api_key)
+        gemini = GeminiServices(options, api_key=api_key)
     else:
         raise SystemExit("set GOOGLE_API_KEY to a Gemini API key, or pass --vertex-project")
     await serve_bot_job(args, partial(talk_in_room, args, gemini))

@@ -4,18 +4,18 @@ from google import genai
 from google.genai.types import AudioTranscriptionConfig, LiveConnectConfig
 from pipecat.services.google.gemini_live.stt import GeminiSTTService
 from pipecat.services.google.llm import GoogleLLMService
-from pipecat.services.google.tts import GeminiTTSService
+from pipecat.services.google.stt import GoogleSTTService
+from pipecat.services.google.tts import GeminiTTSService, GoogleTTSService
 from pipecat.services.google.vertex.llm import GoogleVertexLLMService
 from pipecat.transcriptions.language import Language
+
+from moq_ai_voice_agent.options import STT_MODELS, TTS_MODELS, BotOptions
 
 # The Gemini chat and TTS models are served from Vertex AI's global endpoint only.
 VERTEX_LOCATION = "global"
 # The transcription model is served from the `us` and `eu` multi-regions only, not from `global`.
 STT_LOCATION = "us"
-# Pinned so a pipecat upgrade cannot change them: its LLM default also differs between the Gemini API and Vertex AI.
-STT_MODEL = "gemini-transcribe-live-1"
-LLM_MODEL = "gemini-4-hydrogen"
-TTS_MODEL = "gemini-3.8-flash-lite-tts"
+LANGUAGE_ENUMS = {"ja": Language.JA_JP, "en": Language.EN_US}
 
 
 @dataclass(frozen=True)
@@ -33,25 +33,42 @@ class GeminiServices:
     """pipecat's Gemini STT and TTS reach the Gemini API only, so on Vertex AI subclasses give them a
     Vertex AI client."""
 
-    language: Language
+    options: BotOptions
     api_key: str | None = None
     vertex: VertexProject | None = None
 
-    def stt(self, **kwargs) -> GeminiSTTService:
-        settings = GeminiSTTService.Settings(model=STT_MODEL, languages=[self.language])
+    @property
+    def language(self) -> Language:
+        return LANGUAGE_ENUMS[self.options.language]
+
+    def stt(self, **kwargs) -> GeminiSTTService | GoogleSTTService:
+        kind = STT_MODELS[self.options.stt]
+        if kind == "cloud-speech":
+            settings = GoogleSTTService.Settings(model=self.options.stt, languages=[self.language])
+            return GoogleSTTService(location=STT_LOCATION, settings=settings, **kwargs)
+        settings = GeminiSTTService.Settings(model=self.options.stt, languages=[self.language])
         if self.vertex is None:
             return GeminiSTTService(api_key=self.api_key, settings=settings, **kwargs)
         return _VertexGeminiSTTService(self.vertex, settings=settings, **kwargs)
 
     def llm(self, system_instruction: str) -> GoogleLLMService:
         if self.vertex is None:
-            settings = GoogleLLMService.Settings(model=LLM_MODEL, system_instruction=system_instruction)
+            settings = GoogleLLMService.Settings(model=self.options.llm, system_instruction=system_instruction)
             return GoogleLLMService(api_key=self.api_key, settings=settings)
-        settings = GoogleVertexLLMService.Settings(model=LLM_MODEL, system_instruction=system_instruction)
+        settings = GoogleVertexLLMService.Settings(model=self.options.llm, system_instruction=system_instruction)
         return GoogleVertexLLMService(project_id=self.vertex.project, location=VERTEX_LOCATION, settings=settings)
 
-    def tts(self, voice: str) -> GeminiTTSService:
-        settings = GeminiTTSService.Settings(model=TTS_MODEL, voice=voice, language=self.language)
+    def tts(self, voice: str) -> GeminiTTSService | GoogleTTSService:
+        kind = TTS_MODELS[self.options.tts]
+        if kind == "cloud-tts":
+            language_code = self.options.language_code
+            settings = GoogleTTSService.Settings(
+                model=self.options.tts,
+                voice=f"{language_code}-Chirp3-HD-{voice}",
+                language=language_code,
+            )
+            return GoogleTTSService(settings=settings)
+        settings = GeminiTTSService.Settings(model=self.options.tts, voice=voice, language=self.language)
         if self.vertex is None:
             return GeminiTTSService(api_key=self.api_key, settings=settings)
         return _VertexGeminiTTSService(self.vertex, settings=settings)
