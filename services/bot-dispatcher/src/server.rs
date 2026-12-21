@@ -157,8 +157,11 @@ async fn bot_type_choices(
         tracing::info!(error = rejection.error, bot_type, "launch token refused");
         return rejection_response(&rejection);
     }
-    match state.bots.choices(bot_type) {
-        Some(choices) => json_response(StatusCode::OK, &json!({ "choices": choices })),
+    match state.bots.bot_type(bot_type) {
+        Some(kind) => json_response(
+            StatusCode::OK,
+            &json!({ "choices": kind.choices(), "options": kind.options() }),
+        ),
         None => error_response(StatusCode::NOT_FOUND, "not_found"),
     }
 }
@@ -744,9 +747,19 @@ mod tests {
                 { "id": "haas-ja", "label": "Haas-ja (GPU)", "options": { "asr": "haas-ja" } },
                 { "id": "haas-ja-intended", "label": "Haas-ja intended (GPU)",
                   "options": { "asr": "haas-ja", "style": "intended" } }
-            ] })
+            ], "options": {} })
         );
-        assert_eq!(without_choices, json!({ "choices": [] }));
+        assert_eq!(
+            without_choices,
+            json!({
+                "choices": [],
+                "options": {
+                    "layout": ["combined", "per-track"],
+                    "composite": [true, false],
+                    "format": ["mp4", "moq"]
+                }
+            })
+        );
         assert_eq!(unknown, StatusCode::NOT_FOUND);
         assert_eq!(unauthenticated, StatusCode::UNAUTHORIZED);
     }

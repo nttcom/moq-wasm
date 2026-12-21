@@ -54,6 +54,11 @@ impl BotType {
     pub(crate) fn choices(&self) -> &[BotChoice] {
         self.choices.as_deref().unwrap_or_default()
     }
+
+    pub(crate) fn options(&self) -> &BTreeMap<String, Vec<Value>> {
+        static EMPTY: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+        self.options.as_ref().unwrap_or(&EMPTY)
+    }
 }
 
 pub(crate) struct BotTypes(BTreeMap<String, BotType>);
@@ -376,5 +381,50 @@ mod tests {
                 .unwrap()
                 .accepts(Some(&serde_json::json!("anything")))
         );
+    }
+
+    #[test]
+    fn a_type_with_a_table_returns_it() {
+        // Arrange
+        let types =
+            with_options(r#"{"layout": ["combined", "per-track"], "composite": [true, false]}"#)
+                .unwrap();
+
+        // Act
+        let options = types.get("recorder").unwrap().options();
+
+        // Assert
+        assert_eq!(
+            options,
+            &BTreeMap::from([
+                (
+                    "composite".to_string(),
+                    vec![Value::Bool(true), Value::Bool(false)]
+                ),
+                (
+                    "layout".to_string(),
+                    vec![
+                        Value::String("combined".to_string()),
+                        Value::String("per-track".to_string())
+                    ]
+                ),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_type_without_a_table_returns_an_empty_option_table() {
+        // Arrange
+        let types = parse(
+            r#"{"chat": {"launcher": {"kind": "local", "program": "/bin/chat"},
+                         "grace_seconds": 30, "max_seconds": 3600, "max_running": 1}}"#,
+        )
+        .unwrap();
+
+        // Act
+        let options = types.get("chat").unwrap().options();
+
+        // Assert
+        assert!(options.is_empty());
     }
 }
