@@ -121,3 +121,10 @@ The `Used by` column lists the packages whose use the ADR records. `cargo tree -
 | `@microsoft/api-extractor` | [api-extractor.md](decisions/api-extractor.md) | `wasm` |
 | `oxlint`, `oxlint-tsgolint` | [oxlint.md](decisions/oxlint.md) | `wasm` |
 | `typedoc` | [typedoc.md](decisions/typedoc.md) | `wasm` |
+
+### Services and models
+
+| Component | ADR | Used by |
+| --- | --- | --- |
+| EmbeddingGemma 2 (`llama-server`) | [embeddinggemma.md](decisions/embeddinggemma.md) | `recorder` |
+| Qdrant | [qdrant.md](decisions/qdrant.md) | `recorder` |
