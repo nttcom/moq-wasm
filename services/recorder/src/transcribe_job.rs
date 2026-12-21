@@ -347,7 +347,8 @@ mod tests {
             std::fs::read_to_string(store_dir.join("anon/recordings/1/transcript.json")).unwrap();
         let state =
             std::fs::read_to_string(store_dir.join("anon/state/1.transcript.json")).unwrap();
-        let work_left = dir.join("work/1").exists();
+        let work_left = dir.join("work/1/transcribe").exists();
+        let recording_dir_left = dir.join("work/1").is_dir();
         let requests = asr.requests();
         let key = RecordingKey::new("anon", "1").unwrap();
         let stored = store.read_transcript(&key).await.unwrap();
@@ -371,6 +372,7 @@ mod tests {
             json!({ "state": "done", "error": null })
         );
         assert!(!work_left);
+        assert!(recording_dir_left);
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].method, hyper::Method::POST);
         assert_eq!(requests[0].uri, "/v1/audio/transcriptions");
@@ -457,7 +459,8 @@ mod tests {
             &std::fs::read_to_string(store_dir.join("anon/state/1.transcript.json")).unwrap(),
         )
         .unwrap();
-        let work_left = dir.join("work/1").exists();
+        let work_left = dir.join("work/1/transcribe").exists();
+        let recording_dir_left = dir.join("work/1").is_dir();
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(result.is_err());
         assert!(!transcript_exists);
@@ -468,6 +471,7 @@ mod tests {
                 .is_some_and(|error| !error.is_empty())
         );
         assert!(!work_left);
+        assert!(recording_dir_left);
     }
 
     #[tokio::test]

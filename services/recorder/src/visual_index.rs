@@ -830,7 +830,8 @@ mod tests {
                 .len(),
             3
         );
-        assert!(!dir.join("work/id").exists());
+        assert!(!dir.join("work/id/visual").exists());
+        assert!(dir.join("work/id").is_dir());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

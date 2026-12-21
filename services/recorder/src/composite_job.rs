@@ -114,7 +114,8 @@ mod tests {
         // Assert
         let composite = store_dir.join("anon/recordings/1/composite.mp4").exists();
         let state = std::fs::read_to_string(store_dir.join("anon/state/1.composite.json")).unwrap();
-        let work_left = dir.join("work/1").exists();
+        let work_left = dir.join("work/1/composite").exists();
+        let recording_dir_left = dir.join("work/1").is_dir();
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(composite);
         assert_eq!(
@@ -122,5 +123,6 @@ mod tests {
             json!({ "state": "done", "error": null })
         );
         assert!(!work_left);
+        assert!(recording_dir_left);
     }
 }
