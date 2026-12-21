@@ -128,7 +128,7 @@ See [`examples/rust/moq-broadcast`](https://github.com/nttcom/moq-wasm/blob/mast
 
 ## End-to-end encryption
 
-Attach `NamespaceKeys` to a broadcast to encrypt every object (catalog, LOC media and event timelines), and to a `RemoteBroadcast` to decrypt one. Both require MoQT draft-18. Rotate by adding the new key on every endpoint before switching the sender's active send key:
+Attach `NamespaceKeys` to a broadcast to encrypt every object, and to a `RemoteBroadcast` to decrypt one. Both require MoQT draft-18. Rotate by adding the new key on every endpoint before switching the sender's active send key:
 
 ```rust,no_run
 use moq_wasm::{
@@ -163,7 +163,7 @@ camera.configure_video("vp8")?;
 # }
 ```
 
-On the subscriber, `remote.with_keys(keys)` decrypts `catalogs()`, `follow()` and `event_timeline()`; an object encrypted with an unknown key is dropped.
+On the subscriber, `remote.with_keys(keys)` decrypts `catalogs()`, `follow()` and `event_timeline()`; undecryptable objects are dropped.
 
 ## A robot
 

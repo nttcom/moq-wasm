@@ -1,9 +1,11 @@
 //! End-to-end encryption keys for broadcasts and remote broadcasts.
 //!
 //! Attach [`NamespaceKeys`] to a broadcast with
-//! [`media::create_broadcast`](crate::media::create_broadcast)`.with_keys` to
-//! encrypt every object, or to a [`RemoteBroadcast`](crate::media::RemoteBroadcast)
-//! with `with_keys` to decrypt one. Both require MoQT draft-18.
+//! [`BroadcastBuilder::with_keys`](crate::media::BroadcastBuilder::with_keys)
+//! to encrypt every object, or to a
+//! [`RemoteBroadcast`](crate::media::RemoteBroadcast) with
+//! [`RemoteBroadcast::with_keys`](crate::media::RemoteBroadcast::with_keys) to
+//! decrypt one. Both require MoQT draft-18.
 //!
 //! Rotate by adding the new key to every endpoint before switching the
 //! sender's active send key:
@@ -129,8 +131,7 @@ mod tests {
             .expect("the track ended before an object")
     }
 
-    /// Polls `next` while publishing on `push` every 20 ms until an object
-    /// arrives, since `follow` subscribes after the largest object.
+    /// Keeps pushing while waiting for `next`, since `follow` subscribes after the largest object.
     async fn next_pushed(
         next: impl Future<Output = ReceivedObject>,
         mut push: impl FnMut(),
@@ -368,7 +369,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_subscriber_without_the_key_receives_nothing_decodable() {
-        // Arrange: a publisher encrypts with key 1; the subscriber holds no key
+        // Arrange
         let relay = LocalRelay::spawn("e2ee-no-key").await;
         let publisher = relay.connect().await;
         let subscriber = Arc::new(relay.connect().await);
@@ -395,7 +396,7 @@ mod tests {
         let remote = next_remote(&mut remotes).await;
         let remote = remote.with_keys(NamespaceKeys::receive_only()).unwrap();
 
-        // Act: the catalog, event timeline and audio yield nothing decodable
+        // Act
         let mut catalogs = remote.catalogs().await.unwrap();
         let catalog = tokio::time::timeout(Duration::from_millis(500), catalogs.next()).await;
         let mut timeline = remote

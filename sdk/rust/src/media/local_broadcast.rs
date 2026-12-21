@@ -28,6 +28,7 @@ pub struct BroadcastBuilder {
 
 impl BroadcastBuilder {
     /// Encrypts every object of this broadcast; requires MoQT draft-18.
+    /// Call before `publish_track` and `event_timeline`.
     pub fn with_keys(self, keys: NamespaceKeys) -> Result<Self, E2eeError> {
         Ok(Self {
             broadcast: Broadcast::with_keys(
