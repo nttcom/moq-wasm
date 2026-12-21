@@ -89,6 +89,26 @@ impl RecorderClient {
         }
     }
 
+    pub(crate) async fn frame(
+        &self,
+        token: &str,
+        app_id: &str,
+        id: &str,
+        name: &str,
+    ) -> anyhow::Result<Option<Bytes>> {
+        let response = self
+            .get(
+                self.url(&["apps", app_id, "recordings", id, "frames", name]),
+                token,
+            )
+            .await?;
+        match response.status() {
+            StatusCode::OK => Ok(Some(response.bytes().await?)),
+            StatusCode::NOT_FOUND => Ok(None),
+            status => anyhow::bail!("the recorder answered {status}"),
+        }
+    }
+
     pub(crate) async fn search(
         &self,
         token: &str,

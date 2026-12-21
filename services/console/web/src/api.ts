@@ -232,6 +232,11 @@ export function recordingFileUrl(appId: string, id: string, name: string): strin
   return `${appPath(appId)}/recordings/${encodeURIComponent(id)}/file?name=${encodeURIComponent(name)}`
 }
 
+export function recordingFrameUrl(appId: string, id: string, thumbnail: string): string {
+  const name = thumbnail.split('/').pop() ?? ''
+  return `${appPath(appId)}/recordings/${encodeURIComponent(id)}/frames/${encodeURIComponent(name)}`
+}
+
 export function formatBytes(bytes: number): string {
   const units = ['B', 'KB', 'MB', 'GB', 'TB']
   let value = bytes

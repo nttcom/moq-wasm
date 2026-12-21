@@ -50,7 +50,7 @@ Before projects, each app was owned by one IAP `sub` (`App.sub`). `GET /api/proj
 | `input.rs` | — | Validates request bodies (rejects unknown fields). |
 | `apps.rs` | — | Runs project-scoped app CRUD via `RegistryStore::update` (create, token issue, secret rotate, delete, stream key create and delete); returns `None` for apps outside the caller's projects. |
 | `usage.rs` | `ObservabilityClient` | Proxies `GET /api/usage` (`from`, `to`, `points` only) to `services/observability` ([`observability/architecture.md`](../observability/architecture.md)). |
-| `recordings.rs` | `RecorderClient` | Calls `recorder`'s `GET /apps/{appId}/recordings`, `GET /apps/{appId}/recordings/{id}/file`, `GET /apps/{appId}/recordings/{id}/transcript`, and `GET /apps/{appId}/search` ([`recorder/architecture.md`](../recorder/architecture.md)). |
+| `recordings.rs` | `RecorderClient` | Calls `recorder`'s `GET /apps/{appId}/recordings`, `GET /apps/{appId}/recordings/{id}/file`, `GET /apps/{appId}/recordings/{id}/transcript`, `GET /apps/{appId}/recordings/{id}/frames/{name}`, and `GET /apps/{appId}/search` ([`recorder/architecture.md`](../recorder/architecture.md)). |
 | `static_files.rs` | `StaticFiles` | Serves built web assets from `CONSOLE_STATIC_DIR` with strict path sanitization and extension allow-list. |
 | `main.rs` | — | Loads config, reads the registry and the projects document once to fail fast, binds `0.0.0.0:$PORT`. |
 | `web/` | React + Tailwind + Vite | Frontend SPA (`App.tsx`, `Sidebar.tsx`, `pages.tsx`, `members.tsx`, `projectSettings.tsx`, `usage.tsx`, `recordings.tsx`, `streamKeys.tsx`, `modals.tsx`). The sidebar switches projects, then apps of the selected project; the members and project settings pages hide owner-only controls when the project's `role` is `member`. Sends `X-Console-Request` on every API call; renders names and emails as React text (never raw HTML). |
@@ -123,6 +123,7 @@ sequenceDiagram
 | `GET /api/apps/{appId}/recordings` | `200` MP4 list; `404 no_app`; `503 recorder_unavailable` |
 | `GET /api/apps/{appId}/recordings/{id}/file?name=` | `302` to 15-min signed GCS URL; `400 no_name`; `404 no_app`/`no_file`; `503 recorder_unavailable` |
 | `GET /api/apps/{appId}/recordings/{id}/transcript` | `200` transcript JSON; `404 no_app`/`no_transcript`; `503 recorder_unavailable` |
+| `GET /api/apps/{appId}/recordings/{id}/frames/{name}` | `200` JPEG thumbnail; `400 invalid_frame_name`; `404 no_app`/`no_frame`; `503 recorder_unavailable` |
 | `GET /api/apps/{appId}/search?q=` | `200` search results JSON; `400 invalid_query`; `404 no_app`; `503 search_unavailable`/`recorder_unavailable` |
 | `GET /api/apps/{appId}/usage?from=&to=[&points=]` | `200` usage data; `400 invalid_range`; `404 no_app`; `503 observability_unavailable` |
 
@@ -132,7 +133,7 @@ sequenceDiagram
 
 ## Downstream Service Access (Usage & Recordings)
 - **Usage**: Console signs a 60 s token (`subscribe: ""`) with the app's secret and sends it to `observability`, which verifies via VTS and scopes the answer to that app. Console holds no privileged observability credential; operators view cross-app and relay metrics in HyperDX.
-- **Recordings**: Same per-app token flow against `recorder`. Video bytes bypass the console: `/file` fetches a signed Cloud Storage URL and responds with `302`, so `<video>` streams via range requests straight from GCS. The UI requests signed URLs lazily on play/open because `recorder` signs each via IAM. `/transcript` proxies `transcript.json` with the same app token and answers `404 no_transcript` when the recorder has none. `/search` proxies the recorder's app-level search with `q` URL-encoded; the recorder's `400` and `503` become `invalid_query` and `search_unavailable`.
+- **Recordings**: Same per-app token flow against `recorder`. Video bytes bypass the console: `/file` fetches a signed Cloud Storage URL and responds with `302`, so `<video>` streams via range requests straight from GCS. The UI requests signed URLs lazily on play/open because `recorder` signs each via IAM. `/transcript` proxies `transcript.json` with the same app token and answers `404 no_transcript` when the recorder has none. `/frames/{name}` proxies a visual search thumbnail as `image/jpeg` with `Cache-Control: private, max-age=3600`, rejecting a name outside `[A-Za-z0-9._-]` or containing `..` with `400 invalid_frame_name` before calling the recorder, and answering `404 no_frame` when it has none. `/search` proxies the recorder's app-level search with `q` URL-encoded; the recorder's `400` and `503` become `invalid_query` and `search_unavailable`.
 
 ## Configuration
 
@@ -170,5 +171,5 @@ The projects document and the registry are written separately, so a change spann
 
 **HTTP & asset safety**
 - **CSRF defense**: Cross-site pages cannot send `X-Console-Request` without a CORS preflight that the console never grants.
-- **Security & cache headers**: Every response sets a same-origin CSP (allowing media from `storage.googleapis.com` for signed recordings and `blob:` for generated subtitle tracks, disallowing framing) and `X-Content-Type-Options: nosniff`. Non-static responses set `Cache-Control: no-store`.
+- **Security & cache headers**: Every response sets a same-origin CSP (allowing media from `storage.googleapis.com` for signed recordings and `blob:` for generated subtitle tracks, disallowing framing) and `X-Content-Type-Options: nosniff`. Non-static responses set `Cache-Control: no-store`, except proxied frame thumbnails (`private, max-age=3600`).
 - **Static containment**: Path validation prevents escaping `CONSOLE_STATIC_DIR` or serving non-asset files (e.g., a local registry file).
