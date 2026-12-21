@@ -1,6 +1,6 @@
 import { FormEvent, useState } from 'react'
 import { Captions, MessageSquare, SendHorizontal, X } from 'lucide-react'
-import { ASR_CHOICES, type CaptionsControls } from '../hooks/useCaptions'
+import type { CaptionsControls } from '../hooks/useCaptions'
 import type { RoomRecordingControls } from '../hooks/useRoomRecording'
 import type { TranscriptRecord } from 'moq-wasm/media'
 import { ChatMessage } from '../types/chat'
@@ -94,22 +94,44 @@ function TranscriptionNotice({ captions }: { captions: CaptionsControls | null }
       {!captions.active && (
         <>
           {captions.error && <p className="text-xs text-danger">{captions.error}</p>}
-          <div className="text-xs font-semibold uppercase tracking-wide text-muted">
-            {t('文字起こしを開始', 'Start transcription')}
-          </div>
-          <div className="space-y-2">
-            {ASR_CHOICES.map(({ id, options, label }) => (
+          {captions.choices.state === 'loading' && (
+            <p className="text-xs text-muted">{t('選択肢を読み込み中…', 'Loading options…')}</p>
+          )}
+          {captions.choices.state === 'error' && (
+            <div className="space-y-2">
+              <p className="text-xs text-danger">{captions.choices.message}</p>
               <button
-                key={id}
                 type="button"
-                onClick={() => captions.start(options)}
-                className="flex w-full cursor-pointer items-center gap-2 rounded-lg border border-line-strong bg-raised px-4 py-2 text-left text-sm font-semibold text-fg transition hover:bg-hover"
+                onClick={captions.retryChoices}
+                className="w-full cursor-pointer rounded-lg border border-line-strong bg-raised px-4 py-2 text-sm font-semibold text-fg transition hover:bg-hover"
               >
-                <Captions className="h-4 w-4 shrink-0 text-accent" />
-                {label}
+                {t('再試行', 'Retry')}
               </button>
-            ))}
-          </div>
+            </div>
+          )}
+          {captions.choices.state === 'ready' && captions.choices.choices.length === 0 && (
+            <p className="text-sm text-muted">{t('文字起こしは利用できません', 'Transcription is not available')}</p>
+          )}
+          {captions.choices.state === 'ready' && captions.choices.choices.length > 0 && (
+            <>
+              <div className="text-xs font-semibold uppercase tracking-wide text-muted">
+                {t('文字起こしを開始', 'Start transcription')}
+              </div>
+              <div className="space-y-2">
+                {captions.choices.choices.map(({ id, options, label }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => captions.start(options)}
+                    className="flex w-full cursor-pointer items-center gap-2 rounded-lg border border-line-strong bg-raised px-4 py-2 text-left text-sm font-semibold text-fg transition hover:bg-hover"
+                  >
+                    <Captions className="h-4 w-4 shrink-0 text-accent" />
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
         </>
       )}
     </div>

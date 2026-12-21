@@ -62,6 +62,9 @@ async fn handle(request: Request<Incoming>, state: Arc<ServerState>) -> JsonResp
     let response = async {
         match (&head.method, segments.as_slice()) {
             (&Method::GET, ["healthz"]) => healthz_response(),
+            (&Method::GET, ["bot-types", bot_type]) => {
+                bot_type_choices(&state, &head.headers, bot_type).await
+            }
             (&Method::POST, ["bots", bot_type]) => {
                 start(&state, &head.headers, bot_type, body).await
             }
@@ -143,6 +146,21 @@ async fn start(
         "bot launch refused"
     );
     error_response(status, error)
+}
+
+async fn bot_type_choices(
+    state: &ServerState,
+    headers: &HeaderMap,
+    bot_type: &str,
+) -> JsonResponse {
+    if let Err(rejection) = state.launch_auth.authorize_types(headers).await {
+        tracing::info!(error = rejection.error, bot_type, "launch token refused");
+        return rejection_response(&rejection);
+    }
+    match state.bots.choices(bot_type) {
+        Some(choices) => json_response(StatusCode::OK, &json!({ "choices": choices })),
+        None => error_response(StatusCode::NOT_FOUND, "not_found"),
+    }
 }
 
 async fn latest(
@@ -684,6 +702,113 @@ mod tests {
         assert_eq!(binding_key(&headers), Some("key"));
         headers.insert(BOT_BINDING_KEY_HEADER, "".parse().unwrap());
         assert_eq!(binding_key(&headers), None);
+    }
+
+    #[tokio::test]
+    async fn an_app_server_reads_the_choices_of_a_bot_type() {
+        // Arrange
+        let (base, _server, _vts) = start_server().await;
+        let client = reqwest::Client::new();
+        let get = |path: &str| {
+            client
+                .get(format!("{base}{path}"))
+                .bearer_auth("launch-token")
+                .send()
+        };
+
+        // Act
+        let choices: Value = get("/bot-types/transcriber")
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let without_choices: Value = get("/bot-types/recorder")
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let unknown = get("/bot-types/chat").await.unwrap().status();
+        let unauthenticated = client
+            .get(format!("{base}/bot-types/transcriber"))
+            .send()
+            .await
+            .unwrap()
+            .status();
+
+        // Assert
+        assert_eq!(
+            choices,
+            json!({ "choices": [
+                { "id": "haas-ja", "label": "Haas-ja (GPU)", "options": { "asr": "haas-ja" } },
+                { "id": "haas-ja-intended", "label": "Haas-ja intended (GPU)",
+                  "options": { "asr": "haas-ja", "style": "intended" } }
+            ] })
+        );
+        assert_eq!(without_choices, json!({ "choices": [] }));
+        assert_eq!(unknown, StatusCode::NOT_FOUND);
+        assert_eq!(unauthenticated, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn a_token_without_a_bots_claim_cannot_read_the_choices_of_a_bot_type() {
+        // Arrange
+        let now = auth_token::unix_now();
+        let vts = StubServer::run(
+            StatusCode::OK,
+            json!({ "appId": "app", "isRelay": false,
+                    "claims": { "appId": "app", "publish": "", "iat": now, "exp": now + 60 } })
+            .to_string(),
+        )
+        .await;
+        let (base, _server) = serve(test_bots().bots, &vts).await;
+
+        // Act
+        let response = reqwest::Client::new()
+            .get(format!("{base}/bot-types/transcriber"))
+            .bearer_auth("launch-token")
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        let body: Value = response.json().await.unwrap();
+
+        // Assert
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body, json!({ "error": "forbidden" }));
+    }
+
+    #[tokio::test]
+    async fn a_launch_with_a_choice_its_type_offers_starts_a_bot() {
+        // Arrange
+        let (base, _server, _vts) = start_server().await;
+        let client = reqwest::Client::new();
+        let launch = |options: Option<Value>| {
+            let mut body = json!({ "namespace_prefix": "app/room" });
+            if let Some(options) = options {
+                body["options"] = options;
+            }
+            client
+                .post(format!("{base}/bots/transcriber"))
+                .bearer_auth("launch-token")
+                .json(&body)
+                .send()
+        };
+
+        // Act
+        let started = launch(Some(json!({ "asr": "haas-ja" }))).await.unwrap();
+        let started_status = started.status();
+        let wrong_style = launch(Some(json!({ "asr": "haas-ja", "style": "verbatim" })))
+            .await
+            .unwrap()
+            .status();
+        let omitted = launch(None).await.unwrap().status();
+
+        // Assert
+        assert_eq!(started_status, StatusCode::CREATED);
+        assert_eq!(wrong_style, StatusCode::BAD_REQUEST);
+        assert_eq!(omitted, StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]

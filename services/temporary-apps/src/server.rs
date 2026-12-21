@@ -82,7 +82,9 @@ async fn handle(
                 issue(&state, client)
             }
             (&Method::POST, "/tokens/refresh") => refresh(body, &state.issuer).await,
-            (_, path) if path.starts_with("/bots/") => bots(&state, &head, peer, body).await,
+            (_, path) if path.starts_with("/bots/") || path.starts_with("/bot-types/") => {
+                bots(&state, &head, peer, body).await
+            }
             _ => error_response(StatusCode::NOT_FOUND, "not_found"),
         }
     }
@@ -134,9 +136,12 @@ async fn bots(state: &ServerState, head: &Parts, peer: SocketAddr, body: Incomin
         return error_response(StatusCode::NOT_FOUND, "not_found");
     };
     let segments: Vec<&str> = head.uri.path().trim_start_matches('/').split('/').collect();
-    let bot_type = match (&head.method, segments.as_slice()) {
-        (&Method::POST | &Method::GET, ["bots", bot_type])
-        | (&Method::GET | &Method::DELETE, ["bots", bot_type, _]) => *bot_type,
+    let (bot_type, launches) = match (&head.method, segments.as_slice()) {
+        (&Method::POST, ["bots", bot_type]) => (*bot_type, true),
+        (&Method::GET, ["bots", bot_type])
+        | (&Method::GET, ["bots", bot_type, _])
+        | (&Method::DELETE, ["bots", bot_type, _])
+        | (&Method::GET, ["bot-types", bot_type]) => (*bot_type, false),
         _ => return error_response(StatusCode::NOT_FOUND, "not_found"),
     };
     if !proxy.allows(bot_type) {
@@ -160,7 +165,7 @@ async fn bots(state: &ServerState, head: &Parts, peer: SocketAddr, body: Incomin
         tracing::info!(%app_id, bot_type, error = "forbidden", "bot request refused");
         return error_response(StatusCode::FORBIDDEN, "forbidden");
     }
-    let body = if head.method == Method::POST {
+    let body = if launches {
         let client = client_ip(&head.headers, peer.ip(), state.trusted_proxy_hops);
         if !proxy.allow_launch(client, Instant::now()) {
             tracing::info!(%app_id, bot_type, error = "rate_limited", "bot request refused");
@@ -438,6 +443,62 @@ mod tests {
             (calls[0].method.as_str(), calls[0].uri.as_str()),
             ("POST", "/bots/recorder")
         );
+        let launch_token = bearer_token(&calls[0].headers).unwrap();
+        verify_signature(launch_token, SECRET).unwrap();
+        let claims = auth_token::decode_unverified_payload(launch_token).unwrap();
+        assert_eq!(
+            (claims["appId"].as_str(), claims["bots"].as_str()),
+            (Some(app_id.as_str()), Some(""))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_page_reads_the_choices_of_an_allowed_type() {
+        // Arrange
+        let bots = StubServer::run(
+            StatusCode::OK,
+            r#"{"choices":[{"id":"x","label":"X","options":{}}]}"#,
+        )
+        .await;
+        let server = start_server(10, recorder_proxy(bots.url(), 1)).await;
+        let (token, app_id) = page_token();
+        let get = |path: &str| {
+            reqwest::Client::new()
+                .get(format!("{}{path}", server.base_url))
+                .bearer_auth(&token)
+                .send()
+        };
+
+        // Act
+        let first = get("/bot-types/recorder").await.unwrap();
+        let first_status = first.status();
+        let body: Value = first.json().await.unwrap();
+        let second = get("/bot-types/recorder").await.unwrap().status();
+        let other_type = get("/bot-types/chat").await.unwrap().status();
+        let without_token = reqwest::Client::new()
+            .get(format!("{}/bot-types/recorder", server.base_url))
+            .send()
+            .await
+            .unwrap()
+            .status();
+
+        // Assert: not rate limited as a launch, and only an allowed type reaches bot-dispatcher
+        assert_eq!(first_status, StatusCode::OK);
+        assert_eq!(
+            body,
+            json!({ "choices": [{ "id": "x", "label": "X", "options": {} }] })
+        );
+        assert_eq!(second, StatusCode::OK);
+        assert_eq!(other_type, StatusCode::NOT_FOUND);
+        assert_eq!(without_token, StatusCode::UNAUTHORIZED);
+        let calls = bots.requests();
+        assert_eq!(calls.len(), 2);
+        for call in &calls {
+            assert_eq!(
+                (call.method.as_str(), call.uri.as_str()),
+                ("GET", "/bot-types/recorder")
+            );
+        }
         let launch_token = bearer_token(&calls[0].headers).unwrap();
         verify_signature(launch_token, SECRET).unwrap();
         let claims = auth_token::decode_unverified_payload(launch_token).unwrap();

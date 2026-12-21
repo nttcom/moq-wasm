@@ -13,6 +13,12 @@ export interface RoomBot {
   state: BotState
 }
 
+export interface BotChoice {
+  id: string
+  label: string
+  options: object
+}
+
 /// A refused request: `status` is the HTTP status, such as 409 for a room that already runs a bot of
 /// the type.
 export class BotsError extends Error {
@@ -30,6 +36,46 @@ export async function latestBot(type: string, namespacePrefix: string): Promise<
   const query = new URLSearchParams({ namespace_prefix: namespacePrefix })
   const response = await send(`/bots/${type}?${query}`, {})
   return response.status === 404 ? undefined : answer<RoomBot>(response)
+}
+
+/// The option sets `bot-dispatcher` offers for `type`; empty if it configures none.
+export async function botChoices(type: string): Promise<BotChoice[]> {
+  const body = await answer<unknown>(await send(`/bot-types/${type}`, {}))
+  const choices = parseBotChoices(body)
+  if (choices === undefined) {
+    throw new Error(`bot-dispatcher answered invalid choices for ${type}`)
+  }
+  return choices
+}
+
+function parseBotChoices(body: unknown): BotChoice[] | undefined {
+  if (typeof body !== 'object' || body === null || !('choices' in body)) {
+    return undefined
+  }
+  const { choices } = body as { choices: unknown }
+  if (!Array.isArray(choices)) {
+    return undefined
+  }
+  const parsed: BotChoice[] = []
+  for (const choice of choices) {
+    if (typeof choice !== 'object' || choice === null) {
+      return undefined
+    }
+    const { id, label, options } = choice as Record<string, unknown>
+    if (
+      typeof id !== 'string' ||
+      id.length === 0 ||
+      typeof label !== 'string' ||
+      label.length === 0 ||
+      typeof options !== 'object' ||
+      options === null ||
+      Array.isArray(options)
+    ) {
+      return undefined
+    }
+    parsed.push({ id, label, options })
+  }
+  return parsed
 }
 
 export async function startBot(type: string, namespacePrefix: string, options: object): Promise<RoomBot> {

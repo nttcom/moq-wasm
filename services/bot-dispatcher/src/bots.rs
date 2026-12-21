@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::{
-    bot_types::{BotType, BotTypes},
+    bot_types::{BotChoice, BotType, BotTypes},
     signer::BotTokenSigner,
     store::{BotAuth, BotRecord, BotState, BotStore},
 };
@@ -98,6 +98,10 @@ impl Bots {
             id_tokens,
             public_url,
         }
+    }
+
+    pub(crate) fn choices(&self, bot_type: &str) -> Option<&[BotChoice]> {
+        self.types.get(bot_type).map(BotType::choices)
     }
 
     pub(crate) async fn start(

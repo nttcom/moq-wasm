@@ -17,7 +17,7 @@ Meeting（`examples/browser/examples/meeting`）の全参加者の音声を書�
 
 `haas-ja` では起動オプション `style` で出力スタイルを選べます。`verbatim`（既定、フィラーや言い直しも書く）か `intended`（話者が言おうとした文）で、ほかの `asr` に `style` を付けると起動に失敗します。
 
-Meeting の選択肢は `haas-ja`（`verbatim` と `intended`）、`cohere-transcribe-2`、`cohere-transcribe-2.0-nano`、`kanaria-v1.0` です。ほかの認識器を使う場合は、bot に設定した `asr` を bot-dispatcher の `options` で指定します。
+Meeting の選択肢は `transcriber` bot type の `choices` で設定します（例: `haas-ja` の `verbatim` と `intended`、`cohere-transcribe-2`、`cohere-transcribe-2.0-nano`、`kanaria-v1.0`）。ページは `GET /bot-types/transcriber` で受け取った一覧を表示し、選んだ `options` をそのまま `POST /bots/transcriber` に送ります。ほかの認識器を使う場合も、bot に設定した `asr` を `choices` に追加します。
 
 ```mermaid
 sequenceDiagram
@@ -54,7 +54,12 @@ sequenceDiagram
     ],
     "grace_seconds": 30,
     "max_seconds": 3600,
-    "max_running": 2
+    "max_running": 2,
+    "choices": [
+      { "id": "haas-ja", "label": "Haas-ja (GPU)", "options": { "asr": "haas-ja" } },
+      { "id": "haas-ja-intended", "label": "Haas-ja intended (GPU)",
+        "options": { "asr": "haas-ja", "style": "intended" } }
+    ]
   }
 }
 ```

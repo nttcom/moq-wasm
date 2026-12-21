@@ -13,8 +13,11 @@
 {{- $maxSeconds := required (printf "bots.types.%s.maxSeconds is required" $type) $bot.maxSeconds }}
 {{- $job := include "moq-wasm.job" (dict "root" $ "type" $type "image" (required (printf "bots.types.%s.image is required" $type) $bot.image) "serviceAccountName" (printf "%s-bot-%s" $.Release.Name $type) "maxSeconds" $maxSeconds "env" $bot.env "envFromSecret" $bot.envFromSecret "resources" $bot.resources) | fromYaml }}
 {{- $entry := dict "launcher" (dict "kind" "kubernetes" "job" $job) "args" ($bot.args | default list) "grace_seconds" (required (printf "bots.types.%s.graceSeconds is required" $type) $bot.graceSeconds) "max_seconds" $maxSeconds "max_running" (required (printf "bots.types.%s.maxRunning is required" $type) $bot.maxRunning) }}
-{{- with $bot.options }}
-{{- $_ := set $entry "options" . }}
+{{- if hasKey $bot "options" }}
+{{- $_ := set $entry "options" $bot.options }}
+{{- end }}
+{{- if hasKey $bot "choices" }}
+{{- $_ := set $entry "choices" $bot.choices }}
 {{- end }}
 {{- $_ := set $types $type $entry }}
 {{- end }}
