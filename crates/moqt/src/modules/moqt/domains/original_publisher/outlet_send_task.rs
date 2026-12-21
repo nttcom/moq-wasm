@@ -12,7 +12,7 @@ use crate::{
         executor::{self, JoinHandle},
         moqt::control_plane::error_codes::PublishDoneCode,
     },
-    object::Location,
+    object::{ExtensionHeaders, Location},
 };
 
 pub(super) struct OutletSendTask {
@@ -24,7 +24,10 @@ pub(super) struct OutletSendTask {
 #[derive(Clone)]
 pub(super) enum Payload {
     Object(OutgoingObject),
-    Group(Bytes),
+    Group {
+        payload: Bytes,
+        extension_headers: ExtensionHeaders,
+    },
 }
 
 enum OutletCommand {
@@ -146,12 +149,16 @@ async fn serve(
 async fn send(writer: &mut TrackWriter, placement: Placement, payload: Payload) -> Result<bool> {
     match payload {
         Payload::Object(object) => send_placed(writer, placement, object).await,
-        Payload::Group(payload) => {
+        Payload::Group {
+            payload,
+            extension_headers,
+        } => {
             writer
                 .write_group_at(
                     placement.location.group_id,
                     placement.prior_group_id_gap,
                     payload,
+                    extension_headers,
                 )
                 .await
                 .context("send group")?;

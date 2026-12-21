@@ -1,5 +1,6 @@
 use std::{
     collections::HashMap,
+    convert::Infallible,
     sync::{Arc, Weak},
 };
 
@@ -323,12 +324,13 @@ impl OriginTrack {
         }
     }
 
-    fn place(&mut self, group: GroupBoundary) -> Result<Option<Placement>> {
-        let placement = self.numbering.place(group)?;
-        if placement.is_some() {
-            self.delivery.decide();
-        }
-        Ok(placement)
+    fn preview(&self, group: GroupBoundary) -> Result<Option<Placement>> {
+        self.numbering.preview(group)
+    }
+
+    fn commit(&mut self, placement: Placement) {
+        self.numbering.commit(placement);
+        self.delivery.decide();
     }
 
     fn store(
@@ -659,6 +661,23 @@ impl OriginalPublisher {
         Ok(())
     }
 
+    /// Sends an object built from the location it will get and the track's
+    /// Publisher Priority (draft-14 §7.1). `build` runs before the placement
+    /// is committed: if it returns `Err`, the track's numbering is unchanged,
+    /// nothing is cached or sent, and the error is returned as `Ok(Err(error))`.
+    /// When `build` returns `Ok`, the object is numbered, cached and sent as
+    /// `write` sends one.
+    pub async fn write_transform<E>(
+        &self,
+        namespace: &TrackNamespace,
+        track_name: &TrackName,
+        group: GroupBoundary,
+        build: impl FnOnce(Location, u8) -> Result<(ExtensionHeaders, Bytes), E>,
+    ) -> Result<Result<WriteOutcome, E>> {
+        self.write_built(namespace, track_name, group, false, build)
+            .await
+    }
+
     /// Sends the object on every session that takes the track. A send error
     /// is returned only when no session sent the object and none stopped it.
     /// Writes reach every session in the order they were numbered, and one
@@ -669,30 +688,34 @@ impl OriginalPublisher {
         track_name: &TrackName,
         object: OutgoingObject,
     ) -> Result<WriteOutcome> {
-        let key = track_key(namespace, track_name);
-        let (placement, sends) = {
-            let mut state = self.state.lock().await;
-            let track = state.track_mut(&key)?;
-            let Some(placement) = track.place(object.group)? else {
-                return Ok(WriteOutcome::NotSent);
-            };
-            track.store(
-                Arc::downgrade(&self.state),
-                &key,
-                placement,
-                object.extension_headers.clone(),
-                object.payload.clone(),
-            );
-            if track.delivery.datagrams() {
-                let senders = datagram_senders(track, placement);
-                let priority = track.publisher_priority;
-                drop(state);
-                return send_datagrams(senders, placement, priority, object).await;
-            }
-            let sends = queue_sends(track, placement, Payload::Object(object));
-            (placement, sends)
-        };
-        write_outcome(&key, placement, join_all(sends).await)
+        let OutgoingObject {
+            group,
+            extension_headers,
+            payload,
+        } = object;
+        let result = self
+            .write_transform(namespace, track_name, group, |_, _| {
+                Ok::<_, Infallible>((extension_headers, payload))
+            })
+            .await?;
+        let Ok(outcome) = result;
+        Ok(outcome)
+    }
+
+    /// Sends a single-object group built from the location it will get and the
+    /// track's Publisher Priority (draft-14 §7.1), closing the group in the
+    /// numbering as `write_group` does. The returned extension headers are sent
+    /// on the group's object. As with `write_transform`, a failed `build`
+    /// leaves the numbering untouched, writes nothing and returns
+    /// `Ok(Err(error))`.
+    pub async fn write_group_transform<E>(
+        &self,
+        namespace: &TrackNamespace,
+        track_name: &TrackName,
+        build: impl FnOnce(Location, u8) -> Result<(ExtensionHeaders, Bytes), E>,
+    ) -> Result<Result<WriteOutcome, E>> {
+        self.write_built(namespace, track_name, GroupBoundary::Next, true, build)
+            .await
     }
 
     /// Sends `payload` as a group of its own, as `write` sends an object.
@@ -702,34 +725,75 @@ impl OriginalPublisher {
         track_name: &TrackName,
         payload: Bytes,
     ) -> Result<WriteOutcome> {
+        let result = self
+            .write_group_transform(namespace, track_name, |_, _| {
+                Ok::<_, Infallible>((ExtensionHeaders::default(), payload))
+            })
+            .await?;
+        let Ok(outcome) = result;
+        Ok(outcome)
+    }
+
+    async fn write_built<E>(
+        &self,
+        namespace: &TrackNamespace,
+        track_name: &TrackName,
+        group: GroupBoundary,
+        end_group: bool,
+        build: impl FnOnce(Location, u8) -> Result<(ExtensionHeaders, Bytes), E>,
+    ) -> Result<Result<WriteOutcome, E>> {
         let key = track_key(namespace, track_name);
         let (placement, sends) = {
             let mut state = self.state.lock().await;
             let track = state.track_mut(&key)?;
-            let placement = track
-                .place(GroupBoundary::Next)?
-                .context("a new group always places its first object")?;
-            if !track.delivery.datagrams() {
+            let Some(placement) = track.preview(group)? else {
+                return Ok(Ok(WriteOutcome::NotSent));
+            };
+            let (extension_headers, payload) =
+                match build(placement.location, track.publisher_priority) {
+                    Ok(built) => built,
+                    Err(error) => return Ok(Err(error)),
+                };
+            track.commit(placement);
+            if end_group && !track.delivery.datagrams() {
                 track.numbering.end_group();
             }
             track.store(
                 Arc::downgrade(&self.state),
                 &key,
                 placement,
-                ExtensionHeaders::default(),
+                extension_headers.clone(),
                 payload.clone(),
             );
             if track.delivery.datagrams() {
                 let senders = datagram_senders(track, placement);
                 let priority = track.publisher_priority;
                 drop(state);
-                let object = OutgoingObject::plain(GroupBoundary::Next, payload);
-                return send_datagrams(senders, placement, priority, object).await;
+                let object = OutgoingObject {
+                    group,
+                    extension_headers,
+                    payload,
+                };
+                return send_datagrams(senders, placement, priority, object)
+                    .await
+                    .map(Ok);
             }
-            let sends = queue_sends(track, placement, Payload::Group(payload));
+            let payload = if end_group {
+                Payload::Group {
+                    payload,
+                    extension_headers,
+                }
+            } else {
+                Payload::Object(OutgoingObject {
+                    group,
+                    extension_headers,
+                    payload,
+                })
+            };
+            let sends = queue_sends(track, placement, payload);
             (placement, sends)
         };
-        write_outcome(&key, placement, join_all(sends).await)
+        write_outcome(&key, placement, join_all(sends).await).map(Ok)
     }
 
     /// Ends the track's open group with an End of Group status object on
@@ -1270,7 +1334,10 @@ mod tests {
             receive_disconnected, rejection, subscribed_track_reader, unread_events_at_the_limit,
             within,
         },
-        object::{DataReceiver, GroupOrder, Object, ObjectStatus, StreamDataReceiver, Subgroup},
+        object::{
+            DataReceiver, GroupOrder, KeyValuePair, Object, ObjectStatus, StreamDataReceiver,
+            Subgroup, VariantType,
+        },
         subscribe::{FilterType, SubscribeOption},
     };
 
@@ -2432,6 +2499,132 @@ mod tests {
                     ((FIRST_GROUP_ID + 1, 0), Bytes::from_static(b"h")),
                 ]
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn write_transform_builds_with_the_location_and_priority_the_subscriber_receives() {
+        for version in DRAFTS {
+            // Arrange
+            let peers = origin_with_track("origin-write-transform", RETENTION, version).await;
+            let origin = &peers.origin;
+            origin
+                .set_publisher_priority(&NAMESPACE, &TRACK, 9)
+                .await
+                .unwrap();
+            let accepted = publish(&peers).await;
+            let mut reader = subscribed_track_reader(&peers.server, &accepted).await;
+            let mut seen = None;
+
+            // Act
+            let outcome = origin
+                .write_transform(
+                    &NAMESPACE,
+                    &TRACK,
+                    GroupBoundary::Next,
+                    |location, priority| {
+                        seen = Some((location, priority));
+                        Ok::<_, ()>((ExtensionHeaders::default(), Bytes::from_static(b"a")))
+                    },
+                )
+                .await
+                .unwrap();
+            let received = within(reader.next_object()).await.unwrap().unwrap();
+
+            // Assert
+            assert_eq!(outcome, Ok(sent(FIRST_GROUP_ID, 0, true)));
+            assert_eq!(seen, Some((location(FIRST_GROUP_ID, 0), 9)));
+            assert_eq!(
+                (
+                    received.group_id,
+                    received.object_id,
+                    received.publisher_priority,
+                    received.payload
+                ),
+                (FIRST_GROUP_ID, 0, 9, Bytes::from_static(b"a"))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_write_transform_leaves_the_numbering_and_cache_untouched() {
+        for version in DRAFTS {
+            // Arrange
+            let peers = origin_with_track("origin-write-transform-fail", RETENTION, version).await;
+            let origin = &peers.origin;
+            let accepted = publish(&peers).await;
+            let mut reader = subscribed_track_reader(&peers.server, &accepted).await;
+            origin
+                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"a"))
+                .await
+                .unwrap();
+            within(reader.next_object()).await.unwrap().unwrap();
+
+            // Act: a build fails within the group, then the next one succeeds
+            let failed = origin
+                .write_transform(&NAMESPACE, &TRACK, GroupBoundary::Within, |location, _| {
+                    Err::<(ExtensionHeaders, Bytes), _>(location)
+                })
+                .await
+                .unwrap();
+            let next = origin
+                .write_transform(&NAMESPACE, &TRACK, GroupBoundary::Within, |location, _| {
+                    Ok::<_, ()>((
+                        ExtensionHeaders::default(),
+                        Bytes::from(format!("{},{}", location.group_id, location.object_id)),
+                    ))
+                })
+                .await
+                .unwrap();
+            let received = within(reader.next_object()).await.unwrap().unwrap();
+            let (_, cached) = fetch(
+                &peers,
+                &TRACK,
+                location(FIRST_GROUP_ID, 0),
+                location(FIRST_GROUP_ID + 1, 0),
+                GroupOrder::Ascending,
+            )
+            .await
+            .unwrap();
+
+            // Assert
+            assert_eq!(failed, Err(location(FIRST_GROUP_ID, 1)));
+            assert_eq!(next, Ok(sent(FIRST_GROUP_ID, 1, false)));
+            assert_eq!((received.group_id, received.object_id), (FIRST_GROUP_ID, 1));
+            assert_eq!(
+                received.payload,
+                Bytes::from(format!("{},{}", FIRST_GROUP_ID, 1))
+            );
+            assert_eq!(ids(&cached), [(FIRST_GROUP_ID, 0), (FIRST_GROUP_ID, 1)]);
+        }
+    }
+
+    #[tokio::test]
+    async fn write_group_transform_sends_the_built_extension_headers_on_the_group_object() {
+        for version in DRAFTS {
+            // Arrange
+            let peers = origin_with_track("origin-write-group-transform", RETENTION, version).await;
+            let origin = &peers.origin;
+            let accepted = publish(&peers).await;
+            let mut reader = subscribed_track_reader(&peers.server, &accepted).await;
+            let extension_headers = ExtensionHeaders::new(vec![KeyValuePair {
+                key: 0x10,
+                value: VariantType::Even(42),
+            }]);
+
+            // Act
+            let outcome = origin
+                .write_group_transform(&NAMESPACE, &TRACK, |_, _| {
+                    Ok::<_, ()>((extension_headers.clone(), Bytes::from_static(b"g")))
+                })
+                .await
+                .unwrap();
+            let received = within(reader.next_object()).await.unwrap().unwrap();
+
+            // Assert
+            assert_eq!(outcome, Ok(sent(FIRST_GROUP_ID, 0, true)));
+            assert_eq!(received.payload, Bytes::from_static(b"g"));
+            assert_eq!(received.extension_headers, extension_headers);
         }
     }
 
