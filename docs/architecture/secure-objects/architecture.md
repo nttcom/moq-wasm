@@ -13,7 +13,8 @@ End-to-end encryption (E2EE) of MoQT objects per `docs/spec/draft-ietf-moq-secur
 ### Threat Model & Key Distribution Boundary
 - **Untrusted infrastructure**: Relays (`services/relay`) and all our own servers (`recorder`, `egress-gateway`, `sip-gateway`, `ingest-gateway`, AI bots, `live-translate`) are untrusted and never receive room keys. Relays remain payload-opaque and perform no cryptographic operations.
 - **What is protected**: Every object payload (video, audio, CMAF fragments, `catalog`, `<video>_timeline`, `chat`, and custom event timelines) and sensitive LOC properties (`AUDIO_LEVEL`, `VIDEO_CONFIG`) are end-to-end encrypted and authenticated. Group ID, Object ID, Publisher Priority, Full Track Name (via HKDF), Key ID, and visible LOC timing properties (`TIMESTAMP`, `TIMESCALE`) are end-to-end authenticated.
-- **What remains visible to relays**: Track Namespace, Track Name, Group ID, Object ID, Subgroup ID, Publisher Priority, Key ID, LOC `TIMESTAMP`/`TIMESCALE`, and ciphertext sizes (padding is deferred).
+- **What remains visible to relays**: Track Namespace, Track Name, Group ID, Object ID, Subgroup ID, Publisher Priority, Key ID, LOC `TIMESTAMP`/`TIMESCALE`, and ciphertext sizes and timing (padding is deferred).
+- **Accepted leak: voice activity from size and timing**: Encrypting Audio Level does not fully hide who speaks when. Variable-bitrate Opus object sizes and DTX gaps let a relay infer voice activity, and RFC 6562 notes that VBR packet lengths can reveal spoken phrases under lab conditions. v1 accepts this: the relay already sees who joins and leaves which namespace. A later opt-in (constant-bitrate audio without DTX in E2EE rooms) can close it without an API break.
 - **Step 1 key distribution**: Applications supply per-namespace key sets (`Key ID -> TrackBaseKey`, plus an active send `Key ID`) and rotate by adding a new `Key ID`. MLS is a later step that feeds the same `NamespaceKeySet` / `NamespaceKeys` input; `secure-objects` and `broadcast` stay unaware of MLS.
 
 ## End-to-End Flow
@@ -478,7 +479,7 @@ Why not ciphertext MoQ archiving in v1:
 
 ## 9. RFC 2119 Scope Proposal (`draft-ietf-moq-secure-objects-01`)
 
-For user review before implementation:
+Confirmed by the user on 2026-12-21:
 
 | Section | Requirement | Proposal | Rationale |
 | --- | --- | --- | --- |
@@ -491,7 +492,7 @@ For user review before implementation:
 | §3.9 | Decryption failure for any other reason `MUST` discard ciphertext | **Implement** | All `UnprotectError` variants drop the object before decoders or parsers. |
 | §3.9 | Invalid ciphertexts `SHOULD` be discarded indistinguishably from valid ones | **Implement** | Constant-time AES-GCM verification plus silent drop (no stream reset, unsubscribe, or close). |
 | §4.1 | All protected objects `MUST` include Key ID property (`0x02`) in Immutable Properties | **Implement** | Enforced unconditionally by `protect` on every track including `catalog`. |
-| §4.3 | Padding bytes `SHOULD` be set to `0x00` (sender) | **Defer** | Traffic-analysis padding is not emitted in v1. |
+| §4.3 | Padding bytes `SHOULD` be set to `0x00` (sender) | **Defer** | Traffic-analysis padding is not emitted in v1; the resulting voice-activity leak is accepted (Threat Model). |
 | §4.3 | Receivers `MUST` ignore contents of Padding field | **Implement** | `unprotect` skips trailing `0x32` padding bytes without inspecting values. |
 | §4.3 | Padding Property `MUST` be the last property in Encrypted Properties List if present | **Implement** | `unprotect` rejects bytes after `0x32` with `MalformedPlaintext`. |
 | §5 | Track-associated data needing E2E auth `SHOULD` go in first object's Immutable Properties | **Not applicable** | Track metadata lives in the encrypted MSF `catalog` track rather than MoQT Track Properties. |
