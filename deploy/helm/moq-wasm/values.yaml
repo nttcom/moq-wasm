@@ -105,6 +105,9 @@ botDispatcher:
   # them on a volume of `storage`, which allows one replica only.
   store: ""
   storage: 1Gi
+  # URL the bots call back at, and the audience of a Cloud Run bot's ID token.
+  # Empty: the in-cluster Service, which only bots inside the cluster reach.
+  publicUrl: ""
   serviceAccount:
     annotations: {}
   env: {}
@@ -180,6 +183,9 @@ bots:
   #     resources: {}
   #     serviceAccount:
   #       annotations: {}
+  # A type with `launcher` runs outside the cluster and takes no image, Job
+  # settings or service account, e.g.
+  #   launcher: {kind: cloud-run-service, url: https://voice-agent.example.run.app}
   types: {}
 
 # Limits on the bot, recording, composite and transcribe Jobs.

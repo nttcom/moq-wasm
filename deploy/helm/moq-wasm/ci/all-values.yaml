@@ -42,6 +42,10 @@ recorder:
   service:
     annotations:
       cloud.google.com/backend-config: '{"default": "recorder"}'
+botDispatcher:
+  publicUrl: https://bots.example.com
+  env:
+    BOT_DISPATCHER_JOB_SERVICE_ACCOUNT: cloud-agent@project.iam.gserviceaccount.com
 bots:
   types:
     voice-agent:
@@ -60,6 +64,13 @@ bots:
       serviceAccount:
         annotations:
           iam.gke.io/gcp-service-account: voice-agent@project.iam.gserviceaccount.com
+    cloud-agent:
+      launcher:
+        kind: cloud-run-service
+        url: https://cloud-agent.example.run.app
+      graceSeconds: 30
+      maxSeconds: 3600
+      maxRunning: 4
 jobs:
   quota:
     requests.cpu: "12"

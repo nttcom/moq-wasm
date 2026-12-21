@@ -18,8 +18,12 @@
 {{- end }}
 {{- range $type, $bot := .Values.bots.types }}
 {{- $maxSeconds := required (printf "bots.types.%s.maxSeconds is required" $type) $bot.maxSeconds }}
+{{- $launcher := $bot.launcher }}
+{{- if not $launcher }}
 {{- $job := include "moq-wasm.job" (dict "root" $ "type" $type "image" (required (printf "bots.types.%s.image is required" $type) $bot.image) "serviceAccountName" (printf "%s-bot-%s" $.Release.Name $type) "maxSeconds" $maxSeconds "env" $bot.env "envFromSecret" $bot.envFromSecret "resources" $bot.resources) | fromYaml }}
-{{- $entry := dict "launcher" (dict "kind" "kubernetes" "job" $job) "args" ($bot.args | default list) "grace_seconds" (required (printf "bots.types.%s.graceSeconds is required" $type) $bot.graceSeconds) "max_seconds" $maxSeconds "max_running" (required (printf "bots.types.%s.maxRunning is required" $type) $bot.maxRunning) }}
+{{- $launcher = dict "kind" "kubernetes" "job" $job }}
+{{- end }}
+{{- $entry := dict "launcher" $launcher "args" ($bot.args | default list) "grace_seconds" (required (printf "bots.types.%s.graceSeconds is required" $type) $bot.graceSeconds) "max_seconds" $maxSeconds "max_running" (required (printf "bots.types.%s.maxRunning is required" $type) $bot.maxRunning) }}
 {{- if hasKey $bot "options" }}
 {{- $_ := set $entry "options" $bot.options }}
 {{- end }}
@@ -48,10 +52,12 @@ rules:
 ---
 {{ include "moq-wasm.roleBinding" (dict "root" . "name" "bot-dispatcher") }}
 {{- range $type, $bot := .Values.bots.types }}
+{{- if not $bot.launcher }}
 ---
 # One account per bot type, so that each type is granted only what it calls.
 {{ include "moq-wasm.serviceAccount" (dict "root" $ "name" (printf "bot-%s" $type) "annotations" ($bot.serviceAccount | default dict).annotations) }}
 automountServiceAccountToken: false
+{{- end }}
 {{- end }}
 ---
 apiVersion: v1
@@ -114,9 +120,8 @@ spec:
           env:
             - name: PORT
               value: "8098"
-            # The bots call back inside the cluster.
             - name: BOT_DISPATCHER_PUBLIC_URL
-              value: http://{{ $name }}:8098
+              value: {{ .Values.botDispatcher.publicUrl | default (printf "http://%s:8098" $name) | quote }}
             - name: BOT_DISPATCHER_TYPES
               valueFrom:
                 configMapKeyRef:
