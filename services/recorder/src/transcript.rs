@@ -26,7 +26,7 @@ pub(crate) struct TranscriptSegment {
 }
 
 /// A transcript's records (`{"M": <ms>, "data": {"speaker", "text"}}`),
-/// deduplicated and sorted by `M`, with the speaker's last path element.
+/// deduplicated and sorted by `M`, with the speaker reduced to its last `/` element.
 pub(crate) fn records_from_transcript(transcript: &Transcript) -> Vec<(u64, Value)> {
     let mut records = BTreeMap::new();
     for segment in &transcript.segments {
