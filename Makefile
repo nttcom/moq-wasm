@@ -215,7 +215,7 @@ test:
 lint:
 	cargo clippy --workspace --all-targets --all-features -- -D warnings
 	cargo fmt --all -- --check
-	cargo clippy -p wasm -p moqt -p broadcast -p telemetry -p telemetry-report -p mediapack -p msf -p noise-suppressor --target wasm32-unknown-unknown -- -D warnings
+	cargo clippy -p wasm -p moqt -p broadcast -p telemetry -p telemetry-report -p mediapack -p msf -p noise-suppressor -p secure-objects --target wasm32-unknown-unknown -- -D warnings
 	npx --prefix examples/browser prettier --check $(PRETTIER_FILES)
 	npm run lint -w browser-examples
 
