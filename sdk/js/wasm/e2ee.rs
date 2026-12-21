@@ -1,7 +1,4 @@
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use broadcast::{E2eeError, KeyRotationNeeded, NamespaceKeys, TrackDecryption};
 use js_sys::Function;
@@ -102,9 +99,9 @@ impl KeyRing {
     #[wasm_bindgen(js_name = rotationWatch)]
     pub fn rotation_watch(&self) -> KeyRotationWatch {
         KeyRotationWatch {
-            receiver: Arc::new(Mutex::new(self.keys.key_rotation_needed())),
-            closed: Arc::new(AtomicBool::new(false)),
-            notify: Arc::new(Notify::new()),
+            receiver: Mutex::new(self.keys.key_rotation_needed()),
+            closed: AtomicBool::new(false),
+            notify: Notify::new(),
         }
     }
 
@@ -139,9 +136,9 @@ impl KeyRotationEvent {
 /// `undefined` once `close` is called or the key ring is dropped.
 #[wasm_bindgen]
 pub struct KeyRotationWatch {
-    receiver: Arc<Mutex<tokio::sync::broadcast::Receiver<KeyRotationNeeded>>>,
-    closed: Arc<AtomicBool>,
-    notify: Arc<Notify>,
+    receiver: Mutex<tokio::sync::broadcast::Receiver<KeyRotationNeeded>>,
+    closed: AtomicBool,
+    notify: Notify,
 }
 
 #[wasm_bindgen]
