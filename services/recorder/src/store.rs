@@ -340,8 +340,14 @@ impl RecordingStore {
     }
 }
 
+pub(crate) const MAX_FRAME_NAME_BYTES: usize = 200;
+
 pub(crate) fn valid_frame_name(name: &str) -> bool {
-    !name.is_empty() && name != "." && !name.contains('/') && !name.contains("..")
+    !name.is_empty()
+        && name != "."
+        && name.len() <= MAX_FRAME_NAME_BYTES
+        && !name.contains('/')
+        && !name.contains("..")
 }
 
 fn app_of(namespace_prefix: &str) -> &str {
@@ -623,5 +629,17 @@ mod tests {
         assert!(url("manifest.json").await.unwrap().is_none());
         assert!(url("../2/b.mp4").await.unwrap().is_none());
         assert!(url("a.mp4").await.is_err());
+    }
+
+    #[test]
+    fn frame_names_are_one_bounded_path_element() {
+        // Act / Assert
+        assert!(valid_frame_name("1000-a.jpg"));
+        assert!(valid_frame_name(&"a".repeat(MAX_FRAME_NAME_BYTES)));
+        assert!(!valid_frame_name(""));
+        assert!(!valid_frame_name("."));
+        assert!(!valid_frame_name("a/b.jpg"));
+        assert!(!valid_frame_name("a..b.jpg"));
+        assert!(!valid_frame_name(&"a".repeat(MAX_FRAME_NAME_BYTES + 1)));
     }
 }
