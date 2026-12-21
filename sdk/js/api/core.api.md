@@ -72,6 +72,11 @@ export class MoqFetch implements AsyncIterable<ReceivedObject> {
 }
 
 // @public (undocumented)
+export type MoqFetchOptions = {
+    keys?: KeyRing;
+};
+
+// @public (undocumented)
 export class MoqGroup implements AsyncIterable<ReceivedObject> {
     // (undocumented)
     [Symbol.asyncIterator](): AsyncIterator<ReceivedObject>;
@@ -108,7 +113,7 @@ export class MoqSession {
     // (undocumented)
     announce(namespace: string[]): Promise<Moqt.Announcement>;
     // (undocumented)
-    broadcast(namespace: string[]): Moqt.MediaBroadcast;
+    broadcast(namespace: string[], keys?: KeyRing): Moqt.MediaBroadcast;
     // (undocumented)
     close(): void;
     // (undocumented)
@@ -116,7 +121,7 @@ export class MoqSession {
     // (undocumented)
     static connect(url: string, options?: MoqConnectOptions): Promise<MoqSession>;
     // (undocumented)
-    fetch(namespace: string[], track: string, start: MoqLocation, end: MoqLocation): Promise<MoqFetch>;
+    fetch(namespace: string[], track: string, start: MoqLocation, end: MoqLocation, options?: MoqFetchOptions): Promise<MoqFetch>;
     // (undocumented)
     get isOpen(): boolean;
     // (undocumented)
@@ -146,6 +151,7 @@ export type MoqSubscribeOptions = {
     deliveryTimeoutMs?: number;
     rendezvousTimeoutMs?: number;
     groupOrder?: 'ascending' | 'descending';
+    keys?: KeyRing;
 };
 
 // @public (undocumented)
@@ -326,6 +332,10 @@ export type TransportStats = {
     readonly receivedBytes: number;
     readonly rttMs?: number;
 };
+
+// Warnings were encountered during analysis:
+//
+// types/core/session.d.ts:71:5 - (ae-forgotten-export) The symbol "KeyRing" needs to be exported by the entry point index.d.ts
 
 // (No @packageDocumentation comment for this package)
 
