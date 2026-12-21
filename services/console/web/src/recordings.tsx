@@ -468,11 +468,22 @@ function passageSegmentIndex(segments: TranscriptSegment[], startMs: number): nu
   return found
 }
 
-function PassageContent({ speaker, startMs, text }: { speaker: string; startMs: number; text: string }) {
+function PassageContent({ speaker, startMs, text }: { speaker?: string; startMs: number; text?: string }) {
   return (
     <>
-      <span className="font-mono text-xs text-muted tabular-nums">[{formatClock(startMs)}]</span>{' '}
-      <span className="font-bold text-strong">{speakerName(speaker)}:</span> <span className="text-body">{text}</span>
+      <span className="font-mono text-xs text-muted tabular-nums">[{formatClock(startMs)}]</span>
+      {speaker !== undefined && (
+        <>
+          {' '}
+          <span className="font-bold text-strong">{speakerName(speaker)}:</span>
+        </>
+      )}
+      {text !== undefined && (
+        <>
+          {' '}
+          <span className="text-body">{text}</span>
+        </>
+      )}
     </>
   )
 }

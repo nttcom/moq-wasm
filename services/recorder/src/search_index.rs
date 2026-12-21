@@ -36,6 +36,14 @@ pub(crate) struct Passage {
     pub(crate) text: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum PointKind {
+    #[default]
+    Speech,
+    Visual,
+}
+
 /// Consecutive lines of one speaker, joined until adding the next line would
 /// pass 400 characters or 60 s after the passage start. A longer line is split
 /// into 400-character chunks with the same start time.
@@ -220,9 +228,16 @@ pub(crate) struct RecordingHits {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct PassageHit {
-    pub(crate) speaker: String,
+    pub(crate) kind: PointKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) speaker: Option<String>,
     pub(crate) start_ms: u64,
-    pub(crate) text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) thumbnail: Option<String>,
     pub(crate) score: f32,
 }
 
@@ -253,9 +268,13 @@ struct Payload {
     recording_id: String,
     room: String,
     recorded_at: u64,
-    speaker: String,
+    #[serde(default)]
+    kind: PointKind,
+    speaker: Option<String>,
     start_ms: u64,
-    text: String,
+    text: Option<String>,
+    source: Option<String>,
+    thumbnail: Option<String>,
 }
 
 impl SearchIndex {
@@ -335,6 +354,7 @@ impl SearchIndex {
                 ("recording_id", json!("keyword")),
                 ("scopes", json!("keyword")),
                 ("recorded_at", json!("integer")),
+                ("kind", json!("keyword")),
             ] {
                 let body = json!({"field_name": field, "field_schema": schema});
                 self.send_json(
@@ -382,8 +402,8 @@ impl SearchIndex {
     }
 
     /// Embeds the passages, upserts them under deterministic point IDs, then
-    /// deletes the recording's other points (`wait=true`). Running it twice
-    /// converges.
+    /// deletes the recording's other speech points (`wait=true`). Running it
+    /// twice converges.
     pub(crate) async fn replace(
         &self,
         key: &RecordingKey,
@@ -419,6 +439,7 @@ impl SearchIndex {
                             "recording_id": key.id(),
                             "room": room,
                             "scopes": scopes.clone(),
+                            "kind": PointKind::Speech,
                             "speaker": &passage.speaker,
                             "start_ms": passage.start_ms,
                             "text": &passage.text,
@@ -447,12 +468,12 @@ impl SearchIndex {
             {"key": "app", "match": {"value": key.app()}},
             {"key": "recording_id", "match": {"value": key.id()}},
         ]);
-        let filter = if keep.is_empty() {
-            json!({"must": must})
-        } else {
-            json!({"must": must, "must_not": [{"has_id": keep}]})
-        };
-        let body = json!({"filter": filter});
+        let mut must_not = Vec::new();
+        if !keep.is_empty() {
+            must_not.push(json!({"has_id": keep}));
+        }
+        must_not.push(json!({"key": "kind", "match": {"value": PointKind::Visual}}));
+        let body = json!({"filter": {"must": must, "must_not": must_not}});
         self.send_json(Method::POST, &url, &body, "delete points")
             .await
     }
@@ -517,9 +538,12 @@ impl SearchIndex {
                         metadata = Some((payload.recording_id, payload.room, payload.recorded_at));
                     }
                     passages.push(PassageHit {
+                        kind: payload.kind,
                         speaker: payload.speaker,
                         start_ms: payload.start_ms,
                         text: payload.text,
+                        source: payload.source,
+                        thumbnail: payload.thumbnail,
                         score: point.score,
                     });
                 }
@@ -795,6 +819,18 @@ mod tests {
         assert_eq!(scopes("app"), ["app"]);
         assert_eq!(scopes("app//x"), ["app", "app/", "app//x"]);
         assert_eq!(scopes("app/room/"), ["app", "app/room", "app/room/"]);
+    }
+
+    #[test]
+    fn speech_point_ids_are_unchanged() {
+        // Arrange
+        let key = RecordingKey::new("app", "rec-1").unwrap();
+
+        // Act
+        let speech = point_id(&key, 0);
+
+        // Assert: speech ids hash app, recording id and index only
+        assert_eq!(speech, "d68cb4cb-fd84-1c0c-cb11-e313e9998305");
     }
 
     fn viewer_token(app_id: &str, is_relay: bool, subscribe: Option<&str>) -> Viewer {
@@ -1122,7 +1158,7 @@ mod tests {
             .iter()
             .filter_map(|request| request.body["field_name"].as_str())
             .collect();
-        for field in ["app", "recording_id", "scopes", "recorded_at"] {
+        for field in ["app", "recording_id", "scopes", "recorded_at", "kind"] {
             assert!(fields.contains(&field), "{field}");
         }
         let app_index = payload_indexes
@@ -1133,6 +1169,11 @@ mod tests {
             app_index.body["field_schema"],
             json!({"type": "keyword", "is_tenant": true})
         );
+        let kind_index = payload_indexes
+            .iter()
+            .find(|request| request.body["field_name"] == "kind")
+            .unwrap();
+        assert_eq!(kind_index.body["field_schema"], json!("keyword"));
     }
 
     #[tokio::test]
@@ -1207,7 +1248,10 @@ mod tests {
         let new_ids: Vec<&Value> = points.iter().map(|point| &point["id"]).collect();
         assert_eq!(
             delete.body["filter"]["must_not"],
-            json!([{"has_id": new_ids}])
+            json!([
+                {"has_id": new_ids},
+                {"key": "kind", "match": {"value": "visual"}},
+            ])
         );
         assert_eq!(
             points[0]["payload"],
@@ -1216,6 +1260,7 @@ mod tests {
                 "recording_id": "rec-1",
                 "room": "app/rooms/r1",
                 "scopes": ["app", "app/rooms", "app/rooms/r1"],
+                "kind": "speech",
                 "speaker": "alice",
                 "start_ms": 1_000,
                 "text": "hello",
@@ -1301,7 +1346,7 @@ mod tests {
             .filter(|request| request.uri == format!("{collection}/index"))
             .filter_map(|request| request.body["field_name"].as_str())
             .collect();
-        for field in ["app", "recording_id", "scopes", "recorded_at"] {
+        for field in ["app", "recording_id", "scopes", "recorded_at", "kind"] {
             assert!(fields.contains(&field), "{field}");
         }
     }
@@ -1346,7 +1391,7 @@ mod tests {
             .filter(|request| request.uri == index_uri)
             .filter_map(|request| request.body["field_name"].as_str())
             .collect();
-        for field in ["app", "recording_id", "scopes", "recorded_at"] {
+        for field in ["app", "recording_id", "scopes", "recorded_at", "kind"] {
             assert!(fields.contains(&field), "{field}");
         }
         let second = &all[first.len()..];
@@ -1487,7 +1532,10 @@ mod tests {
         assert!(must.iter().any(|clause| {
             clause["key"] == "recording_id" && clause["match"]["value"] == "rec-3"
         }));
-        assert!(delete.body["filter"].get("must_not").is_none());
+        assert_eq!(
+            delete.body["filter"]["must_not"],
+            json!([{"key": "kind", "match": {"value": "visual"}}])
+        );
         assert!(
             !requests
                 .iter()
@@ -1667,21 +1715,81 @@ mod tests {
             hits[0].passages,
             [
                 PassageHit {
-                    speaker: "alice".to_string(),
+                    kind: PointKind::Speech,
+                    speaker: Some("alice".to_string()),
                     start_ms: 1_000,
-                    text: "こんにちは".to_string(),
+                    text: Some("こんにちは".to_string()),
+                    source: None,
+                    thumbnail: None,
                     score: 0.9,
                 },
                 PassageHit {
-                    speaker: "alice".to_string(),
+                    kind: PointKind::Speech,
+                    speaker: Some("alice".to_string()),
                     start_ms: 3_000,
-                    text: "二番目".to_string(),
+                    text: Some("二番目".to_string()),
+                    source: None,
+                    thumbnail: None,
                     score: 0.5,
                 },
             ]
         );
         assert_eq!(hits[1].recording_id, "rec-low");
         assert_eq!(hits[1].score, 0.4);
+    }
+
+    #[tokio::test]
+    async fn search_json_carries_kind_and_omits_absent_optional_fields() {
+        // Arrange: a legacy speech point without kind and a visual point with optional fields
+        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
+        server.set_groups(json!([{
+            "id": "rec-1",
+            "hits": [{
+                "id": "speech-1",
+                "score": 0.9,
+                "payload": {
+                    "app": "app", "recording_id": "rec-1", "room": "app/room",
+                    "scopes": ["app", "app/room"],
+                    "speaker": "alice", "start_ms": 1_000, "text": "こんにちは",
+                    "recorded_at": 1_700_000_000_000_u64,
+                }
+            }, {
+                "id": "visual-1",
+                "score": 0.8,
+                "payload": {
+                    "app": "app", "recording_id": "rec-1", "room": "app/room",
+                    "scopes": ["app", "app/room"],
+                    "kind": "visual", "source": "screen", "start_ms": 2_000,
+                    "thumbnail": "app/recordings/rec-1/thumbs/2000.jpg",
+                    "recorded_at": 1_700_000_000_000_u64,
+                }
+            }]
+        }]));
+        let search = index(&server);
+
+        // Act
+        let hits = search.search("app", None, "hello", 10).await.unwrap();
+
+        // Assert: legacy points read as speech, and absent optional fields are omitted
+        let json = serde_json::to_value(&hits).unwrap();
+        let passages = json[0]["passages"].as_array().unwrap();
+        let speech = passages
+            .iter()
+            .find(|passage| passage["speaker"] == "alice")
+            .unwrap();
+        assert_eq!(speech["kind"], "speech");
+        assert_eq!(speech["speaker"], "alice");
+        assert_eq!(speech["text"], "こんにちは");
+        assert!(speech.get("source").is_none());
+        assert!(speech.get("thumbnail").is_none());
+        let visual = passages
+            .iter()
+            .find(|passage| passage["kind"] == "visual")
+            .unwrap();
+        assert!(visual.get("speaker").is_none());
+        assert!(visual.get("text").is_none());
+        assert_eq!(visual["source"], "screen");
+        assert_eq!(visual["thumbnail"], "app/recordings/rec-1/thumbs/2000.jpg");
     }
 
     #[tokio::test]
