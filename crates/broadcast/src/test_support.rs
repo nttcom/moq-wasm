@@ -169,7 +169,6 @@ impl io::Write for SharedWriter {
     }
 }
 
-/// Captures events at `level` and above into a buffer for assertions.
 pub(crate) fn capture_logs(
     level: tracing::Level,
 ) -> (CapturedLogs, tracing::subscriber::DefaultGuard) {

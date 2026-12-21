@@ -108,8 +108,7 @@ impl Broadcast {
         Self::from_relay(ConnectedRelay::new(session, namespace, None))
     }
 
-    /// Like [`Self::new`], encrypting every object sent on this broadcast and
-    /// requiring a MoQT draft-18 session.
+    /// Like [`Self::new`], encrypting every object; requires MoQT draft-18.
     pub fn with_keys(
         session: &Arc<client::Session>,
         namespace: Vec<String>,
@@ -269,8 +268,8 @@ impl Broadcast {
         self.relay.send_object(track_name, object).await
     }
 
-    /// Sends an object whose `GroupBoundary::At` comes from the broadcast's
-    /// own wall-clock group alignment.
+    /// Bypasses the E2EE `GroupBoundary::At` check for internal
+    /// wall-clock-aligned writers.
     pub(crate) async fn send_aligned_object(
         &self,
         track_name: &str,
@@ -279,12 +278,8 @@ impl Broadcast {
         self.relay.send_object(track_name, object).await
     }
 
-    /// Registers a track to publish and returns a writer whose writes go
-    /// through the broadcast, encrypted when keys are attached. The first
-    /// group starts at the wall-clock time in microseconds; the writer only
-    /// opens groups with `GroupBoundary::Next` or continues them with
-    /// `GroupBoundary::Within`, opening a new group before an object ID would
-    /// exceed `u32::MAX`.
+    /// Registers a track on this broadcast; fails if closed. Writes encrypt
+    /// when keys are attached.
     pub async fn publish_track(
         &self,
         name: &str,

@@ -44,8 +44,7 @@ impl CatalogReader {
         Self::open_with_subscriber(session.subscriber(), namespace).await
     }
 
-    /// Opens the catalog track and decrypts its objects with `keys`; fails on
-    /// a session that did not negotiate MoQT draft-18.
+    /// Like [`Self::open`], decrypting with `keys`; requires MoQT draft-18.
     pub async fn open_with_keys(
         session: &client::Session,
         namespace: &str,

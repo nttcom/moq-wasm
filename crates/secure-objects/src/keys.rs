@@ -193,10 +193,6 @@ impl KeyUsage {
         }
     }
 
-    /// A counter that already billed `encrypted_blocks` blocks.
-    ///
-    /// Available with the `test-support` feature so dependent crates can
-    /// exercise the rotation threshold without encrypting 75% of the limit.
     #[cfg(feature = "test-support")]
     pub fn with_encrypted_blocks(encrypted_blocks: u64) -> Self {
         Self {

@@ -51,9 +51,7 @@ impl BroadcastReader {
         Self::run_inner(subscriber, namespace, choice, None).await
     }
 
-    /// Reads the same catalog and tracks as [`Self::run`], decrypting every
-    /// object with `keys`; fails on a session that did not negotiate MoQT
-    /// draft-18.
+    /// Like [`Self::run`], decrypting with `keys`; requires MoQT draft-18.
     pub async fn run_with_keys(
         session: &client::Session,
         namespace: &str,

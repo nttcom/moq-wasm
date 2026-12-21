@@ -54,8 +54,7 @@ pub(crate) fn ensure_draft18(version: Version) -> Result<(), E2eeError> {
     }
 }
 
-/// Wall-clock microseconds, clamped above zero so an E2EE track's first group
-/// never starts at group 0.
+/// Wall-clock microseconds, clamped to >= 1 so an E2EE track never starts at group 0.
 pub(crate) fn first_group_id() -> u64 {
     (executor::system_time().as_micros() as u64).max(1)
 }
@@ -74,23 +73,17 @@ struct UnknownKeyDrops {
     overflow: u64,
 }
 
-/// Cloneable shared key container for one or more namespaces.
-///
-/// Per-key [`KeyUsage`] counters live beside the derived-key cache, so
-/// rebuilding a cached [`DerivedTrackKey`] reattaches the same counter and
-/// never resets its encrypted-block count.
+/// Shared key set for one or more namespaces; clones observe key updates.
 #[derive(Clone)]
 pub struct NamespaceKeys {
     state: Arc<RwLock<KeyState>>,
 }
 
 impl NamespaceKeys {
-    /// Creates a key set with an active send key.
     pub fn new(send_key_id: KeyId, key: TrackBaseKey) -> Self {
         Self::from_key_set(NamespaceKeySet::new(send_key_id, key))
     }
 
-    /// Creates a receive-only key set with no send key.
     pub fn receive_only() -> Self {
         Self::from_key_set(NamespaceKeySet::receive_only())
     }
@@ -121,9 +114,7 @@ impl NamespaceKeys {
     }
 
     /// Adds or replaces a key without changing the active send key.
-    ///
-    /// Replacing key material drops the derived key and its [`KeyUsage`]
-    /// counter for that Key ID; adding the same key again keeps them.
+    /// Replacing key material resets its [`KeyUsage`] counter; re-adding the same key keeps it.
     pub fn add_key(&self, key_id: KeyId, key: TrackBaseKey) {
         let mut state = self.write_state();
         let unchanged = state
@@ -138,7 +129,7 @@ impl NamespaceKeys {
         state.keys.add_key(key_id, key);
     }
 
-    /// Switches the active send key to a Key ID already in the set.
+    /// Switches the active send key; fails if `key_id` is not in the set.
     pub fn set_send_key(&self, key_id: KeyId) -> Result<(), KeyError> {
         self.write_state().keys.set_send_key(key_id)
     }
@@ -152,8 +143,6 @@ impl NamespaceKeys {
         Ok(())
     }
 
-    /// Receives one [`KeyRotationNeeded`] event per `(track, key_id)` that
-    /// crosses 75% of the AEAD limit.
     pub fn key_rotation_needed(&self) -> tokio::sync::broadcast::Receiver<KeyRotationNeeded> {
         self.read_state().rotation_needed.subscribe()
     }
@@ -313,10 +302,8 @@ fn cached_derived(
     state.derived.get(&(track.clone(), key_id)).cloned()
 }
 
-/// Decrypts a received object and flattens its LOC headers.
-///
-/// Callers drop an `Err` object without resetting the stream. An unknown Key
-/// ID is logged once per `(track, Key ID)`; later drops are only counted.
+/// Decrypts `object` and flattens its LOC headers. Callers should drop `Err`
+/// objects without resetting the stream; unknown Key IDs warn once per `(track, key_id)`.
 pub fn unprotect_received_object(
     track: &FullTrackName,
     keys: &NamespaceKeys,
@@ -355,7 +342,6 @@ pub fn unprotect_received_object(
     })
 }
 
-/// Decrypts one track's received objects, dropping any that fail to unprotect.
 pub(crate) struct TrackDecryption {
     keys: NamespaceKeys,
     track: FullTrackName,
@@ -373,7 +359,6 @@ impl TrackDecryption {
         })
     }
 
-    /// Returns `None` when decryption fails so the caller drops the object silently.
     pub(crate) fn unprotect(
         &self,
         object: client::ReceivedObject,
@@ -382,11 +367,8 @@ impl TrackDecryption {
     }
 }
 
-/// A writer for a track published through [`crate::Broadcast::publish_track`].
-///
-/// `write` and `write_group` send through the broadcast, encrypting when keys
-/// are attached, and open a new group before an object ID would exceed
-/// `u32::MAX`.
+/// Track writer returned by [`crate::Broadcast::publish_track`]; encrypts when
+/// the broadcast has keys and rolls over to a new group before `u32::MAX`.
 pub struct BroadcastTrackWriter {
     context: Arc<crate::relay_connection::BroadcastContext>,
     track_name: String,
@@ -408,9 +390,8 @@ impl BroadcastTrackWriter {
         }
     }
 
-    /// Writes one object, starting a new group when `new_group` is true or
-    /// the open group reached `object_id == u32::MAX`. Returns the group ID
-    /// when a subscriber took it, and `None` otherwise.
+    /// Starts a new group when `new_group` is true or `object_id` reached
+    /// `u32::MAX`. Returns the group ID if a subscriber took it, else `None`.
     pub async fn write(
         &self,
         payload: Bytes,
@@ -434,8 +415,8 @@ impl BroadcastTrackWriter {
         Ok(sent_group(&outcome))
     }
 
-    /// Sends `payload` as a group of its own. Returns the group ID when a
-    /// subscriber took it, and `None` otherwise.
+    /// Sends `payload` as its own group. Returns the group ID if a subscriber
+    /// took it, else `None`.
     pub async fn write_group(&self, payload: Bytes) -> Result<Option<u64>> {
         let (outcome, _) = self.context.send_group(&self.track_name, payload).await?;
         self.record_outcome(&outcome);
@@ -1910,7 +1891,7 @@ mod tests {
                             last = Some(0);
                         }
                         (GroupBoundary::Within, Some(id)) => {
-                            // Assert: within never exceeds u32::MAX
+                            // Assert
                             let next = id + 1;
                             prop_assert!(next <= u64::from(u32::MAX));
                             last = Some(next);

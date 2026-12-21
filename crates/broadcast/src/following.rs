@@ -68,8 +68,7 @@ impl TrackFollower {
         }
     }
 
-    /// Decrypts every received object with `keys`; fails on a session that did
-    /// not negotiate MoQT draft-18 or a track name Secure Objects rejects.
+    /// Requires MoQT draft-18 and a track name accepted by Secure Objects.
     pub fn with_keys(mut self, keys: NamespaceKeys) -> Result<Self, E2eeError> {
         ensure_draft18(self.client.version())?;
         self.decryption = Some(TrackDecryption::new(
@@ -186,9 +185,8 @@ impl CatalogStream {
         })
     }
 
-    /// Like [`Self::open`], decrypting every catalog object with `keys`;
-    /// fails on a session that did not negotiate MoQT draft-18 or a namespace
-    /// Secure Objects rejects.
+    /// Like [`Self::open`], decrypting with `keys`; requires MoQT draft-18
+    /// and a namespace accepted by Secure Objects.
     pub async fn open_with_keys(
         client: &client::Session,
         namespace: &[String],
@@ -298,8 +296,7 @@ impl EventTimelineFollower {
         }
     }
 
-    /// Decrypts every timeline object with `keys`; fails on a session that did
-    /// not negotiate MoQT draft-18 or a track name Secure Objects rejects.
+    /// Requires MoQT draft-18 and a track name accepted by Secure Objects.
     pub fn with_keys(mut self, keys: NamespaceKeys) -> Result<Self, E2eeError> {
         self.follower = self.follower.with_keys(keys)?;
         Ok(self)
