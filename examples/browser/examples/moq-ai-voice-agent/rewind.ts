@@ -8,6 +8,7 @@ import {
   isTurnReplayable,
   projectCaptureSeconds,
   replayWindow,
+  rulerTicks,
   scrubAction,
   scrubAxis,
   turnSeekSeconds
@@ -25,6 +26,7 @@ export type RewindElements = {
   live: HTMLButtonElement
   cursor: HTMLElement
   edge: HTMLElement
+  ruler: HTMLElement
 }
 
 export type RewindSnapshot = {
@@ -43,6 +45,8 @@ export class RewindControls {
   private view: SourceView | undefined
   private unlisten: (() => void) | undefined
   private refreshTimer: ReturnType<typeof setInterval> | undefined
+  private resizeObserver: ResizeObserver | undefined
+  private rulerKey = ''
   private scrubbing = false
   /// The drag's value and its min/max as frozen at the drag's first `input`, kept because
   /// pointerup re-renders the scrubber before `change` arrives.
@@ -117,10 +121,16 @@ export class RewindControls {
   attach(view: SourceView): void {
     this.unlisten?.()
     this.stopTimer()
+    this.resizeObserver?.disconnect()
     this.view = view
     this.scrubbing = false
     this.scrub = undefined
+    this.rulerKey = ''
     this.unlisten = view.listen({ onPlayerChange: () => this.render(), onChange: () => this.render() })
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver(() => this.render())
+      this.resizeObserver.observe(this.elements.ruler)
+    }
     this.elements.container.hidden = false
     this.refreshTimer = setInterval(() => this.render(), WINDOW_REFRESH_MS)
     this.render()
@@ -130,10 +140,13 @@ export class RewindControls {
     this.unlisten?.()
     this.unlisten = undefined
     this.stopTimer()
+    this.resizeObserver?.disconnect()
+    this.resizeObserver = undefined
     this.view = undefined
     this.scrubbing = false
     this.scrub = undefined
-    const { container, state, offset, scrubber, back, play, live, cursor, edge } = this.elements
+    this.rulerKey = ''
+    const { container, state, offset, scrubber, back, play, live, cursor, edge, ruler } = this.elements
     container.hidden = true
     delete container.dataset.mode
     delete container.dataset.seekable
@@ -154,6 +167,8 @@ export class RewindControls {
     live.disabled = true
     cursor.hidden = true
     edge.hidden = true
+    ruler.hidden = true
+    ruler.replaceChildren()
     this.onUpdate?.(undefined)
   }
 
@@ -356,6 +371,7 @@ export class RewindControls {
     if (fraction !== undefined) {
       cursor.style.left = `${(fraction * 100).toFixed(2)}%`
     }
+    this.renderRuler(hasAudio ? projectionWindow : undefined)
     this.onUpdate?.({
       mode: state.mode,
       paused: state.paused,
@@ -363,6 +379,33 @@ export class RewindControls {
       window,
       projectionWindow: hasAudio ? projectionWindow : undefined
     })
+  }
+
+  private renderRuler(window: ReplayWindow | undefined): void {
+    const ruler = this.elements.ruler
+    if (!window || !(window.endSeconds - window.startSeconds > 0)) {
+      ruler.hidden = true
+      if (this.rulerKey !== '') {
+        this.rulerKey = ''
+        ruler.replaceChildren()
+      }
+      return
+    }
+    ruler.hidden = false
+    const ticks = rulerTicks(window, ruler.clientWidth)
+    const key = `${ruler.clientWidth}:${ticks.map((tick) => `${tick.fraction.toFixed(4)}:${tick.label}`).join('|')}`
+    if (key === this.rulerKey) {
+      return
+    }
+    this.rulerKey = key
+    ruler.replaceChildren(
+      ...ticks.map((tick) => {
+        const span = document.createElement('span')
+        span.style.left = `${(tick.fraction * 100).toFixed(2)}%`
+        span.textContent = tick.label
+        return span
+      })
+    )
   }
 }
 

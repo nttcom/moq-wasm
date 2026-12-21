@@ -75,3 +75,64 @@ export function projectCaptureSeconds(seconds: number, window: ReplayWindow): nu
 export function formatBehind(seconds: number): string {
   return seconds < 0.05 ? '0.0 s' : `−${seconds.toFixed(1)} s`
 }
+
+export type RulerTick = { fraction: number; label: string }
+
+const RULER_CHAR_WIDTH = 6.6
+const RULER_LABEL_GAP = 4
+
+function formatRulerOffset(tenths: number): string {
+  if (tenths === 0) {
+    return '0 s'
+  }
+  const value = (Math.abs(tenths) / 10).toFixed(1).replace(/\.0$/, '')
+  return `−${value} s`
+}
+
+/// Labels the shared time axis with offsets from the projected live edge. Endpoints align inward
+/// and interior labels are dropped when rounding repeats a value or the text would overlap.
+export function rulerTicks(window: ReplayWindow | undefined, plotWidth: number): RulerTick[] {
+  if (!window || !(window.endSeconds - window.startSeconds > 0)) {
+    return []
+  }
+  const span = window.endSeconds - window.startSeconds
+  if (span < 0.1) {
+    return [{ fraction: 1, label: '0 s' }]
+  }
+  const marks = plotWidth >= 330 ? 6 : plotWidth >= 160 ? 2 : 1
+  const candidates: RulerTick[] = []
+  for (let j = 0; j <= marks; j += 1) {
+    const fraction = j / marks
+    candidates.push({ fraction, label: formatRulerOffset(-Math.round(span * (1 - fraction) * 10)) })
+  }
+  const firstWidth = candidates[0].label.length * RULER_CHAR_WIDTH
+  const lastWidth = candidates[marks].label.length * RULER_CHAR_WIDTH
+  if (plotWidth < firstWidth + lastWidth + RULER_LABEL_GAP) {
+    return [{ fraction: 1, label: '0 s' }]
+  }
+  const ticks: RulerTick[] = [candidates[0]]
+  const values = new Set<number>([-Math.round(span * 10), 0])
+  const lastStart = plotWidth - lastWidth
+  let previousEnd = firstWidth
+  for (let j = 1; j < marks; j += 1) {
+    const tick = candidates[j]
+    const tenths = -Math.round(span * (1 - tick.fraction) * 10)
+    if (values.has(tenths)) {
+      ticks.push({ fraction: tick.fraction, label: '' })
+      continue
+    }
+    const width = tick.label.length * RULER_CHAR_WIDTH
+    const center = tick.fraction * plotWidth
+    const start = center - width / 2
+    const end = center + width / 2
+    if (start < previousEnd + RULER_LABEL_GAP || end > lastStart - RULER_LABEL_GAP) {
+      ticks.push({ fraction: tick.fraction, label: '' })
+      continue
+    }
+    values.add(tenths)
+    ticks.push(tick)
+    previousEnd = end
+  }
+  ticks.push(candidates[marks])
+  return ticks
+}

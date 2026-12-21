@@ -1,6 +1,13 @@
 import { expect, test } from '@playwright/test'
 import { locLevelToDbfs, meterPercent } from './acousticLevels'
-import { BotAudioLevels, MAX_AUDIO_BINS, waveformBarHeight, waveformColumnCount, waveformColumns } from './botWaveform'
+import {
+  AudioLevelHistory,
+  BotAudioLevels,
+  MAX_AUDIO_BINS,
+  waveformBarHeight,
+  waveformColumnCount,
+  waveformColumns
+} from './botWaveform'
 
 const windowAt = (startSeconds: number, endSeconds: number, seekable = true) => ({
   startSeconds,
@@ -103,4 +110,70 @@ test('rendered columns group bins and take the loudest one', () => {
   expect(grouped[column]).toBe(loud)
   expect(grouped.filter((value) => value !== undefined)).toHaveLength(1)
   expect(waveformColumnCount(0)).toBe(1)
+})
+
+test('a measured zero percent bin keeps a two-pixel mark while an unobserved column stays blank', () => {
+  // Arrange
+  const levels = new AudioLevelHistory()
+  const window = windowAt(90, 100)
+
+  // Act: one bin is a real zero measurement and the rest are missing
+  expect(levels.observePercent(0, 99.95, window)).toBe(true)
+  const columns = waveformColumns(levels.entries(), window, 10)
+
+  // Assert
+  expect(levels.entries()).toEqual([{ index: 999, percent: 0 }])
+  expect(columns[9]).toBe(0)
+  expect(waveformBarHeight(columns[9]!)).toBe(2)
+  expect(columns[0]).toBeUndefined()
+  expect(columns[8]).toBeUndefined()
+})
+
+test('microphone history keeps bins overlapping the window including the bin at B and caps at 600', () => {
+  // Arrange
+  const levels = new AudioLevelHistory()
+  const window = windowAt(95, 100)
+
+  // Act: record before, at the start, at B, and past the window
+  levels.observePercent(20, 85.05, window)
+  levels.observePercent(20, 95.05, window)
+  levels.observePercent(20, 100, window)
+  levels.observePercent(20, 105.05, window)
+
+  // Assert: only bins overlapping [95, 100], including the bin starting at B, survive
+  expect(levels.entries().map(({ index }) => index)).toEqual([950, 1000])
+
+  // Act: record more than the retention cap without a window
+  levels.clear()
+  for (let index = 0; index < MAX_AUDIO_BINS + 1; index += 1) {
+    levels.observePercent(30, 1_000 + index * 0.1, undefined)
+  }
+
+  // Assert: the oldest bin is dropped and the latest is kept
+  expect(levels.size).toBe(MAX_AUDIO_BINS)
+  expect(levels.entries()[0]?.index).toBe(10_001)
+  expect(levels.entries().at(-1)?.index).toBe(10_000 + MAX_AUDIO_BINS)
+})
+
+test('projected columns drop bins beyond the projected window so frozen drags cannot pile bars at the edge', () => {
+  // Arrange
+  const window = windowAt(90, 100)
+  const columns = 96
+  const inside = meterPercent(locLevelToDbfs(20))
+  const beyond = meterPercent(locLevelToDbfs(10))
+
+  // Act: one bin overlaps the frozen window and one arrived past its live edge
+  const projected = waveformColumns(
+    [
+      { index: 940, percent: inside },
+      { index: 1099, percent: beyond }
+    ],
+    window,
+    columns
+  )
+
+  // Assert
+  expect(projected.filter((value) => value !== undefined)).toHaveLength(1)
+  expect(projected[Math.floor(((94 - 90) / 10) * columns)]).toBe(inside)
+  expect(projected[columns - 1]).toBeUndefined()
 })

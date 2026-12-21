@@ -6,6 +6,7 @@ import {
   isTurnReplayable,
   projectCaptureSeconds,
   replayWindow,
+  rulerTicks,
   scrubAction,
   scrubAxis,
   turnSeekSeconds
@@ -145,4 +146,59 @@ test('capture time projects from the window start to the live edge and clamps ou
   expect(projectCaptureSeconds(1_699_999_990, window)).toBe(0)
   expect(projectCaptureSeconds(1_700_000_075, window)).toBe(1)
   expect(projectCaptureSeconds(1_700_000_030, windowAt(1_700_000_030, 1_700_000_030))).toBe(1)
+})
+
+test('the ruler hides without a positive span and labels offsets from the projected live edge', () => {
+  // Arrange
+  const window = windowAt(90, 120)
+
+  // Act / Assert: no span hides the ruler
+  expect(rulerTicks(undefined, 400)).toEqual([])
+  expect(rulerTicks(windowAt(100, 100), 400)).toEqual([])
+  expect(rulerTicks(windowAt(100, 90), 400)).toEqual([])
+
+  // Act / Assert: wide plots use six intervals, medium plots two, and narrow plots one
+  expect(rulerTicks(window, 400)).toEqual([
+    { fraction: 0, label: '−30 s' },
+    { fraction: 1 / 6, label: '−25 s' },
+    { fraction: 2 / 6, label: '−20 s' },
+    { fraction: 3 / 6, label: '−15 s' },
+    { fraction: 4 / 6, label: '−10 s' },
+    { fraction: 5 / 6, label: '−5 s' },
+    { fraction: 1, label: '0 s' }
+  ])
+  expect(rulerTicks(window, 160).map(({ label }) => label)).toEqual(['−30 s', '−15 s', '0 s'])
+  expect(rulerTicks(window, 159).map(({ label }) => label)).toEqual(['−30 s', '0 s'])
+})
+
+test('the ruler rounds to tenths, drops trailing .0, and keeps only 0 s when cramped or sub-0.1 s', () => {
+  // Arrange / Act / Assert: tenths drop .0
+  expect(rulerTicks(windowAt(90, 102.5), 600).map(({ label }) => label)).toEqual([
+    '−12.5 s',
+    '−10.4 s',
+    '−8.3 s',
+    '−6.3 s',
+    '−4.2 s',
+    '−2.1 s',
+    '0 s'
+  ])
+
+  // Act / Assert: a sub-0.1 s span and a cramped plot show only 0 s
+  expect(rulerTicks(windowAt(90, 90.09), 400)).toEqual([{ fraction: 1, label: '0 s' }])
+  expect(rulerTicks(windowAt(90, 120), 40)).toEqual([{ fraction: 1, label: '0 s' }])
+})
+
+test('the ruler removes interior labels whose rounded values repeat or whose text overlaps', () => {
+  // Arrange / Act: a 0.14 s span rounds every interior label onto the endpoint values
+  const repeated = rulerTicks(windowAt(90, 90.14), 400)
+
+  // Assert
+  expect(repeated).toHaveLength(7)
+  expect(repeated.filter(({ label }) => label !== '').map(({ label }) => label)).toEqual(['−0.1 s', '0 s'])
+
+  // Arrange / Act: a long label leaves too little room for the interior label
+  const overlapping = rulerTicks(windowAt(0, 1234.5), 160)
+
+  // Assert
+  expect(overlapping.map(({ label }) => label)).toEqual(['−1234.5 s', '', '0 s'])
 })

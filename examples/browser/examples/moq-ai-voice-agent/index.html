@@ -209,8 +209,19 @@
                     <path data-icon="play" d="M4 2L18 10L4 18Z" />
                   </svg>
                 </button>
+                <div class="voice-agent-wave-labels" aria-hidden="true">
+                  <span data-en="You">あなた</span>
+                  <span data-en="Bot">bot</span>
+                </div>
                 <div class="voice-agent-wave">
                   <div class="voice-agent-wave-plot" aria-hidden="true">
+                    <div class="voice-agent-wave-ruler" hidden></div>
+                    <canvas
+                      id="mic-waveform"
+                      class="acoustic-canvas"
+                      data-testid="voice-agent-mic-waveform"
+                      aria-hidden="true"
+                    ></canvas>
                     <canvas
                       id="bot-waveform"
                       class="acoustic-canvas"
@@ -227,7 +238,7 @@
                     data-testid="voice-agent-rewind-scrubber"
                     aria-label="bot 音声の再生位置"
                     data-en-aria-label="Bot audio position"
-                    aria-describedby="bot-wave-note rewind-behind-label"
+                    aria-describedby="rewind-tracks bot-wave-note rewind-behind-label"
                     min="0"
                     max="0"
                     step="any"
@@ -247,12 +258,14 @@
                 >
                   −10 秒
                 </button>
-                <span
-                  id="bot-wave-note"
-                  class="voice-agent-wave-note"
-                  data-en="Approximate live levels · gaps indicate missing data"
-                  >ライブ音量の目安・空白はデータなし</span
-                >
+                <span id="bot-wave-note" class="voice-agent-wave-note">
+                  <span data-en="Your levels are visual only. Only bot audio plays."
+                    >あなたの音量は表示のみ。再生は bot 音声のみ。</span
+                  >
+                  <span data-en="Approximate live levels · gaps indicate missing data"
+                    >ライブ音量の目安・空白はデータなし</span
+                  >
+                </span>
                 <button
                   type="button"
                   id="rewind-live"
@@ -265,6 +278,12 @@
                 </button>
               </div>
               <span id="rewind-behind-label" class="visually-hidden" data-en="Behind live">ライブからの遅れ</span>
+              <span
+                id="rewind-tracks"
+                class="visually-hidden"
+                data-en="Top track shows your microphone levels. Bottom track shows bot audio. Seeking either track moves bot playback."
+                >上段はあなたのマイク音量、下段は bot 音声です。どちらの段でも bot 音声の再生位置を変更できます。</span
+              >
             </div>
             <div id="bot-player" hidden></div>
           </section>
