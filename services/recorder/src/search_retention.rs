@@ -2,12 +2,17 @@ use std::{sync::Arc, time::Duration};
 
 use tokio::task::JoinHandle;
 
-use crate::{search_index::SearchIndex, state_sync_task::now_ms};
+use crate::{retry::RetryPolicy, search_index::SearchIndex, state_sync_task::now_ms};
 
 const RETENTION_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 const INITIAL_RETRY_INTERVAL: Duration = Duration::from_secs(60);
 const MAX_RETRY_INTERVAL: Duration = Duration::from_secs(60 * 60);
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+const RETENTION_RETRY: RetryPolicy = RetryPolicy {
+    initial_delay: INITIAL_RETRY_INTERVAL,
+    max_delay: MAX_RETRY_INTERVAL,
+    max_elapsed: Duration::MAX,
+};
 
 /// Deletes search passages older than the retention window at startup and
 /// every 24 hours, retrying with exponential backoff from 1 minute to 1 hour
@@ -16,33 +21,17 @@ pub(crate) struct SearchRetentionTask {
     handle: JoinHandle<()>,
 }
 
-struct RetryBackoff {
-    next: Duration,
-}
-
-impl RetryBackoff {
-    fn new() -> Self {
-        Self {
-            next: INITIAL_RETRY_INTERVAL,
-        }
-    }
-
-    fn on_failure(&mut self) -> Duration {
-        let delay = self.next;
-        self.next = self.next.saturating_mul(2).min(MAX_RETRY_INTERVAL);
-        delay
-    }
-
-    fn on_success(&mut self) {
-        self.next = INITIAL_RETRY_INTERVAL;
-    }
+fn retry_delay(attempt: u32) -> Duration {
+    RETENTION_RETRY
+        .delay(attempt, None, Duration::MAX)
+        .expect("an unbounded retry always has a delay")
 }
 
 impl SearchRetentionTask {
     pub(crate) fn run(search: Arc<SearchIndex>, retention_days: u64) -> Self {
         let handle = tokio::spawn(async move {
             let mut wait = Duration::ZERO;
-            let mut backoff = RetryBackoff::new();
+            let mut attempt = 1u32;
             loop {
                 if !wait.is_zero() {
                     tokio::time::sleep(wait).await;
@@ -52,17 +41,18 @@ impl SearchRetentionTask {
                 wait = match search.forget_before(deleted_before_ms).await {
                     Ok(()) => {
                         tracing::info!(deleted_before_ms, "search retention run");
-                        backoff.on_success();
+                        attempt = 1;
                         RETENTION_INTERVAL
                     }
                     Err(error) => {
-                        let retry_delay = backoff.on_failure();
+                        let delay = retry_delay(attempt);
+                        attempt = attempt.saturating_add(1);
                         tracing::warn!(
                             error = format!("{error:#}"),
-                            retry_delay_ms = retry_delay.as_millis() as u64,
+                            retry_delay_ms = delay.as_millis() as u64,
                             "search retention failed"
                         );
-                        retry_delay
+                        delay
                     }
                 };
             }
@@ -94,11 +84,10 @@ mod tests {
     #[test]
     fn consecutive_failures_back_off_from_one_minute_to_one_hour() {
         // Arrange
-        let mut backoff = RetryBackoff::new();
         let expected = [1, 2, 4, 8, 16, 32, 60, 60].map(minutes);
 
         // Act
-        let delays = std::array::from_fn::<_, 8, _>(|_| backoff.on_failure());
+        let delays = std::array::from_fn::<_, 8, _>(|index| retry_delay(index as u32 + 1));
 
         // Assert
         assert_eq!(delays, expected);
@@ -106,25 +95,33 @@ mod tests {
 
     #[test]
     fn the_first_retry_waits_one_minute() {
-        // Arrange
-        let mut backoff = RetryBackoff::new();
-
         // Act / Assert
-        assert_eq!(backoff.on_failure(), minutes(1));
+        assert_eq!(retry_delay(1), minutes(1));
     }
 
-    #[test]
-    fn a_successful_run_resets_the_retry_backoff() {
-        // Arrange: two failures back off 1 min then 2 min
-        let mut backoff = RetryBackoff::new();
-        backoff.on_failure();
-        backoff.on_failure();
+    #[tokio::test]
+    async fn a_successful_run_resets_the_retry_backoff() {
+        // Arrange: the first run fails and its retry succeeds
+        tokio::time::pause();
+        let server = fake_search_server(768).await;
+        server.fail_next_deletes(1);
+        let search = Arc::new(search_index(&server));
+        let _task = SearchRetentionTask::run(Arc::clone(&search), RETENTION_DAYS);
+        server.wait_for_requests(2).await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        server.fail_next_deletes(1);
 
-        // Act
-        backoff.on_success();
+        // Act: the next daily run fails and its retry must wait one minute again
+        tokio::time::advance(RETENTION_INTERVAL).await;
+        server.wait_for_requests(3).await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        let retried = tokio::time::timeout(minutes(1) + Duration::from_secs(1), async {
+            server.wait_for_requests(4).await;
+        })
+        .await;
 
-        // Assert: the next failure waits 1 min again, not the 4 min the prior failures would have reached
-        assert_eq!(backoff.on_failure(), minutes(1));
+        // Assert
+        assert!(retried.is_ok());
     }
 
     #[tokio::test]
