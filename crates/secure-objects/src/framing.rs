@@ -168,17 +168,17 @@ impl UnprotectedObject {
 
 /// Flat LOC headers split by their wire placement.
 #[derive(Debug, Clone, Default)]
-pub struct PartitionedHeaders {
-    pub mutable: ExtensionHeaders,
-    pub immutable: Vec<KeyValuePair>,
-    pub encrypted: Vec<KeyValuePair>,
+pub(crate) struct PartitionedHeaders {
+    pub(crate) mutable: ExtensionHeaders,
+    pub(crate) immutable: Vec<KeyValuePair>,
+    pub(crate) encrypted: Vec<KeyValuePair>,
 }
 
 /// Splits flat LOC headers per LOC §3.1:
 /// `0x0C` (Audio Level) and `0x0D` (Video Config) -> `encrypted`;
 /// `0x08` (Timescale) and `0x10` (Timestamp) -> `immutable`;
 /// all other pairs -> `mutable`.
-pub fn partition_loc_headers(headers: ExtensionHeaders) -> PartitionedHeaders {
+pub(crate) fn partition_loc_headers(headers: ExtensionHeaders) -> PartitionedHeaders {
     let mut partitioned = PartitionedHeaders::default();
     for pair in headers.key_value_pairs {
         match pair.key {

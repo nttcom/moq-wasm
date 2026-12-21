@@ -14,7 +14,7 @@ mod keys;
 pub use cipher::DerivedTrackKey;
 pub use error::{InvalidTrackName, KeyError, ProtectError, UnprotectError};
 pub use framing::{
-    FullTrackName, ObjectMetadata, PartitionedHeaders, PlainObject, ProtectResult, ProtectedObject,
-    UnprotectedObject, has_key_id, partition_loc_headers,
+    FullTrackName, ObjectMetadata, PlainObject, ProtectResult, ProtectedObject, UnprotectedObject,
+    has_key_id,
 };
 pub use keys::{CipherSuite, KeyId, KeyUsage, NamespaceKeySet, TrackBaseKey};
