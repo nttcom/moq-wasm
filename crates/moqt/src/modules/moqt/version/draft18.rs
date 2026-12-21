@@ -4493,6 +4493,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_subscription_still_gets_publish_done_after_its_update_is_refused() {
+        // Arrange: the publisher answers the update with REQUEST_ERROR (§10.9.1)
+        let (client, server) =
+            spawn_connected_draft18_sessions("draft18-update-refused", "moqt").await;
+        let (request, handler) =
+            subscribe_requested(&client, &server, SubscribeOption::default()).await;
+        let track_alias = handler.ok(0, ContentExists::False).await.unwrap();
+        let subscription = request.await.unwrap().unwrap();
+        let subscriber = client.subscriber();
+        let _unanswered =
+            sent_update(subscriber.update_forward(&subscription, false), &server).await;
+        let refusal =
+            messages::encode_request_error(RequestErrorCode::InternalError, "refused").unwrap();
+        incoming_stream(&server, handler.request_id())
+            .sender
+            .send(&refusal)
+            .await
+            .unwrap();
+
+        // Act
+        server
+            .publisher()
+            .publish_done(
+                &handler.into_subscription(track_alias),
+                PublishDoneCode::UpdateFailed,
+                0,
+                "update failed".into(),
+            )
+            .await
+            .unwrap();
+        let event = next_event(&client).await;
+
+        // Assert
+        assert!(matches!(event, SessionEvent::PublishDone(_)), "{event:?}");
+    }
+
+    #[tokio::test]
     async fn a_second_publish_done_for_the_same_publish_fails() {
         // Arrange
         let (client, server) =
