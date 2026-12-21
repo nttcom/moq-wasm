@@ -53,9 +53,13 @@ import { MoqSession } from 'moq-wasm'
 
 export default function Page() {
   useEffect(() => {
-    MoqSession.connect('https://relay-1.moqt.research.skyway.io:443').then((session) => {
+    const connecting = MoqSession.connect('https://relay-1.moqt.research.skyway.io:443')
+    connecting.then((session) => {
       // use session
     })
+    return () => {
+      connecting.then((session) => session.close())
+    }
   }, [])
   return null
 }
