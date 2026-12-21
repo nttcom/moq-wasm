@@ -1,4 +1,8 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    path::{Path as LocalPath, PathBuf},
+    sync::Arc,
+};
 
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -88,6 +92,103 @@ pub(crate) struct StoredEntry {
     pub(crate) chunk: usize,
     pub(crate) value: Value,
     pub(crate) location: Location,
+}
+
+pub(crate) struct TrackChunks {
+    start: Location,
+    end: Location,
+    chunks: Vec<ChunkFiles>,
+}
+
+struct ChunkFiles {
+    first: Location,
+    last: Location,
+    data: PathBuf,
+    index: PathBuf,
+}
+
+impl TrackChunks {
+    /// Streams the track's normal objects in location order, reading and
+    /// parsing one chunk at a time.
+    pub(crate) fn objects(self) -> TrackObjects {
+        TrackObjects {
+            start: self.start,
+            end: self.end,
+            chunks: self.chunks.into_iter(),
+            pending: VecDeque::new(),
+            data: Bytes::new(),
+            failed: false,
+        }
+    }
+}
+
+pub(crate) struct TrackObjects {
+    start: Location,
+    end: Location,
+    chunks: std::vec::IntoIter<ChunkFiles>,
+    pending: VecDeque<Value>,
+    data: Bytes,
+    failed: bool,
+}
+
+impl Iterator for TrackObjects {
+    type Item = Result<Object>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.failed {
+            return None;
+        }
+        loop {
+            if let Some(value) = self.pending.pop_front() {
+                match decode_object(&value, &self.data) {
+                    Ok(object) if object.status == ObjectStatus::Normal => return Some(Ok(object)),
+                    Ok(_) => continue,
+                    Err(error) => {
+                        self.failed = true;
+                        return Some(Err(error));
+                    }
+                }
+            }
+            let chunk = self.chunks.next()?;
+            if let Err(error) = self.load_chunk(&chunk) {
+                self.failed = true;
+                return Some(Err(error));
+            }
+        }
+    }
+}
+
+impl TrackObjects {
+    fn load_chunk(&mut self, chunk: &ChunkFiles) -> Result<()> {
+        let index = std::fs::read(&chunk.index)
+            .with_context(|| format!("cannot read {}", chunk.index.display()))?;
+        let values: Vec<Value> = serde_json::from_slice(&index)?;
+        drop(index);
+        ensure!(
+            values.len() <= 4096,
+            "archive chunk contains too many entries"
+        );
+        let mut entries = Vec::new();
+        for value in values.into_iter().filter(|entry| entry["type"] == "object") {
+            let at = location(&value)?;
+            ensure!(
+                at >= chunk.first && at <= chunk.last,
+                "object is outside its indexed location range"
+            );
+            if in_fetch_range(at, self.start, self.end) {
+                entries.push((at, value));
+            }
+        }
+        entries.sort_by_key(|(at, _)| *at);
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let data = std::fs::read(&chunk.data)
+            .with_context(|| format!("cannot read {}", chunk.data.display()))?;
+        self.data = Bytes::from(data);
+        self.pending = entries.into_iter().map(|(_, value)| value).collect();
+        Ok(())
+    }
 }
 
 impl StoredRecording {
@@ -277,6 +378,49 @@ impl StoredRecording {
         Ok(objects)
     }
 
+    /// Writes the track's chunk data and indexes under `dir`, one chunk at a
+    /// time, so a blocking iterator can stream them without holding the whole
+    /// track.
+    pub(crate) async fn download_track_chunks(
+        &self,
+        track: &StoredTrack,
+        dir: &LocalPath,
+    ) -> Result<TrackChunks> {
+        tokio::fs::create_dir_all(dir)
+            .await
+            .with_context(|| format!("cannot create {}", dir.display()))?;
+        let start = track.first;
+        let end = track.last.end_after();
+        let mut chunks = Vec::new();
+        for (chunk_index, chunk) in track.chunks.iter().enumerate() {
+            let Some((first, last)) = chunk_range(chunk)? else {
+                continue;
+            };
+            if !in_chunk_range(first, last, start, end) {
+                continue;
+            }
+            let data_path = dir.join(format!("{chunk_index:08}.data"));
+            let index_path = dir.join(format!("{chunk_index:08}.index"));
+            let data = self.checked_bytes(chunk, "data").await?;
+            tokio::fs::write(&data_path, &data)
+                .await
+                .with_context(|| format!("cannot write {}", data_path.display()))?;
+            drop(data);
+            let index = self.checked_bytes(chunk, "index").await?;
+            tokio::fs::write(&index_path, &index)
+                .await
+                .with_context(|| format!("cannot write {}", index_path.display()))?;
+            chunks.push(ChunkFiles {
+                first,
+                last,
+                data: data_path,
+                index: index_path,
+            });
+        }
+        chunks.sort_by_key(|chunk| chunk.first);
+        Ok(TrackChunks { start, end, chunks })
+    }
+
     pub(crate) async fn transcript(&self) -> Result<Option<Transcript>> {
         let key = self.prefix.clone().join(TRANSCRIPT_FILE_NAME);
         match self.store.get(&key).await {
@@ -324,14 +468,10 @@ impl StoredRecording {
         let mut entries = Vec::new();
         let mut index_bytes = 0usize;
         for (chunk_index, chunk) in track.chunks.iter().enumerate() {
-            let Some(first) = chunk["first"].as_object() else {
+            let Some((first, last)) = chunk_range(chunk)? else {
                 continue;
             };
-            let first = location(&Value::Object(first.clone()))?;
-            let last = location(&chunk["last"])?;
-            if last < start
-                || (first >= end && !(end.object_id == 0 && first.group_id == end.group_id))
-            {
+            if !in_chunk_range(first, last, start, end) {
                 continue;
             }
             let index = self.checked_bytes(chunk, "index").await?;
@@ -405,6 +545,20 @@ fn member_replay_prefix(room: &str, id: &str, namespace: &str) -> Result<String>
         .filter(|member| !member.is_empty())
         .context("member is outside the recorded room")?;
     Ok(format!("{room}/recordings/{id}/{member}"))
+}
+
+fn chunk_range(chunk: &Value) -> Result<Option<(Location, Location)>> {
+    let Some(first) = chunk["first"].as_object() else {
+        return Ok(None);
+    };
+    let first = location(&Value::Object(first.clone()))?;
+    let last = location(&chunk["last"])?;
+    ensure!(first <= last, "chunk has an invalid object range");
+    Ok(Some((first, last)))
+}
+
+fn in_chunk_range(first: Location, last: Location, start: Location, end: Location) -> bool {
+    last >= start && (first < end || (end.object_id == 0 && first.group_id == end.group_id))
 }
 
 /// Whether a FETCH of `[start, end)` covers `at`; an `end` with object id 0
@@ -628,6 +782,31 @@ mod tests {
         assert!(decode_object(&entry, &Bytes::new()).is_err());
         entry["offset"] = json!("0");
         assert!(decode_object(&entry, &Bytes::new()).is_err());
+    }
+
+    #[tokio::test]
+    async fn streaming_track_objects_match_track_objects_for_a_multi_chunk_track() {
+        // Arrange: more objects than one chunk holds, so the track spans two chunks
+        let objects: Vec<Object> = (0..4097)
+            .map(|index| crate::test_support::stored_object(index / 100, index % 100, "frame"))
+            .collect();
+        let (_, recording) = crate::test_support::stored_room(vec![(
+            "anon/room/alice",
+            vec![vec![("video", objects)]],
+        )])
+        .await;
+        let track = Arc::clone(&recording.tracks[0]);
+        assert_eq!(track.chunks.len(), 2);
+        let dir = crate::test_support::scratch_dir();
+
+        // Act
+        let chunks = recording.download_track_chunks(&track, &dir).await.unwrap();
+        let streamed: Vec<Object> = chunks.objects().collect::<Result<_>>().unwrap();
+        let loaded = recording.track_objects(&track).await.unwrap();
+
+        // Assert
+        assert_eq!(streamed, loaded);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     mod fetch_range_model {

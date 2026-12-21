@@ -1,10 +1,10 @@
-use std::{path::Path as LocalPath, sync::Arc, time::Duration};
+use std::{collections::VecDeque, path::Path as LocalPath, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, bail, ensure};
 use aws_lc_rs::digest::{self, SHA256};
 use broadcast::selection::{self, AudioChoice, SourceChoice, TrackChoice, VideoChoice};
 use mediapack::{
-    Timestamp,
+    MediaEvent, Timestamp,
     loc::{self, LocObject},
 };
 use msf::{CATALOG_TRACK_NAME, Catalog, KnownTrackRole};
@@ -12,7 +12,7 @@ use transcode::{EventSource, SampledFrame};
 
 use crate::{
     VisualIndexArgs,
-    archive_reader::{StoredRecording, StoredTrack},
+    archive_reader::{StoredRecording, StoredTrack, TrackObjects},
     composite::{Kind, MemberFiles, PlacedFiles, events, placed_files, room_origin},
     manifest::download_all_strict,
     recorder::Content,
@@ -46,7 +46,7 @@ enum SourceEvents {
 }
 
 impl VideoSource {
-    async fn materialize(&self) -> Result<EventSource> {
+    async fn materialize(&self, source_dir: &LocalPath) -> Result<EventSource> {
         match &self.events {
             SourceEvents::Mp4(files) => {
                 events(files.clone(), Kind::Video).context("a video source has no files")
@@ -55,7 +55,7 @@ impl VideoSource {
                 recording,
                 track,
                 codec,
-            } => video_events(recording, track, *codec).await,
+            } => video_events(recording, track, *codec, source_dir).await,
         }
     }
 }
@@ -210,11 +210,13 @@ async fn index_sources(
     let mut keep_ids = Vec::new();
     let mut indexed_frame_count = 0usize;
     for source in sources {
-        let events = source.materialize().await?;
+        let source_dir = work_dir.join(format!("source-{}", short_hash(&source.identity)));
+        let events = source.materialize(&source_dir).await?;
         let frames = tokio::task::spawn_blocking(move || {
             transcode::sample_frames(events, SAMPLE_INTERVAL, MAX_FRAME_SIDE)
         })
         .await??;
+        remove_work_dir(&source_dir).await;
         sampled_frame_count += frames.len();
         let kept = keep_distinct(frames);
         kept_frame_count += kept.len();
@@ -391,17 +393,55 @@ async fn video_events(
     recording: &StoredRecording,
     track: &StoredTrack,
     codec: loc::VideoCodec,
+    dir: &LocalPath,
 ) -> Result<EventSource> {
-    let mut demuxer = loc::Demuxer::video(codec).with_capture_origin(Timestamp::ZERO);
-    let mut events = Vec::new();
-    for object in recording.track_objects(track).await? {
-        let object = LocObject {
-            extensions: loc::from_extension_headers(&object.extension_headers),
-            payload: object.payload,
-        };
-        events.extend(demuxer.push(&object)?);
+    let chunks = recording.download_track_chunks(track, dir).await?;
+    Ok(Box::new(LocEvents {
+        demuxer: loc::Demuxer::video(codec).with_capture_origin(Timestamp::ZERO),
+        objects: chunks.objects(),
+        pending: VecDeque::new(),
+        failed: false,
+    }))
+}
+
+struct LocEvents {
+    demuxer: loc::Demuxer,
+    objects: TrackObjects,
+    pending: VecDeque<MediaEvent>,
+    failed: bool,
+}
+
+impl Iterator for LocEvents {
+    type Item = Result<MediaEvent>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.failed {
+            return None;
+        }
+        loop {
+            if let Some(event) = self.pending.pop_front() {
+                return Some(Ok(event));
+            }
+            let object = match self.objects.next()? {
+                Ok(object) => object,
+                Err(error) => {
+                    self.failed = true;
+                    return Some(Err(error));
+                }
+            };
+            let object = LocObject {
+                extensions: loc::from_extension_headers(&object.extension_headers),
+                payload: object.payload,
+            };
+            match self.demuxer.push(&object) {
+                Ok(events) => self.pending.extend(events),
+                Err(error) => {
+                    self.failed = true;
+                    return Some(Err(error));
+                }
+            }
+        }
     }
-    Ok(Box::new(events.into_iter().map(Ok)))
 }
 
 pub(crate) async fn run(args: VisualIndexArgs) -> Result<()> {
