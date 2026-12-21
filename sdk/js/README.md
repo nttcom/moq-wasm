@@ -261,8 +261,6 @@ import { KeyRing, RemoteBroadcast, createBroadcast } from 'moq-wasm/media'
 
 const publisherSession = await MoqSession.connect(url)
 const keys = KeyRing.withSendKey(1n, new Uint8Array(16).fill(1))
-keys.addKey(2n, new Uint8Array(16).fill(2))
-keys.setSendKey(2n)
 
 const unsubscribe = keys.onKeyRotationNeeded(({ keyId, namespace, trackName }) => {
   console.log(`rotate key ${keyId} for ${namespace.join('/')}/${trackName}`)
@@ -275,9 +273,15 @@ const subscriberSession = await MoqSession.connect(url)
 const subscriberKeys = KeyRing.receiveOnly()
 subscriberKeys.addKey(1n, new Uint8Array(16).fill(1))
 const remote = new RemoteBroadcast(subscriberSession, ['anon', 'room'], { keys: subscriberKeys })
+
+// Rotate: add key 2 on every endpoint before switching the send key
+const key2 = new Uint8Array(16).fill(2)
+keys.addKey(2n, key2)
+subscriberKeys.addKey(2n, key2)
+keys.setSendKey(2n)
 ```
 
-`KeyRing` key ids are u64 `bigint`s and keys are 16-byte `Uint8Array`s; `withSendKey` and `addKey` reject other lengths, `setSendKey` and `removeKey` reject unknown key ids, and `removeKey` refuses the active send key. `createBroadcast` encrypts catalog, media, and event timelines (written through the broadcast's `publishTrack`); `RemoteBroadcast`, `watchBroadcasts`, `LivePlayer`, and `BroadcastCatalog` take `keys` as an option, and `MoqSession.subscribe*` / `fetch` accept `keys`. Pass the same keys to a shared `BroadcastCatalog` and its `LivePlayer`. Undecryptable objects are dropped without ending the subscription. Decrypted LOC properties (including `VIDEO_CONFIG` and `AUDIO_LEVEL`) are restored before `LivePlayer` decodes video and reports `onAudioLevel` / `playingAudioLevel()`, and `DeliveryObserver` sees decrypted lengths and timestamps. `KeyRing` bytes cross into wasm once and are never readable back.
+`KeyRing` key ids are u64 `bigint`s and keys are 16-byte `Uint8Array`s; `withSendKey` and `addKey` throw on other lengths, `setSendKey` and `removeKey` throw on unknown key ids, and `removeKey` refuses the active send key. `createBroadcast` encrypts catalog, media, and event timelines (written through the broadcast's `publishTrack`); `RemoteBroadcast`, `watchBroadcasts`, `LivePlayer`, and `BroadcastCatalog` take `keys` as an option, and `MoqSession.subscribe*` / `fetch` accept `keys`. Pass the same keys to a shared `BroadcastCatalog` and its `LivePlayer`. Undecryptable objects are dropped without ending the subscription. Decrypted LOC properties (including `VIDEO_CONFIG` and `AUDIO_LEVEL`) are restored before `LivePlayer` decodes video and reports `onAudioLevel` / `playingAudioLevel()`, and `DeliveryObserver` sees decrypted lengths and timestamps. `KeyRing` bytes cross into wasm once and are never readable back.
 
 ## Reference & examples
 

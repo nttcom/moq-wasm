@@ -15,8 +15,7 @@ const LOG_TARGET = 'moq-wasm::media::broadcast_catalog'
 
 export type BroadcastCatalogOptions = {
   deliveryObserver?: DeliveryObserver
-  /// Decrypts the catalog and tracks read through this catalog with these
-  /// keys; requires MoQT draft-18.
+  /// Decrypts the catalog track with these keys; requires MoQT draft-18.
   keys?: KeyRing
   /// Receives the catalog's logs instead of the console. What it throws is
   /// reported with `reportError`.

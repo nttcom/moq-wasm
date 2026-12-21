@@ -47,7 +47,6 @@ export class KeyRing {
     return new KeyRing(WasmKeyRing.withSendKey(keyId, key))
   }
 
-  /// Creates a key set with no send key, for subscribers.
   static receiveOnly(): KeyRing {
     return new KeyRing(WasmKeyRing.receiveOnly())
   }
