@@ -22,12 +22,11 @@ curl -sS http://localhost:8080/v1/embeddings \
 Image inputs use the OpenAI content array and take no prompt prefix:
 
 ```shell
-curl -sS http://localhost:8080/v1/embeddings \
-  -H 'content-type: application/json' \
-  -d "{\"input\":[{\"content\":[{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/jpeg;base64,$(base64 < frame.jpg | tr -d '\n')\"}}]}]}"
+printf '{"input":[{"content":[{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,%s"}}]}]}' "$(base64 < frame.jpg | tr -d '\n')" \
+  | curl -sS http://localhost:8080/v1/embeddings -H 'content-type: application/json' -d @-
 ```
 
-The request shape is `{"input":[{"content":[{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,..."}}]}]}`; images land in the same 768-dimensional space as text.
+Images land in the same 768-dimensional space as text. llama-server can also fetch public `http(s)` media URLs; it refuses private addresses and `file://` by default, and the recorder sends `data:` URIs only.
 
 The server listens on `${PORT:-8080}`, so it runs on Cloud Run CPU with `min-instances=0` and no extra arguments. The Cloud Run service needs an HTTP startup probe on `/health`: the port opens about 0.4 s after start, but the server answers 503 "Loading model" until the model is loaded (about 3.8 s measured). With the projector loaded, RSS is about 1.2 GB and the cgroup peak after one 70-token image is about 0.92 GB, so 1 vCPU / 2 GiB is enough. The Cloud Run service definition lives outside this repository.
 
