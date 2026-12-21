@@ -478,3 +478,1437 @@ fn sent_group(outcome: &WriteOutcome) -> Option<u64> {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use std::{
+        sync::Arc,
+        time::{Duration, Instant},
+    };
+
+    use bytes::Bytes;
+    use mediapack::{
+        AudioConfig,
+        loc::{
+            self, AUDIO_LEVEL_ID, LocExtension, LocObject, TIMESCALE_ID, TIMESTAMP_ID,
+            VIDEO_CONFIG_ID,
+        },
+        vp8::Vp8Config,
+    };
+    use moqt::{
+        TrackName, Version,
+        client::{self, GroupStartOptions, PublishTrackOptions, ReceivedObject, SubscribeOptions},
+        object::{ExtensionHeaders, KeyValuePair, Location, VariantType},
+        publish::{GroupBoundary, OutgoingObject, Retention},
+        wire::draft18,
+    };
+    use msf::{Catalog, KnownPackaging, Track};
+    use secure_objects::{
+        CipherSuite, FullTrackName, KeyId, ObjectMetadata, PlainObject, TrackBaseKey,
+        UnprotectError,
+    };
+
+    use super::*;
+    use crate::{
+        Broadcast, BroadcastReader, CatalogReader,
+        broadcast::{AudioDelivery, AudioTrackInfo, VIDEO_TRACK_NAME, VideoTrackInfo},
+        cmaf_video::CmafVideo,
+        following::{
+            CatalogStream, DEFAULT_DELIVERY_TIMEOUT, EventTimelineFollower, TrackFollower,
+            TrackStart,
+        },
+        namespace_path::parse_namespace_path,
+        selection::{TrackChoice, VideoChoice},
+        test_support::{
+            FakePublisher, FakeRelay, TEST_TIMEOUT, capture_logs, connect, video_sample, vp8_config,
+        },
+    };
+
+    const NAMESPACE: &str = "live/cam";
+    const CAPTURE_US: u64 = 1_700_000_000_000_000;
+
+    fn base_key(byte: u8) -> TrackBaseKey {
+        TrackBaseKey::from_bytes(CipherSuite::Aes128GcmSha256_128, &[byte; 16]).unwrap()
+    }
+
+    fn keys_with_send_key(id: u64, byte: u8) -> NamespaceKeys {
+        NamespaceKeys::new(KeyId::new(id), base_key(byte))
+    }
+
+    fn namespace() -> Vec<String> {
+        vec!["live".into(), "cam".into()]
+    }
+
+    fn full_track_name(namespace: &str, track: &str) -> FullTrackName {
+        FullTrackName::new(parse_namespace_path(namespace), TrackName::from(track)).unwrap()
+    }
+
+    fn metadata(group_id: u64, object_id: u64) -> ObjectMetadata {
+        ObjectMetadata {
+            location: Location {
+                group_id,
+                object_id,
+            },
+            publisher_priority: 128,
+        }
+    }
+
+    fn received_object(
+        group_id: u64,
+        object_id: u64,
+        extension_headers: ExtensionHeaders,
+        payload: Bytes,
+    ) -> ReceivedObject {
+        ReceivedObject {
+            group_id,
+            subgroup_id: 0,
+            object_id,
+            publisher_priority: 128,
+            status: None,
+            extension_headers,
+            payload,
+        }
+    }
+
+    fn immutable_property_keys(headers: &ExtensionHeaders) -> Vec<u64> {
+        let Some(block) = headers.key_value_pairs.iter().find(|pair| pair.key == 0x0B) else {
+            return Vec::new();
+        };
+        let VariantType::Odd(bytes) = &block.value else {
+            return Vec::new();
+        };
+        draft18::decode_properties(bytes.clone())
+            .unwrap()
+            .into_iter()
+            .map(|property| property.key)
+            .collect()
+    }
+
+    fn key_id_in_headers(headers: &ExtensionHeaders) -> Option<u64> {
+        let block = headers
+            .key_value_pairs
+            .iter()
+            .find(|pair| pair.key == 0x0B)?;
+        let VariantType::Odd(bytes) = &block.value else {
+            return None;
+        };
+        draft18::decode_properties(bytes.clone())
+            .ok()?
+            .into_iter()
+            .find_map(|property| {
+                if property.key == 0x02 {
+                    match property.value {
+                        VariantType::Even(value) => Some(value),
+                        _ => None,
+                    }
+                } else {
+                    None
+                }
+            })
+    }
+
+    fn video_track_info() -> VideoTrackInfo {
+        VideoTrackInfo {
+            label: "Video".to_string(),
+            codec: "avc1.42e01e".to_string(),
+            width: 640,
+            height: 360,
+            config: mediapack::VideoConfig::Vp8(Vp8Config {
+                width: 640,
+                height: 360,
+            }),
+            bitrate: None,
+            framerate: None,
+            still_frame_repeat: None,
+            cmaf: true,
+            switching_set: VIDEO_TRACK_NAME.to_string(),
+            source: VIDEO_TRACK_NAME.to_string(),
+            source_audio: Some("audio".to_string()),
+            source_audio_delivery: AudioDelivery::Subgroup,
+        }
+    }
+
+    fn audio_track_info() -> AudioTrackInfo {
+        AudioTrackInfo {
+            label: "Audio".to_string(),
+            config: AudioConfig::Opus {
+                sample_rate: 48_000,
+                channels: 1,
+            },
+            cmaf: false,
+            switching_set: VIDEO_TRACK_NAME.to_string(),
+            source: VIDEO_TRACK_NAME.to_string(),
+            delivery: AudioDelivery::Subgroup,
+        }
+    }
+
+    async fn encrypted_broadcast(
+        relay: &FakeRelay,
+        keys: &NamespaceKeys,
+    ) -> (Arc<client::Session>, Broadcast) {
+        let session = relay.connect().await;
+        let broadcast = Broadcast::with_keys(&session, namespace(), keys.clone()).unwrap();
+        (session, broadcast)
+    }
+
+    async fn client_session(publisher: &FakePublisher) -> Arc<client::Session> {
+        Arc::new(client::Session::new(
+            Arc::into_inner(connect(&publisher.url).await)
+                .expect("the test holds the only reference"),
+        ))
+    }
+
+    async fn wait_subscribed(publisher: &FakePublisher, track_name: &str) {
+        let mut subscribed = publisher
+            .origin
+            .subscribed(
+                &parse_namespace_path(NAMESPACE),
+                &TrackName::from(track_name),
+            )
+            .await;
+        tokio::time::timeout(TEST_TIMEOUT, async {
+            while !*subscribed.borrow_and_update() {
+                subscribed.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    async fn publish_wire_objects(
+        publisher: &FakePublisher,
+        track_name: &str,
+        retention: Retention,
+        objects: &[moqt::TrackObject],
+    ) {
+        let ns = parse_namespace_path(NAMESPACE);
+        let track = TrackName::from(track_name);
+        publisher
+            .origin
+            .ensure_track(&ns, &track, 0, retention)
+            .await
+            .unwrap();
+        let mut current_group = None;
+        for object in objects {
+            let group = if current_group == Some(object.group_id) {
+                GroupBoundary::Within
+            } else {
+                GroupBoundary::At(object.group_id)
+            };
+            current_group = Some(object.group_id);
+            publisher
+                .origin
+                .write(
+                    &ns,
+                    &track,
+                    OutgoingObject {
+                        group,
+                        extension_headers: object.extension_headers.clone(),
+                        payload: object.payload.clone(),
+                    },
+                )
+                .await
+                .unwrap();
+        }
+    }
+
+    fn follow_start() -> TrackStart {
+        TrackStart::LargestObject {
+            priority: SubscribeOptions::default().priority,
+            delivery_timeout: Some(DEFAULT_DELIVERY_TIMEOUT),
+        }
+    }
+
+    #[tokio::test]
+    async fn with_keys_rejects_draft14_and_accepts_draft18() {
+        // Arrange
+        let draft14 = FakeRelay::spawn("e2ee-draft14");
+        let session14 = draft14.connect().await;
+        let keys = keys_with_send_key(1, 1);
+
+        // Act
+        let refused = Broadcast::with_keys(&session14, namespace(), keys.clone());
+
+        // Assert
+        assert!(matches!(
+            refused,
+            Err(E2eeError::UnsupportedMoqtVersion(Version::Draft14))
+        ));
+
+        // Arrange
+        let draft18 = FakeRelay::spawn_draft18("e2ee-draft18");
+        let session18 = draft18.connect().await;
+
+        // Act
+        let accepted = Broadcast::with_keys(&session18, namespace(), keys);
+
+        // Assert
+        assert!(accepted.is_ok(), "{:?}", accepted.err());
+    }
+
+    #[tokio::test]
+    async fn unprotect_restores_flat_loc_headers_and_hides_protected_properties_on_wire() {
+        // Arrange
+        let keys = keys_with_send_key(7, 7);
+        let track = full_track_name(NAMESPACE, "video");
+        let extensions = vec![
+            LocExtension::varint(TIMESTAMP_ID, CAPTURE_US),
+            LocExtension::varint(TIMESCALE_ID, 1_000_000),
+            LocExtension::varint(AUDIO_LEVEL_ID, 42),
+            LocExtension::bytes(VIDEO_CONFIG_ID, Bytes::from_static(&[1, 2, 3])),
+        ];
+        let plain = PlainObject::from_loc(
+            loc::to_extension_headers(&extensions),
+            Bytes::from_static(b"payload"),
+        );
+        let mut protected = keys
+            .protect(&track, metadata(CAPTURE_US, 3), &plain)
+            .unwrap()
+            .object;
+
+        // Assert: wire 0x0B carries Key ID and immutable timing only
+        assert_eq!(
+            immutable_property_keys(&protected.extension_headers),
+            vec![0x02, 0x08, 0x10]
+        );
+        assert_eq!(key_id_in_headers(&protected.extension_headers), Some(7));
+        assert!(
+            protected
+                .extension_headers
+                .key_value_pairs
+                .iter()
+                .all(|pair| pair.key != AUDIO_LEVEL_ID && pair.key != VIDEO_CONFIG_ID)
+        );
+
+        // A relay appends a mutable AUDIO_LEVEL that must not shadow the decrypted one
+        protected
+            .extension_headers
+            .key_value_pairs
+            .push(KeyValuePair {
+                key: AUDIO_LEVEL_ID,
+                value: VariantType::Even(1),
+            });
+
+        // Act
+        let decrypted = unprotect_received_object(
+            &track,
+            &keys,
+            received_object(
+                CAPTURE_US,
+                3,
+                protected.extension_headers.clone(),
+                protected.payload.clone(),
+            ),
+        )
+        .unwrap();
+
+        // Assert: flat headers restore the decrypted LOC properties and drop Key ID
+        assert!(decrypted_headers_have_no_key_id(
+            &decrypted.extension_headers
+        ));
+        let loc = LocObject {
+            extensions: loc::from_extension_headers(&decrypted.extension_headers),
+            payload: Bytes::new(),
+        };
+        assert_eq!(
+            loc.timestamp(),
+            Some(mediapack::Timestamp::from_micros(CAPTURE_US))
+        );
+        assert_eq!(loc.audio_level().map(|level| level.level), Some(42));
+        assert_eq!(loc.video_config(), Some(Bytes::from_static(&[1, 2, 3])));
+        assert_eq!(decrypted.payload, Bytes::from_static(b"payload"));
+    }
+
+    fn decrypted_headers_have_no_key_id(headers: &ExtensionHeaders) -> bool {
+        headers
+            .key_value_pairs
+            .iter()
+            .all(|pair| pair.key != 0x02 && pair.key != 0x0B)
+    }
+
+    #[tokio::test]
+    async fn unknown_key_warns_once_and_counts_later_drops() {
+        // Arrange
+        let producer = keys_with_send_key(2, 2);
+        let receiver = NamespaceKeys::receive_only();
+        receiver.add_key(KeyId::new(1), base_key(1));
+        let track = full_track_name(NAMESPACE, "video");
+        let protected = producer
+            .protect(
+                &track,
+                metadata(10, 0),
+                &PlainObject::plain(Bytes::from_static(b"data")),
+            )
+            .unwrap()
+            .object;
+        let object = received_object(10, 0, protected.extension_headers, protected.payload);
+        let (logs, _guard) = capture_logs(tracing::Level::WARN);
+
+        // Act
+        let first = unprotect_received_object(&track, &receiver, object.clone());
+        let second = unprotect_received_object(&track, &receiver, object);
+
+        // Assert
+        assert!(matches!(
+            first,
+            Err(UnprotectError::UnknownKeyId { key_id }) if key_id == KeyId::new(2)
+        ));
+        assert!(matches!(
+            second,
+            Err(UnprotectError::UnknownKeyId { key_id }) if key_id == KeyId::new(2)
+        ));
+        assert_eq!(receiver.unknown_key_drop_count(&track, KeyId::new(2)), 2);
+        let text = logs.text();
+        assert_eq!(
+            text.matches("discarded object with unknown key id").count(),
+            1,
+            "{text}"
+        );
+        assert!(text.contains("key_id=2"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn unknown_key_warnings_stop_at_64_keys_per_track() {
+        // Arrange
+        let receiver = NamespaceKeys::receive_only();
+        let track = full_track_name(NAMESPACE, "video");
+        let (logs, _guard) = capture_logs(tracing::Level::WARN);
+
+        // Act
+        for id in 0..70u64 {
+            let producer = keys_with_send_key(id + 100, 1);
+            let protected = producer
+                .protect(
+                    &track,
+                    metadata(1, id),
+                    &PlainObject::plain(Bytes::from_static(b"x")),
+                )
+                .unwrap()
+                .object;
+            let object = received_object(1, id, protected.extension_headers, protected.payload);
+            assert!(unprotect_received_object(&track, &receiver, object).is_err());
+        }
+
+        // Assert
+        let text = logs.text();
+        assert_eq!(
+            text.matches("discarded object with unknown key id").count(),
+            64,
+            "{text}"
+        );
+        assert_eq!(receiver.unknown_key_overflow_count(&track), 6);
+    }
+
+    #[tokio::test]
+    async fn encrypted_broadcast_serves_catalog_and_audio_to_broadcast_reader() {
+        // Arrange
+        let mut relay = FakeRelay::spawn_draft18("e2ee-reader");
+        let keys = keys_with_send_key(1, 1);
+        let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
+        broadcast
+            .update_audio_catalog("audio", audio_track_info())
+            .await
+            .unwrap();
+        let catalogs = relay.received_catalogs().await;
+        let catalog_object = catalogs
+            .into_iter()
+            .max_by_key(|object| object.group_id)
+            .expect("a catalog must arrive");
+
+        // Act: the wire catalog decrypts with the shared keys
+        let catalog_track = full_track_name(NAMESPACE, msf::CATALOG_TRACK_NAME);
+        let decrypted_catalog =
+            unprotect_received_object(&catalog_track, &keys, catalog_object.clone().into())
+                .unwrap();
+        let catalog = Catalog::parse(&decrypted_catalog.payload).unwrap();
+
+        // Assert: the relay only saw Key ID and ciphertext
+        assert!(secure_objects::has_key_id(
+            &catalog_object.extension_headers
+        ));
+        assert_eq!(
+            key_id_in_headers(&catalog_object.extension_headers),
+            Some(1)
+        );
+        assert!(!String::from_utf8_lossy(&catalog_object.payload).contains("tracks"));
+        assert!(catalog.tracks.iter().any(|track| track.name == "audio"));
+
+        // Act: the audio wire object carries the encrypted AUDIO_LEVEL
+        let extensions = vec![
+            LocExtension::varint(TIMESTAMP_ID, CAPTURE_US),
+            LocExtension::varint(AUDIO_LEVEL_ID, 42),
+        ];
+        broadcast
+            .send_object(
+                "audio",
+                OutgoingObject {
+                    group: GroupBoundary::Next,
+                    extension_headers: loc::to_extension_headers(&extensions),
+                    payload: Bytes::from_static(b"opus"),
+                },
+            )
+            .await
+            .unwrap();
+        let wire = relay.first_track_object("audio").await;
+        assert_eq!(key_id_in_headers(&wire.extension_headers), Some(1));
+        assert!(
+            wire.extension_headers
+                .key_value_pairs
+                .iter()
+                .all(|pair| pair.key != AUDIO_LEVEL_ID)
+        );
+
+        // Arrange: a draft-18 publisher serves the relay's ciphertext unchanged
+        let publisher = FakePublisher::spawn_draft18("e2ee-reader-subscriber");
+        let ns = parse_namespace_path(NAMESPACE);
+        let audio_track = TrackName::from("audio");
+        publisher
+            .origin
+            .ensure_track(&ns, &audio_track, 0, Retention::For(TEST_TIMEOUT))
+            .await
+            .unwrap();
+        publish_wire_objects(
+            &publisher,
+            "catalog",
+            Retention::NewestOnly,
+            &[catalog_object],
+        )
+        .await;
+        let session = client_session(&publisher).await;
+        let mut reader = tokio::time::timeout(
+            TEST_TIMEOUT,
+            BroadcastReader::run_with_keys(
+                &session,
+                NAMESPACE,
+                TrackChoice {
+                    video: VideoChoice::Off,
+                    ..TrackChoice::default()
+                },
+                keys.clone(),
+            ),
+        )
+        .await
+        .expect("the catalog resolves")
+        .unwrap();
+
+        // Act: publish the captured audio object after the reader subscribed
+        publisher
+            .origin
+            .write(
+                &ns,
+                &audio_track,
+                OutgoingObject {
+                    group: GroupBoundary::At(wire.group_id),
+                    extension_headers: wire.extension_headers,
+                    payload: wire.payload,
+                },
+            )
+            .await
+            .unwrap();
+        let sample = tokio::time::timeout(TEST_TIMEOUT, async {
+            loop {
+                if let mediapack::MediaEvent::Audio(sample) =
+                    reader.next_event().await.expect("the track ends")
+                {
+                    return sample;
+                }
+            }
+        })
+        .await
+        .expect("the audio arrives");
+
+        // Assert
+        assert_eq!(sample.data, Bytes::from_static(b"opus"));
+        assert_eq!(sample.audio_level.map(|level| level.level), Some(42));
+    }
+
+    #[tokio::test]
+    async fn encrypted_broadcast_catalog_is_read_by_following_catalog_stream() {
+        // Arrange
+        let mut relay = FakeRelay::spawn_draft18("e2ee-follow-catalog");
+        let keys = keys_with_send_key(1, 1);
+        let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
+        broadcast
+            .update_audio_catalog("audio", audio_track_info())
+            .await
+            .unwrap();
+        let catalogs = relay.received_catalogs().await;
+        let wire = catalogs
+            .into_iter()
+            .max_by_key(|object| object.group_id)
+            .expect("a catalog must arrive");
+        assert!(secure_objects::has_key_id(&wire.extension_headers));
+
+        // Arrange: a draft-18 publisher serves the relay's ciphertext unchanged
+        let publisher = FakePublisher::spawn_draft18("e2ee-follow-catalog-reader");
+        publish_wire_objects(&publisher, "catalog", Retention::NewestOnly, &[wire]).await;
+        let session = client_session(&publisher).await;
+
+        // Act
+        let mut stream = CatalogStream::open_with_keys(&session, &namespace(), None, keys)
+            .await
+            .unwrap();
+        let catalog = tokio::time::timeout(TEST_TIMEOUT, stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+
+        // Assert
+        assert!(catalog.tracks.iter().any(|track| track.name == "audio"));
+    }
+
+    #[tokio::test]
+    async fn encrypted_broadcast_media_is_read_by_following_track_follower() {
+        // Arrange
+        let mut relay = FakeRelay::spawn_draft18("e2ee-follow-track");
+        let keys = keys_with_send_key(1, 1);
+        let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
+        broadcast
+            .update_video_catalog(VIDEO_TRACK_NAME, video_track_info())
+            .await
+            .unwrap();
+        relay.received_catalogs().await;
+        let extensions = vec![
+            LocExtension::varint(TIMESTAMP_ID, CAPTURE_US),
+            LocExtension::bytes(VIDEO_CONFIG_ID, Bytes::from_static(&[1, 2, 3])),
+        ];
+        broadcast
+            .send_object(
+                VIDEO_TRACK_NAME,
+                OutgoingObject {
+                    group: GroupBoundary::Next,
+                    extension_headers: loc::to_extension_headers(&extensions),
+                    payload: Bytes::from_static(b"frame"),
+                },
+            )
+            .await
+            .unwrap();
+        let wire = tokio::time::timeout(TEST_TIMEOUT, relay.video_objects.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(key_id_in_headers(&wire.extension_headers), Some(1));
+        assert!(
+            wire.extension_headers
+                .key_value_pairs
+                .iter()
+                .all(|pair| pair.key != VIDEO_CONFIG_ID)
+        );
+
+        // Arrange: replay the captured ciphertext to a draft-18 publisher
+        let publisher = FakePublisher::spawn_draft18("e2ee-follow-track-reader");
+        let ns = parse_namespace_path(NAMESPACE);
+        let track = TrackName::from(VIDEO_TRACK_NAME);
+        publisher
+            .origin
+            .ensure_track(&ns, &track, 0, Retention::For(TEST_TIMEOUT))
+            .await
+            .unwrap();
+        let session = client_session(&publisher).await;
+        let mut follower =
+            TrackFollower::new(session, namespace(), VIDEO_TRACK_NAME, follow_start())
+                .with_keys(keys)
+                .unwrap();
+
+        // Act: subscribe, then publish the captured ciphertext
+        let object = tokio::time::timeout(TEST_TIMEOUT, async {
+            let write = async {
+                wait_subscribed(&publisher, VIDEO_TRACK_NAME).await;
+                publisher
+                    .origin
+                    .write(
+                        &ns,
+                        &track,
+                        OutgoingObject {
+                            group: GroupBoundary::At(wire.group_id),
+                            extension_headers: wire.extension_headers.clone(),
+                            payload: wire.payload.clone(),
+                        },
+                    )
+                    .await
+                    .unwrap();
+            };
+            tokio::join!(follower.next(), write).0
+        })
+        .await
+        .expect("the object arrives");
+
+        // Assert
+        assert_eq!(object.payload, Bytes::from_static(b"frame"));
+        let loc = LocObject {
+            extensions: loc::from_extension_headers(&object.extension_headers),
+            payload: Bytes::new(),
+        };
+        assert_eq!(
+            loc.timestamp(),
+            Some(mediapack::Timestamp::from_micros(CAPTURE_US))
+        );
+        assert_eq!(loc.video_config(), Some(Bytes::from_static(&[1, 2, 3])));
+    }
+
+    #[tokio::test]
+    async fn encrypted_broadcast_event_timeline_is_read_by_following_event_timeline_follower() {
+        // Arrange
+        let mut relay = FakeRelay::spawn_draft18("e2ee-follow-events");
+        let keys = keys_with_send_key(1, 1);
+        let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
+        let retention = Retention::For(TEST_TIMEOUT);
+        broadcast
+            .offer_event_timeline(
+                Track::new("events", KnownPackaging::EventTimeline, true),
+                128,
+                retention,
+            )
+            .await
+            .unwrap();
+        let writer = broadcast
+            .publish_track(
+                "events",
+                PublishTrackOptions {
+                    retention,
+                    ..PublishTrackOptions::default()
+                },
+            )
+            .await
+            .unwrap();
+        writer
+            .write(Bytes::from_static(b"[]"), true, ExtensionHeaders::default())
+            .await
+            .unwrap();
+        writer
+            .write(
+                Bytes::from_static(br#"[{"T":1,"data":"a"}]"#),
+                false,
+                ExtensionHeaders::default(),
+            )
+            .await
+            .unwrap();
+        let wire_objects = relay.track_objects("events", 2).await;
+        assert!(
+            wire_objects
+                .iter()
+                .all(|object| key_id_in_headers(&object.extension_headers) == Some(1))
+        );
+        assert!(
+            wire_objects
+                .iter()
+                .all(|object| !String::from_utf8_lossy(&object.payload).contains("data"))
+        );
+
+        // Arrange: replay ciphertext to a draft-18 publisher
+        let publisher = FakePublisher::spawn_draft18("e2ee-follow-events-reader");
+        publish_wire_objects(&publisher, "events", retention, &wire_objects).await;
+        let session = client_session(&publisher).await;
+        let mut follower = EventTimelineFollower::new(
+            session,
+            namespace(),
+            "events",
+            GroupStartOptions::default().priority,
+            None,
+        )
+        .with_keys(keys)
+        .unwrap();
+
+        // Act
+        let record = tokio::time::timeout(TEST_TIMEOUT, follower.next())
+            .await
+            .unwrap();
+
+        // Assert
+        assert_eq!(record, serde_json::json!({"T": 1, "data": "a"}));
+    }
+
+    #[tokio::test]
+    async fn encrypted_send_group_protects_its_payload() {
+        // Arrange
+        let mut relay = FakeRelay::spawn_draft18("e2ee-send-group");
+        let keys = keys_with_send_key(1, 1);
+        let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
+        broadcast
+            .offer_event_timeline(
+                Track::new("events", KnownPackaging::EventTimeline, true),
+                128,
+                Retention::For(TEST_TIMEOUT),
+            )
+            .await
+            .unwrap();
+        relay.received_catalogs().await;
+        let payload = Bytes::from_static(br#"[{"T":2}]"#);
+
+        // Act
+        broadcast
+            .send_group("events", payload.clone())
+            .await
+            .unwrap();
+        let wire = relay.first_track_object("events").await;
+
+        // Assert
+        assert_eq!(key_id_in_headers(&wire.extension_headers), Some(1));
+        let track = full_track_name(NAMESPACE, "events");
+        let decrypted = unprotect_received_object(&track, &keys, wire.into()).unwrap();
+        assert_eq!(decrypted.payload, payload);
+    }
+
+    #[tokio::test]
+    async fn sequential_publishers_with_the_same_key_do_not_reuse_locations() {
+        // Arrange
+        let keys = keys_with_send_key(1, 1);
+        let mut first_relay = FakeRelay::spawn_draft18("e2ee-sequential-a");
+        let (_first_session, first_broadcast) = encrypted_broadcast(&first_relay, &keys).await;
+        first_broadcast
+            .update_video_catalog(VIDEO_TRACK_NAME, video_track_info())
+            .await
+            .unwrap();
+        first_broadcast
+            .send_object(
+                VIDEO_TRACK_NAME,
+                OutgoingObject::plain(GroupBoundary::Next, Bytes::from_static(b"a")),
+            )
+            .await
+            .unwrap();
+        let first_catalog = first_relay
+            .received_catalogs()
+            .await
+            .into_iter()
+            .max_by_key(|object| object.group_id)
+            .expect("a catalog must arrive");
+        let first_video = tokio::time::timeout(TEST_TIMEOUT, first_relay.video_objects.recv())
+            .await
+            .unwrap()
+            .unwrap();
+
+        // Act: a second publisher session with the same key and namespace
+        let mut second_relay = FakeRelay::spawn_draft18("e2ee-sequential-b");
+        let (_second_session, second_broadcast) = encrypted_broadcast(&second_relay, &keys).await;
+        second_broadcast
+            .update_video_catalog(VIDEO_TRACK_NAME, video_track_info())
+            .await
+            .unwrap();
+        second_broadcast
+            .send_object(
+                VIDEO_TRACK_NAME,
+                OutgoingObject::plain(GroupBoundary::Next, Bytes::from_static(b"b")),
+            )
+            .await
+            .unwrap();
+        let second_catalog = second_relay
+            .received_catalogs()
+            .await
+            .into_iter()
+            .max_by_key(|object| object.group_id)
+            .expect("a catalog must arrive");
+        let second_video = tokio::time::timeout(TEST_TIMEOUT, second_relay.video_objects.recv())
+            .await
+            .unwrap()
+            .unwrap();
+
+        // Assert
+        assert_ne!(first_catalog.group_id, 0);
+        assert_ne!(second_catalog.group_id, first_catalog.group_id);
+        assert_ne!(first_video.group_id, 0);
+        assert!(
+            second_video.group_id > first_video.group_id,
+            "{} <= {}",
+            second_video.group_id,
+            first_video.group_id
+        );
+        assert!(
+            (first_catalog.group_id, first_catalog.object_id)
+                != (second_catalog.group_id, second_catalog.object_id)
+        );
+        assert!(
+            (first_video.group_id, first_video.object_id)
+                != (second_video.group_id, second_video.object_id)
+        );
+    }
+
+    #[tokio::test]
+    async fn public_send_object_rejects_at_while_aligned_send_encrypts_it() {
+        // Arrange
+        let mut relay = FakeRelay::spawn_draft18("e2ee-at");
+        let keys = keys_with_send_key(1, 1);
+        let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
+        broadcast
+            .update_video_catalog(VIDEO_TRACK_NAME, video_track_info())
+            .await
+            .unwrap();
+        relay.received_catalogs().await;
+        let group_id = CAPTURE_US;
+
+        // Act: public send_object refuses At
+        let refused = broadcast
+            .send_object(
+                VIDEO_TRACK_NAME,
+                OutgoingObject::plain(GroupBoundary::At(group_id), Bytes::from_static(b"frame")),
+            )
+            .await;
+
+        // Assert
+        let error = refused.expect_err("At is rejected on an encrypted broadcast");
+        assert!(
+            matches!(
+                error.downcast_ref::<E2eeError>(),
+                Some(E2eeError::GroupBoundaryAt)
+            ),
+            "{error:?}"
+        );
+
+        // Act: the internal aligned send accepts the aligned group ID
+        broadcast
+            .send_aligned_object(
+                VIDEO_TRACK_NAME,
+                OutgoingObject::plain(GroupBoundary::At(group_id), Bytes::from_static(b"frame")),
+            )
+            .await
+            .unwrap();
+        let wire = tokio::time::timeout(TEST_TIMEOUT, relay.video_objects.recv())
+            .await
+            .unwrap()
+            .unwrap();
+
+        // Assert
+        assert_eq!(wire.group_id, group_id);
+        let track = full_track_name(NAMESPACE, VIDEO_TRACK_NAME);
+        let decrypted = unprotect_received_object(&track, &keys, wire.into()).unwrap();
+        assert_eq!(decrypted.payload, Bytes::from_static(b"frame"));
+
+        // Arrange: a plaintext broadcast still accepts At
+        let plain_relay = FakeRelay::spawn("e2ee-plain-at");
+        let plain_session = plain_relay.connect().await;
+        let plain = Broadcast::new(&plain_session, namespace());
+
+        // Act / Assert
+        assert!(
+            plain
+                .send_object(
+                    VIDEO_TRACK_NAME,
+                    OutgoingObject::plain(GroupBoundary::At(7), Bytes::from_static(b"frame")),
+                )
+                .await
+                .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn broadcast_track_writer_rolls_over_past_u32_max() {
+        // Arrange
+        let mut relay = FakeRelay::spawn_draft18("e2ee-rollover");
+        let keys = keys_with_send_key(1, 1);
+        let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
+        broadcast.announce().await.unwrap();
+        let writer = broadcast
+            .publish_track(
+                "events",
+                PublishTrackOptions {
+                    publish: true,
+                    ..PublishTrackOptions::default()
+                },
+            )
+            .await
+            .unwrap();
+        writer.set_last_object_id(u64::from(u32::MAX));
+
+        // Act: the next Within write opens a new group
+        let first_group = writer
+            .write(Bytes::from_static(b"a"), false, ExtensionHeaders::default())
+            .await
+            .unwrap();
+        let second_group = writer
+            .write(Bytes::from_static(b"b"), false, ExtensionHeaders::default())
+            .await
+            .unwrap();
+        let objects = relay.track_objects("events", 2).await;
+
+        // Assert
+        assert!(first_group.is_some());
+        assert_eq!(second_group, first_group);
+        let group_id = first_group.unwrap();
+        assert_ne!(group_id, 0);
+        assert_eq!(
+            objects
+                .iter()
+                .map(|object| (object.group_id, object.object_id))
+                .collect::<Vec<_>>(),
+            vec![(group_id, 0), (group_id, 1)]
+        );
+        let track = full_track_name(NAMESPACE, "events");
+        for (object, expected) in objects.into_iter().zip([b"a".as_slice(), b"b".as_slice()]) {
+            let decrypted = unprotect_received_object(&track, &keys, object.into()).unwrap();
+            assert_eq!(decrypted.payload, Bytes::copy_from_slice(expected));
+        }
+    }
+
+    #[tokio::test]
+    async fn key_usage_survives_cache_rebuild_and_signals_rotation_once_at_75_percent() {
+        // Arrange
+        let keys = keys_with_send_key(1, 1);
+        let track = full_track_name(NAMESPACE, "video");
+        let suite = CipherSuite::Aes128GcmSha256_128;
+        let payload = Bytes::from_static(b"12345678");
+        let needed = suite.encrypted_blocks(1 + payload.len());
+        let threshold = suite.max_encrypted_blocks() / 4 * 3;
+        keys.seed_usage_for_test(&track, KeyId::new(1), threshold - 2 * needed);
+        let mut rotations = keys.key_rotation_needed();
+        let (logs, _guard) = capture_logs(tracing::Level::WARN);
+
+        // Act
+        let before = keys
+            .protect(&track, metadata(1, 0), &PlainObject::plain(payload.clone()))
+            .unwrap();
+        keys.clear_derived_cache();
+        let crossing = keys
+            .protect(&track, metadata(1, 1), &PlainObject::plain(payload.clone()))
+            .unwrap();
+        let after = keys
+            .protect(&track, metadata(1, 2), &PlainObject::plain(payload))
+            .unwrap();
+
+        // Assert
+        assert!(!before.key_rotation_needed);
+        assert!(crossing.key_rotation_needed);
+        assert!(!after.key_rotation_needed);
+        let event = rotations.try_recv().unwrap();
+        assert_eq!(
+            event,
+            KeyRotationNeeded {
+                key_id: KeyId::new(1),
+                track: track.clone()
+            }
+        );
+        assert!(rotations.try_recv().is_err());
+        let text = logs.text();
+        assert_eq!(
+            text.matches("AEAD encryption limit approaching; key rotation needed")
+                .count(),
+            1,
+            "{text}"
+        );
+        assert!(text.contains("key_id=1"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn key_rotation_encrypts_in_flight_objects_under_the_new_key_id() {
+        // Arrange
+        let mut relay = FakeRelay::spawn_draft18("e2ee-rotation");
+        let keys = NamespaceKeys::new(KeyId::new(1), base_key(1));
+        keys.add_key(KeyId::new(2), base_key(2));
+        let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
+        broadcast
+            .update_video_catalog(VIDEO_TRACK_NAME, video_track_info())
+            .await
+            .unwrap();
+        relay.received_catalogs().await;
+
+        // Act
+        broadcast
+            .send_object(
+                VIDEO_TRACK_NAME,
+                OutgoingObject::plain(GroupBoundary::Next, Bytes::from_static(b"one")),
+            )
+            .await
+            .unwrap();
+        broadcast
+            .send_object(
+                VIDEO_TRACK_NAME,
+                OutgoingObject::plain(GroupBoundary::Within, Bytes::from_static(b"two")),
+            )
+            .await
+            .unwrap();
+        keys.set_send_key(KeyId::new(2)).unwrap();
+        broadcast
+            .send_object(
+                VIDEO_TRACK_NAME,
+                OutgoingObject::plain(GroupBoundary::Within, Bytes::from_static(b"three")),
+            )
+            .await
+            .unwrap();
+        let mut wire = Vec::new();
+        for _ in 0..3 {
+            wire.push(
+                tokio::time::timeout(TEST_TIMEOUT, relay.video_objects.recv())
+                    .await
+                    .unwrap()
+                    .unwrap(),
+            );
+        }
+
+        // Assert
+        let receiver = NamespaceKeys::receive_only();
+        receiver.add_key(KeyId::new(1), base_key(1));
+        receiver.add_key(KeyId::new(2), base_key(2));
+        let track = full_track_name(NAMESPACE, VIDEO_TRACK_NAME);
+        let key_ids: Vec<_> = wire
+            .iter()
+            .map(|object| key_id_in_headers(&object.extension_headers))
+            .collect();
+        let payloads: Vec<_> = wire
+            .into_iter()
+            .map(|object| {
+                unprotect_received_object(&track, &receiver, object.into())
+                    .unwrap()
+                    .payload
+            })
+            .collect();
+        assert_eq!(key_ids, vec![Some(1), Some(1), Some(2)]);
+        assert_eq!(
+            payloads,
+            vec![
+                Bytes::from_static(b"one"),
+                Bytes::from_static(b"two"),
+                Bytes::from_static(b"three"),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn unknown_key_drop_keeps_the_followed_stream_open() {
+        // Arrange
+        let publisher = FakePublisher::spawn_draft18("e2ee-follow-unknown-key");
+        let ns = parse_namespace_path(NAMESPACE);
+        let track_name = TrackName::from(VIDEO_TRACK_NAME);
+        publisher
+            .origin
+            .ensure_track(&ns, &track_name, 42, Retention::For(TEST_TIMEOUT))
+            .await
+            .unwrap();
+        let session = client_session(&publisher).await;
+        let receiver = NamespaceKeys::receive_only();
+        receiver.add_key(KeyId::new(1), base_key(1));
+        let producer2 = keys_with_send_key(2, 2);
+        let producer1 = keys_with_send_key(1, 1);
+        let track = full_track_name(NAMESPACE, VIDEO_TRACK_NAME);
+        let unknown = producer2
+            .protect(
+                &track,
+                metadata(42, 0),
+                &PlainObject::plain(Bytes::from_static(b"unknown")),
+            )
+            .unwrap()
+            .object;
+        let known = producer1
+            .protect(
+                &track,
+                metadata(42, 1),
+                &PlainObject::plain(Bytes::from_static(b"known")),
+            )
+            .unwrap()
+            .object;
+        let later = producer1
+            .protect(
+                &track,
+                metadata(42, 2),
+                &PlainObject::plain(Bytes::from_static(b"later")),
+            )
+            .unwrap()
+            .object;
+        let mut follower =
+            TrackFollower::new(session, namespace(), VIDEO_TRACK_NAME, follow_start())
+                .with_keys(receiver.clone())
+                .unwrap();
+        let (logs, _guard) = capture_logs(tracing::Level::WARN);
+
+        // Act
+        let first = tokio::time::timeout(TEST_TIMEOUT, async {
+            let write = async {
+                wait_subscribed(&publisher, VIDEO_TRACK_NAME).await;
+                for (group, object) in [
+                    (GroupBoundary::Next, unknown),
+                    (GroupBoundary::Within, known),
+                    (GroupBoundary::Within, later),
+                ] {
+                    publisher
+                        .origin
+                        .write(
+                            &ns,
+                            &track_name,
+                            OutgoingObject {
+                                group,
+                                extension_headers: object.extension_headers,
+                                payload: object.payload,
+                            },
+                        )
+                        .await
+                        .unwrap();
+                }
+            };
+            tokio::join!(follower.next(), write).0
+        })
+        .await
+        .expect("the known object arrives");
+        let second = tokio::time::timeout(TEST_TIMEOUT, follower.next())
+            .await
+            .expect("the stream is not reset");
+
+        // Assert
+        assert_eq!(first.payload, Bytes::from_static(b"known"));
+        assert_eq!(second.payload, Bytes::from_static(b"later"));
+        assert_eq!(receiver.unknown_key_drop_count(&track, KeyId::new(2)), 1);
+        let text = logs.text();
+        assert_eq!(
+            text.matches("discarded object with unknown key id").count(),
+            1,
+            "{text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn encrypted_cmaf_fragments_are_protected_on_the_wire() {
+        // Arrange
+        let mut relay = FakeRelay::spawn_draft18("e2ee-cmaf");
+        let keys = keys_with_send_key(1, 1);
+        let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
+        broadcast.announce().await.unwrap();
+        broadcast
+            .publish_track(
+                "video_cmaf",
+                PublishTrackOptions {
+                    publish: true,
+                    ..PublishTrackOptions::default()
+                },
+            )
+            .await
+            .unwrap();
+        let sample1 = video_sample(0, true);
+        let sample2 = video_sample(40_000, false);
+        let mut expected = CmafVideo::new(vp8_config(), "video");
+        expected
+            .push(&sample1, GroupBoundary::Next, mediapack::Timestamp::ZERO)
+            .unwrap();
+        let expected_first = expected
+            .push(&sample2, GroupBoundary::Within, mediapack::Timestamp::ZERO)
+            .unwrap()
+            .unwrap();
+        let expected_second = expected.finish().unwrap().unwrap();
+
+        // Act
+        let mut cmaf = CmafVideo::new(vp8_config(), "video");
+        cmaf.send(
+            &broadcast,
+            &sample1,
+            GroupBoundary::Next,
+            mediapack::Timestamp::ZERO,
+        )
+        .await
+        .unwrap();
+        cmaf.send(
+            &broadcast,
+            &sample2,
+            GroupBoundary::Within,
+            mediapack::Timestamp::ZERO,
+        )
+        .await
+        .unwrap();
+        cmaf.send_held(&broadcast).await.unwrap();
+        let wire = relay.track_objects("video_cmaf", 2).await;
+
+        // Assert
+        assert!(
+            wire.iter()
+                .all(|object| key_id_in_headers(&object.extension_headers) == Some(1))
+        );
+        let track = full_track_name(NAMESPACE, "video_cmaf");
+        let payloads: Vec<_> = wire
+            .into_iter()
+            .map(|object| {
+                unprotect_received_object(&track, &keys, object.into())
+                    .unwrap()
+                    .payload
+            })
+            .collect();
+        assert_eq!(
+            payloads,
+            vec![expected_first.payload, expected_second.payload]
+        );
+    }
+
+    #[tokio::test]
+    async fn catalog_reader_open_with_keys_decrypts_the_catalog() {
+        // Arrange
+        let keys = keys_with_send_key(1, 1);
+        let track = full_track_name(NAMESPACE, msf::CATALOG_TRACK_NAME);
+        let payload = Bytes::from(Catalog::new(Vec::new(), 7).to_json());
+        let protected = keys
+            .protect(&track, metadata(42, 0), &PlainObject::plain(payload))
+            .unwrap()
+            .object;
+        let publisher = FakePublisher::spawn_draft18("e2ee-catalog-reader");
+        let ns = parse_namespace_path(NAMESPACE);
+        let catalog_track = TrackName::from(msf::CATALOG_TRACK_NAME);
+        publisher
+            .origin
+            .ensure_track(&ns, &catalog_track, 42, Retention::NewestOnly)
+            .await
+            .unwrap();
+        publisher
+            .origin
+            .write(
+                &ns,
+                &catalog_track,
+                OutgoingObject {
+                    group: GroupBoundary::Next,
+                    extension_headers: protected.extension_headers,
+                    payload: protected.payload,
+                },
+            )
+            .await
+            .unwrap();
+        let session = client_session(&publisher).await;
+
+        // Act
+        let mut reader = CatalogReader::open_with_keys(&session, NAMESPACE, keys)
+            .await
+            .unwrap();
+        let catalog = tokio::time::timeout(TEST_TIMEOUT, reader.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+
+        // Assert
+        assert_eq!(catalog, Catalog::new(Vec::new(), 7));
+    }
+
+    #[tokio::test]
+    async fn with_keys_subscribers_reject_draft14() {
+        // Arrange
+        let keys = keys_with_send_key(1, 1);
+        let relay = FakeRelay::spawn("e2ee-sub-draft14");
+        let session = relay.connect().await;
+
+        // Act
+        let catalog = CatalogReader::open_with_keys(&session, NAMESPACE, keys.clone()).await;
+        let reader = BroadcastReader::run_with_keys(
+            &session,
+            NAMESPACE,
+            TrackChoice::default(),
+            keys.clone(),
+        )
+        .await;
+
+        // Assert
+        assert_draft14_rejected(catalog);
+        assert_draft14_rejected(reader);
+
+        // Arrange: following on a draft-14 publisher
+        let publisher = FakePublisher::spawn("e2ee-follow-draft14");
+        let follow_session = client_session(&publisher).await;
+
+        // Act / Assert
+        let follower = TrackFollower::new(
+            follow_session.clone(),
+            namespace(),
+            "status",
+            follow_start(),
+        );
+        assert!(matches!(
+            follower.with_keys(keys.clone()),
+            Err(E2eeError::UnsupportedMoqtVersion(Version::Draft14))
+        ));
+        let timeline = EventTimelineFollower::new(
+            follow_session.clone(),
+            namespace(),
+            "events",
+            GroupStartOptions::default().priority,
+            None,
+        );
+        assert!(matches!(
+            timeline.with_keys(keys.clone()),
+            Err(E2eeError::UnsupportedMoqtVersion(Version::Draft14))
+        ));
+        let catalog_stream =
+            CatalogStream::open_with_keys(&follow_session, &namespace(), None, keys).await;
+        assert!(matches!(
+            catalog_stream,
+            Err(E2eeError::UnsupportedMoqtVersion(Version::Draft14))
+        ));
+    }
+
+    fn assert_draft14_rejected<T>(result: anyhow::Result<T>) {
+        let Err(error) = result else {
+            panic!("draft-14 must be rejected");
+        };
+        assert!(
+            matches!(
+                error.downcast_ref::<E2eeError>(),
+                Some(E2eeError::UnsupportedMoqtVersion(Version::Draft14))
+            ),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn encryption_inside_write_transform_stays_short_for_typical_objects() {
+        // Arrange
+        let keys = keys_with_send_key(1, 1);
+        let track = full_track_name(NAMESPACE, "video");
+        let rounds = 20;
+
+        for size in [80usize, 100 * 1024, 2 * 1024 * 1024] {
+            let payload = Bytes::from(vec![0u8; size]);
+            let plain = PlainObject::plain(payload);
+            let mut elapsed = Vec::with_capacity(rounds);
+            for index in 0..rounds {
+                let start = Instant::now();
+                // Act
+                keys.protect(&track, metadata(CAPTURE_US, index as u64), &plain)
+                    .unwrap();
+                elapsed.push(start.elapsed());
+            }
+            elapsed.sort();
+            let median = elapsed[rounds / 2];
+            eprintln!(
+                "protect {size:>8} bytes: median {median:?}, max {:?}",
+                elapsed[rounds - 1]
+            );
+
+            // Assert: generous bound; the build closure holds the origin lock this long
+            assert!(median < Duration::from_secs(1));
+        }
+    }
+
+    mod properties {
+        use proptest::prelude::*;
+
+        use super::super::*;
+
+        fn object_id() -> impl Strategy<Value = Option<u64>> {
+            prop_oneof![
+                Just(None),
+                Just(Some(0)),
+                (u64::from(u32::MAX) - 2..=u64::from(u32::MAX) + 2).prop_map(Some),
+                Just(Some(u64::MAX)),
+            ]
+        }
+
+        proptest! {
+            #[test]
+            fn rollover_opens_a_new_group_before_object_ids_exceed_u32_max(
+                start in object_id(),
+                writes in prop::collection::vec(any::<bool>(), 1..64),
+            ) {
+                // Arrange
+                let mut last = start;
+                for new_group in writes {
+                    // Act
+                    let boundary = next_boundary(last, new_group);
+                    match (boundary, last) {
+                        (GroupBoundary::Next, _) => {
+                            if !new_group {
+                                prop_assert!(last.is_some_and(|id| id >= u64::from(u32::MAX)));
+                            }
+                            last = Some(0);
+                        }
+                        (GroupBoundary::Within, Some(id)) => {
+                            // Assert: within never exceeds u32::MAX
+                            let next = id + 1;
+                            prop_assert!(next <= u64::from(u32::MAX));
+                            last = Some(next);
+                        }
+                        (GroupBoundary::Within, None) => {}
+                        (GroupBoundary::At(_), _) => prop_assert!(false, "writers never emit At"),
+                    }
+                }
+            }
+        }
+    }
+}
