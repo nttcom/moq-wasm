@@ -405,54 +405,79 @@ mod tests {
         assert_eq!(relay.permitted_prefix(Access::Subscribe), None);
     }
 
+    fn path_element() -> impl Strategy<Value = String> {
+        prop_oneof![
+            3 => Just(String::new()),
+            2 => Just("room".to_string()),
+            2 => Just("room2".to_string()),
+            1 => Just("site".to_string()),
+            1 => Just("site2".to_string()),
+        ]
+    }
+
+    fn path(max_elements: usize) -> impl Strategy<Value = String> {
+        prop::collection::vec(path_element(), 1..=max_elements)
+            .prop_map(|elements| elements.join("/"))
+    }
+
+    fn claim() -> impl Strategy<Value = Option<String>> {
+        prop::option::of(prop_oneof![
+            1 => Just(String::new()),
+            4 => path(3),
+        ])
+    }
+
+    fn namespace_path(app_id: String) -> impl Strategy<Value = String> {
+        prop_oneof![
+            4 => prop::collection::vec(path_element(), 0..=3).prop_map(move |tail| {
+                let mut elements = vec![app_id.clone()];
+                elements.extend(tail);
+                elements.join("/")
+            }),
+            1 => path(4),
+        ]
+    }
+
     proptest! {
         #[test]
-        fn permits_holds_exactly_for_namespaces_at_or_under_the_permitted_prefix(
-            app_id in "[a-z]{1,4}",
-            claim in prop::option::of("[a-z]{0,3}(/[a-z]{1,3}){0,2}"),
-            access in prop_oneof![
-                Just(Access::Publish),
-                Just(Access::Subscribe),
-                Just(Access::Bots),
-                Just(Access::Calls),
-            ],
+        fn permits_and_covers_follow_the_claimed_prefix_element_by_element(
+            (app_id, namespace) in "[a-z]{1,4}".prop_flat_map(|app_id| {
+                let ns = namespace_path(app_id.clone());
+                (Just(app_id), ns)
+            }),
+            claim in claim(),
             is_relay in any::<bool>(),
-            namespace in "[a-z]{1,4}(/[a-z]{1,3}){0,3}",
         ) {
             // Arrange
-            let claims = Claims {
-                app_id: app_id.clone(),
-                publish: None,
-                subscribe: None,
-                bots: None,
-                calls: None,
-                iat: None,
-                exp: None,
-                relay_id: None,
-            };
-            let claims = match access {
-                Access::Publish => Claims { publish: claim.clone(), ..claims },
-                Access::Subscribe => Claims { subscribe: claim.clone(), ..claims },
-                Access::Bots => Claims { bots: claim.clone(), ..claims },
-                Access::Calls => Claims { calls: claim.clone(), ..claims },
-            };
             let token = SignedToken {
-                app_id,
+                app_id: app_id.clone(),
                 is_relay,
-                claims,
+                claims: Claims {
+                    app_id: app_id.clone(),
+                    publish: None,
+                    subscribe: claim.clone(),
+                    bots: None,
+                    calls: None,
+                    iat: None,
+                    exp: None,
+                    relay_id: None,
+                },
             };
 
             // Act
-            let permitted = token.permits(access, &namespace);
+            let permits = token.permits(Access::Subscribe, &namespace);
+            let covers = token.covers(Access::Subscribe, &namespace);
 
             // Assert
-            let expected = token.permitted_prefix(access).is_some_and(|prefix| {
-                namespace == prefix
-                    || namespace
-                        .strip_prefix(&prefix)
-                        .is_some_and(|suffix| suffix.starts_with('/'))
+            let expected = claim.as_deref().is_some_and(|claim| {
+                let mut prefix = vec![app_id.as_str()];
+                if !claim.is_empty() {
+                    prefix.extend(claim.split('/'));
+                }
+                namespace.split('/').collect::<Vec<_>>().starts_with(&prefix)
             });
-            prop_assert_eq!(permitted, expected);
+            prop_assert_eq!(permits, !is_relay && expected);
+            prop_assert_eq!(covers, expected);
         }
     }
 }
