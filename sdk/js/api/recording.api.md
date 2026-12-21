@@ -94,7 +94,7 @@ export interface RoomRecording {
     transcript: {
         state: JobState;
         error: string | null;
-    };
+    } | null;
 }
 
 // @public (undocumented)

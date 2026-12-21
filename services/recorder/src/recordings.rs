@@ -258,11 +258,7 @@ impl Recordings {
         } else {
             None
         };
-        let transcript = match self.store.read_transcript_state(key).await? {
-            Some(transcript) => transcript,
-            None if failed => JobState::Skipped("the recording failed".to_string()),
-            None => JobState::Waiting,
-        };
+        let transcript = self.store.read_transcript_state(key).await?;
         Ok(serde_json::to_value(RecordingView {
             requested_at_ms: minted_ms(&record.id),
             id: record.id,
@@ -288,7 +284,7 @@ struct RecordingView {
     state: RoomState,
     members: Vec<MemberStatus>,
     composite: Option<JobState>,
-    transcript: JobState,
+    transcript: Option<JobState>,
 }
 
 fn effective_state(record: &RoomRecord, now_ms: u64) -> RoomState {
@@ -476,7 +472,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_recording_view_keeps_its_json_shape() {
-        // Arrange: composited, but the composite job has not written its state yet
+        // Arrange: composited, but the composite and transcript jobs have not written their state yet
         let recordings = recordings(1);
         let record = RoomRecord {
             id: "1700000000000-000001".to_string(),
@@ -507,7 +503,7 @@ mod tests {
                 r#""id":"1700000000000-000001","layout":"per-track","members":[{"error":"relay gone","#,
                 r#""finished":true,"namespace":"app/room/a","started_at_ms":1700000000100}],"#,
                 r#""namespace_prefix":"app/room","requested_at_ms":1700000000000,"state":"finished","#,
-                r#""transcript":{"error":null,"state":"waiting"}}"#,
+                r#""transcript":null}"#,
             )
         );
     }

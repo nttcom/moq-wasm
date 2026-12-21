@@ -20,7 +20,8 @@ export interface RoomRecording {
   members: { namespace: string; started_at_ms: number; finished: boolean; error: string | null }[]
   /// `null` unless the recording was started with `composite`.
   composite: { state: JobState; error: string | null } | null
-  transcript: { state: JobState; error: string | null }
+  /// `null` unless the recording was transcribed.
+  transcript: { state: JobState; error: string | null } | null
 }
 
 /// A recorder and the bearer token its requests carry, read on every request so a refreshed one is used.
