@@ -8,7 +8,6 @@ use moqt::{
     TrackNamespace, Version,
     client::{self, FetchError, GroupStartOptions, PublishTrackOptions, SubscribeOptions},
     object::GroupOrder,
-    publish::Retention,
     subscribe::FilterType,
 };
 use pyo3::{
@@ -19,10 +18,11 @@ use pyo3::{
 use broadcast::Broadcast;
 
 use crate::{
+    e2ee,
     errors::{CloseInfo, TransportStats, publish_track_error, request_error},
     fetch::Fetch,
     location::Location,
-    media_broadcast::MediaBroadcast,
+    media_broadcast::{MediaBroadcast, retention},
     namespace_watch::NamespaceWatch,
     scope::SessionScope,
     subscription::Subscription,
@@ -141,7 +141,8 @@ impl Session {
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature = (
         namespace, name, *, filter = "largest_object", forward = true, priority = None,
-        delivery_timeout = None, rendezvous_timeout = None, group_order = "ascending"
+        delivery_timeout = None, rendezvous_timeout = None, group_order = "ascending",
+        keys = None
     ))]
     fn subscribe<'py>(
         &self,
@@ -154,9 +155,11 @@ impl Session {
         delivery_timeout: Option<f64>,
         rendezvous_timeout: Option<f64>,
         group_order: &str,
+        keys: Option<PyRef<'_, e2ee::KeyRing>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let delivery =
             group_start_options(priority, delivery_timeout, rendezvous_timeout, group_order)?;
+        let decryption = e2ee::decryption(keys.as_deref(), &self.session, &namespace, &name)?;
         let options = SubscribeOptions {
             filter: filter_type(filter)?,
             forward,
@@ -172,13 +175,13 @@ impl Session {
                 .subscribe(&namespace, &name, options)
                 .await
                 .map_err(request_error)?;
-            Ok(Subscription::new(subscription, scope))
+            Ok(Subscription::new(subscription, scope, decryption))
         })
     }
 
     #[pyo3(signature = (
         namespace, name, new_group_after, *, priority = None, delivery_timeout = None,
-        rendezvous_timeout = None, group_order = "ascending"
+        rendezvous_timeout = None, group_order = "ascending", keys = None
     ))]
     #[allow(clippy::too_many_arguments)]
     fn subscribe_group_start<'py>(
@@ -191,9 +194,11 @@ impl Session {
         delivery_timeout: Option<f64>,
         rendezvous_timeout: Option<f64>,
         group_order: &str,
+        keys: Option<PyRef<'_, e2ee::KeyRing>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let options =
             group_start_options(priority, delivery_timeout, rendezvous_timeout, group_order)?;
+        let decryption = e2ee::decryption(keys.as_deref(), &self.session, &namespace, &name)?;
         let session = self.session.clone();
         let scope = self.scope;
         self.scope.future_into_py(py, async move {
@@ -201,10 +206,11 @@ impl Session {
                 .subscribe_group_start(&namespace, &name, new_group_after, options)
                 .await
                 .map_err(request_error)?;
-            Ok(Subscription::new(subscription, scope))
+            Ok(Subscription::new(subscription, scope, decryption))
         })
     }
 
+    #[pyo3(signature = (namespace, name, start, end, *, keys = None))]
     fn fetch<'py>(
         &self,
         py: Python<'py>,
@@ -212,7 +218,9 @@ impl Session {
         name: String,
         start: Location,
         end: Location,
+        keys: Option<PyRef<'_, e2ee::KeyRing>>,
     ) -> PyResult<Bound<'py, PyAny>> {
+        let decryption = e2ee::decryption(keys.as_deref(), &self.session, &namespace, &name)?;
         let session = self.session.clone();
         let scope = self.scope;
         self.scope.future_into_py(py, async move {
@@ -223,7 +231,7 @@ impl Session {
                     FetchError::Request(error) => request_error(error),
                     error => anyhow::Error::from(error).into(),
                 })?;
-            Ok(Fetch::new(fetch, scope))
+            Ok(Fetch::new(fetch, scope, decryption))
         })
     }
 
@@ -245,7 +253,7 @@ impl Session {
 
     #[pyo3(signature = (
         namespace, name, *, priority = None, delivery_timeout = None, rendezvous_timeout = None,
-        group_order = "ascending"
+        group_order = "ascending", keys = None
     ))]
     #[allow(clippy::too_many_arguments)]
     fn subscribe_current_group<'py>(
@@ -257,9 +265,11 @@ impl Session {
         delivery_timeout: Option<f64>,
         rendezvous_timeout: Option<f64>,
         group_order: &str,
+        keys: Option<PyRef<'_, e2ee::KeyRing>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let options =
             group_start_options(priority, delivery_timeout, rendezvous_timeout, group_order)?;
+        let decryption = e2ee::decryption(keys.as_deref(), &self.session, &namespace, &name)?;
         let session = self.session.clone();
         let scope = self.scope;
         self.scope.future_into_py(py, async move {
@@ -267,7 +277,7 @@ impl Session {
                 .subscribe_current_group(&namespace, &name, options)
                 .await
                 .map_err(request_error)?;
-            Ok(Subscription::new(subscription, scope))
+            Ok(Subscription::new(subscription, scope, decryption))
         })
     }
 
@@ -283,11 +293,24 @@ impl Session {
         })
     }
 
-    fn media_broadcast(&self, namespace: Vec<String>) -> MediaBroadcast {
-        let broadcast = self
-            .scope
-            .spawning(|| Broadcast::new(&self.session, namespace));
-        MediaBroadcast::new(broadcast, self.scope)
+    #[pyo3(signature = (namespace, *, keys = None))]
+    fn media_broadcast(
+        &self,
+        namespace: Vec<String>,
+        keys: Option<PyRef<'_, e2ee::KeyRing>>,
+    ) -> PyResult<MediaBroadcast> {
+        let keys = keys.map(|keys| keys.keys());
+        let broadcast = self.scope.spawning(|| match keys {
+            Some(keys) => Broadcast::with_keys(&self.session, namespace, keys),
+            None => Ok(Broadcast::new(&self.session, namespace)),
+        });
+        let broadcast = broadcast.map_err(e2ee::py_error)?;
+        Ok(MediaBroadcast::new(broadcast, self.scope))
+    }
+
+    #[getter]
+    fn version(&self) -> &'static str {
+        e2ee::version_name(self.session.version())
     }
 
     fn unannounce<'py>(
@@ -330,13 +353,7 @@ impl Session {
         datagram: bool,
         priority: u8,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let retention = if retention_seconds == 0.0 {
-            Retention::NewestOnly
-        } else {
-            Retention::For(Duration::try_from_secs_f64(retention_seconds).map_err(|_| {
-                PyValueError::new_err(format!("invalid retention_seconds: {retention_seconds}"))
-            })?)
-        };
+        let retention = retention(retention_seconds)?;
         let session = self.session.clone();
         let scope = self.scope;
         self.scope.future_into_py(py, async move {

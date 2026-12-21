@@ -1,4 +1,7 @@
-use std::sync::{Arc, Mutex};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use broadcast::{
     AudioDelivery, Broadcast, DemandChanges, MediaRendition, MediaSourceConfig, MediaSourceError,
@@ -6,13 +9,18 @@ use broadcast::{
 };
 use bytes::Bytes;
 use mediapack::{AudioLevel, aac::AudioSpecificConfig};
+use moqt::{client::PublishTrackOptions, publish::Retention};
 use pyo3::{
     exceptions::{PyRuntimeError, PyValueError},
     prelude::*,
 };
 use tokio::sync::Notify;
 
-use crate::{errors::announce_error, scope::SessionScope};
+use crate::{
+    errors::{announce_error, publish_track_error},
+    scope::SessionScope,
+    track_writer::TrackWriter,
+};
 
 /// An MSF broadcast of media the caller encodes, built by `broadcast` as the
 /// browser SDK's is: it publishes the catalog, the LOC tracks and the media
@@ -33,6 +41,41 @@ impl MediaBroadcast {
 
 #[pymethods]
 impl MediaBroadcast {
+    #[pyo3(signature = (name, *, retention_seconds, publish, datagram, priority))]
+    #[allow(clippy::too_many_arguments)]
+    fn publish_track<'py>(
+        &self,
+        py: Python<'py>,
+        name: String,
+        retention_seconds: f64,
+        publish: bool,
+        datagram: bool,
+        priority: u8,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let retention = retention(retention_seconds)?;
+        let broadcast = self.broadcast.clone();
+        let scope = self.scope;
+        self.scope.future_into_py(py, async move {
+            let options = PublishTrackOptions {
+                retention,
+                publish,
+                datagram,
+                priority,
+                on_demand: false,
+            };
+            let writer = broadcast
+                .publish_track(&name, options)
+                .await
+                .map_err(
+                    |error| match error.downcast::<moqt::client::PublishTrackError>() {
+                        Ok(error) => publish_track_error(error),
+                        Err(error) => error.into(),
+                    },
+                )?;
+            Ok(TrackWriter::new_broadcast(writer, scope))
+        })
+    }
+
     fn announce<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let broadcast = self.broadcast.clone();
         self.scope.future_into_py(py, async move {
@@ -265,6 +308,15 @@ fn py_error(error: MediaSourceError) -> PyErr {
         MediaSourceError::InvalidMedia(_) => PyValueError::new_err(error.to_string()),
         _ => PyRuntimeError::new_err(error.to_string()),
     }
+}
+
+pub(crate) fn retention(seconds: f64) -> PyResult<Retention> {
+    if seconds == 0.0 {
+        return Ok(Retention::NewestOnly);
+    }
+    let duration = Duration::try_from_secs_f64(seconds)
+        .map_err(|_| PyValueError::new_err(format!("invalid retention_seconds: {seconds}")))?;
+    Ok(Retention::For(duration))
 }
 
 /// Whether a subscriber takes `track_name` (draft-18 §10.10).

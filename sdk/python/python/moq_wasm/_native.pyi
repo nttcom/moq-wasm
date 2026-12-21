@@ -62,10 +62,33 @@ def select_catalog_track(
 ) -> int | None:
     """The index of the track whose fields match, or `None` when none does."""
 
+class KeyRing:
+    """Opaque handle to a `broadcast::NamespaceKeys` key set; key bytes are never read back."""
+    @staticmethod
+    def with_send_key(key_id: int, key: bytes) -> KeyRing:
+        """Create a key set with `key` (16 bytes) as the active send key for `key_id`; raises `ValueError` for another length."""
+    @staticmethod
+    def receive_only() -> KeyRing:
+        """Create a key set with no send key."""
+    def add_key(self, key_id: int, key: bytes) -> None:
+        """Add or replace a decryption key without changing the active send key; raises `ValueError` for another length."""
+    def set_send_key(self, key_id: int) -> None:
+        """Switch the active send key to a key already in the set; raises `ValueError` for an unknown `key_id`."""
+    def remove_key(self, key_id: int) -> None:
+        """Remove a retired key; raises `ValueError` for the active send key or an unknown `key_id`."""
+    def rotation_watch(self) -> KeyRotationWatch:
+        """Subscribe to rotation signals emitted after this call."""
+
+class KeyRotationWatch:
+    def next(self) -> asyncio.Future[tuple[int, list[str], str] | None]:
+        """Resolve with the next `(key_id, namespace, track_name)` rotation signal, or `None` once the ring is dropped."""
 
 class Session:
     """`watch_namespaces`, `subscribe`, `subscribe_current_group`, `subscribe_group_start`,
     `fetch`, `track_status`, and `announce` raise `RequestError` on relay rejection, 10 s timeout, or session end."""
+    @property
+    def version(self) -> str:
+        """The MoQT draft the session negotiated: `"draft-14"` or `"draft-18"`."""
     def watch_namespaces(self, prefix: list[str]) -> asyncio.Future[NamespaceWatch]:
         """Watch namespaces published and withdrawn under `prefix`, including existing ones."""
     def subscribe(
@@ -79,6 +102,7 @@ class Session:
         delivery_timeout: float | None = None,
         rendezvous_timeout: float | None = None,
         group_order: Literal["ascending", "descending"] = "ascending",
+        keys: KeyRing | None = None,
     ) -> asyncio.Future[Subscription]:
         """Send `SUBSCRIBE` (`largest_object`: after largest object; `next_group_start`: next group).
 
@@ -101,11 +125,14 @@ class Session:
         delivery_timeout: float | None = None,
         rendezvous_timeout: float | None = None,
         group_order: Literal["ascending", "descending"] = "ascending",
+        keys: KeyRing | None = None,
     ) -> asyncio.Future[Subscription]:
         """Subscribe from group start: joins the current group via joining `FETCH`, or sends `NEW_GROUP_REQUEST`
         when a dynamic-group track's largest object ID is >= `new_group_after`. Options match `subscribe`.
         """
-    def fetch(self, namespace: list[str], name: str, start: Location, end: Location) -> asyncio.Future[Fetch]:
+    def fetch(
+        self, namespace: list[str], name: str, start: Location, end: Location, *, keys: KeyRing | None = None
+    ) -> asyncio.Future[Fetch]:
         """Standalone `FETCH` from `start` to `end` (`end.object_id` is exclusive; `0` means the whole group).
 
         Returns once the response stream arrives; raises `RuntimeError` if it never arrives.
@@ -121,11 +148,15 @@ class Session:
         delivery_timeout: float | None = None,
         rendezvous_timeout: float | None = None,
         group_order: Literal["ascending", "descending"] = "ascending",
+        keys: KeyRing | None = None,
     ) -> asyncio.Future[Subscription]:
         """Deliver the relay's current group via joining `FETCH`, then continue live. Options match `subscribe`."""
     def announce(self, namespace: list[str]) -> asyncio.Future[None]: ...
-    def media_broadcast(self, namespace: list[str]) -> MediaBroadcast:
-        """Create a media broadcast in `namespace` (call its `announce()` instead of `session.announce()`)."""
+    def media_broadcast(self, namespace: list[str], *, keys: KeyRing | None = None) -> MediaBroadcast:
+        """Create a media broadcast in `namespace` (call its `announce()` instead of `session.announce()`).
+
+        With `keys`, encrypts every object and requires MoQT draft-18 (`ValueError` otherwise).
+        """
     def unannounce(self, namespace: list[str]) -> asyncio.Future[None]:
         """Send `PUBLISH_NAMESPACE_DONE` for a previously announced namespace."""
     def publish_track(
@@ -277,10 +308,17 @@ class Fetch(AsyncIterator[Object]):
     def __anext__(self) -> asyncio.Future[Object]: ...
 
 class TrackWriter:
-    def write(self, payload: bytes, *, new_group: bool = False) -> asyncio.Future[int | None]:
+    def write(
+        self,
+        payload: bytes,
+        *,
+        new_group: bool = False,
+        extension_headers: list[tuple[int, int | bytes]] | None = None,
+    ) -> asyncio.Future[int | None]:
         """Write an object; open the first group with `new_group=True` (objects before a group opens are dropped).
 
         Accepted objects are cached for `FETCH` even without subscribers; returns the group ID if sent to a subscriber, else `None`.
+        `extension_headers` carries flat LOC properties (draft-ietf-moq-loc-04 §2.2), e.g. Video Config (`0x0D`).
         """
     def write_group(self, payload: bytes) -> asyncio.Future[int | None]:
         """Write `payload` as a standalone single-object group (e.g. MSF catalog). Returns the group ID if sent, else `None`."""
@@ -288,6 +326,16 @@ class TrackWriter:
         """Returns `True` when a new `SUBSCRIBE` is answered (the moment to send initial state, since `SUBSCRIBE` starts after the largest object), or `False` on session end."""
 
 class MediaBroadcast:
+    def publish_track(
+        self,
+        name: str,
+        *,
+        retention_seconds: float,
+        publish: bool,
+        datagram: bool,
+        priority: int,
+    ) -> asyncio.Future[TrackWriter]:
+        """Register a track on this broadcast; writes encrypt when the broadcast has keys."""
     def announce(self) -> asyncio.Future[None]:
         """Publish the namespace; raises `RequestError` on `PUBLISH_NAMESPACE` rejection."""
     def close(self) -> asyncio.Future[None]:

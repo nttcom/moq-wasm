@@ -50,7 +50,7 @@ class FakeWriter:
         self.failure: Exception | None = None
         self.send_gate: asyncio.Event | None = None
 
-    async def write(self, payload: bytes, *, new_group: bool = False) -> None:
+    async def write(self, payload: bytes, *, new_group: bool = False, extension_headers=None) -> None:
         if self.failure is not None:
             raise self.failure
         self.objects.append((payload, new_group))

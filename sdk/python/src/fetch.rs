@@ -1,6 +1,9 @@
 use std::sync::Arc;
 
-use crate::scope::SessionScope;
+use crate::{
+    e2ee::{self, Decryption},
+    scope::SessionScope,
+};
 use moqt::client;
 use pyo3::{exceptions::PyStopAsyncIteration, prelude::*};
 
@@ -11,13 +14,19 @@ use crate::subscription::Object;
 pub struct Fetch {
     fetch: Arc<client::Fetch>,
     scope: SessionScope,
+    decryption: Option<Decryption>,
 }
 
 impl Fetch {
-    pub(crate) fn new(fetch: client::Fetch, scope: SessionScope) -> Self {
+    pub(crate) fn new(
+        fetch: client::Fetch,
+        scope: SessionScope,
+        decryption: Option<Decryption>,
+    ) -> Self {
         Self {
             fetch: Arc::new(fetch),
             scope,
+            decryption,
         }
     }
 }
@@ -30,10 +39,17 @@ impl Fetch {
 
     fn __anext__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let fetch = self.fetch.clone();
+        let decryption = self.decryption.clone();
         self.scope.future_into_py(py, async move {
-            match fetch.next().await.map_err(anyhow::Error::from)? {
-                Some(object) => Ok(Object::from(object)),
-                None => Err(PyStopAsyncIteration::new_err("the response ended")),
+            loop {
+                match fetch.next().await.map_err(anyhow::Error::from)? {
+                    Some(object) => {
+                        if let Some(object) = e2ee::decrypt(decryption.as_ref(), object) {
+                            return Ok(Object::from(object));
+                        }
+                    }
+                    None => return Err(PyStopAsyncIteration::new_err("the response ended")),
+                }
             }
         })
     }
