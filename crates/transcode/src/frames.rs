@@ -6,7 +6,7 @@ use gstreamer::{self as gst, prelude::*};
 use gstreamer_app::{AppSink, AppSrc};
 use mediapack::MediaEvent;
 
-use crate::compositor::{EventSource, source_properties, video_caps, with_samples};
+use crate::compositor::{EventSource, push, source_properties, video_caps, with_samples};
 use crate::pipeline::{app_sink, app_source, end_of_stream, launch, video_buffer};
 
 const PULL_TIMEOUT: gst::ClockTime = gst::ClockTime::from_mseconds(100);
@@ -44,7 +44,7 @@ pub fn sample_frames(
     };
     let pipeline = launch(
         &format!(
-            "appsrc name=video {} ! decodebin3 ! videoconvert name=convert ! \
+            "appsrc name=video {} ! decodebin3 ! identity name=gate ! videoconvert name=convert ! \
              video/x-raw,format=I420 ! tee name=split \
              split. ! queue ! videoscale ! capsfilter name=jpeg_caps caps=\"video/x-raw\" ! \
              jpegenc quality={JPEG_QUALITY} ! appsink name=jpeg sync=false \
@@ -62,32 +62,38 @@ pub fn sample_frames(
     let jpeg_caps = pipeline
         .by_name("jpeg_caps")
         .context("missing jpeg capsfilter")?;
-    let convert = pipeline
-        .by_name("convert")
-        .context("missing videoconvert element")?;
-    let convert_src = convert
+    let gate = pipeline
+        .by_name("gate")
+        .context("missing identity gate element")?;
+    let gate_src = gate
         .static_pad("src")
-        .context("videoconvert has no src pad")?;
+        .context("identity gate has no src pad")?;
     let probe_error = Arc::new(Mutex::new(None::<String>));
     install_gate_probe(
-        &convert_src,
+        &gate_src,
         jpeg_caps,
         interval_us,
         max_side,
         probe_error.clone(),
     )?;
-    pipeline
-        .set_state(gst::State::Playing)
-        .context("start frames pipeline")?;
+    if let Err(error) = pipeline.set_state(gst::State::Playing) {
+        let _ = pipeline.set_state(gst::State::Null);
+        return Err(error).context("start frames pipeline");
+    }
     let (failure_sender, failure_receiver) = std::sync::mpsc::channel();
-    let feeder = std::thread::Builder::new()
+    let feeder = match std::thread::Builder::new()
         .name("frames-video".to_string())
         .spawn(move || {
             if let Err(error) = feed_video_samples(&source, events) {
                 let _ = failure_sender.send(error);
             }
-        })
-        .context("spawn frames feeder")?;
+        }) {
+        Ok(feeder) => feeder,
+        Err(error) => {
+            let _ = pipeline.set_state(gst::State::Null);
+            return Err(error).context("spawn frames feeder");
+        }
+    };
     let sampled = pull_frames(
         &jpeg_sink,
         &luma_sink,
@@ -113,7 +119,7 @@ fn feed_video_samples(source: &AppSrc, events: EventSource) -> Result<()> {
                     source.set_caps(Some(&caps));
                 }
                 ensure!(source.caps().is_some(), "video sample before a VideoConfig");
-                crate::compositor::push(source, video_buffer(&sample, None)?)?;
+                push(source, video_buffer(&sample, None)?)?;
             }
             MediaEvent::Streams(_) => {}
             MediaEvent::AudioConfig(_) | MediaEvent::Audio(_) => bail!("audio on a video source"),
@@ -180,13 +186,13 @@ fn video_dimensions(caps: &gst::CapsRef) -> Option<(u32, u32)> {
 
 fn scaled_size(width: u32, height: u32, max_side: u32) -> (u32, u32) {
     let longer = width.max(height);
-    if longer <= max_side || longer == 0 {
+    if longer <= max_side {
         return (width, height);
     }
     let scale = |side: u32| {
         let scaled =
             (u64::from(side) * u64::from(max_side) + u64::from(longer) / 2) / u64::from(longer);
-        u32::try_from(scaled).unwrap_or(max_side).max(1)
+        (scaled as u32).max(1)
     };
     (scale(width), scale(height))
 }
@@ -241,10 +247,17 @@ fn pull_frames(
 fn sampled_frame(jpeg: &gst::Sample, luma: &gst::Sample) -> Result<SampledFrame> {
     let jpeg_buffer = jpeg.buffer().context("jpeg sample without a buffer")?;
     let luma_buffer = luma.buffer().context("luma sample without a buffer")?;
-    let timestamp_us = jpeg_buffer
+    let jpeg_pts = jpeg_buffer
         .pts()
-        .context("decoded frame without a timestamp")?
-        .useconds();
+        .context("decoded frame without a timestamp")?;
+    let luma_pts = luma_buffer
+        .pts()
+        .context("luma frame without a timestamp")?;
+    ensure!(
+        jpeg_pts == luma_pts,
+        "jpeg frame at {jpeg_pts:?} and luma frame at {luma_pts:?} differ"
+    );
+    let timestamp_us = jpeg_pts.useconds();
     let jpeg_map = jpeg_buffer
         .map_readable()
         .map_err(|_| anyhow!("cannot read encoded jpeg"))?;
