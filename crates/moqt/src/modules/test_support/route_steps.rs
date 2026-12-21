@@ -1,6 +1,4 @@
-use std::sync::Mutex;
-
-use tokio::sync::oneshot;
+use super::task_steps::TaskSteps;
 
 /// Where the model-based test of
 /// `docs/architecture/moqt/models/client_routes.qnt` stops the client route
@@ -23,64 +21,5 @@ pub(crate) enum RouteStep {
     BeforeAnswer,
 }
 
-struct HeldStep {
-    step: RouteStep,
-    release_sender: oneshot::Sender<()>,
-}
-
-#[derive(Default)]
-struct State {
-    held: Option<Vec<HeldStep>>,
-}
-
 /// Lets the route task pass until `hold`.
-#[derive(Default)]
-pub(crate) struct RouteSteps {
-    state: Mutex<State>,
-}
-
-impl RouteSteps {
-    pub(crate) fn hold(&self) {
-        self.state.lock().unwrap().held = Some(Vec::new());
-    }
-
-    pub(crate) async fn before(&self, step: RouteStep) {
-        let released_receiver = {
-            let mut state = self.state.lock().unwrap();
-            let Some(held) = state.held.as_mut() else {
-                return;
-            };
-            let (release_sender, released_receiver) = oneshot::channel();
-            held.push(HeldStep {
-                step,
-                release_sender,
-            });
-            released_receiver
-        };
-        let _ = released_receiver.await;
-    }
-
-    /// The steps the route task waits at; a step dropped with an aborted task
-    /// is not one.
-    pub(crate) fn held(&self) -> Vec<RouteStep> {
-        let state = self.state.lock().unwrap();
-        state
-            .held
-            .iter()
-            .flatten()
-            .filter(|held| !held.release_sender.is_closed())
-            .map(|held| held.step)
-            .collect()
-    }
-
-    pub(crate) fn release(&self, step: RouteStep) {
-        let mut state = self.state.lock().unwrap();
-        let held = state.held.as_mut().expect("the test holds the steps");
-        let index = held
-            .iter()
-            .position(|held| !held.release_sender.is_closed() && held.step == step)
-            .unwrap_or_else(|| panic!("the route task waits at {step:?}"));
-        let held = held.remove(index);
-        let _ = held.release_sender.send(());
-    }
-}
+pub(crate) type RouteSteps = TaskSteps<RouteStep>;

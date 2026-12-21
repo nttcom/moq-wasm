@@ -3,9 +3,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use tokio::sync::oneshot;
-
 use crate::modules::moqt::data_plane::stream::unacknowledged_streams::SharedSendStream;
+
+use super::task_steps::TaskSteps;
 
 /// Where the model-based test of
 /// `docs/architecture/moqt/models/unacknowledged_streams.qnt` stops
@@ -19,7 +19,7 @@ pub(crate) struct UnacknowledgedSteps {
 
 #[derive(Default)]
 struct Inner {
-    held: Mutex<Option<Vec<oneshot::Sender<()>>>>,
+    steps: TaskSteps<()>,
     awaiting: Mutex<Vec<SharedSendStream>>,
 }
 
@@ -41,34 +41,20 @@ impl Drop for AwaitingGuard {
 
 impl UnacknowledgedSteps {
     pub(crate) fn hold(&self) {
-        *self.inner.held.lock().unwrap() = Some(Vec::new());
+        self.inner.steps.hold();
     }
 
     pub(crate) async fn before(&self) {
-        let released = {
-            let mut held = self.inner.held.lock().unwrap();
-            let Some(held) = held.as_mut() else {
-                return;
-            };
-            let (sender, receiver) = oneshot::channel();
-            held.push(sender);
-            receiver
-        };
-        let _ = released.await;
+        self.inner.steps.before(()).await;
     }
 
     /// Whether a task waits after `wait_stopped` for the test to release it.
     pub(crate) fn held_at_wait(&self) -> bool {
-        let held = self.inner.held.lock().unwrap();
-        held.iter().flatten().any(|sender| !sender.is_closed())
+        !self.inner.steps.held_live().is_empty()
     }
 
     pub(crate) fn release(&self) {
-        let mut held = self.inner.held.lock().unwrap();
-        let held = held.as_mut().expect("the test holds the steps");
-        assert!(!held.is_empty(), "no task waits at the awaited stream");
-        let sender = held.remove(0);
-        let _ = sender.send(());
+        self.inner.steps.release_oldest();
     }
 
     pub(crate) fn track_awaiting(&self) -> AwaitingGuard {

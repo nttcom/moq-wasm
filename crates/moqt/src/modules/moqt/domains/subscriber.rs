@@ -1501,8 +1501,8 @@ mod tests {
                     .update_steps
                     .held()
                     .into_iter()
-                    .filter_map(|(task, step)| match step {
-                        UpdateStep::Computed(option) => Some((task, option)),
+                    .filter_map(|(task, step)| match (task, step) {
+                        (Some(task), UpdateStep::Computed(option)) => Some((task, option)),
                         _ => None,
                     })
                     .collect();

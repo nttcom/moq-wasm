@@ -227,16 +227,18 @@ impl Driver {
         self.steps()
             .held()
             .into_iter()
-            .any(|(held, step)| held == task && wanted(step))
+            .any(|(held, step)| held == Some(task) && wanted(step))
     }
 
     fn release(&self, wanted: NamespaceStep) {
-        let (task, _) = self
+        let Some((Some(task), _)) = self
             .steps()
             .held()
             .into_iter()
             .find(|(_, step)| *step == wanted)
-            .unwrap_or_else(|| panic!("no task waits at {wanted:?}"));
+        else {
+            panic!("no task waits at {wanted:?}");
+        };
         self.steps().release(task);
     }
 
@@ -349,7 +351,7 @@ impl Driver {
             .held()
             .into_iter()
             .filter(|(_, step)| matches!(step, NamespaceStep::ForgetCarried(_)))
-            .map(|(task, _)| task)
+            .filter_map(|(task, _)| task)
             .collect();
         for task in forgets {
             self.steps().release(task);

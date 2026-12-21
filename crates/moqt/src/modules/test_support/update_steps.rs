@@ -95,7 +95,7 @@ impl UpdateSteps {
         }
     }
 
-    pub(crate) fn held(&self) -> Vec<(task::Id, UpdateStep)> {
+    pub(crate) fn held(&self) -> Vec<(Option<task::Id>, UpdateStep)> {
         self.steps.held()
     }
 

@@ -17,7 +17,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use bytes::{Bytes, BytesMut};
+use bytes::Bytes;
 use serde_json::Value;
 use tokio::{
     io::ReadBuf,
@@ -49,7 +49,7 @@ use crate::{
             read_error::ReadError,
             transport_connection::{BoxedConnection, BoxedReceiveStream, BoxedSendStream},
             transport_receive_stream::TransportReceiveStream,
-            transport_send_stream::{TransportSendError, TransportSendStream},
+            transport_send_stream::TransportSendError,
         },
     },
     object::{
@@ -58,7 +58,7 @@ use crate::{
     },
 };
 
-use crate::modules::test_support::connection_wrapper::ConnectionWrapper;
+use crate::modules::test_support::connection_wrapper::{ConnectionWrapper, SendStreamWrapper};
 
 const TRACK_NAMESPACE: [&str; 1] = ["ns"];
 const TRACK_NAME: &str = "track";
@@ -195,9 +195,9 @@ impl fmt::Debug for RecordingSendStream {
 }
 
 #[async_trait]
-impl TransportSendStream for RecordingSendStream {
-    async fn send(&mut self, buffer: &BytesMut) -> Result<(), TransportSendError> {
-        self.inner.send(buffer).await
+impl SendStreamWrapper for RecordingSendStream {
+    fn inner_mut(&mut self) -> &mut BoxedSendStream {
+        &mut self.inner
     }
 
     fn close(&mut self) -> Result<(), TransportSendError> {
@@ -211,18 +211,6 @@ impl TransportSendStream for RecordingSendStream {
             .unwrap()
             .push(RecordedEnd::Reset(error_code));
         self.inner.reset(error_code).await
-    }
-
-    fn set_priority(&mut self, priority: i32) -> Result<(), TransportSendError> {
-        self.inner.set_priority(priority)
-    }
-
-    fn poll_stopped<'a>(&mut self, cx: &mut Context<'a>) -> Poll<Option<u64>> {
-        self.inner.poll_stopped(cx)
-    }
-
-    fn is_stopped(&mut self) -> bool {
-        self.inner.is_stopped()
     }
 }
 

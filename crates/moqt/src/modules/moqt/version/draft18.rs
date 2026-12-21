@@ -5250,7 +5250,8 @@ mod tests {
     ) -> tokio::task::Id {
         within(async {
             loop {
-                if let Some((task, _)) = steps.held().into_iter().find(|(_, step)| *step == wanted)
+                if let Some((Some(task), _)) =
+                    steps.held().into_iter().find(|(_, step)| *step == wanted)
                 {
                     break task;
                 }

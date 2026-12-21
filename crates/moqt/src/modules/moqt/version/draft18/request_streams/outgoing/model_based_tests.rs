@@ -10,7 +10,6 @@ use std::{
 };
 
 use async_trait::async_trait;
-use bytes::BytesMut;
 use futures::task::AtomicWaker;
 use serde_json::Value;
 use tokio::{
@@ -42,7 +41,7 @@ use crate::{
             },
         },
         test_support::{
-            connection_wrapper::ConnectionWrapper,
+            connection_wrapper::{ConnectionWrapper, SendStreamWrapper},
             in_memory_draft18_sessions, in_memory_draft18_sessions_wrapping,
             model_traces::{Trace, action, boolean, map, nondet, tag, traces, uint, var},
             next_event, notify_datagram, settle, subscribe_namespace_accepted, subscription,
@@ -52,7 +51,7 @@ use crate::{
             read_error::ReadError,
             transport_connection::{BoxedConnection, BoxedReceiveStream, BoxedSendStream},
             transport_receive_stream::TransportReceiveStream,
-            transport_send_stream::{TransportSendError, TransportSendStream},
+            transport_send_stream::TransportSendError,
         },
     },
     namespace::NamespaceInterest,
@@ -553,9 +552,9 @@ impl fmt::Debug for RecordedSend {
 }
 
 #[async_trait]
-impl TransportSendStream for RecordedSend {
-    async fn send(&mut self, buffer: &BytesMut) -> Result<(), TransportSendError> {
-        self.inner.send(buffer).await
+impl SendStreamWrapper for RecordedSend {
+    fn inner_mut(&mut self) -> &mut BoxedSendStream {
+        &mut self.inner
     }
 
     fn close(&mut self) -> Result<(), TransportSendError> {
@@ -566,18 +565,6 @@ impl TransportSendStream for RecordedSend {
     async fn reset(&mut self, error_code: u64) -> Result<(), TransportSendError> {
         self.stream.end(Half::Reset);
         self.inner.reset(error_code).await
-    }
-
-    fn set_priority(&mut self, priority: i32) -> Result<(), TransportSendError> {
-        self.inner.set_priority(priority)
-    }
-
-    fn poll_stopped(&mut self, cx: &mut Context<'_>) -> Poll<Option<u64>> {
-        self.inner.poll_stopped(cx)
-    }
-
-    fn is_stopped(&mut self) -> bool {
-        self.inner.is_stopped()
     }
 }
 

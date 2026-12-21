@@ -1,10 +1,7 @@
-use std::{
-    sync::{Arc, Mutex},
-    task::{Context, Poll},
-};
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use bytes::{Bytes, BytesMut};
+use bytes::Bytes;
 use serde_json::Value;
 use tokio::task::JoinHandle;
 
@@ -36,14 +33,14 @@ use crate::{
         },
         test_support::{
             connect_in_memory,
-            connection_wrapper::ConnectionWrapper,
+            connection_wrapper::{ConnectionWrapper, SendStreamWrapper},
             in_memory_transports,
             model_traces::{Trace, action, boolean, tag, traces, var},
             next_event, settle, within,
         },
         transport::{
             transport_connection::{BoxedConnection, BoxedReceiveStream, BoxedSendStream},
-            transport_send_stream::{TransportSendError, TransportSendStream},
+            transport_send_stream::TransportSendError,
         },
     },
     object::GroupOrder,
@@ -134,9 +131,9 @@ impl RecordedSendStream {
 }
 
 #[async_trait]
-impl TransportSendStream for RecordedSendStream {
-    async fn send(&mut self, buffer: &BytesMut) -> Result<(), TransportSendError> {
-        self.inner.send(buffer).await
+impl SendStreamWrapper for RecordedSendStream {
+    fn inner_mut(&mut self) -> &mut BoxedSendStream {
+        &mut self.inner
     }
 
     fn close(&mut self) -> Result<(), TransportSendError> {
@@ -147,18 +144,6 @@ impl TransportSendStream for RecordedSendStream {
     async fn reset(&mut self, error_code: u64) -> Result<(), TransportSendError> {
         let reset = self.inner.reset(error_code).await;
         self.ended(reset, End::Reset)
-    }
-
-    fn set_priority(&mut self, priority: i32) -> Result<(), TransportSendError> {
-        self.inner.set_priority(priority)
-    }
-
-    fn poll_stopped(&mut self, cx: &mut Context<'_>) -> Poll<Option<u64>> {
-        self.inner.poll_stopped(cx)
-    }
-
-    fn is_stopped(&mut self) -> bool {
-        self.inner.is_stopped()
     }
 }
 
@@ -297,7 +282,11 @@ impl Driver {
                     handler.ok(false, end_location).await
                 }));
             }
-            "appOkAdvance" => self.channel().fetch_steps.release(FetchStep::OkAdvance),
+            "appOkAdvance" => {
+                self.channel()
+                    .fetch_steps
+                    .release_step(FetchStep::OkAdvance);
+            }
             "appError" => {
                 let answered = within(
                     self.handler
@@ -341,7 +330,9 @@ impl Driver {
                 assert!(sent.is_err(), "the peer stopped the response");
             }
             "reportEnded" => {
-                self.channel().fetch_steps.release(FetchStep::ReportEnded);
+                self.channel()
+                    .fetch_steps
+                    .release_step(FetchStep::ReportEnded);
                 self.reported = true;
             }
             "peerStop" => {
@@ -353,7 +344,11 @@ impl Driver {
                 self.peer_stopped = true;
                 self.peer_stopped_data = after.peer_stopped_data;
             }
-            "noticeStop" => self.channel().fetch_steps.release(FetchStep::NoticeStop),
+            "noticeStop" => {
+                self.channel()
+                    .fetch_steps
+                    .release_step(FetchStep::NoticeStop);
+            }
             other => panic!("unknown action {other}"),
         }
         settle().await;
@@ -366,7 +361,13 @@ impl Driver {
     }
 
     fn observe(&self) -> State<'static> {
-        let held = self.channel().fetch_steps.held();
+        let held: Vec<_> = self
+            .channel()
+            .fetch_steps
+            .held()
+            .into_iter()
+            .map(|(_, step)| step)
+            .collect();
         let fetch = self
             .channel()
             .requests()
