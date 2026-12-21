@@ -8,8 +8,6 @@ export type RoomRecordingState = 'starting' | 'recording' | 'stopping' | 'finish
 
 export type JobState = 'waiting' | 'running' | 'done' | 'skipped' | 'failed'
 
-export type CompositeState = JobState
-
 export interface RoomRecording {
   id: string
   namespace_prefix: string

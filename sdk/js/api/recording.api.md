@@ -5,9 +5,6 @@
 ```ts
 
 // @public (undocumented)
-export type CompositeState = JobState;
-
-// @public (undocumented)
 export type JobState = 'waiting' | 'running' | 'done' | 'skipped' | 'failed';
 
 // @public (undocumented)
