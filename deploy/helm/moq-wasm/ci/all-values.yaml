@@ -33,6 +33,7 @@ recorder:
   allowedOrigins: ["https://app.example.com"]
   transcribe:
     asrUrl: https://asr.example.com
+    asrIdentityToken: true
     resources:
       requests:
         cpu: "1"

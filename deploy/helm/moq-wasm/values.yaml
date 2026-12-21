@@ -150,6 +150,9 @@ recorder:
   transcribe:
     # OpenAI-compatible speech recognition service base URL. Empty skips transcription.
     asrUrl: ""
+    # Set true when the ASR service requires a Google ID token, for example
+    # Cloud Run with invoker IAM.
+    asrIdentityToken: false
     resources:
       requests:
         cpu: "1"

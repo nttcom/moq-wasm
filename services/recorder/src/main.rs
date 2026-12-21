@@ -241,6 +241,11 @@ pub(crate) struct BotArgs {
     /// OpenAI-compatible speech recognition service base URL the transcribe job uses
     #[arg(long, env = "RECORDER_ASR_URL")]
     pub(crate) asr_url: Option<String>,
+
+    /// Authorize to the speech recognition service with a Google ID token from
+    /// the metadata server (Cloud Run)
+    #[arg(long, env = "RECORDER_ASR_IDENTITY_TOKEN")]
+    pub(crate) asr_identity_token: bool,
 }
 
 /// Composite one room recording into one MP4, then exit

@@ -7,6 +7,9 @@
 {{- if .Values.recorder.transcribe.asrUrl }}
 {{- $args = concat $args (list "--asr-url" .Values.recorder.transcribe.asrUrl) }}
 {{- end }}
+{{- if .Values.recorder.transcribe.asrIdentityToken }}
+{{- $args = concat $args (list "--asr-identity-token") }}
+{{- end }}
 {{- $volumes := concat (list (dict "name" "composite-job" "configMap" (dict "name" (printf "%s-recorder" .Release.Name)))) (include "moq-wasm.recorder.volumes" . | fromYamlArray) }}
 {{- $volumeMounts := concat (list (dict "name" "composite-job" "mountPath" "/etc/recorder" "readOnly" true)) (include "moq-wasm.recorder.volumeMounts" . | fromYamlArray) }}
 {{- $job := include "moq-wasm.job" (dict "root" . "type" "recorder" "image" (include "moq-wasm.image" (dict "root" . "name" "recorder")) "serviceAccountName" (printf "%s-recorder" .Release.Name) "maxSeconds" 7200 "resources" .Values.recorder.bot.resources "volumes" $volumes "volumeMounts" $volumeMounts "securityContext" (include "moq-wasm.recorder.securityContext" . | fromYaml)) | fromYaml }}

@@ -68,7 +68,7 @@ cargo run -p recorder -- serve \
 | `--store` (`RECORDER_STORE_URL`) | — | `gs://<bucket>/<prefix>` or `file:///<dir>/` |
 | `--relay`, `--insecure-skip-tls-verify` | | Target relay for replays |
 
-For `recorder bot` flags (`--relay`, `--store`, `--output-dir`, `--segment-seconds`, `--max-video-height`, `--launcher`, `--composite-job`, `--transcribe-job`, `--asr-url`, plus `bot-dispatcher` args) and its `--options` JSON keys (`layout`, `composite`, `format`, `transcribe`), see "Composite, `bot-dispatcher` & Token Refresh" in the architecture document.
+For `recorder bot` flags (`--relay`, `--store`, `--output-dir`, `--segment-seconds`, `--max-video-height`, `--launcher`, `--composite-job`, `--transcribe-job`, `--asr-url`, `--asr-identity-token`, plus `bot-dispatcher` args) and its `--options` JSON keys (`layout`, `composite`, `format`, `transcribe`), see "Composite, `bot-dispatcher` & Token Refresh" in the architecture document.
 
 ## E2E
 
