@@ -6,13 +6,22 @@ use mediapack::{
 };
 use moqt::{
     TrackReader,
+    client::ReceivedObject,
     executor::{self, AbortOnDrop},
 };
+use secure_objects::FullTrackName;
 use tokio::sync::mpsc;
+
+use crate::e2ee::{NamespaceKeys, unprotect_received_object};
 
 pub(super) enum TrackKind {
     Video(loc::VideoCodec),
     Audio(AudioConfig),
+}
+
+pub(super) struct TrackEncryption {
+    pub(super) keys: NamespaceKeys,
+    pub(super) track: FullTrackName,
 }
 
 pub(super) struct StartPoint {
@@ -56,10 +65,11 @@ impl TrackReceiveTask {
         kind: TrackKind,
         start: Arc<StartPoint>,
         media_sender: mpsc::Sender<MediaEvent>,
+        encryption: Option<TrackEncryption>,
     ) -> Self {
         let handle = executor::spawn(
             "broadcast-track-receive",
-            receive_track(name, reader, kind, start, media_sender),
+            receive_track(name, reader, kind, start, media_sender, encryption),
         )
         .abort_on_drop();
         Self { _handle: handle }
@@ -72,6 +82,7 @@ async fn receive_track(
     kind: TrackKind,
     start: Arc<StartPoint>,
     media_sender: mpsc::Sender<MediaEvent>,
+    encryption: Option<TrackEncryption>,
 ) {
     let mut demuxer = None;
     loop {
@@ -86,7 +97,20 @@ async fn receive_track(
                 break;
             }
         };
-        let object = LocObject::from(&object);
+        let (extension_headers, payload) = match &encryption {
+            Some(encryption) => {
+                let received = ReceivedObject::from(object);
+                match unprotect_received_object(&encryption.track, &encryption.keys, received) {
+                    Ok(object) => (object.extension_headers, object.payload),
+                    Err(_) => continue,
+                }
+            }
+            None => (object.extension_headers, object.payload),
+        };
+        let object = LocObject {
+            extensions: loc::from_extension_headers(&extension_headers),
+            payload,
+        };
         if !start.admits(&kind, &object) {
             continue;
         }

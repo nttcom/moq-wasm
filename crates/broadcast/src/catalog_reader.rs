@@ -1,11 +1,13 @@
 use anyhow::{Context, Result};
 use moqt::{
-    Session, Subscriber, Subscription, TrackName, TrackNamespace, TrackReader,
+    Session, Subscriber, Subscription, TrackName, TrackNamespace, TrackReader, client,
     subscribe::SubscribeOption,
 };
 use msf::Catalog;
+use secure_objects::FullTrackName;
 
 use crate::{
+    e2ee::{NamespaceKeys, ensure_draft18, unprotect_received_object},
     namespace_path::parse_namespace_path,
     selection::{Selection, TrackChoice, select_tracks},
 };
@@ -18,6 +20,8 @@ pub struct CatalogReader {
     track_namespace: TrackNamespace,
     reader: TrackReader,
     active: Option<ActiveSubscription>,
+    keys: Option<NamespaceKeys>,
+    full_track_name: Option<FullTrackName>,
 }
 
 struct ActiveSubscription {
@@ -42,11 +46,47 @@ impl CatalogReader {
         Self::open_with_subscriber(session.subscriber(), namespace).await
     }
 
+    /// Opens the catalog track and decrypts its objects with `keys`; fails on
+    /// a session that did not negotiate MoQT draft-18.
+    pub async fn open_with_keys(
+        session: &client::Session,
+        namespace: &str,
+        keys: NamespaceKeys,
+    ) -> Result<Self> {
+        ensure_draft18(session.version())?;
+        Self::open_inner(session.subscriber(), namespace, Some(keys)).await
+    }
+
     pub(crate) async fn open_with_subscriber(
-        mut subscriber: Subscriber,
+        subscriber: Subscriber,
         namespace: &str,
     ) -> Result<Self> {
+        Self::open_inner(subscriber, namespace, None).await
+    }
+
+    pub(crate) async fn open_with_subscriber_and_keys(
+        subscriber: Subscriber,
+        namespace: &str,
+        keys: NamespaceKeys,
+    ) -> Result<Self> {
+        Self::open_inner(subscriber, namespace, Some(keys)).await
+    }
+
+    async fn open_inner(
+        mut subscriber: Subscriber,
+        namespace: &str,
+        keys: Option<NamespaceKeys>,
+    ) -> Result<Self> {
         let track_namespace = parse_namespace_path(namespace);
+        let full_track_name = keys
+            .as_ref()
+            .map(|_| {
+                FullTrackName::new(
+                    track_namespace.clone(),
+                    TrackName::from(msf::CATALOG_TRACK_NAME),
+                )
+            })
+            .transpose()?;
         let (subscription, reader) = subscriber
             .subscribe_current_group(
                 track_namespace.clone(),
@@ -67,6 +107,8 @@ impl CatalogReader {
                 subscriber,
                 subscription,
             }),
+            keys,
+            full_track_name,
         })
     }
 
@@ -83,12 +125,23 @@ impl CatalogReader {
 
     /// `Ok(None)` once the catalog track has ended.
     pub async fn next(&mut self) -> Result<Option<Catalog>> {
-        let Some(object) = self.reader.next_object().await? else {
-            return Ok(None);
-        };
-        Catalog::parse(&object.payload)
-            .map(Some)
-            .context("catalog is not MSF JSON")
+        loop {
+            let Some(object) = self.reader.next_object().await? else {
+                return Ok(None);
+            };
+            let object = match (&self.keys, &self.full_track_name) {
+                (Some(keys), Some(track)) => {
+                    match unprotect_received_object(track, keys, object.into()) {
+                        Ok(object) => object,
+                        Err(_) => continue,
+                    }
+                }
+                _ => object.into(),
+            };
+            return Catalog::parse(&object.payload)
+                .map(Some)
+                .context("catalog is not MSF JSON");
+        }
     }
 
     /// The tracks `choice` selects from the next catalog that lists any,

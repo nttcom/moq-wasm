@@ -5,15 +5,17 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use mediapack::{MediaEvent, StreamSet, Timestamp};
 use moqt::{
-    Session, Subscriber, Subscription, TrackName,
+    Session, Subscriber, Subscription, TrackName, client,
     subscribe::{FilterType, SubscribeOption},
 };
+use secure_objects::FullTrackName;
 use tokio::sync::mpsc;
 
 use crate::{
     CatalogReader,
+    e2ee::{NamespaceKeys, ensure_draft18},
     namespace_path::parse_namespace_path,
-    reader::track_receive_task::{StartPoint, TrackKind, TrackReceiveTask},
+    reader::track_receive_task::{StartPoint, TrackEncryption, TrackKind, TrackReceiveTask},
     selection::TrackChoice,
 };
 
@@ -47,7 +49,35 @@ impl BroadcastReader {
         namespace: &str,
         choice: TrackChoice<'_>,
     ) -> Result<Self> {
-        let mut catalog = CatalogReader::open_with_subscriber(subscriber, namespace).await?;
+        Self::run_inner(subscriber, namespace, choice, None).await
+    }
+
+    /// Reads the same catalog and tracks as [`Self::run`], decrypting every
+    /// object with `keys`; fails on a session that did not negotiate MoQT
+    /// draft-18.
+    pub async fn run_with_keys(
+        session: &client::Session,
+        namespace: &str,
+        choice: TrackChoice<'_>,
+        keys: NamespaceKeys,
+    ) -> Result<Self> {
+        ensure_draft18(session.version())?;
+        Self::run_inner(session.subscriber(), namespace, choice, Some(keys)).await
+    }
+
+    async fn run_inner(
+        subscriber: Subscriber,
+        namespace: &str,
+        choice: TrackChoice<'_>,
+        keys: Option<NamespaceKeys>,
+    ) -> Result<Self> {
+        let mut catalog = match &keys {
+            Some(keys) => {
+                CatalogReader::open_with_subscriber_and_keys(subscriber, namespace, keys.clone())
+                    .await?
+            }
+            None => CatalogReader::open_with_subscriber(subscriber, namespace).await?,
+        };
         let tracks = catalog.next_selection(choice).await;
         let mut subscriber = catalog.into_subscriber().await;
         let tracks = tracks?.context("catalog track ended before it listed a track to read")?;
@@ -80,6 +110,7 @@ impl BroadcastReader {
         if let Some(audio) = tracks.audio {
             kinds.push((audio.name, TrackKind::Audio(audio.config)));
         }
+        let track_namespace = parse_namespace_path(namespace);
         let mut tasks = Vec::new();
         for (name, kind) in kinds {
             // NextGroupStart begins the video at a keyframe. An audio object decodes
@@ -92,12 +123,23 @@ impl BroadcastReader {
             };
             let subscription = subscribe(&mut subscriber, namespace, &name, filter_type).await?;
             let reader = subscriber.track_reader(&subscription);
+            let encryption =
+                keys.as_ref()
+                    .map(|keys| {
+                        FullTrackName::new(track_namespace.clone(), TrackName::from(name.as_str()))
+                            .map(|track| TrackEncryption {
+                                keys: keys.clone(),
+                                track,
+                            })
+                    })
+                    .transpose()?;
             tasks.push(TrackReceiveTask::run(
                 name,
                 reader,
                 kind,
                 start.clone(),
                 media_sender.clone(),
+                encryption,
             ));
         }
         Ok(Self {
