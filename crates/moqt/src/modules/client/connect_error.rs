@@ -1,6 +1,6 @@
 use thiserror::Error;
 
-use crate::modules::moqt::domains::session_creator::SetupRejected;
+use crate::modules::moqt::domains::session_creator::refuses_token;
 
 /// Why `Session::connect` failed.
 #[derive(Debug, Error)]
@@ -20,10 +20,7 @@ pub enum ConnectError {
 
 impl ConnectError {
     pub(super) fn new(error: anyhow::Error) -> Self {
-        if error
-            .downcast_ref::<SetupRejected>()
-            .is_some_and(SetupRejected::refuses_token)
-        {
+        if refuses_token(&error) {
             Self::Unauthorized(error)
         } else {
             Self::Other(error)

@@ -15,7 +15,7 @@ use tracing::Span;
 
 use super::{
     Connection, ControlReceiver, Follow, Lineage, LogicalId, PREVIOUS_CONNECTION_QUIET,
-    RECONNECT_LIMIT, ServedRequest, SetupRejected,
+    RECONNECT_LIMIT, ServedRequest,
 };
 use crate::{
     Redirect, Session, SessionEvent, Subscription, TerminationErrorCode,
@@ -24,6 +24,7 @@ use crate::{
             control_plane::control_messages::messages::unsubscribe::Unsubscribe,
             domains::{
                 session_context::SessionContext,
+                session_creator::SetupRejected,
                 session_events::{self, SessionEventReceiver, SessionEventSender},
             },
             version::{Notification, Version},

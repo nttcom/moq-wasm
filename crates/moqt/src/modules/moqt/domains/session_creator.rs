@@ -62,6 +62,12 @@ impl SetupRejected {
     }
 }
 
+pub(crate) fn refuses_token(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<SetupRejected>()
+        .is_some_and(SetupRejected::refuses_token)
+}
+
 fn connect_span(url: &str) -> Span {
     let span = tracing::info_span!(
         parent: None,
