@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+e2e-client = { path = "../e2e-client" }
 moqt = { path = "../../crates/moqt" }
 tokio = { workspace = true, features = ["full"] }
 tracing = { workspace = true }

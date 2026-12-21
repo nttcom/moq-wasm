@@ -770,6 +770,7 @@ name = "cross-version-e2e"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "e2e-client",
  "moqt",
  "tokio",
  "tracing",
