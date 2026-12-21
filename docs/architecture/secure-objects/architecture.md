@@ -24,7 +24,7 @@ flowchart LR
     subgraph Publisher["Publisher Endpoint (SDK)"]
         AppPub["App supplies NamespaceKeys"] --> MediaPub["MediaSource / Catalog / EventTimeline"]
         MediaPub -->|"Plaintext payload + flat LOC headers"| BroadcastPub["broadcast::ConnectedRelay"]
-        BroadcastPub -->|"Partition LOC into PlainObject + protect(FullTrackName, metadata)"| SecPub["secure-objects::protect"]
+        BroadcastPub -->|"Partition LOC into PlainObject + DerivedTrackKey::protect(metadata)"| SecPub["secure-objects::DerivedTrackKey::protect"]
         SecPub -->|"ProtectedObject: ciphertext + 0x0B(KeyID, Timestamp, Timescale)"| Origin["moqt::OriginalPublisher (write_transform)"]
     end
 
@@ -34,7 +34,7 @@ flowchart LR
         Relay -->|"MoQT draft-18 (unchanged 0x0B & priority)"| MoqSub["moqt::TrackReader / client::Subscription"]
         MoqSub -->|"ReceivedObject (with publisher_priority)"| BroadcastSub["broadcast::unprotect_received_object"]
         AppSub["App supplies NamespaceKeys"] --> BroadcastSub
-        BroadcastSub -->|"unprotect(FullTrackName, ProtectedObject) + flatten 0x0B & 0x0A"| SecSub["secure-objects::unprotect"]
+        BroadcastSub -->|"DerivedTrackKey::unprotect(metadata, ProtectedObject) + flatten 0x0B & 0x0A"| SecSub["secure-objects::DerivedTrackKey::unprotect"]
         SecSub -->|"Plaintext payload + flat LOC headers"| Consumer["Catalog / LocDemuxer / LivePlayer / EventTimeline"]
     end
 ```
@@ -56,6 +56,8 @@ Per `draft-ietf-moq-loc-04` §3.1 and §5 (constants in `crates/mediapack/src/lo
 | Video Config | `0x0D` | Encrypted Properties List (`0x0A`) | Encrypted & authenticated in AEAD plaintext |
 | Other mutable headers (e.g. `0x3C` Prior Group ID Gap) | — | Top-level mutable `ExtensionHeaders` | Visible, mutable by transport/relay, outside AAD |
 
+Any mutable header whose key is one of the protected keys (`0x02`, `0x08`, `0x0A`, `0x0B`, `0x0C`, `0x0D`, `0x10`, `0x32`) is dropped during partitioning, in `unprotect`, and in `into_flat_extension_headers`, so a relay cannot inject a mutable `TIMESTAMP`, `TIMESCALE`, `AUDIO_LEVEL`, or `VIDEO_CONFIG` that shadows the authenticated or decrypted value (LOC readers take the first matching key).
+
 Catalog, media timeline, CMAF, and event timeline objects carry no LOC properties: their `0x0B` Immutable Properties contain only Key ID (`0x02`) and their AEAD plaintext omits `0x0A`.
 
 ### Wire Encoding & Draft-01 Errata Resolution
@@ -64,7 +66,7 @@ Catalog, media timeline, CMAF, and event timeline objects carry no LOC propertie
 2. §4.3 defines Padding Property `Length (16)` (2-byte big-endian), while §4.3.1 prose mentions a 4-byte length.
 
 `secure-objects` pins the wire format for draft-18 relay interop:
-- **Serialized Full Track Name (§3.3.1)**: draft-18 `vi64` namespace field count, each field as `vi64(len) || bytes`, then `vi64(track_name.len()) || track_name_bytes`. Matches Appendix B.1 byte-for-byte.
+- **Serialized Full Track Name (§3.3.1)**: draft-18 `vi64` namespace field count, each field as `vi64(len) || bytes`, then `vi64(track_name.len()) || track_name_bytes`. Matches Appendix B.1 byte-for-byte. `FullTrackName::new` validates the draft-18 §2.4.1 limits (rejecting empty namespace fields and names over 4096 bytes) and stores the serialized bytes once, so HKDF key and salt labels reuse them without re-encoding.
 - **HKDF Key & Salt Derivation (§3.7)**: `moq_secret = HKDF-Extract("", track_base_key)`; `moq_key_label = "MOQ 1.0 Secure Objects Secret key " || serialized_full_track_name || cipher_suite(u16 BE) || key_id(u64 BE)`; `moq_salt_label = "MOQ 1.0 Secret salt " || serialized_full_track_name || cipher_suite(u16 BE) || key_id(u64 BE)`. Matches Appendix B.2 byte-for-byte.
 - **CTR & Nonce (§3.6, §3.8)**: `ctr = group_id(u64 BE) || object_id(u32 BE)` (12 bytes); `nonce = ctr XOR moq_salt`. Matches Appendix B.3 byte-for-byte.
 - **Immutable Properties (`0x0B`) & AAD (§3.5, §4.1)**: One `KeyValuePair { key: 0x0B, value: Odd(immutable_bytes) }` in `ExtensionHeaders`. `immutable_bytes` is a draft-18 delta-encoded `Key-Value-Pair` sequence sorted by ascending key: Key ID (`0x02`, even `vi64`) followed by any immutable LOC properties (`0x08`, `0x10`). `SECURE_OBJECT_AAD = group_id(u64 BE) || object_id(u32 BE) || publisher_priority(u8) || immutable_bytes`.
@@ -157,19 +159,26 @@ impl NamespaceKeySet {
   - Counters are in-memory and per process, so they reset on restart; applications reusing a `(Key ID, TrackBaseKey)` across restarts must rotate keys on their own schedule.
 
 ### Protect / Unprotect Signatures & Error Enums
-`crates/moqt` defines only an internal `pub(crate) type FullTrackName = (TrackNamespace, TrackName)` (`crates/moqt/src/modules/moqt/names.rs`), so `secure-objects` exposes `FullTrackName` and `PlainObject` to bundle track identity and plaintext inputs:
+`crates/moqt` defines only an internal `pub(crate) type FullTrackName = (TrackNamespace, TrackName)` (`crates/moqt/src/modules/moqt/names.rs`), so `secure-objects` exposes `FullTrackName` and `PlainObject` to bundle track identity and plaintext inputs. `FullTrackName` has private fields and validates/serializes once in `new`, so an unvalidated name cannot be constructed and `DerivedTrackKey::new` stays infallible:
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FullTrackName {
-    pub namespace: moqt::TrackNamespace,
-    pub track_name: moqt::TrackName,
+    namespace: moqt::TrackNamespace,
+    track_name: moqt::TrackName,
+    serialized: bytes::Bytes,
 }
 
 impl FullTrackName {
-    pub fn new(namespace: moqt::TrackNamespace, track_name: moqt::TrackName) -> Self {
-        Self { namespace, track_name }
-    }
+    /// Validates and serializes the full track name for HKDF key/salt labels.
+    /// Fails when a namespace field is empty or the full track name exceeds the
+    /// draft-18 §2.4.1 limits.
+    pub fn new(
+        namespace: moqt::TrackNamespace,
+        track_name: moqt::TrackName,
+    ) -> Result<Self, InvalidTrackName>;
+    pub fn namespace(&self) -> &moqt::TrackNamespace;
+    pub fn track_name(&self) -> &moqt::TrackName;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -219,47 +228,26 @@ pub struct UnprotectedObject {
 
 impl UnprotectedObject {
     /// Merges mutable, immutable (without Key ID), and encrypted properties into
-    /// flat `ExtensionHeaders` so existing LOC readers work unchanged.
+    /// flat `ExtensionHeaders` so existing LOC readers work unchanged; mutable
+    /// pairs whose keys are protected are dropped so they cannot shadow the
+    /// authenticated or decrypted values.
     pub fn into_flat_extension_headers(self) -> (moqt::object::ExtensionHeaders, bytes::Bytes);
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct PartitionedHeaders {
-    pub mutable: moqt::object::ExtensionHeaders,
-    pub immutable: Vec<moqt::object::KeyValuePair>,
-    pub encrypted: Vec<moqt::object::KeyValuePair>,
-}
-
-/// Splits flat LOC headers per LOC §3.1:
-/// `0x0C` (Audio Level) and `0x0D` (Video Config) -> `encrypted`;
-/// `0x08` (Timescale) and `0x10` (Timestamp) -> `immutable`;
-/// all other pairs -> `mutable`.
-pub fn partition_loc_headers(headers: moqt::object::ExtensionHeaders) -> PartitionedHeaders;
-
 /// Returns `true` if `headers` contains an `0x0B` Immutable Properties block carrying Key ID (`0x02`).
 pub fn has_key_id(headers: &moqt::object::ExtensionHeaders) -> bool;
-
-/// Pure one-shot protect (derives key/salt per call). Used by tests and `DerivedTrackKey`.
-pub fn protect(
-    track: &FullTrackName,
-    key_id: KeyId,
-    base_key: &TrackBaseKey,
-    metadata: ObjectMetadata,
-    plain: &PlainObject,
-) -> Result<ProtectedObject, ProtectError>;
-
-/// Pure one-shot unprotect (derives key/salt per call).
-pub fn unprotect(
-    track: &FullTrackName,
-    keys: &NamespaceKeySet,
-    metadata: ObjectMetadata,
-    protected: &ProtectedObject,
-) -> Result<UnprotectedObject, UnprotectError>;
 ```
 
-`DerivedTrackKey` exposes `protect(&self, metadata: ObjectMetadata, plain: &PlainObject) -> Result<ProtectResult, ProtectError>` and `unprotect(&self, metadata: ObjectMetadata, protected: &ProtectedObject) -> Result<UnprotectedObject, UnprotectError>` to skip per-object HKDF on the media hot path while accounting encrypted blocks in `Arc<KeyUsage>`.
+LOC partitioning (`partition_loc_headers` / `PartitionedHeaders`) is `pub(crate)`; callers reach it only through `PlainObject::from_loc`. It routes `0x0C` (Audio Level) and `0x0D` (Video Config) to `encrypted`, `0x08` (Timescale) and `0x10` (Timestamp) to `immutable`, drops other protected keys (`0x02`, `0x0A`, `0x0B`, `0x32`), and puts all remaining pairs in `mutable`.
+
+`DerivedTrackKey` exposes `protect(&self, metadata: ObjectMetadata, plain: &PlainObject) -> Result<ProtectResult, ProtectError>` and `unprotect(&self, metadata: ObjectMetadata, protected: &ProtectedObject) -> Result<UnprotectedObject, UnprotectError>` to skip per-object HKDF on the media hot path while accounting encrypted blocks in `Arc<KeyUsage>`. The pure one-shot `protect` and `unprotect` helpers are `pub(crate)` for crate tests only, so the public API always goes through `DerivedTrackKey` and its draft §6.3 `KeyUsage` accounting.
 
 ```rust
+/// Errors constructing a `FullTrackName`.
+#[derive(Debug, thiserror::Error)]
+#[error("invalid full track name: empty namespace field or draft-18 §2.4.1 length limit exceeded")]
+pub struct InvalidTrackName;
+
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum KeyError {
@@ -404,7 +392,7 @@ How `moqt` and `broadcast` uphold this invariant:
 Group IDs start from `wall_clock().micros()` (~1.77 × 10^15 ≈ 2^50.6) and increment by 1, fitting 64 bits for millennia.
 
 Handling:
-1. `secure-objects::protect` and `unprotect` validate `u32::try_from(location.object_id)`, returning `ProtectError::ObjectIdOutOfRange` / `UnprotectError::ObjectIdOutOfRange` and refusing to process any object with `object_id > u32::MAX` (draft §3.6 MUST NOT).
+1. `DerivedTrackKey::protect` and `DerivedTrackKey::unprotect` validate `u32::try_from(location.object_id)`, returning `ProtectError::ObjectIdOutOfRange` / `UnprotectError::ObjectIdOutOfRange` and refusing to process any object with `object_id > u32::MAX` (draft §3.6 MUST NOT).
 2. `OriginalPublisher::write_transform` previews placement before mutating `ObjectNumbering`, so `ObjectIdOutOfRange` fails the write without advancing the counter.
 3. **Single-layer rollover in `broadcast`**: `BroadcastTrackWriter` (from `Broadcast::publish_track`) opens a new group (`GroupBoundary::Next`) whenever the next `GroupBoundary::Within` write would exceed `u32::MAX` (after writing `object_id == u32::MAX`). Because this lives in `broadcast`, all three SDKs inherit it without duplicating rollover logic. Media tracks fail with `ProtectError::ObjectIdOutOfRange` rather than opening a non-keyframe video group.
 

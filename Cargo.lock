@@ -4083,6 +4083,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "secure-objects"
+version = "0.1.0"
+dependencies = [
+ "aes-gcm 0.10.3",
+ "bytes",
+ "hkdf",
+ "moqt",
+ "proptest",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
 name = "security-framework"
 version = "3.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -32,6 +32,7 @@ default-members = [
     'crates/msf',
     'crates/noise-suppressor',
     'crates/robotics',
+    'crates/secure-objects',
     'crates/telemetry',
     'crates/telemetry-otlp',
     'crates/telemetry-report',

@@ -1,0 +1,18 @@
+[package]
+name = "secure-objects"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "End-to-end encryption for MoQT objects (draft-ietf-moq-secure-objects-01)"
+
+[dependencies]
+moqt = { path = "../moqt" }
+bytes = { workspace = true }
+thiserror = { workspace = true }
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
+hkdf = "0.12"
+sha2 = "0.10"
+zeroize = "1.9"
+
+[dev-dependencies]
+proptest = { workspace = true, features = ["std"] }
