@@ -50,7 +50,7 @@ def test_the_cut_falls_in_a_quiet_gap_near_the_limit():
     assert gap.start <= len(pieces[0]) < gap.stop
 
 
-def test_a_quiet_end_does_not_leave_a_chunk_too_short_for_the_model():
+def test_a_quiet_end_does_not_leave_a_chunk_below_the_model_card_minimum():
     # Arrange: a quiet tail sits inside the last 0.09 s the cut must leave
     samples = speech(59.02)
     samples[-SAMPLE_RATE // 20 :] = 0

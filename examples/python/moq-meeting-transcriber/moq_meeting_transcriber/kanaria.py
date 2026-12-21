@@ -1,4 +1,7 @@
+import kaldi_native_fbank as knf
 import numpy as np
+import onnxruntime as ort
+from huggingface_hub import snapshot_download
 from loguru import logger
 
 from moq_meeting_transcriber.audio import SAMPLE_RATE
@@ -17,7 +20,7 @@ PEAK = 0.95
 MAX_CHUNK = 59 * SAMPLE_RATE
 SEARCH = 10 * SAMPLE_RATE
 FRAME = SAMPLE_RATE // 100
-# The shortest input the model takes.
+# The shortest utterance the model card allows.
 MIN_CHUNK = 9 * FRAME
 BLANK = 0
 
@@ -46,11 +49,6 @@ def prepare_audio(samples: np.ndarray) -> np.ndarray:
 
 
 def load_kanaria() -> Transcribe:
-    # Imported here for the reason load_granite gives.
-    import kaldi_native_fbank as knf
-    import onnxruntime as ort
-    from huggingface_hub import snapshot_download
-
     logger.info(f"loading {MODEL}")
     model_dir = f"{snapshot_download(MODEL, revision=REVISION, allow_patterns=FILES)}/{MODEL_DIR}"
 
