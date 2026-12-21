@@ -38,11 +38,15 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 flowchart TB
     subgraph moq_wasm["moq-wasm (sdk/rust)"]
         media["moq_wasm::media (create_broadcast, MediaSource, EventTimeline, watch_broadcasts, RemoteBroadcast, Catalog)"]
+        e2ee["moq_wasm::e2ee (NamespaceKeys, KeyId, TrackBaseKey, KeyRotationNeeded)"]
         robotics["moq_wasm::robotics (run_robot, offer_actions)"]
         core["moq_wasm (connect, Session, moqt::client re-exports)"]
         telemetry["moq_wasm::telemetry (layer, Telemetry)"]
     end
     media --> core
+    media --> e2ee
+    e2ee --> broadcast["broadcast"]
+    e2ee --> secure["secure-objects"]
     media --> broadcast["broadcast"]
     media --> msf["msf"]
     robotics --> core
@@ -143,17 +147,20 @@ broadcast.close().await?;
 
 | Type / Function | Behavior |
 | --- | --- |
-| `create_broadcast` → `BroadcastBuilder` | Registers tracks (`publish_track`, `event_timeline`; rejects `publish: true`) **before** `announce()` returns `LocalBroadcast`, guaranteeing immediate `SUBSCRIBE`s find them. |
-| `LocalBroadcast` | Adds later tracks and `MediaSource`s (`add_media_source`). `close()` (or `Drop` via spawned task) is `broadcast::Broadcast::close`: stops sources/renditions, sends the media they queued, ends their tracks and the catalog (`PUBLISH_DONE`), then withdraws the namespace (`PUBLISH_NAMESPACE_DONE`). |
-| `EventTimeline` | Single-group MSF §8 incremental timeline backed by `Retention` (1-record-per-group robot tracks live in `robotics`). |
+| `create_broadcast` → `BroadcastBuilder` | Registers tracks (`publish_track`, `event_timeline`; rejects `publish: true`) **before** `announce()` returns `LocalBroadcast`, guaranteeing immediate `SUBSCRIBE`s find them. `with_keys(keys)` encrypts every object and requires MoQT draft-18. `publish_track` returns `BroadcastTrackWriter`, routed through `broadcast::Broadcast::publish_track`. |
+| `LocalBroadcast` | Adds later tracks and `MediaSource`s (`add_media_source`). `close()` (or `Drop` via spawned task) is `broadcast::Broadcast::close`: stops sources/renditions, sends the media they queued, ends their tracks and the catalog (`PUBLISH_DONE`), then withdraws the namespace (`PUBLISH_NAMESPACE_DONE`). `publish_track` returns `BroadcastTrackWriter` and encrypts when the broadcast has keys. |
+| `EventTimeline` | Single-group MSF §8 incremental timeline backed by `Retention` (1-record-per-group robot tracks live in `robotics`), written through `Broadcast::publish_track` so timelines are encrypted with the broadcast's keys. |
 | `MediaSource` | Shared `broadcast::MediaSource` wrapper (H.264/H.265/VP8/VP9/AV1, AAC/Opus, µs capture timestamps, renditions, `keyframe_request()`, `demand_change()`, `on_demand`, required `label` via `MediaSourceOptions::new`, `audio: None` for a video-only source without the catalog's `audio` placeholder, `audio_delivery: AudioDelivery::Datagram` for audio in datagrams that the catalog marks). `subscribed(kind)` / `unsubscribed(kind)` resolve once the relay holds a subscription to the video or audio, in either Forward State, or holds none, so an app can tell a track the relay dropped from one nobody wants. |
 | `watch_broadcasts` | Spawns a Tokio task per matching broadcast under `prefix`, aborts on withdraw, restarts on re-announce, logs `Err`, optional `empty_timeout`. Skips self-published namespaces via `client::Session::announces`, and namespaces with a field outside UTF-8 (logged at `DEBUG`). |
-| `RemoteBroadcast` | Wraps `broadcast::following`: `catalogs()` (joining FETCH, skips/logs unparseable and older groups), `follow(name, FollowOptions)` (plain `SUBSCRIBE` from largest object to avoid `SUBSCRIBE_NAMESPACE` overlap draft-14 §9.28; 2 s default `delivery_timeout`, 1 s resubscribe), `event_timeline(name, EventTimelineOptions)` (joining FETCH, no default timeout, deduplicates on resubscribe). Dropping unsubscribes. |
+| `RemoteBroadcast` | Wraps `broadcast::following`: `catalogs()` (joining FETCH, skips/logs unparseable and older groups), `follow(name, FollowOptions)` (plain `SUBSCRIBE` from largest object to avoid `SUBSCRIBE_NAMESPACE` overlap draft-14 §9.28; 2 s default `delivery_timeout`, 1 s resubscribe), `event_timeline(name, EventTimelineOptions)` (joining FETCH, no default timeout, deduplicates on resubscribe). `with_keys(keys)` decrypts every object and requires MoQT draft-18; `catalogs`, `follow` and `event_timeline` then return `Result<_, E2eeError>`. Dropping unsubscribes. |
 | `loc_timestamp_micros` / `loc_timestamp_headers` | Read and write the LOC Timestamp property (draft-ietf-moq-loc-04 §2.3.1.1) as wall-clock µs since the Unix epoch, in the `ExtensionHeaders` of `follow` objects and `TrackWriter::write`; thin wrappers over `mediapack::loc`. A Timestamp in media time (with Timescale, §2.3.1.2) reads as `None`. |
 | `NoiseSuppressor` | Re-exported `noise_suppressor::NoiseSuppressor` (RNNoise, [ADR](../decisions/nnnoiseless.md)) for the app's 48 kHz PCM before its own encoder; denoising is not a codec, so the no-codec policy holds. |
 | `Catalog` | `msf` catalog parsed with `parse` or built with `new(tracks)` (no `generatedAt`) and written with `to_bytes()` (e.g. a catalog listing another broadcast's tracks by `namespace`, MSF §5.2.2); `select(&TrackQuery)` (`role`, `packaging`, `codec` prefix, `BitratePreference::{Lowest, Highest}`), delegated to `broadcast::selection::select_track` with `TrackQuery`/`BitratePreference` re-exported from `broadcast::selection`; tracks re-exported as `CatalogTrack`. |
 
 Deferred until requested: `BroadcastReader`, CMAF copies, server API, and codecs.
+
+### End-to-End Encryption: `moq_wasm::e2ee`
+Re-exports the key and error types apps need without depending on `broadcast` or `secure-objects`: `NamespaceKeys`, `KeyId`, `TrackBaseKey`, `CipherSuite`, `KeyError`, `FullTrackName`, `KeyRotationNeeded` and `E2eeError` (`BroadcastTrackWriter` is re-exported from `moq_wasm::media`). Keys are shared by cloning `NamespaceKeys`; rotate by calling `add_key` on every endpoint and then `set_send_key` on the sender. `NamespaceKeys::key_rotation_needed()` returns a `tokio::sync::broadcast::Receiver<KeyRotationNeeded>` that fires once per `(track, key_id)` at 75% of the AEAD encryption limit. E2EE requires MoQT draft-18: `with_keys` fails immediately with `E2eeError::UnsupportedMoqtVersion` on draft-14. Unknown or undecryptable objects are discarded without resetting streams.
 
 ### Robotics & No-Codec Policy
 - **No codec**: Packs encoded frames into LOC without encoding/decoding to avoid H.264 patent/license obligations ([`python/sdk.md`](../python/sdk.md) "No codec in the wheel"). Robots encode via hardware/GStreamer/FFmpeg (`gst-plugin-moqt` for GStreamer).
