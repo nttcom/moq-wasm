@@ -476,6 +476,11 @@ mod tests {
             transcribe_job: transcribe_job.map(str::to_string),
             asr_url: asr_url.map(str::to_string),
             asr_identity_token: false,
+            search: crate::SearchArgs {
+                search_qdrant_url: None,
+                search_embedding_url: None,
+                search_qdrant_api_key: None,
+            },
         }
     }
 
@@ -492,6 +497,7 @@ mod tests {
             store_url,
             launcher,
             transcribe,
+            search: None,
             key: room_record_key(),
             record_state: room_record(RoomState::Starting),
             room: RoomArgs {
