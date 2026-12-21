@@ -189,18 +189,12 @@ pub(crate) async fn transcribe_events(
         let speaker = speaker.clone();
         async move {
             let response = asr.transcribe(pcm).await?;
-            let times = align(&response.text, &response.words);
-            Ok::<_, anyhow::Error>(
-                cues(&response.text, &times, offset_ms)
-                    .into_iter()
-                    .map(|cue| TranscriptSegment {
-                        speaker: speaker.clone(),
-                        start_ms: cue.start_ms,
-                        end_ms: cue.end_ms,
-                        text: cue.text,
-                    })
-                    .collect::<Vec<_>>(),
-            )
+            Ok::<_, anyhow::Error>(piece_segments(
+                &speaker,
+                &response.text,
+                &response.words,
+                offset_ms,
+            ))
         }
     });
     let segments = futures_util::stream::iter(transcriptions)
@@ -264,17 +258,21 @@ fn window_energy(pcm: &[i16], start: usize, len: usize) -> u128 {
 /// Aligns each `text` char to the time of the word char it matches. Words are
 /// a subsequence of `text`; unmatched text chars take the previous matched
 /// char's time, or the first word's start before the first match.
+#[cfg(test)]
 pub(crate) fn align(text: &str, words: &[Word]) -> Vec<CharTime> {
+    align_chars(text, words).times
+}
+
+struct AlignedChars {
+    times: Vec<CharTime>,
+    matched: Vec<bool>,
+}
+
+fn align_chars(text: &str, words: &[Word]) -> AlignedChars {
     let text_chars: Vec<char> = text.chars().collect();
     let word_chars: Vec<(char, CharTime)> = words
         .iter()
-        .flat_map(|word| {
-            let time = CharTime {
-                start_ms: seconds_to_ms(word.start),
-                end_ms: seconds_to_ms(word.end),
-            };
-            word.word.chars().map(move |ch| (ch, time))
-        })
+        .flat_map(|word| word.word.chars().map(move |ch| (ch, word_time(word))))
         .collect();
     let first_start = words.first().map_or(0, |word| seconds_to_ms(word.start));
     let first = CharTime {
@@ -282,6 +280,7 @@ pub(crate) fn align(text: &str, words: &[Word]) -> Vec<CharTime> {
         end_ms: first_start,
     };
     let mut times = vec![first; text_chars.len()];
+    let mut matched = vec![false; text_chars.len()];
     let mut next_text = 0usize;
     let mut last = first;
     for (ch, time) in word_chars {
@@ -299,13 +298,120 @@ pub(crate) fn align(text: &str, words: &[Word]) -> Vec<CharTime> {
             *slot = last;
         }
         times[index] = time;
+        matched[index] = true;
         last = time;
         next_text = index + 1;
     }
     for slot in &mut times[next_text..] {
         *slot = last;
     }
-    times
+    AlignedChars { times, matched }
+}
+
+fn word_time(word: &Word) -> CharTime {
+    CharTime {
+        start_ms: seconds_to_ms(word.start),
+        end_ms: seconds_to_ms(word.end),
+    }
+}
+
+fn is_punctuation(ch: char) -> bool {
+    ch.is_ascii_punctuation()
+        || matches!(
+            ch,
+            '。' | '、'
+                | '，'
+                | '．'
+                | '！'
+                | '？'
+                | '：'
+                | '；'
+                | '・'
+                | '…'
+                | '「'
+                | '」'
+                | '『'
+                | '』'
+                | '（'
+                | '）'
+                | '【'
+                | '】'
+                | '〈'
+                | '〉'
+                | '《'
+                | '》'
+                | '—'
+                | '–'
+                | '〜'
+        )
+}
+
+fn has_enough_coverage(text: &str, matched: &[bool]) -> bool {
+    let mut significant = 0usize;
+    let mut hit = 0usize;
+    for (ch, matched) in text.chars().zip(matched) {
+        if ch.is_whitespace() || is_punctuation(ch) {
+            continue;
+        }
+        significant += 1;
+        if *matched {
+            hit += 1;
+        }
+    }
+    significant == 0 || hit * 2 >= significant
+}
+
+fn word_cues(words: &[Word], offset_ms: u64) -> Vec<Cue> {
+    let mut text = String::new();
+    let mut times = Vec::new();
+    for word in words {
+        let time = word_time(word);
+        for ch in word.word.chars() {
+            text.push(ch);
+            times.push(time);
+        }
+    }
+    cues(&text, &times, offset_ms)
+}
+
+fn piece_cues(text: &str, words: &[Word], offset_ms: u64) -> Vec<Cue> {
+    let aligned = align_chars(text, words);
+    if !words.is_empty() && !has_enough_coverage(text, &aligned.matched) {
+        word_cues(words, offset_ms)
+    } else {
+        cues(text, &aligned.times, offset_ms)
+    }
+}
+
+fn collapse_repeats(cues: Vec<Cue>) -> Vec<Cue> {
+    let mut collapsed: Vec<Cue> = Vec::with_capacity(cues.len());
+    for cue in cues {
+        if let Some(last) = collapsed.last_mut()
+            && last.text == cue.text
+        {
+            last.end_ms = last.end_ms.max(cue.end_ms);
+            continue;
+        }
+        collapsed.push(cue);
+    }
+    collapsed
+}
+
+fn piece_segments(
+    speaker: &str,
+    text: &str,
+    words: &[Word],
+    offset_ms: u64,
+) -> Vec<TranscriptSegment> {
+    collapse_repeats(piece_cues(text, words, offset_ms))
+        .into_iter()
+        .map(|cue| TranscriptSegment {
+            speaker: speaker.to_string(),
+            start_ms: cue.start_ms,
+            end_ms: cue.end_ms,
+            text: cue.text,
+        })
+        .collect()
 }
 
 /// Splits `text` after sentence marks, keeping the mark, with ms times on the
@@ -679,6 +785,126 @@ mod tests {
                 };
                 prop_assert_eq!(times[index], expected);
             }
+        }
+    }
+
+    #[test]
+    fn falls_back_to_word_times_when_text_coverage_is_low() {
+        // Arrange: repeated loop text far outnumbers the short word list
+        let words = [
+            Word {
+                word: "アユーレイ。".to_string(),
+                start: 11.0,
+                end: 11.8,
+            },
+            Word {
+                word: "テスト。".to_string(),
+                start: 20.0,
+                end: 20.5,
+            },
+        ];
+        let text = "アユーレイ? アユーレイ? アユーレイ? アユーレイ?";
+
+        // Act
+        let segments = piece_segments("anon/room/a", text, &words, 1_000);
+
+        // Assert: segments come from the words, with their start times
+        assert_eq!(
+            segments,
+            [
+                TranscriptSegment {
+                    speaker: "anon/room/a".to_string(),
+                    start_ms: 12_000,
+                    end_ms: 12_800,
+                    text: "アユーレイ。".to_string(),
+                },
+                TranscriptSegment {
+                    speaker: "anon/room/a".to_string(),
+                    start_ms: 21_000,
+                    end_ms: 21_500,
+                    text: "テスト。".to_string(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn collapses_repeated_identical_segments_within_a_piece() {
+        // Arrange: three identical cues from an aligned text
+        let words = [
+            Word {
+                word: "あ。".to_string(),
+                start: 1.0,
+                end: 2.0,
+            },
+            Word {
+                word: "あ。".to_string(),
+                start: 3.0,
+                end: 4.0,
+            },
+            Word {
+                word: "あ。".to_string(),
+                start: 5.0,
+                end: 6.0,
+            },
+        ];
+
+        // Act
+        let segments = piece_segments("anon/room/a", "あ。あ。あ。", &words, 1_000);
+
+        // Assert: one segment spans the whole run
+        assert_eq!(
+            segments,
+            [TranscriptSegment {
+                speaker: "anon/room/a".to_string(),
+                start_ms: 2_000,
+                end_ms: 7_000,
+                text: "あ。".to_string(),
+            }]
+        );
+    }
+
+    fn text_from_words() -> impl Strategy<Value = (String, Vec<Word>, u64)> {
+        let ch = prop_oneof![
+            6 => Just('あ'),
+            2 => Just('い'),
+            2 => Just('う'),
+            4 => Just('。'),
+            2 => Just('！'),
+            2 => Just('？'),
+            1 => Just('!'),
+            1 => Just('?'),
+            1 => Just(' '),
+            1 => Just('ー'),
+        ];
+        (
+            prop::collection::vec(prop::collection::vec(ch, 1..=4), 0..=8),
+            0u64..=5_000,
+        )
+            .prop_map(|(pieces, offset)| {
+                let mut text = String::new();
+                let mut words = Vec::new();
+                for (index, chars) in pieces.into_iter().enumerate() {
+                    let word: String = chars.into_iter().collect();
+                    text.push_str(&word);
+                    let start = index as f64 * 0.5;
+                    words.push(Word {
+                        word,
+                        start,
+                        end: start + 0.4,
+                    });
+                }
+                (text, words, offset)
+            })
+    }
+
+    proptest! {
+        #[test]
+        fn text_covered_by_words_keeps_the_current_cues((text, words, offset) in text_from_words()) {
+            let expected = cues(&text, &align(&text, &words), offset);
+            let actual = piece_cues(&text, &words, offset);
+
+            prop_assert_eq!(actual, expected);
         }
     }
 
