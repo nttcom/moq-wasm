@@ -34,7 +34,12 @@ pub(crate) async fn run(args: TranscribeArgs) -> Result<()> {
         .write_transcript_state(&key, &JobState::Running)
         .await?;
     let work_dir = args.work_dir.join(&args.id);
-    let asr = AsrClient::new(&args.asr_url, &args.asr_model, args.asr_identity_token);
+    let asr = AsrClient::new(
+        &args.asr_url,
+        &args.asr_model,
+        &args.asr_language,
+        args.asr_identity_token,
+    );
     let result = transcribe(&store, &key, &work_dir, &asr, &args.asr_model).await;
     if let Err(error) = tokio::fs::remove_dir_all(&work_dir).await
         && error.kind() != std::io::ErrorKind::NotFound
@@ -272,6 +277,7 @@ mod tests {
             work_dir: dir.join("work"),
             asr_url: String::new(),
             asr_model: "cohere-transcribe-2".to_string(),
+            asr_language: "ja".to_string(),
             asr_identity_token: false,
             search: no_search(),
         };
@@ -305,6 +311,7 @@ mod tests {
             work_dir: dir.join("work"),
             asr_url: String::new(),
             asr_model: "cohere-transcribe-2".to_string(),
+            asr_language: "ja".to_string(),
             asr_identity_token: false,
             search: no_search(),
         };
@@ -378,6 +385,29 @@ mod tests {
         ] {
             assert!(body.contains(expected), "request body lacks {expected}");
         }
+    }
+
+    #[tokio::test]
+    async fn sends_the_configured_transcription_language_to_the_asr_service() {
+        // Arrange
+        let (dir, _store_dir, _store, mut args) = arrange().await;
+        args.asr_language = "en".to_string();
+        let answer = json!({ "text": "hello.", "words": [] });
+        let asr = StubServer::run(StatusCode::OK, answer.to_string()).await;
+        args.asr_url = asr.url().to_string();
+
+        // Act
+        run(args).await.unwrap();
+
+        // Assert
+        let requests = asr.requests();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(requests.len(), 1);
+        let body = String::from_utf8_lossy(&requests[0].body);
+        assert!(
+            body.contains("name=\"language\"\r\n\r\nen\r\n"),
+            "request body lacks language=en"
+        );
     }
 
     #[tokio::test]

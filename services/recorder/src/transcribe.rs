@@ -12,6 +12,7 @@ use crate::{
 };
 
 pub(crate) const SAMPLE_RATE: u32 = 16_000;
+pub(crate) const LANGUAGE_ERROR: &str = "must be 2 or 3 lowercase ASCII letters";
 const PIECE_SECONDS: usize = 9 * 60;
 const QUIET_SEARCH_SECONDS: usize = 60;
 const WINDOW_SECONDS: usize = 1;
@@ -50,15 +51,17 @@ pub(crate) struct AsrClient {
     http: reqwest::Client,
     url: String,
     model: String,
+    language: String,
     identity_token: bool,
 }
 
 impl AsrClient {
-    pub(crate) fn new(url: &str, model: &str, identity_token: bool) -> Self {
+    pub(crate) fn new(url: &str, model: &str, language: &str, identity_token: bool) -> Self {
         Self {
             http: reqwest::Client::new(),
             url: url.trim_end_matches('/').to_string(),
             model: model.to_string(),
+            language: language.to_string(),
             identity_token,
         }
     }
@@ -71,7 +74,7 @@ impl AsrClient {
         let form = reqwest::multipart::Form::new()
             .part("file", file)
             .text("model", self.model.clone())
-            .text("language", "ja")
+            .text("language", self.language.clone())
             .text("response_format", "verbose_json")
             .text("timestamp_granularities[]", "word");
         let url = format!("{}/v1/audio/transcriptions", self.url);
@@ -96,6 +99,11 @@ impl AsrClient {
             .await
             .with_context(|| format!("ASR service answered malformed JSON from {url}"))
     }
+}
+
+pub(crate) fn valid_language(language: &str) -> bool {
+    let bytes = language.as_bytes();
+    (2..=3).contains(&bytes.len()) && bytes.iter().all(|byte| byte.is_ascii_lowercase())
 }
 
 /// Transcribes a member's camera audio on the room timeline starting at `origin`.

@@ -2,7 +2,7 @@ use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::recording::Layout;
+use crate::{recording::Layout, transcribe::valid_language};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -18,6 +18,7 @@ pub(crate) struct RecordingOptions {
     pub(crate) composite: bool,
     pub(crate) format: RecordingFormat,
     pub(crate) transcribe: Option<String>,
+    pub(crate) transcribe_language: String,
 }
 
 impl RecordingOptions {
@@ -45,11 +46,19 @@ impl RecordingOptions {
             Some(Value::String(name)) if name == "cohere-transcribe-2" => Some(name.clone()),
             Some(_) => return Err("transcribe must be cohere-transcribe-2"),
         };
+        let transcribe_language = match body.get("transcribe_language") {
+            None => "ja".to_string(),
+            Some(Value::String(language)) if valid_language(language) => language.clone(),
+            Some(_) => {
+                return Err("transcribe_language must be 2 or 3 lowercase ASCII letters");
+            }
+        };
         Ok(Self {
             layout,
             composite,
             format,
             transcribe,
+            transcribe_language,
         })
     }
 }
@@ -195,6 +204,7 @@ mod tests {
                 composite: false,
                 format: RecordingFormat::Mp4,
                 transcribe: None,
+                transcribe_language: "ja".to_string(),
             }
         );
         assert_eq!(invalid, Err("format must be mp4 or moq"));
@@ -209,11 +219,48 @@ mod tests {
 
         // Assert
         assert_eq!(
-            accepted.unwrap().transcribe.as_deref(),
-            Some("cohere-transcribe-2")
+            accepted.unwrap(),
+            RecordingOptions {
+                layout: Layout::Combined,
+                composite: false,
+                format: RecordingFormat::Mp4,
+                transcribe: Some("cohere-transcribe-2".to_string()),
+                transcribe_language: "ja".to_string(),
+            }
         );
         assert_eq!(wrong_model, Err("transcribe must be cohere-transcribe-2"));
         assert_eq!(wrong_type, Err("transcribe must be cohere-transcribe-2"));
+    }
+
+    #[test]
+    fn transcription_language_accepts_two_or_three_lowercase_letters() {
+        // Act
+        let english = RecordingOptions::from_json(&json!({
+            "transcribe": "cohere-transcribe-2",
+            "transcribe_language": "en",
+        }));
+        let three_letters = RecordingOptions::from_json(&json!({ "transcribe_language": "fil" }));
+        let invalid = [
+            json!({ "transcribe_language": "EN" }),
+            json!({ "transcribe_language": "e" }),
+            json!({ "transcribe_language": "engl" }),
+            json!({ "transcribe_language": "ja-JP" }),
+            json!({ "transcribe_language": "12" }),
+            json!({ "transcribe_language": true }),
+        ];
+
+        // Assert
+        assert_eq!(english.unwrap().transcribe_language, "en".to_string());
+        assert_eq!(
+            three_letters.unwrap().transcribe_language,
+            "fil".to_string()
+        );
+        for body in invalid {
+            assert_eq!(
+                RecordingOptions::from_json(&body),
+                Err("transcribe_language must be 2 or 3 lowercase ASCII letters")
+            );
+        }
     }
 
     #[test]

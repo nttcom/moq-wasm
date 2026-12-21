@@ -14,7 +14,7 @@
 {{- $volumeMounts := concat (list (dict "name" "composite-job" "mountPath" "/etc/recorder" "readOnly" true)) (include "moq-wasm.recorder.volumeMounts" . | fromYamlArray) }}
 {{- $extraEnv := include "moq-wasm.recorder.searchEnv" . | fromYamlArray }}
 {{- $job := include "moq-wasm.job" (dict "root" . "type" "recorder" "image" (include "moq-wasm.image" (dict "root" . "name" "recorder")) "serviceAccountName" (printf "%s-recorder" .Release.Name) "maxSeconds" 7200 "resources" .Values.recorder.bot.resources "volumes" $volumes "volumeMounts" $volumeMounts "securityContext" (include "moq-wasm.recorder.securityContext" . | fromYaml) "extraEnv" $extraEnv) | fromYaml }}
-{{- $_ := set $types "recorder" (dict "launcher" (dict "kind" "kubernetes" "job" $job) "args" $args "grace_seconds" 300 "max_seconds" 7200 "max_running" .Values.recorder.maxRunning "options" (dict "layout" (list "combined" "per-track") "composite" (list true false) "format" (list "mp4" "moq") "transcribe" (list "cohere-transcribe-2"))) }}
+{{- $_ := set $types "recorder" (dict "launcher" (dict "kind" "kubernetes" "job" $job) "args" $args "grace_seconds" 300 "max_seconds" 7200 "max_running" .Values.recorder.maxRunning "options" (dict "layout" (list "combined" "per-track") "composite" (list true false) "format" (list "mp4" "moq") "transcribe" (list "cohere-transcribe-2") "transcribe_language" (list "ja" "en"))) }}
 {{- end }}
 {{- range $type, $bot := .Values.bots.types }}
 {{- $maxSeconds := required (printf "bots.types.%s.maxSeconds is required" $type) $bot.maxSeconds }}

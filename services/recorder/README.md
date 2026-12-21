@@ -36,7 +36,7 @@ cargo run -p recorder -- \
 
 ## Recording API (`recorder serve`)
 
-`bot-dispatcher` runs room recordings as `recorder bot` jobs (which report `output.recording_id` in heartbeats once the recording exists), composites as `recorder composite` jobs, and, when the recording options include `"transcribe": "cohere-transcribe-2"`, transcriptions as `recorder transcribe` jobs ([design](../../docs/architecture/bot-dispatcher/architecture.md)). `recorder transcribe --app APP --id ID --store URL --asr-url URL [--asr-model NAME] [--asr-identity-token]` transcribes a finished MP4 or MoQ room recording into `<store>/<app>/recordings/<id>/transcript.json`. `recorder serve` reads their state from the store (`make recorder-serve` locally):
+`bot-dispatcher` runs room recordings as `recorder bot` jobs (which report `output.recording_id` in heartbeats once the recording exists), composites as `recorder composite` jobs, and, when the recording options include `"transcribe": "cohere-transcribe-2"`, transcriptions as `recorder transcribe` jobs ([design](../../docs/architecture/bot-dispatcher/architecture.md)). `recorder transcribe --app APP --id ID --store URL --asr-url URL [--asr-model NAME] [--asr-language CODE] [--asr-identity-token]` transcribes a finished MP4 or MoQ room recording into `<store>/<app>/recordings/<id>/transcript.json`. `recorder serve` reads their state from the store (`make recorder-serve` locally):
 
 ```bash
 cargo run -p recorder -- serve \
@@ -73,7 +73,7 @@ cargo run -p recorder -- serve \
 | `--search-qdrant-api-key` (`RECORDER_SEARCH_QDRANT_API_KEY`) | — | Qdrant API key |
 | `--search-retention-days` (`RECORDER_SEARCH_RETENTION_DAYS`) | `30` | Delete search passages recorded longer ago than this |
 
-For `recorder bot` flags (`--relay`, `--store`, `--output-dir`, `--segment-seconds`, `--max-video-height`, `--launcher`, `--composite-job`, `--transcribe-job`, `--asr-url`, `--asr-identity-token`, plus `bot-dispatcher` args) and its `--options` JSON keys (`layout`, `composite`, `format`, `transcribe`), see "Composite, `bot-dispatcher` & Token Refresh" in the architecture document.
+For `recorder bot` flags (`--relay`, `--store`, `--output-dir`, `--segment-seconds`, `--max-video-height`, `--launcher`, `--composite-job`, `--transcribe-job`, `--asr-url`, `--asr-identity-token`, plus `bot-dispatcher` args) and its `--options` JSON keys (`layout`, `composite`, `format`, `transcribe`, `transcribe_language`), see "Composite, `bot-dispatcher` & Token Refresh" in the architecture document.
 
 `recorder index --app APP --store URL (--id ID | --all)` indexes finished recordings into the search index with the same `--search-*` flags.
 
