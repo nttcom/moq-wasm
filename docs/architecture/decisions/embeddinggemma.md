@@ -12,14 +12,14 @@ EmbeddingGemma 2 (Apache-2.0) served by the stock llama.cpp server (`llama-serve
 
 Natural-language search over recordings needs to embed Japanese transcripts and queries: `recorder` cuts each recording's transcript into passages, embeds them, stores them in Qdrant, and serves `GET /apps/{app}/search?q=`. The embedding server runs on Cloud Run CPU with no resident VM, so it must start quickly, use little memory, and need no GPU.
 
-The prototype was measured on 2026-12-21 in a Lima aarch64 VM:
+The prototype was measured on 2026-12-21 on aarch64 (Apple silicon, Lima VM); Cloud Run is x86:
 
 - **Parity with the reference:** cosine similarity against sentence-transformers float32 over 20 Japanese sentences had a minimum of 0.99979 for Q8_0 and 0.99999 for BF16.
 - **Recall:** R@5 was 1.00 on a hand-made corpus of 40 passages and 20 Japanese queries at both 768 and 256 dimensions. This is a small, easy corpus, not a benchmark.
 - **Latency:** a single query took 58–70 ms p50 at 4 threads and 76–115 ms p50 at 2 threads.
 - **Memory and startup:** peak RSS was about 650 MiB, and start to first embedding was 1.2–2.5 s with the model on local disk.
 - **Quantization:** BF16 on CPU was about 16x slower than Q8_0, so Q8_0 is used. F16 is not used because the model card says float16 activations overflow.
-- **Model metadata:** the GGUF carries mean pooling, a 768-dimensional output, and the dense projection, which llama.cpp applies itself; `--embeddings` is the only flag needed.
+- **Model metadata:** the GGUF carries mean pooling, a 768-dimensional output, and the dense projection, which llama.cpp applies itself. The server also sets `-ub 2048 -b 2048` because llama-server rejects inputs over 512 tokens by default while passages and queries can be longer.
 
 ## Alternatives
 
@@ -34,12 +34,12 @@ The prototype was measured on 2026-12-21 in a Lima aarch64 VM:
 
 Serve EmbeddingGemma 2 Q8_0 with the stock llama.cpp `llama-server --embeddings` image, with the GGUF baked in at build time, on Cloud Run CPU with `min-instances=0`. `recorder` calls `/v1/embeddings` with `reqwest` and keeps the prompts in Rust.
 
-The GGUF metadata covers mean pooling, the 768-dimensional output, and the dense projection, so the server needs no custom code and only `--embeddings`. Q8_0 keeps parity with the float32 reference and runs about 16x faster than BF16 on CPU.
+The GGUF metadata covers mean pooling, the 768-dimensional output, and the dense projection, so the server needs no custom code. Its flags are `--embeddings`, `-ub 2048`, and `-b 2048`, where the larger batch sizes accept inputs over 512 tokens. Q8_0 keeps parity with the float32 reference and runs about 16x faster than BF16 on CPU.
 
 ## Consequences
 
 - **Positive:** No resident VM or GPU; the service scales to zero. The image uses the upstream llama.cpp server unchanged, and `recorder` adds no crate for embeddings.
-- **Negative:** A request after scale-to-zero waits 1.2–2.5 s for the model to load. CPU-only embedding of a large transcript backlog is slower than a GPU or BF16 batch run would be.
+- **Negative:** A request after scale-to-zero waits for the instance to start, the image to load, and the model to load (1.2–3.8 s from local disk); Cloud Run cold start is not yet measured. CPU-only embedding of a large transcript backlog is slower than a GPU or BF16 batch run would be.
 - **Neutral:** The image pins the llama.cpp release and the model revision, so updating either is a deliberate change.
 
 ## References

@@ -23,7 +23,9 @@ The service runs in the existing GKE cluster, where the Helm chart already deplo
 
 ## Decision
 
-Deploy self-hosted Qdrant with the Helm chart as an optional component (disabled by default, enabled in `ci/all-values.yaml`), as a single-node StatefulSet with a PVC, a cluster-internal Service on port 6333, a pinned `qdrant/qdrant` image tag with digest, storage size and resource requests/limits in values, and a readiness probe on `/readyz`.
+Deploy self-hosted Qdrant with the Helm chart as an optional component (disabled by default, enabled in `ci/all-values.yaml`), as a single-node StatefulSet with a PVC, a cluster-internal Service on port 6333, a pinned `qdrant/qdrant:v1.20.4-unprivileged` image with digest, storage size and resource requests/limits in values, and a readiness probe on `/readyz`.
+
+The chart generates an API key Secret (`<release>-qdrant`, key `api-key`) that survives upgrades and sets `QDRANT__SERVICE__API_KEY` from it; clients send the key in the `api-key` header.
 
 `recorder` uses the REST API through `reqwest`, stores passages in one collection with the `app` payload as tenant key, and does not back up Qdrant.
 
