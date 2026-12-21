@@ -28,17 +28,28 @@ pub(crate) struct TranscriptSegment {
 /// A recording's transcript records (`{"M": <ms>, "data": {"speaker", "text", ...}}`), deduplicated and sorted by `M`.
 pub(crate) async fn records(recording: &StoredRecording) -> Result<Vec<(u64, Value)>> {
     let mut records = BTreeMap::new();
-    for track in recording
-        .transcriber
-        .iter()
-        .filter(|track| track.name == TRANSCRIPT_TRACK_NAME)
-    {
-        let documents: Vec<Vec<Value>> = recording
-            .documents(track, |payload| serde_json::from_slice(payload))
-            .await?;
-        for record in documents.into_iter().flatten() {
-            if let Some(m) = record["M"].as_u64() {
-                records.insert((m, record.to_string()), record);
+    if let Some(transcript) = recording.transcript().await? {
+        for segment in transcript.segments {
+            let speaker = segment.speaker.rsplit('/').next().unwrap_or_default();
+            let record = serde_json::json!({
+                "M": segment.start_ms,
+                "data": { "speaker": speaker, "text": segment.text },
+            });
+            records.insert((segment.start_ms, record.to_string()), record);
+        }
+    } else {
+        for track in recording
+            .transcriber
+            .iter()
+            .filter(|track| track.name == TRANSCRIPT_TRACK_NAME)
+        {
+            let documents: Vec<Vec<Value>> = recording
+                .documents(track, |payload| serde_json::from_slice(payload))
+                .await?;
+            for record in documents.into_iter().flatten() {
+                if let Some(m) = record["M"].as_u64() {
+                    records.insert((m, record.to_string()), record);
+                }
             }
         }
     }
@@ -94,5 +105,86 @@ mod tests {
             )
         );
         assert_eq!(read, transcript);
+    }
+
+    #[tokio::test]
+    async fn records_prefer_the_batch_transcript_over_the_live_track() {
+        // Arrange: live transcriber records and a batch transcript whose segments are out of order
+        let (store, recording) = crate::test_support::recorded_meeting_with_store(vec![json!([{
+            "M": 1_000,
+            "data": { "speaker": "alice", "text": "live" },
+        }])])
+        .await;
+        store
+            .write_transcript(
+                &crate::test_support::room_record_key(),
+                &Transcript {
+                    version: 1,
+                    asr: "cohere-transcribe-2".to_string(),
+                    origin_unix_us: 0,
+                    segments: vec![
+                        TranscriptSegment {
+                            speaker: "anon/room/bob".to_string(),
+                            start_ms: 11_000,
+                            end_ms: 12_000,
+                            text: "batch two".to_string(),
+                        },
+                        TranscriptSegment {
+                            speaker: "anon/room/alice".to_string(),
+                            start_ms: 2_000,
+                            end_ms: 3_000,
+                            text: "batch one".to_string(),
+                        },
+                    ],
+                },
+            )
+            .await
+            .unwrap();
+
+        // Act
+        let records = records(&recording).await.unwrap();
+
+        // Assert: the batch segments become live-shaped records, sorted by M, with the speaker's last path element
+        assert_eq!(
+            records,
+            vec![
+                (
+                    2_000,
+                    json!({ "M": 2_000, "data": { "speaker": "alice", "text": "batch one" } })
+                ),
+                (
+                    11_000,
+                    json!({ "M": 11_000, "data": { "speaker": "bob", "text": "batch two" } })
+                ),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn records_read_the_live_track_without_a_batch_transcript() {
+        // Arrange: live transcriber records out of order
+        let recording = crate::test_support::recorded_meeting(vec![json!([
+            crate::test_support::transcript_record(1_500, "alice"),
+            crate::test_support::transcript_record(1_000, "alice"),
+        ])])
+        .await;
+
+        // Act
+        let records = records(&recording).await.unwrap();
+
+        // Assert: the live records are returned sorted by M
+        assert_eq!(
+            records,
+            vec![
+                (
+                    1_000,
+                    crate::test_support::transcript_record(1_000, "alice")
+                ),
+                (
+                    1_500,
+                    crate::test_support::transcript_record(1_500, "alice")
+                ),
+            ]
+        );
     }
 }

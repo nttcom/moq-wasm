@@ -23,7 +23,6 @@ use crate::{
     store::{RecordingKey, RecordingStore},
     transcribe::{AsrClient, transcribe_events, transcribe_member},
     transcript::{Transcript, TranscriptSegment},
-    vod::documents,
 };
 
 pub(crate) async fn run(args: TranscribeArgs) -> Result<()> {
@@ -151,10 +150,9 @@ async fn audio_events(
     let Some(catalog_track) = tracks.iter().find(|track| track.name == CATALOG_TRACK_NAME) else {
         return Ok(None);
     };
-    let catalogs: Vec<Catalog> = documents(recording, catalog_track, |payload| {
-        serde_json::from_slice(payload)
-    })
-    .await?;
+    let catalogs: Vec<Catalog> = recording
+        .documents(catalog_track, |payload| serde_json::from_slice(payload))
+        .await?;
     let mut selected = None;
     for catalog in catalogs.iter().rev() {
         for listed in catalog.loc_tracks() {
