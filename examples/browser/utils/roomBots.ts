@@ -2,9 +2,12 @@
 /// page of a temporary app (docs/architecture/bot-dispatcher/architecture.md).
 
 import { temporaryAppToken, temporaryAppsUrl } from './access'
+import { type BotOptionTable, parseBotOptionTable } from './botOptionTable'
 import { icon } from './icon'
 import { getErrorMessage } from './page'
 import { t } from './i18n'
+
+export type { BotOptionTable, BotOptionValue } from './botOptionTable'
 
 export type BotState = 'starting' | 'running' | 'stopping' | 'finished' | 'failed'
 
@@ -153,7 +156,14 @@ async function answer<T>(response: Response): Promise<T> {
   return body as T
 }
 
-type BotPresence = 'absent' | 'starting' | 'present'
+export type BotPresence = 'absent' | 'starting' | 'present'
+
+export interface RoomBotButtonHooks {
+  /// The options POSTed when starting the bot; omitted keys use the bot's defaults.
+  options?: () => object
+  /// Called when the bot's presence changes, with the options the latest start sent.
+  onChange?: (presence: BotPresence, startedWith: object | undefined) => void
+}
 
 const BOT_BUTTON_LABELS: Record<BotPresence, string> = {
   absent: t('bot を参加させる', 'Add bot'),
@@ -167,12 +177,14 @@ const BOT_BUTTON_LABELS: Record<BotPresence, string> = {
 export class RoomBotButton {
   private inRoom = false
   private presence: BotPresence = 'absent'
+  private startedWith: object | undefined
 
   constructor(
     private readonly type: string,
     private readonly room: string[],
     private readonly button: HTMLButtonElement,
-    private readonly notice: HTMLElement
+    private readonly notice: HTMLElement,
+    private readonly hooks: RoomBotButtonHooks = {}
   ) {
     notice.style.display = 'none'
     button.addEventListener('click', () => void this.start())
@@ -184,6 +196,7 @@ export class RoomBotButton {
     this.inRoom = inRoom
     if (!inRoom) {
       this.presence = 'absent'
+      this.startedWith = undefined
       this.notice.style.display = 'none'
     }
     this.render()
@@ -196,12 +209,16 @@ export class RoomBotButton {
   }
 
   private async start(): Promise<void> {
+    const options = this.hooks.options?.() ?? {}
+    this.startedWith = options
     this.presence = 'starting'
     this.notice.style.display = 'none'
     this.render()
     try {
-      await startBot(this.type, this.room.join('/'), {})
+      await startBot(this.type, this.room.join('/'), options)
     } catch (error) {
+      // On a 409 the room's bot was started by someone else, with settings this page does not know.
+      this.startedWith = undefined
       if (!this.inRoom) {
         return
       }
@@ -224,5 +241,6 @@ export class RoomBotButton {
   private render(): void {
     this.button.disabled = !this.inRoom || this.presence !== 'absent'
     this.button.replaceChildren(icon('plus'), BOT_BUTTON_LABELS[this.presence])
+    this.hooks.onChange?.(this.presence, this.startedWith)
   }
 }

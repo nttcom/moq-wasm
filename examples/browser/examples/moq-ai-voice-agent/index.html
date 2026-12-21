@@ -293,6 +293,46 @@
             <h2 data-en="Connection">接続</h2>
             <div id="urlPresets"></div>
             <input type="url" id="url" aria-label="Relay URL" data-testid="voice-agent-url-input" />
+            <section
+              id="bot-settings"
+              class="voice-agent-settings"
+              aria-labelledby="bot-settings-title"
+              data-testid="voice-agent-bot-settings"
+              hidden
+            >
+              <h3 id="bot-settings-title" data-en="Bot settings">bot 設定</h3>
+              <fieldset id="situation-field" class="voice-agent-field" hidden>
+                <legend data-en="Situation">状況</legend>
+                <div id="situation-options" class="voice-agent-situation-options"></div>
+              </fieldset>
+              <fieldset id="language-field" class="voice-agent-field" hidden>
+                <legend data-en="Language">言語</legend>
+                <div id="language-options" class="voice-agent-segmented-options"></div>
+              </fieldset>
+              <details id="advanced-settings" class="voice-agent-advanced" hidden>
+                <summary data-en="Advanced">詳細設定</summary>
+                <div class="voice-agent-models">
+                  <label class="voice-agent-model" id="stt-field" hidden>
+                    <span>STT</span>
+                    <select id="stt-select" data-testid="voice-agent-stt-select"></select>
+                  </label>
+                  <label class="voice-agent-model" id="llm-field" hidden>
+                    <span>LLM</span>
+                    <select id="llm-select" data-testid="voice-agent-llm-select"></select>
+                  </label>
+                  <label class="voice-agent-model" id="tts-field" hidden>
+                    <span>TTS</span>
+                    <select id="tts-select" data-testid="voice-agent-tts-select"></select>
+                  </label>
+                </div>
+              </details>
+            </section>
+            <p
+              id="bot-settings-summary"
+              class="hint voice-agent-settings-summary"
+              data-testid="voice-agent-bot-settings-summary"
+              hidden
+            ></p>
             <div class="button-row">
               <button data-en="Join" type="button" id="joinBtn" data-testid="voice-agent-join-button">
                 <svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-log-in" /></svg>参加
