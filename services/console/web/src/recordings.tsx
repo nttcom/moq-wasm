@@ -165,7 +165,7 @@ export function RecordingsPage({ app }: { app: ConsoleApp }) {
           <input
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="話された内容で検索"
+            placeholder="話された内容や映像で検索"
             aria-label="録画を検索"
             className="flex-1 rounded-lg border border-line px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-primary"
           />
@@ -179,7 +179,7 @@ export function RecordingsPage({ app }: { app: ConsoleApp }) {
           </div>
         )}
         {searchResults !== null && searchResults.length === 0 && (
-          <p className="mt-3 text-sm text-muted">「{searchedQuery}」に一致する発言はありませんでした。</p>
+          <p className="mt-3 text-sm text-muted">「{searchedQuery}」に一致する発言や映像はありませんでした。</p>
         )}
       </Card>
       {selectedHit && <SearchTranscript appId={app.appId} hit={selectedHit.hit} startMs={selectedHit.startMs} />}
@@ -470,6 +470,14 @@ function passageSegmentIndex(segments: TranscriptSegment[], startMs: number): nu
   return found
 }
 
+function visualSourceName(source: string): string {
+  const segments = source.split('/')
+  if (segments.length < 2) {
+    return source
+  }
+  return `${segments[segments.length - 2]} (${segments[segments.length - 1]})`
+}
+
 function PassageContent({ appId, recordingId, passage }: { appId: string; recordingId: string; passage: PassageHit }) {
   if (passage.kind === 'visual') {
     return (
@@ -479,7 +487,10 @@ function PassageContent({ appId, recordingId, passage }: { appId: string; record
             src={recordingFrameUrl(appId, recordingId, passage.thumbnail)}
             alt=""
             loading="lazy"
-            className="w-40 shrink-0 rounded-md border border-divider bg-black object-cover"
+            onError={(event) => {
+              event.currentTarget.hidden = true
+            }}
+            className="aspect-video w-40 shrink-0 rounded-md border border-divider bg-black object-cover"
           />
         )}
         <span>
@@ -488,7 +499,7 @@ function PassageContent({ appId, recordingId, passage }: { appId: string; record
           {passage.source !== undefined && (
             <>
               {' '}
-              <span className="text-body">{speakerName(passage.source)}</span>
+              <span className="text-body">{visualSourceName(passage.source)}</span>
             </>
           )}
         </span>
