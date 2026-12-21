@@ -143,10 +143,10 @@ impl TrackStatusHandler {
 mod tests {
     use crate::RequestErrorCode;
     use crate::{
-        RequestFailure, Session, SessionEvent,
+        Redirect, RequestFailure, Session, SessionEvent,
         modules::{
             moqt::control_plane::control_messages::messages::parameters::authorization_token::AuthorizationToken,
-            test_support::{connect_sessions, next_event, rejection, spawn_native_server},
+            test_support::{connect_sessions, next_event, rejection, spawn_native_server, within},
         },
         object::{ContentExists, KeyValuePair, Location, VariantType},
         wire::TrackStatusOk,
@@ -276,6 +276,33 @@ mod tests {
         let error = rejection(exchange.request.await.unwrap());
         assert_eq!(error.code, RequestErrorCode::Unauthorized);
         assert_eq!(error.reason, "unauthorized");
+    }
+
+    #[tokio::test]
+    async fn a_redirected_track_status_fails_with_the_target_on_draft18() {
+        // Arrange
+        let (client, server) =
+            spawn_connected_draft18_sessions("track-status-redirect", "moqt").await;
+        let exchange = track_status_exchange_between(client, server).await;
+        let target = Redirect {
+            connect_uri: "moqt://relay-b.example".to_string(),
+            track_namespace: TrackNamespace::from(["app"]),
+            track_name: TrackName::from("moved"),
+        };
+
+        // Act
+        let sent = exchange
+            .handler
+            .redirect(target.clone(), "moved".to_string())
+            .await;
+        let Err(failure) = within(exchange.request).await.unwrap() else {
+            panic!("expected the TRACK_STATUS to be redirected");
+        };
+
+        // Assert: draft-18 §10.6.1
+        sent.unwrap();
+        assert_eq!(failure.code(), RequestErrorCode::Redirect, "{failure}");
+        assert_eq!(failure.redirect(), Some(&target));
     }
 
     #[tokio::test]

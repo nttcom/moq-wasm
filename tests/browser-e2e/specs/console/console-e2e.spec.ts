@@ -3,10 +3,14 @@ import {
   appIdOf,
   appPages,
   createApp,
+  createProject,
   deleteApp,
   issueToken,
   openAppPage,
   openAppSwitcher,
+  openProjectPage,
+  openProjectSwitcher,
+  projectSwitcher,
   rotateSecret,
   selectApp,
   signWithSecret,
@@ -16,6 +20,7 @@ import {
 test('tokens of an app pass the VTS until its secret is rotated or the app is deleted', async ({ page }) => {
   // Arrange
   await page.goto('/')
+  await createProject(page, 'e2e')
   const secret = await createApp(page, 'e2e')
 
   // Act
@@ -59,9 +64,10 @@ test('tokens of an app pass the VTS until its secret is rotated or the app is de
   })
 })
 
-test('apps of one employee keep their own appId, secret and tokens', async ({ page }) => {
+test('apps of one project keep their own appId, secret and tokens', async ({ page }) => {
   // Arrange
   await page.goto('/')
+  await createProject(page, 'e2e-apps')
   const firstSecret = await createApp(page, 'e2e-first')
   const firstToken = await issueToken(page, 'site1')
   const firstId = appIdOf(firstToken)
@@ -141,4 +147,71 @@ test('apps of one employee keep their own appId, secret and tokens', async ({ pa
     error: 'unknown_app'
   })
   expect((await verifyWithVts(signedAfterRotation)).status).toBe(200)
+})
+
+test('an owner adds a member by email and loses the owner controls after stepping down', async ({ page }) => {
+  // Arrange
+  await page.goto('/')
+  await createProject(page, 'e2e-members')
+  await openProjectPage(page, 'メンバー')
+  const main = page.locator('main')
+  const ownRole = main.getByLabel('e2e-employee@example.com の役割')
+  const teammateRole = main.getByLabel('teammate@example.com の役割')
+
+  // Act
+  await main.getByLabel('メールアドレス').fill(' Teammate@Example.com ')
+  await main.getByRole('button', { name: '追加' }).click()
+
+  // Assert: the email is stored trimmed and lowercased, as a member
+  await expect(teammateRole).toHaveValue('member')
+
+  // Act
+  await ownRole.selectOption('member')
+
+  // Assert: the only owner cannot step down
+  await expect(main.getByText('オーナーが 1 人だけのため', { exact: false })).toBeVisible()
+  await expect(ownRole).toHaveValue('owner')
+
+  // Act
+  await teammateRole.selectOption('owner')
+  await expect(teammateRole).toHaveValue('owner')
+  await ownRole.selectOption('member')
+
+  // Assert: a member sees the list without the owner controls
+  await expect(main.getByRole('button', { name: '追加' })).toBeHidden()
+  await expect(main.getByRole('combobox')).toHaveCount(0)
+  await expect(main.getByRole('button', { name: '外す' })).toHaveCount(0)
+  await openProjectPage(page, 'プロジェクト設定')
+  await expect(main.getByRole('button', { name: 'プロジェクトを削除' })).toBeHidden()
+  await expect(main.getByRole('button', { name: '保存' })).toBeHidden()
+})
+
+test('an owner renames a project and deletes it once its apps are gone', async ({ page }) => {
+  // Arrange
+  await page.goto('/')
+  await createProject(page, 'e2e-kept')
+  await createProject(page, 'e2e-settings')
+  await createApp(page, 'e2e-doomed')
+  await openProjectPage(page, 'プロジェクト設定')
+  const main = page.locator('main')
+
+  // Act
+  await main.getByLabel('プロジェクト名').fill('e2e-renamed')
+  await main.getByRole('button', { name: '保存' }).click()
+
+  // Assert
+  await expect(projectSwitcher(page)).toContainText('e2e-renamed')
+  await expect(main.getByRole('button', { name: 'プロジェクトを削除' })).toBeDisabled()
+
+  // Act
+  await deleteApp(page)
+  await openProjectPage(page, 'プロジェクト設定')
+  await main.getByRole('button', { name: 'プロジェクトを削除' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: '削除する' }).click()
+
+  // Assert: only the deleted project leaves the switcher
+  await expect(page.getByRole('dialog')).toBeHidden()
+  const menu = await openProjectSwitcher(page)
+  await expect(menu.getByRole('menuitem', { name: /e2e-renamed/ })).toHaveCount(0)
+  await expect(menu.getByRole('menuitem', { name: /e2e-kept/ })).toHaveCount(1)
 })

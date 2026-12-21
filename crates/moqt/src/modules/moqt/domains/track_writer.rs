@@ -507,9 +507,9 @@ mod tests {
             let current_group_id = writer.current_group_id();
             writer.finish().await.unwrap();
             let mut reader = subscribed_track_reader(&server, &accepted).await;
-            let first = reader.next_object().await.unwrap().unwrap();
-            let second = reader.next_object().await.unwrap().unwrap();
-            let third = reader.next_object().await.unwrap().unwrap();
+            let first = within(reader.next_object()).await.unwrap().unwrap();
+            let second = within(reader.next_object()).await.unwrap().unwrap();
+            let third = within(reader.next_object()).await.unwrap().unwrap();
 
             // Assert
             assert_eq!(current_group_id, Some(7));
@@ -570,9 +570,9 @@ mod tests {
             let current_group_id = writer.current_group_id();
             writer.finish().await.unwrap();
             let mut reader = subscribed_track_reader(&server, &accepted).await;
-            let first = reader.next_object().await.unwrap().unwrap();
-            let second = reader.next_object().await.unwrap().unwrap();
-            let third = reader.next_object().await.unwrap().unwrap();
+            let first = within(reader.next_object()).await.unwrap().unwrap();
+            let second = within(reader.next_object()).await.unwrap().unwrap();
+            let third = within(reader.next_object()).await.unwrap().unwrap();
 
             // Assert
             assert_eq!(current_group_id, Some(6));
@@ -607,8 +607,8 @@ mod tests {
         let groups = writer.groups();
         writer.finish().await.unwrap();
         let mut reader = subscribed_track_reader(&server, &accepted).await;
-        let first = reader.next_object().await.unwrap().unwrap();
-        let last = reader.next_object().await.unwrap().unwrap();
+        let first = within(reader.next_object()).await.unwrap().unwrap();
+        let last = within(reader.next_object()).await.unwrap().unwrap();
 
         // Assert: `groups` saturates at the span of all 2^64 Group IDs
         assert!(after.is_err());
@@ -639,8 +639,8 @@ mod tests {
         let groups = writer.groups();
         writer.finish().await.unwrap();
         let mut reader = subscribed_track_reader(&server, &accepted).await;
-        let first = reader.next_object().await.unwrap().unwrap();
-        let last = reader.next_object().await.unwrap().unwrap();
+        let first = within(reader.next_object()).await.unwrap().unwrap();
+        let last = within(reader.next_object()).await.unwrap().unwrap();
 
         // Assert: choosing the next Group ID skips none, so no gap is announced
         assert!(after.is_err());
@@ -693,8 +693,8 @@ mod tests {
                 .await
                 .unwrap();
             let mut next_stream = next_subgroup(&mut streams).await;
-            let header = next_stream.receive().await.unwrap();
-            let object = next_stream.receive().await.unwrap();
+            let header = within(next_stream.receive()).await.unwrap();
+            let object = within(next_stream.receive()).await.unwrap();
 
             // Assert
             let Some(Subgroup::Header(header)) = header else {

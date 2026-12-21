@@ -253,6 +253,24 @@ mod tests {
     }
 
     #[test]
+    fn reassembles_fragments_into_a_nal_unit_of_8_mib() {
+        // Arrange: the start fragment holds all but the last byte of the NAL unit
+        let nal_length = 8 * 1024 * 1024;
+        let mut start = vec![0x7C, 0x85];
+        start.resize(FU_HEADER_LENGTH + nal_length - 2, 0);
+        let end = [0x7C, 0x45, 0];
+        let mut depacketizer = Depacketizer::new();
+        depacketizer.push(&start).unwrap();
+
+        // Act
+        let nals = depacketizer.push(&end).unwrap();
+
+        // Assert
+        let lengths: Vec<usize> = nals.iter().map(Bytes::len).collect();
+        assert_eq!(lengths, [nal_length]);
+    }
+
+    #[test]
     fn drops_a_fragment_exceeding_the_nal_unit_bound() {
         // Arrange
         let mut start = vec![0x7C, 0x85];

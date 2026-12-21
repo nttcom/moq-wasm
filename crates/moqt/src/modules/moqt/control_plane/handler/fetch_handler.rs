@@ -211,12 +211,13 @@ mod tests {
 
     use super::{FetchHandler, JoinedSubscription, JoiningFetchRefusal};
     use crate::{
-        RequestErrorCode, RequestFailure, Session, SessionEvent,
+        Redirect, RequestErrorCode, RequestFailure, Session, SessionEvent,
         fetch::{FetchOption, JoiningStart},
         modules::moqt::version::Version,
         modules::test_support::{
             DRAFTS, connect_sessions, connected_sessions, mandatory_track_properties, next_event,
             spawn_connected_draft18_sessions, spawn_connected_native_sessions, spawn_native_server,
+            within,
         },
         object::{ContentExists, GroupOrder, Location},
         subscribe::{FilterType, SubscribeOption},
@@ -389,6 +390,43 @@ mod tests {
             // Assert: draft-18 §11.4.4.2 End of Unknown Range; draft-14 §10.4.4 has no such marker
             assert_eq!(handler.marks_unknown_ranges(), expected, "{version:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_redirected_fetch_fails_with_the_target_on_draft18() {
+        // Arrange
+        let (client, server) = connected_sessions("fetch-handler-redirect", Version::Draft18).await;
+        let mut subscriber = client.subscriber();
+        let request = tokio::spawn(async move {
+            subscriber
+                .fetch(
+                    TrackNamespace::from(["ns"]),
+                    TrackName::from("track"),
+                    START,
+                    END,
+                    FetchOption::default(),
+                )
+                .await
+        });
+        let SessionEvent::Fetch(handler) = next_event(&server).await else {
+            panic!("expected FETCH from the client");
+        };
+        let target = Redirect {
+            connect_uri: "moqt://relay-b.example".to_string(),
+            track_namespace: TrackNamespace::from(["live"]),
+            track_name: TrackName::from("video"),
+        };
+
+        // Act
+        let sent = handler.redirect(target.clone(), "moved".to_string()).await;
+        let Err(failure) = within(request).await.unwrap() else {
+            panic!("expected the FETCH to be redirected");
+        };
+
+        // Assert: draft-18 §10.6.1
+        sent.unwrap();
+        assert_eq!(failure.code(), RequestErrorCode::Redirect, "{failure}");
+        assert_eq!(failure.redirect(), Some(&target));
     }
 
     #[tokio::test]

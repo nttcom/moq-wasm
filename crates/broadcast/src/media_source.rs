@@ -878,6 +878,93 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn end_audio_group_ends_the_group_without_waiting_for_the_next_audio() {
+        // Arrange
+        let mut relay = FakeRelay::spawn("media-source-end-audio-group-at-once");
+        let mut source = source_on(relay.broadcast(&["live"]).await, false);
+        source.configure_audio("opus", 48_000, 1, None).unwrap();
+        relay.newest_catalog().await;
+        source
+            .push_audio(Bytes::from_static(b"o0"), 0, None)
+            .unwrap();
+
+        // Act
+        assert!(source.end_audio_group().unwrap());
+        let events = relay.track_events("audio", 2).await;
+
+        // Assert
+        let [
+            TrackEvent::Object(object),
+            TrackEvent::EndOfGroup { location, .. },
+        ] = events.as_slice()
+        else {
+            panic!("expected the audio object and the End of Group: {events:?}");
+        };
+        assert_eq!(
+            (location.group_id, location.object_id),
+            (object.group_id, 1)
+        );
+    }
+
+    #[tokio::test]
+    async fn end_audio_group_does_nothing_once_video_starts_during_an_audio_only_group() {
+        // Arrange: audio opens an audio-only group, then a keyframe at the same time starts video
+        let mut relay = FakeRelay::spawn("media-source-end-audio-group-video-starts");
+        let mut source = source_on(relay.broadcast(&["live"]).await, false);
+        source.configure_audio("opus", 48_000, 1, None).unwrap();
+        relay.newest_catalog().await;
+        source
+            .push_audio(Bytes::from_static(b"o0"), 0, None)
+            .unwrap();
+        let mut audio = relay.track_reader("audio").await;
+        let first = tokio::time::timeout(TEST_TIMEOUT, audio.next_event()).await;
+        source.configure_video("vp8").unwrap();
+        source.push_video(vp8_keyframe(), 0).unwrap();
+
+        // Act: the next audio follows the keyframe's group
+        source.end_audio_group().unwrap();
+        source
+            .push_audio(Bytes::from_static(b"o1"), 20_000, None)
+            .unwrap();
+        let second = tokio::time::timeout(TEST_TIMEOUT, audio.next_event()).await;
+
+        // Assert: the audio stays in the same open group with no End of Group between
+        let (Ok(Ok(Some(TrackEvent::Object(first)))), Ok(Ok(Some(TrackEvent::Object(second))))) =
+            (&first, &second)
+        else {
+            panic!("expected the audio objects without an End of Group: {first:?} {second:?}");
+        };
+        assert_eq!((first.group_id, first.object_id), (second.group_id, 0));
+        assert_eq!(second.payload.as_ref(), b"o1");
+    }
+
+    #[tokio::test]
+    async fn the_video_of_a_datagram_source_lists_its_audio_placeholder_as_datagrams() {
+        // Arrange
+        let mut relay = FakeRelay::spawn("datagram-audio-placeholder");
+        let mut source = MediaSource::new(
+            relay.broadcast(&["live"]).await,
+            MediaSourceConfig {
+                audio_delivery: AudioDelivery::Datagram,
+                ..config(false)
+            },
+        );
+
+        // Act
+        source.configure_video("vp8").unwrap();
+        source.push_video(vp8_keyframe(), 0).unwrap();
+        let catalog = relay.newest_catalog().await;
+
+        // Assert
+        let placeholder = catalog
+            .tracks
+            .iter()
+            .find(|track| track.name == "audio")
+            .expect("the catalog must list the audio placeholder");
+        assert!(placeholder.datagram);
+    }
+
+    #[tokio::test]
     async fn end_audio_group_does_nothing_for_a_video_only_source() {
         // Arrange: a video-only source publishes its video
         let mut relay = FakeRelay::spawn("media-source-end-audio-group-video-only");

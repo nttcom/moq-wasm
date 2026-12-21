@@ -405,6 +405,13 @@ impl FakeRelay {
         serde_json::from_slice(&newest.payload).unwrap()
     }
 
+    pub(crate) async fn track_reader(&mut self, track_name: &str) -> TrackReader {
+        let receiver = tokio::time::timeout(TEST_TIMEOUT, self.track_receiver(track_name))
+            .await
+            .expect("the track must be published");
+        TrackReader::new(receiver)
+    }
+
     async fn track_receiver(&mut self, track_name: &str) -> DataReceiver {
         loop {
             let (name, receiver) = self.track_data.recv().await.unwrap();

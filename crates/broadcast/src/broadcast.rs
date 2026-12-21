@@ -1801,22 +1801,40 @@ mod tests {
         let first = media_source_on(broadcast.clone(), "video");
         let second = media_source_on(broadcast.clone(), "video");
         let screen = media_source_on(broadcast.clone(), "screen");
+        let live = || -> Vec<String> {
+            broadcast
+                .lifecycle
+                .sources
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(Weak::upgrade)
+                .map(|source| source.video.clone())
+                .collect()
+        };
 
         // Act: the dropped second source is the entry registered last
+        let registered = live();
         drop(second);
-        let live: Vec<String> = broadcast
-            .lifecycle
-            .sources
-            .lock()
-            .unwrap()
-            .iter()
-            .filter_map(Weak::upgrade)
-            .map(|source| source.video.clone())
-            .collect();
+        let after_drop = live();
 
         // Assert: only the newer source and the different video remain registered
-        assert_eq!(live, ["screen"]);
+        assert_eq!(registered, ["video", "screen"]);
+        assert_eq!(after_drop, ["screen"]);
         drop((first, screen));
+    }
+
+    #[tokio::test]
+    async fn transport_stats_count_the_traffic_of_the_relay_session() {
+        // Arrange
+        let broadcast = unwatched_broadcast("transport-stats", &["live"]).await;
+
+        // Act
+        let stats = broadcast.transport_stats();
+
+        // Assert: the session's handshake was sent
+        assert!(stats.sent_packets > 0, "{stats:?}");
+        assert!(stats.sent_bytes > 0, "{stats:?}");
     }
 
     #[tokio::test]

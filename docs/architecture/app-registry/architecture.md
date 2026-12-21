@@ -8,7 +8,7 @@ Living document. Update alongside any change to design intent, module boundaries
 
 Each app row holds:
 - **Core**: `appId`, `secret`, `isRelay`
-- **Metadata** (optional): `name`, owner `sub` (one `sub` may own multiple apps), `createdAt`, `rotatedAt` (last secret rotation)
+- **Metadata** (optional): `name`, `projectId` (the console project that owns the app, [`console/architecture.md`](../console/architecture.md)), legacy owner `sub` (from before projects; the console moves such apps into a project and clears it), `createdAt`, `rotatedAt` (last secret rotation)
 - **SIP gateway `phone` settings** ([`sip-gateway/architecture.md`](../sip-gateway/architecture.md)): E.164 inbound `numbers`, `callWebhook` queried for inbound calls, and `allowedDestinations` outbound prefixes
 - **Ingest `streamKeys`**: long-lived keys an encoder (OBS, ffmpeg) uses to publish over RTMPS or SRT through `ingest-gateway`. Each has a public `keyId` (`sk_` + 32 lowercase hex, shown in plaintext in the SRT stream ID), a `secret` (the SRT passphrase and the part after `.` in the RTMP key `<keyId>.<secret>`), the `namespace` it publishes to under the app (`<appId>/<namespace>`), an optional `name`, and `createdAt`. `Apps::stream_key` finds a key and its app by `keyId`; `is_stream_key_id` checks the `keyId` shape.
 
@@ -21,8 +21,8 @@ Access control (who may create an app or stream key), limits, and secret and key
 | Module | Key types | Responsibility |
 | --- | --- | --- |
 | `app.rs` | `App`, `Apps`, `Phone`, `StreamKey`, `SigningSecret`, `SigningSecretError` | Row schema and validation. `Apps::new` enforces row invariants; `Phone::allows_destination` checks outbound prefixes; `Apps::stream_key` looks up a stream key by `keyId`; `temporary_signing_secret` and `Apps::signing_secret` resolve an app's signing secret and relay flag. |
-| `store.rs` | `Document`, `DocumentStore`, `RegistryStore` | `DocumentStore<D>` keeps one JSON document `D` (`load`, and `update`: load, mutate, validate, conditional write, retry). `Document` is how a document parses, serializes, and validates its rows; `RegistryStore` is `DocumentStore<Apps>`. Other documents (the console's projects) reuse the same storage. |
-| `location.rs` | `Location` | Backend selector. `Location::from_env` accepts caller-chosen env var names so VTS and console keep their own names. |
+| `store.rs` | `Document`, `DocumentStore`, `RegistryStore` | `DocumentStore<D>` keeps one JSON document `D` (`load`, and `update`: load, mutate, validate, conditional write, retry). `Document` is how a document parses, serializes, and validates its rows, and what it reads as while missing; `RegistryStore` is `DocumentStore<Apps>`. Other documents (the console's projects) reuse the same storage. |
+| `location.rs` | `Location` | Backend selector. `Location::from_env` accepts caller-chosen env var names so VTS and console keep their own names. `Location::same_document` compares object paths as `object_store` parses them and file paths after resolving `.`, `..`, and symlinks, so console can refuse a projects location that is the registry. |
 | `object_storage.rs` | `ObjectStorage` | Cloud Storage backend over `object_store`'s `GoogleCloudStorage` (object version from load + `PutMode::Update`). Reads and writes text; knows no document. |
 | `file.rs` | `DocumentFile` | Local file backend. Uses a content hash as generation; checks it, writes a temp file, and atomically renames over the document. |
 
@@ -65,5 +65,5 @@ sequenceDiagram
 
 **Data safety & rollout**
 - **No invalid or no-op writes**: Invalid mutations are never written; an unchanged document skips the store entirely.
-- **Pre-provisioned registry**: `load` fails if the registry does not exist; it is initialized out of band with the relay's app.
+- **Pre-provisioned registry**: `load` fails if the registry does not exist; it is initialized out of band with the relay's app. A document whose `Document::when_missing` returns a value (the console's projects) reads as that value while missing, and the first `update` creates it (`PutMode::Create` on Cloud Storage, an existence check under the write lock for files), so two first writers still conflict and retry.
 - **Schema rollout**: Unknown fields are ignored on read, so older writers still read newer rows—but drop unknown fields on write. Deploy all writers (`console`) before writing rows with new fields.

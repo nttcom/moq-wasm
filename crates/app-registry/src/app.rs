@@ -15,8 +15,13 @@ pub struct App {
     pub name: Option<String>,
     pub secret: String,
     pub is_relay: bool,
+    /// IAP `sub` of the employee who owned the app before projects; the console moves such apps
+    /// into a project and clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sub: Option<String>,
+    /// The console project the app belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -301,6 +306,7 @@ mod tests {
                 secret: "s2".into(),
                 is_relay: true,
                 sub: None,
+                project_id: None,
                 created_at: None,
                 rotated_at: None,
                 phone: None,
@@ -319,6 +325,7 @@ mod tests {
                 secret: "s1".into(),
                 is_relay: false,
                 sub: Some("accounts.google.com:1".into()),
+                project_id: Some("8b0c5a52-6f0e-4d5e-9f3a-2f4d6c1b7e90".into()),
                 created_at: Some(1),
                 rotated_at: Some(2),
                 phone: Some(Phone {
@@ -340,6 +347,7 @@ mod tests {
                 secret: "s2".into(),
                 is_relay: true,
                 sub: None,
+                project_id: None,
                 created_at: None,
                 rotated_at: None,
                 phone: None,
@@ -356,7 +364,9 @@ mod tests {
             json,
             json!([
                 { "appId": "a", "name": "camera", "secret": "s1", "isRelay": false,
-                  "sub": "accounts.google.com:1", "createdAt": 1, "rotatedAt": 2,
+                  "sub": "accounts.google.com:1",
+                  "projectId": "8b0c5a52-6f0e-4d5e-9f3a-2f4d6c1b7e90", "createdAt": 1,
+                  "rotatedAt": 2,
                   "phone": { "numbers": ["+815012345678"],
                              "callWebhook": "https://app.example/calls",
                              "allowedDestinations": ["+81"] },

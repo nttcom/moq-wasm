@@ -1329,8 +1329,8 @@ mod tests {
                 .unwrap();
             writer.finish().await.unwrap();
             let mut reader = subscribed_track_reader(&track.server, &track.accepted).await;
-            let first = reader.next_object().await.unwrap().unwrap();
-            let second = reader.next_object().await.unwrap().unwrap();
+            let first = within(reader.next_object()).await.unwrap().unwrap();
+            let second = within(reader.next_object()).await.unwrap().unwrap();
 
             // Assert
             assert_eq!((first.group_id, first.object_id), (3, 0), "{scheme}");
@@ -2755,7 +2755,7 @@ mod tests {
     #[tokio::test]
     async fn unsubscribing_a_namespace_gives_up_waiting_after_the_control_timeout() {
         // Arrange
-        let (client, server, _gate) = in_memory_draft18_sessions_holding_accepted_close().await;
+        let (client, server, gate) = in_memory_draft18_sessions_holding_accepted_close().await;
         let subscriber = server.subscriber();
         let subscribing = tokio::spawn(async move {
             subscriber
@@ -2779,7 +2779,7 @@ mod tests {
         let elapsed = started.elapsed();
         tokio::time::resume();
 
-        // Assert: the wait is bounded by the control timeout
+        // Assert: the wait is bounded by the control timeout, after which the old stream is stopped
         assert!(ended.is_empty(), "{ended:?}");
         let timeout = crate::modules::moqt::version::CONTROL_MESSAGE_RESPONSE_TIMEOUT;
         assert!(elapsed >= timeout, "{elapsed:?}");
@@ -2787,6 +2787,7 @@ mod tests {
             elapsed < timeout + std::time::Duration::from_secs(1),
             "{elapsed:?}"
         );
+        assert_eq!(within(gate.stopped()).await, Some(super::cancelled()));
     }
 
     #[tokio::test]
@@ -2944,6 +2945,27 @@ mod tests {
         for namespace in &announced {
             assert_ne!(namespace.request_id(), handler.request_id());
         }
+    }
+
+    #[tokio::test]
+    async fn namespaces_heard_on_one_subscription_each_get_their_own_request_id() {
+        // Arrange
+        let (client, server) =
+            spawn_connected_draft18_sessions("draft18-heard-namespace-request-ids", "moqt").await;
+
+        // Act
+        let heard = namespaces_heard(
+            &client,
+            &server,
+            &[
+                TrackNamespace::from(["live", "room"]),
+                TrackNamespace::from(["live", "hall"]),
+            ],
+        )
+        .await;
+
+        // Assert
+        assert_ne!(heard[0].request_id(), heard[1].request_id());
     }
 
     #[tokio::test]
@@ -4469,6 +4491,46 @@ mod tests {
             matches!(event, SessionEvent::Unsubscribe(_)),
             "expected UNSUBSCRIBE, got {event:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_subscription_still_gets_publish_done_after_its_update_is_refused() {
+        // Arrange: the publisher answers the update with REQUEST_ERROR (§10.9.1)
+        let (client, server) =
+            spawn_connected_draft18_sessions("draft18-update-refused", "moqt").await;
+        let (request, handler) =
+            subscribe_requested(&client, &server, SubscribeOption::default()).await;
+        let track_alias = handler.ok(0, ContentExists::False).await.unwrap();
+        let subscription = request.await.unwrap().unwrap();
+        let subscriber = client.subscriber();
+        let _unanswered =
+            sent_update(subscriber.update_forward(&subscription, false), &server).await;
+        let refusal =
+            messages::encode_request_error(RequestErrorCode::InternalError, "refused").unwrap();
+        incoming_stream(&server, handler.request_id())
+            .sender
+            .send(&refusal)
+            .await
+            .unwrap();
+
+        // Act
+        server
+            .publisher()
+            .publish_done(
+                &handler.into_subscription(track_alias),
+                PublishDoneCode::UpdateFailed,
+                0,
+                "update failed".into(),
+            )
+            .await
+            .unwrap();
+        let event = next_event(&client).await;
+
+        // Assert
+        let SessionEvent::PublishDone(done) = event else {
+            panic!("expected PUBLISH_DONE, got {event:?}");
+        };
+        assert_eq!(done.status_code(), PublishDoneCode::UpdateFailed);
     }
 
     #[tokio::test]

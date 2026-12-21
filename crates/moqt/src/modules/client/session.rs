@@ -600,13 +600,13 @@ mod tests {
 
     use super::*;
     use crate::{
-        RequestErrorCode, SessionEvent, TerminationErrorCode, Version,
+        Redirect, RequestErrorCode, SessionEvent, TerminationErrorCode, TokenClaims, Version,
         client::{GroupReadError, PublishTrackError, SubscriptionEvent},
         modules::{
             client::subscription::ReceivedObject,
             test_support::{
                 DRAFTS, TEST_VERSIONS, connected_client_sessions, connected_sessions,
-                data_receiver, insecure_client_config, next_datagram, next_subgroup,
+                data_receiver, insecure_client_config, next_datagram, next_event, next_subgroup,
                 object_with_extensions, spawn_native_server,
                 spawn_native_server_handshake_offering, within,
             },
@@ -1392,6 +1392,56 @@ mod tests {
         assert_eq!(rejected.kind, RequestKind::Subscribe);
         assert_eq!(rejected.code(), RequestErrorCode::TrackDoesNotExist);
         assert_eq!(rejected.reason(), "missing is not published here");
+    }
+
+    #[tokio::test]
+    async fn a_redirected_request_carries_the_peer_s_redirect() {
+        // Arrange
+        let (client, server) =
+            connected_sessions("client-request-redirect", Version::Draft18).await;
+        let client = Session::new(client);
+        let target = Redirect {
+            connect_uri: "moqt://relay-b.example".to_string(),
+            track_namespace: TrackNamespace::from(["room", "bob"]),
+            track_name: TrackName::from("chat"),
+        };
+
+        // Act
+        let (subscribed, ()) = tokio::join!(
+            within(client.subscribe(NAMESPACE, "chat", SubscribeOptions::default())),
+            async {
+                let SessionEvent::Subscribe(handler) = next_event(&server).await else {
+                    panic!("expected SUBSCRIBE from the client");
+                };
+                handler
+                    .redirect(target.clone(), "moved".to_string())
+                    .await
+                    .unwrap();
+            }
+        );
+        let rejected = subscribed.err().unwrap();
+
+        // Assert: draft-18 §10.6.1
+        assert_eq!(rejected.code(), RequestErrorCode::Redirect);
+        assert_eq!(rejected.redirect(), Some(&target));
+    }
+
+    #[tokio::test]
+    async fn refreshing_the_token_of_a_session_connected_without_one_fails() {
+        // Arrange
+        let (client, _server) = connected_client_sessions("client-refresh-tokenless").await;
+        let read_claims = TokenClaimsReader::new(|_| {
+            Some(TokenClaims {
+                app_id: "app".to_string(),
+                expires_at: None,
+            })
+        });
+
+        // Act
+        let refreshed = within(client.refresh_token("renewed".to_string(), read_claims)).await;
+
+        // Assert
+        assert!(refreshed.is_err());
     }
 
     #[tokio::test]

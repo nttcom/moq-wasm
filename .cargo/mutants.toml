@@ -1,6 +1,12 @@
 # Excluded are mutants no unit test can catch: test helpers, CLI entry points,
-# formatting for logs and errors, and cleanup on drop.
-exclude_globs = ["**/test_support.rs", "**/test_support/**", "**/src/bin/**"]
+# formatting for logs and errors, cleanup on drop, and the browser transport,
+# which compiles only for wasm32 so native tests never build it.
+exclude_globs = [
+  "**/test_support.rs",
+  "**/test_support/**",
+  "**/src/bin/**",
+  "crates/moqt/src/modules/transport/browser/**",
+]
 exclude_re = ["impl (fmt::|std::fmt::)?(Display|Debug) for", "impl Drop for"]
 # Mutants are tested per package, so features enabled only by dependents
 # (e.g. auth-token's `vts-client`) leave their tests uncompiled.
