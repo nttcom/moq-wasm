@@ -1,6 +1,5 @@
 import type { CatalogDecryptionError } from 'moq-wasm/media'
 
-/// Messages a member tile shows when its catalog cannot be decrypted.
 export const CATALOG_DECRYPTION_MESSAGES: Record<CatalogDecryptionError, { ja: string; en: string }> = {
   'missing-key': {
     ja: 'E2EE ルームです。パスフレーズを入れて参加してください',
