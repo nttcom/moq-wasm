@@ -48,6 +48,7 @@ export function RecordingsPage({ app }: { app: ConsoleApp }) {
   const [playback, setPlayback] = useState<Playback | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [selectedHit, setSelectedHit] = useState<RecordingHits | null>(null)
+  const searchRequestRef = useRef(0)
 
   const load = useCallback(() => {
     let stopped = false
@@ -70,11 +71,13 @@ export function RecordingsPage({ app }: { app: ConsoleApp }) {
   }, [app.appId])
 
   useEffect(() => {
+    searchRequestRef.current += 1
     setRecordings(null)
     setQuery('')
     setSearchedQuery('')
     setSearchResults(null)
     setSearchError(null)
+    setSearching(false)
     setPlayback(null)
     setSelectedId(null)
     setSelectedHit(null)
@@ -92,22 +95,34 @@ export function RecordingsPage({ app }: { app: ConsoleApp }) {
     if (text === '' || searching) {
       return
     }
+    const requestId = searchRequestRef.current + 1
+    searchRequestRef.current = requestId
     setSearching(true)
     setSearchError(null)
     clearSelection()
     api
       .searchRecordings(app.appId, text)
       .then((answer) => {
+        if (searchRequestRef.current !== requestId) {
+          return
+        }
         clearSelection()
         setSearchResults(answer.results)
         setSearchedQuery(text)
       })
       .catch((reason: unknown) => {
+        if (searchRequestRef.current !== requestId) {
+          return
+        }
         clearSelection()
         setSearchResults(null)
         setSearchError(describeError(reason))
       })
-      .finally(() => setSearching(false))
+      .finally(() => {
+        if (searchRequestRef.current === requestId) {
+          setSearching(false)
+        }
+      })
   }
 
   const openPassage = (hit: RecordingHits, startMs: number) => {
