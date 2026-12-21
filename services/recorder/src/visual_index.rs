@@ -42,10 +42,10 @@ fn luma_difference(a: &[u8], b: &[u8]) -> f32 {
 /// Indices of frames to keep: the first is always kept, and a later frame is
 /// kept only when its 64x36 luma differs from the last kept frame by at least
 /// 0.08 mean absolute difference (normalised to 0..1).
-pub(crate) fn distinct_indices(lamas: &[&[u8]]) -> Vec<usize> {
+pub(crate) fn distinct_indices(lumas: &[&[u8]]) -> Vec<usize> {
     let mut kept = Vec::new();
     let mut last: Option<&[u8]> = None;
-    for (index, &luma) in lamas.iter().enumerate() {
+    for (index, &luma) in lumas.iter().enumerate() {
         let Some(previous) = last else {
             kept.push(index);
             last = Some(luma);
@@ -60,9 +60,9 @@ pub(crate) fn distinct_indices(lamas: &[&[u8]]) -> Vec<usize> {
 }
 
 fn keep_distinct(frames: Vec<SampledFrame>) -> Vec<SampledFrame> {
-    let lamas: Vec<&[u8]> = frames.iter().map(|frame| frame.luma.as_slice()).collect();
+    let lumas: Vec<&[u8]> = frames.iter().map(|frame| frame.luma.as_slice()).collect();
     let mut keep = vec![false; frames.len()];
-    for index in distinct_indices(&lamas) {
+    for index in distinct_indices(&lumas) {
         keep[index] = true;
     }
     frames
@@ -471,10 +471,10 @@ mod tests {
             frames in luma_sequences()
         ) {
             // Arrange
-            let lamas: Vec<&[u8]> = frames.iter().map(Vec::as_slice).collect();
+            let lumas: Vec<&[u8]> = frames.iter().map(Vec::as_slice).collect();
 
             // Act
-            let kept = distinct_indices(&lamas);
+            let kept = distinct_indices(&lumas);
 
             // Assert: the first frame is kept, and the output is an ordered subsequence
             if !frames.is_empty() {
