@@ -167,6 +167,9 @@ async fn route(
             (Method::GET, ["recordings", id, "transcript"]) => {
                 recording_transcript(headers, app_id, id, state).await
             }
+            (Method::GET, ["recordings", id, "frames", name]) => {
+                recording_frame(headers, app_id, id, name, state).await
+            }
             (Method::GET, ["search"]) => app_search(headers, query, app_id, state).await,
             (Method::GET, ["stream-keys"]) => list_stream_keys(headers, app_id, state).await,
             (Method::POST, ["stream-keys"]) => {
@@ -447,6 +450,52 @@ async fn recording_transcript(
             Err(RECORDER_UNAVAILABLE)
         }
     }
+}
+
+async fn recording_frame(
+    headers: &HeaderMap,
+    app_id: &str,
+    id: &str,
+    name: &str,
+    state: &ConsoleState,
+) -> Result<JsonResponse, Refusal> {
+    let caller = authenticate(headers, state).await?;
+    let recorder = state.recorder.as_ref().ok_or(RECORDER_UNAVAILABLE)?;
+    if !valid_frame_name(name) {
+        return Err(Refusal(StatusCode::BAD_REQUEST, "invalid_frame_name"));
+    }
+    let token = app_read_token(&caller, app_id, state).await?;
+    match recorder.frame(&token, app_id, id, name).await {
+        Ok(Some(body)) => {
+            let mut response = Response::new(Full::from(body));
+            let headers = response.headers_mut();
+            headers.insert(CONTENT_TYPE, HeaderValue::from_static("image/jpeg"));
+            headers.insert(
+                CACHE_CONTROL,
+                HeaderValue::from_static("private, max-age=3600"),
+            );
+            Ok(response)
+        }
+        Ok(None) => Err(Refusal(StatusCode::NOT_FOUND, "no_frame")),
+        Err(error) => {
+            tracing::warn!(
+                app_id,
+                recording_id = id,
+                error = format!("{error:#}"),
+                "frame not read"
+            );
+            Err(RECORDER_UNAVAILABLE)
+        }
+    }
+}
+
+fn valid_frame_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && !name.contains("..")
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
 async fn app_search(
@@ -1470,6 +1519,132 @@ mod tests {
             &console,
             reqwest::Method::GET,
             "/api/apps/app-2/recordings/1700000000000-000001/transcript",
+            None,
+        )
+        .await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(response.json::<Value>().await.unwrap()["error"], "no_app");
+        assert!(recorder.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_recording_frame_is_read_with_a_token_for_the_whole_app() {
+        // Arrange
+        let jpeg = vec![0xff, 0xd8, 0xff, 0xd9];
+        let recorder = StubServer::run(StatusCode::OK, jpeg.clone()).await;
+        let console = start_console_with_recorder(&recorder).await;
+
+        // Act
+        let response = send(
+            &console,
+            reqwest::Method::GET,
+            "/api/apps/app-1/recordings/1700000000000-000001/frames/1000-app-1_room_a_camera.jpg",
+            None,
+        )
+        .await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[CONTENT_TYPE], "image/jpeg");
+        assert_eq!(response.headers()[CACHE_CONTROL], "private, max-age=3600");
+        assert_eq!(response.bytes().await.unwrap().as_ref(), jpeg.as_slice());
+        let requests = recorder.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0].uri,
+            "/apps/app-1/recordings/1700000000000-000001/frames/1000-app-1_room_a_camera.jpg"
+        );
+        let claims = bearer_claims(&requests[0]);
+        assert_eq!(claims["appId"], "app-1");
+        assert_eq!(claims["subscribe"], "");
+        assert!(claims.get("publish").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_recording_without_a_frame_is_not_found() {
+        // Arrange
+        let recorder = StubServer::run(StatusCode::NOT_FOUND, r#"{"error":"no such frame"}"#).await;
+        let console = start_console_with_recorder(&recorder).await;
+
+        // Act
+        let response = send(
+            &console,
+            reqwest::Method::GET,
+            "/api/apps/app-1/recordings/1700000000000-000001/frames/missing.jpg",
+            None,
+        )
+        .await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(response.json::<Value>().await.unwrap()["error"], "no_frame");
+    }
+
+    #[tokio::test]
+    async fn a_traversal_frame_name_is_rejected_without_calling_the_recorder() {
+        // Arrange
+        let recorder = StubServer::run(StatusCode::OK, "{}").await;
+        let console = start_console_with_recorder(&recorder).await;
+        let paths = [
+            "/api/apps/app-1/recordings/1700000000000-000001/frames/",
+            "/api/apps/app-1/recordings/1700000000000-000001/frames/a..b.jpg",
+            "/api/apps/app-1/recordings/1700000000000-000001/frames/..%2Fsecret.jpg",
+            "/api/apps/app-1/recordings/1700000000000-000001/frames/bad!name.jpg",
+        ];
+
+        // Act
+        let mut answers = Vec::new();
+        for path in paths {
+            let response = send(&console, reqwest::Method::GET, path, None).await;
+            let status = response.status();
+            let error = response.json::<Value>().await.unwrap()["error"].clone();
+            answers.push((status, error));
+        }
+
+        // Assert
+        for (status, error) in answers {
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert_eq!(error, "invalid_frame_name");
+        }
+        assert!(recorder.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_recorder_error_during_frame_read_is_unavailable() {
+        // Arrange
+        let recorder = StubServer::run(StatusCode::INTERNAL_SERVER_ERROR, "{}").await;
+        let console = start_console_with_recorder(&recorder).await;
+
+        // Act
+        let response = send(
+            &console,
+            reqwest::Method::GET,
+            "/api/apps/app-1/recordings/1700000000000-000001/frames/1000-a.jpg",
+            None,
+        )
+        .await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            response.json::<Value>().await.unwrap()["error"],
+            "recorder_unavailable"
+        );
+    }
+
+    #[tokio::test]
+    async fn another_employees_app_has_no_frame_to_read() {
+        // Arrange
+        let recorder = StubServer::run(StatusCode::OK, "{}").await;
+        let console = start_console_with_recorder(&recorder).await;
+
+        // Act
+        let response = send(
+            &console,
+            reqwest::Method::GET,
+            "/api/apps/app-2/recordings/1700000000000-000001/frames/1000-a.jpg",
             None,
         )
         .await;
