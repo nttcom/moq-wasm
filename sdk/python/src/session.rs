@@ -6,7 +6,7 @@ use std::{
 use moqt::{
     AuthorizationTokenSource, CertificateVerification, ClientConfig, Endpoint, NATIVE, TrackName,
     TrackNamespace, Version,
-    client::{self, FetchError, GroupStartOptions, PublishTrackOptions, SubscribeOptions},
+    client::{self, FetchError, GroupStartOptions, SubscribeOptions},
     object::GroupOrder,
     subscribe::FilterType,
 };
@@ -22,7 +22,7 @@ use crate::{
     errors::{CloseInfo, TransportStats, publish_track_error, request_error},
     fetch::Fetch,
     location::Location,
-    media_broadcast::{MediaBroadcast, retention},
+    media_broadcast::{MediaBroadcast, publish_track_options},
     namespace_watch::NamespaceWatch,
     scope::SessionScope,
     subscription::Subscription,
@@ -353,17 +353,10 @@ impl Session {
         datagram: bool,
         priority: u8,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let retention = retention(retention_seconds)?;
+        let options = publish_track_options(retention_seconds, publish, datagram, priority)?;
         let session = self.session.clone();
         let scope = self.scope;
         self.scope.future_into_py(py, async move {
-            let options = PublishTrackOptions {
-                retention,
-                publish,
-                datagram,
-                priority,
-                on_demand: false,
-            };
             let writer = session
                 .publish_track(&namespace, &name, options)
                 .await

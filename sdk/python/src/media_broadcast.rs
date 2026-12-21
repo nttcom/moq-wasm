@@ -52,17 +52,10 @@ impl MediaBroadcast {
         datagram: bool,
         priority: u8,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let retention = retention(retention_seconds)?;
+        let options = publish_track_options(retention_seconds, publish, datagram, priority)?;
         let broadcast = self.broadcast.clone();
         let scope = self.scope;
         self.scope.future_into_py(py, async move {
-            let options = PublishTrackOptions {
-                retention,
-                publish,
-                datagram,
-                priority,
-                on_demand: false,
-            };
             let writer = broadcast
                 .publish_track(&name, options)
                 .await
@@ -310,13 +303,28 @@ fn py_error(error: MediaSourceError) -> PyErr {
     }
 }
 
-pub(crate) fn retention(seconds: f64) -> PyResult<Retention> {
+fn retention(seconds: f64) -> PyResult<Retention> {
     if seconds == 0.0 {
         return Ok(Retention::NewestOnly);
     }
     let duration = Duration::try_from_secs_f64(seconds)
         .map_err(|_| PyValueError::new_err(format!("invalid retention_seconds: {seconds}")))?;
     Ok(Retention::For(duration))
+}
+
+pub(crate) fn publish_track_options(
+    retention_seconds: f64,
+    publish: bool,
+    datagram: bool,
+    priority: u8,
+) -> PyResult<PublishTrackOptions> {
+    Ok(PublishTrackOptions {
+        retention: retention(retention_seconds)?,
+        publish,
+        datagram,
+        priority,
+        on_demand: false,
+    })
 }
 
 /// Whether a subscriber takes `track_name` (draft-18 §10.10).
