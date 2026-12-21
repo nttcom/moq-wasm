@@ -3,7 +3,6 @@ import { canvasContext } from '../../utils/canvas'
 import { FLOOR_DB, SPEAKING_DB, dbfs, formatDb, locLevelToDbfs, meterPercent, nextRms } from './acousticLevels'
 import {
   AudioLevelHistory,
-  BotAudioLevels,
   type WaveformColors,
   drawWaveform,
   waveformColumnCount,
@@ -70,7 +69,7 @@ export class AcousticMonitor {
   private bot = idleChannel()
   private micTarget = SILENT
   private botTarget = SILENT
-  private readonly levels = new BotAudioLevels()
+  private readonly levels = new AudioLevelHistory()
   private readonly micLevels = new AudioLevelHistory()
   private waveform: WaveformState | undefined
   private waveformDirty = true
@@ -151,7 +150,7 @@ export class AcousticMonitor {
   }
 
   observeAudioLevel(level: AudioLevel, edgeSeconds: number, window: ReplayWindow | undefined): void {
-    if (this.levels.observe(level, edgeSeconds, window)) {
+    if (this.levels.observePercent(meterPercent(locLevelToDbfs(level.level)), edgeSeconds, window)) {
       this.waveformDirty = true
     }
   }
