@@ -11,6 +11,7 @@ Deploys MoQT [relays](../../../services/relay/README.md) with the [VTS](../../..
 | [Temporary apps](../../../services/temporary-apps/README.md) | `temporaryApps.enabled` | Token issuer for `temp-…` apps, with a generated signing secret |
 | [Ingest](../../../services/ingest-gateway/README.md) | `ingestGateway.enabled` | RTMP (TCP 1935), RTMPS (TCP 443) and SRT (UDP 9000) on a `LoadBalancer` Service |
 | [Observability](../../../services/observability/README.md) | `observability.enabled` | Statistics API, ClickHouse, an OpenTelemetry collector the services export to, and HyperDX |
+| [Qdrant](../../../docs/architecture/decisions/qdrant.md) | `qdrant.enabled` | Vector database for recording search, on a StatefulSet with a PVC |
 
 [`values.yaml`](values.yaml) documents every value.
 
@@ -108,3 +109,4 @@ To keep a collector you already run, leave `observability.enabled` off and set `
 - The Secrets the chart generates (inner certificate, temporary-app secret, ClickHouse password, HyperDX secret) are read back from the cluster on upgrade. A tool that renders the chart without reaching the cluster makes new ones every time.
 - Signed download URLs of recordings need a `gs://` store.
 - `bot-dispatcher` keeps its records on a volume unless `botDispatcher.store` names an object store, and then runs as one replica.
+- Qdrant is a derived index with no backups; losing its volume needs a reindex from the transcripts.
