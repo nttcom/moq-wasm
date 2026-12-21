@@ -208,8 +208,10 @@ impl Embedder {
     }
 
     /// The embedding server documents one image content object per request, so
-    /// images are embedded one request at a time.
-    async fn embed_image(&self, jpeg: &[u8], token: Option<&str>) -> Result<Vec<f32>> {
+    /// images are embedded one request at a time. The ID token is fetched per
+    /// request because metadata-server tokens expire after an hour.
+    async fn embed_image(&self, jpeg: &[u8]) -> Result<Vec<f32>> {
+        let token = self.token().await?;
         let url = format!("{}/v1/embeddings", self.base_url());
         let image = format!("data:image/jpeg;base64,{}", STANDARD.encode(jpeg));
         let body = json!({
@@ -221,7 +223,7 @@ impl Embedder {
             }],
             "model": EMBEDDING_MODEL,
         });
-        self.request(&url, &body, 1, token)
+        self.request(&url, &body, 1, token.as_deref())
             .await?
             .into_iter()
             .next()
@@ -370,13 +372,9 @@ impl SearchIndex {
     }
 
     pub(crate) async fn embed_images(&self, images: &[Vec<u8>]) -> Result<Vec<Vec<f32>>> {
-        if images.is_empty() {
-            return Ok(Vec::new());
-        }
-        let token = self.embedder.token().await?;
         let mut vectors = Vec::with_capacity(images.len());
         for image in images {
-            vectors.push(self.embedder.embed_image(image, token.as_deref()).await?);
+            vectors.push(self.embedder.embed_image(image).await?);
         }
         Ok(vectors)
     }
