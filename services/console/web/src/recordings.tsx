@@ -161,7 +161,7 @@ export function RecordingsPage({ app }: { app: ConsoleApp }) {
           {searchResults.map((hit) => (
             <Card
               key={hit.recording_id}
-              title={hit.room}
+              title={roomName(hit.room)}
               aside={<span className="text-xs text-muted">{formatUnixTime(hit.recorded_at / 1000)}</span>}
             >
               <ol className="flex flex-col gap-1 text-[13px]">
@@ -223,7 +223,7 @@ function RecordingCard({
   const [vttUrl, setVttUrl] = useState<string | null>(null)
   const [pendingSeekMs, setPendingSeekMs] = useState<number | null>(null)
   const videoRef = useRef<HTMLVideoElement | null>(null)
-  const room = recording.namespace_prefix.split('/').slice(1).join('/')
+  const room = roomName(recording.namespace_prefix)
   const total = recording.files.reduce((sum, file) => sum + file.size_bytes, 0)
   const transcriptDone = recording.transcript?.state === 'done'
   const playingComposite = playing === 'composite.mp4'
@@ -444,7 +444,7 @@ function SearchTranscript({ appId, hit }: { appId: string; hit: RecordingHits })
 
   return (
     <Card
-      title={`${hit.room} の文字起こし`}
+      title={`${roomName(hit.room)} の文字起こし`}
       aside={<span className="text-xs text-muted">{formatUnixTime(hit.recorded_at / 1000)}</span>}
       className="mb-4.5"
     >
@@ -470,6 +470,10 @@ function downloadText(name: string, content: string, type: string) {
   anchor.download = name
   anchor.click()
   setTimeout(() => URL.revokeObjectURL(url), 0)
+}
+
+function roomName(namespace: string): string {
+  return namespace.split('/').slice(1).join('/')
 }
 
 function fileLabel(recording: Recording, name: string): string {
