@@ -40,7 +40,7 @@ Use only field names from this table; add new names here before using them:
 | `outcome` | Request result (`ok`, `rejected`, `timeout`, `failed`) or service call result (`relay.vts.verify`: `verified`/`unauthorized`/`unavailable`; `vts.request`: `verified`/`malformed_token`/`unknown_app`/`invalid_signature`) |
 | `relay_hostname` | Relay host on every root span (carried on each stdout line) |
 | `url` / `fallback_url` | Connection URL and `wss://` fallback URL |
-| `retry_delay_ms` | Milliseconds before the next reconnect attempt |
+| `retry_delay_ms` | Milliseconds before the next retry attempt |
 | `http_status` | HTTP response status from a service the process calls |
 | `encoding` | RTP encoding name of an RTSP or RTP stream (`H264`, `MPEG4-GENERIC`, …) |
 | `profile_token` / `profile_name` | ONVIF media profile token and name |

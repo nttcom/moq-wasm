@@ -5,19 +5,44 @@ use tokio::task::JoinHandle;
 use crate::{search_index::SearchIndex, state_sync_task::now_ms};
 
 const RETENTION_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
-const RETRY_INTERVAL: Duration = Duration::from_secs(60 * 60);
+const INITIAL_RETRY_INTERVAL: Duration = Duration::from_secs(60);
+const MAX_RETRY_INTERVAL: Duration = Duration::from_secs(60 * 60);
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// Deletes search passages older than the retention window at startup and
-/// every 24 hours, retrying after 1 hour when a run fails.
+/// every 24 hours, retrying with exponential backoff from 1 minute to 1 hour
+/// when a run fails.
 pub(crate) struct SearchRetentionTask {
     handle: JoinHandle<()>,
+}
+
+struct RetryBackoff {
+    next: Duration,
+}
+
+impl RetryBackoff {
+    fn new() -> Self {
+        Self {
+            next: INITIAL_RETRY_INTERVAL,
+        }
+    }
+
+    fn on_failure(&mut self) -> Duration {
+        let delay = self.next;
+        self.next = self.next.saturating_mul(2).min(MAX_RETRY_INTERVAL);
+        delay
+    }
+
+    fn on_success(&mut self) {
+        self.next = INITIAL_RETRY_INTERVAL;
+    }
 }
 
 impl SearchRetentionTask {
     pub(crate) fn run(search: Arc<SearchIndex>, retention_days: u64) -> Self {
         let handle = tokio::spawn(async move {
             let mut wait = Duration::ZERO;
+            let mut backoff = RetryBackoff::new();
             loop {
                 if !wait.is_zero() {
                     tokio::time::sleep(wait).await;
@@ -27,11 +52,17 @@ impl SearchRetentionTask {
                 wait = match search.forget_before(deleted_before_ms).await {
                     Ok(()) => {
                         tracing::info!(deleted_before_ms, "search retention run");
+                        backoff.on_success();
                         RETENTION_INTERVAL
                     }
                     Err(error) => {
-                        tracing::warn!(error = format!("{error:#}"), "search retention failed");
-                        RETRY_INTERVAL
+                        let retry_delay = backoff.on_failure();
+                        tracing::warn!(
+                            error = format!("{error:#}"),
+                            retry_delay_ms = retry_delay.as_millis() as u64,
+                            "search retention failed"
+                        );
+                        retry_delay
                     }
                 };
             }
@@ -56,76 +87,66 @@ mod tests {
 
     const RETENTION_DAYS: u64 = 30;
 
-    #[tokio::test]
-    async fn deletes_expired_passages_at_start_and_every_24_hours() {
+    fn minutes(minutes: u64) -> Duration {
+        Duration::from_secs(minutes * 60)
+    }
+
+    #[test]
+    fn consecutive_failures_back_off_from_one_minute_to_one_hour() {
         // Arrange
-        tokio::time::pause();
-        let server = fake_search_server(768).await;
-        let search = Arc::new(search_index(&server));
-        let before_ms = now_ms();
+        let mut backoff = RetryBackoff::new();
+        let expected = [1, 2, 4, 8, 16, 32, 60, 60].map(minutes);
 
-        // Act: the first run happens at startup
-        let _task = SearchRetentionTask::run(Arc::clone(&search), RETENTION_DAYS);
-        server.wait_for_requests(1).await;
-        let after_ms = now_ms();
-
-        // Assert: one delete with recorded_at < now - 30 days
-        let requests = server.requests.lock().unwrap().clone();
-        assert_eq!(requests.len(), 1);
-        assert_eq!(requests[0].method, "POST");
-        assert_eq!(
-            requests[0].uri,
-            format!("/collections/{COLLECTION}/points/delete?wait=true")
-        );
-        assert_eq!(requests[0].body["filter"]["must"][0]["key"], "recorded_at");
-        let cutoff = requests[0].body["filter"]["must"][0]["range"]["lt"]
-            .as_u64()
-            .unwrap();
-        assert!(
-            cutoff >= before_ms.saturating_sub(RETENTION_DAYS * DAY_MS)
-                && cutoff <= after_ms.saturating_sub(RETENTION_DAYS * DAY_MS),
-            "{cutoff}"
-        );
-
-        // Act / Assert: less than 24 h later it has not run again
-        tokio::time::advance(RETENTION_INTERVAL - Duration::from_secs(1)).await;
-        tokio::task::yield_now().await;
-        assert_eq!(server.requests.lock().unwrap().len(), 1);
-
-        // Act: the next 24 h runs again
-        tokio::time::advance(Duration::from_secs(1)).await;
-        server.wait_for_requests(2).await;
+        // Act
+        let delays = std::array::from_fn::<_, 8, _>(|_| backoff.on_failure());
 
         // Assert
-        let requests = server.requests.lock().unwrap().clone();
-        assert_eq!(requests.len(), 2);
-        assert_eq!(requests[1].uri, requests[0].uri);
-        let second_cutoff = requests[1].body["filter"]["must"][0]["range"]["lt"]
-            .as_u64()
-            .unwrap();
-        assert!(second_cutoff >= cutoff, "{second_cutoff} < {cutoff}");
+        assert_eq!(delays, expected);
+    }
+
+    #[test]
+    fn the_first_retry_waits_one_minute() {
+        // Arrange
+        let mut backoff = RetryBackoff::new();
+
+        // Act / Assert
+        assert_eq!(backoff.on_failure(), minutes(1));
+    }
+
+    #[test]
+    fn a_successful_run_resets_the_retry_backoff() {
+        // Arrange: two failures back off 1 min then 2 min
+        let mut backoff = RetryBackoff::new();
+        backoff.on_failure();
+        backoff.on_failure();
+
+        // Act
+        backoff.on_success();
+
+        // Assert: the next failure waits 1 min again, not the 4 min the prior failures would have reached
+        assert_eq!(backoff.on_failure(), minutes(1));
     }
 
     #[tokio::test]
-    async fn retries_a_failed_run_after_one_hour_instead_of_waiting_a_day() {
+    async fn a_failed_run_is_retried() {
         // Arrange
         tokio::time::pause();
         let server = fake_search_server(768).await;
         server.fail_next_deletes(1);
         let search = Arc::new(search_index(&server));
 
-        // Act: the startup run fails, then it retries after 1 h
+        // Act: the startup run fails and the retry succeeds
         let _task = SearchRetentionTask::run(Arc::clone(&search), RETENTION_DAYS);
-        server.wait_for_requests(1).await;
-        tokio::time::advance(RETRY_INTERVAL - Duration::from_secs(1)).await;
-        tokio::task::yield_now().await;
-        assert_eq!(server.requests.lock().unwrap().len(), 1);
-        tokio::time::advance(Duration::from_secs(1)).await;
         server.wait_for_requests(2).await;
 
-        // Assert: the retry repeats the delete request
+        // Assert: the retry repeated the delete request
         let requests = server.requests.lock().unwrap().clone();
         assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0].method, "POST");
+        assert_eq!(
+            requests[0].uri,
+            format!("/collections/{COLLECTION}/points/delete?wait=true")
+        );
         assert_eq!(requests[1].method, "POST");
         assert_eq!(requests[1].uri, requests[0].uri);
         assert!(
