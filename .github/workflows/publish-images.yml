@@ -1,13 +1,17 @@
 name: Publish Images
 
 # Builds release images of the relay and the VTS from master and pushes them to
-# GHCR. Packages start private; an org admin makes them public once.
+# GHCR.
 
 on:
   push:
     branches:
       - master
   workflow_dispatch:
+
+concurrency:
+  group: publish-images
+  cancel-in-progress: false
 
 jobs:
   publish:
