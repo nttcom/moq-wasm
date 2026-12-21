@@ -24,6 +24,7 @@ use crate::{
     store::{RecordingKey, RecordingStore},
     transcribe::{AsrClient, transcribe_events, transcribe_member},
     transcript::{Transcript, TranscriptSegment},
+    work_dir::{job_work_dir, remove_work_dir},
 };
 
 pub(crate) async fn run(args: TranscribeArgs) -> Result<()> {
@@ -33,7 +34,7 @@ pub(crate) async fn run(args: TranscribeArgs) -> Result<()> {
     store
         .write_transcript_state(&key, &JobState::Running)
         .await?;
-    let work_dir = args.work_dir.join(&args.id);
+    let work_dir = job_work_dir(&args.work_dir, &args.id, "transcribe");
     let result = async {
         let record = store
             .read_state(&key)
@@ -52,11 +53,7 @@ pub(crate) async fn run(args: TranscribeArgs) -> Result<()> {
         transcribe(&store, &key, &record, &work_dir, &asr, &args.asr_model).await
     }
     .await;
-    if let Err(error) = tokio::fs::remove_dir_all(&work_dir).await
-        && error.kind() != std::io::ErrorKind::NotFound
-    {
-        tracing::warn!(file_path = %work_dir.display(), %error, "cannot remove the work directory");
-    }
+    remove_work_dir(&work_dir).await;
     let state = match &result {
         Ok(()) => JobState::Done,
         Err(error) => {

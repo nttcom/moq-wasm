@@ -35,6 +35,7 @@ mod transcript;
 mod upload_task;
 mod visual_index;
 mod vod;
+mod work_dir;
 
 use std::{net::SocketAddr, path::PathBuf};
 

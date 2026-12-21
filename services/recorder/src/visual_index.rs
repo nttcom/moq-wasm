@@ -18,7 +18,8 @@ use crate::{
     room_recording::is_under,
     room_state::{RecordingFormat, RoomRecord},
     search_index::{SearchIndex, VisualPoint, indexable},
-    store::{RecordingKey, RecordingStore},
+    store::{MAX_FRAME_NAME_BYTES, RecordingKey, RecordingStore},
+    work_dir::{job_work_dir, remove_work_dir},
 };
 
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(10);
@@ -115,13 +116,9 @@ pub(crate) async fn index_visual_recording(
     if !indexable(&state) {
         return Ok(VisualIndexOutcome::Skipped);
     }
-    let work_dir = work_root.join(key.id());
+    let work_dir = job_work_dir(work_root, key.id(), "visual");
     let result = index_sources(store, key, &state, search, &work_dir).await;
-    if let Err(error) = tokio::fs::remove_dir_all(&work_dir).await
-        && error.kind() != std::io::ErrorKind::NotFound
-    {
-        tracing::warn!(file_path = %work_dir.display(), %error, "cannot remove the work directory");
-    }
+    remove_work_dir(&work_dir).await;
     result
 }
 
