@@ -14,6 +14,7 @@ pub(crate) const SAMPLE_RATE: u32 = 16_000;
 const PIECE_SECONDS: usize = 9 * 60;
 const QUIET_SEARCH_SECONDS: usize = 60;
 const WINDOW_SECONDS: usize = 1;
+const MAX_LOOKAHEAD: usize = 8;
 const MAX_IN_FLIGHT: usize = 2;
 const ASR_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
@@ -212,10 +213,13 @@ pub(crate) fn align(text: &str, words: &[Word]) -> Vec<CharTime> {
         end_ms: first_start,
     };
     let mut times = vec![first; text_chars.len()];
-    let mut next_text = 0;
+    let mut next_text = 0usize;
     let mut last = first;
     for (ch, time) in word_chars {
-        let Some(offset) = text_chars[next_text..]
+        let window_end = next_text
+            .saturating_add(MAX_LOOKAHEAD)
+            .min(text_chars.len());
+        let Some(offset) = text_chars[next_text..window_end]
             .iter()
             .position(|&candidate| candidate == ch)
         else {
@@ -481,6 +485,67 @@ mod tests {
         );
     }
 
+    #[test]
+    fn skips_an_unmatched_word_char_without_shifting_later_words() {
+        // Arrange: the word char X is absent from the text
+        let words = [
+            Word {
+                word: "あい".to_string(),
+                start: 0.0,
+                end: 0.5,
+            },
+            Word {
+                word: "X".to_string(),
+                start: 1.0,
+                end: 1.5,
+            },
+            Word {
+                word: "うえお".to_string(),
+                start: 2.0,
+                end: 2.5,
+            },
+        ];
+
+        // Act
+        let times = align("あいうえおかきくけこ", &words);
+
+        // Assert: "う" takes the third word's time
+        assert_eq!(times[0], time(0, 500));
+        assert_eq!(times[1], time(0, 500));
+        assert_eq!(times[2], time(2_000, 2_500));
+        assert_eq!(times[3], time(2_000, 2_500));
+        assert_eq!(times[4], time(2_000, 2_500));
+        assert_eq!(times[9], time(2_000, 2_500));
+    }
+
+    #[test]
+    fn ignores_a_word_char_that_matches_beyond_the_lookahead() {
+        // Arrange: "そ" is more than 8 text chars ahead
+        let words = [
+            Word {
+                word: "あい".to_string(),
+                start: 0.0,
+                end: 0.5,
+            },
+            Word {
+                word: "そ".to_string(),
+                start: 1.0,
+                end: 1.5,
+            },
+            Word {
+                word: "うえお".to_string(),
+                start: 2.0,
+                end: 2.5,
+            },
+        ];
+
+        // Act
+        let times = align("あいうえおかきくけこさしすせそ", &words);
+
+        // Assert: the far "そ" is skipped and "う" keeps the third word's time
+        assert_eq!(times[2], time(2_000, 2_500));
+    }
+
     fn distinct_text_and_kept() -> impl Strategy<Value = (String, Vec<bool>)> {
         (
             prop::collection::vec(any::<u32>(), 26),
@@ -512,6 +577,13 @@ mod tests {
                 .collect();
             let first_kept = kept.iter().position(|keep| *keep);
             let first_start = first_kept.map_or(0, |index| index as u64 * 1_000);
+            let mut next_text = 0;
+            for (index, keep) in kept.iter().enumerate() {
+                if *keep {
+                    prop_assume!(index < next_text + MAX_LOOKAHEAD);
+                    next_text = index + 1;
+                }
+            }
 
             let times = align(&text, &words);
 
