@@ -11,17 +11,21 @@ See [`crates/transcode/README.md`](../../../crates/transcode/README.md) for usag
 | `pcm` | Blocking `decode_pcm` from an audio `EventSource`. |
 | `frames` | Blocking `sample_frames` from a video `EventSource`. |
 | `ladder` | Standard rendition ladder for `Transcoder`. |
-| `pipeline` | Shared GStreamer pipeline, `appsrc`/`appsink`, and buffer helpers. |
+| `pipeline` | Shared GStreamer pipeline, `appsrc`/`appsink`, buffer, and blocking audio decode helpers. |
 
 ## Blocking Decode Pipelines
 
-`decode_pcm` and `sample_frames` take an `EventSource`, spawn a feeder thread
-that pushes samples into an `appsrc ! decodebin3 ! ... ! appsink` pipeline, and
-pull decoded output on the calling thread. They are called from `spawn_blocking`
-and both use `compositor::with_samples` to return an empty result without
-starting a pipeline when the source has no samples. Decoder selection matches
-the compositor: `decodebin3` picks the decoder for H.264, H.265, VP8, VP9, and
-AV1.
+`decode_pcm`, `Loudness::measure`, and `sample_frames` take an `EventSource`,
+spawn a feeder thread that pushes samples into an
+`appsrc ! decodebin3 ! ... ! appsink` pipeline, and pull decoded output on the
+calling thread. They are called from `spawn_blocking` and use
+`compositor::with_samples` to return an empty result without starting a pipeline
+when the source has no samples. `decode_pcm` and `Loudness::measure` share
+`pipeline::decode_audio(events, format, rate, name, on_buffer)`, which runs
+`appsrc ! decodebin3 ! audioconvert ! audioresample ! audio/x-raw` with mono
+interleaved output at a fixed rate and calls `on_buffer` for each decoded
+buffer. Decoder selection matches the compositor: `decodebin3` picks the decoder
+for H.264, H.265, VP8, VP9, and AV1.
 
 ### Frame Sampling
 
