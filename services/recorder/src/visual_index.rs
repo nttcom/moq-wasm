@@ -1,6 +1,6 @@
 use std::{collections::VecDeque, path::Path as LocalPath, sync::Arc, time::Duration};
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use aws_lc_rs::digest::{self, SHA256};
 use broadcast::selection::{self, AudioChoice, SourceChoice, TrackChoice, VideoChoice};
 use mediapack::{
@@ -18,7 +18,7 @@ use crate::{
     recorder::Content,
     room_recording::is_under,
     room_state::{RecordingFormat, RoomRecord},
-    search_index::{SearchIndex, VisualPoint, indexable},
+    search_index::{BackfillKind, IndexOutcome, SearchIndex, VisualPoint, backfill},
     store::{MAX_FRAME_NAME_BYTES, RecordingKey, RecordingStore},
     work_dir::{job_work_dir, remove_work_dir},
 };
@@ -144,30 +144,18 @@ fn frame_name(start_ms: u64, source: &str, identity: &str) -> String {
     format!("{prefix}{slug}{suffix}")
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum VisualIndexOutcome {
-    Indexed,
-    Skipped,
-}
-
 /// Indexes the video frames of a finished recording. The room comes from the
 /// stored recording state, and `recorded_at` from the manifest's `started_at_ms`
 /// for MoQ or the room's earliest capture origin for MP4.
 pub(crate) async fn index_visual_recording(
     store: &RecordingStore,
     key: &RecordingKey,
+    state: &RoomRecord,
     search: &SearchIndex,
     work_root: &LocalPath,
-) -> Result<VisualIndexOutcome> {
-    let state = store
-        .read_state(key)
-        .await?
-        .with_context(|| format!("recording {} has no state", key.id()))?;
-    if !indexable(&state) {
-        return Ok(VisualIndexOutcome::Skipped);
-    }
+) -> Result<IndexOutcome> {
     let work_dir = job_work_dir(work_root, key.id(), "visual");
-    let result = index_sources(store, key, &state, search, &work_dir).await;
+    let result = index_sources(store, key, state, search, &work_dir).await;
     remove_work_dir(&work_dir).await;
     result
 }
@@ -178,7 +166,7 @@ async fn index_sources(
     state: &RoomRecord,
     search: &SearchIndex,
     work_dir: &LocalPath,
-) -> Result<VisualIndexOutcome> {
+) -> Result<IndexOutcome> {
     let (sources, recorded_at_ms) = match state.format {
         RecordingFormat::Mp4 => match mp4_sources(store, key, work_dir).await? {
             Some(found) => found,
@@ -187,7 +175,7 @@ async fn index_sources(
                     recording_id = %key.id(),
                     "visual index skipped because the recording has no media"
                 );
-                return Ok(VisualIndexOutcome::Skipped);
+                return Ok(IndexOutcome::Skipped);
             }
         },
         RecordingFormat::Moq => {
@@ -198,7 +186,7 @@ async fn index_sources(
                     recording_id = %key.id(),
                     "visual index skipped because the recording has no media"
                 );
-                return Ok(VisualIndexOutcome::Skipped);
+                return Ok(IndexOutcome::Skipped);
             };
             let recording = Arc::new(recording);
             let started_at_ms = recording.started_at_ms;
@@ -263,7 +251,7 @@ async fn index_sources(
         indexed_frame_count,
         "recording visual index finished"
     );
-    Ok(VisualIndexOutcome::Indexed)
+    Ok(IndexOutcome::Indexed)
 }
 
 async fn mp4_sources(
@@ -449,67 +437,17 @@ pub(crate) async fn run(args: VisualIndexArgs) -> Result<()> {
         .context("--search-qdrant-url and --search-embedding-url are required for indexing")?;
     ensure!(!args.app.is_empty(), "--app must not be empty");
     let store = RecordingStore::open(&args.store)?;
-    match (&args.id, args.all) {
-        (Some(id), false) => {
-            let key =
-                RecordingKey::new(&args.app, id).context("--app and --id must not be empty")?;
-            let state = store
-                .read_state(&key)
-                .await?
-                .with_context(|| format!("recording {id} has no state"))?;
-            ensure!(indexable(&state), "recording {id} is not finished");
-            index_visual_recording(&store, &key, &search, &args.work_dir).await?;
-            Ok(())
-        }
-        (None, true) => {
-            let mut indexed = 0usize;
-            let mut skipped = 0usize;
-            let mut failed = 0usize;
-            for key in store.app_recordings(&args.app).await? {
-                let state = match store.read_state(&key).await {
-                    Ok(Some(state)) => state,
-                    Ok(None) => {
-                        skipped += 1;
-                        continue;
-                    }
-                    Err(error) => {
-                        tracing::warn!(
-                            recording_id = %key.id(),
-                            error = format!("{error:#}"),
-                            "visual index failed"
-                        );
-                        failed += 1;
-                        continue;
-                    }
-                };
-                if !indexable(&state) {
-                    skipped += 1;
-                    continue;
-                }
-                match index_visual_recording(&store, &key, &search, &args.work_dir).await {
-                    Ok(VisualIndexOutcome::Indexed) => indexed += 1,
-                    Ok(VisualIndexOutcome::Skipped) => skipped += 1,
-                    Err(error) => {
-                        tracing::warn!(
-                            recording_id = %key.id(),
-                            error = format!("{error:#}"),
-                            "visual index failed"
-                        );
-                        failed += 1;
-                    }
-                }
-            }
-            tracing::info!(
-                indexed_count = indexed,
-                skipped_count = skipped,
-                failed_count = failed,
-                "recording visual index backfill finished"
-            );
-            ensure!(failed == 0, "visual index failed for {failed} recording(s)");
-            Ok(())
-        }
-        _ => bail!("give either --id <id> or --all"),
-    }
+    backfill(
+        &store,
+        &args.app,
+        args.id.as_deref(),
+        args.all,
+        BackfillKind::Visual,
+        async |key, state| {
+            index_visual_recording(&store, key, state, &search, &args.work_dir).await
+        },
+    )
+    .await
 }
 
 #[cfg(test)]

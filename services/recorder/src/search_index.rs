@@ -847,12 +847,28 @@ fn lines(records: &[(u64, Value)]) -> Vec<(u64, &str, &str)> {
         .collect()
 }
 
-pub(crate) fn indexable(state: &RoomRecord) -> bool {
+fn indexable(state: &RoomRecord) -> bool {
     state.state == RoomState::Finished
 }
 
-/// Whether `index_recording` wrote the recording's passages or skipped it
-/// because an MP4 recording has no transcript yet.
+enum IndexableState {
+    Finished(RoomRecord),
+    Missing,
+    Unfinished,
+}
+
+async fn read_indexable_state(
+    store: &RecordingStore,
+    key: &RecordingKey,
+) -> Result<IndexableState> {
+    match store.read_state(key).await? {
+        None => Ok(IndexableState::Missing),
+        Some(state) if indexable(&state) => Ok(IndexableState::Finished(state)),
+        Some(_) => Ok(IndexableState::Unfinished),
+    }
+}
+
+/// Whether indexing wrote the recording's data or skipped it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum IndexOutcome {
     Indexed,
@@ -866,12 +882,9 @@ pub(crate) enum IndexOutcome {
 pub(crate) async fn index_recording(
     store: &RecordingStore,
     key: &RecordingKey,
+    state: &RoomRecord,
     search: &SearchIndex,
 ) -> Result<IndexOutcome> {
-    let state = store
-        .read_state(key)
-        .await?
-        .with_context(|| format!("recording {} has no state", key.id()))?;
     let (records, recorded_at_ms) = match state.format {
         RecordingFormat::Moq => {
             let recording = StoredRecording::open(store, key, &state.namespace_prefix).await?;
@@ -910,9 +923,9 @@ pub(crate) async fn index_if_configured(
     let Some(search) = search else {
         return;
     };
-    let state = match store.read_state(key).await {
-        Ok(Some(state)) => state,
-        Ok(None) => {
+    let state = match read_indexable_state(store, key).await {
+        Ok(IndexableState::Finished(state)) => state,
+        Ok(IndexableState::Missing) => {
             tracing::error!(
                 recording_id = %key.id(),
                 error = "recording has no state",
@@ -920,6 +933,7 @@ pub(crate) async fn index_if_configured(
             );
             return;
         }
+        Ok(IndexableState::Unfinished) => return,
         Err(error) => {
             tracing::error!(
                 recording_id = %key.id(),
@@ -929,10 +943,11 @@ pub(crate) async fn index_if_configured(
             return;
         }
     };
-    if !indexable(&state) {
-        return;
-    }
-    let error = match tokio::time::timeout(INDEX_TIMEOUT, index_recording(store, key, search)).await
+    let error = match tokio::time::timeout(
+        INDEX_TIMEOUT,
+        index_recording(store, key, &state, search),
+    )
+    .await
     {
         Ok(Ok(_)) => None,
         Ok(Err(error)) => Some(format!("{error:#}")),
@@ -946,77 +961,132 @@ pub(crate) async fn index_if_configured(
     }
 }
 
-pub(crate) async fn run(args: IndexArgs) -> Result<()> {
-    let search = SearchIndex::from_args(&args.search)?
-        .context("--search-qdrant-url and --search-embedding-url are required for indexing")?;
-    ensure!(!args.app.is_empty(), "--app must not be empty");
-    let store = RecordingStore::open(&args.store)?;
-    match (&args.id, args.all) {
+#[derive(Clone, Copy)]
+pub(crate) enum BackfillKind {
+    Speech,
+    Visual,
+}
+
+impl BackfillKind {
+    fn failure(self) -> &'static str {
+        match self {
+            Self::Speech => "search indexing failed",
+            Self::Visual => "visual index failed",
+        }
+    }
+
+    fn warn_failed(self, key: &RecordingKey, error: &anyhow::Error) {
+        match self {
+            Self::Speech => tracing::warn!(
+                recording_id = %key.id(),
+                error = format!("{error:#}"),
+                "search indexing failed"
+            ),
+            Self::Visual => tracing::warn!(
+                recording_id = %key.id(),
+                error = format!("{error:#}"),
+                "visual index failed"
+            ),
+        }
+    }
+
+    fn log_finished(self, indexed: usize, skipped: usize, failed: usize) {
+        match self {
+            Self::Speech => tracing::info!(
+                indexed_count = indexed,
+                skipped_count = skipped,
+                failed_count = failed,
+                "search backfill finished"
+            ),
+            Self::Visual => tracing::info!(
+                indexed_count = indexed,
+                skipped_count = skipped,
+                failed_count = failed,
+                "recording visual index backfill finished"
+            ),
+        }
+    }
+
+    fn id_skipped(self, id: &str) -> Result<()> {
+        match self {
+            Self::Speech => bail!("recording {id} has no transcript yet"),
+            Self::Visual => Ok(()),
+        }
+    }
+}
+
+pub(crate) async fn backfill<F>(
+    store: &RecordingStore,
+    app: &str,
+    id: Option<&str>,
+    all: bool,
+    kind: BackfillKind,
+    index: F,
+) -> Result<()>
+where
+    F: AsyncFn(&RecordingKey, &RoomRecord) -> Result<IndexOutcome>,
+{
+    match (id, all) {
         (Some(id), false) => {
-            let key =
-                RecordingKey::new(&args.app, id).context("--app and --id must not be empty")?;
-            let state = store
-                .read_state(&key)
-                .await?
-                .with_context(|| format!("recording {id} has no state"))?;
-            ensure!(indexable(&state), "recording {id} is not finished");
-            match index_recording(&store, &key, &search).await? {
+            let key = RecordingKey::new(app, id).context("--app and --id must not be empty")?;
+            let state = match read_indexable_state(store, &key).await? {
+                IndexableState::Finished(state) => state,
+                IndexableState::Missing => bail!("recording {id} has no state"),
+                IndexableState::Unfinished => bail!("recording {id} is not finished"),
+            };
+            match index(&key, &state).await? {
                 IndexOutcome::Indexed => Ok(()),
-                IndexOutcome::Skipped => bail!("recording {id} has no transcript yet"),
+                IndexOutcome::Skipped => kind.id_skipped(id),
             }
         }
         (None, true) => {
             let mut indexed = 0usize;
             let mut skipped = 0usize;
             let mut failed = 0usize;
-            for key in store.app_recordings(&args.app).await? {
-                let state = match store.read_state(&key).await {
-                    Ok(Some(state)) => state,
-                    Ok(None) => {
+            for key in store.app_recordings(app).await? {
+                let state = match read_indexable_state(store, &key).await {
+                    Ok(IndexableState::Finished(state)) => state,
+                    Ok(IndexableState::Missing | IndexableState::Unfinished) => {
                         skipped += 1;
                         continue;
                     }
                     Err(error) => {
-                        tracing::warn!(
-                            recording_id = %key.id(),
-                            error = format!("{error:#}"),
-                            "search indexing failed"
-                        );
+                        kind.warn_failed(&key, &error);
                         failed += 1;
                         continue;
                     }
                 };
-                if !indexable(&state) {
-                    skipped += 1;
-                    continue;
-                }
-                match index_recording(&store, &key, &search).await {
+                match index(&key, &state).await {
                     Ok(IndexOutcome::Indexed) => indexed += 1,
                     Ok(IndexOutcome::Skipped) => skipped += 1,
                     Err(error) => {
-                        tracing::warn!(
-                            recording_id = %key.id(),
-                            error = format!("{error:#}"),
-                            "search indexing failed"
-                        );
+                        kind.warn_failed(&key, &error);
                         failed += 1;
                     }
                 }
             }
-            tracing::info!(
-                indexed_count = indexed,
-                skipped_count = skipped,
-                failed_count = failed,
-                "search backfill finished"
-            );
-            ensure!(
-                failed == 0,
-                "search indexing failed for {failed} recording(s)"
-            );
+            kind.log_finished(indexed, skipped, failed);
+            ensure!(failed == 0, "{} for {failed} recording(s)", kind.failure());
             Ok(())
         }
         _ => bail!("give either --id <id> or --all"),
     }
+}
+
+pub(crate) async fn run(args: IndexArgs) -> Result<()> {
+    let search = SearchIndex::from_args(&args.search)?
+        .context("--search-qdrant-url and --search-embedding-url are required for indexing")?;
+    ensure!(!args.app.is_empty(), "--app must not be empty");
+    let store = RecordingStore::open(&args.store)?;
+    backfill(
+        &store,
+        &args.app,
+        args.id.as_deref(),
+        args.all,
+        BackfillKind::Speech,
+        async |key, state| index_recording(&store, key, state, &search).await,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -1339,14 +1409,14 @@ mod tests {
         let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
         let search = index(&server);
         let store = RecordingStore::open(&Url::parse("memory:///").unwrap()).unwrap();
-        store
-            .write_state(&room_record(RoomState::Finished))
-            .await
-            .unwrap();
+        let state = room_record(RoomState::Finished);
+        store.write_state(&state).await.unwrap();
         let key = room_record_key();
 
         // Act
-        let outcome = index_recording(&store, &key, &search).await.unwrap();
+        let outcome = index_recording(&store, &key, &state, &search)
+            .await
+            .unwrap();
 
         // Assert
         assert_eq!(outcome, IndexOutcome::Skipped);
@@ -2105,16 +2175,16 @@ mod tests {
         ])
         .await;
         let key = RecordingKey::new("anon", "id").unwrap();
-        store
-            .write_state(&RoomRecord {
-                format: RecordingFormat::Moq,
-                ..room_record(RoomState::Finished)
-            })
-            .await
-            .unwrap();
+        let state = RoomRecord {
+            format: RecordingFormat::Moq,
+            ..room_record(RoomState::Finished)
+        };
+        store.write_state(&state).await.unwrap();
 
         // Act
-        index_recording(&store, &key, &search).await.unwrap();
+        index_recording(&store, &key, &state, &search)
+            .await
+            .unwrap();
 
         // Assert
         let requests = server.requests.lock().unwrap().clone();
