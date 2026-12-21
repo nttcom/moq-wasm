@@ -376,6 +376,7 @@ impl TrackDecryption {
         self.try_unprotect(object).ok()
     }
 
+    /// Passes `object` through without a decryptor; `None` when decryption fails.
     pub fn decrypt(
         decryption: Option<&Self>,
         object: client::ReceivedObject,
