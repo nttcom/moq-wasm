@@ -36,6 +36,10 @@ Serve EmbeddingGemma 2 Q8_0 with the stock llama.cpp `llama-server --embeddings`
 
 The GGUF metadata covers mean pooling, the 768-dimensional output, and the dense projection, so the server needs no custom code. Its flags are `--embeddings`, `-ub 2048`, and `-b 2048`, where the larger batch sizes accept inputs over 512 tokens. Q8_0 keeps parity with the float32 reference and runs about 16x faster than BF16 on CPU.
 
+## Usage
+
+- **`embedding-server`** (2026-12-21): `deploy/embedding-server/` bakes `mmproj-embeddinggemma-2-Q8_0.gguf` (554,821,056 bytes) and passes `--mmproj` and `--image-max-tokens 70`, so `/v1/embeddings` embeds JPEG frames into the same 768-dimensional space as text; image inputs take no prompt prefix. The 70-token budget costs about 5.8x less CPU per frame than the default 280 and matched or beat it in retrieval (R@1 16/18 vs 14/18, R@5 18/18). Single frames are used instead of video clips: clips cost about 10x the latency, average away the timestamp, and need `--video-fps 1`. No VLM is used. `-t` is set from `LLAMA_THREADS`, which must match the Cloud Run vCPU count. Peak cgroup memory is about 0.92 GB after a 70-token image, so 1 vCPU / 2 GiB is enough.
+
 ## Consequences
 
 - **Positive:** No resident VM or GPU; the service scales to zero. The image uses the upstream llama.cpp server unchanged, and `recorder` adds no crate for embeddings.
