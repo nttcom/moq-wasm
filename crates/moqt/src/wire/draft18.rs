@@ -40,15 +40,15 @@ pub fn decode_properties(bytes: Bytes) -> anyhow::Result<Vec<KeyValuePair>> {
 /// Serializes a Track Namespace and Track Name as draft-18 §2.4.1 requires,
 /// matching draft-ietf-moq-secure-objects-01 §3.3.1.
 ///
-/// # Panics
-///
-/// Panics when a namespace field is empty or the full track name exceeds the
-/// draft-18 §2.4.1 limits.
-pub fn encode_full_track_name(namespace: &TrackNamespace, track_name: &TrackName) -> Bytes {
+/// Returns an error when a namespace field is empty or the full track name
+/// exceeds the draft-18 §2.4.1 limits.
+pub fn encode_full_track_name(
+    namespace: &TrackNamespace,
+    track_name: &TrackName,
+) -> anyhow::Result<Bytes> {
     let mut buf = BytesMut::new();
-    codec::put_full_track_name(&mut buf, namespace, track_name)
-        .expect("track namespace and name within draft-18 §2.4.1 limits");
-    buf.freeze()
+    codec::put_full_track_name(&mut buf, namespace, track_name)?;
+    Ok(buf.freeze())
 }
 
 #[cfg(test)]
@@ -56,8 +56,8 @@ mod tests {
     use bytes::Bytes;
 
     use super::{decode_properties, encode_full_track_name, encode_properties};
-    use crate::TrackNamespace;
     use crate::object::{KeyValuePair, VariantType};
+    use crate::{TrackName, TrackNamespace};
 
     fn decode_hex(text: &str) -> Vec<u8> {
         (0..text.len())
@@ -157,10 +157,23 @@ mod tests {
         // Act / Assert
         for (namespace, track_name, expected) in vectors {
             assert_eq!(
-                encode_full_track_name(&namespace, &track_name.into()),
+                encode_full_track_name(&namespace, &track_name.into()).unwrap(),
                 Bytes::from(decode_hex(expected)),
                 "{namespace} / {track_name}"
             );
         }
+    }
+
+    #[test]
+    fn encode_full_track_name_rejects_empty_namespace_field() {
+        // Arrange
+        let namespace = TrackNamespace::from(["example.com", ""]);
+        let track_name = TrackName::from("video");
+
+        // Act
+        let result = encode_full_track_name(&namespace, &track_name);
+
+        // Assert
+        assert!(result.is_err());
     }
 }
