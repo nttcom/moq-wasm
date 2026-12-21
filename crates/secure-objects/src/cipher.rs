@@ -275,8 +275,10 @@ impl DerivedTrackKey {
     }
 }
 
-/// Pure one-shot protect (derives key/salt per call).
-pub fn protect(
+/// Pure one-shot protect for crate tests (derives key/salt per call and skips
+/// [`KeyUsage`] accounting).
+#[cfg(test)]
+pub(crate) fn protect(
     track: &FullTrackName,
     key_id: KeyId,
     base_key: &TrackBaseKey,
@@ -295,8 +297,9 @@ pub fn protect(
     })
 }
 
-/// Pure one-shot unprotect (derives key/salt per call).
-pub fn unprotect(
+/// Pure one-shot unprotect for crate tests (derives key/salt per call).
+#[cfg(test)]
+pub(crate) fn unprotect(
     track: &FullTrackName,
     keys: &crate::keys::NamespaceKeySet,
     metadata: ObjectMetadata,

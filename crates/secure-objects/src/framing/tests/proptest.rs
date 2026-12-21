@@ -10,9 +10,9 @@ use super::super::{
     has_key_id, partition_loc_headers,
 };
 use super::{keys_for, metadata};
+use crate::cipher::{protect, unprotect};
 use crate::error::{ProtectError, UnprotectError};
 use crate::keys::{KeyId, NamespaceKeySet, TrackBaseKey};
-use crate::{protect, unprotect};
 
 fn name_field() -> impl Strategy<Value = Bytes> {
     prop_oneof![

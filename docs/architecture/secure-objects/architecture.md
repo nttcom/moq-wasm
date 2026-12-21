@@ -24,7 +24,7 @@ flowchart LR
     subgraph Publisher["Publisher Endpoint (SDK)"]
         AppPub["App supplies NamespaceKeys"] --> MediaPub["MediaSource / Catalog / EventTimeline"]
         MediaPub -->|"Plaintext payload + flat LOC headers"| BroadcastPub["broadcast::ConnectedRelay"]
-        BroadcastPub -->|"Partition LOC into PlainObject + protect(FullTrackName, metadata)"| SecPub["secure-objects::protect"]
+        BroadcastPub -->|"Partition LOC into PlainObject + DerivedTrackKey::protect(metadata)"| SecPub["secure-objects::DerivedTrackKey::protect"]
         SecPub -->|"ProtectedObject: ciphertext + 0x0B(KeyID, Timestamp, Timescale)"| Origin["moqt::OriginalPublisher (write_transform)"]
     end
 
@@ -34,7 +34,7 @@ flowchart LR
         Relay -->|"MoQT draft-18 (unchanged 0x0B & priority)"| MoqSub["moqt::TrackReader / client::Subscription"]
         MoqSub -->|"ReceivedObject (with publisher_priority)"| BroadcastSub["broadcast::unprotect_received_object"]
         AppSub["App supplies NamespaceKeys"] --> BroadcastSub
-        BroadcastSub -->|"unprotect(FullTrackName, ProtectedObject) + flatten 0x0B & 0x0A"| SecSub["secure-objects::unprotect"]
+        BroadcastSub -->|"DerivedTrackKey::unprotect(metadata, ProtectedObject) + flatten 0x0B & 0x0A"| SecSub["secure-objects::DerivedTrackKey::unprotect"]
         SecSub -->|"Plaintext payload + flat LOC headers"| Consumer["Catalog / LocDemuxer / LivePlayer / EventTimeline"]
     end
 ```
@@ -250,26 +250,9 @@ pub fn partition_loc_headers(headers: moqt::object::ExtensionHeaders) -> Partiti
 
 /// Returns `true` if `headers` contains an `0x0B` Immutable Properties block carrying Key ID (`0x02`).
 pub fn has_key_id(headers: &moqt::object::ExtensionHeaders) -> bool;
-
-/// Pure one-shot protect (derives key/salt per call). Used by tests and `DerivedTrackKey`.
-pub fn protect(
-    track: &FullTrackName,
-    key_id: KeyId,
-    base_key: &TrackBaseKey,
-    metadata: ObjectMetadata,
-    plain: &PlainObject,
-) -> Result<ProtectedObject, ProtectError>;
-
-/// Pure one-shot unprotect (derives key/salt per call).
-pub fn unprotect(
-    track: &FullTrackName,
-    keys: &NamespaceKeySet,
-    metadata: ObjectMetadata,
-    protected: &ProtectedObject,
-) -> Result<UnprotectedObject, UnprotectError>;
 ```
 
-`DerivedTrackKey` exposes `protect(&self, metadata: ObjectMetadata, plain: &PlainObject) -> Result<ProtectResult, ProtectError>` and `unprotect(&self, metadata: ObjectMetadata, protected: &ProtectedObject) -> Result<UnprotectedObject, UnprotectError>` to skip per-object HKDF on the media hot path while accounting encrypted blocks in `Arc<KeyUsage>`.
+`DerivedTrackKey` exposes `protect(&self, metadata: ObjectMetadata, plain: &PlainObject) -> Result<ProtectResult, ProtectError>` and `unprotect(&self, metadata: ObjectMetadata, protected: &ProtectedObject) -> Result<UnprotectedObject, UnprotectError>` to skip per-object HKDF on the media hot path while accounting encrypted blocks in `Arc<KeyUsage>`. The pure one-shot `protect` and `unprotect` helpers are `pub(crate)` for crate tests only, so the public API always goes through `DerivedTrackKey` and its draft §6.3 `KeyUsage` accounting.
 
 ```rust
 /// Errors constructing a `FullTrackName`.
@@ -421,7 +404,7 @@ How `moqt` and `broadcast` uphold this invariant:
 Group IDs start from `wall_clock().micros()` (~1.77 × 10^15 ≈ 2^50.6) and increment by 1, fitting 64 bits for millennia.
 
 Handling:
-1. `secure-objects::protect` and `unprotect` validate `u32::try_from(location.object_id)`, returning `ProtectError::ObjectIdOutOfRange` / `UnprotectError::ObjectIdOutOfRange` and refusing to process any object with `object_id > u32::MAX` (draft §3.6 MUST NOT).
+1. `DerivedTrackKey::protect` and `DerivedTrackKey::unprotect` validate `u32::try_from(location.object_id)`, returning `ProtectError::ObjectIdOutOfRange` / `UnprotectError::ObjectIdOutOfRange` and refusing to process any object with `object_id > u32::MAX` (draft §3.6 MUST NOT).
 2. `OriginalPublisher::write_transform` previews placement before mutating `ObjectNumbering`, so `ObjectIdOutOfRange` fails the write without advancing the counter.
 3. **Single-layer rollover in `broadcast`**: `BroadcastTrackWriter` (from `Broadcast::publish_track`) opens a new group (`GroupBoundary::Next`) whenever the next `GroupBoundary::Within` write would exceed `u32::MAX` (after writing `object_id == u32::MAX`). Because this lives in `broadcast`, all three SDKs inherit it without duplicating rollover logic. Media tracks fail with `ProtectError::ObjectIdOutOfRange` rather than opening a non-keyframe video group.
 

@@ -7,10 +7,9 @@ use super::super::{FullTrackName, PlainObject, has_key_id, partition_loc_headers
 use super::{
     base_key, keys_for, metadata, plaintext_with_inner, seal_plaintext_with_immutable, track,
 };
-use crate::cipher::{self, TrackMaterial};
+use crate::cipher::{self, TrackMaterial, protect, unprotect};
 use crate::error::UnprotectError;
 use crate::keys::KeyId;
-use crate::{protect, unprotect};
 
 #[test]
 fn full_track_name_rejects_invalid_names() {
