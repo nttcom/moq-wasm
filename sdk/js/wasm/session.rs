@@ -834,7 +834,8 @@ impl Subscription {
 
     /// Internal: reports a catalog object's decryption outcome to the page, a
     /// mapped reason when it could not be decrypted and no argument when it
-    /// decrypted or arrived in plaintext.
+    /// decrypted or arrived in plaintext. With a listener and no keys, an
+    /// encrypted object is dropped instead of delivered as ciphertext.
     #[wasm_bindgen(js_name = setDecryptionOutcomeListener)]
     pub fn set_decryption_outcome_listener(&self, listener: Function) {
         *self.decryption_outcome_listener.borrow_mut() = Some(listener);
@@ -941,11 +942,14 @@ impl Subscription {
     fn decrypt(&self, object: ReceivedObject) -> Option<ReceivedObject> {
         let listener = self.decryption_outcome_listener.borrow().clone();
         let Some(decryption) = self.decryption.as_ref() else {
-            if let Some(listener) = listener.as_ref() {
-                let reason =
-                    crate::decryption_error::is_encrypted(&object).then_some("missing-key");
-                e2ee::notify_decryption_outcome(listener, reason);
+            let Some(listener) = listener.as_ref() else {
+                return Some(object);
+            };
+            if crate::decryption_error::is_encrypted(&object) {
+                e2ee::notify_decryption_outcome(listener, Some("missing-key"));
+                return None;
             }
+            e2ee::notify_decryption_outcome(listener, None);
             return Some(object);
         };
         match decryption.try_unprotect(object) {
