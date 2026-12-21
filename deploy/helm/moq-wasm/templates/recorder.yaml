@@ -71,6 +71,11 @@ spec:
             - name: TEMPORARY_APPS_URL
               value: http://{{ .Release.Name }}-temporary-apps:8083
             {{- end }}
+            {{- with include "moq-wasm.recorder.searchEnv" . | fromYamlArray }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+            - name: RECORDER_SEARCH_RETENTION_DAYS
+              value: {{ .Values.recorder.searchRetentionDays | quote }}
             {{- with include "moq-wasm.otelEnv" . }}
             {{- . | nindent 12 }}
             {{- end }}

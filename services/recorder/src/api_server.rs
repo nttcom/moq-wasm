@@ -10,16 +10,21 @@ use hyper::{
         CONTENT_TYPE, HeaderValue, ORIGIN, VARY,
     },
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tracing::Instrument;
 
 use crate::{
-    api_auth::AuthError,
+    api_auth::{AuthError, SearchScope},
     recordings::{PublishRejection, Recordings, Replay},
     replay_stream::replay_stream,
+    search_index::SearchIndex,
     store::RecordingKey,
 };
+
+const MAX_SEARCH_QUERY_CHARS: usize = 1000;
+const DEFAULT_SEARCH_LIMIT: usize = 10;
+const MAX_SEARCH_LIMIT: usize = 50;
 
 /// A POST from a page outside `allowed_origins` is refused: CORS alone would
 /// only hide the answer from that page, and a form or a `text/plain` fetch
@@ -31,6 +36,7 @@ pub(crate) struct ApiServer {
 struct ApiState {
     recordings: Arc<Recordings>,
     allowed_origins: Vec<String>,
+    search: Option<Arc<SearchIndex>>,
 }
 
 impl ApiServer {
@@ -38,10 +44,12 @@ impl ApiServer {
         listener: TcpListener,
         recordings: Arc<Recordings>,
         allowed_origins: Vec<String>,
+        search: Option<Arc<SearchIndex>>,
     ) -> Self {
         let state = Arc::new(ApiState {
             recordings,
             allowed_origins,
+            search,
         });
         Self {
             _http: HttpServer::run(listener, move |request, _peer| {
@@ -126,6 +134,9 @@ async fn route(request: Request<Incoming>, state: &ApiState) -> ApiResponse {
                 Err(error) => internal_error(&error),
             }
         }
+        (&Method::GET, ["apps", _, "search"], Scope::Search { app, scope }) => {
+            search(state, app, scope, &query).await
+        }
         (&Method::POST, ["apps", _, "recordings", _, "publish"], Scope::Recording(key)) => {
             match state.recordings.publish(key, bearer_token(&headers)).await {
                 Ok(Some(replay)) => replay_response(replay),
@@ -155,6 +166,7 @@ enum Scope {
     Open,
     Namespace(String),
     Recording(RecordingKey),
+    Search { app: String, scope: SearchScope },
 }
 
 async fn authorized_scope(
@@ -168,8 +180,7 @@ async fn authorized_scope(
         return Ok(Scope::Open);
     }
     let scope = scope(method, segments, query)?;
-    authorize(&scope, headers, state).await?;
-    Ok(scope)
+    authorize(scope, headers, state).await
 }
 
 fn scope(
@@ -178,7 +189,9 @@ fn scope(
     query: &HashMap<String, String>,
 ) -> Result<Scope, Refusal> {
     match segments {
-        ["apps", app_id, "recordings"] => non_empty(app_id, "app_id is required"),
+        ["apps", app_id, "recordings"] => {
+            non_empty(app_id, "app_id is required").map(Scope::Namespace)
+        }
         ["apps", app_id, "recordings", id, ..] => RecordingKey::new(app_id, id)
             .map(Scope::Recording)
             .ok_or(Refusal::Status(
@@ -188,24 +201,41 @@ fn scope(
         ["recordings"] if method == Method::GET => non_empty(
             query.get("namespace_prefix").map_or("", String::as_str),
             "namespace_prefix is required",
-        ),
+        )
+        .map(Scope::Namespace),
+        ["apps", app_id, "search"] => {
+            non_empty(app_id, "app_id is required").map(|app| Scope::Search {
+                app,
+                scope: SearchScope::Nothing,
+            })
+        }
         _ => Ok(Scope::Open),
     }
 }
 
 /// Checks the token before the lookup and answers an out-of-scope recording
 /// like a missing one (404), so no caller can probe for IDs.
-async fn authorize(scope: &Scope, headers: &HeaderMap, state: &ApiState) -> Result<(), Refusal> {
+async fn authorize(scope: Scope, headers: &HeaderMap, state: &ApiState) -> Result<Scope, Refusal> {
     match scope {
-        Scope::Open => Ok(()),
-        Scope::Namespace(namespace) => Ok(state.recordings.authorize(headers, namespace).await?),
+        Scope::Open => Ok(Scope::Open),
+        Scope::Namespace(namespace) => {
+            state.recordings.authorize(headers, &namespace).await?;
+            Ok(Scope::Namespace(namespace))
+        }
         Scope::Recording(key) => {
             let viewer = state.recordings.viewer(headers).await?;
-            match state.recordings.namespace(key).await {
-                Ok(Some(namespace)) if viewer.may_view(&namespace) => Ok(()),
+            match state.recordings.namespace(&key).await {
+                Ok(Some(namespace)) if viewer.may_view(&namespace) => Ok(Scope::Recording(key)),
                 Ok(_) => Err(Refusal::Status(StatusCode::NOT_FOUND, "no such recording")),
                 Err(error) => Err(Refusal::Internal(error)),
             }
+        }
+        Scope::Search { app, .. } => {
+            let viewer = state.recordings.viewer(headers).await?;
+            Ok(Scope::Search {
+                app,
+                scope: viewer.search_scope(),
+            })
         }
     }
 }
@@ -221,12 +251,52 @@ impl From<AuthError> for Refusal {
     }
 }
 
-fn non_empty(namespace: &str, message: &'static str) -> Result<Scope, Refusal> {
+fn non_empty(namespace: &str, message: &'static str) -> Result<String, Refusal> {
     if namespace.is_empty() {
         Err(Refusal::Status(StatusCode::BAD_REQUEST, message))
     } else {
-        Ok(Scope::Namespace(namespace.to_string()))
+        Ok(namespace.to_string())
     }
+}
+
+async fn search(
+    state: &ApiState,
+    app: &str,
+    scope: &SearchScope,
+    query: &HashMap<String, String>,
+) -> ApiResponse {
+    let q = query.get("q").map(|q| q.trim()).unwrap_or("");
+    if q.is_empty() {
+        return error_response(StatusCode::BAD_REQUEST, "q is required");
+    }
+    if q.chars().count() > MAX_SEARCH_QUERY_CHARS {
+        return error_response(StatusCode::BAD_REQUEST, "q is too long");
+    }
+    let limit = match query.get("limit") {
+        None => DEFAULT_SEARCH_LIMIT,
+        Some(value) => match value.parse::<usize>() {
+            Ok(limit) if (1..=MAX_SEARCH_LIMIT).contains(&limit) => limit,
+            _ => {
+                return error_response(StatusCode::BAD_REQUEST, "limit must be between 1 and 50");
+            }
+        },
+    };
+    let Some(index) = &state.search else {
+        return error_response(StatusCode::SERVICE_UNAVAILABLE, "search is not configured");
+    };
+    let hits = match scope {
+        SearchScope::Nothing => Vec::new(),
+        SearchScope::Everything => match index.search(app, None, q, limit).await {
+            Ok(hits) => hits,
+            Err(error) => return internal_error(&error),
+        },
+        SearchScope::Prefix(prefix) => match index.search(app, Some(prefix), q, limit).await {
+            Ok(hits) => hits,
+            Err(error) => return internal_error(&error),
+        },
+    };
+    tracing::info!(app_id = %app, result_count = hits.len(), "recording search served");
+    json_response(StatusCode::OK, &json!({ "results": hits }))
 }
 
 fn internal_error(error: &anyhow::Error) -> ApiResponse {
@@ -295,7 +365,9 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::test_support::authorized_recordings;
+    use crate::test_support::{
+        authorized_recordings, fake_search_server, recordings, search_index,
+    };
 
     #[test]
     fn a_route_naming_an_empty_app_or_room_is_refused_before_authorization() {
@@ -333,6 +405,17 @@ mod tests {
         assert_eq!(
             scope(&["apps", "app", "recordings"], &no_query),
             Ok(Scope::Namespace("app".to_string()))
+        );
+        assert_eq!(
+            scope(&["apps", "", "search"], &no_query),
+            Err(StatusCode::BAD_REQUEST)
+        );
+        assert_eq!(
+            scope(&["apps", "app", "search"], &no_query),
+            Ok(Scope::Search {
+                app: "app".to_string(),
+                scope: SearchScope::Nothing,
+            })
         );
         assert_eq!(scope(&["healthz"], &no_query), Ok(Scope::Open));
     }
@@ -431,11 +514,19 @@ mod tests {
 
     impl ApiClient {
         async fn run(vts_url: &str, bearer: Option<&'static str>) -> Self {
+            let recordings = authorized_recordings(&format!("{vts_url}/verify")).await;
+            Self::with_recordings(recordings, bearer, None).await
+        }
+
+        async fn with_recordings(
+            recordings: Recordings,
+            bearer: Option<&'static str>,
+            search: Option<Arc<SearchIndex>>,
+        ) -> Self {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let base_url = format!("http://{}", listener.local_addr().unwrap());
-            let recordings = authorized_recordings(&format!("{vts_url}/verify")).await;
             Self {
-                _server: ApiServer::run(listener, Arc::new(recordings), Vec::new()),
+                _server: ApiServer::run(listener, Arc::new(recordings), Vec::new(), search),
                 base_url,
                 bearer,
                 http: reqwest::Client::new(),
@@ -454,6 +545,161 @@ mod tests {
             let status = StatusCode::from_u16(response.status().as_u16()).unwrap();
             (status, response.text().await.unwrap())
         }
+    }
+
+    #[tokio::test]
+    async fn search_refuses_missing_blank_and_too_long_queries() {
+        // Arrange
+        let fake = fake_search_server(768).await;
+        let api =
+            ApiClient::with_recordings(recordings(1), None, Some(Arc::new(search_index(&fake))))
+                .await;
+        let long = "a".repeat(1001);
+        let routes = [
+            "apps/anon/search".to_string(),
+            "apps/anon/search?q=".to_string(),
+            "apps/anon/search?q=%20%20".to_string(),
+            format!("apps/anon/search?q={long}"),
+        ];
+
+        // Act / Assert
+        for route in &routes {
+            let (status, _) = api.send(&Method::GET, route).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{route}");
+        }
+        assert!(fake.requests.lock().unwrap().is_empty());
+        let allowed = "a".repeat(1000);
+        let (status, body) = api
+            .send(&Method::GET, &format!("apps/anon/search?q={allowed}"))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, r#"{"results":[]}"#);
+    }
+
+    #[tokio::test]
+    async fn search_answers_503_when_it_is_not_configured() {
+        // Arrange
+        let api = ApiClient::with_recordings(recordings(1), None, None).await;
+
+        // Act
+        let (status, body) = api.send(&Method::GET, "apps/anon/search?q=hello").await;
+
+        // Assert
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body, r#"{"error":"search is not configured"}"#);
+    }
+
+    #[tokio::test]
+    async fn search_filters_by_the_viewers_prefix_and_anyone_filters_by_app_only() {
+        // Arrange
+        let now = unix_now();
+        let token = json!({
+            "appId": "anon",
+            "isRelay": false,
+            "claims": { "appId": "anon", "subscribe": "room", "iat": now, "exp": now + 60 },
+        })
+        .to_string();
+        let vts = StubServer::run(StatusCode::OK, token).await;
+        let fake = fake_search_server(768).await;
+        fake.set_groups(json!([{
+            "id": "rec-1",
+            "hits": [{
+                "id": "point-1",
+                "score": 0.9,
+                "payload": {
+                    "app": "anon", "recording_id": "rec-1", "room": "anon/room/r1",
+                    "scopes": ["anon", "anon/room", "anon/room/r1"],
+                    "speaker": "alice", "start_ms": 1_000, "text": "こんにちは",
+                    "recorded_at": 1_700_000_000_000_u64,
+                }
+            }]
+        }]));
+        let search = Some(Arc::new(search_index(&fake)));
+        let scoped = ApiClient::with_recordings(
+            authorized_recordings(&format!("{}/verify", vts.url())).await,
+            Some("jwt"),
+            search.clone(),
+        )
+        .await;
+
+        // Act
+        let (status, body) = scoped
+            .send(&Method::GET, "apps/anon/search?q=hello&limit=5")
+            .await;
+
+        // Assert: a room-scoped token sends its prefix as the scopes filter
+        assert_eq!(status, StatusCode::OK);
+        let body: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(body["results"][0]["recording_id"], "rec-1");
+        let requests = fake.requests.lock().unwrap().clone();
+        let embedding = requests
+            .iter()
+            .find(|request| request.uri == "/v1/embeddings")
+            .unwrap();
+        assert_eq!(
+            embedding.body["input"],
+            json!(["task: search result | query: hello"])
+        );
+        let query = requests
+            .iter()
+            .find(|request| request.uri.ends_with("/points/query/groups"))
+            .unwrap();
+        assert_eq!(
+            query.body["filter"]["must"],
+            json!([
+                {"key": "app", "match": {"value": "anon"}},
+                {"key": "scopes", "match": {"value": "anon/room"}},
+            ])
+        );
+        assert_eq!(query.body["limit"], 5_u64);
+
+        // Act: Viewer::Anyone sends no scope filter
+        let before = requests.len();
+        let anonymous = ApiClient::with_recordings(recordings(1), None, search).await;
+        let (status, _) = anonymous
+            .send(&Method::GET, "apps/anon/search?q=hello")
+            .await;
+
+        // Assert
+        assert_eq!(status, StatusCode::OK);
+        let requests = fake.requests.lock().unwrap().clone();
+        let query = requests[before..]
+            .iter()
+            .find(|request| request.uri.ends_with("/points/query/groups"))
+            .unwrap();
+        assert_eq!(
+            query.body["filter"]["must"],
+            json!([{"key": "app", "match": {"value": "anon"}}])
+        );
+        assert_eq!(query.body["limit"], 10_u64);
+    }
+
+    #[tokio::test]
+    async fn search_returns_no_results_for_a_relay_token() {
+        // Arrange
+        let now = unix_now();
+        let relay = json!({
+            "appId": "anon",
+            "isRelay": true,
+            "claims": { "appId": "anon", "subscribe": "room", "iat": now, "exp": now + 60 },
+        })
+        .to_string();
+        let vts = StubServer::run(StatusCode::OK, relay).await;
+        let fake = fake_search_server(768).await;
+        let api = ApiClient::with_recordings(
+            authorized_recordings(&format!("{}/verify", vts.url())).await,
+            Some("jwt"),
+            Some(Arc::new(search_index(&fake))),
+        )
+        .await;
+
+        // Act
+        let (status, body) = api.send(&Method::GET, "apps/anon/search?q=hello").await;
+
+        // Assert
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, r#"{"results":[]}"#);
+        assert!(fake.requests.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

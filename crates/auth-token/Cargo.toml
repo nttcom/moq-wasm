@@ -19,6 +19,7 @@ telemetry-otlp = { path = "../telemetry-otlp", optional = true }
 [dev-dependencies]
 http-server = { path = "../http-server", features = ["testing"] }
 hyper = { workspace = true }
+proptest = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["macros", "net", "rt"] }
 
 [features]

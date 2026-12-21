@@ -24,6 +24,8 @@ Use only field names from this table; add new names here before using them:
 | `bot_id` / `bot_type` / `bot_state` | Bot ID, type (`recorder`, …), and reported state (`running`, `finished`, …) |
 | `recording_id` / `stop_reason` | Recorder recording ID and why it stopped (`SIGTERM`, `bot-dispatcher`, a limit) |
 | `passage_count` | Number of search passages indexed for a recording |
+| `result_count` | Number of recording groups a recording search returned |
+| `deleted_before_ms` | Unix ms before which a search retention run deleted passages |
 | `file_path` / `object_key` | Local file path and object storage key |
 | `track_alias` | Track alias on the session |
 | `group_id` / `subgroup_id` / `object_id` | Object Group ID, Subgroup ID, and Object ID |

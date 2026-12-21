@@ -21,6 +21,7 @@ mod replay_stream;
 mod room_recording;
 mod room_state;
 mod search_index;
+mod search_retention;
 mod serve;
 mod state_sync_task;
 mod store;
@@ -174,6 +175,19 @@ pub(crate) struct ServeArgs {
     /// Skip TLS certificate verification (INSECURE, local development only)
     #[arg(long)]
     pub(crate) insecure_skip_tls_verify: bool,
+
+    #[command(flatten)]
+    pub(crate) search: SearchArgs,
+
+    /// Days to keep search passages before deleting them
+    #[arg(
+        long,
+        env = "RECORDER_SEARCH_RETENTION_DAYS",
+        value_name = "DAYS",
+        default_value_t = 30,
+        value_parser = clap::value_parser!(u64).range(1..)
+    )]
+    pub(crate) search_retention_days: u64,
 }
 
 /// Record a room as the bot `bot-dispatcher` started, then exit

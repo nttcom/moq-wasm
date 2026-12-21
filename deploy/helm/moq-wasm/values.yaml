@@ -126,8 +126,11 @@ recorder:
   existingClaim: ""
   allowedOrigins: []
   # Base URL of the embedding server for recording search; set with
-  # `qdrant.enabled` to pass the search index settings to the recording Jobs.
+  # `qdrant.enabled` to pass the search index settings to the recorder API
+  # and the recording Jobs.
   searchEmbeddingUrl: ""
+  # Days search passages are kept; older ones are deleted by the recorder API.
+  searchRetentionDays: 30
   # Rooms recorded at once.
   maxRunning: 4
   serviceAccount:
