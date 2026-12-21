@@ -330,7 +330,7 @@ pub(crate) struct TranscribeArgs {
     pub(crate) search: SearchArgs,
 }
 
-/// Index one or all finished MoQ recordings of an app for search, then exit
+/// Index one or all finished recordings of an app for search, then exit
 #[derive(Parser, Debug)]
 #[command(name = "recorder index", bin_name = "recorder index", version)]
 pub(crate) struct IndexArgs {
@@ -342,7 +342,7 @@ pub(crate) struct IndexArgs {
     #[arg(long, conflicts_with = "all", required_unless_present = "all")]
     pub(crate) id: Option<String>,
 
-    /// Index every finished MoQ recording of the app
+    /// Index every finished recording of the app
     #[arg(long, conflicts_with = "id")]
     pub(crate) all: bool,
 

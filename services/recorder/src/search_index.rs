@@ -577,42 +577,59 @@ fn lines(records: &[(u64, Value)]) -> Vec<(u64, &str, &str)> {
 }
 
 pub(crate) fn indexable(state: &RoomRecord) -> bool {
-    state.format == RecordingFormat::Moq && state.state == RoomState::Finished
+    state.state == RoomState::Finished
 }
 
-/// Indexes a stored MoQ recording's transcript passages. The room comes from
-/// the stored recording state and `recorded_at` from the manifest's
-/// `started_at_ms`.
+/// Whether `index_recording` wrote the recording's passages or skipped it
+/// because an MP4 recording has no transcript yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IndexOutcome {
+    Indexed,
+    Skipped,
+}
+
+/// Indexes a finished recording's transcript passages. The room comes from the
+/// stored recording state, and `recorded_at` from the manifest's `started_at_ms`
+/// for MoQ or `transcript.origin_unix_us / 1000` for MP4. An MP4 recording with
+/// no transcript yet returns `IndexOutcome::Skipped`.
 pub(crate) async fn index_recording(
     store: &RecordingStore,
     key: &RecordingKey,
     search: &SearchIndex,
-) -> Result<()> {
+) -> Result<IndexOutcome> {
     let state = store
         .read_state(key)
         .await?
         .with_context(|| format!("recording {} has no state", key.id()))?;
-    let recording = StoredRecording::open(store, key, &state.namespace_prefix).await?;
-    let records = transcript::records(&recording).await?;
+    let (records, recorded_at_ms) = match state.format {
+        RecordingFormat::Moq => {
+            let recording = StoredRecording::open(store, key, &state.namespace_prefix).await?;
+            let records = transcript::records(&recording).await?;
+            (records, recording.started_at_ms)
+        }
+        RecordingFormat::Mp4 => {
+            let Some(transcript) = store.read_transcript(key).await? else {
+                tracing::debug!(recording_id = %key.id(), "recording has no transcript yet");
+                return Ok(IndexOutcome::Skipped);
+            };
+            let records = transcript::records_from_transcript(&transcript);
+            (records, transcript.origin_unix_us / 1000)
+        }
+    };
     let lines = lines(&records);
     let passages = passages(&lines);
     search
-        .replace(
-            key,
-            &state.namespace_prefix,
-            recording.started_at_ms,
-            &passages,
-        )
+        .replace(key, &state.namespace_prefix, recorded_at_ms, &passages)
         .await?;
     tracing::info!(
         recording_id = %key.id(),
         passage_count = passages.len(),
         "recording indexed for search"
     );
-    Ok(())
+    Ok(IndexOutcome::Indexed)
 }
 
-/// Indexes a finished MoQ recording when search is configured, logging a
+/// Indexes a finished recording when search is configured, logging a
 /// failure or timeout at `ERROR` instead of returning it.
 pub(crate) async fn index_if_configured(
     store: &RecordingStore,
@@ -646,7 +663,7 @@ pub(crate) async fn index_if_configured(
     }
     let error = match tokio::time::timeout(INDEX_TIMEOUT, index_recording(store, key, search)).await
     {
-        Ok(Ok(())) => None,
+        Ok(Ok(_)) => None,
         Ok(Err(error)) => Some(format!("{error:#}")),
         Err(_) => Some(format!(
             "search indexing timed out after {} seconds",
@@ -671,43 +688,59 @@ pub(crate) async fn run(args: IndexArgs) -> Result<()> {
                 .read_state(&key)
                 .await?
                 .with_context(|| format!("recording {id} has no state"))?;
-            ensure!(
-                indexable(&state),
-                "recording {id} is not a finished MoQ archive"
-            );
-            index_recording(&store, &key, &search).await
+            ensure!(indexable(&state), "recording {id} is not finished");
+            match index_recording(&store, &key, &search).await? {
+                IndexOutcome::Indexed => Ok(()),
+                IndexOutcome::Skipped => bail!("recording {id} has no transcript yet"),
+            }
         }
         (None, true) => {
-            let mut failures = 0usize;
+            let mut indexed = 0usize;
+            let mut skipped = 0usize;
+            let mut failed = 0usize;
             for key in store.app_recordings(&args.app).await? {
                 let state = match store.read_state(&key).await {
                     Ok(Some(state)) => state,
-                    Ok(None) => continue,
+                    Ok(None) => {
+                        skipped += 1;
+                        continue;
+                    }
                     Err(error) => {
                         tracing::warn!(
                             recording_id = %key.id(),
                             error = format!("{error:#}"),
                             "search indexing failed"
                         );
-                        failures += 1;
+                        failed += 1;
                         continue;
                     }
                 };
                 if !indexable(&state) {
+                    skipped += 1;
                     continue;
                 }
-                if let Err(error) = index_recording(&store, &key, &search).await {
-                    tracing::warn!(
-                        recording_id = %key.id(),
-                        error = format!("{error:#}"),
-                        "search indexing failed"
-                    );
-                    failures += 1;
+                match index_recording(&store, &key, &search).await {
+                    Ok(IndexOutcome::Indexed) => indexed += 1,
+                    Ok(IndexOutcome::Skipped) => skipped += 1,
+                    Err(error) => {
+                        tracing::warn!(
+                            recording_id = %key.id(),
+                            error = format!("{error:#}"),
+                            "search indexing failed"
+                        );
+                        failed += 1;
+                    }
                 }
             }
+            tracing::info!(
+                indexed_count = indexed,
+                skipped_count = skipped,
+                failed_count = failed,
+                "search backfill finished"
+            );
             ensure!(
-                failures == 0,
-                "search indexing failed for {failures} recording(s)"
+                failed == 0,
+                "search indexing failed for {failed} recording(s)"
             );
             Ok(())
         }
@@ -726,7 +759,8 @@ mod tests {
         room_state::RoomRecord,
         test_support::{
             FakeSearchServer, Recorded, fake_search_server, fake_search_server_with,
-            missing_collection_server, room_record, search_index, stored_object, stored_room,
+            missing_collection_server, room_record, room_record_key, search_index, stored_object,
+            stored_room,
         },
     };
 
@@ -972,7 +1006,7 @@ mod tests {
     }
 
     #[test]
-    fn indexable_requires_a_finished_moq_recording() {
+    fn indexable_requires_a_finished_recording() {
         // Arrange
         let finished_moq = RoomRecord {
             format: RecordingFormat::Moq,
@@ -995,7 +1029,59 @@ mod tests {
         ];
 
         // Assert
-        assert_eq!(results, [true, false, false]);
+        assert_eq!(results, [true, false, true]);
+    }
+
+    #[tokio::test]
+    async fn an_mp4_recording_without_a_transcript_sends_no_request() {
+        // Arrange: a finished MP4 recording with no transcript.json
+        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
+        let search = index(&server);
+        let store = RecordingStore::open(&Url::parse("memory:///").unwrap()).unwrap();
+        store
+            .write_state(&room_record(RoomState::Finished))
+            .await
+            .unwrap();
+        let key = room_record_key();
+
+        // Act
+        let outcome = index_recording(&store, &key, &search).await.unwrap();
+
+        // Assert
+        assert_eq!(outcome, IndexOutcome::Skipped);
+        assert!(server.requests.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn index_id_fails_for_an_mp4_recording_without_a_transcript() {
+        // Arrange: a finished MP4 recording with no transcript.json
+        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
+        let root = crate::test_support::scratch_dir();
+        let store_url = Url::from_directory_path(&root).unwrap();
+        RecordingStore::open(&store_url)
+            .unwrap()
+            .write_state(&room_record(RoomState::Finished))
+            .await
+            .unwrap();
+        let args = IndexArgs {
+            app: "anon".to_string(),
+            id: Some("id".to_string()),
+            all: false,
+            store: store_url,
+            search: SearchArgs {
+                search_qdrant_url: Some(Url::parse(&server.url).unwrap()),
+                search_embedding_url: Some(Url::parse(&server.url).unwrap()),
+                search_qdrant_api_key: None,
+            },
+        };
+
+        // Act
+        let error = run(args).await.unwrap_err();
+
+        // Assert: the command fails instead of skipping quietly, and sends no request
+        assert_eq!(error.to_string(), "recording id has no transcript yet");
+        assert!(server.requests.lock().unwrap().is_empty());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[tokio::test]

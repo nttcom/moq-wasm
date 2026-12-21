@@ -25,31 +25,41 @@ pub(crate) struct TranscriptSegment {
     pub(crate) text: String,
 }
 
+/// A transcript's records (`{"M": <ms>, "data": {"speaker", "text"}}`),
+/// deduplicated and sorted by `M`, with the speaker reduced to its last `/` element.
+pub(crate) fn records_from_transcript(transcript: &Transcript) -> Vec<(u64, Value)> {
+    let mut records = BTreeMap::new();
+    for segment in &transcript.segments {
+        let speaker = segment.speaker.rsplit('/').next().unwrap_or_default();
+        let record = serde_json::json!({
+            "M": segment.start_ms,
+            "data": { "speaker": speaker, "text": segment.text },
+        });
+        records.insert((segment.start_ms, record.to_string()), record);
+    }
+    records
+        .into_iter()
+        .map(|((m, _), record)| (m, record))
+        .collect()
+}
+
 /// A recording's transcript records (`{"M": <ms>, "data": {"speaker", "text", ...}}`), deduplicated and sorted by `M`.
 pub(crate) async fn records(recording: &StoredRecording) -> Result<Vec<(u64, Value)>> {
-    let mut records = BTreeMap::new();
     if let Some(transcript) = recording.transcript().await? {
-        for segment in transcript.segments {
-            let speaker = segment.speaker.rsplit('/').next().unwrap_or_default();
-            let record = serde_json::json!({
-                "M": segment.start_ms,
-                "data": { "speaker": speaker, "text": segment.text },
-            });
-            records.insert((segment.start_ms, record.to_string()), record);
-        }
-    } else {
-        for track in recording
-            .transcriber
-            .iter()
-            .filter(|track| track.name == TRANSCRIPT_TRACK_NAME)
-        {
-            let documents: Vec<Vec<Value>> = recording
-                .documents(track, |payload| serde_json::from_slice(payload))
-                .await?;
-            for record in documents.into_iter().flatten() {
-                if let Some(m) = record["M"].as_u64() {
-                    records.insert((m, record.to_string()), record);
-                }
+        return Ok(records_from_transcript(&transcript));
+    }
+    let mut records = BTreeMap::new();
+    for track in recording
+        .transcriber
+        .iter()
+        .filter(|track| track.name == TRANSCRIPT_TRACK_NAME)
+    {
+        let documents: Vec<Vec<Value>> = recording
+            .documents(track, |payload| serde_json::from_slice(payload))
+            .await?;
+        for record in documents.into_iter().flatten() {
+            if let Some(m) = record["M"].as_u64() {
+                records.insert((m, record.to_string()), record);
             }
         }
     }
