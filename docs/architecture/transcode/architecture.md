@@ -8,10 +8,10 @@ See [`crates/transcode/README.md`](../../../crates/transcode/README.md) for usag
 | --- | --- |
 | `transcoder` | Live H.264 adaptive-bitrate ladder with keyframe alignment (`draft-ietf-moq-cmsf-01` §3.2). |
 | `compositor` | Offline multi-participant MP4 composition with active-speaker layout. |
-| `pcm` | Blocking `decode_pcm` from an audio `EventSource`. |
+| `pcm` | Blocking `decode_pcm` and `decode_audio` from an audio `EventSource`. |
 | `frames` | Blocking `sample_frames` from a video `EventSource`. |
 | `ladder` | Standard rendition ladder for `Transcoder`. |
-| `pipeline` | Shared GStreamer pipeline, `appsrc`/`appsink`, buffer, and blocking audio decode helpers. |
+| `pipeline` | Shared GStreamer pipeline, `appsrc`/`appsink`, and buffer helpers. |
 
 ## Blocking Decode Pipelines
 
@@ -21,7 +21,7 @@ spawn a feeder thread that pushes samples into an
 calling thread. They are called from `spawn_blocking` and use
 `compositor::with_samples` to return an empty result without starting a pipeline
 when the source has no samples. `decode_pcm` and `Loudness::measure` share
-`pipeline::decode_audio(events, format, rate, name, on_buffer)`, which runs
+`pcm::decode_audio(events, format, rate, name, on_buffer)`, which runs
 `appsrc ! decodebin3 ! audioconvert ! audioresample ! audio/x-raw` with mono
 interleaved output at a fixed rate and calls `on_buffer` for each decoded
 buffer. Decoder selection matches the compositor: `decodebin3` picks the decoder

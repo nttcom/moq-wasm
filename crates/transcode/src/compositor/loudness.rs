@@ -2,7 +2,7 @@ use anyhow::Result;
 use gstreamer as gst;
 
 use super::EventSource;
-use crate::pipeline::decode_audio;
+use crate::pcm::decode_audio;
 
 pub(super) const WINDOW: gst::ClockTime = gst::ClockTime::from_mseconds(100);
 const ANALYSIS_RATE: u32 = 16_000;
