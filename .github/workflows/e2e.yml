@@ -174,7 +174,7 @@ jobs:
             esac
 
             case "$path" in
-              tests/browser-e2e/run-media-e2e.mjs|tests/browser-e2e/specs/media/*|tests/browser-e2e/media-e2e-arrange.ts|tests/browser-e2e/player-status-e2e-arrange.ts|tests/browser-e2e/pausable-tcp-proxy.ts|examples/browser/test-pages/remote-broadcast/*|scripts/chrome_linux.sh|examples/browser/examples/media/*|examples/browser/examples/media-cmaf/*|crates/transcode/*)
+              tests/browser-e2e/run-media-e2e.mjs|tests/browser-e2e/specs/media/*|tests/browser-e2e/run-e2ee-e2e.mjs|tests/browser-e2e/specs/e2ee/*|examples/browser/test-pages/e2ee/*|tests/browser-e2e/media-e2e-arrange.ts|tests/browser-e2e/player-status-e2e-arrange.ts|tests/browser-e2e/pausable-tcp-proxy.ts|examples/browser/test-pages/remote-broadcast/*|scripts/chrome_linux.sh|examples/browser/examples/media/*|examples/browser/examples/media-cmaf/*|crates/transcode/*)
                 media=true
                 ;;
             esac
@@ -505,6 +505,9 @@ jobs:
 
       - name: Run media E2E through a TCP-only proxy (WebSocket fallback)
         run: node tests/browser-e2e/run-media-e2e.mjs --through-tcp-proxy
+
+      - name: Run E2EE E2E
+        run: node tests/browser-e2e/run-e2ee-e2e.mjs
 
       - &upload_playwright_artifacts
         name: Upload Playwright artifacts
