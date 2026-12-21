@@ -19,6 +19,8 @@ def main() -> None:
     request = json.loads(line)
     sys.argv = [module, *request["args"]]
     os.environ.update(request["env"])
+    # Only its dependencies stay imported; runpy warns when the module itself is in sys.modules.
+    del sys.modules[module]
     runpy.run_module(module, run_name="__main__", alter_sys=True)
 
 
