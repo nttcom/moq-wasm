@@ -311,6 +311,9 @@ pub(crate) struct TranscribeArgs {
     /// the metadata server (Cloud Run)
     #[arg(long)]
     pub(crate) asr_identity_token: bool,
+
+    #[command(flatten)]
+    pub(crate) search: SearchArgs,
 }
 
 /// Index one or all finished MoQ recordings of an app for search, then exit

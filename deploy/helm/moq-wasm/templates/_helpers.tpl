@@ -170,6 +170,23 @@ fsGroup: 65532
 {{- end -}}
 {{- end -}}
 
+{{/* RECORDER_SEARCH_* env for the recording Jobs; an empty list when search is not configured. */}}
+{{- define "moq-wasm.recorder.searchEnv" -}}
+{{- if and .Values.qdrant.enabled .Values.recorder.searchEmbeddingUrl -}}
+- name: RECORDER_SEARCH_QDRANT_URL
+  value: http://{{ .Release.Name }}-qdrant:6333
+- name: RECORDER_SEARCH_EMBEDDING_URL
+  value: {{ .Values.recorder.searchEmbeddingUrl | quote }}
+- name: RECORDER_SEARCH_QDRANT_API_KEY
+  valueFrom:
+    secretKeyRef:
+      name: {{ .Release.Name }}-qdrant
+      key: api-key
+{{- else -}}
+[]
+{{- end -}}
+{{- end -}}
+
 {{/*
 A Job that bot-dispatcher or the recorder starts. The starter appends the
 arguments and names the Job `generateName` followed by the bot ID

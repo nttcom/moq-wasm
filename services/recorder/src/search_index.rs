@@ -15,14 +15,15 @@ use crate::{
     transcript,
 };
 
-const COLLECTION: &str = "recording_passages_embeddinggemma2_q8";
+pub(crate) const COLLECTION: &str = "recording_passages_embeddinggemma2_q8";
 const EMBEDDING_MODEL: &str = "embeddinggemma-2";
-const EMBEDDING_DIMENSIONS: usize = 768;
+pub(crate) const EMBEDDING_DIMENSIONS: usize = 768;
 const EMBEDDING_BATCH_SIZE: usize = 32;
 const UPSERT_BATCH_SIZE: usize = 256;
 const MAX_PASSAGE_CHARS: usize = 400;
 const MAX_PASSAGE_MS: u64 = 60_000;
 const LINE_SEPARATOR: &str = "\n";
+const INDEX_TIMEOUT: Duration = Duration::from_secs(600);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Passage {
@@ -442,6 +443,52 @@ pub(crate) async fn index_recording(
     Ok(())
 }
 
+/// Indexes a finished MoQ recording when search is configured, logging a
+/// failure or timeout at `ERROR` instead of returning it.
+pub(crate) async fn index_if_configured(
+    store: &RecordingStore,
+    key: &RecordingKey,
+    search: Option<&SearchIndex>,
+) {
+    let Some(search) = search else {
+        return;
+    };
+    let state = match store.read_state(key).await {
+        Ok(Some(state)) => state,
+        Ok(None) => {
+            tracing::error!(
+                recording_id = %key.id(),
+                error = "recording has no state",
+                "search indexing failed"
+            );
+            return;
+        }
+        Err(error) => {
+            tracing::error!(
+                recording_id = %key.id(),
+                error = %format!("{error:#}"),
+                "search indexing failed"
+            );
+            return;
+        }
+    };
+    if !indexable(&state) {
+        return;
+    }
+    let error = match tokio::time::timeout(INDEX_TIMEOUT, index_recording(store, key, search)).await
+    {
+        Ok(Ok(())) => None,
+        Ok(Err(error)) => Some(format!("{error:#}")),
+        Err(_) => Some(format!(
+            "search indexing timed out after {} seconds",
+            INDEX_TIMEOUT.as_secs()
+        )),
+    };
+    if let Some(error) = error {
+        tracing::error!(recording_id = %key.id(), error = %error, "search indexing failed");
+    }
+}
+
 pub(crate) async fn run(args: IndexArgs) -> Result<()> {
     let search = SearchIndex::from_args(&args.search)?
         .context("--search-qdrant-url and --search-embedding-url are required for indexing")?;
@@ -491,128 +538,18 @@ pub(crate) async fn run(args: IndexArgs) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
-
-    use http_body_util::BodyExt;
-    use http_server::{HttpServer, json_response};
-    use hyper::{Request, StatusCode as HttpStatus, body::Incoming};
     use proptest::prelude::*;
-    use tokio::net::TcpListener;
 
     use super::*;
     use crate::{
         room_state::RoomRecord,
-        test_support::{room_record, stored_object, stored_room},
+        test_support::{
+            FakeSearchServer, Recorded, fake_search_server, fake_search_server_with, room_record,
+            stored_object, stored_room,
+        },
     };
 
-    #[derive(Debug, Clone)]
-    struct Recorded {
-        method: String,
-        uri: String,
-        authorization: Option<String>,
-        api_key: Option<String>,
-        body: Value,
-    }
-
-    struct FakeServer {
-        url: String,
-        requests: Arc<Mutex<Vec<Recorded>>>,
-        _server: HttpServer,
-    }
-
-    async fn fake_server(dimensions: usize) -> FakeServer {
-        fake_server_with(dimensions, false).await
-    }
-
-    async fn fake_server_with(dimensions: usize, conflict_on_create: bool) -> FakeServer {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let requests: Arc<Mutex<Vec<Recorded>>> = Arc::default();
-        let exists = Arc::new(Mutex::new(false));
-        let recorded = Arc::clone(&requests);
-        let exists_in_handler = Arc::clone(&exists);
-        let server = HttpServer::run(listener, move |request: Request<Incoming>, _peer| {
-            let recorded = Arc::clone(&recorded);
-            let exists = Arc::clone(&exists_in_handler);
-            async move {
-                let (parts, body) = request.into_parts();
-                let bytes = body
-                    .collect()
-                    .await
-                    .map(|collected| collected.to_bytes())
-                    .unwrap_or_default();
-                let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-                let method = parts.method.to_string();
-                let uri = parts.uri.to_string();
-                let authorization = parts
-                    .headers
-                    .get("authorization")
-                    .and_then(|value| value.to_str().ok())
-                    .map(str::to_string);
-                let api_key = parts
-                    .headers
-                    .get("api-key")
-                    .and_then(|value| value.to_str().ok())
-                    .map(str::to_string);
-                recorded.lock().unwrap().push(Recorded {
-                    method: method.clone(),
-                    uri: uri.clone(),
-                    authorization,
-                    api_key,
-                    body: body.clone(),
-                });
-                if uri == "/v1/embeddings" {
-                    let inputs = body["input"].as_array().cloned().unwrap_or_default();
-                    let data: Vec<Value> = inputs
-                        .iter()
-                        .enumerate()
-                        .map(|(index, _)| {
-                            json!({
-                                "index": index,
-                                "embedding": vec![index as f32; dimensions],
-                            })
-                        })
-                        .collect();
-                    return json_response(HttpStatus::OK, &json!({"data": data}));
-                }
-                let collection = format!("/collections/{COLLECTION}");
-                if uri == collection {
-                    return match method.as_str() {
-                        "GET" => {
-                            if *exists.lock().unwrap() {
-                                json_response(HttpStatus::OK, &json!({"result": {}}))
-                            } else {
-                                json_response(
-                                    HttpStatus::NOT_FOUND,
-                                    &json!({"status": {"error": "not found"}}),
-                                )
-                            }
-                        }
-                        "PUT" => {
-                            *exists.lock().unwrap() = true;
-                            if conflict_on_create {
-                                json_response(
-                                    HttpStatus::CONFLICT,
-                                    &json!({"status": {"error": "already exists"}}),
-                                )
-                            } else {
-                                json_response(HttpStatus::OK, &json!({"result": true}))
-                            }
-                        }
-                        _ => json_response(HttpStatus::BAD_REQUEST, &json!({})),
-                    };
-                }
-                json_response(HttpStatus::OK, &json!({"result": {"status": "ok"}}))
-            }
-        });
-        FakeServer {
-            url,
-            requests,
-            _server: server,
-        }
-    }
-
-    fn index(server: &FakeServer) -> SearchIndex {
+    fn index(server: &FakeSearchServer) -> SearchIndex {
         SearchIndex::new(
             Url::parse(&server.url).unwrap(),
             Url::parse(&server.url).unwrap(),
@@ -797,7 +734,7 @@ mod tests {
     #[tokio::test]
     async fn replace_creates_the_collection_and_payload_indexes_when_missing() {
         // Arrange
-        let server = fake_server(EMBEDDING_DIMENSIONS).await;
+        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
         let index = index(&server);
         let key = RecordingKey::new("app", "rec-1").unwrap();
         let passages = sample_passages();
@@ -848,7 +785,7 @@ mod tests {
     #[tokio::test]
     async fn replace_embeds_first_then_upserts_and_deletes_old_points() {
         // Arrange
-        let server = fake_server(EMBEDDING_DIMENSIONS).await;
+        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
         let index = index(&server);
         let key = RecordingKey::new("app", "rec-1").unwrap();
         let passages = sample_passages();
@@ -941,7 +878,7 @@ mod tests {
     #[tokio::test]
     async fn second_replace_is_idempotent_and_a_create_conflict_is_tolerated() {
         // Arrange
-        let server = fake_server(EMBEDDING_DIMENSIONS).await;
+        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
         let search = index(&server);
         let key = RecordingKey::new("app", "rec-1").unwrap();
         let passages = sample_passages();
@@ -950,7 +887,7 @@ mod tests {
             .await
             .unwrap();
         let first = server.requests.lock().unwrap().clone();
-        let conflict_server = fake_server_with(EMBEDDING_DIMENSIONS, true).await;
+        let conflict_server = fake_search_server_with(EMBEDDING_DIMENSIONS, true).await;
         let conflict_index = index(&conflict_server);
 
         // Act
@@ -1004,7 +941,7 @@ mod tests {
     #[tokio::test]
     async fn sends_the_qdrant_api_key_only_to_qdrant() {
         // Arrange
-        let server = fake_server(EMBEDDING_DIMENSIONS).await;
+        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
         let index = index(&server);
         let key = RecordingKey::new("app", "rec-1").unwrap();
 
@@ -1038,7 +975,7 @@ mod tests {
     #[tokio::test]
     async fn embeds_passages_in_batches_of_at_most_32() {
         // Arrange
-        let server = fake_server(EMBEDDING_DIMENSIONS).await;
+        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
         let index = index(&server);
         let key = RecordingKey::new("app", "rec-2").unwrap();
         let passages: Vec<Passage> = (0..33)
@@ -1070,7 +1007,7 @@ mod tests {
     #[tokio::test]
     async fn upserts_points_in_chunks_of_256() {
         // Arrange
-        let server = fake_server(EMBEDDING_DIMENSIONS).await;
+        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
         let index = index(&server);
         let key = RecordingKey::new("app", "rec-5").unwrap();
         let passages: Vec<Passage> = (0..257)
@@ -1108,7 +1045,7 @@ mod tests {
     #[tokio::test]
     async fn replace_with_no_passages_still_deletes_the_recordings_points() {
         // Arrange
-        let server = fake_server(EMBEDDING_DIMENSIONS).await;
+        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
         let index = index(&server);
         let key = RecordingKey::new("app", "rec-3").unwrap();
 
@@ -1145,7 +1082,7 @@ mod tests {
     #[tokio::test]
     async fn rejects_an_embedding_of_the_wrong_length() {
         // Arrange
-        let server = fake_server(EMBEDDING_DIMENSIONS - 1).await;
+        let server = fake_search_server(EMBEDDING_DIMENSIONS - 1).await;
         let index = index(&server);
         let key = RecordingKey::new("app", "rec-4").unwrap();
 
@@ -1162,7 +1099,7 @@ mod tests {
     #[tokio::test]
     async fn indexes_only_complete_transcript_records_from_a_stored_recording() {
         // Arrange: records missing M, speaker or text, or with blank text, plus two valid ones
-        let server = fake_server(EMBEDDING_DIMENSIONS).await;
+        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
         let search = index(&server);
         let documents = json!([
             {"M": 1_000, "data": {"speaker": "alice", "text": "hello"}},
