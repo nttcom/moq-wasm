@@ -7,8 +7,10 @@ import {
   formatBytes,
   formatUnixTime,
   recordingFileUrl,
+  recordingFrameUrl,
   type ConsoleApp,
   type JobState,
+  type PassageHit,
   type Recording,
   type RecordingHits,
   type Transcript,
@@ -197,7 +199,7 @@ export function RecordingsPage({ app }: { app: ConsoleApp }) {
                       onClick={() => openPassage(hit, passage.start_ms)}
                       className="w-full rounded-md px-2 py-1 text-left hover:bg-brand-50"
                     >
-                      <PassageContent speaker={passage.speaker} startMs={passage.start_ms} text={passage.text} />
+                      <PassageContent appId={app.appId} recordingId={hit.recording_id} passage={passage} />
                     </button>
                   </li>
                 ))}
@@ -468,20 +470,44 @@ function passageSegmentIndex(segments: TranscriptSegment[], startMs: number): nu
   return found
 }
 
-function PassageContent({ speaker, startMs, text }: { speaker?: string; startMs: number; text?: string }) {
+function PassageContent({ appId, recordingId, passage }: { appId: string; recordingId: string; passage: PassageHit }) {
+  if (passage.kind === 'visual') {
+    return (
+      <span className="flex items-center gap-3">
+        {passage.thumbnail !== undefined && (
+          <img
+            src={recordingFrameUrl(appId, recordingId, passage.thumbnail)}
+            alt=""
+            loading="lazy"
+            className="w-40 shrink-0 rounded-md border border-divider bg-black object-cover"
+          />
+        )}
+        <span>
+          <span className="font-mono text-xs text-muted tabular-nums">[{formatClock(passage.start_ms)}]</span>{' '}
+          <span className="font-bold text-strong">映像</span>
+          {passage.source !== undefined && (
+            <>
+              {' '}
+              <span className="text-body">{speakerName(passage.source)}</span>
+            </>
+          )}
+        </span>
+      </span>
+    )
+  }
   return (
     <>
-      <span className="font-mono text-xs text-muted tabular-nums">[{formatClock(startMs)}]</span>
-      {speaker !== undefined && (
+      <span className="font-mono text-xs text-muted tabular-nums">[{formatClock(passage.start_ms)}]</span>
+      {passage.speaker !== undefined && (
         <>
           {' '}
-          <span className="font-bold text-strong">{speakerName(speaker)}:</span>
+          <span className="font-bold text-strong">{speakerName(passage.speaker)}:</span>
         </>
       )}
-      {text !== undefined && (
+      {passage.text !== undefined && (
         <>
           {' '}
-          <span className="text-body">{text}</span>
+          <span className="text-body">{passage.text}</span>
         </>
       )}
     </>
@@ -537,7 +563,7 @@ function SearchTranscript({ appId, hit, startMs }: { appId: string; hit: Recordi
           <ol className="mt-2 flex flex-col gap-1 text-[13px]">
             {hit.passages.map((passage, index) => (
               <li key={`${passage.start_ms}-${index}`}>
-                <PassageContent speaker={passage.speaker} startMs={passage.start_ms} text={passage.text} />
+                <PassageContent appId={appId} recordingId={hit.recording_id} passage={passage} />
               </li>
             ))}
           </ol>
