@@ -207,16 +207,10 @@ async fn response_ended(
     request_id: u64,
 ) -> anyhow::Result<()> {
     let result = match connection.upgrade() {
-        Some(connection) => {
-            let result = connection.control.fetch_response_ended(request_id).await;
-            connection.stop_serving(connection.logical_request_id(request_id));
-            result
-        }
+        Some(connection) => connection.control.fetch_response_ended(request_id).await,
         None => Ok(()),
     };
-    if let Some(session) = session.upgrade() {
-        session.note_served_changed();
-    }
+    stop_serving(connection, session, request_id);
     result?;
     Ok(())
 }
