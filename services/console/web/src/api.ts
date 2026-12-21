@@ -97,6 +97,21 @@ export type Transcript = {
   segments: TranscriptSegment[]
 }
 
+export type PassageHit = {
+  speaker: string
+  start_ms: number
+  text: string
+  score: number
+}
+
+export type RecordingHits = {
+  recording_id: string
+  room: string
+  recorded_at: number
+  score: number
+  passages: PassageHit[]
+}
+
 export type Recording = {
   id: string
   requested_at_ms: number | null
@@ -141,6 +156,8 @@ const messages: Record<string, string> = {
   invalid_request: 'リクエストの形が正しくありません。',
   invalid_range: '期間は 7 日以内で指定してください。',
   no_transcript: 'この録画には文字起こしがありません。',
+  invalid_query: '検索語は 1〜1000 文字で指定してください。',
+  search_unavailable: '録画の検索は有効になっていません。',
   observability_unavailable: '通信量を読めませんでした。しばらくしてから試してください。',
   recorder_unavailable: '録画を読めませんでした。しばらくしてから試してください。'
 }
@@ -199,6 +216,11 @@ export const api = {
   recordings: (appId: string) => request<{ recordings: Recording[] }>('GET', `${appPath(appId)}/recordings`),
   transcript: (appId: string, id: string) =>
     request<Transcript>('GET', `${appPath(appId)}/recordings/${encodeURIComponent(id)}/transcript`),
+  searchRecordings: (appId: string, q: string, limit = 10) =>
+    request<{ results: RecordingHits[] }>(
+      'GET',
+      `${appPath(appId)}/search?${new URLSearchParams({ q, limit: String(limit) })}`
+    ),
   streamKeys: (appId: string) => request<{ streamKeys: StreamKey[] }>('GET', `${appPath(appId)}/stream-keys`),
   createStreamKey: (appId: string, key: { namespace: string; name?: string }) =>
     request<StreamKeyWithSecret>('POST', `${appPath(appId)}/stream-keys`, key),
