@@ -1,12 +1,12 @@
 use std::{sync::Arc, time::Duration};
 
-use broadcast::following::{
-    CatalogStream, DEFAULT_DELIVERY_TIMEOUT, EventTimelineFollower, TrackFollower, TrackStart,
+use broadcast::{
+    ensure_draft18,
+    following::{
+        CatalogStream, DEFAULT_DELIVERY_TIMEOUT, EventTimelineFollower, TrackFollower, TrackStart,
+    },
 };
-use moqt::{
-    Version,
-    client::{self, GroupStartOptions, ReceivedObject, SubscribeOptions},
-};
+use moqt::client::{self, GroupStartOptions, ReceivedObject, SubscribeOptions};
 use serde_json::Value;
 
 use super::catalog::Catalog;
@@ -71,10 +71,7 @@ impl RemoteBroadcast {
 
     /// Decrypts every object with `keys`; requires MoQT draft-18.
     pub fn with_keys(mut self, keys: NamespaceKeys) -> Result<Self, E2eeError> {
-        let version = self.client.version();
-        if version != Version::Draft18 {
-            return Err(E2eeError::UnsupportedMoqtVersion(version));
-        }
+        ensure_draft18(self.client.version())?;
         self.keys = Some(keys);
         Ok(self)
     }
@@ -86,13 +83,8 @@ impl RemoteBroadcast {
     /// Each catalog the publisher writes, starting from the one the relay
     /// holds (a joining FETCH). Fails when the SUBSCRIBE fails.
     pub async fn catalogs(&self) -> Result<Catalogs, E2eeError> {
-        let stream = match &self.keys {
-            Some(keys) => {
-                CatalogStream::open_with_keys(&self.client, &self.namespace, None, keys.clone())
-                    .await?
-            }
-            None => CatalogStream::open(&self.client, &self.namespace, None).await?,
-        };
+        let stream =
+            CatalogStream::open(&self.client, &self.namespace, None, self.keys.clone()).await?;
         Ok(Catalogs { stream })
     }
 
@@ -179,6 +171,8 @@ impl RemoteEventTimeline {
 
 #[cfg(test)]
 mod tests {
+    use moqt::Version;
+
     use super::*;
     use crate::{
         e2ee::{CipherSuite, KeyId, NamespaceKeys, TrackBaseKey},

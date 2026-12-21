@@ -21,7 +21,7 @@ use crate::{
             request_failure::record_outcome,
             session_context::SessionContext,
         },
-        version::OutgoingRequest,
+        version::{OutgoingRequest, Version},
     },
     object::GroupOrder,
     subscribe::FilterType,
@@ -33,6 +33,10 @@ pub struct Subscriber {
 }
 
 impl Subscriber {
+    pub fn version(&self) -> Version {
+        self.session.connection().control.version()
+    }
+
     pub(crate) async fn refresh_authorization_token(
         &self,
         app_id: String,

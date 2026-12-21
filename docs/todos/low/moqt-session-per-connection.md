@@ -10,5 +10,5 @@ In that layer, when to reconnect (60 s limit and backoff, `domains/session/migra
 ## Plan
 
 Decided 2026-12-15: do not move the migration into `client::Session`, which would expose `moqt`'s ID translation and object sinks to it, and do not add reconnect options, since no caller needs another policy.
-`relay` keeps using `moqt::Session` directly. `recorder`, `egress-gateway` and `CatalogReader` use it and rely on it following GOAWAY, so they move to `client::Session` first.
+`relay` keeps using `moqt::Session` directly. `recorder` and `egress-gateway` use it and rely on it following GOAWAY, so they move to `client::Session` first.
 Waits for a need: on 2026-12-15 no bug was traced to the current layers.

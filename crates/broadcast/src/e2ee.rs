@@ -46,7 +46,7 @@ pub struct KeyRotationNeeded {
     pub track: FullTrackName,
 }
 
-pub(crate) fn ensure_draft18(version: Version) -> Result<(), E2eeError> {
+pub fn ensure_draft18(version: Version) -> Result<(), E2eeError> {
     if version == Version::Draft18 {
         Ok(())
     } else {
@@ -302,52 +302,6 @@ fn cached_derived(
     state.derived.get(&(track.clone(), key_id)).cloned()
 }
 
-/// Decrypts `object` and flattens its LOC headers. Callers should drop `Err`
-/// objects without resetting the stream; unknown Key IDs warn once per `(track, key_id)`.
-/// Status objects (e.g., End of Group and End of Track) carry no payload and
-/// are not encrypted (draft-ietf-moq-secure-objects-01 §6.5), so they pass
-/// through unchanged.
-pub fn unprotect_received_object(
-    track: &FullTrackName,
-    keys: &NamespaceKeys,
-    object: client::ReceivedObject,
-) -> Result<client::ReceivedObject, UnprotectError> {
-    if object.status.is_some() {
-        return Ok(object);
-    }
-    let client::ReceivedObject {
-        group_id,
-        subgroup_id,
-        object_id,
-        publisher_priority,
-        status,
-        extension_headers,
-        payload,
-    } = object;
-    let metadata = ObjectMetadata {
-        location: Location {
-            group_id,
-            object_id,
-        },
-        publisher_priority,
-    };
-    let protected = ProtectedObject {
-        extension_headers,
-        payload,
-    };
-    let unprotected = keys.unprotect(track, metadata, &protected)?;
-    let (extension_headers, payload) = unprotected.into_flat_extension_headers();
-    Ok(client::ReceivedObject {
-        group_id,
-        subgroup_id,
-        object_id,
-        publisher_priority,
-        status,
-        extension_headers,
-        payload,
-    })
-}
-
 #[derive(Clone)]
 pub struct TrackDecryption {
     keys: NamespaceKeys,
@@ -355,28 +309,81 @@ pub struct TrackDecryption {
 }
 
 impl TrackDecryption {
-    pub fn new(
-        keys: NamespaceKeys,
+    /// Builds a decryptor for `(namespace, track_name)` when `keys` is present;
+    /// `None` leaves the track plaintext. Requires MoQT draft-18 with keys.
+    pub fn for_track(
+        keys: Option<&NamespaceKeys>,
+        version: Version,
         namespace: TrackNamespace,
         track_name: TrackName,
-    ) -> Result<Self, InvalidTrackName> {
-        Ok(Self {
-            keys,
+    ) -> Result<Option<Self>, E2eeError> {
+        let Some(keys) = keys else {
+            return Ok(None);
+        };
+        ensure_draft18(version)?;
+        Ok(Some(Self {
+            keys: keys.clone(),
             track: FullTrackName::new(namespace, track_name)?,
-        })
+        }))
     }
 
-    /// Decrypts `object` and flattens its LOC headers. Status objects pass
-    /// through unchanged.
+    /// Decrypts `object` and flattens its LOC headers. Callers should drop `Err`
+    /// objects without resetting the stream; unknown Key IDs warn once per
+    /// `(track, key_id)`. Status objects (e.g., End of Group and End of Track)
+    /// carry no payload and are not encrypted (draft-ietf-moq-secure-objects-01
+    /// §6.5), so they pass through unchanged.
     pub fn try_unprotect(
         &self,
         object: client::ReceivedObject,
     ) -> Result<client::ReceivedObject, UnprotectError> {
-        unprotect_received_object(&self.track, &self.keys, object)
+        if object.status.is_some() {
+            return Ok(object);
+        }
+        let client::ReceivedObject {
+            group_id,
+            subgroup_id,
+            object_id,
+            publisher_priority,
+            status,
+            extension_headers,
+            payload,
+        } = object;
+        let metadata = ObjectMetadata {
+            location: Location {
+                group_id,
+                object_id,
+            },
+            publisher_priority,
+        };
+        let protected = ProtectedObject {
+            extension_headers,
+            payload,
+        };
+        let unprotected = self.keys.unprotect(&self.track, metadata, &protected)?;
+        let (extension_headers, payload) = unprotected.into_flat_extension_headers();
+        Ok(client::ReceivedObject {
+            group_id,
+            subgroup_id,
+            object_id,
+            publisher_priority,
+            status,
+            extension_headers,
+            payload,
+        })
     }
 
     pub fn unprotect(&self, object: client::ReceivedObject) -> Option<client::ReceivedObject> {
         self.try_unprotect(object).ok()
+    }
+
+    pub fn decrypt(
+        decryption: Option<&Self>,
+        object: client::ReceivedObject,
+    ) -> Option<client::ReceivedObject> {
+        match decryption {
+            Some(decryption) => decryption.unprotect(object),
+            None => Some(object),
+        }
     }
 }
 
@@ -547,6 +554,17 @@ mod tests {
 
     fn full_track_name(namespace: &str, track: &str) -> FullTrackName {
         FullTrackName::new(parse_namespace_path(namespace), TrackName::from(track)).unwrap()
+    }
+
+    fn track_decryption(keys: &NamespaceKeys, namespace: &str, track: &str) -> TrackDecryption {
+        TrackDecryption::for_track(
+            Some(keys),
+            Version::Draft18,
+            parse_namespace_path(namespace),
+            TrackName::from(track),
+        )
+        .unwrap()
+        .unwrap()
     }
 
     fn metadata(group_id: u64, object_id: u64) -> ObjectMetadata {
@@ -755,12 +773,7 @@ mod tests {
     #[test]
     fn status_object_passes_through_track_decryption_unchanged() {
         // Arrange
-        let decryption = TrackDecryption::new(
-            keys_with_send_key(1, 1),
-            parse_namespace_path(NAMESPACE),
-            TrackName::from(VIDEO_TRACK_NAME),
-        )
-        .unwrap();
+        let decryption = track_decryption(&keys_with_send_key(1, 1), NAMESPACE, VIDEO_TRACK_NAME);
         let status_object = ReceivedObject {
             group_id: 3,
             subgroup_id: 0,
@@ -782,12 +795,7 @@ mod tests {
     fn try_unprotect_reports_why_an_object_is_dropped() {
         // Arrange
         let track = full_track_name(NAMESPACE, VIDEO_TRACK_NAME);
-        let decryption = TrackDecryption::new(
-            keys_with_send_key(1, 1),
-            parse_namespace_path(NAMESPACE),
-            TrackName::from(VIDEO_TRACK_NAME),
-        )
-        .unwrap();
+        let decryption = track_decryption(&keys_with_send_key(1, 1), NAMESPACE, VIDEO_TRACK_NAME);
         let plaintext =
             received_object(1, 0, ExtensionHeaders::default(), Bytes::from_static(b"x"));
 
@@ -808,12 +816,8 @@ mod tests {
             )
             .unwrap()
             .object;
-        let wrong_decryption = TrackDecryption::new(
-            keys_with_send_key(1, 2),
-            parse_namespace_path(NAMESPACE),
-            TrackName::from(VIDEO_TRACK_NAME),
-        )
-        .unwrap();
+        let wrong_decryption =
+            track_decryption(&keys_with_send_key(1, 2), NAMESPACE, VIDEO_TRACK_NAME);
         let object = received_object(1, 0, protected.extension_headers, protected.payload);
 
         // Act
@@ -891,17 +895,14 @@ mod tests {
             });
 
         // Act
-        let decrypted = unprotect_received_object(
-            &track,
-            &keys,
-            received_object(
+        let decrypted = track_decryption(&keys, NAMESPACE, "video")
+            .try_unprotect(received_object(
                 CAPTURE_US,
                 3,
                 protected.extension_headers.clone(),
                 protected.payload.clone(),
-            ),
-        )
-        .unwrap();
+            ))
+            .unwrap();
 
         // Assert: flat headers restore the decrypted LOC properties and drop Key ID
         assert!(decrypted_headers_have_no_key_id(
@@ -944,10 +945,11 @@ mod tests {
             .object;
         let object = received_object(10, 0, protected.extension_headers, protected.payload);
         let (logs, _guard) = capture_logs(tracing::Level::WARN);
+        let decryption = track_decryption(&receiver, NAMESPACE, "video");
 
         // Act
-        let first = unprotect_received_object(&track, &receiver, object.clone());
-        let second = unprotect_received_object(&track, &receiver, object);
+        let first = decryption.try_unprotect(object.clone());
+        let second = decryption.try_unprotect(object);
 
         // Assert
         assert!(matches!(
@@ -974,6 +976,7 @@ mod tests {
         let receiver = NamespaceKeys::receive_only();
         let track = full_track_name(NAMESPACE, "video");
         let (logs, _guard) = capture_logs(tracing::Level::WARN);
+        let decryption = track_decryption(&receiver, NAMESPACE, "video");
 
         // Act
         for id in 0..70u64 {
@@ -987,7 +990,7 @@ mod tests {
                 .unwrap()
                 .object;
             let object = received_object(1, id, protected.extension_headers, protected.payload);
-            assert!(unprotect_received_object(&track, &receiver, object).is_err());
+            assert!(decryption.try_unprotect(object).is_err());
         }
 
         // Assert
@@ -1017,10 +1020,9 @@ mod tests {
             .expect("a catalog must arrive");
 
         // Act: the wire catalog decrypts with the shared keys
-        let catalog_track = full_track_name(NAMESPACE, msf::CATALOG_TRACK_NAME);
-        let decrypted_catalog =
-            unprotect_received_object(&catalog_track, &keys, catalog_object.clone().into())
-                .unwrap();
+        let decrypted_catalog = track_decryption(&keys, NAMESPACE, msf::CATALOG_TRACK_NAME)
+            .try_unprotect(catalog_object.clone().into())
+            .unwrap();
         let catalog = Catalog::parse(&decrypted_catalog.payload).unwrap();
 
         // Assert: the relay only saw Key ID and ciphertext
@@ -1076,14 +1078,14 @@ mod tests {
         let session = client_session(&publisher).await;
         let mut reader = tokio::time::timeout(
             TEST_TIMEOUT,
-            BroadcastReader::run_with_keys(
-                &session,
+            BroadcastReader::run_with_subscriber(
+                session.subscriber(),
                 NAMESPACE,
                 TrackChoice {
                     video: VideoChoice::Off,
                     ..TrackChoice::default()
                 },
-                keys.clone(),
+                Some(keys.clone()),
             ),
         )
         .await
@@ -1144,7 +1146,7 @@ mod tests {
         let session = client_session(&publisher).await;
 
         // Act
-        let mut stream = CatalogStream::open_with_keys(&session, &namespace(), None, keys)
+        let mut stream = CatalogStream::open(&session, &namespace(), None, Some(keys))
             .await
             .unwrap();
         let catalog = tokio::time::timeout(TEST_TIMEOUT, stream.next())
@@ -1344,8 +1346,9 @@ mod tests {
 
         // Assert
         assert_eq!(key_id_in_headers(&wire.extension_headers), Some(1));
-        let track = full_track_name(NAMESPACE, "events");
-        let decrypted = unprotect_received_object(&track, &keys, wire.into()).unwrap();
+        let decrypted = track_decryption(&keys, NAMESPACE, "events")
+            .try_unprotect(wire.into())
+            .unwrap();
         assert_eq!(decrypted.payload, payload);
     }
 
@@ -1468,8 +1471,9 @@ mod tests {
 
         // Assert
         assert_eq!(wire.group_id, group_id);
-        let track = full_track_name(NAMESPACE, VIDEO_TRACK_NAME);
-        let decrypted = unprotect_received_object(&track, &keys, wire.into()).unwrap();
+        let decrypted = track_decryption(&keys, NAMESPACE, VIDEO_TRACK_NAME)
+            .try_unprotect(wire.into())
+            .unwrap();
         assert_eq!(decrypted.payload, Bytes::from_static(b"frame"));
 
         // Arrange: a plaintext broadcast still accepts At
@@ -1531,9 +1535,9 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![(group_id, 0), (group_id, 1)]
         );
-        let track = full_track_name(NAMESPACE, "events");
+        let decryption = track_decryption(&keys, NAMESPACE, "events");
         for (object, expected) in objects.into_iter().zip([b"a".as_slice(), b"b".as_slice()]) {
-            let decrypted = unprotect_received_object(&track, &keys, object.into()).unwrap();
+            let decrypted = decryption.try_unprotect(object.into()).unwrap();
             assert_eq!(decrypted.payload, Bytes::copy_from_slice(expected));
         }
     }
@@ -1636,18 +1640,14 @@ mod tests {
         let receiver = NamespaceKeys::receive_only();
         receiver.add_key(KeyId::new(1), base_key(1));
         receiver.add_key(KeyId::new(2), base_key(2));
-        let track = full_track_name(NAMESPACE, VIDEO_TRACK_NAME);
+        let decryption = track_decryption(&receiver, NAMESPACE, VIDEO_TRACK_NAME);
         let key_ids: Vec<_> = wire
             .iter()
             .map(|object| key_id_in_headers(&object.extension_headers))
             .collect();
         let payloads: Vec<_> = wire
             .into_iter()
-            .map(|object| {
-                unprotect_received_object(&track, &receiver, object.into())
-                    .unwrap()
-                    .payload
-            })
+            .map(|object| decryption.try_unprotect(object.into()).unwrap().payload)
             .collect();
         assert_eq!(key_ids, vec![Some(1), Some(1), Some(2)]);
         assert_eq!(
@@ -1806,14 +1806,10 @@ mod tests {
             wire.iter()
                 .all(|object| key_id_in_headers(&object.extension_headers) == Some(1))
         );
-        let track = full_track_name(NAMESPACE, "video_cmaf");
+        let decryption = track_decryption(&keys, NAMESPACE, "video_cmaf");
         let payloads: Vec<_> = wire
             .into_iter()
-            .map(|object| {
-                unprotect_received_object(&track, &keys, object.into())
-                    .unwrap()
-                    .payload
-            })
+            .map(|object| decryption.try_unprotect(object.into()).unwrap().payload)
             .collect();
         assert_eq!(
             payloads,
@@ -1822,7 +1818,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn catalog_reader_open_with_keys_decrypts_the_catalog() {
+    async fn catalog_reader_with_keys_decrypts_the_catalog() {
         // Arrange
         let keys = keys_with_send_key(1, 1);
         let track = full_track_name(NAMESPACE, msf::CATALOG_TRACK_NAME);
@@ -1855,9 +1851,10 @@ mod tests {
         let session = client_session(&publisher).await;
 
         // Act
-        let mut reader = CatalogReader::open_with_keys(&session, NAMESPACE, keys)
-            .await
-            .unwrap();
+        let mut reader =
+            CatalogReader::open_with_subscriber(session.subscriber(), NAMESPACE, Some(keys))
+                .await
+                .unwrap();
         let catalog = tokio::time::timeout(TEST_TIMEOUT, reader.next())
             .await
             .unwrap()
@@ -1876,12 +1873,17 @@ mod tests {
         let session = relay.connect().await;
 
         // Act
-        let catalog = CatalogReader::open_with_keys(&session, NAMESPACE, keys.clone()).await;
-        let reader = BroadcastReader::run_with_keys(
-            &session,
+        let catalog = CatalogReader::open_with_subscriber(
+            session.subscriber(),
+            NAMESPACE,
+            Some(keys.clone()),
+        )
+        .await;
+        let reader = BroadcastReader::run_with_subscriber(
+            session.subscriber(),
             NAMESPACE,
             TrackChoice::default(),
-            keys.clone(),
+            Some(keys.clone()),
         )
         .await;
 
@@ -1916,7 +1918,7 @@ mod tests {
             Err(E2eeError::UnsupportedMoqtVersion(Version::Draft14))
         ));
         let catalog_stream =
-            CatalogStream::open_with_keys(&follow_session, &namespace(), None, keys).await;
+            CatalogStream::open(&follow_session, &namespace(), None, Some(keys)).await;
         assert!(matches!(
             catalog_stream,
             Err(E2eeError::UnsupportedMoqtVersion(Version::Draft14))

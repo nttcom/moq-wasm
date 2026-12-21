@@ -1,9 +1,6 @@
 use std::sync::Arc;
 
-use crate::{
-    e2ee,
-    scope::{RuntimeHandle, SessionScope},
-};
+use crate::scope::{RuntimeHandle, SessionScope};
 use broadcast::TrackDecryption;
 use mediapack::loc::{LocObject, LocValue, from_extension_headers};
 use moqt::{
@@ -131,7 +128,8 @@ impl Subscription {
             loop {
                 match subscription.next().await? {
                     Some(object) => {
-                        if let Some(object) = e2ee::decrypt(decryption.as_ref(), object) {
+                        if let Some(object) = TrackDecryption::decrypt(decryption.as_ref(), object)
+                        {
                             return Ok(Object::from(object));
                         }
                     }
@@ -237,7 +235,7 @@ impl ObjectsWithEndOfGroup {
             loop {
                 return match subscription.next_event().await? {
                     Some(SubscriptionEvent::Object(object)) => {
-                        match e2ee::decrypt(decryption.as_ref(), object) {
+                        match TrackDecryption::decrypt(decryption.as_ref(), object) {
                             Some(object) => Ok(Object::from(object)),
                             None => continue,
                         }
@@ -314,7 +312,8 @@ impl Group {
             loop {
                 match group.next().await.map_err(anyhow::Error::from)? {
                     Some(object) => {
-                        if let Some(object) = e2ee::decrypt(decryption.as_ref(), object) {
+                        if let Some(object) = TrackDecryption::decrypt(decryption.as_ref(), object)
+                        {
                             return Ok(Object::from(object));
                         }
                     }

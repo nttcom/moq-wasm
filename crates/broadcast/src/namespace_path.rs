@@ -1,6 +1,6 @@
-//! The text form `CatalogReader::open` and `BroadcastReader::run` take a Track
-//! Namespace in: its fields joined with `/`, with `%` written as `%25` and `/`
-//! as `%2F` inside a field.
+//! The text form `CatalogReader::open_with_subscriber` and
+//! `BroadcastReader::run` take a Track Namespace in: its fields joined with
+//! `/`, with `%` written as `%25` and `/` as `%2F` inside a field.
 
 use moqt::TrackNamespace;
 

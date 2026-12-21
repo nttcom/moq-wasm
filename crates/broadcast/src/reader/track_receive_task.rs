@@ -91,13 +91,12 @@ async fn receive_track(
                 break;
             }
         };
-        let (extension_headers, payload) = match &decryption {
-            Some(decryption) => match decryption.unprotect(ReceivedObject::from(object)) {
-                Some(object) => (object.extension_headers, object.payload),
-                None => continue,
-            },
-            None => (object.extension_headers, object.payload),
+        let Some(object) =
+            TrackDecryption::decrypt(decryption.as_ref(), ReceivedObject::from(object))
+        else {
+            continue;
         };
+        let (extension_headers, payload) = (object.extension_headers, object.payload);
         let object = LocObject {
             extensions: loc::from_extension_headers(&extension_headers),
             payload,

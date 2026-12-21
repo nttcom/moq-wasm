@@ -1,12 +1,11 @@
 use anyhow::{Context, Result};
 use moqt::{
-    Session, Subscriber, Subscription, TrackName, TrackNamespace, TrackReader, client,
-    subscribe::SubscribeOption,
+    Subscriber, Subscription, TrackName, TrackNamespace, TrackReader, subscribe::SubscribeOption,
 };
 use msf::Catalog;
 
 use crate::{
-    e2ee::{NamespaceKeys, TrackDecryption, ensure_draft18},
+    e2ee::{NamespaceKeys, TrackDecryption},
     namespace_path::parse_namespace_path,
     selection::{Selection, TrackChoice, select_tracks},
 };
@@ -15,7 +14,7 @@ use crate::{
 /// (draft-ietf-moq-msf-02 §5), then later objects from the subscription,
 /// whose first stream arrives with the next catalog object, up to 30 s later.
 /// Dropping it ends the subscription.
-pub struct CatalogReader {
+pub(crate) struct CatalogReader {
     track_namespace: TrackNamespace,
     reader: TrackReader,
     active: Option<ActiveSubscription>,
@@ -40,50 +39,18 @@ impl ActiveSubscription {
 }
 
 impl CatalogReader {
-    pub async fn open(session: &Session, namespace: &str) -> Result<Self> {
-        Self::open_with_subscriber(session.subscriber(), namespace).await
-    }
-
-    /// Like [`Self::open`], decrypting with `keys`; requires MoQT draft-18.
-    pub async fn open_with_keys(
-        session: &client::Session,
-        namespace: &str,
-        keys: NamespaceKeys,
-    ) -> Result<Self> {
-        ensure_draft18(session.version())?;
-        Self::open_inner(session.subscriber(), namespace, Some(keys)).await
-    }
-
     pub(crate) async fn open_with_subscriber(
-        subscriber: Subscriber,
-        namespace: &str,
-    ) -> Result<Self> {
-        Self::open_inner(subscriber, namespace, None).await
-    }
-
-    pub(crate) async fn open_with_subscriber_and_keys(
-        subscriber: Subscriber,
-        namespace: &str,
-        keys: NamespaceKeys,
-    ) -> Result<Self> {
-        Self::open_inner(subscriber, namespace, Some(keys)).await
-    }
-
-    async fn open_inner(
         mut subscriber: Subscriber,
         namespace: &str,
         keys: Option<NamespaceKeys>,
     ) -> Result<Self> {
         let track_namespace = parse_namespace_path(namespace);
-        let decryption = keys
-            .map(|keys| {
-                TrackDecryption::new(
-                    keys,
-                    track_namespace.clone(),
-                    TrackName::from(msf::CATALOG_TRACK_NAME),
-                )
-            })
-            .transpose()?;
+        let decryption = TrackDecryption::for_track(
+            keys.as_ref(),
+            subscriber.version(),
+            track_namespace.clone(),
+            TrackName::from(msf::CATALOG_TRACK_NAME),
+        )?;
         let (subscription, reader) = subscriber
             .subscribe_current_group(
                 track_namespace.clone(),
@@ -120,17 +87,14 @@ impl CatalogReader {
     }
 
     /// `Ok(None)` once the catalog track has ended.
-    pub async fn next(&mut self) -> Result<Option<Catalog>> {
+    pub(crate) async fn next(&mut self) -> Result<Option<Catalog>> {
         loop {
             let Some(object) = self.reader.next_object().await? else {
                 return Ok(None);
             };
-            let object = match &self.decryption {
-                Some(decryption) => match decryption.unprotect(object.into()) {
-                    Some(object) => object,
-                    None => continue,
-                },
-                None => object.into(),
+            let Some(object) = TrackDecryption::decrypt(self.decryption.as_ref(), object.into())
+            else {
+                continue;
             };
             return Catalog::parse(&object.payload)
                 .map(Some)
@@ -141,7 +105,10 @@ impl CatalogReader {
     /// The tracks `choice` selects from the next catalog that lists any,
     /// skipping catalogs that list none; `Ok(None)` once the catalog track has
     /// ended. Fails as `next` and `select_tracks` do.
-    pub async fn next_selection(&mut self, choice: TrackChoice<'_>) -> Result<Option<Selection>> {
+    pub(crate) async fn next_selection(
+        &mut self,
+        choice: TrackChoice<'_>,
+    ) -> Result<Option<Selection>> {
         while let Some(catalog) = self.next().await? {
             if let Some(selection) = select_tracks(&catalog, choice)? {
                 return Ok(Some(selection));
@@ -180,7 +147,10 @@ mod tests {
 
     use bytes::Bytes;
     use mediapack::loc::VideoCodec;
-    use moqt::publish::{GroupBoundary, OutgoingObject, Retention};
+    use moqt::{
+        Session,
+        publish::{GroupBoundary, OutgoingObject, Retention},
+    };
     use msf::{KnownPackaging, KnownTrackRole, Track};
 
     use super::*;
@@ -208,7 +178,9 @@ mod tests {
 
     async fn open_reader(publisher: &mut FakePublisher) -> (Arc<Session>, CatalogReader) {
         let session = connect(&publisher.url).await;
-        let reader = CatalogReader::open(&session, NAMESPACE).await.unwrap();
+        let reader = CatalogReader::open_with_subscriber(session.subscriber(), NAMESPACE, None)
+            .await
+            .unwrap();
         assert_eq!(publisher.next_served().await, msf::CATALOG_TRACK_NAME);
         (session, reader)
     }
@@ -249,7 +221,9 @@ mod tests {
         };
         write(GroupBoundary::Next, catalog(1)).await.unwrap();
         let session = connect(&publisher.url).await;
-        let mut reader = CatalogReader::open(&session, NAMESPACE).await.unwrap();
+        let mut reader = CatalogReader::open_with_subscriber(session.subscriber(), NAMESPACE, None)
+            .await
+            .unwrap();
         assert_eq!(publisher.next_served().await, msf::CATALOG_TRACK_NAME);
 
         // Act
@@ -337,7 +311,9 @@ mod tests {
             }
         })
         .await;
-        let second = CatalogReader::open(&session, NAMESPACE).await.unwrap();
+        let second = CatalogReader::open_with_subscriber(session.subscriber(), NAMESPACE, None)
+            .await
+            .unwrap();
         assert_eq!(publisher.next_served().await, msf::CATALOG_TRACK_NAME);
         let live_after_reopen = *subscribed.borrow_and_update();
         drop(second);

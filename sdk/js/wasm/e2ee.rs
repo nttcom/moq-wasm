@@ -5,10 +5,7 @@ use std::sync::{
 
 use broadcast::{E2eeError, KeyRotationNeeded, NamespaceKeys, TrackDecryption};
 use js_sys::Function;
-use moqt::{
-    TrackName, TrackNamespace, Version,
-    client::{self, ReceivedObject},
-};
+use moqt::{TrackName, TrackNamespace, Version, client};
 use secure_objects::{CipherSuite, FullTrackName, KeyError, KeyId, TrackBaseKey};
 use tokio::sync::{Mutex, Notify, broadcast::error::RecvError};
 use wasm_bindgen::prelude::*;
@@ -20,18 +17,6 @@ pub(crate) fn version_name(version: Version) -> &'static str {
         Version::Draft14 => "draft-14",
         Version::Draft18 => "draft-18",
         _ => "unknown",
-    }
-}
-
-pub(crate) fn ensure_draft18(session: &client::Session) -> Result<(), JsValue> {
-    let version = session.version();
-    if version == Version::Draft18 {
-        Ok(())
-    } else {
-        Err(js_error(format!(
-            "end-to-end encryption requires MoQT draft-18; the session negotiated {}",
-            version_name(version)
-        )))
     }
 }
 
@@ -186,27 +171,13 @@ pub(crate) fn decryption(
     namespace: &[String],
     name: &str,
 ) -> Result<Option<TrackDecryption>, JsValue> {
-    let Some(keys) = keys else {
-        return Ok(None);
-    };
-    ensure_draft18(session)?;
-    let decryption = TrackDecryption::new(
-        keys.keys(),
+    TrackDecryption::for_track(
+        keys.map(KeyRing::keys).as_ref(),
+        session.version(),
         TrackNamespace::from(namespace),
         TrackName::from(name),
     )
-    .map_err(|error| js_error(error.to_string()))?;
-    Ok(Some(decryption))
-}
-
-pub(crate) fn decrypt(
-    decryption: Option<&TrackDecryption>,
-    object: ReceivedObject,
-) -> Option<ReceivedObject> {
-    match decryption {
-        Some(decryption) => decryption.unprotect(object),
-        None => Some(object),
-    }
+    .map_err(e2ee_error)
 }
 
 pub(crate) fn notify_decryption_outcome(listener: &Function, reason: Option<&str>) {
