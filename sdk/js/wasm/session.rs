@@ -468,14 +468,7 @@ impl Session {
     ) -> Result<TrackWriter, JsValue> {
         self.scope
             .scoped(async {
-                let defaults = PublishTrackOptions::default();
-                let options = PublishTrackOptions {
-                    retention: retention(retention_ms),
-                    publish: publish.unwrap_or(false),
-                    datagram: datagram.unwrap_or(false),
-                    priority: priority.unwrap_or(defaults.priority),
-                    on_demand: false,
-                };
+                let options = publish_track_options(retention_ms, publish, datagram, priority);
                 let writer = self
                     .session
                     .publish_track(&namespace, &track, options)
@@ -1239,6 +1232,22 @@ pub(crate) fn retention(retention_ms: Option<f64>) -> Retention {
         None => PublishTrackOptions::default().retention,
         Some(0.0) => Retention::NewestOnly,
         Some(ms) => Retention::For(Duration::from_secs_f64(ms / 1000.0)),
+    }
+}
+
+pub(crate) fn publish_track_options(
+    retention_ms: Option<f64>,
+    publish: Option<bool>,
+    datagram: Option<bool>,
+    priority: Option<u8>,
+) -> PublishTrackOptions {
+    let defaults = PublishTrackOptions::default();
+    PublishTrackOptions {
+        retention: retention(retention_ms),
+        publish: publish.unwrap_or(false),
+        datagram: datagram.unwrap_or(false),
+        priority: priority.unwrap_or(defaults.priority),
+        on_demand: false,
     }
 }
 
