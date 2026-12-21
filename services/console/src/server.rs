@@ -37,7 +37,7 @@ use crate::{
 
 pub(crate) const CSRF_HEADER: &str = "x-console-request";
 const READ_TOKEN_TTL_SECONDS: u64 = 60;
-const CONTENT_SECURITY: &str = "default-src 'self'; img-src 'self' data:; media-src 'self' https://storage.googleapis.com; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+const CONTENT_SECURITY: &str = "default-src 'self'; img-src 'self' data:; media-src 'self' https://storage.googleapis.com blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 
 pub struct ConsoleState {
     identity: Identity,
@@ -163,6 +163,9 @@ async fn route(
             (Method::GET, ["recordings"]) => app_recordings(headers, app_id, state).await,
             (Method::GET, ["recordings", id, "file"]) => {
                 recording_file(headers, query, app_id, id, state).await
+            }
+            (Method::GET, ["recordings", id, "transcript"]) => {
+                recording_transcript(headers, app_id, id, state).await
             }
             (Method::GET, ["stream-keys"]) => list_stream_keys(headers, app_id, state).await,
             (Method::POST, ["stream-keys"]) => {
@@ -415,6 +418,30 @@ async fn recording_file(
                 recording_id = id,
                 error = format!("{error:#}"),
                 "file URL not read"
+            );
+            Err(RECORDER_UNAVAILABLE)
+        }
+    }
+}
+
+async fn recording_transcript(
+    headers: &HeaderMap,
+    app_id: &str,
+    id: &str,
+    state: &ConsoleState,
+) -> Result<JsonResponse, Refusal> {
+    let caller = authenticate(headers, state).await?;
+    let recorder = state.recorder.as_ref().ok_or(RECORDER_UNAVAILABLE)?;
+    let token = app_read_token(&caller, app_id, state).await?;
+    match recorder.transcript(&token, app_id, id).await {
+        Ok(Some(body)) => Ok(raw_json_response(StatusCode::OK, body)),
+        Ok(None) => Err(Refusal(StatusCode::NOT_FOUND, "no_transcript")),
+        Err(error) => {
+            tracing::warn!(
+                app_id,
+                recording_id = id,
+                error = format!("{error:#}"),
+                "transcript not read"
             );
             Err(RECORDER_UNAVAILABLE)
         }
@@ -1014,6 +1041,12 @@ mod tests {
                 .unwrap()
                 .contains("frame-ancestors 'none'")
         );
+        assert!(
+            response.headers()["content-security-policy"]
+                .to_str()
+                .unwrap()
+                .contains("media-src 'self' https://storage.googleapis.com blob:")
+        );
         assert_eq!(response.headers()["x-content-type-options"], "nosniff");
         assert_eq!(response.text().await.unwrap(), "<!doctype html>");
     }
@@ -1341,6 +1374,83 @@ mod tests {
 
         // Assert
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert!(recorder.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_recording_transcript_is_read_with_a_token_for_the_whole_app() {
+        // Arrange
+        let transcript =
+            r#"{"version":1,"asr":"cohere-transcribe-2","origin_unix_us":1,"segments":[]}"#;
+        let recorder = StubServer::run(StatusCode::OK, transcript).await;
+        let console = start_console_with_recorder(&recorder).await;
+
+        // Act
+        let response = send(
+            &console,
+            reqwest::Method::GET,
+            "/api/apps/app-1/recordings/1700000000000-000001/transcript",
+            None,
+        )
+        .await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.text().await.unwrap(), transcript);
+        let requests = recorder.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0].uri,
+            "/apps/app-1/recordings/1700000000000-000001/transcript"
+        );
+        let claims = bearer_claims(&requests[0]);
+        assert_eq!(claims["appId"], "app-1");
+        assert_eq!(claims["subscribe"], "");
+        assert!(claims.get("publish").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_recording_without_a_transcript_is_not_found() {
+        // Arrange
+        let recorder =
+            StubServer::run(StatusCode::NOT_FOUND, r#"{"error":"no such transcript"}"#).await;
+        let console = start_console_with_recorder(&recorder).await;
+
+        // Act
+        let response = send(
+            &console,
+            reqwest::Method::GET,
+            "/api/apps/app-1/recordings/1700000000000-000001/transcript",
+            None,
+        )
+        .await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            response.json::<Value>().await.unwrap()["error"],
+            "no_transcript"
+        );
+    }
+
+    #[tokio::test]
+    async fn another_employees_app_has_no_transcript_to_read() {
+        // Arrange
+        let recorder = StubServer::run(StatusCode::OK, "{}").await;
+        let console = start_console_with_recorder(&recorder).await;
+
+        // Act
+        let response = send(
+            &console,
+            reqwest::Method::GET,
+            "/api/apps/app-2/recordings/1700000000000-000001/transcript",
+            None,
+        )
+        .await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(response.json::<Value>().await.unwrap()["error"], "no_app");
         assert!(recorder.requests().is_empty());
     }
 

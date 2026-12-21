@@ -64,6 +64,25 @@ impl RecorderClient {
         }
     }
 
+    pub(crate) async fn transcript(
+        &self,
+        token: &str,
+        app_id: &str,
+        id: &str,
+    ) -> anyhow::Result<Option<Bytes>> {
+        let response = self
+            .get(
+                self.url(&["apps", app_id, "recordings", id, "transcript"]),
+                token,
+            )
+            .await?;
+        match response.status() {
+            StatusCode::OK => Ok(Some(response.bytes().await?)),
+            StatusCode::NOT_FOUND => Ok(None),
+            status => anyhow::bail!("the recorder answered {status}"),
+        }
+    }
+
     async fn get(&self, url: Url, token: &str) -> anyhow::Result<reqwest::Response> {
         self.http
             .get(url)
