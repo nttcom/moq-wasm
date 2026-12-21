@@ -4,18 +4,16 @@ import weakref
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Generator, Hashable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal, TypeVar
+from typing import Any, Literal, TypeVar
 
 from moq_wasm import _native
+from moq_wasm._e2ee import KeyRing, key_handle
 from moq_wasm._ended import Ended, copied
 from moq_wasm._errors import SessionEnded
 from moq_wasm._once import Once, retrieve, wait_through_cancellation
 from moq_wasm._subscription import Fetch, Subscription
 from moq_wasm._token import RefreshToken, TokenKeeper, read_claims
 from moq_wasm._wait import wait
-
-if TYPE_CHECKING:
-    from moq_wasm.media._e2ee import KeyRing
 
 logger = logging.getLogger("moq_wasm")
 
@@ -384,12 +382,12 @@ class Session:
         delivery_timeout: float | None = None,
         rendezvous_timeout: float | None = None,
         group_order: Literal["ascending", "descending"] = "ascending",
-        keys: "KeyRing | None" = None,
+        keys: KeyRing | None = None,
     ) -> Subscription:
         """SUBSCRIBE (`_native.Session.subscribe`): by default only the objects published after
         it. Cancelled before it returns, it unsubscribes once the relay answered."""
         namespace = list(namespace)
-        native_keys = _key_handle(keys)
+        native_keys = key_handle(keys)
         return await self._subscription(
             namespace,
             name,
@@ -416,12 +414,12 @@ class Session:
         delivery_timeout: float | None = None,
         rendezvous_timeout: float | None = None,
         group_order: Literal["ascending", "descending"] = "ascending",
-        keys: "KeyRing | None" = None,
+        keys: KeyRing | None = None,
     ) -> Subscription:
         """Subscribes from the first object of a group (`_native.Session.subscribe_group_start`);
         cancelled as `subscribe`. It is read by object only."""
         namespace = list(namespace)
-        native_keys = _key_handle(keys)
+        native_keys = key_handle(keys)
         return await self._subscription(
             namespace,
             name,
@@ -444,10 +442,10 @@ class Session:
         start: _native.Location,
         end: _native.Location,
         *,
-        keys: "KeyRing | None" = None,
+        keys: KeyRing | None = None,
     ) -> Fetch:
         """A Standalone FETCH (`_native.Session.fetch`)."""
-        native_keys = _key_handle(keys)
+        native_keys = key_handle(keys)
         return Fetch(await self._connected().fetch(namespace, name, start, end, keys=native_keys), self)
 
     async def track_status(self, namespace: list[str], name: str) -> _native.Location | None:
@@ -463,13 +461,13 @@ class Session:
         delivery_timeout: float | None = None,
         rendezvous_timeout: float | None = None,
         group_order: Literal["ascending", "descending"] = "ascending",
-        keys: "KeyRing | None" = None,
+        keys: KeyRing | None = None,
     ) -> Subscription:
         """The objects of the group the relay holds come first (a joining FETCH), then the live
         ones (`_native.Session.subscribe_current_group`); cancelled as `subscribe`. It is read by
         object only."""
         namespace = list(namespace)
-        native_keys = _key_handle(keys)
+        native_keys = key_handle(keys)
         return await self._subscription(
             namespace,
             name,
@@ -880,14 +878,6 @@ def _subscription_key(namespace: list[str], name: str) -> Hashable:
 
 def _published_track_key(namespace: tuple[str, ...], name: str) -> Hashable:
     return ("published track", namespace, name)
-
-
-def _key_handle(keys: "KeyRing | None") -> _native.KeyRing | None:
-    if keys is None:
-        return None
-    from moq_wasm.media._e2ee import key_handle
-
-    return key_handle(keys)
 
 
 class _Connecting:
