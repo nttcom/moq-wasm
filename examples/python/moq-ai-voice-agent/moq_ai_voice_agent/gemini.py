@@ -8,10 +8,12 @@ from pipecat.services.google.tts import GeminiTTSService
 from pipecat.services.google.vertex.llm import GoogleVertexLLMService
 from pipecat.transcriptions.language import Language
 
-# The Gemini transcription, chat and TTS models are served from Vertex AI's global endpoint only.
+# The Gemini chat and TTS models are served from Vertex AI's global endpoint only.
 VERTEX_LOCATION = "global"
+# The transcription model is served from the `us` and `eu` multi-regions only, not from `global`.
+STT_LOCATION = "us"
 # Pinned so a pipecat upgrade cannot change them: its LLM default also differs between the Gemini API and Vertex AI.
-STT_MODEL = "gemini-3.5-transcribe-live"
+STT_MODEL = "gemini-transcribe-live-1"
 LLM_MODEL = "gemini-4-hydrogen"
 TTS_MODEL = "gemini-3.8-flash-lite-tts"
 
@@ -22,8 +24,8 @@ class VertexProject:
 
     project: str
 
-    def client(self) -> genai.Client:
-        return genai.Client(vertexai=True, project=self.project, location=VERTEX_LOCATION)
+    def client(self, location: str = VERTEX_LOCATION) -> genai.Client:
+        return genai.Client(vertexai=True, project=self.project, location=location)
 
 
 @dataclass(frozen=True)
@@ -65,7 +67,7 @@ class _VertexGeminiSTTService(GeminiSTTService):
         super().__init__(api_key="", **kwargs)
 
     def _create_client(self):
-        self._client = self._vertex.client()
+        self._client = self._vertex.client(STT_LOCATION)
 
     def _build_live_config(self) -> LiveConnectConfig:
         config = super()._build_live_config()
