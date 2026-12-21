@@ -81,6 +81,11 @@ export function RecordingsPage({ app }: { app: ConsoleApp }) {
     return load()
   }, [load])
 
+  const clearSelection = () => {
+    setSelectedId(null)
+    setSelectedHit(null)
+  }
+
   const submitSearch = (event: FormEvent) => {
     event.preventDefault()
     const text = query.trim()
@@ -89,13 +94,16 @@ export function RecordingsPage({ app }: { app: ConsoleApp }) {
     }
     setSearching(true)
     setSearchError(null)
+    clearSelection()
     api
       .searchRecordings(app.appId, text)
       .then((answer) => {
+        clearSelection()
         setSearchResults(answer.results)
         setSearchedQuery(text)
       })
       .catch((reason: unknown) => {
+        clearSelection()
         setSearchResults(null)
         setSearchError(describeError(reason))
       })
