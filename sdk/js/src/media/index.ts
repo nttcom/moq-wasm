@@ -31,6 +31,7 @@ export {
   RemoteBroadcast
 } from './remoteBroadcast'
 export { botNamespace, botTypeOf } from './bots'
+export { type KeyRotationNeeded, KeyRing } from './keyRing'
 export { type ChatTimeline, type EventTimeline } from './eventTimelineWriter'
 export { type ChatPayload, type EventKind, decodeChatPayload, encodeChatPayload, eventKindOf } from './chat'
 export { type EventRecord, parseEventTimelineObject } from './eventTimeline'

@@ -10,6 +10,7 @@ import { readLocHeader } from '../internal/loc'
 import { isAtOrBefore } from '../internal/location'
 import type { DeliveryObserver } from './deliveryObserver'
 import type { MediaCatalogTrack } from '../catalog'
+import type { KeyRing } from '../keyRing'
 
 export type Packaging = 'loc' | 'cmaf'
 
@@ -26,6 +27,7 @@ export type ResetHandler = (groupId: bigint, code: StreamResetCode) => void
 export type TrackContext = {
   session: MoqSession | undefined
   namespace: string[]
+  keys?: KeyRing
   observer: DeliveryObserver
   log: (level: PlayerLogLevel, message: string) => void
 }

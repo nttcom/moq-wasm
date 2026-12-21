@@ -16,7 +16,17 @@ registerHooks({
 // The wasm package is `--target web` ESM under a `package.json` without `type: module`, which Node
 // refuses to require; a unit test that imports the player only needs the module to resolve and a
 // valid catalog read as JSON, which is what the wasm parser returns for one.
-const WASM_STUB = `data:text/javascript,${encodeURIComponent('export function parseCatalog(text) { return JSON.parse(text) }')}`
+const WASM_STUB = `data:text/javascript,${encodeURIComponent(`
+export function parseCatalog(text) { return JSON.parse(text) }
+export class KeyRing {
+  static withSendKey() { return new KeyRing() }
+  static receiveOnly() { return new KeyRing() }
+  addKey() {}
+  setSendKey() {}
+  removeKey() {}
+  rotationWatch() { return { async next() { return undefined }, close() {}, free() {} } }
+}
+`)}`
 
 registerHooks({
   resolve(specifier, context, nextResolve) {

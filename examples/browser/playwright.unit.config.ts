@@ -21,7 +21,16 @@ registerHooks({
 // as the Vite build does, so unit tests need no built package or wasm module.
 // The media entry point re-exports these names from the wasm package.
 const WASM_STUB = `data:text/javascript,${encodeURIComponent(
-  'export function parseCatalog(text) { return JSON.parse(text) }\n' + 'export class Mp4Broadcast {}'
+  'export function parseCatalog(text) { return JSON.parse(text) }\n' +
+    'export class Mp4Broadcast {}\n' +
+    'export class KeyRing {\n' +
+    '  static withSendKey() { return new KeyRing() }\n' +
+    '  static receiveOnly() { return new KeyRing() }\n' +
+    '  addKey() {}\n' +
+    '  setSendKey() {}\n' +
+    '  removeKey() {}\n' +
+    '  rotationWatch() { return { async next() { return undefined }, close() {}, free() {} } }\n' +
+    '}'
 )}`
 
 registerHooks({

@@ -2,6 +2,7 @@ import type * as Moqt from '../../pkg/moqt'
 import { loadMoqt } from './init'
 import { RequestError } from './requestError'
 import { bindLogToken, sdkLog } from './log'
+import type { KeyRing } from '../media/keyRing'
 
 const TARGET = 'moq-wasm::core::session'
 
@@ -131,10 +132,19 @@ export type MoqSubscribeOptions = {
   rendezvousTimeoutMs?: number
   /// Group Order (draft-14 §7, default `'ascending'`; immutable after `SUBSCRIBE`). `'ascending'` sends older groups first (delay grows on congestion); `'descending'` sends newest first (older groups arrive late or drop with `deliveryTimeoutMs`).
   groupOrder?: 'ascending' | 'descending'
+  /// Decrypts the track with these keys; requires MoQT draft-18. Undecryptable
+  /// objects are dropped without ending the subscription.
+  keys?: KeyRing
 }
 
 /// `subscribeGroupStart` chooses the filter itself and always asks for Forward 1.
 export type MoqSubscribeGroupStartOptions = Omit<MoqSubscribeOptions, 'filter' | 'forward'>
+
+export type MoqFetchOptions = {
+  /// Decrypts the fetched track with these keys; requires MoQT draft-18.
+  /// Undecryptable objects are dropped.
+  keys?: KeyRing
+}
 
 /// wasm takes these numbers as `Option<u32>` or `Option<u8>`, which wrap a
 /// fraction, a negative number or a value past the maximum instead of
@@ -163,16 +173,22 @@ type WasmSession = Pick<
   Moqt.Session,
   | 'closed'
   | 'token'
+  | 'version'
   | 'transportStats'
   | 'subscribe'
+  | 'subscribeWithKeys'
   | 'subscribeCurrentGroup'
+  | 'subscribeCurrentGroupWithKeys'
   | 'subscribeGroupStart'
+  | 'subscribeGroupStartWithKeys'
   | 'fetch'
+  | 'fetchWithKeys'
   | 'trackStatus'
   | 'watchNamespaces'
   | 'announce'
   | 'publishTrack'
   | 'broadcast'
+  | 'broadcastWithKeys'
   | 'mp4Broadcast'
   | 'close'
 >
@@ -233,6 +249,11 @@ export class MoqSession {
     return this.open
   }
 
+  /** @internal */
+  get version(): MoqVersion {
+    return this.inner.version as MoqVersion
+  }
+
   /// Bytes sent and received since the session opened, over every connection
   /// a GOAWAY move or reconnect opened. `rttMs` is the current connection's
   /// smoothed RTT, left out while unknown: the first call over WebTransport starts
@@ -249,17 +270,30 @@ export class MoqSession {
 
   async subscribe(namespace: string[], track: string, options: MoqSubscribeOptions = {}): Promise<MoqSubscription> {
     checkSubscribeNumbers(options)
+    const keys = options.keys
     const subscription = await request('SUBSCRIBE', () =>
-      this.inner.subscribe(
-        namespace,
-        track,
-        options.filter,
-        options.forward,
-        options.priority,
-        options.deliveryTimeoutMs,
-        options.rendezvousTimeoutMs,
-        options.groupOrder
-      )
+      keys
+        ? this.inner.subscribeWithKeys(
+            namespace,
+            track,
+            options.filter,
+            options.forward,
+            options.priority,
+            options.deliveryTimeoutMs,
+            options.rendezvousTimeoutMs,
+            options.groupOrder,
+            keys.handle
+          )
+        : this.inner.subscribe(
+            namespace,
+            track,
+            options.filter,
+            options.forward,
+            options.priority,
+            options.deliveryTimeoutMs,
+            options.rendezvousTimeoutMs,
+            options.groupOrder
+          )
     )
     return new MoqSubscription(subscription, this)
   }
@@ -272,15 +306,26 @@ export class MoqSession {
     options: MoqSubscribeGroupStartOptions = {}
   ): Promise<MoqSubscription> {
     checkSubscribeNumbers(options)
+    const keys = options.keys
     const subscription = await request('SUBSCRIBE', () =>
-      this.inner.subscribeCurrentGroup(
-        namespace,
-        track,
-        options.priority,
-        options.deliveryTimeoutMs,
-        options.rendezvousTimeoutMs,
-        options.groupOrder
-      )
+      keys
+        ? this.inner.subscribeCurrentGroupWithKeys(
+            namespace,
+            track,
+            options.priority,
+            options.deliveryTimeoutMs,
+            options.rendezvousTimeoutMs,
+            options.groupOrder,
+            keys.handle
+          )
+        : this.inner.subscribeCurrentGroup(
+            namespace,
+            track,
+            options.priority,
+            options.deliveryTimeoutMs,
+            options.rendezvousTimeoutMs,
+            options.groupOrder
+          )
     )
     return new MoqSubscription(subscription, this)
   }
@@ -295,25 +340,54 @@ export class MoqSession {
   ): Promise<MoqSubscription> {
     checkSubscribeNumbers(options)
     checkInteger('new group after', newGroupAfter, 0, 0xffff_ffff)
+    const keys = options.keys
     const subscription = await request('SUBSCRIBE', () =>
-      this.inner.subscribeGroupStart(
-        namespace,
-        track,
-        newGroupAfter,
-        options.priority,
-        options.deliveryTimeoutMs,
-        options.rendezvousTimeoutMs,
-        options.groupOrder
-      )
+      keys
+        ? this.inner.subscribeGroupStartWithKeys(
+            namespace,
+            track,
+            newGroupAfter,
+            options.priority,
+            options.deliveryTimeoutMs,
+            options.rendezvousTimeoutMs,
+            options.groupOrder,
+            keys.handle
+          )
+        : this.inner.subscribeGroupStart(
+            namespace,
+            track,
+            newGroupAfter,
+            options.priority,
+            options.deliveryTimeoutMs,
+            options.rendezvousTimeoutMs,
+            options.groupOrder
+          )
     )
     return new MoqSubscription(subscription, this)
   }
 
   /// `end` is the End Location of draft-14 §9.16.1: the last object plus 1,
   /// with Object 0 meaning the whole group.
-  async fetch(namespace: string[], track: string, start: MoqLocation, end: MoqLocation): Promise<MoqFetch> {
+  async fetch(
+    namespace: string[],
+    track: string,
+    start: MoqLocation,
+    end: MoqLocation,
+    options: MoqFetchOptions = {}
+  ): Promise<MoqFetch> {
+    const keys = options.keys
     const stream = await request('FETCH', () =>
-      this.inner.fetch(namespace, track, start.groupId, start.objectId, end.groupId, end.objectId)
+      keys
+        ? this.inner.fetchWithKeys(
+            namespace,
+            track,
+            start.groupId,
+            start.objectId,
+            end.groupId,
+            end.objectId,
+            keys.handle
+          )
+        : this.inner.fetch(namespace, track, start.groupId, start.objectId, end.groupId, end.objectId)
     )
     return new MoqFetch(stream)
   }
@@ -351,8 +425,8 @@ export class MoqSession {
 
   /// To publish a MediaStream, use `createBroadcast` from `moq-wasm/media`,
   /// which feeds this broadcast.
-  broadcast(namespace: string[]): Moqt.MediaBroadcast {
-    return this.inner.broadcast(namespace)
+  broadcast(namespace: string[], keys?: KeyRing): Moqt.MediaBroadcast {
+    return keys ? this.inner.broadcastWithKeys(namespace, keys.handle) : this.inner.broadcast(namespace)
   }
 
   /// Throws when `index` has no H.264 video.

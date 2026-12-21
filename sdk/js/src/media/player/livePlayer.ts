@@ -42,6 +42,7 @@ import type { PlayerLogLevel, MediaKind, Packaging, PlayedTrack, TrackContext } 
 import { type TrackSubscription, TrackSubscriptions } from './trackSubscriptions'
 import { VideoSwitcher } from './videoSwitcher'
 import { type StatusState, getErrorMessage } from '../internal/status'
+import { type KeyRing, validateKeyRing } from '../keyRing'
 import {
   CATALOG_TRACK_NAME,
   type LiveSource,
@@ -77,6 +78,9 @@ export type LivePlayerOptions = {
   container: HTMLElement
   callbacks?: LivePlayerCallbacks
   deliveryObserver?: DeliveryObserver
+  /// Decrypts the catalog and every subscribed track with these keys; requires
+  /// MoQT draft-18. Pass the same keys to a shared `BroadcastCatalog`.
+  keys?: KeyRing
   livePicture?: LivePictureKind
   /// Keep live subscriptions and decoding running during review so `goLive()` switches immediately.
   keepLiveWhileReviewing?: boolean
@@ -173,6 +177,7 @@ export class LivePlayer {
   private readonly callbacks: LivePlayerCallbacks
   private readonly keepLiveWhileReviewing: boolean
   private readonly source: LiveSource | undefined
+  private readonly keys: KeyRing | undefined
   private readonly textTracks: TextTracks
   private readonly addedTracks = new Set<AddedAudioTrack | AddedTextTrack>()
   private catalog: { catalog: BroadcastCatalog; owned: boolean; unlisten: () => void } | undefined
@@ -228,6 +233,7 @@ export class LivePlayer {
     this.callbacks = options.callbacks ?? {}
     this.keepLiveWhileReviewing = options.keepLiveWhileReviewing ?? false
     this.source = options.source
+    this.keys = options.keys
     this.context = {
       session: undefined,
       namespace: [],
@@ -443,14 +449,20 @@ export class LivePlayer {
       session = shared.session
       namespace = shared.namespace
     }
+    validateKeyRing(session, this.keys)
     const catalog = given
       ? undefined
       : (shared ??
-        new BroadcastCatalog(session, namespace, { deliveryObserver: this.context.observer, onLog: this.context.log }))
+        new BroadcastCatalog(session, namespace, {
+          deliveryObserver: this.context.observer,
+          onLog: this.context.log,
+          keys: this.keys
+        }))
     let generation = 0
     await this.queueTrackChange(async () => {
       this.context.session = session
       this.context.namespace = namespace
+      this.context.keys = this.keys
       this.givenTracks = given
       this.started = true
       this.watchGeneration += 1
