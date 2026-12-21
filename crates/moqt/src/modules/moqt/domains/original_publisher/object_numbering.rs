@@ -50,9 +50,10 @@ impl ObjectNumbering {
         self.closed
     }
 
-    pub(super) fn place(&mut self, boundary: GroupBoundary) -> Result<Option<Placement>> {
+    /// Computes what `place` would return without changing the numbering.
+    pub(super) fn preview(&self, boundary: GroupBoundary) -> Result<Option<Placement>> {
         match boundary {
-            GroupBoundary::Within => self.next_in_open_group(),
+            GroupBoundary::Within => self.preview_in_open_group(),
             GroupBoundary::Next => {
                 let group_id = match self.largest {
                     None => self.first_group_id,
@@ -61,7 +62,7 @@ impl ObjectNumbering {
                         .checked_add(1)
                         .context("no group follows group u64::MAX")?,
                 };
-                Ok(Some(self.start_group(group_id, 0)))
+                Ok(Some(Self::starting_group(group_id, 0)))
             }
             GroupBoundary::At(group_id) => {
                 let gap = match self.largest {
@@ -75,38 +76,53 @@ impl ObjectNumbering {
                         group_id - largest.group_id - 1
                     }
                 };
-                Ok(Some(self.start_group(group_id, gap)))
+                Ok(Some(Self::starting_group(group_id, gap)))
             }
         }
     }
 
-    fn next_in_open_group(&mut self) -> Result<Option<Placement>> {
+    /// Applies a `Placement` returned by `preview`.
+    pub(super) fn commit(&mut self, placement: Placement) {
+        self.largest = Some(placement.location);
+        self.closed = false;
+    }
+
+    #[cfg(test)]
+    pub(super) fn place(&mut self, boundary: GroupBoundary) -> Result<Option<Placement>> {
+        let placement = self.preview(boundary)?;
+        if let Some(placement) = placement {
+            self.commit(placement);
+        }
+        Ok(placement)
+    }
+
+    fn preview_in_open_group(&self) -> Result<Option<Placement>> {
         if self.closed {
             return Ok(None);
         }
-        let Some(largest) = &mut self.largest else {
+        let Some(largest) = self.largest else {
             return Ok(None);
         };
-        largest.object_id = largest
+        let object_id = largest
             .object_id
             .checked_add(1)
             .context("no object follows object u64::MAX")?;
         Ok(Some(Placement {
-            location: *largest,
+            location: Location {
+                group_id: largest.group_id,
+                object_id,
+            },
             starts_group: false,
             prior_group_id_gap: 0,
         }))
     }
 
-    fn start_group(&mut self, group_id: u64, prior_group_id_gap: u64) -> Placement {
-        let location = Location {
-            group_id,
-            object_id: 0,
-        };
-        self.largest = Some(location);
-        self.closed = false;
+    fn starting_group(group_id: u64, prior_group_id_gap: u64) -> Placement {
         Placement {
-            location,
+            location: Location {
+                group_id,
+                object_id: 0,
+            },
             starts_group: true,
             prior_group_id_gap,
         }
@@ -402,6 +418,52 @@ mod tests {
                             && group_id == ended_group
                         {
                             prop_assert!(u128::from(object_id) < ended_object);
+                        }
+                    }
+                }
+            }
+
+            #[test]
+            fn preview_then_commit_matches_place_and_an_uncommitted_preview_changes_nothing(
+                first_group_id in group_id(),
+                actions in vec(action(), 0..48),
+            ) {
+                // Arrange
+                let mut placed = ObjectNumbering::new(first_group_id);
+                let mut split = ObjectNumbering::new(first_group_id);
+                let outcome = |result: &Result<Option<Placement>>| {
+                    result
+                        .as_ref()
+                        .map(|placement| *placement)
+                        .map_err(|_| ())
+                };
+
+                for action in actions {
+                    match action {
+                        Action::EndGroup => {
+                            placed.end_group();
+                            split.end_group();
+                        }
+                        Action::Place(boundary) => {
+                            let before = (placed.largest(), placed.is_closed());
+
+                            // Act
+                            let placed_result = placed.place(boundary);
+                            let preview = split.preview(boundary);
+                            let uncommitted = split.preview(boundary);
+                            let uncommitted_state = (split.largest(), split.is_closed());
+
+                            // Assert: preview matches place, changes nothing until committed, and leaves the next preview unchanged
+                            prop_assert_eq!(outcome(&preview), outcome(&placed_result));
+                            prop_assert_eq!(outcome(&uncommitted), outcome(&placed_result));
+                            prop_assert_eq!(uncommitted_state, before);
+                            if let Ok(Some(placement)) = preview {
+                                split.commit(placement);
+                            }
+                            prop_assert_eq!(
+                                (split.largest(), split.is_closed()),
+                                (placed.largest(), placed.is_closed())
+                            );
                         }
                     }
                 }
