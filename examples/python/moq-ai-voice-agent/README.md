@@ -17,13 +17,14 @@ flowchart LR
     X -.-> P
 ```
 
-| 役割 | Pipecat サービス | モデル |
+| 役割 | 既定のモデル | 選択肢 |
 | --- | --- | --- |
-| 音声認識 | `GeminiSTTService` | `gemini-transcribe-live-1` |
-| 応答 | `GoogleLLMService`（Vertex AI は `GoogleVertexLLMService`） | `gemini-4-hydrogen` |
-| 音声合成 | `GeminiTTSService` | `gemini-3.8-flash-lite-tts`（声: `Kore`） |
+| 音声認識 | `gemini-transcribe-live-1` | `gemini-transcribe-live-1`, `chirp_3` |
+| 応答 | `gemini-4-hydrogen` | `gemini-4-hydrogen`, `gemini-3.8-flash`, `gemini-3.1-pro-preview` |
+| 音声合成 | `gemini-3.8-flash-lite-tts`（声: `Kore`） | `gemini-3.8-flash-lite-tts`, `gemini-3.8-flash-tts`, `chirp3-hd` |
 
 - Gemini API（`GOOGLE_API_KEY`）または Vertex AI（`--vertex-project` + ADC）を使用します（Vertex AI 時は STT/TTS のクライアントを差し替えます）。
+- `chirp_3` は pipecat の `GoogleSTTService`（Cloud Speech-to-Text v2、`us`）、`chirp3-hd` は `GoogleTTSService`（Cloud Text-to-Speech の Chirp 3 HD 音声）を使います。どちらも Google Cloud の ADC で認証します。
 - 話者分離のため最も早く入室した 1 人の音声のみ処理し、退出時に次の参加者へ切り替えます。最初の入室時には bot から挨拶します。
 
 ## 起動
@@ -48,11 +49,19 @@ Vertex AI を使う場合は `GOOGLE_API_KEY` の代わりに `args` へ `--vert
 
 ## オプション
 
-共通オプションは [moq-bot-job](../moq-bot-job/README.md) を参照してください。
+共通オプションは [moq-bot-job](../moq-bot-job/README.md) を参照してください。ページが選んだ値は bot-dispatcher から `--options <JSON>` で届きます。キーはすべて省略可能で、省略時は既定値（従来の動作）です。未知のキーや値は bot が参加前にエラーで終了します。
 
-| オプション | 既定値 | 内容 |
+| キー | 既定値 | 内容 |
 | --- | --- | --- |
-| `--vertex-project` | なし | 指定プロジェクトの Vertex AI を使用（未指定時は `GOOGLE_API_KEY`） |
+| `stt` | `gemini-transcribe-live-1` | 音声認識モデル。`gemini-transcribe-live-1`（Gemini Live）または `chirp_3`（Cloud Speech-to-Text v2、`us`） |
+| `llm` | `gemini-4-hydrogen` | 応答モデル。`gemini-4-hydrogen`、`gemini-3.8-flash`、`gemini-3.1-pro-preview` |
+| `tts` | `gemini-3.8-flash-lite-tts` | 音声合成モデル。`gemini-3.8-flash-lite-tts`、`gemini-3.8-flash-tts`、`chirp3-hd`（Chirp 3 HD、声は `Kore`） |
+| `situation` | `assistant` | bot の役割。`assistant`、`english-teacher`、`mental-health`、`online-friend`、`moq-wasm-support`、`clinic-reception` |
+| `language` | `ja` | 言語。`ja` または `en`。システムプロンプト、STT・TTS の言語、固定の挨拶に使う（`english-teacher` は学習者が英語を話すため、STT・TTS・挨拶は常に `en`） |
+
+- システムプロンプトと挨拶は bot 側のレジストリにあり、`--options` からプロンプト本文は渡せません。
+- `chirp_3` と `chirp3-hd` は Google Cloud の ADC で認証するため、`--vertex-project` と同じ認証情報が必要です。
+- その他のオプション: `--vertex-project`（指定プロジェクトの Vertex AI を使用。未指定時は `GOOGLE_API_KEY`）
 
 ## トラック
 
