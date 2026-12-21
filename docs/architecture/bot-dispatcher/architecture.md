@@ -114,7 +114,8 @@ Unknown types or type/ID mismatches return `404`. App comes from the launch toke
     "options": {
       "layout": ["combined", "per-track"],
       "composite": [true, false],
-      "format": ["mp4", "moq"]
+      "format": ["mp4", "moq"],
+      "transcribe": ["cohere-transcribe-2"]
     }
   },
   "transcriber": {

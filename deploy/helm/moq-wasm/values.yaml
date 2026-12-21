@@ -146,6 +146,15 @@ recorder:
         cpu: "4"
         memory: 8Gi
         ephemeral-storage: 10Gi
+  # One Job per recording made with `"transcribe": "cohere-transcribe-2"`.
+  transcribe:
+    # OpenAI-compatible speech recognition service base URL. Empty skips transcription.
+    asrUrl: ""
+    resources:
+      requests:
+        cpu: "1"
+        memory: 1Gi
+        ephemeral-storage: 10Gi
 
 bots:
   # More bot types, each a Job of its own image that `bot-dispatcher` starts
@@ -165,7 +174,7 @@ bots:
   #       annotations: {}
   types: {}
 
-# Limits on the bot, recording and composite Jobs.
+# Limits on the bot, recording, composite and transcribe Jobs.
 jobs:
   # What their Pods may request in total, as ResourceQuota `hard` entries such as
   # `requests.cpu: "12"`. Every bot type must then set the same requests. A Job

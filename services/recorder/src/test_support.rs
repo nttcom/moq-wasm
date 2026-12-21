@@ -490,6 +490,25 @@ async fn accept_session(endpoint: &Endpoint<NATIVE>) -> moqt::Session {
         .unwrap()
 }
 
+pub(crate) async fn namespace_accepting_relay() -> String {
+    let (endpoint, url) = test_server();
+    tokio::spawn(async move {
+        let session = accept_session(&endpoint).await;
+        while let Ok(event) = session.receive_event().await {
+            match event {
+                SessionEvent::SubscribeNameSpace(handler) => {
+                    handler.ok().await.unwrap();
+                }
+                SessionEvent::PublishNamespace(handler) => {
+                    handler.ok().await.unwrap();
+                }
+                _ => {}
+            }
+        }
+    });
+    url
+}
+
 async fn first_subscription(session: &moqt::Session) -> Option<moqt::Subscription> {
     while let Ok(event) = session.receive_event().await {
         if let SessionEvent::Subscribe(handler) = event {

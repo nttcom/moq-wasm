@@ -3,11 +3,14 @@
 {{- $name := printf "%s-bot-dispatcher" .Release.Name }}
 {{- $types := dict }}
 {{- if .Values.recorder.enabled }}
-{{- $args := concat (list "bot") (include "moq-wasm.recorder.args" . | fromYamlArray) (list "--output-dir" "/tmp/recordings" "--launcher" "kubernetes" "--composite-job" "/etc/recorder/composite-job.json") }}
+{{- $args := concat (list "bot") (include "moq-wasm.recorder.args" . | fromYamlArray) (list "--output-dir" "/tmp/recordings" "--launcher" "kubernetes" "--composite-job" "/etc/recorder/composite-job.json" "--transcribe-job" "/etc/recorder/transcribe-job.json") }}
+{{- if .Values.recorder.transcribe.asrUrl }}
+{{- $args = concat $args (list "--asr-url" .Values.recorder.transcribe.asrUrl) }}
+{{- end }}
 {{- $volumes := concat (list (dict "name" "composite-job" "configMap" (dict "name" (printf "%s-recorder" .Release.Name)))) (include "moq-wasm.recorder.volumes" . | fromYamlArray) }}
 {{- $volumeMounts := concat (list (dict "name" "composite-job" "mountPath" "/etc/recorder" "readOnly" true)) (include "moq-wasm.recorder.volumeMounts" . | fromYamlArray) }}
 {{- $job := include "moq-wasm.job" (dict "root" . "type" "recorder" "image" (include "moq-wasm.image" (dict "root" . "name" "recorder")) "serviceAccountName" (printf "%s-recorder" .Release.Name) "maxSeconds" 7200 "resources" .Values.recorder.bot.resources "volumes" $volumes "volumeMounts" $volumeMounts "securityContext" (include "moq-wasm.recorder.securityContext" . | fromYaml)) | fromYaml }}
-{{- $_ := set $types "recorder" (dict "launcher" (dict "kind" "kubernetes" "job" $job) "args" $args "grace_seconds" 300 "max_seconds" 7200 "max_running" .Values.recorder.maxRunning "options" (dict "layout" (list "combined" "per-track") "composite" (list true false) "format" (list "mp4" "moq"))) }}
+{{- $_ := set $types "recorder" (dict "launcher" (dict "kind" "kubernetes" "job" $job) "args" $args "grace_seconds" 300 "max_seconds" 7200 "max_running" .Values.recorder.maxRunning "options" (dict "layout" (list "combined" "per-track") "composite" (list true false) "format" (list "mp4" "moq") "transcribe" (list "cohere-transcribe-2"))) }}
 {{- end }}
 {{- range $type, $bot := .Values.bots.types }}
 {{- $maxSeconds := required (printf "bots.types.%s.maxSeconds is required" $type) $bot.maxSeconds }}

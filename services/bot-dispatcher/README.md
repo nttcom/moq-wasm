@@ -137,7 +137,7 @@ Deployed types come from `BOT_DISPATCHER_TYPES`. Built-in bots:
 
 | Type | Purpose | `options` |
 | --- | --- | --- |
-| `recorder` | Records every participant ([`services/recorder`](../recorder/README.md)) | `layout`: `combined` (default) or `per-track`; `composite`: `true` to also mix everyone into `composite.mp4` (default `false`); `format`: `mp4` (default) or `moq` (replayable through the relay) |
+| `recorder` | Records every participant ([`services/recorder`](../recorder/README.md)) | `layout`: `combined` (default) or `per-track`; `composite`: `true` to also mix everyone into `composite.mp4` (default `false`); `format`: `mp4` (default) or `moq` (replayable through the relay); `transcribe`: `cohere-transcribe-2` to also transcribe the recording (default off) |
 | `transcriber` | Live captions ([`moq-meeting-transcriber`](../../examples/python/moq-meeting-transcriber/README.md)) | `asr`: `whisper` (default) or another configured recognizer; pages usually read the offered choices from `GET /bot-types/transcriber` |
 | `chat-moderation` | Chat moderation ([`moq-chat-moderation`](../../examples/python/moq-chat-moderation/README.md)) | — |
 | `camera-detection` | Camera Q&A and bounding boxes ([`moq-camera-detection`](../../examples/python/moq-camera-detection/README.md)) | — |
@@ -184,7 +184,8 @@ Bots join with a 1-hour token that subscribes to `<room>` and publishes only und
     "options": {
       "layout": ["combined", "per-track"],
       "composite": [true, false],
-      "format": ["mp4", "moq"]
+      "format": ["mp4", "moq"],
+      "transcribe": ["cohere-transcribe-2"]
     }
   }
 }

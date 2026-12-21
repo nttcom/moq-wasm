@@ -63,6 +63,7 @@ struct RecordingJob {
     store: RecordingStore,
     store_url: Url,
     launcher: JobLauncher,
+    transcribe: Option<TranscribeLaunch>,
     key: RecordingKey,
     record_state: RoomRecord,
     room: RoomArgs,
@@ -70,6 +71,16 @@ struct RecordingJob {
     token: ServiceToken,
     output_dir: PathBuf,
     dispatcher: Arc<BotDispatcherClient>,
+}
+
+enum TranscribeLaunch {
+    Ready {
+        model: String,
+        asr_url: String,
+        launcher: JobLauncher,
+    },
+    Skipped(String),
+    Failed(String),
 }
 
 async fn prepare(args: BotArgs, dispatcher: &Arc<BotDispatcherClient>) -> Result<RecordingJob> {
@@ -110,10 +121,14 @@ async fn prepare(args: BotArgs, dispatcher: &Arc<BotDispatcherClient>) -> Result
         "recording bot started"
     );
     let launcher = composite_launcher(&args)?;
+    let transcribe = options
+        .transcribe
+        .map(|model| transcribe_launch(&args, model));
     Ok(RecordingJob {
         store,
         store_url: args.store,
         launcher,
+        transcribe,
         key,
         record_state,
         room: args.room,
@@ -132,24 +147,20 @@ async fn prepare(args: BotArgs, dispatcher: &Arc<BotDispatcherClient>) -> Result
     })
 }
 
-fn composite_launcher(args: &BotArgs) -> Result<JobLauncher> {
-    Ok(match args.launcher {
+fn launcher(kind: LauncherKind, job: Option<&str>, flag: &str) -> Result<JobLauncher> {
+    Ok(match kind {
         LauncherKind::Local => JobLauncher::Local {
             program: std::env::current_exe().context("cannot find the recorder binary")?,
         },
         LauncherKind::CloudRun => JobLauncher::CloudRun {
-            job: args
-                .composite_job
-                .clone()
-                .context("--launcher cloud-run needs --composite-job")?,
+            job: job
+                .with_context(|| format!("--launcher cloud-run needs --{flag}"))?
+                .to_string(),
             client: reqwest::Client::new(),
             metadata_token: Arc::new(MetadataToken::new(reqwest::Client::new())),
         },
         LauncherKind::Kubernetes => {
-            let path = args
-                .composite_job
-                .as_deref()
-                .context("--launcher kubernetes needs --composite-job")?;
+            let path = job.with_context(|| format!("--launcher kubernetes needs --{flag}"))?;
             let manifest = std::fs::read(path).with_context(|| format!("cannot read {path}"))?;
             JobLauncher::kubernetes(
                 serde_json::from_slice(&manifest)
@@ -157,6 +168,37 @@ fn composite_launcher(args: &BotArgs) -> Result<JobLauncher> {
             )?
         }
     })
+}
+
+fn composite_launcher(args: &BotArgs) -> Result<JobLauncher> {
+    launcher(
+        args.launcher,
+        args.composite_job.as_deref(),
+        "composite-job",
+    )
+}
+
+fn transcribe_launch(args: &BotArgs, model: String) -> TranscribeLaunch {
+    let Some(asr_url) = args.asr_url.clone() else {
+        return TranscribeLaunch::Skipped("--asr-url is not configured".to_string());
+    };
+    if args.launcher != LauncherKind::Local && args.transcribe_job.is_none() {
+        return TranscribeLaunch::Skipped("--transcribe-job is not configured".to_string());
+    }
+    match launcher(
+        args.launcher,
+        args.transcribe_job.as_deref(),
+        "transcribe-job",
+    ) {
+        Ok(launcher) => TranscribeLaunch::Ready {
+            model,
+            asr_url,
+            launcher,
+        },
+        Err(error) => {
+            TranscribeLaunch::Failed(format!("cannot prepare the transcribe job: {error:#}"))
+        }
+    }
 }
 
 impl RecordingJob {
@@ -169,7 +211,7 @@ impl RecordingJob {
             composite,
             ..
         } = self.record_state.clone();
-        let record_state = Arc::new(Mutex::new(self.record_state));
+        let record_state = Arc::new(Mutex::new(self.record_state.clone()));
         let (stop_sender, stop) = watch::channel(false);
         let sync = StateSyncTask::run(
             self.store.clone(),
@@ -181,7 +223,7 @@ impl RecordingJob {
             relay: self.room.relay.clone(),
             verify_certificate: !self.room.insecure_skip_tls_verify,
             namespace_prefix: prefix.clone(),
-            token: self.token,
+            token: self.token.clone(),
             output_dir: self.output_dir.join(&id),
             store: self.store.object_store(),
             prefix: self.store.recording_dir(&self.key),
@@ -230,19 +272,111 @@ impl RecordingJob {
             );
         }
         tracing::info!(recording_id = %id, bot_state = ?bot_state(&finished.state), error, "recording job finished");
-        if composite {
-            let composite = match &result {
-                Ok(()) => {
-                    launch_composite(&self.launcher, &self.key, &self.store_url, &self.output_dir)
-                        .await
-                }
-                Err(_) => Some(JobState::Skipped("the recording failed".to_string())),
-            };
-            if let Some(composite) = composite {
-                self.store.write_composite(&self.key, &composite).await?;
-            }
+        if composite && let Err(error) = self.write_composite_state(&result).await {
+            tracing::error!(
+                error = format!("{error:#}"),
+                "cannot write the composite state"
+            );
+        }
+        if let Some(transcribe) = &self.transcribe
+            && let Err(error) = self.write_transcript_state(transcribe, &result).await
+        {
+            tracing::error!(
+                error = format!("{error:#}"),
+                "cannot write the transcript state"
+            );
         }
         result
+    }
+
+    async fn write_composite_state(&self, result: &Result<()>) -> Result<()> {
+        let composite = match result {
+            Ok(()) => {
+                launch_composite(&self.launcher, &self.key, &self.store_url, &self.output_dir).await
+            }
+            Err(_) => Some(JobState::Skipped("the recording failed".to_string())),
+        };
+        if let Some(composite) = composite {
+            self.store.write_composite(&self.key, &composite).await?;
+        }
+        Ok(())
+    }
+
+    async fn write_transcript_state(
+        &self,
+        transcribe: &TranscribeLaunch,
+        result: &Result<()>,
+    ) -> Result<()> {
+        let id = self.key.id();
+        if result.is_err() {
+            return self
+                .store
+                .write_transcript_state(
+                    &self.key,
+                    &JobState::Skipped("the recording failed".to_string()),
+                )
+                .await;
+        }
+        match transcribe {
+            TranscribeLaunch::Skipped(reason) => {
+                tracing::warn!(
+                    recording_id = id,
+                    "transcription skipped because it is not configured"
+                );
+                self.store
+                    .write_transcript_state(&self.key, &JobState::Skipped(reason.clone()))
+                    .await
+            }
+            TranscribeLaunch::Failed(error) => {
+                self.store
+                    .write_transcript_state(&self.key, &JobState::Failed(error.clone()))
+                    .await
+            }
+            TranscribeLaunch::Ready {
+                model,
+                asr_url,
+                launcher,
+            } => {
+                self.store
+                    .write_transcript_state(&self.key, &JobState::Waiting)
+                    .await?;
+                let command = vec![
+                    "transcribe".to_string(),
+                    "--app".to_string(),
+                    self.key.app().to_string(),
+                    "--id".to_string(),
+                    id.to_string(),
+                    "--store".to_string(),
+                    self.store_url.to_string(),
+                    "--work-dir".to_string(),
+                    self.output_dir.display().to_string(),
+                    "--asr-url".to_string(),
+                    asr_url.clone(),
+                    "--asr-model".to_string(),
+                    model.clone(),
+                ];
+                match launcher.launch(id, command, Vec::new()).await {
+                    Ok(()) => {
+                        tracing::info!(recording_id = id, "transcribe job launched");
+                    }
+                    Err(error) => {
+                        tracing::error!(
+                            error = format!("{error:#}"),
+                            "cannot launch the transcribe job"
+                        );
+                        self.store
+                            .write_transcript_state(
+                                &self.key,
+                                &JobState::Failed(format!(
+                                    "cannot launch the transcribe job: {error:#}"
+                                )),
+                            )
+                            .await?;
+                    }
+                }
+                Ok(())
+            }
+        }
     }
 }
 
@@ -284,7 +418,100 @@ async fn launch_composite(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{room_record, room_record_key, scratch_dir, unreachable_dispatcher};
+    use crate::test_support::{
+        namespace_accepting_relay, room_record, room_record_key, scratch_dir,
+        unreachable_dispatcher,
+    };
+
+    fn bot_args(
+        launcher: LauncherKind,
+        transcribe_job: Option<&str>,
+        asr_url: Option<&str>,
+    ) -> BotArgs {
+        BotArgs {
+            bot_type: "recorder".to_string(),
+            bot_id: "bot".to_string(),
+            bot_dispatcher_url: "http://127.0.0.1:1".to_string(),
+            namespace_prefix: "anon/room".to_string(),
+            grace_seconds: 60,
+            max_seconds: 60,
+            options: None,
+            store: Url::parse("file:///tmp/store").unwrap(),
+            output_dir: PathBuf::from("out"),
+            room: RoomArgs {
+                relay: "moqt://127.0.0.1:1".to_string(),
+                segment_seconds: None,
+                max_video_height: 720,
+                insecure_skip_tls_verify: false,
+            },
+            launcher,
+            composite_job: None,
+            transcribe_job: transcribe_job.map(str::to_string),
+            asr_url: asr_url.map(str::to_string),
+        }
+    }
+
+    fn recording_job(
+        dir: &Path,
+        store: RecordingStore,
+        store_url: Url,
+        relay: String,
+        launcher: JobLauncher,
+        transcribe: Option<TranscribeLaunch>,
+    ) -> RecordingJob {
+        RecordingJob {
+            store,
+            store_url,
+            launcher,
+            transcribe,
+            key: room_record_key(),
+            record_state: room_record(RoomState::Starting),
+            room: RoomArgs {
+                relay,
+                segment_seconds: None,
+                max_video_height: 720,
+                insecure_skip_tls_verify: true,
+            },
+            limits: RecordingLimits {
+                max_duration: Duration::ZERO,
+                empty_room_timeout: Duration::from_secs(60),
+            },
+            token: ServiceToken {
+                token: None,
+                renewal: None,
+            },
+            output_dir: dir.join("out"),
+            dispatcher: unreachable_dispatcher(),
+        }
+    }
+
+    #[cfg(unix)]
+    fn fake_job(dir: &Path, args_file: &Path) -> JobLauncher {
+        use std::os::unix::fs::PermissionsExt;
+
+        let script = dir.join("fake-job.sh");
+        let body = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\n",
+            args_file.display()
+        );
+        std::fs::write(&script, body).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        JobLauncher::Local { program: script }
+    }
+
+    #[cfg(unix)]
+    async fn wait_for_args(path: &Path) -> Vec<String> {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Ok(text) = tokio::fs::read_to_string(path).await {
+                    return text.lines().map(str::to_string).collect();
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap()
+    }
 
     #[tokio::test]
     async fn a_failed_recording_is_written_as_failed_with_the_time_of_its_end() {
@@ -298,6 +525,13 @@ mod tests {
             launcher: JobLauncher::Local {
                 program: PathBuf::from("unused"),
             },
+            transcribe: Some(TranscribeLaunch::Ready {
+                model: "cohere-transcribe-2".to_string(),
+                asr_url: "http://asr.invalid".to_string(),
+                launcher: JobLauncher::Local {
+                    program: PathBuf::from("unused"),
+                },
+            }),
             key: room_record_key(),
             record_state: RoomRecord {
                 composite: true,
@@ -328,10 +562,227 @@ mod tests {
         // Assert
         let written = store.read_state(&room_record_key()).await.unwrap().unwrap();
         let composite = store.read_composite(&room_record_key()).await.unwrap();
+        let transcript = store
+            .read_transcript_state(&room_record_key())
+            .await
+            .unwrap();
         std::fs::remove_dir_all(dir).unwrap();
         assert!(matches!(written.state, RoomState::Failed(_)));
         assert!((before..=now_ms()).contains(&written.updated_at_ms));
         assert!(matches!(composite, Some(JobState::Skipped(_))));
+        assert!(matches!(transcript, Some(JobState::Skipped(_))));
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn transcribe_launch_skips_missing_configuration() {
+        // Act
+        let missing_asr_url = transcribe_launch(
+            &bot_args(
+                LauncherKind::Kubernetes,
+                Some("/etc/recorder/transcribe-job.json"),
+                None,
+            ),
+            "cohere-transcribe-2".to_string(),
+        );
+        let missing_job = transcribe_launch(
+            &bot_args(LauncherKind::Kubernetes, None, Some("http://asr.invalid")),
+            "cohere-transcribe-2".to_string(),
+        );
+        let local = transcribe_launch(
+            &bot_args(LauncherKind::Local, None, Some("http://asr.invalid")),
+            "cohere-transcribe-2".to_string(),
+        );
+
+        // Assert
+        assert!(matches!(
+            missing_asr_url,
+            TranscribeLaunch::Skipped(reason) if reason == "--asr-url is not configured"
+        ));
+        assert!(matches!(
+            missing_job,
+            TranscribeLaunch::Skipped(reason) if reason == "--transcribe-job is not configured"
+        ));
+        assert!(matches!(local, TranscribeLaunch::Ready { .. }));
+    }
+
+    #[tokio::test]
+    async fn an_unconfigured_transcription_is_written_as_skipped() {
+        // Arrange
+        let dir = scratch_dir();
+        let store_url = Url::from_directory_path(dir.join("store")).unwrap();
+        let store = RecordingStore::open(&store_url).unwrap();
+        let transcribe = transcribe_launch(
+            &bot_args(
+                LauncherKind::Kubernetes,
+                Some("/etc/recorder/transcribe-job.json"),
+                None,
+            ),
+            "cohere-transcribe-2".to_string(),
+        );
+        let job = recording_job(
+            &dir,
+            store.clone(),
+            store_url,
+            namespace_accepting_relay().await,
+            JobLauncher::Local {
+                program: PathBuf::from("unused"),
+            },
+            Some(transcribe),
+        );
+
+        // Act
+        let result = job.record().await;
+
+        // Assert
+        let transcript = store
+            .read_transcript_state(&room_record_key())
+            .await
+            .unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(result.is_ok());
+        assert_eq!(
+            transcript,
+            Some(JobState::Skipped("--asr-url is not configured".to_string()))
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_finished_recording_launches_the_transcribe_job() {
+        // Arrange
+        let dir = scratch_dir();
+        let store_url = Url::from_directory_path(dir.join("store")).unwrap();
+        let store = RecordingStore::open(&store_url).unwrap();
+        let args_file = dir.join("args.txt");
+        let launcher = fake_job(&dir, &args_file);
+        let job = recording_job(
+            &dir,
+            store.clone(),
+            store_url.clone(),
+            namespace_accepting_relay().await,
+            JobLauncher::Local {
+                program: PathBuf::from("unused"),
+            },
+            Some(TranscribeLaunch::Ready {
+                model: "cohere-transcribe-2".to_string(),
+                asr_url: "http://asr.example".to_string(),
+                launcher,
+            }),
+        );
+        let work_dir = dir.join("out").display().to_string();
+
+        // Act
+        let result = job.record().await;
+        let args = wait_for_args(&args_file).await;
+
+        // Assert
+        let transcript = store
+            .read_transcript_state(&room_record_key())
+            .await
+            .unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(result.is_ok());
+        assert_eq!(transcript, Some(JobState::Waiting));
+        assert_eq!(
+            args,
+            vec![
+                "transcribe".to_string(),
+                "--app".to_string(),
+                "anon".to_string(),
+                "--id".to_string(),
+                "id".to_string(),
+                "--store".to_string(),
+                store_url.to_string(),
+                "--work-dir".to_string(),
+                work_dir,
+                "--asr-url".to_string(),
+                "http://asr.example".to_string(),
+                "--asr-model".to_string(),
+                "cohere-transcribe-2".to_string(),
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_transcribe_launch_is_written_as_failed() {
+        // Arrange
+        let dir = scratch_dir();
+        let store_url = Url::from_directory_path(dir.join("store")).unwrap();
+        let store = RecordingStore::open(&store_url).unwrap();
+        let job = recording_job(
+            &dir,
+            store.clone(),
+            store_url,
+            namespace_accepting_relay().await,
+            JobLauncher::Local {
+                program: PathBuf::from("unused"),
+            },
+            Some(TranscribeLaunch::Ready {
+                model: "cohere-transcribe-2".to_string(),
+                asr_url: "http://asr.example".to_string(),
+                launcher: JobLauncher::Local {
+                    program: dir.join("missing"),
+                },
+            }),
+        );
+
+        // Act
+        let result = job.record().await;
+
+        // Assert
+        let transcript = store
+            .read_transcript_state(&room_record_key())
+            .await
+            .unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(result.is_ok());
+        assert!(matches!(
+            transcript,
+            Some(JobState::Failed(error)) if error.starts_with("cannot launch the transcribe job:")
+        ));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_composite_does_not_block_transcription() {
+        // Arrange
+        let dir = scratch_dir();
+        let store_url = Url::from_directory_path(dir.join("store")).unwrap();
+        let store = RecordingStore::open(&store_url).unwrap();
+        let args_file = dir.join("args.txt");
+        let launcher = fake_job(&dir, &args_file);
+        let mut job = recording_job(
+            &dir,
+            store.clone(),
+            store_url,
+            namespace_accepting_relay().await,
+            JobLauncher::Local {
+                program: dir.join("missing"),
+            },
+            Some(TranscribeLaunch::Ready {
+                model: "cohere-transcribe-2".to_string(),
+                asr_url: "http://asr.example".to_string(),
+                launcher,
+            }),
+        );
+        job.record_state.composite = true;
+
+        // Act
+        let result = job.record().await;
+        let args = wait_for_args(&args_file).await;
+
+        // Assert
+        let composite = store.read_composite(&room_record_key()).await.unwrap();
+        let transcript = store
+            .read_transcript_state(&room_record_key())
+            .await
+            .unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(result.is_ok());
+        assert!(matches!(composite, Some(JobState::Failed(_))));
+        assert_eq!(transcript, Some(JobState::Waiting));
+        assert_eq!(args.first().map(String::as_str), Some("transcribe"));
     }
 }

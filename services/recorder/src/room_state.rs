@@ -12,11 +12,12 @@ pub(crate) enum RecordingFormat {
     Moq,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RecordingOptions {
     pub(crate) layout: Layout,
     pub(crate) composite: bool,
     pub(crate) format: RecordingFormat,
+    pub(crate) transcribe: Option<String>,
 }
 
 impl RecordingOptions {
@@ -39,10 +40,16 @@ impl RecordingOptions {
             }
             Some(_) => return Err("format must be mp4 or moq"),
         };
+        let transcribe = match body.get("transcribe") {
+            None => None,
+            Some(Value::String(name)) if name == "cohere-transcribe-2" => Some(name.clone()),
+            Some(_) => return Err("transcribe must be cohere-transcribe-2"),
+        };
         Ok(Self {
             layout,
             composite,
             format,
+            transcribe,
         })
     }
 }
@@ -187,9 +194,26 @@ mod tests {
                 layout: Layout::Combined,
                 composite: false,
                 format: RecordingFormat::Mp4,
+                transcribe: None,
             }
         );
         assert_eq!(invalid, Err("format must be mp4 or moq"));
+    }
+
+    #[test]
+    fn transcription_accepts_only_cohere_transcribe_2() {
+        // Act
+        let accepted = RecordingOptions::from_json(&json!({ "transcribe": "cohere-transcribe-2" }));
+        let wrong_model = RecordingOptions::from_json(&json!({ "transcribe": "whisper" }));
+        let wrong_type = RecordingOptions::from_json(&json!({ "transcribe": true }));
+
+        // Assert
+        assert_eq!(
+            accepted.unwrap().transcribe.as_deref(),
+            Some("cohere-transcribe-2")
+        );
+        assert_eq!(wrong_model, Err("transcribe must be cohere-transcribe-2"));
+        assert_eq!(wrong_type, Err("transcribe must be cohere-transcribe-2"));
     }
 
     #[test]
