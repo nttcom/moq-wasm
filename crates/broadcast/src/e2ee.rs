@@ -9,7 +9,7 @@ use std::{
 use anyhow::Result;
 use bytes::Bytes;
 use moqt::{
-    Version, client, executor,
+    TrackName, TrackNamespace, Version, client, executor,
     object::{ExtensionHeaders, Location},
     publish::{GroupBoundary, OutgoingObject, WriteOutcome},
 };
@@ -329,6 +329,33 @@ pub fn unprotect_received_object(
         extension_headers,
         payload,
     })
+}
+
+/// Decrypts one track's received objects, dropping any that fail to unprotect.
+pub(crate) struct TrackDecryption {
+    keys: NamespaceKeys,
+    track: FullTrackName,
+}
+
+impl TrackDecryption {
+    pub(crate) fn new(
+        keys: NamespaceKeys,
+        namespace: TrackNamespace,
+        track_name: TrackName,
+    ) -> Result<Self, InvalidTrackName> {
+        Ok(Self {
+            keys,
+            track: FullTrackName::new(namespace, track_name)?,
+        })
+    }
+
+    /// Returns `None` when decryption fails so the caller drops the object silently.
+    pub(crate) fn unprotect(
+        &self,
+        object: client::ReceivedObject,
+    ) -> Option<client::ReceivedObject> {
+        unprotect_received_object(&self.track, &self.keys, object).ok()
+    }
 }
 
 /// A writer for a track published through [`crate::Broadcast::publish_track`].

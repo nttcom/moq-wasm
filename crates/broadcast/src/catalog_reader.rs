@@ -4,10 +4,9 @@ use moqt::{
     subscribe::SubscribeOption,
 };
 use msf::Catalog;
-use secure_objects::FullTrackName;
 
 use crate::{
-    e2ee::{NamespaceKeys, ensure_draft18, unprotect_received_object},
+    e2ee::{NamespaceKeys, TrackDecryption, ensure_draft18},
     namespace_path::parse_namespace_path,
     selection::{Selection, TrackChoice, select_tracks},
 };
@@ -20,8 +19,7 @@ pub struct CatalogReader {
     track_namespace: TrackNamespace,
     reader: TrackReader,
     active: Option<ActiveSubscription>,
-    keys: Option<NamespaceKeys>,
-    full_track_name: Option<FullTrackName>,
+    decryption: Option<TrackDecryption>,
 }
 
 struct ActiveSubscription {
@@ -78,10 +76,10 @@ impl CatalogReader {
         keys: Option<NamespaceKeys>,
     ) -> Result<Self> {
         let track_namespace = parse_namespace_path(namespace);
-        let full_track_name = keys
-            .as_ref()
-            .map(|_| {
-                FullTrackName::new(
+        let decryption = keys
+            .map(|keys| {
+                TrackDecryption::new(
+                    keys,
                     track_namespace.clone(),
                     TrackName::from(msf::CATALOG_TRACK_NAME),
                 )
@@ -107,8 +105,7 @@ impl CatalogReader {
                 subscriber,
                 subscription,
             }),
-            keys,
-            full_track_name,
+            decryption,
         })
     }
 
@@ -129,14 +126,12 @@ impl CatalogReader {
             let Some(object) = self.reader.next_object().await? else {
                 return Ok(None);
             };
-            let object = match (&self.keys, &self.full_track_name) {
-                (Some(keys), Some(track)) => {
-                    match unprotect_received_object(track, keys, object.into()) {
-                        Ok(object) => object,
-                        Err(_) => continue,
-                    }
-                }
-                _ => object.into(),
+            let object = match &self.decryption {
+                Some(decryption) => match decryption.unprotect(object.into()) {
+                    Some(object) => object,
+                    None => continue,
+                },
+                None => object.into(),
             };
             return Catalog::parse(&object.payload)
                 .map(Some)

@@ -8,14 +8,13 @@ use moqt::{
     Session, Subscriber, Subscription, TrackName, client,
     subscribe::{FilterType, SubscribeOption},
 };
-use secure_objects::FullTrackName;
 use tokio::sync::mpsc;
 
 use crate::{
     CatalogReader,
-    e2ee::{NamespaceKeys, ensure_draft18},
+    e2ee::{NamespaceKeys, TrackDecryption, ensure_draft18},
     namespace_path::parse_namespace_path,
-    reader::track_receive_task::{StartPoint, TrackEncryption, TrackKind, TrackReceiveTask},
+    reader::track_receive_task::{StartPoint, TrackKind, TrackReceiveTask},
     selection::TrackChoice,
 };
 
@@ -123,23 +122,23 @@ impl BroadcastReader {
             };
             let subscription = subscribe(&mut subscriber, namespace, &name, filter_type).await?;
             let reader = subscriber.track_reader(&subscription);
-            let encryption =
-                keys.as_ref()
-                    .map(|keys| {
-                        FullTrackName::new(track_namespace.clone(), TrackName::from(name.as_str()))
-                            .map(|track| TrackEncryption {
-                                keys: keys.clone(),
-                                track,
-                            })
-                    })
-                    .transpose()?;
+            let decryption = keys
+                .as_ref()
+                .map(|keys| {
+                    TrackDecryption::new(
+                        keys.clone(),
+                        track_namespace.clone(),
+                        TrackName::from(name.as_str()),
+                    )
+                })
+                .transpose()?;
             tasks.push(TrackReceiveTask::run(
                 name,
                 reader,
                 kind,
                 start.clone(),
                 media_sender.clone(),
-                encryption,
+                decryption,
             ));
         }
         Ok(Self {

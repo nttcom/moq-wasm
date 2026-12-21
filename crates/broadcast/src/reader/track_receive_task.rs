@@ -9,19 +9,13 @@ use moqt::{
     client::ReceivedObject,
     executor::{self, AbortOnDrop},
 };
-use secure_objects::FullTrackName;
 use tokio::sync::mpsc;
 
-use crate::e2ee::{NamespaceKeys, unprotect_received_object};
+use crate::e2ee::TrackDecryption;
 
 pub(super) enum TrackKind {
     Video(loc::VideoCodec),
     Audio(AudioConfig),
-}
-
-pub(super) struct TrackEncryption {
-    pub(super) keys: NamespaceKeys,
-    pub(super) track: FullTrackName,
 }
 
 pub(super) struct StartPoint {
@@ -65,11 +59,11 @@ impl TrackReceiveTask {
         kind: TrackKind,
         start: Arc<StartPoint>,
         media_sender: mpsc::Sender<MediaEvent>,
-        encryption: Option<TrackEncryption>,
+        decryption: Option<TrackDecryption>,
     ) -> Self {
         let handle = executor::spawn(
             "broadcast-track-receive",
-            receive_track(name, reader, kind, start, media_sender, encryption),
+            receive_track(name, reader, kind, start, media_sender, decryption),
         )
         .abort_on_drop();
         Self { _handle: handle }
@@ -82,7 +76,7 @@ async fn receive_track(
     kind: TrackKind,
     start: Arc<StartPoint>,
     media_sender: mpsc::Sender<MediaEvent>,
-    encryption: Option<TrackEncryption>,
+    decryption: Option<TrackDecryption>,
 ) {
     let mut demuxer = None;
     loop {
@@ -97,14 +91,11 @@ async fn receive_track(
                 break;
             }
         };
-        let (extension_headers, payload) = match &encryption {
-            Some(encryption) => {
-                let received = ReceivedObject::from(object);
-                match unprotect_received_object(&encryption.track, &encryption.keys, received) {
-                    Ok(object) => (object.extension_headers, object.payload),
-                    Err(_) => continue,
-                }
-            }
+        let (extension_headers, payload) = match &decryption {
+            Some(decryption) => match decryption.unprotect(ReceivedObject::from(object)) {
+                Some(object) => (object.extension_headers, object.payload),
+                None => continue,
+            },
             None => (object.extension_headers, object.payload),
         };
         let object = LocObject {
