@@ -27,14 +27,13 @@ use crate::{
     relay::{RelayConnection, ServiceToken},
     room_state::{MemberStatus, RecordingFormat, RoomRecord, RoomState},
     state_sync_task::now_ms,
+    transcript::TRANSCRIPT_TRACK_NAME,
     upload_task::UploadTask,
 };
 
 pub(crate) const TRANSCRIBER_MEMBER: &str = "bots/transcriber";
 
 pub(crate) const POLICY_MEMBER: &str = "bots/policy";
-
-pub(crate) const TRANSCRIPT_TRACK_NAME: &str = "transcript";
 
 pub(crate) struct RoomConfig {
     pub(crate) relay: String,
