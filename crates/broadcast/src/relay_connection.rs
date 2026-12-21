@@ -1615,7 +1615,9 @@ mod tests {
         let sent = broadcast
             .send_object(VIDEO_TRACK_NAME, keyframe_object(9))
             .await;
-        let closed_again = broadcast.close().await;
+        let closed_again = tokio::time::timeout(TEST_TIMEOUT, broadcast.close())
+            .await
+            .expect("a second close returns the first close's result");
         tokio::time::sleep(Duration::from_millis(300)).await;
 
         // Assert
@@ -1648,8 +1650,9 @@ mod tests {
         let first_error = first
             .await
             .expect_err("the close fails after the session ends");
-        let second_error = second
+        let second_error = tokio::time::timeout(TEST_TIMEOUT, second)
             .await
+            .expect("the later close returns once the first finished")
             .expect_err("the later close sees the first failure");
 
         // Assert

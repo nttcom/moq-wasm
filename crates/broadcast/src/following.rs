@@ -496,6 +496,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_followed_track_subscribes_with_the_priority_and_delivery_timeout_it_starts_with() {
+        for start in [
+            TrackStart::LargestObject {
+                priority: 7,
+                delivery_timeout: Some(Duration::from_millis(300)),
+            },
+            TrackStart::CurrentGroup {
+                priority: 7,
+                delivery_timeout: Some(Duration::from_millis(300)),
+            },
+        ] {
+            // Arrange: the track does not exist, so following never yields an object
+            let mut publisher = FakePublisher::spawn("following-subscribe-options");
+            let session = client_session(&publisher).await;
+            let mut followed = TrackFollower::new(session, namespace(), "status", start);
+
+            // Act
+            let subscribe = tokio::select! {
+                subscribe = publisher.next_subscribe() => subscribe,
+                object = followed.next() => panic!("{start:?} yielded {object:?}"),
+            };
+
+            // Assert
+            assert_eq!(
+                (subscribe.priority, subscribe.delivery_timeout_ms),
+                (7, Some(300)),
+                "{start:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn an_event_timeline_starts_with_the_records_the_relay_keeps() {
         // Arrange
         let publisher = FakePublisher::spawn("following-event-timeline");
