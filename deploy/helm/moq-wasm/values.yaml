@@ -122,6 +122,9 @@ recorder:
   # and the composite Jobs. It must allow ReadWriteMany.
   existingClaim: ""
   allowedOrigins: []
+  # Base URL of the embedding server for recording search; set with
+  # `qdrant.enabled` to pass the search index settings to the recording Jobs.
+  searchEmbeddingUrl: ""
   # Rooms recorded at once.
   maxRunning: 4
   serviceAccount:

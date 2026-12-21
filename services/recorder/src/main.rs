@@ -20,6 +20,7 @@ mod replay;
 mod replay_stream;
 mod room_recording;
 mod room_state;
+mod search_index;
 mod serve;
 mod state_sync_task;
 mod store;
@@ -246,6 +247,9 @@ pub(crate) struct BotArgs {
     /// the metadata server (Cloud Run)
     #[arg(long, env = "RECORDER_ASR_IDENTITY_TOKEN")]
     pub(crate) asr_identity_token: bool,
+
+    #[command(flatten)]
+    pub(crate) search: SearchArgs,
 }
 
 /// Composite one room recording into one MP4, then exit
@@ -309,6 +313,51 @@ pub(crate) struct TranscribeArgs {
     pub(crate) asr_identity_token: bool,
 }
 
+/// Index one or all finished MoQ recordings of an app for search, then exit
+#[derive(Parser, Debug)]
+#[command(name = "recorder index", bin_name = "recorder index", version)]
+pub(crate) struct IndexArgs {
+    /// App of the recording, the first element of its room
+    #[arg(long)]
+    pub(crate) app: String,
+
+    /// Id of the recording; the store holds its manifest
+    #[arg(long, conflicts_with = "all", required_unless_present = "all")]
+    pub(crate) id: Option<String>,
+
+    /// Index every finished MoQ recording of the app
+    #[arg(long, conflicts_with = "id")]
+    pub(crate) all: bool,
+
+    /// Object store holding the recordings and their state, e.g.
+    /// gs://bucket/prefix or file:///directory
+    #[arg(long, env = "RECORDER_STORE_URL", value_name = "URL")]
+    pub(crate) store: url::Url,
+
+    #[command(flatten)]
+    pub(crate) search: SearchArgs,
+}
+
+#[derive(clap::Args, Debug, Clone)]
+pub(crate) struct SearchArgs {
+    /// Qdrant URL of the recording search index; set with --search-embedding-url
+    #[arg(long, env = "RECORDER_SEARCH_QDRANT_URL", value_name = "URL")]
+    pub(crate) search_qdrant_url: Option<url::Url>,
+
+    /// Base URL of the embedding server; set with --search-qdrant-url
+    #[arg(long, env = "RECORDER_SEARCH_EMBEDDING_URL", value_name = "URL")]
+    pub(crate) search_embedding_url: Option<url::Url>,
+
+    /// API key of the Qdrant server
+    #[arg(
+        long,
+        env = "RECORDER_SEARCH_QDRANT_API_KEY",
+        value_name = "KEY",
+        hide_env_values = true
+    )]
+    pub(crate) search_qdrant_api_key: Option<String>,
+}
+
 #[derive(clap::Args, Debug, Clone)]
 pub(crate) struct RoomArgs {
     /// MoQT relay URL the recording connects to
@@ -355,6 +404,7 @@ async fn main() -> Result<()> {
         Some("bot") => bot_job::run(BotArgs::parse_from(mode_args())).await,
         Some("composite") => composite_job::run(CompositeArgs::parse_from(mode_args())).await,
         Some("transcribe") => transcribe_job::run(TranscribeArgs::parse_from(mode_args())).await,
+        Some("index") => search_index::run(IndexArgs::parse_from(mode_args())).await,
         _ => recorder::run(Args::parse()).await,
     }
 }

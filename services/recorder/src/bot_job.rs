@@ -20,6 +20,7 @@ use crate::{
     relay::ServiceToken,
     room_recording::{RecordingLimits, RoomConfig, lock, record},
     room_state::{JobState, RecordingFormat, RecordingOptions, RoomRecord, RoomState},
+    search_index::{SearchIndex, index_recording, indexable},
     state_sync_task::{StateSyncTask, bot_state, now_ms},
     store::{RecordingKey, RecordingStore},
     token_renewal::TokenRenewal,
@@ -71,6 +72,7 @@ struct RecordingJob {
     token: ServiceToken,
     output_dir: PathBuf,
     dispatcher: Arc<BotDispatcherClient>,
+    search: Option<SearchIndex>,
 }
 
 enum TranscribeLaunch {
@@ -94,6 +96,7 @@ async fn prepare(args: BotArgs, dispatcher: &Arc<BotDispatcherClient>) -> Result
         !(options.composite && options.format == RecordingFormat::Moq),
         "composite requires mp4 format"
     );
+    let search = SearchIndex::from_args(&args.search)?;
     let token = dispatcher
         .token()
         .await
@@ -145,6 +148,7 @@ async fn prepare(args: BotArgs, dispatcher: &Arc<BotDispatcherClient>) -> Result
         },
         output_dir: args.output_dir,
         dispatcher: Arc::clone(dispatcher),
+        search,
     })
 }
 
@@ -274,6 +278,23 @@ impl RecordingJob {
             );
         }
         tracing::info!(recording_id = %id, bot_state = ?bot_state(&finished.state), error, "recording job finished");
+        if let Some(search) = &self.search
+            && indexable(&finished)
+        {
+            let error = match tokio::time::timeout(
+                Duration::from_secs(600),
+                index_recording(&self.store, &self.key, search),
+            )
+            .await
+            {
+                Ok(Ok(())) => None,
+                Ok(Err(error)) => Some(format!("{error:#}")),
+                Err(_) => Some("search indexing timed out after 600 seconds".to_string()),
+            };
+            if let Some(error) = error {
+                tracing::error!(recording_id = %id, error = %error, "search indexing failed");
+            }
+        }
         if composite && let Err(error) = self.write_composite_state(&result).await {
             tracing::error!(
                 error = format!("{error:#}"),
@@ -561,6 +582,7 @@ mod tests {
             },
             output_dir: dir.join("out"),
             dispatcher: unreachable_dispatcher(),
+            search: None,
         };
         let before = now_ms();
 

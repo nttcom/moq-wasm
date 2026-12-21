@@ -12,7 +12,15 @@
 {{- end }}
 {{- $volumes := concat (list (dict "name" "composite-job" "configMap" (dict "name" (printf "%s-recorder" .Release.Name)))) (include "moq-wasm.recorder.volumes" . | fromYamlArray) }}
 {{- $volumeMounts := concat (list (dict "name" "composite-job" "mountPath" "/etc/recorder" "readOnly" true)) (include "moq-wasm.recorder.volumeMounts" . | fromYamlArray) }}
-{{- $job := include "moq-wasm.job" (dict "root" . "type" "recorder" "image" (include "moq-wasm.image" (dict "root" . "name" "recorder")) "serviceAccountName" (printf "%s-recorder" .Release.Name) "maxSeconds" 7200 "resources" .Values.recorder.bot.resources "volumes" $volumes "volumeMounts" $volumeMounts "securityContext" (include "moq-wasm.recorder.securityContext" . | fromYaml)) | fromYaml }}
+{{- $extraEnv := list }}
+{{- if and .Values.qdrant.enabled .Values.recorder.searchEmbeddingUrl }}
+{{- $extraEnv = list
+  (dict "name" "RECORDER_SEARCH_QDRANT_URL" "value" (printf "http://%s-qdrant:6333" .Release.Name))
+  (dict "name" "RECORDER_SEARCH_EMBEDDING_URL" "value" .Values.recorder.searchEmbeddingUrl)
+  (dict "name" "RECORDER_SEARCH_QDRANT_API_KEY" "valueFrom" (dict "secretKeyRef" (dict "name" (printf "%s-qdrant" .Release.Name) "key" "api-key")))
+}}
+{{- end }}
+{{- $job := include "moq-wasm.job" (dict "root" . "type" "recorder" "image" (include "moq-wasm.image" (dict "root" . "name" "recorder")) "serviceAccountName" (printf "%s-recorder" .Release.Name) "maxSeconds" 7200 "resources" .Values.recorder.bot.resources "volumes" $volumes "volumeMounts" $volumeMounts "securityContext" (include "moq-wasm.recorder.securityContext" . | fromYaml) "extraEnv" $extraEnv) | fromYaml }}
 {{- $_ := set $types "recorder" (dict "launcher" (dict "kind" "kubernetes" "job" $job) "args" $args "grace_seconds" 300 "max_seconds" 7200 "max_running" .Values.recorder.maxRunning "options" (dict "layout" (list "combined" "per-track") "composite" (list true false) "format" (list "mp4" "moq") "transcribe" (list "cohere-transcribe-2"))) }}
 {{- end }}
 {{- range $type, $bot := .Values.bots.types }}
