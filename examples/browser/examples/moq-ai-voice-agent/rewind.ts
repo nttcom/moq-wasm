@@ -6,6 +6,7 @@ import {
   behindLiveSeconds,
   formatBehind,
   isTurnReplayable,
+  projectCaptureSeconds,
   replayWindow,
   scrubAction,
   scrubAxis,
@@ -22,6 +23,8 @@ export type RewindElements = {
   back: HTMLButtonElement
   play: HTMLButtonElement
   live: HTMLButtonElement
+  cursor: HTMLElement
+  edge: HTMLElement
 }
 
 export type RewindSnapshot = {
@@ -29,7 +32,10 @@ export type RewindSnapshot = {
   paused: boolean
   positionSeconds: number
   window: ReplayWindow | undefined
+  projectionWindow: ReplayWindow | undefined
 }
+
+type Scrub = { value: number; min: number; max: number }
 
 /// Controls the bot player's review of the last minute of its audio: scrub the replayable window,
 /// jump back ten seconds, pause or resume the review, return to live, or seek to an answer.
@@ -38,9 +44,9 @@ export class RewindControls {
   private unlisten: (() => void) | undefined
   private refreshTimer: ReturnType<typeof setInterval> | undefined
   private scrubbing = false
-  /// The drag's value and its right edge as frozen at the drag's first `input`, kept because
+  /// The drag's value and its min/max as frozen at the drag's first `input`, kept because
   /// pointerup re-renders the scrubber before `change` arrives.
-  private scrub: { value: number; max: number } | undefined
+  private scrub: Scrub | undefined
 
   constructor(
     private readonly elements: RewindElements,
@@ -48,14 +54,20 @@ export class RewindControls {
   ) {
     elements.scrubber.addEventListener('input', () => {
       this.scrubbing = true
+      const previous = this.scrub
       this.scrub = {
         value: Number(elements.scrubber.value),
-        max: this.scrub?.max ?? Number(elements.scrubber.max)
+        min: previous?.min ?? Number(elements.scrubber.min),
+        max: previous?.max ?? Number(elements.scrubber.max)
       }
       this.render()
     })
     elements.scrubber.addEventListener('change', () => {
-      const scrub = this.scrub ?? { value: Number(elements.scrubber.value), max: Number(elements.scrubber.max) }
+      const scrub = this.scrub ?? {
+        value: Number(elements.scrubber.value),
+        min: Number(elements.scrubber.min),
+        max: Number(elements.scrubber.max)
+      }
       this.scrubbing = false
       this.scrub = undefined
       this.applyScrub(scrub)
@@ -80,19 +92,17 @@ export class RewindControls {
       })
     }
     elements.scrubber.addEventListener('keydown', (event) => {
-      if (event.key !== 'End') {
+      const key = (event as KeyboardEvent).key
+      if (!isHandledKey(key) || !this.view || elements.scrubber.disabled) {
         return
       }
       event.preventDefault()
-      this.scrubbing = false
-      this.scrub = undefined
-      this.view?.player.goLive()
-      this.render()
+      this.handleKey(key)
     })
     elements.back.addEventListener('click', () => this.view?.player.skip(-10))
     elements.play.addEventListener('click', () => {
       const player = this.view?.player
-      if (!player) {
+      if (!player || player.state.mode !== 'review') {
         return
       }
       player.setPaused(!player.state.paused)
@@ -123,7 +133,7 @@ export class RewindControls {
     this.view = undefined
     this.scrubbing = false
     this.scrub = undefined
-    const { container, state, offset, scrubber, back, play, live } = this.elements
+    const { container, state, offset, scrubber, back, play, live, cursor, edge } = this.elements
     container.hidden = true
     delete container.dataset.mode
     delete container.dataset.seekable
@@ -138,7 +148,12 @@ export class RewindControls {
     scrubber.disabled = true
     back.disabled = true
     play.disabled = true
+    play.dataset.action = 'pause'
+    play.setAttribute('aria-label', t('一時停止', 'Pause'))
+    play.title = t('一時停止', 'Pause')
     live.disabled = true
+    cursor.hidden = true
+    edge.hidden = true
     this.onUpdate?.(undefined)
   }
 
@@ -165,7 +180,57 @@ export class RewindControls {
     return view ? replayWindow(view.player.state.seek) : undefined
   }
 
-  private applyScrub({ value, max }: { value: number; max: number }): void {
+  private handleKey(key: string): void {
+    const view = this.view
+    const scrubber = this.elements.scrubber
+    const window = this.window()
+    if (!view || !window) {
+      return
+    }
+    const axis = scrubAxis(window)
+    if (axis.disabled) {
+      return
+    }
+    const rendered = Number(scrubber.value)
+    const current = Number.isFinite(rendered) ? rendered : window.endSeconds
+    let target: number
+    switch (key) {
+      case 'ArrowLeft':
+      case 'ArrowDown':
+        target = current - 1
+        break
+      case 'ArrowRight':
+      case 'ArrowUp':
+        target = current + 1
+        break
+      case 'PageDown':
+        target = current - 10
+        break
+      case 'PageUp':
+        target = current + 10
+        break
+      case 'Home':
+        target = axis.min
+        break
+      case 'End':
+        target = axis.max
+        break
+      default:
+        return
+    }
+    this.scrubbing = false
+    this.scrub = undefined
+    const clamped = Math.min(axis.max, Math.max(axis.min, target))
+    const action = scrubAction(clamped, window)
+    if (action.kind === 'live') {
+      view.player.goLive()
+    } else {
+      view.player.seek(action.captureSeconds * 1_000_000)
+    }
+    this.render()
+  }
+
+  private applyScrub({ value, max }: Scrub): void {
     const view = this.view
     const { scrubber } = this.elements
     const window = this.window()
@@ -189,53 +254,127 @@ export class RewindControls {
     const state = view.player.state
     const seek = state.seek
     const window = replayWindow(seek)
-    const { container, state: stateNode, offset, scrubber, back, play, live } = this.elements
+    const { container, state: stateNode, offset, scrubber, back, play, live, cursor, edge } = this.elements
     const rewind = state.rewindStatus
-    if (rewind.state === 'error') {
-      stateNode.dataset.state = 'error'
-      stateNode.textContent = formatPlayerStatus(rewind)
-    } else if (state.mode === 'review') {
-      stateNode.dataset.state = 'review'
-      stateNode.textContent = state.paused ? t('一時停止中', 'Paused') : t('巻き戻し再生中', 'Playing rewind')
-    } else {
-      stateNode.dataset.state = 'ok'
-      stateNode.textContent = t('ライブ', 'Live')
-    }
     const start = window.startSeconds
     const end = window.endSeconds
-    const replayable = Math.max(0, end - start)
+    const hasAudio = Number.isFinite(end) && end > 0
+    const axis = scrubAxis(window)
+    const seekable = !axis.disabled
     const position =
       state.mode === 'review'
         ? Math.min(end, Math.max(start, seek.playheadSeconds ?? seek.shownSeconds ?? seek.anchorSeconds ?? end))
         : end
-    const axis = scrubAxis(window)
-    const seekable = !axis.disabled && replayable > 0
+    const scrub = this.scrubbing ? this.scrub : undefined
+    const frozenMin = scrub ? scrub.min : axis.min
+    const frozenMax = scrub ? scrub.max : axis.max
+    const projectionWindow: ReplayWindow = {
+      startSeconds: frozenMin,
+      endSeconds: frozenMax,
+      seekable: window.seekable
+    }
+    const renderedPosition = scrub
+      ? Math.min(
+          frozenMax,
+          Math.max(frozenMin, Number.isFinite(Number(scrubber.value)) ? Number(scrubber.value) : frozenMax)
+        )
+      : position
+
+    let visualState: string
+    let label: string
+    if (rewind.state === 'error') {
+      visualState = 'error'
+      label = formatPlayerStatus(rewind)
+    } else if (!hasAudio) {
+      visualState = 'idle'
+      label = t('音声待ち', 'Waiting for audio')
+    } else if (state.mode === 'review') {
+      if (state.paused) {
+        visualState = 'paused'
+        label = t('一時停止中', 'Paused')
+      } else {
+        visualState = 'review'
+        label = t('巻き戻し再生中', 'Replay')
+      }
+    } else {
+      visualState = 'ok'
+      label = t('ライブ', 'Live')
+    }
+    if (stateNode.dataset.state !== visualState || stateNode.textContent !== label) {
+      stateNode.dataset.state = visualState
+      stateNode.textContent = label
+    }
+
     scrubber.disabled = !seekable
     back.disabled = !seekable
     play.disabled = state.mode !== 'review'
     live.disabled = state.mode !== 'review' && rewind.state !== 'error'
-    play.textContent = state.paused ? t('再生', 'Play') : t('一時停止', 'Pause')
+
+    const paused = state.mode === 'review' && state.paused
+    const action = paused ? 'play' : 'pause'
+    const playLabel = paused ? t('再生', 'Play') : t('一時停止', 'Pause')
+    if (play.dataset.action !== action) {
+      play.dataset.action = action
+    }
+    if (play.getAttribute('aria-label') !== playLabel) {
+      play.setAttribute('aria-label', playLabel)
+    }
+    if (play.title !== playLabel) {
+      play.title = playLabel
+    }
+
     container.dataset.mode = state.mode
     container.dataset.seekable = String(seekable)
-    if (!this.scrubbing) {
+    if (!scrub) {
       scrubber.min = String(axis.min)
       scrubber.max = String(axis.max)
     }
-    if (this.scrubbing) {
-      const value = Number(scrubber.value)
-      const behind = behindLiveSeconds(Math.min(end, Math.max(start, value)), window)
-      const atLiveEdge = value >= Number(scrubber.max)
-      offset.dataset.behindSeconds = behind.toFixed(1)
-      offset.textContent = formatBehind(behind)
-      scrubber.setAttribute('aria-valuetext', atLiveEdge ? t('ライブ', 'Live') : formatBehind(behind))
+    if (!hasAudio) {
+      offset.textContent = '—'
+      delete offset.dataset.behindSeconds
+      scrubber.removeAttribute('aria-valuetext')
+      scrubber.value = '0'
+    } else if (scrub) {
+      const atFrozenMax = renderedPosition >= scrub.max
+      const behind = behindLiveSeconds(Math.min(end, Math.max(start, renderedPosition)), window)
+      offset.dataset.behindSeconds = (atFrozenMax ? 0 : behind).toFixed(1)
+      offset.textContent = formatBehind(atFrozenMax ? 0 : behind)
+      scrubber.setAttribute('aria-valuetext', atFrozenMax ? t('ライブ', 'Live') : formatBehind(behind))
     } else {
       const behind = behindLiveSeconds(position, window)
       const atLiveEdge = state.mode !== 'review' || behind < 0.05
       scrubber.value = String(position)
       scrubber.setAttribute('aria-valuetext', atLiveEdge ? t('ライブ', 'Live') : formatBehind(behind))
-      offset.dataset.behindSeconds = (state.mode === 'review' ? behind : 0).toFixed(1)
-      offset.textContent = state.mode === 'review' ? formatBehind(behind) : formatBehind(0)
+      const showBehind = state.mode === 'review' && !atLiveEdge
+      offset.dataset.behindSeconds = (showBehind ? behind : 0).toFixed(1)
+      offset.textContent = formatBehind(showBehind ? behind : 0)
     }
-    this.onUpdate?.({ mode: state.mode, paused: state.paused, positionSeconds: position, window })
+
+    const fraction = hasAudio ? projectCaptureSeconds(renderedPosition, projectionWindow) : undefined
+    cursor.hidden = !hasAudio
+    edge.hidden = !hasAudio
+    if (fraction !== undefined) {
+      cursor.style.left = `${(fraction * 100).toFixed(2)}%`
+    }
+    this.onUpdate?.({
+      mode: state.mode,
+      paused: state.paused,
+      positionSeconds: renderedPosition,
+      window,
+      projectionWindow: hasAudio ? projectionWindow : undefined
+    })
   }
+}
+
+function isHandledKey(key: string): boolean {
+  return (
+    key === 'ArrowLeft' ||
+    key === 'ArrowDown' ||
+    key === 'ArrowRight' ||
+    key === 'ArrowUp' ||
+    key === 'PageDown' ||
+    key === 'PageUp' ||
+    key === 'Home' ||
+    key === 'End'
+  )
 }

@@ -30,7 +30,7 @@ import {
 import { ResponseLatency, formatLatency } from './responseLatency'
 import { AcousticMonitor } from './acoustic'
 import { RewindControls, type RewindSnapshot } from './rewind'
-import { type ReplayWindow, isTurnReplayable } from './rewindWindow'
+import { type ReplayWindow, isTurnReplayable, replayWindow } from './rewindWindow'
 import { t } from '../../utils/i18n'
 
 const ROOM = pageRoomId()
@@ -55,13 +55,13 @@ const acoustic = new AcousticMonitor({
   micRms: element('mic-rms'),
   micPeakValue: element('mic-peak'),
   micSpeaking: element('mic-speaking'),
-  micCanvas: element('mic-visualizer'),
   botMeter: element('bot-meter'),
   botFill: element('bot-level-fill'),
   botPeak: element('bot-level-peak'),
   botRms: element('bot-rms'),
   botPeakValue: element('bot-peak'),
-  botSpeaking: element('bot-speaking')
+  botSpeaking: element('bot-speaking'),
+  botWaveform: element('bot-waveform')
 })
 const rewindControls = new RewindControls(
   {
@@ -71,7 +71,9 @@ const rewindControls = new RewindControls(
     scrubber: element('rewind-scrubber'),
     back: element('rewind-back'),
     play: element('rewind-play'),
-    live: element('rewind-live')
+    live: element('rewind-live'),
+    cursor: element('rewind-cursor'),
+    edge: element('rewind-edge')
   },
   (snapshot) => handleRewindUpdate(snapshot)
 )
@@ -141,6 +143,15 @@ async function join(): Promise<void> {
               botView = undefined
               acoustic.setBotView(undefined)
               rewindControls.detach()
+            }
+          },
+          onAudioLevel: (view, level) => {
+            if (view === botView) {
+              acoustic.observeAudioLevel(
+                level,
+                view.player.state.seek.liveEdgeSeconds,
+                replayWindow(view.player.state.seek)
+              )
             }
           }
         })
@@ -319,6 +330,7 @@ function showTurn(turn: TranscriptTurn): void {
 
 function handleRewindUpdate(snapshot: RewindSnapshot | undefined): void {
   replayWindowState = snapshot?.window
+  acoustic.setWaveform(snapshot)
   refreshTranscriptActions(replayWindowState)
 }
 

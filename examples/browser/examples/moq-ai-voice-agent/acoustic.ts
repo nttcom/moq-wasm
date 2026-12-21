@@ -1,22 +1,12 @@
-import type { SourceView } from 'moq-wasm/media'
-import {
-  FLOOR_DB,
-  SPEAKING_DB,
-  dbfs,
-  formatDb,
-  locLevelToDbfs,
-  meterPercent,
-  nextRms,
-  nextSpectrumBar,
-  spectrumLevel
-} from './acousticLevels'
+import type { AudioLevel, SourceView } from 'moq-wasm/media'
+import { canvasContext } from '../../utils/canvas'
+import { FLOOR_DB, SPEAKING_DB, dbfs, formatDb, locLevelToDbfs, meterPercent, nextRms } from './acousticLevels'
+import { BotAudioLevels, type WaveformColors, drawWaveform, waveformColumnCount, waveformColumns } from './botWaveform'
+import { type ReplayWindow, projectCaptureSeconds } from './rewindWindow'
 import { t } from '../../utils/i18n'
 
 const PEAK_HOLD_MS = 700
 const PEAK_FALL_DB_PER_SECOND = 24
-const SPECTRUM_BARS = 48
-const SPECTRUM_MIN_HZ = 50
-const SPECTRUM_MAX_HZ = 8_000
 
 export type AcousticElements = {
   micMeter: HTMLElement
@@ -25,13 +15,19 @@ export type AcousticElements = {
   micRms: HTMLElement
   micPeakValue: HTMLElement
   micSpeaking: HTMLElement
-  micCanvas: HTMLCanvasElement
   botMeter: HTMLElement
   botFill: HTMLElement
   botPeak: HTMLElement
   botRms: HTMLElement
   botPeakValue: HTMLElement
   botSpeaking: HTMLElement
+  botWaveform: HTMLCanvasElement
+}
+
+export type WaveformState = {
+  window: ReplayWindow | undefined
+  projectionWindow: ReplayWindow | undefined
+  positionSeconds: number
 }
 
 type Channel = {
@@ -53,22 +49,25 @@ function idleChannel(): Channel {
 /// Measures the microphone input and shows the bot's playback level on the page in one animation
 /// loop. The bot level follows the audio object at the player's current position, live or in
 /// review, through `SourceView.playingAudioLevel()` (the publisher's LOC Audio Level,
-/// draft-ietf-moq-loc-04 §2.3.3.2); the page does not tap the audio output.
+/// draft-ietf-moq-loc-04 §2.3.3.2); the page does not tap the audio output. The waveform in the
+/// transport well draws approximate live bot levels over the replayable window.
 export class AcousticMonitor {
   private context: AudioContext | undefined
   private micSource: MediaStreamAudioSourceNode | undefined
   private micAnalyser: AnalyserNode | undefined
   private micSink: GainNode | undefined
   private micTimeData: Float32Array<ArrayBuffer> | undefined
-  private frequencyData: Float32Array<ArrayBuffer> | undefined
   private micMuted = false
-  private accent = '#2dd4bf'
   private botView: SourceView | undefined
   private mic = idleChannel()
   private bot = idleChannel()
   private micTarget = SILENT
   private botTarget = SILENT
-  private readonly bars = new Float32Array(SPECTRUM_BARS)
+  private readonly levels = new BotAudioLevels()
+  private waveform: WaveformState | undefined
+  private waveformDirty = true
+  private waveformTheme = ''
+  private waveformSize = { width: 0, height: 0 }
   private frame = 0
   private lastFrameAt = 0
 
@@ -79,7 +78,7 @@ export class AcousticMonitor {
     this.frame = 0
     this.disconnectMicrophone()
     this.context = context
-    this.accent = cssColor('--accent', this.accent)
+    this.waveformDirty = true
     this.lastFrameAt = performance.now()
     this.frame = requestAnimationFrame(this.tick)
   }
@@ -105,7 +104,6 @@ export class AcousticMonitor {
       this.micAnalyser = analyser
       this.micSink = sink
       this.micTimeData = new Float32Array(analyser.fftSize)
-      this.frequencyData = new Float32Array(analyser.frequencyBinCount)
     } catch (error) {
       console.warn('[moq-ai-voice-agent] microphone meter unavailable', error)
     }
@@ -119,13 +117,31 @@ export class AcousticMonitor {
     if (muted) {
       this.mic = idleChannel()
       this.micTarget = SILENT
-      this.bars.fill(0)
-      this.clearCanvas()
     }
   }
 
   setBotView(view: SourceView | undefined): void {
+    if (this.botView !== view) {
+      this.levels.clear()
+      this.waveformDirty = true
+    }
     this.botView = view
+  }
+
+  setWaveform(state: WaveformState | undefined): void {
+    this.waveform = state
+    if (state) {
+      this.levels.retain(state.window)
+    } else {
+      this.levels.clear()
+    }
+    this.waveformDirty = true
+  }
+
+  observeAudioLevel(level: AudioLevel, edgeSeconds: number, window: ReplayWindow | undefined): void {
+    if (this.levels.observe(level, edgeSeconds, window)) {
+      this.waveformDirty = true
+    }
   }
 
   stop(): void {
@@ -139,7 +155,9 @@ export class AcousticMonitor {
     this.bot = idleChannel()
     this.micTarget = SILENT
     this.botTarget = SILENT
-    this.bars.fill(0)
+    this.levels.clear()
+    this.waveform = undefined
+    this.waveformDirty = true
     this.clearCanvas()
     this.renderIdle(
       this.elements.micMeter,
@@ -184,7 +202,7 @@ export class AcousticMonitor {
       this.mic.speaking
     )
     this.setSpeaking(this.elements.micSpeaking, this.mic.speaking)
-    this.drawSpectrum(dt)
+    this.drawWaveform()
 
     this.readBot()
     this.bot = this.smooth(this.bot, this.botTarget, now, dt)
@@ -298,53 +316,47 @@ export class AcousticMonitor {
     element.textContent = text
   }
 
-  private drawSpectrum(dt: number): void {
-    const analyser = this.micAnalyser
-    const canvas = this.elements.micCanvas
-    if (this.micMuted || !analyser || !this.frequencyData) {
-      this.bars.fill(0)
-      this.clearCanvas()
+  private drawWaveform(): void {
+    const canvas = this.elements.botWaveform
+    const mode = document.documentElement.dataset?.accessMode ?? ''
+    if (mode !== this.waveformTheme) {
+      this.waveformTheme = mode
+      this.waveformDirty = true
+    }
+    const width = canvas.clientWidth
+    const height = canvas.clientHeight
+    if (width !== this.waveformSize.width || height !== this.waveformSize.height) {
+      this.waveformSize = { width, height }
+      this.waveformDirty = true
+    }
+    if (!this.waveformDirty) {
       return
     }
-    const context = canvas.getContext('2d')
-    if (!context) {
+    if (width <= 0 || height <= 0) {
+      this.waveformDirty = false
       return
     }
-    analyser.getFloatFrequencyData(this.frequencyData)
-    const { width, height } = canvas
-    context.clearRect(0, 0, width, height)
-    const gap = 2
-    const barWidth = (width - gap * (SPECTRUM_BARS - 1)) / SPECTRUM_BARS
-    const sampleRate = analyser.context.sampleRate
-    const maxHz = Math.min(SPECTRUM_MAX_HZ, sampleRate / 2)
-    const binCount = this.frequencyData.length
-    context.fillStyle = this.accent
-    for (let index = 0; index < SPECTRUM_BARS; index += 1) {
-      const fromHz = SPECTRUM_MIN_HZ * (maxHz / SPECTRUM_MIN_HZ) ** (index / SPECTRUM_BARS)
-      const toHz = SPECTRUM_MIN_HZ * (maxHz / SPECTRUM_MIN_HZ) ** ((index + 1) / SPECTRUM_BARS)
-      const fromBin = Math.max(0, Math.floor((fromHz * analyser.fftSize) / sampleRate))
-      const toBin = Math.max(fromBin + 1, Math.min(binCount, Math.ceil((toHz * analyser.fftSize) / sampleRate)))
-      let peak = -Infinity
-      for (let bin = fromBin; bin < toBin; bin += 1) {
-        const value = this.frequencyData[bin]
-        if (value !== undefined && value > peak) {
-          peak = value
-        }
-      }
-      const level = spectrumLevel(peak)
-      const held = nextSpectrumBar(this.bars[index] ?? 0, level, dt)
-      this.bars[index] = held
-      const barHeight = Math.max(2, Math.round(held * (height - 2)))
-      context.globalAlpha = 0.4 + held * 0.6
-      context.fillRect(index * (barWidth + gap), height - barHeight, barWidth, barHeight)
+    if (!canvas.getContext('2d')) {
+      return
     }
-    context.globalAlpha = 1
+    this.waveformDirty = false
+    const { ctx, width: cssWidth, height: cssHeight } = canvasContext(canvas)
+    const state = this.waveform
+    let columns: (number | undefined)[] = []
+    let cursor: number | undefined
+    if (state && state.projectionWindow && state.projectionWindow.endSeconds > 0) {
+      const count = waveformColumnCount(cssWidth)
+      columns = waveformColumns(this.levels.entries(), state.projectionWindow, count)
+      cursor = projectCaptureSeconds(state.positionSeconds, state.projectionWindow)
+    }
+    drawWaveform(ctx, cssWidth, cssHeight, columns, cursor, waveformColors())
   }
 
   private clearCanvas(): void {
-    const context = this.elements.micCanvas.getContext('2d')
+    const canvas = this.elements.botWaveform
+    const context = canvas.getContext('2d')
     if (context) {
-      context.clearRect(0, 0, this.elements.micCanvas.width, this.elements.micCanvas.height)
+      context.clearRect(0, 0, canvas.width, canvas.height)
     }
   }
 }
@@ -362,6 +374,11 @@ function measure(data: Float32Array<ArrayBuffer>): { rms: number; peak: number; 
   return { rms: dbfs(Math.sqrt(sumOfSquares / data.length)), peak: dbfs(peak), silent: peak === 0 }
 }
 
-function cssColor(name: string, fallback: string): string {
-  return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback
+function waveformColors(): WaveformColors {
+  const style = getComputedStyle(document.documentElement)
+  return {
+    accent: style.getPropertyValue('--accent').trim() || '#2dd4bf',
+    subtle: style.getPropertyValue('--text-subtle').trim() || '#7b8695',
+    rail: style.getPropertyValue('--border-strong').trim() || '#3a4451'
+  }
 }

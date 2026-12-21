@@ -143,16 +143,6 @@
                 </div>
               </div>
             </div>
-            <canvas
-              id="mic-visualizer"
-              class="acoustic-canvas"
-              width="640"
-              height="96"
-              role="img"
-              aria-label="マイク入力の周波数"
-              data-en-aria-label="Microphone input spectrum"
-              data-testid="voice-agent-mic-visualizer"
-            ></canvas>
             <div class="acoustic-latency">
               <span id="response-latency-label" data-en="Response latency (page-observed)">応答遅延（ページ計測）</span>
               <output
@@ -167,36 +157,86 @@
             <h2 data-en="Conversation">会話</h2>
             <ol id="transcript" class="voice-agent-transcript" data-testid="voice-agent-transcript"></ol>
             <p id="transcript-empty" class="hint" data-en="No conversation yet">まだ会話はありません</p>
-            <div id="rewind" class="voice-agent-rewind" data-testid="voice-agent-rewind" hidden>
+            <div
+              id="rewind"
+              class="voice-agent-rewind"
+              role="group"
+              aria-label="bot 音声"
+              data-en-aria-label="Bot audio"
+              data-testid="voice-agent-rewind"
+              hidden
+            >
               <div class="voice-agent-rewind-head">
+                <span class="voice-agent-transport-title" data-en="Bot audio">bot 音声</span>
                 <span
                   id="rewind-state"
                   class="status-dot"
                   role="status"
-                  data-state="ok"
+                  data-state="idle"
                   data-testid="voice-agent-rewind-state"
-                  data-en="Live"
-                  >ライブ</span
+                  data-en="Waiting for audio"
+                  >音声待ち</span
                 >
-                <span class="visually-hidden" data-en="Behind live">ライブからの遅れ</span>
                 <span id="rewind-offset" class="voice-agent-rewind-offset" data-testid="voice-agent-rewind-offset"
-                  >0.0 s</span
+                  >—</span
                 >
               </div>
-              <input
-                type="range"
-                id="rewind-scrubber"
-                class="voice-agent-rewind-scrubber"
-                data-testid="voice-agent-rewind-scrubber"
-                aria-label="巻き戻し位置"
-                data-en-aria-label="Rewind position"
-                min="0"
-                max="0"
-                step="any"
-                value="0"
-                disabled
-              />
-              <div class="button-row">
+              <div class="voice-agent-transport">
+                <button
+                  type="button"
+                  id="rewind-play"
+                  class="voice-agent-play"
+                  data-action="pause"
+                  data-testid="voice-agent-rewind-play"
+                  aria-label="一時停止"
+                  data-en-aria-label="Pause"
+                  title="一時停止"
+                  data-en-title="Pause"
+                  disabled
+                >
+                  <svg
+                    width="20"
+                    height="20"
+                    viewBox="0 0 20 20"
+                    fill="currentColor"
+                    aria-hidden="true"
+                    focusable="false"
+                  >
+                    <g data-icon="pause">
+                      <rect x="4" y="3" width="4" height="14" rx="1" />
+                      <rect x="12" y="3" width="4" height="14" rx="1" />
+                    </g>
+                    <path data-icon="play" d="M4 2L18 10L4 18Z" />
+                  </svg>
+                </button>
+                <div class="voice-agent-wave">
+                  <div class="voice-agent-wave-plot" aria-hidden="true">
+                    <canvas
+                      id="bot-waveform"
+                      class="acoustic-canvas"
+                      data-testid="voice-agent-bot-waveform"
+                      aria-hidden="true"
+                    ></canvas>
+                    <span id="rewind-edge" class="voice-agent-wave-edge" hidden></span>
+                    <span id="rewind-cursor" class="voice-agent-wave-cursor" hidden></span>
+                  </div>
+                  <input
+                    type="range"
+                    id="rewind-scrubber"
+                    class="voice-agent-rewind-scrubber"
+                    data-testid="voice-agent-rewind-scrubber"
+                    aria-label="bot 音声の再生位置"
+                    data-en-aria-label="Bot audio position"
+                    aria-describedby="bot-wave-note rewind-behind-label"
+                    min="0"
+                    max="0"
+                    step="any"
+                    value="0"
+                    disabled
+                  />
+                </div>
+              </div>
+              <div class="button-row voice-agent-transport-footer">
                 <button
                   type="button"
                   id="rewind-back"
@@ -207,27 +247,24 @@
                 >
                   −10 秒
                 </button>
-                <button
-                  type="button"
-                  id="rewind-play"
-                  class="secondary compact-button"
-                  data-testid="voice-agent-rewind-play"
-                  data-en="Pause"
-                  disabled
+                <span
+                  id="bot-wave-note"
+                  class="voice-agent-wave-note"
+                  data-en="Approximate live levels · gaps indicate missing data"
+                  >ライブ音量の目安・空白はデータなし</span
                 >
-                  一時停止
-                </button>
                 <button
                   type="button"
                   id="rewind-live"
                   class="secondary compact-button"
                   data-testid="voice-agent-rewind-live"
-                  data-en="Live"
+                  data-en="Go live"
                   disabled
                 >
-                  ライブ
+                  ライブに戻る
                 </button>
               </div>
+              <span id="rewind-behind-label" class="visually-hidden" data-en="Behind live">ライブからの遅れ</span>
             </div>
             <div id="bot-player" hidden></div>
           </section>
