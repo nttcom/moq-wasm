@@ -215,7 +215,7 @@ fn pipeline_description(video_count: usize, audio_count: usize) -> String {
 /// `None` when `events` ends without a sample: decodebin3 exposes no pad for
 /// a stream that carries no data, so the end of such a source would never
 /// reach the compositor, the mixer or a sink.
-fn with_samples(mut events: EventSource) -> Result<Option<EventSource>> {
+pub(crate) fn with_samples(mut events: EventSource) -> Result<Option<EventSource>> {
     let mut read = Vec::new();
     while let Some(event) = events.next() {
         let event = event?;
@@ -228,7 +228,7 @@ fn with_samples(mut events: EventSource) -> Result<Option<EventSource>> {
     Ok(None)
 }
 
-fn source_properties() -> String {
+pub(crate) fn source_properties() -> String {
     format!("format=time block=true max-bytes={INPUT_QUEUE_BYTES}")
 }
 
@@ -298,7 +298,7 @@ fn push_frame(
     push(source, video_buffer(sample, Some(duration))?)
 }
 
-fn feed_audio(source: &AppSrc, events: EventSource) -> Result<()> {
+pub(crate) fn feed_audio(source: &AppSrc, events: EventSource) -> Result<()> {
     for event in events {
         match event? {
             MediaEvent::AudioConfig(config) => source.set_caps(Some(&audio_caps(&config))),
