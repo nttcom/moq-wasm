@@ -3,7 +3,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail, ensure};
 use aws_lc_rs::digest::{self, SHA256};
 use reqwest::{Method, StatusCode};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use url::Url;
 
@@ -20,6 +20,7 @@ const EMBEDDING_MODEL: &str = "embeddinggemma-2";
 pub(crate) const EMBEDDING_DIMENSIONS: usize = 768;
 const EMBEDDING_BATCH_SIZE: usize = 32;
 const UPSERT_BATCH_SIZE: usize = 256;
+const SEARCH_GROUP_SIZE: usize = 3;
 const MAX_PASSAGE_CHARS: usize = 400;
 const MAX_PASSAGE_MS: u64 = 60_000;
 const LINE_SEPARATOR: &str = "\n";
@@ -86,6 +87,10 @@ fn scopes(room: &str) -> Vec<String> {
 
 fn document_text(speaker: &str, text: &str) -> String {
     format!("title: {speaker} | text: {text}")
+}
+
+fn query_text(query: &str) -> String {
+    format!("task: search result | query: {query}")
 }
 
 fn point_id(key: &RecordingKey, index: usize) -> String {
@@ -201,6 +206,55 @@ pub(crate) struct SearchIndex {
     http: reqwest::Client,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct RecordingHits {
+    pub(crate) recording_id: String,
+    pub(crate) room: String,
+    pub(crate) recorded_at: u64,
+    pub(crate) score: f32,
+    pub(crate) passages: Vec<PassageHit>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct PassageHit {
+    pub(crate) speaker: String,
+    pub(crate) start_ms: u64,
+    pub(crate) text: String,
+    pub(crate) score: f32,
+}
+
+#[derive(Deserialize)]
+struct GroupsResponse {
+    result: GroupsResult,
+}
+
+#[derive(Deserialize)]
+struct GroupsResult {
+    #[serde(default)]
+    groups: Vec<Group>,
+}
+
+#[derive(Deserialize)]
+struct Group {
+    hits: Vec<ScoredPoint>,
+}
+
+#[derive(Deserialize)]
+struct ScoredPoint {
+    score: f32,
+    payload: Payload,
+}
+
+#[derive(Deserialize)]
+struct Payload {
+    recording_id: String,
+    room: String,
+    recorded_at: u64,
+    speaker: String,
+    start_ms: u64,
+    text: String,
+}
+
 impl SearchIndex {
     pub(crate) fn new(qdrant: Url, embedding_url: Url, api_key: Option<String>) -> Result<Self> {
         let http = reqwest::Client::builder()
@@ -262,26 +316,26 @@ impl SearchIndex {
                     "quantization_config": {"scalar": {"type": "int8"}},
                 });
                 self.create_collection(&url, &body).await?;
+                for (field, schema) in [
+                    ("app", json!({"type": "keyword", "is_tenant": true})),
+                    ("recording_id", json!("keyword")),
+                    ("scopes", json!("keyword")),
+                    ("recorded_at", json!("integer")),
+                ] {
+                    let body = json!({"field_name": field, "field_schema": schema});
+                    self.send_json(
+                        Method::PUT,
+                        &format!("{url}/index"),
+                        &body,
+                        "create payload index",
+                    )
+                    .await?;
+                }
             }
             status => {
                 let body = response.text().await.unwrap_or_default();
                 bail!("Qdrant answered {status} at {url}: {body}");
             }
-        }
-        for (field, schema) in [
-            ("app", json!({"type": "keyword", "is_tenant": true})),
-            ("recording_id", json!("keyword")),
-            ("scopes", json!("keyword")),
-            ("recorded_at", json!("integer")),
-        ] {
-            let body = json!({"field_name": field, "field_schema": schema});
-            self.send_json(
-                Method::PUT,
-                &format!("{url}/index"),
-                &body,
-                "create payload index",
-            )
-            .await?;
         }
         Ok(())
     }
@@ -391,6 +445,111 @@ impl SearchIndex {
         let body = json!({"filter": filter});
         self.send_json(Method::POST, &url, &body, "delete points")
             .await
+    }
+
+    /// Searches `app`'s passages with `scopes` limited to `scope` when given,
+    /// grouped by recording and ordered by score.
+    pub(crate) async fn search(
+        &self,
+        app: &str,
+        scope: Option<&str>,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<RecordingHits>> {
+        let vector = self
+            .embedder
+            .embed(&[query_text(query)])
+            .await?
+            .into_iter()
+            .next()
+            .context("embedding service returned no query vector")?;
+        let mut must = vec![json!({"key": "app", "match": {"value": app}})];
+        if let Some(scope) = scope {
+            must.push(json!({"key": "scopes", "match": {"value": scope}}));
+        }
+        let body = json!({
+            "query": vector,
+            "group_by": "recording_id",
+            "limit": limit,
+            "group_size": SEARCH_GROUP_SIZE,
+            "with_payload": true,
+            "filter": {"must": must},
+        });
+        let url = format!("{}/points/query/groups", self.collection_url());
+        let response = self
+            .qdrant(Method::POST, &url)
+            .json(&body)
+            .send()
+            .await
+            .with_context(|| format!("cannot reach Qdrant at {url}"))?;
+        let status = response.status();
+        if status == StatusCode::NOT_FOUND {
+            return Ok(Vec::new());
+        }
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            bail!("Qdrant answered {status} at {url}: {body}");
+        }
+        let response: GroupsResponse = response
+            .json()
+            .await
+            .with_context(|| format!("Qdrant answered invalid JSON at {url}"))?;
+        let mut hits: Vec<RecordingHits> = response
+            .result
+            .groups
+            .into_iter()
+            .filter_map(|group| {
+                let mut metadata = None;
+                let mut passages = Vec::with_capacity(group.hits.len());
+                for point in group.hits {
+                    let payload = point.payload;
+                    if metadata.is_none() {
+                        metadata = Some((payload.recording_id, payload.room, payload.recorded_at));
+                    }
+                    passages.push(PassageHit {
+                        speaker: payload.speaker,
+                        start_ms: payload.start_ms,
+                        text: payload.text,
+                        score: point.score,
+                    });
+                }
+                let (recording_id, room, recorded_at) = metadata?;
+                passages.sort_by(|a, b| b.score.total_cmp(&a.score));
+                let score = passages.first()?.score;
+                Some(RecordingHits {
+                    recording_id,
+                    room,
+                    recorded_at,
+                    score,
+                    passages,
+                })
+            })
+            .collect();
+        hits.sort_by(|a, b| b.score.total_cmp(&a.score));
+        Ok(hits)
+    }
+
+    /// Deletes passages recorded before `before_ms`. A missing collection is
+    /// not an error.
+    pub(crate) async fn forget_before(&self, before_ms: u64) -> Result<()> {
+        let url = format!("{}/points/delete?wait=true", self.collection_url());
+        let body = json!({
+            "filter": {
+                "must": [{"key": "recorded_at", "range": {"lt": before_ms}}],
+            },
+        });
+        let response = self
+            .qdrant(Method::POST, &url)
+            .json(&body)
+            .send()
+            .await
+            .with_context(|| format!("cannot reach Qdrant at {url}"))?;
+        let status = response.status();
+        if status == StatusCode::NOT_FOUND || status.is_success() {
+            return Ok(());
+        }
+        let body = response.text().await.unwrap_or_default();
+        bail!("cannot delete expired points: Qdrant answered {status} at {url}: {body}")
     }
 }
 
@@ -511,8 +670,18 @@ pub(crate) async fn run(args: IndexArgs) -> Result<()> {
         (None, true) => {
             let mut failures = 0usize;
             for key in store.app_recordings(&args.app).await? {
-                let Some(state) = store.read_state(&key).await? else {
-                    continue;
+                let state = match store.read_state(&key).await {
+                    Ok(Some(state)) => state,
+                    Ok(None) => continue,
+                    Err(error) => {
+                        tracing::warn!(
+                            recording_id = %key.id(),
+                            error = format!("{error:#}"),
+                            "search indexing failed"
+                        );
+                        failures += 1;
+                        continue;
+                    }
                 };
                 if !indexable(&state) {
                     continue;
@@ -544,8 +713,8 @@ mod tests {
     use crate::{
         room_state::RoomRecord,
         test_support::{
-            FakeSearchServer, Recorded, fake_search_server, fake_search_server_with, room_record,
-            stored_object, stored_room,
+            FakeSearchServer, Recorded, fake_search_server, fake_search_server_with,
+            missing_collection_server, room_record, stored_object, stored_room,
         },
     };
 
@@ -912,6 +1081,13 @@ mod tests {
                 .count(),
             0
         );
+        assert_eq!(
+            second
+                .iter()
+                .filter(|request| request.uri == format!("{collection}/index"))
+                .count(),
+            0
+        );
         let upsert_uri = format!("{collection}/points?wait=true");
         let first_upsert = first
             .iter()
@@ -1152,6 +1328,227 @@ mod tests {
         assert_eq!(points[0]["payload"]["room"], "anon/room");
         assert_eq!(points[0]["payload"]["scopes"], json!(["anon", "anon/room"]));
         assert_eq!(points[0]["payload"]["recorded_at"], 1_700_000_000_000_u64);
+    }
+
+    #[tokio::test]
+    async fn search_embeds_the_query_prompt_and_maps_grouped_results_ordered_by_score() {
+        // Arrange
+        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
+        server.set_groups(json!([
+            {
+                "id": "rec-low",
+                "hits": [{
+                    "id": "low-1",
+                    "score": 0.4,
+                    "payload": {
+                        "app": "app", "recording_id": "rec-low", "room": "app/room",
+                        "scopes": ["app", "app/room"],
+                        "speaker": "bob", "start_ms": 2_000, "text": "低い",
+                        "recorded_at": 1_700_000_000_000_u64,
+                    }
+                }]
+            },
+            {
+                "id": "rec-high",
+                "hits": [{
+                    "id": "high-2",
+                    "score": 0.5,
+                    "payload": {
+                        "app": "app", "recording_id": "rec-high", "room": "app/rooms/r1",
+                        "scopes": ["app", "app/rooms", "app/rooms/r1"],
+                        "speaker": "alice", "start_ms": 3_000, "text": "二番目",
+                        "recorded_at": 1_700_000_000_000_u64,
+                    }
+                }, {
+                    "id": "high-1",
+                    "score": 0.9,
+                    "payload": {
+                        "app": "app", "recording_id": "rec-high", "room": "app/rooms/r1",
+                        "scopes": ["app", "app/rooms", "app/rooms/r1"],
+                        "speaker": "alice", "start_ms": 1_000, "text": "こんにちは",
+                        "recorded_at": 1_700_000_000_000_u64,
+                    }
+                }]
+            }
+        ]));
+        let search = index(&server);
+
+        // Act
+        let hits = search
+            .search("app", Some("app/rooms"), "こんにちは", 5)
+            .await
+            .unwrap();
+
+        // Assert: the query is embedded with the query prompt and filtered by app and scope
+        let requests = server.requests.lock().unwrap().clone();
+        let embedding = requests
+            .iter()
+            .find(|request| request.uri == "/v1/embeddings")
+            .unwrap();
+        assert_eq!(embedding.body["model"], "embeddinggemma-2");
+        assert_eq!(
+            embedding.body["input"],
+            json!(["task: search result | query: こんにちは"])
+        );
+        let query = requests
+            .iter()
+            .find(|request| request.uri == format!("/collections/{COLLECTION}/points/query/groups"))
+            .unwrap();
+        assert_eq!(query.method, "POST");
+        assert_eq!(query.api_key.as_deref(), Some("testkey"));
+        assert_eq!(
+            query.body["query"].as_array().unwrap().len(),
+            EMBEDDING_DIMENSIONS
+        );
+        assert_eq!(query.body["group_by"], "recording_id");
+        assert_eq!(query.body["limit"], 5_u64);
+        assert_eq!(query.body["group_size"], 3_u64);
+        assert_eq!(query.body["with_payload"], true);
+        assert_eq!(
+            query.body["filter"]["must"],
+            json!([
+                {"key": "app", "match": {"value": "app"}},
+                {"key": "scopes", "match": {"value": "app/rooms"}},
+            ])
+        );
+
+        // Assert: groups are ordered by their best hit and passages by score
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].recording_id, "rec-high");
+        assert_eq!(hits[0].room, "app/rooms/r1");
+        assert_eq!(hits[0].recorded_at, 1_700_000_000_000);
+        assert_eq!(hits[0].score, 0.9);
+        assert_eq!(
+            hits[0].passages,
+            [
+                PassageHit {
+                    speaker: "alice".to_string(),
+                    start_ms: 1_000,
+                    text: "こんにちは".to_string(),
+                    score: 0.9,
+                },
+                PassageHit {
+                    speaker: "alice".to_string(),
+                    start_ms: 3_000,
+                    text: "二番目".to_string(),
+                    score: 0.5,
+                },
+            ]
+        );
+        assert_eq!(hits[1].recording_id, "rec-low");
+        assert_eq!(hits[1].score, 0.4);
+    }
+
+    #[tokio::test]
+    async fn search_without_a_scope_filters_only_by_app() {
+        // Arrange
+        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
+        let search = index(&server);
+
+        // Act
+        let hits = search.search("app", None, "hello", 10).await.unwrap();
+
+        // Assert
+        assert!(hits.is_empty());
+        let requests = server.requests.lock().unwrap().clone();
+        let query = requests
+            .iter()
+            .find(|request| request.uri == format!("/collections/{COLLECTION}/points/query/groups"))
+            .unwrap();
+        assert_eq!(
+            query.body["filter"]["must"],
+            json!([{"key": "app", "match": {"value": "app"}}])
+        );
+    }
+
+    #[tokio::test]
+    async fn search_returns_no_results_when_the_collection_is_missing() {
+        // Arrange
+        let server = missing_collection_server(EMBEDDING_DIMENSIONS).await;
+        let search = index(&server);
+
+        // Act
+        let hits = search.search("app", None, "hello", 10).await.unwrap();
+
+        // Assert
+        assert!(hits.is_empty());
+        let requests = server.requests.lock().unwrap().clone();
+        assert!(requests.iter().any(|request| {
+            request.uri == format!("/collections/{COLLECTION}/points/query/groups")
+        }));
+    }
+
+    #[tokio::test]
+    async fn forget_before_deletes_points_recorded_before_the_cutoff() {
+        // Arrange
+        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
+        let search = index(&server);
+
+        // Act
+        search.forget_before(1_700_000_000_000).await.unwrap();
+
+        // Assert
+        let requests = server.requests.lock().unwrap().clone();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].method, "POST");
+        assert_eq!(
+            requests[0].uri,
+            format!("/collections/{COLLECTION}/points/delete?wait=true")
+        );
+        assert_eq!(
+            requests[0].body,
+            json!({
+                "filter": {
+                    "must": [{"key": "recorded_at", "range": {"lt": 1_700_000_000_000_u64}}],
+                },
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn forget_before_treats_a_missing_collection_as_success() {
+        // Arrange
+        let server = missing_collection_server(EMBEDDING_DIMENSIONS).await;
+        let search = index(&server);
+
+        // Act / Assert
+        search.forget_before(1_700_000_000_000).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn index_all_counts_an_unreadable_state_as_a_failure_and_continues() {
+        // Arrange: two listed recordings whose state is malformed JSON
+        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
+        let root = crate::test_support::scratch_dir();
+        std::fs::create_dir_all(root.join("app/state")).unwrap();
+        for id in ["1", "2"] {
+            std::fs::write(root.join(format!("app/state/{id}.json")), "{").unwrap();
+            let recording = root.join(format!("app/recordings/{id}"));
+            std::fs::create_dir_all(&recording).unwrap();
+            std::fs::write(recording.join("manifest.json"), "{}").unwrap();
+        }
+        let args = IndexArgs {
+            app: "app".to_string(),
+            id: None,
+            all: true,
+            store: Url::from_directory_path(&root).unwrap(),
+            search: SearchArgs {
+                search_qdrant_url: Some(Url::parse(&server.url).unwrap()),
+                search_embedding_url: Some(Url::parse(&server.url).unwrap()),
+                search_qdrant_api_key: None,
+            },
+        };
+
+        // Act
+        let error = run(args).await.unwrap_err();
+
+        // Assert: both failures are counted and nothing reached the embedding or Qdrant server
+        assert_eq!(
+            error.to_string(),
+            "search indexing failed for 2 recording(s)"
+        );
+        assert!(server.requests.lock().unwrap().is_empty());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     mod passage_properties {

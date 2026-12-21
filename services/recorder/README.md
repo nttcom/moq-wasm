@@ -52,9 +52,10 @@ cargo run -p recorder -- serve \
 | `GET /apps/APP/recordings/{id}/file?name=<name>` | `{"url"}` signed for 15 min (requires a `gs://` store with signing credentials and an existing `.mp4` file; local `file://` stores cannot sign URLs) |
 | `GET /apps/APP/recordings/{id}/transcript` | `transcript.json` (`404` when missing) |
 | `POST /apps/APP/recordings/{id}/publish` | Replays a finished MoQ recording to `<room>/recordings/<id>` while the NDJSON stream stays open (driven by `openRecording` in `moq-wasm/recording`) |
+| `GET /apps/APP/search?q=<text>&limit=<n>` | Natural-language search over recorded transcripts: `{"results":[{recording_id, room, recorded_at, score, passages:[{speaker, start_ms, text, score}]}]}`; `q` at most 1000 characters, `limit` 1–50 (default 10); `503` when search is not configured |
 
 - Records every participant namespace under the prefix from the moment it is published (main source and screen share separately) into `<store>/<app>/recordings/<recording id>/<namespace>/<track>/`, with `manifest.json` and `composite.mp4` in the recording root. The recording's state and room marker are under `<store>/<app>/` too (`state/`, `rooms/`), where `<app>` is the first element of the room.
-- Requires `Authorization: Bearer <JWT>` (verified via VTS): a non-relay token whose `subscribe` claim covers the room. Routes under `/apps/APP/recordings/{id}` answer a missing or invalid token with 401 and a recording outside the token's scope or under another app with 404, whether or not the ID exists. `POST /apps/APP/recordings/{id}/publish` reuses the caller's token (renewed via `--temporary-apps-url` for temporary apps) and therefore also requires relay `publish` permission covering `<room>/recordings/<id>`.
+- Requires `Authorization: Bearer <JWT>` (verified via VTS): a non-relay token whose `subscribe` claim covers the room. Routes under `/apps/APP/recordings/{id}` answer a missing or invalid token with 401 and a recording outside the token's scope or under another app with 404, whether or not the ID exists. Search authenticates the token and filters results to its `subscribe` prefix (no scope filter with `--insecure-skip-auth`); a token without the claim or a relay token gets empty results. `POST /apps/APP/recordings/{id}/publish` reuses the caller's token (renewed via `--temporary-apps-url` for temporary apps) and therefore also requires relay `publish` permission covering `<room>/recordings/<id>`.
 - Play replays in [`examples/browser/examples/recording-player/`](../../examples/browser/examples/recording-player/). Compositing requires the GStreamer plugins in [`crates/transcode`](../../crates/transcode/README.md#install--gstreamer-plugins).
 
 | Option | Default | Meaning |
@@ -67,8 +68,14 @@ cargo run -p recorder -- serve \
 | `--max-replays` | `4` | Max concurrent replays |
 | `--store` (`RECORDER_STORE_URL`) | — | `gs://<bucket>/<prefix>` or `file:///<dir>/` |
 | `--relay`, `--insecure-skip-tls-verify` | | Target relay for replays |
+| `--search-qdrant-url` (`RECORDER_SEARCH_QDRANT_URL`) | — | Qdrant URL of the search index (set with `--search-embedding-url`) |
+| `--search-embedding-url` (`RECORDER_SEARCH_EMBEDDING_URL`) | — | Embedding server base URL |
+| `--search-qdrant-api-key` (`RECORDER_SEARCH_QDRANT_API_KEY`) | — | Qdrant API key |
+| `--search-retention-days` (`RECORDER_SEARCH_RETENTION_DAYS`) | `30` | Delete search passages recorded longer ago than this |
 
 For `recorder bot` flags (`--relay`, `--store`, `--output-dir`, `--segment-seconds`, `--max-video-height`, `--launcher`, `--composite-job`, `--transcribe-job`, `--asr-url`, `--asr-identity-token`, plus `bot-dispatcher` args) and its `--options` JSON keys (`layout`, `composite`, `format`, `transcribe`), see "Composite, `bot-dispatcher` & Token Refresh" in the architecture document.
+
+`recorder index --app APP --store URL (--id ID | --all)` indexes finished MoQ recordings into the search index with the same `--search-*` flags.
 
 ## E2E
 

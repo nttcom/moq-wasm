@@ -46,6 +46,16 @@ pub(crate) enum Viewer {
     Token(Box<SignedToken>),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SearchScope {
+    /// `--insecure-skip-auth`.
+    Everything,
+    /// A token whose `subscribe` claim covers this namespace prefix.
+    Prefix(String),
+    /// A token without the claim, or a relay token.
+    Nothing,
+}
+
 impl Viewer {
     pub(crate) fn may_view(&self, namespace: &str) -> bool {
         match self {
@@ -53,11 +63,21 @@ impl Viewer {
             Self::Token(token) => token.permits(Access::Subscribe, namespace),
         }
     }
+
+    pub(crate) fn search_scope(&self) -> SearchScope {
+        match self {
+            Self::Anyone => SearchScope::Everything,
+            Self::Token(token) => match token.permitted_prefix(Access::Subscribe) {
+                Some(prefix) => SearchScope::Prefix(prefix),
+                None => SearchScope::Nothing,
+            },
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use auth_token::unix_now;
+    use auth_token::{Claims, unix_now};
     use hyper::header::AUTHORIZATION;
     use serde_json::{Value, json};
 
@@ -77,6 +97,23 @@ mod tests {
             "isRelay": is_relay,
             "claims": { "appId": "APP", "subscribe": subscribe, "iat": iat, "exp": exp },
         })
+    }
+
+    fn viewer(is_relay: bool, subscribe: Option<&str>) -> Viewer {
+        Viewer::Token(Box::new(SignedToken {
+            app_id: "APP".to_string(),
+            is_relay,
+            claims: Claims {
+                app_id: "APP".to_string(),
+                publish: None,
+                subscribe: subscribe.map(str::to_string),
+                bots: None,
+                calls: None,
+                iat: None,
+                exp: None,
+                relay_id: None,
+            },
+        }))
     }
 
     #[tokio::test]
@@ -169,6 +206,25 @@ mod tests {
                 .unwrap_err()
                 .status,
             StatusCode::UNAUTHORIZED
+        );
+    }
+
+    #[test]
+    fn search_scope_is_everything_anyone_the_claim_prefix_or_nothing() {
+        // Act / Assert
+        assert_eq!(Viewer::Anyone.search_scope(), SearchScope::Everything);
+        assert_eq!(
+            viewer(false, Some("room")).search_scope(),
+            SearchScope::Prefix("APP/room".to_string())
+        );
+        assert_eq!(
+            viewer(false, Some("")).search_scope(),
+            SearchScope::Prefix("APP".to_string())
+        );
+        assert_eq!(viewer(false, None).search_scope(), SearchScope::Nothing);
+        assert_eq!(
+            viewer(true, Some("room")).search_scope(),
+            SearchScope::Nothing
         );
     }
 }

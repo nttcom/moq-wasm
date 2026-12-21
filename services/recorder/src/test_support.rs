@@ -21,9 +21,11 @@ use moqt::{
     publish::{OriginalPublisher, OutgoingObject, Retention},
     server::{CertificateFiles, ServerConfig, write_self_signed_cert},
 };
+use serde_json::{Value, json};
 use tokio::{
     net::TcpListener,
-    sync::{mpsc, oneshot},
+    sync::{mpsc, oneshot, watch},
+};
 };
 
 use object_store::{ObjectStoreExt, PutPayload};
@@ -465,6 +467,12 @@ fn serve_args(max_replays: usize, auth_vts_url: Option<String>) -> ServeArgs {
         store: url::Url::parse("memory:///").unwrap(),
         relay: "moqt://127.0.0.1:1".to_string(),
         insecure_skip_tls_verify: false,
+        search: crate::SearchArgs {
+            search_qdrant_url: None,
+            search_embedding_url: None,
+            search_qdrant_api_key: None,
+        },
+        search_retention_days: 30,
     }
 }
 
@@ -746,13 +754,29 @@ pub(crate) struct Recorded {
     pub(crate) uri: String,
     pub(crate) authorization: Option<String>,
     pub(crate) api_key: Option<String>,
-    pub(crate) body: serde_json::Value,
+    pub(crate) body: Value,
 }
 
 pub(crate) struct FakeSearchServer {
     pub(crate) url: String,
     pub(crate) requests: Arc<Mutex<Vec<Recorded>>>,
+    groups: Arc<Mutex<Value>>,
+    request_count: watch::Sender<usize>,
     _server: HttpServer,
+}
+
+impl FakeSearchServer {
+    pub(crate) fn set_groups(&self, groups: Value) {
+        *self.groups.lock().unwrap() = json!({"result": {"groups": groups}});
+    }
+
+    pub(crate) async fn wait_for_requests(&self, count: usize) {
+        let mut receiver = self.request_count.subscribe();
+        receiver
+            .wait_for(|len| *len >= count)
+            .await
+            .expect("the fake server stays alive");
+    }
 }
 
 pub(crate) async fn fake_search_server(dimensions: usize) -> FakeSearchServer {
@@ -763,15 +787,33 @@ pub(crate) async fn fake_search_server_with(
     dimensions: usize,
     conflict_on_create: bool,
 ) -> FakeSearchServer {
+    fake_search_server_with_flags(dimensions, conflict_on_create, false).await
+}
+
+pub(crate) async fn missing_collection_server(dimensions: usize) -> FakeSearchServer {
+    fake_search_server_with_flags(dimensions, false, true).await
+}
+
+async fn fake_search_server_with_flags(
+    dimensions: usize,
+    conflict_on_create: bool,
+    missing: bool,
+) -> FakeSearchServer {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let requests: Arc<Mutex<Vec<Recorded>>> = Arc::default();
     let exists = Arc::new(Mutex::new(false));
+    let groups = Arc::new(Mutex::new(json!({"result": {"groups": []}})));
+    let (request_count, _) = watch::channel(0usize);
     let recorded = Arc::clone(&requests);
     let exists_in_handler = Arc::clone(&exists);
+    let groups_in_handler = Arc::clone(&groups);
+    let request_count_in_handler = request_count.clone();
     let server = HttpServer::run(listener, move |request: Request<Incoming>, _peer| {
         let recorded = Arc::clone(&recorded);
         let exists = Arc::clone(&exists_in_handler);
+        let groups = Arc::clone(&groups_in_handler);
+        let request_count = request_count_in_handler.clone();
         async move {
             let (parts, body) = request.into_parts();
             let bytes = body
@@ -779,8 +821,7 @@ pub(crate) async fn fake_search_server_with(
                 .await
                 .map(|collected| collected.to_bytes())
                 .unwrap_or_default();
-            let body: serde_json::Value =
-                serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+            let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
             let method = parts.method.to_string();
             let uri = parts.uri.to_string();
             let authorization = parts
@@ -800,30 +841,38 @@ pub(crate) async fn fake_search_server_with(
                 api_key,
                 body: body.clone(),
             });
+            let count = recorded.lock().unwrap().len();
+            request_count.send_replace(count);
             if uri == "/v1/embeddings" {
                 let inputs = body["input"].as_array().cloned().unwrap_or_default();
-                let data: Vec<serde_json::Value> = inputs
+                let data: Vec<Value> = inputs
                     .iter()
                     .enumerate()
                     .map(|(index, _)| {
-                        serde_json::json!({
+                        json!({
                             "index": index,
                             "embedding": vec![index as f32; dimensions],
                         })
                     })
                     .collect();
-                return json_response(HttpStatus::OK, &serde_json::json!({"data": data}));
+                return json_response(HttpStatus::OK, &json!({"data": data}));
+            }
+            if missing {
+                return json_response(
+                    HttpStatus::NOT_FOUND,
+                    &json!({"status": {"error": "not found"}}),
+                );
             }
             let collection = format!("/collections/{COLLECTION}");
             if uri == collection {
                 return match method.as_str() {
                     "GET" => {
                         if *exists.lock().unwrap() {
-                            json_response(HttpStatus::OK, &serde_json::json!({"result": {}}))
+                            json_response(HttpStatus::OK, &json!({"result": {}}))
                         } else {
                             json_response(
                                 HttpStatus::NOT_FOUND,
-                                &serde_json::json!({"status": {"error": "not found"}}),
+                                &json!({"status": {"error": "not found"}}),
                             )
                         }
                     }
@@ -832,24 +881,26 @@ pub(crate) async fn fake_search_server_with(
                         if conflict_on_create {
                             json_response(
                                 HttpStatus::CONFLICT,
-                                &serde_json::json!({"status": {"error": "already exists"}}),
+                                &json!({"status": {"error": "already exists"}}),
                             )
                         } else {
-                            json_response(HttpStatus::OK, &serde_json::json!({"result": true}))
+                            json_response(HttpStatus::OK, &json!({"result": true}))
                         }
                     }
-                    _ => json_response(HttpStatus::BAD_REQUEST, &serde_json::json!({})),
+                    _ => json_response(HttpStatus::BAD_REQUEST, &json!({})),
                 };
             }
-            json_response(
-                HttpStatus::OK,
-                &serde_json::json!({"result": {"status": "ok"}}),
-            )
+            if uri == format!("{collection}/points/query/groups") {
+                return json_response(HttpStatus::OK, &groups.lock().unwrap().clone());
+            }
+            json_response(HttpStatus::OK, &json!({"result": {"status": "ok"}}))
         }
     });
     FakeSearchServer {
         url,
         requests,
+        groups,
+        request_count,
         _server: server,
     }
 }
