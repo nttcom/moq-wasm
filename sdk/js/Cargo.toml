@@ -26,6 +26,7 @@ wasm-bindgen = "0.2.123"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 broadcast = { path = "../../crates/broadcast" }
+secure-objects = { path = "../../crates/secure-objects" }
 telemetry-report = { path = "../../crates/telemetry-report" }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["registry", "std"] }
 wasm-bindgen-futures = "0.4.73"
