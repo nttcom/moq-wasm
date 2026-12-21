@@ -18,6 +18,7 @@ mod recordings;
 mod relay;
 mod replay;
 mod replay_stream;
+mod retry;
 mod room_recording;
 mod room_state;
 mod search_index;

@@ -8,6 +8,7 @@ use transcode::EventSource;
 
 use crate::{
     composite::{Kind, MemberFiles, events, placed_files},
+    retry::{RetryBudget, RetryPolicy, delay_ms, retry_after_seconds},
     transcript::TranscriptSegment,
 };
 
@@ -19,9 +20,6 @@ const WINDOW_SECONDS: usize = 1;
 const MAX_LOOKAHEAD: usize = 8;
 const MAX_IN_FLIGHT: usize = 2;
 const ASR_TIMEOUT: Duration = Duration::from_secs(10 * 60);
-const RETRY_INITIAL_DELAY: Duration = Duration::from_secs(2);
-const RETRY_MAX_DELAY: Duration = Duration::from_secs(60);
-const RETRY_MAX_ELAPSED: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CharTime {
@@ -71,8 +69,7 @@ impl AsrClient {
 
     async fn transcribe(&self, pcm: &[i16]) -> Result<AsrResponse> {
         let url = format!("{}/v1/audio/transcriptions", self.url);
-        let started = tokio::time::Instant::now();
-        let mut attempt = 1u32;
+        let mut retry = RetryBudget::new(RetryPolicy::STANDARD);
         loop {
             let response = self.send(&url, pcm).await?;
             let status = response.status();
@@ -90,18 +87,16 @@ impl AsrClient {
             ) {
                 bail!("ASR service answered {status}: {body}");
             }
-            let remaining = RETRY_MAX_ELAPSED.saturating_sub(started.elapsed());
-            let Some(delay) = retry_delay(attempt, retry_after, remaining) else {
+            let Some((attempt, delay)) = retry.next(retry_after) else {
                 bail!("ASR service answered {status}: {body}");
             };
             tracing::warn!(
                 http_status = status.as_u16(),
-                retry_delay_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
+                retry_delay_ms = delay_ms(delay),
                 attempt,
                 "retrying the ASR request"
             );
             tokio::time::sleep(delay).await;
-            attempt += 1;
         }
     }
 
@@ -128,27 +123,6 @@ impl AsrClient {
             .await
             .with_context(|| format!("cannot reach {url}"))
     }
-}
-
-fn retry_after_seconds(response: &reqwest::Response) -> Option<u64> {
-    response
-        .headers()
-        .get(reqwest::header::RETRY_AFTER)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.trim().parse().ok())
-}
-
-fn retry_delay(attempt: u32, retry_after: Option<u64>, remaining: Duration) -> Option<Duration> {
-    if remaining.is_zero() {
-        return None;
-    }
-    let exponential = RETRY_INITIAL_DELAY.saturating_mul(1u32 << attempt.saturating_sub(1).min(5));
-    let delay = retry_after
-        .map(|seconds| Duration::from_secs(seconds.max(1)))
-        .unwrap_or(exponential)
-        .min(RETRY_MAX_DELAY)
-        .min(remaining);
-    Some(delay)
 }
 
 pub(crate) fn valid_language(language: &str) -> bool {
@@ -1372,34 +1346,6 @@ mod tests {
                 Err(error) => panic!("transcription task failed: {error}"),
             },
         }
-    }
-
-    #[test]
-    fn retry_delays_double_up_to_the_cap() {
-        // Act
-        let delays: Vec<Duration> = (1..=7)
-            .map(|attempt| retry_delay(attempt, None, Duration::from_secs(300)).unwrap())
-            .collect();
-
-        // Assert
-        assert_eq!(delays, [2, 4, 8, 16, 32, 60, 60].map(Duration::from_secs));
-        assert_eq!(
-            retry_delay(1, Some(7), Duration::from_secs(300)),
-            Some(Duration::from_secs(7))
-        );
-        assert_eq!(
-            retry_delay(1, Some(120), Duration::from_secs(300)),
-            Some(Duration::from_secs(60))
-        );
-        assert_eq!(
-            retry_delay(5, None, Duration::from_secs(5)),
-            Some(Duration::from_secs(5))
-        );
-        assert_eq!(
-            retry_delay(1, Some(0), Duration::from_secs(300)),
-            Some(Duration::from_secs(1))
-        );
-        assert_eq!(retry_delay(1, None, Duration::ZERO), None);
     }
 
     #[tokio::test(start_paused = true)]
