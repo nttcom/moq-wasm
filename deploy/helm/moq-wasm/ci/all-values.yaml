@@ -39,6 +39,7 @@ recorder:
       requests:
         cpu: "1"
         memory: 1Gi
+  searchRetentionDays: 14
   service:
     annotations:
       cloud.google.com/backend-config: '{"default": "recorder"}'
