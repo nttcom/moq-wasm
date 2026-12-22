@@ -213,6 +213,7 @@ export const api = {
   removeMember: (projectId: string, email: string) => request<void>('DELETE', memberPath(projectId, email)),
   issueToken: (appId: string, scope: TokenScope) => request<IssuedToken>('POST', `${appPath(appId)}/tokens`, scope),
   rotateSecret: (appId: string) => request<AppWithSecret>('POST', `${appPath(appId)}/secret`),
+  renameApp: (appId: string, name: string) => request<{ app: ConsoleApp }>('PATCH', appPath(appId), { name }),
   deleteApp: (appId: string) => request<void>('DELETE', appPath(appId)),
   usage: (appId: string, fromMs: number, toMs: number, points: number) =>
     request<Usage>('GET', `${appPath(appId)}/usage?from=${fromMs}&to=${toMs}&points=${points}`),

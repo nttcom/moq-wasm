@@ -114,6 +114,26 @@ pub(crate) async fn rotate_secret(
         .await
 }
 
+pub(crate) async fn rename_app(
+    store: &RegistryStore,
+    project_ids: &HashSet<String>,
+    app_id: &str,
+    name: String,
+) -> anyhow::Result<Option<App>> {
+    store
+        .update(|apps| {
+            let Some(app) = apps
+                .iter_mut()
+                .find(|app| app.app_id == app_id && reachable(app, project_ids))
+            else {
+                return Ok(None);
+            };
+            app.name = Some(name.clone());
+            Ok(Some(app.clone()))
+        })
+        .await
+}
+
 pub(crate) async fn delete_app(
     store: &RegistryStore,
     project_ids: &HashSet<String>,

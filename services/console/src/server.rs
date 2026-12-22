@@ -28,7 +28,7 @@ use tracing::Instrument;
 use crate::{
     apps::{self, Creation, TokenScope},
     identity::{Caller, Identity},
-    input::{CreateStreamKeyRequest, InvalidInput, IssueTokenRequest},
+    input::{CreateStreamKeyRequest, InvalidInput, IssueTokenRequest, NameRequest},
     projects::Projects,
     recordings::{RecorderClient, SearchAnswer},
     static_files::StaticFiles,
@@ -159,6 +159,7 @@ async fn route(
         match (method, action.as_slice()) {
             (Method::POST, ["tokens"]) => issue_token(headers, body, app_id, state).await,
             (Method::POST, ["secret"]) => rotate_secret(headers, app_id, state).await,
+            (Method::PATCH, []) => rename_app(headers, body, app_id, state).await,
             (Method::GET, ["usage"]) => app_usage(headers, query, app_id, state).await,
             (Method::GET, ["recordings"]) => app_recordings(headers, app_id, state).await,
             (Method::GET, ["recordings", id, "file"]) => {
@@ -252,6 +253,25 @@ async fn issue_token(
                 StatusCode::OK,
                 &json!({ "token": issued.token, "expiresAt": issued.expires_at }),
             )
+        },
+    )
+}
+
+async fn rename_app(
+    headers: &HeaderMap,
+    body: Incoming,
+    app_id: &str,
+    state: &ConsoleState,
+) -> Result<JsonResponse, Refusal> {
+    let caller = authenticate(headers, state).await?;
+    let request: NameRequest = read_json(body).await?;
+    let name = request.name().map_err(invalid_input)?;
+    let project_ids = caller_projects(&caller, state).await?;
+    respond(
+        apps::rename_app(&state.store, &project_ids, app_id, name).await,
+        |app| {
+            tracing::info!(app_id, "app renamed");
+            json_response(StatusCode::OK, &json!({ "app": app_json(&app) }))
         },
     )
 }
@@ -821,6 +841,123 @@ mod tests {
     fn stream_key_row(key_id: &str) -> Value {
         json!({ "keyId": key_id, "secret": "0123456789abcdef", "namespace": "live/obs",
                 "name": "studio", "createdAt": 1760900000 })
+    }
+
+    #[tokio::test]
+    async fn rename_app_stores_the_trimmed_name_and_keeps_the_rest_of_the_app() {
+        // Arrange
+        let console = start_console(development(ONE)).await;
+        put_stream_keys(&console, "app-1", json!([stream_key_row(&key_id(1))]));
+        let mut registry = console.registry_file.body();
+        registry
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["appId"] == "app-1")
+            .unwrap()["rotatedAt"] = json!(1760900100);
+        console.registry_file.put(&registry);
+        let before = row(&console.registry_file.body(), "app-1").unwrap().clone();
+
+        // Act
+        let response = send(
+            &console,
+            reqwest::Method::PATCH,
+            "/api/apps/app-1",
+            Some(json!({ "name": "  studio  " })),
+        )
+        .await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.json::<Value>().await.unwrap();
+        assert_eq!(
+            body,
+            json!({ "app": { "appId": "app-1", "name": "studio", "createdAt": 1760900000,
+                             "rotatedAt": 1760900100 } })
+        );
+        assert!(body["app"].get("secret").is_none());
+        let registry = console.registry_file.body();
+        let after = row(&registry, "app-1").unwrap();
+        assert_eq!(after["name"], "studio");
+        assert_eq!(after["secret"], before["secret"]);
+        assert_eq!(after["streamKeys"], before["streamKeys"]);
+        assert_eq!(after["createdAt"], before["createdAt"]);
+        assert_eq!(after["rotatedAt"], before["rotatedAt"]);
+    }
+
+    #[tokio::test]
+    async fn rename_app_answers_404_for_an_app_outside_the_callers_projects() {
+        // Arrange
+        let console = start_console(development(ONE)).await;
+        let before = console.registry_file.body();
+        let rename = Some(json!({ "name": "renamed" }));
+
+        // Act
+        let other = send(
+            &console,
+            reqwest::Method::PATCH,
+            "/api/apps/app-2",
+            rename.clone(),
+        )
+        .await;
+        let relay = send(
+            &console,
+            reqwest::Method::PATCH,
+            "/api/apps/relay",
+            rename.clone(),
+        )
+        .await;
+        let unknown = send(&console, reqwest::Method::PATCH, "/api/apps/app-9", rename).await;
+
+        // Assert
+        for response in [other, relay, unknown] {
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+            assert_eq!(response.json::<Value>().await.unwrap()["error"], "no_app");
+        }
+        assert_eq!(console.registry_file.body(), before);
+    }
+
+    #[tokio::test]
+    async fn rename_app_rejects_a_blank_name() {
+        // Arrange
+        let console = start_console(development(ONE)).await;
+        let before = console.registry_file.body();
+
+        // Act
+        let response = send(
+            &console,
+            reqwest::Method::PATCH,
+            "/api/apps/app-1",
+            Some(json!({ "name": "   " })),
+        )
+        .await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            response.json::<Value>().await.unwrap()["error"],
+            "invalid_name"
+        );
+        assert_eq!(console.registry_file.body(), before);
+    }
+
+    #[tokio::test]
+    async fn an_app_rename_without_the_console_header_is_forbidden() {
+        // Arrange
+        let console = start_console(development(ONE)).await;
+        let before = console.registry_file.body();
+
+        // Act
+        let response = reqwest::Client::new()
+            .patch(format!("{}/api/apps/app-1", console.base_url))
+            .json(&json!({ "name": "renamed" }))
+            .send()
+            .await
+            .unwrap();
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(console.registry_file.body(), before);
     }
 
     #[tokio::test]

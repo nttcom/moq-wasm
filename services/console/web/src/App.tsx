@@ -228,6 +228,7 @@ export function App() {
               onCreateProject={startCreateProject}
               onProjectRenamed={replaceProject}
               onRoleChanged={roleChanged}
+              onAppRenamed={replaceApp}
               onDialog={setDialog}
             />
           </main>
@@ -315,6 +316,7 @@ type PageBodyProps = {
   onCreate: () => void
   onCreateProject: () => void
   onProjectRenamed: (project: ConsoleProject) => void
+  onAppRenamed: (app: ConsoleApp) => void
   onRoleChanged: (role: Role) => void
   onDialog: (dialog: Dialog) => void
 }
@@ -332,6 +334,7 @@ function PageBody({
   onCreate,
   onCreateProject,
   onProjectRenamed,
+  onAppRenamed,
   onRoleChanged,
   onDialog
 }: PageBodyProps) {
@@ -397,6 +400,7 @@ function PageBody({
           relayUrl={relayUrl}
           onShowAuth={() => onNavigate('auth')}
           onShowTokens={() => onNavigate('tokens')}
+          onRenamed={onAppRenamed}
           onDelete={() => onDialog({ kind: 'delete', app: current })}
         />
       )

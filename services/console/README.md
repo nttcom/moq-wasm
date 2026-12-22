@@ -19,6 +19,7 @@ Backend for the internal MoQ console. Runs behind IAP on Cloud Run, reads user i
 | `DELETE /api/projects/{projectId}/members?email=<email>` | | `204` (owner only; `409` for the last owner) |
 | `POST /api/apps/{appId}/tokens` | `{ "publish": "cam1", "subscribe": "", "ttlSeconds": 3600 }` | `{ "token": "eyJ…", "expiresAt": 1760903600 }` |
 | `POST /api/apps/{appId}/secret` | | `{ "app": …, "secret": … }` (invalidates earlier tokens) |
+| `PATCH /api/apps/{appId}` | `{ "name": "studio" }` | `{ "app": … }` |
 | `DELETE /api/apps/{appId}` | | `204` |
 | `GET /api/apps/{appId}/stream-keys` | | `{ "streamKeys": [{ "keyId", "name", "namespace", "createdAt" }] }` |
 | `POST /api/apps/{appId}/stream-keys` | `{ "namespace": "live/obs", "name": "studio" }` | `201 { "streamKey": …, "secret": … }` (`400` above 20 keys per app) |
