@@ -122,9 +122,11 @@ export function RecordingsPage({ app }: { app: ConsoleApp }) {
     return load()
   }, [load])
 
-  useEffect(() => {
+  const warmUpSearch = useCallback(() => {
     void api.warmUpSearch(app.appId).catch(() => {})
   }, [app.appId])
+
+  useEffect(warmUpSearch, [warmUpSearch])
 
   useEffect(() => {
     if (!searching) {
@@ -236,6 +238,7 @@ export function RecordingsPage({ app }: { app: ConsoleApp }) {
           <input
             value={query}
             onChange={(event) => setQuery(event.target.value)}
+            onFocus={warmUpSearch}
             placeholder="話された内容や映像で検索"
             aria-label="録画を検索"
             className="flex-1 rounded-lg border border-line px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-primary"
