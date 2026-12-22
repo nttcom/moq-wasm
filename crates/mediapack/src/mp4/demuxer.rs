@@ -1,59 +1,54 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
-use anyhow::{Context, Error, Result, ensure};
+use anyhow::{Context, Error, Result, bail, ensure};
 use bytes::{Bytes, BytesMut};
 
 use crate::{
     mp4::{
-        atom::{
-            HEADER_LENGTH as ATOM_HEADER_LENGTH, atoms, find_full_atom, full_atom, peek, read_u32,
-            read_u64,
+        atom::{atoms, find, full_atom, read_u32},
+        fragment::{SampleEntry, read_fragment},
+        index::{
+            UNKNOWN_FILE_SAMPLE_LIMIT, read_edit_timeline, read_movie_timescale, read_sample_table,
         },
-        track::{Media, Track, annexb_access_unit, read_track},
+        track::{Media, Track, find_path, read_track},
     },
-    sample::{AudioSample, MediaEvent, StreamSet, Timestamp, VideoConfig, VideoSample},
+    sample::{MediaEvent, StreamSet, Timestamp},
 };
-
-const TFHD_BASE_DATA_OFFSET: u32 = 0x01;
-const TFHD_SAMPLE_DESCRIPTION_INDEX: u32 = 0x02;
-const TFHD_DEFAULT_SAMPLE_DURATION: u32 = 0x08;
-const TFHD_DEFAULT_SAMPLE_SIZE: u32 = 0x10;
-const TFHD_DEFAULT_SAMPLE_FLAGS: u32 = 0x20;
-const TRUN_DATA_OFFSET: u32 = 0x0001;
-const TRUN_FIRST_SAMPLE_FLAGS: u32 = 0x0004;
-const TRUN_SAMPLE_DURATION: u32 = 0x0100;
-const TRUN_SAMPLE_SIZE: u32 = 0x0200;
-const TRUN_SAMPLE_FLAGS: u32 = 0x0400;
-const TRUN_COMPOSITION_OFFSET: u32 = 0x0800;
-const SAMPLE_IS_NON_SYNC: u32 = 0x0001_0000;
 
 #[derive(Default)]
 pub struct Demuxer {
     buffer: BytesMut,
+    position: u64,
     tracks: BTreeMap<u32, Track>,
-    pending_moof: Option<Bytes>,
+    pending_moof: Option<PendingMoof>,
     deferred_error: Option<Error>,
+    movie_seen: bool,
+    progressive: Option<ProgressiveState>,
 }
 
-/// trun states the offset of its samples from the start of the enclosing moof,
-/// so the fragment remembers how far the moof reached into the stream.
-struct Fragment {
-    runs: Vec<Run>,
-    media_data_offset: usize,
+struct PendingMoof {
+    atom: Bytes,
+    header_length: usize,
 }
 
-struct Run {
+struct ProgressiveState {
+    samples: VecDeque<ScheduledSample>,
+    mdat: Option<StreamingMdat>,
+}
+
+struct ScheduledSample {
     track_id: u32,
-    data_offset: usize,
-    decode_time: u64,
-    samples: Vec<SampleEntry>,
+    offset: u64,
+    size: u32,
+    dts: Timestamp,
+    pts: Timestamp,
+    is_sync: bool,
 }
 
-struct SampleEntry {
-    size: usize,
-    duration: u64,
-    composition_offset: i64,
-    is_sync: bool,
+#[derive(Clone, Copy)]
+struct StreamingMdat {
+    payload_start: u64,
+    end: u64,
 }
 
 impl Demuxer {
@@ -70,7 +65,12 @@ impl Demuxer {
         let mut events = Vec::new();
         loop {
             match self.read_atom() {
-                Ok(Some(parsed)) => events.extend(parsed),
+                Ok(Some(parsed)) => {
+                    events.extend(parsed);
+                    if self.deferred_error.is_some() {
+                        break;
+                    }
+                }
                 Ok(None) => break,
                 Err(error) if events.is_empty() => return Err(error),
                 Err(error) => {
@@ -89,6 +89,18 @@ impl Demuxer {
             self.pending_moof.is_none(),
             "fragment has no mdat at end of input"
         );
+        if let Some(progressive) = &self.progressive {
+            ensure!(
+                progressive.mdat.is_none(),
+                "truncated MP4 mdat at end of input"
+            );
+            if let Some(sample) = progressive.samples.front() {
+                bail!(
+                    "sample at offset {} is missing from the input",
+                    sample.offset
+                );
+            }
+        }
         Ok(Vec::new())
     }
 
@@ -97,23 +109,56 @@ impl Demuxer {
     }
 
     fn read_atom(&mut self) -> Result<Option<Vec<MediaEvent>>> {
-        let Some((size, kind)) = peek(&self.buffer)?.map(|(size, kind)| (size, kind.to_vec()))
+        if self
+            .progressive
+            .as_ref()
+            .is_some_and(|progressive| progressive.mdat.is_some())
+        {
+            return self.stream_progressive_mdat();
+        }
+        let Some((size, header_length, kind)) =
+            peek_atom(&self.buffer, self.progressive.is_some())?
         else {
             return Ok(None);
         };
-        if self.buffer.len() < size {
+        if kind == *b"mdat" {
+            ensure!(self.movie_seen, "MP4 has mdat before moov");
+            if self.progressive.is_some() {
+                let atom_start = self.position;
+                let end = atom_start.checked_add(size).context("atom size overflow")?;
+                let payload_start = atom_start
+                    .checked_add(header_length as u64)
+                    .context("atom offset overflow")?;
+                let _ = self.buffer.split_to(header_length);
+                self.position = payload_start;
+                self.progressive
+                    .as_mut()
+                    .expect("checked progressive mode above")
+                    .mdat = Some(StreamingMdat { payload_start, end });
+                return self.stream_progressive_mdat();
+            }
+        }
+        if (self.buffer.len() as u64) < size {
             return Ok(None);
         }
-        let atom = self.buffer.split_to(size).freeze();
-        let payload = atom.slice(ATOM_HEADER_LENGTH..);
-        let events = match kind.as_slice() {
-            b"moov" => self.read_movie(&payload)?,
+        let size_usize = usize::try_from(size).context("atom size does not fit in memory")?;
+        let atom = self.buffer.split_to(size_usize).freeze();
+        self.position += size;
+        let payload = atom.slice(header_length..);
+        let events = match &kind {
+            b"moov" => {
+                self.movie_seen = true;
+                self.read_movie(&payload)?
+            }
             b"moof" => {
                 ensure!(
                     self.pending_moof.is_none(),
                     "fragment has no mdat before next moof"
                 );
-                self.pending_moof = Some(atom);
+                self.pending_moof = Some(PendingMoof {
+                    atom,
+                    header_length,
+                });
                 Vec::new()
             }
             b"mdat" => self.read_media_data(&payload)?,
@@ -123,9 +168,46 @@ impl Demuxer {
     }
 
     fn read_movie(&mut self, payload: &[u8]) -> Result<Vec<MediaEvent>> {
-        for trak in atoms(payload).filter(|atom| atom.kind == b"trak") {
-            if let Some((track_id, track)) = read_track(&trak)? {
+        let progressive = !is_fragmented_movie(payload) && has_sample_table(payload);
+        if progressive {
+            let movie_timescale = read_movie_timescale(payload)?;
+            let mut scheduled = Vec::new();
+            let mut sample_budget = UNKNOWN_FILE_SAMPLE_LIMIT;
+            for trak in atoms(payload).filter(|atom| atom.kind == b"trak") {
+                let Some((track_id, track)) = read_track(&trak)? else {
+                    continue;
+                };
+                let stbl = find_path(trak.payload, &[b"mdia", b"minf", b"stbl"])
+                    .context("trak has no stbl")?;
+                let table = read_sample_table(stbl.payload, u64::MAX, &mut sample_budget)?;
+                let timeline = read_edit_timeline(trak.payload)?;
+                for sample in table.expand_progressive(
+                    track.timescale,
+                    &timeline,
+                    movie_timescale,
+                    u64::MAX,
+                )? {
+                    scheduled.push(ScheduledSample {
+                        track_id,
+                        offset: sample.offset,
+                        size: sample.size,
+                        dts: sample.dts,
+                        pts: sample.pts,
+                        is_sync: sample.is_sync,
+                    });
+                }
                 self.tracks.insert(track_id, track);
+            }
+            scheduled.sort_by_key(|sample| sample.offset);
+            self.progressive = Some(ProgressiveState {
+                samples: scheduled.into(),
+                mdat: None,
+            });
+        } else {
+            for trak in atoms(payload).filter(|atom| atom.kind == b"trak") {
+                if let Some((track_id, track)) = read_track(&trak)? {
+                    self.tracks.insert(track_id, track);
+                }
             }
         }
         ensure!(!self.tracks.is_empty(), "moov declares no supported track");
@@ -151,7 +233,11 @@ impl Demuxer {
         let Some(moof) = self.pending_moof.take() else {
             return Ok(Vec::new());
         };
-        let fragment = read_fragment(&moof[ATOM_HEADER_LENGTH..], moof.len(), payload.len())?;
+        let fragment = read_fragment(
+            &moof.atom[moof.header_length..],
+            moof.atom.len(),
+            payload.len(),
+        )?;
 
         let mut events = Vec::new();
         for run in fragment.runs {
@@ -181,29 +267,174 @@ impl Demuxer {
         }
         Ok(events)
     }
+
+    fn stream_progressive_mdat(&mut self) -> Result<Option<Vec<MediaEvent>>> {
+        let mut events = Vec::new();
+        let outcome = stream_progressive_samples(
+            &mut self.buffer,
+            &mut self.position,
+            &self.tracks,
+            self.progressive.as_mut(),
+            &mut events,
+        );
+        match outcome {
+            Ok(StreamOutcome::NoMdat) => Ok(None),
+            Ok(StreamOutcome::Finished) => Ok(Some(events)),
+            Ok(StreamOutcome::Waiting) => wait_or_events(events),
+            Err(error) if events.is_empty() => Err(error),
+            Err(error) => {
+                self.deferred_error = Some(error);
+                Ok(Some(events))
+            }
+        }
+    }
+}
+
+enum StreamOutcome {
+    NoMdat,
+    Finished,
+    Waiting,
+}
+
+fn stream_progressive_samples(
+    buffer: &mut BytesMut,
+    position: &mut u64,
+    tracks: &BTreeMap<u32, Track>,
+    progressive: Option<&mut ProgressiveState>,
+    events: &mut Vec<MediaEvent>,
+) -> Result<StreamOutcome> {
+    let Some(progressive) = progressive else {
+        return Ok(StreamOutcome::NoMdat);
+    };
+    let Some(mdat) = progressive.mdat else {
+        return Ok(StreamOutcome::NoMdat);
+    };
+    loop {
+        if *position >= mdat.end {
+            progressive.mdat = None;
+            return Ok(StreamOutcome::Finished);
+        }
+        let Some(sample) = progressive.samples.front() else {
+            skip_buffered(buffer, position, mdat.end);
+            if *position >= mdat.end {
+                progressive.mdat = None;
+                return Ok(StreamOutcome::Finished);
+            }
+            return Ok(StreamOutcome::Waiting);
+        };
+        ensure!(
+            sample.offset >= mdat.payload_start,
+            "sample at offset {} precedes mdat at {}",
+            sample.offset,
+            mdat.payload_start
+        );
+        if sample.offset >= mdat.end {
+            skip_buffered(buffer, position, mdat.end);
+            if *position >= mdat.end {
+                progressive.mdat = None;
+                return Ok(StreamOutcome::Finished);
+            }
+            return Ok(StreamOutcome::Waiting);
+        }
+        let sample_end = sample
+            .offset
+            .checked_add(u64::from(sample.size))
+            .context("sample offset overflow")?;
+        ensure!(
+            sample_end <= mdat.end,
+            "sample at offset {} with size {} passes the mdat end {}",
+            sample.offset,
+            sample.size,
+            mdat.end
+        );
+        if sample.offset > *position {
+            skip_buffered(buffer, position, sample.offset);
+            if *position < sample.offset {
+                return Ok(StreamOutcome::Waiting);
+            }
+            continue;
+        }
+        ensure!(
+            sample.offset == *position,
+            "sample at offset {} overlaps the previous sample ending at {}",
+            sample.offset,
+            *position
+        );
+        let size = sample.size as usize;
+        if buffer.len() < size {
+            return Ok(StreamOutcome::Waiting);
+        }
+        let sample = progressive.samples.pop_front().expect("checked above");
+        let data = buffer.split_to(size).freeze();
+        *position += size as u64;
+        let track = tracks
+            .get(&sample.track_id)
+            .with_context(|| format!("sample references unknown track {}", sample.track_id))?;
+        events.push(track.build_event(data, sample.dts, sample.pts, sample.is_sync)?);
+    }
+}
+
+fn wait_or_events(events: Vec<MediaEvent>) -> Result<Option<Vec<MediaEvent>>> {
+    if events.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(events))
+    }
+}
+
+fn skip_buffered(buffer: &mut BytesMut, position: &mut u64, until: u64) {
+    let available = until.saturating_sub(*position);
+    let skip = available.min(buffer.len() as u64) as usize;
+    let _ = buffer.split_to(skip);
+    *position += skip as u64;
+}
+
+fn peek_atom(buffer: &[u8], allow_extended: bool) -> Result<Option<(u64, usize, [u8; 4])>> {
+    if buffer.len() < 8 {
+        return Ok(None);
+    }
+    let size32 = u32::from_be_bytes(buffer[..4].try_into()?) as u64;
+    let kind: [u8; 4] = buffer[4..8].try_into()?;
+    if allow_extended && size32 == 1 {
+        if buffer.len() < 16 {
+            return Ok(None);
+        }
+        let size = u64::from_be_bytes(buffer[8..16].try_into()?);
+        ensure!(
+            size >= 16,
+            "atom {} has invalid size {size}",
+            kind.escape_ascii()
+        );
+        Ok(Some((size, 16, kind)))
+    } else {
+        ensure!(
+            size32 >= 8,
+            "atom {} has invalid size {size32}",
+            kind.escape_ascii()
+        );
+        Ok(Some((size32, 8, kind)))
+    }
+}
+
+fn is_fragmented_movie(moov: &[u8]) -> bool {
+    find(moov, b"mvex").is_some()
+}
+
+fn has_sample_table(moov: &[u8]) -> bool {
+    atoms(moov).filter(|atom| atom.kind == b"trak").any(|trak| {
+        find_path(trak.payload, &[b"mdia", b"minf", b"stbl"])
+            .and_then(|stbl| find(stbl.payload, b"stsz"))
+            .and_then(|stsz| full_atom(stsz.payload, "stsz").ok())
+            .and_then(|stsz| read_u32(stsz.body, 4).ok())
+            .is_some_and(|count| count > 0)
+    })
 }
 
 impl SampleEntry {
     fn build_event(&self, track: &Track, data: Bytes, decode_time: u64) -> Result<MediaEvent> {
         let dts = Timestamp::from_ticks(decode_time, track.timescale);
         let pts = shift(dts, self.composition_offset, track.timescale);
-        Ok(match &track.media {
-            Media::Video(config) => MediaEvent::Video(VideoSample {
-                data: match config {
-                    VideoConfig::Avc(record) => annexb_access_unit(record, &data, self.is_sync)?,
-                    VideoConfig::Hevc(record) => annexb_access_unit(record, &data, self.is_sync)?,
-                    VideoConfig::Vp8(_) | VideoConfig::Vp9(_) | VideoConfig::Av1(_) => data,
-                },
-                is_keyframe: self.is_sync,
-                pts,
-                dts,
-            }),
-            Media::Audio(_) => MediaEvent::Audio(AudioSample {
-                data,
-                pts,
-                audio_level: None,
-            }),
-        })
+        track.build_event(data, dts, pts, self.is_sync)
     }
 }
 
@@ -216,138 +447,13 @@ fn shift(dts: Timestamp, composition_offset: i64, timescale: u32) -> Timestamp {
     }
 }
 
-fn read_fragment(payload: &[u8], moof_size: usize, media_data_length: usize) -> Result<Fragment> {
-    // Every sample of a supported codec holds at least one byte, so the runs
-    // of a fragment hold at most as many samples as its mdat has bytes.
-    let mut sample_budget = media_data_length;
-    let mut runs = Vec::new();
-    for traf in atoms(payload).filter(|atom| atom.kind == b"traf") {
-        runs.extend(read_track_fragment(traf.payload, &mut sample_budget)?);
-    }
-    Ok(Fragment {
-        runs,
-        media_data_offset: moof_size + ATOM_HEADER_LENGTH,
-    })
-}
-
-fn read_track_fragment(payload: &[u8], sample_budget: &mut usize) -> Result<Vec<Run>> {
-    let header = find_full_atom(payload, "tfhd")?.context("traf has no tfhd")?;
-    let track_id = read_u32(header.body, 0)?;
-    let mut offset = 4;
-    ensure!(
-        header.flags & TFHD_BASE_DATA_OFFSET == 0,
-        "absolute fragment base data offsets are unsupported"
-    );
-    if header.flags & TFHD_SAMPLE_DESCRIPTION_INDEX != 0 {
-        offset += 4;
-    }
-    let mut field = |flag| optional_u32(header.body, &mut offset, header.flags, flag);
-    let defaults = RunDefaults {
-        track_id,
-        duration: field(TFHD_DEFAULT_SAMPLE_DURATION)?,
-        size: field(TFHD_DEFAULT_SAMPLE_SIZE)?,
-        flags: field(TFHD_DEFAULT_SAMPLE_FLAGS)?,
-    };
-
-    let mut decode_time = match find_full_atom(payload, "tfdt")? {
-        Some(header) => {
-            if header.is_version_one() {
-                read_u64(header.body, 0)?
-            } else {
-                read_u32(header.body, 0)? as u64
-            }
-        }
-        None => 0,
-    };
-
-    let mut runs = Vec::new();
-    for trun in atoms(payload).filter(|atom| atom.kind == b"trun") {
-        let run = read_run(trun.payload, &defaults, decode_time, sample_budget)?;
-        for sample in &run.samples {
-            decode_time = decode_time
-                .checked_add(sample.duration)
-                .context("decode time overflow")?;
-        }
-        runs.push(run);
-    }
-    Ok(runs)
-}
-
-struct RunDefaults {
-    track_id: u32,
-    duration: Option<u32>,
-    size: Option<u32>,
-    flags: Option<u32>,
-}
-
-fn read_run(
-    payload: &[u8],
-    defaults: &RunDefaults,
-    decode_time: u64,
-    sample_budget: &mut usize,
-) -> Result<Run> {
-    let header = full_atom(payload, "trun")?;
-    let sample_count = read_u32(header.body, 0)? as usize;
-    *sample_budget = sample_budget
-        .checked_sub(sample_count)
-        .context("trun lists more samples than its mdat has bytes")?;
-    let mut offset = 4;
-    let mut field = |flag| optional_u32(header.body, &mut offset, header.flags, flag);
-    let data_offset = field(TRUN_DATA_OFFSET)?;
-    let first_sample_flags = field(TRUN_FIRST_SAMPLE_FLAGS)?;
-
-    let mut samples = Vec::new();
-    for index in 0..sample_count {
-        let duration = field(TRUN_SAMPLE_DURATION)?
-            .or(defaults.duration)
-            .unwrap_or(0);
-        let size = field(TRUN_SAMPLE_SIZE)?
-            .or(defaults.size)
-            .context("trun states no sample size")?;
-        let flags = field(TRUN_SAMPLE_FLAGS)?
-            .or_else(|| (index == 0).then_some(first_sample_flags).flatten())
-            .or(defaults.flags)
-            .unwrap_or(0);
-        let composition_offset = field(TRUN_COMPOSITION_OFFSET)?.map_or(0, |value| {
-            if header.is_version_one() {
-                value as i32 as i64
-            } else {
-                value as i64
-            }
-        });
-        samples.push(SampleEntry {
-            size: size as usize,
-            duration: duration as u64,
-            composition_offset,
-            is_sync: flags & SAMPLE_IS_NON_SYNC == 0,
-        });
-    }
-
-    Ok(Run {
-        track_id: defaults.track_id,
-        data_offset: usize::try_from(data_offset.context("trun has no data offset")? as i32)
-            .context("negative trun data offsets are unsupported")?,
-        decode_time,
-        samples,
-    })
-}
-
-fn optional_u32(body: &[u8], offset: &mut usize, flags: u32, wanted: u32) -> Result<Option<u32>> {
-    if flags & wanted == 0 {
-        return Ok(None);
-    }
-    let value = read_u32(body, *offset)?;
-    *offset += 4;
-    Ok(Some(value))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
         av1, loc,
         mp4::Fmp4Muxer,
-        sample::AudioConfig,
+        sample::{AudioConfig, AudioSample, VideoConfig},
         test_support::{
             FIXTURE_AV1_IVF, FIXTURE_MP4, FIXTURE_TS, FIXTURE_VP8_IVF, FIXTURE_VP9_IVF,
             audio_samples, count_events, hevc_events, ivf_events, video_samples,
@@ -593,6 +699,37 @@ mod tests {
             assert!(error.contains("mdat"), "size {size}: {error}");
             assert!(error.contains(&size.to_string()), "size {size}: {error}");
         }
+    }
+
+    #[test]
+    fn rejects_an_unknown_file_sample_table_beyond_the_limit() {
+        // Arrange: the fixture's video stsz claims more uniform samples than the limit
+        let file = crate::test_support::FIXTURE_PROGRESSIVE_MP4;
+        let mut offset = 0;
+        let mut moov = None;
+        while let Ok(Some((size, kind))) = crate::mp4::atom::peek(&file[offset..]) {
+            if kind == b"moov" {
+                moov = Some(file[offset..offset + size].to_vec());
+                break;
+            }
+            offset += size;
+        }
+        let mut moov = moov.unwrap();
+        let stsz = crate::test_support::atom_offsets(&moov, b"stsz")[0];
+        let stts = crate::test_support::atom_offsets(&moov, b"stts")[0];
+        let count = (UNKNOWN_FILE_SAMPLE_LIMIT + 1) as u32;
+        moov[stsz + 12..stsz + 16].copy_from_slice(&1u32.to_be_bytes());
+        moov[stsz + 16..stsz + 20].copy_from_slice(&count.to_be_bytes());
+        moov[stts + 12..stts + 16].copy_from_slice(&1u32.to_be_bytes());
+        moov[stts + 16..stts + 20].copy_from_slice(&count.to_be_bytes());
+        moov[stts + 20..stts + 24].copy_from_slice(&1u32.to_be_bytes());
+        let mut demuxer = Demuxer::new();
+
+        // Act
+        let error = demuxer.push(&moov).unwrap_err().to_string();
+
+        // Assert
+        assert!(error.contains("sample limit"), "{error}");
     }
 
     #[test]

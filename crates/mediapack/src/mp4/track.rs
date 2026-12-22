@@ -8,7 +8,7 @@ use crate::{
     hevc::HevcDecoderConfigurationRecord,
     mp4::atom::{Atom, FullAtom, find, find_full_atom, full_atom, read_u32},
     parameter_sets::NalDecoderConfig,
-    sample::{AudioConfig, VideoConfig},
+    sample::{AudioConfig, AudioSample, MediaEvent, Timestamp, VideoConfig, VideoSample},
     vp8::Vp8Config,
     vp9::Vp9Config,
 };
@@ -44,6 +44,34 @@ pub(super) enum Media {
 pub(super) struct Track {
     pub media: Media,
     pub timescale: u32,
+}
+
+impl Track {
+    pub(super) fn build_event(
+        &self,
+        data: Bytes,
+        dts: Timestamp,
+        pts: Timestamp,
+        is_sync: bool,
+    ) -> Result<MediaEvent> {
+        Ok(match &self.media {
+            Media::Video(config) => MediaEvent::Video(VideoSample {
+                data: match config {
+                    VideoConfig::Avc(record) => annexb_access_unit(record, &data, is_sync)?,
+                    VideoConfig::Hevc(record) => annexb_access_unit(record, &data, is_sync)?,
+                    VideoConfig::Vp8(_) | VideoConfig::Vp9(_) | VideoConfig::Av1(_) => data,
+                },
+                is_keyframe: is_sync,
+                pts,
+                dts,
+            }),
+            Media::Audio(_) => MediaEvent::Audio(AudioSample {
+                data,
+                pts,
+                audio_level: None,
+            }),
+        })
+    }
 }
 
 /// ISO/IEC 14496-12 §8.2.2 and §8.4.2: mvhd and mdhd both put the timescale

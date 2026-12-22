@@ -44,10 +44,18 @@ and its own state:
 SDP parsing reads `a=rtcp-mux` (RFC 5761) and `a=rtcp:<port>` (RFC 3605) so
 callers can route RTCP; the muxer writes `a=rtcp-mux`.
 
+## MP4 Fragmented to Progressive Conversion
+
+`mp4::ProgressiveMp4` builds a progressive MP4 plan from the top-level atoms of a fragmented MP4 without holding media data. The caller feeds the source `moov` and each complete `moof`/`mdat` pair; `finish` returns the header bytes (`ftyp`, `moov`, `mdat` header) and the source file ranges to copy after them. It is sans-IO and codec-agnostic: each track's `stsd`, `hdlr`, media header, `dinf` and other movie metadata are copied, `mvex` is dropped, and the sample tables (`stts`, `ctts`, `stsz`, `stsc`, `co64`, `stss`) are built from each track's samples stable-sorted by decode time while the media bytes stay in source order. Chunks are runs of one track's samples consecutive in both the sample table and the output bytes, so chunk offsets may point backwards. The movie timescale is 1,000,000 and each track gets a version 1 edit list: an empty edit delays it to its first presentation time (omitted when zero), then a media edit starts at the smallest composition time relative to the first decode time and lasts until the largest presentation end. A negative smallest composition time fails conversion. Reading the edit rounds the delay back to a media-tick origin and converts the combined ticks once, so source decode and presentation times survive exactly. A progressive `moov` read with an unknown file size rejects uniform-size sample tables past 2^22 samples across all tracks; tables that list every size are bounded by their own bytes. An `mdat` past 4 GiB uses the 64-bit size header.
+
+`ProgressiveMp4` accepts only complete, well-formed fragments: the source `moov` must hold only `mvhd`, `trak`, `mvex` and `udta`, with supported tracks whose handlers match their media; every `moof` and `traf` child list must consume its parent exactly; every `traf` needs a `tfdt` and at least one `trun` with samples; and the fragment's samples must cover its `mdat` payload exactly once with at least one sample, without gaps, overlaps or leftover bytes.
+
+`mp4::Demuxer` keeps its fragmented mode and switches to streaming progressive mode when a `moov` has no `mvex` and carries sample tables. In that mode it requires `moov` before `mdat`, applies the edit list, emits samples in file order with their table times, and buffers only the current sample instead of the whole `mdat`. A progressive file with `mdat` before `moov` fails with a clear error. When a later sample in the same `push` is invalid, it returns the events already decoded and defers the error to the next `push` or `finish`. `Mp4Index::parse` performs edit-list, expansion and rebasing arithmetic without overflow and returns an error for hostile edit times.
+
 ## Muxers Kept Ahead of Their Callers
 
 `flv::Muxer`, `mpegts::Muxer`, and `Transmuxer` currently have no callers in workspace services:
 - Ingest bridges only demux FLV and MPEG-TS.
-- `recorder` only writes fragmented MP4.
+- `recorder` writes fragmented MP4 while recording and converts closed files to progressive MP4 for upload.
 
 These muxers remain in the crate because FLV and MPEG-TS output is planned.
