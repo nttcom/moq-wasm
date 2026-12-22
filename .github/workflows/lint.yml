@@ -198,6 +198,21 @@ jobs:
       # HEAD is the pull request's merge commit, whose first parent is the base.
       - name: Check the repo rules
         run: .github/scripts/check-repo-rules.py HEAD^1
+  actionlint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+      - name: Install actionlint
+        run: |
+          curl -fsSL -o "${RUNNER_TEMP}/actionlint.tar.gz" https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  ${RUNNER_TEMP}/actionlint.tar.gz" | sha256sum -c -
+          tar -xzf "${RUNNER_TEMP}/actionlint.tar.gz" -C "${RUNNER_TEMP}" actionlint
+      - name: Run actionlint
+        run: |
+          "${RUNNER_TEMP}/actionlint"
   cargo-audit:
     needs: changes
     if: needs.changes.outputs.audit == 'true'
