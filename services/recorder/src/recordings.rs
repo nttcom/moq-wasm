@@ -7,6 +7,7 @@ use std::{
 
 use anyhow::Result;
 use auth_token::{TEMPORARY_APP_ID_PREFIX, VtsClient};
+use futures_util::{StreamExt, TryStreamExt, future, stream};
 use hyper::HeaderMap;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -28,6 +29,8 @@ use crate::{
 const STALE_AFTER: Duration = HEARTBEAT_INTERVAL.saturating_mul(3);
 const FILE_URL_LIFETIME: Duration = Duration::from_secs(15 * 60);
 const MAX_APP_RECORDINGS: usize = 100;
+/// Recordings read from the store at the same time for one list.
+const LISTED_AT_ONCE: usize = 16;
 
 #[derive(Debug)]
 pub(crate) enum PublishRejection {
@@ -194,26 +197,32 @@ impl Recordings {
     }
 
     pub(crate) async fn app_recordings(&self, app_id: &str) -> Result<Value> {
-        let mut recordings = Vec::new();
-        for key in self.store.app_recordings(app_id).await? {
-            if recordings.len() >= MAX_APP_RECORDINGS {
-                break;
-            }
-            let Some(record) = self.store.read_state(&key).await? else {
-                continue;
-            };
-            let recording_files = self.store.recording_files(&key, record.format).await?;
-            let files: Vec<Value> = recording_files
-                .files
-                .into_iter()
-                .map(|file| json!({ "name": file.name, "size_bytes": file.size_bytes }))
-                .collect();
-            let mut view = self.view(&key, record).await?;
-            view["files"] = Value::Array(files);
-            view["cover_frame"] = json!(recording_files.cover_frame);
-            recordings.push(view);
-        }
+        let keys = self.store.app_recordings(app_id).await?;
+        let recordings: Vec<Value> = stream::iter(keys)
+            .map(|key| async move { self.listed(&key).await })
+            .buffered(LISTED_AT_ONCE)
+            .try_filter_map(future::ok)
+            .take(MAX_APP_RECORDINGS)
+            .try_collect()
+            .await?;
         Ok(json!({ "recordings": recordings }))
+    }
+
+    /// `None` for a recording without a stored state.
+    async fn listed(&self, key: &RecordingKey) -> Result<Option<Value>> {
+        let Some(record) = self.store.read_state(key).await? else {
+            return Ok(None);
+        };
+        let recording_files = self.store.recording_files(key, record.format).await?;
+        let files: Vec<Value> = recording_files
+            .files
+            .into_iter()
+            .map(|file| json!({ "name": file.name, "size_bytes": file.size_bytes }))
+            .collect();
+        let mut view = self.view(key, record).await?;
+        view["files"] = Value::Array(files);
+        view["cover_frame"] = json!(recording_files.cover_frame);
+        Ok(Some(view))
     }
 
     pub(crate) async fn file_url(&self, key: &RecordingKey, name: &str) -> Result<Option<Value>> {
@@ -431,6 +440,56 @@ mod tests {
                 .iter()
                 .all(|recording| recording["id"] != "1700000002000-000003")
         );
+    }
+
+    #[tokio::test]
+    async fn lists_the_newest_hundred_recordings_in_order_and_skips_one_without_a_state() {
+        // Arrange: the newest of 102 recordings has files but no state
+        let recordings = recordings(1);
+        let id = |index: usize| format!("{}-000001", 1_700_000_000_000 + index);
+        for index in 0..102 {
+            let key = RecordingKey::new("app", &id(index)).unwrap();
+            recordings
+                .store
+                .object_store()
+                .put(
+                    &recordings.store.recording_dir(&key).join("a.mp4"),
+                    PutPayload::from_static(b"123"),
+                )
+                .await
+                .unwrap();
+            if index == 101 {
+                continue;
+            }
+            recordings
+                .store
+                .write_state(&RoomRecord {
+                    id: id(index),
+                    namespace_prefix: "app/room".to_string(),
+                    layout: Layout::Combined,
+                    format: RecordingFormat::Mp4,
+                    composite: false,
+                    transcribe_language: "ja".to_string(),
+                    state: RoomState::Finished,
+                    members: Vec::new(),
+                    updated_at_ms: now_ms(),
+                })
+                .await
+                .unwrap();
+        }
+
+        // Act
+        let listed = recordings.app_recordings("app").await.unwrap();
+
+        // Assert
+        let ids: Vec<&str> = listed["recordings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|recording| recording["id"].as_str().unwrap())
+            .collect();
+        let expected: Vec<String> = (1..=100).rev().map(id).collect();
+        assert_eq!(ids, expected);
     }
 
     #[tokio::test]
