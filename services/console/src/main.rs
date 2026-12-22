@@ -53,6 +53,9 @@ async fn main() -> anyhow::Result<()> {
     if let Some(recorder_url) = non_empty_env("CONSOLE_RECORDER_URL") {
         state = state.with_recorder(&recorder_url)?;
     }
+    if let Some(connect_src) = non_empty_env("CONSOLE_RELAY_CONNECT_SRC") {
+        state = state.with_relay_connect_src(&connect_src)?;
+    }
     if let Some(ingest_host) = non_empty_env("CONSOLE_INGEST_HOST") {
         state = state.with_ingest_host(ingest_host);
     }

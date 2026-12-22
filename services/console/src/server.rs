@@ -37,7 +37,67 @@ use crate::{
 
 pub(crate) const CSRF_HEADER: &str = "x-console-request";
 const READ_TOKEN_TTL_SECONDS: u64 = 60;
-const CONTENT_SECURITY: &str = "default-src 'self'; img-src 'self' data:; media-src 'self' https://storage.googleapis.com blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+const CONTENT_SECURITY: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data:; media-src 'self' https://storage.googleapis.com blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+
+fn content_security(relay_url: Option<&str>, connect_src: Option<&str>) -> String {
+    let mut sources = vec!["'self'".to_owned()];
+    if let Some(origin) = relay_url
+        .and_then(|url| Url::parse(url).ok())
+        .map(|url| url.origin().ascii_serialization())
+        .filter(|origin| origin != "null")
+    {
+        sources.push(origin);
+    }
+    if let Some(connect_src) = connect_src {
+        sources.extend(connect_src.split_whitespace().map(str::to_owned));
+    }
+    CONTENT_SECURITY.replace(
+        "connect-src 'self';",
+        &format!("connect-src {};", sources.join(" ")),
+    )
+}
+
+fn validate_connect_src(value: &str) -> anyhow::Result<()> {
+    for source in value.split_whitespace() {
+        if source.contains(';') || source.contains(',') || allows_any_host(source) {
+            anyhow::bail!("CONSOLE_RELAY_CONNECT_SRC has an invalid CSP source: {source}");
+        }
+    }
+    Ok(())
+}
+
+/// Rejects CSP sources that match any host: a bare or port-only wildcard, a
+/// scheme-only source (`https:`), or a wildcard host (`https://*`).
+fn allows_any_host(source: &str) -> bool {
+    let rest = match source.split_once("://") {
+        Some((scheme, rest)) => {
+            if scheme.is_empty() || scheme == "*" {
+                return true;
+            }
+            rest
+        }
+        None => {
+            if let Some((scheme, port)) = source.split_once(':')
+                && port.is_empty()
+                && !scheme.is_empty()
+                && !scheme.contains('/')
+            {
+                return true;
+            }
+            source
+        }
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = if let Some(inner) = authority.strip_prefix('[') {
+        inner.split(']').next().unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    host.is_empty()
+        || host == "*"
+        || host == "*."
+        || (host.starts_with('*') && !host.starts_with("*."))
+}
 
 pub struct ConsoleState {
     identity: Identity,
@@ -48,6 +108,7 @@ pub struct ConsoleState {
     ingest_host: Option<String>,
     observability: Option<ObservabilityClient>,
     recorder: Option<RecorderClient>,
+    content_security: HeaderValue,
 }
 
 impl ConsoleState {
@@ -58,6 +119,8 @@ impl ConsoleState {
         static_dir: Option<PathBuf>,
         relay_url: Option<String>,
     ) -> Self {
+        let content_security = HeaderValue::from_str(&content_security(relay_url.as_deref(), None))
+            .unwrap_or_else(|_| HeaderValue::from_static(CONTENT_SECURITY));
         Self {
             identity,
             store,
@@ -67,12 +130,24 @@ impl ConsoleState {
             ingest_host: None,
             observability: None,
             recorder: None,
+            content_security,
         }
     }
 
     pub fn with_ingest_host(mut self, host: String) -> Self {
         self.ingest_host = Some(host);
         self
+    }
+
+    /// Extra CSP `connect-src` sources, space-separated, for relay hosts other than
+    /// `CONSOLE_RELAY_URL`'s origin (for example per-pod relay hosts after GOAWAY).
+    pub fn with_relay_connect_src(mut self, connect_src: &str) -> anyhow::Result<Self> {
+        validate_connect_src(connect_src)?;
+        let policy = content_security(self.relay_url.as_deref(), Some(connect_src));
+        self.content_security = HeaderValue::from_str(&policy).map_err(|_| {
+            anyhow::anyhow!("CONSOLE_RELAY_CONNECT_SRC has invalid header characters")
+        })?;
+        Ok(self)
     }
 
     pub fn with_observability(mut self, base_url: &str) -> anyhow::Result<Self> {
@@ -136,10 +211,7 @@ async fn handle(request: Request<Incoming>, state: Arc<ConsoleState>) -> JsonRes
     .await;
     span.record("http.response.status_code", response.status().as_u16());
     let headers = response.headers_mut();
-    headers.insert(
-        CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(CONTENT_SECURITY),
-    );
+    headers.insert(CONTENT_SECURITY_POLICY, state.content_security.clone());
     headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     headers
         .entry(CACHE_CONTROL)
@@ -1304,8 +1376,126 @@ mod tests {
                 .unwrap()
                 .contains("media-src 'self' https://storage.googleapis.com blob:")
         );
+        assert!(
+            response.headers()["content-security-policy"]
+                .to_str()
+                .unwrap()
+                .contains("script-src 'self' 'wasm-unsafe-eval'")
+        );
+        assert!(
+            response.headers()["content-security-policy"]
+                .to_str()
+                .unwrap()
+                .contains("connect-src 'self' https://relay.example.com;")
+        );
         assert_eq!(response.headers()["x-content-type-options"], "nosniff");
         assert_eq!(response.text().await.unwrap(), "<!doctype html>");
+    }
+
+    #[test]
+    fn content_security_allows_the_configured_relay_origin_and_wasm() {
+        // Arrange / Act
+        let policy = content_security(Some("https://relay.example.com:8443/moq?x=1"), None);
+
+        // Assert
+        assert!(policy.contains("script-src 'self' 'wasm-unsafe-eval'"));
+        assert!(policy.contains("connect-src 'self' https://relay.example.com:8443;"));
+        assert!(!policy.contains('*'));
+    }
+
+    #[test]
+    fn content_security_uses_the_default_port_of_the_relay_origin() {
+        // Arrange / Act
+        let policy = content_security(Some("https://relay.example.com/moq"), None);
+
+        // Assert
+        assert!(policy.contains("connect-src 'self' https://relay.example.com;"));
+    }
+
+    #[test]
+    fn content_security_without_a_relay_allows_only_same_origin_connections() {
+        // Arrange / Act
+        let policy = content_security(None, None);
+
+        // Assert
+        assert!(policy.contains("connect-src 'self';"));
+        assert!(!policy.contains("https://relay.example.com"));
+    }
+
+    #[test]
+    fn content_security_ignores_an_unparseable_relay_url() {
+        // Arrange / Act
+        let policy = content_security(Some("not a url"), None);
+
+        // Assert
+        assert!(policy.contains("connect-src 'self';"));
+        assert!(!policy.contains("not a url"));
+    }
+
+    #[test]
+    fn content_security_appends_extra_connect_sources() {
+        // Arrange / Act
+        let policy = content_security(
+            Some("https://relay.example.com"),
+            Some("https://*.example.com:443 https://other.example.com"),
+        );
+
+        // Assert
+        assert!(policy.contains(
+            "connect-src 'self' https://relay.example.com https://*.example.com:443 https://other.example.com;"
+        ));
+    }
+
+    #[test]
+    fn content_security_allows_extra_connect_sources_without_a_relay() {
+        // Arrange / Act
+        let policy = content_security(None, Some("https://*.example.com:443"));
+
+        // Assert
+        assert!(policy.contains("connect-src 'self' https://*.example.com:443;"));
+    }
+
+    #[test]
+    fn connect_src_rejects_injection_characters_and_a_bare_wildcard() {
+        // Arrange / Act / Assert
+        for value in [
+            "https://a.example; script-src 'self'",
+            "https://a.example,https://b.example",
+            "*",
+            "https://a.example *",
+        ] {
+            assert!(validate_connect_src(value).is_err(), "{value}");
+        }
+        assert!(
+            validate_connect_src("https://*.example.com:443 https://other.example.com").is_ok()
+        );
+    }
+
+    #[test]
+    fn connect_src_rejects_sources_that_allow_any_host() {
+        // Arrange / Act / Assert
+        for value in [
+            "*",
+            "*:443",
+            "https:",
+            "wss:",
+            "https://*",
+            "https://*:443",
+            "wss://*/moq",
+            "https://",
+            "https://*.",
+            "https://*foo.example.com",
+        ] {
+            assert!(validate_connect_src(value).is_err(), "{value}");
+        }
+        for value in [
+            "https://*.example.com:443",
+            "https://*.example.com",
+            "*.example.com:443",
+            "https://relay.example.com:8443",
+        ] {
+            assert!(validate_connect_src(value).is_ok(), "{value}");
+        }
     }
 
     #[tokio::test]

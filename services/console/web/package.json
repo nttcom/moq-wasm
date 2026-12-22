@@ -9,6 +9,7 @@
     "format:check": "prettier --check ."
   },
   "dependencies": {
+    "moq-wasm": "*",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"
   },

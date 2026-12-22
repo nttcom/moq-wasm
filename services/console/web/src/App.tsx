@@ -401,6 +401,7 @@ function PageBody({
       return (
         <StreamKeysPage
           app={current}
+          relayUrl={relayUrl}
           onCreated={(created) => onDialog({ kind: 'streamKeySecret', app: current, created })}
           onDelete={(streamKey, onDeleted) => onDialog({ kind: 'deleteStreamKey', app: current, streamKey, onDeleted })}
         />
