@@ -120,6 +120,7 @@ export type Recording = {
   id: string
   requested_at_ms: number | null
   namespace_prefix: string
+  format?: 'mp4' | 'moq'
   state: RecordingState
   error: string | null
   members: { namespace: string; started_at_ms: number; finished: boolean; error: string | null }[]
@@ -165,7 +166,10 @@ const messages: Record<string, string> = {
   search_unavailable: '録画の検索は有効になっていません。',
   search_failed: '検索できませんでした。しばらくしてから試してください。',
   observability_unavailable: '通信量を読めませんでした。しばらくしてから試してください。',
-  recorder_unavailable: '録画を読めませんでした。しばらくしてから試してください。'
+  recorder_unavailable: '録画を読めませんでした。しばらくしてから試してください。',
+  no_recording: 'この録画は見つかりません。ページを開き直してください。',
+  recording_not_replayable: 'この録画は再生できません。',
+  replay_busy: '同時に再生できる録画の数が上限に達しています。しばらくしてから試してください。'
 }
 
 export function describeError(error: unknown): string {

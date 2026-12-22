@@ -394,7 +394,7 @@ function PageBody({
     case 'observability':
       return <UsagePage app={current} />
     case 'recordings':
-      return <RecordingsPage app={current} />
+      return <RecordingsPage app={current} relayUrl={relayUrl} />
     case 'tokens':
       return <TokensPage app={current} onIssued={(issued, summary) => onDialog({ kind: 'token', issued, summary })} />
     case 'streamKeys':

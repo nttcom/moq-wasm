@@ -1,4 +1,14 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import {
+  Component,
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode
+} from 'react'
 
 import {
   ApiError,
@@ -20,6 +30,32 @@ import { PageHeading } from './pages'
 import { displayName } from './Sidebar'
 import { formatClock, formatTranscriptText, formatTranscriptVtt, speakerName } from './transcript'
 import { Badge, Button, Card, ErrorText } from './ui'
+
+const RecordingPlayer = lazy(() => import('./recordingPlayer'))
+
+class RecordingPlayerErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false }
+
+  static getDerivedStateFromError() {
+    return { failed: true }
+  }
+
+  render() {
+    if (!this.state.failed) {
+      return this.props.children
+    }
+    return (
+      <div className="rounded-lg border border-line bg-surface px-4 py-3 text-center text-[13px] text-muted">
+        <p>録画プレーヤーを読み込めませんでした。ページを再読み込みしてください。</p>
+        <div className="mt-2 flex justify-center">
+          <Button variant="secondary" size="sm" onClick={() => window.location.reload()}>
+            再読み込み
+          </Button>
+        </div>
+      </div>
+    )
+  }
+}
 
 const STATE_LABELS: Record<Recording['state'], string> = {
   starting: '開始中',
@@ -71,7 +107,7 @@ function storeColumns(columns: ColumnCount) {
   }
 }
 
-export function RecordingsPage({ app }: { app: ConsoleApp }) {
+export function RecordingsPage({ app, relayUrl }: { app: ConsoleApp; relayUrl: string | null }) {
   const [recordings, setRecordings] = useState<Recording[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
@@ -223,7 +259,7 @@ export function RecordingsPage({ app }: { app: ConsoleApp }) {
     <>
       <PageHeading
         title="録画"
-        subtitle="この app の room を recorder で録画した MP4 ファイル。ファイルはバケットから直接読み込みます"
+        subtitle="この app の room を recorder で録画した MP4 と MoQ の録画"
         aside={
           <Button variant="secondary" size="sm" onClick={load} disabled={loading}>
             再読み込み
@@ -297,6 +333,7 @@ export function RecordingsPage({ app }: { app: ConsoleApp }) {
         <RecordingDetail
           key={selectedRecording.id}
           appId={app.appId}
+          relayUrl={relayUrl}
           recording={selectedRecording}
           playback={playback?.recordingId === selectedRecording.id ? playback : null}
           onClose={closeDetail}
@@ -359,6 +396,7 @@ function RecordingTile({
   const coverFrame = recording.cover_frame
   const room = roomName(recording.namespace_prefix)
   const total = recording.files.reduce((sum, file) => sum + file.size_bytes, 0)
+  const isMoq = recording.format === 'moq'
   return (
     <button
       type="button"
@@ -380,7 +418,8 @@ function RecordingTile({
       </span>
       <span className="flex items-start justify-between gap-2">
         <span className="min-w-0 flex-1 text-sm font-bold break-words text-strong">{room}</span>
-        <span className="shrink-0">
+        <span className="flex shrink-0 items-center gap-1.5">
+          {isMoq && <Badge tone="outline">MoQ</Badge>}
           <Badge tone={stateTone(recording.state)}>{STATE_LABELS[recording.state]}</Badge>
         </span>
       </span>
@@ -396,7 +435,7 @@ function RecordingTile({
         </span>
       )}
       <span className="mt-auto text-xs text-muted">
-        {recording.members.length} 人 · {recording.files.length} ファイル · {formatBytes(total)}
+        {`${recording.members.length} 人${isMoq ? '' : ` · ${recording.files.length} ファイル · ${formatBytes(total)}`}`}
       </span>
     </button>
   )
@@ -404,16 +443,19 @@ function RecordingTile({
 
 function RecordingDetail({
   appId,
+  relayUrl,
   recording,
   playback,
   onClose
 }: {
   appId: string
+  relayUrl: string | null
   recording: Recording
   playback: Playback | null
   onClose: () => void
 }) {
   const [playing, setPlaying] = useState<string | null>(null)
+  const [moqOpen, setMoqOpen] = useState(false)
   const [transcript, setTranscript] = useState<Transcript | null>(null)
   const [transcriptError, setTranscriptError] = useState<string | null>(null)
   const [vttUrl, setVttUrl] = useState<string | null>(null)
@@ -425,6 +467,7 @@ function RecordingDetail({
   const transcriptDone = recording.transcript?.state === 'done'
   const playingComposite = playing === 'composite.mp4'
   const hasComposite = recording.files.some((file) => file.name === 'composite.mp4')
+  const isMoq = recording.format === 'moq'
 
   useEffect(() => {
     const panel = panelRef.current
@@ -442,6 +485,12 @@ function RecordingDetail({
     setPendingSeekMs(playback.startMs)
     setPlaying('composite.mp4')
   }, [playback, hasComposite])
+
+  useEffect(() => {
+    if (playback && isMoq) {
+      setMoqOpen(true)
+    }
+  }, [playback, isMoq])
 
   useEffect(() => {
     if (pendingSeekMs === null || !playingComposite) {
@@ -505,6 +554,7 @@ function RecordingDetail({
         aside={
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
             <span>{formatUnixTime(recording.requested_at_ms === null ? null : recording.requested_at_ms / 1000)}</span>
+            {isMoq && <Badge tone="outline">MoQ</Badge>}
             <Badge tone={stateTone(recording.state)}>{STATE_LABELS[recording.state]}</Badge>
             <Button variant="secondary" size="sm" onClick={onClose}>
               閉じる
@@ -514,8 +564,8 @@ function RecordingDetail({
       >
         {recording.error && <ErrorText message={recording.error} />}
         <p className="mb-2 text-xs text-muted">
-          {recording.members.length} 人 · {recording.files.length} ファイル · {formatBytes(total)} ·{' '}
-          <span className="font-mono">{recording.id}</span>
+          {`${recording.members.length} 人${isMoq ? '' : ` · ${recording.files.length} ファイル · ${formatBytes(total)}`}`}{' '}
+          · <span className="font-mono">{recording.id}</span>
         </p>
         {recording.transcript && (
           <p className="mb-2 flex items-center gap-2 text-xs text-muted">
@@ -525,54 +575,72 @@ function RecordingDetail({
             </Badge>
           </p>
         )}
-        <table className="w-full text-left text-[13px]">
-          <tbody>
-            {recording.files.map((file) => {
-              const url = recordingFileUrl(appId, recording.id, file.name)
-              return (
-                <tr key={file.name} className="border-b border-divider align-top last:border-0">
-                  <td className="py-2 pr-4">
-                    <p className="font-mono text-xs break-all text-strong">{fileLabel(recording, file.name)}</p>
-                    {playing === file.name && (
-                      <video
-                        ref={videoRef}
-                        className="mt-2 w-full max-w-[640px] rounded-lg bg-black"
-                        src={url}
-                        controls
-                        autoPlay
+        {isMoq ? (
+          <div>
+            {moqOpen ? (
+              <RecordingPlayerErrorBoundary>
+                <Suspense fallback={<p className="py-4 text-center text-sm text-muted">読み込んでいます…</p>}>
+                  <RecordingPlayer appId={appId} relayUrl={relayUrl} recordingId={recording.id} playback={playback} />
+                </Suspense>
+              </RecordingPlayerErrorBoundary>
+            ) : recording.state === 'finished' ? (
+              <Button variant="secondary" size="sm" onClick={() => setMoqOpen(true)}>
+                再生
+              </Button>
+            ) : (
+              <p className="text-xs text-muted">録画が完了すると再生できます。</p>
+            )}
+          </div>
+        ) : (
+          <table className="w-full text-left text-[13px]">
+            <tbody>
+              {recording.files.map((file) => {
+                const url = recordingFileUrl(appId, recording.id, file.name)
+                return (
+                  <tr key={file.name} className="border-b border-divider align-top last:border-0">
+                    <td className="py-2 pr-4">
+                      <p className="font-mono text-xs break-all text-strong">{fileLabel(recording, file.name)}</p>
+                      {playing === file.name && (
+                        <video
+                          ref={videoRef}
+                          className="mt-2 w-full max-w-[640px] rounded-lg bg-black"
+                          src={url}
+                          controls
+                          autoPlay
+                        >
+                          {file.name === 'composite.mp4' && vttUrl && (
+                            <track kind="subtitles" src={vttUrl} label="文字起こし" srcLang="ja" default />
+                          )}
+                        </video>
+                      )}
+                    </td>
+                    <td className="w-20 py-2 pr-4 text-right text-xs text-body tabular-nums">
+                      {formatBytes(file.size_bytes)}
+                    </td>
+                    <td className="w-40 py-2 text-right whitespace-nowrap">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => {
+                          const next = playing === file.name ? null : file.name
+                          setPlaying(next)
+                          if (next !== 'composite.mp4') {
+                            setPendingSeekMs(null)
+                          }
+                        }}
                       >
-                        {file.name === 'composite.mp4' && vttUrl && (
-                          <track kind="subtitles" src={vttUrl} label="文字起こし" srcLang="ja" default />
-                        )}
-                      </video>
-                    )}
-                  </td>
-                  <td className="w-20 py-2 pr-4 text-right text-xs text-body tabular-nums">
-                    {formatBytes(file.size_bytes)}
-                  </td>
-                  <td className="w-40 py-2 text-right whitespace-nowrap">
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => {
-                        const next = playing === file.name ? null : file.name
-                        setPlaying(next)
-                        if (next !== 'composite.mp4') {
-                          setPendingSeekMs(null)
-                        }
-                      }}
-                    >
-                      {playing === file.name ? '閉じる' : '再生'}
-                    </Button>
-                    <a className="px-2 text-[13px] text-primary hover:underline" href={url}>
-                      開く
-                    </a>
-                  </td>
-                </tr>
-              )
-            })}
-          </tbody>
-        </table>
+                        {playing === file.name ? '閉じる' : '再生'}
+                      </Button>
+                      <a className="px-2 text-[13px] text-primary hover:underline" href={url}>
+                        開く
+                      </a>
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        )}
         {transcriptDone && (
           <section className="mt-4 border-t border-divider pt-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
