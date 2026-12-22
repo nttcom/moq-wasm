@@ -186,6 +186,63 @@ test('an owner adds a member by email and loses the owner controls after steppin
   await expect(main.getByRole('button', { name: '保存' })).toBeHidden()
 })
 
+test('the 配信 page previews a live broadcast and removes it when the publisher stops', async ({ page, context }) => {
+  // Arrange
+  const pageErrors: string[] = []
+  page.on('console', (message) => {
+    if (message.type() === 'error') pageErrors.push(message.text())
+  })
+  page.on('pageerror', (error) => pageErrors.push(error.message))
+  await page.goto('/')
+  await createProject(page, 'e2e-broadcast')
+  await createApp(page, 'e2e-broadcast')
+  const token = await issueToken(page, 'live')
+  const appId = appIdOf(token)
+  const main = page.locator('main')
+  await openAppPage(page, '配信')
+  await expect(main.getByRole('heading', { name: '配信', level: 1 })).toBeVisible()
+  await expect(main.getByText('現在配信中のストリームはありません。')).toBeVisible({ timeout: 30_000 })
+
+  // Act: publish a camera broadcast from the browser examples publisher
+  const namespace = `${appId}/live/e2e`
+  const publisherUrl = new URL(
+    process.env.CONSOLE_E2E_PUBLISHER_URL ?? 'http://127.0.0.1:4173/moq-wasm/examples/media/publisher/index.html'
+  )
+  publisherUrl.searchParams.set('moqtUrl', process.env.CONSOLE_E2E_MOQT_URL ?? 'https://127.0.0.1:4433')
+  publisherUrl.searchParams.set('trackNamespace', namespace)
+  publisherUrl.searchParams.set('jwt', token)
+  const publisher = await context.newPage()
+  await publisher.goto(publisherUrl.toString(), { waitUntil: 'domcontentloaded' })
+  await publisher.getByTestId('publisher-connect-button').click()
+  await expect(publisher.getByTestId('publisher-connection-status')).toContainText('接続しました:')
+  await publisher.getByTestId('publisher-get-user-media-button').click()
+  await expect(publisher.getByTestId('publisher-capture-status')).toContainText('メディア準備完了')
+  await publisher.getByTestId('publisher-send-button').click()
+  await expect(publisher.getByTestId('publisher-send-status')).toContainText('Publish を開始しました')
+
+  // Assert: the card appears with the path and renders video frames
+  await expect(main.getByText('live/e2e', { exact: true })).toBeVisible({ timeout: 30_000 })
+  const player = main.locator('moq-player')
+  await expect(player).toHaveCount(1)
+  const video = player.locator('video[data-testid="live-player-video"]')
+  await expect
+    .poll(async () => video.evaluate((element) => (element as HTMLVideoElement).readyState), { timeout: 30_000 })
+    .toBeGreaterThanOrEqual(2)
+  await expect
+    .poll(async () => video.evaluate((element) => (element as HTMLVideoElement).videoWidth), { timeout: 30_000 })
+    .toBeGreaterThan(0)
+  expect(pageErrors.filter((message) => /Content Security Policy|Refused to/i.test(message))).toEqual([])
+
+  // Act: stop the publisher
+  await publisher.getByTestId('publisher-close-button').click()
+  await expect(publisher.getByTestId('publisher-connection-status')).toContainText('切断しました')
+
+  // Assert: the card disappears and the empty state returns
+  await expect(player).toHaveCount(0, { timeout: 30_000 })
+  await expect(main.getByText('現在配信中のストリームはありません。')).toBeVisible({ timeout: 30_000 })
+  await publisher.close()
+})
+
 test('an owner renames a project and deletes it once its apps are gone', async ({ page }) => {
   // Arrange
   await page.goto('/')

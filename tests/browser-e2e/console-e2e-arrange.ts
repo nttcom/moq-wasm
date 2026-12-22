@@ -57,7 +57,7 @@ export const appPages = ['概要', '認証（secret）', 'トークン発行'] a
 
 type AppPage = (typeof appPages)[number]
 
-export async function openAppPage(page: Page, label: AppPage): Promise<void> {
+export async function openAppPage(page: Page, label: AppPage | '配信'): Promise<void> {
   await sidebar(page).getByRole('navigation', { name: 'メニュー' }).getByRole('button', { name: label }).click()
 }
 
