@@ -63,6 +63,12 @@ pub(crate) struct StoredFile {
     pub(crate) size_bytes: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RecordingFiles {
+    pub(crate) files: Vec<StoredFile>,
+    pub(crate) cover_frame: Option<String>,
+}
+
 impl RecordingStore {
     pub(crate) fn open(url: &Url) -> Result<Self> {
         let (store, prefix) = object_store::parse_url_opts(url, std::env::vars())
@@ -208,28 +214,29 @@ impl RecordingStore {
         Ok(keys)
     }
 
-    pub(crate) async fn recording_files(&self, key: &RecordingKey) -> Result<Vec<StoredFile>> {
+    pub(crate) async fn recording_files(&self, key: &RecordingKey) -> Result<RecordingFiles> {
         let prefix = self.recording_dir(key);
-        let mut files: Vec<StoredFile> = self
-            .list_recursively(&prefix)
-            .await?
-            .into_iter()
-            .filter(|object| object.location.extension() == Some("mp4"))
-            .filter_map(|object| {
-                let name = object
-                    .location
-                    .prefix_match(&prefix)?
-                    .map(|part| part.as_ref().to_string())
-                    .collect::<Vec<_>>()
-                    .join("/");
-                Some(StoredFile {
-                    name,
+        let mut files = Vec::new();
+        let mut frames = Vec::new();
+        for object in self.list_recursively(&prefix).await? {
+            let Some(parts) = object.location.prefix_match(&prefix) else {
+                continue;
+            };
+            let parts: Vec<String> = parts.map(|part| part.as_ref().to_string()).collect();
+            match object.location.extension() {
+                Some("mp4") => files.push(StoredFile {
+                    name: parts.join("/"),
                     size_bytes: object.size,
-                })
-            })
-            .collect();
+                }),
+                Some("jpg") if parts.len() == 2 && parts[0] == "frames" => {
+                    frames.push(parts[1].clone());
+                }
+                _ => {}
+            }
+        }
         files.sort_unstable_by(|a, b| a.name.cmp(&b.name));
-        Ok(files)
+        let cover_frame = cover_frame_name(&frames).map(str::to_string);
+        Ok(RecordingFiles { files, cover_frame })
     }
 
     pub(crate) async fn file_url(
@@ -348,6 +355,20 @@ pub(crate) fn valid_frame_name(name: &str) -> bool {
         && name.len() <= MAX_FRAME_NAME_BYTES
         && !name.contains('/')
         && !name.contains("..")
+}
+
+/// Picks the stored frame at index `len / 10` after ordering by the leading
+/// start time in milliseconds, skipping the opening frames that are often black.
+fn cover_frame_name(names: &[String]) -> Option<&str> {
+    let mut ordered: Vec<&String> = names.iter().collect();
+    ordered.sort_by_key(|name| (leading_ms(name), name.as_str()));
+    ordered.get(ordered.len() / 10).map(|name| name.as_str())
+}
+
+fn leading_ms(name: &str) -> u64 {
+    name.split_once('-')
+        .and_then(|(ms, _)| ms.parse().ok())
+        .unwrap_or(u64::MAX)
 }
 
 fn app_of(namespace_prefix: &str) -> &str {
@@ -588,10 +609,43 @@ mod tests {
         assert_eq!(keys, [newer, older]);
         assert_eq!(
             files,
-            [StoredFile {
-                name: "app/room/alice/10-1.mp4".to_string(),
-                size_bytes: 5,
-            }]
+            RecordingFiles {
+                files: vec![StoredFile {
+                    name: "app/room/alice/10-1.mp4".to_string(),
+                    size_bytes: 5,
+                }],
+                cover_frame: None,
+            }
+        );
+    }
+
+    #[test]
+    fn cover_frame_orders_by_numeric_start_time_and_takes_index_len_over_ten() {
+        // Arrange: unsorted start times with 3, 4, and 5 digits
+        let starts = [
+            10000_u64, 900, 20000, 1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000, 9000, 30000,
+            11000, 12000, 13000, 14000, 15000, 16000, 17000,
+        ];
+        let names = |len: usize| -> Vec<String> {
+            starts[..len]
+                .iter()
+                .map(|ms| format!("{ms}-camera.jpg"))
+                .collect()
+        };
+
+        // Act / Assert: len / 10 changes at 10 and 20, and sorting is numeric
+        for (len, expected) in [
+            (9, Some("900-camera.jpg")),
+            (10, Some("1000-camera.jpg")),
+            (19, Some("1000-camera.jpg")),
+            (20, Some("2000-camera.jpg")),
+        ] {
+            assert_eq!(cover_frame_name(&names(len)), expected, "len {len}");
+        }
+        assert_eq!(cover_frame_name(&[]), None);
+        assert_eq!(
+            cover_frame_name(&["5000-a.jpg".to_string()]),
+            Some("5000-a.jpg")
         );
     }
 

@@ -303,6 +303,98 @@ test('the 配信 page previews a live broadcast and again after it is republishe
   await publisher.close()
 })
 
+test('recording tiles show covers and retry a failed cover after 再読み込み', async ({ page }) => {
+  // Arrange
+  await page.goto('/')
+  await createProject(page, 'e2e-recordings')
+  await createApp(page, 'e2e-recordings')
+  const token = await issueToken(page, 'site1')
+  const appId = appIdOf(token)
+  const main = page.locator('main')
+  const recordingsPath = `/api/apps/${encodeURIComponent(appId)}/recordings`
+  const recording = (id: string, room: string, coverFrame: string | null) => ({
+    id,
+    requested_at_ms: 1700000000000,
+    namespace_prefix: `${appId}/${room}`,
+    state: 'finished',
+    error: null,
+    members: [],
+    files: [{ name: 'composite.mp4', size_bytes: 1000 }],
+    transcript: null,
+    cover_frame: coverFrame
+  })
+  let listRequests = 0
+  let laterCoverRequests = 0
+  let laterCoverAvailable = false
+  await page.route(
+    (url) => url.pathname === recordingsPath || url.pathname.startsWith(`${recordingsPath}/`),
+    async (route) => {
+      const { pathname } = new URL(route.request().url())
+      if (pathname === recordingsPath) {
+        listRequests += 1
+        await route.fulfill({
+          json: {
+            recordings: [
+              recording('1700000000000-000001', 'room-with-cover', '1000-camera.jpg'),
+              recording('1700000001000-000002', 'room-without-cover', null),
+              recording('1700000002000-000003', 'room-later-cover', '1000-camera.jpg')
+            ]
+          }
+        })
+        return
+      }
+      if (pathname.endsWith('/frames/1000-camera.jpg')) {
+        if (pathname.includes('/1700000002000-000003/')) {
+          laterCoverRequests += 1
+          if (!laterCoverAvailable) {
+            await route.fulfill({
+              status: 404,
+              headers: { 'cache-control': 'no-store' },
+              json: { error: 'no_frame' }
+            })
+            return
+          }
+        }
+        await route.fulfill({
+          status: 200,
+          contentType: 'image/svg+xml',
+          body: '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="9"><rect width="16" height="9" fill="#3366cc"/></svg>'
+        })
+        return
+      }
+      await route.fulfill({ status: 404, json: { error: 'not_found' } })
+    }
+  )
+
+  // Act
+  await openAppPage(page, '録画')
+  await expect(main.getByRole('heading', { name: '録画', level: 1 })).toBeVisible()
+  const withCover = main.locator('#recording-tile-1700000000000-000001')
+  const withoutCover = main.locator('#recording-tile-1700000001000-000002')
+  const laterCover = main.locator('#recording-tile-1700000002000-000003')
+  await expect(withCover).toBeVisible()
+  await expect(withoutCover).toBeVisible()
+  await expect(laterCover).toBeVisible()
+
+  // Assert: the tile with a cover loads it, and the tile without a cover renders no image
+  await expect(withCover.locator('img')).toHaveCount(1)
+  await expect
+    .poll(async () => withCover.locator('img').evaluate((element) => (element as HTMLImageElement).naturalWidth))
+    .toBeGreaterThan(0)
+  await expect(withoutCover.locator('img')).toHaveCount(0)
+
+  // Assert: a failed cover leaves the box empty until 再読み込み returns a new list and retries
+  await expect.poll(() => laterCoverRequests).toBe(1)
+  await expect(laterCover.locator('img')).toHaveCount(0)
+  laterCoverAvailable = true
+  await main.getByRole('button', { name: '再読み込み' }).click()
+  await expect.poll(() => listRequests).toBeGreaterThanOrEqual(2)
+  await expect(laterCover.locator('img')).toHaveCount(1)
+  await expect
+    .poll(async () => laterCover.locator('img').evaluate((element) => (element as HTMLImageElement).naturalWidth))
+    .toBeGreaterThan(0)
+})
+
 test('an owner renames a project and deletes it once its apps are gone', async ({ page }) => {
   // Arrange
   await page.goto('/')
