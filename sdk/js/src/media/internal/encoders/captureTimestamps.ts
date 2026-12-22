@@ -6,21 +6,28 @@ const MAX_PENDING_FRAMES = 1024
 /// Half the 10 ms spacing of the capture inputs keeps a match unambiguous.
 const MATCH_TOLERANCE_MICROS = 5_000
 
+interface RecordedCapture {
+  captureMicros: number
+  gapMicros: number
+}
+
 export class CaptureTimestamps {
-  private readonly captureMicrosByTimestamp = new Map<number, number>()
+  private readonly captureByTimestamp = new Map<number, RecordedCapture>()
   private firstTimestamp: number | undefined
+  private lastGapMicros = 0
 
   constructor(private readonly now: () => number = monotonicUnixMicros) {}
 
   reset(): void {
-    this.captureMicrosByTimestamp.clear()
+    this.captureByTimestamp.clear()
     this.firstTimestamp = undefined
+    this.lastGapMicros = 0
   }
 
-  recordCapture(inputTimestamp: number): void {
-    this.captureMicrosByTimestamp.set(inputTimestamp, this.now())
-    if (this.captureMicrosByTimestamp.size > MAX_PENDING_FRAMES) {
-      this.captureMicrosByTimestamp.delete(this.captureMicrosByTimestamp.keys().next().value!)
+  recordCapture(inputTimestamp: number, gapMicros = 0): void {
+    this.captureByTimestamp.set(inputTimestamp, { captureMicros: this.now(), gapMicros })
+    if (this.captureByTimestamp.size > MAX_PENDING_FRAMES) {
+      this.captureByTimestamp.delete(this.captureByTimestamp.keys().next().value!)
     }
   }
 
@@ -31,21 +38,25 @@ export class CaptureTimestamps {
     this.firstTimestamp ??= chunk.timestamp
     const data = new ArrayBuffer(chunk.byteLength)
     chunk.copyTo(data)
+    const { captureMicros, gapMicros } = this.takeCapture(chunk.timestamp)
     return {
       init: {
         type: chunk.type,
-        timestamp: chunk.timestamp - this.firstTimestamp,
+        timestamp: chunk.timestamp - this.firstTimestamp + gapMicros,
         duration: chunk.duration ?? undefined,
         data
       },
-      captureTimestampMicros: this.takeCaptureMicros(chunk.timestamp)
+      captureTimestampMicros: captureMicros
     }
   }
 
-  private takeCaptureMicros(timestamp: number): number | undefined {
+  private takeCapture(timestamp: number): {
+    captureMicros: number | undefined
+    gapMicros: number
+  } {
     let matched: number | undefined
     let matchedDistance = MATCH_TOLERANCE_MICROS
-    for (const inputTimestamp of this.captureMicrosByTimestamp.keys()) {
+    for (const inputTimestamp of this.captureByTimestamp.keys()) {
       const distance = Math.abs(inputTimestamp - timestamp)
       if (distance <= matchedDistance) {
         matched = inputTimestamp
@@ -53,10 +64,11 @@ export class CaptureTimestamps {
       }
     }
     if (matched === undefined) {
-      return undefined
+      return { captureMicros: undefined, gapMicros: this.lastGapMicros }
     }
-    const captureMicros = this.captureMicrosByTimestamp.get(matched)
-    this.captureMicrosByTimestamp.delete(matched)
-    return captureMicros
+    const capture = this.captureByTimestamp.get(matched)!
+    this.captureByTimestamp.delete(matched)
+    this.lastGapMicros = capture.gapMicros
+    return { captureMicros: capture.captureMicros, gapMicros: capture.gapMicros }
   }
 }

@@ -53,3 +53,20 @@ test('outputs are restamped to start at zero', () => {
   expect(first.init.timestamp).toBe(0)
   expect(second.init.timestamp).toBe(20_000)
 })
+
+test('an output with no matching input keeps the last matched gap', () => {
+  // Arrange: the capture at 20 000 came after a 400 ms gap
+  let nowMicros = 1_000_000
+  const captureTimestamps = new CaptureTimestamps(() => (nowMicros += 20_000))
+  captureTimestamps.recordCapture(0, 0)
+  captureTimestamps.recordCapture(20_000, 400_000)
+  captureTimestamps.restamp(encodedChunk(0))
+  captureTimestamps.restamp(encodedChunk(20_000))
+
+  // Act: an output beyond the match tolerance of every input
+  const unmatched = captureTimestamps.restamp(encodedChunk(100_000))
+
+  // Assert
+  expect(unmatched.captureTimestampMicros).toBeUndefined()
+  expect(unmatched.init.timestamp).toBe(500_000)
+})

@@ -59,7 +59,8 @@ async function startAudioEncode(audioReadableStream: ReadableStream<AudioData>) 
       audio.close()
       return
     }
-    captureTimestamps.recordCapture(samplePosition.take(audio))
+    const { positionMicros, gapMicros } = samplePosition.take(audio)
+    captureTimestamps.recordCapture(positionMicros, gapMicros)
     const audioLevel = measureAudioLevel(audio)
     pendingAudioLevel = louderAudioLevel(pendingAudioLevel, audioLevel)
     const input: AudioInput = {
