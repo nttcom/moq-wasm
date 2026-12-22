@@ -5,7 +5,8 @@ use crate::otlp::{
     Metrics, string_attribute, time_unix_nano,
 };
 use telemetry::client_report::{
-    AudioPublisherStatValues, ClientLog, ClientReport, ClientSpan, PlayerStatValues,
+    AudioPublisherStatValues, ClientLog, ClientReport, ClientSpan, EncodedVideoStatValues,
+    PlayerStatValues,
 };
 
 const SCOPE_NAME: &str = "client-telemetry";
@@ -108,6 +109,36 @@ fn audio_publisher_measurements(values: &AudioPublisherStatValues) -> [Measureme
     ]
 }
 
+fn video_publisher_measurements(values: &EncodedVideoStatValues) -> [Measurement; 4] {
+    let frame_size = values.frame_size.as_ref();
+    [
+        (
+            "client.publisher.video_encoded",
+            "kbit/s",
+            Gauge,
+            values.encoded_kbps,
+        ),
+        (
+            "client.publisher.video_encoded_frames",
+            "{frame}/s",
+            Gauge,
+            values.encoded_frames_per_second,
+        ),
+        (
+            "client.publisher.video_width",
+            "pixel",
+            Gauge,
+            frame_size.map(|size| size.width),
+        ),
+        (
+            "client.publisher.video_height",
+            "pixel",
+            Gauge,
+            frame_size.map(|size| size.height),
+        ),
+    ]
+}
+
 pub(super) fn logs_request(report: &ClientReport, app_id: &str) -> Option<Value> {
     if report.logs.is_empty() {
         return None;
@@ -176,8 +207,38 @@ pub(super) fn metrics_request(report: &ClientReport, app_id: &str) -> Option<Val
             &stats.media_source,
         );
         let time_unix_nano = time_unix_nano(stats.time_ms);
-        for measurement in audio_publisher_measurements(&stats.audio) {
-            add_point(&mut metrics, &time_unix_nano, measurement, &identity);
+        if let Some(audio) = &stats.audio {
+            for measurement in audio_publisher_measurements(audio) {
+                add_point(&mut metrics, &time_unix_nano, measurement, &identity);
+            }
+        }
+        if let Some(video) = &stats.video {
+            for measurement in video_publisher_measurements(&video.encoded) {
+                add_point(&mut metrics, &time_unix_nano, measurement, &identity);
+            }
+            for measurement in [
+                (
+                    "client.publisher.video_dropped",
+                    "{frame}",
+                    Counter,
+                    video.dropped_frames,
+                ),
+                (
+                    "client.publisher.video_encoder_errors",
+                    "{error}",
+                    Counter,
+                    video.encoder_errors,
+                ),
+            ] {
+                add_point(&mut metrics, &time_unix_nano, measurement, &identity);
+            }
+            for (rendition, values) in &video.renditions {
+                let mut attributes = identity.clone();
+                attributes.push(string_attribute("rendition", rendition.as_str()));
+                for measurement in video_publisher_measurements(values) {
+                    add_point(&mut metrics, &time_unix_nano, measurement, &attributes);
+                }
+            }
         }
     }
     Some(json!({
@@ -674,6 +735,90 @@ mod tests {
                 { "key": "track_namespace", "value": { "stringValue": "anon/meeting/room/alice" } },
                 { "key": "media_source", "value": { "stringValue": "camera" } },
             ])
+        );
+    }
+
+    #[test]
+    fn publisher_video_stats_become_points_of_the_source_and_its_renditions() {
+        // Arrange
+        let report = report(json!({
+            "clientId": "c1",
+            "page": "meeting",
+            "publisherStats": [{
+                "timeMs": 1000,
+                "trackNamespace": "anon/meeting/room/alice",
+                "mediaSource": "screen",
+                "video": {
+                    "encodedKbps": 1200,
+                    "encodedFramesPerSecond": 30,
+                    "frameSize": { "width": 1920, "height": 1080 },
+                    "droppedFrames": 2,
+                    "encoderErrors": 1,
+                    "renditions": {
+                        "high": {
+                            "encodedKbps": 800,
+                            "encodedFramesPerSecond": 20,
+                            "frameSize": { "width": 1280, "height": 720 },
+                        },
+                    },
+                },
+            }],
+        }));
+
+        // Act
+        let request = metrics_request(&report, "anon").unwrap();
+
+        // Assert: the six metrics carry the source's identity, and only the
+        // renditions' points name the rendition
+        let identity = json!([
+            { "key": "app_id", "value": { "stringValue": "anon" } },
+            { "key": "client_id", "value": { "stringValue": "c1" } },
+            { "key": "track_namespace", "value": { "stringValue": "anon/meeting/room/alice" } },
+            { "key": "media_source", "value": { "stringValue": "screen" } },
+        ]);
+        let points = |name| {
+            metric(&request, name)["gauge"]["dataPoints"]
+                .as_array()
+                .unwrap()
+        };
+        for (name, main, rendition) in [
+            ("client.publisher.video_encoded", 1200.0, 800.0),
+            ("client.publisher.video_encoded_frames", 30.0, 20.0),
+            ("client.publisher.video_width", 1920.0, 1280.0),
+            ("client.publisher.video_height", 1080.0, 720.0),
+        ] {
+            let points = points(name);
+            assert_eq!(points.len(), 2);
+            assert_eq!(points[0]["asDouble"], main);
+            assert_eq!(points[0]["attributes"], identity);
+            assert_eq!(points[1]["asDouble"], rendition);
+            let mut rendition_identity = identity.clone();
+            rendition_identity.as_array_mut().unwrap().push(json!({
+                "key": "rendition",
+                "value": { "stringValue": "high" },
+            }));
+            assert_eq!(points[1]["attributes"], rendition_identity);
+        }
+        let dropped = &metric(&request, "client.publisher.video_dropped")["sum"];
+        assert_eq!(dropped["isMonotonic"], true);
+        assert_eq!(dropped["dataPoints"][0]["asDouble"], 2.0);
+        assert_eq!(dropped["dataPoints"][0]["attributes"], identity);
+        let errors = &metric(&request, "client.publisher.video_encoder_errors")["sum"];
+        assert_eq!(errors["isMonotonic"], true);
+        assert_eq!(errors["dataPoints"][0]["asDouble"], 1.0);
+        assert_eq!(errors["dataPoints"][0]["attributes"], identity);
+        let names: Vec<&str> = request["resourceMetrics"][0]["scopeMetrics"][0]["metrics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|metric| metric["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names.len(), 6);
+        assert!(
+            names
+                .iter()
+                .all(|name| !name.starts_with("client.publisher.audio")),
+            "{names:?}"
         );
     }
 
