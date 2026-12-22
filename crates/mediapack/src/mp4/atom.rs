@@ -1,6 +1,6 @@
 use std::iter;
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 
 pub(crate) const HEADER_LENGTH: usize = 8;
 const LARGE_HEADER_LENGTH: usize = 16;
@@ -97,6 +97,27 @@ pub(crate) fn atoms(mut data: &[u8]) -> impl Iterator<Item = Atom<'_>> {
     })
 }
 
+/// Walks sibling atoms requiring `data` to be exactly a sequence of valid
+/// atoms: a truncated header, an invalid size, or leftover bytes fails. The
+/// sizes 0 (to the end of the parent) and 1 (64-bit) are invalid here.
+pub(crate) fn strict_atoms(data: &[u8]) -> Result<Vec<Atom<'_>>> {
+    let mut atoms = Vec::new();
+    let mut rest = data;
+    while !rest.is_empty() {
+        let (size, kind) = peek(rest)?.context("atom header is truncated")?;
+        let payload = rest.get(HEADER_LENGTH..size).with_context(|| {
+            format!(
+                "atom {} size {size} passes the {}-byte end",
+                kind.escape_ascii(),
+                rest.len()
+            )
+        })?;
+        atoms.push(Atom { kind, payload });
+        rest = &rest[size..];
+    }
+    Ok(atoms)
+}
+
 /// Returns the size and kind of the atom starting at `data` once its header is
 /// complete. Fails when the size is below the header length.
 pub(crate) fn peek(data: &[u8]) -> Result<Option<(usize, &[u8])>> {
@@ -156,6 +177,13 @@ pub(crate) fn read_u64(data: &[u8], offset: usize) -> Result<u64> {
         .get(offset..offset + 8)
         .ok_or_else(|| anyhow::anyhow!("64-bit field at offset {offset} is truncated"))?;
     Ok(u64::from_be_bytes(bytes.try_into()?))
+}
+
+pub(crate) fn read_i64(data: &[u8], offset: usize) -> Result<i64> {
+    let bytes = data
+        .get(offset..offset + 8)
+        .ok_or_else(|| anyhow::anyhow!("64-bit field at offset {offset} is truncated"))?;
+    Ok(i64::from_be_bytes(bytes.try_into()?))
 }
 
 #[cfg(test)]

@@ -21,7 +21,7 @@ pub(super) const SYNC_SAMPLE_FLAGS: u32 = 0x0200_0000;
 pub(super) const NON_SYNC_SAMPLE_FLAGS: u32 = 0x0101_0000;
 const TFHD_DEFAULT_BASE_IS_MOOF: u32 = 0x0002_0000;
 const TRUN_FLAGS: u32 = 0x0001 | 0x0100 | 0x0200 | 0x0400 | 0x0800;
-const UNITY_MATRIX: [u32; 9] = [0x0001_0000, 0, 0, 0, 0x0001_0000, 0, 0, 0, 0x4000_0000];
+pub(super) const UNITY_MATRIX: [u32; 9] = [0x0001_0000, 0, 0, 0, 0x0001_0000, 0, 0, 0, 0x4000_0000];
 /// ISO/IEC 23091-2: colour primaries, transfer characteristics and matrix
 /// coefficients left unspecified.
 const COLOUR_UNSPECIFIED: u8 = 2;
@@ -417,7 +417,7 @@ pub(super) fn full_box(kind: &[u8; 4], version: u8, flags: u32, payload: &[u8]) 
     plain_box(kind, &body)
 }
 
-fn ftyp() -> Bytes {
+pub(super) fn ftyp() -> Bytes {
     let mut payload = BytesMut::new();
     payload.put_slice(b"isom");
     payload.put_u32(0x200);
