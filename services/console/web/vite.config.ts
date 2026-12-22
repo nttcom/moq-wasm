@@ -8,9 +8,6 @@ export default defineConfig({
     conditions: ['source', ...defaultClientConditions]
   },
   server: {
-    fs: {
-      allow: ['..', '../..']
-    },
     proxy: {
       '/api': process.env.CONSOLE_URL ?? 'http://127.0.0.1:8080'
     }
