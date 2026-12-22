@@ -1,7 +1,7 @@
 {
   "name": "moq-wasm-workspace",
   "private": true,
-  "workspaces": ["sdk/js", "examples/browser"],
+  "workspaces": ["sdk/js", "examples/browser", "services/console/web"],
   "overrides": {
     "minimatch": "^11.0.10"
   }
