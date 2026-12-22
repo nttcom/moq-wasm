@@ -12,7 +12,7 @@ use url::Url;
 
 use crate::{
     manifest::{MANIFEST_NAME, Manifest},
-    room_state::{JobState, RoomRecord},
+    room_state::{JobState, RecordingFormat, RoomRecord},
     transcript::{TRANSCRIPT_FILE_NAME, Transcript},
 };
 
@@ -214,11 +214,21 @@ impl RecordingStore {
         Ok(keys)
     }
 
-    pub(crate) async fn recording_files(&self, key: &RecordingKey) -> Result<RecordingFiles> {
+    /// A MoQ archive holds no MP4 file but many chunk directories, so only its
+    /// frames are listed.
+    pub(crate) async fn recording_files(
+        &self,
+        key: &RecordingKey,
+        format: RecordingFormat,
+    ) -> Result<RecordingFiles> {
         let prefix = self.recording_dir(key);
+        let listed = match format {
+            RecordingFormat::Mp4 => prefix.clone(),
+            RecordingFormat::Moq => prefix.clone().join("frames"),
+        };
         let mut files = Vec::new();
         let mut frames = Vec::new();
-        for object in self.list_recursively(&prefix).await? {
+        for object in self.list_recursively(&listed).await? {
             let Some(parts) = object.location.prefix_match(&prefix) else {
                 continue;
             };
@@ -385,7 +395,7 @@ mod tests {
     use super::*;
     use crate::{
         recording::Layout,
-        room_state::{MemberStatus, RecordingFormat, RoomState},
+        room_state::{MemberStatus, RoomState},
         test_support::scratch_dir,
     };
 
@@ -603,7 +613,10 @@ mod tests {
 
         // Act
         let keys = store.app_recordings("app").await.unwrap();
-        let files = store.recording_files(&older).await.unwrap();
+        let files = store
+            .recording_files(&older, RecordingFormat::Mp4)
+            .await
+            .unwrap();
 
         // Assert: a recording with state but no files yet is not listed
         assert_eq!(keys, [newer, older]);

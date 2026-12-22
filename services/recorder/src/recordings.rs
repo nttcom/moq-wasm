@@ -202,7 +202,7 @@ impl Recordings {
             let Some(record) = self.store.read_state(&key).await? else {
                 continue;
             };
-            let recording_files = self.store.recording_files(&key).await?;
+            let recording_files = self.store.recording_files(&key, record.format).await?;
             let files: Vec<Value> = recording_files
                 .files
                 .into_iter()
@@ -385,28 +385,30 @@ mod tests {
                 .write_state(&record(id, prefix, format))
                 .await
                 .unwrap();
-            let name = match format {
-                RecordingFormat::Mp4 => "a.mp4",
-                RecordingFormat::Moq => "manifest.json",
-            };
+            let key = RecordingKey::in_room(prefix, id).unwrap();
             recordings
                 .store
                 .object_store()
                 .put(
-                    &recordings
-                        .store
-                        .recording_dir(&RecordingKey::in_room(prefix, id).unwrap())
-                        .join(name),
+                    &recordings.store.recording_dir(&key).join("a.mp4"),
                     PutPayload::from_static(b"123"),
                 )
                 .await
                 .unwrap();
+            if format == RecordingFormat::Moq {
+                recordings
+                    .store
+                    .write_frame(&key, "1000-camera.jpg", b"jpeg")
+                    .await
+                    .unwrap();
+            }
         }
 
         // Act
         let listed = recordings.app_recordings("app").await.unwrap();
 
-        // Assert: both formats of the app are listed and the other app's recording is not
+        // Assert: both formats of the app are listed, a MoQ one from its frames alone, and the
+        // other app's recording is not
         let listed = listed["recordings"].as_array().unwrap();
         assert_eq!(listed.len(), 2);
         let mp4 = listed
@@ -423,7 +425,7 @@ mod tests {
         assert_eq!(mp4["cover_frame"], Value::Null);
         assert_eq!(moq["format"], "moq");
         assert_eq!(moq["files"], json!([]));
-        assert_eq!(moq["cover_frame"], Value::Null);
+        assert_eq!(moq["cover_frame"], "1000-camera.jpg");
         assert!(
             listed
                 .iter()
