@@ -40,6 +40,37 @@ const TRANSCRIPT_STATE_LABELS: Record<JobState['state'], string> = {
 type Playback = { recordingId: string; startMs: number }
 type SelectedHit = { hit: RecordingHits; startMs: number }
 
+type ColumnCount = 2 | 3 | 4
+
+const COLUMN_CHOICES: ColumnCount[] = [2, 3, 4]
+const DEFAULT_COLUMNS: ColumnCount = 3
+const COLUMN_STORAGE_KEY = 'console.recordings.columns'
+const COLUMN_GRID: Record<ColumnCount, string> = {
+  2: 'grid-cols-1 md:grid-cols-2',
+  3: 'grid-cols-1 lg:grid-cols-3',
+  4: 'grid-cols-1 xl:grid-cols-4'
+}
+
+function readColumns(): ColumnCount {
+  try {
+    const stored = Number(window.localStorage.getItem(COLUMN_STORAGE_KEY))
+    if (stored === 2 || stored === 3 || stored === 4) {
+      return stored
+    }
+  } catch {
+    // localStorage can be unavailable; fall back to the default.
+  }
+  return DEFAULT_COLUMNS
+}
+
+function storeColumns(columns: ColumnCount) {
+  try {
+    window.localStorage.setItem(COLUMN_STORAGE_KEY, String(columns))
+  } catch {
+    // Ignore storage failures; the chosen count still applies for this visit.
+  }
+}
+
 export function RecordingsPage({ app }: { app: ConsoleApp }) {
   const [recordings, setRecordings] = useState<Recording[] | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -52,6 +83,7 @@ export function RecordingsPage({ app }: { app: ConsoleApp }) {
   const [playback, setPlayback] = useState<Playback | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [selectedHit, setSelectedHit] = useState<SelectedHit | null>(null)
+  const [columns, setColumns] = useState<ColumnCount>(readColumns)
   const searchRequestRef = useRef(0)
 
   const load = useCallback(() => {
@@ -88,9 +120,30 @@ export function RecordingsPage({ app }: { app: ConsoleApp }) {
     return load()
   }, [load])
 
+  const selectedRecording = recordings?.find((recording) => recording.id === selectedId) ?? null
+
+  useEffect(() => {
+    if (selectedId === null) {
+      return
+    }
+    document.getElementById(`recording-${selectedId}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }, [selectedId, playback])
+
   const clearSelection = () => {
     setSelectedId(null)
     setSelectedHit(null)
+    setPlayback(null)
+  }
+
+  const selectRecording = (id: string) => {
+    setSelectedHit(null)
+    setPlayback(null)
+    setSelectedId(id)
+  }
+
+  const changeColumns = (next: ColumnCount) => {
+    setColumns(next)
+    storeColumns(next)
   }
 
   const submitSearch = (event: FormEvent) => {
@@ -131,19 +184,15 @@ export function RecordingsPage({ app }: { app: ConsoleApp }) {
 
   const openPassage = (hit: RecordingHits, startMs: number) => {
     const recording = recordings?.find((each) => each.id === hit.recording_id)
-    setSelectedId(hit.recording_id)
     if (!recording) {
+      setSelectedId(null)
       setPlayback(null)
       setSelectedHit({ hit, startMs })
       return
     }
     setSelectedHit(null)
-    if (recording.files.some((file) => file.name === 'composite.mp4')) {
-      setPlayback({ recordingId: recording.id, startMs })
-    } else {
-      setPlayback(null)
-    }
-    document.getElementById(`recording-${recording.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    setSelectedId(recording.id)
+    setPlayback({ recordingId: recording.id, startMs })
   }
 
   return (
@@ -214,31 +263,108 @@ export function RecordingsPage({ app }: { app: ConsoleApp }) {
           録画はまだありません。この app の token で開いた meeting から録画すると、ここに表示されます。
         </p>
       )}
-      <div className="flex flex-col gap-4.5">
-        {recordings?.map((recording) => (
-          <RecordingCard
-            key={recording.id}
-            appId={app.appId}
-            recording={recording}
-            playback={playback}
-            selected={selectedId === recording.id}
-          />
-        ))}
-      </div>
+      {selectedRecording && (
+        <RecordingDetail
+          key={selectedRecording.id}
+          appId={app.appId}
+          recording={selectedRecording}
+          playback={playback?.recordingId === selectedRecording.id ? playback : null}
+          onClose={clearSelection}
+        />
+      )}
+      {recordings && recordings.length > 0 && (
+        <>
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="text-xs text-muted">列数</span>
+              <div
+                role="group"
+                aria-label="録画の列数"
+                className="inline-flex rounded-lg border border-line bg-white p-0.5"
+              >
+                {COLUMN_CHOICES.map((count) => (
+                  <button
+                    key={count}
+                    type="button"
+                    aria-pressed={columns === count}
+                    onClick={() => changeColumns(count)}
+                    className={`rounded-md px-3 py-1 text-xs font-bold transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary ${columns === count ? 'bg-brand-50 text-primary' : 'text-muted hover:bg-surface'}`}
+                  >
+                    {count} 列
+                  </button>
+                ))}
+              </div>
+            </div>
+            <span className="text-xs text-muted">{recordings.length} 件</span>
+          </div>
+          <div className={`grid gap-4.5 ${COLUMN_GRID[columns]}`}>
+            {recordings.map((recording) => (
+              <RecordingTile
+                key={recording.id}
+                recording={recording}
+                selected={selectedId === recording.id}
+                onSelect={() => selectRecording(recording.id)}
+              />
+            ))}
+          </div>
+        </>
+      )}
     </>
   )
 }
 
-function RecordingCard({
+function RecordingTile({
+  recording,
+  selected,
+  onSelect
+}: {
+  recording: Recording
+  selected: boolean
+  onSelect: () => void
+}) {
+  const room = roomName(recording.namespace_prefix)
+  const total = recording.files.reduce((sum, file) => sum + file.size_bytes, 0)
+  return (
+    <button
+      type="button"
+      aria-pressed={selected}
+      onClick={onSelect}
+      className={`flex h-full w-full flex-col gap-2 rounded-xl border bg-white p-4 text-left shadow-card transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary ${selected ? 'border-primary ring-2 ring-primary' : 'border-line hover:border-brand-300 hover:bg-brand-50'}`}
+    >
+      <span className="flex items-start justify-between gap-2">
+        <span className="min-w-0 flex-1 text-sm font-bold break-words text-strong">{room}</span>
+        <span className="shrink-0">
+          <Badge tone={recording.state === 'finished' ? 'success' : 'neutral'}>{STATE_LABELS[recording.state]}</Badge>
+        </span>
+      </span>
+      <span className="text-xs text-muted">
+        {formatUnixTime(recording.requested_at_ms === null ? null : recording.requested_at_ms / 1000)}
+      </span>
+      {recording.transcript && (
+        <span className="flex items-center gap-1.5 text-xs text-muted">
+          <span>文字起こし</span>
+          <Badge tone={transcriptTone(recording.transcript.state)}>
+            {TRANSCRIPT_STATE_LABELS[recording.transcript.state]}
+          </Badge>
+        </span>
+      )}
+      <span className="mt-auto text-xs text-muted">
+        {recording.members.length} 人 · {recording.files.length} ファイル · {formatBytes(total)}
+      </span>
+    </button>
+  )
+}
+
+function RecordingDetail({
   appId,
   recording,
   playback,
-  selected
+  onClose
 }: {
   appId: string
   recording: Recording
   playback: Playback | null
-  selected: boolean
+  onClose: () => void
 }) {
   const [playing, setPlaying] = useState<string | null>(null)
   const [transcript, setTranscript] = useState<Transcript | null>(null)
@@ -251,15 +377,14 @@ function RecordingCard({
   const transcriptDone = recording.transcript?.state === 'done'
   const playingComposite = playing === 'composite.mp4'
   const hasComposite = recording.files.some((file) => file.name === 'composite.mp4')
-  const playbackForThis = playback?.recordingId === recording.id ? playback : null
 
   useEffect(() => {
-    if (!playbackForThis || !hasComposite) {
+    if (!playback || !hasComposite) {
       return
     }
-    setPendingSeekMs(playbackForThis.startMs)
+    setPendingSeekMs(playback.startMs)
     setPlaying('composite.mp4')
-  }, [playbackForThis, hasComposite])
+  }, [playback, hasComposite])
 
   useEffect(() => {
     if (pendingSeekMs === null || !playingComposite) {
@@ -313,15 +438,20 @@ function RecordingCard({
     return () => URL.revokeObjectURL(url)
   }, [playingComposite, transcript])
 
+  const highlightedIndex = playback && transcript ? passageSegmentIndex(transcript.segments, playback.startMs) : -1
+
   return (
     <Card
       id={`recording-${recording.id}`}
       title={room}
-      className={selected ? 'ring-2 ring-primary' : ''}
+      className="mb-4.5 scroll-mt-7"
       aside={
-        <div className="flex items-center gap-2 text-xs text-muted">
+        <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
           <span>{formatUnixTime(recording.requested_at_ms === null ? null : recording.requested_at_ms / 1000)}</span>
           <Badge tone={recording.state === 'finished' ? 'success' : 'neutral'}>{STATE_LABELS[recording.state]}</Badge>
+          <Button variant="secondary" size="sm" onClick={onClose}>
+            閉じる
+          </Button>
         </div>
       }
     >
@@ -422,7 +552,9 @@ function RecordingCard({
             )}
           </div>
           <ErrorText message={transcriptError} />
-          {transcript && transcript.segments.length > 0 && <TranscriptList segments={transcript.segments} />}
+          {transcript && transcript.segments.length > 0 && (
+            <TranscriptList segments={transcript.segments} highlightedIndex={highlightedIndex} />
+          )}
           {transcriptDone && !transcript && !transcriptError && <p className="mt-2 text-xs text-muted">読み込み中…</p>}
         </section>
       )}
