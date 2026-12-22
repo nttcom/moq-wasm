@@ -1,7 +1,8 @@
 import { createHmac } from 'node:crypto'
-import { expect, type Locator, type Page } from '@playwright/test'
+import { expect, type BrowserContext, type Locator, type Page } from '@playwright/test'
 
 const verifyUrl = process.env.CONSOLE_E2E_VERIFY_URL ?? 'http://127.0.0.1:8081/verify'
+const botDispatcherUrl = process.env.CONSOLE_E2E_BOT_DISPATCHER_URL ?? 'http://127.0.0.1:8098'
 
 export type Verification = {
   status: number
@@ -31,11 +32,68 @@ export async function verifyWithVts(token: string): Promise<Verification> {
 
 const base64url = (data: string) => Buffer.from(data).toString('base64url')
 
-export function signWithSecret(appId: string, secret: string, publish: string): string {
+function signClaims(appId: string, secret: string, claims: Record<string, unknown>, ttlSeconds: number): string {
   const now = Math.floor(Date.now() / 1000)
-  const signingInput = `${base64url('{"alg":"HS256"}')}.${base64url(JSON.stringify({ appId, publish, iat: now, exp: now + 3600 }))}`
+  const signingInput = `${base64url('{"alg":"HS256"}')}.${base64url(JSON.stringify({ appId, ...claims, iat: now, exp: now + ttlSeconds }))}`
   const signature = createHmac('sha256', secret).update(signingInput).digest('base64url')
   return `${signingInput}.${signature}`
+}
+
+export function signWithSecret(appId: string, secret: string, publish: string): string {
+  return signClaims(appId, secret, { publish }, 3600)
+}
+
+/// A `bot-dispatcher` launch token, which requires the `bots` claim and accepts at most 5 minutes.
+export function signBotToken(appId: string, secret: string, bots = ''): string {
+  return signClaims(appId, secret, { bots }, 240)
+}
+
+/// Opens the browser examples publisher in a new page and publishes a camera and microphone broadcast.
+export async function startPublisher(context: BrowserContext, token: string, namespace: string): Promise<Page> {
+  const publisherUrl = new URL(
+    process.env.CONSOLE_E2E_PUBLISHER_URL ?? 'http://127.0.0.1:4173/moq-wasm/examples/media/publisher/index.html'
+  )
+  publisherUrl.searchParams.set('moqtUrl', process.env.CONSOLE_E2E_MOQT_URL ?? 'https://127.0.0.1:4433')
+  publisherUrl.searchParams.set('trackNamespace', namespace)
+  publisherUrl.searchParams.set('jwt', token)
+  const publisher = await context.newPage()
+  await publisher.goto(publisherUrl.toString(), { waitUntil: 'domcontentloaded' })
+  await publisher.getByTestId('publisher-connect-button').click()
+  await expect(publisher.getByTestId('publisher-connection-status')).toContainText('接続しました:')
+  await publisher.getByTestId('publisher-get-user-media-button').click()
+  await expect(publisher.getByTestId('publisher-capture-status')).toContainText('メディア準備完了')
+  await publisher.getByTestId('publisher-send-button').click()
+  await expect(publisher.getByTestId('publisher-send-status')).toContainText('Publish を開始しました')
+  return publisher
+}
+
+async function jsonRequest<T>(url: string, init: RequestInit): Promise<T> {
+  const response = await fetch(url, init)
+  const body = await response.json().catch(() => ({}))
+  if (!response.ok) {
+    throw new Error(body.error ?? `${url} answered ${response.status}`)
+  }
+  return body as T
+}
+
+/// Starts a MoQ recording of `room` through `bot-dispatcher` and returns the bot ID.
+export async function startMoqRecording(room: string, launchToken: string): Promise<string> {
+  const bot = await jsonRequest<{ id: string }>(`${botDispatcherUrl}/bots/recorder`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${launchToken}` },
+    body: JSON.stringify({
+      namespace_prefix: room,
+      options: { layout: 'combined', composite: false, format: 'moq' }
+    })
+  })
+  return bot.id
+}
+
+export async function stopRecorderBot(botId: string, launchToken: string): Promise<void> {
+  await jsonRequest(`${botDispatcherUrl}/bots/recorder/${botId}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${launchToken}` }
+  })
 }
 
 export function appIdOf(token: string): string {

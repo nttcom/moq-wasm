@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { RecordingFormat, RecordingLayout, RoomRecording } from 'moq-wasm/recording'
 import { liveViewerE2EConfig } from './live-viewer-e2e-arrange'
+import { recorderBotType, recorderServeArgs } from './recorder-dev.mjs'
 
 const REPO_ROOT = resolve(import.meta.dirname, '..', '..')
 /// Built by the runner that starts the relay.
@@ -141,39 +142,24 @@ async function startRecorderServe() {
   const storeDir = join(dir, 'store')
   const storeUrl = pathToFileURL(storeDir).href + '/'
   const botTypes = JSON.stringify({
-    recorder: {
-      launcher: { kind: 'local', program: RECORDER_BINARY },
-      args: [
-        'bot',
-        '--relay',
-        liveViewerE2EConfig.moqtUrl,
-        '--insecure-skip-tls-verify',
-        '--store',
-        storeUrl,
-        '--output-dir',
-        join(dir, 'work')
-      ],
-      grace_seconds: 300,
-      max_seconds: 7200,
-      max_running: 8,
-      options: { layout: ['combined', 'per-track'], composite: [true, false], format: ['mp4', 'moq'] }
-    }
+    recorder: recorderBotType({
+      recorderBinary: RECORDER_BINARY,
+      relayUrl: liveViewerE2EConfig.moqtUrl,
+      storeUrl,
+      workDir: join(dir, 'work')
+    })
   })
   // The jobs inherit the environment; GStreamer's ERROR lines name the element behind a failed composite.
   const env = { GST_DEBUG: '*:1', ...process.env, RUST_LOG: 'info' }
   const recorder = spawn(
     RECORDER_BINARY,
     [
-      'serve',
-      '--listen',
-      `127.0.0.1:${RECORDER_SERVE_PORT}`,
-      '--allowed-origin',
-      'http://127.0.0.1:4173',
-      '--relay',
-      liveViewerE2EConfig.moqtUrl,
-      '--insecure-skip-tls-verify',
-      '--store',
-      storeUrl,
+      ...recorderServeArgs({
+        listen: `127.0.0.1:${RECORDER_SERVE_PORT}`,
+        allowedOrigin: 'http://127.0.0.1:4173',
+        relayUrl: liveViewerE2EConfig.moqtUrl,
+        storeUrl
+      }),
       '--insecure-skip-auth'
     ],
     { cwd: REPO_ROOT, env, stdio: 'inherit' }

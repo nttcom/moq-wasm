@@ -3,6 +3,7 @@
 import { copyFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 import {
   registerSignalHandlers,
@@ -24,6 +25,7 @@ import {
   getDefaultWebPort,
   waitForHttpOk
 } from './helpers.mjs'
+import { recorderBotType, recorderServeArgs } from './recorder-dev.mjs'
 import { nativeRelayEnv, startVts, vtsAppsFile, vtsVerifyUrl } from './vts-dev.mjs'
 
 const consoleWebDir = resolve(repoRoot, 'services', 'console', 'web')
@@ -58,7 +60,12 @@ async function main() {
     assertE2EPrerequisites()
 
     childProcesses.push(await startVts(registryFile))
-    const [consoleBinary, relayBinary] = buildBinaries(['console', 'relay'])
+    const [consoleBinary, relayBinary, recorderBinary, botDispatcherBinary] = buildBinaries([
+      'console',
+      'relay',
+      'recorder',
+      'bot-dispatcher'
+    ])
 
     const moqtUrl = getDefaultMoqtUrl()
     const relay = spawnProcess('relay', relayBinary, [], {
@@ -77,6 +84,52 @@ async function main() {
 
     const consolePort = await findFreePort()
     const consoleUrl = `http://127.0.0.1:${consolePort}`
+    const recorderPort = await findFreePort()
+    const recorderUrl = `http://127.0.0.1:${recorderPort}`
+    const storeUrl = `${pathToFileURL(join(workDir, 'recordings')).href}/`
+    const dispatcherPort = await findFreePort()
+    const dispatcherUrl = `http://127.0.0.1:${dispatcherPort}`
+    const botTypes = JSON.stringify({
+      recorder: recorderBotType({
+        recorderBinary,
+        relayUrl: moqtUrl,
+        storeUrl,
+        workDir: join(workDir, 'recorder-work')
+      })
+    })
+    childProcesses.push(
+      spawnProcess(
+        'recorder-serve',
+        recorderBinary,
+        recorderServeArgs({
+          listen: `127.0.0.1:${recorderPort}`,
+          allowedOrigin: consoleUrl,
+          relayUrl: moqtUrl,
+          storeUrl
+        }),
+        {
+          cwd: repoRoot,
+          env: {
+            ...process.env,
+            AUTH_VTS_URL: vtsVerifyUrl
+          }
+        }
+      )
+    )
+    childProcesses.push(
+      spawnProcess('bot-dispatcher', botDispatcherBinary, [], {
+        cwd: repoRoot,
+        env: {
+          ...process.env,
+          PORT: String(dispatcherPort),
+          BOT_DISPATCHER_PUBLIC_URL: dispatcherUrl,
+          BOT_DISPATCHER_TYPES: botTypes,
+          BOT_DISPATCHER_STORE_URL: `${pathToFileURL(join(workDir, 'bot-dispatcher')).href}/`,
+          BOT_DISPATCHER_VTS_URL: vtsVerifyUrl,
+          BOT_DISPATCHER_REGISTRY_FILE: registryFile
+        }
+      })
+    )
     childProcesses.push(
       spawnProcess('console', consoleBinary, [], {
         cwd: repoRoot,
@@ -88,13 +141,16 @@ async function main() {
           CONSOLE_REGISTRY_FILE: registryFile,
           CONSOLE_PROJECTS_FILE: projectsFile,
           CONSOLE_STATIC_DIR: join(consoleWebDir, 'dist'),
-          CONSOLE_RELAY_URL: moqtUrl
+          CONSOLE_RELAY_URL: moqtUrl,
+          CONSOLE_RECORDER_URL: recorderUrl
         }
       })
     )
     await Promise.all([
       waitForOutput(relay, /Relay server started/, 'relay', 180_000),
       waitForHttpOk(`${webBaseUrl}${publisherPath}`, 120_000),
+      waitForHttpOk(`${recorderUrl}/healthz`, 60_000),
+      waitForHttpOk(`${dispatcherUrl}/healthz`, 60_000),
       waitForHttpOk(`${consoleUrl}/`, 300_000)
     ])
 
@@ -108,7 +164,8 @@ async function main() {
           CONSOLE_E2E_BASE_URL: consoleUrl,
           CONSOLE_E2E_VERIFY_URL: vtsVerifyUrl,
           CONSOLE_E2E_MOQT_URL: moqtUrl,
-          CONSOLE_E2E_PUBLISHER_URL: `${webBaseUrl}${publisherPath}`
+          CONSOLE_E2E_PUBLISHER_URL: `${webBaseUrl}${publisherPath}`,
+          CONSOLE_E2E_BOT_DISPATCHER_URL: dispatcherUrl
         }
       }
     )
