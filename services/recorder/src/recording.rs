@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     file_writer::{ClosedFile, RecordingFile, suffixed_path},
     pipeline::{FileTracks, Output, Pipeline, capture_timestamp},
-    upload_task::{Upload, UploadQueue},
+    upload_task::{Upload, UploadFormat, UploadQueue},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
@@ -251,6 +251,7 @@ impl Uploader {
         self.queue.upload(Upload {
             path: closed.path.clone(),
             key: key.clone(),
+            format: UploadFormat::FragmentedMp4,
         });
         key
     }

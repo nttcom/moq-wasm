@@ -5,7 +5,7 @@ Living document. Update alongside any change to track selection, muxing flow, ar
 
 ## Scope
 `services/recorder` subscribes to MSF broadcasts through a MoQT relay (following `crates/broadcast`'s layout; see [`crates/broadcast/README.md`](../../../crates/broadcast/README.md)) and persists them as:
-- **Fragmented MP4** (default): combined audio+video file, or `--layout per-track` (one file per track); `--upload` uploads closed files to an object store.
+- **Fragmented MP4** (default): combined audio+video file, or `--layout per-track` (one file per track); files stay fragmented locally (including without `--upload`/`--store`), and `--upload` converts each closed file to progressive MP4 (with `moov` before `mdat`) before storing it.
 - **Experimental MoQ archive** (`--archive` or room API `format: "moq"`): stores raw catalogs, selected LOC media, and meeting/robot event timelines without muxing, and replays finished archives as MSF VOD via `POST /apps/{app}/recordings/{id}/publish`.
 
 This crate is independent of the relay's disk cache (`RELAY_DISK_CACHE_DIR`); when disk cache is enabled, `--from-cache` reaches back as far as the relay retains.
@@ -20,7 +20,7 @@ flowchart LR
     Relay["MoQT Relay"] -->|"Catalog (joining FETCH) + LOC Video/Audio"| Demux["mediapack::loc::Demuxer"]
     Demux -->|"MediaEvent (shared capture origin)"| Mux["mediapack::mp4::Fmp4Muxer"]
     Mux -->|"Flush per leading-track group"| File["RecordingFile (local fMP4)"]
-    File -->|"On close / rotation"| Upload["UploadTask (object_store multipart)"]
+    File -->|"On close / rotation"| Upload["UploadTask (progressive MP4 via object_store multipart)"]
 ```
 
 1. **Connect (`relay::RelayConnection`)**: Opens one `Endpoint<NATIVE>` session (QUIC/WebTransport) with `follow_go_away`, preserving IDs across relay drains ([`moqt/session-migration.md`](../moqt/session-migration.md)).
@@ -49,13 +49,17 @@ Broadcasts can hold multiple sources (e.g., camera + screen share), grouped by `
 - **Single capture timeline**: `Recording` anchors `with_capture_origin` on the first video object's capture timestamp (or first audio object if video-free). Audio arriving early waits up to `MAX_PENDING_AUDIO` (~10 s; oldest dropped); audio captured before origin is dropped so it never clamps to PTS 0.
 - **Immutable init segments**: Any `VideoConfig` or `AudioConfig` change finishes the current `Fmp4Muxer` and rotates to a new numbered file.
 - **Keyframe-aligned segments**: `--segment-seconds` rotates on the first keyframe (or audio frame if audio-only) past the duration. PTS is never rebased so segments stay concatenatable.
-- **Crash-safe & non-destructive**: fMP4 is valid at every flush (at most the last video sample is lost on kill). Files open with `create_new` (never overwrite). `RelayConnection::close` awaits `Session::close` so `CONNECTION_CLOSE` reaches the relay.
+- **Crash-safe & non-destructive**: local fMP4 is valid at every flush (at most the last video sample is lost on kill). Files open with `create_new` (never overwrite). `RelayConnection::close` awaits `Session::close` so `CONNECTION_CLOSE` reaches the relay.
+- **Progressive upload, fragmented local files**: local recording files stay fragmented; closed recording files are converted to progressive MP4 (`ftyp`, `moov`, `mdat` with `moov` first) for upload so browsers start playback without downloading the whole file. Conversion is streaming (header plus source ranges) with no temporary file or whole-file buffer.
 
 ### Upload (`--upload <URL>`)
 Builds an `ObjectStore` via `object_store::parse_url_opts` + env credentials ([object_store.md](../decisions/object_store.md)). Writes locally first and only uploads closed files (avoiding unreadable partial multiparts and network backpressure on recording):
-- `UploadTask` streams closed files sequentially via `object_store::buffered::BufWriter`, deletes local copies on success, keeps failed files on disk with an `ERROR` log, and drains on exit.
+- `UploadTask` streams closed files sequentially via `object_store::buffered::BufWriter`, deletes local copies on success, keeps failed files on disk with an `ERROR` log, and drains on exit. A failed write aborts the partial upload; a failed `shutdown` leaves the writer alone (calling `abort` after shutdown panics in `object_store`) and the task continues with the next file.
+- Recording uploads (`UploadFormat::FragmentedMp4`) scan the closed local file (reading atom headers and moofs, seeking over mdat payloads) on a blocking task and stream `mediapack::mp4::ProgressiveMp4`'s header plus source ranges into the `BufWriter`. Copying ranges seeks only when the next range starts before the current position or after a large gap, reading through small gaps instead. The scanner accepts only the exact structure the recorder writes: `ftyp`, one `moov`, then one or more `moof`/`mdat` pairs ending at the end of the file. Any missing, extra, unknown or out-of-order atom, size 0, size below the header length, atom passing the end, leftover bytes, malformed `moof`/`traf` child list, missing `tfdt`, empty `trun`, fragment whose samples do not cover its `mdat` payload exactly once, or read error fails conversion; one `WARN` (`file_path`, `error`) is logged and the fragmented file is uploaded unchanged. Files kept locally stay fragmented.
+- `composite.mp4` is already progressive and uploads unchanged through `UploadFormat::ProgressiveMp4` (explicit in `Upload`, not sniffed).
 - Key format: `<url path>/<namespace>[/screenshare]/[<track>/]<start_unix_ms>-<segment_index>.mp4` (`<track>` omitted for combined).
 - No object attributes (keeps `file://` and `gs://` identical); `capture_origin_us` goes into room `manifest.json` (logged for single recordings).
+- Composite, transcribe and visual index read both fragmented and progressive MP4 through `mediapack::mp4::Demuxer` with no format branch; the recorded-file-ends-early tolerance in `composite::FileEvents` remains.
 
 ## Recording API
 

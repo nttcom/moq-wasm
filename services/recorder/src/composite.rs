@@ -231,7 +231,9 @@ mod tests {
     use mediapack::{AudioConfig, mp4::Mp4Index};
 
     use super::*;
-    use crate::test_support::{scratch_dir, write_fixture_fmp4};
+    use crate::test_support::{
+        assert_events_equivalent, scratch_dir, write_fixture_fmp4, write_fixture_progressive,
+    };
 
     const ORIGIN: Timestamp = Timestamp::from_micros(1_700_000_000_000_000);
 
@@ -295,6 +297,33 @@ mod tests {
         // Assert
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn reads_fragmented_and_progressive_files_the_same() {
+        // Arrange
+        let dir = scratch_dir();
+        let fragmented = dir.join("fragmented.mp4");
+        let progressive = dir.join("progressive.mp4");
+        write_fixture_fmp4(&fragmented);
+        write_fixture_progressive(&progressive);
+
+        // Act
+        let fragmented_streams = read_streams(&fragmented).unwrap();
+        let progressive_streams = read_streams(&progressive).unwrap();
+        let fragmented_events: Vec<_> = [Kind::Video, Kind::Audio]
+            .into_iter()
+            .flat_map(|kind| file_events(&[(&fragmented, ORIGIN)], kind))
+            .collect();
+        let progressive_events: Vec<_> = [Kind::Video, Kind::Audio]
+            .into_iter()
+            .flat_map(|kind| file_events(&[(&progressive, ORIGIN)], kind))
+            .collect();
+
+        // Assert
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(fragmented_streams, progressive_streams);
+        assert_events_equivalent(&fragmented_events, &progressive_events);
     }
 
     #[tokio::test]

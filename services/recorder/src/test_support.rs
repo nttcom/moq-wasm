@@ -198,7 +198,7 @@ pub(crate) fn scratch_dir() -> std::path::PathBuf {
     dir
 }
 
-pub(crate) fn write_fixture_fmp4(path: &std::path::Path) {
+pub(crate) fn fixture_fmp4_bytes() -> Vec<u8> {
     let mut output = Vec::new();
     mediapack::transmux(
         mediapack::InputFormat::MpegTs,
@@ -207,7 +207,83 @@ pub(crate) fn write_fixture_fmp4(path: &std::path::Path) {
         &mut output,
     )
     .unwrap();
-    std::fs::write(path, output).unwrap();
+    output
+}
+
+pub(crate) fn write_fixture_fmp4(path: &std::path::Path) {
+    std::fs::write(path, fixture_fmp4_bytes()).unwrap();
+}
+
+pub(crate) fn progressive_fmp4(fragmented: &[u8]) -> Vec<u8> {
+    let mut builder = None;
+    let mut offset = 0;
+    while offset < fragmented.len() {
+        let header =
+            mp4::parse_atom_header(&fragmented[offset..], (fragmented.len() - offset) as u64)
+                .unwrap();
+        let size = header.size as usize;
+        let atom = &fragmented[offset..offset + size];
+        match &header.kind {
+            b"moov" => builder = Some(mp4::ProgressiveMp4::new(atom).unwrap()),
+            b"moof" => {
+                let mdat_offset = offset + size;
+                let mdat = mp4::parse_atom_header(
+                    &fragmented[mdat_offset..],
+                    (fragmented.len() - mdat_offset) as u64,
+                )
+                .unwrap();
+                assert_eq!(mdat.kind, *b"mdat");
+                builder
+                    .as_mut()
+                    .unwrap()
+                    .push_fragment(atom, offset as u64, mdat.size)
+                    .unwrap();
+                offset += size + mdat.size as usize;
+                continue;
+            }
+            _ => {}
+        }
+        offset += size;
+    }
+    let plan = builder.unwrap().finish().unwrap();
+    let mut output = plan.header.to_vec();
+    for range in plan.ranges {
+        output.extend_from_slice(&fragmented[range.start as usize..range.end as usize]);
+    }
+    output
+}
+
+pub(crate) fn write_fixture_progressive(path: &std::path::Path) {
+    std::fs::write(path, progressive_fmp4(&fixture_fmp4_bytes())).unwrap();
+}
+
+pub(crate) fn assert_events_equivalent(left: &[MediaEvent], right: &[MediaEvent]) {
+    assert_eq!(left.len(), right.len(), "event counts differ");
+    for (index, (left, right)) in left.iter().zip(right).enumerate() {
+        match (left, right) {
+            (MediaEvent::Streams(left), MediaEvent::Streams(right)) => {
+                assert_eq!(left, right, "event {index}")
+            }
+            (MediaEvent::VideoConfig(left), MediaEvent::VideoConfig(right)) => {
+                assert_eq!(left, right, "event {index}")
+            }
+            (MediaEvent::AudioConfig(left), MediaEvent::AudioConfig(right)) => {
+                assert_eq!(left, right, "event {index}")
+            }
+            (MediaEvent::Video(left), MediaEvent::Video(right)) => {
+                assert_eq!(left.data, right.data, "video event {index} data");
+                assert_eq!(left.is_keyframe, right.is_keyframe, "video event {index}");
+                assert_eq!(left.pts, right.pts, "video event {index} pts");
+                assert_eq!(left.dts, right.dts, "video event {index} dts");
+            }
+            (MediaEvent::Audio(left), MediaEvent::Audio(right)) => {
+                assert_eq!(left.data, right.data, "audio event {index} data");
+                assert_eq!(left.audio_level, right.audio_level, "audio event {index}");
+                assert_eq!(left.pts, right.pts, "audio event {index} pts");
+            }
+            _ => panic!("event {index} kinds differ: {left:?} vs {right:?}"),
+        }
+    }
 }
 
 pub(crate) type StoredArchive<'a> = Vec<(&'a str, Vec<moqt::object::Object>)>;

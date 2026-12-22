@@ -8,7 +8,7 @@ use crate::{
     manifest::download_all,
     room_state::JobState,
     store::{RecordingKey, RecordingStore},
-    upload_task::{Upload, UploadTask},
+    upload_task::{Upload, UploadFormat, UploadTask},
     work_dir::{job_work_dir, remove_work_dir},
 };
 
@@ -56,6 +56,7 @@ async fn composite(store: &RecordingStore, key: &RecordingKey, work_dir: &LocalP
     task.queue().upload(Upload {
         path: output,
         key: store.recording_dir(key).join(COMPOSITE_FILE_NAME),
+        format: UploadFormat::ProgressiveMp4,
     });
     anyhow::ensure!(
         task.finish().await.is_empty(),
@@ -72,57 +73,66 @@ mod tests {
     use url::Url;
 
     use super::*;
-    use crate::test_support::{scratch_dir, write_fixture_fmp4};
+    use crate::test_support::{scratch_dir, write_fixture_fmp4, write_fixture_progressive};
 
     #[tokio::test]
     async fn composites_the_files_of_the_manifest_into_the_store() {
-        // Arrange: one participant's file in a directory store, plus a listed file that is gone
-        let dir = scratch_dir();
-        let store_dir = dir.join("store");
-        let source = dir.join("a.mp4");
-        write_fixture_fmp4(&source);
-        let store = RecordingStore::open(&Url::from_directory_path(&store_dir).unwrap()).unwrap();
-        let recording = RecordingKey::new("anon", "1").unwrap();
-        let key = store.recording_dir(&recording).join("a.mp4");
-        store
-            .object_store()
-            .put(&key, PutPayload::from(std::fs::read(&source).unwrap()))
-            .await
+        for progressive in [false, true] {
+            // Arrange: one participant's file in a directory store, plus a listed file that is gone
+            let dir = scratch_dir();
+            let store_dir = dir.join("store");
+            let source = dir.join("a.mp4");
+            if progressive {
+                write_fixture_progressive(&source);
+            } else {
+                write_fixture_fmp4(&source);
+            }
+            let store =
+                RecordingStore::open(&Url::from_directory_path(&store_dir).unwrap()).unwrap();
+            let recording = RecordingKey::new("anon", "1").unwrap();
+            let key = store.recording_dir(&recording).join("a.mp4");
+            store
+                .object_store()
+                .put(&key, PutPayload::from(std::fs::read(&source).unwrap()))
+                .await
+                .unwrap();
+            let manifest = json!({ "members": [{
+                "namespace": "anon/room/a",
+                "files": [
+                    { "key": key.as_ref(), "capture_origin_us": 1_700_000_000_000_000_u64 },
+                    { "key": "anon/recordings/1/gone.mp4", "capture_origin_us": 1_700_000_001_000_000_u64 },
+                ],
+            }] });
+            std::fs::write(
+                store_dir.join("anon/recordings/1/manifest.json"),
+                manifest.to_string(),
+            )
             .unwrap();
-        let manifest = json!({ "members": [{
-            "namespace": "anon/room/a",
-            "files": [
-                { "key": key.as_ref(), "capture_origin_us": 1_700_000_000_000_000_u64 },
-                { "key": "anon/recordings/1/gone.mp4", "capture_origin_us": 1_700_000_001_000_000_u64 },
-            ],
-        }] });
-        std::fs::write(
-            store_dir.join("anon/recordings/1/manifest.json"),
-            manifest.to_string(),
-        )
-        .unwrap();
-        let args = CompositeArgs {
-            app: "anon".to_string(),
-            id: "1".to_string(),
-            store: Url::from_directory_path(&store_dir).unwrap(),
-            work_dir: dir.join("work"),
-        };
+            let args = CompositeArgs {
+                app: "anon".to_string(),
+                id: "1".to_string(),
+                store: Url::from_directory_path(&store_dir).unwrap(),
+                work_dir: dir.join("work"),
+            };
 
-        // Act
-        run(args).await.unwrap();
+            // Act
+            run(args).await.unwrap();
 
-        // Assert
-        let composite = store_dir.join("anon/recordings/1/composite.mp4").exists();
-        let state = std::fs::read_to_string(store_dir.join("anon/state/1.composite.json")).unwrap();
-        let work_left = dir.join("work/1/composite").exists();
-        let recording_dir_left = dir.join("work/1").is_dir();
-        std::fs::remove_dir_all(&dir).unwrap();
-        assert!(composite);
-        assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&state).unwrap(),
-            json!({ "state": "done", "error": null })
-        );
-        assert!(!work_left);
-        assert!(recording_dir_left);
+            // Assert
+            let composite = store_dir.join("anon/recordings/1/composite.mp4").exists();
+            let state =
+                std::fs::read_to_string(store_dir.join("anon/state/1.composite.json")).unwrap();
+            let work_left = dir.join("work/1/composite").exists();
+            let recording_dir_left = dir.join("work/1").is_dir();
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert!(composite, "progressive member: {progressive}");
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&state).unwrap(),
+                json!({ "state": "done", "error": null }),
+                "progressive member: {progressive}"
+            );
+            assert!(!work_left);
+            assert!(recording_dir_left);
+        }
     }
 }
