@@ -3,7 +3,8 @@ use crate::modules::{
     moqt::domains::endpoint::CertificateVerification,
     transport::{
         accept_error::AcceptError, application_protocol::ApplicationProtocols,
-        connect_target::ConnectTarget, transport_connection::BoxedConnection,
+        connect_target::ConnectTarget, connect_timing::ConnectTiming,
+        transport_connection::BoxedConnection,
     },
 };
 use async_trait::async_trait;
@@ -31,8 +32,12 @@ pub(crate) trait TransportConnectionCreator: MaybeSend + MaybeSync + 'static {
     ) -> anyhow::Result<Self>
     where
         Self: Sized;
-    async fn create_new_transport(&self, target: &ConnectTarget)
-    -> anyhow::Result<BoxedConnection>;
+    /// Records in `timing` the phases of this dial.
+    async fn create_new_transport(
+        &self,
+        target: &ConnectTarget,
+        timing: &mut ConnectTiming,
+    ) -> anyhow::Result<BoxedConnection>;
     async fn accept_new_transport(&self) -> Result<TransportAccepting, AcceptError>;
     fn refuse_new_connections(&self);
     async fn wait_idle(&self);

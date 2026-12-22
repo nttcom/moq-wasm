@@ -13,6 +13,8 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use crate::modules::{executor, transport::qmux::session_state::wait_until};
 
 pub(crate) const HTTP11_ALPN: &[u8] = b"http/1.1";
+/// Upgrade request header naming the client's dial in both ends' logs.
+pub(crate) const CONNECT_ATTEMPT_HEADER: &str = "moqt-connect-attempt-id";
 pub(crate) const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Messages are QMux records of at most `max_record_size` (16382 by

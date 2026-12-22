@@ -4,7 +4,12 @@ use anyhow::Context;
 use url::Url;
 
 #[cfg(not(target_arch = "wasm32"))]
-use crate::modules::moqt::version::setup_uri::{escape_authority, escape_path_and_query};
+use crate::modules::{
+    moqt::version::setup_uri::{escape_authority, escape_path_and_query},
+    transport::connect_timing::{ConnectPhase, ConnectTiming},
+};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ClientTransport {
@@ -134,13 +139,37 @@ impl ConnectTarget {
     pub(crate) async fn connect_quic(
         &self,
         endpoint: &quinn::Endpoint,
-        config: quinn::ClientConfig,
+        mut config: quinn::ClientConfig,
+        timing: &mut ConnectTiming,
     ) -> anyhow::Result<quinn::Connection> {
-        let remote_address = self.resolve_remote_address().await?;
+        let remote_address = self.resolve_timed(timing).await?;
+        let initial_dst_cid = timing.assign_attempt_id();
+        config.initial_dst_cid_provider(Arc::new(move || initial_dst_cid));
+        timing.enter(ConnectPhase::QuicHandshake);
         let connection = endpoint
             .connect_with(config, remote_address, &self.server_name())?
             .await?;
         Ok(connection)
+    }
+
+    /// `resolve_remote_address`, timed as DNS unless already resolved.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) async fn resolve_timed(
+        &self,
+        timing: &mut ConnectTiming,
+    ) -> anyhow::Result<std::net::SocketAddr> {
+        if !self.is_resolved() {
+            timing.enter(ConnectPhase::Dns);
+        }
+        self.resolve_remote_address().await
+    }
+
+    pub(crate) fn is_resolved(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.resolved.is_some();
+        // The browser resolves inside its own dial.
+        #[cfg(target_arch = "wasm32")]
+        true
     }
 
     #[cfg(not(target_arch = "wasm32"))]

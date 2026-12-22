@@ -55,6 +55,7 @@ use crate::modules::transport::{
     accept_error::AcceptError,
     application_protocol::ApplicationProtocols,
     connect_target::ConnectTarget,
+    connect_timing::ConnectTiming,
     native::native_connection_creator::NativeConnectionCreator,
     qmux::{in_memory::InMemorySource, message_transport::MessageSource},
     transport_connection::{BoxedConnection, BoxedReceiveStream, BoxedSendStream},
@@ -185,10 +186,12 @@ pub(crate) async fn connect_transports(
     let client =
         NativeConnectionCreator::client(&CertificateVerification::Disabled, client).unwrap();
     let target = ConnectTarget::parse(&url).unwrap();
+    let mut timing = ConnectTiming::connect();
     tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
-        let (client, server) = tokio::join!(client.create_new_transport(&target), async {
-            server.accept_new_transport().await.unwrap().await
-        });
+        let (client, server) =
+            tokio::join!(client.create_new_transport(&target, &mut timing), async {
+                server.accept_new_transport().await.unwrap().await
+            });
         (client.unwrap(), server.unwrap())
     })
     .await
@@ -353,7 +356,11 @@ impl TransportConnectionCreator for WebSocketOnlyCreator {
         Ok(Self { listener, port })
     }
 
-    async fn create_new_transport(&self, _: &ConnectTarget) -> anyhow::Result<BoxedConnection> {
+    async fn create_new_transport(
+        &self,
+        _: &ConnectTarget,
+        _: &mut ConnectTiming,
+    ) -> anyhow::Result<BoxedConnection> {
         anyhow::bail!("a WebSocket-only endpoint is a server")
     }
 

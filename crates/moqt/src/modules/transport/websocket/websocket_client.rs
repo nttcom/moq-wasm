@@ -12,10 +12,11 @@ use tokio_tungstenite::{
     },
 };
 
-use super::{tungstenite_transport::split, web_socket_config};
+use super::{CONNECT_ATTEMPT_HEADER, tungstenite_transport::split, web_socket_config};
 use crate::modules::transport::{
     application_protocol::ApplicationProtocols,
     connect_target::ConnectTarget,
+    connect_timing::{ConnectPhase, ConnectTiming},
     qmux::{qmux_connection::QmuxConnection, stream_id::Role, subprotocol},
     transport_addresses::TransportAddresses,
 };
@@ -30,8 +31,9 @@ pub(crate) async fn connect(
     target: &ConnectTarget,
     crypto: Arc<rustls::ClientConfig>,
     protocols: &ApplicationProtocols,
+    timing: &mut ConnectTiming,
 ) -> anyhow::Result<QmuxConnection> {
-    tokio::time::timeout(DIAL_TIMEOUT, handshake(target, crypto, protocols))
+    tokio::time::timeout(DIAL_TIMEOUT, handshake(target, crypto, protocols, timing))
         .await
         .context("WebSocket handshake timed out")?
 }
@@ -40,8 +42,10 @@ async fn handshake(
     target: &ConnectTarget,
     crypto: Arc<rustls::ClientConfig>,
     protocols: &ApplicationProtocols,
+    timing: &mut ConnectTiming,
 ) -> anyhow::Result<QmuxConnection> {
-    let remote_address = target.resolve_remote_address().await?;
+    let remote_address = target.resolve_timed(timing).await?;
+    timing.enter(ConnectPhase::TcpConnect);
     let tcp = TcpStream::connect(remote_address)
         .await
         .with_context(|| format!("TCP connect to {remote_address} failed"))?;
@@ -51,6 +55,7 @@ async fn handshake(
         local_ip: Some(tcp.local_addr()?.ip()),
     };
     let server_name = ServerName::try_from(target.server_name())?;
+    timing.enter(ConnectPhase::TlsHandshake);
     let tls = TlsConnector::from(crypto)
         .connect(server_name, tcp)
         .await
@@ -62,6 +67,11 @@ async fn handshake(
         SEC_WEBSOCKET_PROTOCOL,
         HeaderValue::from_str(&offered.join(", "))?,
     );
+    request.headers_mut().insert(
+        CONNECT_ATTEMPT_HEADER,
+        HeaderValue::from_str(&timing.assign_attempt_id().to_string())?,
+    );
+    timing.enter(ConnectPhase::WebSocketUpgrade);
     let (stream, response) = client_async_with_config(request, tls, Some(web_socket_config()))
         .await
         .context("WebSocket handshake failed")?;
@@ -80,5 +90,6 @@ async fn handshake(
     tracing::debug!(%selected, "WebSocket upgraded");
 
     let (sink, source) = split(stream);
+    timing.enter(ConnectPhase::QmuxSetup);
     QmuxConnection::establish(sink, source, Role::Client, alpn, addresses).await
 }

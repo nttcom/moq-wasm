@@ -1,5 +1,6 @@
 use crate::modules::moqt::domains::endpoint::CertificateVerification;
 use crate::modules::transport::transport_connection::BoxedConnection;
+use anyhow::Context;
 use async_trait::async_trait;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -8,6 +9,7 @@ use crate::modules::transport::{
     application_protocol::ApplicationProtocols,
     client_crypto::{client_crypto, client_endpoint, quic_client_config},
     connect_target::{ClientTransport, ConnectTarget},
+    connect_timing::{ConnectPhase, ConnectTiming},
     dual_stack_bind::bind_dual_stack,
     quic::quic_connection::QUICConnection,
     server_transport_config::quic_server_config,
@@ -16,6 +18,8 @@ use crate::modules::transport::{
 
 pub struct QUICConnectionCreator {
     endpoint: quinn::Endpoint,
+    /// `None` on a server.
+    client_config: Option<quinn::ClientConfig>,
     refusing: AtomicBool,
 }
 
@@ -26,11 +30,12 @@ impl TransportConnectionCreator for QUICConnectionCreator {
         protocols: ApplicationProtocols,
     ) -> anyhow::Result<Self> {
         let crypto = client_crypto(verification)?;
-        let mut endpoint = client_endpoint()?;
-        endpoint.set_default_client_config(quic_client_config(crypto, protocols.quic_alpn_list())?);
+        let endpoint = client_endpoint()?;
+        let client_config = quic_client_config(crypto, protocols.quic_alpn_list())?;
         tracing::debug!(local_addr = ?endpoint.local_addr()?, "QUIC client endpoint ready");
         Ok(QUICConnectionCreator {
             endpoint,
+            client_config: Some(client_config),
             refusing: AtomicBool::new(false),
         })
     }
@@ -55,6 +60,7 @@ impl TransportConnectionCreator for QUICConnectionCreator {
         })?;
         Ok(QUICConnectionCreator {
             endpoint,
+            client_config: None,
             refusing: AtomicBool::new(false),
         })
     }
@@ -62,15 +68,16 @@ impl TransportConnectionCreator for QUICConnectionCreator {
     async fn create_new_transport(
         &self,
         target: &ConnectTarget,
+        timing: &mut ConnectTiming,
     ) -> anyhow::Result<BoxedConnection> {
         if target.transport != ClientTransport::Quic {
             anyhow::bail!("QUIC endpoint requires a moqt:// url, got {}", target.url);
         }
-        let remote_address = target.resolve_remote_address().await?;
-        let connecting = self
-            .endpoint
-            .connect(remote_address, &target.server_name())?;
-        let connection = connecting.await?;
+        let config = self
+            .client_config
+            .clone()
+            .context("Cannot create_new_transport on a server endpoint")?;
+        let connection = target.connect_quic(&self.endpoint, config, timing).await?;
 
         Ok(Box::new(QUICConnection::new(connection)))
     }
@@ -86,8 +93,14 @@ impl TransportConnectionCreator for QUICConnectionCreator {
                 incoming.refuse();
                 continue;
             }
+            let mut timing = ConnectTiming::accept();
+            timing.set_attempt_id(incoming.orig_dst_cid().to_string());
+            timing.set_transport("QUIC");
             return Ok(Box::pin(async move {
-                Ok(Box::new(QUICConnection::new(incoming.await?)) as BoxedConnection)
+                timing.enter(ConnectPhase::QuicHandshake);
+                let accepted = incoming.await.map_err(anyhow::Error::from);
+                timing.finish(&accepted);
+                Ok(Box::new(QUICConnection::new(accepted?)) as BoxedConnection)
             }));
         }
     }
@@ -116,6 +129,7 @@ mod tests {
         },
         transport::{
             accept_error::AcceptError, connect_target::ConnectTarget,
+            connect_timing::ConnectTiming,
             transport_connection_creator::TransportConnectionCreator,
         },
     };
@@ -147,8 +161,9 @@ mod tests {
             server.local_port().unwrap()
         ))
         .unwrap();
+        let mut timing = ConnectTiming::connect();
         let (client_connection, server_connection) =
-            tokio::join!(client.create_new_transport(&target), async {
+            tokio::join!(client.create_new_transport(&target, &mut timing), async {
                 server.accept_new_transport().await.unwrap().await
             });
         let (client_connection, server_connection) =

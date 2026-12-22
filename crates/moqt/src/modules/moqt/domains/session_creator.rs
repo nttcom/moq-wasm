@@ -13,7 +13,8 @@ use crate::modules::moqt::domains::session_events::{self, SessionEventSender};
 use crate::modules::moqt::protocol::TransportProtocol;
 use crate::modules::moqt::version::{self, ControlReceiver, Version};
 use crate::modules::transport::accept_error::AcceptError;
-use crate::modules::transport::connect_target::ConnectTarget;
+use crate::modules::transport::connect_target::{ClientTransport, ConnectTarget};
+use crate::modules::transport::connect_timing::{ConnectPhase, ConnectTiming};
 use crate::modules::transport::transport_connection::BoxedConnection;
 use crate::modules::transport::transport_connection::TransportClose;
 use crate::modules::transport::transport_connection_creator::TransportConnectionCreator;
@@ -217,18 +218,25 @@ impl<T: TransportProtocol> SessionCreator<T> {
         target: &ConnectTarget,
         connect_span: &Span,
     ) -> anyhow::Result<BoxedConnection> {
-        let opened = self.open_transport(target).await;
+        let mut connect = ConnectTiming::connect();
+        let opened = self.open_transport(target, &mut connect).await;
         match &opened {
             Ok(connection) => connect_span.in_scope(|| {
+                let transport = connection.negotiated_protocol().transport_name();
+                connect.set_transport(transport);
+                connect.finish(&opened);
                 tracing::info!(
-                    transport = connection.negotiated_protocol().transport_name(),
+                    transport,
                     remote_address = ?connection.addresses().remote,
                     "transport connected"
                 )
             }),
             Err(error) => {
                 connect_span.record("outcome", "failed");
-                connect_span.in_scope(|| log_connect_failure(target, error));
+                connect_span.in_scope(|| {
+                    connect.finish(&opened);
+                    log_connect_failure(target, error)
+                });
             }
         }
         opened
@@ -258,18 +266,46 @@ impl<T: TransportProtocol> SessionCreator<T> {
         set_up
     }
 
-    async fn open_transport(&self, target: &ConnectTarget) -> anyhow::Result<BoxedConnection> {
-        let Some(head_start) = self.web_socket_head_start else {
-            return self.transport_creator.create_new_transport(target).await;
+    async fn open_transport(
+        &self,
+        target: &ConnectTarget,
+        connect: &mut ConnectTiming,
+    ) -> anyhow::Result<BoxedConnection> {
+        let head_start = self
+            .web_socket_head_start
+            .filter(|_| target.web_socket_fallback().is_some());
+        let Some(head_start) = head_start else {
+            connect.enter(ConnectPhase::Transport);
+            return self.dial(target, connect).await;
         };
-        if target.web_socket_fallback().is_none() {
-            return self.transport_creator.create_new_transport(target).await;
+        if !target.is_resolved() {
+            connect.enter(ConnectPhase::Dns);
         }
         let target = target.clone().resolved().await?;
         let web_socket = target
             .web_socket_fallback()
             .expect("a target that falls back still does once resolved");
-        self.race(&target, &web_socket, head_start).await
+        connect.enter(ConnectPhase::Transport);
+        self.race(&target, &web_socket, head_start, connect).await
+    }
+
+    /// One timed attempt; dropping the future logs it as cancelled.
+    async fn dial(
+        &self,
+        target: &ConnectTarget,
+        connect: &ConnectTiming,
+    ) -> anyhow::Result<BoxedConnection> {
+        let mut attempt = connect.attempt(match target.transport {
+            ClientTransport::Quic => "QUIC",
+            ClientTransport::WebTransport => "WebTransport",
+            ClientTransport::WebSocket => "WebSocket",
+        });
+        let dialed = self
+            .transport_creator
+            .create_new_transport(target, &mut attempt)
+            .await;
+        attempt.finish(&dialed);
+        dialed
     }
 
     async fn race(
@@ -277,14 +313,15 @@ impl<T: TransportProtocol> SessionCreator<T> {
         target: &ConnectTarget,
         web_socket: &ConnectTarget,
         head_start: Duration,
+        connect: &ConnectTiming,
     ) -> anyhow::Result<BoxedConnection> {
-        let mut primary = pin!(self.transport_creator.create_new_transport(target));
+        let mut primary = pin!(self.dial(target, connect));
         let early_failure = match executor::timeout(head_start, primary.as_mut()).await {
             Ok(Ok(connection)) => return Ok(connection),
             Ok(Err(error)) => Some(error),
             Err(()) => None,
         };
-        let mut fallback = pin!(self.transport_creator.create_new_transport(web_socket));
+        let mut fallback = pin!(self.dial(web_socket, connect));
         let primary_error = match early_failure {
             Some(error) => error,
             None => tokio::select! {
@@ -480,8 +517,8 @@ mod tests {
                 version::application_protocols,
             },
             test_support::{
-                DRAFTS, HANDSHAKE_TIMEOUT, TEST_VERSIONS, WEB_SOCKET_ONLY, capture_telemetry,
-                client_with_config, connect_sessions_from, connected_sessions,
+                Captured, DRAFTS, HANDSHAKE_TIMEOUT, TEST_VERSIONS, WEB_SOCKET_ONLY,
+                capture_telemetry, client_with_config, connect_sessions_from, connected_sessions,
                 insecure_client_config, native_client, native_client_with_config,
                 self_signed_server_config, slow_udp_path, spawn_connected_native_sessions,
                 spawn_native_server, spawn_native_server_handshake,
@@ -654,6 +691,178 @@ mod tests {
             "{:?}",
             logged[0].field("error")
         );
+    }
+
+    fn logged_over<'a>(logged: &'a [Captured], transport: &str) -> &'a Captured {
+        logged
+            .iter()
+            .find(|event| event.field("transport") == Some(transport))
+            .unwrap_or_else(|| panic!("nothing was logged over {transport}"))
+    }
+
+    #[tokio::test]
+    async fn a_dial_and_its_accept_log_the_same_attempt_id_and_their_phases() {
+        // Arrange: no fallback starts while a loopback dial is in its head start
+        let (telemetry, _guard) = capture_telemetry();
+        for (transport, scheme, path, dial_phases, accept_phases) in [
+            (
+                "QUIC",
+                "moqt",
+                "",
+                &["quic_handshake_ms"][..],
+                &["quic_handshake_ms"][..],
+            ),
+            (
+                "WebTransport",
+                "https",
+                "/moq",
+                &["quic_handshake_ms", "web_transport_connect_ms"][..],
+                &[
+                    "quic_handshake_ms",
+                    "web_transport_accept_ms",
+                    "web_transport_respond_ms",
+                ][..],
+            ),
+            (
+                "WebSocket",
+                "wss",
+                "/moq",
+                &[
+                    "dns_ms",
+                    "tcp_connect_ms",
+                    "tls_handshake_ms",
+                    "web_socket_upgrade_ms",
+                    "qmux_setup_ms",
+                ][..],
+                &["tls_handshake_ms", "web_socket_upgrade_ms", "qmux_setup_ms"][..],
+            ),
+        ] {
+            let (port, accept) = spawn_native_server(&format!("connect-timing-{scheme}"));
+            let client = falling_back_client().with_web_socket_head_start(HANDSHAKE_TIMEOUT);
+
+            // Act
+            connect_sessions_from(
+                &client,
+                &format!("{scheme}://127.0.0.1:{port}{path}"),
+                accept,
+            )
+            .await
+            .unwrap();
+
+            // Assert
+            let attempts = telemetry.events("transport attempt finished");
+            let accepts = telemetry.events("transport accept finished");
+            let attempt = logged_over(&attempts, transport);
+            let accepted = logged_over(&accepts, transport);
+            assert!(attempt.field("connect_attempt_id").is_some());
+            assert_eq!(
+                attempt.field("connect_attempt_id"),
+                accepted.field("connect_attempt_id"),
+                "{transport}"
+            );
+            for (logged, phases) in [(attempt, dial_phases), (accepted, accept_phases)] {
+                assert_eq!(logged.field("outcome"), Some("ok"), "{transport}");
+                assert_eq!(logged.field("pending_phase"), None, "{transport}");
+                for phase in phases {
+                    assert!(logged.field(phase).is_some(), "{transport} {phase}");
+                }
+            }
+            let connects = telemetry.events("transport connect finished");
+            let connected = logged_over(&connects, transport);
+            assert_eq!(connected.span(), Some("moqt.session.connect"));
+            assert_eq!(connected.field("outcome"), Some("ok"));
+            assert_eq!(connected.field("connect_id"), attempt.field("connect_id"));
+        }
+    }
+
+    #[tokio::test]
+    async fn the_attempt_that_loses_the_race_is_logged_as_cancelled() {
+        // Arrange
+        let (telemetry, _guard) = capture_telemetry();
+        let blocked = udp_blocked_server("connect-timing-race");
+        let _accepted = accept_sessions(blocked.server);
+        let client = falling_back_client().with_web_socket_head_start(Duration::from_millis(100));
+
+        // Act
+        let _session = within(async {
+            client
+                .connect(&format!("moqt://127.0.0.1:{}", blocked.port))
+                .await?
+                .await
+        })
+        .await
+        .unwrap();
+
+        // Assert: the fallback started after the head start, under the same connect
+        let attempts = telemetry.events("transport attempt finished");
+        let quic = logged_over(&attempts, "QUIC");
+        let web_socket = logged_over(&attempts, "WebSocket");
+        assert_eq!(quic.field("outcome"), Some("cancelled"));
+        assert_eq!(quic.field("pending_phase"), Some("quic_handshake"));
+        assert_eq!(web_socket.field("outcome"), Some("ok"));
+        assert!(quic.field("connect_id").is_some());
+        assert_eq!(quic.field("connect_id"), web_socket.field("connect_id"));
+        assert_ne!(
+            quic.field("connect_attempt_id"),
+            web_socket.field("connect_attempt_id")
+        );
+        let fallback_start: u64 = web_socket
+            .field("start_offset_ms")
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(fallback_start >= 100, "{fallback_start}");
+        let connects = telemetry.events("transport connect finished");
+        assert_eq!(connects[0].field("transport"), Some("WebSocket"));
+    }
+
+    #[tokio::test]
+    async fn attempts_that_fail_are_logged_with_the_phase_they_failed_in() {
+        // Arrange
+        let (telemetry, _guard) = capture_telemetry();
+        let port = refusing_server("connect-timing-failed");
+        let client = falling_back_client();
+
+        // Act
+        let _ = within(client.connect(&format!("moqt://127.0.0.1:{port}"))).await;
+
+        // Assert
+        let attempts = telemetry.events("transport attempt finished");
+        for (transport, phase) in [
+            ("QUIC", "quic_handshake"),
+            ("WebSocket", "web_socket_upgrade"),
+        ] {
+            let attempt = logged_over(&attempts, transport);
+            assert_eq!(attempt.field("outcome"), Some("failed"), "{transport}");
+            assert_eq!(attempt.field("pending_phase"), Some(phase), "{transport}");
+        }
+        let connects = telemetry.events("transport connect finished");
+        assert_eq!(connects[0].field("outcome"), Some("failed"));
+    }
+
+    #[tokio::test]
+    async fn a_dropped_connect_is_logged_as_cancelled() {
+        // Arrange: a UDP port that never answers
+        let (telemetry, _guard) = capture_telemetry();
+        let silent = std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let url = format!("moqt://127.0.0.1:{}", silent.local_addr().unwrap().port());
+        let client = falling_back_client().with_web_socket_head_start(HANDSHAKE_TIMEOUT);
+
+        // Act
+        let timed_out =
+            tokio::time::timeout(Duration::from_millis(100), client.connect(&url)).await;
+
+        // Assert
+        assert!(timed_out.is_err());
+        for (message, phase) in [
+            ("transport attempt finished", "quic_handshake"),
+            ("transport connect finished", "transport"),
+        ] {
+            let logged = telemetry.events(message);
+            assert_eq!(logged.len(), 1, "{message}");
+            assert_eq!(logged[0].field("outcome"), Some("cancelled"));
+            assert_eq!(logged[0].field("pending_phase"), Some(phase));
+        }
     }
 
     #[tokio::test]

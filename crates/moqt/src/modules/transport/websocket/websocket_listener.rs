@@ -22,12 +22,16 @@ use tokio_tungstenite::{
     },
 };
 
-use super::{HANDSHAKE_TIMEOUT, HTTP11_ALPN, tungstenite_transport::split, web_socket_config};
+use super::{
+    CONNECT_ATTEMPT_HEADER, HANDSHAKE_TIMEOUT, HTTP11_ALPN, tungstenite_transport::split,
+    web_socket_config,
+};
 use crate::modules::{
     executor::{self, AbortOnDrop},
     transport::{
         accept_error::AcceptError,
         application_protocol::ApplicationProtocols,
+        connect_timing::{ConnectPhase, ConnectTiming},
         qmux::{qmux_connection::QmuxConnection, stream_id::Role, subprotocol},
         server_transport_config::load_cert_and_key,
         transport_addresses::TransportAddresses,
@@ -106,14 +110,22 @@ async fn accept_loop(
         let accepted_sender = accepted_sender.clone();
         let protocols = protocols.clone();
         executor::spawn("WebSocket Handshake", async move {
-            let handshake = handshake(tcp, acceptor, protocols, refusing);
+            let mut timing = ConnectTiming::accept();
+            timing.set_transport("WebSocket");
+            let handshake = handshake(tcp, acceptor, protocols, refusing, &mut timing);
             match tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake).await {
-                Ok(Ok(connection)) => {
-                    let _ = accepted_sender.send(connection).await;
+                Ok(result) => {
+                    timing.finish(&result);
+                    match result {
+                        Ok(connection) => {
+                            let _ = accepted_sender.send(connection).await;
+                        }
+                        Err(error) => {
+                            tracing::debug!(%error, %remote, "WebSocket handshake failed");
+                        }
+                    }
                 }
-                Ok(Err(error)) => {
-                    tracing::debug!(%error, %remote, "WebSocket handshake failed");
-                }
+                // `timing` is dropped unfinished, so it logs `cancelled`.
                 Err(_) => tracing::debug!(%remote, "WebSocket handshake timed out"),
             }
         });
@@ -125,20 +137,25 @@ async fn handshake(
     acceptor: TlsAcceptor,
     protocols: ApplicationProtocols,
     refusing: Arc<AtomicBool>,
+    timing: &mut ConnectTiming,
 ) -> anyhow::Result<QmuxConnection> {
     tcp.set_nodelay(true)?;
     let addresses = TransportAddresses {
         remote: Some(tcp.peer_addr()?),
         local_ip: Some(tcp.local_addr()?.ip()),
     };
+    timing.enter(ConnectPhase::TlsHandshake);
     let tls = acceptor.accept(tcp).await.context("TLS handshake failed")?;
 
+    let attempt_id = Arc::new(Mutex::new(None));
     let selected = Arc::new(Mutex::new(None));
     let callback = {
         let selected = selected.clone();
+        let attempt_id = attempt_id.clone();
         // The signature is tungstenite's `Callback`.
         #[allow(clippy::result_large_err)]
         move |request: &Request, mut response: Response| -> Result<Response, ErrorResponse> {
+            *attempt_id.lock().expect("connect attempt id lock") = connect_attempt_id(request);
             if refusing.load(Ordering::SeqCst) {
                 return Err(error_response(StatusCode::SERVICE_UNAVAILABLE, "draining"));
             }
@@ -162,9 +179,12 @@ async fn handshake(
             Ok(response)
         }
     };
-    let stream = accept_hdr_async_with_config(tls, callback, Some(web_socket_config()))
-        .await
-        .context("WebSocket upgrade failed")?;
+    timing.enter(ConnectPhase::WebSocketUpgrade);
+    let stream = accept_hdr_async_with_config(tls, callback, Some(web_socket_config())).await;
+    if let Some(id) = attempt_id.lock().expect("connect attempt id lock").take() {
+        timing.set_attempt_id(id);
+    }
+    let stream = stream.context("WebSocket upgrade failed")?;
     let chosen = selected
         .lock()
         .expect("selected subprotocol lock")
@@ -174,7 +194,19 @@ async fn handshake(
     tracing::debug!(subprotocol = %chosen, remote = ?addresses.remote, "WebSocket upgraded");
 
     let (sink, source) = split(stream);
+    timing.enter(ConnectPhase::QmuxSetup);
     QmuxConnection::establish(sink, source, Role::Server, alpn, addresses).await
+}
+
+/// The client's ID for this dial, when it has the form `ConnectTiming` gives
+/// one; anything else is left out of the logs.
+fn connect_attempt_id(request: &Request) -> Option<String> {
+    let id = request
+        .headers()
+        .get(CONNECT_ATTEMPT_HEADER)?
+        .to_str()
+        .ok()?;
+    (id.len() == 40 && id.bytes().all(|byte| byte.is_ascii_hexdigit())).then(|| id.to_string())
 }
 
 fn error_response(status: StatusCode, reason: &str) -> ErrorResponse {

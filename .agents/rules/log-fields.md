@@ -38,7 +38,14 @@ Use only field names from this table; add new names here before using them:
 | `dropped_records` | Telemetry records evicted before they were reported |
 | `memory_cache_bytes` | Summed in-memory payload bytes across cached tracks after an eviction pass |
 | `is_relay` | Whether the token's app is a relay |
-| `outcome` | Request result (`ok`, `rejected`, `timeout`, `failed`) or service call result (`relay.vts.verify`: `verified`/`unauthorized`/`unavailable`; `vts.request`: `verified`/`malformed_token`/`unknown_app`/`invalid_signature`) |
+| `connect_id` | Random ID of one client transport open, shared by its dial attempts |
+| `connect_attempt_id` | Random ID of one dial, logged by both ends (the initial destination connection ID on QUIC and WebTransport, an upgrade header on WebSocket) |
+| `pending_phase` | Phase a failed or cancelled connect, dial or accept was in (`dns`, `transport`, `quic_handshake`, …) |
+| `start_offset_ms` | Milliseconds from the start of a transport open to the start of a dial attempt |
+| `dns_ms` / `quic_handshake_ms` / `tcp_connect_ms` / `tls_handshake_ms` | Milliseconds a finished connect phase took |
+| `web_transport_connect_ms` / `web_transport_accept_ms` / `web_transport_respond_ms` | Milliseconds of the client's WebTransport CONNECT, the server's wait for it, and its response |
+| `web_socket_upgrade_ms` / `qmux_setup_ms` | Milliseconds of the WebSocket upgrade and of the QMux transport parameter exchange |
+| `outcome` | Request result (`ok`, `rejected`, `timeout`, `failed`), transport open, dial or accept result (`ok`, `failed`, `cancelled`) or service call result (`relay.vts.verify`: `verified`/`unauthorized`/`unavailable`; `vts.request`: `verified`/`malformed_token`/`unknown_app`/`invalid_signature`) |
 | `relay_hostname` | Relay host on every root span (carried on each stdout line) |
 | `url` / `fallback_url` | Connection URL and `wss://` fallback URL |
 | `retry_delay_ms` | Milliseconds before the next retry attempt |

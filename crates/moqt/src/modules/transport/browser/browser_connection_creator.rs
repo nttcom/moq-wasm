@@ -12,6 +12,7 @@ use crate::modules::transport::{
     accept_error::AcceptError,
     application_protocol::ApplicationProtocols,
     connect_target::{ClientTransport, ConnectTarget},
+    connect_timing::ConnectTiming,
     transport_connection_creator::{TransportAccepting, TransportConnectionCreator},
 };
 
@@ -57,6 +58,7 @@ impl TransportConnectionCreator for BrowserConnectionCreator {
     async fn create_new_transport(
         &self,
         target: &ConnectTarget,
+        _timing: &mut ConnectTiming,
     ) -> anyhow::Result<BoxedConnection> {
         match target.transport {
             ClientTransport::WebTransport => {}
