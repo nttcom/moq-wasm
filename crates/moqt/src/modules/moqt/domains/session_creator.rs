@@ -763,6 +763,7 @@ mod tests {
             for (logged, phases) in [(attempt, dial_phases), (accepted, accept_phases)] {
                 assert_eq!(logged.field("outcome"), Some("ok"), "{transport}");
                 assert_eq!(logged.field("pending_phase"), None, "{transport}");
+                assert_eq!(logged.field("pending_phase_ms"), None, "{transport}");
                 for phase in phases {
                     assert!(logged.field(phase).is_some(), "{transport} {phase}");
                 }
@@ -786,7 +787,7 @@ mod tests {
         // Act
         let _session = within(async {
             client
-                .connect(&format!("moqt://127.0.0.1:{}", blocked.port))
+                .connect(&format!("https://127.0.0.1:{}/moq", blocked.port))
                 .await?
                 .await
         })
@@ -795,15 +796,23 @@ mod tests {
 
         // Assert: the fallback started after the head start, under the same connect
         let attempts = telemetry.events("transport attempt finished");
-        let quic = logged_over(&attempts, "QUIC");
+        let primary = logged_over(&attempts, "WebTransport");
         let web_socket = logged_over(&attempts, "WebSocket");
-        assert_eq!(quic.field("outcome"), Some("cancelled"));
-        assert_eq!(quic.field("pending_phase"), Some("quic_handshake"));
+        assert_eq!(primary.field("outcome"), Some("cancelled"));
+        assert_eq!(primary.field("pending_phase"), Some("quic_handshake"));
+        let pending_ms = primary
+            .field("pending_phase_ms")
+            .unwrap()
+            .parse::<u64>()
+            .unwrap();
+        let elapsed_ms = primary.field("elapsed_ms").unwrap().parse::<u64>().unwrap();
+        assert!(pending_ms > 0 && pending_ms <= elapsed_ms);
+        assert_eq!(primary.field("quic_handshake_ms"), None);
         assert_eq!(web_socket.field("outcome"), Some("ok"));
-        assert!(quic.field("connect_id").is_some());
-        assert_eq!(quic.field("connect_id"), web_socket.field("connect_id"));
+        assert!(primary.field("connect_id").is_some());
+        assert_eq!(primary.field("connect_id"), web_socket.field("connect_id"));
         assert_ne!(
-            quic.field("connect_attempt_id"),
+            primary.field("connect_attempt_id"),
             web_socket.field("connect_attempt_id")
         );
         let fallback_start: u64 = web_socket
@@ -835,6 +844,7 @@ mod tests {
             let attempt = logged_over(&attempts, transport);
             assert_eq!(attempt.field("outcome"), Some("failed"), "{transport}");
             assert_eq!(attempt.field("pending_phase"), Some(phase), "{transport}");
+            assert!(attempt.field("pending_phase_ms").is_some(), "{transport}");
         }
         let connects = telemetry.events("transport connect finished");
         assert_eq!(connects[0].field("outcome"), Some("failed"));

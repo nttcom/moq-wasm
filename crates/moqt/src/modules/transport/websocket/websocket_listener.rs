@@ -1,7 +1,7 @@
 use std::{
     net::{Ipv6Addr, SocketAddr},
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -113,20 +113,16 @@ async fn accept_loop(
             let mut timing = ConnectTiming::accept();
             timing.set_transport("WebSocket");
             let handshake = handshake(tcp, acceptor, protocols, refusing, &mut timing);
-            match tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake).await {
-                Ok(result) => {
-                    timing.finish(&result);
-                    match result {
-                        Ok(connection) => {
-                            let _ = accepted_sender.send(connection).await;
-                        }
-                        Err(error) => {
-                            tracing::debug!(%error, %remote, "WebSocket handshake failed");
-                        }
-                    }
+            let result = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake)
+                .await
+                .context("WebSocket handshake timed out")
+                .and_then(|result| result);
+            timing.finish(&result);
+            match result {
+                Ok(connection) => {
+                    let _ = accepted_sender.send(connection).await;
                 }
-                // `timing` is dropped unfinished, so it logs `cancelled`.
-                Err(_) => tracing::debug!(%remote, "WebSocket handshake timed out"),
+                Err(error) => tracing::debug!(%error, %remote, "WebSocket handshake failed"),
             }
         });
     }
@@ -147,49 +143,39 @@ async fn handshake(
     timing.enter(ConnectPhase::TlsHandshake);
     let tls = acceptor.accept(tcp).await.context("TLS handshake failed")?;
 
-    let attempt_id = Arc::new(Mutex::new(None));
-    let selected = Arc::new(Mutex::new(None));
-    let callback = {
-        let selected = selected.clone();
-        let attempt_id = attempt_id.clone();
-        // The signature is tungstenite's `Callback`.
-        #[allow(clippy::result_large_err)]
-        move |request: &Request, mut response: Response| -> Result<Response, ErrorResponse> {
-            *attempt_id.lock().expect("connect attempt id lock") = connect_attempt_id(request);
-            if refusing.load(Ordering::SeqCst) {
-                return Err(error_response(StatusCode::SERVICE_UNAVAILABLE, "draining"));
-            }
-            let offered = request
-                .headers()
-                .get(SEC_WEBSOCKET_PROTOCOL)
-                .and_then(|value| value.to_str().ok())
-                .map(subprotocol::offered)
-                .unwrap_or_default();
-            let Some(chosen) = protocols.select_web_socket(&offered) else {
-                return Err(error_response(
-                    StatusCode::BAD_REQUEST,
-                    "no supported QMux subprotocol offered",
-                ));
-            };
-            response.headers_mut().insert(
-                SEC_WEBSOCKET_PROTOCOL,
-                HeaderValue::from_str(&chosen).expect("a subprotocol is an HTTP token"),
-            );
-            *selected.lock().expect("selected subprotocol lock") = Some(chosen);
-            Ok(response)
-        }
-    };
     timing.enter(ConnectPhase::WebSocketUpgrade);
-    let stream = accept_hdr_async_with_config(tls, callback, Some(web_socket_config())).await;
-    if let Some(id) = attempt_id.lock().expect("connect attempt id lock").take() {
-        timing.set_attempt_id(id);
-    }
-    let stream = stream.context("WebSocket upgrade failed")?;
-    let chosen = selected
-        .lock()
-        .expect("selected subprotocol lock")
-        .take()
-        .expect("the upgrade callback selected a subprotocol");
+    let mut selected = None;
+    #[allow(clippy::result_large_err)]
+    let callback = |request: &Request, mut response: Response| -> Result<Response, ErrorResponse> {
+        if let Some(id) = connect_attempt_id(request) {
+            timing.set_attempt_id(id);
+        }
+        if refusing.load(Ordering::SeqCst) {
+            return Err(error_response(StatusCode::SERVICE_UNAVAILABLE, "draining"));
+        }
+        let offered = request
+            .headers()
+            .get(SEC_WEBSOCKET_PROTOCOL)
+            .and_then(|value| value.to_str().ok())
+            .map(subprotocol::offered)
+            .unwrap_or_default();
+        let Some(chosen) = protocols.select_web_socket(&offered) else {
+            return Err(error_response(
+                StatusCode::BAD_REQUEST,
+                "no supported QMux subprotocol offered",
+            ));
+        };
+        response.headers_mut().insert(
+            SEC_WEBSOCKET_PROTOCOL,
+            HeaderValue::from_str(&chosen).expect("a subprotocol is an HTTP token"),
+        );
+        selected = Some(chosen);
+        Ok(response)
+    };
+    let stream = accept_hdr_async_with_config(tls, callback, Some(web_socket_config()))
+        .await
+        .context("WebSocket upgrade failed")?;
+    let chosen = selected.expect("the upgrade callback selected a subprotocol");
     let alpn = subprotocol::alpn_of(&chosen).flatten().map(str::to_string);
     tracing::debug!(subprotocol = %chosen, remote = ?addresses.remote, "WebSocket upgraded");
 

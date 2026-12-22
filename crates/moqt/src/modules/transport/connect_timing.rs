@@ -158,7 +158,8 @@ impl Drop for ConnectTiming {
         if cfg!(target_arch = "wasm32") {
             return;
         }
-        let elapsed_ms = millis(executor::now() - self.started);
+        let now = executor::now();
+        let elapsed_ms = millis(now - self.started);
         let start_offset_ms = match self.operation {
             Operation::Attempt { start_offset } => Some(millis(start_offset)),
             Operation::Connect | Operation::Accept => None,
@@ -171,6 +172,7 @@ impl Drop for ConnectTiming {
                     transport = self.transport,
                     outcome = self.outcome,
                     pending_phase = self.pending.map(|(phase, _)| phase.name()),
+                    pending_phase_ms = self.pending.map(|(_, started)| millis(now - started)),
                     elapsed_ms,
                     start_offset_ms,
                     dns_ms = self.phase_ms(ConnectPhase::Dns),

@@ -40,6 +40,7 @@ Use only field names from this table; add new names here before using them:
 | `is_relay` | Whether the token's app is a relay |
 | `connect_id` | Random ID of one client transport open, shared by its dial attempts |
 | `connect_attempt_id` | Random ID of one dial, logged by both ends (the initial destination connection ID on QUIC and WebTransport, an upgrade header on WebSocket) |
+| `pending_phase_ms` | Milliseconds spent in the unfinished phase up to failure or cancellation |
 | `pending_phase` | Phase a failed or cancelled connect, dial or accept was in (`dns`, `transport`, `quic_handshake`, …) |
 | `start_offset_ms` | Milliseconds from the start of a transport open to the start of a dial attempt |
 | `dns_ms` / `quic_handshake_ms` / `tcp_connect_ms` / `tls_handshake_ms` | Milliseconds a finished connect phase took |
