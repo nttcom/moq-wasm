@@ -1,4 +1,5 @@
 pub mod api_server;
+pub mod app_scope;
 pub mod app_verifier;
 mod browser_json;
 pub mod clickhouse;

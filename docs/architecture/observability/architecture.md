@@ -4,7 +4,7 @@
 Living document (PoC). Update alongside any change to design intent, module boundaries, runtime flow, or invariants.
 
 ## Scope
-Live and historical visibility into an app's relay-mesh traffic: per-session transport stats, per-track/per-subscription delivery counters, and pub/sub topology. Readers see only the app named by their token (`anon` without one); operators view all apps and relay-wide metrics in HyperDX.
+Live and historical visibility into an app's relay-mesh traffic: per-session transport stats, per-track/per-subscription delivery counters, and pub/sub topology. Readers see only the app named by their token (`anon` without one), except that the console reads the combined usage of the public demos (`anon` and `temp-*`); operators view all apps and relay-wide metrics in HyperDX.
 
 Target scale: 3 relays, up to 100 clients.
 
@@ -20,7 +20,7 @@ flowchart LR
   G -->|"OTLP metrics"| K
   K -->|INSERT| L[("otel.otel_logs / otel_metrics_*")]
   L -->|"Materialized views"| T[("observability.*")]
-  B["Browser Page / Console"] -->|"GET /api/snapshots, /series, /usage"| O["observability server"]
+  B["Browser Page / Console"] -->|"GET /api/snapshots, /series, /usage, /demo-usage"| O["observability server"]
   O -->|SELECT| T
   Clients["Browser / Python / moq-cli"] -->|"POST /api/client-telemetry"| O
   O -->|"OTLP/JSON logs, traces, metrics"| K
@@ -87,11 +87,13 @@ Counters are cumulative since start (rates derive from deltas, so dropped snapsh
 | `GET /api/namespaces?from=&to=` | Up to 1,000 namespaces in range (tracks, relays, first/last seen, distinct client subscriptions + range totals) |
 | `GET /api/series?relay_id=&target=relay\|session\|track\|subscription&from=&to=&points=` | Bucketed (≥ 1 s) rates from consecutive bucket-end samples (restarts emit no point; ratios denominator-weighted). Scoped to caller's app; typed ClickHouse params. |
 | `GET /api/usage?from=&to=[&points=]` | Console usage summary over client sessions only (excludes relay sessions to avoid double-counting): `traffic` (`SeriesTarget::App`), per-relay totals, top 20 `namespaces`, top 1,000 `sessions`. (New sessions miss ≤ 1 s before first snapshot.) |
+| `GET /api/demo-usage?from=&to=[&points=]` | The same summary over `anon` and every `temp-*` app together (`AppScope::Demos`). Relay app token only |
 
 Ranges exceeding 7 days or `points > 300` return `400`.
 
 ### Access & Privacy (`viewer::viewer_app`, `app_verifier::AppVerifier`)
 - **Auth**: No `Authorization` → `anon`. With Bearer token → VTS verify + `SignedToken::check` + require `subscribe == ""` (prevents room-scoped tokens reading whole app; wrong claim `403`, invalid `401`, missing/down VTS `503`). Verified tokens cache in memory (cleared at 1,024 entries) for up to 60 s, or until `check` fails, so a rotated secret or deleted app takes effect within a minute.
+- **Demo usage**: `/api/demo-usage` requires a relay app's token (`viewer_demos`: none `401`, a client app's `403`), because its namespaces reveal temporary `appId`s, which are meant to be unguessable.
 - **Snapshot scoping**: Keeps only the app's client sessions, tracks, and subscriptions. Inter-relay sessions stay only when referenced, stripped of counters (leaving only ID, peer, addresses); relay `process` figures are omitted.
 - **IP masking**: Client IPs are masked before leaving the server (`203.0.113.x:50123`, IPv6 keeps first 3 groups, port kept); relay IPs remain unmasked for link resolution; ClickHouse keeps raw IPs.
 

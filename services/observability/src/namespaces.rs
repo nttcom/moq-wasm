@@ -3,9 +3,10 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    app_scope::AppScope,
     clickhouse::ClickHouse,
     schema::{SUBSCRIPTION_STATS, TRACK_STATS},
-    series::{APP_NAMESPACE, RANGE, app_client_sessions_sql},
+    series::{RANGE, app_client_sessions_sql},
 };
 
 const MAX_NAMESPACES: u64 = 1_000;
@@ -50,24 +51,26 @@ pub async fn published_namespaces(
     query: &NamespaceQuery,
 ) -> anyhow::Result<PublishedNamespaces> {
     let database = clickhouse.database();
-    let params = [
+    let scope = AppScope::App(query.app_id.clone());
+    let mut params = vec![
         ("from", query.from_ms.to_string()),
         ("to", query.to_ms.to_string()),
-        ("app", query.app_id.clone()),
-        ("limit", MAX_NAMESPACES.to_string()),
     ];
-    let client_sessions = app_client_sessions_sql(database);
+    params.extend(scope.params());
+    params.push(("limit", MAX_NAMESPACES.to_string()));
+    let client_sessions = app_client_sessions_sql(database, &scope);
+    let condition = scope.namespaces_condition();
     let namespaces_sql = format!(
         "SELECT namespace, groupUniqArray(name) AS tracks, groupUniqArray(relay_id) AS relays, \
          min(timestamp_ms) AS first_seen_ms, max(timestamp_ms) AS last_seen_ms \
          FROM {database}.{TRACK_STATS} \
-         WHERE {RANGE} AND {APP_NAMESPACE} \
+         WHERE {RANGE} AND {condition} \
          GROUP BY namespace ORDER BY last_seen_ms DESC LIMIT {{limit:UInt64}}"
     );
     let subscriptions_sql = format!(
         "SELECT namespace, uniqExact(relay_id, subscriber_session_id, request_id) AS subscriptions \
          FROM {database}.{SUBSCRIPTION_STATS} \
-         WHERE {RANGE} AND {APP_NAMESPACE} AND (relay_id, subscriber_session_id) IN ({client_sessions}) \
+         WHERE {RANGE} AND {condition} AND (relay_id, subscriber_session_id) IN ({client_sessions}) \
          GROUP BY namespace"
     );
     let clients_sql =
