@@ -96,6 +96,33 @@ let mut samples = vec![0.0_f32; 960]; // 20 ms of one channel at NoiseSuppressor
 suppressor.process(&mut samples);
 ```
 
+## Frame microphone audio
+
+To feed microphone PCM to your Opus encoder, push each captured block with its capture time to `media::AudioFramer`. It returns fixed-length frames with their capture time and LOC audio level, and keeps the time right after samples are lost. Do not count frames for the timestamp: every loss would leave the audio further behind the video. The SDK does not encode or decode:
+
+```rust,no_run
+use moq_wasm::media::{self, AudioFormat, AudioFramer, MediaSourceOptions};
+use std::time::Duration;
+
+# async fn run(session: &moq_wasm::Session, captured: &[(u64, Vec<f32>)]) -> anyhow::Result<()> {
+let broadcast = media::create_broadcast(session, &["anon", "room"]).announce().await?;
+let audio = broadcast.add_media_source(MediaSourceOptions::new("microphone"));
+audio.configure_audio("opus", 48_000, 1, None)?;
+let mut framer = AudioFramer::new(
+    AudioFormat { sample_rate: 48_000, channels: 1 },
+    Duration::from_millis(20),
+);
+let encode = |pcm: &[f32]| -> Vec<u8> { vec![0; pcm.len() / 12] }; // your Opus encoder
+
+for (capture_micros, samples) in captured {
+    for frame in framer.push(*capture_micros, samples) {
+        audio.push_audio(encode(&frame.samples), frame.timestamp_micros, Some(frame.level))?;
+    }
+}
+# Ok(())
+# }
+```
+
 ## Watch and follow broadcasts
 
 `media::watch_broadcasts` spawns a handler for each remote broadcast under a prefix (skipping this session's own) and aborts it on withdrawal. `RemoteBroadcast` reads the MSF catalog, follows tracks across restarts, and reads retained event timelines:

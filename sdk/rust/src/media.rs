@@ -2,6 +2,7 @@
 //! sources of encoded frames, published and followed as the browser SDK's
 //! `moq-wasm/media` and the Python SDK's `moq_wasm.media` do.
 mod annexb_splitter;
+mod audio_framer;
 mod catalog;
 mod event_timeline;
 mod loc_timestamp;
@@ -11,6 +12,7 @@ mod remote_broadcast;
 mod watch_broadcasts;
 
 pub use annexb_splitter::AnnexBSplitter;
+pub use audio_framer::{AudioFormat, AudioFrame, AudioFramer};
 pub use broadcast::{
     AudioDelivery, BroadcastTrackWriter, MediaSourceError, TrackKind,
     selection::{BitratePreference, TrackQuery},
