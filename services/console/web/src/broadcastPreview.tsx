@@ -6,7 +6,8 @@ import type { MoqPlayerElement } from 'moq-wasm/element'
 import 'moq-wasm/media/player.css'
 
 import { ApiError, api, describeError, type ConsoleApp, type StreamKey } from './api'
-import { Badge, Button, Card } from './ui'
+import PreviewControls from './previewControls'
+import { Badge, Card } from './ui'
 
 const PREVIEW_TOKEN_TTL_SECONDS = 300
 const RECONNECT_INITIAL_DELAY_MS = 1000
@@ -239,7 +240,7 @@ function LivePreviewCard({
   streamKeyName: string | null
 }) {
   const stage = useRef<HTMLDivElement>(null)
-  const playerElement = useRef<MoqPlayerElement | undefined>(undefined)
+  const [player, setPlayer] = useState<MoqPlayerElement>()
   const mutedRef = useRef(true)
   const [muted, setMuted] = useState(true)
   const [playerError, setPlayerError] = useState(false)
@@ -256,7 +257,7 @@ function LivePreviewCard({
     element.addEventListener('error', onError)
     element.session = session
     stage.current?.append(element)
-    playerElement.current = element
+    setPlayer(element)
     applyVolume()
     return () => {
       element.removeEventListener('statechange', applyVolume)
@@ -264,34 +265,30 @@ function LivePreviewCard({
       element.removeEventListener('error', onError)
       element.session = undefined
       element.remove()
-      playerElement.current = undefined
+      setPlayer(undefined)
     }
   }, [session, namespaceKey])
 
   const toggleMuted = () => {
     mutedRef.current = !mutedRef.current
     setMuted(mutedRef.current)
-    playerElement.current?.player?.setVolume(mutedRef.current ? 0 : 1)
+    player?.player?.setVolume(mutedRef.current ? 0 : 1)
   }
 
   return (
     <div className="overflow-hidden rounded-lg border border-line">
-      <div className="relative">
+      <div className="group relative">
         <div ref={stage} className="broadcast-preview-stage" />
         {playerError && (
           <p className="absolute inset-0 grid place-items-center bg-navy-deep px-4 text-center text-sm text-white">
             この配信を再生できませんでした。
           </p>
         )}
+        {!playerError && <PreviewControls element={player} muted={muted} onToggleMuted={toggleMuted} />}
       </div>
-      <div className="flex items-center justify-between gap-3 border-t border-line bg-white px-3.5 py-2.5">
-        <div className="min-w-0">
-          <p className="truncate font-mono text-[13px] text-strong">{path}</p>
-          {streamKeyName && <p className="truncate text-xs text-muted">ストリームキー: {streamKeyName}</p>}
-        </div>
-        <Button variant="secondary" size="sm" onClick={toggleMuted} aria-pressed={!muted}>
-          {muted ? '音声を出す' : 'ミュート'}
-        </Button>
+      <div className="border-t border-line bg-white px-3.5 py-2.5">
+        <p className="truncate font-mono text-[13px] text-strong">{path}</p>
+        {streamKeyName && <p className="truncate text-xs text-muted">ストリームキー: {streamKeyName}</p>}
       </div>
     </div>
   )

@@ -72,6 +72,43 @@
   object-fit: contain;
 }
 
+.preview-seek {
+  appearance: none;
+  height: 24px;
+  width: 100%;
+  cursor: pointer;
+  background: transparent;
+}
+
+.preview-seek::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(to right, var(--color-brand-300) var(--played), rgb(255 255 255 / 0.35) var(--played));
+}
+
+.preview-seek::-webkit-slider-thumb {
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  margin-top: -4px;
+  border-radius: 50%;
+  background: white;
+}
+
+.preview-seek::-moz-range-track {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(to right, var(--color-brand-300) var(--played), rgb(255 255 255 / 0.35) var(--played));
+}
+
+.preview-seek::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border: 0;
+  border-radius: 50%;
+  background: white;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

@@ -233,6 +233,44 @@ test('the 配信 page previews a live broadcast and again after it is republishe
     .toBeGreaterThan(0)
   expect(pageErrors.filter((message) => /Content Security Policy|Refused to/i.test(message))).toEqual([])
 
+  // Act: unmute from the button over the video
+  await main.getByRole('button', { name: '音声を出す' }).click()
+  await expect(main.getByRole('button', { name: 'ミュート' })).toBeVisible()
+
+  // Act: wait for something to rewind to, then skip back
+  await player.hover()
+  const seekbar = main.getByRole('slider', { name: '再生位置' })
+  await expect
+    .poll(
+      async () =>
+        seekbar.evaluate((input) => Number((input as HTMLInputElement).max) - Number((input as HTMLInputElement).min)),
+      { timeout: 60_000 }
+    )
+    .toBeGreaterThan(10)
+  await main.getByRole('button', { name: '−5秒' }).click()
+
+  // Assert: the card shows the past until it is taken back to live
+  const reviewCanvas = player.getByTestId('live-player-review-canvas')
+  const backToLive = main.getByRole('button', { name: 'ライブへ' })
+  await expect(reviewCanvas).toBeVisible()
+  await backToLive.click()
+  await expect(reviewCanvas).toBeHidden()
+  await expect(video).toBeVisible()
+
+  // Act / Assert: the left end of the seek bar, chosen with the keyboard
+  await player.hover()
+  await seekbar.press('Home')
+  await expect(reviewCanvas).toBeVisible()
+  await backToLive.click()
+  await expect(reviewCanvas).toBeHidden()
+
+  // Act / Assert: a position chosen with the pointer
+  await player.hover()
+  await seekbar.click()
+  await expect(reviewCanvas).toBeVisible()
+  await backToLive.click()
+  await expect(main.getByText('LIVE', { exact: true })).toBeVisible()
+
   // Act: stop the publisher
   await publisher.getByTestId('publisher-close-button').click()
   await expect(publisher.getByTestId('publisher-connection-status')).toContainText('切断しました')
