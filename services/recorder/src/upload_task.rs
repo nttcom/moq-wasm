@@ -1,13 +1,30 @@
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    io::{Read, Seek, SeekFrom},
+    path::{Path as LocalPath, PathBuf},
+    sync::Arc,
+};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
+use mediapack::mp4::{AtomHeader, ProgressiveMp4, ProgressivePlan, parse_atom_header};
 use object_store::{ObjectStore, buffered::BufWriter, path::Path};
-use tokio::{io::AsyncWriteExt, sync::mpsc, task::JoinHandle};
+use tokio::{
+    io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
+    sync::mpsc,
+    task::JoinHandle,
+};
+
+const SKIP_GAP_LIMIT: u64 = 64 * 1024;
+
+pub(crate) enum UploadFormat {
+    FragmentedMp4,
+    ProgressiveMp4,
+}
 
 /// Objects carry no attributes, since a `file://` store cannot hold them.
 pub(crate) struct Upload {
     pub(crate) path: PathBuf,
     pub(crate) key: Path,
+    pub(crate) format: UploadFormat,
 }
 
 pub(crate) struct UploadTask {
@@ -74,11 +91,37 @@ impl UploadQueue {
 }
 
 async fn upload_file(store: &Arc<dyn ObjectStore>, upload: &Upload) -> Result<()> {
+    let plan = match upload.format {
+        UploadFormat::ProgressiveMp4 => None,
+        UploadFormat::FragmentedMp4 => {
+            let path = upload.path.clone();
+            match tokio::task::spawn_blocking(move || scan_fragmented_mp4(&path)).await? {
+                Ok(plan) => Some(plan),
+                Err(error) => {
+                    tracing::warn!(
+                        file_path = %upload.path.display(),
+                        error = format!("{error:#}"),
+                        "cannot convert the recording to progressive MP4; uploading it unchanged"
+                    );
+                    None
+                }
+            }
+        }
+    };
     let mut file = tokio::fs::File::open(&upload.path)
         .await
         .with_context(|| format!("cannot open {}", upload.path.display()))?;
     let mut writer = BufWriter::new(Arc::clone(store), upload.key.clone());
-    if let Err(error) = tokio::io::copy(&mut file, &mut writer).await {
+    let written: std::io::Result<()> = async {
+        if let Some(plan) = plan {
+            write_progressive(&mut writer, &mut file, &plan).await?;
+        } else {
+            tokio::io::copy(&mut file, &mut writer).await?;
+        }
+        Ok(())
+    }
+    .await;
+    if let Err(error) = written {
         if let Err(abort) = writer.abort().await {
             tracing::warn!(object_key = %upload.key, error = %abort, "cannot abort the partial upload");
         }
@@ -93,6 +136,139 @@ async fn upload_file(store: &Arc<dyn ObjectStore>, upload: &Upload) -> Result<()
         .with_context(|| format!("uploaded, but cannot delete {}", upload.path.display()))
 }
 
+fn scan_fragmented_mp4(path: &LocalPath) -> Result<ProgressivePlan> {
+    let mut file =
+        std::fs::File::open(path).with_context(|| format!("cannot open {}", path.display()))?;
+    let file_len = file.metadata()?.len();
+    let mut offset = 0_u64;
+
+    let ftyp = read_atom_header(&mut file, offset, file_len)?;
+    ensure!(
+        ftyp.kind == *b"ftyp",
+        "expected ftyp, found {}",
+        ftyp.kind.escape_ascii()
+    );
+    offset = atom_end(offset, ftyp)?;
+    let moov_header = read_atom_header(&mut file, offset, file_len)?;
+    ensure!(
+        moov_header.kind == *b"moov",
+        "expected moov, found {}",
+        moov_header.kind.escape_ascii()
+    );
+    let moov = read_atom_bytes(&mut file, offset, moov_header.size)?;
+    let mut builder = ProgressiveMp4::new(&moov)?;
+    offset = atom_end(offset, moov_header)?;
+
+    let mut fragment_count = 0_usize;
+    while offset < file_len {
+        let moof_header = read_atom_header(&mut file, offset, file_len)?;
+        ensure!(
+            moof_header.kind == *b"moof",
+            "expected moof at offset {offset}, found {}",
+            moof_header.kind.escape_ascii()
+        );
+        let moof_end = atom_end(offset, moof_header)?;
+        let moof = read_atom_bytes(&mut file, offset, moof_header.size)?;
+        ensure!(moof_end < file_len, "moof at offset {offset} has no mdat");
+        let mdat_header = read_atom_header(&mut file, moof_end, file_len)?;
+        ensure!(
+            mdat_header.kind == *b"mdat",
+            "expected mdat after moof at offset {moof_end}, found {}",
+            mdat_header.kind.escape_ascii()
+        );
+        ensure!(
+            mdat_header.header_length == 8,
+            "mdat at offset {moof_end} has an extended size header"
+        );
+        let mdat_end = atom_end(moof_end, mdat_header)?;
+        builder.push_fragment(&moof, offset, mdat_header.size)?;
+        offset = mdat_end;
+        fragment_count += 1;
+    }
+    ensure!(fragment_count > 0, "fragmented MP4 has no fragments");
+    builder.finish()
+}
+
+fn atom_end(offset: u64, header: AtomHeader) -> Result<u64> {
+    offset
+        .checked_add(header.size)
+        .context("atom offset overflow")
+}
+
+fn read_atom_header(file: &mut std::fs::File, offset: u64, file_len: u64) -> Result<AtomHeader> {
+    let remaining = file_len
+        .checked_sub(offset)
+        .context("atom offset passes the file end")?;
+    ensure!(
+        remaining >= 8,
+        "atom header is truncated: {remaining} bytes left"
+    );
+    file.seek(SeekFrom::Start(offset))?;
+    let mut bytes = [0_u8; 16];
+    file.read_exact(&mut bytes[..8])?;
+    let size32 = u32::from_be_bytes(bytes[..4].try_into()?);
+    let header_length = if size32 == 1 {
+        ensure!(
+            remaining >= 16,
+            "atom header is truncated: {remaining} bytes left"
+        );
+        file.read_exact(&mut bytes[8..16])?;
+        16
+    } else {
+        8
+    };
+    let kind: [u8; 4] = bytes[4..8].try_into()?;
+    ensure!(
+        size32 != 0,
+        "atom {} has invalid size 0",
+        kind.escape_ascii()
+    );
+    parse_atom_header(&bytes[..header_length], remaining)
+}
+
+fn read_atom_bytes(file: &mut std::fs::File, offset: u64, size: u64) -> Result<Vec<u8>> {
+    let size = usize::try_from(size).context("atom size does not fit in memory")?;
+    file.seek(SeekFrom::Start(offset))?;
+    let mut bytes = vec![0; size];
+    file.read_exact(&mut bytes)?;
+    Ok(bytes)
+}
+
+async fn write_progressive<R, W>(
+    writer: &mut W,
+    reader: &mut R,
+    plan: &ProgressivePlan,
+) -> std::io::Result<()>
+where
+    R: tokio::io::AsyncRead + tokio::io::AsyncSeek + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    writer.write_all(&plan.header).await?;
+    let mut buffer = vec![0_u8; 64 * 1024];
+    let mut position = 0_u64;
+    for range in &plan.ranges {
+        let gap = range.start.saturating_sub(position);
+        if range.start < position || gap > SKIP_GAP_LIMIT {
+            reader.seek(SeekFrom::Start(range.start)).await?;
+            position = range.start;
+        }
+        while position < range.start {
+            let want = (range.start - position).min(buffer.len() as u64) as usize;
+            reader.read_exact(&mut buffer[..want]).await?;
+            position += want as u64;
+        }
+        let mut remaining = range.end - range.start;
+        while remaining > 0 {
+            let want = remaining.min(buffer.len() as u64) as usize;
+            reader.read_exact(&mut buffer[..want]).await?;
+            writer.write_all(&buffer[..want]).await?;
+            remaining -= want as u64;
+            position += want as u64;
+        }
+    }
+    Ok(())
+}
+
 impl Drop for UploadTask {
     fn drop(&mut self) {
         self.handle.abort();
@@ -101,7 +277,17 @@ impl Drop for UploadTask {
 
 #[cfg(test)]
 mod tests {
-    use std::{fmt, time::Duration};
+    use std::{
+        fmt,
+        ops::Range,
+        pin::Pin,
+        sync::{
+            OnceLock,
+            atomic::{AtomicUsize, Ordering},
+        },
+        task::{Context, Poll},
+        time::Duration,
+    };
 
     use futures_util::stream::BoxStream;
     use object_store::{
@@ -109,9 +295,421 @@ mod tests {
         ObjectStoreExt, PutMultipartOptions, PutOptions, PutPayload, PutResult,
         Result as StoreResult, local::LocalFileSystem, memory::InMemory,
     };
+    use proptest::{collection::vec, prelude::*, sample::Index};
+    use tokio::io::{AsyncRead, AsyncSeek, ReadBuf};
 
     use super::*;
-    use crate::test_support::scratch_dir;
+    use crate::test_support::{
+        assert_events_equivalent, demux, fixture_fmp4_bytes, scratch_dir, write_fixture_fmp4,
+    };
+
+    fn fixture_fmp4() -> &'static [u8] {
+        static FIXTURE: OnceLock<Vec<u8>> = OnceLock::new();
+        FIXTURE.get_or_init(fixture_fmp4_bytes)
+    }
+
+    fn top_level_kinds(file: &[u8]) -> Vec<[u8; 4]> {
+        let mut kinds = Vec::new();
+        let mut offset = 0;
+        while offset < file.len() {
+            let header = parse_atom_header(&file[offset..], (file.len() - offset) as u64).unwrap();
+            kinds.push(header.kind);
+            offset += header.size as usize;
+        }
+        kinds
+    }
+
+    #[derive(Debug, Clone)]
+    struct TopAtom {
+        start: usize,
+        end: usize,
+        header_len: usize,
+        kind: [u8; 4],
+    }
+
+    fn parse_top_atoms(bytes: &[u8]) -> Vec<TopAtom> {
+        let mut atoms = Vec::new();
+        let mut offset = 0_usize;
+        while offset < bytes.len() {
+            let Ok(header) = parse_atom_header(&bytes[offset..], (bytes.len() - offset) as u64)
+            else {
+                break;
+            };
+            let Ok(size) = usize::try_from(header.size) else {
+                break;
+            };
+            let Some(end) = offset.checked_add(size) else {
+                break;
+            };
+            if end > bytes.len() {
+                break;
+            }
+            atoms.push(TopAtom {
+                start: offset,
+                end,
+                header_len: header.header_length as usize,
+                kind: header.kind,
+            });
+            offset = end;
+        }
+        atoms
+    }
+
+    fn box_offsets(bytes: &[u8], kind: &[u8; 4]) -> Vec<usize> {
+        fn walk(data: &[u8], base: usize, kind: &[u8; 4], found: &mut Vec<usize>) {
+            let mut offset = 0_usize;
+            while offset < data.len() {
+                let Ok(header) = parse_atom_header(&data[offset..], (data.len() - offset) as u64)
+                else {
+                    break;
+                };
+                let Ok(size) = usize::try_from(header.size) else {
+                    break;
+                };
+                let Some(end) = offset.checked_add(size) else {
+                    break;
+                };
+                if end > data.len() {
+                    break;
+                }
+                if header.kind == *kind {
+                    found.push(base + offset);
+                }
+                if matches!(
+                    &header.kind,
+                    b"moov"
+                        | b"trak"
+                        | b"mdia"
+                        | b"minf"
+                        | b"stbl"
+                        | b"moof"
+                        | b"traf"
+                        | b"edts"
+                        | b"mvex"
+                ) {
+                    let payload_start = offset + header.header_length as usize;
+                    walk(&data[payload_start..end], base + payload_start, kind, found);
+                }
+                offset = end;
+            }
+        }
+        let mut found = Vec::new();
+        walk(bytes, 0, kind, &mut found);
+        found
+    }
+
+    fn payload_ranges(bytes: &[u8]) -> Vec<Range<usize>> {
+        parse_top_atoms(bytes)
+            .into_iter()
+            .filter(|atom| atom.kind == *b"mdat")
+            .map(|atom| atom.start + atom.header_len..atom.end)
+            .collect()
+    }
+
+    fn mutable_ranges(bytes: &[u8]) -> Vec<Range<usize>> {
+        let payloads = payload_ranges(bytes);
+        let mut ranges = Vec::new();
+        let mut cursor = 0_usize;
+        for payload in payloads {
+            if cursor < payload.start {
+                ranges.push(cursor..payload.start);
+            }
+            cursor = cursor.max(payload.end);
+        }
+        if cursor < bytes.len() {
+            ranges.push(cursor..bytes.len());
+        }
+        ranges
+    }
+
+    fn pick_in_ranges(ranges: &[Range<usize>], index: &Index) -> Option<usize> {
+        let total: usize = ranges.iter().map(Range::len).sum();
+        if total == 0 {
+            return None;
+        }
+        let mut offset = index.index(total);
+        for range in ranges {
+            if offset < range.len() {
+                return Some(range.start + offset);
+            }
+            offset -= range.len();
+        }
+        None
+    }
+
+    fn pick_word(ranges: &[Range<usize>], index: &Index, width: usize) -> Option<usize> {
+        let mut spans = Vec::new();
+        let mut total = 0_usize;
+        for range in ranges {
+            let first = (range.start + 3) & !3;
+            if range.end >= first.saturating_add(width) {
+                let count = (range.end - first - width) / 4 + 1;
+                spans.push((first, count));
+                total += count;
+            }
+        }
+        if total == 0 {
+            return None;
+        }
+        let mut offset = index.index(total);
+        for (first, count) in spans {
+            if offset < count {
+                return Some(first + offset * 4);
+            }
+            offset -= count;
+        }
+        None
+    }
+
+    fn pick_span(ranges: &[Range<usize>], index: &Index, len: usize) -> Option<Range<usize>> {
+        let mut spans = Vec::new();
+        let mut total = 0_usize;
+        for range in ranges {
+            if range.len() >= len {
+                let count = range.len() - len + 1;
+                spans.push((range.start, count));
+                total += count;
+            }
+        }
+        if total == 0 {
+            return None;
+        }
+        let mut offset = index.index(total);
+        for (start, count) in spans {
+            if offset < count {
+                return Some(start + offset..start + offset + len);
+            }
+            offset -= count;
+        }
+        None
+    }
+
+    fn pick_indexed<T: Clone>(items: &[T], index: &Index) -> Option<T> {
+        if items.is_empty() {
+            None
+        } else {
+            Some(items[index.index(items.len())].clone())
+        }
+    }
+
+    fn fragment_ranges(bytes: &[u8]) -> Vec<Range<usize>> {
+        parse_top_atoms(bytes)
+            .windows(2)
+            .filter(|pair| pair[0].kind == *b"moof" && pair[1].kind == *b"mdat")
+            .map(|pair| pair[0].start..pair[1].end)
+            .collect()
+    }
+
+    #[derive(Debug, Clone)]
+    enum Mutation {
+        Byte(Index, u8),
+        Word(Index, u32),
+        Eight(Index, i64),
+        Insert(Index, Vec<u8>),
+        Delete(Index, usize),
+        Duplicate(Index, usize),
+        DuplicateFragment(Index),
+        RemoveFragment(Index),
+        DuplicateAtom(Index),
+        RemoveAtom(Index),
+        Concatenate,
+    }
+
+    fn mutation() -> impl Strategy<Value = Mutation> {
+        let word = prop_oneof![
+            Just(0u32),
+            Just(1),
+            Just(2),
+            Just(0x7fff_ffff),
+            Just(0x8000_0000),
+            Just(u32::MAX - 1),
+            Just(u32::MAX),
+            any::<u32>(),
+            Just(u32::from_be_bytes(*b"moov")),
+            Just(u32::from_be_bytes(*b"moof")),
+            Just(u32::from_be_bytes(*b"mdat")),
+            Just(u32::from_be_bytes(*b"ftyp")),
+            Just(u32::from_be_bytes(*b"traf")),
+            Just(u32::from_be_bytes(*b"trun")),
+            Just(u32::from_be_bytes(*b"tfdt")),
+            Just(u32::from_be_bytes(*b"tfhd")),
+            Just(u32::from_be_bytes(*b"free")),
+        ];
+        let eight = prop_oneof![
+            Just(i64::MIN),
+            Just(i64::MAX),
+            Just(-1),
+            Just(0),
+            any::<i64>(),
+        ];
+        prop_oneof![
+            (
+                any::<Index>(),
+                prop_oneof![Just(0u8), Just(0x7f), Just(0x80), Just(0xff), any::<u8>()]
+            )
+                .prop_map(|(index, value)| Mutation::Byte(index, value)),
+            (any::<Index>(), word).prop_map(|(index, value)| Mutation::Word(index, value)),
+            (any::<Index>(), eight).prop_map(|(index, value)| Mutation::Eight(index, value)),
+            (any::<Index>(), vec(any::<u8>(), 1..=8))
+                .prop_map(|(index, bytes)| Mutation::Insert(index, bytes)),
+            (any::<Index>(), 1..=16_usize).prop_map(|(index, len)| Mutation::Delete(index, len)),
+            (any::<Index>(), 1..=16_usize).prop_map(|(index, len)| Mutation::Duplicate(index, len)),
+            any::<Index>().prop_map(Mutation::DuplicateFragment),
+            any::<Index>().prop_map(Mutation::RemoveFragment),
+            any::<Index>().prop_map(Mutation::DuplicateAtom),
+            any::<Index>().prop_map(Mutation::RemoveAtom),
+            Just(Mutation::Concatenate),
+        ]
+    }
+
+    fn apply_mutation(bytes: &mut Vec<u8>, mutation: &Mutation) {
+        match mutation {
+            Mutation::Byte(index, value) => {
+                let ranges = mutable_ranges(bytes);
+                if let Some(position) = pick_in_ranges(&ranges, index) {
+                    bytes[position] = *value;
+                }
+            }
+            Mutation::Word(index, value) => {
+                let ranges = mutable_ranges(bytes);
+                if let Some(position) = pick_word(&ranges, index, 4) {
+                    bytes[position..position + 4].copy_from_slice(&value.to_be_bytes());
+                }
+            }
+            Mutation::Eight(index, value) => {
+                let ranges = mutable_ranges(bytes);
+                if let Some(position) = pick_word(&ranges, index, 8) {
+                    bytes[position..position + 8].copy_from_slice(&value.to_be_bytes());
+                }
+            }
+            Mutation::Insert(index, value) => {
+                let ranges = mutable_ranges(bytes);
+                if let Some(position) = pick_in_ranges(&ranges, index) {
+                    bytes.splice(position..position, value.iter().copied());
+                }
+            }
+            Mutation::Delete(index, len) => {
+                let ranges = mutable_ranges(bytes);
+                if let Some(span) = pick_span(&ranges, index, *len) {
+                    bytes.drain(span);
+                }
+            }
+            Mutation::Duplicate(index, len) => {
+                let ranges = mutable_ranges(bytes);
+                if let Some(span) = pick_span(&ranges, index, *len) {
+                    let copy = bytes[span.clone()].to_vec();
+                    bytes.splice(span.end..span.end, copy);
+                }
+            }
+            Mutation::DuplicateFragment(index) => {
+                let ranges = fragment_ranges(bytes);
+                if let Some(range) = pick_indexed(&ranges, index) {
+                    let copy = bytes[range.clone()].to_vec();
+                    bytes.splice(range.end..range.end, copy);
+                }
+            }
+            Mutation::RemoveFragment(index) => {
+                let ranges = fragment_ranges(bytes);
+                if let Some(range) = pick_indexed(&ranges, index) {
+                    bytes.drain(range);
+                }
+            }
+            Mutation::DuplicateAtom(index) => {
+                let ranges: Vec<_> = parse_top_atoms(bytes)
+                    .into_iter()
+                    .map(|atom| atom.start..atom.end)
+                    .collect();
+                if let Some(range) = pick_indexed(&ranges, index) {
+                    let copy = bytes[range.clone()].to_vec();
+                    bytes.splice(range.end..range.end, copy);
+                }
+            }
+            Mutation::RemoveAtom(index) => {
+                let ranges: Vec<_> = parse_top_atoms(bytes)
+                    .into_iter()
+                    .map(|atom| atom.start..atom.end)
+                    .collect();
+                if let Some(range) = pick_indexed(&ranges, index) {
+                    bytes.drain(range);
+                }
+            }
+            Mutation::Concatenate => {
+                let copy = bytes.clone();
+                bytes.extend_from_slice(&copy);
+            }
+        }
+    }
+
+    fn mutate_fixture(mutations: &[Mutation]) -> Vec<u8> {
+        let mut bytes = fixture_fmp4().to_vec();
+        for mutation in mutations {
+            apply_mutation(&mut bytes, mutation);
+        }
+        bytes
+    }
+
+    fn mdat_payloads(bytes: &[u8]) -> Vec<u8> {
+        let mut payloads = Vec::new();
+        for atom in parse_top_atoms(bytes) {
+            if atom.kind == *b"mdat" {
+                payloads.extend_from_slice(&bytes[atom.start + atom.header_len..atom.end]);
+            }
+        }
+        payloads
+    }
+
+    fn demux_events(data: &[u8]) -> Result<Vec<mediapack::MediaEvent>, String> {
+        let mut demuxer = mediapack::mp4::Demuxer::new();
+        let mut events = demuxer.push(data).map_err(|error| error.to_string())?;
+        events.extend(demuxer.finish().map_err(|error| error.to_string())?);
+        Ok(events)
+    }
+
+    fn runtime() -> &'static tokio::runtime::Runtime {
+        static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+        RUNTIME.get_or_init(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+        })
+    }
+
+    async fn upload_fragmented(name: &str, bytes: &[u8]) -> (Vec<u8>, bool) {
+        let dir = scratch_dir();
+        let path = dir.join(name);
+        tokio::fs::write(&path, bytes).await.unwrap();
+        let store = Arc::new(InMemory::new());
+        let task = UploadTask::run(store.clone());
+        let key = Path::from("recordings/anon/live/1700000000000-1.mp4");
+        task.queue().upload(Upload {
+            path: path.clone(),
+            key: key.clone(),
+            format: UploadFormat::FragmentedMp4,
+        });
+        let failed = task.finish().await;
+        assert!(failed.is_empty());
+        let uploaded = store
+            .get(&key)
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap()
+            .to_vec();
+        let exists = path.exists();
+        tokio::fs::remove_dir_all(&dir).await.unwrap();
+        (uploaded, exists)
+    }
+
+    fn scan_error(bytes: &[u8]) -> String {
+        let dir = scratch_dir();
+        let path = dir.join("rec.mp4");
+        std::fs::write(&path, bytes).unwrap();
+        let error = scan_fragmented_mp4(&path).unwrap_err().to_string();
+        std::fs::remove_dir_all(&dir).unwrap();
+        error
+    }
 
     #[derive(Debug)]
     struct FailingStore {
@@ -195,10 +793,12 @@ mod tests {
         queue.upload(Upload {
             path: failed_path.clone(),
             key: failed_key,
+            format: UploadFormat::ProgressiveMp4,
         });
         queue.upload(Upload {
             path: next_path.clone(),
             key: next_key.clone(),
+            format: UploadFormat::ProgressiveMp4,
         });
         let failed = task.finish().await;
 
@@ -225,6 +825,7 @@ mod tests {
         task.queue().upload(Upload {
             path: path.clone(),
             key: key.clone(),
+            format: UploadFormat::ProgressiveMp4,
         });
         let failed = task.finish().await;
 
@@ -234,6 +835,254 @@ mod tests {
         assert_eq!(&object.bytes().await.unwrap()[..], b"fragmented mp4");
         assert!(!path.exists());
         tokio::fs::remove_dir_all(&dir).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn uploads_a_fragmented_recording_as_progressive_mp4() {
+        // Arrange
+        let dir = scratch_dir();
+        let path = dir.join("rec-1.mp4");
+        write_fixture_fmp4(&path);
+        let source = std::fs::read(&path).unwrap();
+        let expected_events = demux(&source);
+        let store = Arc::new(InMemory::new());
+        let task = UploadTask::run(store.clone());
+        let key = Path::from("recordings/anon/live/1700000000000-1.mp4");
+
+        // Act
+        task.queue().upload(Upload {
+            path: path.clone(),
+            key: key.clone(),
+            format: UploadFormat::FragmentedMp4,
+        });
+        let failed = task.finish().await;
+
+        // Assert
+        assert!(failed.is_empty());
+        assert!(!path.exists());
+        let uploaded = store.get(&key).await.unwrap().bytes().await.unwrap();
+        assert_eq!(
+            &top_level_kinds(&uploaded)[..3],
+            &[*b"ftyp", *b"moov", *b"mdat"]
+        );
+        assert_events_equivalent(&expected_events, &demux(&uploaded));
+        tokio::fs::remove_dir_all(&dir).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn uploads_structurally_invalid_fragmented_files_unchanged() {
+        // Arrange: one case for each rejected shape the review reproduced
+        let complete = fixture_fmp4();
+        let atoms = parse_top_atoms(complete);
+        let moofs: Vec<&TopAtom> = atoms.iter().filter(|atom| atom.kind == *b"moof").collect();
+        let mdats: Vec<&TopAtom> = atoms.iter().filter(|atom| atom.kind == *b"mdat").collect();
+        assert!(moofs.len() >= 3 && mdats.len() >= 3);
+        let truns = box_offsets(complete, b"trun");
+        assert!(truns.len() >= 2);
+
+        let mut second_mdat_zero = complete.to_vec();
+        second_mdat_zero[mdats[1].start..mdats[1].start + 4].copy_from_slice(&0u32.to_be_bytes());
+
+        let mut second_moof_type = complete.to_vec();
+        second_moof_type[moofs[1].start + 4..moofs[1].start + 8].copy_from_slice(b"junk");
+
+        let mut second_trun_size = complete.to_vec();
+        second_trun_size[truns[1]..truns[1] + 4].copy_from_slice(&4u32.to_be_bytes());
+
+        let mut second_trun_zero = complete.to_vec();
+        second_trun_zero[truns[1]..truns[1] + 4].copy_from_slice(&0u32.to_be_bytes());
+
+        let mut second_traf_zero = complete.to_vec();
+        let second_traf = box_offsets(complete, b"traf")[1];
+        second_traf_zero[second_traf..second_traf + 4].copy_from_slice(&0u32.to_be_bytes());
+
+        let mut moov_swallows_fragment = complete.to_vec();
+        let moov = atoms.iter().find(|atom| atom.kind == *b"moov").unwrap();
+        let swallowing = u32::try_from(moofs[1].start - moov.start).unwrap();
+        moov_swallows_fragment[moov.start..moov.start + 4]
+            .copy_from_slice(&swallowing.to_be_bytes());
+
+        let mut concatenated = complete.to_vec();
+        concatenated.extend_from_slice(complete);
+
+        let mut last_mdat_too_large = complete.to_vec();
+        let last_mdat = mdats.last().unwrap();
+        let mdat_size = u32::from_be_bytes(
+            complete[last_mdat.start..last_mdat.start + 4]
+                .try_into()
+                .unwrap(),
+        );
+        last_mdat_too_large[last_mdat.start..last_mdat.start + 4]
+            .copy_from_slice(&(mdat_size + 1).to_be_bytes());
+
+        let mut last_moof_oversized = complete.to_vec();
+        let last_moof = moofs.last().unwrap();
+        let oversized = u32::try_from(complete.len() - last_moof.start + 1).unwrap();
+        last_moof_oversized[last_moof.start..last_moof.start + 4]
+            .copy_from_slice(&oversized.to_be_bytes());
+
+        let missing_tfdt = {
+            let tfdt = *box_offsets(complete, b"tfdt").last().unwrap();
+            let tfdt_size = parse_atom_header(&complete[tfdt..], (complete.len() - tfdt) as u64)
+                .unwrap()
+                .size as usize;
+            let traf = *box_offsets(complete, b"traf").last().unwrap();
+            let trun = *truns.last().unwrap();
+            let mut bytes = complete.to_vec();
+            let traf_size = u32::from_be_bytes(bytes[traf..traf + 4].try_into().unwrap());
+            bytes[traf..traf + 4].copy_from_slice(&(traf_size - tfdt_size as u32).to_be_bytes());
+            let moof_size = u32::from_be_bytes(
+                bytes[last_moof.start..last_moof.start + 4]
+                    .try_into()
+                    .unwrap(),
+            );
+            bytes[last_moof.start..last_moof.start + 4]
+                .copy_from_slice(&(moof_size - tfdt_size as u32).to_be_bytes());
+            let data_offset = u32::from_be_bytes(bytes[trun + 16..trun + 20].try_into().unwrap());
+            bytes[trun + 16..trun + 20]
+                .copy_from_slice(&(data_offset - tfdt_size as u32).to_be_bytes());
+            bytes.drain(tfdt..tfdt + tfdt_size);
+            bytes
+        };
+
+        let cases = [
+            ("second-mdat-zero", second_mdat_zero, "size 0"),
+            ("second-moof-type", second_moof_type, "expected moof"),
+            ("second-trun-size", second_trun_size, "invalid size"),
+            ("second-trun-zero", second_trun_zero, "invalid size 0"),
+            ("second-traf-zero", second_traf_zero, "invalid size 0"),
+            (
+                "moov-swallows-fragment",
+                moov_swallows_fragment,
+                "unexpected atom moof in moov",
+            ),
+            ("concatenated", concatenated, "expected moof"),
+            ("last-mdat-too-large", last_mdat_too_large, "passes the"),
+            ("last-moof-oversized", last_moof_oversized, "passes the"),
+            ("missing-tfdt", missing_tfdt, "tfdt"),
+        ];
+        for (name, corrupt, expected) in cases {
+            // Act
+            let error = scan_error(&corrupt);
+            let (uploaded, exists) = upload_fragmented(&format!("{name}.mp4"), &corrupt).await;
+
+            // Assert
+            assert!(error.contains(expected), "{name}: {error}");
+            assert_eq!(uploaded, corrupt, "{name}");
+            assert!(!exists, "{name}");
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn mutated_recordings_are_converted_exactly_or_uploaded_unchanged(
+            mutations in vec(mutation(), 1..=4),
+        ) {
+            // Arrange
+            let source = mutate_fixture(&mutations);
+
+            // Act
+            let (uploaded, exists) =
+                runtime().block_on(upload_fragmented("mutated.mp4", &source));
+
+            // Assert
+            prop_assert!(!exists);
+            if uploaded != source {
+                let source_events = demux_events(&source);
+                prop_assert!(
+                    source_events.is_ok(),
+                    "converted a source that does not demux: {:?}",
+                    source_events.err()
+                );
+                let uploaded_events = demux_events(&uploaded);
+                prop_assert!(
+                    uploaded_events.is_ok(),
+                    "converted upload does not demux: {:?}",
+                    uploaded_events.err()
+                );
+                prop_assert_eq!(uploaded_events.unwrap(), source_events.unwrap());
+                prop_assert_eq!(mdat_payloads(&uploaded), mdat_payloads(&source));
+            }
+        }
+    }
+
+    #[derive(Debug)]
+    struct CountingReader {
+        data: Vec<u8>,
+        position: usize,
+        seeks: Arc<AtomicUsize>,
+    }
+
+    impl AsyncRead for CountingReader {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            let this = self.get_mut();
+            let remaining = &this.data[this.position.min(this.data.len())..];
+            let count = remaining.len().min(buf.remaining());
+            buf.put_slice(&remaining[..count]);
+            this.position += count;
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    impl AsyncSeek for CountingReader {
+        fn start_seek(self: Pin<&mut Self>, position: SeekFrom) -> std::io::Result<()> {
+            let this = self.get_mut();
+            this.seeks.fetch_add(1, Ordering::Relaxed);
+            let next = match position {
+                SeekFrom::Start(offset) => offset as i64,
+                SeekFrom::End(offset) => this.data.len() as i64 + offset,
+                SeekFrom::Current(offset) => this.position as i64 + offset,
+            };
+            if next < 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "negative seek",
+                ));
+            }
+            this.position = next as usize;
+            Ok(())
+        }
+
+        fn poll_complete(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<std::io::Result<u64>> {
+            Poll::Ready(Ok(self.position as u64))
+        }
+    }
+
+    #[tokio::test]
+    async fn copies_ranges_without_seeking_for_small_gaps() {
+        // Arrange: three ranges separated by two-byte gaps
+        let source: Vec<u8> = (0..40).collect();
+        let seeks = Arc::new(AtomicUsize::new(0));
+        let mut reader = CountingReader {
+            data: source.clone(),
+            position: 0,
+            seeks: Arc::clone(&seeks),
+        };
+        let plan = ProgressivePlan {
+            header: bytes::Bytes::from_static(b"header"),
+            ranges: vec![0..10, 12..22, 24..34],
+        };
+        let mut output = Vec::new();
+
+        // Act
+        write_progressive(&mut output, &mut reader, &plan)
+            .await
+            .unwrap();
+
+        // Assert
+        let mut expected = b"header".to_vec();
+        for range in &plan.ranges {
+            expected.extend_from_slice(&source[range.start as usize..range.end as usize]);
+        }
+        assert_eq!(output, expected);
+        assert_eq!(seeks.load(Ordering::Relaxed), 0);
     }
 
     #[tokio::test]
@@ -266,6 +1115,7 @@ mod tests {
         task.queue().upload(Upload {
             path: path.clone(),
             key: Path::from("1/anon/live/1700000000000-1.mp4"),
+            format: UploadFormat::ProgressiveMp4,
         });
         let failed = task.finish().await;
 
