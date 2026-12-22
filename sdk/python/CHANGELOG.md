@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.2.1
+
+- End-to-end encryption (MoQT Secure Objects, AES-128-GCM) on draft-18
+  sessions: create a `moq_wasm.media.KeyRing` with
+  `KeyRing.with_send_key(key_id, key)` or `KeyRing.receive_only()` and pass
+  `keys=` to `create_broadcast`, `LocalBroadcast`, `RemoteBroadcast`,
+  `watch_broadcasts`, `Session.subscribe`, `subscribe_current_group`,
+  `subscribe_group_start`, or `fetch` (other sessions raise `ValueError`).
+  Rotate by calling `add_key` on every endpoint before `set_send_key` on the
+  sender, retire old keys with `remove_key`, and register
+  `on_key_rotation_needed` for the 75% AEAD-limit signal
+  (`KeyRotationNeeded`).
+
+- `LocalBroadcast.add_media_source` takes
+  `audio_delivery="stream" | "datagram"` (default `"stream"`). `"datagram"`
+  sends each audio object in a datagram of its own, so a lost packet is skipped
+  instead of holding up the audio behind it. The catalog marks the track, and
+  `RemoteBroadcast.follow` and the SDKs' players read it object by object.
+
+- `MediaSource.end_audio_group()` ends the open audio-only group with an End of
+  Group status object; the next audio starts a new group. The pipecat
+  transport closes the audio group at speech end and interruption, so a viewer
+  can replay the last utterance and return to live.
+
+- The pipecat output's audio objects carry their LOC Audio Level, so players
+  can show the bot's audio level and voice activity. `moq_wasm.codecs` adds
+  `AudioLevel` and `OpusEncoder.encode_with_level` / `finish_with_level`;
+  `encode` and `finish` still return bare packets.
+
+- `TrackWriter.write` accepts `extension_headers=` (a list of
+  `(id, int | bytes)`) for flat LOC properties.
+
+- The GitHub Release includes Windows x64 wheels.
+
+- Fixed: `MediaSource.keyframe_request()` also resolves when a subscriber
+  starts taking the video or a rendition of an `on_demand` source, so a viewer
+  that joins while a group is open gets a keyframe at once from an encoder that
+  answers the request.
+
 ## 0.2.0
 
 - Breaking: a draft-18 session holds one subscription per track (draft-18
