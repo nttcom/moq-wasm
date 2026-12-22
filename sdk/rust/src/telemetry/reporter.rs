@@ -1,11 +1,18 @@
-use std::{collections::VecDeque, sync::Mutex, time::Duration};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use aws_lc_rs::digest::{SHA256, digest};
 use reqwest::StatusCode;
 use telemetry::client_report::{ClientReport, ClientService};
 use telemetry_report::random_u64;
 
-use super::report_batches::{Batch, ReportBatches};
+use super::{
+    report_batches::{Batch, ReportBatches},
+    stats_reports::StatsRegistry,
+};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_REJECTED_TOKENS: usize = 64;
@@ -16,22 +23,30 @@ pub(super) struct Reporter {
     page: String,
     client_id: String,
     batches: ReportBatches,
+    stats: Arc<StatsRegistry>,
     rejected_token_digests: Mutex<VecDeque<Vec<u8>>>,
 }
 
 impl Reporter {
-    pub(super) fn new(url: &str, page: String, batches: ReportBatches) -> Self {
+    pub(super) fn new(
+        url: &str,
+        page: String,
+        batches: ReportBatches,
+        stats: Arc<StatsRegistry>,
+    ) -> Self {
         Self {
             http: reqwest::Client::new(),
             endpoint: format!("{}/api/client-telemetry", url.trim_end_matches('/')),
             page,
             client_id: format!("{:016x}{:016x}", random_u64(), random_u64()),
             batches,
+            stats,
             rejected_token_digests: Mutex::default(),
         }
     }
 
     pub(super) async fn flush(&self) {
+        self.stats.sample(&self.batches);
         let (batches, dropped) = self.batches.take();
         if dropped > 0 {
             tracing::warn!(
@@ -52,8 +67,8 @@ impl Reporter {
             client_id: self.client_id.clone(),
             page: self.page.clone(),
             logs: batch.logs.into(),
-            stats: Vec::new(),
-            publisher_stats: Vec::new(),
+            stats: batch.stats.into(),
+            publisher_stats: batch.publisher_stats.into(),
             spans: batch.spans.into(),
         };
         let result = self

@@ -22,7 +22,7 @@ flowchart LR
   L -->|"Materialized views"| T[("observability.*")]
   B["Browser Page / Console"] -->|"GET /api/snapshots, /series, /usage, /demo-usage"| O["observability server"]
   O -->|SELECT| T
-  Clients["Browser / Python / moq-cli"] -->|"POST /api/client-telemetry"| O
+  Clients["Browser / Python / Rust SDK / moq-cli"] -->|"POST /api/client-telemetry"| O
   O -->|"OTLP/JSON logs, traces, metrics"| K
 ```
 
@@ -137,7 +137,7 @@ VPC-isolated collectors cannot be reached directly by browsers, Python bots, Rus
 ### Exported Signals
 - **Logs** (`OTEL_EXPORTER_OTLP_LOGS_ENDPOINT`): Resource `service.name`, `page`; attributes `app_id`, `client_id`, `target`, fields; preserves `traceId`/`spanId`.
 - **Spans** (`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`): Closed `INFO` spans from `moqt` (`moqt.session.connect`, `moqt.subscriber.subscribe`, …; see [`moqt/architecture.md`](../moqt/architecture.md) "Request spans"), kind `INTERNAL`; `outcome` maps `ok` → OK, `rejected`/`failed` → ERROR. Propagates `TRACE_CONTEXT` so relay spans attach as children.
-- **Player stats** (`OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`, one sample per `LivePlayer`, attributes `app_id`, `client_id`, `track_namespace`, `media_source`; unknown keys dropped):
+- **Player stats** (`OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`, one sample per player (browser `LivePlayer` or Rust SDK registration), attributes `app_id`, `client_id`, `track_namespace`, `media_source`; unknown keys dropped):
 
 | Metric | Unit | Kind | `LiveStats` field |
 | --- | --- | --- | --- |
@@ -146,7 +146,7 @@ VPC-isolated collectors cannot be reached directly by browsers, Python bots, Rus
 | `client.player.audio_breaks` / `.audio_concealed` / `.shed` | `{break}` / `ms` / `ms` | cumulative sum | `audioBreaks`, `audioConcealedMs`, `shedMs` |
 | `client.player.video_dropped` / `.video_late` | `{frame}` | cumulative sum | `videoDroppedFrames`, `videoLateFrames` |
 
-- **Publisher stats** (`publisherStats`, one sample per audio-publishing `LocalBroadcast` source, trailing 1 s window except latest format):
+- **Publisher stats** (`publisherStats`, one sample per audio-publishing source (browser `LocalBroadcast` or Rust SDK registration), trailing 1 s window except latest format):
 
 | Metric | Unit | Kind | `AudioPublishStats` field |
 | --- | --- | --- | --- |

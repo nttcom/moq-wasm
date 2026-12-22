@@ -3,13 +3,15 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use telemetry::client_report::{ClientLog, ClientSpan, MAX_RECORDS};
+use telemetry::client_report::{ClientLog, ClientSpan, MAX_RECORDS, PlayerStats, PublisherStats};
 
 const MAX_QUEUED_TOKENS: usize = 64;
 
 pub(super) struct Batch {
     pub(super) token: Option<String>,
     pub(super) logs: VecDeque<ClientLog>,
+    pub(super) stats: VecDeque<PlayerStats>,
+    pub(super) publisher_stats: VecDeque<PublisherStats>,
     pub(super) spans: VecDeque<ClientSpan>,
 }
 
@@ -31,6 +33,16 @@ impl ReportBatches {
         self.with_batch(token, |batch| keep_newest(&mut batch.spans, span));
     }
 
+    pub(super) fn push_stats(&self, token: Option<String>, stats: PlayerStats) {
+        self.with_batch(token, |batch| keep_newest(&mut batch.stats, stats));
+    }
+
+    pub(super) fn push_publisher_stats(&self, token: Option<String>, stats: PublisherStats) {
+        self.with_batch(token, |batch| {
+            keep_newest(&mut batch.publisher_stats, stats)
+        });
+    }
+
     pub(super) fn take(&self) -> (Vec<Batch>, usize) {
         let mut queued = self.0.lock().unwrap();
         let dropped = std::mem::take(&mut queued.dropped);
@@ -44,11 +56,16 @@ impl ReportBatches {
             None => {
                 if queued.batches.len() == MAX_QUEUED_TOKENS {
                     let evicted = queued.batches.remove(0);
-                    queued.dropped += evicted.logs.len() + evicted.spans.len();
+                    queued.dropped += evicted.logs.len()
+                        + evicted.stats.len()
+                        + evicted.publisher_stats.len()
+                        + evicted.spans.len();
                 }
                 queued.batches.push(Batch {
                     token,
                     logs: VecDeque::new(),
+                    stats: VecDeque::new(),
+                    publisher_stats: VecDeque::new(),
                     spans: VecDeque::new(),
                 });
                 queued.batches.len() - 1

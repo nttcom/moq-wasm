@@ -9,7 +9,7 @@ Shared schema types exchanged between telemetry producers and `services/observab
 ## Client Reports (`telemetry::client_report`)
 Defines the JSON payload posted to `observability`'s `/api/client-telemetry`:
 - **Types**: `ClientReport` containing `ClientLog`, `ClientSpan`, `PlayerStats`, `PublisherStats`, capped at `MAX_RECORDS` per category.
-- **Producers**: `telemetry-report` builds `ClientLog`/`ClientSpan` from `tracing` (forwarded as JSON by wasm/Python, posted by the Rust SDK, which `moq-cli` uses). The browser SDK builds the same JSON in TypeScript and adds `PlayerStats`.
+- **Producers**: `telemetry-report` builds `ClientLog`/`ClientSpan` from `tracing` (forwarded as JSON by wasm/Python, posted by the Rust SDK, which `moq-cli` uses). The browser SDK builds the same JSON in TypeScript and adds `PlayerStats` and `PublisherStats`; the Rust SDK posts `PlayerStats`/`PublisherStats` sampled from closures registered on `Telemetry` at each flush.
 - **Consumer**: `services/observability` parses `ClientReport`, enforces collector/metric limits, and forwards as OTLP.
 - **Compatibility**: New fields must be optional so older clients remain readable. Absent trace/span IDs are omitted rather than serialized as `null`.
 

@@ -102,25 +102,38 @@ pub struct PlayerStats {
     pub values: PlayerStatValues,
 }
 
-/// The fields of `LivePlayerStats` that become metrics; a missing one has no point.
+/// One sample of a player's statistics; a `None` field produces no point.
+/// Unless noted, values are gauges.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlayerStatValues {
+    /// Milliseconds from capture to presentation.
     pub viewer_delay_ms: Option<f64>,
+    /// Buffered playout delay, in milliseconds.
     pub buffer_ms: Option<f64>,
+    /// Receive rate in kbit/s per media kind.
     /// A value of another shape, such as the number moq-wasm 0.7.0 and earlier
     /// send, is read as empty instead of rejecting the report.
     #[serde(default, deserialize_with = "per_media_kind_or_default")]
     pub received_kbps: PerMediaKind,
+    /// Audio playback discontinuities since playback started.
     pub audio_breaks: Option<f64>,
+    /// Milliseconds of audio concealed since playback started.
     pub audio_concealed_ms: Option<f64>,
+    /// Milliseconds shed from playout since playback started.
     pub shed_ms: Option<f64>,
+    /// Spread of arrival times, in milliseconds.
     pub arrival_spread_ms: Option<f64>,
+    /// Audio-video sync offset in milliseconds; positive when video leads audio.
     pub sync_offset_ms: Option<f64>,
+    /// Video frames never shown since playback started.
     pub video_dropped_frames: Option<f64>,
+    /// Video frames shown more than a frame period late since playback started.
     pub video_late_frames: Option<f64>,
+    /// Longest wait between two objects of a kind within the last 10 s, in milliseconds.
     #[serde(default)]
     pub max_arrival_gap_ms: PerMediaKind,
+    /// Median capture-to-arrival delay of a kind within the last 10 s, in milliseconds.
     #[serde(default)]
     pub arrival_delay_ms: PerMediaKind,
 }
@@ -136,25 +149,35 @@ pub struct PublisherStats {
     pub audio: AudioPublisherStatValues,
 }
 
-/// The fields of `AudioPublishStats` that become metrics; a missing one produces no data point.
-#[derive(Debug, Serialize, Deserialize)]
+/// One sample of an audio publisher's statistics over the trailing second;
+/// a `None` field produces no point. All values are gauges.
+#[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AudioPublisherStatValues {
+    /// Encoded audio bitrate in kbit/s.
     pub encoded_kbps: Option<f64>,
     #[serde(default)]
     pub input: AudioInputStatValues,
 }
 
+/// What the audio track gave the encoder over the trailing second; a `None`
+/// field produces no point. All values are gauges.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AudioInputStatValues {
+    /// Input frames per second.
     pub frames_per_second: Option<f64>,
+    /// Sample rate of the latest input frame, in Hz.
     pub sample_rate: Option<f64>,
+    /// Channel count of the latest input frame.
     pub number_of_channels: Option<f64>,
+    /// Quietest input level in dBov; 0 is loudest and -127 is silence.
     pub min_level_dbov: Option<f64>,
+    /// Level of the mean input power in dBov; 0 is loudest and -127 is silence.
     pub mean_level_dbov: Option<f64>,
 }
 
+/// A value per media kind; `None` produces no point for that kind.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct PerMediaKind {
     pub video: Option<f64>,

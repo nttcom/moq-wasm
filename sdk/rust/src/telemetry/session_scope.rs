@@ -16,4 +16,8 @@ impl SessionScope {
     pub(crate) fn scoped<F: Future>(self, future: F) -> Scoped<F> {
         scoped(self.0, future)
     }
+
+    pub(crate) fn id(self) -> u64 {
+        self.0
+    }
 }
