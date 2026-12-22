@@ -47,8 +47,8 @@ const DEFAULT_COLUMNS: ColumnCount = 3
 const COLUMN_STORAGE_KEY = 'console.recordings.columns'
 const COLUMN_GRID: Record<ColumnCount, string> = {
   2: 'grid-cols-1 md:grid-cols-2',
-  3: 'grid-cols-1 lg:grid-cols-3',
-  4: 'grid-cols-1 xl:grid-cols-4'
+  3: 'grid-cols-1 md:grid-cols-2 lg:grid-cols-3',
+  4: 'grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4'
 }
 
 function readColumns(): ColumnCount {
@@ -85,6 +85,7 @@ export function RecordingsPage({ app }: { app: ConsoleApp }) {
   const [selectedHit, setSelectedHit] = useState<SelectedHit | null>(null)
   const [columns, setColumns] = useState<ColumnCount>(readColumns)
   const searchRequestRef = useRef(0)
+  const pendingFocusRef = useRef<string | null>(null)
 
   const load = useCallback(() => {
     let stopped = false
@@ -123,13 +124,19 @@ export function RecordingsPage({ app }: { app: ConsoleApp }) {
   const selectedRecording = recordings?.find((recording) => recording.id === selectedId) ?? null
 
   useEffect(() => {
-    if (selectedId === null) {
+    if (selectedId !== null) {
       return
     }
-    document.getElementById(`recording-${selectedId}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-  }, [selectedId, playback])
+    const id = pendingFocusRef.current
+    if (id === null) {
+      return
+    }
+    pendingFocusRef.current = null
+    document.getElementById(`recording-tile-${id}`)?.focus()
+  }, [selectedId])
 
-  const clearSelection = () => {
+  const closeDetail = () => {
+    pendingFocusRef.current = selectedId
     setSelectedId(null)
     setSelectedHit(null)
     setPlayback(null)
@@ -156,14 +163,14 @@ export function RecordingsPage({ app }: { app: ConsoleApp }) {
     searchRequestRef.current = requestId
     setSearching(true)
     setSearchError(null)
-    clearSelection()
+    setSelectedHit(null)
+    setPlayback(null)
     api
       .searchRecordings(app.appId, text)
       .then((answer) => {
         if (searchRequestRef.current !== requestId) {
           return
         }
-        clearSelection()
         setSearchResults(answer.results)
         setSearchedQuery(text)
       })
@@ -171,7 +178,6 @@ export function RecordingsPage({ app }: { app: ConsoleApp }) {
         if (searchRequestRef.current !== requestId) {
           return
         }
-        clearSelection()
         setSearchResults(null)
         setSearchError(describeError(reason))
       })
@@ -269,7 +275,7 @@ export function RecordingsPage({ app }: { app: ConsoleApp }) {
           appId={app.appId}
           recording={selectedRecording}
           playback={playback?.recordingId === selectedRecording.id ? playback : null}
-          onClose={clearSelection}
+          onClose={closeDetail}
         />
       )}
       {recordings && recordings.length > 0 && (
@@ -327,14 +333,15 @@ function RecordingTile({
   return (
     <button
       type="button"
-      aria-pressed={selected}
+      id={`recording-tile-${recording.id}`}
+      aria-current={selected ? 'true' : undefined}
       onClick={onSelect}
       className={`flex h-full w-full flex-col gap-2 rounded-xl border bg-white p-4 text-left shadow-card transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary ${selected ? 'border-primary ring-2 ring-primary' : 'border-line hover:border-brand-300 hover:bg-brand-50'}`}
     >
       <span className="flex items-start justify-between gap-2">
         <span className="min-w-0 flex-1 text-sm font-bold break-words text-strong">{room}</span>
         <span className="shrink-0">
-          <Badge tone={recording.state === 'finished' ? 'success' : 'neutral'}>{STATE_LABELS[recording.state]}</Badge>
+          <Badge tone={stateTone(recording.state)}>{STATE_LABELS[recording.state]}</Badge>
         </span>
       </span>
       <span className="text-xs text-muted">
@@ -372,11 +379,21 @@ function RecordingDetail({
   const [vttUrl, setVttUrl] = useState<string | null>(null)
   const [pendingSeekMs, setPendingSeekMs] = useState<number | null>(null)
   const videoRef = useRef<HTMLVideoElement | null>(null)
+  const panelRef = useRef<HTMLDivElement | null>(null)
   const room = roomName(recording.namespace_prefix)
   const total = recording.files.reduce((sum, file) => sum + file.size_bytes, 0)
   const transcriptDone = recording.transcript?.state === 'done'
   const playingComposite = playing === 'composite.mp4'
   const hasComposite = recording.files.some((file) => file.name === 'composite.mp4')
+
+  useEffect(() => {
+    const panel = panelRef.current
+    if (!panel) {
+      return
+    }
+    panel.focus({ preventScroll: true })
+    panel.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }, [])
 
   useEffect(() => {
     if (!playback || !hasComposite) {
@@ -441,124 +458,127 @@ function RecordingDetail({
   const highlightedIndex = playback && transcript ? passageSegmentIndex(transcript.segments, playback.startMs) : -1
 
   return (
-    <Card
-      id={`recording-${recording.id}`}
-      title={room}
-      className="mb-4.5 scroll-mt-7"
-      aside={
-        <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
-          <span>{formatUnixTime(recording.requested_at_ms === null ? null : recording.requested_at_ms / 1000)}</span>
-          <Badge tone={recording.state === 'finished' ? 'success' : 'neutral'}>{STATE_LABELS[recording.state]}</Badge>
-          <Button variant="secondary" size="sm" onClick={onClose}>
-            閉じる
-          </Button>
-        </div>
-      }
-    >
-      {recording.error && <ErrorText message={recording.error} />}
-      <p className="mb-2 text-xs text-muted">
-        {recording.members.length} 人 · {recording.files.length} ファイル · {formatBytes(total)} ·{' '}
-        <span className="font-mono">{recording.id}</span>
-      </p>
-      {recording.transcript && (
-        <p className="mb-2 flex items-center gap-2 text-xs text-muted">
-          <span>文字起こし</span>
-          <Badge tone={transcriptTone(recording.transcript.state)}>
-            {TRANSCRIPT_STATE_LABELS[recording.transcript.state]}
-          </Badge>
-        </p>
-      )}
-      <table className="w-full text-left text-[13px]">
-        <tbody>
-          {recording.files.map((file) => {
-            const url = recordingFileUrl(appId, recording.id, file.name)
-            return (
-              <tr key={file.name} className="border-b border-divider align-top last:border-0">
-                <td className="py-2 pr-4">
-                  <p className="font-mono text-xs break-all text-strong">{fileLabel(recording, file.name)}</p>
-                  {playing === file.name && (
-                    <video
-                      ref={videoRef}
-                      className="mt-2 w-full max-w-[640px] rounded-lg bg-black"
-                      src={url}
-                      controls
-                      autoPlay
-                    >
-                      {file.name === 'composite.mp4' && vttUrl && (
-                        <track kind="subtitles" src={vttUrl} label="文字起こし" srcLang="ja" default />
-                      )}
-                    </video>
-                  )}
-                </td>
-                <td className="w-20 py-2 pr-4 text-right text-xs text-body tabular-nums">
-                  {formatBytes(file.size_bytes)}
-                </td>
-                <td className="w-40 py-2 text-right whitespace-nowrap">
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => {
-                      const next = playing === file.name ? null : file.name
-                      setPlaying(next)
-                      if (next !== 'composite.mp4') {
-                        setPendingSeekMs(null)
-                      }
-                    }}
-                  >
-                    {playing === file.name ? '閉じる' : '再生'}
-                  </Button>
-                  <a className="px-2 text-[13px] text-primary hover:underline" href={url}>
-                    開く
-                  </a>
-                </td>
-              </tr>
-            )
-          })}
-        </tbody>
-      </table>
-      {transcriptDone && (
-        <section className="mt-4 border-t border-divider pt-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-sm font-bold text-strong">文字起こし</h3>
-            {transcript && (
-              <div className="flex items-center gap-2">
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() =>
-                    downloadText(
-                      `transcript-${recording.id}.txt`,
-                      formatTranscriptText(transcript.segments),
-                      'text/plain;charset=utf-8'
-                    )
-                  }
-                >
-                  テキスト（.txt）
-                </Button>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() =>
-                    downloadText(
-                      `transcript-${recording.id}.vtt`,
-                      formatTranscriptVtt(transcript.segments),
-                      'text/vtt;charset=utf-8'
-                    )
-                  }
-                >
-                  字幕（.vtt）
-                </Button>
-              </div>
-            )}
+    <div ref={panelRef} id={`recording-${recording.id}`} tabIndex={-1} className="scroll-mt-7 focus:outline-none">
+      <Card
+        title={room}
+        className="mb-4.5"
+        aside={
+          <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
+            <span>{formatUnixTime(recording.requested_at_ms === null ? null : recording.requested_at_ms / 1000)}</span>
+            <Badge tone={stateTone(recording.state)}>{STATE_LABELS[recording.state]}</Badge>
+            <Button variant="secondary" size="sm" onClick={onClose}>
+              閉じる
+            </Button>
           </div>
-          <ErrorText message={transcriptError} />
-          {transcript && transcript.segments.length > 0 && (
-            <TranscriptList segments={transcript.segments} highlightedIndex={highlightedIndex} />
-          )}
-          {transcriptDone && !transcript && !transcriptError && <p className="mt-2 text-xs text-muted">読み込み中…</p>}
-        </section>
-      )}
-    </Card>
+        }
+      >
+        {recording.error && <ErrorText message={recording.error} />}
+        <p className="mb-2 text-xs text-muted">
+          {recording.members.length} 人 · {recording.files.length} ファイル · {formatBytes(total)} ·{' '}
+          <span className="font-mono">{recording.id}</span>
+        </p>
+        {recording.transcript && (
+          <p className="mb-2 flex items-center gap-2 text-xs text-muted">
+            <span>文字起こし</span>
+            <Badge tone={transcriptTone(recording.transcript.state)}>
+              {TRANSCRIPT_STATE_LABELS[recording.transcript.state]}
+            </Badge>
+          </p>
+        )}
+        <table className="w-full text-left text-[13px]">
+          <tbody>
+            {recording.files.map((file) => {
+              const url = recordingFileUrl(appId, recording.id, file.name)
+              return (
+                <tr key={file.name} className="border-b border-divider align-top last:border-0">
+                  <td className="py-2 pr-4">
+                    <p className="font-mono text-xs break-all text-strong">{fileLabel(recording, file.name)}</p>
+                    {playing === file.name && (
+                      <video
+                        ref={videoRef}
+                        className="mt-2 w-full max-w-[640px] rounded-lg bg-black"
+                        src={url}
+                        controls
+                        autoPlay
+                      >
+                        {file.name === 'composite.mp4' && vttUrl && (
+                          <track kind="subtitles" src={vttUrl} label="文字起こし" srcLang="ja" default />
+                        )}
+                      </video>
+                    )}
+                  </td>
+                  <td className="w-20 py-2 pr-4 text-right text-xs text-body tabular-nums">
+                    {formatBytes(file.size_bytes)}
+                  </td>
+                  <td className="w-40 py-2 text-right whitespace-nowrap">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
+                        const next = playing === file.name ? null : file.name
+                        setPlaying(next)
+                        if (next !== 'composite.mp4') {
+                          setPendingSeekMs(null)
+                        }
+                      }}
+                    >
+                      {playing === file.name ? '閉じる' : '再生'}
+                    </Button>
+                    <a className="px-2 text-[13px] text-primary hover:underline" href={url}>
+                      開く
+                    </a>
+                  </td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+        {transcriptDone && (
+          <section className="mt-4 border-t border-divider pt-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-bold text-strong">文字起こし</h3>
+              {transcript && (
+                <div className="flex items-center gap-2">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() =>
+                      downloadText(
+                        `transcript-${recording.id}.txt`,
+                        formatTranscriptText(transcript.segments),
+                        'text/plain;charset=utf-8'
+                      )
+                    }
+                  >
+                    テキスト（.txt）
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() =>
+                      downloadText(
+                        `transcript-${recording.id}.vtt`,
+                        formatTranscriptVtt(transcript.segments),
+                        'text/vtt;charset=utf-8'
+                      )
+                    }
+                  >
+                    字幕（.vtt）
+                  </Button>
+                </div>
+              )}
+            </div>
+            <ErrorText message={transcriptError} />
+            {transcript && transcript.segments.length > 0 && (
+              <TranscriptList segments={transcript.segments} highlightedIndex={highlightedIndex} />
+            )}
+            {transcriptDone && !transcript && !transcriptError && (
+              <p className="mt-2 text-xs text-muted">読み込み中…</p>
+            )}
+          </section>
+        )}
+      </Card>
+    </div>
   )
 }
 
@@ -715,6 +735,13 @@ function SearchTranscript({ appId, hit, startMs }: { appId: string; hit: Recordi
       {!transcript && !missing && !error && <p className="text-xs text-muted">読み込み中…</p>}
     </Card>
   )
+}
+
+function stateTone(state: Recording['state']): 'success' | 'danger' | 'neutral' {
+  if (state === 'finished') {
+    return 'success'
+  }
+  return state === 'failed' ? 'danger' : 'neutral'
 }
 
 function transcriptTone(state: JobState['state']): 'success' | 'info' | 'neutral' {
