@@ -53,7 +53,11 @@ impl StatsRegistry {
     }
 
     fn unregister(&self, id: u64) {
-        self.0.lock().unwrap().entries.remove(&id);
+        // Dropped after the lock is released: the closure may own a `StatsReport`.
+        let _registration = {
+            let mut registrations = self.0.lock().unwrap();
+            registrations.entries.remove(&id)
+        };
     }
 
     /// Samples every registration once; the lock is released before any

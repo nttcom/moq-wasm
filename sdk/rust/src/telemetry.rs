@@ -352,4 +352,32 @@ mod tests {
         assert_eq!(stats[1]["values"]["viewerDelayMs"], 2.0);
         assert_eq!(calls.load(Ordering::Relaxed), 2);
     }
+
+    #[tokio::test]
+    async fn dropping_a_report_whose_closure_owns_another_ends_both() {
+        // Arrange
+        let mut server = FakeTelemetryServer::spawn(200).await;
+        let (_guard, telemetry) = install(&server);
+        let relay = TestRelay::spawn("telemetry-stats-nested");
+        let session = relay.connect().await;
+        let inner =
+            telemetry.report_player_stats(&session, &[], "inner", PlayerStatValues::default);
+        let outer = telemetry.report_player_stats(&session, &[], "outer", move || {
+            let _owned = &inner;
+            PlayerStatValues::default()
+        });
+
+        // Act
+        drop(outer);
+        telemetry.flush().await;
+
+        // Assert
+        let reports = server.reports();
+        assert!(
+            reports
+                .iter()
+                .all(|report| report["stats"].as_array().unwrap().is_empty()),
+            "{reports:?}"
+        );
+    }
 }
