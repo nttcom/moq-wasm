@@ -266,7 +266,7 @@ await call.hangUp()
 ### ログ・スパン・Client Telemetry (`init`)
 - `init({ wasmUrl?, onLog?, logLevel?, onSpan?, telemetry? })`: 初回呼び出しの option のみ有効（single-flight）。`onLog` は `logLevel`（既定 `'warn'`）以上、`onSpan` は閉じた `INFO` 以上の span（`crates/telemetry-report`）を第2引数に session トークン付きで渡す（`SessionScope` + `set_spawn_wrapper` でタスクへ伝播）。peer リクエスト応答 span は `continue_trace_from_traceparent` で親トレースへ接続。
 - `init({ telemetry: { url, page, redact?, playerStats?, stats? } })`: `ClientTelemetry` が 10 秒ごと・`pagehide`（`sendBeacon`）に `/api/client-telemetry` へトークン単位で送信（401 後はトークン無しで送信。wasm 読み込み失敗も送信するため TS sink を先に初期化）。
-  - 稼働中の `LivePlayer` の `LiveStats`（`playerStats` 既定 `true`）と音声 `LocalBroadcast` の `AudioPublishStats` を自動収集。独自ログは `reportLog`、独自統計は `telemetry.stats`（`redact` 非適用）。
+  - 稼働中の `LivePlayer` の `LiveStats`（`playerStats` 既定 `true`）と音声・映像 `LocalBroadcast` の `AudioPublishStats` / `VideoPublishStats`（映像のみのソースも対象）を自動収集。独自ログは `reportLog`、独自統計は `telemetry.stats`（`redact` 非適用）。
   - TS 層は `sdkLog`（worker は `workerLog` → `receiveWorkerLog`、UI 表示済みログは `forwardSdkLog`）で同じ sink へ流す。トークンは `bindLogToken` で内部紐付けし `MoqSession` API へは出さない。
   - 送信先を observability サーバにする理由（VPC・認証・レート制限）は [`observability/architecture.md`](../observability/architecture.md)「Client telemetry」参照。
 
