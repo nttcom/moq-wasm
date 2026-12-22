@@ -65,6 +65,7 @@ Read `.agents/rules/coding-style.md` before your first code edit if not already 
 - Lint (Rust): `cargo clippy --workspace --all-targets --all-features -- -D warnings && cargo fmt --all -- --check`
 - Lint (Rust, wasm32): `cargo clippy -p wasm -p moqt -p broadcast -p telemetry -p telemetry-report -p mediapack -p msf -p noise-suppressor -p secure-objects --target wasm32-unknown-unknown -- -D warnings`
 - Lint (JavaScript): `npx --prefix examples/browser prettier --check "examples/browser/**/*.{js,jsx,ts,tsx,json,css,md}" "sdk/js/**/*.{js,ts,json,css,md}" "tests/browser-e2e/**/*.{ts,json,md}" --ignore-path .gitignore --ignore-path examples/browser/.prettierignore --ignore-path sdk/js/.prettierignore`
+- Lint (GitHub Actions): `actionlint`
 - Test (browser unit): `npm test --workspaces --if-present`
 - Test (Python): `cd sdk/python && uv run pyright && uv run pytest` (and `uv run pytest` in `examples/python/<project>`)
 - Wasm / JS SDK: `npm run wasm -w moq-wasm && npm run build -w moq-wasm`
@@ -126,6 +127,7 @@ When the user corrects a repeated mistake, fix it, add a row, and enforce it at 
 | Python tests wait for events or run on `virtual_clock`, not for a fixed time | CI `repo-rules` (`.github/scripts/check-repo-rules.py`), new lines only |
 | `INFO` and above logs and spans use `.agents/rules/log-fields.md` names and fixed messages | CI `repo-rules`, new lines only |
 | A change to the states or transitions of code a Quint model describes updates the model | CI `model-sync` (`.github/scripts/check-model-sync.py`), a warning: compare the two by hand; CI `model-based-tests` for models with a `// mbt:` line; CI `model-check` holds every instance to its `// expect:` line |
+| GitHub Actions workflow files parse and pass lint | CI `actionlint` |
 | Never `pkill`/`killall` processes of another worktree | Claude Code hook `.claude/hooks/guard-pkill.py`; other agents and scripts: nothing |
 | An unmatched glob reaches the command (`grep --include=*.rs`) | Claude Code hook `.claude/hooks/shell-options.sh`; other agents: quote the glob |
 

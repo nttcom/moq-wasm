@@ -131,3 +131,9 @@ The `Used by` column lists the packages whose use the ADR records. `cargo tree -
 | --- | --- | --- |
 | EmbeddingGemma 2 (`llama-server`) | [embeddinggemma.md](decisions/embeddinggemma.md) | `recorder` |
 | Qdrant | [qdrant.md](decisions/qdrant.md) | `recorder` |
+
+### CI tools
+
+| Tool | ADR | Used by |
+| --- | --- | --- |
+| `actionlint` | [actionlint.md](decisions/actionlint.md) | CI (`.github/workflows/lint.yml`) |
