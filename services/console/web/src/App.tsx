@@ -108,9 +108,15 @@ export function App() {
   const shown = projectApps?.projectId === projectId ? projectApps : null
   const apps = shown && 'apps' in shown ? shown.apps : null
   const current = apps?.find((app) => app.appId === currentId) ?? null
+  const shownPage: Page = current?.demo && isAppPage(page) ? 'observability' : page
   const setProjects = (next: ConsoleProject[]) => setLoaded({ state: 'ready', me, projects: next })
   const replaceProject = (changed: ConsoleProject) =>
     setProjects(projects.map((each) => (each.projectId === changed.projectId ? changed : each)))
+  const projectRenamed = (renamed: ConsoleProject) => {
+    replaceProject(renamed)
+    // The project's name decides whether its apps include the Demo App.
+    setAppsRequest((count) => count + 1)
+  }
   const setApps = (next: ConsoleApp[]) => {
     if (projectId !== null) setProjectApps({ projectId, apps: next })
   }
@@ -170,7 +176,7 @@ export function App() {
     if (project) setDialog({ kind: 'create', project })
   }
   const startCreateProject = () => setDialog({ kind: 'createProject' })
-  const scoped = isAppPage(page)
+  const scoped = isAppPage(shownPage)
 
   return (
     <>
@@ -181,7 +187,7 @@ export function App() {
             project={project}
             apps={apps ?? []}
             current={current}
-            page={page}
+            page={shownPage}
             email={me.email}
             onSelectProject={setProjectId}
             onCreateProject={startCreateProject}
@@ -207,15 +213,15 @@ export function App() {
                 </>
               )}
               <span aria-hidden="true">›</span>
-              <span className="font-bold text-strong">{pageTitles[page]}</span>
+              <span className="font-bold text-strong">{pageTitles[shownPage]}</span>
             </nav>
             <a href={docsUrl} target="_blank" rel="noreferrer" className="text-[13px] text-primary hover:underline">
               ドキュメント
             </a>
           </header>
-          <main key={`${page}-${projectId}-${currentId}`} className="animate-fade overflow-y-auto p-7">
+          <main key={`${shownPage}-${projectId}-${currentId}`} className="animate-fade overflow-y-auto p-7">
             <PageBody
-              page={page}
+              page={shownPage}
               email={me.email}
               relayUrl={me.relayUrl}
               project={project}
@@ -226,7 +232,7 @@ export function App() {
               onOpenApp={openApp}
               onCreate={startCreate}
               onCreateProject={startCreateProject}
-              onProjectRenamed={replaceProject}
+              onProjectRenamed={projectRenamed}
               onRoleChanged={roleChanged}
               onAppRenamed={replaceApp}
               onDialog={setDialog}
@@ -358,7 +364,7 @@ function PageBody({
     return (
       <ProjectSettingsPage
         project={project}
-        appCount={apps?.length ?? null}
+        appCount={apps?.filter((app) => !app.demo).length ?? null}
         onRenamed={onProjectRenamed}
         onDelete={() => onDialog({ kind: 'deleteProject', project })}
       />

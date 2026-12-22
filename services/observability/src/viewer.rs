@@ -1,4 +1,4 @@
-use auth_token::{ANONYMOUS_APP_ID, Access, VtsVerifyError};
+use auth_token::{ANONYMOUS_APP_ID, Access, SignedToken, VtsVerifyError};
 use http_server::bearer_token;
 use hyper::{HeaderMap, StatusCode, header::AUTHORIZATION};
 
@@ -24,12 +24,12 @@ impl Refusal {
     }
 }
 
-pub(crate) async fn viewer_app(
+async fn verified_token(
     headers: &HeaderMap,
     verifier: Option<&AppVerifier>,
-) -> Result<String, Refusal> {
+) -> Result<Option<SignedToken>, Refusal> {
     if !headers.contains_key(AUTHORIZATION) {
-        return Ok(ANONYMOUS_APP_ID.to_string());
+        return Ok(None);
     }
     let token = bearer_token(headers).ok_or(Refusal::Unauthorized)?;
     let verifier = verifier.ok_or(Refusal::Unavailable)?;
@@ -43,10 +43,33 @@ pub(crate) async fn viewer_app(
             Refusal::Unavailable
         }
     })?;
+    Ok(Some(signed))
+}
+
+pub(crate) async fn viewer_app(
+    headers: &HeaderMap,
+    verifier: Option<&AppVerifier>,
+) -> Result<String, Refusal> {
+    let Some(signed) = verified_token(headers, verifier).await? else {
+        return Ok(ANONYMOUS_APP_ID.to_string());
+    };
     if !signed.covers(Access::Subscribe, &signed.app_id) {
         return Err(Refusal::Forbidden);
     }
     Ok(signed.app_id)
+}
+
+pub(crate) async fn viewer_demos(
+    headers: &HeaderMap,
+    verifier: Option<&AppVerifier>,
+) -> Result<(), Refusal> {
+    let Some(signed) = verified_token(headers, verifier).await? else {
+        return Err(Refusal::Unauthorized);
+    };
+    if !signed.is_relay {
+        return Err(Refusal::Forbidden);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -54,8 +77,11 @@ mod tests {
     use http_server::testing::StubServer;
     use hyper::{HeaderMap, StatusCode, header::AUTHORIZATION};
 
-    use super::{Refusal, viewer_app};
-    use crate::{app_verifier::AppVerifier, test_support::vts_answer};
+    use super::{Refusal, viewer_app, viewer_demos};
+    use crate::{
+        app_verifier::AppVerifier,
+        test_support::{vts_answer, vts_relay_answer},
+    };
 
     fn bearer(token: &str) -> HeaderMap {
         let mut headers = HeaderMap::new();
@@ -133,6 +159,35 @@ mod tests {
         // Act / Assert
         assert_eq!(
             viewer_app(&bearer("jwt"), None).await,
+            Err(Refusal::Unavailable)
+        );
+    }
+
+    #[tokio::test]
+    async fn the_demo_usage_needs_a_relay_token() {
+        // Arrange
+        let (client, _client_vts) =
+            verifier_answering(StatusCode::OK, vts_answer("app-1", Some(""))).await;
+        let (relay, _relay_vts) =
+            verifier_answering(StatusCode::OK, vts_relay_answer("relay")).await;
+
+        // Act / Assert
+        assert_eq!(
+            viewer_demos(&HeaderMap::new(), None).await,
+            Err(Refusal::Unauthorized)
+        );
+        assert_eq!(
+            viewer_demos(&bearer("jwt"), Some(&client)).await,
+            Err(Refusal::Forbidden)
+        );
+        assert_eq!(viewer_demos(&bearer("jwt"), Some(&relay)).await, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn the_demo_usage_rejects_a_token_without_a_vts() {
+        // Act / Assert
+        assert_eq!(
+            viewer_demos(&bearer("jwt"), None).await,
             Err(Refusal::Unavailable)
         );
     }

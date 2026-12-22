@@ -12,6 +12,13 @@ pub(crate) const MAX_TOKEN_TTL_SECONDS: u64 = 24 * 60 * 60;
 pub(crate) const MAX_APPS_PER_PROJECT: usize = 20;
 pub(crate) const MAX_STREAM_KEYS_PER_APP: usize = 20;
 
+/// The project whose app list shows the combined public demo usage as [`DEMO_APP_ID`].
+pub(crate) const DEMO_PROJECT_NAME: &str = "moq-wasm developer";
+/// The synthetic app listed in [`DEMO_PROJECT_NAME`]. Registered app IDs are UUIDs, so it cannot
+/// collide with a registered app.
+pub(crate) const DEMO_APP_ID: &str = "demo";
+pub(crate) const DEMO_APP_NAME: &str = "Demo App";
+
 pub(crate) enum Creation<T> {
     Created(T),
     LimitReached,
@@ -90,6 +97,26 @@ pub(crate) async fn issue_token(
         token: sign_token(&claims, &app.secret)?,
         expires_at,
     }))
+}
+
+/// Signs a token for the registry's relay app, which may read the combined public demo usage.
+pub(crate) async fn demo_read_token(
+    store: &RegistryStore,
+    now: u64,
+    ttl_seconds: u64,
+) -> anyhow::Result<Option<String>> {
+    let apps = store.load().await?;
+    let Some(app) = apps.iter().find(|app| app.is_relay) else {
+        return Ok(None);
+    };
+    let claims = Claims::issued(
+        app.app_id.clone(),
+        None,
+        None,
+        now,
+        Duration::from_secs(ttl_seconds),
+    );
+    Ok(Some(sign_token(&claims, &app.secret)?))
 }
 
 pub(crate) async fn rotate_secret(

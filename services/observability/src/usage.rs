@@ -1,12 +1,10 @@
 use serde::{Deserialize, Serialize, Serializer};
 
 use crate::{
+    app_scope::AppScope,
     clickhouse::ClickHouse,
     schema::{SESSION_STATS, SUBSCRIPTION_STATS, TRACK_STATS},
-    series::{
-        self, APP_CLIENT_SESSION, APP_NAMESPACE, RANGE, Series, SeriesQuery, SeriesTarget,
-        app_client_sessions_sql,
-    },
+    series::{self, RANGE, Series, SeriesQuery, SeriesTarget, app_client_sessions_sql},
 };
 
 const MAX_NAMESPACES: u64 = 20;
@@ -14,7 +12,7 @@ const MAX_SESSIONS: u64 = 1_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UsageQuery {
-    pub app_id: String,
+    pub scope: AppScope,
     pub from_ms: u64,
     pub to_ms: u64,
     pub points: u64,
@@ -60,7 +58,8 @@ fn as_string<S: Serializer>(value: &u64, serializer: S) -> Result<S::Ok, S::Erro
     serializer.serialize_str(&value.to_string())
 }
 
-fn session_totals_sql(database: &str) -> String {
+fn session_totals_sql(database: &str, scope: &AppScope) -> String {
+    let condition = scope.client_sessions_condition();
     format!(
         "SELECT relay_id, session_id, \
          max(sent_bytes) - min(sent_bytes) AS sent_bytes, \
@@ -68,39 +67,40 @@ fn session_totals_sql(database: &str) -> String {
          avg(rtt_us) / 1000 AS rtt_ms, \
          min(timestamp_ms) AS first_seen_ms, max(timestamp_ms) AS last_seen_ms \
          FROM {database}.{SESSION_STATS} \
-         WHERE {RANGE} AND {APP_CLIENT_SESSION} \
+         WHERE {RANGE} AND {condition} \
          GROUP BY relay_id, session_id"
     )
 }
 
-fn sessions_sql(database: &str) -> String {
+fn sessions_sql(database: &str, scope: &AppScope) -> String {
     format!(
         "{} ORDER BY sent_bytes + received_bytes DESC LIMIT {{limit:UInt64}}",
-        session_totals_sql(database)
+        session_totals_sql(database, scope)
     )
 }
 
-fn relays_sql(database: &str) -> String {
+fn relays_sql(database: &str, scope: &AppScope) -> String {
     format!(
         "SELECT relay_id, sum(sent_bytes) AS sent_bytes, \
          sum(received_bytes) AS received_bytes, count() AS sessions \
          FROM ({}) GROUP BY relay_id ORDER BY relay_id",
-        session_totals_sql(database)
+        session_totals_sql(database, scope)
     )
 }
 
-fn namespaces_sql(database: &str) -> String {
-    let clients = app_client_sessions_sql(database);
+fn namespaces_sql(database: &str, scope: &AppScope) -> String {
+    let clients = app_client_sessions_sql(database, scope);
+    let condition = scope.namespaces_condition();
     format!(
         "SELECT namespace, sum(sent) AS sent_bytes, sum(received) AS received_bytes FROM ( \
          SELECT namespace, toUInt64(max(bytes_sent) - min(bytes_sent)) AS sent, toUInt64(0) AS received \
          FROM {database}.{SUBSCRIPTION_STATS} \
-         WHERE {RANGE} AND {APP_NAMESPACE} AND (relay_id, subscriber_session_id) IN ({clients}) \
+         WHERE {RANGE} AND {condition} AND (relay_id, subscriber_session_id) IN ({clients}) \
          GROUP BY relay_id, subscriber_session_id, request_id, namespace \
          UNION ALL \
          SELECT namespace, toUInt64(0) AS sent, toUInt64(max(bytes_received) - min(bytes_received)) AS received \
          FROM {database}.{TRACK_STATS} \
-         WHERE {RANGE} AND {APP_NAMESPACE} AND (relay_id, publisher_session_id) IN ({clients}) \
+         WHERE {RANGE} AND {condition} AND (relay_id, publisher_session_id) IN ({clients}) \
          GROUP BY relay_id, publisher_session_id, namespace, name) \
          GROUP BY namespace ORDER BY sent_bytes + received_bytes DESC, namespace \
          LIMIT {{namespaces:UInt64}}"
@@ -109,24 +109,24 @@ fn namespaces_sql(database: &str) -> String {
 
 pub async fn usage(clickhouse: &ClickHouse, query: &UsageQuery) -> anyhow::Result<Usage> {
     let database = clickhouse.database();
-    let params = [
-        ("app", query.app_id.clone()),
+    let mut params = query.scope.params();
+    params.extend([
         ("from", query.from_ms.to_string()),
         ("to", query.to_ms.to_string()),
         ("limit", MAX_SESSIONS.to_string()),
         ("namespaces", MAX_NAMESPACES.to_string()),
-    ];
+    ]);
     let traffic_query = SeriesQuery {
-        app_id: query.app_id.clone(),
+        scope: query.scope.clone(),
         target: SeriesTarget::App,
         from_ms: query.from_ms,
         to_ms: query.to_ms,
         points: query.points,
     };
     let (relays_sql, sessions_sql, namespaces_sql) = (
-        relays_sql(database),
-        sessions_sql(database),
-        namespaces_sql(database),
+        relays_sql(database, &query.scope),
+        sessions_sql(database, &query.scope),
+        namespaces_sql(database, &query.scope),
     );
     let (traffic, relays, sessions, namespaces) = tokio::try_join!(
         series::query(clickhouse, &traffic_query),
@@ -147,11 +147,15 @@ mod tests {
     use serde_json::json;
 
     use super::{SessionUsage, namespaces_sql, sessions_sql};
+    use crate::app_scope::AppScope;
 
     #[test]
     fn namespaces_count_only_traffic_with_the_apps_clients() {
+        // Arrange
+        let scope = AppScope::App("app".to_string());
+
         // Act
-        let sql = namespaces_sql("obs");
+        let sql = namespaces_sql("obs", &scope);
 
         // Assert
         assert_eq!(
@@ -168,8 +172,11 @@ mod tests {
 
     #[test]
     fn sessions_are_the_apps_client_sessions_busiest_first() {
+        // Arrange
+        let scope = AppScope::App("app".to_string());
+
         // Act
-        let sql = sessions_sql("obs");
+        let sql = sessions_sql("obs", &scope);
 
         // Assert
         assert!(
@@ -179,6 +186,36 @@ mod tests {
         assert!(
             sql.ends_with("ORDER BY sent_bytes + received_bytes DESC LIMIT {limit:UInt64}"),
             "{sql}"
+        );
+    }
+
+    #[test]
+    fn demo_usage_reads_the_anonymous_and_temporary_apps() {
+        // Arrange
+        let scope = AppScope::Demos;
+
+        // Act
+        let sessions = sessions_sql("obs", &scope);
+        let namespaces = namespaces_sql("obs", &scope);
+
+        // Assert
+        assert!(
+            sessions.contains(
+                "peer = 'client' AND (app_id = {anonymous:String} OR startsWith(app_id, {temporary_prefix:String}))"
+            ),
+            "{sessions}"
+        );
+        assert!(
+            namespaces.contains(
+                "(namespace = {anonymous:String} OR startsWith(namespace, concat({anonymous:String}, '/')) OR startsWith(namespace, {temporary_prefix:String}))"
+            ),
+            "{namespaces}"
+        );
+        assert!(
+            namespaces.contains(
+                "peer = 'client' AND (app_id = {anonymous:String} OR startsWith(app_id, {temporary_prefix:String}))"
+            ),
+            "{namespaces}"
         );
     }
 

@@ -124,8 +124,13 @@ async fn list_apps(
     state: &ConsoleState,
 ) -> Result<JsonResponse, Refusal> {
     let caller = authenticate(headers, state).await?;
-    role_in(&caller, project_id, state).await?;
-    let apps: Vec<Value> = state
+    let shows_demo = {
+        let projects = state.projects.load().await.map_err(registry_unavailable)?;
+        let project = projects.get(project_id).ok_or(NO_PROJECT)?;
+        project.role_of(&caller.email).ok_or(NO_PROJECT)?;
+        project.name == apps::DEMO_PROJECT_NAME
+    };
+    let mut apps: Vec<Value> = state
         .store
         .load()
         .await
@@ -134,6 +139,15 @@ async fn list_apps(
         .filter(|app| apps::in_project(app, project_id))
         .map(app_json)
         .collect();
+    if shows_demo {
+        apps.push(json!({
+            "appId": apps::DEMO_APP_ID,
+            "name": apps::DEMO_APP_NAME,
+            "createdAt": null,
+            "rotatedAt": null,
+            "demo": true,
+        }));
+    }
     Ok(json_response(StatusCode::OK, &json!({ "apps": apps })))
 }
 
@@ -607,6 +621,67 @@ mod tests {
             json!({ "apps": [{ "appId": "app-1", "name": "camera", "createdAt": 1760900000,
                                "rotatedAt": null }] })
         );
+    }
+
+    #[tokio::test]
+    async fn list_apps_shows_the_demo_app_only_in_the_developer_project() {
+        // Arrange
+        let developer = start_console(development(ONE)).await;
+        let renamed = send(
+            &developer,
+            Verb::PATCH,
+            "/api/projects/p-1",
+            Some(json!({ "name": apps::DEMO_PROJECT_NAME })),
+        )
+        .await;
+        assert_eq!(renamed.status(), StatusCode::OK);
+        let other = start_console(development(TWO)).await;
+
+        // Act
+        let listed = get(&developer, "/api/projects/p-1/apps").await;
+        let listed_elsewhere = get(&other, "/api/projects/p-2/apps").await;
+
+        // Assert
+        assert_eq!(
+            listed.json::<Value>().await.unwrap(),
+            json!({ "apps": [
+                { "appId": "app-1", "name": "camera", "createdAt": 1760900000, "rotatedAt": null },
+                { "appId": "demo", "name": "Demo App", "createdAt": null, "rotatedAt": null,
+                  "demo": true },
+            ] })
+        );
+        assert_eq!(
+            listed_elsewhere.json::<Value>().await.unwrap(),
+            json!({ "apps": [{ "appId": "app-2", "name": "other", "createdAt": 1760900000,
+                               "rotatedAt": null }] })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_developer_project_with_only_the_demo_app_can_be_deleted() {
+        // Arrange
+        let console = start_console(development(ONE)).await;
+        send(
+            &console,
+            Verb::PATCH,
+            "/api/projects/p-1",
+            Some(json!({ "name": apps::DEMO_PROJECT_NAME })),
+        )
+        .await;
+        send(&console, Verb::DELETE, "/api/apps/app-1", None).await;
+        let listed = get(&console, "/api/projects/p-1/apps")
+            .await
+            .json::<Value>()
+            .await
+            .unwrap();
+        assert_eq!(listed["apps"][0]["appId"], "demo");
+
+        // Act
+        let deleted = send(&console, Verb::DELETE, "/api/projects/p-1", None).await;
+
+        // Assert
+        assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+        assert!(project(&console.projects_file.body(), "p-1").is_none());
     }
 
     #[tokio::test]

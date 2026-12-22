@@ -31,10 +31,18 @@ pub(crate) fn snapshot(timestamp_ms: u64) -> RelaySnapshot {
 }
 
 pub(crate) fn vts_answer(app_id: &str, subscribe: Option<&str>) -> String {
+    vts_answer_for(app_id, false, subscribe)
+}
+
+pub(crate) fn vts_relay_answer(app_id: &str) -> String {
+    vts_answer_for(app_id, true, None)
+}
+
+fn vts_answer_for(app_id: &str, is_relay: bool, subscribe: Option<&str>) -> String {
     let now = auth_token::unix_now();
     serde_json::json!({
         "appId": app_id,
-        "isRelay": false,
+        "isRelay": is_relay,
         "claims": { "appId": app_id, "subscribe": subscribe, "iat": now - 60, "exp": now + 3600 },
     })
     .to_string()

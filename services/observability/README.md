@@ -32,6 +32,7 @@ Relays export stats only when `OTEL_SDK_DISABLED=false`. Open [`examples/browser
 | `GET /api/series?relay_id=&target=relay\|session\|track\|subscription&from=&to=&points=` | Bucketed rate/metric time series (max 7 days, `points <= 300`) |
 | `GET /api/namespaces?from=&to=` | Up to 1,000 namespaces active in range |
 | `GET /api/usage?from=&to=[&points=]` | Client-session traffic summary, per-relay totals, top namespaces and sessions |
+| `GET /api/demo-usage?from=&to=[&points=]` | The same summary over the public demos (`anon` and `temp-*` apps) together; relay app token only |
 | `POST /api/client-telemetry` | Accepts `ClientReport` (`<= 64 KiB`, rate-limited per IP) and forwards OTLP/JSON (`404` if no OTLP endpoint is set) |
 | `GET /healthz` | Health check |
 

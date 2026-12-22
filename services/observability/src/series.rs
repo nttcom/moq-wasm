@@ -4,6 +4,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::{
+    app_scope::AppScope,
     clickhouse::ClickHouse,
     schema::{SESSION_STATS, SUBSCRIPTION_STATS, TRACK_STATS},
 };
@@ -37,7 +38,7 @@ pub enum SeriesTarget {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeriesQuery {
-    pub app_id: String,
+    pub scope: AppScope,
     pub target: SeriesTarget,
     pub from_ms: u64,
     pub to_ms: u64,
@@ -157,30 +158,28 @@ struct Plan {
 }
 
 pub(crate) const RANGE: &str = "timestamp_ms >= {from:UInt64} AND timestamp_ms <= {to:UInt64}";
-pub(crate) const APP_CLIENT_SESSION: &str = "peer = 'client' AND app_id = {app:String}";
-pub(crate) const APP_NAMESPACE: &str =
-    "(namespace = {app:String} OR startsWith(namespace, concat({app:String}, '/')))";
 
-pub(crate) fn app_client_sessions_sql(database: &str) -> String {
+pub(crate) fn app_client_sessions_sql(database: &str, scope: &AppScope) -> String {
     format!(
         "SELECT relay_id, session_id FROM {database}.{SESSION_STATS} \
-         WHERE {RANGE} AND {APP_CLIENT_SESSION}"
+         WHERE {RANGE} AND {}",
+        scope.client_sessions_condition()
     )
 }
 
-fn plan(target: &SeriesTarget) -> Plan {
+fn plan(target: &SeriesTarget, scope: &AppScope) -> Plan {
     match target {
         SeriesTarget::App => Plan {
             table: SESSION_STATS,
             filters: vec![],
-            condition: APP_CLIENT_SESSION,
+            condition: scope.client_sessions_condition(),
             entity: Some("cityHash64(relay_id, session_id)"),
             metrics: RELAY_METRICS,
         },
         SeriesTarget::Relay { relay_id } => Plan {
             table: SESSION_STATS,
             filters: vec![("relay_id", "String", relay_id.clone())],
-            condition: APP_CLIENT_SESSION,
+            condition: scope.client_sessions_condition(),
             entity: Some("session_id"),
             metrics: RELAY_METRICS,
         },
@@ -193,7 +192,7 @@ fn plan(target: &SeriesTarget) -> Plan {
                 ("session_id", "UInt64", session_id.to_string()),
                 ("relay_id", "String", relay_id.clone()),
             ],
-            condition: APP_CLIENT_SESSION,
+            condition: scope.client_sessions_condition(),
             entity: None,
             metrics: SESSION_METRICS,
         },
@@ -214,7 +213,7 @@ fn plan(target: &SeriesTarget) -> Plan {
                 ("name", "String", name.clone()),
                 ("relay_id", "String", relay_id.clone()),
             ],
-            condition: APP_NAMESPACE,
+            condition: scope.namespaces_condition(),
             entity: None,
             metrics: TRACK_METRICS,
         },
@@ -233,7 +232,7 @@ fn plan(target: &SeriesTarget) -> Plan {
                 ("request_id", "UInt64", request_id.to_string()),
                 ("relay_id", "String", relay_id.clone()),
             ],
-            condition: APP_NAMESPACE,
+            condition: scope.namespaces_condition(),
             entity: None,
             metrics: SUBSCRIPTION_METRICS,
         },
@@ -386,13 +385,11 @@ fn compute(rows: &[Map<String, Value>], metrics: &[(&'static str, Metric)]) -> S
 }
 
 pub async fn query(clickhouse: &ClickHouse, query: &SeriesQuery) -> anyhow::Result<Series> {
-    let plan = plan(&query.target);
-    let mut params = vec![
-        ("bucket", bucket_ms(query).to_string()),
-        ("app", query.app_id.clone()),
-        ("from", query.from_ms.to_string()),
-        ("to", query.to_ms.to_string()),
-    ];
+    let plan = plan(&query.target, &query.scope);
+    let mut params = vec![("bucket", bucket_ms(query).to_string())];
+    params.extend(query.scope.params());
+    params.push(("from", query.from_ms.to_string()));
+    params.push(("to", query.to_ms.to_string()));
     params.extend(
         plan.filters
             .iter()
@@ -408,10 +405,8 @@ pub async fn query(clickhouse: &ClickHouse, query: &SeriesQuery) -> anyhow::Resu
 mod tests {
     use serde_json::{Map, Value, json};
 
-    use super::{
-        APP_CLIENT_SESSION, APP_NAMESPACE, Metric, SeriesQuery, SeriesTarget, bucket_ms, compute,
-        plan, select_sql,
-    };
+    use super::{Metric, SeriesQuery, SeriesTarget, bucket_ms, compute, plan, select_sql};
+    use crate::app_scope::{APP_CLIENT_SESSION, APP_NAMESPACE, AppScope};
 
     fn row(value: Value) -> Map<String, Value> {
         value.as_object().unwrap().clone()
@@ -442,9 +437,10 @@ mod tests {
         ];
 
         // Act
+        let scope = AppScope::App("app".to_string());
         let sqls: Vec<String> = targets
             .iter()
-            .map(|target| select_sql("obs", &plan(target)))
+            .map(|target| select_sql("obs", &plan(target, &scope)))
             .collect();
 
         // Assert
@@ -544,7 +540,7 @@ mod tests {
     fn buckets_split_the_range_into_the_requested_points_but_never_below_a_second() {
         // Arrange
         let query = |span: u64| SeriesQuery {
-            app_id: "app".to_string(),
+            scope: AppScope::App("app".to_string()),
             target: SeriesTarget::Relay {
                 relay_id: "relay-a".to_string(),
             },
@@ -560,8 +556,11 @@ mod tests {
 
     #[test]
     fn the_app_series_sums_its_client_sessions_across_relays() {
+        // Arrange
+        let scope = AppScope::App("app".to_string());
+
         // Act
-        let sql = select_sql("obs", &plan(&SeriesTarget::App));
+        let sql = select_sql("obs", &plan(&SeriesTarget::App, &scope));
 
         // Assert
         assert!(!sql.contains("relay_id ="), "{sql}");
@@ -573,5 +572,23 @@ mod tests {
             sql.contains("peer = 'client' AND app_id = {app:String}"),
             "{sql}"
         );
+    }
+
+    #[test]
+    fn the_demo_series_sums_the_anonymous_and_temporary_client_sessions() {
+        // Arrange
+        let scope = AppScope::Demos;
+
+        // Act
+        let sql = select_sql("obs", &plan(&SeriesTarget::App, &scope));
+
+        // Assert
+        assert!(
+            sql.contains(
+                "peer = 'client' AND (app_id = {anonymous:String} OR startsWith(app_id, {temporary_prefix:String}))"
+            ),
+            "{sql}"
+        );
+        assert!(!sql.contains("app_id = {app:String}"), "{sql}");
     }
 }

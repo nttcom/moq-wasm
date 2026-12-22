@@ -108,7 +108,7 @@ sequenceDiagram
 | `POST /api/projects` `{name}` | `201 {project}` (caller is its owner); `400 too_many_projects` |
 | `PATCH /api/projects/{projectId}` `{name}` | `200 {project}`; owner only |
 | `DELETE /api/projects/{projectId}` | `204`; owner only; `409 project_has_apps` |
-| `GET /api/projects/{projectId}/apps` | `200 {apps: [{appId, name, createdAt, rotatedAt}]}` |
+| `GET /api/projects/{projectId}/apps` | `200 {apps: [{appId, name, createdAt, rotatedAt}]}`; the project named `moq-wasm developer` also lists the Demo App (`appId: "demo"`, `demo: true`) |
 | `POST /api/projects/{projectId}/apps` `{name}` | `201 {app, secret}`; `400 too_many_apps` at 20 apps |
 | `GET /api/projects/{projectId}/members` | `200 {members: [{email, role, addedAt}], role}` (`role` is the caller's) |
 | `POST /api/projects/{projectId}/members` `{email, role}` | `201 {member}`; owner only; `400 invalid_email`/`too_many_members`/`too_many_projects`; `409 already_member` |
@@ -133,7 +133,8 @@ sequenceDiagram
 **Common errors**: `401 unauthenticated` (no verified `sub` and email), `400` (body validation failure), `503 registry_unavailable` (registry or projects read/write failure). Non-`GET` routes return `403 forbidden` unless `X-Console-Request` is present and any `Origin` header's host matches `Host`.
 
 ## Downstream Service Access (Usage & Recordings)
-- **Usage**: Console signs a 60 s token (`subscribe: ""`) with the app's secret and sends it to `observability`, which verifies via VTS and scopes the answer to that app. Console holds no privileged observability credential; operators view cross-app and relay metrics in HyperDX.
+- **Usage**: Console signs a 60 s token (`subscribe: ""`) with the app's secret and sends it to `observability`, which verifies via VTS and scopes the answer to that app. Operators view other cross-app and relay metrics in HyperDX.
+- **Demo usage**: The public demos run as `anon` and `temp-*` apps, which have no registry entry. The project named `moq-wasm developer` (`apps::DEMO_PROJECT_NAME`) lists them together as the Demo App, a row the console adds to the answer and never stores; it has only `GET /api/apps/demo/usage`, and every other per-app route answers `404 no_app`. For that route the console signs a 60 s token without `publish` or `subscribe` with the registry's relay app secret, which `observability` requires on `/api/demo-usage`. Only members of a project with that name may read it, but project names are not unique, so any console user can create one: the name decides where the Demo App shows, not who may see it.
 - **Recordings**: Same per-app token flow against `recorder`. Video bytes bypass the console: `/file` fetches a signed Cloud Storage URL and responds with `302`, so `<video>` streams via range requests straight from GCS. The UI requests signed URLs lazily on play/open because `recorder` signs each via IAM. `/transcript` proxies `transcript.json` with the same app token and answers `404 no_transcript` when the recorder has none. `/frames/{name}` proxies a visual search thumbnail as `image/jpeg` with `Cache-Control: private, max-age=3600`, rejecting a name outside `[A-Za-z0-9._-]` or containing `..` with `400 invalid_frame_name` before calling the recorder, and answering `404 no_frame` when it has none. `/search` proxies the recorder's app-level search with `q` URL-encoded; the recorder's `400` and `503` become `invalid_query` and `search_unavailable`.
 
 ## Configuration
@@ -159,8 +160,8 @@ sequenceDiagram
 ## Invariants
 
 **Access & secrets**
-- **Secret exposure**: Only `POST /api/projects/{projectId}/apps`, `POST /api/apps/{appId}/secret`, and `POST /api/apps/{appId}/stream-keys` return `secret`. No other response or log line carries secrets or tokens; internally signed tokens go only to `observability` or `recorder`.
-- **Membership**: Apps are accessible only when the caller's email has a role in the project named by the row's `projectId`; other apps return `404 no_app`, and the relay app (no `projectId`) is unreachable. A row with `sub` and no `projectId` is reachable by no one until its owner's next `GET /api/projects` moves it.
+- **Secret exposure**: Only `POST /api/projects/{projectId}/apps`, `POST /api/apps/{appId}/secret`, and `POST /api/apps/{appId}/stream-keys` return `secret`. No other response or log line carries secrets or tokens; internally signed tokens go only to `observability` or `recorder`, and one signed with the relay app's secret only to `observability`.
+- **Membership**: Apps are accessible only when the caller's email has a role in the project named by the row's `projectId`; other apps return `404 no_app`, and no per-app route reaches the relay app (no `projectId`). A row with `sub` and no `projectId` is reachable by no one until its owner's next `GET /api/projects` moves it.
 - **Identity source**: `sub` and `email` come only from a verified IAP assertion or (off Cloud Run) `CONSOLE_DEV_SUB` and `CONSOLE_DEV_EMAIL`. Member emails are persisted in the projects document, and `legacySub` on a project that apps from before projects moved into; all other IAP claims are discarded.
 - **Owners**: Every project keeps at least one owner; `Projects::new` refuses any write that would leave one without.
 

@@ -15,6 +15,7 @@ use tokio::net::TcpListener;
 use tracing::Instrument;
 
 use crate::{
+    app_scope::AppScope,
     app_verifier::AppVerifier,
     browser_json::snapshots_for_browser,
     clickhouse::ClickHouse,
@@ -24,7 +25,7 @@ use crate::{
     series::{self, SeriesQuery, SeriesTarget},
     snapshot_history::{RELAY_SILENCE, latest_snapshots, snapshots_at},
     usage::{UsageQuery, usage},
-    viewer::viewer_app,
+    viewer::{viewer_app, viewer_demos},
 };
 
 const DEFAULT_POINTS: u64 = 90;
@@ -73,6 +74,14 @@ async fn route(request: Request<Incoming>, peer: IpAddr, state: &ApiState) -> Js
         (&Method::OPTIONS, _) => return preflight(),
         (&Method::GET, "/healthz") => return healthz_response(),
         (&Method::GET, "/api/snapshots" | "/api/series" | "/api/namespaces" | "/api/usage") => {}
+        (&Method::GET, "/api/demo-usage") => {
+            if let Err(refusal) = viewer_demos(request.headers(), state.verifier.as_deref()).await {
+                let (status, code) = refusal.response();
+                return error_response(status, code);
+            }
+            let params = query_params(request.uri().query());
+            return request_result(app_usage(state, &params, AppScope::Demos).await);
+        }
         _ => return error_response(StatusCode::NOT_FOUND, "not_found"),
     }
     let app_id = match viewer_app(request.headers(), state.verifier.as_deref()).await {
@@ -86,9 +95,13 @@ async fn route(request: Request<Incoming>, peer: IpAddr, state: &ApiState) -> Js
     let response = match request.uri().path() {
         "/api/snapshots" => snapshots(state, &params, &app_id).await,
         "/api/series" => series(state, &params, app_id).await,
-        "/api/usage" => app_usage(state, &params, app_id).await,
+        "/api/usage" => app_usage(state, &params, AppScope::App(app_id)).await,
         _ => namespaces(state, &params, app_id).await,
     };
+    request_result(response)
+}
+
+fn request_result(response: anyhow::Result<JsonResponse>) -> JsonResponse {
     response.unwrap_or_else(|error| {
         tracing::warn!(?error, "request failed");
         error_response(StatusCode::BAD_REQUEST, &format!("{error:#}"))
@@ -219,7 +232,7 @@ pub fn series_query(
     let (from_ms, to_ms) = time_range(params)?;
     let points = points(params)?;
     Ok(SeriesQuery {
-        app_id,
+        scope: AppScope::App(app_id),
         target,
         from_ms,
         to_ms,
@@ -251,10 +264,10 @@ fn points(params: &HashMap<String, String>) -> anyhow::Result<u64> {
     Ok(points)
 }
 
-fn usage_query(params: &HashMap<String, String>, app_id: String) -> anyhow::Result<UsageQuery> {
+fn usage_query(params: &HashMap<String, String>, scope: AppScope) -> anyhow::Result<UsageQuery> {
     let (from_ms, to_ms) = time_range(params)?;
     Ok(UsageQuery {
-        app_id,
+        scope,
         from_ms,
         to_ms,
         points: points(params)?,
@@ -264,9 +277,9 @@ fn usage_query(params: &HashMap<String, String>, app_id: String) -> anyhow::Resu
 async fn app_usage(
     state: &ApiState,
     params: &HashMap<String, String>,
-    app_id: String,
+    scope: AppScope,
 ) -> anyhow::Result<JsonResponse> {
-    let query = usage_query(params, app_id)?;
+    let query = usage_query(params, scope)?;
     let usage = usage(&state.clickhouse, &query).await?;
     Ok(json_response(StatusCode::OK, &usage))
 }
@@ -282,7 +295,7 @@ mod tests {
     use crate::{
         app_verifier::AppVerifier,
         series::{SeriesQuery, SeriesTarget},
-        test_support::{api_server, vts_answer},
+        test_support::{api_server, vts_answer, vts_relay_answer},
     };
 
     async fn get(url: &str, token: Option<&str>) -> StatusCode {
@@ -311,12 +324,68 @@ mod tests {
             "/api/series",
             "/api/namespaces",
             "/api/usage",
+            "/api/demo-usage",
         ] {
             assert_eq!(
                 get(&format!("{url}{path}"), Some("jwt")).await,
                 StatusCode::FORBIDDEN
             );
         }
+    }
+
+    #[tokio::test]
+    async fn demo_usage_without_a_token_is_unauthorized() {
+        // Arrange
+        let (url, _api) = api_server(|clickhouse| ApiState {
+            clickhouse,
+            verifier: None,
+            client_telemetry: None,
+        })
+        .await;
+
+        // Act / Assert
+        assert_eq!(
+            get(&format!("{url}/api/demo-usage?from=0&to=1"), None).await,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    #[tokio::test]
+    async fn demo_usage_with_a_whole_app_client_token_is_forbidden() {
+        // Arrange
+        let vts = StubServer::run(StatusCode::OK, vts_answer("app-1", Some(""))).await;
+        let verifier = Arc::new(AppVerifier::new(format!("{}/verify", vts.url())));
+        let (url, _api) = api_server(|clickhouse| ApiState {
+            clickhouse,
+            verifier: Some(verifier),
+            client_telemetry: None,
+        })
+        .await;
+
+        // Act / Assert
+        assert_eq!(
+            get(&format!("{url}/api/demo-usage?from=0&to=1"), Some("jwt")).await,
+            StatusCode::FORBIDDEN
+        );
+    }
+
+    #[tokio::test]
+    async fn demo_usage_with_a_relay_token_passes_authorization() {
+        // Arrange
+        let vts = StubServer::run(StatusCode::OK, vts_relay_answer("relay")).await;
+        let verifier = Arc::new(AppVerifier::new(format!("{}/verify", vts.url())));
+        let (url, _api) = api_server(|clickhouse| ApiState {
+            clickhouse,
+            verifier: Some(verifier),
+            client_telemetry: None,
+        })
+        .await;
+
+        // Act
+        let status = get(&format!("{url}/api/demo-usage?from=0&to=1"), Some("jwt")).await;
+
+        // Assert: authorization passed and the unreachable ClickHouse failed the query
+        assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]
