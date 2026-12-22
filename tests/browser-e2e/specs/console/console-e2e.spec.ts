@@ -1,4 +1,5 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Locator, type Page, type Request } from '@playwright/test'
+import { setTimeout as sleep } from 'node:timers/promises'
 import {
   appIdOf,
   appPages,
@@ -13,7 +14,11 @@ import {
   projectSwitcher,
   rotateSecret,
   selectApp,
+  signBotToken,
   signWithSecret,
+  startMoqRecording,
+  startPublisher,
+  stopRecorderBot,
   verifyWithVts
 } from '../../console-e2e-arrange'
 
@@ -204,21 +209,7 @@ test('the 配信 page previews a live broadcast and again after it is republishe
   await expect(main.getByText('現在配信中のストリームはありません。')).toBeVisible({ timeout: 30_000 })
 
   // Act: publish a camera broadcast from the browser examples publisher
-  const namespace = `${appId}/live/e2e`
-  const publisherUrl = new URL(
-    process.env.CONSOLE_E2E_PUBLISHER_URL ?? 'http://127.0.0.1:4173/moq-wasm/examples/media/publisher/index.html'
-  )
-  publisherUrl.searchParams.set('moqtUrl', process.env.CONSOLE_E2E_MOQT_URL ?? 'https://127.0.0.1:4433')
-  publisherUrl.searchParams.set('trackNamespace', namespace)
-  publisherUrl.searchParams.set('jwt', token)
-  const publisher = await context.newPage()
-  await publisher.goto(publisherUrl.toString(), { waitUntil: 'domcontentloaded' })
-  await publisher.getByTestId('publisher-connect-button').click()
-  await expect(publisher.getByTestId('publisher-connection-status')).toContainText('接続しました:')
-  await publisher.getByTestId('publisher-get-user-media-button').click()
-  await expect(publisher.getByTestId('publisher-capture-status')).toContainText('メディア準備完了')
-  await publisher.getByTestId('publisher-send-button').click()
-  await expect(publisher.getByTestId('publisher-send-status')).toContainText('Publish を開始しました')
+  const publisher = await startPublisher(context, token, `${appId}/live/e2e`)
 
   // Assert: the card appears with the path and renders video frames
   await expect(main.getByText('live/e2e', { exact: true })).toBeVisible({ timeout: 30_000 })
@@ -301,6 +292,152 @@ test('the 配信 page previews a live broadcast and again after it is republishe
   await expect(publisher.getByTestId('publisher-connection-status')).toContainText('切断しました')
   await expect(player).toHaveCount(0, { timeout: 30_000 })
   await publisher.close()
+})
+
+test('a MoQ recording plays in the browser and releases its replay when closed', async ({ page, context }) => {
+  test.setTimeout(180_000)
+  // Arrange: collect CSP console errors, uncaught page errors, and the replay request's outcome
+  const consoleErrors: string[] = []
+  const pageErrors: string[] = []
+  page.on('console', (message) => {
+    if (message.type() === 'error') consoleErrors.push(message.text())
+  })
+  page.on('pageerror', (error) => pageErrors.push(error.message))
+  const publishOutcomes: string[] = []
+  let publishRequested = false
+  const isPublishRequest = (request: Request) => {
+    const { pathname } = new URL(request.url())
+    return request.method() === 'POST' && /^\/api\/apps\/[^/]+\/recordings\/[^/]+\/publish$/.test(pathname)
+  }
+  page.on('request', (request) => {
+    if (isPublishRequest(request)) publishRequested = true
+  })
+  page.on('requestfailed', (request) => {
+    if (isPublishRequest(request)) publishOutcomes.push(request.failure()?.errorText ?? 'failed')
+  })
+  page.on('requestfinished', (request) => {
+    if (isPublishRequest(request)) publishOutcomes.push('finished')
+  })
+  await page.goto('/')
+  await createProject(page, 'e2e-moq-recording')
+  const secret = await createApp(page, 'e2e-moq-recording')
+  const token = await issueToken(page, 'live')
+  const appId = appIdOf(token)
+  const main = page.locator('main')
+  await openAppPage(page, '配信')
+  await expect(main.getByRole('heading', { name: '配信', level: 1 })).toBeVisible()
+  await expect(main.getByText('現在配信中のストリームはありません。')).toBeVisible({ timeout: 30_000 })
+
+  // Act: publish camera and microphone under <appId>/live/e2e, so the recorded room is <appId>/live with member e2e
+  const room = `${appId}/live`
+  const publisher = await startPublisher(context, token, `${room}/e2e`)
+  // Wait for the live preview to render, so the publisher's catalog is settled before recording starts.
+  const liveVideo = main.locator('moq-player video[data-testid="live-player-video"]')
+  await expect
+    .poll(async () => liveVideo.evaluate((element) => (element as HTMLVideoElement).videoWidth), { timeout: 30_000 })
+    .toBeGreaterThan(0)
+
+  // Act: record the room as MoQ for about 15 s, then stop and wait for the recording to finish
+  const launchToken = signBotToken(appId, secret)
+  const botId = await startMoqRecording(room, launchToken)
+  await expect
+    .poll(async () => (await consoleRecordingOfRoom(page, appId, room))?.state, { timeout: 60_000 })
+    .toBe('recording')
+  const recording = await consoleRecordingOfRoom(page, appId, room)
+  if (!recording) throw new Error('the room recording disappeared')
+  expect(recording.format).toBe('moq')
+  await sleep(15_000)
+  await stopRecorderBot(botId, launchToken)
+  await expect
+    .poll(async () => (await consoleRecordingOfRoom(page, appId, room))?.state, { timeout: 30_000 })
+    .toBe('finished')
+  await publisher.getByTestId('publisher-close-button').click()
+  await expect(publisher.getByTestId('publisher-connection-status')).toContainText('切断しました')
+  await publisher.close()
+
+  // Act: open the recording in the console
+  await openAppPage(page, '録画')
+  await expect(main.getByRole('heading', { name: '録画', level: 1 })).toBeVisible()
+  const tile = main.locator(`#recording-tile-${recording.id}`)
+  await expect(tile).toBeVisible({ timeout: 30_000 })
+
+  // Assert: the tile marks the MoQ format and shows no file count
+  await expect(tile).toContainText('MoQ')
+  await expect(tile).not.toContainText('ファイル')
+  await tile.click()
+  const detail = main.locator(`#recording-${recording.id}`)
+  await expect(detail).toBeVisible()
+  await expect(detail).toContainText('MoQ')
+  await expect(detail).not.toContainText('ファイル')
+
+  // Act: start playback
+  await detail.getByRole('button', { name: '再生', exact: true }).click()
+  const status = detail.getByRole('status')
+  await expect(status).toHaveText('再生中', { timeout: 60_000 })
+  expect(publishRequested).toBe(true)
+
+  // Assert: the picture has a size, advances, and changes while the position moves
+  const slider = detail.getByRole('slider', { name: '再生位置' })
+  const canvas = detail.locator('canvas[data-testid="live-player-review-canvas"]:visible')
+  await expect(canvas).toBeVisible({ timeout: 30_000 })
+  await expect
+    .poll(
+      async () =>
+        canvas.evaluate((element) => {
+          const canvas = element as HTMLCanvasElement
+          return canvas.width * canvas.height
+        }),
+      { timeout: 30_000 }
+    )
+    .toBeGreaterThan(0)
+  const firstPicture = await pictureSignature(canvas)
+  const startPosition = Number(await slider.inputValue())
+  await expect
+    .poll(async () => Number(await slider.inputValue()), { timeout: 30_000 })
+    .toBeGreaterThan(startPosition + 0.5)
+  await expect.poll(() => pictureSignature(canvas), { timeout: 30_000 }).not.toBe(firstPicture)
+
+  // Act: seek with the slider
+  const max = Number(await slider.getAttribute('max'))
+  expect(max).toBeGreaterThan(10)
+  const target = max * 0.6
+  await slider.evaluate((element, value) => {
+    const input = element as HTMLInputElement
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+    setter?.call(input, String(value))
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+  }, target)
+
+  // Assert: the position moves to the target and playback goes on
+  await expect
+    .poll(async () => Math.abs(Number(await slider.inputValue()) - target), { timeout: 15_000 })
+    .toBeLessThan(1)
+  const seekedTo = Number(await slider.inputValue())
+  await expect.poll(async () => Number(await slider.inputValue()), { timeout: 15_000 }).toBeGreaterThan(seekedTo + 0.5)
+  await expect(status).toHaveText('再生中')
+
+  // Act: pause
+  await detail.getByRole('button', { name: '一時停止' }).click()
+  await expect(status).toHaveText('一時停止中')
+  const pausedAt = Number(await slider.inputValue())
+  await waitAnimationFrames(page, 60)
+
+  // Assert: the position does not move while paused
+  expect(Number(await slider.inputValue())).toBe(pausedAt)
+
+  // Act: close the recording detail
+  await detail.getByRole('button', { name: '閉じる' }).click()
+
+  // Assert: the player is removed and the recorder's publish request is aborted
+  await expect(detail).toHaveCount(0)
+  await expect(main.locator('canvas[data-testid="live-player-review-canvas"]')).toHaveCount(0)
+  await expect.poll(() => publishOutcomes.length, { timeout: 15_000 }).toBeGreaterThan(0)
+  expect(publishOutcomes.some((outcome) => outcome === 'finished' || outcome.includes('ABORTED'))).toBe(true)
+
+  // Assert: no Content Security Policy console errors and no uncaught page errors
+  expect(consoleErrors.filter((message) => /Content Security Policy|Refused to/i.test(message))).toEqual([])
+  expect(pageErrors).toEqual([])
 })
 
 test('recording tiles show covers and retry a failed cover after 再読み込み', async ({ page }) => {
@@ -424,3 +561,51 @@ test('an owner renames a project and deletes it once its apps are gone', async (
   await expect(menu.getByRole('menuitem', { name: /e2e-renamed/ })).toHaveCount(0)
   await expect(menu.getByRole('menuitem', { name: /e2e-kept/ })).toHaveCount(1)
 })
+
+type ConsoleRecording = {
+  id: string
+  namespace_prefix: string
+  format?: 'mp4' | 'moq'
+  state: string
+}
+
+async function consoleRecordingOfRoom(page: Page, appId: string, room: string): Promise<ConsoleRecording | undefined> {
+  const response = await page.request.get(`/api/apps/${encodeURIComponent(appId)}/recordings`)
+  if (!response.ok()) return undefined
+  const body = (await response.json()) as { recordings: ConsoleRecording[] }
+  return body.recordings.find((recording) => recording.namespace_prefix === room)
+}
+
+/// A hash of sampled canvas pixels, to tell whether the presented frame changed.
+function pictureSignature(canvas: Locator): Promise<string> {
+  return canvas.evaluate((element) => {
+    const canvas = element as HTMLCanvasElement
+    const context = canvas.getContext('2d')
+    if (!context || canvas.width === 0 || canvas.height === 0) return ''
+    const { data } = context.getImageData(0, 0, canvas.width, canvas.height)
+    let hash = 2166136261
+    for (let index = 0; index < data.length; index += 4 * 101) {
+      hash = Math.imul(hash ^ data[index] ^ (data[index + 1] << 8) ^ (data[index + 2] << 16), 16777619)
+    }
+    return `${canvas.width}x${canvas.height}:${hash >>> 0}`
+  })
+}
+
+async function waitAnimationFrames(page: Page, frames: number): Promise<void> {
+  await page.evaluate(
+    (count) =>
+      new Promise<void>((resolve) => {
+        let remaining = count
+        const step = () => {
+          remaining -= 1
+          if (remaining <= 0) {
+            resolve()
+          } else {
+            requestAnimationFrame(step)
+          }
+        }
+        requestAnimationFrame(step)
+      }),
+    frames
+  )
+}

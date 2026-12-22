@@ -186,7 +186,7 @@ jobs:
             esac
 
             case "$path" in
-              docker/rust-service.Dockerfile|.github/actions/install-media-deps/*|.github/actions/install-apt-packages/*|tests/browser-e2e/run-robot-teleop-e2e.mjs|tests/browser-e2e/specs/robot-teleop/*|tests/browser-e2e/recorder-e2e-arrange.ts|tests/browser-e2e/live-viewer-e2e-arrange.ts|scripts/chrome_linux.sh|examples/browser/examples/robot-teleop/*|services/recorder/*|services/bot-dispatcher/*|crates/job-launcher/*|crates/google-cloud/*|examples/rust/moq-robot-sim/*|examples/rust/moq-robot-policy/*|sdk/rust/*|crates/robotics/*|crates/noise-suppressor/*|crates/transcode/*)
+              docker/rust-service.Dockerfile|.github/actions/install-media-deps/*|.github/actions/install-apt-packages/*|tests/browser-e2e/run-robot-teleop-e2e.mjs|tests/browser-e2e/specs/robot-teleop/*|tests/browser-e2e/recorder-e2e-arrange.ts|tests/browser-e2e/recorder-dev.mjs|tests/browser-e2e/live-viewer-e2e-arrange.ts|scripts/chrome_linux.sh|examples/browser/examples/robot-teleop/*|services/recorder/*|services/bot-dispatcher/*|crates/job-launcher/*|crates/google-cloud/*|examples/rust/moq-robot-sim/*|examples/rust/moq-robot-policy/*|sdk/rust/*|crates/robotics/*|crates/noise-suppressor/*|crates/transcode/*)
                 robot_teleop=true
                 ;;
             esac
@@ -216,7 +216,7 @@ jobs:
             esac
 
             case "$path" in
-              docker/rust-service.Dockerfile|.github/actions/install-media-deps/*|.github/actions/install-apt-packages/*|tests/browser-e2e/run-live-viewer-e2e.mjs|tests/browser-e2e/run-goaway-e2e.mjs|tests/browser-e2e/specs/live-viewer/*|tests/browser-e2e/specs/goaway/*|tests/browser-e2e/live-viewer-e2e-arrange.ts|tests/browser-e2e/recorder-e2e-arrange.ts|tests/browser-e2e/player-status-e2e-arrange.ts|tests/browser-e2e/goaway-e2e-arrange.ts|tests/browser-e2e/message-e2e-arrange.ts|tests/browser-e2e/meeting-e2e-arrange.ts|examples/browser/test-pages/playback-group/*|examples/browser/test-pages/recording-publisher.ts|examples/browser/test-pages/recording-replay.ts|docker-compose.yml|examples/browser/examples/live-viewer/*|examples/browser/examples/embed/*|examples/browser/examples/onvif/*|examples/browser/examples/recording-player/*|examples/browser/examples/media/*|examples/browser/examples/message/*|examples/browser/examples/meeting/*|services/ingest-gateway/*|services/recorder/*|services/bot-dispatcher/*|crates/job-launcher/*|crates/google-cloud/*|crates/transcode/*)
+              docker/rust-service.Dockerfile|.github/actions/install-media-deps/*|.github/actions/install-apt-packages/*|tests/browser-e2e/run-live-viewer-e2e.mjs|tests/browser-e2e/run-goaway-e2e.mjs|tests/browser-e2e/specs/live-viewer/*|tests/browser-e2e/specs/goaway/*|tests/browser-e2e/live-viewer-e2e-arrange.ts|tests/browser-e2e/recorder-e2e-arrange.ts|tests/browser-e2e/recorder-dev.mjs|tests/browser-e2e/player-status-e2e-arrange.ts|tests/browser-e2e/goaway-e2e-arrange.ts|tests/browser-e2e/message-e2e-arrange.ts|tests/browser-e2e/meeting-e2e-arrange.ts|examples/browser/test-pages/playback-group/*|examples/browser/test-pages/recording-publisher.ts|examples/browser/test-pages/recording-replay.ts|docker-compose.yml|examples/browser/examples/live-viewer/*|examples/browser/examples/embed/*|examples/browser/examples/onvif/*|examples/browser/examples/recording-player/*|examples/browser/examples/media/*|examples/browser/examples/message/*|examples/browser/examples/meeting/*|services/ingest-gateway/*|services/recorder/*|services/bot-dispatcher/*|crates/job-launcher/*|crates/google-cloud/*|crates/transcode/*)
                 live_viewer=true
                 ;;
             esac
@@ -278,7 +278,7 @@ jobs:
                 ;;
             esac
             case "$path" in
-              docker/rust-service.Dockerfile|.github/workflows/e2e.yml|.github/actions/install-playwright-chromium/*|.github/actions/setup-wasm-pack/*|tests/browser-e2e/run-console-e2e.mjs|tests/browser-e2e/vts-dev.mjs|tests/browser-e2e/process.mjs|tests/browser-e2e/helpers.mjs|tests/browser-e2e/playwright.helpers.ts|scripts/dev-env.mjs|scripts/ensure-relay-certs.mjs|package.json|package-lock.json|examples/browser/*|tests/browser-e2e/playwright.console.config.ts|tests/browser-e2e/specs/console/*|tests/browser-e2e/console-e2e-arrange.ts|tests/browser-e2e/package.json|services/console/*|sdk/js/*|crates/app-registry/*|crates/auth-token/*|crates/google-cloud/*|crates/http-server/*|crates/moqt/*|crates/broadcast/*|crates/mediapack/*|crates/msf/*|crates/secure-objects/*|crates/telemetry/*|crates/telemetry-otlp/*|crates/telemetry-report/*|crates/noise-suppressor/*|services/vts/*|services/relay/*|Cargo.toml|rust-toolchain)
+              docker/rust-service.Dockerfile|.github/workflows/e2e.yml|.github/actions/install-media-deps/*|.github/actions/install-apt-packages/*|.github/actions/install-playwright-chromium/*|.github/actions/setup-wasm-pack/*|tests/browser-e2e/run-console-e2e.mjs|tests/browser-e2e/recorder-dev.mjs|tests/browser-e2e/vts-dev.mjs|tests/browser-e2e/process.mjs|tests/browser-e2e/helpers.mjs|tests/browser-e2e/playwright.helpers.ts|scripts/dev-env.mjs|scripts/ensure-relay-certs.mjs|package.json|package-lock.json|examples/browser/*|tests/browser-e2e/playwright.console.config.ts|tests/browser-e2e/specs/console/*|tests/browser-e2e/console-e2e-arrange.ts|tests/browser-e2e/package.json|services/console/*|services/recorder/*|services/bot-dispatcher/*|sdk/js/*|crates/app-registry/*|crates/auth-token/*|crates/google-cloud/*|crates/http-server/*|crates/job-launcher/*|crates/moqt/*|crates/broadcast/*|crates/mediapack/*|crates/msf/*|crates/secure-objects/*|crates/transcode/*|crates/telemetry/*|crates/telemetry-otlp/*|crates/telemetry-report/*|crates/noise-suppressor/*|services/vts/*|services/relay/*|Cargo.toml|rust-toolchain)
                 console=true
                 ;;
             esac
@@ -303,7 +303,7 @@ jobs:
           lock_selects "${browser[@]}" "${bots[@]}" moq-cli && ptz_tracking=true
           lock_selects "${browser[@]}" ingest-gateway recorder bot-dispatcher && live_viewer=true
           lock_selects "${browser[@]}" temporary-apps live-translate && live_translate=true
-          lock_selects "${browser[@]}" console vts auth-token && console=true
+          lock_selects "${browser[@]}" console vts auth-token recorder bot-dispatcher && console=true
           for suite in cascading-relay cache-eviction fetch multiple-publishers object-dedup; do
             lock_selects "${compose[@]}" "$suite-e2e" && compose_suites+=("$suite")
           done
@@ -676,6 +676,9 @@ jobs:
       - *restore_rust_cache
 
       - *install_wasm_pack
+
+      # The recorder, which records and replays a MoQ room, links GStreamer.
+      - *install_media_deps
 
       - name: Install dependencies
         run: npm ci
