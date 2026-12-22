@@ -2590,7 +2590,7 @@ dependencies = [
 
 [[package]]
 name = "moq-wasm"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "auth-token",
