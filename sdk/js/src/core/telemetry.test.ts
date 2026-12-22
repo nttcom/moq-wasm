@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test'
 import type { LiveStats } from '../media/player/locLive'
 import type { LogRecord, SpanRecord } from './init'
 import { bindLogToken } from './log'
-import type { AudioPublishStats } from '../media/internal/encoders/publishStats'
+import type { AudioPublishStats, VideoPublishStats } from '../media/internal/encoders/publishStats'
 import {
   ClientTelemetry,
   type PlayerStatsSample,
@@ -161,6 +161,29 @@ test("a flush sends each published source's stats under its session's token", ()
   expect(sent.map(({ body }) => [body.token, body.publisherStats])).toEqual([
     ['jwt-a', [{ timeMs: expect.any(Number), ...sample }]]
   ])
+})
+
+test('a video-only publisher sample is sent without an audio key', () => {
+  // Arrange
+  const { telemetry: subject, sent } = telemetry()
+  const video = { encodedKbps: 1200 } as VideoPublishStats
+  const sample: PublisherStatsSample = {
+    session: sessionWithToken('jwt-a'),
+    trackNamespace: 'app/meeting/room/alice',
+    mediaSource: 'screen',
+    video
+  }
+  const unregister = registerPublisherStats(() => sample)
+
+  // Act
+  subject.flush()
+  unregister()
+
+  // Assert
+  const { session: _, ...rest } = sample
+  expect(sent).toHaveLength(1)
+  expect(sent[0].body.publisherStats).toEqual([{ timeMs: expect.any(Number), ...rest }])
+  expect(sent[0].text).not.toContain('"audio"')
 })
 
 test('a registered player is sent until it unregisters', () => {
