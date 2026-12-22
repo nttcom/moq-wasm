@@ -289,7 +289,6 @@ impl<T: TransportProtocol> SessionCreator<T> {
         self.race(&target, &web_socket, head_start, connect).await
     }
 
-    /// One timed attempt; dropping the future logs it as cancelled.
     async fn dial(
         &self,
         target: &ConnectTarget,
@@ -702,7 +701,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_dial_and_its_accept_log_the_same_attempt_id_and_their_phases() {
-        // Arrange: no fallback starts while a loopback dial is in its head start
+        // Arrange: the long head start keeps the fallback from dialing
         let (telemetry, _guard) = capture_telemetry();
         for (transport, scheme, path, dial_phases, accept_phases) in [
             (
@@ -794,7 +793,7 @@ mod tests {
         .await
         .unwrap();
 
-        // Assert: the fallback started after the head start, under the same connect
+        // Assert
         let attempts = telemetry.events("transport attempt finished");
         let primary = logged_over(&attempts, "WebTransport");
         let web_socket = logged_over(&attempts, "WebSocket");
@@ -852,7 +851,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_dropped_connect_is_logged_as_cancelled() {
-        // Arrange: a UDP port that never answers
+        // Arrange
         let (telemetry, _guard) = capture_telemetry();
         let silent = std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
         let url = format!("moqt://127.0.0.1:{}", silent.local_addr().unwrap().port());

@@ -18,7 +18,6 @@ use crate::modules::transport::{
 
 pub struct QUICConnectionCreator {
     endpoint: quinn::Endpoint,
-    /// `None` on a server.
     client_config: Option<quinn::ClientConfig>,
     refusing: AtomicBool,
 }

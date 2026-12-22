@@ -32,7 +32,6 @@ pub(crate) trait TransportConnectionCreator: MaybeSend + MaybeSync + 'static {
     ) -> anyhow::Result<Self>
     where
         Self: Sized;
-    /// Records in `timing` the phases of this dial.
     async fn create_new_transport(
         &self,
         target: &ConnectTarget,

@@ -152,7 +152,6 @@ impl ConnectTarget {
         Ok(connection)
     }
 
-    /// `resolve_remote_address`, timed as DNS unless already resolved.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) async fn resolve_timed(
         &self,

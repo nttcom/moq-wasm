@@ -2,14 +2,10 @@ use std::time::Duration;
 
 use crate::modules::executor;
 
-/// Where a connect, a dial attempt or an accept is waiting. A failed or
-/// cancelled one logs it as `pending_phase`; each finished phase that has a
-/// `*_ms` field logs its duration there.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ConnectPhase {
     Dns,
-    /// The whole transport open of a connect; its duration is `elapsed_ms`.
     Transport,
     QuicHandshake,
     WebTransportConnect,
@@ -42,25 +38,18 @@ impl ConnectPhase {
 
 #[derive(Debug, Clone, Copy)]
 enum Operation {
-    /// A client's transport open, over every attempt it makes.
     Connect,
-    /// One of a connect's dials.
-    Attempt { start_offset: Duration },
-    /// A server's handshake of one incoming connection.
+    Attempt {
+        start_offset: Duration,
+    },
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     Accept,
 }
 
-/// Times one `Operation` and logs it once, when it is dropped: `ok` or
-/// `failed` after `finish`, `cancelled` otherwise, such as the loser of the
-/// WebSocket race. The browser logs nothing.
 #[derive(Debug)]
 pub(crate) struct ConnectTiming {
     operation: Operation,
-    /// Shared by the attempts of one connect.
     connect_id: Option<String>,
-    /// Both ends log it: the initial destination connection ID of a QUIC or
-    /// WebTransport dial, a WebSocket dial's upgrade header.
     attempt_id: Option<String>,
     transport: Option<&'static str>,
     started: Duration,
@@ -107,8 +96,6 @@ impl ConnectTiming {
         Self::new(Operation::Accept)
     }
 
-    /// Gives this attempt a fresh random ID, drawn as quinn draws a dial's
-    /// initial destination connection ID.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn assign_attempt_id(&mut self) -> quinn::ConnectionId {
         let id = random_id();
@@ -125,7 +112,6 @@ impl ConnectTiming {
         self.transport = Some(transport);
     }
 
-    /// Ends the pending phase and starts `phase`.
     pub(crate) fn enter(&mut self, phase: ConnectPhase) {
         let now = executor::now();
         self.end_phase(now);
@@ -154,7 +140,6 @@ impl ConnectTiming {
 
 impl Drop for ConnectTiming {
     fn drop(&mut self) {
-        // The browser's telemetry stays as it was.
         if cfg!(target_arch = "wasm32") {
             return;
         }

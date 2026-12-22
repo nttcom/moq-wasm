@@ -145,6 +145,7 @@ async fn handshake(
 
     timing.enter(ConnectPhase::WebSocketUpgrade);
     let mut selected = None;
+    // The signature is tungstenite's `Callback`.
     #[allow(clippy::result_large_err)]
     let callback = |request: &Request, mut response: Response| -> Result<Response, ErrorResponse> {
         if let Some(id) = connect_attempt_id(request) {
@@ -184,8 +185,7 @@ async fn handshake(
     QmuxConnection::establish(sink, source, Role::Server, alpn, addresses).await
 }
 
-/// The client's ID for this dial, when it has the form `ConnectTiming` gives
-/// one; anything else is left out of the logs.
+/// Only log client-supplied IDs in the format of `random_id` (20 bytes in hex).
 fn connect_attempt_id(request: &Request) -> Option<String> {
     let id = request
         .headers()
