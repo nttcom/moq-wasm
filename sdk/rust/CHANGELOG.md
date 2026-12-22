@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.3.0
+
+- Breaking: `BroadcastBuilder::publish_track` and
+  `LocalBroadcast::publish_track` return
+  `moq_wasm::media::BroadcastTrackWriter` instead of `TrackWriter` (same
+  methods). Replace the type name.
+
+- Breaking: `RemoteBroadcast::follow` and `RemoteBroadcast::event_timeline`
+  return `Result<_, moq_wasm::e2ee::E2eeError>`, and
+  `RemoteBroadcast::catalogs` fails with `E2eeError` instead of `RequestError`.
+  Add `?`, or match `E2eeError::Subscribe` where you handled `RequestError`.
+
+- `moq_wasm::e2ee` adds end-to-end encryption
+  (draft-ietf-moq-secure-objects-01, `CipherSuite::Aes128GcmSha256_128`) on
+  MoQT draft-18 sessions: pass `NamespaceKeys` to
+  `BroadcastBuilder::with_keys` (before registering tracks) and
+  `RemoteBroadcast::with_keys` to encrypt and decrypt every object. Rotate with
+  `add_key` on every endpoint before `set_send_key` on the sender, and watch
+  `NamespaceKeys::key_rotation_needed()` for the 75% AEAD-limit signal.
+
+- `MediaSourceOptions::audio_delivery` (default `AudioDelivery::Subgroup`):
+  `AudioDelivery::Datagram` sends each audio object in a datagram of its own,
+  so a lost packet is skipped instead of holding up the audio behind it. The
+  catalog marks the track, and the SDKs' players read it object by object.
+
+- Fixed: `MediaSource::keyframe_request()` also resolves when a subscriber
+  starts taking the video or a rendition of an `on_demand` source, so a viewer
+  that joins while a group is open gets a keyframe at once from an encoder that
+  answers the request.
+
+- `RemoteBroadcast::catalogs()` skips catalogs from a group older than one it
+  has already read (msf-02 §5).
+
+- `Catalog::select` with `BitratePreference::Highest` picks the track listed
+  first in the catalog on a tie (previously the last).
+
 ## 0.2.0
 
 - Breaking: a session holds one subscription per track and role (draft-18
