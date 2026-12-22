@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 
 import type { MoqPlayerElement } from 'moq-wasm/element'
 
@@ -6,7 +6,7 @@ import { Icon } from './icons'
 
 const SKIP_SECONDS = 5
 
-/// Capture times in seconds, rounded so that unchanged states compare equal.
+/// Capture times in seconds.
 type SeekState = {
   reviewing: boolean
   seekable: boolean
@@ -25,21 +25,30 @@ type Props = {
 
 export default function PreviewControls({ element, muted, onToggleMuted }: Props) {
   const seek = useSeekState(element)
-  const [dragged, setDragged] = useState<number>()
-  const position = dragged ?? seek.position
-  const behind = Math.max(0, Math.round(seek.end - position))
-  const played = seek.end > seek.start ? ((position - seek.start) / (seek.end - seek.start)) * 100 : 100
+  // The axis stays still while the thumb is held, so that the chosen position does not slide.
+  const [dragged, setDragged] = useState<SeekState>()
+  const axis = dragged ?? seek
+  const behind = Math.max(0, Math.round(axis.end - axis.position))
+  const played = axis.end > axis.start ? ((axis.position - axis.start) / (axis.end - axis.start)) * 100 : 100
   const revealed = seek.reviewing
     ? 'opacity-100'
-    : 'opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100'
+    : 'pointer-events-none opacity-0 group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100'
 
-  const commit = () => {
-    if (dragged === undefined) return
-    // Unlike seek(), skip() clamps to the replayable window, whose start moves while the thumb is held, and
-    // takes the player live at the live edge.
-    element?.player?.skip(dragged - seek.position)
-    setDragged(undefined)
-  }
+  // React's onChange is the `input` event. The native `change` event fires once, when the position is chosen.
+  const commitOnChange = useCallback(
+    (input: HTMLInputElement) => {
+      const commit = () => {
+        setDragged(undefined)
+        seekTo(element, input.valueAsNumber, Number(input.max))
+      }
+      input.addEventListener('change', commit)
+      return () => {
+        input.removeEventListener('change', commit)
+        setDragged(undefined)
+      }
+    },
+    [element]
+  )
 
   return (
     <>
@@ -49,20 +58,20 @@ export default function PreviewControls({ element, muted, onToggleMuted }: Props
       <div className="absolute inset-x-2 bottom-2 flex flex-col text-white">
         {seek.seekable && (
           <input
+            ref={commitOnChange}
             type="range"
             className={`preview-seek transition-opacity ${revealed}`}
-            min={seek.start}
-            max={seek.end}
+            min={axis.start}
+            max={axis.end}
             step="any"
-            value={position}
+            value={axis.position}
             aria-label="再生位置"
             aria-valuetext={behind === 0 ? 'ライブ' : `${behind} 秒前`}
             style={{ '--played': `${played}%` } as React.CSSProperties}
-            onChange={(event) => setDragged(event.target.valueAsNumber)}
-            onPointerUp={commit}
-            onPointerCancel={commit}
-            onKeyUp={commit}
-            onBlur={commit}
+            onChange={(event) => setDragged({ ...axis, position: event.target.valueAsNumber })}
+            // No `change` follows a drag that ends where it began.
+            onPointerUp={() => requestAnimationFrame(() => setDragged(undefined))}
+            onPointerCancel={() => setDragged(undefined)}
           />
         )}
         <div className="flex items-center gap-3">
@@ -73,7 +82,6 @@ export default function PreviewControls({ element, muted, onToggleMuted }: Props
             }`}
             onClick={onToggleMuted}
             aria-label={muted ? '音声を出す' : 'ミュート'}
-            aria-pressed={!muted}
           >
             <Icon name={muted ? 'micOff' : 'mic'} />
           </button>
@@ -105,6 +113,18 @@ export default function PreviewControls({ element, muted, onToggleMuted }: Props
   )
 }
 
+function seekTo(element: MoqPlayerElement | undefined, seconds: number, axisEnd: number) {
+  const player = element?.player
+  if (!player) return
+  // The right end goes live even when the live edge moved past it. Elsewhere, groups may have aged out since
+  // the drag began, and seek() ignores a position before the replayable window.
+  player.seek(
+    seconds >= axisEnd
+      ? Number.POSITIVE_INFINITY
+      : Math.max(seconds, player.state.seek.replayableStartSeconds) * 1_000_000
+  )
+}
+
 function SkipButton({
   seconds,
   element,
@@ -133,10 +153,7 @@ function useSeekState(element: MoqPlayerElement | undefined): SeekState {
     if (!element) return
     const update = () => {
       const state = element.player?.state
-      const next = state ? toSeekState(state) : LIVE_ONLY
-      setSeek((current) =>
-        Object.entries(next).every(([key, value]) => current[key as keyof SeekState] === value) ? current : next
-      )
+      setSeek(state ? toSeekState(state) : LIVE_ONLY)
     }
     update()
     element.addEventListener('statechange', update)
@@ -150,11 +167,10 @@ function useSeekState(element: MoqPlayerElement | undefined): SeekState {
 }
 
 function toSeekState({ mode, seek }: NonNullable<MoqPlayerElement['player']>['state']): SeekState {
-  const round = (seconds: number) => Math.round(seconds * 10) / 10
   const reviewing = mode === 'review'
-  const end = round(seek.liveEdgeSeconds)
-  const position = reviewing ? round(seek.playheadSeconds ?? seek.liveEdgeSeconds) : end
+  const end = seek.liveEdgeSeconds
+  const position = reviewing ? (seek.playheadSeconds ?? end) : end
   // A review position can age out of the replayable window.
-  const start = Math.min(round(seek.replayableStartSeconds), position)
+  const start = Math.min(seek.replayableStartSeconds, position)
   return { reviewing, seekable: seek.seekable && seek.replayableSeconds > 0, start, end, position }
 }
