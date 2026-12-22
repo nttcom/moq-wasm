@@ -58,7 +58,7 @@ export function App() {
   const [projectId, setProjectId] = useState<string | null>(null)
   const [projectApps, setProjectApps] = useState<ProjectApps | null>(null)
   const [appsRequest, setAppsRequest] = useState(0)
-  const [currentId, setCurrentId] = useState<string | null>(null)
+  const [currentId, setCurrentId] = useState<string | null>(localStorage.getItem('moqConsole.appId'))
   const [page, setPage] = useState<Page>('overview')
   const [dialog, setDialog] = useState<Dialog | null>(null)
 
@@ -66,10 +66,16 @@ export function App() {
     Promise.all([api.me(), api.listProjects()])
       .then(([me, { projects }]) => {
         setLoaded({ state: 'ready', me, projects })
-        setProjectId(projects[0]?.projectId ?? null)
+        const stored = localStorage.getItem('moqConsole.projectId')
+        setProjectId(projects.some((each) => each.projectId === stored) ? stored : (projects[0]?.projectId ?? null))
       })
       .catch((error: unknown) => setLoaded({ state: 'failed', message: describeError(error) }))
   }, [])
+
+  useEffect(() => {
+    if (projectId !== null) localStorage.setItem('moqConsole.projectId', projectId)
+    if (currentId !== null) localStorage.setItem('moqConsole.appId', currentId)
+  }, [projectId, currentId])
 
   useEffect(() => {
     if (projectId === null) {
