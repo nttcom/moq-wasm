@@ -46,13 +46,14 @@ export function Button({
   )
 }
 
-type BadgeTone = 'success' | 'info' | 'neutral' | 'outline'
+type BadgeTone = 'success' | 'info' | 'neutral' | 'outline' | 'danger'
 
 const badgeTones: Record<BadgeTone, string> = {
   success: 'bg-success-50 text-success',
   info: 'bg-brand-50 text-brand-700',
   neutral: 'bg-surface text-muted',
-  outline: 'border border-line-strong text-muted'
+  outline: 'border border-line-strong text-muted',
+  danger: 'bg-danger-50 text-danger'
 }
 
 export function Badge({ tone, dot, children }: { tone: BadgeTone; dot?: boolean; children: ReactNode }) {
