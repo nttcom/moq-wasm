@@ -186,7 +186,7 @@ test('an owner adds a member by email and loses the owner controls after steppin
   await expect(main.getByRole('button', { name: '保存' })).toBeHidden()
 })
 
-test('the 配信 page previews a live broadcast and removes it when the publisher stops', async ({ page, context }) => {
+test('the 配信 page previews a live broadcast and again after it is republished', async ({ page, context }) => {
   // Arrange
   const pageErrors: string[] = []
   page.on('console', (message) => {
@@ -240,6 +240,28 @@ test('the 配信 page previews a live broadcast and removes it when the publishe
   // Assert: the card disappears and the empty state returns
   await expect(player).toHaveCount(0, { timeout: 30_000 })
   await expect(main.getByText('現在配信中のストリームはありません。')).toBeVisible({ timeout: 30_000 })
+
+  // Act: publish the same namespace again
+  await publisher.getByTestId('publisher-connect-button').click()
+  await expect(publisher.getByTestId('publisher-connection-status')).toContainText('接続しました:')
+  await publisher.getByTestId('publisher-send-button').click()
+  await expect(publisher.getByTestId('publisher-send-status')).toContainText('Publish を開始しました')
+
+  // Assert: the card and its video render again
+  await expect(main.getByText('live/e2e', { exact: true })).toBeVisible({ timeout: 30_000 })
+  await expect(player).toHaveCount(1)
+  await expect
+    .poll(async () => video.evaluate((element) => (element as HTMLVideoElement).readyState), { timeout: 30_000 })
+    .toBeGreaterThanOrEqual(2)
+  await expect
+    .poll(async () => video.evaluate((element) => (element as HTMLVideoElement).videoWidth), { timeout: 30_000 })
+    .toBeGreaterThan(0)
+  expect(pageErrors.filter((message) => /Content Security Policy|Refused to/i.test(message))).toEqual([])
+
+  // Act: stop the publisher again
+  await publisher.getByTestId('publisher-close-button').click()
+  await expect(publisher.getByTestId('publisher-connection-status')).toContainText('切断しました')
+  await expect(player).toHaveCount(0, { timeout: 30_000 })
   await publisher.close()
 })
 
