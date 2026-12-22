@@ -10,6 +10,7 @@ Meeting（`examples/browser/examples/meeting`）の全参加者の音声を書�
 | `granite-speech-5-470m` | Granite Speech 5.0 470m | bot 内 CPU |
 | `cohere-transcribe-2.0-nano` | [Cohere Transcribe 2.0 Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) | bot 内 CPU |
 | `kanaria-v1.0` | [Kanaria v1.0](https://huggingface.co/Parakeet-Inc/kanaria) | bot 内 CPU |
+| `haas-ja-ternary` | [Haas-ja v1.5 Ternary](https://huggingface.co/StudioYebisu-ship-it/Haas-ja-v1.5-Ternary-4bit) | bot 内 CPU |
 | `qwen3-asr` | Qwen3-ASR-1.7B | GPU Cloud Run（[asr-on-cloud-run.md](../asr-on-cloud-run.md)） |
 | `granite-speech-5-2b` | Granite Speech 5.0 2b | GPU Cloud Run（同上） |
 | `haas-ja` | Haas-ja-v1.5 | GPU Cloud Run（[haas-asr-server](../haas-asr-server/README.md)） |
@@ -17,7 +18,7 @@ Meeting（`examples/browser/examples/meeting`）の全参加者の音声を書�
 
 `haas-ja` では起動オプション `style` で出力スタイルを選べます。`verbatim`（既定、フィラーや言い直しも書く）か `intended`（話者が言おうとした文）で、ほかの `asr` に `style` を付けると起動に失敗します。
 
-Meeting の選択肢は `transcriber` bot type の `choices` で設定します（例: `haas-ja` の `verbatim` と `intended`、`cohere-transcribe-2`、`cohere-transcribe-2.0-nano`、`kanaria-v1.0`）。ページは `GET /bot-types/transcriber` で受け取った一覧を表示し、選んだ `options` をそのまま `POST /bots/transcriber` に送ります。ほかの認識器を使う場合も、bot に設定した `asr` を `choices` に追加します。
+Meeting の選択肢は `transcriber` bot type の `choices` で設定します（例: `haas-ja` の `verbatim` と `intended`、`cohere-transcribe-2`、`cohere-transcribe-2.0-nano`、`kanaria-v1.0`、`haas-ja-ternary`）。ページは `GET /bot-types/transcriber` で受け取った一覧を表示し、選んだ `options` をそのまま `POST /bots/transcriber` に送ります。ほかの認識器を使う場合も、bot に設定した `asr` を `choices` に追加します。
 
 ```mermaid
 sequenceDiagram
@@ -58,7 +59,9 @@ sequenceDiagram
     "choices": [
       { "id": "haas-ja", "label": "Haas-ja (GPU)", "options": { "asr": "haas-ja" } },
       { "id": "haas-ja-intended", "label": "Haas-ja intended (GPU)",
-        "options": { "asr": "haas-ja", "style": "intended" } }
+        "options": { "asr": "haas-ja", "style": "intended" } },
+      { "id": "haas-ja-ternary", "label": "Haas-ja v1.5 Ternary (CPU)",
+        "options": { "asr": "haas-ja-ternary" } }
     ]
   }
 }

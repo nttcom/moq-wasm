@@ -88,4 +88,6 @@ RUN .venv/bin/python -c \
     && .venv/bin/python -c \
     "from huggingface_hub import snapshot_download; from moq_meeting_transcriber.cohere import MODEL; snapshot_download(MODEL, allow_patterns=['*.json', '*.jinja', 'model.safetensors'])" \
     && .venv/bin/python -c \
-    "from huggingface_hub import snapshot_download; from moq_meeting_transcriber.kanaria import FILES, MODEL, REVISION; snapshot_download(MODEL, revision=REVISION, allow_patterns=FILES)"
+    "from huggingface_hub import snapshot_download; from moq_meeting_transcriber.kanaria import FILES, MODEL, REVISION; snapshot_download(MODEL, revision=REVISION, allow_patterns=FILES)" \
+    && .venv/bin/python -c \
+    "from moq_meeting_transcriber.haas_ternary import download_haas_ternary; download_haas_ternary()"
