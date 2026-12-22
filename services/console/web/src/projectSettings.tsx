@@ -1,11 +1,8 @@
-import { useState, type FormEvent } from 'react'
-
-import { api, describeError, formatUnixTime, type ConsoleProject } from './api'
+import { api, formatUnixTime, type ConsoleProject } from './api'
+import { NameForm } from './nameForm'
 import { PageHeading } from './pages'
 import { roleLabels } from './Sidebar'
-import { Alert, Badge, Button, Card, Code, ErrorText } from './ui'
-
-const maxNameChars = 64
+import { Alert, Badge, Button, Card, Code } from './ui'
 
 type Props = {
   project: ConsoleProject
@@ -23,7 +20,12 @@ export function ProjectSettingsPage({ project, appCount, onRenamed, onDelete }: 
         <Card title="プロジェクト" aside={<Badge tone="info">あなたは{roleLabels[project.role]}</Badge>}>
           <div className="flex flex-col gap-4">
             {owner ? (
-              <RenameForm project={project} onRenamed={onRenamed} />
+              <NameForm
+                id="project-name"
+                label="プロジェクト名"
+                initialName={project.name}
+                onRename={async (name) => onRenamed((await api.renameProject(project.projectId, name)).project)}
+              />
             ) : (
               <div className="flex flex-col gap-1.5">
                 <p className="text-xs text-muted">プロジェクト名</p>
@@ -58,50 +60,5 @@ export function ProjectSettingsPage({ project, appCount, onRenamed, onDelete }: 
         )}
       </div>
     </>
-  )
-}
-
-function RenameForm({ project, onRenamed }: { project: ConsoleProject; onRenamed: (project: ConsoleProject) => void }) {
-  const [name, setName] = useState(project.name)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const trimmed = name.trim()
-
-  const submit = async (event: FormEvent) => {
-    event.preventDefault()
-    setBusy(true)
-    setError(null)
-    try {
-      onRenamed((await api.renameProject(project.projectId, trimmed)).project)
-    } catch (caught) {
-      setError(describeError(caught))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  return (
-    <form onSubmit={submit} className="flex flex-col gap-1.5">
-      <label htmlFor="project-name" className="text-xs text-muted">
-        プロジェクト名
-      </label>
-      <div className="flex gap-2">
-        <input
-          id="project-name"
-          value={name}
-          onChange={(event) => setName(event.target.value)}
-          maxLength={maxNameChars}
-          className="flex-1 rounded-lg border border-line px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-primary"
-        />
-        <Button
-          type="submit"
-          variant="secondary"
-          disabled={busy || trimmed === '' || trimmed === project.name || [...trimmed].length > maxNameChars}
-        >
-          保存
-        </Button>
-      </div>
-      <ErrorText message={error} />
-    </form>
   )
 }

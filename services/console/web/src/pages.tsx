@@ -2,6 +2,7 @@ import { useState, type FormEvent, type ReactNode } from 'react'
 
 import { api, describeError, formatUnixTime, type ConsoleApp, type IssuedToken } from './api'
 import type { SoonPage } from './navigation'
+import { NameForm } from './nameForm'
 import { displayName } from './Sidebar'
 import { Alert, Badge, Button, Card, Code, ErrorText } from './ui'
 
@@ -62,19 +63,23 @@ type OverviewProps = {
   relayUrl: string | null
   onShowAuth: () => void
   onShowTokens: () => void
+  onRenamed: (app: ConsoleApp) => void
   onDelete: () => void
 }
 
-export function OverviewPage({ app, relayUrl, onShowAuth, onShowTokens, onDelete }: OverviewProps) {
+export function OverviewPage({ app, relayUrl, onShowAuth, onShowTokens, onRenamed, onDelete }: OverviewProps) {
   return (
     <>
       <PageHeading title="概要" />
       <div className="grid grid-cols-[repeat(auto-fit,minmax(320px,1fr))] gap-4.5">
         <Card title="app の識別子">
           <div className="flex flex-col gap-4">
-            <Field label="app 名">
-              <p className="text-[15px] font-bold text-strong">{displayName(app)}</p>
-            </Field>
+            <NameForm
+              id="app-name"
+              label="app 名"
+              initialName={app.name ?? ''}
+              onRename={async (name) => onRenamed((await api.renameApp(app.appId, name)).app)}
+            />
             <Field label="app ID（JWT の appId に入れます）">
               <CodeBlock>{app.appId}</CodeBlock>
             </Field>

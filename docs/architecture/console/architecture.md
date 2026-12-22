@@ -29,7 +29,7 @@ Projects live in their own JSON document next to the registry (Cloud Storage obj
 
 | Action | `member` | `owner` |
 | --- | --- | --- |
-| List the project's apps and members; create and delete apps; issue tokens; rotate secrets; manage stream keys; read usage, recordings, and recording search | ✓ | ✓ |
+| List the project's apps and members; create, rename, and delete apps; issue tokens; rotate secrets; manage stream keys; read usage, recordings, and recording search | ✓ | ✓ |
 | Rename or delete the project; add or remove members; change roles | | ✓ |
 
 The last owner can be neither removed nor demoted (`409 last_owner`). `Project::role_of` maps a caller's email to `Option<Role>`; every project route authorizes through it, and the per-app routes reach only apps in the projects it returns a role for.
@@ -48,7 +48,7 @@ Before projects, each app was owned by one IAP `sub` (`App.sub`). `GET /api/proj
 | `server.rs` | `ConsoleServer` | HTTP/1 server via `http_server::HttpServer`; enforces CSRF checks on writes, identifies caller, and routes API requests. Per-app routes live here. |
 | `server/project_routes.rs` | — | Project, project app, and member routes; maps `Denied` to HTTP errors. |
 | `input.rs` | — | Validates request bodies (rejects unknown fields). |
-| `apps.rs` | — | Runs project-scoped app CRUD via `RegistryStore::update` (create, token issue, secret rotate, delete, stream key create and delete); returns `None` for apps outside the caller's projects. |
+| `apps.rs` | — | Runs project-scoped app CRUD via `RegistryStore::update` (create, rename, token issue, secret rotate, delete, stream key create and delete); returns `None` for apps outside the caller's projects. |
 | `usage.rs` | `ObservabilityClient` | Proxies `GET /api/usage` (`from`, `to`, `points` only) to `services/observability` ([`observability/architecture.md`](../observability/architecture.md)). |
 | `recordings.rs` | `RecorderClient` | Calls `recorder`'s `GET /apps/{appId}/recordings`, `GET /apps/{appId}/recordings/{id}/file`, `GET /apps/{appId}/recordings/{id}/transcript`, `GET /apps/{appId}/recordings/{id}/frames/{name}`, and `GET /apps/{appId}/search` ([`recorder/architecture.md`](../recorder/architecture.md)). |
 | `static_files.rs` | `StaticFiles` | Serves built web assets from `CONSOLE_STATIC_DIR` with strict path sanitization and extension allow-list. |
@@ -116,6 +116,7 @@ sequenceDiagram
 | `DELETE /api/projects/{projectId}/members?email=` | `204`; owner only; `404 no_member`; `409 last_owner` |
 | `POST /api/apps/{appId}/tokens` `{publish?, subscribe?, ttlSeconds}` | `200 {token, expiresAt}`; `404 no_app` |
 | `POST /api/apps/{appId}/secret` | `200 {app, secret}` (records `rotatedAt`); `404 no_app` |
+| `PATCH /api/apps/{appId}` `{name}` | `200 {app}`; `404 no_app` |
 | `DELETE /api/apps/{appId}` | `204`; `404 no_app` |
 | `GET /api/apps/{appId}/stream-keys` | `200 {streamKeys: [{keyId, name, namespace, createdAt}]}`; `404 no_app` |
 | `POST /api/apps/{appId}/stream-keys` `{namespace, name?}` | `201 {streamKey, secret}`; `400 too_many_stream_keys` at 20 keys; `404 no_app` |
