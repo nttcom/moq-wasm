@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.1
+
+- `Telemetry::report_player_stats` and `Telemetry::report_publisher_stats` send
+  your player's and audio publisher's statistics to the observability server,
+  as the JavaScript SDK does for its own. Each registers a closure that is read
+  at every report; dropping the returned `StatsReport` stops it.
+
 ## 0.3.0
 
 - Breaking: `BroadcastBuilder::publish_track` and
