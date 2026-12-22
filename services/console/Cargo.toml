@@ -22,6 +22,7 @@ tracing = { workspace = true }
 telemetry-otlp = { path = "../../crates/telemetry-otlp" }
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["time"] }
 app-registry = { path = "../../crates/app-registry", features = ["testing"] }
 google-cloud = { path = "../../crates/google-cloud", features = ["testing"] }
 http-server = { path = "../../crates/http-server", features = ["testing"] }

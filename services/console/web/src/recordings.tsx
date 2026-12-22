@@ -80,6 +80,7 @@ export function RecordingsPage({ app }: { app: ConsoleApp }) {
   const [searchResults, setSearchResults] = useState<RecordingHits[] | null>(null)
   const [searchError, setSearchError] = useState<string | null>(null)
   const [searching, setSearching] = useState(false)
+  const [searchSlow, setSearchSlow] = useState(false)
   const [playback, setPlayback] = useState<Playback | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [selectedHit, setSelectedHit] = useState<SelectedHit | null>(null)
@@ -120,6 +121,21 @@ export function RecordingsPage({ app }: { app: ConsoleApp }) {
     setSelectedHit(null)
     return load()
   }, [load])
+
+  useEffect(() => {
+    void api.warmUpSearch(app.appId).catch(() => {})
+  }, [app.appId])
+
+  useEffect(() => {
+    if (!searching) {
+      return
+    }
+    const timer = window.setTimeout(() => setSearchSlow(true), 2000)
+    return () => {
+      window.clearTimeout(timer)
+      setSearchSlow(false)
+    }
+  }, [searching])
 
   const selectedRecording = recordings?.find((recording) => recording.id === selectedId) ?? null
 
@@ -228,6 +244,11 @@ export function RecordingsPage({ app }: { app: ConsoleApp }) {
             検索
           </Button>
         </form>
+        {searchSlow && (
+          <p role="status" className="mt-3 text-sm text-muted">
+            検索の準備をしています
+          </p>
+        )}
         {searchError && (
           <div className="mt-3">
             <ErrorText message={searchError} />
