@@ -37,7 +37,21 @@ use crate::{
 
 pub(crate) const CSRF_HEADER: &str = "x-console-request";
 const READ_TOKEN_TTL_SECONDS: u64 = 60;
-const CONTENT_SECURITY: &str = "default-src 'self'; img-src 'self' data:; media-src 'self' https://storage.googleapis.com blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+const CONTENT_SECURITY: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data:; media-src 'self' https://storage.googleapis.com blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+
+fn content_security(relay_url: Option<&str>) -> String {
+    let Some(origin) = relay_url
+        .and_then(|url| Url::parse(url).ok())
+        .map(|url| url.origin().ascii_serialization())
+        .filter(|origin| origin != "null")
+    else {
+        return CONTENT_SECURITY.to_owned();
+    };
+    CONTENT_SECURITY.replace(
+        "connect-src 'self';",
+        &format!("connect-src 'self' {origin};"),
+    )
+}
 
 pub struct ConsoleState {
     identity: Identity,
@@ -48,6 +62,7 @@ pub struct ConsoleState {
     ingest_host: Option<String>,
     observability: Option<ObservabilityClient>,
     recorder: Option<RecorderClient>,
+    content_security: HeaderValue,
 }
 
 impl ConsoleState {
@@ -58,6 +73,8 @@ impl ConsoleState {
         static_dir: Option<PathBuf>,
         relay_url: Option<String>,
     ) -> Self {
+        let content_security = HeaderValue::from_str(&content_security(relay_url.as_deref()))
+            .unwrap_or_else(|_| HeaderValue::from_static(CONTENT_SECURITY));
         Self {
             identity,
             store,
@@ -67,6 +84,7 @@ impl ConsoleState {
             ingest_host: None,
             observability: None,
             recorder: None,
+            content_security,
         }
     }
 
@@ -136,10 +154,7 @@ async fn handle(request: Request<Incoming>, state: Arc<ConsoleState>) -> JsonRes
     .await;
     span.record("http.response.status_code", response.status().as_u16());
     let headers = response.headers_mut();
-    headers.insert(
-        CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(CONTENT_SECURITY),
-    );
+    headers.insert(CONTENT_SECURITY_POLICY, state.content_security.clone());
     headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     headers
         .entry(CACHE_CONTROL)
@@ -1122,8 +1137,60 @@ mod tests {
                 .unwrap()
                 .contains("media-src 'self' https://storage.googleapis.com blob:")
         );
+        assert!(
+            response.headers()["content-security-policy"]
+                .to_str()
+                .unwrap()
+                .contains("script-src 'self' 'wasm-unsafe-eval'")
+        );
+        assert!(
+            response.headers()["content-security-policy"]
+                .to_str()
+                .unwrap()
+                .contains("connect-src 'self' https://relay.example.com;")
+        );
         assert_eq!(response.headers()["x-content-type-options"], "nosniff");
         assert_eq!(response.text().await.unwrap(), "<!doctype html>");
+    }
+
+    #[test]
+    fn content_security_allows_the_configured_relay_origin_and_wasm() {
+        // Arrange / Act
+        let policy = content_security(Some("https://relay.example.com:8443/moq?x=1"));
+
+        // Assert
+        assert!(policy.contains("script-src 'self' 'wasm-unsafe-eval'"));
+        assert!(policy.contains("connect-src 'self' https://relay.example.com:8443;"));
+        assert!(!policy.contains('*'));
+    }
+
+    #[test]
+    fn content_security_uses_the_default_port_of_the_relay_origin() {
+        // Arrange / Act
+        let policy = content_security(Some("https://relay.example.com/moq"));
+
+        // Assert
+        assert!(policy.contains("connect-src 'self' https://relay.example.com;"));
+    }
+
+    #[test]
+    fn content_security_without_a_relay_allows_only_same_origin_connections() {
+        // Arrange / Act
+        let policy = content_security(None);
+
+        // Assert
+        assert!(policy.contains("connect-src 'self';"));
+        assert!(!policy.contains("https://relay.example.com"));
+    }
+
+    #[test]
+    fn content_security_ignores_an_unparseable_relay_url() {
+        // Arrange / Act
+        let policy = content_security(Some("not a url"));
+
+        // Assert
+        assert!(policy.contains("connect-src 'self';"));
+        assert!(!policy.contains("not a url"));
     }
 
     #[tokio::test]
