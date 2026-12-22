@@ -6,14 +6,14 @@ use std::{collections::HashSet, path::PathBuf, sync::Arc};
 
 use app_registry::{App, DocumentStore, RegistryStore, StreamKey};
 use auth_token::unix_now;
-use http_body_util::Full;
+use http_body_util::{Either, Full};
 use http_server::{
     HttpServer, JsonResponse, empty_response, error_response, json_response, query_params,
     raw_json_response,
 };
 use hyper::{
     HeaderMap, Method, Request, Response, StatusCode,
-    body::Incoming,
+    body::{Bytes, Incoming},
     header::{
         CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, HOST, HeaderValue, LOCATION, ORIGIN,
         X_CONTENT_TYPE_OPTIONS,
@@ -30,12 +30,13 @@ use crate::{
     identity::{Caller, Identity},
     input::{CreateStreamKeyRequest, InvalidInput, IssueTokenRequest, NameRequest},
     projects::Projects,
-    recordings::{RecorderClient, SearchAnswer},
+    recordings::{PublishAnswer, RecorderClient, SearchAnswer},
     static_files::StaticFiles,
     usage::{ObservabilityClient, UsageAnswer},
 };
 
 pub(crate) const CSRF_HEADER: &str = "x-console-request";
+const SEC_FETCH_SITE: &str = "sec-fetch-site";
 const READ_TOKEN_TTL_SECONDS: u64 = 60;
 const CONTENT_SECURITY: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data:; media-src 'self' https://storage.googleapis.com blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 
@@ -183,7 +184,13 @@ impl Refusal {
     }
 }
 
-async fn handle(request: Request<Incoming>, state: Arc<ConsoleState>) -> JsonResponse {
+type ApiResponse = Response<Either<Full<Bytes>, reqwest::Body>>;
+
+fn json_body(response: JsonResponse) -> ApiResponse {
+    response.map(Either::Left)
+}
+
+async fn handle(request: Request<Incoming>, state: Arc<ConsoleState>) -> ApiResponse {
     let (head, body) = request.into_parts();
     let span = tracing::info_span!(
         "console.request",
@@ -192,19 +199,29 @@ async fn handle(request: Request<Incoming>, state: Arc<ConsoleState>) -> JsonRes
         "http.response.status_code" = tracing::field::Empty,
     );
     telemetry_otlp::continue_trace_from(&span, &head.headers);
+    let replay = replay_route(&head.method, head.uri.path());
     let mut response = async {
-        if head.method != Method::GET && !is_same_origin_request(&head.headers) {
-            error_response(StatusCode::FORBIDDEN, "forbidden")
+        if head.method != Method::GET
+            && !is_same_origin_request(&head.headers)
+            && !(replay.is_some() && is_same_origin_fetch(&head.headers))
+        {
+            json_body(error_response(StatusCode::FORBIDDEN, "forbidden"))
+        } else if let Some((app_id, id)) = replay {
+            recording_publish(&head.headers, app_id, id, &state)
+                .await
+                .unwrap_or_else(|refusal| json_body(refusal.response()))
         } else {
-            route(
-                head.method.clone(),
-                head.uri.path(),
-                head.uri.query(),
-                &head.headers,
-                body,
-                &state,
+            json_body(
+                route(
+                    head.method.clone(),
+                    head.uri.path(),
+                    head.uri.query(),
+                    &head.headers,
+                    body,
+                    &state,
+                )
+                .await,
             )
-            .await
         }
     }
     .instrument(span.clone())
@@ -271,6 +288,15 @@ async fn route(
         }
     };
     handled.unwrap_or_else(Refusal::response)
+}
+
+/// The app and recording IDs of the replay route, the only one that answers a stream.
+fn replay_route<'a>(method: &Method, path: &'a str) -> Option<(&'a str, &'a str)> {
+    let (app_id, action) = resource_route(path, "/api/apps/")?;
+    match action.as_slice() {
+        ["recordings", id, "publish"] if *method == Method::POST => Some((app_id, id)),
+        _ => None,
+    }
 }
 
 /// Splits `{prefix}{id}/{action...}` into the ID and the action's `/`-separated elements.
@@ -627,6 +653,57 @@ async fn recording_frame(
     }
 }
 
+async fn recording_publish(
+    headers: &HeaderMap,
+    app_id: &str,
+    id: &str,
+    state: &ConsoleState,
+) -> Result<ApiResponse, Refusal> {
+    let caller = authenticate(headers, state).await?;
+    let recorder = state.recorder.as_ref().ok_or(RECORDER_UNAVAILABLE)?;
+    // The recorder publishes the replay to the relay with this token and cannot
+    // renew it, and the relay closes the session at expiry: hence the longest TTL.
+    let token = app_token(
+        &caller,
+        app_id,
+        state,
+        TokenScope {
+            publish: Some(String::new()),
+            subscribe: Some(String::new()),
+            ttl_seconds: apps::MAX_TOKEN_TTL_SECONDS,
+        },
+    )
+    .await?;
+    match recorder.publish(&token, app_id, id).await {
+        Ok(PublishAnswer::Stream(response)) => Ok(replay_stream_response(response)),
+        Ok(PublishAnswer::NotFound) => Err(Refusal(StatusCode::NOT_FOUND, "no_recording")),
+        Ok(PublishAnswer::NotReplayable) => {
+            Err(Refusal(StatusCode::CONFLICT, "recording_not_replayable"))
+        }
+        Ok(PublishAnswer::Busy) => Err(Refusal(StatusCode::SERVICE_UNAVAILABLE, "replay_busy")),
+        Err(error) => {
+            tracing::warn!(
+                app_id,
+                recording_id = id,
+                error = format!("{error:#}"),
+                "replay not started"
+            );
+            Err(RECORDER_UNAVAILABLE)
+        }
+    }
+}
+
+fn replay_stream_response(response: reqwest::Response) -> ApiResponse {
+    let response = Response::<reqwest::Body>::from(response);
+    let content_type = response.headers().get(CONTENT_TYPE).cloned();
+    let (_, body) = response.into_parts();
+    let mut response = Response::new(Either::Right(body));
+    if let Some(content_type) = content_type {
+        response.headers_mut().insert(CONTENT_TYPE, content_type);
+    }
+    response
+}
+
 fn valid_frame_name(name: &str) -> bool {
     !name.is_empty()
         && name != "."
@@ -707,11 +784,25 @@ async fn app_read_token(
     app_id: &str,
     state: &ConsoleState,
 ) -> Result<String, Refusal> {
-    let scope = TokenScope {
-        publish: None,
-        subscribe: Some(String::new()),
-        ttl_seconds: READ_TOKEN_TTL_SECONDS,
-    };
+    app_token(
+        caller,
+        app_id,
+        state,
+        TokenScope {
+            publish: None,
+            subscribe: Some(String::new()),
+            ttl_seconds: READ_TOKEN_TTL_SECONDS,
+        },
+    )
+    .await
+}
+
+async fn app_token(
+    caller: &Caller,
+    app_id: &str,
+    state: &ConsoleState,
+    scope: TokenScope,
+) -> Result<String, Refusal> {
     let project_ids = caller_projects(caller, state).await?;
     let issued = apps::issue_token(&state.store, &project_ids, app_id, scope, unix_now())
         .await
@@ -732,12 +823,24 @@ async fn authenticate(headers: &HeaderMap, state: &ConsoleState) -> Result<Calle
 }
 
 fn is_same_origin_request(headers: &HeaderMap) -> bool {
-    if !headers.contains_key(CSRF_HEADER) {
-        return false;
-    }
-    let Some(origin) = headers.get(ORIGIN) else {
-        return true;
-    };
+    headers.contains_key(CSRF_HEADER)
+        && headers
+            .get(ORIGIN)
+            .is_none_or(|origin| origin_matches_host(headers, origin))
+}
+
+/// The browser SDK's `openRecording` cannot send `CSRF_HEADER`; browsers set
+/// `Sec-Fetch-Site` themselves and pages cannot change it.
+fn is_same_origin_fetch(headers: &HeaderMap) -> bool {
+    headers
+        .get(SEC_FETCH_SITE)
+        .is_some_and(|site| site == "same-origin")
+        && headers
+            .get(ORIGIN)
+            .is_some_and(|origin| origin_matches_host(headers, origin))
+}
+
+fn origin_matches_host(headers: &HeaderMap, origin: &HeaderValue) -> bool {
     let host = headers.get(HOST).and_then(|host| host.to_str().ok());
     let origin = origin
         .to_str()
@@ -806,6 +909,12 @@ fn registry_unavailable(error: anyhow::Error) -> Refusal {
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        pin::Pin,
+        task::{Context, Poll},
+        time::Duration,
+    };
+
     use google_cloud::testing::TestIapKey;
     use http_server::{
         bearer_token,
@@ -2465,5 +2574,394 @@ mod tests {
 
         // Assert
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    async fn start_console_with_recorder_url(url: &str) -> TestConsole {
+        start_console_with(development(ONE), None, None, Some(url)).await
+    }
+
+    struct ChannelBody {
+        receiver: tokio::sync::mpsc::Receiver<Bytes>,
+        closed: Option<Arc<tokio::sync::Notify>>,
+    }
+
+    impl hyper::body::Body for ChannelBody {
+        type Data = Bytes;
+        type Error = std::convert::Infallible;
+
+        fn poll_frame(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+        ) -> Poll<Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
+            match self.receiver.poll_recv(cx) {
+                Poll::Ready(Some(bytes)) => Poll::Ready(Some(Ok(hyper::body::Frame::data(bytes)))),
+                Poll::Ready(None) => Poll::Ready(None),
+                Poll::Pending => Poll::Pending,
+            }
+        }
+    }
+
+    impl Drop for ChannelBody {
+        fn drop(&mut self) {
+            if let Some(closed) = self.closed.take() {
+                closed.notify_one();
+            }
+        }
+    }
+
+    fn recorded_request(request: &Request<Incoming>) -> RecordedRequest {
+        RecordedRequest {
+            method: request.method().clone(),
+            uri: request.uri().to_string(),
+            headers: request.headers().clone(),
+            body: Bytes::new(),
+        }
+    }
+
+    async fn gated_streaming_recorder() -> (
+        String,
+        Arc<std::sync::Mutex<Vec<RecordedRequest>>>,
+        tokio::sync::watch::Sender<bool>,
+        HttpServer,
+    ) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&requests);
+        let (gate, gate_rx) = tokio::sync::watch::channel(false);
+        let server = HttpServer::run(listener, move |request: Request<Incoming>, _peer| {
+            let recorded = Arc::clone(&recorded);
+            let mut gate = gate_rx.clone();
+            async move {
+                recorded.lock().unwrap().push(recorded_request(&request));
+                let (sender, receiver) = tokio::sync::mpsc::channel(4);
+                sender
+                    .send(Bytes::from_static(
+                        b"{\"namespace_prefix\":\"app-1/room/recordings/id\"}\n",
+                    ))
+                    .await
+                    .unwrap();
+                tokio::spawn(async move {
+                    if gate.changed().await.is_ok() {
+                        let _ = sender.send(Bytes::from_static(b"second\n")).await;
+                    }
+                });
+                let mut response = Response::new(ChannelBody {
+                    receiver,
+                    closed: None,
+                });
+                *response.status_mut() = StatusCode::OK;
+                response.headers_mut().insert(
+                    CONTENT_TYPE,
+                    HeaderValue::from_static("application/x-ndjson"),
+                );
+                response
+            }
+        });
+        (url, requests, gate, server)
+    }
+
+    async fn drop_detecting_recorder() -> (
+        String,
+        Arc<std::sync::Mutex<Vec<RecordedRequest>>>,
+        Arc<tokio::sync::Notify>,
+        HttpServer,
+    ) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&requests);
+        let closed = Arc::new(tokio::sync::Notify::new());
+        let closed_in_handler = Arc::clone(&closed);
+        let server = HttpServer::run(listener, move |request: Request<Incoming>, _peer| {
+            let recorded = Arc::clone(&recorded);
+            let closed = Arc::clone(&closed_in_handler);
+            async move {
+                recorded.lock().unwrap().push(recorded_request(&request));
+                let (sender, receiver) = tokio::sync::mpsc::channel(1);
+                tokio::spawn(async move {
+                    let mut tick = tokio::time::interval(Duration::from_millis(25));
+                    loop {
+                        tick.tick().await;
+                        if sender.send(Bytes::from_static(b"line\n")).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+                let mut response = Response::new(ChannelBody {
+                    receiver,
+                    closed: Some(closed),
+                });
+                *response.status_mut() = StatusCode::OK;
+                response.headers_mut().insert(
+                    CONTENT_TYPE,
+                    HeaderValue::from_static("application/x-ndjson"),
+                );
+                response
+            }
+        });
+        (url, requests, closed, server)
+    }
+
+    #[tokio::test]
+    async fn a_recording_replay_streams_the_first_line_before_the_recorder_ends() {
+        // Arrange
+        let (url, requests, gate, _server) = gated_streaming_recorder().await;
+        let console = start_console_with_recorder_url(&url).await;
+
+        // Act
+        let mut response = send(
+            &console,
+            reqwest::Method::POST,
+            "/api/apps/app-1/recordings/1700000000000-000001/publish",
+            None,
+        )
+        .await;
+        let status = response.status();
+        let content_type = response.headers()[CONTENT_TYPE].clone();
+        let cache_control = response.headers()[CACHE_CONTROL].clone();
+        let content_security_policy = response.headers()[CONTENT_SECURITY_POLICY].clone();
+        let content_type_options = response.headers()[X_CONTENT_TYPE_OPTIONS].clone();
+        let first = tokio::time::timeout(Duration::from_secs(2), response.chunk())
+            .await
+            .expect("the first line did not arrive while the recorder stream was open")
+            .unwrap()
+            .unwrap();
+        gate.send(true).unwrap();
+        let mut rest = Vec::new();
+        while let Some(chunk) = response.chunk().await.unwrap() {
+            rest.extend_from_slice(&chunk);
+        }
+
+        // Assert
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(content_type, "application/x-ndjson");
+        assert_eq!(cache_control, "no-store");
+        assert_eq!(content_type_options, "nosniff");
+        assert!(
+            content_security_policy
+                .to_str()
+                .unwrap()
+                .contains("frame-ancestors 'none'")
+        );
+        assert_eq!(
+            first,
+            Bytes::from_static(b"{\"namespace_prefix\":\"app-1/room/recordings/id\"}\n")
+        );
+        assert_eq!(rest, b"second\n");
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].method, reqwest::Method::POST);
+        assert_eq!(
+            requests[0].uri,
+            "/apps/app-1/recordings/1700000000000-000001/publish"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_recording_replay_is_requested_with_a_publish_and_subscribe_token_for_the_whole_app()
+    {
+        // Arrange
+        let recorder =
+            StubServer::run(StatusCode::OK, "{\"namespace_prefix\":\"app-1/room\"}\n").await;
+        let console = start_console_with_recorder(&recorder).await;
+
+        // Act
+        let response = send(
+            &console,
+            reqwest::Method::POST,
+            "/api/apps/app-1/recordings/1700000000000-000001/publish",
+            None,
+        )
+        .await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.text().await.unwrap(),
+            "{\"namespace_prefix\":\"app-1/room\"}\n"
+        );
+        let requests = recorder.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].method, reqwest::Method::POST);
+        assert_eq!(
+            requests[0].uri,
+            "/apps/app-1/recordings/1700000000000-000001/publish"
+        );
+        let claims = bearer_claims(&requests[0]);
+        assert_eq!(claims["appId"], "app-1");
+        assert_eq!(claims["publish"], "");
+        assert_eq!(claims["subscribe"], "");
+        assert_eq!(
+            claims["exp"].as_u64().unwrap() - claims["iat"].as_u64().unwrap(),
+            apps::MAX_TOKEN_TTL_SECONDS
+        );
+    }
+
+    #[tokio::test]
+    async fn a_recording_replay_maps_the_recorders_refusals_to_console_errors() {
+        // Arrange
+        for (status, expected_status, expected_error) in [
+            (StatusCode::NOT_FOUND, StatusCode::NOT_FOUND, "no_recording"),
+            (
+                StatusCode::CONFLICT,
+                StatusCode::CONFLICT,
+                "recording_not_replayable",
+            ),
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "replay_busy",
+            ),
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "recorder_unavailable",
+            ),
+        ] {
+            let recorder = StubServer::run(status, "{}").await;
+            let console = start_console_with_recorder(&recorder).await;
+
+            // Act
+            let response = send(
+                &console,
+                reqwest::Method::POST,
+                "/api/apps/app-1/recordings/1700000000000-000001/publish",
+                None,
+            )
+            .await;
+
+            // Assert
+            assert_eq!(response.status(), expected_status, "{status}");
+            assert_eq!(
+                response.json::<Value>().await.unwrap()["error"],
+                expected_error,
+                "{status}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_recording_replay_with_an_unreachable_recorder_is_unavailable() {
+        // Arrange
+        let console = start_console_with_recorder_url("http://127.0.0.1:1").await;
+
+        // Act
+        let response = send(
+            &console,
+            reqwest::Method::POST,
+            "/api/apps/app-1/recordings/1700000000000-000001/publish",
+            None,
+        )
+        .await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            response.json::<Value>().await.unwrap()["error"],
+            "recorder_unavailable"
+        );
+    }
+
+    #[tokio::test]
+    async fn another_employees_app_has_no_recording_replay_to_start() {
+        // Arrange
+        let recorder = StubServer::run(StatusCode::OK, "{}\n").await;
+        let console = start_console_with_recorder(&recorder).await;
+
+        // Act
+        let response = send(
+            &console,
+            reqwest::Method::POST,
+            "/api/apps/app-2/recordings/1700000000000-000001/publish",
+            None,
+        )
+        .await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(response.json::<Value>().await.unwrap()["error"], "no_app");
+        assert!(recorder.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_recording_replay_accepts_a_same_origin_request_without_the_console_header() {
+        // Arrange
+        let recorder = StubServer::run(StatusCode::OK, "{}\n").await;
+        let console = start_console_with_recorder(&recorder).await;
+        let url = format!(
+            "{}/api/apps/app-1/recordings/1700000000000-000001/publish",
+            console.base_url
+        );
+        let client = reqwest::Client::new();
+        let refused = [
+            client
+                .post(&url)
+                .header(SEC_FETCH_SITE, "cross-site")
+                .header(ORIGIN, &console.base_url),
+            client.post(&url).header(ORIGIN, &console.base_url),
+            client
+                .post(&url)
+                .header(SEC_FETCH_SITE, "same-origin")
+                .header(ORIGIN, "https://attacker.example"),
+            client.post(&url).header(SEC_FETCH_SITE, "same-origin"),
+            client
+                .post(format!(
+                    "{}/api/apps/app-1/search/warm-up",
+                    console.base_url
+                ))
+                .header(SEC_FETCH_SITE, "same-origin")
+                .header(ORIGIN, &console.base_url),
+        ];
+
+        // Act
+        let mut statuses = Vec::new();
+        for request in refused {
+            statuses.push(request.send().await.unwrap().status());
+        }
+
+        // Assert: every refused request is forbidden and none reached the recorder
+        for status in statuses {
+            assert_eq!(status, StatusCode::FORBIDDEN);
+        }
+        assert!(recorder.requests().is_empty());
+
+        // Act
+        let accepted = client
+            .post(&url)
+            .header(SEC_FETCH_SITE, "same-origin")
+            .header(ORIGIN, &console.base_url)
+            .send()
+            .await
+            .unwrap();
+
+        // Assert
+        assert_eq!(accepted.status(), StatusCode::OK);
+        assert_eq!(recorder.requests().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn dropping_the_console_response_closes_the_recorder_stream() {
+        // Arrange
+        let (url, requests, closed, _server) = drop_detecting_recorder().await;
+        let console = start_console_with_recorder_url(&url).await;
+        let mut response = send(
+            &console,
+            reqwest::Method::POST,
+            "/api/apps/app-1/recordings/1700000000000-000001/publish",
+            None,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        response.chunk().await.unwrap().unwrap();
+
+        // Act
+        drop(response);
+
+        // Assert
+        tokio::time::timeout(Duration::from_secs(2), closed.notified())
+            .await
+            .expect("the recorder response was not dropped with the console response");
+        assert_eq!(requests.lock().unwrap().len(), 1);
     }
 }

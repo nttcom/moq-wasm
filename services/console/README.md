@@ -25,13 +25,14 @@ Backend for the internal MoQ console. Runs behind IAP on Cloud Run, reads user i
 | `POST /api/apps/{appId}/stream-keys` | `{ "namespace": "live/obs", "name": "studio" }` | `201 { "streamKey": …, "secret": … }` (`400` above 20 keys per app) |
 | `DELETE /api/apps/{appId}/stream-keys/{keyId}` | | `204` (revokes the key) |
 | `GET /api/apps/{appId}/usage` | | Usage stats proxied from `CONSOLE_OBSERVABILITY_URL` (`503` if unset) |
-| `GET /api/apps/{appId}/recordings` | | MP4 recording list proxied from `CONSOLE_RECORDER_URL` (`503` if unset) |
+| `GET /api/apps/{appId}/recordings` | | Recording list (MP4 and MoQ) with each recording's `format`, proxied from `CONSOLE_RECORDER_URL` (`503` if unset) |
 | `GET /api/apps/{appId}/recordings/{id}/file?name=<name>` | | `302` redirect to signed Cloud Storage URL from `CONSOLE_RECORDER_URL` |
+| `POST /api/apps/{appId}/recordings/{id}/publish` | | `200` NDJSON replay stream proxied from `CONSOLE_RECORDER_URL` (`404 no_recording`, `409 recording_not_replayable`, `503 replay_busy`/`recorder_unavailable`) |
 | `GET /api/apps/{appId}/recordings/{id}/frames/{name}` | | Visual search thumbnail JPEG proxied from `CONSOLE_RECORDER_URL` (`404` when missing, `400` for an invalid name) |
 | `GET /api/apps/{appId}/search?q=<text>` | | Recording search proxied from `CONSOLE_RECORDER_URL` (`400` invalid query, `503` when unavailable) |
 | `POST /api/apps/{appId}/search/warm-up` | | `204` once the search embedding server is running (`503` when it cannot start) |
 
-Non-`GET` requests require `X-Console-Request`. The `/api/apps/{appId}` routes need membership of the app's project; a caller outside it gets `404`. A project named `moq-wasm developer` also lists the Demo App (`appId` `demo`), whose usage combines the public demos (`anon` and `temp-*` apps). The app `secret` is returned only on creation and rotation, and a stream key `secret` only on creation. `GET /api/projects` moves the caller's apps from before projects into a project named after their email.
+Non-`GET` requests require `X-Console-Request`, except `POST /api/apps/{appId}/recordings/{id}/publish`, which also accepts a request without it when `Sec-Fetch-Site: same-origin` and `Origin` matches `Host`. The `/api/apps/{appId}` routes need membership of the app's project; a caller outside it gets `404`. A project named `moq-wasm developer` also lists the Demo App (`appId` `demo`), whose usage combines the public demos (`anon` and `temp-*` apps). The app `secret` is returned only on creation and rotation, and a stream key `secret` only on creation. `GET /api/projects` moves the caller's apps from before projects into a project named after their email.
 
 ## Signing tokens on your own server
 

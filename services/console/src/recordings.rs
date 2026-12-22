@@ -7,6 +7,8 @@ use serde::Deserialize;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(60);
+const REPLAY_HEADERS_TIMEOUT: Duration = Duration::from_secs(60);
+const REPLAY_TOTAL_TIMEOUT: Duration = Duration::from_secs(240);
 
 pub(crate) struct RecorderClient {
     http: reqwest::Client,
@@ -23,6 +25,13 @@ pub(crate) enum SearchAnswer {
     Results(Bytes),
     InvalidQuery,
     Unavailable,
+}
+
+pub(crate) enum PublishAnswer {
+    Stream(reqwest::Response),
+    NotFound,
+    NotReplayable,
+    Busy,
 }
 
 impl RecorderClient {
@@ -146,6 +155,28 @@ impl RecorderClient {
             .await?;
         match response.status() {
             StatusCode::NO_CONTENT => Ok(()),
+            status => anyhow::bail!("the recorder answered {status}"),
+        }
+    }
+
+    pub(crate) async fn publish(
+        &self,
+        token: &str,
+        app_id: &str,
+        id: &str,
+    ) -> anyhow::Result<PublishAnswer> {
+        let request = self
+            .http
+            .post(self.url(&["apps", app_id, "recordings", id, "publish"]))
+            .timeout(REPLAY_TOTAL_TIMEOUT);
+        let response = tokio::time::timeout(REPLAY_HEADERS_TIMEOUT, self.send(request, token))
+            .await
+            .context("the recorder did not answer in time")??;
+        match response.status() {
+            StatusCode::OK => Ok(PublishAnswer::Stream(response)),
+            StatusCode::NOT_FOUND => Ok(PublishAnswer::NotFound),
+            StatusCode::CONFLICT => Ok(PublishAnswer::NotReplayable),
+            StatusCode::SERVICE_UNAVAILABLE => Ok(PublishAnswer::Busy),
             status => anyhow::bail!("the recorder answered {status}"),
         }
     }
