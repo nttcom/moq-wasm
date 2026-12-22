@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.15.0
+
+- Breaking: in `moq-wasm/recording`, the type `CompositeState` is renamed to `JobState`, and its state `composing` is now `running`. Replace the type name, and compare with `'running'` where you compared with `'composing'`.
+
+- End-to-end encryption (MoQT Secure Objects, AES-128-GCM) on MoQT draft-18 sessions: create a `KeyRing` from `moq-wasm/media` with `KeyRing.withSendKey(keyId, key)` or `KeyRing.receiveOnly()` and pass it as `keys` to `createBroadcast`, `RemoteBroadcast`, `watchBroadcasts`, `LivePlayer`, `BroadcastCatalog`, or `MoqSession.subscribe*` / `fetch`. Pass the same `KeyRing` to a `BroadcastCatalog` shared with a `LivePlayer`. Rotate by calling `addKey` on every endpoint before `setSendKey` on the publisher, and register `onKeyRotationNeeded` for the 75% AEAD-limit signal.
+
+- `BroadcastCatalogListener.onDecryptionError` and `RemoteBroadcastListener.onDecryptionError` report why an encrypted catalog cannot be decrypted (`CatalogDecryptionError`: `'missing-key'`, `'wrong-key'`, or `'not-encrypted'`), once per reason until a catalog decrypts or arrives in plaintext. Without keys, `BroadcastCatalog` and `RemoteBroadcast` drop encrypted catalog objects.
+
+- `RoomRecording` includes a `transcript` job state; `composite` and `transcript` both use `JobState`.
+
 ## 0.14.0
 
 - Breaking: `TrackWriter.write(payload, false, …)` right after `writeGroup` now drops the object and resolves to `undefined`, because `writeGroup` already ended that group with End of Group. Start a new group (`write(payload, true, …)` or another `writeGroup`) for the next object.
