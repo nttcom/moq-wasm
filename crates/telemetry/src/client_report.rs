@@ -1,5 +1,7 @@
 //! The body clients post to the observability server's `/api/client-telemetry`.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
@@ -146,7 +148,10 @@ pub struct PublisherStats {
     pub time_ms: u64,
     pub track_namespace: Option<String>,
     pub media_source: Option<String>,
-    pub audio: AudioPublisherStatValues,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<AudioPublisherStatValues>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video: Option<VideoPublisherStatValues>,
 }
 
 /// One sample of an audio publisher's statistics over the trailing second;
@@ -175,6 +180,43 @@ pub struct AudioInputStatValues {
     pub min_level_dbov: Option<f64>,
     /// Level of the mean input power in dBov; 0 is loudest and -127 is silence.
     pub mean_level_dbov: Option<f64>,
+}
+
+/// One sample of a video publisher's statistics over the trailing second; a
+/// `None` field produces no point. Rates are gauges and counts are cumulative
+/// since the source was published.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoPublisherStatValues {
+    #[serde(flatten)]
+    pub encoded: EncodedVideoStatValues,
+    /// Frames the encoder dropped since the source was published.
+    pub dropped_frames: Option<f64>,
+    /// Encoder failures since the source was published.
+    pub encoder_errors: Option<f64>,
+    /// By rendition name.
+    #[serde(default)]
+    pub renditions: BTreeMap<String, EncodedVideoStatValues>,
+}
+
+/// What one video encoder output over the trailing second; a `None` field
+/// produces no point. All values are gauges.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EncodedVideoStatValues {
+    /// Encoded video bitrate in kbit/s.
+    pub encoded_kbps: Option<f64>,
+    /// Encoded video frames per second.
+    pub encoded_frames_per_second: Option<f64>,
+    /// Coded size of the latest decoder configuration the encoder output.
+    pub frame_size: Option<FrameSize>,
+}
+
+/// Coded size of a video encoder's latest decoder configuration.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct FrameSize {
+    pub width: f64,
+    pub height: f64,
 }
 
 /// A value per media kind; `None` produces no point for that kind.
