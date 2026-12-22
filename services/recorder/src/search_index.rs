@@ -215,6 +215,24 @@ impl Embedder {
         Ok(vectors)
     }
 
+    async fn warm_up(&self) -> Result<()> {
+        let token = self.token(RetryPolicy::NONE).await?;
+        let url = format!("{}/health", self.base_url());
+        let mut request = self.http.get(&url).timeout(EMBEDDING_TIMEOUT);
+        if let Some(token) = token.as_deref() {
+            request = request.bearer_auth(token);
+        }
+        let response = request
+            .send()
+            .await
+            .with_context(|| format!("cannot reach the embedding service at {url}"))?;
+        let status = response.status();
+        if !status.is_success() {
+            bail!("embedding service answered {status} at {url}");
+        }
+        Ok(())
+    }
+
     async fn embed_batch(
         &self,
         input: &[String],
@@ -723,6 +741,12 @@ impl SearchIndex {
         let body = json!({"filter": {"must": must, "must_not": must_not}});
         self.send_json(Method::POST, &url, &body, "delete points")
             .await
+    }
+
+    /// Starts the embedding server, when it scales to zero, and waits until
+    /// it answers its health check.
+    pub(crate) async fn warm_up(&self) -> Result<()> {
+        self.embedder.warm_up().await
     }
 
     /// Searches `app`'s passages with `scopes` limited to `scope` when given,
