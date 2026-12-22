@@ -113,7 +113,9 @@ impl MediaSource {
     }
 
     /// One encoded audio frame, after `configure_audio`; `level` is written
-    /// as its LOC Audio Level property.
+    /// as its LOC Audio Level property. `timestamp_micros` is the capture time
+    /// of the frame's first sample, not a count of frames sent; `AudioFramer`
+    /// produces frames with it from microphone PCM.
     pub fn push_audio(
         &self,
         data: impl Into<Bytes>,
