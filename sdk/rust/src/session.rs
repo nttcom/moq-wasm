@@ -125,6 +125,10 @@ impl Session {
         self.scope.scoped(future)
     }
 
+    pub(crate) fn telemetry_scope(&self) -> SessionScope {
+        self.scope
+    }
+
     /// Closes the session with NO_ERROR; `closed` resolves with
     /// `SessionEnd::Closed`.
     pub async fn close(&self) {

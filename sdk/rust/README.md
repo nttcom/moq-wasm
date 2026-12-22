@@ -10,7 +10,7 @@ Async Rust SDK for Media over QUIC Transport (MoQT) relays, matching the [JavaSc
 | `moq_wasm::e2ee`     | End-to-end encryption keys, key rotation signal, and `E2eeError`                      |
 | `moq_wasm::media`    | MSF broadcasts (`create_broadcast`, `watch_broadcasts`), `MediaSource`, `EventTimeline` |
 | `moq_wasm::robotics` | Robot-room arbiter and action/state tracks (`run_robot`, `offer_actions`)             |
-| `moq_wasm::telemetry` | A `tracing` layer that sends logs and spans to client telemetry                      |
+| `moq_wasm::telemetry` | A `tracing` layer and stats hooks that send logs, spans and metrics to telemetry      |
 
 ## Install
 
@@ -233,7 +233,7 @@ The session follows `GOAWAY` and reconnects for up to 60 s automatically, restor
 
 ## Logging & client telemetry
 
-The SDK logs through [`tracing`](https://docs.rs/tracing); install your own subscriber (e.g. `tracing-subscriber`). To send the logs and spans to an observability server's `/api/client-telemetry`, as the JavaScript and Python SDKs' `telemetry` option does, add `moq_wasm::telemetry::layer` to it before connecting. Records under a session (its own tasks, and futures passed to `session.scoped`) carry the session's latest token, so the server files them under its app; records outside any session are sent without a token:
+The SDK logs through [`tracing`](https://docs.rs/tracing); install your own subscriber (e.g. `tracing-subscriber`). To send the logs, spans, and player and audio publisher stats to an observability server's `/api/client-telemetry`, as the JavaScript and Python SDKs' `telemetry` option does, add `moq_wasm::telemetry::layer` to it before connecting. Records under a session (its own tasks, and futures passed to `session.scoped`) carry the session's latest token, so the server files them under its app; records outside any session are sent without a token:
 
 ```rust,no_run
 use moq_wasm::telemetry::{self, TelemetryOptions};
@@ -253,6 +253,54 @@ let session = moq_wasm::connect("https://relay.example:4433", options).await?;
 let result = session.scoped(work(&session)).await;
 telemetry.flush().await; // reports go every 10 s; send the rest before exiting
 result
+# }
+```
+
+Register a closure to sample your player or audio publisher stats; each report calls it once under the session's latest token, so no timer is needed. `track_namespace` is joined with `/`, and dropping the returned handle stops the samples:
+
+```rust,no_run
+use moq_wasm::telemetry::{
+    self, AudioInputStatValues, AudioPublisherStatValues, PerMediaKind, PlayerStatValues,
+    TelemetryOptions,
+};
+use tracing_subscriber::{Layer, layer::SubscriberExt, util::SubscriberInitExt};
+
+# async fn run(session: moq_wasm::Session) -> anyhow::Result<()> {
+let (telemetry_layer, telemetry) = telemetry::layer(TelemetryOptions {
+    url: "https://observability.example".to_string(),
+    page: "my-robot".to_string(),
+});
+tracing_subscriber::registry().with(telemetry_layer).init();
+
+let _player = telemetry.report_player_stats(
+    &session,
+    &["anon".to_string(), "room".to_string()],
+    "camera",
+    || PlayerStatValues {
+        viewer_delay_ms: Some(120.0),
+        received_kbps: PerMediaKind {
+            video: Some(1500.0),
+            audio: None,
+        },
+        ..Default::default()
+    },
+);
+let _publisher = telemetry.report_publisher_stats(
+    &session,
+    &["anon".to_string(), "room".to_string()],
+    "mic",
+    || AudioPublisherStatValues {
+        encoded_kbps: Some(64.0),
+        input: AudioInputStatValues {
+            frames_per_second: Some(100.0),
+            sample_rate: Some(48_000.0),
+            number_of_channels: Some(1.0),
+            ..Default::default()
+        },
+    },
+);
+telemetry.flush().await;
+# Ok(())
 # }
 ```
 

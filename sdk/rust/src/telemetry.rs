@@ -1,14 +1,19 @@
-//! Sends the app's `tracing` logs and spans to the observability server's
-//! `/api/client-telemetry`, as the browser and Python SDKs' `telemetry`
-//! option does. Records under a session carry the session's latest token, so
-//! the server files them under its app; others go untokenized.
+//! Sends the app's `tracing` logs and spans, and player and audio publisher
+//! stats it registers, to the observability server's `/api/client-telemetry`,
+//! as the browser and Python SDKs' `telemetry` option does. Records under a
+//! session carry the session's latest token, so the server files them under
+//! its app; others go untokenized.
 mod flush_task;
 mod report_batches;
 mod reporter;
 mod session_scope;
+mod stats_reports;
 
 use std::sync::Arc;
 
+pub use telemetry::client_report::{
+    AudioInputStatValues, AudioPublisherStatValues, PerMediaKind, PlayerStatValues,
+};
 use telemetry_report::{
     ClientSpan, SpanRecordLayer, carry_scope, continue_trace_from_traceparent, current_scope,
     current_traceparent, log_record, now_ms, random_u64, token_of,
@@ -20,6 +25,8 @@ use flush_task::FlushTask;
 use report_batches::ReportBatches;
 use reporter::Reporter;
 pub(crate) use session_scope::SessionScope;
+use stats_reports::StatsRegistry;
+pub use stats_reports::StatsReport;
 
 #[derive(Debug, Clone)]
 pub struct TelemetryOptions {
@@ -35,6 +42,7 @@ pub struct TelemetryOptions {
 /// the task, so await `flush` before the app exits.
 pub struct Telemetry {
     reporter: Arc<Reporter>,
+    stats: Arc<StatsRegistry>,
     _flush_task: FlushTask,
 }
 
@@ -67,10 +75,17 @@ where
         emit: move |span: ClientSpan, scope: Option<u64>| spans.push_span(token_of(scope), span),
     };
     let layer = LogLayer(batches.clone()).and_then(span_layer.with_filter(LevelFilter::INFO));
-    let reporter = Arc::new(Reporter::new(&options.url, options.page, batches));
+    let stats = Arc::new(StatsRegistry::default());
+    let reporter = Arc::new(Reporter::new(
+        &options.url,
+        options.page,
+        batches,
+        stats.clone(),
+    ));
     let telemetry = Telemetry {
         _flush_task: FlushTask::run(reporter.clone()),
         reporter,
+        stats,
     };
     (layer, telemetry)
 }
@@ -86,7 +101,10 @@ impl<S: Subscriber> Layer<S> for LogLayer {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
 
     use serde_json::Value;
     use tracing_subscriber::layer::SubscriberExt;
@@ -231,5 +249,107 @@ mod tests {
         let reports = server.reports();
         assert_eq!(report_with(&reports, "first")["token"], "rejected");
         assert_eq!(report_with(&reports, "second")["token"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn player_and_publisher_stats_are_posted_under_the_session_token() {
+        // Arrange
+        let mut server = FakeTelemetryServer::spawn(200).await;
+        let (_guard, telemetry) = install(&server);
+        let relay = TestRelay::spawn("telemetry-stats");
+        let session = relay
+            .connect_with(ConnectOptions {
+                token: Some("session-token".to_string()),
+                ..ConnectOptions::default()
+            })
+            .await;
+        let namespace = ["anon".to_string(), "room".to_string()];
+        let _player =
+            telemetry.report_player_stats(&session, &namespace, "camera", || PlayerStatValues {
+                viewer_delay_ms: Some(120.0),
+                received_kbps: PerMediaKind {
+                    video: Some(1500.0),
+                    audio: None,
+                },
+                audio_breaks: Some(2.0),
+                ..Default::default()
+            });
+        let _publisher = telemetry.report_publisher_stats(&session, &namespace, "mic", || {
+            AudioPublisherStatValues {
+                encoded_kbps: Some(64.0),
+                input: AudioInputStatValues {
+                    frames_per_second: Some(100.0),
+                    sample_rate: Some(48_000.0),
+                    number_of_channels: Some(1.0),
+                    min_level_dbov: Some(-40.0),
+                    mean_level_dbov: Some(-20.0),
+                },
+            }
+        });
+
+        // Act
+        telemetry.flush().await;
+
+        // Assert
+        let reports = server.reports();
+        let report = reports
+            .iter()
+            .find(|report| !report["stats"].as_array().unwrap().is_empty())
+            .unwrap_or_else(|| panic!("no report holds stats: {reports:?}"));
+        assert_eq!(report["token"], "session-token");
+        let stats = report["stats"].as_array().unwrap();
+        assert_eq!(stats.len(), 1);
+        assert!(stats[0]["timeMs"].is_u64());
+        assert_eq!(stats[0]["trackNamespace"], "anon/room");
+        assert_eq!(stats[0]["mediaSource"], "camera");
+        assert_eq!(stats[0]["values"]["viewerDelayMs"], 120.0);
+        assert_eq!(stats[0]["values"]["receivedKbps"]["video"], 1500.0);
+        assert_eq!(stats[0]["values"]["audioBreaks"], 2.0);
+        let publisher = report["publisherStats"].as_array().unwrap();
+        assert_eq!(publisher.len(), 1);
+        assert!(publisher[0]["timeMs"].is_u64());
+        assert_eq!(publisher[0]["trackNamespace"], "anon/room");
+        assert_eq!(publisher[0]["mediaSource"], "mic");
+        assert_eq!(publisher[0]["audio"]["encodedKbps"], 64.0);
+        assert_eq!(publisher[0]["audio"]["input"]["framesPerSecond"], 100.0);
+        assert_eq!(publisher[0]["audio"]["input"]["sampleRate"], 48_000.0);
+        assert_eq!(publisher[0]["audio"]["input"]["numberOfChannels"], 1.0);
+        assert_eq!(publisher[0]["audio"]["input"]["minLevelDbov"], -40.0);
+        assert_eq!(publisher[0]["audio"]["input"]["meanLevelDbov"], -20.0);
+    }
+
+    #[tokio::test]
+    async fn each_flush_samples_again_until_the_report_is_dropped() {
+        // Arrange
+        let mut server = FakeTelemetryServer::spawn(200).await;
+        let (_guard, telemetry) = install(&server);
+        let relay = TestRelay::spawn("telemetry-stats-sampling");
+        let session = relay.connect().await;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let sampled = calls.clone();
+        let report = telemetry.report_player_stats(&session, &[], "camera", move || {
+            let call = sampled.fetch_add(1, Ordering::Relaxed) + 1;
+            PlayerStatValues {
+                viewer_delay_ms: Some(call as f64),
+                ..Default::default()
+            }
+        });
+
+        // Act
+        telemetry.flush().await;
+        telemetry.flush().await;
+        drop(report);
+        telemetry.flush().await;
+
+        // Assert
+        let reports = server.reports();
+        let stats: Vec<_> = reports
+            .iter()
+            .filter_map(|report| report["stats"].as_array()?.first())
+            .collect();
+        assert_eq!(stats.len(), 2);
+        assert_eq!(stats[0]["values"]["viewerDelayMs"], 1.0);
+        assert_eq!(stats[1]["values"]["viewerDelayMs"], 2.0);
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
     }
 }

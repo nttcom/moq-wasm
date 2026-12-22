@@ -1,0 +1,153 @@
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
+
+use telemetry::client_report::{
+    AudioPublisherStatValues, PlayerStatValues, PlayerStats, PublisherStats,
+};
+use telemetry_report::{now_ms, token_of};
+
+use super::{SessionScope, Telemetry, report_batches::ReportBatches};
+use crate::Session;
+
+type PlayerSample = Arc<dyn Fn() -> PlayerStatValues + Send + Sync>;
+type PublisherSample = Arc<dyn Fn() -> AudioPublisherStatValues + Send + Sync>;
+
+#[derive(Clone)]
+enum Registration {
+    Player {
+        scope: SessionScope,
+        track_namespace: String,
+        media_source: String,
+        sample: PlayerSample,
+    },
+    Publisher {
+        scope: SessionScope,
+        track_namespace: String,
+        media_source: String,
+        sample: PublisherSample,
+    },
+}
+
+#[derive(Default)]
+struct Registrations {
+    next_id: u64,
+    entries: BTreeMap<u64, Registration>,
+}
+
+/// The stats closures of one `Telemetry`, keyed by registration id.
+#[derive(Default)]
+pub(super) struct StatsRegistry(Mutex<Registrations>);
+
+impl StatsRegistry {
+    fn register(self: &Arc<Self>, registration: Registration) -> StatsReport {
+        let mut registrations = self.0.lock().unwrap();
+        let id = registrations.next_id;
+        registrations.next_id += 1;
+        registrations.entries.insert(id, registration);
+        StatsReport {
+            registry: self.clone(),
+            id,
+        }
+    }
+
+    fn unregister(&self, id: u64) {
+        self.0.lock().unwrap().entries.remove(&id);
+    }
+
+    /// Samples every registration once; the lock is released before any
+    /// closure runs, since a closure may drop its `StatsReport`.
+    pub(super) fn sample(&self, batches: &ReportBatches) {
+        let registrations: Vec<_> = {
+            let registrations = self.0.lock().unwrap();
+            registrations.entries.values().cloned().collect()
+        };
+        let time_ms = now_ms();
+        for registration in registrations {
+            match registration {
+                Registration::Player {
+                    scope,
+                    track_namespace,
+                    media_source,
+                    sample,
+                } => batches.push_stats(
+                    token_of(Some(scope.id())),
+                    PlayerStats {
+                        time_ms,
+                        track_namespace: Some(track_namespace),
+                        media_source: Some(media_source),
+                        values: sample(),
+                    },
+                ),
+                Registration::Publisher {
+                    scope,
+                    track_namespace,
+                    media_source,
+                    sample,
+                } => batches.push_publisher_stats(
+                    token_of(Some(scope.id())),
+                    PublisherStats {
+                        time_ms,
+                        track_namespace: Some(track_namespace),
+                        media_source: Some(media_source),
+                        audio: sample(),
+                    },
+                ),
+            }
+        }
+    }
+}
+
+/// Keeps a stats registration active; dropping it stops the samples.
+#[must_use]
+pub struct StatsReport {
+    registry: Arc<StatsRegistry>,
+    id: u64,
+}
+
+impl Drop for StatsReport {
+    fn drop(&mut self) {
+        self.registry.unregister(self.id);
+    }
+}
+
+impl Telemetry {
+    /// Calls `sample` at each report (every 10 s and on [`Telemetry::flush`])
+    /// and posts its values as player stats under `session`'s latest token,
+    /// with `track_namespace` joined by `/` and `media_source`. Dropping the
+    /// returned [`StatsReport`] stops it.
+    pub fn report_player_stats(
+        &self,
+        session: &Session,
+        track_namespace: &[String],
+        media_source: &str,
+        sample: impl Fn() -> PlayerStatValues + Send + Sync + 'static,
+    ) -> StatsReport {
+        self.stats.register(Registration::Player {
+            scope: session.telemetry_scope(),
+            track_namespace: track_namespace.join("/"),
+            media_source: media_source.to_string(),
+            sample: Arc::new(sample),
+        })
+    }
+
+    /// Calls `sample` at each report (every 10 s and on [`Telemetry::flush`])
+    /// and posts its values as audio publisher stats under `session`'s latest
+    /// token, with `track_namespace` joined by `/` and `media_source`.
+    /// Dropping the returned [`StatsReport`] stops it.
+    pub fn report_publisher_stats(
+        &self,
+        session: &Session,
+        track_namespace: &[String],
+        media_source: &str,
+        sample: impl Fn() -> AudioPublisherStatValues + Send + Sync + 'static,
+    ) -> StatsReport {
+        self.stats.register(Registration::Publisher {
+            scope: session.telemetry_scope(),
+            track_namespace: track_namespace.join("/"),
+            media_source: media_source.to_string(),
+            sample: Arc::new(sample),
+        })
+    }
+}
