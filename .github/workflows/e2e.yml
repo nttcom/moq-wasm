@@ -897,7 +897,13 @@ jobs:
       packages: read
     steps:
       - *checkout
-      - *setup_rust
+      - &setup_rust
+        name: Setup Rust toolchain
+        # dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 = v1
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
+        with:
+          toolchain: 1.100.0
+
       - *restore_rust_cache
       - *download_local_relay_image
       - *load_local_relay_image
