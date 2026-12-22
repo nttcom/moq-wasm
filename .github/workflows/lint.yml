@@ -295,7 +295,7 @@ jobs:
         run: npm ci
         working-directory: examples/browser
       - name: Run browser unit tests
-        run: npm test --workspaces
+        run: npm test --workspaces --if-present
   sdk-package:
     needs: changes
     if: needs.changes.outputs.sdk_package == 'true'
