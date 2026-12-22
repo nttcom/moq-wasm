@@ -80,6 +80,7 @@ export function RecordingsPage({ app }: { app: ConsoleApp }) {
   const [searchResults, setSearchResults] = useState<RecordingHits[] | null>(null)
   const [searchError, setSearchError] = useState<string | null>(null)
   const [searching, setSearching] = useState(false)
+  const [searchSlow, setSearchSlow] = useState(false)
   const [playback, setPlayback] = useState<Playback | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [selectedHit, setSelectedHit] = useState<SelectedHit | null>(null)
@@ -120,6 +121,23 @@ export function RecordingsPage({ app }: { app: ConsoleApp }) {
     setSelectedHit(null)
     return load()
   }, [load])
+
+  const warmUpSearch = useCallback(() => {
+    void api.warmUpSearch(app.appId).catch(() => {})
+  }, [app.appId])
+
+  useEffect(warmUpSearch, [warmUpSearch])
+
+  useEffect(() => {
+    if (!searching) {
+      return
+    }
+    const timer = window.setTimeout(() => setSearchSlow(true), 2000)
+    return () => {
+      window.clearTimeout(timer)
+      setSearchSlow(false)
+    }
+  }, [searching])
 
   const selectedRecording = recordings?.find((recording) => recording.id === selectedId) ?? null
 
@@ -220,6 +238,7 @@ export function RecordingsPage({ app }: { app: ConsoleApp }) {
           <input
             value={query}
             onChange={(event) => setQuery(event.target.value)}
+            onFocus={warmUpSearch}
             placeholder="話された内容や映像で検索"
             aria-label="録画を検索"
             className="flex-1 rounded-lg border border-line px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-primary"
@@ -228,6 +247,11 @@ export function RecordingsPage({ app }: { app: ConsoleApp }) {
             検索
           </Button>
         </form>
+        {searchSlow && (
+          <p role="status" className="mt-3 text-sm text-muted">
+            検索の準備をしています
+          </p>
+        )}
         {searchError && (
           <div className="mt-3">
             <ErrorText message={searchError} />

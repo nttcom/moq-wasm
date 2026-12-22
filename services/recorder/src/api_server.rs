@@ -148,6 +148,9 @@ async fn route(request: Request<Incoming>, state: &ApiState) -> ApiResponse {
         (&Method::GET, ["apps", _, "search"], Scope::Search { app, scope }) => {
             search(state, app, scope, &query).await
         }
+        (&Method::POST, ["apps", _, "search", "warm-up"], Scope::Search { app, scope }) => {
+            warm_up_search(state, app, scope).await
+        }
         (&Method::POST, ["apps", _, "recordings", _, "publish"], Scope::Recording(key)) => {
             match state.recordings.publish(key, bearer_token(&headers)).await {
                 Ok(Some(replay)) => replay_response(replay),
@@ -214,7 +217,7 @@ fn scope(
             "namespace_prefix is required",
         )
         .map(Scope::Namespace),
-        ["apps", app_id, "search"] => {
+        ["apps", app_id, "search"] | ["apps", app_id, "search", "warm-up"] => {
             non_empty(app_id, "app_id is required").map(|app| Scope::Search {
                 app,
                 scope: SearchScope::Nothing,
@@ -308,6 +311,26 @@ async fn search(
     };
     tracing::info!(app_id = %app, result_count = hits.len(), "recording search served");
     json_response(StatusCode::OK, &json!({ "results": hits }))
+}
+
+async fn warm_up_search(state: &ApiState, app: &str, scope: &SearchScope) -> ApiResponse {
+    let Some(index) = &state.search else {
+        return error_response(StatusCode::SERVICE_UNAVAILABLE, "search is not configured");
+    };
+    if matches!(scope, SearchScope::Nothing) {
+        return http_server::empty_response(StatusCode::NO_CONTENT).map(Either::Left);
+    }
+    match index.warm_up().await {
+        Ok(()) => http_server::empty_response(StatusCode::NO_CONTENT).map(Either::Left),
+        Err(error) => {
+            tracing::warn!(
+                app_id = %app,
+                error = format!("{error:#}"),
+                "search warm-up failed"
+            );
+            error_response(StatusCode::SERVICE_UNAVAILABLE, "search warm-up failed")
+        }
+    }
 }
 
 fn internal_error(error: &anyhow::Error) -> ApiResponse {
@@ -432,6 +455,17 @@ mod tests {
         );
         assert_eq!(
             scope(&["apps", "app", "search"], &no_query),
+            Ok(Scope::Search {
+                app: "app".to_string(),
+                scope: SearchScope::Nothing,
+            })
+        );
+        assert_eq!(
+            scope(&["apps", "", "search", "warm-up"], &no_query),
+            Err(StatusCode::BAD_REQUEST)
+        );
+        assert_eq!(
+            scope(&["apps", "app", "search", "warm-up"], &no_query),
             Ok(Scope::Search {
                 app: "app".to_string(),
                 scope: SearchScope::Nothing,
@@ -869,6 +903,104 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body, r#"{"results":[]}"#);
         assert!(fake.requests.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn search_warm_up_requests_health_once_and_answers_204() {
+        // Arrange
+        let fake = fake_search_server(768).await;
+        let api =
+            ApiClient::with_recordings(recordings(1), None, Some(Arc::new(search_index(&fake))))
+                .await;
+
+        // Act
+        let (status, body) = api.send(&Method::POST, "apps/anon/search/warm-up").await;
+
+        // Assert
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert!(body.is_empty());
+        let requests = fake.requests.lock().unwrap().clone();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].method, "GET");
+        assert_eq!(requests[0].uri, "/health");
+    }
+
+    #[tokio::test]
+    async fn search_warm_up_answers_503_when_the_embedding_server_is_unhealthy() {
+        // Arrange
+        let fake = fake_search_server(768).await;
+        fake.set_health_status(503);
+        let api =
+            ApiClient::with_recordings(recordings(1), None, Some(Arc::new(search_index(&fake))))
+                .await;
+
+        // Act
+        let (status, body) = api.send(&Method::POST, "apps/anon/search/warm-up").await;
+
+        // Assert
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body, r#"{"error":"search warm-up failed"}"#);
+        assert_eq!(fake.requests.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn search_warm_up_without_a_valid_token_contacts_nothing() {
+        // Arrange
+        let rejecting = StubServer::run(StatusCode::UNAUTHORIZED, r#"{"error":"bad"}"#).await;
+        let fake = fake_search_server(768).await;
+        let api = ApiClient::with_recordings(
+            authorized_recordings(&format!("{}/verify", rejecting.url())).await,
+            Some("jwt"),
+            Some(Arc::new(search_index(&fake))),
+        )
+        .await;
+
+        // Act
+        let (status, _) = api.send(&Method::POST, "apps/anon/search/warm-up").await;
+
+        // Assert
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert!(fake.requests.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn search_warm_up_for_a_relay_token_contacts_nothing_and_answers_204() {
+        // Arrange
+        let now = unix_now();
+        let relay = json!({
+            "appId": "anon",
+            "isRelay": true,
+            "claims": { "appId": "anon", "subscribe": "room", "iat": now, "exp": now + 60 },
+        })
+        .to_string();
+        let vts = StubServer::run(StatusCode::OK, relay).await;
+        let fake = fake_search_server(768).await;
+        let api = ApiClient::with_recordings(
+            authorized_recordings(&format!("{}/verify", vts.url())).await,
+            Some("jwt"),
+            Some(Arc::new(search_index(&fake))),
+        )
+        .await;
+
+        // Act
+        let (status, _) = api.send(&Method::POST, "apps/anon/search/warm-up").await;
+
+        // Assert
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert!(fake.requests.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn search_warm_up_answers_503_when_search_is_not_configured() {
+        // Arrange
+        let api = ApiClient::with_recordings(recordings(1), None, None).await;
+
+        // Act
+        let (status, body) = api.send(&Method::POST, "apps/anon/search/warm-up").await;
+
+        // Assert
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body, r#"{"error":"search is not configured"}"#);
     }
 
     #[tokio::test]

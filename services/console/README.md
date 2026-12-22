@@ -29,6 +29,7 @@ Backend for the internal MoQ console. Runs behind IAP on Cloud Run, reads user i
 | `GET /api/apps/{appId}/recordings/{id}/file?name=<name>` | | `302` redirect to signed Cloud Storage URL from `CONSOLE_RECORDER_URL` |
 | `GET /api/apps/{appId}/recordings/{id}/frames/{name}` | | Visual search thumbnail JPEG proxied from `CONSOLE_RECORDER_URL` (`404` when missing, `400` for an invalid name) |
 | `GET /api/apps/{appId}/search?q=<text>` | | Recording search proxied from `CONSOLE_RECORDER_URL` (`400` invalid query, `503` when unavailable) |
+| `POST /api/apps/{appId}/search/warm-up` | | `204` once the search embedding server is running (`503` when it cannot start) |
 
 Non-`GET` requests require `X-Console-Request`. The `/api/apps/{appId}` routes need membership of the app's project; a caller outside it gets `404`. A project named `moq-wasm developer` also lists the Demo App (`appId` `demo`), whose usage combines the public demos (`anon` and `temp-*` apps). The app `secret` is returned only on creation and rotation, and a stream key `secret` only on creation. `GET /api/projects` moves the caller's apps from before projects into a project named after their email.
 

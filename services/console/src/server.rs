@@ -244,6 +244,9 @@ async fn route(
                 recording_frame(headers, app_id, id, name, state).await
             }
             (Method::GET, ["search"]) => app_search(headers, query, app_id, state).await,
+            (Method::POST, ["search", "warm-up"]) => {
+                app_search_warm_up(headers, app_id, state).await
+            }
             (Method::GET, ["stream-keys"]) => list_stream_keys(headers, app_id, state).await,
             (Method::POST, ["stream-keys"]) => {
                 create_stream_key(headers, body, app_id, state).await
@@ -653,7 +656,28 @@ async fn app_search(
         )),
         Err(error) => {
             tracing::warn!(app_id, error = format!("{error:#}"), "search not read");
-            Err(RECORDER_UNAVAILABLE)
+            Err(SEARCH_FAILED)
+        }
+    }
+}
+
+async fn app_search_warm_up(
+    headers: &HeaderMap,
+    app_id: &str,
+    state: &ConsoleState,
+) -> Result<JsonResponse, Refusal> {
+    let caller = authenticate(headers, state).await?;
+    let recorder = state.recorder.as_ref().ok_or(RECORDER_UNAVAILABLE)?;
+    let token = app_read_token(&caller, app_id, state).await?;
+    match recorder.warm_up_search(&token, app_id).await {
+        Ok(()) => Ok(empty_response(StatusCode::NO_CONTENT)),
+        Err(error) => {
+            tracing::warn!(
+                app_id,
+                error = format!("{error:#}"),
+                "search warm-up failed"
+            );
+            Err(SEARCH_FAILED)
         }
     }
 }
@@ -662,6 +686,7 @@ const OBSERVABILITY_UNAVAILABLE: Refusal =
     Refusal(StatusCode::SERVICE_UNAVAILABLE, "observability_unavailable");
 const RECORDER_UNAVAILABLE: Refusal =
     Refusal(StatusCode::SERVICE_UNAVAILABLE, "recorder_unavailable");
+const SEARCH_FAILED: Refusal = Refusal(StatusCode::SERVICE_UNAVAILABLE, "search_failed");
 const NO_APP: Refusal = Refusal(StatusCode::NOT_FOUND, "no_app");
 const NOT_FOUND: Refusal = Refusal(StatusCode::NOT_FOUND, "not_found");
 
@@ -2289,7 +2314,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_recorder_error_during_recording_search_is_unavailable() {
+    async fn a_recorder_error_during_recording_search_is_search_failed() {
         // Arrange
         let recorder = StubServer::run(StatusCode::INTERNAL_SERVER_ERROR, "{}").await;
         let console = start_console_with_recorder(&recorder).await;
@@ -2307,7 +2332,7 @@ mod tests {
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(
             response.json::<Value>().await.unwrap()["error"],
-            "recorder_unavailable"
+            "search_failed"
         );
     }
 
@@ -2329,6 +2354,98 @@ mod tests {
         // Assert
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         assert_eq!(response.json::<Value>().await.unwrap()["error"], "no_app");
+        assert!(recorder.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_recording_search_warm_up_is_sent_with_a_token_for_the_whole_app() {
+        // Arrange
+        let recorder = StubServer::run(StatusCode::NO_CONTENT, "").await;
+        let console = start_console_with_recorder(&recorder).await;
+
+        // Act
+        let response = send(
+            &console,
+            reqwest::Method::POST,
+            "/api/apps/app-1/search/warm-up",
+            None,
+        )
+        .await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        let requests = recorder.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].method, reqwest::Method::POST);
+        assert_eq!(requests[0].uri, "/apps/app-1/search/warm-up");
+        let claims = bearer_claims(&requests[0]);
+        assert_eq!(claims["appId"], "app-1");
+        assert_eq!(claims["subscribe"], "");
+        assert!(claims.get("publish").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_failed_recording_search_warm_up_is_unavailable() {
+        // Arrange
+        let recorder = StubServer::run(StatusCode::SERVICE_UNAVAILABLE, "{}").await;
+        let console = start_console_with_recorder(&recorder).await;
+
+        // Act
+        let response = send(
+            &console,
+            reqwest::Method::POST,
+            "/api/apps/app-1/search/warm-up",
+            None,
+        )
+        .await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            response.json::<Value>().await.unwrap()["error"],
+            "search_failed"
+        );
+    }
+
+    #[tokio::test]
+    async fn another_employees_app_has_no_recording_search_warm_up() {
+        // Arrange
+        let recorder = StubServer::run(StatusCode::NO_CONTENT, "").await;
+        let console = start_console_with_recorder(&recorder).await;
+
+        // Act
+        let response = send(
+            &console,
+            reqwest::Method::POST,
+            "/api/apps/app-2/search/warm-up",
+            None,
+        )
+        .await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(response.json::<Value>().await.unwrap()["error"], "no_app");
+        assert!(recorder.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_recording_search_warm_up_without_the_console_header_is_forbidden() {
+        // Arrange
+        let recorder = StubServer::run(StatusCode::NO_CONTENT, "").await;
+        let console = start_console_with_recorder(&recorder).await;
+
+        // Act
+        let response = reqwest::Client::new()
+            .post(format!(
+                "{}/api/apps/app-1/search/warm-up",
+                console.base_url
+            ))
+            .send()
+            .await
+            .unwrap();
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
         assert!(recorder.requests().is_empty());
     }
 

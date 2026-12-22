@@ -163,6 +163,7 @@ const messages: Record<string, string> = {
   no_transcript: 'この録画には文字起こしがありません。',
   invalid_query: '検索語は 1〜1000 文字で指定してください。',
   search_unavailable: '録画の検索は有効になっていません。',
+  search_failed: '検索できませんでした。しばらくしてから試してください。',
   observability_unavailable: '通信量を読めませんでした。しばらくしてから試してください。',
   recorder_unavailable: '録画を読めませんでした。しばらくしてから試してください。'
 }
@@ -224,6 +225,7 @@ export const api = {
     request<Transcript>('GET', `${appPath(appId)}/recordings/${encodeURIComponent(id)}/transcript`),
   searchRecordings: (appId: string, q: string) =>
     request<{ results: RecordingHits[] }>('GET', `${appPath(appId)}/search?${new URLSearchParams({ q })}`),
+  warmUpSearch: (appId: string) => request<void>('POST', `${appPath(appId)}/search/warm-up`),
   streamKeys: (appId: string) => request<{ streamKeys: StreamKey[] }>('GET', `${appPath(appId)}/stream-keys`),
   createStreamKey: (appId: string, key: { namespace: string; name?: string }) =>
     request<StreamKeyWithSecret>('POST', `${appPath(appId)}/stream-keys`, key),
