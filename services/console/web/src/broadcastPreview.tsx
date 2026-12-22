@@ -9,13 +9,15 @@ import { api, describeError, type ConsoleApp, type StreamKey } from './api'
 import { Badge, Button, Card } from './ui'
 
 const PREVIEW_TOKEN_TTL_SECONDS = 300
+const RECONNECT_INITIAL_DELAY_MS = 1000
+const RECONNECT_MAX_DELAY_MS = 30000
 
-type Status = 'connecting' | 'ready' | 'error'
+type Status = 'connecting' | 'ready' | 'reconnecting' | 'error'
 
 type LiveBroadcast = {
+  id: number
   key: string
   namespace: string[]
-  version: number
 }
 
 type Props = {
@@ -29,6 +31,7 @@ export default function BroadcastPreview({ app, relayUrl, streamKeys }: Props) {
   const [error, setError] = useState<string | null>(null)
   const [session, setSession] = useState<MoqSession | null>(null)
   const [live, setLive] = useState<LiveBroadcast[]>([])
+  const nextLiveId = useRef(0)
 
   useEffect(() => {
     setStatus('connecting')
@@ -48,86 +51,119 @@ export default function BroadcastPreview({ app, relayUrl, streamKeys }: Props) {
 
     let stopped = false
     let connectedSession: MoqSession | undefined
-    let watch: MoqNamespaceWatch | undefined
-    let tokenError: string | null = null
+    let activeWatch: MoqNamespaceWatch | undefined
+    let retryTimer: ReturnType<typeof setTimeout> | undefined
+    let retryWake: (() => void) | undefined
+
+    const wait = (delay: number) =>
+      new Promise<void>((resolve) => {
+        retryWake = resolve
+        retryTimer = setTimeout(() => {
+          retryTimer = undefined
+          retryWake = undefined
+          resolve()
+        }, delay)
+      })
 
     const run = async () => {
-      try {
-        const token = async () => {
-          try {
-            return (await api.issueToken(app.appId, { subscribe: '', ttlSeconds: PREVIEW_TOKEN_TTL_SECONDS })).token
-          } catch (caught) {
-            tokenError = describeError(caught)
-            throw caught
-          }
-        }
-        connectedSession = await MoqSession.connect(relayUrl, { token })
-        if (stopped) {
-          connectedSession.close()
-          return
-        }
-        const connected = connectedSession
-        setSession(connected)
-        void connected.closed.then(() => {
-          if (stopped) return
-          setSession(null)
-          setLive([])
-          setError('relay との接続が切れました。')
-          setStatus('error')
-        })
-        watch = await connected.watchNamespaces([app.appId])
-        if (stopped) {
-          await watch.close()
-          connected.close()
-          return
-        }
-        setStatus('ready')
+      let backoff = RECONNECT_INITIAL_DELAY_MS
+      let reconnecting = false
+
+      while (!stopped) {
+        let tokenError: string | null = null
+        let session: MoqSession | undefined
         try {
-          for await (const event of watch) {
-            if (stopped) break
-            const key = event.namespace.join('/')
-            if (event.kind === 'withdrawn') {
-              setLive((current) => current.filter((entry) => entry.key !== key))
-              continue
+          const token = async () => {
+            try {
+              return (await api.issueToken(app.appId, { subscribe: '', ttlSeconds: PREVIEW_TOKEN_TTL_SECONDS })).token
+            } catch (caught) {
+              tokenError = describeError(caught)
+              throw caught
             }
-            if (!isLiveBroadcast(app.appId, event.namespace)) continue
-            setLive((current) => {
-              const previous = current.find((entry) => entry.key === key)
-              const next: LiveBroadcast = {
-                key,
-                namespace: event.namespace,
-                version: (previous?.version ?? 0) + 1
-              }
-              return [...current.filter((entry) => entry.key !== key), next].sort((left, right) =>
-                left.key.localeCompare(right.key)
-              )
-            })
           }
+          session = await MoqSession.connect(relayUrl, { token })
         } catch (caught) {
-          if (stopped || !connected.isOpen) return
-          setSession(null)
-          setLive([])
-          setError(`relay から配信一覧を取得できませんでした。${errorDetail(caught)}`)
+          if (stopped) return
+          if (reconnecting) {
+            await wait(backoff)
+            backoff = Math.min(backoff * 2, RECONNECT_MAX_DELAY_MS)
+            continue
+          }
+          if (tokenError) {
+            setError(`プレビュー用のトークンを発行できませんでした。${tokenError}`)
+          } else {
+            setError(`relay に接続できませんでした。${errorDetail(caught)}`)
+          }
           setStatus('error')
+          return
         }
-      } catch (caught) {
+        if (stopped) {
+          session.close()
+          return
+        }
+        connectedSession = session
+        setSession(session)
+
+        let watch: MoqNamespaceWatch | undefined
+        try {
+          watch = await session.watchNamespaces([app.appId])
+        } catch {
+          // The session closed before the watch started; reconnect below.
+        }
+        if (stopped) {
+          void watch?.close().catch(() => undefined)
+          session.close()
+          return
+        }
+        if (watch) {
+          activeWatch = watch
+          setStatus('ready')
+          setError(null)
+          backoff = RECONNECT_INITIAL_DELAY_MS
+          reconnecting = false
+          try {
+            for await (const event of watch) {
+              if (stopped) break
+              const key = event.namespace.join('/')
+              if (event.kind === 'withdrawn') {
+                setLive((current) => current.filter((entry) => entry.key !== key))
+                continue
+              }
+              if (!isLiveBroadcast(app.appId, event.namespace)) continue
+              nextLiveId.current += 1
+              const id = nextLiveId.current
+              setLive((current) => {
+                const next: LiveBroadcast = { id, key, namespace: event.namespace }
+                return [...current.filter((entry) => entry.key !== key), next].sort((left, right) =>
+                  left.key.localeCompare(right.key)
+                )
+              })
+            }
+          } catch {
+            // The session closed or the watch failed; reconnect below.
+          }
+        }
         if (stopped) return
-        connectedSession?.close()
+        activeWatch = undefined
+        void watch?.close().catch(() => undefined)
+        connectedSession = undefined
         setSession(null)
         setLive([])
-        if (tokenError) {
-          setError(`プレビュー用のトークンを発行できませんでした。${tokenError}`)
-        } else {
-          setError(`relay に接続できませんでした。${errorDetail(caught)}`)
-        }
-        setStatus('error')
+        session.close()
+        reconnecting = true
+        setStatus('reconnecting')
+        setError(null)
+        await wait(backoff)
+        backoff = Math.min(backoff * 2, RECONNECT_MAX_DELAY_MS)
       }
     }
     void run()
 
     return () => {
       stopped = true
-      void watch?.close().catch(() => undefined)
+      if (retryTimer !== undefined) clearTimeout(retryTimer)
+      retryWake?.()
+      void activeWatch?.close().catch(() => undefined)
       connectedSession?.close()
     }
   }, [app.appId, relayUrl])
@@ -138,6 +174,7 @@ export default function BroadcastPreview({ app, relayUrl, streamKeys }: Props) {
       {!error && status === 'connecting' && (
         <p className="py-4 text-center text-sm text-muted">配信中のストリームを確認しています…</p>
       )}
+      {!error && status === 'reconnecting' && <p className="py-4 text-center text-sm text-muted">再接続中…</p>}
       {!error && status === 'ready' && live.length === 0 && (
         <p className="py-4 text-center text-sm text-muted">現在配信中のストリームはありません。</p>
       )}
@@ -148,7 +185,7 @@ export default function BroadcastPreview({ app, relayUrl, streamKeys }: Props) {
             const streamKey = streamKeys.find((key) => key.namespace === path)
             return (
               <LivePreviewCard
-                key={`${entry.key}:${entry.version}`}
+                key={`${entry.key}:${entry.id}`}
                 session={session}
                 namespace={entry.namespace}
                 path={path}
@@ -177,14 +214,18 @@ function LivePreviewCard({
   const playerElement = useRef<MoqPlayerElement | undefined>(undefined)
   const mutedRef = useRef(true)
   const [muted, setMuted] = useState(true)
+  const [playerError, setPlayerError] = useState(false)
   const namespaceKey = namespace.join('/')
 
   useEffect(() => {
+    setPlayerError(false)
     const element = document.createElement('moq-player') as MoqPlayerElement
     const applyVolume = () => element.player?.setVolume(mutedRef.current ? 0 : 1)
+    const onError = () => setPlayerError(true)
     element.setAttribute('namespace', namespaceKey)
     element.addEventListener('statechange', applyVolume)
     element.addEventListener('liveframe', applyVolume)
+    element.addEventListener('error', onError)
     element.session = session
     stage.current?.append(element)
     playerElement.current = element
@@ -192,6 +233,7 @@ function LivePreviewCard({
     return () => {
       element.removeEventListener('statechange', applyVolume)
       element.removeEventListener('liveframe', applyVolume)
+      element.removeEventListener('error', onError)
       element.session = undefined
       element.remove()
       playerElement.current = undefined
@@ -206,7 +248,14 @@ function LivePreviewCard({
 
   return (
     <div className="overflow-hidden rounded-lg border border-line">
-      <div ref={stage} className="broadcast-preview-stage" />
+      <div className="relative">
+        <div ref={stage} className="broadcast-preview-stage" />
+        {playerError && (
+          <p className="absolute inset-0 grid place-items-center bg-navy-deep px-4 text-center text-sm text-white">
+            この配信を再生できませんでした。
+          </p>
+        )}
+      </div>
       <div className="flex items-center justify-between gap-3 border-t border-line bg-white px-3.5 py-2.5">
         <div className="min-w-0">
           <p className="truncate font-mono text-[13px] text-strong">{path}</p>
@@ -221,12 +270,10 @@ function LivePreviewCard({
 }
 
 /// Recorder replays (`<room>/recordings/<id>/...`) and bot namespaces
-/// (`<room>/bots/<type>`) are announced under the app but are not live broadcasts.
+/// (`.../bots/...`) are announced under the app but are not live broadcasts.
 function isLiveBroadcast(appId: string, namespace: string[]): boolean {
   if (namespace.length < 2 || namespace[0] !== appId) return false
-  if (namespace.some((part, index) => part === 'recordings' && index + 1 < namespace.length)) return false
-  if (namespace.length >= 3 && namespace[namespace.length - 2] === 'bots') return false
-  return true
+  return !namespace.some((part, index) => index + 1 < namespace.length && (part === 'recordings' || part === 'bots'))
 }
 
 function errorDetail(error: unknown): string {
