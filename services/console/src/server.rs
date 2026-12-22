@@ -59,11 +59,44 @@ fn content_security(relay_url: Option<&str>, connect_src: Option<&str>) -> Strin
 
 fn validate_connect_src(value: &str) -> anyhow::Result<()> {
     for source in value.split_whitespace() {
-        if source.contains(';') || source.contains(',') || source == "*" {
+        if source.contains(';') || source.contains(',') || allows_any_host(source) {
             anyhow::bail!("CONSOLE_RELAY_CONNECT_SRC has an invalid CSP source: {source}");
         }
     }
     Ok(())
+}
+
+/// Rejects CSP sources that match any host: a bare or port-only wildcard, a
+/// scheme-only source (`https:`), or a wildcard host (`https://*`).
+fn allows_any_host(source: &str) -> bool {
+    let rest = match source.split_once("://") {
+        Some((scheme, rest)) => {
+            if scheme.is_empty() || scheme == "*" {
+                return true;
+            }
+            rest
+        }
+        None => {
+            if let Some((scheme, port)) = source.split_once(':')
+                && port.is_empty()
+                && !scheme.is_empty()
+                && !scheme.contains('/')
+            {
+                return true;
+            }
+            source
+        }
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = if let Some(inner) = authority.strip_prefix('[') {
+        inner.split(']').next().unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    host.is_empty()
+        || host == "*"
+        || host == "*."
+        || (host.starts_with('*') && !host.starts_with("*."))
 }
 
 pub struct ConsoleState {
@@ -1254,6 +1287,33 @@ mod tests {
         assert!(
             validate_connect_src("https://*.example.com:443 https://other.example.com").is_ok()
         );
+    }
+
+    #[test]
+    fn connect_src_rejects_sources_that_allow_any_host() {
+        // Arrange / Act / Assert
+        for value in [
+            "*",
+            "*:443",
+            "https:",
+            "wss:",
+            "https://*",
+            "https://*:443",
+            "wss://*/moq",
+            "https://",
+            "https://*.",
+            "https://*foo.example.com",
+        ] {
+            assert!(validate_connect_src(value).is_err(), "{value}");
+        }
+        for value in [
+            "https://*.example.com:443",
+            "https://*.example.com",
+            "*.example.com:443",
+            "https://relay.example.com:8443",
+        ] {
+            assert!(validate_connect_src(value).is_ok(), "{value}");
+        }
     }
 
     #[tokio::test]
