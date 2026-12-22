@@ -48,7 +48,7 @@ cargo run -p recorder -- serve \
 | --- | --- |
 | `GET /apps/APP/recordings/{id}` | `state` (`starting`, `recording`, `stopping`, `finished`, `failed`), participant namespaces, and `composite` and `transcript` job states |
 | `GET /recordings?namespace_prefix=APP/research` | Recordings under that prefix |
-| `GET /apps/APP/recordings` | Up to 100 MP4 recordings with file lists, newest first |
+| `GET /apps/APP/recordings` | Up to 100 MP4 or MoQ recordings with their `format`, MP4 file lists, and `cover_frame`, newest first |
 | `GET /apps/APP/recordings/{id}/file?name=<name>` | `{"url"}` signed for 15 min (requires a `gs://` store with signing credentials and an existing `.mp4` file; local `file://` stores cannot sign URLs) |
 | `GET /apps/APP/recordings/{id}/transcript` | `transcript.json` (`404` when missing) |
 | `GET /apps/APP/recordings/{id}/frames/{name}` | Visual index thumbnail JPEG (`404` when missing, `400` for `..`, an empty name, or a name over 200 bytes) |

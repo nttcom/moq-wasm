@@ -202,9 +202,6 @@ impl Recordings {
             let Some(record) = self.store.read_state(&key).await? else {
                 continue;
             };
-            if record.format != RecordingFormat::Mp4 {
-                continue;
-            }
             let recording_files = self.store.recording_files(&key).await?;
             let files: Vec<Value> = recording_files
                 .files
@@ -364,7 +361,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn lists_only_the_apps_mp4_recordings_with_their_files() {
+    async fn lists_the_apps_recordings_of_both_formats_with_their_files() {
         // Arrange
         let recordings = recordings(1);
         let record = |id: &str, namespace_prefix: &str, format| RoomRecord {
@@ -388,6 +385,10 @@ mod tests {
                 .write_state(&record(id, prefix, format))
                 .await
                 .unwrap();
+            let name = match format {
+                RecordingFormat::Mp4 => "a.mp4",
+                RecordingFormat::Moq => "manifest.json",
+            };
             recordings
                 .store
                 .object_store()
@@ -395,7 +396,7 @@ mod tests {
                     &recordings
                         .store
                         .recording_dir(&RecordingKey::in_room(prefix, id).unwrap())
-                        .join("a.mp4"),
+                        .join(name),
                     PutPayload::from_static(b"123"),
                 )
                 .await
@@ -405,16 +406,29 @@ mod tests {
         // Act
         let listed = recordings.app_recordings("app").await.unwrap();
 
-        // Assert
+        // Assert: both formats of the app are listed and the other app's recording is not
         let listed = listed["recordings"].as_array().unwrap();
-        assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0]["id"], "1700000000000-000001");
-        assert_eq!(listed[0]["requested_at_ms"], 1_700_000_000_000_u64);
-        assert_eq!(
-            listed[0]["files"],
-            json!([{ "name": "a.mp4", "size_bytes": 3 }])
+        assert_eq!(listed.len(), 2);
+        let mp4 = listed
+            .iter()
+            .find(|recording| recording["id"] == "1700000000000-000001")
+            .unwrap();
+        let moq = listed
+            .iter()
+            .find(|recording| recording["id"] == "1700000001000-000002")
+            .unwrap();
+        assert_eq!(mp4["format"], "mp4");
+        assert_eq!(mp4["requested_at_ms"], 1_700_000_000_000_u64);
+        assert_eq!(mp4["files"], json!([{ "name": "a.mp4", "size_bytes": 3 }]));
+        assert_eq!(mp4["cover_frame"], Value::Null);
+        assert_eq!(moq["format"], "moq");
+        assert_eq!(moq["files"], json!([]));
+        assert_eq!(moq["cover_frame"], Value::Null);
+        assert!(
+            listed
+                .iter()
+                .all(|recording| recording["id"] != "1700000002000-000003")
         );
-        assert_eq!(listed[0]["cover_frame"], Value::Null);
     }
 
     #[tokio::test]
