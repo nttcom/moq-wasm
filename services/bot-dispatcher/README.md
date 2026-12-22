@@ -212,7 +212,9 @@ A type whose pages choose among option sets declares them as `choices`, for exam
     "choices": [
       { "id": "haas-ja", "label": "Haas-ja (GPU)", "options": { "asr": "haas-ja" } },
       { "id": "haas-ja-intended", "label": "Haas-ja intended (GPU)",
-        "options": { "asr": "haas-ja", "style": "intended" } }
+        "options": { "asr": "haas-ja", "style": "intended" } },
+      { "id": "haas-ja-ternary", "label": "Haas-ja v1.5 Ternary (CPU)",
+        "options": { "asr": "haas-ja-ternary" } }
     ]
   }
 }
