@@ -5,12 +5,13 @@ import 'moq-wasm/element'
 import type { MoqPlayerElement } from 'moq-wasm/element'
 import 'moq-wasm/media/player.css'
 
-import { api, describeError, type ConsoleApp, type StreamKey } from './api'
+import { ApiError, api, describeError, type ConsoleApp, type StreamKey } from './api'
 import { Badge, Button, Card } from './ui'
 
 const PREVIEW_TOKEN_TTL_SECONDS = 300
 const RECONNECT_INITIAL_DELAY_MS = 1000
 const RECONNECT_MAX_DELAY_MS = 30000
+const RECONNECT_STABLE_MS = 30000
 
 type Status = 'connecting' | 'ready' | 'reconnecting' | 'error'
 
@@ -71,6 +72,7 @@ export default function BroadcastPreview({ app, relayUrl, streamKeys }: Props) {
 
       while (!stopped) {
         let tokenError: string | null = null
+        let tokenRejected = false
         let session: MoqSession | undefined
         try {
           const token = async () => {
@@ -78,12 +80,18 @@ export default function BroadcastPreview({ app, relayUrl, streamKeys }: Props) {
               return (await api.issueToken(app.appId, { subscribe: '', ttlSeconds: PREVIEW_TOKEN_TTL_SECONDS })).token
             } catch (caught) {
               tokenError = describeError(caught)
+              tokenRejected = caught instanceof ApiError && caught.status >= 400 && caught.status < 500
               throw caught
             }
           }
           session = await MoqSession.connect(relayUrl, { token })
         } catch (caught) {
           if (stopped) return
+          if (tokenRejected) {
+            setError(`プレビュー用のトークンを発行できませんでした。${tokenError}`)
+            setStatus('error')
+            return
+          }
           if (reconnecting) {
             await wait(backoff)
             backoff = Math.min(backoff * 2, RECONNECT_MAX_DELAY_MS)
@@ -105,10 +113,13 @@ export default function BroadcastPreview({ app, relayUrl, streamKeys }: Props) {
         setSession(session)
 
         let watch: MoqNamespaceWatch | undefined
+        let watchError: unknown
+        let watchFailed = false
         try {
           watch = await session.watchNamespaces([app.appId])
-        } catch {
-          // The session closed before the watch started; reconnect below.
+        } catch (caught) {
+          watchFailed = true
+          watchError = caught
         }
         if (stopped) {
           void watch?.close().catch(() => undefined)
@@ -119,8 +130,10 @@ export default function BroadcastPreview({ app, relayUrl, streamKeys }: Props) {
           activeWatch = watch
           setStatus('ready')
           setError(null)
-          backoff = RECONNECT_INITIAL_DELAY_MS
           reconnecting = false
+          const stableTimer = setTimeout(() => {
+            backoff = RECONNECT_INITIAL_DELAY_MS
+          }, RECONNECT_STABLE_MS)
           try {
             for await (const event of watch) {
               if (stopped) break
@@ -139,11 +152,26 @@ export default function BroadcastPreview({ app, relayUrl, streamKeys }: Props) {
                 )
               })
             }
-          } catch {
-            // The session closed or the watch failed; reconnect below.
+          } catch (caught) {
+            watchFailed = true
+            watchError = caught
+          } finally {
+            clearTimeout(stableTimer)
           }
         }
         if (stopped) return
+        if (watchFailed && session.isOpen) {
+          // The relay rejected the watch while the session stayed open.
+          activeWatch = undefined
+          void watch?.close().catch(() => undefined)
+          connectedSession = undefined
+          setSession(null)
+          setLive([])
+          session.close()
+          setError(`配信中のストリームを確認できませんでした。${errorDetail(watchError)}`)
+          setStatus('error')
+          return
+        }
         activeWatch = undefined
         void watch?.close().catch(() => undefined)
         connectedSession = undefined
