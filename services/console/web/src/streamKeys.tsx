@@ -1,19 +1,22 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { lazy, Suspense, useEffect, useState, type FormEvent } from 'react'
 
 import { api, describeError, formatUnixTime, type ConsoleApp, type StreamKey, type StreamKeyWithSecret } from './api'
 import { PageHeading } from './pages'
 import { Alert, Button, Card, Code, ErrorText } from './ui'
+
+const BroadcastPreview = lazy(() => import('./broadcastPreview'))
 
 const maxNameChars = 64
 const maxPathChars = 255
 
 type Props = {
   app: ConsoleApp
+  relayUrl: string | null
   onCreated: (created: StreamKeyWithSecret) => void
   onDelete: (key: StreamKey, onDeleted: () => void) => void
 }
 
-export function StreamKeysPage({ app, onCreated, onDelete }: Props) {
+export function StreamKeysPage({ app, relayUrl, onCreated, onDelete }: Props) {
   const [keys, setKeys] = useState<StreamKey[] | null>(null)
   const [error, setError] = useState<string | null>(null)
 
@@ -46,10 +49,19 @@ export function StreamKeysPage({ app, onCreated, onDelete }: Props) {
   return (
     <>
       <PageHeading
-        title="ストリームキー"
-        subtitle="OBS や ffmpeg から RTMPS・SRT でこの app に配信するための、期限のないキー"
+        title="配信"
+        subtitle="いま配信中のストリームを確認し、OBS や ffmpeg から RTMPS・SRT でこの app に配信するためのキーを管理します"
       />
       <div className="flex max-w-4xl flex-col gap-4.5">
+        <Suspense
+          fallback={
+            <Card title="配信中">
+              <p className="py-4 text-center text-sm text-muted">読み込んでいます…</p>
+            </Card>
+          }
+        >
+          <BroadcastPreview app={app} relayUrl={relayUrl} streamKeys={keys ?? []} />
+        </Suspense>
         <CreateStreamKeyCard app={app} onCreated={created} />
         <Card title="発行済みのキー">
           <ErrorText message={error} />
