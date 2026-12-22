@@ -65,10 +65,14 @@ Set a dev `sub` and email and local registry and projects files, then run the Vi
 ```shell
 CONSOLE_DEV_SUB=dev CONSOLE_DEV_EMAIL=dev@example.com \
   CONSOLE_REGISTRY_FILE=services/vts/apps.example.json CONSOLE_PROJECTS_FILE=/tmp/console-projects.json \
+  CONSOLE_RELAY_URL=https://127.0.0.1:4433 \
   cargo run -p console
-npm --prefix services/console/web install
-npm --prefix services/console/web run dev
+npm ci
+npm run wasm -w moq-wasm
+npm run dev -w console-web
 ```
+
+The `配信` page previews live broadcasts under the selected app with the browser SDK. Set `CONSOLE_RELAY_URL` to the relay the browser reaches; the console's CSP allows WebTransport and WebSocket connections to that origin.
 
 To try a second employee, run another console on the same files with another `CONSOLE_DEV_EMAIL` and `PORT`; the file backend serializes writes within one process only, so send one request at a time.
 

@@ -53,7 +53,7 @@ Before projects, each app was owned by one IAP `sub` (`App.sub`). `GET /api/proj
 | `recordings.rs` | `RecorderClient` | Calls `recorder`'s `GET /apps/{appId}/recordings`, `GET /apps/{appId}/recordings/{id}/file`, `GET /apps/{appId}/recordings/{id}/transcript`, `GET /apps/{appId}/recordings/{id}/frames/{name}`, and `GET /apps/{appId}/search` ([`recorder/architecture.md`](../recorder/architecture.md)). |
 | `static_files.rs` | `StaticFiles` | Serves built web assets from `CONSOLE_STATIC_DIR` with strict path sanitization and extension allow-list. |
 | `main.rs` | — | Loads config, reads the registry and the projects document once to fail fast, binds `0.0.0.0:$PORT`. |
-| `web/` | React + Tailwind + Vite | Frontend SPA (`App.tsx`, `Sidebar.tsx`, `pages.tsx`, `members.tsx`, `projectSettings.tsx`, `usage.tsx`, `recordings.tsx`, `streamKeys.tsx`, `modals.tsx`). The sidebar switches projects, then apps of the selected project; the members and project settings pages hide owner-only controls when the project's `role` is `member`. Sends `X-Console-Request` on every API call; renders names and emails as React text (never raw HTML). |
+| `web/` | React + Tailwind + Vite | Frontend SPA (`App.tsx`, `Sidebar.tsx`, `pages.tsx`, `members.tsx`, `projectSettings.tsx`, `usage.tsx`, `recordings.tsx`, `streamKeys.tsx`, `broadcastPreview.tsx`, `modals.tsx`). The sidebar switches projects, then apps of the selected project; the members and project settings pages hide owner-only controls when the project's `role` is `member`. Sends `X-Console-Request` on every API call; renders names and emails as React text (never raw HTML). The `配信` page (internal id `streamKeys`) lazy-loads `moq-wasm` in `broadcastPreview.tsx`, so the SDK stays out of the other pages' bundle. It issues a short-lived subscribe-only token through `POST /api/apps/{appId}/tokens`, opens one `MoqSession` to `relayUrl`, watches `[appId]`, skips recorder replays (`.../recordings/<id>`) and bots (`.../bots/<type>`), and shows one muted `<moq-player>` per live namespace with a mute toggle and the stream key name when the namespace matches a key. Leaving the page or switching app closes the watch, players, and session. |
 
 ### Input & Resource Rules
 
@@ -148,12 +148,12 @@ sequenceDiagram
 | `CONSOLE_STATIC_DIR` | Built frontend directory (`web/dist`); API-only if unset |
 | `CONSOLE_RECORDER_URL` | Recorder base URL (recordings routes return `503` if unset) |
 | `CONSOLE_OBSERVABILITY_URL` | Observability base URL (usage route returns `503` if unset) |
-| `CONSOLE_RELAY_URL` | Relay URL shown in UI (`relayUrl` is `null` if unset) |
+| `CONSOLE_RELAY_URL` | Relay URL shown in UI and allowed in the CSP's `connect-src` (`relayUrl` is `null` if unset) |
 | `CONSOLE_INGEST_HOST` | `ingest-gateway` host the stream key modal builds encoder settings from (`ingestHost` is `null` if unset) |
 | `PORT` | Listen port (default `8080`) |
 
 ## Container Image
-`services/console/Dockerfile` builds `web/` with Node and the Rust binary with `cargo-chef`, packaging both onto `distroless/cc` (`nonroot`, `CONSOLE_STATIC_DIR=/srv/console`, listening on `PORT`).
+`services/console/Dockerfile` builds the wasm module for `sdk/js` with pinned Rust and wasm-pack, builds `web/` (a workspace of the root npm project) with Node, and builds the Rust binary with `cargo-chef`, packaging them onto `distroless/cc` (`nonroot`, `CONSOLE_STATIC_DIR=/srv/console`, listening on `PORT`).
 
 ## Invariants
 
@@ -171,5 +171,5 @@ The projects document and the registry are written separately, so a change spann
 
 **HTTP & asset safety**
 - **CSRF defense**: Cross-site pages cannot send `X-Console-Request` without a CORS preflight that the console never grants.
-- **Security & cache headers**: Every response sets a same-origin CSP (allowing media from `storage.googleapis.com` for signed recordings and `blob:` for generated subtitle tracks, disallowing framing) and `X-Content-Type-Options: nosniff`. Non-static responses set `Cache-Control: no-store`, except proxied frame thumbnails (`private, max-age=3600`).
+- **Security & cache headers**: Every response sets a same-origin CSP (allowing `'wasm-unsafe-eval'` for the browser SDK, media from `storage.googleapis.com` for signed recordings and `blob:` for generated subtitle tracks, and `connect-src` to self plus the relay origin derived from `CONSOLE_RELAY_URL`, disallowing framing) and `X-Content-Type-Options: nosniff`. Non-static responses set `Cache-Control: no-store`, except proxied frame thumbnails (`private, max-age=3600`).
 - **Static containment**: Path validation prevents escaping `CONSOLE_STATIC_DIR` or serving non-asset files (e.g., a local registry file).
