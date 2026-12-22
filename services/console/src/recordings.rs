@@ -21,6 +21,11 @@ struct FileUrl {
     url: String,
 }
 
+#[derive(Deserialize)]
+struct RecordingRoom {
+    namespace_prefix: String,
+}
+
 pub(crate) enum SearchAnswer {
     Results(Bytes),
     InvalidQuery,
@@ -155,6 +160,25 @@ impl RecorderClient {
             .await?;
         match response.status() {
             StatusCode::NO_CONTENT => Ok(()),
+            status => anyhow::bail!("the recorder answered {status}"),
+        }
+    }
+
+    /// The full namespace of the recorded room, starting with the app ID.
+    pub(crate) async fn room(
+        &self,
+        token: &str,
+        app_id: &str,
+        id: &str,
+    ) -> anyhow::Result<Option<String>> {
+        let response = self
+            .get(self.url(&["apps", app_id, "recordings", id]), token)
+            .await?;
+        match response.status() {
+            StatusCode::OK => Ok(Some(
+                response.json::<RecordingRoom>().await?.namespace_prefix,
+            )),
+            StatusCode::NOT_FOUND => Ok(None),
             status => anyhow::bail!("the recorder answered {status}"),
         }
     }

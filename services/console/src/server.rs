@@ -661,6 +661,22 @@ async fn recording_publish(
 ) -> Result<ApiResponse, Refusal> {
     let caller = authenticate(headers, state).await?;
     let recorder = state.recorder.as_ref().ok_or(RECORDER_UNAVAILABLE)?;
+    let unavailable = |error: anyhow::Error| {
+        tracing::warn!(
+            app_id,
+            recording_id = id,
+            error = format!("{error:#}"),
+            "replay not started"
+        );
+        RECORDER_UNAVAILABLE
+    };
+    let read_token = app_read_token(&caller, app_id, state).await?;
+    let publish = recorder
+        .room(&read_token, app_id, id)
+        .await
+        .map_err(unavailable)?
+        .and_then(|room| replay_claim(app_id, &room, id))
+        .ok_or(NO_RECORDING)?;
     // The recorder publishes the replay to the relay with this token and cannot
     // renew it, and the relay closes the session at expiry: hence the longest TTL.
     let token = app_token(
@@ -668,7 +684,7 @@ async fn recording_publish(
         app_id,
         state,
         TokenScope {
-            publish: Some(String::new()),
+            publish: Some(publish),
             subscribe: Some(String::new()),
             ttl_seconds: apps::MAX_TOKEN_TTL_SECONDS,
         },
@@ -676,21 +692,23 @@ async fn recording_publish(
     .await?;
     match recorder.publish(&token, app_id, id).await {
         Ok(PublishAnswer::Stream(response)) => Ok(replay_stream_response(response)),
-        Ok(PublishAnswer::NotFound) => Err(Refusal(StatusCode::NOT_FOUND, "no_recording")),
+        Ok(PublishAnswer::NotFound) => Err(NO_RECORDING),
         Ok(PublishAnswer::NotReplayable) => {
             Err(Refusal(StatusCode::CONFLICT, "recording_not_replayable"))
         }
         Ok(PublishAnswer::Busy) => Err(Refusal(StatusCode::SERVICE_UNAVAILABLE, "replay_busy")),
-        Err(error) => {
-            tracing::warn!(
-                app_id,
-                recording_id = id,
-                error = format!("{error:#}"),
-                "replay not started"
-            );
-            Err(RECORDER_UNAVAILABLE)
-        }
+        Err(error) => Err(unavailable(error)),
     }
+}
+
+/// The claim that covers only the namespaces the recorder replays recording `id`
+/// of `room` under; `None` when `room` is not the app's.
+fn replay_claim(app_id: &str, room: &str, id: &str) -> Option<String> {
+    let path = room.strip_prefix(app_id)?;
+    if path.is_empty() {
+        return Some(format!("recordings/{id}"));
+    }
+    Some(format!("{}/recordings/{id}", path.strip_prefix('/')?))
 }
 
 fn replay_stream_response(response: reqwest::Response) -> ApiResponse {
@@ -763,6 +781,7 @@ const OBSERVABILITY_UNAVAILABLE: Refusal =
     Refusal(StatusCode::SERVICE_UNAVAILABLE, "observability_unavailable");
 const RECORDER_UNAVAILABLE: Refusal =
     Refusal(StatusCode::SERVICE_UNAVAILABLE, "recorder_unavailable");
+const NO_RECORDING: Refusal = Refusal(StatusCode::NOT_FOUND, "no_recording");
 const SEARCH_FAILED: Refusal = Refusal(StatusCode::SERVICE_UNAVAILABLE, "search_failed");
 const NO_APP: Refusal = Refusal(StatusCode::NOT_FOUND, "no_app");
 const NOT_FOUND: Refusal = Refusal(StatusCode::NOT_FOUND, "not_found");
@@ -2618,6 +2637,46 @@ mod tests {
         }
     }
 
+    const RECORDED_ROOM: &str = r#"{"namespace_prefix":"app-1/room"}"#;
+
+    fn whole_answer(status: StatusCode, body: &'static str) -> Response<ChannelBody> {
+        let (sender, receiver) = tokio::sync::mpsc::channel(1);
+        sender
+            .try_send(Bytes::from_static(body.as_bytes()))
+            .unwrap();
+        let mut response = Response::new(ChannelBody {
+            receiver,
+            closed: None,
+        });
+        *response.status_mut() = status;
+        response
+    }
+
+    /// Answers the room of a recording, and its replay request with `status` and `body`.
+    async fn replay_recorder(
+        status: StatusCode,
+        body: &'static str,
+    ) -> (
+        String,
+        Arc<std::sync::Mutex<Vec<RecordedRequest>>>,
+        HttpServer,
+    ) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&requests);
+        let server = HttpServer::run(listener, move |request: Request<Incoming>, _peer| {
+            recorded.lock().unwrap().push(recorded_request(&request));
+            let answer = if request.method() == Method::GET {
+                whole_answer(StatusCode::OK, RECORDED_ROOM)
+            } else {
+                whole_answer(status, body)
+            };
+            async move { answer }
+        });
+        (url, requests, server)
+    }
+
     async fn gated_streaming_recorder() -> (
         String,
         Arc<std::sync::Mutex<Vec<RecordedRequest>>>,
@@ -2634,6 +2693,9 @@ mod tests {
             let mut gate = gate_rx.clone();
             async move {
                 recorded.lock().unwrap().push(recorded_request(&request));
+                if request.method() == Method::GET {
+                    return whole_answer(StatusCode::OK, RECORDED_ROOM);
+                }
                 let (sender, receiver) = tokio::sync::mpsc::channel(4);
                 sender
                     .send(Bytes::from_static(
@@ -2678,6 +2740,9 @@ mod tests {
             let closed = Arc::clone(&closed_in_handler);
             async move {
                 recorded.lock().unwrap().push(recorded_request(&request));
+                if request.method() == Method::GET {
+                    return whole_answer(StatusCode::OK, RECORDED_ROOM);
+                }
                 let (sender, receiver) = tokio::sync::mpsc::channel(1);
                 tokio::spawn(async move {
                     let mut tick = tokio::time::interval(Duration::from_millis(25));
@@ -2750,20 +2815,68 @@ mod tests {
         );
         assert_eq!(rest, b"second\n");
         let requests = requests.lock().unwrap();
-        assert_eq!(requests.len(), 1);
-        assert_eq!(requests[0].method, reqwest::Method::POST);
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[1].method, reqwest::Method::POST);
         assert_eq!(
-            requests[0].uri,
+            requests[1].uri,
             "/apps/app-1/recordings/1700000000000-000001/publish"
         );
     }
 
     #[tokio::test]
-    async fn a_recording_replay_is_requested_with_a_publish_and_subscribe_token_for_the_whole_app()
-    {
+    async fn a_recording_replay_is_requested_with_a_token_that_publishes_only_that_replay() {
         // Arrange
-        let recorder =
-            StubServer::run(StatusCode::OK, "{\"namespace_prefix\":\"app-1/room\"}\n").await;
+        let (url, requests, _server) =
+            replay_recorder(StatusCode::OK, "{\"namespace_prefix\":\"app-1/room\"}\n").await;
+        let console = start_console_with_recorder_url(&url).await;
+
+        // Act
+        let response = send(
+            &console,
+            reqwest::Method::POST,
+            "/api/apps/app-1/recordings/1700000000000-000001/publish",
+            None,
+        )
+        .await;
+
+        // Assert: the room is read with the short read token, the replay requested with its own
+        assert_eq!(response.status(), StatusCode::OK);
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0].method, reqwest::Method::GET);
+        assert_eq!(
+            requests[0].uri,
+            "/apps/app-1/recordings/1700000000000-000001"
+        );
+        assert!(bearer_claims(&requests[0]).get("publish").is_none());
+        assert_eq!(requests[1].method, reqwest::Method::POST);
+        let claims = bearer_claims(&requests[1]);
+        assert_eq!(claims["appId"], "app-1");
+        assert_eq!(claims["publish"], "room/recordings/1700000000000-000001");
+        assert_eq!(claims["subscribe"], "");
+        assert_eq!(
+            claims["exp"].as_u64().unwrap() - claims["iat"].as_u64().unwrap(),
+            apps::MAX_TOKEN_TTL_SECONDS
+        );
+    }
+
+    #[test]
+    fn a_replay_claim_covers_only_a_room_of_the_app() {
+        // Act / Assert
+        for (room, claim) in [
+            ("app-1/a/b", Some("a/b/recordings/1")),
+            ("app-1", Some("recordings/1")),
+            ("app-10/a", None),
+            ("app-2/a", None),
+        ] {
+            assert_eq!(replay_claim("app-1", room, "1").as_deref(), claim, "{room}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unknown_recording_is_not_replayed() {
+        // Arrange
+        let recorder = StubServer::run(StatusCode::NOT_FOUND, "{}").await;
         let console = start_console_with_recorder(&recorder).await;
 
         // Act
@@ -2776,26 +2889,12 @@ mod tests {
         .await;
 
         // Assert
-        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
         assert_eq!(
-            response.text().await.unwrap(),
-            "{\"namespace_prefix\":\"app-1/room\"}\n"
+            response.json::<Value>().await.unwrap()["error"],
+            "no_recording"
         );
-        let requests = recorder.requests();
-        assert_eq!(requests.len(), 1);
-        assert_eq!(requests[0].method, reqwest::Method::POST);
-        assert_eq!(
-            requests[0].uri,
-            "/apps/app-1/recordings/1700000000000-000001/publish"
-        );
-        let claims = bearer_claims(&requests[0]);
-        assert_eq!(claims["appId"], "app-1");
-        assert_eq!(claims["publish"], "");
-        assert_eq!(claims["subscribe"], "");
-        assert_eq!(
-            claims["exp"].as_u64().unwrap() - claims["iat"].as_u64().unwrap(),
-            apps::MAX_TOKEN_TTL_SECONDS
-        );
+        assert_eq!(recorder.requests().len(), 1);
     }
 
     #[tokio::test]
@@ -2819,8 +2918,8 @@ mod tests {
                 "recorder_unavailable",
             ),
         ] {
-            let recorder = StubServer::run(status, "{}").await;
-            let console = start_console_with_recorder(&recorder).await;
+            let (url, _requests, _server) = replay_recorder(status, "{}").await;
+            let console = start_console_with_recorder_url(&url).await;
 
             // Act
             let response = send(
@@ -2887,8 +2986,8 @@ mod tests {
     #[tokio::test]
     async fn a_recording_replay_accepts_a_same_origin_request_without_the_console_header() {
         // Arrange
-        let recorder = StubServer::run(StatusCode::OK, "{}\n").await;
-        let console = start_console_with_recorder(&recorder).await;
+        let (recorder_url, requests, _server) = replay_recorder(StatusCode::OK, "{}\n").await;
+        let console = start_console_with_recorder_url(&recorder_url).await;
         let url = format!(
             "{}/api/apps/app-1/recordings/1700000000000-000001/publish",
             console.base_url
@@ -2924,7 +3023,7 @@ mod tests {
         for status in statuses {
             assert_eq!(status, StatusCode::FORBIDDEN);
         }
-        assert!(recorder.requests().is_empty());
+        assert!(requests.lock().unwrap().is_empty());
 
         // Act
         let accepted = client
@@ -2937,7 +3036,7 @@ mod tests {
 
         // Assert
         assert_eq!(accepted.status(), StatusCode::OK);
-        assert_eq!(recorder.requests().len(), 1);
+        assert_eq!(requests.lock().unwrap().len(), 2);
     }
 
     #[tokio::test]
@@ -2962,6 +3061,6 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(2), closed.notified())
             .await
             .expect("the recorder response was not dropped with the console response");
-        assert_eq!(requests.lock().unwrap().len(), 1);
+        assert_eq!(requests.lock().unwrap().len(), 2);
     }
 }
