@@ -360,20 +360,63 @@ async fn app_usage(
     state: &ConsoleState,
 ) -> Result<JsonResponse, Refusal> {
     let caller = authenticate(headers, state).await?;
-    let observability = state.observability.as_ref().ok_or(Refusal(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "observability_unavailable",
-    ))?;
+    if app_id == apps::DEMO_APP_ID {
+        return demo_usage(&caller, query, state).await;
+    }
+    let observability = state
+        .observability
+        .as_ref()
+        .ok_or(OBSERVABILITY_UNAVAILABLE)?;
     let token = app_read_token(&caller, app_id, state).await?;
-    match observability.usage(&token, query).await {
+    usage_answer(observability.usage(&token, query).await, app_id)
+}
+
+async fn demo_usage(
+    caller: &Caller,
+    query: Option<&str>,
+    state: &ConsoleState,
+) -> Result<JsonResponse, Refusal> {
+    let in_demo_project = {
+        let projects = state.projects.load().await.map_err(registry_unavailable)?;
+        projects
+            .of_member(&caller.email)
+            .any(|(project, _)| project.name == apps::DEMO_PROJECT_NAME)
+    };
+    if !in_demo_project {
+        return Err(NO_APP);
+    }
+    let observability = state
+        .observability
+        .as_ref()
+        .ok_or(OBSERVABILITY_UNAVAILABLE)?;
+    let token = demo_read_token(state).await?;
+    usage_answer(
+        observability.demo_usage(&token, query).await,
+        apps::DEMO_APP_ID,
+    )
+}
+
+async fn demo_read_token(state: &ConsoleState) -> Result<String, Refusal> {
+    match apps::demo_read_token(&state.store, unix_now(), READ_TOKEN_TTL_SECONDS).await {
+        Ok(Some(token)) => Ok(token),
+        Ok(None) => {
+            tracing::warn!("relay app missing from the registry");
+            Err(OBSERVABILITY_UNAVAILABLE)
+        }
+        Err(error) => Err(registry_unavailable(error)),
+    }
+}
+
+fn usage_answer(
+    answer: anyhow::Result<UsageAnswer>,
+    app_id: &str,
+) -> Result<JsonResponse, Refusal> {
+    match answer {
         Ok(UsageAnswer::Usage(body)) => Ok(raw_json_response(StatusCode::OK, body)),
         Ok(UsageAnswer::InvalidRange) => Err(Refusal(StatusCode::BAD_REQUEST, "invalid_range")),
         Err(error) => {
             tracing::warn!(app_id, error = format!("{error:#}"), "usage not read");
-            Err(Refusal(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "observability_unavailable",
-            ))
+            Err(OBSERVABILITY_UNAVAILABLE)
         }
     }
 }
@@ -523,6 +566,8 @@ async fn app_search(
     }
 }
 
+const OBSERVABILITY_UNAVAILABLE: Refusal =
+    Refusal(StatusCode::SERVICE_UNAVAILABLE, "observability_unavailable");
 const RECORDER_UNAVAILABLE: Refusal =
     Refusal(StatusCode::SERVICE_UNAVAILABLE, "recorder_unavailable");
 const NO_APP: Refusal = Refusal(StatusCode::NOT_FOUND, "no_app");
@@ -1347,13 +1392,195 @@ mod tests {
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 
+    async fn name_p1_demo_project(console: &TestConsole) {
+        let response = send(
+            console,
+            reqwest::Method::PATCH,
+            "/api/projects/p-1",
+            Some(json!({ "name": apps::DEMO_PROJECT_NAME })),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn a_member_of_the_developer_project_reads_the_demo_usage_with_a_relay_token() {
+        // Arrange
+        let observability = StubServer::run(StatusCode::OK, r#"{"relays":[]}"#).await;
+        let console =
+            start_console_with(development(ONE), None, Some(observability.url()), None).await;
+        name_p1_demo_project(&console).await;
+
+        // Act
+        let response = send(
+            &console,
+            reqwest::Method::GET,
+            "/api/apps/demo/usage?from=1&to=2&points=30&app_id=app-2",
+            None,
+        )
+        .await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.text().await.unwrap(), r#"{"relays":[]}"#);
+        let requests = observability.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].uri, "/api/demo-usage?from=1&to=2&points=30");
+        let claims = signed_claims(&requests[0], "r");
+        assert_eq!(claims["appId"], "relay");
+        assert!(claims.get("publish").is_none());
+        assert!(claims.get("subscribe").is_none());
+        assert_eq!(
+            claims["exp"].as_u64().unwrap() - claims["iat"].as_u64().unwrap(),
+            READ_TOKEN_TTL_SECONDS
+        );
+    }
+
+    #[tokio::test]
+    async fn a_caller_in_no_developer_project_has_no_demo_usage_to_read() {
+        // Arrange
+        let observability = StubServer::run(StatusCode::OK, "{}").await;
+        let other_project =
+            start_console_with(development(ONE), None, Some(observability.url()), None).await;
+        let no_project =
+            start_console_with(development(THREE), None, Some(observability.url()), None).await;
+
+        // Act
+        let from_other_project = send(
+            &other_project,
+            reqwest::Method::GET,
+            "/api/apps/demo/usage?from=1&to=2",
+            None,
+        )
+        .await;
+        let from_no_project = send(
+            &no_project,
+            reqwest::Method::GET,
+            "/api/apps/demo/usage?from=1&to=2",
+            None,
+        )
+        .await;
+
+        // Assert
+        for response in [from_other_project, from_no_project] {
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+            assert_eq!(response.json::<Value>().await.unwrap()["error"], "no_app");
+        }
+        assert!(observability.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn demo_usage_without_a_relay_app_is_unavailable() {
+        // Arrange
+        let observability = StubServer::run(StatusCode::OK, "{}").await;
+        let console =
+            start_console_with(development(ONE), None, Some(observability.url()), None).await;
+        name_p1_demo_project(&console).await;
+        let mut registry = console.registry_file.body();
+        registry
+            .as_array_mut()
+            .unwrap()
+            .retain(|row| row["appId"] != "relay");
+        console.registry_file.put(&registry);
+
+        // Act
+        let response = send(
+            &console,
+            reqwest::Method::GET,
+            "/api/apps/demo/usage?from=1&to=2",
+            None,
+        )
+        .await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            response.json::<Value>().await.unwrap()["error"],
+            "observability_unavailable"
+        );
+        assert!(observability.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_demo_usage_range_the_observability_server_refuses_is_invalid() {
+        // Arrange
+        let observability =
+            StubServer::run(StatusCode::BAD_REQUEST, r#"{"error":"too long"}"#).await;
+        let console =
+            start_console_with(development(ONE), None, Some(observability.url()), None).await;
+        name_p1_demo_project(&console).await;
+
+        // Act
+        let response = send(
+            &console,
+            reqwest::Method::GET,
+            "/api/apps/demo/usage?from=1&to=999999999999",
+            None,
+        )
+        .await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            response.json::<Value>().await.unwrap()["error"],
+            "invalid_range"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_console_has_no_demo_usage_route_of_its_own() {
+        // Arrange
+        let observability = StubServer::run(StatusCode::OK, "{}").await;
+        let console =
+            start_console_with(development(ONE), None, Some(observability.url()), None).await;
+
+        // Act
+        let response = send(
+            &console,
+            reqwest::Method::GET,
+            "/api/demo-usage?from=1&to=2",
+            None,
+        )
+        .await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert!(observability.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_relay_app_has_no_per_app_usage_to_read() {
+        // Arrange
+        let observability = StubServer::run(StatusCode::OK, "{}").await;
+        let console =
+            start_console_with(development(ONE), None, Some(observability.url()), None).await;
+
+        // Act
+        let response = send(
+            &console,
+            reqwest::Method::GET,
+            "/api/apps/relay/usage?from=1&to=2",
+            None,
+        )
+        .await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(response.json::<Value>().await.unwrap()["error"], "no_app");
+        assert!(observability.requests().is_empty());
+    }
+
     async fn start_console_with_recorder(recorder: &StubServer) -> TestConsole {
         start_console_with(development(ONE), None, None, Some(recorder.url())).await
     }
 
     fn bearer_claims(request: &RecordedRequest) -> serde_json::Map<String, Value> {
+        signed_claims(request, "s")
+    }
+
+    fn signed_claims(request: &RecordedRequest, secret: &str) -> serde_json::Map<String, Value> {
         let token = bearer_token(&request.headers).unwrap();
-        auth_token::verify_signature(token, "s").unwrap();
+        auth_token::verify_signature(token, secret).unwrap();
         auth_token::decode_unverified_payload(token).unwrap()
     }
 

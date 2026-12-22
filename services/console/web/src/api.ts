@@ -3,6 +3,7 @@ export type ConsoleApp = {
   name: string | null
   createdAt: number | null
   rotatedAt: number | null
+  demo?: true
 }
 
 export type Me = {

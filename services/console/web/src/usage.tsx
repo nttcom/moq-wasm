@@ -25,6 +25,7 @@ function formatTime(ms: number, spanMs: number): string {
 }
 
 export function UsagePage({ app }: { app: ConsoleApp }) {
+  const demo = app.demo === true
   const [rangeMs, setRangeMs] = useState<number>(RANGES[0].ms)
   const [usage, setUsage] = useState<{ data: Usage; fromMs: number; toMs: number } | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -51,7 +52,11 @@ export function UsagePage({ app }: { app: ConsoleApp }) {
     <>
       <PageHeading
         title="Observability"
-        subtitle="この app の client が relay とやり取りした通信量（relay 同士の転送は含みません）"
+        subtitle={
+          demo
+            ? 'anon と一時アプリ（temp-）の client が relay とやり取りした通信量の合計（relay 同士の転送は含みません）'
+            : 'この app の client が relay とやり取りした通信量（relay 同士の転送は含みません）'
+        }
         aside={
           <div className="flex items-center gap-1 rounded-lg border border-line bg-white p-1" role="group">
             {RANGES.map((range) => (
@@ -73,12 +78,22 @@ export function UsagePage({ app }: { app: ConsoleApp }) {
         <Badge tone="info">app: {displayName(app)}</Badge>
       </div>
       <ErrorText message={error} />
-      {usage && <UsageBody usage={usage.data} fromMs={usage.fromMs} toMs={usage.toMs} />}
+      {usage && <UsageBody usage={usage.data} fromMs={usage.fromMs} toMs={usage.toMs} fullNamespace={demo} />}
     </>
   )
 }
 
-function UsageBody({ usage, fromMs, toMs }: { usage: Usage; fromMs: number; toMs: number }) {
+function UsageBody({
+  usage,
+  fromMs,
+  toMs,
+  fullNamespace
+}: {
+  usage: Usage
+  fromMs: number
+  toMs: number
+  fullNamespace: boolean
+}) {
   const sent = usage.relays.reduce((sum, relay) => sum + relay.sent_bytes, 0)
   const received = usage.relays.reduce((sum, relay) => sum + relay.received_bytes, 0)
   const sessions = usage.relays.reduce((sum, relay) => sum + relay.sessions, 0)
@@ -103,7 +118,7 @@ function UsageBody({ usage, fromMs, toMs }: { usage: Usage; fromMs: number; toMs
         </Card>
       </div>
       <Card title="Track Namespace 別の通信量（上位 20）">
-        <NamespaceTable namespaces={usage.namespaces} />
+        <NamespaceTable namespaces={usage.namespaces} fullNamespace={fullNamespace} />
       </Card>
     </div>
   )
@@ -372,7 +387,7 @@ function SessionHistogram({ sessions }: { sessions: Usage['sessions'] }) {
   )
 }
 
-function NamespaceTable({ namespaces }: { namespaces: Usage['namespaces'] }) {
+function NamespaceTable({ namespaces, fullNamespace }: { namespaces: Usage['namespaces']; fullNamespace: boolean }) {
   if (namespaces.length === 0) {
     return <Empty text="この期間の通信はありません。" />
   }
@@ -390,7 +405,7 @@ function NamespaceTable({ namespaces }: { namespaces: Usage['namespaces'] }) {
         {namespaces.map((row) => (
           <tr key={row.namespace} className="border-b border-divider last:border-0">
             <td className="py-2 pr-4 font-mono text-xs break-all text-strong">
-              {row.namespace.split('/').slice(1).join('/') || '(app のルート)'}
+              {fullNamespace ? row.namespace : row.namespace.split('/').slice(1).join('/') || '(app のルート)'}
             </td>
             <td className="py-2 pr-4">
               <Bar value={row.received_bytes} max={max} color={UP} label="上り" />

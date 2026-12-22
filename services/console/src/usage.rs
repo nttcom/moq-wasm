@@ -17,18 +17,18 @@ pub(crate) enum UsageAnswer {
 pub(crate) struct ObservabilityClient {
     http: reqwest::Client,
     usage_url: Url,
+    demo_usage_url: Url,
 }
 
 impl ObservabilityClient {
     pub(crate) fn new(base_url: &str) -> anyhow::Result<Self> {
-        let usage_url = Url::parse(base_url)
-            .context("CONSOLE_OBSERVABILITY_URL is not a URL")?
-            .join("/api/usage")?;
+        let base_url = Url::parse(base_url).context("CONSOLE_OBSERVABILITY_URL is not a URL")?;
         Ok(Self {
             http: reqwest::Client::builder()
                 .timeout(REQUEST_TIMEOUT)
                 .build()?,
-            usage_url,
+            usage_url: base_url.join("/api/usage")?,
+            demo_usage_url: base_url.join("/api/demo-usage")?,
         })
     }
 
@@ -37,8 +37,24 @@ impl ObservabilityClient {
         token: &str,
         query: Option<&str>,
     ) -> anyhow::Result<UsageAnswer> {
+        self.read(self.usage_url.clone(), token, query).await
+    }
+
+    pub(crate) async fn demo_usage(
+        &self,
+        token: &str,
+        query: Option<&str>,
+    ) -> anyhow::Result<UsageAnswer> {
+        self.read(self.demo_usage_url.clone(), token, query).await
+    }
+
+    async fn read(
+        &self,
+        mut url: Url,
+        token: &str,
+        query: Option<&str>,
+    ) -> anyhow::Result<UsageAnswer> {
         let given = query_params(query);
-        let mut url = self.usage_url.clone();
         url.query_pairs_mut().extend_pairs(
             RANGE_PARAMETERS
                 .iter()

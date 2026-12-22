@@ -74,7 +74,7 @@ export function Sidebar({
         />
       )}
       <nav aria-label="メニュー" className="flex flex-1 flex-col gap-0.5 overflow-y-auto px-2.5 py-2">
-        {appNav.map((item) => (
+        {(current?.demo ? appNav.filter((item) => item.page === 'observability') : appNav).map((item) => (
           <NavButton key={item.page} {...item} active={page === item.page} onClick={() => onNavigate(item.page)} />
         ))}
         <NavHeading>プロジェクト</NavHeading>
