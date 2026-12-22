@@ -125,6 +125,7 @@ export type Recording = {
   members: { namespace: string; started_at_ms: number; finished: boolean; error: string | null }[]
   files: { name: string; size_bytes: number }[]
   transcript: JobState | null
+  cover_frame: string | null
 }
 
 export class ApiError extends Error {

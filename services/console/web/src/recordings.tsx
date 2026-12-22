@@ -307,6 +307,7 @@ export function RecordingsPage({ app }: { app: ConsoleApp }) {
             {recordings.map((recording) => (
               <RecordingTile
                 key={recording.id}
+                appId={app.appId}
                 recording={recording}
                 selected={selectedId === recording.id}
                 onSelect={() => selectRecording(recording.id)}
@@ -320,14 +321,18 @@ export function RecordingsPage({ app }: { app: ConsoleApp }) {
 }
 
 function RecordingTile({
+  appId,
   recording,
   selected,
   onSelect
 }: {
+  appId: string
   recording: Recording
   selected: boolean
   onSelect: () => void
 }) {
+  const [failedCover, setFailedCover] = useState<Recording | null>(null)
+  const coverFrame = recording.cover_frame
   const room = roomName(recording.namespace_prefix)
   const total = recording.files.reduce((sum, file) => sum + file.size_bytes, 0)
   return (
@@ -338,6 +343,17 @@ function RecordingTile({
       onClick={onSelect}
       className={`flex h-full w-full flex-col gap-2 rounded-xl border bg-white p-4 text-left shadow-card transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary ${selected ? 'border-primary ring-2 ring-primary' : 'border-line hover:border-brand-300 hover:bg-brand-50'}`}
     >
+      <span className="block aspect-video w-full shrink-0 overflow-hidden rounded-lg bg-surface">
+        {coverFrame !== null && failedCover !== recording && (
+          <img
+            src={recordingFrameUrl(appId, recording.id, coverFrame)}
+            alt=""
+            loading="lazy"
+            onError={() => setFailedCover(recording)}
+            className="h-full w-full object-cover"
+          />
+        )}
+      </span>
       <span className="flex items-start justify-between gap-2">
         <span className="min-w-0 flex-1 text-sm font-bold break-words text-strong">{room}</span>
         <span className="shrink-0">

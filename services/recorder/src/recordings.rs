@@ -205,15 +205,15 @@ impl Recordings {
             if record.format != RecordingFormat::Mp4 {
                 continue;
             }
-            let files: Vec<Value> = self
-                .store
-                .recording_files(&key)
-                .await?
+            let recording_files = self.store.recording_files(&key).await?;
+            let files: Vec<Value> = recording_files
+                .files
                 .into_iter()
                 .map(|file| json!({ "name": file.name, "size_bytes": file.size_bytes }))
                 .collect();
             let mut view = self.view(&key, record).await?;
             view["files"] = Value::Array(files);
+            view["cover_frame"] = json!(recording_files.cover_frame);
             recordings.push(view);
         }
         Ok(json!({ "recordings": recordings }))
@@ -414,6 +414,7 @@ mod tests {
             listed[0]["files"],
             json!([{ "name": "a.mp4", "size_bytes": 3 }])
         );
+        assert_eq!(listed[0]["cover_frame"], Value::Null);
     }
 
     #[tokio::test]

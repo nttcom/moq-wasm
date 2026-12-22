@@ -381,6 +381,7 @@ mod tests {
     use auth_token::unix_now;
     use http_body_util::BodyExt;
     use http_server::testing::StubServer;
+    use object_store::{ObjectStoreExt, PutPayload};
     use serde_json::json;
 
     use super::*;
@@ -640,6 +641,79 @@ mod tests {
                 "{status}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn lists_the_cover_frame_by_start_time_and_null_without_frames() {
+        // Arrange: one recording with unsorted frames of mixed digit counts, one without frames
+        let dir = crate::test_support::scratch_dir();
+        let store =
+            crate::store::RecordingStore::open(&url::Url::from_directory_path(&dir).unwrap())
+                .unwrap();
+        let key = RecordingKey::new("anon", "id").unwrap();
+        store
+            .write_state(&crate::test_support::room_record(
+                crate::room_state::RoomState::Finished,
+            ))
+            .await
+            .unwrap();
+        let mut empty = crate::test_support::room_record(crate::room_state::RoomState::Finished);
+        empty.id = "empty".to_string();
+        store.write_state(&empty).await.unwrap();
+        store
+            .object_store()
+            .put(
+                &store
+                    .recording_dir(&RecordingKey::new("anon", "empty").unwrap())
+                    .join("composite.mp4"),
+                PutPayload::from_static(b"1"),
+            )
+            .await
+            .unwrap();
+        let starts = [
+            10000_u64, 900, 2000, 1000, 3000, 4000, 5000, 6000, 7000, 8000, 9000,
+        ];
+        for start in starts {
+            store
+                .write_frame(
+                    &key,
+                    &format!("{start}-camera.jpg"),
+                    start.to_string().as_bytes(),
+                )
+                .await
+                .unwrap();
+        }
+        let api = ApiClient::with_recordings(
+            crate::test_support::recordings_with_store(store),
+            None,
+            None,
+        )
+        .await;
+
+        // Act
+        let (status, body) = api.send(&Method::GET, "apps/anon/recordings").await;
+        std::fs::remove_dir_all(&dir).unwrap();
+        let listed: Value = serde_json::from_str(&body).unwrap();
+
+        // Assert
+        assert_eq!(status, StatusCode::OK);
+        let recordings = listed["recordings"].as_array().unwrap();
+        let with_frames = recordings
+            .iter()
+            .find(|recording| recording["id"] == "id")
+            .unwrap();
+        let without_frames = recordings
+            .iter()
+            .find(|recording| recording["id"] == "empty")
+            .unwrap();
+        assert_eq!(with_frames["cover_frame"], "1000-camera.jpg");
+        assert!(
+            without_frames
+                .as_object()
+                .unwrap()
+                .contains_key("cover_frame")
+        );
+        assert_eq!(without_frames["cover_frame"], Value::Null);
     }
 
     #[tokio::test]
