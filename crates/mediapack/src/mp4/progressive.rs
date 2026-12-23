@@ -52,7 +52,6 @@ struct TrackState {
 
 struct SourceTkhd {
     flags: u32,
-    track_id: u32,
     layer: u16,
     alternate_group: u16,
     volume: u16,
@@ -320,7 +319,7 @@ fn read_source_track(trak: &Atom) -> Result<TrackState> {
     let stbl = find(minf.payload, b"stbl").context("minf has no stbl")?;
     let stsd = find(stbl.payload, b"stsd").context("stbl has no stsd")?;
     Ok(TrackState {
-        track_id: tkhd.track_id,
+        track_id,
         handler,
         tkhd,
         mdhd,
@@ -343,7 +342,6 @@ fn copy_box(atom: &Atom) -> Result<Bytes> {
 fn parse_tkhd(header: &FullAtom) -> Result<SourceTkhd> {
     let body = header.body;
     let v1 = header.is_version_one();
-    let track_id = read_u32(body, if v1 { 16 } else { 8 })?;
     let (layer_offset, volume_offset, matrix_offset, width_offset, height_offset) = if v1 {
         (40, 44, 48, 84, 88)
     } else {
@@ -355,7 +353,6 @@ fn parse_tkhd(header: &FullAtom) -> Result<SourceTkhd> {
     }
     Ok(SourceTkhd {
         flags: header.flags,
-        track_id,
         layer: read_u16(body, layer_offset)?,
         alternate_group: read_u16(body, layer_offset + 2)?,
         volume: read_u16(body, volume_offset)?,
@@ -593,7 +590,7 @@ fn write_tkhd(track: &TrackState, duration: u64) -> Bytes {
     let mut payload = BytesMut::new();
     payload.put_u64(0);
     payload.put_u64(0);
-    payload.put_u32(tkhd.track_id);
+    payload.put_u32(track.track_id);
     payload.put_u32(0);
     payload.put_u64(duration);
     payload.put_bytes(0, 8);
