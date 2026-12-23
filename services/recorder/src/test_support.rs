@@ -326,10 +326,11 @@ pub(crate) async fn write_fixture_progressive(path: &std::path::Path) {
     write_fixture_fmp4(&fragmented);
     let plan = scan_fragmented_mp4(&fragmented).unwrap();
     let mut source = tokio::fs::File::open(&fragmented).await.unwrap();
-    let mut output = tokio::fs::File::create(path).await.unwrap();
+    let mut output = Vec::new();
     write_progressive(&mut output, &mut source, &plan)
         .await
         .unwrap();
+    std::fs::write(path, output).unwrap();
     std::fs::remove_dir_all(dir).unwrap();
 }
 
