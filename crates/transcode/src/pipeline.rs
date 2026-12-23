@@ -1,7 +1,40 @@
 use anyhow::{Context, Result, anyhow};
 use gstreamer::{self as gst, prelude::*};
 use gstreamer_app::{AppSink, AppSrc};
-use mediapack::VideoSample;
+use mediapack::{Timestamp, VideoSample};
+
+/// Converts a timeline timestamp to a GStreamer clock time, rejecting values
+/// whose nanosecond form cannot be added to safely.
+pub(crate) fn clock_time(timestamp: Timestamp) -> Result<gst::ClockTime> {
+    let nanos = timestamp
+        .micros()
+        .checked_mul(1_000)
+        .filter(|nanos| *nanos <= i64::MAX as u64)
+        .context("timestamp out of range")?;
+    Ok(gst::ClockTime::from_nseconds(nanos))
+}
+
+/// Runs a feeder's work, turning a panic into an error so the pull loop ends
+/// instead of waiting for an end of stream that never arrives.
+pub(crate) fn run_feeder(feed: impl FnOnce() -> Result<()>) -> Result<()> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(feed)) {
+        Ok(result) => result,
+        Err(panic) => Err(anyhow!(
+            "feeder panicked: {}",
+            panic_message(panic.as_ref())
+        )),
+    }
+}
+
+fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
+    if let Some(message) = panic.downcast_ref::<&str>() {
+        (*message).to_string()
+    } else if let Some(message) = panic.downcast_ref::<String>() {
+        message.clone()
+    } else {
+        "unknown panic".to_string()
+    }
+}
 
 pub(crate) fn launch(description: &str, name: &str) -> Result<gst::Pipeline> {
     gst::init()?;
@@ -43,8 +76,8 @@ pub(crate) fn video_buffer(
         let buffer = buffer
             .get_mut()
             .ok_or_else(|| anyhow!("fresh buffer is shared"))?;
-        buffer.set_pts(gst::ClockTime::from_useconds(sample.pts.micros()));
-        buffer.set_dts(gst::ClockTime::from_useconds(sample.dts.micros()));
+        buffer.set_pts(clock_time(sample.pts)?);
+        buffer.set_dts(clock_time(sample.dts)?);
         buffer.set_duration(duration);
         if !sample.is_keyframe {
             buffer.set_flags(gst::BufferFlags::DELTA_UNIT);

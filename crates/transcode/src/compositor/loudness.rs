@@ -28,6 +28,7 @@ impl Loudness {
                 .iter()
                 .map(|bytes| f32::from_le_bytes(*bytes));
             levels.add(pts, samples);
+            Ok(())
         })?;
         Ok(levels.finish())
     }
@@ -41,9 +42,10 @@ struct Levels {
 
 impl Levels {
     fn add(&mut self, pts: gst::ClockTime, samples: impl Iterator<Item = f32>) {
-        let first = pts.nseconds() * u64::from(ANALYSIS_RATE) / gst::ClockTime::SECOND.nseconds();
+        let first = u128::from(pts.nseconds()) * u128::from(ANALYSIS_RATE)
+            / u128::from(gst::ClockTime::SECOND.nseconds());
         for (offset, sample) in samples.enumerate() {
-            let window = ((first + offset as u64) / SAMPLES_PER_WINDOW) as usize;
+            let window = ((first + offset as u128) / u128::from(SAMPLES_PER_WINDOW)) as usize;
             if window >= self.squares.len() {
                 self.squares.resize(window + 1, 0.0);
                 self.counts.resize(window + 1, 0);

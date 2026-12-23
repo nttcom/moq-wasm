@@ -10,5 +10,5 @@ mod transcoder;
 pub use compositor::{CompositeInput, Compositor, EventSource, Loudness};
 pub use frames::{SampledFrame, sample_frames};
 pub use ladder::{Rendition, ladder_for};
-pub use pcm::decode_pcm;
+pub use pcm::{Pcm, decode_pcm};
 pub use transcoder::{TranscodeInput, TranscodedEvent, Transcoder};
