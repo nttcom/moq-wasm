@@ -15,9 +15,11 @@ class FakeBotDispatcher:
     """The bot service's bot routes: answers token calls with `token` and heartbeats with `stop`, and
     keeps each call's path, `Authorization`, binding key header and body."""
 
-    def __init__(self, token: str | None = "jwt", stop: bool = False):
+    def __init__(self, token: str | None = "jwt", stop: bool = False, bad_heartbeat: web.Response | None = None):
         self.token = token
         self.stop = stop
+        self.bad_heartbeat = bad_heartbeat
+        self.after_bad_heartbeat = asyncio.Event()
         self.calls: list[tuple[str, str, str | None, dict | None]] = []
 
     async def handle(self, request: web.Request) -> web.Response:
@@ -32,6 +34,11 @@ class FakeBotDispatcher:
         )
         if request.path.endswith("/token"):
             return web.json_response({"token": self.token})
+        if self.bad_heartbeat is not None:
+            response = self.bad_heartbeat
+            self.bad_heartbeat = None
+            return response
+        self.after_bad_heartbeat.set()
         return web.json_response({"stop": self.stop})
 
     def heartbeats(self) -> list[tuple[str, str | None]]:
@@ -200,6 +207,23 @@ async def test_a_bot_asked_to_stop_leaves_its_room_and_reports_finished(open_dis
 
     # Assert
     assert left.is_set()
+    assert service.heartbeats()[-1] == ("finished", None)
+
+
+async def test_a_heartbeat_answered_by_an_error_page_does_not_end_the_bot(open_dispatcher):
+    # Arrange
+    service = FakeBotDispatcher(
+        bad_heartbeat=web.Response(status=502, text="<html>bad gateway</html>", content_type="text/html")
+    )
+    job, dispatcher, _ = await open_dispatcher(service)
+
+    async def run_room(job: BotJob, dispatcher: BotDispatcher) -> None:
+        await asyncio.wait_for(service.after_bad_heartbeat.wait(), 2)
+
+    # Act
+    await asyncio.wait_for(run_bot_job(job, dispatcher, run_room), 2)
+
+    # Assert: the error page is ignored, and the bot finishes with the room
     assert service.heartbeats()[-1] == ("finished", None)
 
 
