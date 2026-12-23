@@ -890,6 +890,62 @@ test('a viewer hears a member who joined with datagram audio', async ({ browser 
   }
 })
 
+/// The room noise of a quiet microphone, about -84 dBov: far below speech, yet costing as much to send.
+async function replaceMicrophoneWithRoomNoise(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    navigator.mediaDevices.getUserMedia = async () => {
+      const context = new AudioContext({ sampleRate: 48_000 })
+      const buffer = context.createBuffer(1, 48_000, 48_000)
+      const samples = buffer.getChannelData(0)
+      for (let i = 0; i < samples.length; i++) {
+        samples[i] = (Math.random() * 2 - 1) * 1e-4
+      }
+      const noise = new AudioBufferSourceNode(context, { buffer, loop: true })
+      const destination = context.createMediaStreamDestination()
+      noise.connect(destination)
+      noise.start()
+      return destination.stream
+    }
+  })
+}
+
+test('a quiet microphone sends next to nothing unless its member turned that off on the join form', async ({
+  browser
+}) => {
+  // Arrange: alice joins with the form as it comes, carol unticks the box
+  const alice = await arrangeMeetingClient(browser)
+  const carol = await arrangeMeetingClient(browser)
+  const bob = await arrangeMeetingClient(browser)
+
+  try {
+    await expect(alice.page.skipSilenceCheckbox).toBeChecked()
+    const roomName = `e2e-skip-silence-${Date.now()}`
+    await joinRoom(alice.page, roomName, 'alice', 'a')
+    await joinRoom(carol.page, roomName, 'carol', 'a', { skipSilence: false })
+    for (const { page } of [alice, carol]) {
+      await replaceMicrophoneWithRoomNoise(page.page)
+      await enableMedia(page, { camera: false })
+    }
+
+    // Act
+    await joinRoom(bob.page, roomName, 'bob', 'b')
+
+    // Assert: bob receives both microphones, and only carol's costs bandwidth
+    const audioKbps = async (name: string) =>
+      Number((await getMemberStats(bob.page.page, name).getAttribute('data-audio-kbps')) ?? Number.NaN)
+    await expect.poll(() => audioKbps('carol'), { timeout: 30_000 }).toBeGreaterThan(10)
+    await expectTrackStatus(bob.page.page, 'audio', 'alice', 'subscribed', 30_000)
+    const aliceKbps: number[] = []
+    for (let second = 0; second < 4; second++) {
+      await bob.page.page.waitForTimeout(1_000)
+      aliceKbps.push(await audioKbps('alice'))
+    }
+    expect(Math.max(...aliceKbps), `alice's audio ${aliceKbps.join(', ')} kbps`).toBeLessThanOrEqual(1)
+  } finally {
+    await Promise.all([alice, carol, bob].map(({ context }) => context.close()))
+  }
+})
+
 test('the stats charts of a member are drawn across the full panel width', async ({ browser }) => {
   // Arrange: the default 1280 px page makes the details panel wider than a 108:48 chart at its fixed 256 px height (576 px)
   const alice = await arrangeMeetingClient(browser)
