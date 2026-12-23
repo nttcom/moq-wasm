@@ -29,7 +29,7 @@ use crate::{
                 error_codes::RequestErrorCode,
             },
             domains::{
-                connection::{Connection, LogicalId, SinkKind},
+                connection::{Connection, LogicalId, SinkState},
                 pending_publish_namespace::PendingPublishNamespace,
                 publisher::send_publish_namespace,
                 session_context::PublishedNamespaceRecord,
@@ -114,7 +114,7 @@ struct ModelState {
     response_waiting: bool,
     caller: Caller,
     outcome: Outcome,
-    sink: Option<SinkKind>,
+    sink: SinkState,
     violation_close: bool,
 }
 
@@ -475,9 +475,13 @@ impl Subscribing {
             );
         }
         match self.connection.object_sinks.try_lock() {
-            Ok(sinks) => assert_eq!(sinks.kind(self.track_alias), model.sink, "sink"),
+            Ok(sinks) => assert_eq!(
+                without_count(sinks.sink_state(self.track_alias)),
+                model.sink,
+                "sink"
+            ),
             Err(_) => assert!(
-                model.caller == Caller::Installing && model.sink == Some(SinkKind::Receiver),
+                model.caller == Caller::Installing && model.sink == SinkState::Receiver(0),
                 "only register_data_receiver holds the sinks across steps"
             ),
         }
@@ -645,13 +649,21 @@ fn outcome(value: &Value) -> Outcome {
     }
 }
 
-fn sink(value: &Value) -> Option<SinkKind> {
+fn sink(value: &Value) -> SinkState {
     match tag(value) {
-        "SinkNone" => None,
-        "SinkBuffer" => Some(SinkKind::Buffer),
-        "SinkReceiver" => Some(SinkKind::Receiver),
-        "SinkCancelled" => Some(SinkKind::Cancelled),
+        "SinkNone" => SinkState::Absent,
+        "SinkBuffer" => SinkState::Buffer(0),
+        "SinkReceiver" => SinkState::Receiver(0),
+        "SinkCancelled" => SinkState::Cancelled,
         other => panic!("unknown Sink {other}"),
+    }
+}
+
+fn without_count(state: SinkState) -> SinkState {
+    match state {
+        SinkState::Buffer(_) => SinkState::Buffer(0),
+        SinkState::Receiver(_) => SinkState::Receiver(0),
+        other => other,
     }
 }
 
