@@ -493,7 +493,7 @@ impl Harness {
                     answer => answer,
                 };
                 match answer {
-                    PublishAnswer::Accept => {
+                    PublishAnswer::Accept | PublishAnswer::AcceptWithForward(_) => {
                         if let Some(downstream) = slot.downstreams.get_mut(&request_id) {
                             downstream.state = State::Live;
                         }

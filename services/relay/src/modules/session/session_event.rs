@@ -10,6 +10,7 @@ pub(crate) enum SessionEvent {
     DownstreamSubscriptionEnded {
         request_id: u64,
     },
+    ForwardedPublishEnded,
     UpstreamSubscriptionDrained {
         request_id: u64,
         reason: PublishDoneReason,

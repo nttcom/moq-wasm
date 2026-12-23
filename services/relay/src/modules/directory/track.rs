@@ -548,6 +548,10 @@ impl Track {
     pub(crate) fn end_forwarded_publish(&mut self, session_id: SessionId) {
         self.pending_consumers.remove(&session_id);
     }
+
+    pub(crate) fn has_pending_consumer(&self, session_id: SessionId) -> bool {
+        self.pending_consumers.contains(&session_id)
+    }
 }
 
 #[derive(Clone, Debug, Default)]

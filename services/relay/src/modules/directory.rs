@@ -737,6 +737,12 @@ impl InMemoryLocalPubSubDirectory {
             })
     }
 
+    pub(crate) fn has_forwarded_publish_in_flight(&self, session_id: SessionId) -> bool {
+        self.upstream_tracks
+            .iter()
+            .any(|track| track.has_pending_consumer(session_id))
+    }
+
     /// moqt admits the PUBLISH only once the publisher's earlier subscription
     /// of the track has ended (draft-18 §5.1), so that producer at most still
     /// reads the streams its PUBLISH_DONE counted.
