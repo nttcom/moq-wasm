@@ -66,6 +66,8 @@ class LocalBroadcast:
         Tracks added before the first `await` register before `PUBLISH_NAMESPACE` (so `publish` is not supported).
         Raises `RuntimeError` if the broadcast has exited or the track name is already claimed;
         `registered()` raises `ValueError` if `retention_seconds` or `datagram` conflicts with a prior registration.
+        A hand-written `catalog` track should use `retention_seconds=0` (`NewestOnly`): a viewer that joins later
+        than another retention after the last write cannot fetch it.
         """
         self._raise_if_left()
         if self._publishing is not None:

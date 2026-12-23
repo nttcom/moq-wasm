@@ -39,6 +39,8 @@ struct NamespaceState {
     declared_tracks: HashSet<String>,
     published_tracks: HashSet<String>,
     subscribed: Option<watch::Sender<bool>>,
+    /// The tracks the caller registered with `publish_track` or offered as an
+    /// event timeline, with the retention each one keeps.
     offered_retentions: HashMap<String, Retention>,
     delivery_stated: HashSet<String>,
     disconnected: bool,
@@ -75,6 +77,7 @@ impl NamespaceState {
         .collect();
         tracks.extend(self.declared_tracks.iter().cloned());
         tracks.extend(self.published_tracks.iter().cloned());
+        tracks.extend(self.offered_retentions.keys().cloned());
         tracks.remove(CATALOG_TRACK_NAME);
         Ok(tracks.into_iter().collect())
     }
@@ -97,17 +100,18 @@ impl NamespaceState {
             .is_some_and(|track_names| track_names.contains(track_name))
     }
 
-    /// The catalog is kept for as long as the publisher runs, because a viewer
-    /// that joins a subscription the relay already holds can only obtain it by
-    /// FETCH, however long ago it was published.
+    /// A track the caller registered keeps its retention, including a hand-written
+    /// catalog. The broadcast's own catalog is kept for as long as the publisher
+    /// runs, because a viewer that joins a subscription the relay already holds
+    /// can only obtain it by FETCH, however long ago it was published.
     fn retention(&self, track_name: &str) -> Retention {
-        if track_name == CATALOG_TRACK_NAME {
-            return Retention::NewestOnly;
-        }
-        self.offered_retentions
-            .get(track_name)
-            .copied()
-            .unwrap_or(Retention::For(FETCH_CACHE_RETENTION))
+        self.offered_retentions.get(track_name).copied().unwrap_or(
+            if track_name == CATALOG_TRACK_NAME {
+                Retention::NewestOnly
+            } else {
+                Retention::For(FETCH_CACHE_RETENTION)
+            },
+        )
     }
 
     /// The catalog's audio entry names how the track travels, so the track
@@ -1546,6 +1550,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_catalog_registered_with_publish_track_keeps_its_retention() {
+        // Arrange
+        let mut relay = FakeRelay::spawn("own-catalog-retention");
+        let broadcast = live_cam(&relay).await;
+        broadcast.announce().await.unwrap();
+        let catalog = broadcast
+            .publish_track(CATALOG_TRACK_NAME, client::PublishTrackOptions::default())
+            .await
+            .unwrap();
+        let relay_session = relay.session().await;
+
+        // Act
+        let written = catalog.write_group(Bytes::from_static(b"{}")).await;
+        let subscribed = relay_subscribe(&relay_session, "live/cam", CATALOG_TRACK_NAME).await;
+
+        // Assert
+        assert!(written.is_ok(), "{:?}", written.err());
+        assert!(
+            subscribed,
+            "the catalog keeps the retention it was registered with"
+        );
+    }
+
+    #[tokio::test]
+    async fn publishing_a_catalog_the_broadcast_sent_with_another_retention_is_refused() {
+        // Arrange
+        let mut relay = FakeRelay::spawn("own-catalog-after-sent");
+        let broadcast = connected_broadcast(&relay).await;
+        relay.received_catalogs().await;
+
+        // Act
+        let published = broadcast
+            .publish_track(CATALOG_TRACK_NAME, client::PublishTrackOptions::default())
+            .await;
+
+        // Assert: the catalog the broadcast sent keeps its NewestOnly retention
+        let Some(error) = published.err() else {
+            panic!("the catalog already keeps NewestOnly");
+        };
+        assert!(
+            matches!(
+                error.downcast_ref::<client::PublishTrackError>(),
+                Some(client::PublishTrackError::OtherRetention {
+                    retention: Retention::NewestOnly,
+                    ..
+                })
+            ),
+            "{error:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn sending_on_a_track_the_session_sent_datagrams_on_is_refused() {
         // Arrange
         let relay = FakeRelay::spawn("other-delivery");
@@ -1723,6 +1779,41 @@ mod tests {
             requests.contains(&format!("PUBLISH_DONE live/cam/{VIDEO_TRACK_NAME}")),
             "{requests:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn close_ends_tracks_registered_with_publish_track_before_the_namespace() {
+        // Arrange
+        let mut relay = FakeRelay::spawn("close-published-track");
+        let broadcast = live_cam(&relay).await;
+        broadcast.announce().await.unwrap();
+        broadcast
+            .publish_track(
+                "events",
+                client::PublishTrackOptions {
+                    publish: true,
+                    ..client::PublishTrackOptions::default()
+                },
+            )
+            .await
+            .unwrap();
+        relay.wait_for_request("PUBLISH live/cam/events").await;
+
+        // Act
+        broadcast.close().await.unwrap();
+        let requests = relay
+            .wait_for_request("PUBLISH_NAMESPACE_DONE live/cam")
+            .await;
+
+        // Assert: PUBLISH_DONE for the track, then for the namespace
+        let events_done = requests
+            .iter()
+            .position(|request| request == "PUBLISH_DONE live/cam/events");
+        let namespace_done = requests
+            .iter()
+            .position(|request| request == "PUBLISH_NAMESPACE_DONE live/cam");
+        assert!(events_done.is_some(), "{requests:?}");
+        assert!(events_done < namespace_done, "{requests:?}");
     }
 
     #[tokio::test]
