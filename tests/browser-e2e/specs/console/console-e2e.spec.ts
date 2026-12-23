@@ -114,7 +114,7 @@ test('apps of one project keep their own appId, secret and tokens', async ({ pag
   await selectApp(page, firstId)
 
   // Assert: switching the app remounts the open page
-  await expect(page.locator('main')).toContainText(firstId)
+  await expect(page.locator('main')).toContainText('app: e2e-first')
   await expect(recordingSearch).toHaveValue('')
   await selectApp(page, secondId)
 
