@@ -156,11 +156,8 @@ impl RelayServer {
         let directory = Arc::new(InMemoryLocalPubSubDirectory::new());
         let namespaces = Arc::new(NamespaceRegistry::default());
         let namespace_routes = Arc::new(NamespaceRoutes::new(route_registry.clone()));
-        let watched_namespace_job = WatchedNamespaceJob::run(
-            namespace_routes.clone(),
-            directory.clone(),
-            namespaces.clone(),
-        );
+        let watched_namespace_job =
+            WatchedNamespaceJob::run(namespace_routes.clone(), directory.clone());
         let ctx = RelayContext {
             forwarder: ControlMessageForwarder { repository: repo },
             directory,

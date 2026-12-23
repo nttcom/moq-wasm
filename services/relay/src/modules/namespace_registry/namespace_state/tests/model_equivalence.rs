@@ -148,15 +148,6 @@ enum Operation {
         route: usize,
         registers: bool,
     },
-    Watch {
-        namespace: usize,
-    },
-    ForgetWatched {
-        namespace: usize,
-    },
-    PassWatched {
-        watched: Vec<usize>,
-    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -218,9 +209,6 @@ fn operation() -> impl Strategy<Value = Operation> {
         1 => (session(), vec(0..REQUEST_IDS, 0..3)).prop_map(|(session, request_ids)| Operation::Supersede { session, request_ids }),
         1 => session().prop_map(|session| Operation::FinishReplacement { session }),
         3 => (0..ROUTES, prop::bool::weighted(0.8)).prop_map(|(route, registers)| Operation::ReconcileRoute { route, registers }),
-        1 => namespace().prop_map(|namespace| Operation::Watch { namespace }),
-        1 => namespace().prop_map(|namespace| Operation::ForgetWatched { namespace }),
-        1 => vec(namespace(), 0..3).prop_map(|watched| Operation::PassWatched { watched }),
     ]
 }
 
@@ -246,7 +234,6 @@ struct Model {
     superseded: BTreeSet<(SessionId, u64)>,
     replacing: BTreeMap<SessionId, (Vec<String>, Vec<String>)>,
     held_routes: BTreeSet<(bool, String)>,
-    watched_routes: BTreeMap<String, u8>,
 }
 
 impl Model {
@@ -757,38 +744,6 @@ impl Model {
                 }
                 Output::Route(Some(RouteChange::Register))
             }
-            Operation::Watch { namespace } => {
-                let newly_watched = self
-                    .watched_routes
-                    .insert(NAMESPACES[*namespace].to_string(), 0)
-                    .is_none();
-                Output::Bool(newly_watched)
-            }
-            Operation::ForgetWatched { namespace } => {
-                self.watched_routes.remove(NAMESPACES[*namespace]);
-                Output::None
-            }
-            Operation::PassWatched { watched } => {
-                for (track_namespace, unwatched_passes) in &mut self.watched_routes {
-                    if watched
-                        .iter()
-                        .any(|namespace| NAMESPACES[*namespace] == track_namespace)
-                    {
-                        *unwatched_passes = 0;
-                    } else {
-                        *unwatched_passes += 1;
-                    }
-                }
-                let released: Vec<String> = self
-                    .watched_routes
-                    .iter()
-                    .filter(|(_, unwatched_passes)| **unwatched_passes >= 2)
-                    .map(|(track_namespace, _)| track_namespace.clone())
-                    .collect();
-                self.watched_routes
-                    .retain(|_, unwatched_passes| *unwatched_passes < 2);
-                Output::Namespaces(released)
-            }
         }
     }
 }
@@ -929,22 +884,6 @@ fn apply(state: &mut NamespaceState, operation: &Operation) -> Output {
                 state.route_changed(&route, change);
             }
             Output::Route(change)
-        }
-        Operation::Watch { namespace } => {
-            Output::Bool(state.watch_route(&ns(NAMESPACES[*namespace])))
-        }
-        Operation::ForgetWatched { namespace } => {
-            state.forget_watched_route(&ns(NAMESPACES[*namespace]));
-            Output::None
-        }
-        Operation::PassWatched { watched } => {
-            let watched = watched
-                .iter()
-                .map(|namespace| ns(NAMESPACES[*namespace]))
-                .collect();
-            let mut released = paths(state.pass_watched_routes(&watched));
-            released.sort();
-            Output::Namespaces(released)
         }
     }
 }

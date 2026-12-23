@@ -66,7 +66,7 @@ impl TrackCreationTask {
                 let track_key = &entry.track_key;
                 if requester == SessionPeer::Client {
                     ctx.namespace_routes
-                        .watch(&track_key.track_namespace, &ctx.namespaces)
+                        .watch(&track_key.track_namespace)
                         .await;
                 }
                 #[cfg(test)]

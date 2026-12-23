@@ -11,7 +11,7 @@ use crate::modules::{
     namespace_registry::{
         announcement::{Announcement, AnnouncementKind, Delivery, Skipped},
         relay_subscriptions::RelaySubscriptions,
-        routes::{NamespaceRoute, RouteChange, WatchedRoutes},
+        routes::{NamespaceRoute, RouteChange},
     },
 };
 
@@ -66,7 +66,6 @@ pub(crate) struct NamespaceState {
     announced: HashMap<SessionId, BTreeSet<TrackNamespace>>,
     pub(crate) relay_subscriptions: RelaySubscriptions,
     held_routes: HashSet<NamespaceRoute>,
-    watched_routes: WatchedRoutes,
 }
 
 fn has_client(publishers: &NamespacePublishers) -> bool {
@@ -696,21 +695,6 @@ impl NamespaceState {
             RouteChange::Register => self.held_routes.insert(route.clone()),
             RouteChange::Withdraw => self.held_routes.remove(route),
         };
-    }
-
-    pub(crate) fn watch_route(&mut self, track_namespace: &TrackNamespace) -> bool {
-        self.watched_routes.watch(track_namespace)
-    }
-
-    pub(crate) fn forget_watched_route(&mut self, track_namespace: &TrackNamespace) {
-        self.watched_routes.forget(track_namespace);
-    }
-
-    pub(crate) fn pass_watched_routes(
-        &mut self,
-        watched: &HashSet<TrackNamespace>,
-    ) -> Vec<TrackNamespace> {
-        self.watched_routes.pass(watched)
     }
 
     #[cfg(test)]
