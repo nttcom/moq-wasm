@@ -69,9 +69,7 @@ impl PendingPublishNamespace {
                 );
                 Err(rejection.into())
             }
-            _ => Err(RequestFailure::ProtocolViolation(
-                "response type does not match the request",
-            )),
+            _ => Err(RequestFailure::mismatched_response()),
         }
     }
 }

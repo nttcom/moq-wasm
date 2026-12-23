@@ -379,8 +379,6 @@ async fn subscribe_namespace_ok(
             );
             Err(rejection.into())
         }
-        _ => Err(RequestFailure::ProtocolViolation(
-            "response type does not match the request",
-        )),
+        _ => Err(RequestFailure::mismatched_response()),
     }
 }
