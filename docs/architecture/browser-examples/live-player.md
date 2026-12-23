@@ -169,7 +169,7 @@ stateDiagram-v2
 - **Playback speed**: `0.5x`–`2x` (with `preservesPitch`) enabled in CMAF review only; > 1x auto-returns to live upon reaching the live edge and resets to `1x`.
 
 ### VOD (`isLive: false`)
-- Reads the media timeline with `SUBSCRIBE` and a standalone FETCH (all groups closed, including newest); plays from group 0 via review FETCH windows without `TRACK_STATUS` or media `SUBSCRIBE`. A timeline that cannot be received (SUBSCRIBE or FETCH failure, empty or malformed document, PUBLISH_DONE before a document, or a catalog without one) is reported in `state.mediaTimelineStatus`; the VOD then cannot be played until the player is stopped and started again, and `PlaybackGroup` no longer waits for its range.
+- Reads the media timeline with `SUBSCRIBE` and a standalone FETCH (all groups closed, including newest); plays from group 0 via review FETCH windows without `TRACK_STATUS` or media `SUBSCRIBE`. A timeline that cannot be received (SUBSCRIBE or FETCH failure, a track without content, a malformed document or one without a playable group, PUBLISH_DONE before a document, or a catalog without one) is reported in `state.mediaTimelineStatus`; stopping and starting the player tries again, and `PlaybackGroup` no longer waits for its range.
 - Seek bar spans timeline start to `trackDuration` (§5.2.36); `goLive` is a no-op and `LIVE` button is hidden; finishing sets `state.ended` (resuming restarts from group 0).
 
 ### Playback Group (`PlaybackGroup`)

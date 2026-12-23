@@ -241,7 +241,7 @@ await player.dispose()
 await catalog.close()
 ```
 
-A recording cannot play without its media timeline. When a player cannot receive it, `start` still resolves and `state.mediaTimelineStatus` becomes `mediaTimelineError`. The player does not retry; `stop` and `start` it to try again. A `PlaybackGroup` ends without waiting for that player, so it need not be removed:
+A recording cannot play without its media timeline. When a player cannot receive it, `start` still resolves and `state.mediaTimelineStatus` becomes `mediaTimelineError`. To try again, `stop` and `start` the player. A `PlaybackGroup` ends without waiting for that player, so it need not be removed:
 
 ```ts
 const player = new LivePlayer({

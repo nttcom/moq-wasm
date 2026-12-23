@@ -16,7 +16,8 @@ export type TextTrackHandler = (text: string, groupId: bigint) => void
 
 type TextTrackOptions = {
   currentGroup?: boolean
-  /// Called when the FETCH of the `currentGroup` fails or returns no payload.
+  /// Called when the track has no object yet, or the FETCH of the `currentGroup`
+  /// fails or returns no payload; live objects are still delivered.
   /// Setting it reads the group with a FETCH of its own, because
   /// `subscribeCurrentGroup` does not report that its joining FETCH failed.
   onCurrentGroupMissing?: (error: unknown) => void
@@ -67,20 +68,29 @@ export class TextTracks {
       }
     )
     void handle.done.then((done) => done && this.end(subscription, done, options.onEnded))
+    const receive = (object: ReceivedObject) => {
+      if (this.subscribed.includes(subscription)) {
+        observed(object.groupId, object, false)
+      }
+    }
+    const onMissing = options.currentGroup ? options.onCurrentGroupMissing : undefined
     void (async () => {
+      if (onMissing) {
+        // Read first, so that an older object of the group never replaces a live one.
+        await this.fetchCurrentGroup(name, handle.largest, receive).catch((error: unknown) => {
+          if (this.subscribed.includes(subscription)) {
+            onMissing(error)
+          }
+        })
+      }
       for await (const object of handle) {
-        if (this.subscribed.includes(subscription)) {
-          observed(object.groupId, object, false)
-        }
+        receive(object)
       }
     })().catch((error: unknown) => {
       if (!(error instanceof SessionClosedError)) {
         this.context.log('info', `${name} read ended: ${error}`)
       }
     })
-    if (options.currentGroup && options.onCurrentGroupMissing && handle.largest) {
-      void this.fetchCurrentGroup(subscription, handle.largest, observed, options.onCurrentGroupMissing)
-    }
     this.context.log('info', `subscribed ${namespace.join('/')}/${name}`)
     return () => {
       const index = this.subscribed.indexOf(subscription)
@@ -89,38 +99,27 @@ export class TextTracks {
   }
 
   private async fetchCurrentGroup(
-    subscription: TextSubscription,
-    largest: MoqLocation,
-    observed: (groupId: bigint, object: ReceivedObject, cached: boolean) => void,
-    onMissing: (error: unknown) => void
+    name: string,
+    largest: MoqLocation | undefined,
+    receive: (object: ReceivedObject) => void
   ): Promise<void> {
-    const { namespace } = this.context
-    const session = sessionOf(this.context)
+    if (!largest) {
+      throw new Error('the track has no object')
+    }
+    const objects = await sessionOf(this.context).fetch(
+      this.context.namespace,
+      name,
+      { groupId: largest.groupId, objectId: 0n },
+      { groupId: largest.groupId, objectId: endAfter(largest) },
+      { keys: this.context.keys }
+    )
     let received = false
-    try {
-      const objects = await session.fetch(
-        namespace,
-        subscription.name,
-        { groupId: largest.groupId, objectId: 0n },
-        { groupId: largest.groupId, objectId: endAfter(largest) },
-        { keys: this.context.keys }
-      )
-      for await (const object of objects) {
-        if (!this.subscribed.includes(subscription)) {
-          return
-        }
-        if (object.objectPayload.byteLength > 0) {
-          received = true
-        }
-        observed(object.groupId, object, false)
-      }
-      if (!received && this.subscribed.includes(subscription)) {
-        onMissing(new Error('the FETCH returned no object'))
-      }
-    } catch (error) {
-      if (this.subscribed.includes(subscription)) {
-        onMissing(error)
-      }
+    for await (const object of objects) {
+      received ||= object.objectPayload.byteLength > 0
+      receive(object)
+    }
+    if (!received) {
+      throw new Error('the FETCH returned no object')
     }
   }
 

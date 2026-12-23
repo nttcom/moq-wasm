@@ -108,7 +108,7 @@ export class FakeTextTrackSession {
       options,
       closed: false,
       deliver: (groupId, text, objectId = 0n) => {
-        queued.push(textObject(groupId, objectId, text))
+        queued.push(textObject(groupId, text, objectId))
         wake()
       },
       end: (published) => {
@@ -187,7 +187,7 @@ export class FakeTextTrackSession {
   }
 }
 
-function textObject(groupId: bigint, objectId: bigint, text: string): ReceivedObject {
+export function textObject(groupId: bigint, text: string, objectId = 0n): ReceivedObject {
   const objectPayload = new TextEncoder().encode(text)
   return {
     groupId,

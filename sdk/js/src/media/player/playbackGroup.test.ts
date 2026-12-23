@@ -615,7 +615,7 @@ test('a member whose range failed does not block the group from ending', () => {
 })
 
 test('a member whose range is still loading blocks the end until it fails', () => {
-  // Arrange: one VOD member has a range and another media timeline is still pending
+  // Arrange: one VOD member has a range and another's media timeline is still pending
   const healthy = new FakeMember(vod(0, 1))
   const loading = new FakeMember(undefined)
   const group = groupOf(healthy, loading)

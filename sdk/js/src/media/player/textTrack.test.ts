@@ -2,20 +2,8 @@ import { expect, test } from '@playwright/test'
 import type { MoqFetch, MoqFetchOptions, MoqLocation, ReceivedObject } from '../../core/session'
 import { settle } from '../../testing/settle'
 import { FakeSession } from './testing/fakeSession'
+import { FakeTextTrackSession, textObject } from './testing/fakeTextTrackSession'
 import { TextTracks } from './textTrack'
-
-function textObject(groupId: bigint, text: string): ReceivedObject {
-  const objectPayload = new TextEncoder().encode(text)
-  return {
-    groupId,
-    subgroupId: 0n,
-    objectId: 0n,
-    objectStatus: undefined,
-    objectPayload,
-    objectPayloadLength: objectPayload.byteLength,
-    locHeader: []
-  }
-}
 
 class ControlledFetchSession extends FakeSession {
   readonly fetchRanges: { track: string; start: MoqLocation; end: MoqLocation; options: MoqFetchOptions }[] = []
@@ -148,4 +136,35 @@ test('a current-group FETCH that fails after unsubscribing calls no missing call
 
   // Assert
   expect(missing).toEqual([])
+})
+
+test('a live object that overtakes the FETCH of its group is delivered after it', async () => {
+  // Arrange: the FETCH of object 0 is still pending when object 1 arrives live
+  const session = new FakeTextTrackSession()
+  session.largest = { groupId: 1n, objectId: 0n }
+  let answerFetch = () => {}
+  const fetch = new Promise<MoqFetch>((resolve) => {
+    answerFetch = () =>
+      resolve({
+        async *[Symbol.asyncIterator]() {
+          yield textObject(1n, 'older')
+        }
+      } as unknown as MoqFetch)
+  })
+  Object.assign(session, { fetch: () => fetch })
+  const textTracks = new TextTracks({ ...new FakeSession(undefined, []).context(), session: session.session })
+  const received: string[] = []
+  await textTracks.subscribe('timeline', (text) => received.push(text), {
+    currentGroup: true,
+    onCurrentGroupMissing: () => {}
+  })
+
+  // Act
+  session.open('timeline')[0].deliver(1n, 'newer', 1n)
+  await settle()
+  answerFetch()
+  await settle()
+
+  // Assert
+  expect(received).toEqual(['older', 'newer'])
 })

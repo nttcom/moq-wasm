@@ -156,10 +156,9 @@ export type LivePlayerState = {
   playbackRateAdjustable: boolean
   catalogStatus: PlayerStatus
   /// `mediaTimelineNotLoaded`, `mediaTimelineLoaded` or `mediaTimelineError`.
-  /// A broadcast that is not live cannot play without its media timeline: the
-  /// player does not retry after an error, so `stop` and `start` it to try
-  /// again. A live broadcast plays on, and one whose catalog lists no media
-  /// timeline stays `mediaTimelineNotLoaded`.
+  /// A broadcast that is not live cannot play without its media timeline; after
+  /// an error, `stop` and `start` the player to try again. A live broadcast plays
+  /// on, and one whose catalog lists no media timeline stays `mediaTimelineNotLoaded`.
   mediaTimelineStatus: PlayerStatus
   playbackStatus: PlayerStatus
   rewindStatus: PlayerStatus
@@ -1287,7 +1286,7 @@ export class LivePlayer {
       [...this.tracks.video, ...this.tracks.audio].map(({ name }) => name)
     )
     if (!track) {
-      if (!this.timeline.live && this.timeline.mediaTimelineTrackName === undefined) {
+      if (!this.timeline.live) {
         this.mediaTimelineFailed('the catalog lists no media timeline for its tracks')
       }
       return
@@ -1297,6 +1296,10 @@ export class LivePlayer {
     }
     this.mediaTimelineStatus = playerStatus({ key: 'mediaTimelineNotLoaded' })
     this.changed()
+    // onStateChange may have stopped the player.
+    if (!this.started) {
+      return
+    }
     let newestGroup: bigint | undefined
     const onTimeline = (text: string, groupId: bigint) => {
       if (newestGroup !== undefined && groupId < newestGroup) {
@@ -1340,8 +1343,10 @@ export class LivePlayer {
     }
   }
 
+  /// Ignored while the last document that loaded is still in use.
   private mediaTimelineFailed(message: string): void {
-    if (this.mediaTimelineStatus.key === 'mediaTimelineLoaded') {
+    const usable = this.timeline.live || this.timeline.axis().seekable
+    if (this.mediaTimelineStatus.key === 'mediaTimelineLoaded' && usable) {
       return
     }
     this.mediaTimelineStatus = playerStatus({ key: 'mediaTimelineError', message })
