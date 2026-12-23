@@ -289,14 +289,9 @@ impl<T: TransportProtocol> SessionCreator<T> {
         let Some(head_start) = head_start else {
             connect.enter(ConnectPhase::Transport);
             let attempt = connect.attempt(dial_transport(target));
-            let (attempt, dialed) = self.dial(target, attempt).await;
-            return match dialed {
-                Ok(connection) => {
-                    connect.take_over(attempt);
-                    Ok(connection)
-                }
-                Err(error) => Err(error),
-            };
+            let (attempt, connection) = self.dial(target, attempt).await?;
+            connect.take_over(attempt);
+            return Ok(connection);
         };
         if !target.is_resolved() {
             connect.enter(ConnectPhase::Dns);
@@ -313,13 +308,19 @@ impl<T: TransportProtocol> SessionCreator<T> {
         &self,
         target: &ConnectTarget,
         mut attempt: ConnectTiming,
-    ) -> (ConnectTiming, anyhow::Result<BoxedConnection>) {
+    ) -> anyhow::Result<(ConnectTiming, BoxedConnection)> {
         let dialed = self
             .transport_creator
             .create_new_transport(target, &mut attempt)
             .await;
         attempt.complete(&dialed);
-        (attempt, dialed)
+        match dialed {
+            Ok(connection) => Ok((attempt, connection)),
+            Err(error) => {
+                drop(attempt);
+                Err(error)
+            }
+        }
     }
 
     async fn race(
@@ -332,14 +333,11 @@ impl<T: TransportProtocol> SessionCreator<T> {
         let primary_attempt = connect.attempt(dial_transport(target));
         let mut primary = pin!(self.dial(target, primary_attempt));
         let early_failure = match executor::timeout(head_start, primary.as_mut()).await {
-            Ok((attempt, Ok(connection))) => {
+            Ok(Ok((attempt, connection))) => {
                 connect.take_over(attempt);
                 return Ok(connection);
             }
-            Ok((attempt, Err(error))) => {
-                drop(attempt);
-                Some(error)
-            }
+            Ok(Err(error)) => Some(error),
             Err(()) => None,
         };
         let fallback_attempt = connect.attempt(dial_transport(web_socket));
@@ -348,18 +346,15 @@ impl<T: TransportProtocol> SessionCreator<T> {
             Some(error) => error,
             None => tokio::select! {
                 biased;
-                (attempt, result) = primary.as_mut() => match result {
-                    Ok(connection) => {
+                result = primary.as_mut() => match result {
+                    Ok((attempt, connection)) => {
                         connect.take_over(attempt);
                         return Ok(connection);
                     }
-                    Err(error) => {
-                        drop(attempt);
-                        error
-                    }
+                    Err(error) => error,
                 },
-                (attempt, result) = fallback.as_mut() => match result {
-                    Ok(connection) => {
+                result = fallback.as_mut() => match result {
+                    Ok((attempt, connection)) => {
                         connect.take_over(attempt);
                         tracing::warn!(
                             url = %target.url,
@@ -369,28 +364,24 @@ impl<T: TransportProtocol> SessionCreator<T> {
                         return Ok(connection);
                     }
                     Err(web_socket_error) => {
-                        drop(attempt);
                         return match primary.await {
-                            (attempt, Ok(connection)) => {
+                            Ok((attempt, connection)) => {
                                 connect.take_over(attempt);
                                 Ok(connection)
                             }
-                            (attempt, Err(error)) => {
-                                drop(attempt);
-                                Err(Self::both_failed(
-                                    target,
-                                    &error,
-                                    web_socket,
-                                    &web_socket_error,
-                                ))
-                            }
+                            Err(error) => Err(Self::both_failed(
+                                target,
+                                &error,
+                                web_socket,
+                                &web_socket_error,
+                            )),
                         };
                     }
                 },
             },
         };
         match fallback.await {
-            (attempt, Ok(connection)) => {
+            Ok((attempt, connection)) => {
                 connect.take_over(attempt);
                 tracing::warn!(
                     url = %target.url,
@@ -400,15 +391,12 @@ impl<T: TransportProtocol> SessionCreator<T> {
                 );
                 Ok(connection)
             }
-            (attempt, Err(web_socket_error)) => {
-                drop(attempt);
-                Err(Self::both_failed(
-                    target,
-                    &primary_error,
-                    web_socket,
-                    &web_socket_error,
-                ))
-            }
+            Err(web_socket_error) => Err(Self::both_failed(
+                target,
+                &primary_error,
+                web_socket,
+                &web_socket_error,
+            )),
         }
     }
 
