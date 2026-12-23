@@ -420,7 +420,7 @@ pub(crate) async fn send_publish(
     let sent_at = pending.sent_at();
     let response = pending.response().await?.accept();
     match response {
-        ResponseMessage::PublishOk(message) if message.request_id == request_id => {
+        ResponseMessage::PublishOk(message) => {
             tracing::info!(
                 request_id,
                 %track_namespace,
@@ -431,9 +431,6 @@ pub(crate) async fn send_publish(
             );
             Ok((message, track_alias))
         }
-        ResponseMessage::PublishOk(_) => Err(RequestFailure::ProtocolViolation(
-            "response for another request ID",
-        )),
         ResponseMessage::PublishError(rejection) => {
             tracing::info!(
                 request_id = rejection.request_id,

@@ -305,9 +305,10 @@ impl ControlMessageReceiveTask {
                 ))
             }
             ReceivedMessage::PublishNamespaceOk(publish_namespace_ok) => {
-                let request_id = publish_namespace_ok.request_id;
-                let response = ResponseMessage::PublishNamespaceOk(request_id);
-                DepacketizeResult::ResponseMessage(request_id, response)
+                DepacketizeResult::ResponseMessage(
+                    publish_namespace_ok.request_id,
+                    ResponseMessage::PublishNamespaceOk,
+                )
             }
             ReceivedMessage::PublishNamespaceError(error) => error_response(
                 error,
@@ -322,9 +323,10 @@ impl ControlMessageReceiveTask {
                 ))
             }
             ReceivedMessage::SubscribeNamespaceOk(subscribe_namespace_ok) => {
-                let request_id = subscribe_namespace_ok.request_id;
-                let response = ResponseMessage::SubscribeNameSpaceOk(request_id);
-                DepacketizeResult::ResponseMessage(request_id, response)
+                DepacketizeResult::ResponseMessage(
+                    subscribe_namespace_ok.request_id,
+                    ResponseMessage::SubscribeNameSpaceOk,
+                )
             }
             ReceivedMessage::SubscribeNamespaceError(error) => error_response(
                 error,

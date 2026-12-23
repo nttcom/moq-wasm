@@ -123,7 +123,7 @@ impl Subscriber {
         };
         tracing::Span::current().record("request_id", request_id);
         match subscribe_namespace_ok(request_id, &namespace, pending).await {
-            Ok(_) => Ok(()),
+            Ok(()) => Ok(()),
             Err(error) if self.session.moved_after_loss(&connection, &error).await => Ok(()),
             Err(error) => {
                 let logical_id = connection.logical_request_id(request_id);
@@ -326,7 +326,7 @@ pub(crate) async fn send_subscribe_namespace(
     connection: &Arc<Connection>,
     namespace: TrackNamespace,
     interest: NamespaceInterest,
-) -> Result<RequestId, RequestFailure> {
+) -> Result<(), RequestFailure> {
     let reservation = connection.reserve_request_id().await?;
     let request_id = reservation.request_id();
     let pending =
@@ -358,22 +358,16 @@ async fn subscribe_namespace_ok(
     request_id: RequestId,
     namespace: &TrackNamespace,
     pending: PendingResponse,
-) -> Result<RequestId, RequestFailure> {
+) -> Result<(), RequestFailure> {
     let response = pending.response().await?.accept();
     match response {
-        ResponseMessage::SubscribeNameSpaceOk(response_request_id) => {
-            if request_id != response_request_id {
-                Err(RequestFailure::ProtocolViolation(
-                    "response for another request ID",
-                ))
-            } else {
-                tracing::info!(
-                    request_id,
-                    track_namespace_prefix = %namespace,
-                    "SUBSCRIBE_NAMESPACE_OK received"
-                );
-                Ok(request_id)
-            }
+        ResponseMessage::SubscribeNameSpaceOk => {
+            tracing::info!(
+                request_id,
+                track_namespace_prefix = %namespace,
+                "SUBSCRIBE_NAMESPACE_OK received"
+            );
+            Ok(())
         }
         ResponseMessage::SubscribeNameSpaceError(rejection) => {
             tracing::info!(

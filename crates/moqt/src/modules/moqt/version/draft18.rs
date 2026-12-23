@@ -509,10 +509,7 @@ impl ControlChannel {
             });
         }
         if let RequestStreamKind::PublishNamespace(track_namespace) = &kind {
-            match self
-                .advertise_namespace(request_id, track_namespace)
-                .await?
-            {
+            match self.advertise_namespace(track_namespace).await? {
                 Some(accepted) => {
                     // §10.1: the PUBLISH_NAMESPACE went out as NAMESPACE, yet it
                     // is a request of its own; the peer allows the gap this leaves.

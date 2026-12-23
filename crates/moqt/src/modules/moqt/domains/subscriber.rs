@@ -104,11 +104,6 @@ impl Subscriber {
         let response = pending.response().await?.accept();
         match response {
             ResponseMessage::TrackStatusOk(message) => {
-                if request_id != message.request_id {
-                    return Err(RequestFailure::ProtocolViolation(
-                        "response for another request ID",
-                    ));
-                }
                 tracing::info!(request_id, "TRACK_STATUS_OK received");
                 Ok(message)
             }

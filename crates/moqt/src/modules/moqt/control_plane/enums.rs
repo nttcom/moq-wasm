@@ -51,9 +51,9 @@ pub enum SessionEvent {
 
 #[derive(Clone, Debug)]
 pub(crate) enum ResponseMessage {
-    SubscribeNameSpaceOk(RequestId),
+    SubscribeNameSpaceOk,
     SubscribeNameSpaceError(RequestRejection),
-    PublishNamespaceOk(RequestId),
+    PublishNamespaceOk,
     PublishNamespaceError(RequestRejection),
     PublishOk(PublishOk),
     PublishError(RequestRejection),

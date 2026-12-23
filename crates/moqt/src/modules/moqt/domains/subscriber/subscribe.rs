@@ -382,9 +382,7 @@ async fn subscribe_ok(
 ) -> Result<(SubscribeOk, ReceivedResponse), RequestFailure> {
     let sent_at = pending.sent_at();
     let response = pending.response().await?;
-    if let ResponseMessage::SubscribeOk(message) = response.message()
-        && message.request_id == request_id
-    {
+    if let ResponseMessage::SubscribeOk(message) = response.message() {
         tracing::info!(
             request_id,
             %track_namespace,
@@ -396,9 +394,6 @@ async fn subscribe_ok(
         return Ok((message.clone(), response));
     }
     match response.accept() {
-        ResponseMessage::SubscribeOk(_) => Err(RequestFailure::ProtocolViolation(
-            "response for another request ID",
-        )),
         ResponseMessage::SubscribeError(rejection) => {
             tracing::info!(
                 request_id = rejection.request_id,

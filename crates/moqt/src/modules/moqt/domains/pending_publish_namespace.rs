@@ -45,10 +45,11 @@ impl PendingPublishNamespace {
     }
 
     async fn answer(self) -> Result<(), RequestFailure> {
+        let request_id = self.request_id;
         let track_namespace = self.track_namespace;
         let sent_at = self.pending.sent_at();
         match self.pending.response().await?.accept() {
-            ResponseMessage::PublishNamespaceOk(request_id) if request_id == self.request_id => {
+            ResponseMessage::PublishNamespaceOk => {
                 tracing::info!(
                     request_id,
                     %track_namespace,

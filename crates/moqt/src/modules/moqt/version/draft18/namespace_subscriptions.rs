@@ -105,7 +105,6 @@ impl ControlChannel {
 
     pub(super) async fn advertise_namespace(
         &self,
-        request_id: RequestId,
         namespace: &TrackNamespace,
     ) -> Result<Option<PendingResponse>, RequestFailure> {
         let _namespace_writes = self.namespace_writes.lock().await;
@@ -114,7 +113,7 @@ impl ControlChannel {
         else {
             return Ok(None);
         };
-        let accepted = PendingResponse::resolved(ResponseMessage::PublishNamespaceOk(request_id));
+        let accepted = PendingResponse::resolved(ResponseMessage::PublishNamespaceOk);
         if self.requests().advertised.get(namespace) == Some(&subscription_request_id) {
             return Ok(Some(accepted));
         }
