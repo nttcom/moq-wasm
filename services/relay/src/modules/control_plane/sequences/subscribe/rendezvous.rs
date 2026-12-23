@@ -1,4 +1,4 @@
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 
 use tokio::{sync::Notify, time::Instant};
 
@@ -13,7 +13,7 @@ pub(super) async fn wait_for_publisher(
     track_key: &TrackKey,
     requester: SessionPeer,
     timeout: Duration,
-    wake: &Arc<Notify>,
+    wake: &Notify,
 ) -> WaitEnd {
     let deadline = Instant::now() + timeout;
     if requester == SessionPeer::Client {
