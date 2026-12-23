@@ -89,7 +89,7 @@ pub(crate) struct RecordedControlMessages {
     namespace_subscription_gate: Arc<Mutex<Option<Arc<tokio::sync::Semaphore>>>>,
     ended_by_namespace_unsubscribe: Arc<Mutex<Vec<u64>>>,
     publishes: Arc<Mutex<Vec<SentPublish>>>,
-    publish_dones: Arc<Mutex<Vec<(u64, PublishDoneCode)>>>,
+    publish_dones: Arc<Mutex<Vec<(u64, PublishDoneReason)>>>,
 }
 
 impl Default for RecordedControlMessages {
@@ -248,7 +248,7 @@ impl RecordedControlMessages {
         self.publishes.lock().unwrap().clone()
     }
 
-    pub(crate) fn publish_dones(&self) -> Vec<(u64, PublishDoneCode)> {
+    pub(crate) fn publish_dones(&self) -> Vec<(u64, PublishDoneReason)> {
         self.publish_dones.lock().unwrap().clone()
     }
 }
@@ -776,13 +776,15 @@ impl Publisher for MockUpstreamPublisher {
         subscription: &DownstreamSubscription,
         status_code: PublishDoneCode,
         _stream_count: u64,
-        _error_reason: String,
+        error_reason: String,
     ) -> anyhow::Result<()> {
-        self.recorded
-            .publish_dones
-            .lock()
-            .unwrap()
-            .push((subscription.request_id(), status_code));
+        self.recorded.publish_dones.lock().unwrap().push((
+            subscription.request_id(),
+            PublishDoneReason {
+                status_code,
+                error_reason,
+            },
+        ));
         Ok(())
     }
 

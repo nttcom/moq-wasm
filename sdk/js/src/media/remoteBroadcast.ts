@@ -3,7 +3,7 @@ import { sdkLog } from '../core/log'
 import { extractCatalogTracks } from './catalog'
 import { parseCatalog } from '../../pkg/moqt'
 import type { AudioLevel } from './internal/loc'
-import { callPage } from './internal/callPage'
+import { callEach, callPage } from './internal/callPage'
 import { getErrorMessage } from './internal/status'
 import { BroadcastCatalog, type CatalogDecryptionError } from './player/broadcastCatalog'
 import { LivePlayer, type LivePlayerStats } from './player/livePlayer'
@@ -187,9 +187,7 @@ export class RemoteBroadcast {
       if (!listed.has(name)) {
         this.views.delete(name)
         view.dispose().catch((error: unknown) => this.log('error', `source ${name}: ${getErrorMessage(error)}`))
-        for (const listener of this.listeners) {
-          callPage(() => listener.onSourceRemove?.(view))
-        }
+        callEach(this.listeners, (listener) => listener.onSourceRemove?.(view))
       }
     }
     for (const source of sources) {
@@ -203,22 +201,16 @@ export class RemoteBroadcast {
       view.player
         .start(this.session, this.namespace, this.catalog)
         .catch((error: unknown) => this.log('error', `source ${source.name}: ${getErrorMessage(error)}`))
-      for (const listener of this.listeners) {
-        callPage(() => listener.onSourceAdd?.(view))
-      }
+      callEach(this.listeners, (listener) => listener.onSourceAdd?.(view))
     }
   }
 
   private audioLevel(view: View, level: AudioLevel): void {
-    for (const listener of this.listeners) {
-      callPage(() => listener.onAudioLevel?.(view, level))
-    }
+    callEach(this.listeners, (listener) => listener.onAudioLevel?.(view, level))
   }
 
   private onDecryptionError(reason: CatalogDecryptionError): void {
-    for (const listener of this.listeners) {
-      callPage(() => listener.onDecryptionError?.(reason))
-    }
+    callEach(this.listeners, (listener) => listener.onDecryptionError?.(reason))
   }
 }
 
@@ -257,9 +249,7 @@ class View implements SourceView {
       keys: options.keys,
       callbacks: {
         onStateChange: () => {
-          for (const listener of this.listeners) {
-            callPage(() => listener.onPlayerChange?.(this))
-          }
+          callEach(this.listeners, (listener) => listener.onPlayerChange?.(this))
         },
         onLiveFrame: () => this.framePresented(),
         onLog: log,
@@ -360,9 +350,7 @@ class View implements SourceView {
       return
     }
     this.showState()
-    for (const listener of this.listeners) {
-      callPage(() => listener.onChange?.(this))
-    }
+    callEach(this.listeners, (listener) => listener.onChange?.(this))
   }
 
   private showState(): void {

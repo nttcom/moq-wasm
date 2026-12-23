@@ -13,13 +13,13 @@ Starts a local VTS, mints a relay token, and runs the relay at `https://127.0.0.
 ## Run the prebuilt image
 
 ```shell
-docker run --rm -p 4433:4433 -p 4433:4433/udp \
+docker run --rm --platform linux/amd64 -p 4433:4433 -p 4433:4433/udp \
   -v "$PWD/services/relay/keys:/certs:ro" -e RELAY_CERT_DIR=/certs \
   -e RELAY_AUTH_DISABLED=true \
   ghcr.io/nttcom/moq-wasm/relay:master
 ```
 
-The published image ships no certificate. Mount a directory holding `cert.pem` and `key.pem` at `/certs`, or at `/workspace/services/relay/keys` (the image's default `RELAY_CERT_DIR`). `make relay-certs` generates a self-signed pair in `services/relay/keys`. `RELAY_AUTH_DISABLED=true` runs a standalone relay without authentication. For authenticated operation, set `AUTH_VTS_URL` and `AUTH_RELAY_TOKEN`.
+The published image is `linux/amd64` only; an arm64 machine needs emulation, which Docker Desktop provides. The published image ships no certificate. Mount a directory holding `cert.pem` and `key.pem` at `/certs`, or at `/workspace/services/relay/keys` (the image's default `RELAY_CERT_DIR`). `make relay-certs` generates a self-signed pair in `services/relay/keys`. `RELAY_AUTH_DISABLED=true` runs a standalone relay without authentication. For authenticated operation, set `AUTH_VTS_URL` and `AUTH_RELAY_TOKEN`.
 
 ## Configuration
 

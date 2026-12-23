@@ -1,4 +1,4 @@
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
@@ -6,7 +6,7 @@ use std::pin::Pin;
 use js_sys::{Function, Promise};
 use telemetry_report::{
     ClientSpan, Scoped, SpanRecordLayer, continue_trace_from_traceparent, current_scope,
-    current_traceparent, in_scope, log_record, scoped,
+    current_traceparent, in_scope, log_record, new_token_scope, scoped,
 };
 use tracing::level_filters::LevelFilter;
 use tracing::{Event, Subscriber};
@@ -20,7 +20,6 @@ thread_local! {
     static LOG_CALLBACK: RefCell<Option<Function>> = const { RefCell::new(None) };
     static SPAN_CALLBACK: RefCell<Option<Function>> = const { RefCell::new(None) };
     static SCOPE_TOKENS: RefCell<HashMap<u64, String>> = RefCell::new(HashMap::new());
-    static NEXT_SCOPE: Cell<u64> = const { Cell::new(0) };
 }
 
 #[derive(Clone, Copy)]
@@ -28,9 +27,7 @@ pub(crate) struct SessionScope(u64);
 
 impl SessionScope {
     pub(crate) fn new() -> Self {
-        let scope = NEXT_SCOPE.get();
-        NEXT_SCOPE.set(scope + 1);
-        Self(scope)
+        Self(new_token_scope(None))
     }
 
     pub(crate) fn set_token(self, token: String) {

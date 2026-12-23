@@ -22,7 +22,7 @@ pub(crate) fn py_error(error: E2eeError) -> PyErr {
             "end-to-end encryption requires MoQT draft-18; the session negotiated {}",
             version_name(version)
         )),
-        error => anyhow::Error::from(error).into(),
+        error => PyValueError::new_err(error.to_string()),
     }
 }
 
@@ -140,10 +140,5 @@ pub(crate) fn decryption(
         TrackNamespace::from(namespace),
         TrackName::from(name),
     )
-    .map_err(|error| match error {
-        E2eeError::UnsupportedMoqtVersion(version) => {
-            py_error(E2eeError::UnsupportedMoqtVersion(version))
-        }
-        error => PyValueError::new_err(error.to_string()),
-    })
+    .map_err(py_error)
 }

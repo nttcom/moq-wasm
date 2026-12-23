@@ -40,7 +40,9 @@ impl BroadcastBuilder {
     }
 
     /// Register a track to serve `SUBSCRIBE` and `FETCH`. Fails if `options.publish` is true
-    /// (publish tracks after `announce()`).
+    /// (publish tracks after `announce()`). A hand-written `catalog` track should use
+    /// `Retention::NewestOnly`: a viewer that joins later than another retention after the last
+    /// write cannot FETCH it.
     pub async fn publish_track(
         &self,
         name: &str,

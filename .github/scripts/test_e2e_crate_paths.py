@@ -11,6 +11,8 @@ from pathlib import Path
 from e2e_workflow import case_blocks, workflow_lines
 
 REPO = Path(__file__).resolve().parents[2]
+PYTHON_WORKFLOW = REPO / ".github/workflows/python.yml"
+PYTHON_ROOTS = ("python", "relay", "vts", "auth-token")
 DEPENDENCY_TABLES = ("dependencies", "build-dependencies")
 EXPECTED_SUITES = frozenset(
     {
@@ -88,10 +90,11 @@ def dependency_closure(packages, dependencies):
     return closure
 
 
-def on_paths():
+def on_paths(workflow=None):
     patterns = []
     in_paths = False
-    for line in workflow_lines():
+    lines = workflow_lines() if workflow is None else workflow_lines(workflow)
+    for line in lines:
         if line.strip() == "paths: &paths":
             in_paths = True
             continue
@@ -226,6 +229,17 @@ def is_selected(directory, patterns):
     return included and not excluded
 
 
+def python_case_patterns():
+    patterns = []
+    for line in workflow_lines(PYTHON_WORKFLOW):
+        match = re.fullmatch(r"\s*(.+)\) pytest=true ;;", line)
+        if match:
+            patterns.extend(match.group(1).split("|"))
+    if not patterns:
+        raise AssertionError("no pytest=true case block in python.yml")
+    return patterns
+
+
 class E2ECratePaths(unittest.TestCase):
     def test_suites_match_expected(self):
         # Arrange
@@ -288,6 +302,44 @@ class E2ECratePaths(unittest.TestCase):
                     [],
                     "e2e.yml on.paths misses workspace path dependencies",
                 )
+
+    def test_python_workflow_case_covers_dependencies(self):
+        # Arrange
+        _, dependencies = workspace_path_dependencies()
+        patterns = python_case_patterns()
+
+        # Act
+        missing = sorted(
+            directory
+            for directory in dependency_closure(PYTHON_ROOTS, dependencies)
+            if not is_selected(directory, patterns)
+        )
+
+        # Assert
+        self.assertEqual(
+            missing,
+            [],
+            "python.yml changes case misses workspace path dependencies",
+        )
+
+    def test_python_workflow_on_paths_cover_dependencies(self):
+        # Arrange
+        _, dependencies = workspace_path_dependencies()
+        patterns = on_paths(PYTHON_WORKFLOW)
+
+        # Act
+        missing = sorted(
+            directory
+            for directory in dependency_closure(PYTHON_ROOTS, dependencies)
+            if not is_selected(directory, patterns)
+        )
+
+        # Assert
+        self.assertEqual(
+            missing,
+            [],
+            "python.yml on.paths misses workspace path dependencies",
+        )
 
 
 if __name__ == "__main__":

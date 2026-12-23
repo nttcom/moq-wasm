@@ -107,7 +107,10 @@ pub(crate) async fn record_broadcast(
     let mut index = 0;
     loop {
         let part_path = path.as_deref().map(|path| part_path(path, index));
-        let part_chunks = chunks.as_ref().map(|chunks| chunks.part(index));
+        let part_chunks = chunks
+            .as_ref()
+            .map(|chunks| chunks.part(index))
+            .transpose()?;
         let (key, end) =
             record_part(source, part_path, options, part_chunks, clock, &mut stop).await?;
         keys.extend(key);

@@ -9,7 +9,7 @@ description = "End-to-end encryption for MoQT objects (draft-ietf-moq-secure-obj
 moqt = { path = "../moqt" }
 bytes = { workspace = true }
 thiserror = { workspace = true }
-aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc", "zeroize"] }
 hkdf = "0.12"
 sha2 = "0.10"
 zeroize = "1.9"

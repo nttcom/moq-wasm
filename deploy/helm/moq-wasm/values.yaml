@@ -194,14 +194,18 @@ bots:
   #     maxRunning: 4
   #     env: {}
   #     envFromSecret: ""   # Secret whose keys become environment variables
-  #     options: {}         # allowed values per option
-  #     choices: []         # selectable option sets ({id, label, options}), instead of options
+  #     # `options` (allowed values per option) or `choices` (selectable option
+  #     # sets, {id, label, options}), not both. Without either, any options reach
+  #     # the bot unchecked.
+  #     options: {language: [ja, en]}
   #     resources: {}
   #     serviceAccount:
   #       annotations: {}
   # A type with `launcher` runs outside the cluster and takes no image, Job
   # settings or service account, e.g.
   #   launcher: {kind: cloud-run-service, url: https://voice-agent.example.run.app}
+  # Keep maxSeconds at least 60 s below the service's request timeout (at most
+  # 3600 s on Cloud Run).
   types: {}
 
 # Limits on the bot, recording, composite and transcribe Jobs.

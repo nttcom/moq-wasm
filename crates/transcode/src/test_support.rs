@@ -158,15 +158,23 @@ pub(crate) fn ms(millis: u64) -> gst::ClockTime {
 /// Encodes `frames` frames of 160x90 30 fps synthetic video with `codec` and
 /// wraps the access units in LOC events at 30 fps timestamps.
 pub(crate) fn synthetic_video_events(codec: loc::VideoCodec, frames: usize) -> Vec<MediaEvent> {
+    synthetic_video_events_with_pattern(codec, frames, "smpte")
+}
+
+pub(crate) fn synthetic_video_events_with_pattern(
+    codec: loc::VideoCodec,
+    frames: usize,
+    pattern: &str,
+) -> Vec<MediaEvent> {
     let description = match codec {
         loc::VideoCodec::H264 => format!(
-            "videotestsrc num-buffers={frames} ! \
+            "videotestsrc pattern={pattern} num-buffers={frames} ! \
              video/x-raw,format=I420,width=160,height=90,framerate=30/1 ! \
              x264enc tune=zerolatency speed-preset=ultrafast ! h264parse config-interval=-1 ! \
              video/x-h264,stream-format=byte-stream,alignment=au ! appsink name=sink sync=false"
         ),
         loc::VideoCodec::Vp8 => format!(
-            "videotestsrc num-buffers={frames} ! \
+            "videotestsrc pattern={pattern} num-buffers={frames} ! \
              video/x-raw,format=I420,width=160,height=90,framerate=30/1 ! \
              vp8enc deadline=1 cpu-used=8 ! appsink name=sink sync=false"
         ),

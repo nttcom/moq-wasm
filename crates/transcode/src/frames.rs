@@ -49,6 +49,8 @@ pub fn sample_frames(
             "appsrc name=video {} ! decodebin3 ! identity name=gate ! videoconvert name=convert ! \
              video/x-raw,format=I420 ! tee name=split \
              split. ! queue ! videoscale ! capsfilter name=jpeg_caps caps=\"video/x-raw\" ! \
+             videoconvert ! video/x-raw,format=RGBx ! videoconvert ! \
+             video/x-raw,format=I420,colorimetry=1:4:0:0 ! \
              jpegenc quality={JPEG_QUALITY} ! appsink name=jpeg sync=false \
              split. ! queue ! videoscale ! videoconvert ! \
              video/x-raw,format=GRAY8,width={LUMA_WIDTH},height={LUMA_HEIGHT} ! \
@@ -327,7 +329,10 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::test_support::{decode_in_software, shifted, source, synthetic_video_events};
+    use crate::test_support::{
+        decode_in_software, shifted, source, synthetic_video_events,
+        synthetic_video_events_with_pattern,
+    };
 
     const FRAMES: usize = 150;
     const SHIFT: Timestamp = Timestamp::from_millis(1_000);
@@ -370,6 +375,50 @@ mod tests {
         let height = structure.get::<i32>("height").unwrap() as u32;
         pipeline.set_state(gst::State::Null).unwrap();
         (width, height)
+    }
+
+    fn decode_jpeg_mean_luma(jpeg: &[u8]) -> f32 {
+        let pipeline = launch(
+            "appsrc name=src caps=\"image/jpeg\" ! jpegdec ! videoconvert ! \
+             video/x-raw,format=GRAY8 ! appsink name=sink sync=false",
+            "jpeg-luma-test",
+        )
+        .unwrap();
+        let source = app_source(&pipeline, "src").unwrap();
+        let sink = app_sink(&pipeline, "sink").unwrap();
+        pipeline.set_state(gst::State::Playing).unwrap();
+        source
+            .push_buffer(gst::Buffer::from_slice(jpeg.to_vec()))
+            .unwrap();
+        source.end_of_stream().unwrap();
+        let sample = sink
+            .try_pull_sample(gst::ClockTime::from_seconds(5))
+            .expect("jpeg decoded");
+        let buffer = sample.buffer().expect("jpeg buffer");
+        let map = buffer.map_readable().expect("readable jpeg luma");
+        let sum: u64 = map.as_slice().iter().map(|&value| u64::from(value)).sum();
+        let mean = sum as f32 / map.as_slice().len() as f32;
+        pipeline.set_state(gst::State::Null).unwrap();
+        mean
+    }
+
+    fn sampled_mean_luma(pattern: &str) -> f32 {
+        decode_in_software();
+        let events = synthetic_video_events_with_pattern(VideoCodec::H264, 1, pattern);
+        let frames = sample_frames(source(events).unwrap(), INTERVAL, MAX_SIDE).unwrap();
+        assert_eq!(frames.len(), 1, "{pattern}");
+        decode_jpeg_mean_luma(&frames[0].jpeg)
+    }
+
+    #[test]
+    fn writes_full_range_jpeg_luma() {
+        // Arrange / Act: white and black 160x90 clips encode as BT.601 limited range
+        let white = sampled_mean_luma("white");
+        let black = sampled_mean_luma("black");
+
+        // Assert: the JPEG carries full-range black and white
+        assert!(white > 245.0, "white mean luma {white}");
+        assert!(black < 10.0, "black mean luma {black}");
     }
 
     fn assert_sampled(codec: VideoCodec, frames: &[SampledFrame], first_pts: u64) {

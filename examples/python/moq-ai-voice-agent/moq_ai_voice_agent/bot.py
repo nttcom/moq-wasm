@@ -135,23 +135,22 @@ async def talk_in_session(gemini: GeminiServices, job: BotJob, session: moq_wasm
     await runner.run()
 
 
-async def talk_in_room(args: argparse.Namespace, gemini: GeminiServices, job: BotJob, dispatcher: BotDispatcher) -> None:
-    await stay_connected(args, dispatcher, partial(talk_in_session, gemini, job))
+def gemini_services(args: argparse.Namespace) -> GeminiServices:
+    options = parse_options(args.options)
+    if args.vertex_project:
+        return GeminiServices(options, vertex=VertexProject(args.vertex_project))
+    if api_key := os.environ.get("GOOGLE_API_KEY"):
+        return GeminiServices(options, api_key=api_key)
+    raise ValueError("set GOOGLE_API_KEY to a Gemini API key, or pass --vertex-project")
+
+
+async def talk_in_room(args: argparse.Namespace, job: BotJob, dispatcher: BotDispatcher) -> None:
+    await stay_connected(args, dispatcher, partial(talk_in_session, gemini_services(args), job))
 
 
 async def main():
     args = parse_args()
-    try:
-        options = parse_options(args.options)
-    except (TypeError, ValueError) as error:
-        raise SystemExit(f"invalid --options: {error}") from error
-    if args.vertex_project:
-        gemini = GeminiServices(options, vertex=VertexProject(args.vertex_project))
-    elif api_key := os.environ.get("GOOGLE_API_KEY"):
-        gemini = GeminiServices(options, api_key=api_key)
-    else:
-        raise SystemExit("set GOOGLE_API_KEY to a Gemini API key, or pass --vertex-project")
-    await serve_bot_job(args, partial(talk_in_room, args, gemini))
+    await serve_bot_job(args, partial(talk_in_room, args))
 
 
 if __name__ == "__main__":

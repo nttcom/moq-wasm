@@ -162,8 +162,9 @@ impl Broadcast {
     /// `MediaSource` on it ends its tracks with PUBLISH_DONE after the media
     /// it queued before, as `MediaSource::remove_track` does, withdrawing a
     /// PUBLISH still awaiting the relay's answer first; then PUBLISH_DONE
-    /// follows for every other track the broadcast lists, declared or sent
-    /// PUBLISH for, then for the catalog, then PUBLISH_NAMESPACE_DONE unless
+    /// follows for every other track the broadcast lists, declared, sent
+    /// PUBLISH for, or registered with `publish_track`, then for the catalog,
+    /// then PUBLISH_NAMESPACE_DONE unless
     /// the session withdrew the namespace already. Then it stops answering
     /// for its tracks, whose later requests reach the session's
     /// `OriginalPublisher`. From the call on, `announce`, `declare_tracks`,
