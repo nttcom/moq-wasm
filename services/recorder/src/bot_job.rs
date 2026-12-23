@@ -426,15 +426,33 @@ impl RecordingJob {
 
     async fn write_composite_state(&self, result: &Result<()>) -> Result<()> {
         let composite = match result {
-            Ok(()) => {
-                launch_composite(&self.launcher, self.key.id(), self.job_command("composite")).await
-            }
+            Ok(()) => self.launch_composite().await,
             Err(_) => Some(JobState::Skipped("the recording failed".to_string())),
         };
         if let Some(composite) = composite {
             self.store.write_composite(&self.key, &composite).await?;
         }
         Ok(())
+    }
+
+    async fn launch_composite(&self) -> Option<JobState> {
+        let id = self.key.id();
+        let command = self.job_command("composite");
+        match self.launcher.launch(id, command, Vec::new()).await {
+            Ok(()) => {
+                tracing::info!(recording_id = id, "composite job launched");
+                None
+            }
+            Err(error) => {
+                tracing::error!(
+                    error = format!("{error:#}"),
+                    "cannot launch the composite job"
+                );
+                Some(JobState::Failed(format!(
+                    "cannot launch the composite job: {error:#}"
+                )))
+            }
+        }
     }
 
     async fn write_transcript_state(
@@ -510,28 +528,6 @@ impl RecordingJob {
                 }
                 Ok(())
             }
-        }
-    }
-}
-
-async fn launch_composite(
-    launcher: &JobLauncher,
-    id: &str,
-    command: Vec<String>,
-) -> Option<JobState> {
-    match launcher.launch(id, command, Vec::new()).await {
-        Ok(()) => {
-            tracing::info!(recording_id = id, "composite job launched");
-            None
-        }
-        Err(error) => {
-            tracing::error!(
-                error = format!("{error:#}"),
-                "cannot launch the composite job"
-            );
-            Some(JobState::Failed(format!(
-                "cannot launch the composite job: {error:#}"
-            )))
         }
     }
 }
