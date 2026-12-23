@@ -17,10 +17,8 @@ use std::time::Duration;
 
 use e2e_client::{connect, payload_object, receive_fetch, relay_url, subgroup_zero, unique_id};
 use moqt::{
-    RequestErrorCode, RequestFailure, TrackName, TrackNamespace,
-    fetch::FetchOption,
-    object::{Location, StreamDataSenderFactory},
-    publish::PublishOption,
+    RequestErrorCode, RequestFailure, TrackName, TrackNamespace, fetch::FetchOption,
+    object::Location, publish::PublishOption,
 };
 
 const NAMESPACE: &str = "anon/room/main";
@@ -35,21 +33,6 @@ fn unique_track_name() -> String {
 
 fn object_payload(obj_id: u64) -> String {
     format!("alice:g{}:o{}", GROUP_ID, obj_id)
-}
-
-async fn send_group(
-    factory: &StreamDataSenderFactory,
-    attempt: &str,
-    payload_of: impl Fn(u64) -> String,
-) -> anyhow::Result<()> {
-    let sender = factory.next(moqt::object::StreamPriority::NEUTRAL).await?;
-    let mut stream = sender.start(subgroup_zero(GROUP_ID)).await?;
-    for obj_id in 0..OBJECTS_PER_GROUP {
-        let object = payload_object(GROUP_ID, obj_id, payload_of(obj_id));
-        stream.send_object(&object).await?;
-        tracing::info!("[alice:{}] sent g{}:o{}", attempt, GROUP_ID, obj_id);
-    }
-    stream.close().await
 }
 
 /// Connects, PUBLISHes the track, sends group 0, then drops the session
@@ -71,7 +54,7 @@ async fn publish_once(
         .await?;
     tracing::info!("[alice:{}] publish ok", attempt);
     let factory = publisher.create_stream(&subscription);
-    send_group(&factory, attempt, payload_of).await?;
+    e2e_client::send_group(&factory, GROUP_ID, OBJECTS_PER_GROUP, payload_of).await?;
     tracing::info!(
         "[alice:{}] group sent; waiting for relay to ingest",
         attempt

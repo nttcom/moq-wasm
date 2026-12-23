@@ -34,12 +34,11 @@
 
 use std::time::Duration;
 
-use e2e_client::{connect, payload_object, receive_fetch, relay_url, subgroup_zero};
+use e2e_client::{connect, receive_fetch, relay_url, subscribe};
 use moqt::{
     Session, TrackName, TrackNamespace,
     fetch::FetchOption,
-    object::{ContentExists, Location, StreamDataSenderFactory},
-    subscribe::SubscribeOption,
+    object::{ContentExists, Location},
 };
 
 const NAMESPACE_A: &str = "anon/evict/a";
@@ -63,7 +62,11 @@ async fn publisher(namespace: &'static str) -> anyhow::Result<()> {
                 let track_alias = handler.ok(0, ContentExists::False).await?;
                 let publication = handler.into_subscription(track_alias);
                 let factory = session.publisher().create_stream(&publication);
-                send_group(&factory, 0).await?;
+                // Closing the stream FINs the subgroup, so the relay marks the group closed.
+                e2e_client::send_group(&factory, 0, OBJECTS_PER_GROUP, |obj_id| {
+                    format!("g0:o{obj_id}")
+                })
+                .await?;
                 tracing::info!("[pub {}] group 0 published and closed", namespace);
             }
             moqt::SessionEvent::Disconnected() => break,
@@ -73,30 +76,11 @@ async fn publisher(namespace: &'static str) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn send_group(factory: &StreamDataSenderFactory, group_id: u64) -> anyhow::Result<()> {
-    let sender = factory.next(moqt::object::StreamPriority::NEUTRAL).await?;
-    let mut stream = sender.start(subgroup_zero(group_id)).await?;
-    for obj_id in 0..OBJECTS_PER_GROUP {
-        let payload = format!("g{}:o{}", group_id, obj_id);
-        let object = payload_object(group_id, obj_id, payload);
-        stream.send_object(&object).await?;
-    }
-    // Closing the stream FINs the subgroup, so the relay marks the group closed.
-    stream.close().await
-}
-
 /// Subscribes live and returns the owning session so the caller controls when
 /// the subscription (and thus the relay-side `Arc<TrackCache>`) is released.
 async fn subscribe_live(namespace: &str) -> anyhow::Result<Session> {
     let session = connect(&relay_url()).await?;
-    let mut subscriber = session.subscriber();
-    subscriber
-        .subscribe(
-            TrackNamespace::from_fields(namespace.split('/')),
-            TrackName::from(TRACK_NAME),
-            SubscribeOption::default(),
-        )
-        .await?;
+    subscribe(&session, namespace, TRACK_NAME).await?;
     tracing::info!("[sub {}] subscribe ok", namespace);
     Ok(session)
 }

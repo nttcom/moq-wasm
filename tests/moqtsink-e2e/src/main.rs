@@ -1,7 +1,7 @@
 use std::{collections::BTreeSet, env, time::Duration};
 
 use anyhow::{Context, Result, bail, ensure};
-use e2e_client::connect;
+use e2e_client::{connect, relay_url};
 use moqt::{
     Subscriber, Subscription, TrackName, TrackNamespace,
     fetch::{Fetch, FetchOption},
@@ -11,7 +11,6 @@ use moqt::{
 use msf::Catalog;
 use tokio::process::{Child, Command};
 
-const DEFAULT_RELAY_URL: &str = "moqt://127.0.0.1:4433";
 const NAMESPACE: &str = "anon/moqtsink/e2e";
 const CATALOG_TRACK: &str = "catalog";
 const PUBLISHED_TRACKS: [&str; 2] = ["video", "audio"];
@@ -26,7 +25,7 @@ async fn main() -> Result<()> {
         .with_max_level(tracing::Level::INFO)
         .try_init()
         .ok();
-    let relay_url = env::var("MOQT_E2E_RELAY_URL").unwrap_or_else(|_| DEFAULT_RELAY_URL.into());
+    let relay_url = relay_url();
     let plugin_file =
         env::var("MOQT_E2E_PLUGIN_FILE").context("MOQT_E2E_PLUGIN_FILE is not set")?;
     let mut sink = spawn_moqtsink(&plugin_file, &relay_url)?;

@@ -1,5 +1,6 @@
 use std::{
     env,
+    future::Future,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -10,8 +11,8 @@ use moqt::{
     TrackNamespace,
     fetch::{Fetch, FetchDataReceiver},
     object::{
-        ExtensionHeaders, ForwardingPreference, Location, Object, ObjectStatus, Subgroup,
-        SubgroupStart, TrackData,
+        ExtensionHeaders, ForwardingPreference, Location, Object, ObjectStatus,
+        StreamDataSenderFactory, Subgroup, SubgroupStart, TrackData,
     },
     subscribe::SubscribeOption,
 };
@@ -24,13 +25,43 @@ pub fn relay_url() -> String {
     env::var("MOQT_E2E_RELAY_URL").unwrap_or_else(|_| DEFAULT_RELAY_URL.to_string())
 }
 
+/// A session to `url` over QUIC with `config`.
+pub async fn connect_with(url: &str, config: &ClientConfig) -> anyhow::Result<Session> {
+    let endpoint = Endpoint::<QUIC>::create_client(config)?;
+    endpoint.connect(url).await?.await
+}
+
 /// A session to `url` over QUIC that skips certificate verification.
 pub async fn connect(url: &str) -> anyhow::Result<Session> {
-    let endpoint = Endpoint::<QUIC>::create_client(&ClientConfig {
-        certificate_verification: CertificateVerification::Disabled,
-        ..ClientConfig::default()
-    })?;
-    endpoint.connect(url).await?.await
+    connect_with(
+        url,
+        &ClientConfig {
+            certificate_verification: CertificateVerification::Disabled,
+            ..ClientConfig::default()
+        },
+    )
+    .await
+}
+
+/// Connects through `connect` until it succeeds, retrying for up to 30 s.
+pub async fn retry_connect<F, Fut>(url: &str, connect: F) -> anyhow::Result<Session>
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = anyhow::Result<Session>>,
+{
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    let mut last_error = None;
+    while tokio::time::Instant::now() < deadline {
+        match connect().await {
+            Ok(session) => return Ok(session),
+            Err(error) => {
+                tracing::info!(?error, url, "relay is not ready yet");
+                last_error = Some(error);
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| anyhow::anyhow!("failed to connect to {url}")))
 }
 
 /// The header of subgroup 0 of `group_id`, the only subgroup the suites publish.
@@ -66,6 +97,23 @@ pub fn unique_id() -> String {
         .map(|elapsed| elapsed.as_nanos())
         .unwrap_or(0);
     nanos.to_string()
+}
+
+/// Sends `count` Normal objects with object IDs 0..count in subgroup 0 of
+/// `group_id`, then closes the stream.
+pub async fn send_group<P: Into<Bytes>>(
+    factory: &StreamDataSenderFactory,
+    group_id: u64,
+    count: u64,
+    payload_of: impl Fn(u64) -> P,
+) -> anyhow::Result<()> {
+    let sender = factory.next(moqt::object::StreamPriority::NEUTRAL).await?;
+    let mut stream = sender.start(subgroup_zero(group_id)).await?;
+    for object_id in 0..count {
+        let object = payload_object(group_id, object_id, payload_of(object_id));
+        stream.send_object(&object).await?;
+    }
+    stream.close().await
 }
 
 /// Sends one Normal object as the only object of subgroup 0 of `group_id`, then closes the stream.
