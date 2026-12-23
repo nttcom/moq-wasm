@@ -337,7 +337,8 @@ function RecordingTile({
 }) {
   const [failedCover, setFailedCover] = useState<Recording | null>(null)
   const coverFrame = recording.cover_frame
-  const { room, summary } = recordingSummary(recording)
+  const room = roomName(recording.namespace_prefix)
+  const summary = recordingSummary(recording)
   const isMoq = recording.format === 'moq'
   return (
     <button
@@ -400,7 +401,8 @@ function RecordingDetail({
   const [pendingSeekMs, setPendingSeekMs] = useState<number | null>(null)
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const panelRef = useRef<HTMLDivElement | null>(null)
-  const { room, summary } = recordingSummary(recording)
+  const room = roomName(recording.namespace_prefix)
+  const summary = recordingSummary(recording)
   const transcriptDone = recording.transcript?.state === 'done'
   const { transcript, error: transcriptError } = useTranscript(appId, recording.id, transcriptDone)
   const playingComposite = playing === 'composite.mp4'
@@ -808,13 +810,10 @@ function roomName(namespace: string): string {
   return namespace.split('/').slice(1).join('/')
 }
 
-function recordingSummary(recording: Recording): { room: string; summary: string } {
+function recordingSummary(recording: Recording): string {
   const total = recording.files.reduce((sum, file) => sum + file.size_bytes, 0)
   const files = recording.format === 'moq' ? '' : ` · ${recording.files.length} ファイル · ${formatBytes(total)}`
-  return {
-    room: roomName(recording.namespace_prefix),
-    summary: `${recording.members.length} 人${files}`
-  }
+  return `${recording.members.length} 人${files}`
 }
 
 function fileLabel(recording: Recording, name: string): string {
