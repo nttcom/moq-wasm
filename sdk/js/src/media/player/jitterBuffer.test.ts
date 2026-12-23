@@ -60,3 +60,19 @@ test('a maximum below the output floor gives way to it', () => {
   // Assert
   expect(targetMs).toBe(OUTPUT_FLOOR_MS)
 })
+
+test('the seldom audio of a silence keeps its delay in the spread of a steady picture', () => {
+  // Arrange
+  const buffer = new JitterBuffer({ minimumMs: 0, maximumMs: Number.POSITIVE_INFINITY, arrivalQuantile: 0.95 })
+
+  // Act
+  for (let elapsedMs = 0; elapsedMs < 10_000; elapsedMs += 40) {
+    buffer.observe('video', elapsedMs * 1_000, elapsedMs + 50)
+    if (elapsedMs % 400 === 0) {
+      buffer.observe('audio', elapsedMs * 1_000, elapsedMs + 90)
+    }
+  }
+
+  // Assert
+  expect(buffer.spreadMs()).toBe(40)
+})
