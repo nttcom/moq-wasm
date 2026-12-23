@@ -643,8 +643,8 @@ mod tests {
 
         let script = dir.join("fake-job.sh");
         let body = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\n",
-            args_file.display()
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{args}.tmp\" && mv \"{args}.tmp\" \"{args}\"\n",
+            args = args_file.display()
         );
         std::fs::write(&script, body).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
