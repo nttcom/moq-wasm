@@ -663,15 +663,11 @@ mod tests {
         assert!(error.contains("sample limit"), "{error}");
     }
 
-    fn converted_moov() -> Vec<u8> {
-        let converted = convert_fragmented_mp4(FIXTURE_MP4).unwrap();
-        moov(&converted).to_vec()
-    }
-
     #[test]
     fn rejects_a_hostile_media_edit_through_public_parse() {
         // Arrange: a version 1 edit list whose first entry starts at media time i64::MIN
-        let mut moov = converted_moov();
+        let converted = convert_fragmented_mp4(FIXTURE_MP4).unwrap();
+        let mut moov = moov(&converted).to_vec();
         let elst = atom_offsets(&moov, b"elst")[0];
         assert_eq!(moov[elst + 8], 1, "version 1 elst");
         let entry = elst + 16;
