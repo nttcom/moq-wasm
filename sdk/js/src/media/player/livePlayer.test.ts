@@ -13,12 +13,14 @@ import type {
 import { settle } from '../../testing/settle'
 import { CATALOG_TRACK_NAME } from '../catalog'
 import { buildLocHeader } from '../internal/testing/locHeader'
+import { BroadcastCatalog } from './broadcastCatalog'
 import { LivePlayer } from './livePlayer'
 import { PlaybackGroup } from './playbackGroup'
 import { FakeMediaEnvironment, fakeAudioData } from './testing/fakeMediaEnvironment'
 import { FakePictureContainer, installFakePictureDocument } from './testing/fakePictureDocument'
 import { FakeTextTrackSession } from './testing/fakeTextTrackSession'
 import { collectFakeWorkers } from './testing/fakeWorker'
+import { timeline, timelineObject, vodTracks } from './testing/mediaTimelineFixtures'
 
 const PAGE_GLOBALS = ['ResizeObserver', 'HTMLMediaElement', 'VideoDecoder'] as const
 
@@ -998,6 +1000,357 @@ test('a PlaybackGroup skip back from live during silence lands on the newest clo
     expect(group.state.positionMicros).toBeCloseTo(firstMarkMs * MICROS_PER_MILLI, 0)
     expect(player.state.mode).toBe('review')
     await player.dispose()
+  } finally {
+    environment.uninstall()
+  }
+})
+
+function vodCatalog(withTimeline = true): string {
+  const tracks = [...vodTracks(4_000), ...(withTimeline ? [timeline('timeline', ['video', 'audio'])] : [])]
+  return JSON.stringify({ version: 'draft-02', tracks })
+}
+
+function textObject(groupId: bigint, text: string): ReceivedObject {
+  const objectPayload = new TextEncoder().encode(text)
+  return {
+    groupId,
+    subgroupId: 0n,
+    objectId: 0n,
+    objectStatus: undefined,
+    objectPayload,
+    objectPayloadLength: objectPayload.byteLength,
+    locHeader: []
+  }
+}
+
+class VodSession extends FakeTextTrackSession {
+  readonly timelineFetches: { start: MoqLocation; end: MoqLocation; keys: unknown }[] = []
+  fetchObjects: ReceivedObject[] = []
+  fetchRejection: Error | undefined
+  fetchStreamError: Error | undefined
+  holdFetch = false
+  private releaseFetch: (() => void) | undefined
+
+  constructor() {
+    super()
+    this.largest = { groupId: 1n, objectId: 0n }
+  }
+
+  releaseTimeline(objects: ReceivedObject[]): void {
+    this.holdFetch = false
+    this.fetchObjects = objects
+    this.releaseFetch?.()
+  }
+
+  async fetch(
+    _namespace: string[],
+    track: string,
+    start: MoqLocation,
+    end: MoqLocation,
+    options: { keys?: unknown } = {}
+  ): Promise<MoqFetch> {
+    if (track !== 'timeline') {
+      return {
+        async *[Symbol.asyncIterator]() {}
+      } as unknown as MoqFetch
+    }
+    this.timelineFetches.push({ start, end, keys: options.keys })
+    if (this.holdFetch) {
+      await new Promise<void>((resolve) => {
+        this.releaseFetch = resolve
+      })
+    }
+    if (this.fetchRejection) {
+      throw this.fetchRejection
+    }
+    const objects = this.fetchObjects
+    const streamError = this.fetchStreamError
+    return {
+      async *[Symbol.asyncIterator]() {
+        yield* objects
+        if (streamError) {
+          throw streamError
+        }
+      }
+    } as unknown as MoqFetch
+  }
+}
+
+async function startedVodPlayer(session: VodSession, withTimeline = true): Promise<LivePlayer> {
+  const player = new LivePlayer({ container: new FakePictureContainer() as unknown as HTMLElement })
+  await player.start(session.session, ['room'])
+  session.open(CATALOG_TRACK_NAME)[0].deliver(1n, vodCatalog(withTimeline))
+  await settle()
+  return player
+}
+
+async function startedVodPlayerIn(
+  environment: FakeMediaEnvironment,
+  session: VodSession,
+  withTimeline = true
+): Promise<LivePlayer> {
+  const player = new LivePlayer({ container: new FakePictureContainer() as unknown as HTMLElement })
+  await player.start(session.session, ['room'])
+  session.open(CATALOG_TRACK_NAME)[0].deliver(1n, vodCatalog(withTimeline))
+  await flushEnvironment(environment)
+  return player
+}
+
+const TIMELINE_DOCUMENT = timelineObject(100, 101)
+
+test('a VOD media timeline status stays not loaded while its FETCH is pending, then loads and becomes seekable', async () => {
+  // Arrange
+  const session = new VodSession()
+  session.holdFetch = true
+  const player = await startedVodPlayer(session)
+
+  // Assert: pending
+  expect(player.state.mediaTimelineStatus).toEqual({
+    key: 'mediaTimelineNotLoaded',
+    text: 'Media timeline not loaded yet',
+    state: 'idle'
+  })
+  expect(player.state.seek.seekable).toBe(false)
+
+  // Act
+  session.releaseTimeline([textObject(1n, TIMELINE_DOCUMENT)])
+  await settle()
+
+  // Assert: loaded
+  expect(player.state.mediaTimelineStatus).toEqual({
+    key: 'mediaTimelineLoaded',
+    text: 'Media timeline loaded',
+    state: 'ok'
+  })
+  expect(player.state.seek.seekable).toBe(true)
+})
+
+type MediaTimelineFailure = {
+  name: string
+  message?: string
+  withTimeline?: boolean
+  arrange: (session: VodSession) => void
+  afterCatalog?: (session: VodSession) => void
+}
+
+const MEDIA_TIMELINE_FAILURES: MediaTimelineFailure[] = [
+  {
+    name: 'a refused SUBSCRIBE',
+    message: 'SUBSCRIBE_ERROR 4: track does not exist',
+    arrange: (session) => {
+      session.absentTracks.add('timeline')
+    }
+  },
+  {
+    name: 'a refused FETCH',
+    message: 'fetch refused',
+    arrange: (session) => {
+      session.fetchRejection = new Error('fetch refused')
+    }
+  },
+  {
+    name: 'a FETCH stream that throws',
+    message: 'fetch stream failed',
+    arrange: (session) => {
+      session.fetchObjects = []
+      session.fetchStreamError = new Error('fetch stream failed')
+    }
+  },
+  {
+    name: 'an empty FETCH',
+    message: 'the FETCH returned no object',
+    arrange: (session) => {
+      session.fetchObjects = []
+    }
+  },
+  {
+    name: 'a malformed document',
+    arrange: (session) => {
+      session.fetchObjects = [textObject(1n, '{')]
+    }
+  },
+  {
+    name: 'a document with no groups',
+    message: 'the media timeline lists no group of the played track',
+    arrange: (session) => {
+      session.fetchObjects = [textObject(1n, '[]')]
+    }
+  },
+  {
+    name: 'PUBLISH_DONE before a document',
+    message: 'the publisher ended the media timeline before a document arrived: recording ended',
+    arrange: (session) => {
+      session.holdFetch = true
+    },
+    afterCatalog: (session) => {
+      session.open('timeline')[0].end({ code: 'TRACK_ENDED', reason: 'recording ended' })
+    }
+  },
+  {
+    name: 'a catalog without a timeline',
+    message: 'the catalog lists no media timeline for its tracks',
+    withTimeline: false,
+    arrange: () => {}
+  }
+]
+
+for (const { name, message, withTimeline = true, arrange, afterCatalog } of MEDIA_TIMELINE_FAILURES) {
+  test(`a VOD media timeline failure from ${name} is reported and leaves the timeline unseekable`, async () => {
+    // Arrange
+    const session = new VodSession()
+    session.fetchObjects = [textObject(1n, TIMELINE_DOCUMENT)]
+    arrange(session)
+    const player = await startedVodPlayer(session, withTimeline)
+    if (afterCatalog) {
+      afterCatalog(session)
+      await settle()
+    }
+
+    // Assert
+    expect(player.state.mediaTimelineStatus).toMatchObject({
+      key: 'mediaTimelineError',
+      state: 'error',
+      ...(message ? { text: `Media timeline error: ${message}`, message } : {})
+    })
+    if (!message) {
+      expect(player.state.mediaTimelineStatus.text).toMatch(/^Media timeline error: /)
+    }
+    expect(player.state.seek.seekable).toBe(false)
+  })
+}
+
+test('start with a shared BroadcastCatalog resolves when the media timeline SUBSCRIBE is refused', async () => {
+  // Arrange
+  const session = new VodSession()
+  session.absentTracks.add('timeline')
+  const catalog = new BroadcastCatalog(session.session, ['room'])
+  await catalog.start()
+  session.open(CATALOG_TRACK_NAME)[0].deliver(1n, vodCatalog())
+  await settle()
+  const player = new LivePlayer({ container: new FakePictureContainer() as unknown as HTMLElement })
+
+  // Act
+  await player.start(session.session, ['room'], catalog)
+  await settle()
+
+  // Assert
+  expect(player.state.mediaTimelineStatus).toMatchObject({
+    key: 'mediaTimelineError',
+    message: 'SUBSCRIBE_ERROR 4: track does not exist'
+  })
+  await catalog.close()
+})
+
+test('a malformed media timeline document arriving after a loaded one leaves the loaded status', async () => {
+  // Arrange
+  const session = new VodSession()
+  session.fetchObjects = [textObject(1n, TIMELINE_DOCUMENT)]
+  const player = await startedVodPlayer(session)
+  expect(player.state.mediaTimelineStatus.key).toBe('mediaTimelineLoaded')
+
+  // Act
+  session.open('timeline')[0].deliver(2n, '{')
+  await settle()
+
+  // Assert
+  expect(player.state.mediaTimelineStatus).toMatchObject({ key: 'mediaTimelineLoaded', state: 'ok' })
+  expect(player.state.seek.seekable).toBe(true)
+})
+
+test('stopping and starting after a media timeline failure loads the timeline', async () => {
+  // Arrange
+  const session = new VodSession()
+  session.absentTracks.add('timeline')
+  const player = await startedVodPlayer(session)
+  expect(player.state.mediaTimelineStatus.key).toBe('mediaTimelineError')
+
+  // Act
+  session.absentTracks.delete('timeline')
+  session.fetchObjects = [textObject(1n, TIMELINE_DOCUMENT)]
+  await player.stop()
+  await player.start(session.session, ['room'])
+  session.open(CATALOG_TRACK_NAME)[0].deliver(1n, vodCatalog())
+  await settle()
+
+  // Assert
+  expect(player.state.mediaTimelineStatus).toMatchObject({ key: 'mediaTimelineLoaded', state: 'ok' })
+  expect(player.state.seek.seekable).toBe(true)
+})
+
+test('a live broadcast whose catalog lists no media timeline stays not loaded', async () => {
+  // Arrange
+  const session = new FakeTextTrackSession()
+  const player = new LivePlayer({ container: new FakePictureContainer() as unknown as HTMLElement })
+  await player.start(session.session, ['room'])
+
+  // Act
+  session.open(CATALOG_TRACK_NAME)[0].deliver(
+    1n,
+    JSON.stringify({
+      version: 'draft-02',
+      tracks: [
+        { name: 'video', packaging: 'loc', role: 'video', isLive: true },
+        { name: 'audio', packaging: 'loc', role: 'audio', isLive: true }
+      ]
+    })
+  )
+  await settle()
+
+  // Assert
+  expect(player.state.mediaTimelineStatus).toEqual({
+    key: 'mediaTimelineNotLoaded',
+    text: 'Media timeline not loaded yet',
+    state: 'idle'
+  })
+})
+
+test('a PlaybackGroup of two VOD players ends after the range of the one whose media timeline loaded', async () => {
+  // Arrange
+  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
+  try {
+    const failedSession = new VodSession()
+    failedSession.absentTracks.add('timeline')
+    const loadedSession = new VodSession()
+    loadedSession.fetchObjects = [textObject(1n, TIMELINE_DOCUMENT)]
+    const failed = await startedVodPlayerIn(environment, failedSession)
+    const loaded = await startedVodPlayerIn(environment, loadedSession)
+    const group = new PlaybackGroup()
+    group.add(failed)
+    group.add(loaded)
+    await flushEnvironment(environment)
+    expect(group.state.mode).toBe('review')
+
+    // Act
+    environment.advanceTo(environment.nowMs + 5_000)
+    await flushEnvironment(environment)
+
+    // Assert
+    expect(group.state).toMatchObject({ ended: true, paused: true })
+  } finally {
+    environment.uninstall()
+  }
+})
+
+test('a PlaybackGroup does not end while another VOD player media timeline is still pending', async () => {
+  // Arrange
+  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
+  try {
+    const loadedSession = new VodSession()
+    loadedSession.fetchObjects = [textObject(1n, TIMELINE_DOCUMENT)]
+    const pendingSession = new VodSession()
+    pendingSession.holdFetch = true
+    const loaded = await startedVodPlayerIn(environment, loadedSession)
+    const pending = await startedVodPlayerIn(environment, pendingSession)
+    const group = new PlaybackGroup()
+    group.add(loaded)
+    group.add(pending)
+
+    // Act
+    environment.advanceTo(environment.nowMs + 5_000)
+    await flushEnvironment(environment)
+
+    // Assert
+    expect(group.state.ended).toBe(false)
   } finally {
     environment.uninstall()
   }

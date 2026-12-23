@@ -15,6 +15,7 @@ class FakeMember implements GroupMember {
   link: GroupLink | undefined
   paused = false
   audioContext: AudioContext | undefined
+  failed = false
 
   constructor(
     public playable: PlayableRange | undefined,
@@ -23,6 +24,10 @@ class FakeMember implements GroupMember {
 
   range(): PlayableRange | undefined {
     return this.playable
+  }
+
+  rangeFailed(): boolean {
+    return this.failed
   }
 
   livePositionMicros(): number | undefined {
@@ -593,4 +598,50 @@ test('a group that ended before a newly added event is no longer ended', () => {
   // Assert: it plays on from where it stopped
   expect(group.state).toMatchObject({ ended: false, paused: false })
   expect(group.state.positionMicros).toBeGreaterThan(T0 + 2 * SECOND)
+})
+
+test('a member whose range failed does not block the group from ending', () => {
+  // Arrange: one VOD member has a range and another failed to receive its media timeline
+  const healthy = new FakeMember(vod(0, 1))
+  const failed = new FakeMember(undefined)
+  failed.failed = true
+  const group = groupOf(healthy, failed)
+
+  // Act
+  advanceSeconds(1.5)
+
+  // Assert
+  expect(group.state).toMatchObject({ ended: true, paused: true })
+})
+
+test('a member whose range is still loading blocks the end until it fails', () => {
+  // Arrange: one VOD member has a range and another media timeline is still pending
+  const healthy = new FakeMember(vod(0, 1))
+  const loading = new FakeMember(undefined)
+  const group = groupOf(healthy, loading)
+  advanceSeconds(1.5)
+
+  // Assert: still loading blocks the end
+  expect(group.state).toMatchObject({ ended: false, paused: false })
+
+  // Act
+  loading.failed = true
+  advanceSeconds(0.5)
+
+  // Assert
+  expect(group.state).toMatchObject({ ended: true, paused: true })
+})
+
+test('a group whose members all failed to load a range never ends', () => {
+  // Arrange: a VOD member starts the group in review, then its media timeline fails
+  const member = new FakeMember(vod(0, 1))
+  const group = groupOf(member)
+  member.playable = undefined
+  member.failed = true
+
+  // Act
+  advanceSeconds(1.5)
+
+  // Assert
+  expect(group.state).toMatchObject({ ended: false, paused: false })
 })
