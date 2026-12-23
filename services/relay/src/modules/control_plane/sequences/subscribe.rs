@@ -24,7 +24,7 @@ use moqt::object::{ContentExists, Location};
 
 pub(crate) mod pending_producer_task;
 mod rendezvous;
-mod track_creation_task;
+pub(crate) mod track_creation_task;
 
 use self::{
     rendezvous::{HoldEnd, wait_for_publisher},

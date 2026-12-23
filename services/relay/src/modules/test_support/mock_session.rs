@@ -392,10 +392,18 @@ pub(crate) fn recorded_session_refusing_subscribe_after(
 }
 
 pub(crate) fn mock_session_refusing_subscribe(code: RequestErrorCode) -> Box<dyn Session> {
-    Box::new(MockUpstreamSession {
+    recorded_session_refusing_subscribe(code).0
+}
+
+pub(crate) fn recorded_session_refusing_subscribe(
+    code: RequestErrorCode,
+) -> (Box<dyn Session>, RecordedControlMessages) {
+    let recorded = RecordedControlMessages::default();
+    let session = Box::new(MockUpstreamSession {
         answer_subscribe: Some(SubscribeAnswer::Refuse(code)),
-        ..MockUpstreamSession::new(RecordedControlMessages::default())
-    })
+        ..MockUpstreamSession::new(recorded.clone())
+    });
+    (session, recorded)
 }
 
 pub(crate) fn mock_session_failing_subscribe(

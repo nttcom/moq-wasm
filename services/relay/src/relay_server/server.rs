@@ -17,7 +17,8 @@ use crate::{
             watched_namespace_job::WatchedNamespaceJob,
         },
         control_plane::{
-            control_message_forwarder::ControlMessageForwarder, relay_context::RelayContext,
+            control_message_forwarder::ControlMessageForwarder,
+            lost_track_lookup_job::LostTrackLookupJob, relay_context::RelayContext,
             session_workers::SessionWorkers,
             upstream_publisher_resolver::UpstreamPublisherResolver,
         },
@@ -68,6 +69,7 @@ pub struct RelayServer {
     _session_workers: SessionWorkers,
     _evict_job: EvictionJob,
     _watched_namespace_job: WatchedNamespaceJob,
+    _lost_track_lookup_job: LostTrackLookupJob,
     _disk_cache: Option<DiskCacheTask>,
 }
 
@@ -174,6 +176,7 @@ impl RelayServer {
         };
         let session_workers = SessionWorkers::run(session_added_receiver, ctx.clone());
         let evict_job = EvictionJob::run(ctx.cache_store.clone(), data_plane.cache);
+        let lost_track_lookup_job = LostTrackLookupJob::run(ctx.clone());
         Self {
             ctx,
             authenticator: Arc::new(authenticator),
@@ -184,6 +187,7 @@ impl RelayServer {
             _session_workers: session_workers,
             _evict_job: evict_job,
             _watched_namespace_job: watched_namespace_job,
+            _lost_track_lookup_job: lost_track_lookup_job,
             _disk_cache: disk_cache,
         }
     }

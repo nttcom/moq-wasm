@@ -33,12 +33,18 @@ use crate::modules::{
     namespace_registry::namespace_state::NamespaceSubscription,
     session::subscription::UpstreamSubscription,
 };
-use tokio::sync::{Notify, watch};
+use tokio::sync::{Notify, mpsc, watch};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TrackEntry {
     pub(crate) track_key: TrackKey,
     generation: u64,
+}
+
+/// A track kept for a lookup, with a pending producer that stands for it.
+pub(crate) struct LostTrack {
+    pub(crate) entry: TrackEntry,
+    pub(crate) viewer_session_id: SessionId,
 }
 
 pub(crate) enum TrackLookup {
@@ -158,6 +164,7 @@ pub(crate) struct InMemoryLocalPubSubDirectory {
     consumer_tracks: DashMap<(SessionId, u64), TrackKey>,
     rendezvous_waiters: DashMap<(SessionId, u64), RendezvousWaiterEntry>,
     draining_since_ms: OnceLock<u64>,
+    lost_tracks: OnceLock<mpsc::UnboundedSender<LostTrack>>,
     #[cfg(test)]
     pub(crate) steps: Steps<TrackStep>,
 }
@@ -170,9 +177,18 @@ impl InMemoryLocalPubSubDirectory {
             consumer_tracks: DashMap::new(),
             rendezvous_waiters: DashMap::new(),
             draining_since_ms: OnceLock::new(),
+            lost_tracks: OnceLock::new(),
             #[cfg(test)]
             steps: Steps::default(),
         }
+    }
+
+    /// The tracks to look publishers up for again. Without a receiver a track
+    /// ends with its last producer.
+    pub(crate) fn lost_tracks(&self) -> mpsc::UnboundedReceiver<LostTrack> {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        let _ = self.lost_tracks.set(sender);
+        receiver
     }
 
     fn new_track(&self, state: CreationState) -> Track {
@@ -560,6 +576,12 @@ impl InMemoryLocalPubSubDirectory {
         }
     }
 
+    pub(crate) fn found_no_publisher(&self, entry: &TrackEntry) {
+        if let Some(mut track) = self.track_mut(entry) {
+            track.found_no_publisher();
+        }
+    }
+
     pub(crate) fn begin_upstream_subscribe(
         &self,
         entry: &TrackEntry,
@@ -603,20 +625,21 @@ impl InMemoryLocalPubSubDirectory {
             PendingProducersOutcome::Kept => {
                 if !track.get().producers.is_empty() {
                     let track_key = track.key().clone();
-                    self.end_relay_consumers(
-                        track.get_mut(),
-                        &track_key,
-                        PublishDoneReason::publisher_session_closed(),
-                    );
+                    self.end_relay_consumers(track.get_mut(), &track_key);
                 }
                 false
             }
             PendingProducersOutcome::CreationFailed => {
+                track.get_mut().fail_creation();
                 track.remove();
                 false
             }
             PendingProducersOutcome::Ended(end) => {
                 let track_key = track.key().clone();
+                if self.look_up_publishers_again(track.get_mut(), &track_key, &end) {
+                    return false;
+                }
+                track.get_mut().fail_creation();
                 self.end_downstream_subscriptions(track.get_mut(), &track_key, end);
                 track.remove();
                 true
@@ -823,7 +846,7 @@ impl InMemoryLocalPubSubDirectory {
             return ProducerJoin::NotTaken;
         }
         track.producers.insert(publisher_session_id, producer);
-        track.mark_created();
+        track.producer_joined();
         ProducerJoin::Added
     }
 
@@ -896,6 +919,26 @@ impl InMemoryLocalPubSubDirectory {
         Some(track_key)
     }
 
+    fn look_up_publishers_again(
+        &self,
+        track: &mut Track,
+        track_key: &TrackKey,
+        end: &PublishDoneReason,
+    ) -> bool {
+        let Some(sender) = self.lost_tracks.get() else {
+            return false;
+        };
+        let Some(viewer_session_id) = track.begin_lookup(end) else {
+            return false;
+        };
+        sender
+            .send(LostTrack {
+                entry: Self::entry_of(track_key, track),
+                viewer_session_id,
+            })
+            .is_ok()
+    }
+
     fn end_publisher_subscription(
         &self,
         track_key: &TrackKey,
@@ -907,10 +950,13 @@ impl InMemoryLocalPubSubDirectory {
         };
         track.get_mut().producers.remove(&publisher_session_id)?;
         if !track.get().producers.is_empty() {
-            self.end_relay_consumers(track.get_mut(), track_key, end);
+            self.end_relay_consumers(track.get_mut(), track_key);
             return Some(Vec::new());
         }
         if track.get_mut().outlive_last_producer(end.clone()) {
+            return Some(Vec::new());
+        }
+        if self.look_up_publishers_again(track.get_mut(), track_key, &end) {
             return Some(Vec::new());
         }
         let removed = self.end_downstream_subscriptions(track.get_mut(), track_key, end);
@@ -1047,7 +1093,7 @@ impl InMemoryLocalPubSubDirectory {
     /// Split horizon: ends the relay consumers of a track that has producers
     /// but no client producer and no pending upstream SUBSCRIBE. Client
     /// consumers stay.
-    fn end_relay_consumers(&self, track: &mut Track, track_key: &TrackKey, end: PublishDoneReason) {
+    fn end_relay_consumers(&self, track: &mut Track, track_key: &TrackKey) {
         if track.producers.is_empty() || track.serves_relay_consumers() {
             return;
         }
@@ -1060,7 +1106,7 @@ impl InMemoryLocalPubSubDirectory {
         for key in relay_keys {
             if let Some(consumer) = track.consumers.remove(&key) {
                 self.consumer_tracks.remove(&key);
-                consumer.end(end.clone());
+                consumer.end(PublishDoneReason::publisher_session_closed());
             }
         }
         track.report_upstream_forward(track_key);
