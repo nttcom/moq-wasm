@@ -111,7 +111,7 @@ Chrome は静止した画面共有や canvas の capture を変化時しか出�
 - **player**: `stallTimeoutMs` は 500 ms・catalog `framerate` の 2 フレーム間隔・`stillFrameRepeat` の 3 倍（= 3 s、ジッターや再送 1〜2 回の欠落を許す）の最大を使う。field を知らない旧 player は 500 ms のままなので、静止画面では 1 s ごとに `buffering` が点滅する。
 
 ### 無音の省略 (`skipSilence`)
-会議のマイクは大半の時間が無音なので、`addSource` の `skipSilence: true`（既定 `false`）で無音中の音声送信を省く。音楽や共有画面の音は弱い部分まで切れるため対象外で、examples では meeting のマイクだけが有効にする。
+会議のマイクは大半の時間が無音なので、`addSource` の `skipSilence: true`（既定 `false`）で無音中の音声送信を省く。音楽や共有画面の音は弱い部分まで切れるため対象外とする。
 
 **送信側（音声 encoder worker）**
 - **判定 (`OpusActivity`)**: libopus 1.6.1 の音声・音楽判定（tonality 解析 + 小さな RNN）を移植し、20 ms ごとの入力 PCM を採点する。確率 0.1 以上か、直近の最大音量から 25 dB 以内なら有音とする。迷えば送る側に倒すため、話者との差が 25 dB 以内の騒音は送り続ける。16 kHz 未満の入力は判定せず常に送る。RNNoise の VAD は小さな声を落とすので使わない。
