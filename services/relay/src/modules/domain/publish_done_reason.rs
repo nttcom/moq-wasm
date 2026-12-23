@@ -14,6 +14,13 @@ impl PublishDoneReason {
         }
     }
 
+    /// A relay forwards the reason of its upstream, so a downstream relay
+    /// tells a lost publisher from one that ended the track (both are
+    /// TRACK_ENDED).
+    pub(crate) fn is_publisher_lost(&self) -> bool {
+        *self == Self::publisher_session_closed()
+    }
+
     pub(crate) fn subscription_ended() -> Self {
         Self {
             status_code: PublishDoneCode::SubscriptionEnded,

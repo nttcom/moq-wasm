@@ -10,7 +10,7 @@ use crate::modules::{
     domain::{publisher_match::PublisherMatch, session_id::SessionId, session_peer::SessionPeer},
 };
 
-pub(super) struct TrackCreationTask {
+pub(crate) struct TrackCreationTask {
     _join_handle: JoinHandle<()>,
 }
 
@@ -43,7 +43,7 @@ impl Drop for Creation<'_> {
 }
 
 impl TrackCreationTask {
-    pub(super) fn run(
+    pub(crate) fn run(
         ctx: RelayContext,
         session_id: SessionId,
         requester: SessionPeer,
@@ -77,9 +77,10 @@ impl TrackCreationTask {
                     .await;
                 #[cfg(test)]
                 ctx.directory.steps.before(TrackStep::Dispatch).await;
-                creation.failure = publishers
-                    .is_empty()
-                    .then(CreationFailure::publisher_not_found);
+                if publishers.is_empty() {
+                    ctx.directory.found_no_publisher(&entry);
+                    creation.failure = Some(CreationFailure::publisher_not_found());
+                }
                 subscribe_publishers(&ctx, &entry, session_id, publishers, new_group_request);
             }
             .instrument(span),

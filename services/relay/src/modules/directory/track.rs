@@ -169,6 +169,9 @@ pub(crate) enum PendingProducersOutcome {
     Ended(PublishDoneReason),
 }
 
+/// Publisher lookups in a row that bring no producer before a track ends.
+const MAX_LOOKUPS: usize = 3;
+
 /// Identifies one wait for a PUBLISH, so a task gives up only its own wait.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PublishWaitId(u64);
@@ -216,6 +219,8 @@ pub(crate) struct Track {
     next_publish_wait: u64,
     last_failure: Option<CreationFailure>,
     last_producer_end: Option<PublishDoneReason>,
+    /// Lookups started since a producer last joined.
+    lookups: usize,
     reservations: Reservations,
     pending_consumers: HashSet<SessionId>,
     pub(crate) new_group_requests: NewGroupRequestGate,
@@ -233,6 +238,7 @@ impl Track {
             next_publish_wait: 0,
             last_failure: None,
             last_producer_end: None,
+            lookups: 0,
             reservations: Reservations::default(),
             pending_consumers: HashSet::new(),
             new_group_requests: NewGroupRequestGate::default(),
@@ -256,11 +262,13 @@ impl Track {
         let forward = self.upstream_forward(&producer.state);
         producer.state.forward = forward;
         let replaced = self.producers.insert(publisher_session_id, producer);
-        self.mark_created();
+        self.producer_joined();
         (forward, replaced)
     }
 
-    pub(crate) fn mark_created(&self) {
+    pub(crate) fn producer_joined(&mut self) {
+        self.lookups = 0;
+        self.last_failure = None;
         self.creation.send_if_modified(|state| {
             let was_creating = *state == CreationState::Creating;
             if was_creating {
@@ -410,27 +418,66 @@ impl Track {
         true
     }
 
+    /// Keeps a watched track whose publisher was lost, with one pending producer
+    /// that stands for the lookup the caller starts for the returned viewer.
+    pub(crate) fn begin_lookup(&mut self, end: &PublishDoneReason) -> Option<SessionId> {
+        let viewer_session_id = self
+            .consumers
+            .iter()
+            .find(|(_, consumer)| consumer.peer == SessionPeer::Client)
+            .map(|((session_id, _), _)| *session_id)?;
+        if !end.is_publisher_lost()
+            || self.lookups == MAX_LOOKUPS
+            || self.last_failure.as_ref().is_some_and(|failure| {
+                matches!(
+                    failure.code,
+                    RequestErrorCode::Timeout | RequestErrorCode::MalformedTrack
+                )
+            })
+        {
+            return None;
+        }
+        self.lookups += 1;
+        self.pending_producers.add(1, 1);
+        self.last_producer_end = Some(end.clone());
+        self.last_failure = None;
+        self.creation.send_replace(CreationState::Creating);
+        Some(viewer_session_id)
+    }
+
+    /// Looking again at once would find nobody either.
+    pub(crate) fn found_no_publisher(&mut self) {
+        if self.producers.is_empty() {
+            self.lookups = MAX_LOOKUPS;
+        }
+    }
+
+    pub(crate) fn fail_creation(&mut self) {
+        let failure = self
+            .last_failure
+            .take()
+            .unwrap_or_else(CreationFailure::publisher_not_found);
+        let _ = self.creation.send(CreationState::Failed(failure));
+    }
+
     pub(crate) fn pending_producer_ended(
         &mut self,
         failure: Option<CreationFailure>,
         match_kind: PublisherMatch,
     ) -> PendingProducersOutcome {
         self.pending_producers.end(match_kind);
-        if failure.is_some() {
-            self.last_failure = failure;
-        }
         if !self.producers.is_empty() {
             return PendingProducersOutcome::Kept;
         }
-        let held_by_exact = self.last_producer_end.is_some() && self.pending_producers.exact > 0;
-        if self.pending_producers.total > 0 && (self.last_producer_end.is_none() || held_by_exact) {
+        if failure.is_some() {
+            self.last_failure = failure;
+        }
+        let waits_for_every_producer = self.last_producer_end.is_none() || self.lookups > 0;
+        if self.pending_producers.exact > 0
+            || (waits_for_every_producer && self.pending_producers.total > 0)
+        {
             return PendingProducersOutcome::Kept;
         }
-        let failure = self
-            .last_failure
-            .take()
-            .unwrap_or_else(CreationFailure::publisher_not_found);
-        let _ = self.creation.send(CreationState::Failed(failure));
         match self.last_producer_end.take() {
             Some(end) => PendingProducersOutcome::Ended(end),
             None => PendingProducersOutcome::CreationFailed,
