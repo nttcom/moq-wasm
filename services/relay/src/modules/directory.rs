@@ -899,10 +899,8 @@ impl InMemoryLocalPubSubDirectory {
             }
             return None;
         };
-        if !self.end_publisher_subscription(&track_key, publisher_session_id, end) {
-            return None;
-        }
-        Some(track_key)
+        self.end_publisher_subscription(&track_key, publisher_session_id, end)
+            .then_some(track_key)
     }
 
     fn look_up_publishers_again(
@@ -944,16 +942,12 @@ impl InMemoryLocalPubSubDirectory {
         }
         if !track.get().producers.is_empty() {
             self.end_relay_consumers(track.get_mut(), track_key);
-            return true;
+        } else if !track.get_mut().outlive_last_producer(end.clone())
+            && !self.look_up_publishers_again(track.get_mut(), track_key, &end)
+        {
+            self.end_downstream_subscriptions(track.get_mut(), end);
+            track.remove();
         }
-        if track.get_mut().outlive_last_producer(end.clone()) {
-            return true;
-        }
-        if self.look_up_publishers_again(track.get_mut(), track_key, &end) {
-            return true;
-        }
-        self.end_downstream_subscriptions(track.get_mut(), end);
-        track.remove();
         true
     }
 
