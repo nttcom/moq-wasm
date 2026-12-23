@@ -235,7 +235,7 @@ async fn stop(state: &ServerState, headers: &HeaderMap, bot_type: &str, id: &str
         Ok(record) => record,
         Err(rejection) => return rejection_response(&rejection),
     };
-    match state.bots.stop(id).await {
+    match state.bots.stop(&record, now_ms()).await {
         Ok(()) => {
             tracing::info!(
                 bot_id = id,
@@ -385,7 +385,7 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
-    use crate::test_support::{launch_token_answer, test_bots};
+    use crate::test_support::{give_bot_key, launch_token_answer, test_bots};
 
     async fn start_server() -> (String, BotDispatcherServer, StubServer) {
         let vts = StubServer::run(StatusCode::OK, launch_token_answer()).await;
@@ -593,6 +593,87 @@ mod tests {
         assert_eq!(stopped, StatusCode::ACCEPTED);
         assert_eq!(unauthenticated, StatusCode::UNAUTHORIZED);
         assert_eq!(launch_token_as_bot, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_starting_bot_frees_the_room_and_ends_it() {
+        // Arrange
+        let vts = StubServer::run(StatusCode::OK, launch_token_answer()).await;
+        let test = test_bots();
+        let store = test.store.clone();
+        let _registry = test._registry;
+        let (base, _server) = serve(test.bots, &vts).await;
+        let client = reqwest::Client::new();
+        let started = client
+            .post(format!("{base}/bots/recorder"))
+            .bearer_auth("launch-token")
+            .json(&json!({ "namespace_prefix": "app/room" }))
+            .send()
+            .await
+            .unwrap();
+        let started_status = started.status();
+        let first: Value = started.json().await.unwrap();
+        let first_id = first["id"].as_str().unwrap().to_string();
+        give_bot_key(&store, &first_id, "first-key").await;
+
+        // Act
+        let deleted = client
+            .delete(format!("{base}/bots/recorder/{first_id}"))
+            .bearer_auth("launch-token")
+            .send()
+            .await
+            .unwrap()
+            .status();
+        let second = client
+            .post(format!("{base}/bots/recorder"))
+            .bearer_auth("launch-token")
+            .json(&json!({ "namespace_prefix": "app/room" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(second.status(), StatusCode::CREATED);
+        let second: Value = second.json().await.unwrap();
+        let second_id = second["id"].as_str().unwrap();
+        let shown: Value = client
+            .get(format!("{base}/bots/recorder/{first_id}"))
+            .bearer_auth("launch-token")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let first_token = client
+            .post(format!("{base}/bots/recorder/{first_id}/token"))
+            .bearer_auth("first-key")
+            .send()
+            .await
+            .unwrap()
+            .status();
+        let first_heartbeat = client
+            .post(format!("{base}/bots/recorder/{first_id}/heartbeat"))
+            .bearer_auth("first-key")
+            .json(&json!({ "state": "finished" }))
+            .send()
+            .await
+            .unwrap()
+            .status();
+        give_bot_key(&store, second_id, "second-key").await;
+        let second_token = client
+            .post(format!("{base}/bots/recorder/{second_id}/token"))
+            .bearer_auth("second-key")
+            .send()
+            .await
+            .unwrap()
+            .status();
+
+        // Assert
+        assert_eq!(started_status, StatusCode::CREATED);
+        assert_eq!(deleted, StatusCode::ACCEPTED);
+        assert_eq!(shown["state"], "finished");
+        assert_eq!(first_token, StatusCode::GONE);
+        assert_eq!(first_heartbeat, StatusCode::GONE);
+        assert_eq!(second_token, StatusCode::OK);
     }
 
     #[tokio::test]

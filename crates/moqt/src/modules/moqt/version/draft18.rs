@@ -525,13 +525,10 @@ impl ControlChannel {
         }
         let (send_stream, receive_stream) = match published_track {
             Some((track_namespace, track_name)) => {
-                self.open_publish_stream(connection, &track_namespace, &track_name)
+                self.open_publish_stream(connection, request_id, &track_namespace, &track_name)
                     .await?
             }
-            None => match connection.transport.open_bi().await {
-                Ok(streams) => streams,
-                Err(_) => return Err(connection.session_closed().await),
-            },
+            None => connection.open_request_stream(request_id).await?,
         };
         let sender = Arc::new(StreamSender::new(send_stream));
         debug_assert_eq!(request_id, reservation.request_id());
@@ -899,7 +896,7 @@ mod tests {
                 answer_at_withdrawal::{
                     for_each_select_seed, in_memory_draft18_sessions_answering_at_withdrawal,
                 },
-                data_receiver, datagram_object,
+                capture_warnings, data_receiver, datagram_object,
                 holding_close::in_memory_draft18_sessions_holding_accepted_close,
                 in_memory_draft18_sessions, location, mandatory_track_properties, next_datagram,
                 next_event, next_subgroup, notify_datagram, published_track_between,
@@ -5550,6 +5547,49 @@ mod tests {
             matches!(first, Some(messages::Message::RequestOk(_))),
             "{first:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn requests_waiting_for_a_stream_warn_once_each() {
+        // Arrange
+        let (telemetry, _guard) = capture_warnings();
+        let (_client, server) =
+            spawn_connected_draft18_sessions("draft18-stream-limit", "moqt").await;
+        let _streams = use_up_bidi_streams(&server).await;
+        let publisher = server.publisher();
+        let mut subscriber = server.subscriber();
+        tokio::time::pause();
+
+        // Act
+        let published = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            publisher.publish(
+                TrackNamespace::from(["live"]),
+                "video".into(),
+                PublishOption::default(),
+            ),
+        )
+        .await;
+        let subscribed = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            subscriber.subscribe(
+                TrackNamespace::from(["live"]),
+                "audio".into(),
+                SubscribeOption::default(),
+            ),
+        )
+        .await;
+
+        // Assert
+        assert!(published.is_err(), "{published:?}");
+        assert!(subscribed.is_err(), "{subscribed:?}");
+        let warnings = telemetry
+            .events("request waits for a stream: the peer's bidirectional stream limit is reached");
+        assert_eq!(warnings.len(), 2);
+        for warning in &warnings {
+            assert!(warning.field("request_id").is_some());
+            assert!(warning.field("remote_address").is_some());
+        }
     }
 
     #[tokio::test]

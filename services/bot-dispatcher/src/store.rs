@@ -25,6 +25,13 @@ impl BotState {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum StartOutcome {
+    Admitted,
+    Cancelled,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum BotAuth {
@@ -114,6 +121,33 @@ impl BotStore {
         Ok(self.get(&self.bot_key(id, "stop")).await?.is_some())
     }
 
+    /// Stores `outcome` unless an earlier call on any instance settled this
+    /// bot's start, and returns the outcome that stands.
+    pub(crate) async fn settle_start(
+        &self,
+        id: &str,
+        outcome: StartOutcome,
+    ) -> Result<StartOutcome> {
+        let key = self.bot_key(id, "start");
+        let payload = PutPayload::from(serde_json::to_vec(&outcome)?);
+        match self
+            .store
+            .put_opts(&key, payload, PutOptions::from(PutMode::Create))
+            .await
+        {
+            Ok(_) => Ok(outcome),
+            Err(object_store::Error::AlreadyExists { .. })
+            | Err(object_store::Error::Precondition { .. }) => {
+                let stored = self
+                    .get(&key)
+                    .await?
+                    .with_context(|| format!("{key} disappeared after create conflict"))?;
+                serde_json::from_slice(&stored).with_context(|| format!("malformed {key}"))
+            }
+            Err(error) => Err(error).with_context(|| format!("cannot write {key}")),
+        }
+    }
+
     pub(crate) async fn room_holder(
         &self,
         bot_type: &str,
@@ -180,7 +214,16 @@ impl BotStore {
 
     pub(crate) async fn remove_active(&self, record: &BotRecord) -> Result<()> {
         let key = self.active_key(&record.bot_type, &record.app_id, &record.id);
-        match self.store.delete(&key).await {
+        self.delete(&key).await
+    }
+
+    pub(crate) async fn remove_record(&self, id: &str) -> Result<()> {
+        let key = self.bot_key(id, "json");
+        self.delete(&key).await
+    }
+
+    async fn delete(&self, key: &Path) -> Result<()> {
+        match self.store.delete(key).await {
             Ok(()) | Err(object_store::Error::NotFound { .. }) => Ok(()),
             Err(error) => Err(error).with_context(|| format!("cannot delete {key}")),
         }
@@ -206,6 +249,22 @@ impl BotStore {
                     .filter_map(|object| object.location.filename().map(str::to_string)),
             );
         }
+        Ok(ids)
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn record_ids(&self) -> Result<Vec<String>> {
+        let index = self.prefix.clone().join("bots");
+        let mut ids: Vec<String> = self
+            .list(&index)
+            .await?
+            .objects
+            .iter()
+            .filter_map(|object| object.location.filename())
+            .filter_map(|name| name.strip_suffix(".json"))
+            .map(str::to_string)
+            .collect();
+        ids.sort();
         Ok(ids)
     }
 

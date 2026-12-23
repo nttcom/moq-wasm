@@ -38,7 +38,7 @@ COPY keys /workspace/services/relay/keys
 
 FROM ${RELAY_BINARY} AS builder
 
-FROM gcr.io/distroless/cc-debian13:nonroot@sha256:83b9b50586253821cf63ffcec87d3d94265a093ad30da232039af962dd8f4edf
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd
 ARG RELAY_BUILD_PROFILE
 
 WORKDIR /app

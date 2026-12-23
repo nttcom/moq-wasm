@@ -22,7 +22,7 @@ pub(crate) use ::model_traces;
 use std::{
     collections::HashMap,
     net::Ipv4Addr,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -58,6 +58,7 @@ use crate::modules::transport::{
     connect_timing::ConnectTiming,
     native::native_connection_creator::NativeConnectionCreator,
     qmux::{in_memory::InMemorySource, message_transport::MessageSource},
+    reloading_certificate::ReloadingCertificate,
     transport_connection::{BoxedConnection, BoxedReceiveStream, BoxedSendStream},
     transport_connection_creator::{TransportAccepting, TransportConnectionCreator},
     transport_send_stream::{TransportSendError, TransportSendStream},
@@ -236,7 +237,7 @@ pub(crate) async fn written_uni_stream(name: &str, scheme: &str, path: &str) -> 
     }
 }
 
-/// More than quinn's default limit of 100 concurrent bidirectional streams.
+/// More than quinn's default limit of 100 concurrent streams of each kind.
 const OPEN_STREAMS: usize = 150;
 
 async fn open_bi_streams(connection: &BoxedConnection) -> anyhow::Result<Vec<impl Sized>> {
@@ -247,17 +248,28 @@ async fn open_bi_streams(connection: &BoxedConnection) -> anyhow::Result<Vec<imp
     Ok(streams)
 }
 
-pub(crate) async fn assert_both_sides_open_bi_streams(
+async fn open_uni_streams(connection: &BoxedConnection) -> anyhow::Result<Vec<impl Sized>> {
+    let mut streams = Vec::with_capacity(OPEN_STREAMS);
+    for _ in 0..OPEN_STREAMS {
+        streams.push(connection.open_uni().await?);
+    }
+    Ok(streams)
+}
+
+pub(crate) async fn assert_both_sides_open_streams(
     client: &BoxedConnection,
     server: &BoxedConnection,
 ) {
     let opened = tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
-        tokio::join!(open_bi_streams(client), open_bi_streams(server))
+        tokio::try_join!(
+            open_bi_streams(client),
+            open_bi_streams(server),
+            open_uni_streams(client),
+            open_uni_streams(server),
+        )
     })
     .await;
-    let (from_client, from_server) = opened.expect("every stream opens in time");
-    assert!(from_client.is_ok(), "{:?}", from_client.err());
-    assert!(from_server.is_ok(), "{:?}", from_server.err());
+    opened.expect("every stream opens in time").unwrap();
 }
 
 pub(crate) fn spawn_native_server_handshake(
@@ -352,7 +364,12 @@ impl TransportConnectionCreator for WebSocketOnlyCreator {
         protocols: ApplicationProtocols,
     ) -> anyhow::Result<Self> {
         let refusing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let listener = WebSocketListener::bind(port, cert_path, key_path, protocols, refusing)?;
+        let listener = WebSocketListener::bind(
+            port,
+            ReloadingCertificate::load(Path::new(cert_path), Path::new(key_path))?,
+            protocols,
+            refusing,
+        )?;
         Ok(Self { listener, port })
     }
 

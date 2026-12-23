@@ -9,7 +9,7 @@
 ## Context
 
 - QMux over WebSocket (`draft-lcurley-qmux-websocket-00`) is the fallback for clients that cannot use QUIC. The relay accepts TLS WebSocket upgrades on TCP, negotiates the QMux subprotocol through `Sec-WebSocket-Protocol`, and exchanges binary, Ping, Pong, and Close frames. The native client needs the counterpart for `wss://` URLs and tests. `moqt` already handles TLS through `rustls` and `tokio-rustls`, so the WebSocket crate only needs to run over an `AsyncRead + AsyncWrite` stream.
-- Gemini Live Translate (`gemini-3.5-live-translate-preview`) is available only over the bidirectional JSON-over-WebSocket Live API (`setup`, `realtimeInput` with 16 kHz PCM, and `serverContent` with 24 kHz translated PCM). `reqwest` does request and response HTTP only, and Google has no official Rust SDK.
+- Gemini Live Translate (`gemini-4-live-translate`) is available only over the bidirectional JSON-over-WebSocket Live API (`setup`, `realtimeInput` with 16 kHz PCM, and `serverContent` with 24 kHz translated PCM). `reqwest` does request and response HTTP only, and Google has no official Rust SDK.
 
 ## Alternatives
 

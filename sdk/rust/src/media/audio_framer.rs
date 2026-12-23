@@ -25,7 +25,9 @@ pub struct AudioFrame {
 /// Continuous audio is timed by its sample count, so jitter in the capture
 /// times does not reach the frames. Counting alone would leave all audio after
 /// lost samples early by the loss, so a gap restarts the count at the capture
-/// time of the audio after it.
+/// time of the audio after it. Capture times earlier than the count predicts
+/// slew the anchor back by at most 1% per push, keeping a fast microphone or a
+/// backward clock step from leaving audio ahead of the capture times.
 pub struct AudioFramer {
     format: AudioFormat,
     samples_per_frame: usize,
@@ -70,8 +72,10 @@ impl AudioFramer {
     ///
     /// Samples captured later than the end of the previous ones by more than
     /// 20 ms, or by more than their own duration if that is longer, follow a
-    /// gap: the incomplete frame before it is dropped. Earlier ones are taken
-    /// as continuous, so timestamps never go back.
+    /// gap: the incomplete frame before it is dropped. Earlier ones within that
+    /// tolerance are taken as continuous; further earlier ones move the anchor
+    /// back by at most 1% of the shorter of the push and the frame duration,
+    /// and timestamps still strictly increase.
     ///
     /// # Panics
     ///
@@ -99,7 +103,17 @@ impl AudioFramer {
                     self.anchor_micros = Some(capture_micros);
                     capture_micros
                 } else {
-                    anchor
+                    let lead = expected.saturating_sub(u128::from(capture_micros));
+                    if lead > tolerance {
+                        let frame_duration =
+                            self.samples_per_frame as u128 * 1_000_000 / sample_rate;
+                        let step = (lead - tolerance).min(push_duration.min(frame_duration) / 100);
+                        let moved = anchor.saturating_sub(step as u64);
+                        self.anchor_micros = Some(moved);
+                        moved
+                    } else {
+                        anchor
+                    }
                 }
             }
             None => {
@@ -255,9 +269,85 @@ mod tests {
         // Act
         frames.extend(framer.push(ANCHOR - 500_000, &vec![0.0_f32; 960]));
 
-        // Assert
+        // Assert: the anchor slews back by 1% of the frame duration
         let timestamps: Vec<u64> = frames.iter().map(|frame| frame.timestamp_micros).collect();
-        assert_eq!(timestamps, vec![ANCHOR, ANCHOR + 20_000]);
+        assert_eq!(timestamps, vec![ANCHOR, ANCHOR + 19_800]);
+    }
+
+    #[test]
+    fn a_fast_clock_keeps_the_lead_near_the_tolerance() {
+        // Arrange: 1,000 ppm fast means 48,048 samples per wall-clock second
+        let sample_rate = 48_000u128;
+        let fast_rate = 48_048u128;
+        let tolerance = 20_000u128;
+        let mut framer = AudioFramer::new(format(48_000, 1), Duration::from_millis(20));
+        let samples = vec![0.0_f32; 480];
+        let mut samples_pushed = 0u64;
+        let mut leads = Vec::new();
+
+        // Act: simulate 5 minutes of 10 ms pushes
+        for _ in 0..30_000 {
+            let capture = ANCHOR + (u128::from(samples_pushed) * 1_000_000 / fast_rate) as u64;
+            let expected = match framer.anchor_micros {
+                Some(anchor) => {
+                    u128::from(anchor)
+                        + u128::from(framer.samples_since_anchor) * 1_000_000 / sample_rate
+                }
+                None => u128::from(capture),
+            };
+            leads.push(expected.saturating_sub(u128::from(capture)));
+            framer.push(capture, &samples);
+            samples_pushed += 480;
+        }
+
+        // Assert: after warm-up the lead stays at the tolerance instead of
+        // growing with the clock's drift
+        let steady = &leads[3_000..];
+        assert!(steady.iter().all(|&lead| lead >= tolerance));
+        assert!(steady.iter().all(|&lead| lead <= tolerance + 1_000));
+        assert!(leads.iter().all(|&lead| lead <= tolerance + 1_000));
+    }
+
+    #[test]
+    fn a_one_second_backward_step_slews_back_within_one_percent_per_push() {
+        // Arrange
+        let mut framer = AudioFramer::new(format(48_000, 1), Duration::from_millis(20));
+        let push = vec![0.0_f32; 480];
+        let mut capture = ANCHOR;
+        let mut timestamps = Vec::new();
+        for _ in 0..100 {
+            timestamps.extend(
+                framer
+                    .push(capture, &push)
+                    .iter()
+                    .map(|frame| frame.timestamp_micros),
+            );
+            capture += 10_000;
+        }
+        let mut previous_anchor = framer.anchor_micros.unwrap();
+
+        // Act: step the wall clock back 1 s, then push 200 s of audio
+        capture -= 1_000_000;
+        for _ in 0..20_000 {
+            timestamps.extend(
+                framer
+                    .push(capture, &push)
+                    .iter()
+                    .map(|frame| frame.timestamp_micros),
+            );
+            let anchor = framer.anchor_micros.unwrap();
+            assert!(previous_anchor - anchor <= 100);
+            previous_anchor = anchor;
+            capture += 10_000;
+        }
+
+        // Assert: timestamps stayed increasing and the lead converged to the tolerance
+        assert!(timestamps.windows(2).all(|pair| pair[0] < pair[1]));
+        let anchor = framer.anchor_micros.unwrap();
+        let expected =
+            u128::from(anchor) + u128::from(framer.samples_since_anchor) * 1_000_000 / 48_000;
+        let lead = expected.saturating_sub(u128::from(capture));
+        assert!(lead <= 21_000, "lead {lead}");
     }
 
     #[test]
@@ -424,7 +514,7 @@ mod tests {
 
     proptest! {
         #[test]
-        fn frames_stay_monotonic_and_exact_under_any_pushes(
+        fn frames_stay_monotonic_under_any_pushes(
             (format, frame) in formats(),
             anchor in 0u64..=2_000_000_000_000_000u64,
             pushes in prop::collection::vec(
@@ -437,8 +527,6 @@ mod tests {
             let frame_samples =
                 (u128::from(format.sample_rate) * frame.as_nanos() / 1_000_000_000) as usize;
             let frame_len = frame_samples * channels;
-            let frame_micros =
-                (frame_samples as u128 * 1_000_000 / u128::from(format.sample_rate)) as u64;
             let mut framer = AudioFramer::new(format, frame);
             let mut capture = anchor;
             let mut frames = Vec::new();
@@ -460,7 +548,34 @@ mod tests {
                 prop_assert_eq!(frame.samples.len(), frame_len);
                 if let Some(last) = previous {
                     prop_assert!(frame.timestamp_micros > last);
-                    prop_assert!(frame.timestamp_micros - last >= frame_micros);
+                }
+                previous = Some(frame.timestamp_micros);
+            }
+        }
+
+        #[test]
+        fn timestamps_strictly_increase_for_any_capture_times_and_push_sizes(
+            (format, frame) in formats(),
+            pushes in prop::collection::vec((0usize..=2_000, any::<u64>()), 1..=24),
+        ) {
+            // Arrange
+            let channels = usize::from(format.channels);
+            let mut framer = AudioFramer::new(format, frame);
+            let mut frames = Vec::new();
+
+            // Act
+            for (samples_per_channel, capture) in pushes {
+                let samples: Vec<f32> = (0..samples_per_channel * channels)
+                    .map(|i| ((i % 7) as f32 - 3.0) / 3.0)
+                    .collect();
+                frames.extend(framer.push(capture, &samples));
+            }
+
+            // Assert
+            let mut previous = None;
+            for frame in &frames {
+                if let Some(last) = previous {
+                    prop_assert!(frame.timestamp_micros > last);
                 }
                 previous = Some(frame.timestamp_micros);
             }

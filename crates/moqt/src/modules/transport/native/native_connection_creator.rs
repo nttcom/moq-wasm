@@ -1,6 +1,7 @@
 use crate::modules::moqt::domains::endpoint::CertificateVerification;
 use crate::modules::transport::transport_connection::BoxedConnection;
 use std::{
+    path::Path,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -19,6 +20,7 @@ use crate::modules::transport::{
     connect_timing::{ConnectPhase, ConnectTiming},
     dual_stack_bind::{EPHEMERAL_PORT_ATTEMPTS, bind_dual_stack},
     quic::quic_connection::{QUICConnection, negotiated_alpn},
+    reloading_certificate::ReloadingCertificate,
     server_transport_config::quic_server_config,
     transport_connection_creator::{TransportAccepting, TransportConnectionCreator},
     websocket::{
@@ -105,8 +107,9 @@ impl TransportConnectionCreator for NativeConnectionCreator {
             .into_iter()
             .chain(protocols.quic_alpn_list())
             .collect();
+        let certificate = ReloadingCertificate::load(Path::new(cert_path), Path::new(key_path))?;
         let server_config =
-            quic_server_config(cert_path, key_path, keep_alive_sec, alpn_protocols)?;
+            quic_server_config(certificate.clone(), keep_alive_sec, alpn_protocols)?;
 
         let refusing = Arc::new(AtomicBool::new(false));
         // Port 0 lets UDP pick the number and TCP then takes the same one. The
@@ -120,8 +123,7 @@ impl TransportConnectionCreator for NativeConnectionCreator {
             })?;
             match WebSocketListener::bind(
                 quic.local_addr()?.port(),
-                cert_path,
-                key_path,
+                certificate.clone(),
                 protocols.clone(),
                 refusing.clone(),
             ) {
@@ -266,12 +268,16 @@ async fn handshake_quic(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use bytes::BytesMut;
+
     use super::NativeConnectionCreator;
     use crate::CertificateVerification;
     use crate::modules::{
         moqt::version::{DEFAULT_VERSIONS, application_protocols},
         test_support::{
-            HANDSHAKE_TIMEOUT, assert_both_sides_open_bi_streams, connect_sessions,
+            HANDSHAKE_TIMEOUT, WRITTEN, assert_both_sides_open_streams, connect_sessions,
             connect_transports, native_client, self_signed_server_config, server_transport_creator,
             spawn_native_server, within,
         },
@@ -280,6 +286,8 @@ mod tests {
             application_protocol::{ApplicationProtocols, NegotiatedProtocol},
             connect_target::ConnectTarget,
             connect_timing::ConnectTiming,
+            qmux::in_memory::read_to_end,
+            transport_connection::BoxedConnection,
             transport_connection_creator::TransportConnectionCreator,
         },
     };
@@ -337,7 +345,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn web_transport_sessions_keep_more_than_a_hundred_bidirectional_streams_open() {
+    async fn web_transport_sessions_keep_more_than_a_hundred_streams_of_each_kind_open() {
         // Arrange
         let protocols = application_protocols(DEFAULT_VERSIONS).unwrap();
         let (client, server) = connect_transports(
@@ -350,7 +358,7 @@ mod tests {
         .await;
 
         // Act / Assert
-        assert_both_sides_open_bi_streams(&client, &server).await;
+        assert_both_sides_open_streams(&client, &server).await;
     }
 
     #[tokio::test]
@@ -450,6 +458,96 @@ mod tests {
 
         // Assert
         result.unwrap();
+    }
+
+    /// `None` when the connect fails, as it does for a certificate the client does not trust.
+    async fn connect_trusting(
+        server: &NativeConnectionCreator,
+        scheme: &str,
+        trusted_cert_path: &str,
+    ) -> Option<(BoxedConnection, BoxedConnection)> {
+        let client = NativeConnectionCreator::client(
+            &CertificateVerification::TrustedCertificates(trusted_cert_path.into()),
+            application_protocols(DEFAULT_VERSIONS).unwrap(),
+        )
+        .unwrap();
+        let port = server.local_port().unwrap();
+        let target = ConnectTarget::parse(&format!("{scheme}://127.0.0.1:{port}/moq")).unwrap();
+        let mut timing = ConnectTiming::connect();
+        let accept = async {
+            loop {
+                if let Ok(accepted) = server.accept_new_transport().await.unwrap().await {
+                    return accepted;
+                }
+            }
+        };
+        tokio::pin!(accept);
+        let connect = client.create_new_transport(&target, &mut timing);
+        tokio::pin!(connect);
+        tokio::select! {
+            connected = &mut connect => {
+                let connected = connected.ok()?;
+                Some((connected, accept.await))
+            }
+            accepted = &mut accept => Some((connect.await.ok()?, accepted)),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_replaced_certificate_reaches_new_connections_and_keeps_open_ones_running() {
+        for scheme in ["moqt", "https", "wss"] {
+            // Arrange
+            let served = self_signed_server_config("native-cert-served");
+            let old_cert_path = self_signed_server_config("native-cert-old").cert_path;
+            std::fs::copy(&served.cert_path, &old_cert_path).unwrap();
+            let next = self_signed_server_config("native-cert-next");
+            let server = NativeConnectionCreator::server(
+                &served.cert_path,
+                &served.key_path,
+                0,
+                served.keep_alive_interval_sec,
+                application_protocols(DEFAULT_VERSIONS).unwrap(),
+            )
+            .unwrap();
+            let (client_side, server_side) =
+                within(connect_trusting(&server, scheme, &old_cert_path))
+                    .await
+                    .unwrap_or_else(|| panic!("{scheme}: the first certificate is trusted"));
+            assert!(
+                within(connect_trusting(&server, scheme, &next.cert_path))
+                    .await
+                    .is_none(),
+                "{scheme}: the next certificate is not served yet"
+            );
+
+            // Act
+            std::fs::copy(&next.cert_path, &served.cert_path).unwrap();
+            std::fs::copy(&next.key_path, &served.key_path).unwrap();
+            within(async {
+                while connect_trusting(&server, scheme, &next.cert_path)
+                    .await
+                    .is_none()
+                {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await;
+
+            // Assert
+            assert!(
+                within(connect_trusting(&server, scheme, &old_cert_path))
+                    .await
+                    .is_none(),
+                "{scheme}: the old certificate is still served"
+            );
+            let mut sender = client_side.open_uni().await.unwrap();
+            sender.send(&BytesMut::from(WRITTEN)).await.unwrap();
+            let mut receiver = within(server_side.accept_uni()).await.unwrap();
+            sender.close().unwrap();
+            let received = within(read_to_end(&mut receiver)).await;
+            assert_eq!(received.unwrap(), WRITTEN, "{scheme}");
+            assert_both_sides_open_streams(&client_side, &server_side).await;
+        }
     }
 
     #[tokio::test]

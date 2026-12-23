@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 09579f3f328a265735a9257e63128cc671e81cf832c2c3c2f841ec275ed81cfd # shrinks to mutations = [Byte(Index(2527412870895535936), 127)]
+cc 3550f607b2fce951b91a29e547f31d5713d135d5a228f964685fede48835e514 # shrinks to mutations = [RemoveFragment(Index(3310954064511970803)), Word(Index(15145156215886440703), 1)]
+cc 8b6b0847cf9377c2819bf4b2f604a2042af7cb7cd2069c959d877cc0b01a6a44 # shrinks to mutations = [RemoveFragment(Index(0)), Byte(Index(949515360750435705), 127)]

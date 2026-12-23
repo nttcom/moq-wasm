@@ -241,6 +241,22 @@ await player.dispose()
 await catalog.close()
 ```
 
+A recording cannot play without its media timeline. When a player cannot receive it, `start` still resolves and `state.mediaTimelineStatus` becomes `mediaTimelineError`. To try again, `stop` and `start` the player. A `PlaybackGroup` ends without waiting for that player, so it need not be removed:
+
+```ts
+const player = new LivePlayer({
+  container,
+  callbacks: {
+    onStateChange: () => {
+      const { mediaTimelineStatus } = player.state
+      if (mediaTimelineStatus.state === 'error') {
+        showError(mediaTimelineStatus.text)
+      }
+    }
+  }
+})
+```
+
 ## Authentication
 
 Pass a static JWT or an async provider to `MoqSession.connect`. The provider is called before every `CLIENT_SETUP` (including reconnects and `GOAWAY` moves) and during a session before its token expires, so it must return a token of the same app that expires later than the one the session has:

@@ -2,6 +2,7 @@ use anyhow::ensure;
 use telemetry::client_report::{ClientReport, MAX_RECORDS};
 
 const MAX_LABEL_CHARS: usize = 128;
+const MAX_RENDITIONS_PER_SAMPLE: usize = 16;
 
 pub(super) fn parse_report(body: &[u8]) -> anyhow::Result<ClientReport> {
     let report: ClientReport = serde_json::from_slice(body)?;
@@ -11,6 +12,15 @@ pub(super) fn parse_report(body: &[u8]) -> anyhow::Result<ClientReport> {
             && report.publisher_stats.len() <= MAX_RECORDS
             && report.spans.len() <= MAX_RECORDS,
         "a report carries at most {MAX_RECORDS} logs, stats, publisher stats and spans each"
+    );
+    ensure!(
+        report.publisher_stats.iter().all(|stats| {
+            stats
+                .video
+                .as_ref()
+                .is_none_or(|video| video.renditions.len() <= MAX_RENDITIONS_PER_SAMPLE)
+        }),
+        "a publisher stats sample carries at most {MAX_RENDITIONS_PER_SAMPLE} renditions"
     );
     // A malformed id makes the collector reject the whole batch.
     let span_ids = report.spans.iter().flat_map(|span| {
@@ -77,7 +87,7 @@ mod tests {
 
     use telemetry::client_report::{ClientService, MAX_RECORDS};
 
-    use super::parse_report;
+    use super::{MAX_RENDITIONS_PER_SAMPLE, parse_report};
 
     #[test]
     fn a_report_reads_the_stats_it_knows_and_ignores_the_rest() {
@@ -185,6 +195,37 @@ mod tests {
 
         // Act / Assert
         assert!(parse_report(body.to_string().as_bytes()).is_err());
+    }
+
+    #[test]
+    fn a_publisher_s_sample_with_more_than_16_renditions_is_rejected() {
+        // Arrange
+        let renditions: serde_json::Map<String, serde_json::Value> = (0
+            ..=MAX_RENDITIONS_PER_SAMPLE)
+            .map(|index| (format!("r{index}"), json!({})))
+            .collect();
+        let stats = json!({ "timeMs": 1, "video": { "renditions": renditions } });
+        let body = json!({ "clientId": "c1", "page": "p", "publisherStats": [stats] });
+
+        // Act / Assert
+        assert!(parse_report(body.to_string().as_bytes()).is_err());
+    }
+
+    #[test]
+    fn a_publisher_s_sample_with_16_renditions_is_accepted() {
+        // Arrange
+        let renditions: serde_json::Map<String, serde_json::Value> = (0..MAX_RENDITIONS_PER_SAMPLE)
+            .map(|index| (format!("r{index}"), json!({})))
+            .collect();
+        let stats = json!({ "timeMs": 1, "video": { "renditions": renditions } });
+        let body = json!({ "clientId": "c1", "page": "p", "publisherStats": [stats] });
+
+        // Act
+        let report = parse_report(body.to_string().as_bytes()).unwrap();
+
+        // Assert
+        let video = report.publisher_stats[0].video.as_ref().unwrap();
+        assert_eq!(video.renditions.len(), MAX_RENDITIONS_PER_SAMPLE);
     }
 
     #[test]

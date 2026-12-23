@@ -2,7 +2,10 @@ use crate::modules::moqt::domains::endpoint::CertificateVerification;
 use crate::modules::transport::transport_connection::BoxedConnection;
 use anyhow::Context;
 use async_trait::async_trait;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::{
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use crate::modules::transport::{
     accept_error::AcceptError,
@@ -12,6 +15,7 @@ use crate::modules::transport::{
     connect_timing::{ConnectPhase, ConnectTiming},
     dual_stack_bind::bind_dual_stack,
     quic::quic_connection::QUICConnection,
+    reloading_certificate::ReloadingCertificate,
     server_transport_config::quic_server_config,
     transport_connection_creator::{TransportAccepting, TransportConnectionCreator},
 };
@@ -47,8 +51,7 @@ impl TransportConnectionCreator for QUICConnectionCreator {
         protocols: ApplicationProtocols,
     ) -> anyhow::Result<Self> {
         let server_config = quic_server_config(
-            cert_path,
-            key_path,
+            ReloadingCertificate::load(Path::new(cert_path), Path::new(key_path))?,
             keep_alive_sec,
             protocols.quic_alpn_list(),
         )?;
@@ -124,7 +127,7 @@ mod tests {
     use crate::modules::{
         moqt::version::{DEFAULT_VERSIONS, application_protocols},
         test_support::{
-            HANDSHAKE_TIMEOUT, assert_both_sides_open_bi_streams, server_transport_creator,
+            HANDSHAKE_TIMEOUT, assert_both_sides_open_streams, server_transport_creator,
         },
         transport::{
             accept_error::AcceptError, connect_target::ConnectTarget,
@@ -147,7 +150,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn either_side_keeps_more_than_a_hundred_bidirectional_streams_open() {
+    async fn either_side_keeps_more_than_a_hundred_streams_of_each_kind_open() {
         // Arrange
         let server: QUICConnectionCreator = server_transport_creator("quic-bidi-streams");
         let client = QUICConnectionCreator::client(
@@ -169,6 +172,6 @@ mod tests {
             (client_connection.unwrap(), server_connection.unwrap());
 
         // Act / Assert
-        assert_both_sides_open_bi_streams(&client_connection, &server_connection).await;
+        assert_both_sides_open_streams(&client_connection, &server_connection).await;
     }
 }

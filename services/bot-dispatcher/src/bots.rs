@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 use crate::{
     bot_types::{BotType, BotTypes},
     signer::BotTokenSigner,
-    store::{BotAuth, BotRecord, BotState, BotStore},
+    store::{BotAuth, BotRecord, BotState, BotStore, StartOutcome},
 };
 
 const HEARTBEAT_TIMEOUT_MS: u64 = 90_000;
@@ -146,14 +146,6 @@ impl Bots {
             return Err(StartError::Full);
         }
         let id = random_hex();
-        if !self
-            .store
-            .take_room(bot_type, namespace_prefix, &id, holder)
-            .await
-            .map_err(StartError::Internal)?
-        {
-            return Err(StartError::Conflict);
-        }
         let key = random_hex();
         let (auth, key_env) = launched_with(kind, &key);
         let record = BotRecord {
@@ -168,10 +160,27 @@ impl Bots {
             auth,
             output: None,
         };
+        // Before the room is taken: a start that finds this bot as the holder
+        // must also find its record, or it would take the room as free.
         self.store
             .write(&record)
             .await
             .map_err(StartError::Internal)?;
+        match self
+            .store
+            .take_room(bot_type, namespace_prefix, &id, holder)
+            .await
+        {
+            Ok(true) => {}
+            Ok(false) => {
+                self.remove_unstarted_record(&id).await;
+                return Err(StartError::Conflict);
+            }
+            Err(error) => {
+                self.remove_unstarted_record(&id).await;
+                return Err(StartError::Internal(error));
+            }
+        }
         self.store
             .add_active(&record)
             .await
@@ -197,6 +206,12 @@ impl Bots {
         self.view(&record, now_ms)
             .await
             .map_err(StartError::Internal)
+    }
+
+    async fn remove_unstarted_record(&self, id: &str) {
+        if let Err(error) = self.store.remove_record(id).await {
+            tracing::warn!(bot_id = id, %error, "cannot remove the unstarted bot record");
+        }
     }
 
     fn bot_args(&self, kind: &BotType, record: &BotRecord, request: &StartRequest) -> Vec<String> {
@@ -282,8 +297,25 @@ impl Bots {
             .filter(|record| record.bot_type == bot_type))
     }
 
-    pub(crate) async fn stop(&self, id: &str) -> Result<()> {
-        self.store.request_stop(id).await
+    pub(crate) async fn stop(&self, record: &BotRecord, now_ms: u64) -> Result<()> {
+        self.store.request_stop(&record.id).await?;
+        if record.state == BotState::Starting
+            && is_active(record, now_ms)
+            && self
+                .store
+                .settle_start(&record.id, StartOutcome::Cancelled)
+                .await?
+                == StartOutcome::Cancelled
+        {
+            let finished = BotRecord {
+                state: BotState::Finished,
+                updated_at_ms: now_ms,
+                ..record.clone()
+            };
+            self.store.write(&finished).await?;
+            self.store.remove_active(&finished).await?;
+        }
+        Ok(())
     }
 
     pub(crate) async fn token(
@@ -369,7 +401,11 @@ impl Bots {
         };
         if !authentic {
             Err(BotError::Unauthorized)
-        } else if !is_active(&record, now_ms) {
+        } else if !is_active(&record, now_ms)
+            || (record.state == BotState::Starting
+                && self.store.settle_start(id, StartOutcome::Admitted).await?
+                    == StartOutcome::Cancelled)
+        {
             Err(BotError::Ended)
         } else {
             Ok(record)
@@ -465,7 +501,7 @@ fn random_hex() -> String {
     hex(&bytes)
 }
 
-fn sha256_hex(value: &str) -> String {
+pub(crate) fn sha256_hex(value: &str) -> String {
     hex(digest(&SHA256, value.as_bytes()).as_ref())
 }
 
@@ -561,6 +597,42 @@ mod tests {
         // Assert
         assert!(matches!(same_room, Err(StartError::Conflict)));
         assert!(matches!(third, Err(StartError::Full)));
+    }
+
+    #[tokio::test]
+    async fn concurrent_starts_in_one_room_start_one_bot() {
+        for attempt in 0..20 {
+            // Arrange: each start begins one store access after the previous
+            // one, so some look at the room while another is taking it
+            let test = test_bots();
+            let request = launch("app/a");
+            let start = |accesses_before| {
+                let (test, request) = (&test, &request);
+                async move {
+                    for _ in 0..accesses_before {
+                        test.store.read("none").await.unwrap();
+                    }
+                    test.bots.start("app", "agent", request, NOW).await
+                }
+            };
+
+            // Act
+            let (a, b, c, d, e, f) =
+                tokio::join!(start(0), start(1), start(2), start(3), start(4), start(5));
+
+            // Assert: only the winner's record remains
+            let results = [a, b, c, d, e, f];
+            let winners: Vec<_> = results
+                .iter()
+                .filter_map(|result| result.as_ref().ok())
+                .collect();
+            assert_eq!(winners.len(), 1, "attempt {attempt}: {results:?}");
+            assert_eq!(
+                test.store.record_ids().await.unwrap(),
+                [winners[0].id.clone()],
+                "attempt {attempt}: {results:?}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -903,9 +975,26 @@ mod tests {
         // Arrange
         let test = test_bots();
         let bot = started(&test, "app/a").await;
+        test.bots
+            .heartbeat(
+                "recorder",
+                &bot.id,
+                Some(KEY),
+                None,
+                heartbeat(BotState::Running),
+                NOW,
+            )
+            .await
+            .unwrap();
 
         // Act
-        test.bots.stop(&bot.id).await.unwrap();
+        let record = test
+            .bots
+            .record("recorder", &bot.id)
+            .await
+            .unwrap()
+            .unwrap();
+        test.bots.stop(&record, NOW).await.unwrap();
 
         // Assert
         let latest = test.bots.latest("recorder", "app/a", NOW).await.unwrap();
@@ -918,7 +1007,24 @@ mod tests {
         let test = test_bots();
         let stopped = started(&test, "app/a").await;
         let long = started(&test, "app/b").await;
-        test.bots.stop(&stopped.id).await.unwrap();
+        test.bots
+            .heartbeat(
+                "recorder",
+                &stopped.id,
+                Some(KEY),
+                None,
+                heartbeat(BotState::Running),
+                NOW,
+            )
+            .await
+            .unwrap();
+        let record = test
+            .bots
+            .record("recorder", &stopped.id)
+            .await
+            .unwrap()
+            .unwrap();
+        test.bots.stop(&record, NOW).await.unwrap();
 
         // Act
         let stop_requested = test
@@ -966,6 +1072,193 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(latest.unwrap().state, BotState::Running);
+    }
+
+    #[tokio::test]
+    async fn a_starting_bot_that_has_its_token_keeps_the_room_until_it_ends() {
+        // Arrange
+        let test = test_bots();
+        let bot = started(&test, "app/a").await;
+        test.bots
+            .token("recorder", &bot.id, Some(KEY), None, NOW)
+            .await
+            .unwrap();
+
+        // Act
+        let record = test
+            .bots
+            .record("recorder", &bot.id)
+            .await
+            .unwrap()
+            .unwrap();
+        test.bots.stop(&record, NOW).await.unwrap();
+        let while_starting = test
+            .bots
+            .start("app", "recorder", &launch("app/a"), NOW)
+            .await;
+        let stop = test
+            .bots
+            .heartbeat(
+                "recorder",
+                &bot.id,
+                Some(KEY),
+                None,
+                heartbeat(BotState::Running),
+                NOW,
+            )
+            .await
+            .unwrap();
+        test.bots
+            .heartbeat(
+                "recorder",
+                &bot.id,
+                Some(KEY),
+                None,
+                heartbeat(BotState::Finished),
+                NOW,
+            )
+            .await
+            .unwrap();
+        let after_finish = test
+            .bots
+            .start("app", "recorder", &launch("app/a"), NOW)
+            .await;
+
+        // Assert
+        assert!(matches!(while_starting, Err(StartError::Conflict)));
+        assert!(stop);
+        assert!(after_finish.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_running_bot_keeps_the_room_after_stop_until_it_ends() {
+        // Arrange
+        let test = test_bots();
+        let bot = started(&test, "app/a").await;
+        test.bots
+            .heartbeat(
+                "recorder",
+                &bot.id,
+                Some(KEY),
+                None,
+                heartbeat(BotState::Running),
+                NOW,
+            )
+            .await
+            .unwrap();
+
+        // Act
+        let record = test
+            .bots
+            .record("recorder", &bot.id)
+            .await
+            .unwrap()
+            .unwrap();
+        test.bots.stop(&record, NOW).await.unwrap();
+        let while_running = test
+            .bots
+            .start("app", "recorder", &launch("app/a"), NOW)
+            .await;
+        let stop = test
+            .bots
+            .heartbeat(
+                "recorder",
+                &bot.id,
+                Some(KEY),
+                None,
+                heartbeat(BotState::Running),
+                NOW,
+            )
+            .await
+            .unwrap();
+        test.bots
+            .heartbeat(
+                "recorder",
+                &bot.id,
+                Some(KEY),
+                None,
+                heartbeat(BotState::Finished),
+                NOW,
+            )
+            .await
+            .unwrap();
+        let after_finish = test
+            .bots
+            .start("app", "recorder", &launch("app/a"), NOW)
+            .await;
+
+        // Assert
+        assert!(matches!(while_running, Err(StartError::Conflict)));
+        assert!(stop);
+        assert!(after_finish.is_ok());
+    }
+
+    #[tokio::test]
+    async fn stopping_a_starting_bot_twice_frees_the_room() {
+        // Arrange
+        let test = test_bots();
+        let bot = started(&test, "app/a").await;
+
+        // Act
+        let record = test
+            .bots
+            .record("recorder", &bot.id)
+            .await
+            .unwrap()
+            .unwrap();
+        test.bots.stop(&record, NOW).await.unwrap();
+        let record = test
+            .bots
+            .record("recorder", &bot.id)
+            .await
+            .unwrap()
+            .unwrap();
+        test.bots.stop(&record, NOW).await.unwrap();
+
+        // Assert
+        let record = test.store.read(&bot.id).await.unwrap().unwrap();
+        let next = test
+            .bots
+            .start("app", "recorder", &launch("app/a"), NOW)
+            .await;
+        assert_eq!(record.state, BotState::Finished);
+        assert!(next.is_ok());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_token_raced_by_a_stop_never_both_issues_a_token_and_ends_the_bot() {
+        for attempt in 0..40 {
+            // Arrange
+            let test = test_bots();
+            let bot = started(&test, "app/a").await;
+
+            // Act
+            let record = test
+                .bots
+                .record("recorder", &bot.id)
+                .await
+                .unwrap()
+                .unwrap();
+            let (token, stopped) = tokio::join!(
+                test.bots.token("recorder", &bot.id, Some(KEY), None, NOW),
+                test.bots.stop(&record, NOW),
+            );
+            stopped.unwrap();
+
+            // Assert
+            let record = test.store.read(&bot.id).await.unwrap().unwrap();
+            let issued = token.is_ok();
+            let ended = record.state == BotState::Finished;
+            assert!(
+                !(issued && ended),
+                "attempt {attempt}: token {token:?}, record state {:?}",
+                record.state
+            );
+            if !issued {
+                assert!(matches!(token, Err(BotError::Ended)), "attempt {attempt}");
+                assert!(ended, "attempt {attempt}");
+            }
+        }
     }
 
     #[tokio::test]

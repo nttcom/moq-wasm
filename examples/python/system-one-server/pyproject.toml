@@ -8,7 +8,8 @@ dependencies = [
     "pillow>=13",
     "torch>=2.13",
     "torchvision>=0.28",
-    "transformers>=5.19",
+    # The pinned d1-2B code (DEFAULT_REVISION in server.py) does not load on transformers 5.23 and later.
+    "transformers>=5.19,<5.23",
 ]
 
 [dependency-groups]

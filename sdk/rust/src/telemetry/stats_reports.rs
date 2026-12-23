@@ -61,44 +61,84 @@ impl StatsRegistry {
     }
 
     /// Samples every registration once; the lock is released before any
-    /// closure runs, since a closure may drop its `StatsReport`.
+    /// closure runs, since a closure may drop its `StatsReport`. A panicking
+    /// closure is logged and its registration removed.
     pub(super) fn sample(&self, batches: &ReportBatches) {
         let registrations: Vec<_> = {
             let registrations = self.0.lock().unwrap();
-            registrations.entries.values().cloned().collect()
+            registrations
+                .entries
+                .iter()
+                .map(|(&id, registration)| (id, registration.clone()))
+                .collect()
         };
         let time_ms = now_ms();
-        for registration in registrations {
+        for (id, registration) in registrations {
             match registration {
                 Registration::Player {
                     scope,
                     track_namespace,
                     media_source,
                     sample,
-                } => batches.push_stats(
-                    token_of(Some(scope.id())),
-                    PlayerStats {
-                        time_ms,
-                        track_namespace: Some(track_namespace),
-                        media_source: Some(media_source),
-                        values: sample(),
-                    },
-                ),
+                } => {
+                    let Some(values) =
+                        self.sample_or_unregister(id, &track_namespace, &media_source, || sample())
+                    else {
+                        continue;
+                    };
+                    batches.push_stats(
+                        token_of(Some(scope.id())),
+                        PlayerStats {
+                            time_ms,
+                            track_namespace: Some(track_namespace),
+                            media_source: Some(media_source),
+                            values,
+                        },
+                    );
+                }
                 Registration::Publisher {
                     scope,
                     track_namespace,
                     media_source,
                     sample,
-                } => batches.push_publisher_stats(
-                    token_of(Some(scope.id())),
-                    PublisherStats {
-                        time_ms,
-                        track_namespace: Some(track_namespace),
-                        media_source: Some(media_source),
-                        audio: Some(sample()),
-                        video: None,
-                    },
-                ),
+                } => {
+                    let Some(audio) =
+                        self.sample_or_unregister(id, &track_namespace, &media_source, || sample())
+                    else {
+                        continue;
+                    };
+                    batches.push_publisher_stats(
+                        token_of(Some(scope.id())),
+                        PublisherStats {
+                            time_ms,
+                            track_namespace: Some(track_namespace),
+                            media_source: Some(media_source),
+                            audio: Some(audio),
+                            video: None,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    fn sample_or_unregister<T>(
+        &self,
+        id: u64,
+        track_namespace: &str,
+        media_source: &str,
+        sample: impl FnOnce() -> T,
+    ) -> Option<T> {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(sample)) {
+            Ok(values) => Some(values),
+            Err(_) => {
+                tracing::warn!(
+                    track_namespace = %track_namespace,
+                    media_source = %media_source,
+                    "stats sample closure panicked"
+                );
+                self.unregister(id);
+                None
             }
         }
     }
@@ -121,7 +161,8 @@ impl Telemetry {
     /// Calls `sample` at each report (every 10 s and on [`Telemetry::flush`])
     /// and posts its values as player stats under `session`'s latest token,
     /// with `track_namespace` joined by `/` and `media_source`. Dropping the
-    /// returned [`StatsReport`] stops it.
+    /// returned [`StatsReport`] stops it. If `sample` panics, a `WARN` is
+    /// logged and the registration is removed.
     pub fn report_player_stats(
         &self,
         session: &Session,
@@ -140,7 +181,8 @@ impl Telemetry {
     /// Calls `sample` at each report (every 10 s and on [`Telemetry::flush`])
     /// and posts its values as audio publisher stats under `session`'s latest
     /// token, with `track_namespace` joined by `/` and `media_source`.
-    /// Dropping the returned [`StatsReport`] stops it.
+    /// Dropping the returned [`StatsReport`] stops it. If `sample` panics, a
+    /// `WARN` is logged and the registration is removed.
     pub fn report_publisher_stats(
         &self,
         session: &Session,

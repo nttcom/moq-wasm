@@ -87,11 +87,10 @@ export class ReviewClock {
   }
 
   hold(follower: ClockFollower): boolean {
-    const anchorMicros = this.anchorMicros
-    if (this.paused || anchorMicros === undefined) {
+    if (this.paused || this.anchorMicros === undefined) {
       return false
     }
-    if (this.holders.size === 0 && performance.now() >= this.dueAt(anchorMicros)) {
+    if (this.holders.size === 0 && this.pastAnchor()) {
       return false
     }
     this.holders.add(follower)
@@ -129,8 +128,18 @@ export class ReviewClock {
     }
   }
 
+  /// Late audio moves the clock only for its drift source. While there is none,
+  /// it does so for a lone follower, or before the anchor falls due: later, it
+  /// would move the clock under what the others have already scheduled.
   movedBy(follower: ClockFollower): boolean {
-    return this.driftSource === undefined || this.driftSource === follower
+    if (this.driftSource !== undefined) {
+      return this.driftSource === follower
+    }
+    return this.followers.size <= 1 || !this.pastAnchor()
+  }
+
+  private pastAnchor(): boolean {
+    return this.anchorMicros !== undefined && performance.now() >= this.dueAt(this.anchorMicros)
   }
 
   audioContext(sampleRate: number): AudioContext {

@@ -16,11 +16,16 @@ type MediaTimelineRecord = {
 type MediaTimelineEntry = [number, [number, number], number]
 
 function parseMediaTimeline(document: string): MediaTimelineRecord[] {
-  return (JSON.parse(document) as MediaTimelineEntry[]).map(([presentationTimeMs, [groupId], wallclockMs]) => ({
-    presentationTimeMs,
-    groupId: BigInt(groupId),
-    timestampMs: wallclockMs === 0 ? presentationTimeMs : wallclockMs
-  }))
+  return (JSON.parse(document) as MediaTimelineEntry[]).map(([presentationTimeMs, [groupId], wallclockMs]) => {
+    if (!Number.isFinite(presentationTimeMs) || !Number.isFinite(wallclockMs)) {
+      throw new Error('a media timeline record has no presentation time or wallclock')
+    }
+    return {
+      presentationTimeMs,
+      groupId: BigInt(groupId),
+      timestampMs: wallclockMs === 0 ? presentationTimeMs : wallclockMs
+    }
+  })
 }
 
 export class MediaTimeline {

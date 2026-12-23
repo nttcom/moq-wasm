@@ -19,6 +19,7 @@ impl ControlChannel {
     pub(super) async fn open_publish_stream(
         &self,
         connection: &Connection,
+        request_id: RequestId,
         track_namespace: &TrackNamespace,
         track_name: &TrackName,
     ) -> Result<(BoxedSendStream, BoxedReceiveStream), RequestFailure> {
@@ -29,10 +30,7 @@ impl ControlChannel {
         }
         let Some(blocked) = self.publish_blocked_for(track_namespace, track_name) else {
             drop(namespace_writes);
-            return match connection.transport.open_bi().await {
-                Ok(streams) => Ok(streams),
-                Err(_) => Err(connection.session_closed().await),
-            };
+            return connection.open_request_stream(request_id).await;
         };
         let (subscribe_tracks_id, subscribe_tracks, publish_blocked) =
             blocked.map_err(|error| {
