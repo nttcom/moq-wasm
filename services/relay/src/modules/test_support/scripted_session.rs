@@ -125,6 +125,7 @@ pub(crate) enum SubscribeAnswer {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum PublishAnswer {
     Accept,
+    AcceptWithForward(bool),
     Refuse,
     /// The peer has no stream left for the PUBLISH (draft-18 §6.1).
     Blocked,
@@ -134,6 +135,7 @@ struct PeerState {
     sent: Mutex<Vec<Sent>>,
     pending_subscribes: Mutex<BTreeMap<u64, oneshot::Sender<SubscribeAnswer>>>,
     pending_publishes: Mutex<BTreeMap<u64, oneshot::Sender<PublishAnswer>>>,
+    forward_updates: Mutex<Vec<(u64, bool)>>,
     /// The relay's requests take the odd Request IDs and the peer's the even
     /// ones, as a server's and a client's do.
     next_relay_request_id: AtomicU64,
@@ -172,6 +174,7 @@ impl ScriptedPeer {
             sent: Mutex::default(),
             pending_subscribes: Mutex::default(),
             pending_publishes: Mutex::default(),
+            forward_updates: Mutex::default(),
             next_relay_request_id: AtomicU64::new(1),
             namespace_subscriptions: Mutex::default(),
             takes_subscriptions: AtomicBool::new(true),
@@ -196,6 +199,10 @@ impl ScriptedPeer {
 
     pub(crate) fn sent(&self) -> Vec<Sent> {
         self.state.sent.lock().unwrap().clone()
+    }
+
+    pub(crate) fn forward_updates(&self) -> Vec<(u64, bool)> {
+        self.state.forward_updates.lock().unwrap().clone()
     }
 
     pub(crate) fn pending_subscribes(&self) -> Vec<u64> {
@@ -292,11 +299,20 @@ impl ScriptedPeer {
     }
 
     pub(crate) fn publish(&self, track_key: &TrackKey) -> u64 {
+        self.publish_with_forward(track_key, true)
+    }
+
+    pub(crate) fn publish_on_demand(&self, track_key: &TrackKey) -> u64 {
+        self.publish_with_forward(track_key, false)
+    }
+
+    fn publish_with_forward(&self, track_key: &TrackKey, forward: bool) -> u64 {
         let request_id = self.request_id();
         self.send(MoqtSessionEvent::Publish(Box::new(ScriptedPublish {
             state: self.state.clone(),
             request_id,
             track_key: track_key.clone(),
+            forward,
         })));
         request_id
     }
@@ -469,33 +485,37 @@ impl Publisher for Arc<PeerState> {
             .lock()
             .unwrap()
             .insert(request_id, answer_sender);
-        match answer_receiver.await {
-            Ok(PublishAnswer::Accept) => Ok(DownstreamSubscription::from(
-                moqt::Subscription::PublisherInitiated(moqt::PublisherInitiatedSubscription {
+        let forward = match answer_receiver.await {
+            Ok(PublishAnswer::Accept) => forward,
+            Ok(PublishAnswer::AcceptWithForward(forward)) => forward,
+            Ok(PublishAnswer::Refuse) => {
+                return Err(moqt::RequestFailure::Rejected {
                     request_id,
-                    track_namespace,
-                    track_name,
-                    track_alias: request_id,
-                    group_order: GroupOrder::Ascending,
-                    content_exists,
-                    subscriber_priority: 128,
-                    forward,
-                    filter_type: FilterType::LargestObject,
-                    delivery_timeout: None,
-                    new_group_request: None,
-                    track_properties: TrackProperties::default(),
-                    last_update: moqt::LastSubscribeUpdate::default(),
-                    end: moqt::SubscriptionEnd::default(),
-                }),
-            )),
-            Ok(PublishAnswer::Refuse) => Err(moqt::RequestFailure::Rejected {
+                    code: RequestErrorCode::InternalError,
+                    reason: "refused".to_string(),
+                });
+            }
+            Ok(PublishAnswer::Blocked) => return Err(moqt::RequestFailure::PublishBlocked),
+            Err(_) => return Err(moqt::RequestFailure::SessionClosed(None)),
+        };
+        Ok(DownstreamSubscription::from(
+            moqt::Subscription::PublisherInitiated(moqt::PublisherInitiatedSubscription {
                 request_id,
-                code: RequestErrorCode::InternalError,
-                reason: "refused".to_string(),
+                track_namespace,
+                track_name,
+                track_alias: request_id,
+                group_order: GroupOrder::Ascending,
+                content_exists,
+                subscriber_priority: 128,
+                forward,
+                filter_type: FilterType::LargestObject,
+                delivery_timeout: None,
+                new_group_request: None,
+                track_properties: TrackProperties::default(),
+                last_update: moqt::LastSubscribeUpdate::default(),
+                end: moqt::SubscriptionEnd::default(),
             }),
-            Ok(PublishAnswer::Blocked) => Err(moqt::RequestFailure::PublishBlocked),
-            Err(_) => Err(moqt::RequestFailure::SessionClosed(None)),
-        }
+        ))
     }
 
     async fn send_publish_done(
@@ -603,9 +623,13 @@ impl Subscriber for Arc<PeerState> {
 
     async fn send_forward_update(
         &self,
-        _subscription: &UpstreamSubscription,
-        _forward: bool,
+        subscription: &UpstreamSubscription,
+        forward: bool,
     ) -> anyhow::Result<()> {
+        self.forward_updates
+            .lock()
+            .unwrap()
+            .push((subscription.request_id(), forward));
         Ok(())
     }
 
@@ -754,6 +778,7 @@ struct ScriptedPublish {
     state: Arc<PeerState>,
     request_id: u64,
     track_key: TrackKey,
+    forward: bool,
 }
 
 impl std::fmt::Debug for ScriptedPublish {
@@ -792,7 +817,7 @@ impl PublishHandler for ScriptedPublish {
     }
 
     fn _forward(&self) -> bool {
-        true
+        self.forward
     }
 
     fn subscription(

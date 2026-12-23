@@ -5,6 +5,8 @@ use moqt::{object::ContentExists, publish::PublishDoneCode};
 use tokio::sync::oneshot;
 
 use crate::modules::directory::track::DownstreamSubscription;
+#[cfg(test)]
+use crate::modules::test_support::track_steps::TrackStep;
 use crate::modules::{
     control_plane::{
         relay_context::RelayContext,
@@ -81,6 +83,12 @@ impl DownstreamPublish {
             bail!("PUBLISH answered without a publisher-initiated subscription");
         };
         let subscriber_peer = super::session_peer(subscriber_session_id, &ctx.forwarder).await;
+
+        #[cfg(test)]
+        ctx.directory
+            .steps
+            .before(TrackStep::ForwardedPublishAnswered)
+            .await;
 
         let new_group_request = downstream_subscription.publish_ok_new_group_request();
         let filter_type = downstream_subscription.filter_type();

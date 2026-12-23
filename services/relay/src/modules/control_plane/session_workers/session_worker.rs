@@ -579,20 +579,29 @@ fn published_track(event: &MoqtSessionEvent) -> Option<TrackKey> {
 mod tests {
     use moqt::{
         Session, SessionEvent, Subscription,
+        namespace::NamespaceInterest,
         object::Location,
         publish::PublishDoneCode,
         subscribe::{FilterType, SubscribeOption},
     };
 
-    use crate::modules::domain::track_key::TrackName;
+    use crate::modules::domain::{
+        session_id::SessionId,
+        track_key::{TrackKey, TrackName},
+    };
     use crate::modules::test_support::ns;
     use crate::modules::{
         auth::test_support::{
             RunningRelay, app_token, connect_client, spawn_relay_and_connect_client,
         },
-        test_support::relay_clients::{
-            NAMESPACE, TRACK, TrackPublisher, next_event, publish_namespace, subscribe_namespace,
-            subscribe_track,
+        test_support::{
+            relay_clients::{
+                NAMESPACE, TRACK, TrackPublisher, next_event, publish_namespace,
+                subscribe_namespace, subscribe_track,
+            },
+            running_session_workers::RunningSessionWorkers,
+            scripted_session::{PublishAnswer, ScriptedPeer},
+            track_steps::TrackStep,
         },
     };
 
@@ -768,6 +777,120 @@ mod tests {
                 subscription.request_id(),
                 PublishDoneCode::SubscriptionEnded
             )
+        );
+    }
+
+    async fn settle() {
+        let metrics = tokio::runtime::Handle::current().metrics();
+        for _ in 0..1000 {
+            tokio::task::yield_now().await;
+            if metrics.worker_local_queue_depth(0) == 0 {
+                return;
+            }
+        }
+        panic!("the relay keeps running without another message");
+    }
+
+    async fn connect(workers: &RunningSessionWorkers, session_id: SessionId) -> ScriptedPeer {
+        let (new_session, peer) = ScriptedPeer::new_session(session_id);
+        workers.repo.lock().await.add(new_session);
+        peer
+    }
+
+    struct HeldForwardedPublish {
+        workers: RunningSessionWorkers,
+        publisher: ScriptedPeer,
+        subscriber: ScriptedPeer,
+        publish_request_id: u64,
+        downstream_request_id: u64,
+        held_task: tokio::task::Id,
+    }
+
+    async fn held_forwarded_publish() -> HeldForwardedPublish {
+        let workers = RunningSessionWorkers::start();
+        let publisher = connect(&workers, 1).await;
+        let subscriber = connect(&workers, 2).await;
+        publisher.publish_namespace("ns");
+        settle().await;
+        subscriber.subscribe_namespace("ns", NamespaceInterest::NamespacesAndTracks);
+        settle().await;
+        workers.local_pub_sub_directory.steps.hold();
+        let publish_request_id = publisher.publish_on_demand(&TrackKey::new(ns("ns"), "track"));
+        settle().await;
+        let [downstream_request_id] = subscriber.pending_publishes()[..] else {
+            panic!("expected one forwarded PUBLISH");
+        };
+        subscriber.answer_publish(
+            downstream_request_id,
+            PublishAnswer::AcceptWithForward(false),
+        );
+        settle().await;
+        let held_task = workers
+            .local_pub_sub_directory
+            .steps
+            .held()
+            .into_iter()
+            .find_map(|(task, step)| {
+                matches!(step, TrackStep::ForwardedPublishAnswered).then_some(task)
+            })
+            .expect("the forwarded PUBLISH should be held after PUBLISH_OK");
+        HeldForwardedPublish {
+            workers,
+            publisher,
+            subscriber,
+            publish_request_id,
+            downstream_request_id,
+            held_task,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_subscribe_update_arriving_after_publish_ok_reaches_the_publisher() {
+        // Arrange: the subscriber's PUBLISH_OK carries Forward State 0 and its
+        // registration is held
+        let held = held_forwarded_publish().await;
+
+        // Act: the subscriber turns Forward on before the registration
+        held.subscriber
+            .update_forward(held.downstream_request_id, true);
+        settle().await;
+        held.workers
+            .local_pub_sub_directory
+            .steps
+            .release(held.held_task);
+        settle().await;
+
+        // Assert: the on-demand publisher is told Forward State 1
+        assert!(
+            held.publisher
+                .forward_updates()
+                .contains(&(held.publish_request_id, true)),
+            "publisher was not told Forward State 1: {:?}",
+            held.publisher.forward_updates()
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unsubscribe_arriving_after_publish_ok_leaves_no_downstream_subscription() {
+        // Arrange: the forwarded PUBLISH was answered and its registration is held
+        let held = held_forwarded_publish().await;
+
+        // Act: the subscriber unsubscribes before the registration
+        held.subscriber.unsubscribe(held.downstream_request_id);
+        settle().await;
+        held.workers
+            .local_pub_sub_directory
+            .steps
+            .release(held.held_task);
+        settle().await;
+
+        // Assert: the subscription is gone once the forwarded PUBLISH ended
+        assert!(
+            held.workers
+                .local_pub_sub_directory
+                .get_downstream_subscription(2, held.downstream_request_id)
+                .is_none(),
+            "the downstream subscription remained after UNSUBSCRIBE"
         );
     }
 
