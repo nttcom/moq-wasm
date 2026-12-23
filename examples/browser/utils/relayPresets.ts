@@ -10,11 +10,6 @@ export type RelayPreset = {
   testId?: string
 }
 
-export const CLOUD_RELAY_PRESETS: RelayPreset[] = [1, 2, 3].map((n) => {
-  const host = `relay-${n}.moqt.research.skyway.io:443`
-  return { label: `relay-${n}`, value: `https://${host}`, helper: host }
-})
-
 export const LOAD_BALANCED_RELAY_PRESET: RelayPreset = {
   label: 'relay.moqt.research.skyway.io',
   value: 'https://relay.moqt.research.skyway.io:443',

@@ -6,12 +6,12 @@ Plays MSF broadcasts from `services/ingest-gateway`, GStreamer `moqtsink`, or th
 
 External ffmpeg/OBS routes publish anonymously to `anon/live/test` — select **Public** in the viewer, enter `anon/live/test`, and press **Watch** (OBS/ffmpeg inputs require H.264 video + AAC audio). The built-in **MP4 Publish** publishes to whatever namespace the viewer displays (the temporary app's namespace by default unless **Public** is selected):
 
-| Route                                         | Commands (separate terminals)                                                                                       | Relay URL in viewer                           |
-| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
-| Built-in MP4 publisher                        | Pick a file in **MP4 Publish** and click **Publish**                                                                | Default                                       |
-| ffmpeg → cloud ingest → cloud relay           | `make ffmpeg-srt-bbb-remote`                                                                                        | `https://relay-1.moqt.research.skyway.io:443` |
-| ffmpeg → local GStreamer ingest → cloud relay | `make gst-srt-publish GST_MOQT_URL=https://relay-1.moqt.research.skyway.io:443`, `make ffmpeg-srt-bbb-local`        | `https://relay-1.moqt.research.skyway.io:443` |
-| ffmpeg → local ingest → local relay           | `make relay`, `make gst-srt-publish` (or `make ingest-gateway`), `make ffmpeg-srt-bbb-local` (or `make ffmpeg-srt`) | `https://127.0.0.1:4433`                      |
+| Route                                         | Commands (separate terminals)                                                                                       | Relay URL in viewer                         |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
+| Built-in MP4 publisher                        | Pick a file in **MP4 Publish** and click **Publish**                                                                | Default                                     |
+| ffmpeg → cloud ingest → cloud relay           | `make ffmpeg-srt-bbb-remote`                                                                                        | `https://relay.moqt.research.skyway.io:443` |
+| ffmpeg → local GStreamer ingest → cloud relay | `make gst-srt-publish GST_MOQT_URL=https://relay.moqt.research.skyway.io:443`, `make ffmpeg-srt-bbb-local`          | `https://relay.moqt.research.skyway.io:443` |
+| ffmpeg → local ingest → local relay           | `make relay`, `make gst-srt-publish` (or `make ingest-gateway`), `make ffmpeg-srt-bbb-local` (or `make ffmpeg-srt`) | `https://127.0.0.1:4433`                    |
 
 For OBS: SRT `srt://<host>:9000?mode=caller&streamid=anon/live/test` or RTMP `rtmp://<host>:1935/anon/live/test` (key `stream`), where `<host>` is `ingest.moqt.research.skyway.io` or `localhost`. In temporary mode the page's cloud ingest panel shows these with its temporary app's namespace and token (SRT stream ID `%23!::r=<namespace>,m=publish,s=<token>`, RTMP key `<token>`, ffmpeg `FFMPEG_SRT_STREAMID=...`), so the stream plays without selecting **Public**. Override the viewer's default relay URL (`https://relay.moqt.research.skyway.io:443`) with `?moqtUrl=...`.
 

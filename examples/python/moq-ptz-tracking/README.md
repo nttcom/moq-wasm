@@ -35,7 +35,7 @@ sequenceDiagram
 LAN 上のカメラを繋ぐため `ingest-gateway pull` は手元で起動します。ルート `.env` に `ONVIF_IP`・`ONVIF_USERNAME`・`ONVIF_PASSWORD` を設定し、共有リンクの `#jwt=` トークンと `appId` を渡します（トークンは 1 時間で切れるため、切れたらページの新しい共有リンクのトークンで起動し直します）:
 
 ```shell
-make onvif ONVIF_MOQT_URL=https://relay-1.moqt.research.skyway.io:443 \
+make onvif ONVIF_MOQT_URL=https://relay.moqt.research.skyway.io:443 \
   ONVIF_AUTH_TOKEN=<トークン> \
   ONVIF_PUBLISH_NAMESPACE=<appId>/moq-ptz-tracking/onvif/client \
   ONVIF_SUBSCRIBE_NAMESPACE=<appId>/moq-ptz-tracking/bots/ptz-tracking/command

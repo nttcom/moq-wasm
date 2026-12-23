@@ -1,11 +1,5 @@
 import './relayPicker.css'
-import {
-  CLOUD_RELAY_PRESETS,
-  LOAD_BALANCED_RELAY_PRESET,
-  buildLocalRelayPresets,
-  relayUrlFromQuery,
-  type RelayPreset
-} from './relayPresets'
+import { LOAD_BALANCED_RELAY_PRESET, buildLocalRelayPresets, relayUrlFromQuery, type RelayPreset } from './relayPresets'
 import { moveBetweenTabs, syncTabStops } from './tabs'
 import { t } from './i18n'
 
@@ -31,7 +25,7 @@ export function createRelayPicker(
   const localPresets = buildLocalRelayPresets()
   const tabOf = (url: string): RelayTab | undefined => {
     if (localPresets.some((preset) => preset.value === url)) return 'local'
-    if ([LOAD_BALANCED_RELAY_PRESET, ...CLOUD_RELAY_PRESETS].some((preset) => preset.value === url)) return 'cloud'
+    if (url === LOAD_BALANCED_RELAY_PRESET.value) return 'cloud'
     return undefined
   }
   let selectedUrl = initialUrl
@@ -94,9 +88,7 @@ export function createRelayPicker(
   container.replaceChildren(head, body)
 
   function renderSummary(): void {
-    const preset = [LOAD_BALANCED_RELAY_PRESET, ...CLOUD_RELAY_PRESETS, ...localPresets].find(
-      (candidate) => candidate.value === selectedUrl
-    )
+    const preset = [LOAD_BALANCED_RELAY_PRESET, ...localPresets].find((candidate) => candidate.value === selectedUrl)
     const name = document.createElement('b')
     name.textContent = preset?.label ?? t('カスタム', 'Custom')
     const url = document.createElement('code')
@@ -104,9 +96,9 @@ export function createRelayPicker(
     summary.replaceChildren(name, url)
   }
 
-  function option(preset: RelayPreset, variant: 'default' | 'child' | 'plain'): HTMLLabelElement {
+  function option(preset: RelayPreset): HTMLLabelElement {
     const label = document.createElement('label')
-    label.className = variant === 'child' ? 'relay-picker-option compact' : 'relay-picker-option'
+    label.className = 'relay-picker-option'
 
     const radio = document.createElement('input')
     radio.type = 'radio'
@@ -123,12 +115,6 @@ export function createRelayPicker(
     const name = document.createElement('span')
     name.className = 'relay-picker-option-label'
     name.textContent = preset.label
-    if (variant === 'default') {
-      const badge = document.createElement('span')
-      badge.className = 'relay-picker-badge'
-      badge.textContent = t('既定', 'Default')
-      name.append(badge)
-    }
     const helper = document.createElement('span')
     helper.className = 'relay-picker-option-helper'
     helper.textContent = preset.helper
@@ -145,14 +131,8 @@ export function createRelayPicker(
       button.setAttribute('aria-selected', String(value === tab))
     }
     syncTabStops(tablist)
-    if (tab === 'local') {
-      panel.replaceChildren(...localPresets.map((preset) => option(preset, 'plain')))
-      return
-    }
-    const children = document.createElement('div')
-    children.className = 'relay-picker-children'
-    children.append(...CLOUD_RELAY_PRESETS.map((preset) => option(preset, 'child')))
-    panel.replaceChildren(option(LOAD_BALANCED_RELAY_PRESET, 'default'), children)
+    const presets = tab === 'local' ? localPresets : [LOAD_BALANCED_RELAY_PRESET]
+    panel.replaceChildren(...presets.map((preset) => option(preset)))
   }
 
   render()

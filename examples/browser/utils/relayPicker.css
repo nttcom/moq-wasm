@@ -8,8 +8,7 @@
 }
 
 .relay-picker > *,
-.relay-picker-options > *,
-.relay-picker-children > * {
+.relay-picker-options > * {
   min-width: 0;
 }
 
@@ -166,10 +165,6 @@
   background: color-mix(in srgb, var(--relay-picker-accent-color) 12%, transparent);
 }
 
-.relay-picker .relay-picker-option.compact {
-  padding: 6px 12px;
-}
-
 .relay-picker .relay-picker-option input {
   flex-shrink: 0;
   width: 16px;
@@ -183,13 +178,6 @@
   min-width: 0;
 }
 
-.relay-picker-option.compact .relay-picker-option-text {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0 12px;
-}
-
 .relay-picker-option-label {
   display: flex;
   flex-wrap: wrap;
@@ -199,60 +187,8 @@
   overflow-wrap: anywhere;
 }
 
-.relay-picker-option.compact .relay-picker-option-label {
-  font-size: 0.875rem;
-}
-
 .relay-picker-option-helper {
   font-size: 0.8125rem;
   opacity: 0.65;
   overflow-wrap: anywhere;
-}
-
-.relay-picker-option.compact .relay-picker-option-helper {
-  font-size: 0.75rem;
-}
-
-.relay-picker-badge {
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--relay-picker-accent-color) 20%, transparent);
-  color: var(--relay-picker-accent-color);
-  font-size: 0.75rem;
-  font-weight: 500;
-}
-
-.relay-picker-children {
-  display: grid;
-  gap: 8px;
-  margin-left: 24px;
-}
-
-.relay-picker-children > .relay-picker-option {
-  position: relative;
-}
-
-/* The ::before and ::after lines connect each relay to the load balancer above it. */
-.relay-picker-children > .relay-picker-option::before,
-.relay-picker-children > .relay-picker-option::after {
-  content: '';
-  position: absolute;
-  left: -16px;
-  background: color-mix(in srgb, currentColor 15%, transparent);
-}
-
-.relay-picker-children > .relay-picker-option::before {
-  top: 50%;
-  width: 12px;
-  height: 1px;
-}
-
-.relay-picker-children > .relay-picker-option::after {
-  top: -9px;
-  width: 1px;
-  height: calc(100% + 9px);
-}
-
-.relay-picker-children > .relay-picker-option:last-child::after {
-  height: calc(50% + 9px);
 }
