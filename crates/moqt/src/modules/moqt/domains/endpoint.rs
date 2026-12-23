@@ -12,7 +12,8 @@ use crate::{
             },
         },
         transport::{
-            accept_error::AcceptError, transport_connection_creator::TransportConnectionCreator,
+            DEFAULT_MAX_CONCURRENT_BIDI_STREAMS, accept_error::AcceptError,
+            transport_connection_creator::TransportConnectionCreator,
         },
     },
     server::Handshake,
@@ -158,6 +159,11 @@ pub struct ClientConfig {
     /// The drafts offered to the server, most preferred first; the server
     /// picks one of them. `create_client` fails when it is empty.
     pub versions: Vec<Version>,
+    /// The bidirectional streams the server may keep open toward this client
+    /// at once; draft-18 uses one per request in flight. quinn allocates state
+    /// for every allowed remote stream on each connection. Applies to QUIC
+    /// and WebTransport; WebSocket/QMux keeps the default.
+    pub max_concurrent_bidi_streams: u32,
 }
 
 impl Default for ClientConfig {
@@ -167,6 +173,7 @@ impl Default for ClientConfig {
             authorization_token: None,
             follow_go_away: true,
             versions: DEFAULT_VERSIONS.to_vec(),
+            max_concurrent_bidi_streams: DEFAULT_MAX_CONCURRENT_BIDI_STREAMS,
         }
     }
 }
@@ -183,6 +190,11 @@ pub struct ServerConfig {
     /// first every WebTransport session is draft-14. `create_server` fails
     /// when it is empty.
     pub versions: Vec<Version>,
+    /// The bidirectional streams a client may keep open toward this server at
+    /// once; draft-18 uses one per request in flight. quinn allocates state
+    /// for every allowed remote stream on each connection. Applies to QUIC
+    /// and WebTransport; WebSocket/QMux keeps the default.
+    pub max_concurrent_bidi_streams: u32,
 }
 
 pub struct Endpoint<T: TransportProtocol> {
@@ -194,6 +206,7 @@ impl<T: TransportProtocol> Endpoint<T> {
         let client = T::ConnectionCreator::client(
             &config.certificate_verification,
             application_protocols(&config.versions)?,
+            config.max_concurrent_bidi_streams,
         )?;
         let session_creator = SessionCreator::new(
             client,
@@ -213,6 +226,7 @@ impl<T: TransportProtocol> Endpoint<T> {
             server_config.port,
             server_config.keep_alive_interval_sec,
             server_application_protocols(&server_config.versions)?,
+            server_config.max_concurrent_bidi_streams,
         )?;
         let session_creator =
             SessionCreator::new(server, None, false, server_config.versions.clone());
@@ -270,12 +284,15 @@ impl<T: TransportProtocol> Endpoint<T> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use crate::{
-        CertificateVerification, ClientConfig, Endpoint, NATIVE, Session, Version,
+        CertificateVerification, ClientConfig, DEFAULT_MAX_CONCURRENT_BIDI_STREAMS, Endpoint,
+        NATIVE, QUIC, Session, Version,
         modules::test_support::{
             HANDSHAKE_TIMEOUT, connect_sessions_from, insecure_client_config, native_client,
-            native_client_with_config, receive_disconnected, self_signed_server_config,
-            spawn_native_server, within,
+            native_client_with_config, open_bidi_streams, receive_disconnected,
+            self_signed_server_config, spawn_native_server, within,
         },
         server::ServerConfig,
     };
@@ -319,6 +336,84 @@ mod tests {
 
     fn web_transport_url(port: u16) -> String {
         format!("https://127.0.0.1:{port}/moq")
+    }
+
+    async fn connected_quic_sessions_with_bidi_limit(
+        name: &str,
+        max_concurrent_bidi_streams: u32,
+    ) -> (Session, Session) {
+        let server = Endpoint::<QUIC>::create_server(&ServerConfig {
+            versions: vec![Version::Draft18],
+            max_concurrent_bidi_streams,
+            ..self_signed_server_config(name)
+        })
+        .unwrap();
+        let port = server.local_port().unwrap();
+        let accept = tokio::spawn(async move {
+            within(server.accept())
+                .await
+                .unwrap()
+                .await
+                .unwrap()
+                .accept(&tracing::Span::current())
+                .await
+                .unwrap()
+        });
+        let client = Endpoint::<QUIC>::create_client(&ClientConfig {
+            versions: vec![Version::Draft18],
+            max_concurrent_bidi_streams,
+            ..insecure_client_config()
+        })
+        .unwrap();
+        connect_sessions_from(&client, &format!("moqt://127.0.0.1:{port}"), accept)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_configured_bidirectional_stream_limit_bounds_both_sides() {
+        // Arrange
+        let default = 1000;
+        assert_eq!(DEFAULT_MAX_CONCURRENT_BIDI_STREAMS, default);
+        let high = default + 1;
+        let (client, server) =
+            connected_quic_sessions_with_bidi_limit("bidi-stream-limit-high", high).await;
+
+        // Act
+        let client_streams = within(open_bidi_streams(&client, high as usize)).await;
+        let server_streams = within(open_bidi_streams(&server, high as usize)).await;
+
+        // Assert: both endpoints advertise their configured limit
+        assert_eq!(client_streams.len(), high as usize);
+        assert_eq!(server_streams.len(), high as usize);
+        drop((client_streams, server_streams));
+
+        let (client, server) =
+            connected_quic_sessions_with_bidi_limit("bidi-stream-limit-default", default).await;
+        let client_streams = within(open_bidi_streams(&client, default as usize)).await;
+        let server_streams = within(open_bidi_streams(&server, default as usize)).await;
+        let extra_client = tokio::time::timeout(
+            Duration::from_millis(200),
+            client.context().connection().transport.open_bi(),
+        )
+        .await;
+        let extra_server = tokio::time::timeout(
+            Duration::from_millis(200),
+            server.context().connection().transport.open_bi(),
+        )
+        .await;
+
+        // Assert: both endpoints stop at the default limit
+        assert_eq!(client_streams.len(), default as usize);
+        assert_eq!(server_streams.len(), default as usize);
+        assert!(
+            extra_client.is_err(),
+            "the client opened one stream too many"
+        );
+        assert!(
+            extra_server.is_err(),
+            "the server opened one stream too many"
+        );
     }
 
     #[tokio::test]

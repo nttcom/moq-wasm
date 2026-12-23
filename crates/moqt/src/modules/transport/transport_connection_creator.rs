@@ -20,6 +20,7 @@ pub(crate) trait TransportConnectionCreator: MaybeSend + MaybeSync + 'static {
     fn client(
         verification: &CertificateVerification,
         protocols: ApplicationProtocols,
+        max_concurrent_bidi_streams: u32,
     ) -> anyhow::Result<Self>
     where
         Self: Sized;
@@ -29,6 +30,7 @@ pub(crate) trait TransportConnectionCreator: MaybeSend + MaybeSync + 'static {
         port_num: u16,
         keep_alive_sec: u64,
         protocols: ApplicationProtocols,
+        max_concurrent_bidi_streams: u32,
     ) -> anyhow::Result<Self>
     where
         Self: Sized;

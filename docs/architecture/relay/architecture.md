@@ -60,6 +60,8 @@ flowchart TB
 | `RELAY_CACHE_TTL_SECS`, `RELAY_CACHE_EVICT_INTERVAL_SECS`, `RELAY_MEMORY_CACHE_BYTES`, `RELAY_DISK_CACHE_DIR`, `RELAY_DISK_CACHE_BYTES`, `MOQT_FETCH_FILL_TIMEOUT_SECS` | `60` / `5` / `2147483648` / off / — / `20` | Cache retention, eviction cadence, memory byte cap, disk spill, FETCH fill cap |
 | `RELAY_RENDEZVOUS_TIMEOUT_SECS` | `10` | Longest wait for a publisher when a draft-18 `SUBSCRIBE` asks to rendezvous (§10.2.6) |
 
+Inter-relay connections set `max_concurrent_bidi_streams` to 10,000 on both ends (`spawn_inner_transport` and `InterRelayConnectionManager`), because draft-18 keeps one bidirectional stream open per request. The client-facing port keeps the default 1,000, so quinn allocates per-stream state only for relays, not every viewer before authentication.
+
 4. `RelayServer::new_with_config` starts `SessionRepository` (shared `Arc<Mutex<_>>` emitting `SessionAdded` per session), one `RelayContext` (holding `TrackCacheStore`, directory, `NamespaceRegistry`, `InterRelayConnectionManager`, `UpstreamPublisherResolver` and the other shared handles; each `SessionWorker` holds a clone and passes it to the sequences, which clone it into the tasks they spawn), `SessionWorkers`, the cache eviction job, both transports, and `StatsExportTask` (when OTLP is on).
 
 ## Shutdown (Drain & GOAWAY)

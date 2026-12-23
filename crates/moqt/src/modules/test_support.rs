@@ -51,7 +51,7 @@ use crate::modules::moqt::control_plane::control_messages::messages::parameters:
 use crate::modules::moqt::control_plane::error_codes::RequestErrorCode;
 use crate::modules::moqt::domains::session_events::{MAX_UNREAD_EVENTS, SessionEventSender};
 use crate::modules::transport::{
-    MAX_CONCURRENT_BIDI_STREAMS,
+    DEFAULT_MAX_CONCURRENT_BIDI_STREAMS,
     accept_error::AcceptError,
     application_protocol::ApplicationProtocols,
     connect_target::ConnectTarget,
@@ -149,6 +149,7 @@ pub(crate) fn self_signed_server_config(name: &str) -> ServerConfig {
         key_path,
         keep_alive_interval_sec: 5,
         versions: TEST_VERSIONS.to_vec(),
+        max_concurrent_bidi_streams: DEFAULT_MAX_CONCURRENT_BIDI_STREAMS,
     }
 }
 
@@ -160,6 +161,7 @@ pub(crate) fn server_transport_creator<C: TransportConnectionCreator>(name: &str
         0,
         config.keep_alive_interval_sec,
         server_application_protocols(&config.versions).unwrap(),
+        config.max_concurrent_bidi_streams,
     )
     .unwrap()
 }
@@ -178,14 +180,19 @@ pub(crate) async fn connect_transports(
         0,
         config.keep_alive_interval_sec,
         server,
+        config.max_concurrent_bidi_streams,
     )
     .unwrap();
     let url = format!(
         "{scheme}://127.0.0.1:{}{path}",
         server.local_port().unwrap()
     );
-    let client =
-        NativeConnectionCreator::client(&CertificateVerification::Disabled, client).unwrap();
+    let client = NativeConnectionCreator::client(
+        &CertificateVerification::Disabled,
+        client,
+        DEFAULT_MAX_CONCURRENT_BIDI_STREAMS,
+    )
+    .unwrap();
     let target = ConnectTarget::parse(&url).unwrap();
     let mut timing = ConnectTiming::connect();
     tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
@@ -352,7 +359,11 @@ pub(crate) struct WebSocketOnlyCreator {
 
 #[async_trait::async_trait]
 impl TransportConnectionCreator for WebSocketOnlyCreator {
-    fn client(_: &CertificateVerification, _: ApplicationProtocols) -> anyhow::Result<Self> {
+    fn client(
+        _: &CertificateVerification,
+        _: ApplicationProtocols,
+        _: u32,
+    ) -> anyhow::Result<Self> {
         anyhow::bail!("a WebSocket-only endpoint is a server")
     }
 
@@ -362,6 +373,7 @@ impl TransportConnectionCreator for WebSocketOnlyCreator {
         port: u16,
         _: u64,
         protocols: ApplicationProtocols,
+        _: u32,
     ) -> anyhow::Result<Self> {
         let refusing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let listener = WebSocketListener::bind(
@@ -917,15 +929,22 @@ pub(crate) async fn accept_namespace(server: &Session) {
     handler.ok().await.unwrap();
 }
 
-pub(crate) async fn use_up_bidi_streams(
+pub(crate) async fn open_bidi_streams(
     session: &Session,
+    count: usize,
 ) -> Vec<(BoxedSendStream, BoxedReceiveStream)> {
     let connection = session.publisher().session.connection();
-    let mut streams = Vec::new();
-    for _ in 0..MAX_CONCURRENT_BIDI_STREAMS {
+    let mut streams = Vec::with_capacity(count);
+    for _ in 0..count {
         streams.push(connection.transport.open_bi().await.unwrap());
     }
     streams
+}
+
+pub(crate) async fn use_up_bidi_streams(
+    session: &Session,
+) -> Vec<(BoxedSendStream, BoxedReceiveStream)> {
+    open_bidi_streams(session, DEFAULT_MAX_CONCURRENT_BIDI_STREAMS as usize).await
 }
 
 pub(crate) async fn spawn_connected_native_sessions_following_go_away(

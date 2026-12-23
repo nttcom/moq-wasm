@@ -32,8 +32,10 @@ pub(crate) mod websocket;
 pub(crate) mod webtransport;
 
 /// draft-18 keeps a bidirectional stream open for every request in flight, so
-/// the peer may open this many before one ends. Every transport advertises it.
-pub(crate) const MAX_CONCURRENT_BIDI_STREAMS: u32 = 10_000;
+/// the peer may open this many before one ends. quinn allocates state for each
+/// allowed remote stream on every connection, so client-facing endpoints keep
+/// this small.
+pub const DEFAULT_MAX_CONCURRENT_BIDI_STREAMS: u32 = 1000;
 
 /// Each open subgroup or fetch response holds one.
 pub(crate) const MAX_CONCURRENT_UNI_STREAMS: u32 = 1000;

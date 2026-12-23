@@ -6,16 +6,18 @@ use quinn::{
 };
 
 use crate::modules::transport::{
-    MAX_CONCURRENT_BIDI_STREAMS, MAX_CONCURRENT_UNI_STREAMS,
-    crypto_provider::install_default_crypto_provider,
+    MAX_CONCURRENT_UNI_STREAMS, crypto_provider::install_default_crypto_provider,
 };
 
-pub(crate) fn server_transport_config(keep_alive_sec: u64) -> TransportConfig {
+pub(crate) fn server_transport_config(
+    keep_alive_sec: u64,
+    max_concurrent_bidi_streams: u32,
+) -> TransportConfig {
     let mut transport_config = TransportConfig::default();
     transport_config.keep_alive_interval(Some(Duration::from_secs(keep_alive_sec)));
     // quinn allocates state for every remote stream ID up to this limit on each connection.
     transport_config.max_concurrent_uni_streams(MAX_CONCURRENT_UNI_STREAMS.into());
-    transport_config.max_concurrent_bidi_streams(MAX_CONCURRENT_BIDI_STREAMS.into());
+    transport_config.max_concurrent_bidi_streams(max_concurrent_bidi_streams.into());
     transport_config.packet_threshold(5);
     transport_config.stream_receive_window(VarInt::from_u32(1024 * 1024));
     transport_config
@@ -25,6 +27,7 @@ pub(crate) fn quic_server_config(
     certificate: Arc<dyn ResolvesServerCert>,
     keep_alive_sec: u64,
     alpn_protocols: Vec<Vec<u8>>,
+    max_concurrent_bidi_streams: u32,
 ) -> anyhow::Result<quinn::ServerConfig> {
     install_default_crypto_provider();
     let mut server_crypto = rustls::ServerConfig::builder()
@@ -36,6 +39,9 @@ pub(crate) fn quic_server_config(
     let mut server_config = quinn::ServerConfig::with_crypto(Arc::new(
         quinn::crypto::rustls::QuicServerConfig::try_from(server_crypto)?,
     ));
-    server_config.transport_config(Arc::new(server_transport_config(keep_alive_sec)));
+    server_config.transport_config(Arc::new(server_transport_config(
+        keep_alive_sec,
+        max_concurrent_bidi_streams,
+    )));
     Ok(server_config)
 }

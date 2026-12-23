@@ -103,6 +103,7 @@ async fn connected_sessions(name: &str) -> (Arc<client::Session>, Arc<client::Se
         key_path,
         keep_alive_interval_sec: 5,
         versions: moqt::DEFAULT_VERSIONS.to_vec(),
+        max_concurrent_bidi_streams: moqt::DEFAULT_MAX_CONCURRENT_BIDI_STREAMS,
     })
     .unwrap();
     let url = format!("moqt://127.0.0.1:{}", server.local_port().unwrap());

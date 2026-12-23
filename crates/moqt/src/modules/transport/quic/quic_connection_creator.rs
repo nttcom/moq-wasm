@@ -31,10 +31,15 @@ impl TransportConnectionCreator for QUICConnectionCreator {
     fn client(
         verification: &CertificateVerification,
         protocols: ApplicationProtocols,
+        max_concurrent_bidi_streams: u32,
     ) -> anyhow::Result<Self> {
         let crypto = client_crypto(verification)?;
         let endpoint = client_endpoint()?;
-        let client_config = quic_client_config(crypto, protocols.quic_alpn_list())?;
+        let client_config = quic_client_config(
+            crypto,
+            protocols.quic_alpn_list(),
+            max_concurrent_bidi_streams,
+        )?;
         tracing::debug!(local_addr = ?endpoint.local_addr()?, "QUIC client endpoint ready");
         Ok(QUICConnectionCreator {
             endpoint,
@@ -49,11 +54,13 @@ impl TransportConnectionCreator for QUICConnectionCreator {
         port_num: u16,
         keep_alive_sec: u64,
         protocols: ApplicationProtocols,
+        max_concurrent_bidi_streams: u32,
     ) -> anyhow::Result<Self> {
         let server_config = quic_server_config(
             ReloadingCertificate::load(Path::new(cert_path), Path::new(key_path))?,
             keep_alive_sec,
             protocols.quic_alpn_list(),
+            max_concurrent_bidi_streams,
         )?;
         let endpoint = bind_dual_stack(port_num, |address| {
             let endpoint = quinn::Endpoint::server(server_config.clone(), address)?;
@@ -157,6 +164,7 @@ mod tests {
         let client = QUICConnectionCreator::client(
             &CertificateVerification::Disabled,
             application_protocols(DEFAULT_VERSIONS).unwrap(),
+            crate::DEFAULT_MAX_CONCURRENT_BIDI_STREAMS,
         )
         .unwrap();
         let target = ConnectTarget::parse(&format!(

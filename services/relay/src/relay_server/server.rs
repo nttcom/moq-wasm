@@ -4,7 +4,7 @@ use moqt::server::{CertificateFiles, ServerConfig};
 use tokio::sync::mpsc;
 
 use crate::{
-    RelayConfig,
+    INTER_RELAY_MAX_CONCURRENT_BIDI_STREAMS, RelayConfig,
     config::{CacheConfig, DiskCacheConfig},
     modules::{
         auth::session_authenticator::SessionAuthenticator,
@@ -202,6 +202,7 @@ impl RelayServer {
         accepted_peer: SessionPeer,
         cert_path: &str,
         key_path: &str,
+        max_concurrent_bidi_streams: u32,
     ) -> anyhow::Result<SessionHandler> {
         tracing::debug!(
             listen_port = port,
@@ -215,6 +216,7 @@ impl RelayServer {
             key_path: key_path.to_string(),
             keep_alive_interval_sec: 15,
             versions: self.versions.clone(),
+            max_concurrent_bidi_streams,
         };
 
         SessionHandler::run::<T>(
@@ -232,7 +234,13 @@ impl RelayServer {
         &self,
         port: u16,
     ) -> anyhow::Result<SessionHandler> {
-        self.spawn_transport::<T>(port, SessionPeer::Client, &self.cert_path, &self.key_path)
+        self.spawn_transport::<T>(
+            port,
+            SessionPeer::Client,
+            &self.cert_path,
+            &self.key_path,
+            moqt::DEFAULT_MAX_CONCURRENT_BIDI_STREAMS,
+        )
     }
 
     /// Fails when the endpoint cannot bind `port` or load the certificate.
@@ -244,7 +252,13 @@ impl RelayServer {
             Some(certificate) => (&certificate.cert_path, &certificate.key_path),
             None => (&self.cert_path, &self.key_path),
         };
-        self.spawn_transport::<T>(port, SessionPeer::Relay, cert_path, key_path)
+        self.spawn_transport::<T>(
+            port,
+            SessionPeer::Relay,
+            cert_path,
+            key_path,
+            INTER_RELAY_MAX_CONCURRENT_BIDI_STREAMS,
+        )
     }
 
     /// Sends GOAWAY to every client session and resolves once they have all

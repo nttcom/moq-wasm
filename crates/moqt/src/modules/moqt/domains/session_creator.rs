@@ -567,6 +567,7 @@ mod tests {
         let config = quic_client_config(
             client_crypto(&CertificateVerification::Disabled).unwrap(),
             vec![alpn.as_bytes().to_vec()],
+            crate::DEFAULT_MAX_CONCURRENT_BIDI_STREAMS,
         )
         .unwrap();
         let address = (std::net::Ipv4Addr::LOCALHOST, port).into();

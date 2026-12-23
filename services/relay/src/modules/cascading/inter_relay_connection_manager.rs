@@ -12,6 +12,7 @@ use moqt::CertificateVerification;
 use tracing::Instrument;
 
 use crate::{
+    INTER_RELAY_MAX_CONCURRENT_BIDI_STREAMS,
     logging::relay_hostname,
     modules::{
         auth::verified_token::VerifiedToken,
@@ -117,6 +118,7 @@ impl InterRelayConnectionManager {
                 authorization_token: Some(self.client_config.relay_token.clone().into()),
                 follow_go_away: false,
                 versions: self.client_config.versions.clone(),
+                max_concurrent_bidi_streams: INTER_RELAY_MAX_CONCURRENT_BIDI_STREAMS,
             })
         })?;
         let session = tokio::time::timeout(CONNECT_TIMEOUT, async {

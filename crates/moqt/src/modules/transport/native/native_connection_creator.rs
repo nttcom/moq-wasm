@@ -72,13 +72,19 @@ impl TransportConnectionCreator for NativeConnectionCreator {
     fn client(
         verification: &CertificateVerification,
         protocols: ApplicationProtocols,
+        max_concurrent_bidi_streams: u32,
     ) -> anyhow::Result<Self> {
         let crypto = client_crypto(verification)?;
         let endpoint = client_endpoint()?;
-        let quic_config = quic_client_config(crypto.clone(), protocols.quic_alpn_list())?;
+        let quic_config = quic_client_config(
+            crypto.clone(),
+            protocols.quic_alpn_list(),
+            max_concurrent_bidi_streams,
+        )?;
         let web_transport_config = quic_client_config(
             crypto.clone(),
             vec![web_transport_quinn::ALPN.as_bytes().to_vec()],
+            max_concurrent_bidi_streams,
         )?;
         let mut web_socket_crypto = crypto;
         web_socket_crypto.alpn_protocols = vec![HTTP11_ALPN.to_vec()];
@@ -102,14 +108,19 @@ impl TransportConnectionCreator for NativeConnectionCreator {
         port_num: u16,
         keep_alive_sec: u64,
         protocols: ApplicationProtocols,
+        max_concurrent_bidi_streams: u32,
     ) -> anyhow::Result<Self> {
         let alpn_protocols = [web_transport_quinn::ALPN.as_bytes().to_vec()]
             .into_iter()
             .chain(protocols.quic_alpn_list())
             .collect();
         let certificate = ReloadingCertificate::load(Path::new(cert_path), Path::new(key_path))?;
-        let server_config =
-            quic_server_config(certificate.clone(), keep_alive_sec, alpn_protocols)?;
+        let server_config = quic_server_config(
+            certificate.clone(),
+            keep_alive_sec,
+            alpn_protocols,
+            max_concurrent_bidi_streams,
+        )?;
 
         let refusing = Arc::new(AtomicBool::new(false));
         // Port 0 lets UDP pick the number and TCP then takes the same one. The
@@ -470,6 +481,7 @@ mod tests {
         let client = NativeConnectionCreator::client(
             &CertificateVerification::TrustedCertificates(trusted_cert_path.into()),
             application_protocols(DEFAULT_VERSIONS).unwrap(),
+            crate::DEFAULT_MAX_CONCURRENT_BIDI_STREAMS,
         )
         .unwrap();
         let port = server.local_port().unwrap();
@@ -508,6 +520,7 @@ mod tests {
                 0,
                 served.keep_alive_interval_sec,
                 application_protocols(DEFAULT_VERSIONS).unwrap(),
+                served.max_concurrent_bidi_streams,
             )
             .unwrap();
             let (client_side, server_side) =
@@ -561,6 +574,7 @@ mod tests {
             0,
             config.keep_alive_interval_sec,
             application_protocols(DEFAULT_VERSIONS).unwrap(),
+            config.max_concurrent_bidi_streams,
         )
         .unwrap();
         let port = server.local_port().unwrap();
@@ -574,6 +588,7 @@ mod tests {
             port,
             config.keep_alive_interval_sec,
             application_protocols(DEFAULT_VERSIONS).unwrap(),
+            config.max_concurrent_bidi_streams,
         );
 
         // Assert
@@ -589,6 +604,7 @@ mod tests {
         let client = NativeConnectionCreator::client(
             &CertificateVerification::Disabled,
             application_protocols(DEFAULT_VERSIONS).unwrap(),
+            crate::DEFAULT_MAX_CONCURRENT_BIDI_STREAMS,
         )
         .unwrap();
         let target = ConnectTarget::parse(&format!("wss://127.0.0.1:{port}/moq")).unwrap();
