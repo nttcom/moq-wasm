@@ -133,12 +133,12 @@ async fn handshake(
     refusing: Arc<AtomicBool>,
     timing: &mut ConnectTiming,
 ) -> anyhow::Result<QmuxConnection> {
+    timing.enter(ConnectPhase::TlsHandshake);
     tcp.set_nodelay(true)?;
     let addresses = TransportAddresses {
         remote: Some(tcp.peer_addr()?),
         local_ip: Some(tcp.local_addr()?.ip()),
     };
-    timing.enter(ConnectPhase::TlsHandshake);
     let tls = acceptor.accept(tcp).await.context("TLS handshake failed")?;
 
     timing.enter(ConnectPhase::WebSocketUpgrade);
