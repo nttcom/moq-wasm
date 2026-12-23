@@ -404,7 +404,7 @@ function RecordingDetail({
   const room = roomName(recording.namespace_prefix)
   const summary = recordingSummary(recording)
   const transcriptDone = recording.transcript?.state === 'done'
-  const { transcript, error: transcriptError } = useTranscript(appId, recording.id, transcriptDone)
+  const { transcript, failure } = useTranscript(appId, recording.id, transcriptDone)
   const playingComposite = playing === 'composite.mp4'
   const hasComposite = recording.files.some((file) => file.name === 'composite.mp4')
   const isMoq = recording.format === 'moq'
@@ -606,13 +606,11 @@ function RecordingDetail({
                 </div>
               )}
             </div>
-            <ErrorText message={transcriptError} />
+            <ErrorText message={failure ? describeError(failure) : null} />
             {transcript && transcript.segments.length > 0 && (
               <TranscriptList segments={transcript.segments} highlightedIndex={highlightedIndex} />
             )}
-            {transcriptDone && !transcript && !transcriptError && (
-              <p className="mt-2 text-xs text-muted">読み込み中…</p>
-            )}
+            {transcriptDone && !transcript && !failure && <p className="mt-2 text-xs text-muted">読み込み中…</p>}
           </section>
         )}
       </Card>
@@ -717,13 +715,11 @@ function PassageContent({ appId, recordingId, passage }: { appId: string; record
 
 function useTranscript(appId: string, id: string, enabled = true) {
   const [transcript, setTranscript] = useState<Transcript | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [missing, setMissing] = useState(false)
+  const [failure, setFailure] = useState<unknown>(null)
 
   useEffect(() => {
     setTranscript(null)
-    setError(null)
-    setMissing(false)
+    setFailure(null)
     if (!enabled) {
       return
     }
@@ -734,24 +730,19 @@ function useTranscript(appId: string, id: string, enabled = true) {
         if (!stopped) setTranscript(answer)
       })
       .catch((reason: unknown) => {
-        if (stopped) {
-          return
-        }
-        if (reason instanceof ApiError && reason.code === 'no_transcript') {
-          setMissing(true)
-        }
-        setError(describeError(reason))
+        if (!stopped) setFailure(reason)
       })
     return () => {
       stopped = true
     }
   }, [appId, id, enabled])
 
-  return { transcript, error, missing }
+  return { transcript, failure }
 }
 
 function SearchTranscript({ appId, hit, startMs }: { appId: string; hit: RecordingHits; startMs: number }) {
-  const { transcript, error, missing } = useTranscript(appId, hit.recording_id)
+  const { transcript, failure } = useTranscript(appId, hit.recording_id)
+  const missing = failure instanceof ApiError && failure.code === 'no_transcript'
 
   const highlightedIndex = transcript ? passageSegmentIndex(transcript.segments, startMs) : -1
 
@@ -761,7 +752,7 @@ function SearchTranscript({ appId, hit, startMs }: { appId: string; hit: Recordi
       aside={<span className="text-xs text-muted">{formatUnixTime(hit.recorded_at / 1000)}</span>}
       className="mb-4.5"
     >
-      <ErrorText message={missing ? null : error} />
+      <ErrorText message={failure && !missing ? describeError(failure) : null} />
       {transcript && transcript.segments.length > 0 && (
         <TranscriptList segments={transcript.segments} highlightedIndex={highlightedIndex} />
       )}
@@ -778,7 +769,7 @@ function SearchTranscript({ appId, hit, startMs }: { appId: string; hit: Recordi
           </ol>
         </>
       )}
-      {!transcript && !missing && !error && <p className="text-xs text-muted">読み込み中…</p>}
+      {!transcript && !failure && <p className="text-xs text-muted">読み込み中…</p>}
     </Card>
   )
 }
