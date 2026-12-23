@@ -1315,13 +1315,7 @@ mod tests {
         put_stream_keys(&console, "app-1", json!([stream_key_row(&key_id(1))]));
 
         // Act
-        let response = send(
-            &console,
-            reqwest::Method::GET,
-            "/api/apps/app-1/stream-keys",
-            None,
-        )
-        .await;
+        let response = get(&console, "/api/apps/app-1/stream-keys").await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::OK);
@@ -1392,13 +1386,7 @@ mod tests {
         let before = console.registry_file.body();
 
         // Act
-        let listed = send(
-            &console,
-            reqwest::Method::GET,
-            "/api/apps/app-2/stream-keys",
-            None,
-        )
-        .await;
+        let listed = get(&console, "/api/apps/app-2/stream-keys").await;
         let created = send(
             &console,
             reqwest::Method::POST,
@@ -1784,11 +1772,9 @@ mod tests {
             start_console_with(development(ONE), None, Some(observability.url()), None).await;
 
         // Act
-        let response = send(
+        let response = get(
             &console,
-            reqwest::Method::GET,
             "/api/apps/app-1/usage?from=1&to=2&points=30&app_id=app-2",
-            None,
         )
         .await;
 
@@ -1816,13 +1802,7 @@ mod tests {
             start_console_with(development(ONE), None, Some(observability.url()), None).await;
 
         // Act
-        let response = send(
-            &console,
-            reqwest::Method::GET,
-            "/api/apps/app-2/usage?from=1&to=2",
-            None,
-        )
-        .await;
+        let response = get(&console, "/api/apps/app-2/usage?from=1&to=2").await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
@@ -1838,13 +1818,7 @@ mod tests {
             start_console_with(development(ONE), None, Some(observability.url()), None).await;
 
         // Act
-        let response = send(
-            &console,
-            reqwest::Method::GET,
-            "/api/apps/app-1/usage?from=1&to=999999999999",
-            None,
-        )
-        .await;
+        let response = get(&console, "/api/apps/app-1/usage?from=1&to=999999999999").await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
@@ -1860,13 +1834,7 @@ mod tests {
         let console = start_console(development(ONE)).await;
 
         // Act
-        let response = send(
-            &console,
-            reqwest::Method::GET,
-            "/api/apps/app-1/usage?from=1&to=2",
-            None,
-        )
-        .await;
+        let response = get(&console, "/api/apps/app-1/usage?from=1&to=2").await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
@@ -1892,11 +1860,9 @@ mod tests {
         name_p1_demo_project(&console).await;
 
         // Act
-        let response = send(
+        let response = get(
             &console,
-            reqwest::Method::GET,
             "/api/apps/demo/usage?from=1&to=2&points=30&app_id=app-2",
-            None,
         )
         .await;
 
@@ -1926,20 +1892,8 @@ mod tests {
             start_console_with(development(THREE), None, Some(observability.url()), None).await;
 
         // Act
-        let from_other_project = send(
-            &other_project,
-            reqwest::Method::GET,
-            "/api/apps/demo/usage?from=1&to=2",
-            None,
-        )
-        .await;
-        let from_no_project = send(
-            &no_project,
-            reqwest::Method::GET,
-            "/api/apps/demo/usage?from=1&to=2",
-            None,
-        )
-        .await;
+        let from_other_project = get(&other_project, "/api/apps/demo/usage?from=1&to=2").await;
+        let from_no_project = get(&no_project, "/api/apps/demo/usage?from=1&to=2").await;
 
         // Assert
         for response in [from_other_project, from_no_project] {
@@ -1964,13 +1918,7 @@ mod tests {
         console.registry_file.put(&registry);
 
         // Act
-        let response = send(
-            &console,
-            reqwest::Method::GET,
-            "/api/apps/demo/usage?from=1&to=2",
-            None,
-        )
-        .await;
+        let response = get(&console, "/api/apps/demo/usage?from=1&to=2").await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
@@ -1991,13 +1939,7 @@ mod tests {
         name_p1_demo_project(&console).await;
 
         // Act
-        let response = send(
-            &console,
-            reqwest::Method::GET,
-            "/api/apps/demo/usage?from=1&to=999999999999",
-            None,
-        )
-        .await;
+        let response = get(&console, "/api/apps/demo/usage?from=1&to=999999999999").await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
@@ -2015,13 +1957,7 @@ mod tests {
             start_console_with(development(ONE), None, Some(observability.url()), None).await;
 
         // Act
-        let response = send(
-            &console,
-            reqwest::Method::GET,
-            "/api/demo-usage?from=1&to=2",
-            None,
-        )
-        .await;
+        let response = get(&console, "/api/demo-usage?from=1&to=2").await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
@@ -2036,22 +1972,12 @@ mod tests {
             start_console_with(development(ONE), None, Some(observability.url()), None).await;
 
         // Act
-        let response = send(
-            &console,
-            reqwest::Method::GET,
-            "/api/apps/relay/usage?from=1&to=2",
-            None,
-        )
-        .await;
+        let response = get(&console, "/api/apps/relay/usage?from=1&to=2").await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         assert_eq!(response.json::<Value>().await.unwrap()["error"], "no_app");
         assert!(observability.requests().is_empty());
-    }
-
-    async fn start_console_with_recorder(recorder: &StubServer) -> TestConsole {
-        start_console_with(development(ONE), None, None, Some(recorder.url())).await
     }
 
     fn bearer_claims(request: &RecordedRequest) -> serde_json::Map<String, Value> {
@@ -2068,16 +1994,10 @@ mod tests {
     async fn an_apps_recordings_are_read_with_a_token_for_the_whole_app() {
         // Arrange
         let recorder = StubServer::run(StatusCode::OK, r#"{"recordings":[]}"#).await;
-        let console = start_console_with_recorder(&recorder).await;
+        let console = start_console_with_recorder(recorder.url()).await;
 
         // Act
-        let response = send(
-            &console,
-            reqwest::Method::GET,
-            "/api/apps/app-1/recordings",
-            None,
-        )
-        .await;
+        let response = get(&console, "/api/apps/app-1/recordings").await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::OK);
@@ -2097,7 +2017,7 @@ mod tests {
         let signed =
             "https://storage.googleapis.com/bucket/app-1/recordings/1/a.mp4?X-Goog-Signature=00";
         let recorder = StubServer::run(StatusCode::OK, json!({ "url": signed }).to_string()).await;
-        let console = start_console_with_recorder(&recorder).await;
+        let console = start_console_with_recorder(recorder.url()).await;
 
         // Act
         let response = send(
@@ -2123,14 +2043,12 @@ mod tests {
     async fn a_file_the_recorder_refuses_for_the_app_is_not_found() {
         // Arrange: the recording belongs to another app, outside the token's claim
         let recorder = StubServer::run(StatusCode::FORBIDDEN, "{}").await;
-        let console = start_console_with_recorder(&recorder).await;
+        let console = start_console_with_recorder(recorder.url()).await;
 
         // Act
-        let response = send(
+        let response = get(
             &console,
-            reqwest::Method::GET,
             "/api/apps/app-1/recordings/1700000000000-000001/file?name=a.mp4",
-            None,
         )
         .await;
 
@@ -2143,16 +2061,10 @@ mod tests {
     async fn another_employees_app_has_no_recordings_to_read() {
         // Arrange
         let recorder = StubServer::run(StatusCode::OK, "{}").await;
-        let console = start_console_with_recorder(&recorder).await;
+        let console = start_console_with_recorder(recorder.url()).await;
 
         // Act
-        let response = send(
-            &console,
-            reqwest::Method::GET,
-            "/api/apps/app-2/recordings",
-            None,
-        )
-        .await;
+        let response = get(&console, "/api/apps/app-2/recordings").await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
@@ -2165,14 +2077,12 @@ mod tests {
         let transcript =
             r#"{"version":1,"asr":"cohere-transcribe-2","origin_unix_us":1,"segments":[]}"#;
         let recorder = StubServer::run(StatusCode::OK, transcript).await;
-        let console = start_console_with_recorder(&recorder).await;
+        let console = start_console_with_recorder(recorder.url()).await;
 
         // Act
-        let response = send(
+        let response = get(
             &console,
-            reqwest::Method::GET,
             "/api/apps/app-1/recordings/1700000000000-000001/transcript",
-            None,
         )
         .await;
 
@@ -2196,14 +2106,12 @@ mod tests {
         // Arrange
         let recorder =
             StubServer::run(StatusCode::NOT_FOUND, r#"{"error":"no such transcript"}"#).await;
-        let console = start_console_with_recorder(&recorder).await;
+        let console = start_console_with_recorder(recorder.url()).await;
 
         // Act
-        let response = send(
+        let response = get(
             &console,
-            reqwest::Method::GET,
             "/api/apps/app-1/recordings/1700000000000-000001/transcript",
-            None,
         )
         .await;
 
@@ -2219,14 +2127,12 @@ mod tests {
     async fn another_employees_app_has_no_transcript_to_read() {
         // Arrange
         let recorder = StubServer::run(StatusCode::OK, "{}").await;
-        let console = start_console_with_recorder(&recorder).await;
+        let console = start_console_with_recorder(recorder.url()).await;
 
         // Act
-        let response = send(
+        let response = get(
             &console,
-            reqwest::Method::GET,
             "/api/apps/app-2/recordings/1700000000000-000001/transcript",
-            None,
         )
         .await;
 
@@ -2241,14 +2147,12 @@ mod tests {
         // Arrange
         let jpeg = vec![0xff, 0xd8, 0xff, 0xd9];
         let recorder = StubServer::run(StatusCode::OK, jpeg.clone()).await;
-        let console = start_console_with_recorder(&recorder).await;
+        let console = start_console_with_recorder(recorder.url()).await;
 
         // Act
-        let response = send(
+        let response = get(
             &console,
-            reqwest::Method::GET,
             "/api/apps/app-1/recordings/1700000000000-000001/frames/1000-app-1_room_a_camera.jpg",
-            None,
         )
         .await;
 
@@ -2273,14 +2177,12 @@ mod tests {
     async fn a_recording_without_a_frame_is_not_found() {
         // Arrange
         let recorder = StubServer::run(StatusCode::NOT_FOUND, r#"{"error":"no such frame"}"#).await;
-        let console = start_console_with_recorder(&recorder).await;
+        let console = start_console_with_recorder(recorder.url()).await;
 
         // Act
-        let response = send(
+        let response = get(
             &console,
-            reqwest::Method::GET,
             "/api/apps/app-1/recordings/1700000000000-000001/frames/missing.jpg",
-            None,
         )
         .await;
 
@@ -2293,7 +2195,7 @@ mod tests {
     async fn a_traversal_frame_name_is_rejected_without_calling_the_recorder() {
         // Arrange
         let recorder = StubServer::run(StatusCode::OK, "{}").await;
-        let console = start_console_with_recorder(&recorder).await;
+        let console = start_console_with_recorder(recorder.url()).await;
         let paths = [
             "/api/apps/app-1/recordings/1700000000000-000001/frames/",
             "/api/apps/app-1/recordings/1700000000000-000001/frames/a..b.jpg",
@@ -2304,7 +2206,7 @@ mod tests {
         // Act
         let mut answers = Vec::new();
         for path in paths {
-            let response = send(&console, reqwest::Method::GET, path, None).await;
+            let response = get(&console, path).await;
             let status = response.status();
             let error = response.json::<Value>().await.unwrap()["error"].clone();
             answers.push((status, error));
@@ -2322,14 +2224,12 @@ mod tests {
     async fn a_recorder_error_during_frame_read_is_unavailable() {
         // Arrange
         let recorder = StubServer::run(StatusCode::INTERNAL_SERVER_ERROR, "{}").await;
-        let console = start_console_with_recorder(&recorder).await;
+        let console = start_console_with_recorder(recorder.url()).await;
 
         // Act
-        let response = send(
+        let response = get(
             &console,
-            reqwest::Method::GET,
             "/api/apps/app-1/recordings/1700000000000-000001/frames/1000-a.jpg",
-            None,
         )
         .await;
 
@@ -2345,14 +2245,12 @@ mod tests {
     async fn another_employees_app_has_no_frame_to_read() {
         // Arrange
         let recorder = StubServer::run(StatusCode::OK, "{}").await;
-        let console = start_console_with_recorder(&recorder).await;
+        let console = start_console_with_recorder(recorder.url()).await;
 
         // Act
-        let response = send(
+        let response = get(
             &console,
-            reqwest::Method::GET,
             "/api/apps/app-2/recordings/1700000000000-000001/frames/1000-a.jpg",
-            None,
         )
         .await;
 
@@ -2367,16 +2265,10 @@ mod tests {
         // Arrange
         let results = r#"{"results":[{"recording_id":"rec-1","room":"app-1/room","recorded_at":1700000000000,"score":0.9,"passages":[{"speaker":"alice","start_ms":1000,"text":"hello","score":0.9}]}]}"#;
         let recorder = StubServer::run(StatusCode::OK, results).await;
-        let console = start_console_with_recorder(&recorder).await;
+        let console = start_console_with_recorder(recorder.url()).await;
 
         // Act
-        let response = send(
-            &console,
-            reqwest::Method::GET,
-            "/api/apps/app-1/search?q=hello%20world",
-            None,
-        )
-        .await;
+        let response = get(&console, "/api/apps/app-1/search?q=hello%20world").await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::OK);
@@ -2395,16 +2287,10 @@ mod tests {
         // Arrange
         let recorder =
             StubServer::run(StatusCode::BAD_REQUEST, r#"{"error":"q is required"}"#).await;
-        let console = start_console_with_recorder(&recorder).await;
+        let console = start_console_with_recorder(recorder.url()).await;
 
         // Act
-        let response = send(
-            &console,
-            reqwest::Method::GET,
-            "/api/apps/app-1/search?q=",
-            None,
-        )
-        .await;
+        let response = get(&console, "/api/apps/app-1/search?q=").await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
@@ -2422,16 +2308,10 @@ mod tests {
             r#"{"error":"search is not configured"}"#,
         )
         .await;
-        let console = start_console_with_recorder(&recorder).await;
+        let console = start_console_with_recorder(recorder.url()).await;
 
         // Act
-        let response = send(
-            &console,
-            reqwest::Method::GET,
-            "/api/apps/app-1/search?q=hello",
-            None,
-        )
-        .await;
+        let response = get(&console, "/api/apps/app-1/search?q=hello").await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
@@ -2445,16 +2325,10 @@ mod tests {
     async fn a_recorder_error_during_recording_search_is_search_failed() {
         // Arrange
         let recorder = StubServer::run(StatusCode::INTERNAL_SERVER_ERROR, "{}").await;
-        let console = start_console_with_recorder(&recorder).await;
+        let console = start_console_with_recorder(recorder.url()).await;
 
         // Act
-        let response = send(
-            &console,
-            reqwest::Method::GET,
-            "/api/apps/app-1/search?q=hello",
-            None,
-        )
-        .await;
+        let response = get(&console, "/api/apps/app-1/search?q=hello").await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
@@ -2468,16 +2342,10 @@ mod tests {
     async fn another_employees_app_has_no_recordings_to_search() {
         // Arrange
         let recorder = StubServer::run(StatusCode::OK, "{}").await;
-        let console = start_console_with_recorder(&recorder).await;
+        let console = start_console_with_recorder(recorder.url()).await;
 
         // Act
-        let response = send(
-            &console,
-            reqwest::Method::GET,
-            "/api/apps/app-2/search?q=hello",
-            None,
-        )
-        .await;
+        let response = get(&console, "/api/apps/app-2/search?q=hello").await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
@@ -2489,7 +2357,7 @@ mod tests {
     async fn a_recording_search_warm_up_is_sent_with_a_token_for_the_whole_app() {
         // Arrange
         let recorder = StubServer::run(StatusCode::NO_CONTENT, "").await;
-        let console = start_console_with_recorder(&recorder).await;
+        let console = start_console_with_recorder(recorder.url()).await;
 
         // Act
         let response = send(
@@ -2516,7 +2384,7 @@ mod tests {
     async fn a_failed_recording_search_warm_up_is_unavailable() {
         // Arrange
         let recorder = StubServer::run(StatusCode::SERVICE_UNAVAILABLE, "{}").await;
-        let console = start_console_with_recorder(&recorder).await;
+        let console = start_console_with_recorder(recorder.url()).await;
 
         // Act
         let response = send(
@@ -2539,7 +2407,7 @@ mod tests {
     async fn another_employees_app_has_no_recording_search_warm_up() {
         // Arrange
         let recorder = StubServer::run(StatusCode::NO_CONTENT, "").await;
-        let console = start_console_with_recorder(&recorder).await;
+        let console = start_console_with_recorder(recorder.url()).await;
 
         // Act
         let response = send(
@@ -2560,7 +2428,7 @@ mod tests {
     async fn a_recording_search_warm_up_without_the_console_header_is_forbidden() {
         // Arrange
         let recorder = StubServer::run(StatusCode::NO_CONTENT, "").await;
-        let console = start_console_with_recorder(&recorder).await;
+        let console = start_console_with_recorder(recorder.url()).await;
 
         // Act
         let response = reqwest::Client::new()
@@ -2583,19 +2451,13 @@ mod tests {
         let console = start_console(development(ONE)).await;
 
         // Act
-        let response = send(
-            &console,
-            reqwest::Method::GET,
-            "/api/apps/app-1/recordings",
-            None,
-        )
-        .await;
+        let response = get(&console, "/api/apps/app-1/recordings").await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 
-    async fn start_console_with_recorder_url(url: &str) -> TestConsole {
+    async fn start_console_with_recorder(url: &str) -> TestConsole {
         start_console_with(development(ONE), None, None, Some(url)).await
     }
 
@@ -2652,10 +2514,19 @@ mod tests {
         response
     }
 
-    /// Answers the room of a recording, and its replay request with `status` and `body`.
-    async fn replay_recorder(
-        status: StatusCode,
-        body: &'static str,
+    fn streaming_answer(body: ChannelBody) -> Response<ChannelBody> {
+        let mut response = Response::new(body);
+        *response.status_mut() = StatusCode::OK;
+        response.headers_mut().insert(
+            CONTENT_TYPE,
+            HeaderValue::from_static("application/x-ndjson"),
+        );
+        response
+    }
+
+    /// Answers the room of a recording, and its replay request with `replay`.
+    async fn fake_recorder(
+        replay: impl Fn() -> Response<ChannelBody> + Send + Sync + 'static,
     ) -> (
         String,
         Arc<std::sync::Mutex<Vec<RecordedRequest>>>,
@@ -2670,7 +2541,7 @@ mod tests {
             let answer = if request.method() == Method::GET {
                 whole_answer(StatusCode::OK, RECORDED_ROOM)
             } else {
-                whole_answer(status, body)
+                replay()
             };
             async move { answer }
         });
@@ -2683,43 +2554,26 @@ mod tests {
         tokio::sync::watch::Sender<bool>,
         HttpServer,
     ) {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let recorded = Arc::clone(&requests);
         let (gate, gate_rx) = tokio::sync::watch::channel(false);
-        let server = HttpServer::run(listener, move |request: Request<Incoming>, _peer| {
-            let recorded = Arc::clone(&recorded);
+        let (url, requests, server) = fake_recorder(move || {
             let mut gate = gate_rx.clone();
-            async move {
-                recorded.lock().unwrap().push(recorded_request(&request));
-                if request.method() == Method::GET {
-                    return whole_answer(StatusCode::OK, RECORDED_ROOM);
+            let (sender, receiver) = tokio::sync::mpsc::channel(4);
+            sender
+                .try_send(Bytes::from_static(
+                    b"{\"namespace_prefix\":\"app-1/room/recordings/id\"}\n",
+                ))
+                .unwrap();
+            tokio::spawn(async move {
+                if gate.changed().await.is_ok() {
+                    let _ = sender.send(Bytes::from_static(b"second\n")).await;
                 }
-                let (sender, receiver) = tokio::sync::mpsc::channel(4);
-                sender
-                    .send(Bytes::from_static(
-                        b"{\"namespace_prefix\":\"app-1/room/recordings/id\"}\n",
-                    ))
-                    .await
-                    .unwrap();
-                tokio::spawn(async move {
-                    if gate.changed().await.is_ok() {
-                        let _ = sender.send(Bytes::from_static(b"second\n")).await;
-                    }
-                });
-                let mut response = Response::new(ChannelBody {
-                    receiver,
-                    closed: None,
-                });
-                *response.status_mut() = StatusCode::OK;
-                response.headers_mut().insert(
-                    CONTENT_TYPE,
-                    HeaderValue::from_static("application/x-ndjson"),
-                );
-                response
-            }
-        });
+            });
+            streaming_answer(ChannelBody {
+                receiver,
+                closed: None,
+            })
+        })
+        .await;
         (url, requests, gate, server)
     }
 
@@ -2729,42 +2583,25 @@ mod tests {
         Arc<tokio::sync::Notify>,
         HttpServer,
     ) {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let recorded = Arc::clone(&requests);
         let closed = Arc::new(tokio::sync::Notify::new());
         let closed_in_handler = Arc::clone(&closed);
-        let server = HttpServer::run(listener, move |request: Request<Incoming>, _peer| {
-            let recorded = Arc::clone(&recorded);
-            let closed = Arc::clone(&closed_in_handler);
-            async move {
-                recorded.lock().unwrap().push(recorded_request(&request));
-                if request.method() == Method::GET {
-                    return whole_answer(StatusCode::OK, RECORDED_ROOM);
-                }
-                let (sender, receiver) = tokio::sync::mpsc::channel(1);
-                tokio::spawn(async move {
-                    let mut tick = tokio::time::interval(Duration::from_millis(25));
-                    loop {
-                        tick.tick().await;
-                        if sender.send(Bytes::from_static(b"line\n")).await.is_err() {
-                            break;
-                        }
+        let (url, requests, server) = fake_recorder(move || {
+            let (sender, receiver) = tokio::sync::mpsc::channel(1);
+            tokio::spawn(async move {
+                let mut tick = tokio::time::interval(Duration::from_millis(25));
+                loop {
+                    tick.tick().await;
+                    if sender.send(Bytes::from_static(b"line\n")).await.is_err() {
+                        break;
                     }
-                });
-                let mut response = Response::new(ChannelBody {
-                    receiver,
-                    closed: Some(closed),
-                });
-                *response.status_mut() = StatusCode::OK;
-                response.headers_mut().insert(
-                    CONTENT_TYPE,
-                    HeaderValue::from_static("application/x-ndjson"),
-                );
-                response
-            }
-        });
+                }
+            });
+            streaming_answer(ChannelBody {
+                receiver,
+                closed: Some(Arc::clone(&closed_in_handler)),
+            })
+        })
+        .await;
         (url, requests, closed, server)
     }
 
@@ -2772,7 +2609,7 @@ mod tests {
     async fn a_recording_replay_streams_the_first_line_before_the_recorder_ends() {
         // Arrange
         let (url, requests, gate, _server) = gated_streaming_recorder().await;
-        let console = start_console_with_recorder_url(&url).await;
+        let console = start_console_with_recorder(&url).await;
 
         // Act
         let mut response = send(
@@ -2826,9 +2663,11 @@ mod tests {
     #[tokio::test]
     async fn a_recording_replay_is_requested_with_a_token_that_publishes_only_that_replay() {
         // Arrange
-        let (url, requests, _server) =
-            replay_recorder(StatusCode::OK, "{\"namespace_prefix\":\"app-1/room\"}\n").await;
-        let console = start_console_with_recorder_url(&url).await;
+        let (url, requests, _server) = fake_recorder(move || {
+            whole_answer(StatusCode::OK, "{\"namespace_prefix\":\"app-1/room\"}\n")
+        })
+        .await;
+        let console = start_console_with_recorder(&url).await;
 
         // Act
         let response = send(
@@ -2877,7 +2716,7 @@ mod tests {
     async fn an_unknown_recording_is_not_replayed() {
         // Arrange
         let recorder = StubServer::run(StatusCode::NOT_FOUND, "{}").await;
-        let console = start_console_with_recorder(&recorder).await;
+        let console = start_console_with_recorder(recorder.url()).await;
 
         // Act
         let response = send(
@@ -2918,8 +2757,8 @@ mod tests {
                 "recorder_unavailable",
             ),
         ] {
-            let (url, _requests, _server) = replay_recorder(status, "{}").await;
-            let console = start_console_with_recorder_url(&url).await;
+            let (url, _requests, _server) = fake_recorder(move || whole_answer(status, "{}")).await;
+            let console = start_console_with_recorder(&url).await;
 
             // Act
             let response = send(
@@ -2943,7 +2782,7 @@ mod tests {
     #[tokio::test]
     async fn a_recording_replay_with_an_unreachable_recorder_is_unavailable() {
         // Arrange
-        let console = start_console_with_recorder_url("http://127.0.0.1:1").await;
+        let console = start_console_with_recorder("http://127.0.0.1:1").await;
 
         // Act
         let response = send(
@@ -2966,7 +2805,7 @@ mod tests {
     async fn another_employees_app_has_no_recording_replay_to_start() {
         // Arrange
         let recorder = StubServer::run(StatusCode::OK, "{}\n").await;
-        let console = start_console_with_recorder(&recorder).await;
+        let console = start_console_with_recorder(recorder.url()).await;
 
         // Act
         let response = send(
@@ -2986,8 +2825,9 @@ mod tests {
     #[tokio::test]
     async fn a_recording_replay_accepts_a_same_origin_request_without_the_console_header() {
         // Arrange
-        let (recorder_url, requests, _server) = replay_recorder(StatusCode::OK, "{}\n").await;
-        let console = start_console_with_recorder_url(&recorder_url).await;
+        let (recorder_url, requests, _server) =
+            fake_recorder(move || whole_answer(StatusCode::OK, "{}\n")).await;
+        let console = start_console_with_recorder(&recorder_url).await;
         let url = format!(
             "{}/api/apps/app-1/recordings/1700000000000-000001/publish",
             console.base_url
@@ -3043,7 +2883,7 @@ mod tests {
     async fn dropping_the_console_response_closes_the_recorder_stream() {
         // Arrange
         let (url, requests, closed, _server) = drop_detecting_recorder().await;
-        let console = start_console_with_recorder_url(&url).await;
+        let console = start_console_with_recorder(&url).await;
         let mut response = send(
             &console,
             reqwest::Method::POST,
