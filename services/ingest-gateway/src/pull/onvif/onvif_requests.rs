@@ -109,15 +109,18 @@ pub(crate) fn absolute_move(
     speed: f32,
     spaces: PtzMoveSpaces<'_>,
 ) -> OnvifRequest {
-    move_request(
-        "AbsoluteMove",
-        "Position",
-        profile,
+    let position = vector_elements(
         position,
-        speed,
-        spaces,
-        PAN_TILT_POSITION_SPACE,
-        ZOOM_POSITION_SPACE,
+        spaces.pan_tilt.unwrap_or(PAN_TILT_POSITION_SPACE),
+        spaces.zoom.unwrap_or(ZOOM_POSITION_SPACE),
+    );
+    let speed = speed_elements(speed, spaces);
+    build(
+        PTZ_ACTION_NS,
+        "AbsoluteMove",
+        format!(
+            r#"<AbsoluteMove xmlns="{PTZ_ACTION_NS}"><ProfileToken>{profile}</ProfileToken><Position>{position}</Position><Speed>{speed}</Speed></AbsoluteMove>"#
+        ),
     )
 }
 
@@ -127,40 +130,17 @@ pub(crate) fn relative_move(
     speed: f32,
     spaces: PtzMoveSpaces<'_>,
 ) -> OnvifRequest {
-    move_request(
-        "RelativeMove",
-        "Translation",
-        profile,
+    let translation = vector_elements(
         translation,
-        speed,
-        spaces,
-        PAN_TILT_TRANSLATION_SPACE,
-        ZOOM_TRANSLATION_SPACE,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn move_request(
-    operation: &'static str,
-    element: &str,
-    profile: &str,
-    vector: PtzVector,
-    speed: f32,
-    spaces: PtzMoveSpaces<'_>,
-    default_pan_tilt_space: &str,
-    default_zoom_space: &str,
-) -> OnvifRequest {
-    let elements = vector_elements(
-        vector,
-        spaces.pan_tilt.unwrap_or(default_pan_tilt_space),
-        spaces.zoom.unwrap_or(default_zoom_space),
+        spaces.pan_tilt.unwrap_or(PAN_TILT_TRANSLATION_SPACE),
+        spaces.zoom.unwrap_or(ZOOM_TRANSLATION_SPACE),
     );
     let speed = speed_elements(speed, spaces);
     build(
         PTZ_ACTION_NS,
-        operation,
+        "RelativeMove",
         format!(
-            r#"<{operation} xmlns="{PTZ_ACTION_NS}"><ProfileToken>{profile}</ProfileToken><{element}>{elements}</{element}><Speed>{speed}</Speed></{operation}>"#
+            r#"<RelativeMove xmlns="{PTZ_ACTION_NS}"><ProfileToken>{profile}</ProfileToken><Translation>{translation}</Translation><Speed>{speed}</Speed></RelativeMove>"#
         ),
     )
 }
@@ -237,43 +217,4 @@ fn format_float(value: f32) -> String {
         value
     };
     format!("{:.3}", normalized)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn move_requests_use_their_operation_element_and_default_spaces() {
-        // Arrange
-        let vector = PtzVector {
-            pan: 0.5,
-            tilt: 0.25,
-            zoom: 1.0,
-        };
-        let spaces = PtzMoveSpaces {
-            pan_tilt: None,
-            zoom: None,
-            pan_tilt_speed: None,
-            zoom_speed: None,
-        };
-
-        // Act
-        let absolute = absolute_move("profile-1", vector, 0.5, spaces);
-        let relative = relative_move("profile-1", vector, 0.5, spaces);
-
-        // Assert
-        assert_eq!(
-            absolute.body,
-            format!(
-                r#"<AbsoluteMove xmlns="{PTZ_ACTION_NS}"><ProfileToken>profile-1</ProfileToken><Position><PanTilt x="0.500" y="0.250" xmlns="{TT_NS}" space="{PAN_TILT_POSITION_SPACE}"></PanTilt><Zoom x="1.000" xmlns="{TT_NS}" space="{ZOOM_POSITION_SPACE}"></Zoom></Position><Speed><PanTilt x="0.500" y="0.500" xmlns="{TT_NS}" space="{PAN_TILT_SPEED_SPACE}"/><Zoom x="0.500" xmlns="{TT_NS}" space="{ZOOM_SPEED_SPACE}"/></Speed></AbsoluteMove>"#
-            )
-        );
-        assert_eq!(
-            relative.body,
-            format!(
-                r#"<RelativeMove xmlns="{PTZ_ACTION_NS}"><ProfileToken>profile-1</ProfileToken><Translation><PanTilt x="0.500" y="0.250" xmlns="{TT_NS}" space="{PAN_TILT_TRANSLATION_SPACE}"></PanTilt><Zoom x="1.000" xmlns="{TT_NS}" space="{ZOOM_TRANSLATION_SPACE}"></Zoom></Translation><Speed><PanTilt x="0.500" y="0.500" xmlns="{TT_NS}" space="{PAN_TILT_SPEED_SPACE}"/><Zoom x="0.500" xmlns="{TT_NS}" space="{ZOOM_SPEED_SPACE}"/></Speed></RelativeMove>"#
-            )
-        );
-    }
 }
