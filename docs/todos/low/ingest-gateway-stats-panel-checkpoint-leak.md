@@ -4,4 +4,4 @@ Next: in `StatsPanel::run` (`services/ingest-gateway/src/listen/stats_panel.rs:9
 
 ## Goal
 
-Running `ingest-gateway listen --stats` keeps `checkpoints` bounded to active connections. Today `Registration::drop` removes ended connections from `ConnectionRegistry` (line 74), but `StatsPanel::run` only inserts into `checkpoints` (line 106) and never removes ended IDs, so the map grows without bound over the process lifetime.
+Running `ingest-gateway listen --stats` keeps `checkpoints` bounded to active connections. Today `Registration::drop` removes ended connections from `ConnectionRegistry` (line 79), but `StatsPanel::run` only inserts into `checkpoints` (line 106) and never removes ended IDs, so the map grows without bound over the process lifetime.
