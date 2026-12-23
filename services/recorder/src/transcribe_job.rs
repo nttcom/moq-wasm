@@ -55,17 +55,17 @@ pub(crate) async fn run(args: TranscribeArgs) -> Result<()> {
     .await;
     remove_work_dir(&work_dir).await;
     let state = match &result {
-        Ok(()) => JobState::Done,
+        Ok(state) => state.clone(),
         Err(error) => {
             tracing::error!(error = format!("{error:#}"), "transcription failed");
             JobState::Failed(format!("{error:#}"))
         }
     };
     store.write_transcript_state(&key, &state).await?;
-    if result.is_ok() {
+    if state == JobState::Done {
         index_if_configured(&store, &key, search.as_ref()).await;
     }
-    result
+    result.map(|_| ())
 }
 
 async fn transcribe(
@@ -75,12 +75,16 @@ async fn transcribe(
     work_dir: &LocalPath,
     asr: &AsrClient,
     model: &str,
-) -> Result<()> {
+) -> Result<JobState> {
     let id = key.id();
     tracing::info!(recording_id = id, "transcribing the room");
     let (origin_unix_us, mut segments) = match record.format {
         RecordingFormat::Mp4 => {
             let manifest = store.read_manifest(key).await?;
+
+            if manifest.members.is_empty() {
+                return Ok(JobState::Skipped("the recording has no media".to_string()));
+            }
             create_work_dir(work_dir).await?;
             let mut members = Vec::new();
             for member in manifest.members {
@@ -108,7 +112,11 @@ async fn transcribe(
             (origin.micros(), segments)
         }
         RecordingFormat::Moq => {
-            let recording = StoredRecording::open(store, key, &record.namespace_prefix).await?;
+            let Some(recording) =
+                StoredRecording::open_if_any(store, key, &record.namespace_prefix).await?
+            else {
+                return Ok(JobState::Skipped("the recording has no media".to_string()));
+            };
             let segments = transcribe_archive(asr, &recording, work_dir).await?;
             (recording.started_at_ms * MICROS_PER_MILLI, segments)
         }
@@ -122,7 +130,7 @@ async fn transcribe(
     };
     store.write_transcript(key, &transcript).await?;
     tracing::info!(recording_id = id, "room transcribed");
-    Ok(())
+    Ok(JobState::Done)
 }
 
 async fn transcribe_archive(
@@ -635,6 +643,79 @@ mod tests {
         );
         assert!(transcript_exists);
         assert!(!asr.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn skips_an_mp4_room_without_media() {
+        // Arrange: a finished MP4 recording whose manifest lists no members
+        let (dir, store_dir, _store, mut args) = arrange().await;
+        std::fs::write(
+            store_dir.join("anon/recordings/1/manifest.json"),
+            r#"{"members":[]}"#,
+        )
+        .unwrap();
+        let asr = StubServer::run(StatusCode::OK, r#"{"text":"","words":[]}"#).await;
+        args.asr_url = asr.url().to_string();
+
+        // Act
+        run(args).await.unwrap();
+
+        // Assert: skipped without a request to the speech service
+        let state =
+            std::fs::read_to_string(store_dir.join("anon/state/1.transcript.json")).unwrap();
+        let transcript_exists = store_dir.join("anon/recordings/1/transcript.json").exists();
+        let requests = asr.requests();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&state).unwrap(),
+            json!({ "state": "skipped", "error": "the recording has no media" })
+        );
+        assert!(!transcript_exists);
+        assert!(requests.is_empty());
+    }
+
+    #[tokio::test]
+    async fn skips_an_empty_moq_room() {
+        // Arrange: a finished MoQ recording whose manifest lists no members
+        let dir = scratch_dir();
+        let store_dir = dir.join("store");
+        let store = RecordingStore::open(&Url::from_directory_path(&store_dir).unwrap()).unwrap();
+        let mut record = room_record(RoomState::Finished);
+        record.format = RecordingFormat::Moq;
+        store.write_state(&record).await.unwrap();
+        let recording_dir = store_dir.join("anon/recordings/id");
+        std::fs::create_dir_all(&recording_dir).unwrap();
+        std::fs::write(
+            recording_dir.join("manifest.json"),
+            r#"{"version":2,"format":"moq","started_at_ms":"1700000000000","members":[]}"#,
+        )
+        .unwrap();
+        let asr = StubServer::run(StatusCode::OK, r#"{"text":"","words":[]}"#).await;
+        let args = TranscribeArgs {
+            app: "anon".to_string(),
+            id: "id".to_string(),
+            store: Url::from_directory_path(&store_dir).unwrap(),
+            work_dir: dir.join("work"),
+            asr_url: asr.url().to_string(),
+            asr_model: "cohere-transcribe-2".to_string(),
+            asr_language: None,
+            asr_identity_token: false,
+            search: no_search(),
+        };
+
+        // Act
+        run(args).await.unwrap();
+
+        // Assert: skipped without a request to the speech service
+        let state =
+            std::fs::read_to_string(store_dir.join("anon/state/id.transcript.json")).unwrap();
+        let requests = asr.requests();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&state).unwrap(),
+            json!({ "state": "skipped", "error": "the recording has no media" })
+        );
+        assert!(requests.is_empty());
     }
 
     #[tokio::test]
