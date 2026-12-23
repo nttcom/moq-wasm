@@ -318,6 +318,7 @@ class TrackWriter:
 
         Accepted objects are cached for `FETCH` even without subscribers; returns the group ID if sent to a subscriber, else `None`.
         `extension_headers` carries flat LOC properties (draft-ietf-moq-loc-04 §2.2), e.g. Video Config (`0x0D`).
+        Even IDs take an `int`, odd IDs take `bytes` (65,535 at most).
         """
     def write_group(self, payload: bytes) -> asyncio.Future[int | None]:
         """Write `payload` as a standalone single-object group (e.g. MSF catalog). Returns the group ID if sent, else `None`."""

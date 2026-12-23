@@ -4,7 +4,7 @@ use std::{
     sync::{Arc, Weak},
 };
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use bytes::Bytes;
 use futures::future::join_all;
 use tokio::sync::{Mutex, MutexGuard, Notify, mpsc, oneshot, watch};
@@ -22,7 +22,7 @@ use crate::{
     modules::{executor, moqt::domains::track_writer::DEFAULT_PRIORITY},
     object::{
         ContentExists, DatagramDelivery, DatagramSender, ExtensionHeaders, ForwardingPreference,
-        Location, Object, ObjectStatus,
+        Location, Object, ObjectStatus, VariantType,
     },
     publish::PublishOption,
     subscribe::{SubscribeHandler, SubscribeUpdateHandler, TrackStatusHandler, UnsubscribeHandler},
@@ -758,6 +758,7 @@ impl OriginalPublisher {
                 Ok(built) => built,
                 Err(error) => return Ok(Err(error)),
             };
+            check_extension_headers(&extension_headers)?;
             track.commit(placement);
             track.group_priority = priority;
             if end_group && !track.delivery.datagrams() {
@@ -1305,6 +1306,26 @@ async fn send_datagrams(
 
 fn track_key(namespace: &TrackNamespace, track_name: &TrackName) -> TrackKey {
     (namespace.clone(), track_name.clone())
+}
+
+/// An even type carries an integer, an odd one at most 2^16-1 bytes
+/// (draft-14 §1.4.2, draft-18 §1.4.3).
+fn check_extension_headers(headers: &ExtensionHeaders) -> Result<()> {
+    for pair in &headers.key_value_pairs {
+        match (&pair.value, pair.key % 2) {
+            (VariantType::Even(_), 0) => {}
+            (VariantType::Odd(value), 1) => anyhow::ensure!(
+                value.len() <= usize::from(u16::MAX),
+                "extension header {} is longer than 65535 bytes",
+                pair.key
+            ),
+            _ => bail!(
+                "extension header {} has a value of the wrong kind",
+                pair.key
+            ),
+        }
+    }
+    Ok(())
 }
 
 fn content_exists(largest: Option<Location>) -> ContentExists {
@@ -2675,6 +2696,74 @@ mod tests {
                 received.payload,
                 Bytes::from(format!("{},{}", FIRST_GROUP_ID, 1))
             );
+            assert_eq!(ids(&cached), [(FIRST_GROUP_ID, 0), (FIRST_GROUP_ID, 1)]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_mismatched_extension_header_is_refused_before_numbering_and_caching() {
+        for version in DRAFTS {
+            // Arrange
+            let peers = origin_with_track("origin-header-kind-fail", RETENTION, version).await;
+            let origin = &peers.origin;
+            let accepted = publish(&peers).await;
+            let mut reader = subscribed_track_reader(&peers.server, &accepted).await;
+            origin
+                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"a"))
+                .await
+                .unwrap();
+            within(reader.next_object()).await.unwrap().unwrap();
+
+            // Act: an odd ID with a varint value, and an odd ID with 65,536 bytes, are refused
+            let wrong_kind = origin
+                .write(
+                    &NAMESPACE,
+                    &TRACK,
+                    OutgoingObject {
+                        group: GroupBoundary::Within,
+                        extension_headers: ExtensionHeaders::new(vec![KeyValuePair {
+                            key: 0x0D,
+                            value: VariantType::Even(5),
+                        }]),
+                        payload: Bytes::from_static(b"bad"),
+                    },
+                )
+                .await;
+            let too_long = origin
+                .write(
+                    &NAMESPACE,
+                    &TRACK,
+                    OutgoingObject {
+                        group: GroupBoundary::Within,
+                        extension_headers: ExtensionHeaders::new(vec![KeyValuePair {
+                            key: 0x0D,
+                            value: VariantType::Odd(Bytes::from(vec![0; 65_536])),
+                        }]),
+                        payload: Bytes::from_static(b"long"),
+                    },
+                )
+                .await;
+            let next = origin
+                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Within, b"next"))
+                .await
+                .unwrap();
+            let received = within(reader.next_object()).await.unwrap().unwrap();
+            let (_, cached) = fetch(
+                &peers,
+                &TRACK,
+                location(FIRST_GROUP_ID, 0),
+                location(FIRST_GROUP_ID + 1, 0),
+                GroupOrder::Ascending,
+            )
+            .await
+            .unwrap();
+
+            // Assert: both are refused and the next write takes the refused objects' Location
+            assert!(wrong_kind.is_err(), "{version:?}: {wrong_kind:?}");
+            assert!(too_long.is_err(), "{version:?}: {too_long:?}");
+            assert_eq!(next, sent(FIRST_GROUP_ID, 1, false));
+            assert_eq!((received.group_id, received.object_id), (FIRST_GROUP_ID, 1));
+            assert_eq!(received.payload, Bytes::from_static(b"next"));
             assert_eq!(ids(&cached), [(FIRST_GROUP_ID, 0), (FIRST_GROUP_ID, 1)]);
         }
     }
