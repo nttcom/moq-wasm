@@ -5,7 +5,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use aes_gcm::{
-    Aes128Gcm, Nonce,
+    Aes128Gcm,
     aead::{Aead, KeyInit, Payload},
 };
 use bytes::{BufMut, Bytes, BytesMut};
@@ -61,7 +61,7 @@ impl TrackMaterial {
     ) -> Result<Bytes, aes_gcm::Error> {
         self.cipher
             .encrypt(
-                Nonce::from_slice(nonce),
+                nonce.into(),
                 Payload {
                     msg: plaintext,
                     aad,
@@ -78,7 +78,7 @@ impl TrackMaterial {
     ) -> Result<Bytes, aes_gcm::Error> {
         self.cipher
             .decrypt(
-                Nonce::from_slice(nonce),
+                nonce.into(),
                 Payload {
                     msg: ciphertext,
                     aad,
@@ -174,7 +174,7 @@ pub(crate) fn seal_raw(
     let cipher =
         Aes128Gcm::new_from_slice(key).expect("AES-128-GCM key length is fixed at 16 bytes");
     cipher.encrypt(
-        Nonce::from_slice(nonce),
+        nonce.into(),
         Payload {
             msg: plaintext,
             aad,
