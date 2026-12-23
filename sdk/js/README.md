@@ -95,7 +95,7 @@ Try it:
 
 1. Run `npx vite` and open the local URL in Chrome.
 2. Click **Publish camera** and allow camera access — your preview and namespace appear.
-3. Open [Live Viewer](https://nttcom.github.io/moq-wasm/examples/live-viewer/?access=public), select **relay-1**, paste the namespace, and click **Watch**. Close the publisher tab to stop.
+3. Open [Live Viewer](https://nttcom.github.io/moq-wasm/examples/live-viewer/?access=public), paste the namespace, and click **Watch**. Close the publisher tab to stop.
 
 ### Noise suppression
 
