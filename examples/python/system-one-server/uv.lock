@@ -1530,7 +1530,7 @@ requires-dist = [
     { name = "torch", marker = "sys_platform == 'linux'", specifier = ">=2.13", index = "https://download.pytorch.org/whl/cpu" },
     { name = "torchvision", marker = "sys_platform != 'linux'", specifier = ">=0.28" },
     { name = "torchvision", marker = "sys_platform == 'linux'", specifier = ">=0.28", index = "https://download.pytorch.org/whl/cpu" },
-    { name = "transformers", specifier = ">=5.19" },
+    { name = "transformers", specifier = ">=5.19,<5.23" },
 ]
 
 [package.metadata.requires-dev]
