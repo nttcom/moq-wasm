@@ -1010,25 +1010,6 @@ mod tests {
     }
 
     #[test]
-    fn push_fragment_rejects_an_mdat_with_uncovered_bytes() {
-        // Arrange
-        let (moov_bytes, moof, moof_offset, mdat_size) = audio_fragment();
-        let mut builder = ProgressiveMp4::new(&moov_bytes).unwrap();
-
-        // Act
-        let error = builder
-            .push_fragment(&moof, moof_offset, mdat_size + 1)
-            .unwrap_err()
-            .to_string();
-
-        // Assert
-        assert!(
-            error.contains("mdat payload has 1 bytes after the last sample"),
-            "{error}"
-        );
-    }
-
-    #[test]
     fn push_fragment_rejects_a_moof_offset_that_overflows() {
         // Arrange
         let (moov_bytes, moof, _, mdat_size) = audio_fragment();
@@ -1057,15 +1038,20 @@ mod tests {
         let mut builder = ProgressiveMp4::new(&moov_bytes).unwrap();
 
         // Act
-        builder
+        let error = builder
             .push_fragment(&moof, moof_offset, mdat_size + 1)
-            .unwrap_err();
+            .unwrap_err()
+            .to_string();
         builder
             .push_fragment(&moof, moof_offset, mdat_size)
             .unwrap();
         let plan = builder.finish().unwrap();
 
         // Assert
+        assert!(
+            error.contains("mdat payload has 1 bytes after the last sample"),
+            "{error}"
+        );
         assert_eq!(plan.header, expected.header);
         assert_eq!(plan.ranges, expected.ranges);
     }
