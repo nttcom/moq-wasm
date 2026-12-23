@@ -10,7 +10,6 @@ from e2e_workflow import (
     case_blocks,
     dependency_closure,
     workflow_lines,
-    workspace_path_dependencies,
 )
 
 PYTHON_WORKFLOW = REPO / ".github/workflows/python.yml"
@@ -206,7 +205,6 @@ class E2ECratePaths(unittest.TestCase):
 
     def test_case_patterns_cover_suite_dependencies(self):
         # Arrange
-        _, dependencies = workspace_path_dependencies()
         roots = lock_select_roots()
         patterns = suite_patterns()
 
@@ -214,7 +212,7 @@ class E2ECratePaths(unittest.TestCase):
         missing = {
             suite: sorted(
                 directory
-                for directory in dependency_closure(packages, dependencies)
+                for directory in dependency_closure(packages)
                 if not is_selected(directory, patterns[suite])
             )
             for suite, packages in sorted(roots.items())
@@ -231,7 +229,6 @@ class E2ECratePaths(unittest.TestCase):
 
     def test_on_paths_cover_suite_dependencies(self):
         # Arrange
-        _, dependencies = workspace_path_dependencies()
         roots = lock_select_roots()
         patterns = on_paths()
 
@@ -239,7 +236,7 @@ class E2ECratePaths(unittest.TestCase):
         missing = {
             suite: sorted(
                 directory
-                for directory in dependency_closure(packages, dependencies)
+                for directory in dependency_closure(packages)
                 if not is_selected(directory, patterns)
             )
             for suite, packages in sorted(roots.items())
@@ -256,13 +253,12 @@ class E2ECratePaths(unittest.TestCase):
 
     def test_python_workflow_case_covers_dependencies(self):
         # Arrange
-        _, dependencies = workspace_path_dependencies()
         patterns = python_case_patterns()
 
         # Act
         missing = sorted(
             directory
-            for directory in dependency_closure(PYTHON_ROOTS, dependencies)
+            for directory in dependency_closure(PYTHON_ROOTS)
             if not is_selected(directory, patterns)
         )
 
@@ -275,13 +271,12 @@ class E2ECratePaths(unittest.TestCase):
 
     def test_python_workflow_on_paths_cover_dependencies(self):
         # Arrange
-        _, dependencies = workspace_path_dependencies()
         patterns = on_paths(PYTHON_WORKFLOW)
 
         # Act
         missing = sorted(
             directory
-            for directory in dependency_closure(PYTHON_ROOTS, dependencies)
+            for directory in dependency_closure(PYTHON_ROOTS)
             if not is_selected(directory, patterns)
         )
 

@@ -1,4 +1,4 @@
-"""Shared parser and dependency helpers for .github/workflows/e2e.yml."""
+"""Parses .github/workflows/e2e.yml and follows the workspace path dependencies its filters must cover."""
 
 import tomllib
 from functools import cache
@@ -6,8 +6,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 WORKFLOW = REPO / ".github/workflows/e2e.yml"
-# Build dependencies run when `cargo build -p relay` compiles the image, so they
-# can change the binary; dev-dependencies are not built.
+# Build dependencies can change the built binary; dev-dependencies are not built.
 DEPENDENCY_TABLES = ("dependencies", "build-dependencies")
 
 
@@ -76,8 +75,8 @@ def workspace_path_dependencies():
     return package_directories, dependencies
 
 
-def dependency_closure(packages, dependencies):
-    package_directories, _ = workspace_path_dependencies()
+def dependency_closure(packages):
+    package_directories, dependencies = workspace_path_dependencies()
     closure = set()
     pending = [package_directories[package] for package in packages]
     while pending:

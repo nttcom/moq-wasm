@@ -3,13 +3,11 @@
 import re
 import unittest
 
-from e2e_workflow import REPO, dependency_closure, workspace_path_dependencies
-
-E2E = REPO / ".github/workflows/e2e.yml"
+from e2e_workflow import WORKFLOW, dependency_closure
 
 
 def relay_image_hash_globs():
-    workflow = E2E.read_text(encoding="utf-8")
+    workflow = WORKFLOW.read_text(encoding="utf-8")
     match = re.search(r"RELAY_IMAGE_TAG: \$\{\{ hashFiles\(([^)]*)\) \}\}", workflow)
     if not match:
         raise AssertionError("e2e.yml has no RELAY_IMAGE_TAG hashFiles call")
@@ -20,8 +18,7 @@ def relay_image_hash_globs():
 class RelayImageHashInputs(unittest.TestCase):
     def test_relay_image_hash_matches_path_dependencies(self):
         # Arrange
-        _, dependencies = workspace_path_dependencies()
-        expected = dependency_closure(["relay"], dependencies)
+        expected = dependency_closure(["relay"])
 
         # Act
         actual = relay_image_hash_globs()
