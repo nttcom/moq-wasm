@@ -173,6 +173,33 @@ test('a pause stops the sound on a given context and resumes it from where it st
   expect(context.lifecycleCalls).toEqual([])
 })
 
+test('flush while waiting for a context to render leaves no timer pending and a later chunk plays once it renders', () => {
+  // Arrange: a suspended context, which does not render
+  const context = new AudioContext({ sampleRate: SAMPLE_RATE }) as FakeAudioContext
+  ;(context as { state: string }).state = 'suspended'
+  const playout = new AudioPlayout(
+    () => undefined,
+    () => context
+  )
+  const timersBefore = environment.pendingTimers
+  playout.play(fakeAudioData(SAMPLE_RATE, CHUNK_FRAMES), 1_000_000, (nowMs) => nowMs)
+  expect(environment.pendingTimers).toBe(timersBefore + 1)
+
+  // Act: flush while the playout waits for the context
+  playout.flush()
+
+  // Assert
+  expect(environment.pendingTimers).toBe(timersBefore)
+
+  // Act: play a chunk while the context is still suspended, then let it render
+  playout.play(fakeAudioData(SAMPLE_RATE, 4_800), 1_000_000, (nowMs) => nowMs)
+  ;(context as { state: string }).state = 'running'
+  environment.advanceTo(environment.nowMs + 10)
+
+  // Assert: the chunk is scheduled once the context renders
+  expect(environment.sourceStarts).toHaveLength(1)
+})
+
 test('a repetition on a given context at another rate is made at the rate of the stream it repeats', () => {
   // Arrange: a 44.1 kHz context, and a 48 kHz chunk due 100 ms from now that runs out with nothing after it
   const context = new AudioContext({ sampleRate: 44_100 }) as FakeAudioContext

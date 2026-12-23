@@ -23,11 +23,16 @@ export class FakeMediaEnvironment {
   outputStartUpMs = 0
   readonly sourceStarts: { when: number; offset: number; stopped: boolean }[] = []
   readonly gains: FakeGain[] = []
+  readonly audioContexts: FakeAudioContext[] = []
   private timers: Timer[] = []
   private nextTimerId = 1
   private readonly originals = new Map<string, PropertyDescriptor | undefined>()
 
   private constructor(private readonly outputLatencySeconds: number) {}
+
+  get pendingTimers(): number {
+    return this.timers.length
+  }
 
   static install({ outputLatencySeconds }: { outputLatencySeconds: number }): FakeMediaEnvironment {
     const environment = new FakeMediaEnvironment(outputLatencySeconds)
@@ -85,6 +90,7 @@ export class FakeMediaEnvironment {
 
         constructor({ sampleRate }: { sampleRate: number }) {
           this.sampleRate = sampleRate
+          environment.audioContexts.push(this as unknown as FakeAudioContext)
         }
 
         get currentTime(): number {

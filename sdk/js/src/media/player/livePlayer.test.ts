@@ -834,9 +834,7 @@ test('playingAudioLevel follows the live LOC audio objects at the playout positi
   }
 })
 
-test('playingAudioLevel follows the fetched audio object level during review', async () => {
-  // Arrange: an audio-only broadcast whose ended newest group is fetched with levels
-  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0.04 })
+function installReviewAudioDecoderFakes(): () => void {
   const globals = globalThis as Record<string, unknown>
   globals.AudioDecoder = class {
     state = 'configured'
@@ -861,21 +859,37 @@ test('playingAudioLevel follows the fetched audio object level during review', a
       Object.assign(this, init)
     }
   }
+  return () => {
+    Reflect.deleteProperty(globals, 'AudioDecoder')
+    Reflect.deleteProperty(globals, 'EncodedAudioChunk')
+  }
+}
+
+const ENDED_GROUP_MS = 1_759_924_100_000
+
+/// An audio-only live broadcast whose newest group, at `ENDED_GROUP_MS`, has ended, so that it can be reviewed.
+async function playerWithEndedGroup(environment: FakeMediaEnvironment): Promise<LivePlayer> {
+  const session = new LevelReviewSession()
+  const player = await audioOnlyPlayer(environment, session, audioCatalog('opus'))
+  await deliverAudio(environment, session, 108n, ENDED_GROUP_MS - 1_000)
+  await deliverAudio(environment, session, 109n, ENDED_GROUP_MS)
+  session.deliverEndOfGroup(109n, ENDED_GROUP_MS)
+  await flushEnvironment(environment)
+  environment.advanceTo(environment.nowMs + 1_000)
+  await flushEnvironment(environment)
+  return player
+}
+
+test('playingAudioLevel follows the fetched audio object level during review', async () => {
+  // Arrange: an audio-only broadcast whose ended newest group is fetched with levels
+  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0.04 })
+  const uninstallDecoders = installReviewAudioDecoderFakes()
   try {
-    const session = new LevelReviewSession()
-    const player = await audioOnlyPlayer(environment, session, audioCatalog('opus'))
-    const baseMs = 1_759_924_100_000
-    const captureMicros = baseMs * MICROS_PER_MILLI
-    await deliverAudio(environment, session, 108n, baseMs - 1_000)
-    await deliverAudio(environment, session, 109n, baseMs)
-    session.deliverEndOfGroup(109n, baseMs)
-    await flushEnvironment(environment)
-    environment.advanceTo(environment.nowMs + 1_000)
-    await flushEnvironment(environment)
+    const player = await playerWithEndedGroup(environment)
     const seekAtMs = environment.nowMs
 
     // Act: seek into the ended group and let the fetched frames decode onto the review clock
-    player.seek(captureMicros)
+    player.seek(ENDED_GROUP_MS * MICROS_PER_MILLI)
     const modeAtSeek = player.state.mode
     await flushEnvironment(environment)
     environment.advanceTo(seekAtMs + 160)
@@ -895,8 +909,79 @@ test('playingAudioLevel follows the fetched audio object level during review', a
     await player.dispose()
   } finally {
     environment.uninstall()
-    Reflect.deleteProperty(globals, 'AudioDecoder')
-    Reflect.deleteProperty(globals, 'EncodedAudioChunk')
+    uninstallDecoders()
+  }
+})
+
+async function reviewingPlayerInGroup(): Promise<{
+  environment: FakeMediaEnvironment
+  group: PlaybackGroup
+  player: LivePlayer
+  uninstall: () => void
+}> {
+  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0.04 })
+  const uninstallDecoders = installReviewAudioDecoderFakes()
+  const player = await playerWithEndedGroup(environment)
+  const seekAtMs = environment.nowMs
+  const group = new PlaybackGroup()
+  group.add(player)
+  group.seek(ENDED_GROUP_MS * MICROS_PER_MILLI)
+  await flushEnvironment(environment)
+  environment.advanceTo(seekAtMs + 160)
+  return {
+    environment,
+    group,
+    player,
+    uninstall: () => {
+      environment.uninstall()
+      uninstallDecoders()
+    }
+  }
+}
+
+test('a player disposed while reviewing leaves its PlaybackGroup and closes the context the group made', async () => {
+  // Arrange: a player reviewing through its group's own AudioContext
+  const { environment, group, player, uninstall } = await reviewingPlayerInGroup()
+  try {
+    expect(group.state.range).toBeDefined()
+    expect(player.state.mode).toBe('review')
+    expect(environment.audioContexts).toHaveLength(1)
+    expect(environment.audioContexts.every((context) => context.lifecycleCalls.length === 0)).toBe(true)
+
+    // Act
+    await player.dispose()
+
+    // Assert: the player left the group, and the context the group made is closed
+    expect(group.state.range).toBeUndefined()
+    expect(environment.audioContexts.every((context) => context.lifecycleCalls.includes('close'))).toBe(true)
+  } finally {
+    uninstall()
+  }
+})
+
+test('a player removed from its PlaybackGroup while reviewing and then disposed closes the group context at the remove', async () => {
+  // Arrange: a player reviewing through its group's own AudioContext
+  const { environment, group, player, uninstall } = await reviewingPlayerInGroup()
+  try {
+    expect(group.state.range).toBeDefined()
+    expect(player.state.mode).toBe('review')
+    expect(environment.audioContexts).toHaveLength(1)
+    expect(environment.audioContexts.every((context) => context.lifecycleCalls.length === 0)).toBe(true)
+    const groupContext = environment.audioContexts[0]
+
+    // Act: remove the player while it reviews, then dispose it
+    group.remove(player)
+
+    // Assert: the group's context closed at the remove
+    expect(groupContext.lifecycleCalls).toEqual(['close'])
+
+    // Act
+    await player.dispose()
+
+    // Assert: every context is closed after the dispose
+    expect(environment.audioContexts.every((context) => context.lifecycleCalls.includes('close'))).toBe(true)
+  } finally {
+    uninstall()
   }
 })
 
