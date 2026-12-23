@@ -43,6 +43,12 @@ impl TrackWriter {
         self
     }
 
+    /// Sets the Publisher Priority each group it opens from now on carries;
+    /// the open group keeps the one it opened with.
+    pub(crate) fn set_publisher_priority(&mut self, publisher_priority: u8) {
+        self.publisher_priority = publisher_priority;
+    }
+
     /// Leaves the open group because one of its objects is not sent, as in
     /// Forward State 0 (draft-18 §5.1). Its stream is reset once the next
     /// stream opens or the writer ends: a FIN would tell the receiver it has

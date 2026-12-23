@@ -22,22 +22,13 @@ impl FetchServeTask {
         handler: FetchHandler,
         objects: Vec<CachedObject>,
         end_location: Location,
-        publisher_priority: u8,
     ) -> Self {
         let handle = executor::spawn("OriginalPublisher FETCH Serve", async move {
             let request_id = handler.request_id;
             let publisher = Publisher {
                 session: handler.session_context.clone(),
             };
-            if let Err(error) = respond(
-                &publisher,
-                &handler,
-                objects,
-                end_location,
-                publisher_priority,
-            )
-            .await
-            {
+            if let Err(error) = respond(&publisher, &handler, objects, end_location).await {
                 tracing::warn!(request_id, ?error, "failed to serve FETCH");
             }
             if let Some(state) = state.upgrade() {
@@ -54,7 +45,6 @@ async fn respond(
     handler: &FetchHandler,
     objects: Vec<CachedObject>,
     end_location: Location,
-    publisher_priority: u8,
 ) -> Result<()> {
     handler.ok(false, end_location).await?;
     let sender = publisher.create_fetch_stream(handler.request_id).await?;
@@ -65,7 +55,7 @@ async fn respond(
                 forwarding: ForwardingPreference::Subgroup {
                     subgroup_id: FETCH_SUBGROUP_ID,
                 },
-                publisher_priority,
+                publisher_priority: object.publisher_priority,
                 status: ObjectStatus::Normal,
                 extension_headers: object.extension_headers,
                 payload: object.payload,
@@ -101,6 +91,7 @@ mod tests {
                 group_id,
                 object_id,
             },
+            publisher_priority: 128,
             extension_headers: ExtensionHeaders::default(),
             payload: Bytes::new(),
         }
