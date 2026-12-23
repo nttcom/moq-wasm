@@ -10,7 +10,12 @@ use hyper::StatusCode;
 use serde_json::json;
 use url::Url;
 
-use crate::{bot_types::BotTypes, bots::Bots, signer::BotTokenSigner, store::BotStore};
+use crate::{
+    bot_types::BotTypes,
+    bots::{Bots, sha256_hex},
+    signer::BotTokenSigner,
+    store::{BotAuth, BotStore},
+};
 
 static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
 const TEST_TYPES: &str = r#"{"recorder": {"launcher": {"kind": "local", "program": "/usr/bin/true"},
@@ -43,7 +48,7 @@ pub(crate) fn temporary_store() -> BotStore {
 pub(crate) struct TestBots {
     pub(crate) bots: Bots,
     pub(crate) store: BotStore,
-    _registry: TemporaryRegistryFile,
+    pub(crate) _registry: TemporaryRegistryFile,
 }
 
 pub(crate) fn test_bots() -> TestBots {
@@ -115,4 +120,12 @@ pub(crate) fn launch_token_answer() -> String {
     json!({ "appId": "app", "isRelay": false,
             "claims": { "appId": "app", "bots": "", "iat": now, "exp": now + 60 } })
     .to_string()
+}
+
+pub(crate) async fn give_bot_key(store: &BotStore, id: &str, key: &str) {
+    let mut record = store.read(id).await.unwrap().unwrap();
+    record.auth = BotAuth::Key {
+        key_sha256: sha256_hex(key),
+    };
+    store.write(&record).await.unwrap();
 }

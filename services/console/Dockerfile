@@ -1,4 +1,4 @@
-FROM node:22.23.4-bookworm-slim@sha256:5991875dfb80938dd8a6ba3fe3e96fd04929e70792762b3319d8caadbbe229bc AS node
+FROM node:22.23.5-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS node
 
 FROM rust:1.100.0-slim-trixie@sha256:6f14b2b4b278ec0d50aa1d69541c304ce0f95e0f6268487aa9924af1c2e9aebe AS wasm
 ARG TARGETARCH
@@ -22,7 +22,7 @@ WORKDIR /workspace
 COPY . .
 RUN npm run wasm -w moq-wasm
 
-FROM node:22.23.4-bookworm-slim@sha256:5991875dfb80938dd8a6ba3fe3e96fd04929e70792762b3319d8caadbbe229bc AS web
+FROM node:22.23.5-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS web
 WORKDIR /workspace
 COPY package.json package-lock.json ./
 COPY sdk/js/package.json sdk/js/
@@ -46,7 +46,7 @@ RUN cargo chef cook --release -p console --recipe-path recipe.json
 COPY . .
 RUN cargo build --release -p console
 
-FROM gcr.io/distroless/cc-debian13:nonroot@sha256:83b9b50586253821cf63ffcec87d3d94265a093ad30da232039af962dd8f4edf
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd
 
 COPY --from=builder /workspace/target/release/console /usr/local/bin/
 COPY --from=web /workspace/services/console/web/dist /srv/console

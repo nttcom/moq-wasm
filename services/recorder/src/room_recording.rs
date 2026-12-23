@@ -19,6 +19,7 @@ use crate::{
     archive::{ArchiveSource, record_broadcast as record_archive, record_event_track},
     archive_chunks::ChunkWriter,
     archive_receiver::{CatalogFeed, CurrentGroup},
+    bot_dispatcher_client::{BotDispatcherClient, BotState},
     composite::MemberFiles,
     manifest::{MANIFEST_NAME, manifest},
     recorder::{BroadcastOptions, Content, UploadTarget, default_output_path, record_broadcast},
@@ -55,11 +56,43 @@ struct ArchiveTarget {
     clock: RecordingClock,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RoomRecording {
+    Recorded,
+    StoppedBeforeJoining,
+}
+
 pub(crate) async fn record(
     config: RoomConfig,
-    stop: watch::Receiver<bool>,
+    mut stop: watch::Receiver<bool>,
     record_state: &Arc<Mutex<RoomRecord>>,
-) -> Result<()> {
+    dispatcher: &BotDispatcherClient,
+) -> Result<RoomRecording> {
+    let connection = tokio::select! {
+        biased;
+        _ = stop.wait_for(|stop| *stop) => return Ok(RoomRecording::StoppedBeforeJoining),
+        connection = RelayConnection::connect_service(
+            &config.relay,
+            config.verify_certificate,
+            &config.token,
+        ) => connection?,
+    };
+    // Awaited to its end: an abandoned request could still reach bot-dispatcher
+    // after the final `finished` and mark the ended bot as running again.
+    let asked_to_stop = dispatcher
+        .heartbeat(BotState::Running, None)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(
+                error = format!("{error:#}"),
+                "cannot report to bot-dispatcher"
+            );
+            false
+        });
+    if asked_to_stop || *stop.borrow() {
+        connection.close().await;
+        return Ok(RoomRecording::StoppedBeforeJoining);
+    }
     tokio::fs::create_dir_all(&config.output_dir)
         .await
         .with_context(|| format!("cannot create {}", config.output_dir.display()))?;
@@ -79,9 +112,6 @@ pub(crate) async fn record(
             clock,
         })
     });
-    let connection =
-        RelayConnection::connect_service(&config.relay, config.verify_certificate, &config.token)
-            .await?;
     let result = follow_members(
         &connection.session,
         &config,
@@ -129,7 +159,7 @@ pub(crate) async fn record(
         .put(&key, PutPayload::from(manifest))
         .await
         .with_context(|| format!("cannot upload {key}"))?;
-    Ok(())
+    Ok(RoomRecording::Recorded)
 }
 
 async fn follow_members(

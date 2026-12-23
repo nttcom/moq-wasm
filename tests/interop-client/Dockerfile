@@ -13,7 +13,7 @@ RUN cargo chef cook --release -p interop-client --recipe-path recipe.json
 COPY . .
 RUN cargo build --release -p interop-client
 
-FROM gcr.io/distroless/cc-debian13:nonroot@sha256:83b9b50586253821cf63ffcec87d3d94265a093ad30da232039af962dd8f4edf
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd
 COPY --from=builder /workspace/target/release/interop-client /usr/local/bin/
 USER nonroot:nonroot
 ENTRYPOINT ["/usr/local/bin/interop-client"]

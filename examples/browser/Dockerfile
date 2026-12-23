@@ -1,5 +1,5 @@
 # The browser examples built as deploy.yml builds them for GitHub Pages, under /moq-wasm/.
-FROM node:22.23.4-trixie-slim@sha256:be1e2a3dc2c4fd68cdfadad2a696a280e0d2749098bee509230174d72fb768c6 AS node
+FROM node:22.23.5-trixie-slim@sha256:f0960f8dc047f358e3fb428f36ccba21732194fa5f0cac849f401e63e62fb9e6 AS node
 
 FROM rust:1.100.0-slim-trixie@sha256:6f14b2b4b278ec0d50aa1d69541c304ce0f95e0f6268487aa9924af1c2e9aebe AS wasm
 ARG TARGETARCH
@@ -21,7 +21,7 @@ COPY . .
 RUN wasm-pack build sdk/js --target web --out-name moqt --out-dir=pkg \
     && node examples/browser/scripts/third-party-notices.mjs /tmp/THIRD_PARTY_NOTICES.md
 
-FROM node:22.23.4-trixie-slim@sha256:be1e2a3dc2c4fd68cdfadad2a696a280e0d2749098bee509230174d72fb768c6 AS web
+FROM node:22.23.5-trixie-slim@sha256:f0960f8dc047f358e3fb428f36ccba21732194fa5f0cac849f401e63e62fb9e6 AS web
 WORKDIR /workspace
 COPY . .
 RUN npm ci
@@ -29,5 +29,5 @@ COPY --from=wasm /workspace/sdk/js/pkg sdk/js/pkg
 COPY --from=wasm /tmp/THIRD_PARTY_NOTICES.md examples/browser/public/THIRD_PARTY_NOTICES.md
 RUN cd examples/browser && npx vite build
 
-FROM nginx:1.29-alpine@sha256:5616878291a2eed594aee8db4dade5878cf7edcb475e59193904b198d9b830de
+FROM nginx:1.31-alpine@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8
 COPY --from=web /workspace/examples/browser/dist /usr/share/nginx/html/moq-wasm
