@@ -92,9 +92,12 @@ async fn download_one(
     file: ManifestFile,
     work_dir: &LocalPath,
 ) -> Result<RecordedFile> {
-    let key = Path::from(file.key);
+    let key = Path::parse(&file.key).with_context(|| format!("malformed key {}", file.key))?;
     let capture_origin = Timestamp::from_micros(file.capture_origin_us);
-    let path = work_dir.join(key.as_ref().replace('/', "_"));
+    let path = work_dir.join(format!(
+        "{}.mp4",
+        crate::archive_chunks::digest(key.as_ref().as_bytes())
+    ));
     download(store, &key, &path)
         .await
         .with_context(|| format!("cannot read {key}"))?;
@@ -248,5 +251,58 @@ mod tests {
         assert_eq!(tolerant.len(), 1);
         let error = strict.unwrap_err();
         assert!(format!("{error:#}").contains("missing.mp4"), "{error:#}");
+    }
+
+    #[tokio::test]
+    async fn strict_and_tolerant_downloads_read_files_of_encoded_keys() {
+        // Arrange: two files whose room and participant names need percent-encoding, one long enough
+        // to exceed the file name limit when the encoded key is used as the local name
+        let dir = scratch_dir();
+        let store =
+            RecordingStore::open(&url::Url::from_directory_path(dir.join("store")).unwrap())
+                .unwrap();
+        let key = crate::store::RecordingKey::new("anon", "1").unwrap();
+        let japanese = store
+            .recording_dir(&key)
+            .join("会議室")
+            .join("内田")
+            .join("10-1.mp4");
+        let long = store
+            .recording_dir(&key)
+            .join("あ".repeat(20))
+            .join("い".repeat(20))
+            .join("10-1.mp4");
+        for path in [&japanese, &long] {
+            store
+                .object_store()
+                .put(path, object_store::PutPayload::from("data"))
+                .await
+                .unwrap();
+        }
+        let listed = || {
+            vec![
+                ManifestFile {
+                    key: japanese.to_string(),
+                    capture_origin_us: 1_000,
+                },
+                ManifestFile {
+                    key: long.to_string(),
+                    capture_origin_us: 2_000,
+                },
+            ]
+        };
+
+        // Act
+        let tolerant = download_all(&store, listed(), &dir).await;
+        let strict = download_all_strict(&store, listed(), &dir).await;
+
+        // Assert: both downloads find both stored objects under their parsed keys
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(tolerant.len(), 2);
+        let strict = strict.unwrap();
+        assert_eq!(strict.len(), 2);
+        assert_eq!(strict[0].key.as_ref(), Some(&japanese));
+        assert_eq!(strict[1].key.as_ref(), Some(&long));
+        assert_ne!(strict[0].path, strict[1].path);
     }
 }

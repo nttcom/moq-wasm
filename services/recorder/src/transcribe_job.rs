@@ -10,7 +10,6 @@ use mediapack::{
     loc::{self, LocObject},
 };
 use msf::KnownTrackRole;
-use object_store::path::Path;
 use transcode::EventSource;
 
 use crate::{
@@ -98,7 +97,7 @@ async fn transcribe(
                     .into_iter()
                     .map(|file| RecordedFile {
                         path: PathBuf::new(),
-                        key: Some(Path::from(file.key)),
+                        key: None,
                         capture_origin: Some(Timestamp::from_micros(file.capture_origin_us)),
                     })
                     .collect();
