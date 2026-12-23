@@ -13,10 +13,7 @@ if [[ -n "$(git status --porcelain)" ]]; then
   exit 1
 fi
 
-if ! git rev-parse --verify --quiet origin/master >/dev/null; then
-  echo "Refusing to restack: origin/master does not exist. Fetch it first." >&2
-  exit 1
-fi
+git fetch --quiet origin master
 
 old_base=$(git rev-parse --verify "$1^{commit}")
 shift
@@ -29,31 +26,53 @@ for child in "${children[@]}"; do
   fi
 done
 
+print_push_commands() {
+  local previous=master child
+  echo "Run these commands yourself:"
+  for child in "${children[@]}"; do
+    echo "  git push --force-with-lease origin $child"
+    echo "  gh pr edit $child --base $previous"
+    previous=$child
+  done
+}
+
+# The remaining rebases need the tips the branches had before this run.
+print_remaining_rebases() {
+  local index
+  for ((index = $1 + 1; index < ${#children[@]}; index++)); do
+    echo "  git rebase --onto ${children[index - 1]} ${old_tips[index - 1]} ${children[index]}"
+  done
+}
+
+old_tips=()
+for child in "${children[@]}"; do
+  old_tips+=("$(git rev-parse --verify "$child^{commit}")")
+done
+
+position=0
 new_base=$(git rev-parse --verify origin/master^{commit})
 for child in "${children[@]}"; do
   if ! git merge-base --is-ancestor "$old_base" "$child"; then
     echo "Cannot restack $child: $old_base is not an ancestor of it." >&2
     exit 1
   fi
-  old_child=$(git rev-parse --verify "$child^{commit}")
   if ! git rebase --onto "$new_base" "$old_base" "$child"; then
     if [[ -d "$(git rev-parse --git-path rebase-merge)" || -d "$(git rev-parse --git-path rebase-apply)" ]]; then
       echo "Conflict while rebasing $child onto $new_base." >&2
-      echo "Resolve it and run 'git rebase --continue' (or 'git rebase --abort'). Branches after $child were not rebased." >&2
+      {
+        echo "Resolve it and run 'git rebase --continue'. Do not rerun this script; finish the stack with:"
+        print_remaining_rebases "$position"
+        print_push_commands
+      } >&2
     else
       echo "Failed to rebase $child onto $new_base." >&2
     fi
     exit 1
   fi
   new_base=$(git rev-parse --verify "$child^{commit}")
-  old_base=$old_child
+  old_base=${old_tips[position]}
+  position=$((position + 1))
 done
 
 echo "Restacked: ${children[*]}"
-echo "Run these commands yourself:"
-previous=master
-for child in "${children[@]}"; do
-  echo "  git push --force-with-lease origin $child"
-  echo "  gh pr edit $child --base $previous"
-  previous=$child
-done
+print_push_commands

@@ -12,6 +12,8 @@ import sys
 KANA = re.compile(r"[\u3040-\u30ff\uff66-\uff9f]")
 JAPANESE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uff66-\uff9f]")
 FENCED = re.compile(r"```.*?```", re.S)
+PASTED = re.compile(r"<pasted_content\b.*?</pasted_content[^>]*>", re.S)
+QUOTED = re.compile(r'"[^"\n]*"|“[^”\n]*”')
 INLINE = re.compile(r"`[^`]*`")
 URL = re.compile(r"https?://\S+")
 NON_REPLY = re.compile(r"^(?:You've (?:hit|reached) your .* limit|API Error\b)")
@@ -113,7 +115,7 @@ def block_reason(call):
     transcript_path = call.get("transcript_path") or ""
     entries = read_transcript(transcript_path)
     human = last_human_message(entries)
-    if human is None or not KANA.search(human):
+    if human is None or not KANA.search(QUOTED.sub(" ", strip_prose(PASTED.sub(" ", human)))):
         return None
     if is_subagent(transcript_path, call) and looks_english(human):
         return None
@@ -123,7 +125,10 @@ def block_reason(call):
     prose = strip_prose(assistant)
     if len(re.sub(r"\s+", "", prose)) < MIN_JUDGEABLE or JAPANESE.search(prose):
         return None
-    return "The last user message is in Japanese, but the final reply has no Japanese. Rewrite the reply in Japanese."
+    return (
+        "The last user message is in Japanese, but the final reply has no Japanese. Rewrite the reply in Japanese, "
+        "unless the user asked for this reply in another language."
+    )
 
 
 def main():

@@ -158,7 +158,7 @@ def mask(source, pattern):
 RUST_LITERAL_OR_COMMENT = re.compile(
     rf"({STRING.pattern}|'(?:\\.|[^'\\])')|//[^\n]*|/\*.*?\*/", re.S
 )
-SLEEP_CALL = re.compile(r"(?<![\w:])(?:(?:tokio::time|std::time|std::thread|thread|time)::sleep|sleep)\s*\(")
+SLEEP_CALL = re.compile(r"(?<![\w:.])(?:(?:tokio::time|std::time|std::thread|thread|time)::sleep|sleep)\s*\(")
 CFG_TEST = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
 FUNCTION = re.compile(
     r"\b(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:const\s+)?fn\s+\w+"
@@ -167,7 +167,7 @@ POLLING_BLOCK = re.compile(r"\b(?:while|loop)\b")
 
 
 def rust_test_file(path):
-    return "/tests/" in path or path.startswith("tests/") or path.endswith("/tests.rs") or path == "tests.rs"
+    return bool(re.search(r"(?:^|[/_])(?:tests|test_support)(?:/|\.rs$)", path))
 
 
 def rust_braces(masked):
@@ -203,7 +203,7 @@ def rust_cfg_test_ranges(masked, brace_pairs):
     return ranges
 
 
-def rust_call(source, masked, start):
+def rust_call_end(masked, start):
     depth, index = 0, start
     while index < len(masked):
         if masked[index] == "(":
@@ -213,7 +213,7 @@ def rust_call(source, masked, start):
             if depth == 0:
                 break
         index += 1
-    return re.sub(r"\s+", " ", source[start : index + 1])
+    return index + 1
 
 
 def rust_functions(masked, brace_pairs):
@@ -246,11 +246,9 @@ def rust_functions(masked, brace_pairs):
 
 
 def rust_paused(masked, functions):
-    """Functions whose own body or attributes pause time, and a shared paused runtime helper."""
-    markers = list(re.finditer(r"\bstart_paused\b|\btime::pause\s*\(", masked))
-    paused = set()
-    shared = False
-    for match in markers:
+    """Functions that pause time themselves or call a helper that does."""
+    paused, helpers = set(), set()
+    for match in re.finditer(r"\bstart_paused\b|\btime::pause\s*\(", masked):
         enclosing = [index for index, (start, end) in enumerate(functions) if start <= match.start() <= end]
         if not enclosing:
             continue
@@ -258,17 +256,18 @@ def rust_paused(masked, functions):
         paused.add(index)
         attributes = masked[functions[index][0] : functions[index][1]]
         if not re.search(r"#\[[^\]]*\btest\b", attributes):
-            shared = True
-    return paused, shared
+            helpers.add(re.search(r"\bfn\s+(\w+)", attributes)[1])
+    if helpers:
+        call = re.compile(rf"(?<!fn )\b(?:{'|'.join(helpers)})\s*\(")
+        paused.update(index for index, (start, end) in enumerate(functions) if call.search(masked, start, end))
+    return paused
 
 
 def rust_fixed_waits(path, source):
     masked = mask(source, RUST_LITERAL_OR_COMMENT)
     brace_pairs, polling = rust_braces(masked)
     functions = rust_functions(masked, brace_pairs)
-    paused, shared = rust_paused(masked, functions)
-    if shared:
-        return []
+    paused = rust_paused(masked, functions)
     test_ranges = [(0, len(masked))] if rust_test_file(path) else rust_cfg_test_ranges(masked, brace_pairs)
     found = []
     for call in SLEEP_CALL.finditer(masked):
@@ -281,7 +280,11 @@ def rust_fixed_waits(path, source):
         enclosing = [index for index, (start, end) in enumerate(functions) if start <= call.start() <= end]
         if enclosing and min(enclosing, key=lambda i: functions[i][1] - functions[i][0]) in paused:
             continue
-        text = rust_call(source, masked, call.start())
+        end = rust_call_end(masked, call.start())
+        # `_ = sleep(..) => ..` is the timeout arm of a `select!`.
+        if re.match(r"\s*=>", masked[end:]):
+            continue
+        text = re.sub(r"\s+", " ", source[call.start() : end])
         line = source.count("\n", 0, call.start()) + 1
         found.append(Violation(line, text, f"{text} fails under load: {RUST_WAIT_ADVICE}"))
     return found

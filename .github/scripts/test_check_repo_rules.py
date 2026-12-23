@@ -46,6 +46,10 @@ class RustFixedWaits(unittest.TestCase):
              "tokio::time::sleep(Duration::from_millis(10))"),
             ("services/x/src/tests.rs", "std::thread::sleep(Duration::from_secs(1));\n",
              "std::thread::sleep(Duration::from_secs(1))"),
+            ("services/x/src/a/model_based_tests.rs", "sleep(D).await;\n", "sleep(D)"),
+            ("services/x/src/test_support/a.rs", "sleep(D).await;\n", "sleep(D)"),
+            ("services/x/tests/a.rs", "fn rt() { b.start_paused(true); }\n#[test]\nfn a() { rt(); sleep(A) }\n#[test]\nfn b() { sleep(B) }\n",
+             "sleep(B)"),
             ("services/x/src/a.rs", "#[cfg(test)]\nmod tests {\n    fn t() { tokio::time::sleep(Duration::from_secs(1)).await; }\n}\n",
              "tokio::time::sleep(Duration::from_secs(1))"),
         ):
@@ -57,6 +61,8 @@ class RustFixedWaits(unittest.TestCase):
             ("services/x/tests/a.rs", "loop { tokio::time::sleep(Duration::from_millis(1)).await; }\n"),
             ("services/x/tests/a.rs", "#[tokio::test(start_paused = true)]\nasync fn t() { tokio::time::sleep(Duration::from_secs(1)).await; }\n"),
             ("services/x/tests/a.rs", "async fn t() { tokio::time::pause(); tokio::time::sleep(Duration::from_secs(1)).await; }\n"),
+            ("services/x/tests/a.rs", "clock.sleep(D).await;\n"),
+            ("services/x/tests/a.rs", "tokio::select! { _ = done => {} _ = tokio::time::sleep(f(D)) => panic!() }\n"),
             ("services/x/src/a.rs", "async fn t() { tokio::time::sleep(Duration::from_secs(1)).await; }\n"),
             ("services/x/src/a.rs", "#[cfg(test)]\nmod tests {\n    // tokio::time::sleep(Duration::from_secs(1))\n}\n"),
         ):

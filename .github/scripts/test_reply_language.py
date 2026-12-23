@@ -43,6 +43,14 @@ class ReplyLanguage(unittest.TestCase):
         reply = f"Run `cargo test` and see https://example.com/日本語 for details about the change."
         self.assertIsNotNone(self.call([user("日本語で回答して"), assistant(reply)]))
 
+    def test_japanese_only_in_quotes_code_or_pastes_does_not_block(self):
+        for message in (
+            'Rename the label "参加する" to "Join"',
+            "Rename `参加する` to `Join`",
+            '<pasted_content id="a">\n接続に失敗しました\n</pasted_content id="a">\nWhat is this log?',
+        ):
+            self.assertIsNone(self.call([user(message), assistant(ENGLISH_REPLY)]))
+
     def test_injected_user_entries_are_ignored(self):
         injected = [
             user("日本語で回答して", isMeta=True),

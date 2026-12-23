@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """PreToolUse hook for Bash: denies `git push` when Cargo.lock or formatting is stale.
 
-Follows a leading `cd` and `git -C`; runs no build.
+Follows a leading `cd` and `git -C`; runs no build. Lets the push through when it cannot tell:
+a path holding a shell expansion, or a cargo failure of another kind.
 """
 
 import json
@@ -42,7 +43,8 @@ def push_directories(command, cwd):
             if argument.startswith("-"):
                 index += 1
                 continue
-            if argument == "push" and checkout not in directories:
+            deletes = {"-d", "--delete"} & set(args[index:])
+            if argument == "push" and not deletes and checkout not in directories:
                 directories.append(checkout)
             break
     return directories
@@ -62,16 +64,11 @@ def run(directory, *arguments):
 def check(directory):
     reasons = []
     metadata = run(directory, "cargo", "metadata", "--locked", "--format-version", "1")
-    if metadata.returncode != 0:
-        lines = (metadata.stderr or metadata.stdout).strip().splitlines()
-        detail = lines[0] if lines else "cargo metadata --locked failed"
-        reasons.append(
-            f"Cargo.lock is out of date ({detail}): run `cargo metadata --format-version 1 >/dev/null` and commit Cargo.lock"
-        )
+    if metadata.returncode != 0 and "because --locked was passed" in metadata.stderr:
+        reasons.append("Cargo.lock is out of date: run `cargo metadata --format-version 1 >/dev/null` and commit Cargo.lock")
     formatting = run(directory, "cargo", "fmt", "--all", "--", "--check")
-    if formatting.returncode != 0:
-        lines = (formatting.stderr or formatting.stdout).strip().splitlines()
-        detail = lines[0] if lines else "cargo fmt --all -- --check failed"
+    if formatting.returncode != 0 and formatting.stdout.startswith("Diff in "):
+        detail = formatting.stdout.splitlines()[0]
         reasons.append(f"formatting is not clean ({detail}): run `cargo fmt --all` and commit")
     return "; ".join(reasons) if reasons else None
 
@@ -84,7 +81,7 @@ def main():
     cwd = call.get("cwd") or os.getcwd()
     reasons = []
     for directory in push_directories(command, cwd):
-        if not has_cargo(directory):
+        if not os.path.isdir(directory) or not has_cargo(directory):
             continue
         reason = check(directory)
         if reason:
