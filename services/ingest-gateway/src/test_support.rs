@@ -95,22 +95,7 @@ impl TestRelay {
             let _ = authorization_tokens_sender.send(handshake.authorization_tokens().to_vec());
             let session = Arc::new(handshake.accept(&tracing::Span::current()).await.unwrap());
             let _ = session_sender.send(session.clone());
-            while let Ok(event) = session.receive_event().await {
-                match event {
-                    SessionEvent::PublishNamespace(handler) => {
-                        let _ = namespace_sender.send(handler.track_namespace.clone());
-                        tokio::spawn(async move { handler.ok().await });
-                    }
-                    SessionEvent::Publish(handler) => {
-                        tokio::spawn(async move {
-                            handler
-                                .ok(0, FilterType::LargestObject, handler.forward)
-                                .await
-                        });
-                    }
-                    _ => {}
-                }
-            }
+            serve_publishers(&session, Some(namespace_sender)).await;
         });
         Self {
             url,
@@ -176,7 +161,7 @@ impl RefusingRelay {
                         let Ok(session) = handshake.accept(&tracing::Span::current()).await else {
                             continue;
                         };
-                        tokio::spawn(serve_publishers(session));
+                        tokio::spawn(async move { serve_publishers(&session, None).await });
                     }
                 }
             }
@@ -189,10 +174,16 @@ impl RefusingRelay {
     }
 }
 
-async fn serve_publishers(session: Session) {
+async fn serve_publishers(
+    session: &Session,
+    namespace_sender: Option<mpsc::UnboundedSender<TrackNamespace>>,
+) {
     while let Ok(event) = session.receive_event().await {
         match event {
             SessionEvent::PublishNamespace(handler) => {
+                if let Some(sender) = &namespace_sender {
+                    let _ = sender.send(handler.track_namespace.clone());
+                }
                 tokio::spawn(async move { handler.ok().await });
             }
             SessionEvent::Publish(handler) => {
