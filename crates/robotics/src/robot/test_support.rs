@@ -150,15 +150,7 @@ impl TestRobot {
     pub(super) async fn run(room: &mut TestRoom, config: ArbiterConfig) -> Self {
         let session = room.robot_session.take().expect("one robot per room");
         let broadcast = broadcast_on(&session, &format!("{}/robot", room.room));
-        let robot = within(Robot::run(
-            session.clone(),
-            &broadcast,
-            elements(&room.room),
-            config,
-        ))
-        .await
-        .unwrap();
-        Self { robot, session }
+        Self::start(session, &broadcast, &room.room, config).await
     }
 
     pub(super) async fn run_with_keys(
@@ -173,10 +165,19 @@ impl TestRobot {
         let broadcast =
             Broadcast::with_keys(&session, elements(&format!("{}/robot", room.room)), keys)
                 .unwrap();
+        Self::start(session, &broadcast, &room.room, config).await
+    }
+
+    async fn start(
+        session: Arc<client::Session>,
+        broadcast: &Broadcast,
+        room: &str,
+        config: ArbiterConfig,
+    ) -> Self {
         let robot = within(Robot::run(
             session.clone(),
-            &broadcast,
-            elements(&room.room),
+            broadcast,
+            elements(room),
             config,
         ))
         .await
