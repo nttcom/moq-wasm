@@ -124,7 +124,14 @@ pub(crate) async fn record(
     connection.close().await;
     tracing::info!(track_namespace_prefix = %config.namespace_prefix, "waiting for the uploads to finish");
     let failed_uploads = upload_task.finish().await;
+    let failed_paths: Vec<PathBuf> = failed_uploads
+        .into_iter()
+        .map(|upload| upload.path)
+        .collect();
     let members = result?;
+    if config.format == RecordingFormat::Mp4 {
+        report_failed_uploads(record_state, &members, &failed_paths);
+    }
     if config.format == RecordingFormat::Moq {
         let errors: Vec<String> = lock(record_state)
             .members
@@ -142,7 +149,7 @@ pub(crate) async fn record(
     }
     let key = config.prefix.clone().join(MANIFEST_NAME);
     let manifest = match config.format {
-        RecordingFormat::Mp4 => serde_json::to_value(manifest(&members, &failed_uploads))?,
+        RecordingFormat::Mp4 => serde_json::to_value(manifest(&members, &failed_paths))?,
         RecordingFormat::Moq => serde_json::json!({
             "version": 2,
             "format": "moq",
@@ -333,6 +340,38 @@ fn member_finished(
         Err(error) => {
             tracing::error!(%error, "participant recording task failed");
             Ok(None)
+        }
+    }
+}
+
+fn report_failed_uploads(
+    record_state: &Mutex<RoomRecord>,
+    members: &[MemberFiles],
+    failed_paths: &[PathBuf],
+) {
+    let mut record_state = lock(record_state);
+    for member in members {
+        let count = member
+            .files
+            .iter()
+            .chain(&member.screen_share)
+            .filter(|file| failed_paths.contains(&file.path))
+            .count();
+        if count == 0 {
+            continue;
+        }
+        let message = if count == 1 {
+            "1 file could not be uploaded".to_string()
+        } else {
+            format!("{count} files could not be uploaded")
+        };
+        if let Some(status) = record_state
+            .members
+            .iter_mut()
+            .rev()
+            .find(|status| status.namespace == member.namespace && status.error.is_none())
+        {
+            status.error = Some(message);
         }
     }
 }
@@ -681,6 +720,57 @@ mod tests {
 
     fn record_state(state: RoomState) -> Mutex<RoomRecord> {
         Mutex::new(crate::test_support::room_record(state))
+    }
+
+    #[test]
+    fn failed_uploads_are_reported_on_the_members_newest_entry() {
+        // Arrange: alice joined twice, and bob already has an error
+        let record_state = Mutex::new(crate::test_support::room_record(RoomState::Finished));
+        lock(&record_state).members = vec![
+            MemberStatus {
+                namespace: "anon/room/alice".to_string(),
+                started_at_ms: 1,
+                finished: true,
+                error: None,
+            },
+            MemberStatus {
+                namespace: "anon/room/alice".to_string(),
+                started_at_ms: 2,
+                finished: true,
+                error: None,
+            },
+            MemberStatus {
+                namespace: "anon/room/bob".to_string(),
+                started_at_ms: 3,
+                finished: true,
+                error: Some("participant failed".to_string()),
+            },
+        ];
+        let members = [
+            member(
+                "anon/room/alice",
+                &[("/tmp/a-1.mp4", 0)],
+                &[("/tmp/a-share.mp4", 1)],
+            ),
+            member("anon/room/bob", &[("/tmp/b-1.mp4", 2)], &[]),
+        ];
+        let failed = [
+            PathBuf::from("/tmp/a-1.mp4"),
+            PathBuf::from("/tmp/a-share.mp4"),
+            PathBuf::from("/tmp/b-1.mp4"),
+        ];
+
+        // Act
+        report_failed_uploads(&record_state, &members, &failed);
+
+        // Assert: only alice's newest entry gets the count; bob keeps his error
+        let members = lock(&record_state).members.clone();
+        assert_eq!(members[0].error, None);
+        assert_eq!(
+            members[1].error.as_deref(),
+            Some("2 files could not be uploaded")
+        );
+        assert_eq!(members[2].error.as_deref(), Some("participant failed"));
     }
 
     #[test]
