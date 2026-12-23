@@ -60,16 +60,6 @@ enum Metric {
     Entities,
 }
 
-impl Metric {
-    fn counters(self) -> Vec<&'static str> {
-        match self {
-            Self::Rate(columns, _) => columns.to_vec(),
-            Self::RateRatio(numerator, denominator, _) => vec![numerator, denominator],
-            Self::Mean(..) | Self::Max(..) | Self::Entities => vec![],
-        }
-    }
-}
-
 const MBPS: f64 = BITS_PER_BYTE / MEGA;
 
 const SESSION_METRICS: &[(&str, Metric)] = &[
@@ -248,17 +238,24 @@ fn select_sql(database: &str, plan: &Plan) -> String {
     let mut columns: BTreeSet<String> =
         BTreeSet::from(["max(timestamp_ms) AS sampled_ms".to_string()]);
     for (_, metric) in plan.metrics {
-        for counter in metric.counters() {
-            columns.insert(format!("max({counter}) AS {counter}"));
-        }
-        match metric {
+        match *metric {
+            Metric::Rate(names, _) => {
+                for counter in names {
+                    columns.insert(format!("max({counter}) AS {counter}"));
+                }
+            }
+            Metric::RateRatio(numerator, denominator, _) => {
+                for counter in [numerator, denominator] {
+                    columns.insert(format!("max({counter}) AS {counter}"));
+                }
+            }
             Metric::Mean(column, _) => {
                 columns.insert(format!("avg({column}) AS {column}"));
             }
             Metric::Max(column, _) => {
                 columns.insert(format!("max({column}) AS {column}"));
             }
-            _ => {}
+            Metric::Entities => {}
         }
     }
     let entity = plan
