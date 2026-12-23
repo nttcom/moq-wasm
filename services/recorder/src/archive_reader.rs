@@ -277,8 +277,16 @@ fn chunk_entries(
 ) -> Result<Vec<(Location, Value)>> {
     let index = std::fs::read(&chunk.index)
         .with_context(|| format!("cannot read {}", chunk.index.display()))?;
-    let values: Vec<Value> = serde_json::from_slice(&index)?;
-    drop(index);
+    ranged_entries(&index, (chunk.first, chunk.last), start, end)
+}
+
+fn ranged_entries(
+    index: &[u8],
+    (first, last): (Location, Location),
+    start: Location,
+    end: Location,
+) -> Result<Vec<(Location, Value)>> {
+    let values: Vec<Value> = serde_json::from_slice(index)?;
     ensure!(
         values.len() <= 4096,
         "archive chunk contains too many entries"
@@ -287,7 +295,7 @@ fn chunk_entries(
     for value in values.into_iter().filter(|entry| entry["type"] == "object") {
         let at = location(&value)?;
         ensure!(
-            at >= chunk.first && at <= chunk.last,
+            at >= first && at <= last,
             "object is outside its indexed location range"
         );
         if in_fetch_range(at, start, end) {
@@ -605,24 +613,12 @@ impl StoredRecording {
                 index_bytes <= 32 * 1024 * 1024,
                 "FETCH range indexes exceed 32 MiB; request a smaller range"
             );
-            let values: Vec<Value> = serde_json::from_slice(&index)?;
-            ensure!(
-                values.len() <= 4096,
-                "archive chunk contains too many entries"
-            );
-            for value in values.into_iter().filter(|entry| entry["type"] == "object") {
-                let at = location(&value)?;
-                ensure!(
-                    at >= first && at <= last,
-                    "object is outside its indexed location range"
-                );
-                if in_fetch_range(at, start, end) {
-                    entries.push(StoredEntry {
-                        chunk: chunk_index,
-                        value,
-                        location: at,
-                    });
-                }
+            for (at, value) in ranged_entries(&index, (first, last), start, end)? {
+                entries.push(StoredEntry {
+                    chunk: chunk_index,
+                    value,
+                    location: at,
+                });
             }
         }
         entries.sort_by_key(|entry| entry.location);
