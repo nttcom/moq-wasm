@@ -131,6 +131,6 @@ When the user corrects a repeated mistake, fix it, add a row, and enforce it at 
 | GitHub Actions workflow files parse and pass lint | CI `actionlint` |
 | `Cargo.lock` matches `Cargo.toml` and formatting is clean before pushing | CI `repo-rules` (`cargo metadata --locked`) and Claude Code hook `.claude/hooks/check-push.py` |
 | Never `pkill`/`killall` processes of another worktree | Claude Code hook `.claude/hooks/guard-pkill.py`; other agents and scripts: nothing |
-| An unmatched glob reaches the command (`grep --include=*.rs`) | Claude Code hook `.claude/hooks/shell-options.sh`; other agents: quote the glob |
+| An unmatched glob reaches the command and unquoted variables split into words as in bash | Claude Code hook `.claude/hooks/shell-options.sh`; other agents: quote the glob |
 
 To break a `repo-rules` rule on purpose, ask the user first, then comment the line: `rule-exception: <reason>; until YYYY-MM-DD; approved by <name>`.
