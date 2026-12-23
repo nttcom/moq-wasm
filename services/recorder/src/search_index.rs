@@ -2582,10 +2582,12 @@ mod tests {
         )
         .unwrap();
         let args = IndexArgs {
-            app: "anon".to_string(),
-            id: None,
-            all: true,
-            store: Url::from_directory_path(&root).unwrap(),
+            target: IndexTarget {
+                app: "anon".to_string(),
+                id: None,
+                all: true,
+                store: Url::from_directory_path(&root).unwrap(),
+            },
             search: SearchArgs {
                 search_qdrant_url: Some(Url::parse(&server.url).unwrap()),
                 search_embedding_url: Some(Url::parse(&server.url).unwrap()),

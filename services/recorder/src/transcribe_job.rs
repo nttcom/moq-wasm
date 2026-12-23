@@ -81,8 +81,10 @@ async fn transcribe(
     let (origin_unix_us, mut segments) = match record.format {
         RecordingFormat::Mp4 => {
             let manifest = store.read_manifest(key).await?;
-
             if manifest.members.is_empty() {
+                if record.members.iter().any(|member| member.error.is_some()) {
+                    anyhow::bail!("the room recording wrote no media");
+                }
                 return Ok(JobState::Skipped("the recording has no media".to_string()));
             }
             create_work_dir(work_dir).await?;
@@ -206,7 +208,7 @@ mod tests {
     use super::*;
     use crate::{
         SearchArgs,
-        room_state::RoomState,
+        room_state::{MemberStatus, RoomState},
         search_index::EMBEDDING_DIMENSIONS,
         test_support::{
             fake_search_server, recorded_audio_archive, room_record, scratch_dir, stored_room_in,
@@ -669,6 +671,45 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<Value>(&state).unwrap(),
             json!({ "state": "skipped", "error": "the recording has no media" })
+        );
+        assert!(!transcript_exists);
+        assert!(requests.is_empty());
+    }
+
+    #[tokio::test]
+    async fn fails_an_mp4_room_whose_uploads_all_failed() {
+        // Arrange: a finished MP4 recording whose manifest is empty because every upload failed
+        let (dir, store_dir, store, mut args) = arrange().await;
+        let key = RecordingKey::new("anon", "1").unwrap();
+        let mut record = store.read_state(&key).await.unwrap().unwrap();
+        record.members.push(MemberStatus {
+            namespace: "anon/room/a".to_string(),
+            started_at_ms: 0,
+            finished: true,
+            error: Some("1 file could not be uploaded".to_string()),
+        });
+        store.write_state(&record).await.unwrap();
+        std::fs::write(
+            store_dir.join("anon/recordings/1/manifest.json"),
+            r#"{"members":[]}"#,
+        )
+        .unwrap();
+        let asr = StubServer::run(StatusCode::OK, r#"{"text":"","words":[]}"#).await;
+        args.asr_url = asr.url().to_string();
+
+        // Act
+        let result = run(args).await;
+
+        // Assert: failed with the no-media error, no transcript and no request to the speech service
+        let state =
+            std::fs::read_to_string(store_dir.join("anon/state/1.transcript.json")).unwrap();
+        let transcript_exists = store_dir.join("anon/recordings/1/transcript.json").exists();
+        let requests = asr.requests();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(result.is_err());
+        assert_eq!(
+            serde_json::from_str::<Value>(&state).unwrap(),
+            json!({ "state": "failed", "error": "the room recording wrote no media" })
         );
         assert!(!transcript_exists);
         assert!(requests.is_empty());
