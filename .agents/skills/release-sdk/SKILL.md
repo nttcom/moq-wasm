@@ -12,7 +12,7 @@ Reference: `docs/architecture/wasm/browser-sdk.md` ("配布").
 1. Fetch tags and get the latest release:
    `git fetch origin --tags && git tag --list 'js-sdk-v*' --sort=-v:refname | head -1`
 2. List merged PRs touching SDK inputs since `<tag>`:
-   `git log --format='%s' <tag>..origin/master -- sdk/js crates/moqt crates/broadcast crates/msf crates/mediapack crates/telemetry crates/telemetry-report`
+   `git log --format='%s' <tag>..origin/master -- sdk/js crates/moqt crates/broadcast crates/msf crates/mediapack crates/secure-objects crates/noise-suppressor crates/auth-token crates/telemetry crates/telemetry-report`
    (Squash-merged subjects end in `(#<number>)`.)
 3. Read each PR's title and body (prefer PR read tool; fallback: `gh pr view <number> --json title,body`) and collect `## リリースノート`.
 4. Show the user PRs missing `## リリースノート` whose entry is not already under `## Unreleased` in `sdk/js/CHANGELOG.md`; ask which are user-visible and write entries per `create-pull-request` skill rules.

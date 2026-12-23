@@ -78,7 +78,7 @@ npm run dev -w console-web
 
 The console web checks (`npm --prefix services/console/web run format:check`, `lint`, and `build`) read the SDK's built types, so build the SDK first with `npm ci && npm run wasm -w moq-wasm && npm run build -w moq-wasm`.
 
-The `配信` page previews live broadcasts under the selected app with the browser SDK. Set `CONSOLE_RELAY_URL` to the relay the browser reaches; the console's CSP allows WebTransport and WebSocket connections to that origin. Set `CONSOLE_RELAY_CONNECT_SRC` to a space-separated list of additional CSP `connect-src` sources (for example `https://*.example.com:443` for per-pod relay hosts after GOAWAY); values containing `;` or `,` or a bare `*` are rejected. Previews reconnect with capped backoff when the relay closes the session.
+The `配信` page previews live broadcasts under the selected app with the browser SDK. Set `CONSOLE_RELAY_URL` to the relay the browser reaches; the console's CSP allows WebTransport and WebSocket connections to that origin. Set `CONSOLE_RELAY_CONNECT_SRC` to a space-separated list of additional CSP `connect-src` sources (for example `https://*.example.com:443 wss://*.example.com:443` for per-pod relay hosts after GOAWAY); values containing `;` or `,` or a bare `*` are rejected. Previews reconnect with capped backoff when the relay closes the session.
 
 To try a second employee, run another console on the same files with another `CONSOLE_DEV_EMAIL` and `PORT`; the file backend serializes writes within one process only, so send one request at a time.
 

@@ -1,7 +1,7 @@
 pub(crate) mod downstream_publish_task;
 
 use anyhow::bail;
-use moqt::{object::ContentExists, publish::PublishDoneCode};
+use moqt::object::ContentExists;
 use tokio::sync::oneshot;
 
 use crate::modules::directory::{
@@ -145,13 +145,17 @@ impl DownstreamPublish {
             )
             .with_delivery_timeout(downstream_subscription.publish_ok_delivery_timeout_ms()),
         ) else {
-            let track_ended = PublishDoneReason {
-                status_code: PublishDoneCode::TrackEnded,
-                error_reason: "track ended before PUBLISH_OK".to_string(),
-            };
+            // The relay no longer knows why the track went, and this reason
+            // makes a downstream relay look publishers up again before it
+            // ends its viewers.
+            let publisher_lost = PublishDoneReason::publisher_session_closed();
             return ctx
                 .forwarder
-                .publish_done(subscriber_session_id, &downstream_subscription, track_ended)
+                .publish_done(
+                    subscriber_session_id,
+                    &downstream_subscription,
+                    publisher_lost,
+                )
                 .await;
         };
 
@@ -333,7 +337,10 @@ mod tests {
         // Assert: the runner, stopped with a reason after its PUBLISH_OK, sends PUBLISH_DONE
         wait_until(|| {
             ctx.subscriber.publish_dones()
-                == vec![(PUBLISH_REQUEST_ID, PublishDoneCode::TrackEnded)]
+                == vec![(
+                    PUBLISH_REQUEST_ID,
+                    PublishDoneReason::publisher_session_closed(),
+                )]
         })
         .await
         .expect("the runner should send PUBLISH_DONE TRACK_ENDED");
@@ -356,7 +363,10 @@ mod tests {
         // Assert
         assert_eq!(
             ctx.subscriber.publish_dones(),
-            vec![(PUBLISH_REQUEST_ID, PublishDoneCode::TrackEnded)]
+            vec![(
+                PUBLISH_REQUEST_ID,
+                PublishDoneReason::publisher_session_closed()
+            )]
         );
         assert!(ctx.table.downstream_subscription_states().is_empty());
     }

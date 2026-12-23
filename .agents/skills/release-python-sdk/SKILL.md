@@ -13,7 +13,7 @@ Reference: `docs/architecture/python/sdk.md` ("Package").
    `git fetch origin --tags && git tag --list 'python-sdk-v*' --sort=-v:refname | head -1`
    If no tag exists (first release), use the version in `sdk/python/pyproject.toml` and `## Unreleased` entries, skipping steps 2–5.
 2. List merged PRs touching wheel inputs since `<tag>`:
-   `git log --format='%s' <tag>..origin/master -- sdk/python crates/moqt crates/broadcast crates/msf crates/mediapack crates/telemetry crates/telemetry-report`
+   `git log --format='%s' <tag>..origin/master -- sdk/python crates/moqt crates/broadcast crates/msf crates/mediapack crates/secure-objects crates/noise-suppressor crates/auth-token crates/telemetry crates/telemetry-report`
    (Squash-merged subjects end in `(#<number>)`.)
 3. Read each PR's title and body (prefer PR read tool; fallback: `gh pr view <number> --json title,body`) and collect `## リリースノート（Python）`.
 4. Show the user PRs missing that section whose entry is not already under `## Unreleased` in `sdk/python/CHANGELOG.md`; ask which are user-visible and write entries per `create-pull-request` skill rules.
@@ -21,6 +21,7 @@ Reference: `docs/architecture/python/sdk.md` ("Package").
 6. Create branch `chore/python-release-<version>` from `origin/master`:
    - Add `## <version>` under `# Changelog` in `sdk/python/CHANGELOG.md` following `## Writing the Section` in `.agents/skills/release-sdk/SKILL.md` ("page" → "application"); fold in and remove `## Unreleased`.
    - Set `[project].version` in `sdk/python/pyproject.toml` (maturin reads this, not `sdk/python/Cargo.toml`).
+   - Set every version in the Install section of `sdk/python/README.md` (`moq-wasm==<version>`, the two extras, `python-sdk-v<version>`).
    - Run `uv lock` in every directory whose `uv.lock` lists `moq-wasm` (`git grep -l 'name = "moq-wasm"' -- '*uv.lock'`) and verify the diff only updates `moq-wasm` (CI's `uv sync --locked` fails if stale).
    - Verify `node sdk/js/scripts/release-notes.mjs sdk/python/CHANGELOG.md <version>` prints the section.
    - Commit: `chore(python): release moq-wasm (Python) <version>`.

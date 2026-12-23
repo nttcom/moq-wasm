@@ -47,7 +47,11 @@ fn content_security(relay_url: Option<&str>, connect_src: Option<&str>) -> Strin
         .map(|url| url.origin().ascii_serialization())
         .filter(|origin| origin != "null")
     {
+        let websocket = origin
+            .strip_prefix("https://")
+            .map(|rest| format!("wss://{rest}"));
         sources.push(origin);
+        sources.extend(websocket);
     }
     if let Some(connect_src) = connect_src {
         sources.extend(connect_src.split_whitespace().map(str::to_owned));
@@ -1539,7 +1543,7 @@ mod tests {
             response.headers()["content-security-policy"]
                 .to_str()
                 .unwrap()
-                .contains("connect-src 'self' https://relay.example.com;")
+                .contains("connect-src 'self' https://relay.example.com wss://relay.example.com;")
         );
         assert_eq!(response.headers()["x-content-type-options"], "nosniff");
         assert_eq!(response.text().await.unwrap(), "<!doctype html>");
@@ -1552,7 +1556,9 @@ mod tests {
 
         // Assert
         assert!(policy.contains("script-src 'self' 'wasm-unsafe-eval'"));
-        assert!(policy.contains("connect-src 'self' https://relay.example.com:8443;"));
+        assert!(policy.contains(
+            "connect-src 'self' https://relay.example.com:8443 wss://relay.example.com:8443;"
+        ));
         assert!(!policy.contains('*'));
     }
 
@@ -1562,7 +1568,10 @@ mod tests {
         let policy = content_security(Some("https://relay.example.com/moq"), None);
 
         // Assert
-        assert!(policy.contains("connect-src 'self' https://relay.example.com;"));
+        assert!(
+            policy
+                .contains("connect-src 'self' https://relay.example.com wss://relay.example.com;")
+        );
     }
 
     #[test]
@@ -1595,7 +1604,7 @@ mod tests {
 
         // Assert
         assert!(policy.contains(
-            "connect-src 'self' https://relay.example.com https://*.example.com:443 https://other.example.com;"
+            "connect-src 'self' https://relay.example.com wss://relay.example.com https://*.example.com:443 https://other.example.com;"
         ));
     }
 

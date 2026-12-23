@@ -45,12 +45,6 @@ export default function BroadcastPreview({ app, relayUrl, streamKeys }: Props) {
       setStatus('error')
       return
     }
-    if (!('WebTransport' in window)) {
-      setError('このブラウザは WebTransport に対応していないため、配信をプレビューできません。')
-      setStatus('error')
-      return
-    }
-
     let stopped = false
     let connectedSession: MoqSession | undefined
     let activeWatch: MoqNamespaceWatch | undefined

@@ -5,17 +5,14 @@ use std::{
 
 use anyhow::{Context, Result};
 use broadcast::selection::{self, AudioChoice, SourceChoice, TrackChoice, VideoChoice};
-use mediapack::{
-    Timestamp,
-    loc::{self, LocObject},
-};
+use mediapack::{Timestamp, loc};
 use msf::KnownTrackRole;
-use object_store::path::Path;
 use transcode::EventSource;
 
 use crate::{
     TranscribeArgs,
-    archive_reader::{StoredRecording, StoredTrack, latest_listed_track},
+    archive_chunks::digest,
+    archive_reader::{StoredRecording, StoredTrack, latest_listed_track, track_loc_events},
     composite::{MemberFiles, room_origin},
     manifest::download_all,
     recorder::Content,
@@ -98,7 +95,7 @@ async fn transcribe(
                     .into_iter()
                     .map(|file| RecordedFile {
                         path: PathBuf::new(),
-                        key: Some(Path::from(file.key)),
+                        key: None,
                         capture_origin: Some(Timestamp::from_micros(file.capture_origin_us)),
                     })
                     .collect();
@@ -117,7 +114,7 @@ async fn transcribe(
         }
         RecordingFormat::Moq => {
             let recording = StoredRecording::open(store, key, &record.namespace_prefix).await?;
-            let segments = transcribe_archive(asr, &recording).await?;
+            let segments = transcribe_archive(asr, &recording, work_dir).await?;
             (recording.started_at_ms * MICROS_PER_MILLI, segments)
         }
     };
@@ -136,6 +133,7 @@ async fn transcribe(
 async fn transcribe_archive(
     asr: &AsrClient,
     recording: &StoredRecording,
+    work_dir: &LocalPath,
 ) -> Result<Vec<TranscriptSegment>> {
     let mut segments = Vec::new();
     for namespace in recording.namespaces() {
@@ -148,10 +146,16 @@ async fn transcribe_archive(
         {
             continue;
         }
-        let Some(audio) = audio_events(recording, &tracks).await? else {
-            continue;
-        };
-        segments.extend(transcribe_events(asr, &first.source_namespace, audio).await?);
+        let member_dir = work_dir.join(digest(namespace.as_bytes()));
+        let result: Result<Vec<TranscriptSegment>> = async {
+            let Some(audio) = audio_events(recording, &tracks, &member_dir).await? else {
+                return Ok(Vec::new());
+            };
+            transcribe_events(asr, &first.source_namespace, audio).await
+        }
+        .await;
+        remove_work_dir(&member_dir).await;
+        segments.extend(result?);
     }
     Ok(segments)
 }
@@ -159,6 +163,7 @@ async fn transcribe_archive(
 async fn audio_events(
     recording: &StoredRecording,
     tracks: &[Arc<StoredTrack>],
+    dir: &LocalPath,
 ) -> Result<Option<EventSource>> {
     let catalogs = recording.catalogs(tracks).await?;
     let Some((track, config)) =
@@ -176,16 +181,15 @@ async fn audio_events(
     else {
         return Ok(None);
     };
-    let mut demuxer = loc::Demuxer::audio(config).with_capture_origin(Timestamp::ZERO);
-    let mut events = Vec::new();
-    for object in recording.track_objects(&track).await? {
-        let object = LocObject {
-            extensions: loc::from_extension_headers(&object.extension_headers),
-            payload: object.payload,
-        };
-        events.extend(demuxer.push(&object)?);
-    }
-    Ok(Some(Box::new(events.into_iter().map(Ok))))
+    Ok(Some(
+        track_loc_events(
+            recording,
+            &track,
+            loc::Demuxer::audio(config).with_capture_origin(Timestamp::ZERO),
+            dir,
+        )
+        .await?,
+    ))
 }
 
 #[cfg(test)]
@@ -473,7 +477,7 @@ mod tests {
             std::fs::read_to_string(store_dir.join("anon/recordings/id/transcript.json")).unwrap();
         let state =
             std::fs::read_to_string(store_dir.join("anon/state/id.transcript.json")).unwrap();
-        let work_left = dir.join("work/id").exists();
+        let work_left = dir.join("work/id/transcribe").exists();
         let requests = asr.requests();
         std::fs::remove_dir_all(&dir).unwrap();
         let transcript: Value = serde_json::from_str(&transcript).unwrap();
@@ -497,6 +501,84 @@ mod tests {
         );
         assert!(!work_left);
         assert_eq!(requests.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn transcribes_a_moq_audio_track_whose_chunk_indexes_exceed_32_mib() {
+        // Arrange: three chunks of 4096 audio objects, each with 2.5 KB of
+        // extension headers, so the summed chunk index JSON exceeds 32 MiB
+        let dir = scratch_dir();
+        let store_dir = dir.join("store");
+        let store = RecordingStore::open(&Url::from_directory_path(&store_dir).unwrap()).unwrap();
+        let base = recorded_audio_archive(0);
+        let catalog = base
+            .iter()
+            .find(|(name, _)| *name == "catalog")
+            .unwrap()
+            .1
+            .clone();
+        let payload = base.iter().find(|(name, _)| *name == "audio").unwrap().1[0]
+            .payload
+            .clone();
+        let padding = bytes::Bytes::from(vec![0u8; 2_500]);
+        let audio = (0..12_288u64)
+            .map(|index| {
+                let mut object =
+                    crate::test_support::media_object(index, 0, index * 21_333, payload.clone());
+                object
+                    .extension_headers
+                    .key_value_pairs
+                    .push(moqt::object::KeyValuePair {
+                        key: 99,
+                        value: moqt::object::VariantType::Odd(padding.clone()),
+                    });
+                object
+            })
+            .collect();
+        stored_room_in(
+            &store,
+            vec![(
+                "anon/room/alice",
+                vec![vec![("catalog", catalog), ("audio", audio)]],
+            )],
+        )
+        .await;
+        let mut record = room_record(RoomState::Finished);
+        record.format = RecordingFormat::Moq;
+        store.write_state(&record).await.unwrap();
+        let answer = json!({
+            "text": "こんにちは。",
+            "words": [{ "word": "こんにちは", "start": 0.5, "end": 1.2 }],
+        });
+        let asr = StubServer::run(StatusCode::OK, answer.to_string()).await;
+        let args = TranscribeArgs {
+            app: "anon".to_string(),
+            id: "id".to_string(),
+            store: Url::from_directory_path(&store_dir).unwrap(),
+            work_dir: dir.join("work"),
+            asr_url: asr.url().to_string(),
+            asr_model: "cohere-transcribe-2".to_string(),
+            asr_language: None,
+            asr_identity_token: false,
+            search: no_search(),
+        };
+
+        // Act
+        run(args).await.unwrap();
+
+        // Assert: the whole track was transcribed and the state is done
+        let state =
+            std::fs::read_to_string(store_dir.join("anon/state/id.transcript.json")).unwrap();
+        let transcript_exists = store_dir
+            .join("anon/recordings/id/transcript.json")
+            .exists();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&state).unwrap(),
+            json!({ "state": "done", "error": null })
+        );
+        assert!(transcript_exists);
+        assert!(!asr.requests().is_empty());
     }
 
     #[tokio::test]

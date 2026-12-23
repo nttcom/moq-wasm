@@ -32,7 +32,7 @@ use crate::{
         test_support::{in_memory_connection, model_traces, route_steps::RouteStep},
     },
     namespace::NamespaceInterest,
-    publish::{PublishOption, Retention},
+    publish::{OriginalPublisher, PublishOption, Retention},
     subscribe::SubscribeOption,
 };
 
@@ -143,35 +143,54 @@ struct ModelState {
     action: String,
     h: Option<String>,
     consume: Option<bool>,
+    serves: Option<bool>,
     observed: Observed,
 }
 
+#[derive(Clone, Copy)]
+enum HandlerResponse {
+    Pass,
+    Consume,
+    Serve,
+}
+
 struct TestHandler {
-    response: Mutex<Option<bool>>,
+    response: Mutex<Option<HandlerResponse>>,
+    origin: OriginalPublisher,
 }
 
 impl TestHandler {
-    fn new() -> Self {
+    fn new(origin: OriginalPublisher) -> Self {
         Self {
             response: Mutex::new(None),
+            origin,
         }
     }
 
-    fn respond(&self, consume: bool) {
-        *self.response.lock().unwrap() = Some(consume);
+    fn respond(&self, response: HandlerResponse) {
+        *self.response.lock().unwrap() = Some(response);
     }
 }
 
 #[async_trait]
 impl EventHandler for TestHandler {
     async fn handle(&self, event: SessionEvent) -> Option<SessionEvent> {
-        let consume = self
+        let response = self
             .response
             .lock()
             .unwrap()
             .take()
             .expect("the test sets the response before the handler is called");
-        if consume { None } else { Some(event) }
+        match response {
+            HandlerResponse::Pass => Some(event),
+            HandlerResponse::Consume => None,
+            HandlerResponse::Serve => {
+                if let SessionEvent::Subscribe(handler) = event {
+                    let _ = self.origin.accept_subscribe(handler).await;
+                }
+                None
+            }
+        }
     }
 }
 
@@ -234,7 +253,7 @@ impl Driver {
         let mut handlers = BTreeMap::new();
         let mut handler_names = BTreeMap::new();
         let mut name_to_id = BTreeMap::new();
-        let handler = Arc::new(TestHandler::new());
+        let handler = Arc::new(TestHandler::new(routes.origin.clone()));
         let id = routes.add_handler(handler.clone()).0;
         handlers.insert(id, handler);
         handler_names.insert(id, "h1".to_string());
@@ -472,7 +491,7 @@ impl Driver {
         });
     }
 
-    async fn call_handler(&mut self, consume: bool) {
+    async fn call_handler(&mut self, consume: bool, serves: bool) {
         if let Some(RouteStep::Snapshot { first, second }) = self.route_held() {
             self.routes
                 .route_steps
@@ -490,10 +509,23 @@ impl Driver {
             panic!("the route is not before a handler");
         };
         let name = self.handler_name(id);
+        let event = self
+            .dispatch
+            .as_ref()
+            .expect("an event is in flight")
+            .event
+            .clone();
+        let response = if !consume {
+            HandlerResponse::Pass
+        } else if serves && event == Event::Subscribe {
+            HandlerResponse::Serve
+        } else {
+            HandlerResponse::Consume
+        };
         self.handlers
             .get(&id)
             .expect("a known handler")
-            .respond(consume);
+            .respond(response);
         let dispatch = self.dispatch.as_mut().expect("an event is in flight");
         dispatch.called.push(name.clone());
         if consume {
@@ -666,8 +698,11 @@ impl Driver {
                 self.receive(event).await;
             }
             "callHandler" => {
-                self.call_handler(after.consume.expect("callHandler picks consume"))
-                    .await;
+                self.call_handler(
+                    after.consume.expect("callHandler picks consume"),
+                    after.serves.unwrap_or(false),
+                )
+                .await;
             }
             "originStep" => self.origin_step().await,
             "watchersStep" => self.watchers_step().await,
@@ -721,7 +756,7 @@ impl Driver {
             }
             "addHandler" => {
                 let name = after.h.clone().expect("addHandler picks h");
-                let handler = Arc::new(TestHandler::new());
+                let handler = Arc::new(TestHandler::new(self.routes.origin.clone()));
                 let id = self.routes.add_handler(handler.clone()).0;
                 self.handlers.insert(id, handler);
                 self.handler_names.insert(id, name.clone());
@@ -931,6 +966,7 @@ fn model_state(state: &Value) -> ModelState {
         action: model_traces::action(state).to_string(),
         h: model_traces::nondet(state, "h").map(|value| value.as_str().unwrap().to_string()),
         consume: model_traces::nondet(state, "consume").and_then(|value| value.as_bool()),
+        serves: model_traces::nondet(state, "serves").and_then(|value| value.as_bool()),
         observed: Observed {
             handlers: parse_strings(&s["handlers"]),
             origin_tracks: s["originTracks"].as_bool().unwrap(),

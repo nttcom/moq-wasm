@@ -11,7 +11,7 @@ Converts `tracing` events and closed spans into `telemetry::client_report` (`Cli
 | Item | Role |
 | --- | --- |
 | `scope` | Tags spans/events with a numeric scope ID (e.g., per session in wasm) via `scoped` (future), `in_scope` (closure), and `current_scope`. |
-| `new_token_scope` / `token_of` / `carry_scope` | Opens a scope bound to a session's token cell, reads the cell's current value for a scope (`None` once the cell is dropped), and wraps `moqt::executor::spawn` tasks so they keep the spawning scope. Used by Python and the Rust SDK; wasm keeps its own single-threaded map. |
+| `new_token_scope` / `token_of` / `carry_scope` | Opens a scope bound to a session's token cell, reads the cell's current value for a scope (`None` once the cell is dropped), and wraps `moqt::executor::spawn` tasks so they keep the spawning scope. Used by Python and the Rust SDK; wasm takes only the scope number from `new_token_scope` and keeps its tokens in its own single-threaded map. |
 | `SpanRecordLayer` | `tracing_subscriber::Layer` that assigns trace/span IDs and emits each closed span as a scoped `ClientSpan`. |
 | `log_record` | Builds a `ClientLog` from an event using the innermost entered span's trace/span IDs. |
 | `current_traceparent` | Formats the thread's innermost entered span as a W3C `traceparent` (passed to `moqt::set_trace_context_provider`). |

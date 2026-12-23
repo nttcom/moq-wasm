@@ -10,7 +10,7 @@ use anyhow::Result;
 use bytes::Bytes;
 use moqt::{
     TrackName, TrackNamespace, Version, client, executor,
-    object::{ExtensionHeaders, Location},
+    object::{ExtensionHeaders, Location, ObjectStatus},
     publish::{GroupBoundary, OutgoingObject, WriteOutcome},
 };
 use secure_objects::{
@@ -20,6 +20,7 @@ use secure_objects::{
 };
 
 const UNKNOWN_KEY_CAP_PER_TRACK: usize = 64;
+const DECRYPTION_FAILURE_CAP_PER_TRACK: usize = 64;
 const ROTATION_CHANNEL_CAPACITY: usize = 16;
 const LAST_OBJECT_IN_GROUP: u64 = u32::MAX as u64;
 
@@ -64,12 +65,34 @@ struct KeyState {
     usage: HashMap<(FullTrackName, KeyId), Arc<KeyUsage>>,
     derived: HashMap<(FullTrackName, KeyId), Arc<DerivedTrackKey>>,
     unknown_key_drops: HashMap<FullTrackName, UnknownKeyDrops>,
+    decryption_failure_drops: HashMap<FullTrackName, DecryptionFailureDrops>,
     rotation_needed: tokio::sync::broadcast::Sender<KeyRotationNeeded>,
+}
+
+impl KeyState {
+    fn forget_key(&mut self, key_id: KeyId) {
+        self.derived.retain(|(_, id), _| *id != key_id);
+        self.usage.retain(|(_, id), _| *id != key_id);
+        for drops in self.unknown_key_drops.values_mut() {
+            drops.counts.remove(&key_id);
+        }
+        for drops in self.decryption_failure_drops.values_mut() {
+            drops.counts.retain(|(id, _), _| *id != Some(key_id));
+        }
+        self.decryption_failure_drops
+            .retain(|_, drops| !drops.counts.is_empty() || drops.overflow > 0);
+    }
 }
 
 #[derive(Default)]
 struct UnknownKeyDrops {
     counts: HashMap<KeyId, u64>,
+    overflow: u64,
+}
+
+#[derive(Default)]
+struct DecryptionFailureDrops {
+    counts: HashMap<(Option<KeyId>, std::mem::Discriminant<UnprotectError>), u64>,
     overflow: u64,
 }
 
@@ -96,6 +119,7 @@ impl NamespaceKeys {
                 usage: HashMap::new(),
                 derived: HashMap::new(),
                 unknown_key_drops: HashMap::new(),
+                decryption_failure_drops: HashMap::new(),
                 rotation_needed,
             })),
         }
@@ -124,8 +148,7 @@ impl NamespaceKeys {
         if unchanged {
             return;
         }
-        state.derived.retain(|(_, id), _| *id != key_id);
-        state.usage.retain(|(_, id), _| *id != key_id);
+        state.forget_key(key_id);
         state.keys.add_key(key_id, key);
     }
 
@@ -138,8 +161,7 @@ impl NamespaceKeys {
     pub fn remove_key(&self, key_id: KeyId) -> Result<(), KeyError> {
         let mut state = self.write_state();
         state.keys.remove_key(key_id)?;
-        state.derived.retain(|(_, id), _| *id != key_id);
-        state.usage.retain(|(_, id), _| *id != key_id);
+        state.forget_key(key_id);
         Ok(())
     }
 
@@ -191,7 +213,13 @@ impl NamespaceKeys {
         metadata: ObjectMetadata,
         protected: &ProtectedObject,
     ) -> Result<UnprotectedObject, UnprotectError> {
-        let key_id = secure_objects::key_id(&protected.extension_headers)?;
+        let key_id = match secure_objects::key_id(&protected.extension_headers) {
+            Ok(key_id) => key_id,
+            Err(error) => {
+                self.warn_decryption_failure(track, None, &error);
+                return Err(error);
+            }
+        };
         let cached = {
             let state = self.read_state();
             cached_derived(&state, track, key_id)
@@ -214,7 +242,56 @@ impl NamespaceKeys {
             }
             return Err(UnprotectError::UnknownKeyId { key_id });
         };
-        derived.unprotect(metadata, protected)
+        match derived.unprotect(metadata, protected) {
+            Ok(unprotected) => Ok(unprotected),
+            Err(error) => {
+                self.warn_decryption_failure(track, Some(key_id), &error);
+                Err(error)
+            }
+        }
+    }
+
+    fn warn_decryption_failure(
+        &self,
+        track: &FullTrackName,
+        key_id: Option<KeyId>,
+        error: &UnprotectError,
+    ) {
+        if !self.record_decryption_failure(track, key_id, error) {
+            return;
+        }
+        tracing::warn!(
+            %error,
+            track_namespace = %track.namespace(),
+            track_name = %track.track_name(),
+            key_id = key_id.map(KeyId::get),
+            "discarded object that could not be decrypted"
+        );
+    }
+
+    fn record_decryption_failure(
+        &self,
+        track: &FullTrackName,
+        key_id: Option<KeyId>,
+        error: &UnprotectError,
+    ) -> bool {
+        let mut state = self.write_state();
+        let drops = state
+            .decryption_failure_drops
+            .entry(track.clone())
+            .or_default();
+        let mark = (key_id, std::mem::discriminant(error));
+        if let Some(count) = drops.counts.get_mut(&mark) {
+            *count = count.saturating_add(1);
+            return false;
+        }
+        if drops.counts.len() < DECRYPTION_FAILURE_CAP_PER_TRACK {
+            drops.counts.insert(mark, 1);
+            true
+        } else {
+            drops.overflow = drops.overflow.saturating_add(1);
+            false
+        }
     }
 
     fn record_unknown_key(&self, track: &FullTrackName, key_id: KeyId) -> bool {
@@ -328,15 +405,19 @@ impl TrackDecryption {
     }
 
     /// Decrypts `object` and flattens its LOC headers. Callers should drop `Err`
-    /// objects without resetting the stream; unknown Key IDs warn once per
-    /// `(track, key_id)`. Status objects (e.g., End of Group and End of Track)
-    /// carry no payload and are not encrypted (draft-ietf-moq-secure-objects-01
-    /// §6.5), so they pass through unchanged.
+    /// objects without resetting the stream; each decryption failure warns once
+    /// per `(track, key_id, kind)`. Status objects other than Normal (e.g., End
+    /// of Group and End of Track) carry no payload and are not encrypted
+    /// (draft-ietf-moq-secure-objects-01 §6.5), so they pass through unchanged;
+    /// an empty Normal object is authenticated like any other.
     pub fn try_unprotect(
         &self,
         object: client::ReceivedObject,
     ) -> Result<client::ReceivedObject, UnprotectError> {
-        if object.status.is_some() {
+        if object
+            .status
+            .is_some_and(|status| status != ObjectStatus::Normal)
+        {
             return Ok(object);
         }
         let client::ReceivedObject {
@@ -421,9 +502,9 @@ impl BroadcastTrackWriter {
     ) -> Result<Option<u64>> {
         let stored = self.last_object_id_plus_one.load(Ordering::Acquire);
         let group = next_boundary(stored.checked_sub(1), new_group);
-        let (outcome, _) = self
+        let outcome = self
             .context
-            .send_object(
+            .write_track_object(
                 &self.track_name,
                 OutgoingObject {
                     group,
@@ -439,7 +520,10 @@ impl BroadcastTrackWriter {
     /// Sends `payload` as its own group. Returns the group ID if a subscriber
     /// took it, else `None`.
     pub async fn write_group(&self, payload: Bytes) -> Result<Option<u64>> {
-        let (outcome, _) = self.context.send_group(&self.track_name, payload).await?;
+        let outcome = self
+            .context
+            .write_track_group(&self.track_name, payload)
+            .await?;
         self.record_outcome(&outcome);
         Ok(sent_group(&outcome))
     }
@@ -515,6 +599,7 @@ mod tests {
         fetch::{Fetch, FetchOption},
         object::{ExtensionHeaders, KeyValuePair, Location, ObjectStatus, VariantType},
         publish::{GroupBoundary, OutgoingObject, Retention},
+        subscribe::SubscribeOption,
         wire::draft18,
     };
     use msf::{Catalog, KnownPackaging, Track};
@@ -794,6 +879,59 @@ mod tests {
     }
 
     #[test]
+    fn empty_normal_object_does_not_pass_through_track_decryption() {
+        // Arrange
+        let decryption = track_decryption(&keys_with_send_key(1, 1), NAMESPACE, VIDEO_TRACK_NAME);
+        let object = ReceivedObject {
+            group_id: 3,
+            subgroup_id: 0,
+            object_id: 7,
+            publisher_priority: 128,
+            status: Some(ObjectStatus::Normal),
+            extension_headers: loc::to_extension_headers(&[LocExtension::varint(
+                AUDIO_LEVEL_ID,
+                42,
+            )]),
+            payload: Bytes::new(),
+        };
+
+        // Act
+        let result = decryption.try_unprotect(object);
+
+        // Assert
+        assert!(matches!(result, Err(UnprotectError::MissingKeyId)));
+
+        // Arrange: a valid Key ID header with an empty payload still fails authentication.
+        let track = full_track_name(NAMESPACE, VIDEO_TRACK_NAME);
+        let protected = keys_with_send_key(1, 1)
+            .protect(
+                &track,
+                metadata(3, 7),
+                &PlainObject::plain(Bytes::from_static(b"x")),
+            )
+            .unwrap()
+            .object;
+        let object = ReceivedObject {
+            group_id: 3,
+            subgroup_id: 0,
+            object_id: 7,
+            publisher_priority: 128,
+            status: Some(ObjectStatus::Normal),
+            extension_headers: protected.extension_headers,
+            payload: Bytes::new(),
+        };
+
+        // Act
+        let result = decryption.try_unprotect(object);
+
+        // Assert
+        assert!(matches!(
+            result,
+            Err(UnprotectError::AuthenticationFailed { key_id }) if key_id == KeyId::new(1)
+        ));
+    }
+
+    #[test]
     fn try_unprotect_reports_why_an_object_is_dropped() {
         // Arrange
         let track = full_track_name(NAMESPACE, VIDEO_TRACK_NAME);
@@ -970,6 +1108,179 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("key_id=2"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn wrong_key_warns_once_per_failure_kind_and_key_id() {
+        // Arrange
+        let producer = keys_with_send_key(1, 1);
+        let receiver = keys_with_send_key(1, 2);
+        let track = full_track_name(NAMESPACE, "video");
+        let protected = producer
+            .protect(
+                &track,
+                metadata(10, 0),
+                &PlainObject::plain(Bytes::from_static(b"data")),
+            )
+            .unwrap()
+            .object;
+        let object = received_object(10, 0, protected.extension_headers, protected.payload);
+        let (logs, _guard) = capture_logs(tracing::Level::WARN);
+        let decryption = track_decryption(&receiver, NAMESPACE, "video");
+
+        // Act
+        let first = decryption.try_unprotect(object.clone());
+        let second = decryption.try_unprotect(object);
+
+        // Assert
+        assert!(matches!(
+            first,
+            Err(UnprotectError::AuthenticationFailed { key_id }) if key_id == KeyId::new(1)
+        ));
+        assert!(matches!(
+            second,
+            Err(UnprotectError::AuthenticationFailed { key_id }) if key_id == KeyId::new(1)
+        ));
+        let text = logs.text();
+        assert_eq!(
+            text.matches("discarded object that could not be decrypted")
+                .count(),
+            1,
+            "{text}"
+        );
+        assert!(text.contains("key_id=1"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn plaintext_object_with_keys_warns_once() {
+        // Arrange
+        let receiver = keys_with_send_key(1, 1);
+        let decryption = track_decryption(&receiver, NAMESPACE, "video");
+        let plaintext =
+            received_object(10, 0, ExtensionHeaders::default(), Bytes::from_static(b"x"));
+        let (logs, _guard) = capture_logs(tracing::Level::WARN);
+
+        // Act
+        let first = decryption.try_unprotect(plaintext.clone());
+        let second = decryption.try_unprotect(plaintext);
+
+        // Assert
+        assert!(matches!(first, Err(UnprotectError::MissingKeyId)));
+        assert!(matches!(second, Err(UnprotectError::MissingKeyId)));
+        let text = logs.text();
+        assert_eq!(
+            text.matches("discarded object that could not be decrypted")
+                .count(),
+            1,
+            "{text}"
+        );
+        assert!(!text.contains("key_id="), "{text}");
+    }
+
+    #[tokio::test]
+    async fn an_authentication_failure_warns_after_64_unknown_keys() {
+        // Arrange
+        let receiver = keys_with_send_key(1, 1);
+        let track = full_track_name(NAMESPACE, "video");
+        let (logs, _guard) = capture_logs(tracing::Level::WARN);
+        let decryption = track_decryption(&receiver, NAMESPACE, "video");
+        for id in 0..64u64 {
+            let producer = keys_with_send_key(id + 100, 1);
+            let protected = producer
+                .protect(
+                    &track,
+                    metadata(1, id),
+                    &PlainObject::plain(Bytes::from_static(b"x")),
+                )
+                .unwrap()
+                .object;
+            assert!(
+                decryption
+                    .try_unprotect(received_object(
+                        1,
+                        id,
+                        protected.extension_headers,
+                        protected.payload
+                    ))
+                    .is_err()
+            );
+        }
+        let producer = keys_with_send_key(1, 2);
+        let protected = producer
+            .protect(
+                &track,
+                metadata(1, 64),
+                &PlainObject::plain(Bytes::from_static(b"y")),
+            )
+            .unwrap()
+            .object;
+
+        // Act
+        let result = decryption.try_unprotect(received_object(
+            1,
+            64,
+            protected.extension_headers,
+            protected.payload,
+        ));
+
+        // Assert
+        assert!(matches!(
+            result,
+            Err(UnprotectError::AuthenticationFailed { key_id }) if key_id == KeyId::new(1)
+        ));
+        let text = logs.text();
+        assert_eq!(
+            text.matches("discarded object with unknown key id").count(),
+            64,
+            "{text}"
+        );
+        assert_eq!(
+            text.matches("discarded object that could not be decrypted")
+                .count(),
+            1,
+            "{text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn replacing_or_removing_a_key_forgets_decryption_failure_marks() {
+        // Arrange
+        let producer = keys_with_send_key(1, 1);
+        let receiver = NamespaceKeys::receive_only();
+        receiver.add_key(KeyId::new(1), base_key(2));
+        let track = full_track_name(NAMESPACE, "video");
+        let protected = producer
+            .protect(
+                &track,
+                metadata(10, 0),
+                &PlainObject::plain(Bytes::from_static(b"data")),
+            )
+            .unwrap()
+            .object;
+        let object = received_object(10, 0, protected.extension_headers, protected.payload);
+        let (logs, _guard) = capture_logs(tracing::Level::WARN);
+        let decryption = track_decryption(&receiver, NAMESPACE, "video");
+        assert!(decryption.try_unprotect(object.clone()).is_err());
+
+        // Act: replace the key, fail again, then remove and re-add it and fail again
+        receiver.add_key(KeyId::new(1), base_key(3));
+        assert!(decryption.try_unprotect(object.clone()).is_err());
+        receiver.remove_key(KeyId::new(1)).unwrap();
+        receiver.add_key(KeyId::new(1), base_key(4));
+        let result = decryption.try_unprotect(object);
+
+        // Assert
+        assert!(matches!(
+            result,
+            Err(UnprotectError::AuthenticationFailed { key_id }) if key_id == KeyId::new(1)
+        ));
+        let text = logs.text();
+        assert_eq!(
+            text.matches("discarded object that could not be decrypted")
+                .count(),
+            3,
+            "{text}"
+        );
     }
 
     #[tokio::test]
@@ -1664,6 +1975,134 @@ mod tests {
             let decrypted = decryption.try_unprotect(object.into()).unwrap();
             assert_eq!(decrypted.payload, Bytes::copy_from_slice(expected));
         }
+    }
+
+    #[tokio::test]
+    async fn a_write_after_end_does_not_revive_the_track() {
+        // Arrange
+        let mut relay = FakeRelay::spawn_draft18("e2ee-writer-after-end");
+        let keys = keys_with_send_key(1, 1);
+        let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
+        let writer = broadcast
+            .publish_track(
+                "events",
+                PublishTrackOptions {
+                    retention: Retention::For(TEST_TIMEOUT),
+                    ..PublishTrackOptions::default()
+                },
+            )
+            .await
+            .unwrap();
+        writer.end().await.unwrap();
+
+        // Act
+        writer
+            .write(
+                Bytes::from_static(b"[]"),
+                false,
+                ExtensionHeaders::default(),
+            )
+            .await
+            .unwrap();
+        let relay_session = relay.session().await;
+        let subscribed = tokio::time::timeout(
+            TEST_TIMEOUT,
+            relay_session.subscriber().subscribe(
+                parse_namespace_path(NAMESPACE),
+                TrackName::from("events"),
+                SubscribeOption::default(),
+            ),
+        )
+        .await
+        .expect("the SUBSCRIBE must be answered");
+
+        // Assert
+        assert!(
+            subscribed.is_err(),
+            "the ended track must not accept SUBSCRIBE"
+        );
+    }
+
+    #[tokio::test]
+    async fn broadcast_track_writer_writes_do_not_grow_the_stream_ledger() {
+        // Arrange
+        let mut relay = FakeRelay::spawn_draft18("e2ee-writer-ledger");
+        let keys = keys_with_send_key(1, 1);
+        let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
+        broadcast.announce().await.unwrap();
+        let writer = broadcast
+            .publish_track(
+                "events",
+                PublishTrackOptions {
+                    publish: true,
+                    retention: Retention::For(TEST_TIMEOUT),
+                    ..PublishTrackOptions::default()
+                },
+            )
+            .await
+            .unwrap();
+        let mut reader = relay.track_reader("events").await;
+        writer
+            .write(Bytes::from_static(b"a"), true, ExtensionHeaders::default())
+            .await
+            .unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, reader.next_object())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+
+        // Act
+        for payload in [b"b", b"c", b"d"] {
+            writer
+                .write(
+                    Bytes::copy_from_slice(payload),
+                    false,
+                    ExtensionHeaders::default(),
+                )
+                .await
+                .unwrap();
+        }
+        let streams = broadcast.streams();
+
+        // Assert
+        assert!(
+            streams.iter().all(|record| record.track_name != "events"),
+            "{streams:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn dropping_the_session_ends_a_publish_track_writers_waits() {
+        // Arrange
+        let relay = FakeRelay::spawn_draft18("e2ee-writer-drop-session");
+        let session = relay.connect().await;
+        let broadcast = Broadcast::new(&session, namespace());
+        let options = PublishTrackOptions {
+            on_demand: true,
+            ..PublishTrackOptions::default()
+        };
+        let writer = broadcast.publish_track("events", options).await.unwrap();
+        let on_demand = broadcast.publish_track("demand", options).await.unwrap();
+        assert!(
+            !tokio::time::timeout(TEST_TIMEOUT, on_demand.demand_change())
+                .await
+                .unwrap()
+                .unwrap()
+        );
+
+        // Act: drop the broadcast and the last session handle
+        drop(broadcast);
+        drop(session);
+        let (subscribed, demand) = tokio::time::timeout(TEST_TIMEOUT, async {
+            tokio::join!(writer.next_subscriber(), on_demand.demand_change())
+        })
+        .await
+        .expect("the writer must not keep the session alive");
+
+        // Assert
+        assert!(!subscribed);
+        assert!(demand.is_err(), "{demand:?}");
     }
 
     #[tokio::test]

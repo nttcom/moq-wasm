@@ -969,6 +969,10 @@ impl OriginalPublisher {
         Ok(None)
     }
 
+    pub(crate) async fn is_subscribed(&self, request: RequestKey) -> bool {
+        self.state.lock().await.subscriptions.contains_key(&request)
+    }
+
     #[cfg(test)]
     async fn is_serving(&self, session: &Session) -> bool {
         let key = session.context().id;

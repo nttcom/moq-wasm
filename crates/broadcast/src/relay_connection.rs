@@ -39,6 +39,8 @@ struct NamespaceState {
     declared_tracks: HashSet<String>,
     published_tracks: HashSet<String>,
     subscribed: Option<watch::Sender<bool>>,
+    /// The tracks the caller registered with `publish_track` or offered as an
+    /// event timeline, with the retention each one keeps.
     offered_retentions: HashMap<String, Retention>,
     delivery_stated: HashSet<String>,
     disconnected: bool,
@@ -75,6 +77,7 @@ impl NamespaceState {
         .collect();
         tracks.extend(self.declared_tracks.iter().cloned());
         tracks.extend(self.published_tracks.iter().cloned());
+        tracks.extend(self.offered_retentions.keys().cloned());
         tracks.remove(CATALOG_TRACK_NAME);
         Ok(tracks.into_iter().collect())
     }
@@ -97,17 +100,18 @@ impl NamespaceState {
             .is_some_and(|track_names| track_names.contains(track_name))
     }
 
-    /// The catalog is kept for as long as the publisher runs, because a viewer
-    /// that joins a subscription the relay already holds can only obtain it by
-    /// FETCH, however long ago it was published.
+    /// A track the caller registered keeps its retention, including a hand-written
+    /// catalog. The broadcast's own catalog is kept for as long as the publisher
+    /// runs, because a viewer that joins a subscription the relay already holds
+    /// can only obtain it by FETCH, however long ago it was published.
     fn retention(&self, track_name: &str) -> Retention {
-        if track_name == CATALOG_TRACK_NAME {
-            return Retention::NewestOnly;
-        }
-        self.offered_retentions
-            .get(track_name)
-            .copied()
-            .unwrap_or(Retention::For(FETCH_CACHE_RETENTION))
+        self.offered_retentions.get(track_name).copied().unwrap_or(
+            if track_name == CATALOG_TRACK_NAME {
+                Retention::NewestOnly
+            } else {
+                Retention::For(FETCH_CACHE_RETENTION)
+            },
+        )
     }
 
     /// The catalog's audio entry names how the track travels, so the track
@@ -142,8 +146,10 @@ impl NamespaceState {
     }
 }
 
+/// Shared by the broadcast's handler, catalog and track writers. Track writers
+/// hold it, so it must not hold the client session, which would keep the
+/// session alive after its last handle is dropped.
 pub(crate) struct BroadcastContext {
-    client: Arc<client::Session>,
     origin: OriginalPublisher,
     namespace: Vec<String>,
     track_namespace: TrackNamespace,
@@ -210,6 +216,24 @@ impl BroadcastContext {
         let (outcome, bytes) = self.write_group(track_name, payload).await?;
         let sent = self.ledger.record_group(track_name, &outcome, bytes);
         Ok((outcome, sent))
+    }
+
+    pub(crate) async fn write_track_object(
+        &self,
+        track_name: &str,
+        object: OutgoingObject,
+    ) -> Result<WriteOutcome> {
+        self.state.lock().await.ensure_open()?;
+        Ok(self.write_object(track_name, object).await?.0)
+    }
+
+    pub(crate) async fn write_track_group(
+        &self,
+        track_name: &str,
+        payload: Bytes,
+    ) -> Result<WriteOutcome> {
+        self.state.lock().await.ensure_open()?;
+        Ok(self.write_group(track_name, payload).await?.0)
     }
 
     async fn write_object(
@@ -292,6 +316,7 @@ impl BroadcastContext {
 }
 
 pub(crate) struct ConnectedRelay {
+    client: Arc<client::Session>,
     context: Arc<BroadcastContext>,
     handler: HandlerId,
     announcing: Mutex<()>,
@@ -317,7 +342,6 @@ impl ConnectedRelay {
         keys: Option<NamespaceKeys>,
     ) -> Self {
         let context = Arc::new(BroadcastContext {
-            client: client.clone(),
             origin: client.original_publisher().clone(),
             track_namespace: TrackNamespace::from(namespace.as_slice()),
             namespace,
@@ -331,8 +355,9 @@ impl ConnectedRelay {
             state: context.state.clone(),
             ledger: context.ledger.clone(),
         }));
-        let catalog = Arc::new(CatalogTrack::new(context.clone()));
+        let catalog = Arc::new(CatalogTrack::new(context.clone(), client.clone()));
         Self {
+            client: client.clone(),
             context,
             handler,
             announcing: Mutex::new(()),
@@ -342,7 +367,7 @@ impl ConnectedRelay {
     }
 
     pub(crate) fn client(&self) -> &Arc<client::Session> {
-        &self.context.client
+        &self.client
     }
 
     pub(crate) fn namespace(&self) -> &[String] {
@@ -354,11 +379,11 @@ impl ConnectedRelay {
     }
 
     pub(crate) fn transport_stats(&self) -> TransportStats {
-        self.context.client.transport_stats()
+        self.client.transport_stats()
     }
 
     fn stop_answering(&self) {
-        self.context.client.remove_handler(self.handler);
+        self.client.remove_handler(self.handler);
     }
 
     pub(crate) async fn close(&self) -> Result<()> {
@@ -386,13 +411,8 @@ impl ConnectedRelay {
         result = result.and(self.catalog.end().await);
         {
             let _announcing = self.announcing.lock().await;
-            if self.context.client.announces(&self.context.namespace) {
-                result = result.and(
-                    self.context
-                        .client
-                        .unannounce(&self.context.namespace)
-                        .await,
-                );
+            if self.client.announces(&self.context.namespace) {
+                result = result.and(self.client.unannounce(&self.context.namespace).await);
             }
         }
         self.stop_answering();
@@ -419,8 +439,7 @@ impl ConnectedRelay {
         };
 
         if announce_needed {
-            self.context
-                .client
+            self.client
                 .announce(&self.context.namespace)
                 .await
                 .map_err(|error| AnnounceError::Request {
@@ -464,7 +483,6 @@ impl ConnectedRelay {
             .offered_retentions
             .insert(track_name.to_string(), options.retention);
         let writer = self
-            .context
             .client
             .publish_track(&self.context.namespace, track_name, options)
             .await?;
@@ -1532,6 +1550,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_catalog_registered_with_publish_track_keeps_its_retention() {
+        // Arrange
+        let mut relay = FakeRelay::spawn("own-catalog-retention");
+        let broadcast = live_cam(&relay).await;
+        broadcast.announce().await.unwrap();
+        let catalog = broadcast
+            .publish_track(CATALOG_TRACK_NAME, client::PublishTrackOptions::default())
+            .await
+            .unwrap();
+        let relay_session = relay.session().await;
+
+        // Act
+        let written = catalog.write_group(Bytes::from_static(b"{}")).await;
+        let subscribed = relay_subscribe(&relay_session, "live/cam", CATALOG_TRACK_NAME).await;
+
+        // Assert
+        assert!(written.is_ok(), "{:?}", written.err());
+        assert!(
+            subscribed,
+            "the catalog keeps the retention it was registered with"
+        );
+    }
+
+    #[tokio::test]
+    async fn publishing_a_catalog_the_broadcast_sent_with_another_retention_is_refused() {
+        // Arrange
+        let mut relay = FakeRelay::spawn("own-catalog-after-sent");
+        let broadcast = connected_broadcast(&relay).await;
+        relay.received_catalogs().await;
+
+        // Act
+        let published = broadcast
+            .publish_track(CATALOG_TRACK_NAME, client::PublishTrackOptions::default())
+            .await;
+
+        // Assert: the catalog the broadcast sent keeps its NewestOnly retention
+        let Some(error) = published.err() else {
+            panic!("the catalog already keeps NewestOnly");
+        };
+        assert!(
+            matches!(
+                error.downcast_ref::<client::PublishTrackError>(),
+                Some(client::PublishTrackError::OtherRetention {
+                    retention: Retention::NewestOnly,
+                    ..
+                })
+            ),
+            "{error:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn sending_on_a_track_the_session_sent_datagrams_on_is_refused() {
         // Arrange
         let relay = FakeRelay::spawn("other-delivery");
@@ -1709,6 +1779,41 @@ mod tests {
             requests.contains(&format!("PUBLISH_DONE live/cam/{VIDEO_TRACK_NAME}")),
             "{requests:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn close_ends_tracks_registered_with_publish_track_before_the_namespace() {
+        // Arrange
+        let mut relay = FakeRelay::spawn("close-published-track");
+        let broadcast = live_cam(&relay).await;
+        broadcast.announce().await.unwrap();
+        broadcast
+            .publish_track(
+                "events",
+                client::PublishTrackOptions {
+                    publish: true,
+                    ..client::PublishTrackOptions::default()
+                },
+            )
+            .await
+            .unwrap();
+        relay.wait_for_request("PUBLISH live/cam/events").await;
+
+        // Act
+        broadcast.close().await.unwrap();
+        let requests = relay
+            .wait_for_request("PUBLISH_NAMESPACE_DONE live/cam")
+            .await;
+
+        // Assert: PUBLISH_DONE for the track, then for the namespace
+        let events_done = requests
+            .iter()
+            .position(|request| request == "PUBLISH_DONE live/cam/events");
+        let namespace_done = requests
+            .iter()
+            .position(|request| request == "PUBLISH_NAMESPACE_DONE live/cam");
+        assert!(events_done.is_some(), "{requests:?}");
+        assert!(events_done < namespace_done, "{requests:?}");
     }
 
     #[tokio::test]
@@ -2183,6 +2288,34 @@ mod tests {
         assert!(before_subscribe.is_err());
         assert!(after_subscribe.is_ok_and(|waited| waited.is_ok()));
     }
+    #[tokio::test]
+    async fn a_subscribe_the_broadcast_accepts_reaches_the_catalog_writer_s_next_subscriber() {
+        // Arrange
+        let mut relay = FakeRelay::spawn("catalog-next-subscriber");
+        let broadcast = connected_broadcast(&relay).await;
+        let writer = broadcast
+            .publish_track(
+                CATALOG_TRACK_NAME,
+                client::PublishTrackOptions {
+                    retention: Retention::NewestOnly,
+                    ..client::PublishTrackOptions::default()
+                },
+            )
+            .await
+            .unwrap();
+        relay.received_catalogs().await;
+        let relay_session = relay.session().await;
+        relay.unsubscribe_published(&relay_session).await;
+
+        // Act
+        let subscribed = relay_subscribe(&relay_session, "live/cam", CATALOG_TRACK_NAME).await;
+        let woken = tokio::time::timeout(TEST_TIMEOUT, writer.next_subscriber()).await;
+
+        // Assert
+        assert!(subscribed);
+        assert!(woken.is_ok_and(|woken| woken));
+    }
+
     #[tokio::test]
     async fn a_new_group_request_for_an_encoded_video_reaches_its_source() {
         // Arrange

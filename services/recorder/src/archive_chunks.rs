@@ -41,12 +41,17 @@ impl ChunkWriter {
         }
     }
 
-    pub(crate) fn part(&self, index: usize) -> Self {
+    pub(crate) fn part(&self, index: usize) -> Result<Self> {
         let prefix = match index {
             0 => self.prefix.clone(),
-            index => Path::from(format!("{}-{index}", self.prefix)),
+            index => Path::parse(format!("{}-{index}", self.prefix))
+                .with_context(|| format!("malformed archive prefix {}-{index}", self.prefix))?,
         };
-        Self::new(Arc::clone(&self.store), prefix, self.namespace.clone())
+        Ok(Self::new(
+            Arc::clone(&self.store),
+            prefix,
+            self.namespace.clone(),
+        ))
     }
 
     pub(crate) async fn push(&mut self, name: &str, event: &Event) -> Result<()> {
