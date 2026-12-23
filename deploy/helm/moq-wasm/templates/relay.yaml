@@ -8,6 +8,7 @@
   "tag" .Values.relay.image.tag
   "publicHost" .Values.relay.publicHost
   "loadBalancerIPs" .Values.relay.service.loadBalancerIPs
+  "nodeSelector" .Values.relay.nodeSelector
 ) }}
 {{- range $name, $group := .Values.relay.groups }}
 {{- if or (eq $name "main") (not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" $name)) }}
@@ -20,6 +21,7 @@
   "tag" (dig "image" "tag" "" $group)
   "publicHost" $group.publicHost
   "loadBalancerIPs" (dig "service" "loadBalancerIPs" (list) $group)
+  "nodeSelector" $group.nodeSelector
 ) }}
 {{- end }}
 {{- range $group := $groups }}
@@ -56,6 +58,10 @@ spec:
       # The image runs as uid 65532, which must be able to write the disk cache.
       securityContext:
         fsGroup: 65532
+      {{- end }}
+      {{- with $group.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
       {{- end }}
       # Required, because an autoscaler adds no node for a preference: one node would hold every relay.
       affinity:

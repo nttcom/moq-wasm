@@ -44,13 +44,13 @@ Without `relay.tls.secretName` the relays serve a self-signed certificate: clien
 - `relay.service.shared.enabled` adds `<release>-relay`, one more `LoadBalancer` over all relays: the address clients start from. `relay.service.shared.group` narrows it to one relay group.
 - Relays dial each other on the Pod network under in-cluster names. The inner port therefore serves a self-signed certificate that the chart generates once (`<release>-relay-inner-tls`), whatever certificate the client port serves.
 - A `LoadBalancer` that carries UDP and TCP on one port needs platform support. `relay.service.annotations` defaults to what GKE needs.
-- Each relay runs on a node of its own, so losing a node stops one relay. The cluster needs a node per relay. Set `relay.minZones` to spread them over zones too.
+- Each relay runs on a node of its own, so losing a node stops one relay. The cluster needs a node per relay. Set `relay.minZones` to spread them over zones too. `relay.nodeSelector` picks the nodes of the main group; changing it restarts that group's running relays, so change it on a group with 0 replicas.
 - A PodDisruptionBudget lets node upgrades and drains evict one relay at a time.
 - `relay.diskCache.bytes` above 0 caches client payloads on a disk per relay (`RELAY_DISK_CACHE_BYTES`). The disk is 1 GiB larger than the cap, comes from the default StorageClass unless `relay.diskCache.storageClassName` names one, and is deleted with the Pod.
 
 ## Updating the relays without downtime
 
-`relay.groups` runs more relays beside the main group (`relay.replicas`, `relay.image.tag`) in the same mesh. Each group has its own StatefulSet (`<release>-relay-<group>`), image tag, `publicHost` and `LoadBalancer` Services, and shares every other relay value. To move the relays to a new image:
+`relay.groups` runs more relays beside the main group (`relay.replicas`, `relay.image.tag`, `relay.nodeSelector`) in the same mesh. Each group has its own StatefulSet (`<release>-relay-<group>`), image tag, `publicHost`, `nodeSelector` and `LoadBalancer` Services, and shares every other relay value. To move the relays to a new image:
 
 1. Add a group on the new image and wait until its relays are ready. With `relay.replicas: 1`, the first group also adds Redis, which restarts the main relay once.
 
