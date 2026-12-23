@@ -26,21 +26,23 @@ pub(crate) struct TranscriptSegment {
 }
 
 /// A transcript's records (`{"M": <ms>, "data": {"speaker", "text"}}`),
-/// deduplicated and sorted by `M`, with the speaker reduced to its last `/` element.
+/// sorted by `M` with the speaker reduced to its last `/` element. Equal
+/// starts keep the order of `segments`.
 pub(crate) fn records_from_transcript(transcript: &Transcript) -> Vec<(u64, Value)> {
-    let mut records = BTreeMap::new();
-    for segment in &transcript.segments {
-        let speaker = segment.speaker.rsplit('/').next().unwrap_or_default();
-        let record = serde_json::json!({
-            "M": segment.start_ms,
-            "data": { "speaker": speaker, "text": segment.text },
-        });
-        records.insert((segment.start_ms, record.to_string()), record);
-    }
+    let mut records: Vec<(u64, Value)> = transcript
+        .segments
+        .iter()
+        .map(|segment| {
+            let speaker = segment.speaker.rsplit('/').next().unwrap_or_default();
+            let record = serde_json::json!({
+                "M": segment.start_ms,
+                "data": { "speaker": speaker, "text": segment.text },
+            });
+            (segment.start_ms, record)
+        })
+        .collect();
+    records.sort_by_key(|(m, _)| *m);
     records
-        .into_iter()
-        .map(|((m, _), record)| (m, record))
-        .collect()
 }
 
 /// A recording's transcript records (`{"M": <ms>, "data": {"speaker", "text", ...}}`), deduplicated and sorted by `M`.
@@ -168,6 +170,40 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn records_from_transcript_keep_spoken_order_for_equal_starts() {
+        // Arrange: two segments share a start, and the later spoken text sorts first
+        let transcript = Transcript {
+            version: 1,
+            asr: "cohere-transcribe-2".to_string(),
+            origin_unix_us: 0,
+            segments: vec![
+                TranscriptSegment {
+                    speaker: "anon/room/alice".to_string(),
+                    start_ms: 5_000,
+                    end_ms: 5_500,
+                    text: "z spoken first".to_string(),
+                },
+                TranscriptSegment {
+                    speaker: "anon/room/alice".to_string(),
+                    start_ms: 5_000,
+                    end_ms: 5_800,
+                    text: "a spoken second".to_string(),
+                },
+            ],
+        };
+
+        // Act
+        let records = records_from_transcript(&transcript);
+
+        // Assert: the records keep the segment order
+        let texts: Vec<_> = records
+            .iter()
+            .map(|(_, record)| record["data"]["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(texts, ["z spoken first", "a spoken second"]);
     }
 
     #[tokio::test]
