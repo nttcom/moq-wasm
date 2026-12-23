@@ -79,7 +79,7 @@ pub(crate) async fn get_json<T: DeserializeOwned>(
         .transpose()
 }
 
-pub(crate) async fn get(store: &dyn ObjectStore, key: &Path) -> Result<Option<bytes::Bytes>> {
+async fn get(store: &dyn ObjectStore, key: &Path) -> Result<Option<bytes::Bytes>> {
     match store.get(key).await {
         Ok(object) => Ok(Some(object.bytes().await?)),
         Err(object_store::Error::NotFound { .. }) => Ok(None),
