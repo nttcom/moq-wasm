@@ -154,7 +154,7 @@ async fn upload_file(store: &Arc<dyn ObjectStore>, upload: &Upload) -> Result<()
         .with_context(|| format!("uploaded, but cannot delete {}", upload.path.display()))
 }
 
-fn scan_fragmented_mp4(path: &LocalPath) -> Result<ProgressivePlan> {
+pub(crate) fn scan_fragmented_mp4(path: &LocalPath) -> Result<ProgressivePlan> {
     let mut file =
         std::fs::File::open(path).with_context(|| format!("cannot open {}", path.display()))?;
     let file_len = file.metadata()?.len();
@@ -214,31 +214,17 @@ fn read_atom_header(file: &mut std::fs::File, offset: u64, file_len: u64) -> Res
     let remaining = file_len
         .checked_sub(offset)
         .context("atom offset passes the file end")?;
-    ensure!(
-        remaining >= 8,
-        "atom header is truncated: {remaining} bytes left"
-    );
     file.seek(SeekFrom::Start(offset))?;
     let mut bytes = [0_u8; 16];
-    file.read_exact(&mut bytes[..8])?;
-    let size32 = u32::from_be_bytes(bytes[..4].try_into()?);
-    let header_length = if size32 == 1 {
-        ensure!(
-            remaining >= 16,
-            "atom header is truncated: {remaining} bytes left"
-        );
-        file.read_exact(&mut bytes[8..16])?;
-        16
-    } else {
-        8
-    };
-    let kind: [u8; 4] = bytes[4..8].try_into()?;
+    let read = remaining.min(16) as usize;
+    file.read_exact(&mut bytes[..read])?;
+    let header = parse_atom_header(&bytes[..read], remaining)?;
     ensure!(
-        size32 != 0,
+        bytes[..4] != [0; 4],
         "atom {} has invalid size 0",
-        kind.escape_ascii()
+        header.kind.escape_ascii()
     );
-    parse_atom_header(&bytes[..header_length], remaining)
+    Ok(header)
 }
 
 fn read_atom_bytes(file: &mut std::fs::File, offset: u64, size: u64) -> Result<Vec<u8>> {
@@ -249,7 +235,7 @@ fn read_atom_bytes(file: &mut std::fs::File, offset: u64, size: u64) -> Result<V
     Ok(bytes)
 }
 
-async fn write_progressive<R, W>(
+pub(crate) async fn write_progressive<R, W>(
     writer: &mut W,
     reader: &mut R,
     plan: &ProgressivePlan,

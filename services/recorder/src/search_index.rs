@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use url::Url;
 
 use crate::{
-    IndexArgs, SearchArgs,
+    IndexArgs, IndexTarget, SearchArgs,
     archive_reader::StoredRecording,
     retry::{
         RetryBudget, RetryPolicy, delay_ms, fetch_identity_token, retry_after_seconds, retryable,
@@ -273,22 +273,10 @@ impl Embedder {
             }
             let response = match request.send().await {
                 Ok(response) => response,
-                Err(error) if retryable(&error) => {
-                    let Some((attempt, delay)) = retry.next(None) else {
-                        return Err(error).with_context(|| {
-                            format!("cannot reach the embedding service at {url}")
-                        });
-                    };
-                    tracing::warn!(
-                        error = %format!("{error:#}"),
-                        retry_delay_ms = delay_ms(delay),
-                        attempt,
-                        "retrying the embedding request"
-                    );
-                    tokio::time::sleep(delay).await;
-                    continue;
-                }
                 Err(error) => {
+                    if retryable(&error) && wait_to_retry(&mut retry, &error).await {
+                        continue;
+                    }
                     return Err(error)
                         .with_context(|| format!("cannot reach the embedding service at {url}"));
                 }
@@ -298,19 +286,12 @@ impl Embedder {
                 let bytes = match response.bytes().await {
                     Ok(bytes) => bytes,
                     Err(error) => {
-                        let Some((attempt, delay)) = retry.next(None) else {
-                            return Err(error).with_context(|| {
-                                format!("cannot read the embedding response from {url}")
-                            });
-                        };
-                        tracing::warn!(
-                            error = %format!("{error:#}"),
-                            retry_delay_ms = delay_ms(delay),
-                            attempt,
-                            "retrying the embedding request"
-                        );
-                        tokio::time::sleep(delay).await;
-                        continue;
+                        if wait_to_retry(&mut retry, &error).await {
+                            continue;
+                        }
+                        return Err(error).with_context(|| {
+                            format!("cannot read the embedding response from {url}")
+                        });
                     }
                 };
                 let body: EmbeddingResponse = serde_json::from_slice(&bytes)
@@ -352,6 +333,20 @@ impl Embedder {
             tokio::time::sleep(delay).await;
         }
     }
+}
+
+async fn wait_to_retry(retry: &mut RetryBudget, error: &reqwest::Error) -> bool {
+    let Some((attempt, delay)) = retry.next(None) else {
+        return false;
+    };
+    tracing::warn!(
+        error = %format!("{error:#}"),
+        retry_delay_ms = delay_ms(delay),
+        attempt,
+        "retrying the embedding request"
+    );
+    tokio::time::sleep(delay).await;
+    true
 }
 
 pub(crate) struct SearchIndex {
@@ -483,12 +478,23 @@ impl SearchIndex {
         )
     }
 
-    fn qdrant(&self, method: Method, url: &str) -> reqwest::RequestBuilder {
-        let request = self.http.request(method, url);
-        match &self.api_key {
-            Some(key) => request.header("api-key", key),
-            None => request,
+    async fn qdrant_request(
+        &self,
+        method: Method,
+        url: &str,
+        body: Option<&Value>,
+    ) -> Result<reqwest::Response> {
+        let mut request = self.http.request(method, url);
+        if let Some(key) = &self.api_key {
+            request = request.header("api-key", key);
         }
+        if let Some(body) = body {
+            request = request.json(body);
+        }
+        request
+            .send()
+            .await
+            .with_context(|| format!("cannot reach Qdrant at {url}"))
     }
 
     /// Creates the collection when missing, and creates the payload indexes
@@ -496,11 +502,7 @@ impl SearchIndex {
     /// this is the first call in the process. Index creation is idempotent.
     async fn ensure_collection(&self) -> Result<()> {
         let url = self.collection_url();
-        let response = self
-            .qdrant(Method::GET, &url)
-            .send()
-            .await
-            .with_context(|| format!("cannot reach Qdrant at {url}"))?;
+        let response = self.qdrant_request(Method::GET, &url, None).await?;
         let created = match response.status() {
             StatusCode::OK => false,
             StatusCode::NOT_FOUND => {
@@ -540,12 +542,7 @@ impl SearchIndex {
 
     /// Creates the collection, treating a concurrent creation (409) as success.
     async fn create_collection(&self, url: &str, body: &Value) -> Result<()> {
-        let response = self
-            .qdrant(Method::PUT, url)
-            .json(body)
-            .send()
-            .await
-            .with_context(|| format!("cannot reach Qdrant at {url}"))?;
+        let response = self.qdrant_request(Method::PUT, url, Some(body)).await?;
         let status = response.status();
         if status.is_success() || status == StatusCode::CONFLICT {
             return Ok(());
@@ -555,12 +552,7 @@ impl SearchIndex {
     }
 
     async fn send_json(&self, method: Method, url: &str, body: &Value, action: &str) -> Result<()> {
-        let response = self
-            .qdrant(method, url)
-            .json(body)
-            .send()
-            .await
-            .with_context(|| format!("cannot reach Qdrant at {url}"))?;
+        let response = self.qdrant_request(method, url, Some(body)).await?;
         let status = response.status();
         if !status.is_success() {
             let body = response.text().await.unwrap_or_default();
@@ -616,18 +608,23 @@ impl SearchIndex {
                     })
                 })
                 .collect();
-            let url = format!("{}/points?wait=true", self.collection_url());
-            for chunk in points.chunks(UPSERT_BATCH_SIZE) {
-                self.send_json(
-                    Method::PUT,
-                    &url,
-                    &json!({"points": chunk}),
-                    "upsert points",
-                )
-                .await?;
-            }
+            self.upsert_points(&points).await?;
         }
         self.delete_recording(key, &ids).await
+    }
+
+    async fn upsert_points(&self, points: &[Value]) -> Result<()> {
+        let url = format!("{}/points?wait=true", self.collection_url());
+        for chunk in points.chunks(UPSERT_BATCH_SIZE) {
+            self.send_json(
+                Method::PUT,
+                &url,
+                &json!({"points": chunk}),
+                "upsert points",
+            )
+            .await?;
+        }
+        Ok(())
     }
 
     /// Upserts the embedded visual points under deterministic point IDs
@@ -672,16 +669,7 @@ impl SearchIndex {
                 })
             })
             .collect();
-        let url = format!("{}/points?wait=true", self.collection_url());
-        for chunk in body_points.chunks(UPSERT_BATCH_SIZE) {
-            self.send_json(
-                Method::PUT,
-                &url,
-                &json!({"points": chunk}),
-                "upsert points",
-            )
-            .await?;
-        }
+        self.upsert_points(&body_points).await?;
         Ok(ids)
     }
 
@@ -692,7 +680,6 @@ impl SearchIndex {
         keep: &[String],
     ) -> Result<()> {
         self.ensure_collection().await?;
-        let url = format!("{}/points/delete?wait=true", self.collection_url());
         let must = json!([
             {"key": "app", "match": {"value": key.app()}},
             {"key": "recording_id", "match": {"value": key.id()}},
@@ -702,13 +689,10 @@ impl SearchIndex {
         if !keep.is_empty() {
             filter["must_not"] = json!([{"has_id": keep}]);
         }
-        let body = json!({"filter": filter});
-        self.send_json(Method::POST, &url, &body, "delete points")
-            .await
+        self.delete_points(filter).await
     }
 
     async fn delete_recording(&self, key: &RecordingKey, keep: &[String]) -> Result<()> {
-        let url = format!("{}/points/delete?wait=true", self.collection_url());
         let must = json!([
             {"key": "app", "match": {"value": key.app()}},
             {"key": "recording_id", "match": {"value": key.id()}},
@@ -718,7 +702,13 @@ impl SearchIndex {
             must_not.push(json!({"has_id": keep}));
         }
         must_not.push(json!({"key": "kind", "match": {"value": PointKind::Visual}}));
-        let body = json!({"filter": {"must": must, "must_not": must_not}});
+        self.delete_points(json!({"must": must, "must_not": must_not}))
+            .await
+    }
+
+    async fn delete_points(&self, filter: Value) -> Result<()> {
+        let url = format!("{}/points/delete?wait=true", self.collection_url());
+        let body = json!({"filter": filter});
         self.send_json(Method::POST, &url, &body, "delete points")
             .await
     }
@@ -758,12 +748,7 @@ impl SearchIndex {
             "filter": {"must": must},
         });
         let url = format!("{}/points/query/groups", self.collection_url());
-        let response = self
-            .qdrant(Method::POST, &url)
-            .json(&body)
-            .send()
-            .await
-            .with_context(|| format!("cannot reach Qdrant at {url}"))?;
+        let response = self.qdrant_request(Method::POST, &url, Some(&body)).await?;
         let status = response.status();
         if status == StatusCode::NOT_FOUND {
             return Ok(Vec::new());
@@ -823,12 +808,7 @@ impl SearchIndex {
                 "must": [{"key": "recorded_at", "range": {"lt": before_ms}}],
             },
         });
-        let response = self
-            .qdrant(Method::POST, &url)
-            .json(&body)
-            .send()
-            .await
-            .with_context(|| format!("cannot reach Qdrant at {url}"))?;
+        let response = self.qdrant_request(Method::POST, &url, Some(&body)).await?;
         let status = response.status();
         if status == StatusCode::NOT_FOUND || status.is_success() {
             return Ok(());
@@ -1020,25 +1000,28 @@ impl BackfillKind {
 }
 
 pub(crate) async fn backfill<F>(
-    store: &RecordingStore,
-    app: &str,
-    id: Option<&str>,
-    all: bool,
+    target: &IndexTarget,
+    search: &SearchArgs,
     kind: BackfillKind,
     index: F,
 ) -> Result<()>
 where
-    F: AsyncFn(&RecordingKey, &RoomRecord) -> Result<IndexOutcome>,
+    F: AsyncFn(&RecordingStore, &RecordingKey, &RoomRecord, &SearchIndex) -> Result<IndexOutcome>,
 {
-    match (id, all) {
+    let search = SearchIndex::from_args(search)?
+        .context("--search-qdrant-url and --search-embedding-url are required for indexing")?;
+    ensure!(!target.app.is_empty(), "--app must not be empty");
+    let store = RecordingStore::open(&target.store)?;
+    match (&target.id, target.all) {
         (Some(id), false) => {
-            let key = RecordingKey::new(app, id).context("--app and --id must not be empty")?;
-            let state = match read_indexable_state(store, &key).await? {
+            let key =
+                RecordingKey::new(&target.app, id).context("--app and --id must not be empty")?;
+            let state = match read_indexable_state(&store, &key).await? {
                 IndexableState::Finished(state) => state,
                 IndexableState::Missing => bail!("recording {id} has no state"),
                 IndexableState::Unfinished => bail!("recording {id} is not finished"),
             };
-            match index(&key, &state).await? {
+            match index(&store, &key, &state, &search).await? {
                 IndexOutcome::Indexed => Ok(()),
                 IndexOutcome::Skipped => kind.id_skipped(id),
             }
@@ -1047,8 +1030,8 @@ where
             let mut indexed = 0usize;
             let mut skipped = 0usize;
             let mut failed = 0usize;
-            for key in store.app_recordings(app).await? {
-                let state = match read_indexable_state(store, &key).await {
+            for key in store.app_recordings(&target.app).await? {
+                let state = match read_indexable_state(&store, &key).await {
                     Ok(IndexableState::Finished(state)) => state,
                     Ok(IndexableState::Missing | IndexableState::Unfinished) => {
                         skipped += 1;
@@ -1060,7 +1043,7 @@ where
                         continue;
                     }
                 };
-                match index(&key, &state).await {
+                match index(&store, &key, &state, &search).await {
                     Ok(IndexOutcome::Indexed) => indexed += 1,
                     Ok(IndexOutcome::Skipped) => skipped += 1,
                     Err(error) => {
@@ -1078,17 +1061,11 @@ where
 }
 
 pub(crate) async fn run(args: IndexArgs) -> Result<()> {
-    let search = SearchIndex::from_args(&args.search)?
-        .context("--search-qdrant-url and --search-embedding-url are required for indexing")?;
-    ensure!(!args.app.is_empty(), "--app must not be empty");
-    let store = RecordingStore::open(&args.store)?;
     backfill(
-        &store,
-        &args.app,
-        args.id.as_deref(),
-        args.all,
+        &args.target,
+        &args.search,
         BackfillKind::Speech,
-        async |key, state| index_recording(&store, key, state, &search).await,
+        index_recording,
     )
     .await
 }
@@ -1439,10 +1416,12 @@ mod tests {
             .await
             .unwrap();
         let args = IndexArgs {
-            app: "anon".to_string(),
-            id: Some("id".to_string()),
-            all: false,
-            store: store_url,
+            target: IndexTarget {
+                app: "anon".to_string(),
+                id: Some("id".to_string()),
+                all: false,
+                store: store_url,
+            },
             search: SearchArgs {
                 search_qdrant_url: Some(Url::parse(&server.url).unwrap()),
                 search_embedding_url: Some(Url::parse(&server.url).unwrap()),
@@ -2491,10 +2470,12 @@ mod tests {
             std::fs::write(recording.join("manifest.json"), "{}").unwrap();
         }
         let args = IndexArgs {
-            app: "app".to_string(),
-            id: None,
-            all: true,
-            store: Url::from_directory_path(&root).unwrap(),
+            target: IndexTarget {
+                app: "app".to_string(),
+                id: None,
+                all: true,
+                store: Url::from_directory_path(&root).unwrap(),
+            },
             search: SearchArgs {
                 search_qdrant_url: Some(Url::parse(&server.url).unwrap()),
                 search_embedding_url: Some(Url::parse(&server.url).unwrap()),

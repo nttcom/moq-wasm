@@ -163,9 +163,10 @@ impl RecordingStore {
         self.get_json(&self.state_key(key, file)).await
     }
 
-    pub(crate) async fn read_manifest(&self, key: &RecordingKey) -> Result<Option<Manifest>> {
+    pub(crate) async fn read_manifest(&self, key: &RecordingKey) -> Result<Manifest> {
         self.get_json(&self.recording_dir(key).join(MANIFEST_NAME))
-            .await
+            .await?
+            .with_context(|| format!("recording {} has no manifest", key.id))
     }
 
     pub(crate) async fn add_to_room(&self, record: &RoomRecord) -> Result<()> {

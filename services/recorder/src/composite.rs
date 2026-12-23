@@ -299,14 +299,14 @@ mod tests {
         assert_eq!(actual, expected);
     }
 
-    #[test]
-    fn reads_fragmented_and_progressive_files_the_same() {
+    #[tokio::test]
+    async fn reads_fragmented_and_progressive_files_the_same() {
         // Arrange
         let dir = scratch_dir();
         let fragmented = dir.join("fragmented.mp4");
         let progressive = dir.join("progressive.mp4");
         write_fixture_fmp4(&fragmented);
-        write_fixture_progressive(&progressive);
+        write_fixture_progressive(&progressive).await;
 
         // Act
         let fragmented_streams = read_streams(&fragmented).unwrap();
