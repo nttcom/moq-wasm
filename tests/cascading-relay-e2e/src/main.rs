@@ -1977,9 +1977,10 @@ async fn run_reconnect_handover(
     new_session: Arc<Session>,
     new_subscription: Subscription,
 ) -> anyhow::Result<()> {
-    // Keep sending objects from the new publisher while the old session is
-    // open until relay-a's viewer receives one, so the handover is established
-    // before the old session closes.
+    // The new track reaches relay-a asynchronously: as a forwarded PUBLISH, or
+    // by relay-a's own SUBSCRIBE after the namespace announcement. Send until
+    // its viewer receives an object, so relay-a has the new track before the
+    // old session closes.
     let during_deadline = tokio::time::Instant::now() + HANDOVER_EVENT_TIMEOUT;
     let mut during_index = 1usize;
     let during = loop {
