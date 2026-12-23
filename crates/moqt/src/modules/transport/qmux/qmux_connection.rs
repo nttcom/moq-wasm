@@ -19,7 +19,7 @@ use super::{
     transport_parameters::{DEFAULT_MAX_RECORD_SIZE, TransportParameters},
 };
 use crate::modules::transport::{
-    MAX_CONCURRENT_BIDI_STREAMS,
+    MAX_CONCURRENT_BIDI_STREAMS, MAX_CONCURRENT_UNI_STREAMS,
     application_protocol::NegotiatedProtocol,
     transport_addresses::TransportAddresses,
     transport_connection::{
@@ -30,7 +30,6 @@ use crate::modules::transport::{
 
 const STREAM_RECEIVE_WINDOW: u64 = 1 << 20;
 const CONNECTION_RECEIVE_WINDOW: u64 = 16 << 20;
-const MAX_UNIDIRECTIONAL_STREAMS: u64 = 1000;
 /// Datagrams waiting for `receive_datagram`; later ones are dropped (§6).
 const DATAGRAM_QUEUE_LENGTH: usize = 64;
 
@@ -42,7 +41,7 @@ fn local_parameters() -> TransportParameters {
         initial_max_stream_data_bidi_remote: STREAM_RECEIVE_WINDOW,
         initial_max_stream_data_uni: STREAM_RECEIVE_WINDOW,
         initial_max_streams_bidi: u64::from(MAX_CONCURRENT_BIDI_STREAMS),
-        initial_max_streams_uni: MAX_UNIDIRECTIONAL_STREAMS,
+        initial_max_streams_uni: u64::from(MAX_CONCURRENT_UNI_STREAMS),
         max_datagram_frame_size: Some(DEFAULT_MAX_RECORD_SIZE),
         max_record_size: DEFAULT_MAX_RECORD_SIZE,
     }
@@ -757,7 +756,7 @@ mod tests {
         let (client, mut raw_sink, mut raw_source) =
             client_with_raw_peer(TransportParameters::default()).await;
         let stream_id = |index: u64| Role::Server.stream_id(StreamKind::Unidirectional, index);
-        for index in 0..MAX_UNIDIRECTIONAL_STREAMS {
+        for index in 0..u64::from(MAX_CONCURRENT_UNI_STREAMS) {
             raw_sink
                 .send(record(Frame::Stream {
                     stream_id: stream_id(index),
@@ -782,7 +781,7 @@ mod tests {
         let granted = within(next_limit_frame(&mut raw_source)).await;
         raw_sink
             .send(record(Frame::Stream {
-                stream_id: stream_id(MAX_UNIDIRECTIONAL_STREAMS + 1),
+                stream_id: stream_id(u64::from(MAX_CONCURRENT_UNI_STREAMS) + 1),
                 offset: 0,
                 data: Bytes::from_static(b"x"),
                 fin: false,
@@ -796,7 +795,7 @@ mod tests {
             granted,
             Frame::MaxStreams {
                 bidirectional: false,
-                maximum: MAX_UNIDIRECTIONAL_STREAMS + 1,
+                maximum: u64::from(MAX_CONCURRENT_UNI_STREAMS) + 1,
             }
         );
         assert!(matches!(

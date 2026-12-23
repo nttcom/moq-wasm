@@ -13,7 +13,8 @@ use quinn::rustls::{
 use crate::modules::{
     moqt::domains::endpoint::CertificateVerification,
     transport::{
-        MAX_CONCURRENT_BIDI_STREAMS, crypto_provider::install_default_crypto_provider,
+        MAX_CONCURRENT_BIDI_STREAMS, MAX_CONCURRENT_UNI_STREAMS,
+        crypto_provider::install_default_crypto_provider,
         quic::skip_certd_validation::SkipVerification,
     },
 };
@@ -69,6 +70,7 @@ pub(crate) fn quic_client_config(
         quinn::crypto::rustls::QuicClientConfig::try_from(crypto)?,
     ));
     let mut transport = quinn::TransportConfig::default();
+    transport.max_concurrent_uni_streams(MAX_CONCURRENT_UNI_STREAMS.into());
     transport.max_concurrent_bidi_streams(MAX_CONCURRENT_BIDI_STREAMS.into());
     config.transport_config(Arc::new(transport));
     Ok(config)

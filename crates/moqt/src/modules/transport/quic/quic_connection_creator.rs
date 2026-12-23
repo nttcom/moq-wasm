@@ -124,7 +124,7 @@ mod tests {
     use crate::modules::{
         moqt::version::{DEFAULT_VERSIONS, application_protocols},
         test_support::{
-            HANDSHAKE_TIMEOUT, assert_both_sides_open_bi_streams, server_transport_creator,
+            HANDSHAKE_TIMEOUT, assert_both_sides_open_streams, server_transport_creator,
         },
         transport::{
             accept_error::AcceptError, connect_target::ConnectTarget,
@@ -147,7 +147,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn either_side_keeps_more_than_a_hundred_bidirectional_streams_open() {
+    async fn either_side_keeps_more_than_a_hundred_streams_of_each_kind_open() {
         // Arrange
         let server: QUICConnectionCreator = server_transport_creator("quic-bidi-streams");
         let client = QUICConnectionCreator::client(
@@ -169,6 +169,6 @@ mod tests {
             (client_connection.unwrap(), server_connection.unwrap());
 
         // Act / Assert
-        assert_both_sides_open_bi_streams(&client_connection, &server_connection).await;
+        assert_both_sides_open_streams(&client_connection, &server_connection).await;
     }
 }

@@ -10,14 +10,15 @@ use quinn::{
 };
 
 use crate::modules::transport::{
-    MAX_CONCURRENT_BIDI_STREAMS, crypto_provider::install_default_crypto_provider,
+    MAX_CONCURRENT_BIDI_STREAMS, MAX_CONCURRENT_UNI_STREAMS,
+    crypto_provider::install_default_crypto_provider,
 };
 
 pub(crate) fn server_transport_config(keep_alive_sec: u64) -> TransportConfig {
     let mut transport_config = TransportConfig::default();
     transport_config.keep_alive_interval(Some(Duration::from_secs(keep_alive_sec)));
     // quinn allocates state for every remote stream ID up to this limit on each connection.
-    transport_config.max_concurrent_uni_streams(1000u32.into());
+    transport_config.max_concurrent_uni_streams(MAX_CONCURRENT_UNI_STREAMS.into());
     transport_config.max_concurrent_bidi_streams(MAX_CONCURRENT_BIDI_STREAMS.into());
     transport_config.packet_threshold(5);
     transport_config.stream_receive_window(VarInt::from_u32(1024 * 1024));
