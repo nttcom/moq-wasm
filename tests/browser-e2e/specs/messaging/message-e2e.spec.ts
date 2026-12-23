@@ -111,6 +111,73 @@ test.describe('MoqSession requests through the relay', () => {
     }
   })
 
+  test('a failed connect closes its WebTransport', async ({ browser }) => {
+    // Arrange: record every WebTransport and when its ready and closed promises settle.
+    const context = await browser.newContext()
+    await context.addInitScript(() => {
+      const NativeWebTransport = window.WebTransport
+      type TransportRecord = { ready: Promise<boolean>; closed: Promise<void> }
+      const transports: TransportRecord[] = []
+      ;(window as unknown as { __webTransports: TransportRecord[] }).__webTransports = transports
+      ;(window as unknown as { WebTransport: typeof WebTransport }).WebTransport = class extends NativeWebTransport {
+        constructor(...args: ConstructorParameters<typeof WebTransport>) {
+          super(...args)
+          const ready = this.ready.then(
+            () => true,
+            () => false
+          )
+          const closed = this.closed.then(
+            () => undefined,
+            () => undefined
+          )
+          transports.push({ ready, closed })
+        }
+      } as unknown as typeof WebTransport
+    })
+    const page = await context.newPage()
+    const moduleUrl = `/moq-wasm/@fs${resolve(REPO_ROOT, 'sdk/js/src/core/index.ts')}`
+
+    try {
+      await page.goto(`${MESSAGE_INDEX_PATH}`, { waitUntil: 'domcontentloaded' })
+
+      // Act: the token provider rejects after the transport has opened
+      const result = await page.evaluate(
+        async ({ relay, moduleUrl }) => {
+          const { MoqSession } = await import(/* @vite-ignore */ moduleUrl)
+          let error: string | null = null
+          try {
+            await MoqSession.connect(relay, {
+              token: async () => {
+                throw new Error('no token')
+              }
+            })
+          } catch (connectError) {
+            error = String(connectError)
+          }
+          const transports = (
+            window as unknown as { __webTransports: { ready: Promise<boolean>; closed: Promise<void> }[] }
+          ).__webTransports
+          const ready = await Promise.all(transports.map((transport) => transport.ready))
+          const allClosed = await Promise.race([
+            Promise.all(transports.map((transport) => transport.closed)).then(() => true),
+            new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 3_000))
+          ])
+          return { error, ready, allClosed }
+        },
+        { relay: messageE2EConfig.moqtUrl, moduleUrl }
+      )
+
+      // Assert: the connect rejected after a transport opened, and every transport closed well
+      // before the relay's own 10 s CLIENT_SETUP timeout could close it
+      expect(result.error).toContain('no token')
+      expect(result.ready.length).toBeGreaterThan(0)
+      expect(result.ready).toContain(true)
+      expect(result.allClosed).toBe(true)
+    } finally {
+      await context.close()
+    }
+  })
+
   test('a short-lived function token is refreshed across its expiry on the same connection', async ({ browser }) => {
     // Arrange: the message page's temporary access renews its token through the temporary-apps
     // service, which the route stands in for with short-lived tokens.

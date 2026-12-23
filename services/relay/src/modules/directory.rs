@@ -600,7 +600,17 @@ impl InMemoryLocalPubSubDirectory {
         match_kind: PublisherMatch,
     ) -> bool {
         match track.get_mut().pending_producer_ended(failure, match_kind) {
-            PendingProducersOutcome::Kept => false,
+            PendingProducersOutcome::Kept => {
+                if !track.get().producers.is_empty() {
+                    let track_key = track.key().clone();
+                    self.end_relay_consumers(
+                        track.get_mut(),
+                        &track_key,
+                        PublishDoneReason::publisher_session_closed(),
+                    );
+                }
+                false
+            }
             PendingProducersOutcome::CreationFailed => {
                 track.remove();
                 false
@@ -896,7 +906,11 @@ impl InMemoryLocalPubSubDirectory {
             return None;
         };
         track.get_mut().producers.remove(&publisher_session_id)?;
-        if !track.get().producers.is_empty() || track.get_mut().outlive_last_producer(end.clone()) {
+        if !track.get().producers.is_empty() {
+            self.end_relay_consumers(track.get_mut(), track_key, end);
+            return Some(Vec::new());
+        }
+        if track.get_mut().outlive_last_producer(end.clone()) {
             return Some(Vec::new());
         }
         let removed = self.end_downstream_subscriptions(track.get_mut(), track_key, end);
@@ -915,6 +929,9 @@ impl InMemoryLocalPubSubDirectory {
     ) -> Option<DownstreamRunnerSignals> {
         let track_key = subscription.track_key.clone();
         let mut track = self.track_mut(entry)?;
+        if subscriber_peer == SessionPeer::Relay && !track.serves_relay_consumers() {
+            return None;
+        }
         let (consumer, signals) = Consumer::new(subscription, subscriber_peer, delivery_control);
         let key = (downstream_session_id, downstream_subscribe_id);
         track.consumers.insert(key, consumer);
@@ -1027,6 +1044,28 @@ impl InMemoryLocalPubSubDirectory {
         released_upstream_subscriptions
     }
 
+    /// Split horizon: ends the relay consumers of a track that has producers
+    /// but no client producer and no pending upstream SUBSCRIBE. Client
+    /// consumers stay.
+    fn end_relay_consumers(&self, track: &mut Track, track_key: &TrackKey, end: PublishDoneReason) {
+        if track.producers.is_empty() || track.serves_relay_consumers() {
+            return;
+        }
+        let relay_keys: Vec<_> = track
+            .consumers
+            .iter()
+            .filter(|(_, consumer)| consumer.peer == SessionPeer::Relay)
+            .map(|(key, _)| *key)
+            .collect();
+        for key in relay_keys {
+            if let Some(consumer) = track.consumers.remove(&key) {
+                self.consumer_tracks.remove(&key);
+                consumer.end(end.clone());
+            }
+        }
+        track.report_upstream_forward(track_key);
+    }
+
     fn end_downstream_subscriptions(
         &self,
         track: &mut Track,
@@ -1067,7 +1106,10 @@ mod tests {
     use crate::modules::test_support::mock_session::runner_stopped;
     use crate::modules::test_support::ns;
     use crate::modules::test_support::relay_harness::fixtures::subscription::upstream_subscription;
-    use tokio::sync::{mpsc, oneshot::error::TryRecvError};
+    use tokio::sync::{
+        mpsc,
+        oneshot::{self, error::TryRecvError},
+    };
 
     #[tokio::test]
     async fn an_on_demand_relay_publisher_is_forwarded_only_for_a_client_subscriber() {
@@ -1873,10 +1915,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_relay_subscriber_left_on_a_track_fed_only_by_relays_ends_with_it() {
-        // Arrange
+        // Arrange: a relay publisher, a prefix-matched publisher still joining,
+        // a client consumer and a relay consumer
         let table = InMemoryLocalPubSubDirectory::new();
         let track_key = TrackKey::new(ns("ns"), "track");
         add_relay_publisher(&table, &track_key);
+        let entry = table.track_entry(&track_key).unwrap();
+        table.add_pending_producers(&entry, 1, 0);
         register_downstream(
             &table,
             2,
@@ -1907,6 +1952,282 @@ mod tests {
         );
         assert!(table.upstream_tracks.is_empty());
         assert!(table.downstream_subscription_states().is_empty());
+    }
+
+    fn add_published_relay_producer(table: &InMemoryLocalPubSubDirectory, track_key: &TrackKey) {
+        table.register_upstream_subscription(
+            track_key.clone(),
+            RELAY_PUBLISHER_SESSION,
+            producer_with(ProducerState {
+                subscription: upstream_subscription(46),
+                peer: SessionPeer::Relay,
+                ..active_upstream(SubscriptionInitiator::Publisher)
+            }),
+        );
+    }
+
+    fn track_with_client_and_relay_producers() -> (
+        InMemoryLocalPubSubDirectory,
+        TrackKey,
+        oneshot::Receiver<PublishDoneReason>,
+        oneshot::Receiver<PublishDoneReason>,
+    ) {
+        let table = InMemoryLocalPubSubDirectory::new();
+        let track_key = TrackKey::new(ns("ns"), "track");
+        register_client_publish(&table, PUBLISHER_SESSION, &track_key);
+        add_published_relay_producer(&table, &track_key);
+        let client_consumer = register_downstream(
+            &table,
+            2,
+            100,
+            SessionPeer::Client,
+            downstream_subscription(track_key.clone(), None),
+            delivery_control(true),
+        )
+        .unwrap()
+        .stop_receiver;
+        let relay_consumer = register_downstream(
+            &table,
+            RELAY_SUBSCRIBER_SESSION,
+            200,
+            SessionPeer::Relay,
+            downstream_subscription(track_key.clone(), None),
+            delivery_control(true),
+        )
+        .unwrap()
+        .stop_receiver;
+        (table, track_key, client_consumer, relay_consumer)
+    }
+
+    #[tokio::test]
+    async fn a_client_publisher_ending_its_subscription_ends_relay_consumers_relays_still_feed() {
+        // Arrange: a client producer, a relay producer, a client consumer and a relay consumer
+        let (table, track_key, mut client_consumer, mut relay_consumer) =
+            track_with_client_and_relay_producers();
+
+        // Act
+        let ended = table.end_upstream_subscription(
+            PUBLISHER_SESSION,
+            UPSTREAM_REQUEST_ID,
+            PublishDoneReason::publisher_session_closed(),
+        );
+
+        // Assert: the relay consumer stops, the client consumer keeps running and the relay producer stays
+        assert_eq!(ended, Some(track_key.clone()));
+        assert_eq!(
+            relay_consumer.try_recv(),
+            Ok(PublishDoneReason::publisher_session_closed())
+        );
+        assert_eq!(client_consumer.try_recv(), Err(TryRecvError::Empty));
+        assert_eq!(
+            table
+                .track_state(&track_key)
+                .map(|track| track.producers.into_keys().collect::<Vec<_>>()),
+            Some(vec![RELAY_PUBLISHER_SESSION])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_client_publisher_session_closing_ends_relay_consumers_relays_still_feed() {
+        // Arrange: a client producer, a relay producer, a client consumer and a relay consumer
+        let (table, track_key, mut client_consumer, mut relay_consumer) =
+            track_with_client_and_relay_producers();
+
+        // Act
+        let removed = table.remove_session(PUBLISHER_SESSION);
+
+        // Assert: the relay consumer stops, the client consumer keeps running and the relay producer stays
+        assert_eq!(removed.upstream_track_keys, vec![track_key.clone()]);
+        assert_eq!(
+            relay_consumer.try_recv(),
+            Ok(PublishDoneReason::publisher_session_closed())
+        );
+        assert_eq!(client_consumer.try_recv(), Err(TryRecvError::Empty));
+        assert_eq!(
+            table
+                .track_state(&track_key)
+                .map(|track| track.producers.into_keys().collect::<Vec<_>>()),
+            Some(vec![RELAY_PUBLISHER_SESSION])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_pending_producer_keeps_a_relay_consumer_until_it_fails() {
+        // Arrange: the client producer leaves while an upstream SUBSCRIBE is pending
+        let (table, track_key, mut client_consumer, mut relay_consumer) =
+            track_with_client_and_relay_producers();
+        let entry = table.track_entry(&track_key).unwrap();
+        table.add_pending_producers(&entry, 1, 1);
+        table.end_upstream_subscription(
+            PUBLISHER_SESSION,
+            UPSTREAM_REQUEST_ID,
+            PublishDoneReason::publisher_session_closed(),
+        );
+        assert_eq!(relay_consumer.try_recv(), Err(TryRecvError::Empty));
+
+        // Act: the pending producer fails
+        let ended = table.pending_producer_ended(
+            &entry,
+            Some(creation_failure("refused")),
+            PublisherMatch::Exact,
+        );
+
+        // Assert: the relay consumer ends, the client consumer keeps running and the relay producer stays
+        assert!(!ended);
+        assert_eq!(
+            relay_consumer.try_recv(),
+            Ok(PublishDoneReason::publisher_session_closed())
+        );
+        assert_eq!(client_consumer.try_recv(), Err(TryRecvError::Empty));
+        assert_eq!(
+            table
+                .track_state(&track_key)
+                .map(|track| track.producers.into_keys().collect::<Vec<_>>()),
+            Some(vec![RELAY_PUBLISHER_SESSION])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_pending_producer_keeps_a_relay_consumer_when_a_client_publisher_joins() {
+        // Arrange: the client producer leaves while an upstream SUBSCRIBE is pending
+        let (table, track_key, mut client_consumer, mut relay_consumer) =
+            track_with_client_and_relay_producers();
+        let entry = table.track_entry(&track_key).unwrap();
+        table.add_pending_producers(&entry, 1, 1);
+        table.end_upstream_subscription(
+            PUBLISHER_SESSION,
+            UPSTREAM_REQUEST_ID,
+            PublishDoneReason::publisher_session_closed(),
+        );
+
+        // Act: a client publisher joins and the pending producer ends
+        let joined = table.add_upstream_subscription_to_track(
+            &entry,
+            SECOND_PUBLISHER_SESSION,
+            producer_with(ProducerState {
+                subscription: upstream_subscription(SECOND_UPSTREAM_REQUEST_ID),
+                ..active_upstream(SubscriptionInitiator::Publisher)
+            }),
+        );
+        let ended = table.pending_producer_ended(&entry, None, PublisherMatch::Exact);
+
+        // Assert: the relay consumer stays because a client producer feeds the track
+        assert_eq!(joined, ProducerJoin::Added);
+        assert!(!ended);
+        assert_eq!(relay_consumer.try_recv(), Err(TryRecvError::Empty));
+        assert_eq!(client_consumer.try_recv(), Err(TryRecvError::Empty));
+        assert_eq!(
+            table
+                .track_state(&track_key)
+                .map(|track| track.producers.into_keys().collect::<Vec<_>>()),
+            Some(vec![SECOND_PUBLISHER_SESSION, RELAY_PUBLISHER_SESSION])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_relay_subscriber_is_not_registered_on_a_track_fed_only_by_relays() {
+        // Arrange: only a relay feeds the track and no upstream SUBSCRIBE is pending
+        let table = InMemoryLocalPubSubDirectory::new();
+        let track_key = TrackKey::new(ns("ns"), "track");
+        add_relay_publisher(&table, &track_key);
+
+        // Act
+        let runner = register_downstream(
+            &table,
+            RELAY_SUBSCRIBER_SESSION,
+            200,
+            SessionPeer::Relay,
+            downstream_subscription(track_key, None),
+            delivery_control(true),
+        );
+
+        // Assert
+        assert!(runner.is_none());
+        assert!(table.downstream_subscription_states().is_empty());
+    }
+
+    #[tokio::test]
+    async fn two_relays_do_not_keep_feeding_a_track_after_their_publishers_leave() {
+        // Arrange: each relay has the other as a relay producer and a relay consumer
+        const RELAY0_PUBLISHER: SessionId = 11;
+        const RELAY0_SUBSCRIBER: SessionId = 21;
+        const RELAY1_PUBLISHER: SessionId = 12;
+        const RELAY1_SUBSCRIBER: SessionId = 22;
+        const RELAY_PRODUCER_REQUEST_ID: u64 = 60;
+        let track_key = TrackKey::new(ns("ns"), "track");
+        let relay1 = InMemoryLocalPubSubDirectory::new();
+        register_client_publish(&relay1, PUBLISHER_SESSION, &track_key);
+        relay1.register_upstream_subscription(
+            track_key.clone(),
+            RELAY0_PUBLISHER,
+            producer_with(ProducerState {
+                subscription: upstream_subscription(RELAY_PRODUCER_REQUEST_ID),
+                peer: SessionPeer::Relay,
+                ..active_upstream(SubscriptionInitiator::Publisher)
+            }),
+        );
+        let mut relay1_consumer = register_downstream(
+            &relay1,
+            RELAY0_SUBSCRIBER,
+            200,
+            SessionPeer::Relay,
+            downstream_subscription(track_key.clone(), None),
+            delivery_control(true),
+        )
+        .unwrap()
+        .stop_receiver;
+        let relay0 = InMemoryLocalPubSubDirectory::new();
+        register_client_publish(&relay0, 2, &track_key);
+        relay0.register_upstream_subscription(
+            track_key.clone(),
+            RELAY1_PUBLISHER,
+            producer_with(ProducerState {
+                subscription: upstream_subscription(RELAY_PRODUCER_REQUEST_ID + 1),
+                peer: SessionPeer::Relay,
+                ..active_upstream(SubscriptionInitiator::Publisher)
+            }),
+        );
+        let mut relay0_consumer = register_downstream(
+            &relay0,
+            RELAY1_SUBSCRIBER,
+            201,
+            SessionPeer::Relay,
+            downstream_subscription(track_key.clone(), None),
+            delivery_control(true),
+        )
+        .unwrap()
+        .stop_receiver;
+
+        // Act: the old publisher leaves relay-1 and its PUBLISH_DONE reaches relay-0
+        relay1.end_upstream_subscription(
+            PUBLISHER_SESSION,
+            UPSTREAM_REQUEST_ID,
+            PublishDoneReason::publisher_session_closed(),
+        );
+        let ended = relay1_consumer
+            .try_recv()
+            .expect("relay-1 ends its relay consumer");
+        relay0.end_upstream_subscription(
+            RELAY1_PUBLISHER,
+            RELAY_PRODUCER_REQUEST_ID + 1,
+            ended.clone(),
+        );
+        let relay0_keeps_consumer = relay0_consumer.try_recv() == Err(TryRecvError::Empty);
+        // Act: the new publisher leaves relay-0 and its PUBLISH_DONE reaches relay-1
+        relay0.end_upstream_subscription(
+            2,
+            UPSTREAM_REQUEST_ID,
+            PublishDoneReason::publisher_session_closed(),
+        );
+        let ended = relay0_consumer
+            .try_recv()
+            .expect("relay-0 ends its relay consumer");
+        relay1.end_upstream_subscription(RELAY0_PUBLISHER, RELAY_PRODUCER_REQUEST_ID, ended);
+
+        // Assert: neither relay keeps a track for the other
+        assert!(relay0_keeps_consumer);
+        assert!(!relay1.has_track(&track_key));
+        assert!(!relay0.has_track(&track_key));
     }
 
     #[tokio::test]

@@ -27,6 +27,7 @@ export type GroupLink = {
   goLive(): void
   setPaused(paused: boolean): void
   placeAgain(): void
+  leave(): void
 }
 
 const members = new WeakMap<object, GroupMember>()

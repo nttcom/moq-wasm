@@ -36,9 +36,27 @@ run_suite() {
   fi
 }
 
+run_goaway_suite() {
+  # Start the drain from a clean pair of relays: client sessions left over
+  # from earlier scenarios would otherwise hold relay-a's drain open.
+  docker compose up -d --wait --no-deps --force-recreate relay-a relay-b
+  local relay_a_container
+  relay_a_container="$(docker compose ps -q relay-a)"
+  if [[ -z "$relay_a_container" ]]; then
+    echo "relay-a container not found" >&2
+    exit 1
+  fi
+  run_suite --scenario goaway --relay-a-container "$relay_a_container" "$@"
+  # The drain stops relay-a; bring it back so later steps start clean.
+  docker compose up -d --wait --no-deps --force-recreate relay-a
+}
+
 run_suite
+run_goaway_suite
 
 # The run above puts every hop, the inter-relay one included, on draft-18,
 # so it also checks that Track Properties survive the cascade.
-RELAY_MOQT_VERSIONS=draft-14 docker compose up -d --wait --no-deps --force-recreate relay-a relay-b
+export RELAY_MOQT_VERSIONS=draft-14
+docker compose up -d --wait --no-deps --force-recreate relay-a relay-b
 run_suite --moqt-versions draft-14
+run_goaway_suite --moqt-versions draft-14

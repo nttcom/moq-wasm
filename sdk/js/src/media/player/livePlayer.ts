@@ -505,7 +505,7 @@ export class LivePlayer {
 
   /// Stops the watch and releases the decoder workers, the audio contexts and
   /// the pictures in the container, for a page that creates a player per
-  /// broadcast it shows. Remove a player in a `PlaybackGroup` from it first.
+  /// broadcast it shows. A player in a `PlaybackGroup` leaves it.
   /// The player cannot start again.
   dispose(): Promise<void> {
     this.disposed = true
@@ -513,6 +513,7 @@ export class LivePlayer {
     this.unregisterStats()
     return this.queueTrackChange(async () => {
       await this.stopWatching()
+      this.group?.leave()
       this.resizeObserver.disconnect()
       this.locLive.dispose()
       this.reviewClock.close()
@@ -967,10 +968,14 @@ export class LivePlayer {
   }
 
   private align(positionMicros: number): void {
-    const clock = this.group?.clock
     const target = this.timeline.groups.resolveSeekTarget(positionMicros)
-    if (clock && target) {
-      this.playReview(this.beginReview(target, positionMicros), clock)
+    if (!target) {
+      return
+    }
+    // Calls the page's delivery observer, which may take this player out of the group.
+    this.abandonVideoSwitch()
+    if (this.group) {
+      this.playReview(this.beginReview(target, positionMicros), this.group.clock)
     }
   }
 

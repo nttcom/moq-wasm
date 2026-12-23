@@ -58,7 +58,7 @@ async def read_exited(response: aiohttp.ClientResponse) -> bytes:
         line = await asyncio.wait_for(response.content.readline(), 5)
         if not line:
             raise RuntimeError("response ended before exited")
-        if line.startswith(b"exited "):
+        if line != b"\n":
             return line
 
 
@@ -123,16 +123,15 @@ async def test_a_bot_runs_for_one_request_and_exits_cleanly(server, tmp_path):
     async with server.run(body) as response:
         status = response.status
         content_type = response.headers.get("Content-Type", "")
-        lines = [
-            await asyncio.wait_for(response.content.readline(), 5),
-            await asyncio.wait_for(response.content.readline(), 5),
-        ]
+        started = await asyncio.wait_for(response.content.readline(), 5)
+        exited = await read_exited(response)
         rest = await asyncio.wait_for(response.read(), 5)
 
     # Assert
     assert status == 200
     assert content_type.startswith("text/plain")
-    assert lines == [b"started\n", b"exited 0\n"]
+    assert started == b"started\n"
+    assert exited == b"exited 0\n"
     assert rest == b""
     assert json.loads(marker.read_text()) == {"args": ["--room", "app/room"], "env": "value"}
 
@@ -215,13 +214,13 @@ async def test_another_bot_can_start_after_the_first_exits(server, tmp_path):
     async with server.run(body) as first:
         assert first.status == 200
         assert await asyncio.wait_for(first.content.readline(), 5) == b"started\n"
-        assert await asyncio.wait_for(first.content.readline(), 5) == b"exited 0\n"
+        assert await read_exited(first) == b"exited 0\n"
 
     # Act
     async with server.run(body) as second:
         status = second.status
         started = await asyncio.wait_for(second.content.readline(), 5)
-        exited = await asyncio.wait_for(second.content.readline(), 5)
+        exited = await read_exited(second)
 
     # Assert
     assert status == 200
