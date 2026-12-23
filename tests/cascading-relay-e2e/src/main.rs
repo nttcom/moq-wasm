@@ -342,11 +342,7 @@ async fn run_prefix_scenario(
     subscriber_url: &str,
     track_namespace: &str,
 ) -> anyhow::Result<()> {
-    tracing::info!(
-        scenario = name,
-        %track_namespace,
-        "running prefix scenario"
-    );
+    tracing::info!(scenario = name, %track_namespace, "running prefix scenario");
     let publisher_session = Arc::new(connect_with_retry(publisher_url).await?);
     publisher_session
         .publisher()
@@ -383,11 +379,7 @@ async fn run_rendezvous_scenario(
     subscriber_url: &str,
     track_namespace: &str,
 ) -> anyhow::Result<()> {
-    tracing::info!(
-        scenario = name,
-        %track_namespace,
-        "running rendezvous scenario"
-    );
+    tracing::info!(scenario = name, %track_namespace, "running rendezvous scenario");
     let subscriber_session = connect_with_retry(subscriber_url).await?;
     let publisher_session = Arc::new(connect_with_retry(publisher_url).await?);
     let publisher_task = spawn_publisher_event_loop(publisher_session.clone(), TEST_PAYLOAD);
@@ -428,11 +420,7 @@ async fn run_track_properties_scenario(
     subscriber_url: &str,
     track_namespace: &str,
 ) -> anyhow::Result<()> {
-    tracing::info!(
-        scenario = name,
-        %track_namespace,
-        "running track properties scenario"
-    );
+    tracing::info!(scenario = name, %track_namespace, "running track properties scenario");
     let publisher_session = connect_with_retry(publisher_url).await?;
     let publisher = publisher_session.publisher();
     publisher
@@ -754,7 +742,7 @@ async fn run_pub_sub_scenario(
 
     let subscriber_session = Arc::new(connect_with_retry(subscriber_url).await?);
     let subscriber_event_task = if subscribe_namespace_prefix.is_some() {
-        let (discovered_tx, _discovered_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (discovered_tx, _) = tokio::sync::mpsc::unbounded_channel();
         Some(spawn_subscriber_namespace_discovery_loop(
             subscriber_session.clone(),
             discovered_tx,

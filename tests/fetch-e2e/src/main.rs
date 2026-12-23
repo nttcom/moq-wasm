@@ -63,8 +63,8 @@ async fn send_group(
     Ok(())
 }
 
-fn whole_groups(groups: std::ops::Range<u64>) -> Vec<(u64, u64)> {
-    groups
+fn whole_groups() -> Vec<(u64, u64)> {
+    (0..GROUPS)
         .flat_map(|group_id| (0..OBJECTS_PER_GROUP).map(move |object_id| (group_id, object_id)))
         .collect()
 }
@@ -498,7 +498,7 @@ async fn run_cross_relay_standalone_fetch(
     // Dave's session kept alive until here; dropping it now unregisters the namespace.
     drop(dave_session);
 
-    let expected = whole_groups(0..GROUPS);
+    let expected = whole_groups();
     assert_eq!(
         received.objects, expected,
         "[D] cross-relay FETCH must deliver all groups via upstream forwarding"
@@ -597,7 +597,7 @@ async fn run_cross_relay_leading_gap_fetch(
         group_id: GROUPS + 10,
         object_id: 0,
     };
-    let expected = whole_groups(0..GROUPS);
+    let expected = whole_groups();
     let expected_end = Location {
         group_id: GROUPS - 1,
         object_id: OBJECTS_PER_GROUP,
@@ -756,7 +756,7 @@ async fn run_cross_relay_cold_cache_joining_fetch(
 
     // Joining Fetch 2 groups back from largest (g2): groups 0..=2 in full.
     let received = run_joining_fetch(&mut cold_sub, &cold_subscription, 2, "cold-join").await?;
-    let expected = whole_groups(0..GROUPS);
+    let expected = whole_groups();
     assert_eq!(
         received, expected,
         "[H] cold-cache joining fetch must deliver all groups via upstream forwarding"
@@ -861,7 +861,7 @@ async fn run_cross_relay_live_joining_fetch(
     // groups 0..=2 in full, ending at g2's last object, with no g3 objects even
     // though upstream now has g3.
     let received = run_joining_fetch(&mut live_sub, &live_subscription, 2, "live-join").await?;
-    let expected = whole_groups(0..GROUPS);
+    let expected = whole_groups();
     assert_eq!(
         received, expected,
         "[I] joining fetch must stay pinned at the subscribe-time largest (groups 0..=2 only)"
