@@ -1,6 +1,9 @@
 use std::time::Duration;
 
-use moqt::object::{ContentExists, GroupOrder};
+use moqt::{
+    object::{ContentExists, GroupOrder},
+    subscribe::FilterType,
+};
 
 #[derive(Clone, Debug)]
 pub(crate) struct UpstreamSubscription {
@@ -47,7 +50,6 @@ impl UpstreamSubscription {
             .max_cache_duration()
             .map(Duration::from_millis)
     }
-
 }
 
 impl From<moqt::Subscription> for UpstreamSubscription {

@@ -106,11 +106,7 @@ impl SubscribeNameSpace {
             prefix: track_namespace_prefix,
             already_offered: None,
         };
-        let local_namespaces = self
-            .forward_matching_publications(ctx, session_id, offer, subscription)
-            .await;
-        self.subscribe_remote_namespaces(ctx, session_id, offer, subscription, &local_namespaces)
-            .await;
+        self.offer(ctx, session_id, offer, subscription).await;
     }
 
     /// draft-18 §10.9.2: moves the session's subscription of the handler's
@@ -212,6 +208,16 @@ impl SubscribeNameSpace {
             prefix: new_track_namespace_prefix,
             already_offered: Some(track_namespace_prefix),
         };
+        self.offer(ctx, session_id, offer, subscription).await;
+    }
+
+    async fn offer(
+        &self,
+        ctx: &RelayContext,
+        session_id: SessionId,
+        offer: Offer<'_>,
+        subscription: NamespaceSubscription,
+    ) {
         let local_namespaces = self
             .forward_matching_publications(ctx, session_id, offer, subscription)
             .await;

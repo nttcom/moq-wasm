@@ -35,7 +35,10 @@ use crate::modules::{
     },
     directory::{
         InMemoryLocalPubSubDirectory, TrackReservation,
-        track::{Producer, ReleasedUpstreamSubscription, SubscriptionInitiator},
+        track::{
+            Producer, ReleasedUpstreamSubscription, RemovedDownstreamSubscription,
+            SubscriptionInitiator,
+        },
     },
     domain::{
         runner_signals::DownstreamRunnerSignals, session_id::SessionId, session_peer::SessionPeer,
@@ -144,18 +147,20 @@ pub(crate) async fn remove_downstream_subscription(
     else {
         return;
     };
-    release_upstream_subscriptions(
-        ctx,
-        &removed.track_key,
-        &removed.released_upstream_subscriptions,
-    )
-    .await;
+    release_removed_subscription(ctx, &removed).await;
 }
 
 pub(crate) async fn release_reservation(ctx: &RelayContext, reservation: TrackReservation) {
     let Some(removed) = reservation.release() else {
         return;
     };
+    release_removed_subscription(ctx, &removed).await;
+}
+
+pub(crate) async fn release_removed_subscription(
+    ctx: &RelayContext,
+    removed: &RemovedDownstreamSubscription,
+) {
     release_upstream_subscriptions(
         ctx,
         &removed.track_key,

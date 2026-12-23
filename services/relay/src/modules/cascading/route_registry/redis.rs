@@ -11,11 +11,11 @@ use redis::AsyncCommands;
 use tokio::sync::watch;
 
 use super::{MigrationCandidate, RelayInfo, RelayRouteRegistry, Route};
+use crate::modules::observability::stats_export_task::unix_millis_now;
 use crate::modules::{
     domain::track_key::{TrackKey, TrackNamespace},
     namespace_registry::routes::NamespaceRoute,
 };
-use crate::modules::observability::stats_export_task::unix_millis_now;
 
 pub(crate) struct RedisRelayRouteRegistry {
     relay: RelayInfo,
