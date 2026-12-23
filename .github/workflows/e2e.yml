@@ -222,7 +222,7 @@ jobs:
             esac
 
             case "$path" in
-              docker/rust-service.Dockerfile|.github/actions/install-media-deps/*|.github/actions/install-apt-packages/*|tests/browser-e2e/run-live-translate-e2e.mjs|tests/browser-e2e/specs/live-translate/*|examples/browser/examples/live-translate/*|examples/browser/examples/media/*|examples/rust/live-translate/*|services/temporary-apps/*|crates/app-registry/*|crates/google-cloud/*|crates/http-server/*|crates/noise-suppressor/*|crates/robotics/*|crates/telemetry-otlp/*|sdk/rust/*)
+              docker/rust-service.Dockerfile|.github/actions/install-media-deps/*|.github/actions/install-apt-packages/*|tests/browser-e2e/run-live-translate-e2e.mjs|tests/browser-e2e/specs/live-translate/*|tests/browser-e2e/meeting-e2e-arrange.ts|examples/browser/examples/live-translate/*|examples/browser/examples/media/*|examples/rust/live-translate/*|services/temporary-apps/*|crates/app-registry/*|crates/google-cloud/*|crates/http-server/*|crates/noise-suppressor/*|crates/robotics/*|crates/telemetry-otlp/*|sdk/rust/*)
                 live_translate=true
                 ;;
             esac
