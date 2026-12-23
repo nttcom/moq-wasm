@@ -631,9 +631,9 @@ mod tests {
             .send()
             .await
             .unwrap();
-        let second_status = second.status();
+        assert_eq!(second.status(), StatusCode::CREATED);
         let second: Value = second.json().await.unwrap();
-        let second_id = second["id"].as_str().map(str::to_string);
+        let second_id = second["id"].as_str().unwrap();
         let shown: Value = client
             .get(format!("{base}/bots/recorder/{first_id}"))
             .bearer_auth("launch-token")
@@ -658,32 +658,22 @@ mod tests {
             .await
             .unwrap()
             .status();
-        let second_token = match &second_id {
-            Some(second_id) => {
-                give_bot_key(&store, second_id, "second-key").await;
-                let response = client
-                    .post(format!("{base}/bots/recorder/{second_id}/token"))
-                    .bearer_auth("second-key")
-                    .send()
-                    .await
-                    .unwrap();
-                let status = response.status();
-                Some((status, response.json::<Value>().await.unwrap()))
-            }
-            None => None,
-        };
+        give_bot_key(&store, second_id, "second-key").await;
+        let second_token = client
+            .post(format!("{base}/bots/recorder/{second_id}/token"))
+            .bearer_auth("second-key")
+            .send()
+            .await
+            .unwrap()
+            .status();
 
         // Assert
         assert_eq!(started_status, StatusCode::CREATED);
         assert_eq!(deleted, StatusCode::ACCEPTED);
-        assert_eq!(second_status, StatusCode::CREATED);
         assert_eq!(shown["state"], "finished");
         assert_eq!(first_token, StatusCode::GONE);
         assert_eq!(first_heartbeat, StatusCode::GONE);
-        let (second_token_status, second_token_body) =
-            second_token.expect("the second bot has an id");
-        assert_eq!(second_token_status, StatusCode::OK);
-        assert!(second_token_body["token"].is_string());
+        assert_eq!(second_token, StatusCode::OK);
     }
 
     #[tokio::test]

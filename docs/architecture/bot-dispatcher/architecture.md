@@ -68,7 +68,7 @@ Bots never see app secrets, launch tokens, or user tokens.
 ### Bots in the Room
 - **Presence namespace**: `<room>/bots/<type>` (4 elements under `<app>/<room>`), so 3-element participant logic ignores bots and usernames cannot collide. Pages detect bots directly from `PUBLISH_NAMESPACE` / `PUBLISH_NAMESPACE_DONE` instead of polling (`botNamespace`, `botTypeOf`, and `watchBroadcasts`'s `onBotChange` in `moq-wasm/media`).
 - **Human member**: Any namespace under `<room>` not under reserved segments `bots` or `recordings`.
-- **Auto-stop**: By default, bots exit after no human publisher is present for the grace period (including from startup), on `DELETE /bots/{type}/{id}` (a starting bot is cancelled before it gets a token; otherwise the next heartbeat returns `{stop: true}`), at longest run, or on `SIGTERM`. Listeners who do not publish do not keep a room alive. A registered app server may opt out per launch with `stay_when_empty: true` (default `false`; not stored or returned on the bot record), passing `max_seconds` as `--grace-seconds` (`services/temporary-apps` refuses `stay_when_empty: true` with `403 forbidden`).
+- **Auto-stop**: By default, bots exit after no human publisher is present for the grace period (including from startup), on `DELETE /bots/{type}/{id}` (a bot that has not yet called `/token` or `/heartbeat` ends as `finished` at once; otherwise the next heartbeat returns `{stop: true}`), at longest run, or on `SIGTERM`. Listeners who do not publish do not keep a room alive. A registered app server may opt out per launch with `stay_when_empty: true` (default `false`; not stored or returned on the bot record), passing `max_seconds` as `--grace-seconds` (`services/temporary-apps` refuses `stay_when_empty: true` with `403 forbidden`).
 
 | Type | Grace period | Longest run |
 | --- | --- | --- |
@@ -90,7 +90,7 @@ Bots never see app secrets, launch tokens, or user tokens.
 | `GET /bots/{type}?namespace_prefix=` | App server | Room's latest bot of `{type}` |
 | `GET /bot-types/{type}` | App server | `{"choices": [{"id", "label", "options"}], "options": {"<key>": [...]}}` selectable option sets and option allow-list of the type (`[]` and `{}` if none); unknown type `404` |
 | `GET /bots/{type}/{id}` | App server | Bot record |
-| `DELETE /bots/{type}/{id}` | App server | `202`; cancels a `starting` bot at once (room free, later `/token` and `/heartbeat` answer `410`), otherwise stops on next heartbeat |
+| `DELETE /bots/{type}/{id}` | App server | `202`; a bot that has not called in yet ends as `finished` at once (room free, later `/token` and `/heartbeat` answer `410`), any other stops on its next heartbeat |
 | `POST /bots/{type}/{id}/token` | Bot | Fresh bot token |
 | `POST /bots/{type}/{id}/heartbeat` `{state, error?, output?}` | Bot | `{stop}` |
 

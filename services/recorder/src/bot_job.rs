@@ -48,18 +48,9 @@ pub(crate) async fn run(args: BotArgs) -> Result<()> {
 }
 
 async fn run_with_dispatcher(args: BotArgs, dispatcher: Arc<BotDispatcherClient>) -> Result<()> {
-    let bot_id = args.bot_id.clone();
-    let bot_type = args.bot_type.clone();
     let job = match prepare(args, &dispatcher).await {
         Ok(Some(job)) => job,
-        Ok(None) => {
-            tracing::info!(
-                bot_id = %bot_id,
-                bot_type = %bot_type,
-                "bot cancelled before it started"
-            );
-            return Ok(());
-        }
+        Ok(None) => return Ok(()),
         Err(error) => {
             let message = format!("{error:#}");
             if let Err(report) = dispatcher.heartbeat(BotState::Failed, Some(&message)).await {
@@ -127,7 +118,14 @@ async fn prepare(
         .await
         .context("cannot get a token from bot-dispatcher")?
     {
-        BotToken::Ended => return Ok(None),
+        BotToken::Ended => {
+            tracing::info!(
+                bot_id = %args.bot_id,
+                bot_type = %args.bot_type,
+                "bot cancelled before it started"
+            );
+            return Ok(None);
+        }
         BotToken::Issued(token) => token,
     };
     let store = RecordingStore::open(&args.store)?;

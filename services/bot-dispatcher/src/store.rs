@@ -121,8 +121,8 @@ impl BotStore {
         Ok(self.get(&self.bot_key(id, "stop")).await?.is_some())
     }
 
-    /// Settles a bot's start once across instances: the first caller decides,
-    /// and a bot settled as cancelled is never admitted afterwards.
+    /// Stores `outcome` unless an earlier call on any instance settled this
+    /// bot's start, and returns the outcome that stands.
     pub(crate) async fn settle_start(
         &self,
         id: &str,
