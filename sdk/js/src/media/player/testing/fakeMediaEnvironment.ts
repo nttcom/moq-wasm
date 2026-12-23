@@ -5,6 +5,7 @@ const FAKED_GLOBALS = [
   'setTimeout',
   'clearTimeout',
   'AudioContext',
+  'AudioData',
   'GainNode',
   'AudioBufferSourceNode'
 ] as const
@@ -117,6 +118,11 @@ export class FakeMediaEnvironment {
 
         async close(): Promise<void> {
           this.lifecycleCalls.push('close')
+        }
+      },
+      AudioData: class {
+        constructor({ sampleRate, numberOfFrames }: AudioDataInit) {
+          return fakeAudioData(sampleRate, numberOfFrames)
         }
       },
       GainNode: class {
