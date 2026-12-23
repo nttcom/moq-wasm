@@ -862,7 +862,7 @@ pub(crate) enum IndexOutcome {
 /// Indexes a finished recording's transcript passages. The room comes from the
 /// stored recording state, and `recorded_at` from the manifest's `started_at_ms`
 /// for MoQ or `transcript.origin_unix_us / 1000` for MP4. An MP4 recording with
-/// no transcript yet returns `IndexOutcome::Skipped`.
+/// no transcript yet or an empty MoQ room returns `IndexOutcome::Skipped`.
 pub(crate) async fn index_recording(
     store: &RecordingStore,
     key: &RecordingKey,
@@ -871,7 +871,12 @@ pub(crate) async fn index_recording(
 ) -> Result<IndexOutcome> {
     let (records, recorded_at_ms) = match state.format {
         RecordingFormat::Moq => {
-            let recording = StoredRecording::open(store, key, &state.namespace_prefix).await?;
+            let Some(recording) =
+                StoredRecording::open_if_any(store, key, &state.namespace_prefix).await?
+            else {
+                tracing::debug!(recording_id = %key.id(), "recording has no media");
+                return Ok(IndexOutcome::Skipped);
+            };
             let records = transcript::records(&recording).await?;
             (records, recording.started_at_ms)
         }
@@ -2558,6 +2563,44 @@ mod tests {
 
         // Act / Assert
         search.forget_before(1_700_000_000_000).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn backfill_skips_an_empty_finished_moq_room() {
+        // Arrange: a finished MoQ recording whose manifest lists no members
+        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
+        let root = crate::test_support::scratch_dir();
+        let store = RecordingStore::open(&Url::from_directory_path(&root).unwrap()).unwrap();
+        let mut record = room_record(RoomState::Finished);
+        record.format = RecordingFormat::Moq;
+        store.write_state(&record).await.unwrap();
+        let recording_dir = root.join("anon/recordings/id");
+        std::fs::create_dir_all(&recording_dir).unwrap();
+        std::fs::write(
+            recording_dir.join("manifest.json"),
+            r#"{"version":2,"format":"moq","started_at_ms":"1700000000000","members":[]}"#,
+        )
+        .unwrap();
+        let args = IndexArgs {
+            target: IndexTarget {
+                app: "anon".to_string(),
+                id: None,
+                all: true,
+                store: Url::from_directory_path(&root).unwrap(),
+            },
+            search: SearchArgs {
+                search_qdrant_url: Some(Url::parse(&server.url).unwrap()),
+                search_embedding_url: Some(Url::parse(&server.url).unwrap()),
+                search_qdrant_api_key: None,
+            },
+        };
+
+        // Act
+        run(args).await.unwrap();
+
+        // Assert: skipped instead of failing, with no request to the server
+        assert!(server.requests.lock().unwrap().is_empty());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[tokio::test]
