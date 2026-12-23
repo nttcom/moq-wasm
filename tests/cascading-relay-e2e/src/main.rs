@@ -1467,16 +1467,15 @@ struct Viewer {
 impl Viewer {
     async fn connect_publish_viewer(
         url: &str,
-        namespace_prefix: TrackNamespace,
-        track_namespace: TrackNamespace,
+        namespace: TrackNamespace,
         track_name: TrackName,
     ) -> anyhow::Result<Self> {
         Self::connect(
             url,
-            namespace_prefix,
+            namespace.clone(),
             NamespaceInterest::NamespacesAndTracks,
             ViewerMode::AcceptPublish {
-                track_namespace,
+                track_namespace: namespace,
                 track_name,
             },
         )
@@ -1616,28 +1615,13 @@ impl Viewer {
     }
 
     async fn wait_for_payload(&mut self, payload: &[u8], timeout: Duration) -> anyhow::Result<()> {
-        let deadline = tokio::time::Instant::now() + timeout;
-        loop {
-            if self.objects.iter().any(|object| object.payload == payload) {
-                return Ok(());
-            }
-            if let Some(done) = &self.publish_done {
-                bail!(
-                    "viewer got PUBLISH_DONE ({}) before payload {:?}: {}",
-                    done.code,
-                    String::from_utf8_lossy(payload),
-                    done.reason
-                );
-            }
-            if self.disconnected {
-                bail!(
-                    "viewer disconnected before payload {:?}",
-                    String::from_utf8_lossy(payload)
-                );
-            }
-            let what = format!("payload {:?}", String::from_utf8_lossy(payload));
-            let event = self.receive_event_until(deadline, &what).await?;
-            self.record_event(event)?;
+        if self.try_wait_for_payload(payload, timeout).await? {
+            Ok(())
+        } else {
+            bail!(
+                "timed out waiting for payload {:?}",
+                String::from_utf8_lossy(payload)
+            )
         }
     }
 
@@ -1974,20 +1958,10 @@ async fn run_publish_reconnect_handover_scenario(
     let track = TrackName::from(track_name);
     let before = handover_payload(0);
 
-    let mut viewer_a = Viewer::connect_publish_viewer(
-        relay_a_url,
-        namespace.clone(),
-        namespace.clone(),
-        track.clone(),
-    )
-    .await?;
-    let mut viewer_b = Viewer::connect_publish_viewer(
-        relay_b_url,
-        namespace.clone(),
-        namespace.clone(),
-        track.clone(),
-    )
-    .await?;
+    let mut viewer_a =
+        Viewer::connect_publish_viewer(relay_a_url, namespace.clone(), track.clone()).await?;
+    let mut viewer_b =
+        Viewer::connect_publish_viewer(relay_b_url, namespace.clone(), track.clone()).await?;
 
     let old_session = Arc::new(connect_with_retry(relay_a_url).await?);
     let old_subscription = old_session
@@ -2193,20 +2167,12 @@ async fn run_goaway_handover_scenario(
     let track = TrackName::from(track_name);
     let payloads: Vec<Vec<u8>> = (0..5).map(handover_payload).collect();
 
-    let mut viewer_a = Viewer::connect_publish_viewer(
-        &config.relay_a_url,
-        namespace.clone(),
-        namespace.clone(),
-        track.clone(),
-    )
-    .await?;
-    let mut viewer_b = Viewer::connect_publish_viewer(
-        &config.relay_b_url,
-        namespace.clone(),
-        namespace.clone(),
-        track.clone(),
-    )
-    .await?;
+    let mut viewer_a =
+        Viewer::connect_publish_viewer(&config.relay_a_url, namespace.clone(), track.clone())
+            .await?;
+    let mut viewer_b =
+        Viewer::connect_publish_viewer(&config.relay_b_url, namespace.clone(), track.clone())
+            .await?;
 
     let old_session = Arc::new(connect_with_retry(&config.relay_a_url).await?);
     let old_subscription = old_session
@@ -2274,13 +2240,9 @@ async fn run_goaway_handover_scenario(
         .context("old publisher session did not close")?;
     drop(old_subscription);
 
-    let mut migrated_viewer = Viewer::connect_publish_viewer(
-        &config.relay_b_url,
-        namespace.clone(),
-        namespace.clone(),
-        track.clone(),
-    )
-    .await?;
+    let mut migrated_viewer =
+        Viewer::connect_publish_viewer(&config.relay_b_url, namespace.clone(), track.clone())
+            .await?;
     migrated_viewer
         .wait_for_subscribed(HANDOVER_EVENT_TIMEOUT)
         .await?;
