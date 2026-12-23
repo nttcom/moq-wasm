@@ -8,7 +8,7 @@ use std::{
 };
 
 use anyhow::Context;
-use quinn::rustls;
+use quinn::rustls::{self, server::ResolvesServerCert};
 use tokio::{
     net::{TcpListener, TcpStream},
     sync::mpsc,
@@ -32,8 +32,8 @@ use crate::modules::{
         accept_error::AcceptError,
         application_protocol::ApplicationProtocols,
         connect_timing::{ConnectPhase, ConnectTiming},
+        crypto_provider::default_crypto_provider,
         qmux::{qmux_connection::QmuxConnection, stream_id::Role, subprotocol},
-        server_transport_config::load_cert_and_key,
         transport_addresses::TransportAddresses,
     },
 };
@@ -48,16 +48,16 @@ pub(crate) struct WebSocketListener {
 impl WebSocketListener {
     pub(crate) fn bind(
         port: u16,
-        cert_path: &str,
-        key_path: &str,
+        certificate: Arc<dyn ResolvesServerCert>,
         protocols: ApplicationProtocols,
         refusing: Arc<AtomicBool>,
     ) -> anyhow::Result<Self> {
-        let (certs, key) = load_cert_and_key(cert_path, key_path)?;
-        let mut server_crypto = rustls::ServerConfig::builder()
-            .with_no_client_auth()
-            .with_single_cert(certs, key)
-            .context("failed to build the TLS server config")?;
+        let mut server_crypto =
+            rustls::ServerConfig::builder_with_provider(default_crypto_provider())
+                .with_safe_default_protocol_versions()
+                .context("failed to configure the TLS server protocol versions")?
+                .with_no_client_auth()
+                .with_cert_resolver(certificate);
         server_crypto.alpn_protocols = vec![HTTP11_ALPN.to_vec()];
         let acceptor = TlsAcceptor::from(Arc::new(server_crypto));
 
@@ -112,17 +112,15 @@ async fn accept_loop(
         executor::spawn("WebSocket Handshake", async move {
             let mut timing = ConnectTiming::accept();
             timing.set_transport("WebSocket");
+            timing.set_remote_address(remote);
             let handshake = handshake(tcp, acceptor, protocols, refusing, &mut timing);
             let result = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake)
                 .await
                 .context("WebSocket handshake timed out")
                 .and_then(|result| result);
             timing.finish(&result);
-            match result {
-                Ok(connection) => {
-                    let _ = accepted_sender.send(connection).await;
-                }
-                Err(error) => tracing::debug!(%error, %remote, "WebSocket handshake failed"),
+            if let Ok(connection) = result {
+                let _ = accepted_sender.send(connection).await;
             }
         });
     }
@@ -135,12 +133,12 @@ async fn handshake(
     refusing: Arc<AtomicBool>,
     timing: &mut ConnectTiming,
 ) -> anyhow::Result<QmuxConnection> {
+    timing.enter(ConnectPhase::TlsHandshake);
     tcp.set_nodelay(true)?;
     let addresses = TransportAddresses {
         remote: Some(tcp.peer_addr()?),
         local_ip: Some(tcp.local_addr()?.ip()),
     };
-    timing.enter(ConnectPhase::TlsHandshake);
     let tls = acceptor.accept(tcp).await.context("TLS handshake failed")?;
 
     timing.enter(ConnectPhase::WebSocketUpgrade);

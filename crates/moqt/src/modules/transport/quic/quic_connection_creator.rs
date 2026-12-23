@@ -2,7 +2,10 @@ use crate::modules::moqt::domains::endpoint::CertificateVerification;
 use crate::modules::transport::transport_connection::BoxedConnection;
 use anyhow::Context;
 use async_trait::async_trait;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::{
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use crate::modules::transport::{
     accept_error::AcceptError,
@@ -12,6 +15,7 @@ use crate::modules::transport::{
     connect_timing::{ConnectPhase, ConnectTiming},
     dual_stack_bind::bind_dual_stack,
     quic::quic_connection::QUICConnection,
+    reloading_certificate::ReloadingCertificate,
     server_transport_config::quic_server_config,
     transport_connection_creator::{TransportAccepting, TransportConnectionCreator},
 };
@@ -27,10 +31,15 @@ impl TransportConnectionCreator for QUICConnectionCreator {
     fn client(
         verification: &CertificateVerification,
         protocols: ApplicationProtocols,
+        max_concurrent_bidi_streams: u32,
     ) -> anyhow::Result<Self> {
         let crypto = client_crypto(verification)?;
         let endpoint = client_endpoint()?;
-        let client_config = quic_client_config(crypto, protocols.quic_alpn_list())?;
+        let client_config = quic_client_config(
+            crypto,
+            protocols.quic_alpn_list(),
+            max_concurrent_bidi_streams,
+        )?;
         tracing::debug!(local_addr = ?endpoint.local_addr()?, "QUIC client endpoint ready");
         Ok(QUICConnectionCreator {
             endpoint,
@@ -45,12 +54,13 @@ impl TransportConnectionCreator for QUICConnectionCreator {
         port_num: u16,
         keep_alive_sec: u64,
         protocols: ApplicationProtocols,
+        max_concurrent_bidi_streams: u32,
     ) -> anyhow::Result<Self> {
         let server_config = quic_server_config(
-            cert_path,
-            key_path,
+            ReloadingCertificate::load(Path::new(cert_path), Path::new(key_path))?,
             keep_alive_sec,
             protocols.quic_alpn_list(),
+            max_concurrent_bidi_streams,
         )?;
         let endpoint = bind_dual_stack(port_num, |address| {
             let endpoint = quinn::Endpoint::server(server_config.clone(), address)?;
@@ -94,6 +104,7 @@ impl TransportConnectionCreator for QUICConnectionCreator {
             }
             let mut timing = ConnectTiming::accept();
             timing.set_attempt_id(incoming.orig_dst_cid().to_string());
+            timing.set_remote_address(incoming.remote_address());
             timing.set_transport("QUIC");
             return Ok(Box::pin(async move {
                 timing.enter(ConnectPhase::QuicHandshake);
@@ -153,6 +164,7 @@ mod tests {
         let client = QUICConnectionCreator::client(
             &CertificateVerification::Disabled,
             application_protocols(DEFAULT_VERSIONS).unwrap(),
+            crate::DEFAULT_MAX_CONCURRENT_BIDI_STREAMS,
         )
         .unwrap();
         let target = ConnectTarget::parse(&format!(

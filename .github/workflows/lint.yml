@@ -195,6 +195,8 @@ jobs:
           toolchain: 1.100.0
       - name: Test the checker
         run: python3 -m unittest discover .github/scripts
+      - name: Check Cargo.lock is up to date
+        run: cargo metadata --locked --format-version 1 >/dev/null
       # HEAD is the pull request's merge commit, whose first parent is the base.
       - name: Check the repo rules
         run: .github/scripts/check-repo-rules.py HEAD^1

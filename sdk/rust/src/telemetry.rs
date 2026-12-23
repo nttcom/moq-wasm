@@ -354,6 +354,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_panicking_stats_closure_is_removed_and_others_still_report() {
+        // Arrange
+        let mut server = FakeTelemetryServer::spawn(200).await;
+        let (_guard, telemetry) = install(&server);
+        let relay = TestRelay::spawn("telemetry-stats-panic");
+        let session = relay.connect().await;
+        let panicking_calls = Arc::new(AtomicUsize::new(0));
+        let panicking = panicking_calls.clone();
+        let _panicking = telemetry.report_player_stats(&session, &[], "camera", move || {
+            panicking.fetch_add(1, Ordering::Relaxed);
+            panic!("stats failed");
+        });
+        let healthy_calls = Arc::new(AtomicUsize::new(0));
+        let healthy = healthy_calls.clone();
+        let _healthy = telemetry.report_player_stats(&session, &[], "screen", move || {
+            let call = healthy.fetch_add(1, Ordering::Relaxed) + 1;
+            PlayerStatValues {
+                viewer_delay_ms: Some(call as f64),
+                ..Default::default()
+            }
+        });
+
+        // Act
+        telemetry.flush().await;
+        telemetry.flush().await;
+
+        // Assert: the panicking closure ran once and the healthy one kept reporting
+        assert_eq!(panicking_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(healthy_calls.load(Ordering::Relaxed), 2);
+        let reports = server.reports();
+        let stats: Vec<_> = reports
+            .iter()
+            .filter_map(|report| report["stats"].as_array()?.first())
+            .collect();
+        assert_eq!(stats.len(), 2);
+        assert!(stats.iter().all(|stats| stats["mediaSource"] == "screen"));
+        assert_eq!(stats[0]["values"]["viewerDelayMs"], 1.0);
+        assert_eq!(stats[1]["values"]["viewerDelayMs"], 2.0);
+        let warnings = reports
+            .iter()
+            .flat_map(|report| report["logs"].as_array().unwrap())
+            .filter(|log| log["message"] == "stats sample closure panicked")
+            .count();
+        assert_eq!(warnings, 1);
+    }
+
+    #[tokio::test]
     async fn dropping_a_report_whose_closure_owns_another_ends_both() {
         // Arrange
         let mut server = FakeTelemetryServer::spawn(200).await;

@@ -13,8 +13,7 @@ use quinn::rustls::{
 use crate::modules::{
     moqt::domains::endpoint::CertificateVerification,
     transport::{
-        MAX_CONCURRENT_BIDI_STREAMS, MAX_CONCURRENT_UNI_STREAMS,
-        crypto_provider::install_default_crypto_provider,
+        MAX_CONCURRENT_UNI_STREAMS, crypto_provider::default_crypto_provider,
         quic::skip_certd_validation::SkipVerification,
     },
 };
@@ -22,8 +21,9 @@ use crate::modules::{
 pub(crate) fn client_crypto(
     verification: &CertificateVerification,
 ) -> anyhow::Result<rustls::ClientConfig> {
-    install_default_crypto_provider();
-    let builder = rustls::ClientConfig::builder();
+    let builder = rustls::ClientConfig::builder_with_provider(default_crypto_provider())
+        .with_safe_default_protocol_versions()
+        .context("failed to configure the TLS client protocol versions")?;
     let roots = match verification {
         CertificateVerification::NativeRoots => {
             let mut roots = rustls::RootCertStore::empty();
@@ -63,6 +63,7 @@ fn trusted_certificates(path: &Path) -> anyhow::Result<rustls::RootCertStore> {
 pub(crate) fn quic_client_config(
     mut crypto: rustls::ClientConfig,
     alpn_protocols: Vec<Vec<u8>>,
+    max_concurrent_bidi_streams: u32,
 ) -> anyhow::Result<quinn::ClientConfig> {
     crypto.alpn_protocols = alpn_protocols;
     crypto.key_log = Arc::new(rustls::KeyLogFile::new());
@@ -71,7 +72,7 @@ pub(crate) fn quic_client_config(
     ));
     let mut transport = quinn::TransportConfig::default();
     transport.max_concurrent_uni_streams(MAX_CONCURRENT_UNI_STREAMS.into());
-    transport.max_concurrent_bidi_streams(MAX_CONCURRENT_BIDI_STREAMS.into());
+    transport.max_concurrent_bidi_streams(max_concurrent_bidi_streams.into());
     config.transport_config(Arc::new(transport));
     Ok(config)
 }

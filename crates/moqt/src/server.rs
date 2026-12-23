@@ -5,4 +5,6 @@ pub use crate::modules::moqt::domains::handshake::Handshake;
 pub use crate::modules::moqt::domains::self_signed_cert::{
     CertificateFiles, write_self_signed_cert,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use crate::modules::transport::reloading_certificate::ReloadingCertificate;
 pub use crate::modules::transport::transport_addresses::TransportAddresses;

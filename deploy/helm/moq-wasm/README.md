@@ -38,6 +38,8 @@ Deploys MoQT [relays](../../../services/relay/README.md) with the [VTS](../../..
 
 Without `relay.tls.secretName` the relays serve a self-signed certificate: clients must skip certificate verification (e.g. `moq-cli --insecure`) and browsers cannot connect.
 
+To renew the certificate, update the Secret. The relays and `ingest-gateway` serve it to new connections within a few minutes, without a restart.
+
 ## Relays
 
 - Clients and GOAWAY name one relay, so each relay has a `LoadBalancer` Service of its own (`<release>-relay-<n>`). Change the count with `relay.replicas`, not `kubectl scale`.

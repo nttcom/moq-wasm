@@ -140,6 +140,7 @@ fn self_signed_server_config_with_versions(
         key_path,
         keep_alive_interval_sec: 5,
         versions,
+        max_concurrent_bidi_streams: moqt::DEFAULT_MAX_CONCURRENT_BIDI_STREAMS,
     }
 }
 

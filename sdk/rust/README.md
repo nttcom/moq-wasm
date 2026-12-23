@@ -283,7 +283,7 @@ result
 # }
 ```
 
-To send player or audio publisher stats too, as the JavaScript SDK does for its own players and publishers, register a closure that samples them; each report calls it once under the session's latest token, so no timer is needed. `track_namespace` is joined with `/`, and dropping the returned handle stops the samples:
+To send player or audio publisher stats too, as the JavaScript SDK does for its own players and publishers, register a closure that samples them; each report calls it once under the session's latest token, so no timer is needed. `track_namespace` is joined with `/`, and dropping the returned handle stops the samples. A panicking closure is logged and stops being sampled without affecting other registrations:
 
 ```rust,no_run
 use moq_wasm::telemetry::{

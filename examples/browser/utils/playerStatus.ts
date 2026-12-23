@@ -25,6 +25,12 @@ function japaneseStatus(detail: PlayerStatusDetail): string {
       return detail.returning ? '配信者が戻るのを待っています' : '配信者を待っています'
     case 'catalogError':
       return `catalog のエラー: ${detail.message}`
+    case 'mediaTimelineNotLoaded':
+      return 'media timeline は未取得です'
+    case 'mediaTimelineLoaded':
+      return 'media timeline を取得しました'
+    case 'mediaTimelineError':
+      return `media timeline のエラー: ${detail.message}`
     case 'tracksLoaded': {
       const source = detail.source === 'catalog' ? 'catalog を取得しました' : 'トラックを指定しました'
       return `${source}: 映像 ${detail.videoTracks} / 音声 ${detail.audioTracks}`

@@ -7,7 +7,7 @@ description: Open, create, or update a pull request for the current branch. Runs
 
 ## Steps
 
-1. Inspect the branch: `git status`, `git diff origin/master...HEAD`, `git log origin/master..HEAD --oneline`. Split lower-layer or refactor changes into stacked PRs first (*Lower Layers* in `.agents/rules/coding-style.md`).
+1. Inspect the branch: `git status`, `git diff origin/master...HEAD`, `git log origin/master..HEAD --oneline`. Split lower-layer or refactor changes into stacked PRs first (*Lower Layers* in `.agents/rules/coding-style.md`). After a parent PR is squash-merged, restack its children with `.github/scripts/restack.sh <old-parent-tip-or-branch> <child-branch>...` (it prints the force-push and `gh pr edit --base` commands).
 2. Run *Ponytail Review* and apply cuts until it replies `Lean already. Ship.`
 3. Run *Comment Review* via subagent and apply its edits.
 4. Find TODOs in `docs/todos/` this branch resolves, even partly or without `todo-start` (grep `docs/todos/` for touched paths, types, and keywords). Delete resolved ones and trim partly resolved ones in this PR—never in a follow-up PR—and update stale docs.

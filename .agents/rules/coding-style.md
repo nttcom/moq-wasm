@@ -23,17 +23,15 @@ Lower layers are shared crates: `moqt`, `broadcast`, `msf`, `mediapack`, `sdk/js
 - Add doc comments to crate-exported items when the signature does not show failure conditions, required call order, or the implemented draft section.
 - Comment invariants behind `panic!`/`unreachable!` and abbreviation meanings in type declarations.
 - Keep change history, past implementations, migration notes, review discussion, TODO speculation, and future plans out of code (put them in commits, PRs, or architecture docs).
-- Added comments are checked for redundancy at PR time (`.agents/skills/create-pull-request/SKILL.md`).
 
 ## Naming
-- Follow language conventions (`snake_case` in Rust, `camelCase` in TypeScript); names must clearly reflect the concept. Abbreviations are allowed.
+- Abbreviations are allowed.
 - Channels: `*_sender` and `*_receiver`.
 - MoQT terms: use draft terminology. A track started via `PUBLISH` is a subscription (draft-14 §5.1) and a publisher serves a track, so never name MoQT state `Publication`. Application-facing APIs may use `Publication`.
 
 ## Error Handling
 - Default to `anyhow::Result`.
 - Use a `thiserror` enum when callers branch on failure kinds (instead of `downcast_ref` or string matching); mark crate-exported enums `#[non_exhaustive]`.
-- Use `std::io::Result` only when explicitly instructed.
 - Return `Result` for recoverable failures—no `panic!`/`unwrap`.
 - Allow `panic!`/`unwrap` only at startup when continuing is unsafe; allow `panic!`/`unreachable!` only for proven unreachable states.
 - Return type priority: `Result` (caller needs failure reason/recovery) → `Option` (absence is normal) → `bool` (pure yes/no; use an enum if states may grow).
@@ -55,12 +53,6 @@ Lower layers are shared crates: `moqt`, `broadcast`, `msf`, `mediapack`, `sdk/js
 - Split modules and structs by SOLID principles and functional cohesion.
 - Use `foo.rs` + `foo/` instead of `foo/mod.rs`.
 
-## Visibility
-- `pub` — exported outside the crate.
-- `pub(crate)` — shared within the crate.
-- `pub(super)` — parent module only.
-- Private — everything else.
-
 ## Dependencies
 - Minimize external crates; prefer existing dependencies.
 - Adding an external crate or tool that the repository does not use yet requires an ADR at `docs/architecture/decisions/<dependency>.md` (e.g. `docs/architecture/decisions/gstreamer.md`), listed in `docs/architecture/README.md`, covering:
@@ -70,7 +62,6 @@ Lower layers are shared crates: `moqt`, `broadcast`, `msf`, `mediapack`, `sdk/js
   4. **Decision** — final choice and rationale.
 - Reusing a dependency that already has an ADR needs no new ADR. Add the package to the ADR's `Usage` section only when its use brings a new capability, feature flag, or constraint.
 - A crate family shares the ADR of its main crate (`gstreamer-app` is in `gstreamer.md`).
-- Style reference: `.agents/rules/adr-example.md`.
 
 ## Unsafe
 - Prohibited unless required by the compiler or FFI.

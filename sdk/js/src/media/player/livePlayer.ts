@@ -1,12 +1,13 @@
 import { forwardSdkLog } from '../../core/log'
 import { RequestError, RequestErrorCode } from '../../core/requestError'
 import { type PlayerStatsSample, registerPlayerStats } from '../../core/telemetry'
-import type { MoqSession, PublishDone, ReceivedObject } from '../../core/session'
+import type { MoqLocation, MoqSession, PublishDone, ReceivedObject } from '../../core/session'
 import { parseAudioChannelCount } from '../internal/audioChannelConfig'
 import { callPage } from '../internal/callPage'
 import { monotonicUnixMicros } from '../internal/clock'
 import { OBJECT_STATUS_END_OF_GROUP } from '../internal/groupOrderGate'
 import { type AudioLevel, readLocHeader } from '../internal/loc'
+import { isAtOrBefore } from '../internal/location'
 import { AddedAudioTrack, type AddedAudioTrackListener } from './addedAudioTrack'
 import { AddedTextTrack, type AddedTextTrackListener } from './addedTextTrack'
 import { playableVideoTracks } from './playableVideoTracks'
@@ -106,6 +107,9 @@ export type PlayerStatusDetail =
   /// `returning`: the publisher ended its tracks with PUBLISH_DONE.
   | { key: 'waitingForPublisher'; returning: boolean }
   | { key: 'catalogError'; message: string }
+  | { key: 'mediaTimelineNotLoaded' }
+  | { key: 'mediaTimelineLoaded' }
+  | { key: 'mediaTimelineError'; message: string }
   /// `source`: `given` is the `LiveTracks` the page passed.
   | { key: 'tracksLoaded'; source: 'catalog' | 'given'; videoTracks: number; audioTracks: number }
   | { key: 'playbackIdle' }
@@ -152,6 +156,11 @@ export type LivePlayerState = {
   playbackRate: number
   playbackRateAdjustable: boolean
   catalogStatus: PlayerStatus
+  /// `mediaTimelineNotLoaded`, `mediaTimelineLoaded` or `mediaTimelineError`.
+  /// A broadcast that is not live cannot play without its media timeline; after
+  /// an error, `stop` and `start` the player to try again. A live broadcast plays
+  /// on, and one whose catalog lists no media timeline stays `mediaTimelineNotLoaded`.
+  mediaTimelineStatus: PlayerStatus
   playbackStatus: PlayerStatus
   rewindStatus: PlayerStatus
   seek: SeekAxis & {
@@ -226,6 +235,7 @@ export class LivePlayer {
   private nextAdaptAtMs = 0
   private pictureHeightPx: number | undefined
   private catalogStatus = playerStatus({ key: 'catalogNotLoaded' })
+  private mediaTimelineStatus = playerStatus({ key: 'mediaTimelineNotLoaded' })
   private playbackStatus = playerStatus({ key: 'playbackIdle' })
   private rewindStatus = playerStatus({ key: 'live' })
 
@@ -363,6 +373,7 @@ export class LivePlayer {
       playbackRate: this.playbackRate,
       playbackRateAdjustable: this.playbackRateAdjustable(),
       catalogStatus: this.catalogStatus,
+      mediaTimelineStatus: this.mediaTimelineStatus,
       playbackStatus: this.playbackStatus,
       rewindStatus: this.rewindStatus,
       seek: {
@@ -436,6 +447,7 @@ export class LivePlayer {
   /// Resolves once the tracks are subscribed or, when nobody publishes the
   /// namespace yet, once the player has started waiting for the publisher.
   /// Rejects given tracks that list neither a video nor an audio track.
+  /// A failed media timeline does not reject and is reported in `state.mediaTimelineStatus`.
   async start(session: MoqSession, namespace: string[], tracks?: LiveTracks | BroadcastCatalog): Promise<void> {
     if (this.disposed) {
       throw new Error('the player is disposed')
@@ -629,6 +641,7 @@ export class LivePlayer {
     this.catalogStatus = playerStatus(
       returning === undefined ? { key: 'catalogNotLoaded' } : { key: 'waitingForPublisher', returning }
     )
+    this.mediaTimelineStatus = playerStatus({ key: 'mediaTimelineNotLoaded' })
     this.playbackStatus = playerStatus(playback)
     this.changed()
   }
@@ -1271,25 +1284,46 @@ export class LivePlayer {
   }
 
   private async subscribeMediaTimeline(catalog: unknown): Promise<void> {
+    if (!this.started) {
+      return
+    }
     const track = mediaTimelineOf(
       catalog,
       [...this.tracks.video, ...this.tracks.audio].map(({ name }) => name)
     )
-    if (!track || !this.started || !this.timeline.followMediaTimeline(track)) {
+    if (!track) {
+      if (!this.timeline.live) {
+        this.mediaTimelineFailed('the catalog lists no media timeline for its tracks')
+      }
       return
     }
-    let newestGroup: bigint | undefined
-    const onTimeline = (text: string, groupId: bigint) => {
-      if (newestGroup !== undefined && groupId < newestGroup) {
+    if (!this.timeline.followMediaTimeline(track)) {
+      return
+    }
+    this.mediaTimelineStatus = playerStatus({ key: 'mediaTimelineNotLoaded' })
+    this.changed()
+    // onStateChange may have stopped the player.
+    if (!this.started) {
+      return
+    }
+    let newest: MoqLocation | undefined
+    const onTimeline = (text: string, groupId: bigint, objectId: bigint) => {
+      if (isAtOrBefore({ groupId, objectId }, newest)) {
         return
       }
-      newestGroup = groupId
       try {
         this.timeline.replaceMediaTimeline(text, this.seekedTrack()?.name)
+        newest = { groupId, objectId }
       } catch (error) {
         this.context.log('error', `media timeline: ${getErrorMessage(error)}`)
+        this.mediaTimelineFailed(getErrorMessage(error))
         return
       }
+      if (!this.timeline.live && !this.timeline.axis().seekable) {
+        this.mediaTimelineFailed('the media timeline lists no group of the played track')
+        return
+      }
+      this.mediaTimelineStatus = playerStatus({ key: 'mediaTimelineLoaded' })
       this.changed()
       if (!this.timeline.live && !this.review) {
         this.seek(0)
@@ -1298,12 +1332,33 @@ export class LivePlayer {
     try {
       await this.textTracks.subscribe(track.name, onTimeline, {
         currentGroup: !this.timeline.live,
-        delivery: this.subscriptions.delivery
+        delivery: this.subscriptions.delivery,
+        onEnded: (done) => {
+          if (this.mediaTimelineStatus.key === 'mediaTimelineNotLoaded') {
+            const reason = done.reason ? `: ${done.reason}` : ''
+            this.mediaTimelineFailed(`the publisher ended the media timeline before a document arrived${reason}`)
+          }
+        },
+        onCurrentGroupMissing: (error) => {
+          this.context.log('warn', `media timeline FETCH failed: ${getErrorMessage(error)}`)
+          this.mediaTimelineFailed(getErrorMessage(error))
+        }
       })
     } catch (error) {
       this.timeline.forgetMediaTimeline()
       this.context.log('warn', `media timeline SUBSCRIBE failed: ${getErrorMessage(error)}`)
+      this.mediaTimelineFailed(getErrorMessage(error))
     }
+  }
+
+  /// Ignored while the last document that loaded is still in use.
+  private mediaTimelineFailed(message: string): void {
+    const usable = this.timeline.live || this.timeline.axis().seekable
+    if (this.mediaTimelineStatus.key === 'mediaTimelineLoaded' && usable) {
+      return
+    }
+    this.mediaTimelineStatus = playerStatus({ key: 'mediaTimelineError', message })
+    this.changed()
   }
 
   private async resubscribe(kind: MediaKind): Promise<void> {
@@ -1785,6 +1840,7 @@ export class LivePlayer {
           live: this.timeline.live
         }
       },
+      rangeFailed: () => !this.timeline.live && this.mediaTimelineStatus.key === 'mediaTimelineError',
       livePositionMicros: () => this.positionMicros(),
       join: (link) => {
         if (this.group) {
@@ -1864,6 +1920,12 @@ function playerStatusWording(detail: PlayerStatusDetail): { text: string; state:
       }
     case 'catalogError':
       return { text: `Catalog error: ${detail.message}`, state: 'error' }
+    case 'mediaTimelineNotLoaded':
+      return { text: 'Media timeline not loaded yet', state: 'idle' }
+    case 'mediaTimelineLoaded':
+      return { text: 'Media timeline loaded', state: 'ok' }
+    case 'mediaTimelineError':
+      return { text: `Media timeline error: ${detail.message}`, state: 'error' }
     case 'tracksLoaded': {
       const source = detail.source === 'catalog' ? 'Catalog loaded' : 'Tracks given'
       return { text: `${source}: ${detail.videoTracks} video / ${detail.audioTracks} audio`, state: 'ok' }

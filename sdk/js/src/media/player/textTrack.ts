@@ -1,18 +1,28 @@
 import {
+  type MoqLocation,
   type MoqSubscribeOptions,
   type MoqSubscription,
   type PublishDone,
+  type ReceivedObject,
   SessionClosedError
 } from '../../core/session'
 import { type TrackContext, nextDeliveryId, observedObjectHandler, sessionOf } from './trackContext'
 import { getErrorMessage } from '../internal/status'
+import { endAfter } from '../internal/location'
 import { TEXT_PRIORITY } from './trackPriority'
 import type { CatalogDecryptionError } from './broadcastCatalog'
 
-export type TextTrackHandler = (text: string, groupId: bigint) => void
+export type TextTrackHandler = (text: string, groupId: bigint, objectId: bigint) => void
 
 type TextTrackOptions = {
   currentGroup?: boolean
+  /// Called when the track has no object yet, or the FETCH of the `currentGroup`
+  /// fails or returns no payload; live objects are still delivered, and may
+  /// arrive before the older ones of the FETCH.
+  /// Setting it reads the group with a FETCH of its own, because
+  /// `subscribeCurrentGroup` does not report that its joining FETCH failed.
+  /// `onEnded` is called after that FETCH finishes.
+  onCurrentGroupMissing?: (error: unknown) => void
   onEnded?: (done: PublishDone) => void
   priority?: number
   delivery?: Pick<MoqSubscribeOptions, 'deliveryTimeoutMs' | 'groupOrder'>
@@ -40,9 +50,10 @@ export class TextTracks {
       ...options.delivery,
       keys: this.context.keys
     }
-    const handle = options.currentGroup
-      ? await session.subscribeCurrentGroup(namespace, name, subscribe)
-      : await session.subscribe(namespace, name, subscribe)
+    const handle =
+      options.currentGroup && !options.onCurrentGroupMissing
+        ? await session.subscribeCurrentGroup(namespace, name, subscribe)
+        : await session.subscribe(namespace, name, subscribe)
     if (options.onDecryptionOutcome) {
       handle.setDecryptionOutcomeListener(options.onDecryptionOutcome)
     }
@@ -52,18 +63,35 @@ export class TextTracks {
       this.context,
       subscription.deliveryId,
       name,
-      (groupId, { objectPayload }) => {
+      (groupId, { objectId, objectPayload }) => {
         if (objectPayload.byteLength > 0) {
-          onText(new TextDecoder().decode(objectPayload), groupId)
+          onText(new TextDecoder().decode(objectPayload), groupId, objectId)
         }
       }
     )
-    void handle.done.then((done) => done && this.end(subscription, done, options.onEnded))
+    const receive = (object: ReceivedObject) => {
+      if (this.subscribed.includes(subscription)) {
+        observed(object.groupId, object, false)
+      }
+    }
+    const onMissing = options.currentGroup ? options.onCurrentGroupMissing : undefined
+    const fetched =
+      onMissing &&
+      this.fetchCurrentGroup(name, handle.largest, receive).catch((error: unknown) => {
+        if (this.subscribed.includes(subscription)) {
+          onMissing(error)
+        }
+      })
+    void handle.done.then(async (done) => {
+      if (done) {
+        // PUBLISH_DONE ends the subscription only; the FETCH still delivers.
+        await fetched
+        this.end(subscription, done, options.onEnded)
+      }
+    })
     void (async () => {
       for await (const object of handle) {
-        if (this.subscribed.includes(subscription)) {
-          observed(object.groupId, object, false)
-        }
+        receive(object)
       }
     })().catch((error: unknown) => {
       if (!(error instanceof SessionClosedError)) {
@@ -74,6 +102,31 @@ export class TextTracks {
     return () => {
       const index = this.subscribed.indexOf(subscription)
       return this.close(index < 0 ? [] : this.subscribed.splice(index, 1))
+    }
+  }
+
+  private async fetchCurrentGroup(
+    name: string,
+    largest: MoqLocation | undefined,
+    receive: (object: ReceivedObject) => void
+  ): Promise<void> {
+    if (!largest) {
+      throw new Error('the track has no object')
+    }
+    const objects = await sessionOf(this.context).fetch(
+      this.context.namespace,
+      name,
+      { groupId: largest.groupId, objectId: 0n },
+      { groupId: largest.groupId, objectId: endAfter(largest) },
+      { keys: this.context.keys }
+    )
+    let received = false
+    for await (const object of objects) {
+      received ||= object.objectPayload.byteLength > 0
+      receive(object)
+    }
+    if (!received) {
+      throw new Error('the FETCH returned no object')
     }
   }
 

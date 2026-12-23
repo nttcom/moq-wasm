@@ -22,7 +22,7 @@ pub(crate) use ::model_traces;
 use std::{
     collections::HashMap,
     net::Ipv4Addr,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -51,13 +51,14 @@ use crate::modules::moqt::control_plane::control_messages::messages::parameters:
 use crate::modules::moqt::control_plane::error_codes::RequestErrorCode;
 use crate::modules::moqt::domains::session_events::{MAX_UNREAD_EVENTS, SessionEventSender};
 use crate::modules::transport::{
-    MAX_CONCURRENT_BIDI_STREAMS,
+    DEFAULT_MAX_CONCURRENT_BIDI_STREAMS,
     accept_error::AcceptError,
     application_protocol::ApplicationProtocols,
     connect_target::ConnectTarget,
     connect_timing::ConnectTiming,
     native::native_connection_creator::NativeConnectionCreator,
     qmux::{in_memory::InMemorySource, message_transport::MessageSource},
+    reloading_certificate::ReloadingCertificate,
     transport_connection::{BoxedConnection, BoxedReceiveStream, BoxedSendStream},
     transport_connection_creator::{TransportAccepting, TransportConnectionCreator},
     transport_send_stream::{TransportSendError, TransportSendStream},
@@ -148,6 +149,7 @@ pub(crate) fn self_signed_server_config(name: &str) -> ServerConfig {
         key_path,
         keep_alive_interval_sec: 5,
         versions: TEST_VERSIONS.to_vec(),
+        max_concurrent_bidi_streams: DEFAULT_MAX_CONCURRENT_BIDI_STREAMS,
     }
 }
 
@@ -159,6 +161,7 @@ pub(crate) fn server_transport_creator<C: TransportConnectionCreator>(name: &str
         0,
         config.keep_alive_interval_sec,
         server_application_protocols(&config.versions).unwrap(),
+        config.max_concurrent_bidi_streams,
     )
     .unwrap()
 }
@@ -177,14 +180,19 @@ pub(crate) async fn connect_transports(
         0,
         config.keep_alive_interval_sec,
         server,
+        config.max_concurrent_bidi_streams,
     )
     .unwrap();
     let url = format!(
         "{scheme}://127.0.0.1:{}{path}",
         server.local_port().unwrap()
     );
-    let client =
-        NativeConnectionCreator::client(&CertificateVerification::Disabled, client).unwrap();
+    let client = NativeConnectionCreator::client(
+        &CertificateVerification::Disabled,
+        client,
+        DEFAULT_MAX_CONCURRENT_BIDI_STREAMS,
+    )
+    .unwrap();
     let target = ConnectTarget::parse(&url).unwrap();
     let mut timing = ConnectTiming::connect();
     tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
@@ -351,7 +359,11 @@ pub(crate) struct WebSocketOnlyCreator {
 
 #[async_trait::async_trait]
 impl TransportConnectionCreator for WebSocketOnlyCreator {
-    fn client(_: &CertificateVerification, _: ApplicationProtocols) -> anyhow::Result<Self> {
+    fn client(
+        _: &CertificateVerification,
+        _: ApplicationProtocols,
+        _: u32,
+    ) -> anyhow::Result<Self> {
         anyhow::bail!("a WebSocket-only endpoint is a server")
     }
 
@@ -361,9 +373,15 @@ impl TransportConnectionCreator for WebSocketOnlyCreator {
         port: u16,
         _: u64,
         protocols: ApplicationProtocols,
+        _: u32,
     ) -> anyhow::Result<Self> {
         let refusing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let listener = WebSocketListener::bind(port, cert_path, key_path, protocols, refusing)?;
+        let listener = WebSocketListener::bind(
+            port,
+            ReloadingCertificate::load(Path::new(cert_path), Path::new(key_path))?,
+            protocols,
+            refusing,
+        )?;
         Ok(Self { listener, port })
     }
 
@@ -911,15 +929,22 @@ pub(crate) async fn accept_namespace(server: &Session) {
     handler.ok().await.unwrap();
 }
 
-pub(crate) async fn use_up_bidi_streams(
+pub(crate) async fn open_bidi_streams(
     session: &Session,
+    count: usize,
 ) -> Vec<(BoxedSendStream, BoxedReceiveStream)> {
     let connection = session.publisher().session.connection();
-    let mut streams = Vec::new();
-    for _ in 0..MAX_CONCURRENT_BIDI_STREAMS {
+    let mut streams = Vec::with_capacity(count);
+    for _ in 0..count {
         streams.push(connection.transport.open_bi().await.unwrap());
     }
     streams
+}
+
+pub(crate) async fn use_up_bidi_streams(
+    session: &Session,
+) -> Vec<(BoxedSendStream, BoxedReceiveStream)> {
+    open_bidi_streams(session, DEFAULT_MAX_CONCURRENT_BIDI_STREAMS as usize).await
 }
 
 pub(crate) async fn spawn_connected_native_sessions_following_go_away(
@@ -1502,6 +1527,7 @@ pub(crate) struct Captured {
     name: String,
     fields: HashMap<String, String>,
     span: Option<String>,
+    level: Option<tracing::Level>,
 }
 
 impl Captured {
@@ -1511,6 +1537,10 @@ impl Captured {
 
     pub(crate) fn span(&self) -> Option<&str> {
         self.span.as_deref()
+    }
+
+    pub(crate) fn level(&self) -> Option<tracing::Level> {
+        self.level
     }
 }
 
@@ -1609,6 +1639,7 @@ where
             name,
             fields: fields.0,
             span: ctx.event_span(event).map(|span| span.name().to_string()),
+            level: Some(*event.metadata().level()),
         });
     }
 
@@ -1624,6 +1655,7 @@ where
             name: span.name().to_string(),
             fields: fields.0,
             span: None,
+            level: None,
         });
     }
 }

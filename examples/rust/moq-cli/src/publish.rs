@@ -170,6 +170,7 @@ mod tests {
             key_path,
             keep_alive_interval_sec: 5,
             versions: vec![Version::Draft14],
+            max_concurrent_bidi_streams: moqt::DEFAULT_MAX_CONCURRENT_BIDI_STREAMS,
         })
         .unwrap();
         let url = format!("moqt://127.0.0.1:{}", endpoint.local_port().unwrap());
