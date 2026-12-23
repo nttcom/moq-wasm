@@ -1057,8 +1057,7 @@ mod tests {
         let state = store.read_state(&room_record_key()).await.unwrap();
         let room = store.room_recordings("anon/room").await.unwrap();
         let calls = dispatcher.calls.lock().unwrap();
-        let paths: Vec<&str> = calls.iter().map(|(path, ..)| path.as_str()).collect();
-        let paths: Vec<String> = paths.into_iter().map(str::to_string).collect();
+        let paths: Vec<String> = calls.iter().map(|(path, ..)| path.clone()).collect();
         drop(calls);
         std::fs::remove_dir_all(dir).unwrap();
         assert!(result.is_ok());
@@ -1069,7 +1068,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_stop_after_joining_keeps_the_finished_recording() {
-        // Arrange
+        // Arrange: the first poll and the check before the join go through, and
+        // the next poll asks to stop
         let dir = scratch_dir();
         let store_url = Url::from_directory_path(dir.join("store")).unwrap();
         let store = RecordingStore::open(&store_url).unwrap();
@@ -1078,7 +1078,11 @@ mod tests {
             None,
             FakeBotDispatcherOptions {
                 token_ended: false,
-                heartbeats: vec![FakeHeartbeatReply::Stop(false)],
+                heartbeats: vec![
+                    FakeHeartbeatReply::Stop(false),
+                    FakeHeartbeatReply::Stop(false),
+                    FakeHeartbeatReply::Stop(true),
+                ],
             },
         )
         .await;
@@ -1093,6 +1097,7 @@ mod tests {
             },
             None,
         );
+        job.limits.max_duration = Duration::from_secs(60);
         job.dispatcher = Arc::clone(&dispatcher.client);
         store.write_state(&job.record_state).await.unwrap();
         store.add_to_room(&job.record_state).await.unwrap();

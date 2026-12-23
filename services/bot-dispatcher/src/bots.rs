@@ -486,7 +486,7 @@ fn random_hex() -> String {
     hex(&bytes)
 }
 
-fn sha256_hex(value: &str) -> String {
+pub(crate) fn sha256_hex(value: &str) -> String {
     hex(digest(&SHA256, value.as_bytes()).as_ref())
 }
 

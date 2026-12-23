@@ -77,21 +77,19 @@ pub(crate) async fn record(
             &config.token,
         ) => connection?,
     };
-    let stopped = tokio::select! {
-        biased;
-        _ = stop.wait_for(|stop| *stop) => true,
-        result = dispatcher.heartbeat(BotState::Running, None) => match result {
-            Ok(stop) => stop,
-            Err(error) => {
-                tracing::warn!(
-                    error = format!("{error:#}"),
-                    "cannot report to bot-dispatcher"
-                );
-                false
-            }
-        },
-    };
-    if stopped {
+    // Awaited to its end: an abandoned request could still reach bot-dispatcher
+    // after the final `finished` and mark the ended bot as running again.
+    let asked_to_stop = dispatcher
+        .heartbeat(BotState::Running, None)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(
+                error = format!("{error:#}"),
+                "cannot report to bot-dispatcher"
+            );
+            false
+        });
+    if asked_to_stop || *stop.borrow() {
         connection.close().await;
         return Ok(RoomRecording::StoppedBeforeJoining);
     }

@@ -12,7 +12,7 @@ use url::Url;
 
 use crate::{
     bot_types::BotTypes,
-    bots::Bots,
+    bots::{Bots, sha256_hex},
     signer::BotTokenSigner,
     store::{BotAuth, BotStore},
 };
@@ -128,13 +128,4 @@ pub(crate) async fn give_bot_key(store: &BotStore, id: &str, key: &str) {
         key_sha256: sha256_hex(key),
     };
     store.write(&record).await.unwrap();
-}
-
-fn sha256_hex(value: &str) -> String {
-    use aws_lc_rs::digest::{SHA256, digest};
-    digest(&SHA256, value.as_bytes())
-        .as_ref()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
 }
