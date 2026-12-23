@@ -1472,11 +1472,7 @@ impl PublishHandler for MockPublishHandler {
         self.forward
     }
 
-    fn subscription(
-        &self,
-        subscriber_priority: u8,
-        filter_type: FilterType,
-    ) -> UpstreamSubscription {
+    fn subscription(&self) -> UpstreamSubscription {
         UpstreamSubscription::from(moqt::PublisherInitiatedSubscription {
             request_id: 0,
             track_namespace: self.track_namespace.clone(),
@@ -1484,9 +1480,9 @@ impl PublishHandler for MockPublishHandler {
             track_alias: self.track_alias,
             group_order: GroupOrder::Ascending,
             content_exists: ContentExists::False,
-            subscriber_priority,
+            subscriber_priority: 0,
             forward: self.forward,
-            filter_type,
+            filter_type: FilterType::LargestObject,
             delivery_timeout: None,
             new_group_request: None,
             track_properties: TrackProperties::default(),
@@ -1495,11 +1491,7 @@ impl PublishHandler for MockPublishHandler {
         })
     }
 
-    async fn ok(
-        &self,
-        _subscription: &UpstreamSubscription,
-        _forward: bool,
-    ) -> Result<(), moqt::TransportSendError> {
+    async fn ok(&self, _forward: bool) -> Result<(), moqt::TransportSendError> {
         Ok(())
     }
 

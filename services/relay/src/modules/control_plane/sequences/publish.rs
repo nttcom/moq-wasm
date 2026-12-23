@@ -17,7 +17,6 @@ use crate::modules::{
 
 #[cfg(test)]
 use crate::modules::test_support::track_route_steps::TrackRouteStep;
-use moqt::subscribe::FilterType;
 
 pub(crate) struct Publish;
 
@@ -29,7 +28,7 @@ impl Publish {
         handler: Box<dyn PublishHandler>,
     ) {
         let forwarder = &ctx.forwarder;
-        let upstream_subscription = handler.subscription(0, FilterType::LargestObject);
+        let upstream_subscription = handler.subscription();
         tracing::debug!(
             session_id = %session_id,
             track_namespace = %upstream_subscription.track_namespace(),
@@ -91,7 +90,7 @@ impl Publish {
         self.notify_namespace_subscribers(ctx, &track_key, is_client_session, handler._forward())
             .await;
 
-        if let Err(error) = handler.ok(&upstream_subscription, forward).await {
+        if let Err(error) = handler.ok(forward).await {
             tracing::debug!(
                 ?error,
                 session_id = %session_id,

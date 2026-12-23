@@ -1,9 +1,6 @@
 use std::time::Duration;
 
-use moqt::{
-    object::{ContentExists, GroupOrder},
-    subscribe::FilterType,
-};
+use moqt::object::{ContentExists, GroupOrder};
 
 #[derive(Clone, Debug)]
 pub(crate) struct UpstreamSubscription {
@@ -51,14 +48,6 @@ impl UpstreamSubscription {
             .map(Duration::from_millis)
     }
 
-    pub(crate) fn publish_accept_options(&self) -> Option<(u8, FilterType)> {
-        match &self.inner {
-            moqt::Subscription::PublisherInitiated(subscription) => {
-                Some((subscription.subscriber_priority, subscription.filter_type))
-            }
-            moqt::Subscription::SubscriberInitiated(_) => None,
-        }
-    }
 }
 
 impl From<moqt::Subscription> for UpstreamSubscription {

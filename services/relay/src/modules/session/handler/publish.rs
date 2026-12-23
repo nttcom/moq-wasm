@@ -19,17 +19,9 @@ pub(crate) trait PublishHandler: 'static + Send + Sync + Debug {
     fn _group_order(&self) -> GroupOrder;
     fn _content_exists(&self) -> ContentExists;
     fn _forward(&self) -> bool;
-    fn subscription(
-        &self,
-        subscriber_priority: u8,
-        filter_type: FilterType,
-    ) -> UpstreamSubscription;
+    fn subscription(&self) -> UpstreamSubscription;
     async fn accept_data_receiver(&self);
-    async fn ok(
-        &self,
-        subscription: &UpstreamSubscription,
-        forward: bool,
-    ) -> Result<(), moqt::TransportSendError>;
+    async fn ok(&self, forward: bool) -> Result<(), moqt::TransportSendError>;
     async fn error(
         &self,
         code: RequestErrorCode,
@@ -61,11 +53,7 @@ impl PublishHandler for moqt::publish::PublishHandler {
         self.forward
     }
 
-    fn subscription(
-        &self,
-        subscriber_priority: u8,
-        filter_type: FilterType,
-    ) -> UpstreamSubscription {
+    fn subscription(&self) -> UpstreamSubscription {
         UpstreamSubscription::from(moqt::PublisherInitiatedSubscription {
             request_id: self.request_id,
             track_namespace: self.track_namespace.clone(),
@@ -73,9 +61,9 @@ impl PublishHandler for moqt::publish::PublishHandler {
             track_alias: self.track_alias,
             group_order: self.group_order,
             content_exists: self.content_exists,
-            subscriber_priority,
+            subscriber_priority: 0,
             forward: self.forward,
-            filter_type,
+            filter_type: FilterType::LargestObject,
             delivery_timeout: self.delivery_timeout,
             new_group_request: None,
             track_properties: self.track_properties.clone(),
@@ -84,16 +72,8 @@ impl PublishHandler for moqt::publish::PublishHandler {
         })
     }
 
-    async fn ok(
-        &self,
-        subscription: &UpstreamSubscription,
-        forward: bool,
-    ) -> Result<(), moqt::TransportSendError> {
-        let Some((subscriber_priority, filter_type)) = subscription.publish_accept_options() else {
-            tracing::error!("PUBLISH_OK requires publisher-initiated upstream subscription");
-            return Ok(());
-        };
-        self.ok(subscriber_priority, filter_type, forward)
+    async fn ok(&self, forward: bool) -> Result<(), moqt::TransportSendError> {
+        self.ok(0, FilterType::LargestObject, forward)
             .await
             .map(|_| ())
     }
