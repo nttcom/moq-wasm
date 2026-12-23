@@ -152,8 +152,8 @@ sequenceDiagram
 | `CONSOLE_STATIC_DIR` | Built frontend directory (`web/dist`); API-only if unset |
 | `CONSOLE_RECORDER_URL` | Recorder base URL (recordings routes return `503` if unset) |
 | `CONSOLE_OBSERVABILITY_URL` | Observability base URL (usage route returns `503` if unset) |
-| `CONSOLE_RELAY_URL` | Relay URL shown in UI and allowed in the CSP's `connect-src` (`relayUrl` is `null` if unset) |
-| `CONSOLE_RELAY_CONNECT_SRC` | Space-separated extra CSP `connect-src` sources appended after the `CONSOLE_RELAY_URL` origin (e.g. `https://*.example.com:443` for per-pod relay hosts); values containing `;` or `,` or a bare `*` are rejected |
+| `CONSOLE_RELAY_URL` | Relay URL shown in UI and allowed in the CSP's `connect-src` as both `https://` and `wss://` (`relayUrl` is `null` if unset) |
+| `CONSOLE_RELAY_CONNECT_SRC` | Space-separated extra CSP `connect-src` sources appended after the `CONSOLE_RELAY_URL` origin (e.g. `https://*.example.com:443 wss://*.example.com:443` for per-pod relay hosts); list both schemes, since an `https://` source does not match `wss://`; values containing `;` or `,` or a bare `*` are rejected |
 | `CONSOLE_INGEST_HOST` | `ingest-gateway` host the stream key modal builds encoder settings from (`ingestHost` is `null` if unset) |
 | `PORT` | Listen port (default `8080`) |
 
@@ -176,5 +176,5 @@ The projects document and the registry are written separately, so a change spann
 
 **HTTP & asset safety**
 - **CSRF defense**: Cross-site pages cannot send `X-Console-Request` without a CORS preflight that the console never grants. The recording publish route also accepts a request without it only when `Sec-Fetch-Site: same-origin` and `Origin` matches `Host`; browsers set `Sec-Fetch-Site` and pages cannot forge it.
-- **Security & cache headers**: Every response sets a same-origin CSP (allowing `'wasm-unsafe-eval'` for the browser SDK, media from `storage.googleapis.com` for signed recordings and `blob:` for generated subtitle tracks, and `connect-src` to self plus the relay origin derived from `CONSOLE_RELAY_URL` and any `CONSOLE_RELAY_CONNECT_SRC` sources, disallowing framing) and `X-Content-Type-Options: nosniff`. Non-static responses set `Cache-Control: no-store`, except proxied frame thumbnails (`private, max-age=3600`).
+- **Security & cache headers**: Every response sets a same-origin CSP (allowing `'wasm-unsafe-eval'` for the browser SDK, media from `storage.googleapis.com` for signed recordings and `blob:` for generated subtitle tracks, and `connect-src` to self plus the relay origin derived from `CONSOLE_RELAY_URL` (as both `https://` and `wss://`) and any `CONSOLE_RELAY_CONNECT_SRC` sources, disallowing framing) and `X-Content-Type-Options: nosniff`. Non-static responses set `Cache-Control: no-store`, except proxied frame thumbnails (`private, max-age=3600`).
 - **Static containment**: Path validation prevents escaping `CONSOLE_STATIC_DIR` or serving non-asset files (e.g., a local registry file).
