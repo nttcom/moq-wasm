@@ -1,7 +1,7 @@
 use moqt::RequestErrorCode;
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 
 use crate::modules::directory::track::DownstreamSubscription;
 #[cfg(test)]
@@ -10,7 +10,7 @@ use crate::modules::{
     control_plane::{relay_context::RelayContext, sequences::new_group_request::NewGroupRequest},
     data_plane::cache::store::TrackCacheStore,
     directory::{
-        RendezvousWaiter, RendezvousWake, TrackEntry, TrackLookup, TrackReservation,
+        RendezvousWaiter, TrackEntry, TrackLookup, TrackReservation,
         track::{CreationFailure, CreationState, TrackState},
     },
     domain::{
@@ -128,7 +128,7 @@ pub(crate) enum SubscribeWait {
         track_key: TrackKey,
         requester: SessionPeer,
         timeout: Duration,
-        wake: RendezvousWake,
+        wake: Arc<Notify>,
     },
     Creation(watch::Receiver<CreationState>),
 }

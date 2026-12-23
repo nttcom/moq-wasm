@@ -10,7 +10,7 @@ async fn woken(waiter: &RendezvousWaiter) -> bool {
     let wake = waiter.wake();
     tokio::select! {
         biased;
-        _ = wake.publisher_appeared() => true,
+        _ = wake.notified() => true,
         _ = tokio::task::yield_now() => false,
     }
 }

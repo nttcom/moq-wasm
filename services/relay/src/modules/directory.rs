@@ -126,16 +126,8 @@ pub(crate) struct RendezvousWaiter {
 }
 
 impl RendezvousWaiter {
-    pub(crate) fn wake(&self) -> RendezvousWake {
-        RendezvousWake(self.publisher_appeared.clone())
-    }
-}
-
-pub(crate) struct RendezvousWake(Arc<Notify>);
-
-impl RendezvousWake {
-    pub(crate) async fn publisher_appeared(&self) {
-        self.0.notified().await;
+    pub(crate) fn wake(&self) -> Arc<Notify> {
+        self.publisher_appeared.clone()
     }
 }
 

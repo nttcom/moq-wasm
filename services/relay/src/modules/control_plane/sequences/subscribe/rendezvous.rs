@@ -1,10 +1,9 @@
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
-use tokio::time::Instant;
+use tokio::{sync::Notify, time::Instant};
 
 use crate::modules::{
     control_plane::relay_context::RelayContext,
-    directory::RendezvousWake,
     domain::{session_peer::SessionPeer, track_key::TrackKey},
 };
 
@@ -19,7 +18,7 @@ pub(super) async fn wait_for_publisher(
     track_key: &TrackKey,
     requester: SessionPeer,
     timeout: Duration,
-    wake: &RendezvousWake,
+    wake: &Arc<Notify>,
 ) -> HoldEnd {
     let deadline = Instant::now() + timeout;
     if requester == SessionPeer::Client {
@@ -36,7 +35,7 @@ pub(super) async fn wait_for_publisher(
             return HoldEnd::PublisherAppeared;
         }
         tokio::select! {
-            _ = wake.publisher_appeared() => {}
+            _ = wake.notified() => {}
             _ = tokio::time::sleep_until(deadline) => return HoldEnd::TimedOut,
         }
     }
