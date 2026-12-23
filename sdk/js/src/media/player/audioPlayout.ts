@@ -116,10 +116,8 @@ export class AudioPlayout {
 
   flush(): void {
     this.stopSources()
-    if (this.renderingPoll !== undefined) {
-      clearTimeout(this.renderingPoll)
-      this.renderingPoll = undefined
-    }
+    clearTimeout(this.renderingPoll)
+    this.renderingPoll = undefined
     if (this.held) {
       this.held.sources = []
     }

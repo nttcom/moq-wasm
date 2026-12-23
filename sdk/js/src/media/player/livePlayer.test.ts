@@ -985,6 +985,44 @@ test('a player removed from its PlaybackGroup while reviewing and then disposed 
   }
 })
 
+test('a player removed from its PlaybackGroup is heard alone, and through a new group context once added again', async () => {
+  // Arrange: a player heard through its group's own AudioContext
+  const { environment, group, player, uninstall } = await reviewingPlayerInGroup()
+  const heardInNewContext = async (act: () => void) => {
+    const made = environment.audioContexts.length
+    const started = environment.sourceStarts.length
+    act()
+    await flushEnvironment(environment)
+    environment.advanceTo(environment.nowMs + 160)
+    expect(environment.sourceStarts.length).toBeGreaterThan(started)
+    return environment.audioContexts.slice(made)
+  }
+  try {
+    const [groupContext] = environment.audioContexts
+
+    // Act
+    const alone = await heardInNewContext(() => group.remove(player))
+    const again = await heardInNewContext(() => {
+      group.add(player)
+      group.seek(ENDED_GROUP_MS * MICROS_PER_MILLI)
+    })
+
+    // Assert
+    expect(groupContext.lifecycleCalls).toEqual(['close'])
+    expect(alone).toHaveLength(1)
+    expect(again).toHaveLength(1)
+    expect(again[0].lifecycleCalls).toEqual([])
+    await player.dispose()
+    expect(environment.audioContexts.map(({ lifecycleCalls }) => lifecycleCalls)).toEqual([
+      ['close'],
+      ['close'],
+      ['close']
+    ])
+  } finally {
+    uninstall()
+  }
+})
+
 class LevelReviewSession extends AudioOnlySession {
   override async fetch(_namespace: string[], track: string, start: MoqLocation, end: MoqLocation): Promise<MoqFetch> {
     this.mediaFetches.push(`${track} ${start.groupId}-${end.groupId}`)
