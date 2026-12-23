@@ -193,9 +193,9 @@ impl CatalogStream {
         self.newest_group
     }
 
-    /// The next catalog; one from a group older than the newest yielded, or
-    /// one that does not parse, is logged and skipped. `None` once the catalog
-    /// track ends.
+    /// The next catalog; one from a group older than the newest yielded, one
+    /// that cannot be decrypted, or one that does not parse, is logged and
+    /// skipped. `None` once the catalog track ends.
     pub async fn next(&mut self) -> anyhow::Result<Option<Catalog>> {
         while let Some(object) = self.subscription.next().await? {
             let Some(object) = TrackDecryption::decrypt(self.decryption.as_ref(), object) else {
