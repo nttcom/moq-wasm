@@ -39,6 +39,54 @@ class FixedWaits(unittest.TestCase):
         self.assertEqual(keys(TEST_FILE, line.format("slow decoder")), ["time.sleep(1)"])
 
 
+class RustFixedWaits(unittest.TestCase):
+    def test_a_fixed_sleep_in_test_code_is_reported(self):
+        for path, source, key in (
+            ("services/x/tests/a.rs", "tokio::time::sleep(Duration::from_millis(10)).await;\n",
+             "tokio::time::sleep(Duration::from_millis(10))"),
+            ("services/x/src/tests.rs", "std::thread::sleep(Duration::from_secs(1));\n",
+             "std::thread::sleep(Duration::from_secs(1))"),
+            ("services/x/src/a.rs", "#[cfg(test)]\nmod tests {\n    fn t() { tokio::time::sleep(Duration::from_secs(1)).await; }\n}\n",
+             "tokio::time::sleep(Duration::from_secs(1))"),
+        ):
+            self.assertEqual(keys(path, source), [key])
+
+    def test_polling_paused_and_production_sleeps_are_not_reported(self):
+        for path, source in (
+            ("services/x/tests/a.rs", "while !done { tokio::time::sleep(Duration::from_millis(1)).await; }\n"),
+            ("services/x/tests/a.rs", "loop { tokio::time::sleep(Duration::from_millis(1)).await; }\n"),
+            ("services/x/tests/a.rs", "#[tokio::test(start_paused = true)]\nasync fn t() { tokio::time::sleep(Duration::from_secs(1)).await; }\n"),
+            ("services/x/tests/a.rs", "async fn t() { tokio::time::pause(); tokio::time::sleep(Duration::from_secs(1)).await; }\n"),
+            ("services/x/src/a.rs", "async fn t() { tokio::time::sleep(Duration::from_secs(1)).await; }\n"),
+            ("services/x/src/a.rs", "#[cfg(test)]\nmod tests {\n    // tokio::time::sleep(Duration::from_secs(1))\n}\n"),
+        ):
+            self.assertEqual(keys(path, source), [])
+
+    def test_only_a_complete_exception_comment_exempts_a_line(self):
+        line = "tokio::time::sleep(Duration::from_millis(1)).await;  // rule-exception: {}\n"
+        self.assertEqual(keys("services/x/tests/a.rs", line.format("slow decoder; until 2999-01-01; approved by someone")), [])
+        self.assertEqual(keys("services/x/tests/a.rs", line.format("slow decoder")), ["tokio::time::sleep(Duration::from_millis(1))"])
+
+
+class BrowserFixedWaits(unittest.TestCase):
+    def test_a_fixed_wait_is_reported(self):
+        for path in ("tests/browser-e2e/specs/a.spec.ts", "tests/browser-e2e/run.mjs"):
+            self.assertEqual(keys(path, "await page.waitForTimeout(1_000)\n"), ["waitForTimeout"])
+
+    def test_comments_strings_and_other_files_are_not_reported(self):
+        for path, source in (
+            ("tests/browser-e2e/specs/a.spec.ts", "// page.waitForTimeout(1_000)\nconst s = 'waitForTimeout(1)'\n"),
+            ("tests/browser-e2e/specs/a.spec.ts", "/* page.waitForTimeout(1_000) */\n"),
+            ("examples/browser/a.ts", "await page.waitForTimeout(1_000)\n"),
+        ):
+            self.assertEqual(keys(path, source), [])
+
+    def test_only_a_complete_exception_comment_exempts_a_line(self):
+        line = "await page.waitForTimeout(1_000)  // rule-exception: {}\n"
+        self.assertEqual(keys("tests/browser-e2e/a.ts", line.format("slow decoder; until 2999-01-01; approved by someone")), [])
+        self.assertEqual(keys("tests/browser-e2e/a.ts", line.format("slow decoder")), ["waitForTimeout"])
+
+
 class LogFields(unittest.TestCase):
     def setUp(self):
         self.addCleanup(os.chdir, os.getcwd())
@@ -92,7 +140,11 @@ class AgainstBase(unittest.TestCase):
     def test_an_expired_exception_is_reported(self):
         # Split, so the check does not find an expired exception in this file.
         self.write("time.sleep(1)  # rule-" "exception: slow; until 2020-01-01; approved by someone\n")
-        self.assertEqual([path for path, _ in check.expired_exceptions()], [TEST_FILE])
+        browser = "tests/browser-e2e/a.ts"
+        Path(browser).parent.mkdir(parents=True, exist_ok=True)
+        Path(browser).write_text("await page.waitForTimeout(1)  // rule-" "exception: slow; until 2020-01-01; approved by someone\n")
+        self.git("add", browser)
+        self.assertEqual(sorted(path for path, _ in check.expired_exceptions()), sorted([TEST_FILE, browser]))
 
 
 if __name__ == "__main__":
