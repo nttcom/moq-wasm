@@ -13,6 +13,7 @@ import type {
 import { settle } from '../../testing/settle'
 import { CATALOG_TRACK_NAME } from '../catalog'
 import { buildLocHeader } from '../internal/testing/locHeader'
+import { UNOBSERVED_DELIVERIES } from './deliveryObserver'
 import { LivePlayer } from './livePlayer'
 import { PlaybackGroup } from './playbackGroup'
 import { FakeMediaEnvironment, fakeAudioData } from './testing/fakeMediaEnvironment'
@@ -867,7 +868,6 @@ function installReviewAudioDecoderFakes(): () => void {
 
 const ENDED_GROUP_MS = 1_759_924_100_000
 
-/// An audio-only live broadcast whose newest group, at `ENDED_GROUP_MS`, has ended, so that it can be reviewed.
 async function playerWithEndedGroup(environment: FakeMediaEnvironment): Promise<LivePlayer> {
   const session = new LevelReviewSession()
   const player = await audioOnlyPlayer(environment, session, audioCatalog('opus'))
@@ -940,7 +940,7 @@ async function reviewingPlayerInGroup(): Promise<{
 }
 
 test('a player disposed while reviewing leaves its PlaybackGroup and closes the context the group made', async () => {
-  // Arrange: a player reviewing through its group's own AudioContext
+  // Arrange
   const { environment, group, player, uninstall } = await reviewingPlayerInGroup()
   try {
     expect(group.state.range).toBeDefined()
@@ -951,7 +951,7 @@ test('a player disposed while reviewing leaves its PlaybackGroup and closes the 
     // Act
     await player.dispose()
 
-    // Assert: the player left the group, and the context the group made is closed
+    // Assert
     expect(group.state.range).toBeUndefined()
     expect(environment.audioContexts.every((context) => context.lifecycleCalls.includes('close'))).toBe(true)
   } finally {
@@ -960,7 +960,7 @@ test('a player disposed while reviewing leaves its PlaybackGroup and closes the 
 })
 
 test('a player removed from its PlaybackGroup while reviewing and then disposed closes the group context at the remove', async () => {
-  // Arrange: a player reviewing through its group's own AudioContext
+  // Arrange
   const { environment, group, player, uninstall } = await reviewingPlayerInGroup()
   try {
     expect(group.state.range).toBeDefined()
@@ -969,16 +969,16 @@ test('a player removed from its PlaybackGroup while reviewing and then disposed 
     expect(environment.audioContexts.every((context) => context.lifecycleCalls.length === 0)).toBe(true)
     const groupContext = environment.audioContexts[0]
 
-    // Act: remove the player while it reviews, then dispose it
+    // Act
     group.remove(player)
 
-    // Assert: the group's context closed at the remove
+    // Assert
     expect(groupContext.lifecycleCalls).toEqual(['close'])
 
     // Act
     await player.dispose()
 
-    // Assert: every context is closed after the dispose
+    // Assert
     expect(environment.audioContexts.every((context) => context.lifecycleCalls.includes('close'))).toBe(true)
   } finally {
     uninstall()
@@ -986,23 +986,21 @@ test('a player removed from its PlaybackGroup while reviewing and then disposed 
 })
 
 test('a player removed from its PlaybackGroup is heard alone, and through a new group context once added again', async () => {
-  // Arrange: a player heard through its group's own AudioContext
+  // Arrange
   const { environment, group, player, uninstall } = await reviewingPlayerInGroup()
-  const heardInNewContext = async (act: () => void) => {
+  const contextsMadeBy = async (act: () => void) => {
     const made = environment.audioContexts.length
-    const started = environment.sourceStarts.length
     act()
     await flushEnvironment(environment)
     environment.advanceTo(environment.nowMs + 160)
-    expect(environment.sourceStarts.length).toBeGreaterThan(started)
     return environment.audioContexts.slice(made)
   }
   try {
     const [groupContext] = environment.audioContexts
 
     // Act
-    const alone = await heardInNewContext(() => group.remove(player))
-    const again = await heardInNewContext(() => {
+    const alone = await contextsMadeBy(() => group.remove(player))
+    const again = await contextsMadeBy(() => {
       group.add(player)
       group.seek(ENDED_GROUP_MS * MICROS_PER_MILLI)
     })
@@ -1012,6 +1010,8 @@ test('a player removed from its PlaybackGroup is heard alone, and through a new 
     expect(alone).toHaveLength(1)
     expect(again).toHaveLength(1)
     expect(again[0].lifecycleCalls).toEqual([])
+    expect(alone[0].bufferSampleRates.length).toBeGreaterThan(0)
+    expect(again[0].bufferSampleRates.length).toBeGreaterThan(0)
     await player.dispose()
     expect(environment.audioContexts.map(({ lifecycleCalls }) => lifecycleCalls)).toEqual([
       ['close'],
@@ -1020,6 +1020,62 @@ test('a player removed from its PlaybackGroup is heard alone, and through a new 
     ])
   } finally {
     uninstall()
+  }
+})
+
+test('a player its delivery observer takes out of the PlaybackGroup during a group seek leaves no context open', async () => {
+  // Arrange: a live player heard in review once, then live again with a video switch pending
+  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0.04 })
+  const uninstallDecoders = installReviewAudioDecoderFakes()
+  ;(globalThis as Record<string, unknown>).VideoDecoder = { isConfigSupported: async () => ({ supported: true }) }
+  try {
+    const session = new SwitchableVideoSession()
+    const group = new PlaybackGroup()
+    let removes = false
+    const player: LivePlayer = new LivePlayer({
+      container: new FakePictureContainer() as unknown as HTMLElement,
+      deliveryObserver: {
+        ...UNOBSERVED_DELIVERIES,
+        forget: () => {
+          if (removes) {
+            removes = false
+            group.remove(player)
+          }
+        }
+      }
+    })
+    await player.start(session.session, ['room'])
+    session.open(CATALOG_TRACK_NAME)[0].deliver(1n, switchableVideoCatalog())
+    await flushEnvironment(environment)
+    await deliverAudio(environment, session, 110n, ENDED_GROUP_MS + 1_000)
+    session.open('timeline')[0].deliver(
+      1n,
+      JSON.stringify([
+        [0, [109, 0], ENDED_GROUP_MS],
+        [1_000, [110, 0], ENDED_GROUP_MS + 1_000]
+      ])
+    )
+    await flushEnvironment(environment)
+    group.add(player)
+    group.seek(ENDED_GROUP_MS * MICROS_PER_MILLI)
+    await flushEnvironment(environment)
+    const [groupContext] = environment.audioContexts
+    expect(groupContext.lifecycleCalls).toEqual([])
+    group.goLive()
+    await player.selectVideoTrack(session.open('video').length > 0 ? 'video2' : 'video')
+
+    // Act
+    removes = true
+    group.seek(ENDED_GROUP_MS * MICROS_PER_MILLI)
+    await flushEnvironment(environment)
+    await player.dispose()
+
+    // Assert
+    expect(removes).toBe(false)
+    expect(environment.audioContexts.every(({ lifecycleCalls }) => lifecycleCalls.includes('close'))).toBe(true)
+  } finally {
+    environment.uninstall()
+    uninstallDecoders()
   }
 })
 
@@ -1049,6 +1105,50 @@ class LevelReviewSession extends AudioOnlySession {
         yield* objects
       }
     } as unknown as MoqFetch
+  }
+}
+
+function switchableVideoCatalog(): string {
+  const video = { name: 'video', packaging: 'loc', role: 'video', isLive: true, codec: 'vp8', altGroup: 1 }
+  return JSON.stringify({
+    version: 'draft-02',
+    tracks: [
+      video,
+      { ...video, name: 'video2' },
+      ...JSON.parse(audioCatalog('opus')).tracks,
+      { name: 'timeline', packaging: 'mediatimeline', depends: ['video', 'video2', 'audio'], isLive: true }
+    ]
+  })
+}
+
+class SwitchableVideoSession extends LevelReviewSession {
+  override async subscribeCurrentGroup(
+    namespace: string[],
+    track: string,
+    options?: MoqSubscribeGroupStartOptions
+  ): Promise<MoqSubscription> {
+    const subscription = await super.subscribeCurrentGroup(namespace, track, options)
+    return Object.assign(subscription, {
+      async *events() {},
+      async *groups() {},
+      setForward: async () => {},
+      requestNewGroup: async () => {}
+    })
+  }
+
+  override async subscribe(
+    namespace: string[],
+    track: string,
+    options?: MoqSubscribeGroupStartOptions
+  ): Promise<MoqSubscription> {
+    return Object.assign(await super.subscribe(namespace, track, options), { setForward: async () => {} })
+  }
+
+  override async fetch(namespace: string[], track: string, start: MoqLocation, end: MoqLocation): Promise<MoqFetch> {
+    if (track === 'audio') {
+      return super.fetch(namespace, track, start, end)
+    }
+    return { async *[Symbol.asyncIterator]() {} } as unknown as MoqFetch
   }
 }
 

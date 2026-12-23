@@ -955,10 +955,14 @@ export class LivePlayer {
   }
 
   private align(positionMicros: number): void {
-    const clock = this.group?.clock
     const target = this.timeline.groups.resolveSeekTarget(positionMicros)
-    if (clock && target) {
-      this.playReview(this.beginReview(target, positionMicros), clock)
+    if (!target) {
+      return
+    }
+    // Calls the page's delivery observer, which may take this player out of the group.
+    this.abandonVideoSwitch()
+    if (this.group) {
+      this.playReview(this.beginReview(target, positionMicros), this.group.clock)
     }
   }
 
