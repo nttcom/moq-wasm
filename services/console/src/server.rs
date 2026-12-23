@@ -2516,7 +2516,6 @@ mod tests {
 
     fn streaming_answer(body: ChannelBody) -> Response<ChannelBody> {
         let mut response = Response::new(body);
-        *response.status_mut() = StatusCode::OK;
         response.headers_mut().insert(
             CONTENT_TYPE,
             HeaderValue::from_static("application/x-ndjson"),
@@ -2524,8 +2523,7 @@ mod tests {
         response
     }
 
-    /// Answers the room of a recording, and its replay request with `replay`.
-    async fn fake_recorder(
+    async fn replay_recorder(
         replay: impl Fn() -> Response<ChannelBody> + Send + Sync + 'static,
     ) -> (
         String,
@@ -2555,7 +2553,7 @@ mod tests {
         HttpServer,
     ) {
         let (gate, gate_rx) = tokio::sync::watch::channel(false);
-        let (url, requests, server) = fake_recorder(move || {
+        let (url, requests, server) = replay_recorder(move || {
             let mut gate = gate_rx.clone();
             let (sender, receiver) = tokio::sync::mpsc::channel(4);
             sender
@@ -2585,7 +2583,7 @@ mod tests {
     ) {
         let closed = Arc::new(tokio::sync::Notify::new());
         let closed_in_handler = Arc::clone(&closed);
-        let (url, requests, server) = fake_recorder(move || {
+        let (url, requests, server) = replay_recorder(move || {
             let (sender, receiver) = tokio::sync::mpsc::channel(1);
             tokio::spawn(async move {
                 let mut tick = tokio::time::interval(Duration::from_millis(25));
@@ -2663,7 +2661,7 @@ mod tests {
     #[tokio::test]
     async fn a_recording_replay_is_requested_with_a_token_that_publishes_only_that_replay() {
         // Arrange
-        let (url, requests, _server) = fake_recorder(move || {
+        let (url, requests, _server) = replay_recorder(|| {
             whole_answer(StatusCode::OK, "{\"namespace_prefix\":\"app-1/room\"}\n")
         })
         .await;
@@ -2757,7 +2755,8 @@ mod tests {
                 "recorder_unavailable",
             ),
         ] {
-            let (url, _requests, _server) = fake_recorder(move || whole_answer(status, "{}")).await;
+            let (url, _requests, _server) =
+                replay_recorder(move || whole_answer(status, "{}")).await;
             let console = start_console_with_recorder(&url).await;
 
             // Act
@@ -2826,7 +2825,7 @@ mod tests {
     async fn a_recording_replay_accepts_a_same_origin_request_without_the_console_header() {
         // Arrange
         let (recorder_url, requests, _server) =
-            fake_recorder(move || whole_answer(StatusCode::OK, "{}\n")).await;
+            replay_recorder(|| whole_answer(StatusCode::OK, "{}\n")).await;
         let console = start_console_with_recorder(&recorder_url).await;
         let url = format!(
             "{}/api/apps/app-1/recordings/1700000000000-000001/publish",
