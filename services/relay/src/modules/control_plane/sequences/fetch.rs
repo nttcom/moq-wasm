@@ -32,7 +32,6 @@ pub(crate) struct Fetch;
 
 struct CacheTarget {
     cache: Arc<TrackCache>,
-    start_location: moqt::object::Location,
     end_location: moqt::object::Location,
 }
 
@@ -45,11 +44,6 @@ struct FetchTarget {
 struct PreparedUpstreamFetch {
     handle: moqt::fetch::FetchHandle,
     upstream_publisher_session_id: SessionId,
-}
-
-enum FetchSource {
-    Cache(CacheTarget),
-    Upstream,
 }
 
 #[derive(Debug, PartialEq)]
@@ -153,17 +147,13 @@ impl Fetch {
             }
         };
         let source = match source {
-            FetchSource::Upstream if fill_budget.forbids_waiting() => {
-                Self::serve_at_hand(&target, cache_store)
-                    .map_or(FetchSource::Upstream, FetchSource::Cache)
-            }
+            None if fill_budget.forbids_waiting() => Self::serve_at_hand(&target, cache_store),
             source => source,
         };
 
         match source {
-            FetchSource::Cache(CacheTarget {
+            Some(CacheTarget {
                 cache,
-                start_location,
                 end_location,
             }) => {
                 let track_properties = table.track_state(&target.track_key).map_or_else(
@@ -188,14 +178,14 @@ impl Fetch {
                     subscriber_session_id: session_id,
                     request_id,
                     cache,
-                    start_location,
+                    start_location: target.start_location,
                     end_location,
                     group_order: handler.group_order(),
                     wait: fill_budget.delivery_wait(handler.marks_unknown_ranges()),
                 };
                 super::start_fetch_delivery(forwarder, fetch_request).await;
             }
-            FetchSource::Upstream => {
+            None => {
                 // Joining Fetches forward as Standalone: the target is already
                 // resolved to the absolute range whose end is the equivalent
                 // Standalone Fetch encoding (§9.16.2.1, largest + 1).
@@ -366,7 +356,7 @@ impl Fetch {
         handler: &dyn FetchHandler,
         table: &InMemoryLocalPubSubDirectory,
         cache_store: &TrackCacheStore,
-    ) -> Result<(FetchTarget, FetchSource), FetchError> {
+    ) -> Result<(FetchTarget, Option<CacheTarget>), FetchError> {
         let target = self.resolve_fetch_target(session_id, handler, table)?;
         if super::subscribe::is_latched_malformed(cache_store, &target.track_key) {
             return Err(FetchError::MalformedTrack);
@@ -423,7 +413,7 @@ impl Fetch {
         target: &FetchTarget,
         cache_store: &TrackCacheStore,
         upstream_largest: Option<moqt::object::Location>,
-    ) -> Result<FetchSource, FetchError> {
+    ) -> Result<Option<CacheTarget>, FetchError> {
         let start_location = target.start_location;
         let end_location = target.end_location;
         let Some(cache) = cache_store.get(&target.track_key) else {
@@ -432,13 +422,12 @@ impl Fetch {
                 track_name = %target.track_key.track_name,
                 "No cached track for fetch"
             );
-            return Ok(FetchSource::Upstream);
+            return Ok(None);
         };
         let source = match cache.resolve_fetch_range(start_location, end_location, upstream_largest)
         {
-            FetchRangeResolution::Serve { end_location } => FetchSource::Cache(CacheTarget {
+            FetchRangeResolution::Serve { end_location } => Some(CacheTarget {
                 cache,
-                start_location,
                 end_location,
             }),
             FetchRangeResolution::InvalidRange => return Err(FetchError::InvalidRange),
@@ -453,7 +442,7 @@ impl Fetch {
                     end_object_id = end_location.object_id,
                     "Cached track cannot serve full fetch range locally"
                 );
-                FetchSource::Upstream
+                None
             }
         };
         Ok(source)
@@ -469,7 +458,6 @@ impl Fetch {
         let end_location = cache.known_end_location(target.start_location, target.end_location)?;
         Some(CacheTarget {
             cache,
-            start_location: target.start_location,
             end_location,
         })
     }
@@ -987,12 +975,12 @@ mod tests {
 
         // Assert
         match source {
-            FetchSource::Upstream => {
+            None => {
                 assert_eq!(target.track_key, TrackKey::new(ns("ns"), "track"));
                 assert_eq!(target.start_location, start);
                 assert_eq!(target.end_location, end);
             }
-            FetchSource::Cache(_) => panic!("expected upstream fetch"),
+            Some(_) => panic!("expected upstream fetch"),
         }
     }
 
@@ -1015,7 +1003,7 @@ mod tests {
             .unwrap();
 
         // Assert
-        assert!(matches!(source, FetchSource::Upstream));
+        assert!(source.is_none());
     }
 
     #[test]
@@ -1039,7 +1027,7 @@ mod tests {
             .unwrap();
 
         // Assert
-        assert!(matches!(source, FetchSource::Upstream));
+        assert!(source.is_none());
     }
 
     #[test]
@@ -1064,11 +1052,11 @@ mod tests {
 
         // Assert
         match source {
-            FetchSource::Upstream => {
+            None => {
                 assert_eq!(target.start_location, start);
                 assert_eq!(target.end_location, end);
             }
-            FetchSource::Cache(_) => {
+            Some(_) => {
                 panic!("leading cache gaps must be forwarded upstream")
             }
         }
@@ -1096,10 +1084,10 @@ mod tests {
 
         // Assert
         match source {
-            FetchSource::Cache(resolved) => {
+            Some(resolved) => {
                 assert_eq!(resolved.end_location, location(0, 3));
             }
-            FetchSource::Upstream => {
+            None => {
                 panic!("covered fetch range should be served locally with clamped end")
             }
         }
@@ -1157,7 +1145,7 @@ mod tests {
         );
 
         // Assert: the start is not after the Largest Object, so no INVALID_RANGE (draft-14 §9.16.3, draft-18 §10.12.3)
-        assert!(matches!(result, Ok((_, FetchSource::Upstream))));
+        assert!(matches!(result, Ok((_, None))));
     }
 
     #[test]
@@ -1193,7 +1181,7 @@ mod tests {
         let end = location(1, 4);
 
         // Act
-        let (_, source) = Fetch
+        let (target, source) = Fetch
             .resolve_target_and_source(
                 2,
                 &MockFetchHandler::fetching(standalone_fetch_params(start, end)),
@@ -1204,11 +1192,11 @@ mod tests {
 
         // Assert
         match source {
-            FetchSource::Cache(resolved) => {
-                assert_eq!(resolved.start_location, start);
+            Some(resolved) => {
+                assert_eq!(target.start_location, start);
                 assert_eq!(resolved.end_location, end);
             }
-            FetchSource::Upstream => {
+            None => {
                 panic!("expected cache fetch readiness")
             }
         }
@@ -1573,12 +1561,12 @@ mod tests {
 
         // Assert
         match source {
-            FetchSource::Upstream => {
+            None => {
                 assert_eq!(target.track_key, TrackKey::new(ns("ns"), "track"));
                 assert_eq!(target.start_location, location(0, 0));
                 assert_eq!(target.end_location, location(1, 2));
             }
-            FetchSource::Cache(_) => {
+            Some(_) => {
                 panic!("joining fetch with missing local coverage must be forwarded upstream")
             }
         }
@@ -1613,11 +1601,11 @@ mod tests {
 
         // Assert: start = {joining_start, 0}, end = largest + 1 (Standalone encoding, §9.16.2.1)
         match source {
-            FetchSource::Upstream => {
+            None => {
                 assert_eq!(target.start_location, location(1, 0));
                 assert_eq!(target.end_location, location(2, 4));
             }
-            FetchSource::Cache(_) => panic!("cold cache must forward upstream"),
+            Some(_) => panic!("cold cache must forward upstream"),
         }
     }
 
@@ -1650,11 +1638,11 @@ mod tests {
 
         // Assert
         match source {
-            FetchSource::Upstream => {
+            None => {
                 assert_eq!(target.start_location, location(0, 0));
                 assert_eq!(target.end_location, location(1, 2));
             }
-            FetchSource::Cache(_) => panic!("cold cache must forward upstream"),
+            Some(_) => panic!("cold cache must forward upstream"),
         }
     }
 
