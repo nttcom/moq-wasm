@@ -880,7 +880,7 @@ pub(crate) async fn index_recording(
                 tracing::debug!(recording_id = %key.id(), "recording has no transcript yet");
                 return Ok(IndexOutcome::Skipped);
             };
-            let records = transcript::records_from_transcript(&transcript);
+            let records = transcript::records_from_transcript(&transcript, &state.namespace_prefix);
             (records, transcript.origin_unix_us / 1000)
         }
     };

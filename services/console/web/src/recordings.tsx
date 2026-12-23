@@ -458,11 +458,13 @@ function RecordingDetail({
       return
     }
     const url = URL.createObjectURL(
-      new Blob([formatTranscriptVtt(transcript.segments)], { type: 'text/vtt;charset=utf-8' })
+      new Blob([formatTranscriptVtt(transcript.segments, recording.namespace_prefix)], {
+        type: 'text/vtt;charset=utf-8'
+      })
     )
     setVttUrl(url)
     return () => URL.revokeObjectURL(url)
-  }, [playingComposite, transcript])
+  }, [playingComposite, recording.namespace_prefix, transcript])
 
   const highlightedIndex = playback && transcript ? passageSegmentIndex(transcript.segments, playback.startMs) : -1
 
@@ -591,7 +593,7 @@ function RecordingDetail({
                     onClick={() =>
                       downloadText(
                         `transcript-${recording.id}.txt`,
-                        formatTranscriptText(transcript.segments),
+                        formatTranscriptText(transcript.segments, recording.namespace_prefix),
                         'text/plain;charset=utf-8'
                       )
                     }
@@ -604,7 +606,7 @@ function RecordingDetail({
                     onClick={() =>
                       downloadText(
                         `transcript-${recording.id}.vtt`,
-                        formatTranscriptVtt(transcript.segments),
+                        formatTranscriptVtt(transcript.segments, recording.namespace_prefix),
                         'text/vtt;charset=utf-8'
                       )
                     }
@@ -616,7 +618,11 @@ function RecordingDetail({
             </div>
             <ErrorText message={failure ? describeError(failure) : null} />
             {transcript && transcript.segments.length > 0 && (
-              <TranscriptList segments={transcript.segments} highlightedIndex={highlightedIndex} />
+              <TranscriptList
+                segments={transcript.segments}
+                room={recording.namespace_prefix}
+                highlightedIndex={highlightedIndex}
+              />
             )}
             {transcriptDone && !transcript && !failure && <p className="mt-2 text-xs text-muted">読み込み中…</p>}
           </section>
@@ -628,9 +634,11 @@ function RecordingDetail({
 
 function TranscriptList({
   segments,
+  room,
   highlightedIndex = -1
 }: {
   segments: TranscriptSegment[]
+  room: string
   highlightedIndex?: number
 }) {
   const highlightedRef = useRef<HTMLLIElement | null>(null)
@@ -648,7 +656,7 @@ function TranscriptList({
           className={`flex gap-2${index === highlightedIndex ? ' -mx-2 rounded-md bg-brand-50 px-2' : ''}`}
         >
           <span className="shrink-0 font-mono text-xs text-muted tabular-nums">{formatClock(segment.start_ms)}</span>
-          <span className="shrink-0 font-bold text-strong">{speakerName(segment.speaker)}</span>
+          <span className="shrink-0 font-bold text-strong">{speakerName(segment.speaker, room)}</span>
           <span className="text-body">{segment.text}</span>
         </li>
       ))}
@@ -708,7 +716,7 @@ function PassageContent({ appId, recordingId, passage }: { appId: string; record
       {passage.speaker !== undefined && (
         <>
           {' '}
-          <span className="font-bold text-strong">{speakerName(passage.speaker)}:</span>
+          <span className="font-bold text-strong">{passage.speaker}:</span>
         </>
       )}
       {passage.text !== undefined && (
@@ -762,7 +770,7 @@ function SearchTranscript({ appId, hit, startMs }: { appId: string; hit: Recordi
     >
       <ErrorText message={failure && !missing ? describeError(failure) : null} />
       {transcript && transcript.segments.length > 0 && (
-        <TranscriptList segments={transcript.segments} highlightedIndex={highlightedIndex} />
+        <TranscriptList segments={transcript.segments} room={hit.room} highlightedIndex={highlightedIndex} />
       )}
       {transcript && transcript.segments.length === 0 && <p className="text-xs text-muted">文字起こしはありません。</p>}
       {missing && (

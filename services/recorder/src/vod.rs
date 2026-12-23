@@ -699,6 +699,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn serves_the_batch_transcript_of_a_member_below_the_room() {
+        // Arrange: a member published two levels below the room, with a batch transcript
+        let (store, recording) = stored_room(vec![(
+            "anon/room/site/alice",
+            vec![recorded_audio_archive(0)],
+        )])
+        .await;
+        store
+            .write_transcript(
+                &room_record_key(),
+                &Transcript {
+                    version: 1,
+                    asr: "cohere-transcribe-2".to_string(),
+                    origin_unix_us: 0,
+                    segments: vec![TranscriptSegment {
+                        speaker: "anon/room/site/alice".to_string(),
+                        start_ms: 1_500,
+                        end_ms: 1_800,
+                        text: "deep".to_string(),
+                    }],
+                },
+            )
+            .await
+            .unwrap();
+
+        // Act
+        let built = build_tracks(&recording).await.unwrap();
+
+        // Assert: the transcript is served under site/alice with the speaker below the room
+        assert_eq!(
+            transcript_in(&built, "anon/room/recordings/id/site/alice/camera/0"),
+            Some(vec![json!({
+                "M": 1_500,
+                "data": { "speaker": "site/alice", "text": "deep" },
+            })])
+        );
+    }
+
+    #[tokio::test]
     async fn attaches_a_caption_just_before_a_sessions_first_timestamp() {
         // Arrange: alice's first stored audio starts at 1,400,000 us and a caption rounds to 1,399 ms
         let (store, recording) =
