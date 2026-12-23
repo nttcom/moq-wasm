@@ -421,9 +421,9 @@ impl BroadcastTrackWriter {
     ) -> Result<Option<u64>> {
         let stored = self.last_object_id_plus_one.load(Ordering::Acquire);
         let group = next_boundary(stored.checked_sub(1), new_group);
-        let (outcome, _) = self
+        let outcome = self
             .context
-            .send_object(
+            .write_track_object(
                 &self.track_name,
                 OutgoingObject {
                     group,
@@ -439,7 +439,10 @@ impl BroadcastTrackWriter {
     /// Sends `payload` as its own group. Returns the group ID if a subscriber
     /// took it, else `None`.
     pub async fn write_group(&self, payload: Bytes) -> Result<Option<u64>> {
-        let (outcome, _) = self.context.send_group(&self.track_name, payload).await?;
+        let outcome = self
+            .context
+            .write_track_group(&self.track_name, payload)
+            .await?;
         self.record_outcome(&outcome);
         Ok(sent_group(&outcome))
     }
@@ -515,6 +518,7 @@ mod tests {
         fetch::{Fetch, FetchOption},
         object::{ExtensionHeaders, KeyValuePair, Location, ObjectStatus, VariantType},
         publish::{GroupBoundary, OutgoingObject, Retention},
+        subscribe::SubscribeOption,
         wire::draft18,
     };
     use msf::{Catalog, KnownPackaging, Track};
@@ -1664,6 +1668,134 @@ mod tests {
             let decrypted = decryption.try_unprotect(object.into()).unwrap();
             assert_eq!(decrypted.payload, Bytes::copy_from_slice(expected));
         }
+    }
+
+    #[tokio::test]
+    async fn a_write_after_end_does_not_revive_the_track() {
+        // Arrange
+        let mut relay = FakeRelay::spawn_draft18("e2ee-writer-after-end");
+        let keys = keys_with_send_key(1, 1);
+        let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
+        let writer = broadcast
+            .publish_track(
+                "events",
+                PublishTrackOptions {
+                    retention: Retention::For(TEST_TIMEOUT),
+                    ..PublishTrackOptions::default()
+                },
+            )
+            .await
+            .unwrap();
+        writer.end().await.unwrap();
+
+        // Act
+        writer
+            .write(
+                Bytes::from_static(b"[]"),
+                false,
+                ExtensionHeaders::default(),
+            )
+            .await
+            .unwrap();
+        let relay_session = relay.session().await;
+        let subscribed = tokio::time::timeout(
+            TEST_TIMEOUT,
+            relay_session.subscriber().subscribe(
+                parse_namespace_path(NAMESPACE),
+                TrackName::from("events"),
+                SubscribeOption::default(),
+            ),
+        )
+        .await
+        .expect("the SUBSCRIBE must be answered");
+
+        // Assert
+        assert!(
+            subscribed.is_err(),
+            "the ended track must not accept SUBSCRIBE"
+        );
+    }
+
+    #[tokio::test]
+    async fn broadcast_track_writer_writes_do_not_grow_the_stream_ledger() {
+        // Arrange
+        let mut relay = FakeRelay::spawn_draft18("e2ee-writer-ledger");
+        let keys = keys_with_send_key(1, 1);
+        let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
+        broadcast.announce().await.unwrap();
+        let writer = broadcast
+            .publish_track(
+                "events",
+                PublishTrackOptions {
+                    publish: true,
+                    retention: Retention::For(TEST_TIMEOUT),
+                    ..PublishTrackOptions::default()
+                },
+            )
+            .await
+            .unwrap();
+        let mut reader = relay.track_reader("events").await;
+        writer
+            .write(Bytes::from_static(b"a"), true, ExtensionHeaders::default())
+            .await
+            .unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, reader.next_object())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+
+        // Act
+        for payload in [b"b", b"c", b"d"] {
+            writer
+                .write(
+                    Bytes::copy_from_slice(payload),
+                    false,
+                    ExtensionHeaders::default(),
+                )
+                .await
+                .unwrap();
+        }
+        let streams = broadcast.streams();
+
+        // Assert
+        assert!(
+            streams.iter().all(|record| record.track_name != "events"),
+            "{streams:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn dropping_the_session_ends_a_publish_track_writers_waits() {
+        // Arrange
+        let relay = FakeRelay::spawn_draft18("e2ee-writer-drop-session");
+        let session = relay.connect().await;
+        let broadcast = Broadcast::new(&session, namespace());
+        let options = PublishTrackOptions {
+            on_demand: true,
+            ..PublishTrackOptions::default()
+        };
+        let writer = broadcast.publish_track("events", options).await.unwrap();
+        let on_demand = broadcast.publish_track("demand", options).await.unwrap();
+        assert!(
+            !tokio::time::timeout(TEST_TIMEOUT, on_demand.demand_change())
+                .await
+                .unwrap()
+                .unwrap()
+        );
+
+        // Act: drop the broadcast and the last session handle
+        drop(broadcast);
+        drop(session);
+        let (subscribed, demand) = tokio::time::timeout(TEST_TIMEOUT, async {
+            tokio::join!(writer.next_subscriber(), on_demand.demand_change())
+        })
+        .await
+        .expect("the writer must not keep the session alive");
+
+        // Assert
+        assert!(!subscribed);
+        assert!(demand.is_err(), "{demand:?}");
     }
 
     #[tokio::test]

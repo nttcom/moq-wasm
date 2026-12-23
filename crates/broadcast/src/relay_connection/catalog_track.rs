@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use bytes::Bytes;
-use moqt::{TrackName, publish::WriteOutcome};
+use moqt::{TrackName, client, publish::WriteOutcome};
 use msf::CATALOG_TRACK_NAME;
 use tokio::sync::Mutex;
 
@@ -11,13 +11,15 @@ use crate::broadcast::{build_catalog, is_cmaf};
 
 pub(super) struct CatalogTrack {
     pub(super) context: Arc<BroadcastContext>,
+    pub(super) client: Arc<client::Session>,
     sending: Mutex<()>,
 }
 
 impl CatalogTrack {
-    pub(super) fn new(context: Arc<BroadcastContext>) -> Self {
+    pub(super) fn new(context: Arc<BroadcastContext>, client: Arc<client::Session>) -> Self {
         Self {
             context,
+            client,
             sending: Mutex::new(()),
         }
     }
@@ -94,7 +96,6 @@ impl CatalogTrack {
             .published_tracks
             .insert(track_name.to_string());
         Ok(self
-            .context
             .client
             .publish(&self.context.namespace, track_name)
             .await?)

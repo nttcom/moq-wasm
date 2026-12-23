@@ -142,8 +142,10 @@ impl NamespaceState {
     }
 }
 
+/// Shared by the broadcast's handler, catalog and track writers. Track writers
+/// hold it, so it must not hold the client session, which would keep the
+/// session alive after its last handle is dropped.
 pub(crate) struct BroadcastContext {
-    client: Arc<client::Session>,
     origin: OriginalPublisher,
     namespace: Vec<String>,
     track_namespace: TrackNamespace,
@@ -210,6 +212,24 @@ impl BroadcastContext {
         let (outcome, bytes) = self.write_group(track_name, payload).await?;
         let sent = self.ledger.record_group(track_name, &outcome, bytes);
         Ok((outcome, sent))
+    }
+
+    pub(crate) async fn write_track_object(
+        &self,
+        track_name: &str,
+        object: OutgoingObject,
+    ) -> Result<WriteOutcome> {
+        self.state.lock().await.ensure_open()?;
+        Ok(self.write_object(track_name, object).await?.0)
+    }
+
+    pub(crate) async fn write_track_group(
+        &self,
+        track_name: &str,
+        payload: Bytes,
+    ) -> Result<WriteOutcome> {
+        self.state.lock().await.ensure_open()?;
+        Ok(self.write_group(track_name, payload).await?.0)
     }
 
     async fn write_object(
@@ -292,6 +312,7 @@ impl BroadcastContext {
 }
 
 pub(crate) struct ConnectedRelay {
+    client: Arc<client::Session>,
     context: Arc<BroadcastContext>,
     handler: HandlerId,
     announcing: Mutex<()>,
@@ -317,7 +338,6 @@ impl ConnectedRelay {
         keys: Option<NamespaceKeys>,
     ) -> Self {
         let context = Arc::new(BroadcastContext {
-            client: client.clone(),
             origin: client.original_publisher().clone(),
             track_namespace: TrackNamespace::from(namespace.as_slice()),
             namespace,
@@ -331,8 +351,9 @@ impl ConnectedRelay {
             state: context.state.clone(),
             ledger: context.ledger.clone(),
         }));
-        let catalog = Arc::new(CatalogTrack::new(context.clone()));
+        let catalog = Arc::new(CatalogTrack::new(context.clone(), client.clone()));
         Self {
+            client: client.clone(),
             context,
             handler,
             announcing: Mutex::new(()),
@@ -342,7 +363,7 @@ impl ConnectedRelay {
     }
 
     pub(crate) fn client(&self) -> &Arc<client::Session> {
-        &self.context.client
+        &self.client
     }
 
     pub(crate) fn namespace(&self) -> &[String] {
@@ -354,11 +375,11 @@ impl ConnectedRelay {
     }
 
     pub(crate) fn transport_stats(&self) -> TransportStats {
-        self.context.client.transport_stats()
+        self.client.transport_stats()
     }
 
     fn stop_answering(&self) {
-        self.context.client.remove_handler(self.handler);
+        self.client.remove_handler(self.handler);
     }
 
     pub(crate) async fn close(&self) -> Result<()> {
@@ -386,13 +407,8 @@ impl ConnectedRelay {
         result = result.and(self.catalog.end().await);
         {
             let _announcing = self.announcing.lock().await;
-            if self.context.client.announces(&self.context.namespace) {
-                result = result.and(
-                    self.context
-                        .client
-                        .unannounce(&self.context.namespace)
-                        .await,
-                );
+            if self.client.announces(&self.context.namespace) {
+                result = result.and(self.client.unannounce(&self.context.namespace).await);
             }
         }
         self.stop_answering();
@@ -419,8 +435,7 @@ impl ConnectedRelay {
         };
 
         if announce_needed {
-            self.context
-                .client
+            self.client
                 .announce(&self.context.namespace)
                 .await
                 .map_err(|error| AnnounceError::Request {
@@ -464,7 +479,6 @@ impl ConnectedRelay {
             .offered_retentions
             .insert(track_name.to_string(), options.retention);
         let writer = self
-            .context
             .client
             .publish_track(&self.context.namespace, track_name, options)
             .await?;
