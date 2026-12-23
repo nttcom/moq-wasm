@@ -1,7 +1,7 @@
 use std::{
     net::{Ipv6Addr, SocketAddr},
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -22,12 +22,16 @@ use tokio_tungstenite::{
     },
 };
 
-use super::{HANDSHAKE_TIMEOUT, HTTP11_ALPN, tungstenite_transport::split, web_socket_config};
+use super::{
+    CONNECT_ATTEMPT_HEADER, HANDSHAKE_TIMEOUT, HTTP11_ALPN, tungstenite_transport::split,
+    web_socket_config,
+};
 use crate::modules::{
     executor::{self, AbortOnDrop},
     transport::{
         accept_error::AcceptError,
         application_protocol::ApplicationProtocols,
+        connect_timing::{ConnectPhase, ConnectTiming},
         qmux::{qmux_connection::QmuxConnection, stream_id::Role, subprotocol},
         server_transport_config::load_cert_and_key,
         transport_addresses::TransportAddresses,
@@ -106,15 +110,19 @@ async fn accept_loop(
         let accepted_sender = accepted_sender.clone();
         let protocols = protocols.clone();
         executor::spawn("WebSocket Handshake", async move {
-            let handshake = handshake(tcp, acceptor, protocols, refusing);
-            match tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake).await {
-                Ok(Ok(connection)) => {
+            let mut timing = ConnectTiming::accept();
+            timing.set_transport("WebSocket");
+            let handshake = handshake(tcp, acceptor, protocols, refusing, &mut timing);
+            let result = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake)
+                .await
+                .context("WebSocket handshake timed out")
+                .and_then(|result| result);
+            timing.finish(&result);
+            match result {
+                Ok(connection) => {
                     let _ = accepted_sender.send(connection).await;
                 }
-                Ok(Err(error)) => {
-                    tracing::debug!(%error, %remote, "WebSocket handshake failed");
-                }
-                Err(_) => tracing::debug!(%remote, "WebSocket handshake timed out"),
+                Err(error) => tracing::debug!(%error, %remote, "WebSocket handshake failed"),
             }
         });
     }
@@ -125,56 +133,66 @@ async fn handshake(
     acceptor: TlsAcceptor,
     protocols: ApplicationProtocols,
     refusing: Arc<AtomicBool>,
+    timing: &mut ConnectTiming,
 ) -> anyhow::Result<QmuxConnection> {
     tcp.set_nodelay(true)?;
     let addresses = TransportAddresses {
         remote: Some(tcp.peer_addr()?),
         local_ip: Some(tcp.local_addr()?.ip()),
     };
+    timing.enter(ConnectPhase::TlsHandshake);
     let tls = acceptor.accept(tcp).await.context("TLS handshake failed")?;
 
-    let selected = Arc::new(Mutex::new(None));
-    let callback = {
-        let selected = selected.clone();
-        // The signature is tungstenite's `Callback`.
-        #[allow(clippy::result_large_err)]
-        move |request: &Request, mut response: Response| -> Result<Response, ErrorResponse> {
-            if refusing.load(Ordering::SeqCst) {
-                return Err(error_response(StatusCode::SERVICE_UNAVAILABLE, "draining"));
-            }
-            let offered = request
-                .headers()
-                .get(SEC_WEBSOCKET_PROTOCOL)
-                .and_then(|value| value.to_str().ok())
-                .map(subprotocol::offered)
-                .unwrap_or_default();
-            let Some(chosen) = protocols.select_web_socket(&offered) else {
-                return Err(error_response(
-                    StatusCode::BAD_REQUEST,
-                    "no supported QMux subprotocol offered",
-                ));
-            };
-            response.headers_mut().insert(
-                SEC_WEBSOCKET_PROTOCOL,
-                HeaderValue::from_str(&chosen).expect("a subprotocol is an HTTP token"),
-            );
-            *selected.lock().expect("selected subprotocol lock") = Some(chosen);
-            Ok(response)
+    timing.enter(ConnectPhase::WebSocketUpgrade);
+    let mut selected = None;
+    // The signature is tungstenite's `Callback`.
+    #[allow(clippy::result_large_err)]
+    let callback = |request: &Request, mut response: Response| -> Result<Response, ErrorResponse> {
+        if let Some(id) = connect_attempt_id(request) {
+            timing.set_attempt_id(id);
         }
+        if refusing.load(Ordering::SeqCst) {
+            return Err(error_response(StatusCode::SERVICE_UNAVAILABLE, "draining"));
+        }
+        let offered = request
+            .headers()
+            .get(SEC_WEBSOCKET_PROTOCOL)
+            .and_then(|value| value.to_str().ok())
+            .map(subprotocol::offered)
+            .unwrap_or_default();
+        let Some(chosen) = protocols.select_web_socket(&offered) else {
+            return Err(error_response(
+                StatusCode::BAD_REQUEST,
+                "no supported QMux subprotocol offered",
+            ));
+        };
+        response.headers_mut().insert(
+            SEC_WEBSOCKET_PROTOCOL,
+            HeaderValue::from_str(&chosen).expect("a subprotocol is an HTTP token"),
+        );
+        selected = Some(chosen);
+        Ok(response)
     };
     let stream = accept_hdr_async_with_config(tls, callback, Some(web_socket_config()))
         .await
         .context("WebSocket upgrade failed")?;
-    let chosen = selected
-        .lock()
-        .expect("selected subprotocol lock")
-        .take()
-        .expect("the upgrade callback selected a subprotocol");
+    let chosen = selected.expect("the upgrade callback selected a subprotocol");
     let alpn = subprotocol::alpn_of(&chosen).flatten().map(str::to_string);
     tracing::debug!(subprotocol = %chosen, remote = ?addresses.remote, "WebSocket upgraded");
 
     let (sink, source) = split(stream);
+    timing.enter(ConnectPhase::QmuxSetup);
     QmuxConnection::establish(sink, source, Role::Server, alpn, addresses).await
+}
+
+/// Only log client-supplied IDs in the format of `random_id` (20 bytes in hex).
+fn connect_attempt_id(request: &Request) -> Option<String> {
+    let id = request
+        .headers()
+        .get(CONNECT_ATTEMPT_HEADER)?
+        .to_str()
+        .ok()?;
+    (id.len() == 40 && id.bytes().all(|byte| byte.is_ascii_hexdigit())).then(|| id.to_string())
 }
 
 fn error_response(status: StatusCode, reason: &str) -> ErrorResponse {

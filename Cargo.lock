@@ -2629,6 +2629,7 @@ dependencies = [
  "model-traces",
  "proptest",
  "quinn",
+ "quinn-proto",
  "rcgen",
  "rustls",
  "rustls-native-certs",

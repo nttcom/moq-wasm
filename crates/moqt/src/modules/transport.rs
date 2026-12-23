@@ -5,6 +5,7 @@ pub(crate) mod browser;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod client_crypto;
 pub(crate) mod connect_target;
+pub(crate) mod connect_timing;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod crypto_provider;
 #[cfg(not(target_arch = "wasm32"))]

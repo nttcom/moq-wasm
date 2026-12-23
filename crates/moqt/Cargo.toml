@@ -18,6 +18,8 @@ tokio-util = { version = "0.7.18", features = ["codec"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 quinn = { version = "0.11.9", default-features = false, features = ["log", "platform-verifier", "runtime-tokio", "rustls-aws-lc-rs", "bloom"] }
+# quinn does not re-export its random connection ID generator.
+quinn-proto = { version = "0.11.19", default-features = false }
 url = { workspace = true }
 rustls-native-certs = { workspace = true }
 # Makes rustls clients offer the post-quantum X25519MLKEM768 key share first.

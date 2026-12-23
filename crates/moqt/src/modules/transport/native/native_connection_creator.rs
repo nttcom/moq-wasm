@@ -16,6 +16,7 @@ use crate::modules::transport::{
     application_protocol::ApplicationProtocols,
     client_crypto::{client_crypto, client_endpoint, quic_client_config},
     connect_target::{ClientTransport, ConnectTarget},
+    connect_timing::{ConnectPhase, ConnectTiming},
     dual_stack_bind::{EPHEMERAL_PORT_ATTEMPTS, bind_dual_stack},
     quic::quic_connection::{QUICConnection, negotiated_alpn},
     server_transport_config::quic_server_config,
@@ -144,6 +145,7 @@ impl TransportConnectionCreator for NativeConnectionCreator {
     async fn create_new_transport(
         &self,
         target: &ConnectTarget,
+        timing: &mut ConnectTiming,
     ) -> anyhow::Result<BoxedConnection> {
         let client = match &self.endpoint {
             NativeEndpoint::Client(client) => client,
@@ -154,14 +156,19 @@ impl TransportConnectionCreator for NativeConnectionCreator {
         match target.transport {
             ClientTransport::Quic => {
                 let connection = target
-                    .connect_quic(&client.endpoint, client.quic_config.clone())
+                    .connect_quic(&client.endpoint, client.quic_config.clone(), timing)
                     .await?;
                 Ok(Box::new(QUICConnection::new(connection)))
             }
             ClientTransport::WebTransport => {
                 let connection = target
-                    .connect_quic(&client.endpoint, client.web_transport_config.clone())
+                    .connect_quic(
+                        &client.endpoint,
+                        client.web_transport_config.clone(),
+                        timing,
+                    )
                     .await?;
+                timing.enter(ConnectPhase::WebTransportConnect);
                 let session = connect_session(connection, target, &self.protocols).await?;
                 Ok(Box::new(WtConnection::new(session)))
             }
@@ -170,6 +177,7 @@ impl TransportConnectionCreator for NativeConnectionCreator {
                     target,
                     client.web_socket_crypto.clone(),
                     &self.protocols,
+                    timing,
                 )
                 .await?;
                 self.web_socket_sessions.track(connection.transport_ended());
@@ -193,7 +201,9 @@ impl TransportConnectionCreator for NativeConnectionCreator {
                         incoming.refuse();
                         continue;
                     }
-                    return Ok(Box::pin(accept_quic(incoming, self.protocols.clone())));
+                    let mut timing = ConnectTiming::accept();
+                    timing.set_attempt_id(incoming.orig_dst_cid().to_string());
+                    return Ok(Box::pin(accept_quic(incoming, self.protocols.clone(), timing)));
                 }
                 accepted = server.web_socket.accept() => {
                     let connection = accepted?;
@@ -222,16 +232,32 @@ impl TransportConnectionCreator for NativeConnectionCreator {
 async fn accept_quic(
     incoming: quinn::Incoming,
     protocols: ApplicationProtocols,
+    mut timing: ConnectTiming,
 ) -> anyhow::Result<BoxedConnection> {
+    let accepted = handshake_quic(incoming, protocols, &mut timing).await;
+    timing.finish(&accepted);
+    accepted
+}
+
+async fn handshake_quic(
+    incoming: quinn::Incoming,
+    protocols: ApplicationProtocols,
+    timing: &mut ConnectTiming,
+) -> anyhow::Result<BoxedConnection> {
+    timing.enter(ConnectPhase::QuicHandshake);
     let connection = incoming.await?;
     let alpn = negotiated_alpn(&connection)
         .ok_or_else(|| anyhow::anyhow!("No ALPN protocol negotiated"))?;
 
     if alpn == web_transport_quinn::ALPN {
+        timing.set_transport("WebTransport");
+        timing.enter(ConnectPhase::WebTransportAccept);
         let request = web_transport_quinn::Request::accept(connection).await?;
+        timing.enter(ConnectPhase::WebTransportRespond);
         let session = accept_session(request, &protocols).await?;
         Ok(Box::new(WtConnection::new(session)))
     } else if protocols.quic_alpns.contains(&alpn.as_str()) {
+        timing.set_transport("QUIC");
         Ok(Box::new(QUICConnection::new(connection)))
     } else {
         anyhow::bail!("Unsupported ALPN: {alpn:?}")
@@ -253,6 +279,7 @@ mod tests {
             accept_error::AcceptError,
             application_protocol::{ApplicationProtocols, NegotiatedProtocol},
             connect_target::ConnectTarget,
+            connect_timing::ConnectTiming,
             transport_connection_creator::TransportConnectionCreator,
         },
     };
@@ -468,7 +495,8 @@ mod tests {
         let target = ConnectTarget::parse(&format!("wss://127.0.0.1:{port}/moq")).unwrap();
 
         // Act
-        let error = within(client.create_new_transport(&target))
+        let mut timing = ConnectTiming::connect();
+        let error = within(client.create_new_transport(&target, &mut timing))
             .await
             .unwrap_err();
 
