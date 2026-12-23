@@ -26,10 +26,7 @@ pub(crate) mod pending_producer_task;
 mod rendezvous;
 pub(crate) mod track_creation_task;
 
-use self::{
-    rendezvous::{HoldEnd, wait_for_publisher},
-    track_creation_task::TrackCreationTask,
-};
+use self::{rendezvous::wait_for_publisher, track_creation_task::TrackCreationTask};
 
 pub(crate) struct Subscribe;
 
@@ -133,8 +130,10 @@ pub(crate) enum SubscribeWait {
     Creation(watch::Receiver<CreationState>),
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum WaitEnd {
-    Hold(HoldEnd),
+    PublisherAppeared,
+    TimedOut,
     Creation,
     Failed(CreationFailure),
 }
@@ -148,9 +147,7 @@ impl SubscribeWait {
                 requester,
                 timeout,
                 wake,
-            } => {
-                WaitEnd::Hold(wait_for_publisher(&ctx, &track_key, requester, timeout, &wake).await)
-            }
+            } => wait_for_publisher(&ctx, &track_key, requester, timeout, &wake).await,
             Self::Creation(mut creation) => {
                 let state = creation
                     .wait_for(|state| *state != CreationState::Creating)
@@ -314,11 +311,11 @@ impl Subscribe {
     ) -> SubscribeStep {
         let PendingSubscribe { request, awaiting } = pending;
         match (awaiting, end) {
-            (Awaiting::Publisher(waiter), WaitEnd::Hold(HoldEnd::PublisherAppeared)) => {
+            (Awaiting::Publisher(waiter), WaitEnd::PublisherAppeared) => {
                 drop(waiter);
                 self.serve(ctx, session_id, request, None).await
             }
-            (Awaiting::Publisher(_), WaitEnd::Hold(HoldEnd::TimedOut)) => {
+            (Awaiting::Publisher(_), WaitEnd::TimedOut) => {
                 self.timeout(session_id, &*request.handler).await;
                 SubscribeStep::Answered
             }
@@ -1448,7 +1445,7 @@ mod tests {
 
         // Act
         let step = Subscribe
-            .resume(&ctx, 2, pending, WaitEnd::Hold(HoldEnd::PublisherAppeared))
+            .resume(&ctx, 2, pending, WaitEnd::PublisherAppeared)
             .await;
 
         // Assert: the hold ended, and the SUBSCRIBE waits for its upstream
