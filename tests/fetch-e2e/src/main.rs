@@ -48,7 +48,7 @@ struct FetchRunResult {
 }
 
 fn unique_namespace(label: &str) -> String {
-    format!("anon/room/{}-{}-{}", label, std::process::id(), unique_id())
+    format!("anon/room/{}-{}", label, unique_id())
 }
 
 async fn send_group(
