@@ -4,7 +4,10 @@ use anyhow::bail;
 use moqt::{object::ContentExists, publish::PublishDoneCode};
 use tokio::sync::oneshot;
 
-use crate::modules::directory::track::DownstreamSubscription;
+use crate::modules::directory::{
+    TrackEntry,
+    track::{DownstreamSubscription, TrackState},
+};
 #[cfg(test)]
 use crate::modules::test_support::track_steps::TrackStep;
 use crate::modules::{
@@ -19,6 +22,7 @@ use crate::modules::{
         delivery_control::DeliveryControl, publish_done_reason::PublishDoneReason,
         session_id::SessionId, track_key::TrackKey,
     },
+    session::session_event::SessionEvent,
 };
 
 pub(crate) struct DownstreamPublish;
@@ -50,7 +54,39 @@ impl DownstreamPublish {
         else {
             return Ok(());
         };
-        let largest_location = existing_track_largest(&ctx.cache_store, track_key, &upstream_track);
+        let sent = self
+            .send_to(
+                ctx,
+                subscriber_session_id,
+                forwarding.entry(),
+                &upstream_track,
+                forward,
+            )
+            .await;
+        // Drop the guard before notifying the worker so in-flight checks see it gone.
+        drop(forwarding);
+        let mailbox_sender = ctx
+            .forwarder
+            .repository
+            .lock()
+            .await
+            .mailbox(subscriber_session_id);
+        if let Some(mailbox_sender) = mailbox_sender {
+            let _ = mailbox_sender.send(SessionEvent::ForwardedPublishEnded);
+        }
+        sent
+    }
+
+    async fn send_to(
+        &self,
+        ctx: &RelayContext,
+        subscriber_session_id: SessionId,
+        entry: &TrackEntry,
+        upstream_track: &TrackState,
+        forward: bool,
+    ) -> anyhow::Result<()> {
+        let track_key = &entry.track_key;
+        let largest_location = existing_track_largest(&ctx.cache_store, track_key, upstream_track);
         let content_exists = largest_location.map_or(ContentExists::False, |location| {
             ContentExists::True { location }
         });
@@ -89,11 +125,10 @@ impl DownstreamPublish {
             .steps
             .before(TrackStep::ForwardedPublishAnswered)
             .await;
-
         let new_group_request = downstream_subscription.publish_ok_new_group_request();
         let filter_type = downstream_subscription.filter_type();
         let Some(runner_signals) = ctx.directory.register_downstream_subscription(
-            forwarding.entry(),
+            entry,
             subscriber_session_id,
             request_id,
             subscriber_peer,

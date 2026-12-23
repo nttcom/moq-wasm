@@ -6,6 +6,7 @@ use tokio::sync::mpsc;
 use tracing::{Instrument, Span};
 
 use super::{
+    held_subscription_requests::{HeldSubscriptionRequests, SubscriptionRequest},
     pending_subscribes::{FollowUp, Pending, PendingSubscribes},
     session_cleanup::cleanup_session,
     session_event_span::session_event_span,
@@ -57,6 +58,7 @@ pub(super) struct SessionWorker {
     session_span: Span,
     ctx: RelayContext,
     pending_subscribes: PendingSubscribes,
+    held_subscription_requests: HeldSubscriptionRequests,
 }
 
 impl SessionWorker {
@@ -80,6 +82,7 @@ impl SessionWorker {
             session_span,
             ctx,
             pending_subscribes: PendingSubscribes::default(),
+            held_subscription_requests: HeldSubscriptionRequests::default(),
         };
 
         loop {
@@ -176,6 +179,38 @@ impl SessionWorker {
         }
     }
 
+    // PUBLISH_OK and the subscriber's next request reach different tasks.
+    fn must_hold(&self, request_id: u64) -> bool {
+        self.held_subscription_requests.holds(request_id)
+            || (self
+                .ctx
+                .directory
+                .get_downstream_subscription(self.session_id, request_id)
+                .is_none()
+                && self
+                    .ctx
+                    .directory
+                    .has_forwarded_publish_in_flight(self.session_id))
+    }
+
+    async fn subscription_request(&mut self, request: SubscriptionRequest) {
+        if self.must_hold(request.subscription_request_id()) {
+            self.held_subscription_requests.hold(request);
+            return;
+        }
+        match request {
+            SubscriptionRequest::Update(handler, span) => {
+                self.subscribe_update(handler, span).await;
+            }
+            SubscriptionRequest::Unsubscribe { request_id, span } => {
+                Unsubscribe {}
+                    .handle(&self.ctx, self.session_id, request_id, None)
+                    .instrument(span)
+                    .await;
+            }
+        }
+    }
+
     async fn handle_relay_event(&mut self, event: SessionEvent) {
         let session_id = self.session_id;
         match event {
@@ -223,6 +258,11 @@ impl SessionWorker {
                     .handle(&self.ctx, session_id, request_id, None)
                     .instrument(event_span)
                     .await;
+            }
+            SessionEvent::ForwardedPublishEnded => {
+                for request in self.held_subscription_requests.take_all() {
+                    self.subscription_request(request).await;
+                }
             }
             SessionEvent::UpstreamSubscriptionDrained { request_id, reason } => {
                 let event_span = tracing::info_span!(
@@ -365,10 +405,11 @@ impl SessionWorker {
                         self.handle_follow_ups(follow_ups).await;
                     }
                     None => {
-                        Unsubscribe {}
-                            .handle(&self.ctx, session_id, request_id, None)
-                            .instrument(event_span)
-                            .await;
+                        self.subscription_request(SubscriptionRequest::Unsubscribe {
+                            request_id,
+                            span: event_span,
+                        })
+                        .await;
                     }
                 }
             }
@@ -396,7 +437,8 @@ impl SessionWorker {
                     .pending_subscribes
                     .hold(FollowUp::Update(handler, event_span))
                 {
-                    self.subscribe_update(handler, span).await;
+                    self.subscription_request(SubscriptionRequest::Update(handler, span))
+                        .await;
                 }
             }
             MoqtSessionEvent::PublishDone {
@@ -846,11 +888,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_subscribe_update_arriving_after_publish_ok_reaches_the_publisher() {
-        // Arrange: the subscriber's PUBLISH_OK carries Forward State 0 and its
-        // registration is held
+        // Arrange
         let held = held_forwarded_publish().await;
 
-        // Act: the subscriber turns Forward on before the registration
+        // Act
         held.subscriber
             .update_forward(held.downstream_request_id, true);
         settle().await;
@@ -860,7 +901,7 @@ mod tests {
             .release(held.held_task);
         settle().await;
 
-        // Assert: the on-demand publisher is told Forward State 1
+        // Assert
         assert!(
             held.publisher
                 .forward_updates()
@@ -872,10 +913,10 @@ mod tests {
 
     #[tokio::test]
     async fn an_unsubscribe_arriving_after_publish_ok_leaves_no_downstream_subscription() {
-        // Arrange: the forwarded PUBLISH was answered and its registration is held
+        // Arrange
         let held = held_forwarded_publish().await;
 
-        // Act: the subscriber unsubscribes before the registration
+        // Act
         held.subscriber.unsubscribe(held.downstream_request_id);
         settle().await;
         held.workers
@@ -884,7 +925,7 @@ mod tests {
             .release(held.held_task);
         settle().await;
 
-        // Assert: the subscription is gone once the forwarded PUBLISH ended
+        // Assert
         assert!(
             held.workers
                 .local_pub_sub_directory
