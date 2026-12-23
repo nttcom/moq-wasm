@@ -2156,6 +2156,10 @@ mod tests {
                 vec![vec![("video", vec![stored_object(0, 0, "frame")])]],
             ),
             (
+                "anon/room/bob",
+                vec![vec![("video", vec![stored_object(0, 0, "frame")])]],
+            ),
+            (
                 "anon/room/bots/transcriber",
                 vec![vec![("transcript", transcript)]],
             ),
@@ -2253,6 +2257,40 @@ mod tests {
         let points = upsert.body["points"].as_array().unwrap();
         assert_eq!(points.len(), 1);
         assert_eq!(points[0]["payload"]["text"], "batch text");
+    }
+
+    #[tokio::test]
+    async fn indexes_only_records_of_recorded_participants_from_the_live_track() {
+        // Arrange: a live transcript with one record by alice and one by the transcriber's notice
+        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
+        let search = index(&server);
+        let (store, _) = crate::test_support::recorded_meeting_with_store(vec![json!([
+            crate::test_support::transcript_record(1_000, "alice"),
+            crate::test_support::transcript_record(2_000, "transcriber"),
+        ])])
+        .await;
+        let key = room_record_key();
+        let state = RoomRecord {
+            format: RecordingFormat::Moq,
+            ..room_record(RoomState::Finished)
+        };
+        store.write_state(&state).await.unwrap();
+
+        // Act
+        index_recording(&store, &key, &state, &search)
+            .await
+            .unwrap();
+
+        // Assert: only alice's record is embedded
+        let requests = server.requests.lock().unwrap().clone();
+        let embedding = requests
+            .iter()
+            .find(|request| request.uri == "/v1/embeddings")
+            .unwrap();
+        assert_eq!(
+            embedding.body["input"],
+            json!(["title: alice | text: alice at 1000"])
+        );
     }
 
     #[tokio::test]
