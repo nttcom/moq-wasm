@@ -333,17 +333,13 @@ impl InMemoryLocalPubSubDirectory {
         }
 
         for TrackEntry { track_key, .. } in self.tracks_fed_by(session_id) {
-            let Some(downstream_subscriptions) = self.end_publisher_subscription(
+            if self.end_publisher_subscription(
                 &track_key,
                 session_id,
                 PublishDoneReason::publisher_session_closed(),
-            ) else {
-                continue;
-            };
-            removed.upstream_track_keys.push(track_key);
-            removed
-                .downstream_subscriptions
-                .extend(downstream_subscriptions);
+            ) {
+                removed.upstream_track_keys.push(track_key);
+            }
         }
 
         let awaited: Vec<_> = self
@@ -640,7 +636,7 @@ impl InMemoryLocalPubSubDirectory {
                     return false;
                 }
                 track.get_mut().fail_creation();
-                self.end_downstream_subscriptions(track.get_mut(), &track_key, end);
+                self.end_downstream_subscriptions(track.get_mut(), end);
                 track.remove();
                 true
             }
@@ -915,7 +911,9 @@ impl InMemoryLocalPubSubDirectory {
             }
             return None;
         };
-        self.end_publisher_subscription(&track_key, publisher_session_id, end)?;
+        if !self.end_publisher_subscription(&track_key, publisher_session_id, end) {
+            return None;
+        }
         Some(track_key)
     }
 
@@ -944,24 +942,31 @@ impl InMemoryLocalPubSubDirectory {
         track_key: &TrackKey,
         publisher_session_id: SessionId,
         end: PublishDoneReason,
-    ) -> Option<Vec<RemovedDownstreamSubscription>> {
+    ) -> bool {
         let Entry::Occupied(mut track) = self.upstream_tracks.entry(track_key.clone()) else {
-            return None;
+            return false;
         };
-        track.get_mut().producers.remove(&publisher_session_id)?;
+        if track
+            .get_mut()
+            .producers
+            .remove(&publisher_session_id)
+            .is_none()
+        {
+            return false;
+        }
         if !track.get().producers.is_empty() {
             self.end_relay_consumers(track.get_mut(), track_key);
-            return Some(Vec::new());
+            return true;
         }
         if track.get_mut().outlive_last_producer(end.clone()) {
-            return Some(Vec::new());
+            return true;
         }
         if self.look_up_publishers_again(track.get_mut(), track_key, &end) {
-            return Some(Vec::new());
+            return true;
         }
-        let removed = self.end_downstream_subscriptions(track.get_mut(), track_key, end);
+        self.end_downstream_subscriptions(track.get_mut(), end);
         track.remove();
-        Some(removed)
+        true
     }
 
     pub(crate) fn register_downstream_subscription(
@@ -1080,11 +1085,7 @@ impl InMemoryLocalPubSubDirectory {
             && (!had_producers
                 || track.outlive_last_producer(PublishDoneReason::publisher_session_closed())))
         {
-            self.end_downstream_subscriptions(
-                track,
-                &track_key,
-                PublishDoneReason::publisher_session_closed(),
-            );
+            self.end_downstream_subscriptions(track, PublishDoneReason::publisher_session_closed());
             entry.remove();
         }
         released_upstream_subscriptions
@@ -1112,24 +1113,11 @@ impl InMemoryLocalPubSubDirectory {
         track.report_upstream_forward(track_key);
     }
 
-    fn end_downstream_subscriptions(
-        &self,
-        track: &mut Track,
-        track_key: &TrackKey,
-        end: PublishDoneReason,
-    ) -> Vec<RemovedDownstreamSubscription> {
-        track
-            .consumers
-            .drain()
-            .map(|(key, consumer)| {
-                self.consumer_tracks.remove(&key);
-                consumer.end(end.clone());
-                RemovedDownstreamSubscription {
-                    track_key: track_key.clone(),
-                    released_upstream_subscriptions: Vec::new(),
-                }
-            })
-            .collect()
+    fn end_downstream_subscriptions(&self, track: &mut Track, end: PublishDoneReason) {
+        for (key, consumer) in track.consumers.drain() {
+            self.consumer_tracks.remove(&key);
+            consumer.end(end.clone());
+        }
     }
 }
 
@@ -1544,22 +1532,26 @@ mod tests {
                         downstream_subscription(track_key, None),
                         delivery_control(true),
                     )
-                    .is_some()
+                    .map(|signals| signals.stop_receiver)
                 }
             });
             let remove = tokio::spawn({
                 let table = table.clone();
                 async move {
                     barrier.wait().await;
-                    table.remove_session(1)
+                    table.remove_session(1);
                 }
             });
             let registered = register.await.unwrap();
-            let removed = remove.await.unwrap();
+            remove.await.unwrap();
 
             // Assert
-            let reported = !removed.downstream_subscriptions.is_empty();
-            assert_eq!(registered, reported);
+            if let Some(mut runner_stop) = registered {
+                assert_eq!(
+                    runner_stop.try_recv(),
+                    Ok(PublishDoneReason::publisher_session_closed())
+                );
+            }
             assert!(table.downstream_subscription_states().is_empty());
         }
     }
@@ -1823,7 +1815,6 @@ mod tests {
         // Assert
         assert!(!runner_stopped(&mut runner_stop_receiver));
         assert_eq!(removed.upstream_track_keys, vec![track_key.clone()]);
-        assert!(removed.downstream_subscriptions.is_empty());
         assert_eq!(
             table
                 .track_state(&track_key)
