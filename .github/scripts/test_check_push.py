@@ -3,12 +3,15 @@
 import importlib.util
 import io
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-SPEC = importlib.util.spec_from_file_location("check_push", Path(__file__).resolve().parents[2] / ".claude/hooks/check-push.py")
+HOOKS = Path(__file__).resolve().parents[2] / ".claude/hooks"
+sys.path.insert(0, str(HOOKS))
+SPEC = importlib.util.spec_from_file_location("check_push", HOOKS / "check-push.py")
 hook = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(hook)
 

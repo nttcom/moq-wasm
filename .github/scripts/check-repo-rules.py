@@ -39,7 +39,7 @@ def is_python_test(path):
     return path.endswith(".py") and "/tests/" in path
 
 
-def fixed_waits(source):
+def fixed_waits(_path, source):
     """Sleeps a Python test relies on to have been long enough.
 
     Skips sleep(0), a sleep polling in `while <condition>`, and tests on the virtual clock.
@@ -111,7 +111,7 @@ def arguments(source, start):
     return [part for part in [*parts, source[begin:at].strip()] if part]
 
 
-def log_fields(source):
+def log_fields(_path, source):
     """Fields and messages of INFO and above events and spans that break AGENTS.md §7."""
     vocabulary = set()
     for row in read(LOG_FIELDS).splitlines():
@@ -310,9 +310,9 @@ def browser_fixed_waits(path, source):
 
 
 RULES = [
-    (is_python_test, lambda path, source: fixed_waits(source)),
+    (is_python_test, fixed_waits),
     (lambda path: path.endswith(".rs"), rust_fixed_waits),
-    (is_production_rust, lambda path, source: log_fields(source)),
+    (is_production_rust, log_fields),
     (is_browser_test, browser_fixed_waits),
 ]
 

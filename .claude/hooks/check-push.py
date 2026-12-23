@@ -8,27 +8,11 @@ following a leading `cd` and `git -C`. Runs no build.
 import json
 import os
 import re
-import shlex
 import subprocess
 import sys
+from pathlib import Path
 
-
-def segments(command):
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|()\n")
-    lexer.whitespace = " \t\r"
-    lexer.commenters = ""
-    lexer.whitespace_split = True
-    try:
-        tokens = list(lexer)
-    except ValueError:
-        return
-    words = []
-    for token in [*tokens, ";"]:
-        if token.strip(";&|()\n"):
-            words.append(token)
-        elif words:
-            yield words
-            words = []
+from shell_words import simple_commands
 
 
 def resolve(directory, path):
@@ -38,7 +22,7 @@ def resolve(directory, path):
 def push_directories(command, cwd):
     """Directories of the checkouts each `git push` in `command` pushes."""
     directories, directory = [], cwd
-    for words in segments(command):
+    for words in simple_commands(command):
         if words[0] == "cd" and len(words) > 1:
             directory = resolve(directory, words[1])
             continue
@@ -54,10 +38,6 @@ def push_directories(command, cwd):
                 checkout = resolve(checkout, args[index + 1])
                 index += 2
                 continue
-            if argument.startswith("-C") and len(argument) > 2:
-                checkout = resolve(checkout, argument[2:])
-                index += 1
-                continue
             if argument in ("-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"):
                 index += 2
                 continue
@@ -71,13 +51,7 @@ def push_directories(command, cwd):
 
 
 def has_cargo(directory):
-    while True:
-        if os.path.isfile(os.path.join(directory, "Cargo.toml")):
-            return True
-        parent = os.path.dirname(directory)
-        if parent == directory:
-            return False
-        directory = parent
+    return any(os.path.isfile(os.path.join(parent, "Cargo.toml")) for parent in [Path(directory), *Path(directory).parents])
 
 
 def run(directory, *arguments):
