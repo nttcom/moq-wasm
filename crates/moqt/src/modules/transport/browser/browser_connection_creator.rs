@@ -33,6 +33,7 @@ impl TransportConnectionCreator for BrowserConnectionCreator {
     fn client(
         verification: &CertificateVerification,
         protocols: ApplicationProtocols,
+        _max_concurrent_bidi_streams: u32,
     ) -> anyhow::Result<Self> {
         match verification {
             CertificateVerification::NativeRoots => Ok(Self { protocols }),
@@ -51,6 +52,7 @@ impl TransportConnectionCreator for BrowserConnectionCreator {
         _port_num: u16,
         _keep_alive_sec: u64,
         _protocols: ApplicationProtocols,
+        _max_concurrent_bidi_streams: u32,
     ) -> anyhow::Result<Self> {
         anyhow::bail!("the browser cannot accept connections")
     }
