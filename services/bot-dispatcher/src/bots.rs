@@ -585,6 +585,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn concurrent_starts_in_one_room_start_one_bot() {
+        for attempt in 0..20 {
+            // Arrange: each start begins one store access after the previous
+            // one, so some look at the room while another is taking it
+            let test = test_bots();
+            let request = launch("app/a");
+            let start = |accesses_before| {
+                let (test, request) = (&test, &request);
+                async move {
+                    for _ in 0..accesses_before {
+                        test.store.read("none").await.unwrap();
+                    }
+                    test.bots.start("app", "agent", request, NOW).await
+                }
+            };
+
+            // Act
+            let (a, b, c, d, e, f) =
+                tokio::join!(start(0), start(1), start(2), start(3), start(4), start(5));
+
+            // Assert
+            let results = [a, b, c, d, e, f];
+            let started = results.iter().filter(|result| result.is_ok()).count();
+            assert_eq!(started, 1, "attempt {attempt}: {results:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn only_a_room_of_the_app_with_a_known_type_is_started() {
         // Arrange
         let test = test_bots();
