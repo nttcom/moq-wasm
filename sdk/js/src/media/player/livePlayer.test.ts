@@ -20,7 +20,7 @@ import { FakeMediaEnvironment, fakeAudioData } from './testing/fakeMediaEnvironm
 import { FakePictureContainer, installFakePictureDocument } from './testing/fakePictureDocument'
 import { FakeTextTrackSession, textObject } from './testing/fakeTextTrackSession'
 import { collectFakeWorkers } from './testing/fakeWorker'
-import { timeline, timelineObject, vodTracks } from './testing/mediaTimelineFixtures'
+import { FIRST_ENCODED_AT_MS, timeline, timelineAt, timelineObject, vodTracks } from './testing/mediaTimelineFixtures'
 
 const PAGE_GLOBALS = ['ResizeObserver', 'HTMLMediaElement', 'VideoDecoder'] as const
 
@@ -1268,6 +1268,38 @@ test('a later media timeline document that lists no group turns the loaded statu
   expect(player.state.seek.seekable).toBe(false)
   expect(player.state.mediaTimelineStatus.key).toBe('mediaTimelineError')
 })
+
+for (const { fetched, objects } of [
+  { fetched: 'an older document', objects: [textObject(1n, timelineAt([[90, FIRST_ENCODED_AT_MS - 10_000]]))] },
+  { fetched: 'nothing', objects: [] }
+]) {
+  test(`a live media timeline document that arrives before its FETCH returns ${fetched} stays in use`, async () => {
+    // Arrange: the FETCH of object 0 is pending
+    const session = new VodSession()
+    session.holdFetch = true
+    const statuses: string[] = []
+    const player = new LivePlayer({
+      container: new FakePictureContainer() as unknown as HTMLElement,
+      callbacks: { onStateChange: () => statuses.push(player.state.mediaTimelineStatus.key) }
+    })
+    await player.start(session.session, ['room'])
+    session.open(CATALOG_TRACK_NAME)[0].deliver(1n, vodCatalog())
+    await settle()
+
+    // Act
+    session.open('timeline')[0].deliver(1n, timelineObject(110, 111), 1n)
+    await settle()
+    session.releaseTimeline(objects)
+    await settle()
+
+    // Assert
+    expect(player.state.seek).toMatchObject({
+      seekable: true,
+      broadcastStartSeconds: FIRST_ENCODED_AT_MS / 1_000
+    })
+    expect(statuses).not.toContain('mediaTimelineError')
+  })
+}
 
 test('a catalog that no longer lists the media timeline still pending reports the failure', async () => {
   // Arrange

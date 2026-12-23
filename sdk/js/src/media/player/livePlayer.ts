@@ -1,12 +1,13 @@
 import { forwardSdkLog } from '../../core/log'
 import { RequestError, RequestErrorCode } from '../../core/requestError'
 import { type PlayerStatsSample, registerPlayerStats } from '../../core/telemetry'
-import type { MoqSession, PublishDone, ReceivedObject } from '../../core/session'
+import type { MoqLocation, MoqSession, PublishDone, ReceivedObject } from '../../core/session'
 import { parseAudioChannelCount } from '../internal/audioChannelConfig'
 import { callPage } from '../internal/callPage'
 import { monotonicUnixMicros } from '../internal/clock'
 import { OBJECT_STATUS_END_OF_GROUP } from '../internal/groupOrderGate'
 import { type AudioLevel, readLocHeader } from '../internal/loc'
+import { isAtOrBefore } from '../internal/location'
 import { AddedAudioTrack, type AddedAudioTrackListener } from './addedAudioTrack'
 import { AddedTextTrack, type AddedTextTrackListener } from './addedTextTrack'
 import { playableVideoTracks } from './playableVideoTracks'
@@ -1300,12 +1301,12 @@ export class LivePlayer {
     if (!this.started) {
       return
     }
-    let newestGroup: bigint | undefined
-    const onTimeline = (text: string, groupId: bigint) => {
-      if (newestGroup !== undefined && groupId < newestGroup) {
+    let newest: MoqLocation | undefined
+    const onTimeline = (text: string, groupId: bigint, objectId: bigint) => {
+      if (isAtOrBefore({ groupId, objectId }, newest)) {
         return
       }
-      newestGroup = groupId
+      newest = { groupId, objectId }
       try {
         this.timeline.replaceMediaTimeline(text, this.seekedTrack()?.name)
       } catch (error) {

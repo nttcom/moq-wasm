@@ -12,12 +12,13 @@ import { endAfter } from '../internal/location'
 import { TEXT_PRIORITY } from './trackPriority'
 import type { CatalogDecryptionError } from './broadcastCatalog'
 
-export type TextTrackHandler = (text: string, groupId: bigint) => void
+export type TextTrackHandler = (text: string, groupId: bigint, objectId: bigint) => void
 
 type TextTrackOptions = {
   currentGroup?: boolean
   /// Called when the track has no object yet, or the FETCH of the `currentGroup`
-  /// fails or returns no payload; live objects are still delivered.
+  /// fails or returns no payload; live objects are still delivered, and may
+  /// arrive before the older ones of the FETCH.
   /// Setting it reads the group with a FETCH of its own, because
   /// `subscribeCurrentGroup` does not report that its joining FETCH failed.
   onCurrentGroupMissing?: (error: unknown) => void
@@ -61,9 +62,9 @@ export class TextTracks {
       this.context,
       subscription.deliveryId,
       name,
-      (groupId, { objectPayload }) => {
+      (groupId, { objectId, objectPayload }) => {
         if (objectPayload.byteLength > 0) {
-          onText(new TextDecoder().decode(objectPayload), groupId)
+          onText(new TextDecoder().decode(objectPayload), groupId, objectId)
         }
       }
     )
@@ -74,15 +75,14 @@ export class TextTracks {
       }
     }
     const onMissing = options.currentGroup ? options.onCurrentGroupMissing : undefined
+    if (onMissing) {
+      void this.fetchCurrentGroup(name, handle.largest, receive).catch((error: unknown) => {
+        if (this.subscribed.includes(subscription)) {
+          onMissing(error)
+        }
+      })
+    }
     void (async () => {
-      if (onMissing) {
-        // Read first, so that an older object of the group never replaces a live one.
-        await this.fetchCurrentGroup(name, handle.largest, receive).catch((error: unknown) => {
-          if (this.subscribed.includes(subscription)) {
-            onMissing(error)
-          }
-        })
-      }
       for await (const object of handle) {
         receive(object)
       }

@@ -1,8 +1,8 @@
-import type { MoqLocation, ReceivedObject } from '../../core/session'
+import type { MoqLocation } from '../../core/session'
 
 const MAX_U64 = 0xffff_ffff_ffff_ffffn
 
-export function isAtOrBefore(object: ReceivedObject, location: MoqLocation | undefined): boolean {
+export function isAtOrBefore(object: MoqLocation, location: MoqLocation | undefined): boolean {
   return (
     location !== undefined &&
     (object.groupId < location.groupId || (object.groupId === location.groupId && object.objectId <= location.objectId))
