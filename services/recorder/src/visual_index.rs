@@ -11,7 +11,7 @@ use crate::{
     archive_chunks::digest,
     archive_reader::{StoredRecording, StoredTrack, latest_listed_track, track_loc_events},
     composite::{Kind, MemberFiles, PlacedFiles, events, placed_files, room_origin},
-    manifest::download_all_strict,
+    manifest::{download_all_strict, open_manifest},
     recorder::Content,
     room_recording::is_under,
     room_state::{RecordingFormat, RoomRecord},
@@ -252,13 +252,7 @@ async fn mp4_sources(
     key: &RecordingKey,
     work_dir: &LocalPath,
 ) -> Result<Option<(Vec<VideoSource>, u64)>> {
-    let manifest = store
-        .read_manifest(key)
-        .await?
-        .with_context(|| format!("recording {} has no manifest", key.id()))?;
-    tokio::fs::create_dir_all(work_dir)
-        .await
-        .with_context(|| format!("cannot create {}", work_dir.display()))?;
+    let manifest = open_manifest(store, key, work_dir).await?;
     let mut members = Vec::new();
     for member in manifest.members {
         members.push(MemberFiles {

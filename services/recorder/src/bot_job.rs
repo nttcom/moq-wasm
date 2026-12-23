@@ -22,7 +22,7 @@ use crate::{
     room_state::{JobState, RecordingFormat, RecordingOptions, RoomRecord, RoomState},
     search_index::{SearchIndex, index_if_configured},
     state_sync_task::{StateSyncTask, bot_state, now_ms},
-    store::{RecordingKey, RecordingStore},
+    store::{JobKind, RecordingKey, RecordingStore},
     token_renewal::TokenRenewal,
 };
 
@@ -432,7 +432,9 @@ impl RecordingJob {
             Err(_) => Some(JobState::Skipped("the recording failed".to_string())),
         };
         if let Some(composite) = composite {
-            self.store.write_composite(&self.key, &composite).await?;
+            self.store
+                .write_job_state(&self.key, JobKind::Composite, &composite)
+                .await?;
         }
         Ok(())
     }
@@ -446,8 +448,9 @@ impl RecordingJob {
         if result.is_err() {
             return self
                 .store
-                .write_transcript_state(
+                .write_job_state(
                     &self.key,
+                    JobKind::Transcript,
                     &JobState::Skipped("the recording failed".to_string()),
                 )
                 .await;
@@ -459,12 +462,20 @@ impl RecordingJob {
                     "transcription skipped because it is not configured"
                 );
                 self.store
-                    .write_transcript_state(&self.key, &JobState::Skipped(reason.clone()))
+                    .write_job_state(
+                        &self.key,
+                        JobKind::Transcript,
+                        &JobState::Skipped(reason.clone()),
+                    )
                     .await
             }
             TranscribeLaunch::Failed(error) => {
                 self.store
-                    .write_transcript_state(&self.key, &JobState::Failed(error.clone()))
+                    .write_job_state(
+                        &self.key,
+                        JobKind::Transcript,
+                        &JobState::Failed(error.clone()),
+                    )
                     .await
             }
             TranscribeLaunch::Ready {
@@ -475,7 +486,7 @@ impl RecordingJob {
                 launcher,
             } => {
                 self.store
-                    .write_transcript_state(&self.key, &JobState::Waiting)
+                    .write_job_state(&self.key, JobKind::Transcript, &JobState::Waiting)
                     .await?;
                 let mut command = vec![
                     "transcribe".to_string(),
@@ -507,8 +518,9 @@ impl RecordingJob {
                             "cannot launch the transcribe job"
                         );
                         self.store
-                            .write_transcript_state(
+                            .write_job_state(
                                 &self.key,
+                                JobKind::Transcript,
                                 &JobState::Failed(format!(
                                     "cannot launch the transcribe job: {error:#}"
                                 )),
@@ -717,9 +729,12 @@ mod tests {
 
         // Assert
         let written = store.read_state(&room_record_key()).await.unwrap().unwrap();
-        let composite = store.read_composite(&room_record_key()).await.unwrap();
+        let composite = store
+            .read_job_state(&room_record_key(), JobKind::Composite)
+            .await
+            .unwrap();
         let transcript = store
-            .read_transcript_state(&room_record_key())
+            .read_job_state(&room_record_key(), JobKind::Transcript)
             .await
             .unwrap();
         std::fs::remove_dir_all(dir).unwrap();
@@ -804,7 +819,7 @@ mod tests {
 
         // Assert
         let transcript = store
-            .read_transcript_state(&room_record_key())
+            .read_job_state(&room_record_key(), JobKind::Transcript)
             .await
             .unwrap();
         std::fs::remove_dir_all(dir).unwrap();
@@ -848,7 +863,7 @@ mod tests {
 
         // Assert
         let transcript = store
-            .read_transcript_state(&room_record_key())
+            .read_job_state(&room_record_key(), JobKind::Transcript)
             .await
             .unwrap();
         std::fs::remove_dir_all(dir).unwrap();
@@ -908,7 +923,7 @@ mod tests {
 
         // Assert
         let transcript = store
-            .read_transcript_state(&room_record_key())
+            .read_job_state(&room_record_key(), JobKind::Transcript)
             .await
             .unwrap();
         std::fs::remove_dir_all(dir).unwrap();
@@ -951,9 +966,12 @@ mod tests {
         let args = wait_for_args(&args_file).await;
 
         // Assert
-        let composite = store.read_composite(&room_record_key()).await.unwrap();
+        let composite = store
+            .read_job_state(&room_record_key(), JobKind::Composite)
+            .await
+            .unwrap();
         let transcript = store
-            .read_transcript_state(&room_record_key())
+            .read_job_state(&room_record_key(), JobKind::Transcript)
             .await
             .unwrap();
         std::fs::remove_dir_all(dir).unwrap();

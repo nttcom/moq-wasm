@@ -14,14 +14,14 @@ use crate::{
     archive_chunks::digest,
     archive_reader::{StoredRecording, StoredTrack, latest_listed_track, track_loc_events},
     composite::{MemberFiles, room_origin},
-    manifest::download_all,
+    manifest::{download_all, open_manifest},
     recorder::Content,
     recording::RecordedFile,
     recording_clock::MICROS_PER_MILLI,
     room_recording::is_under,
     room_state::{JobState, RecordingFormat, RoomRecord},
     search_index::{SearchIndex, index_if_configured},
-    store::{RecordingKey, RecordingStore},
+    store::{JobKind, RecordingKey, RecordingStore},
     transcribe::{AsrClient, transcribe_events, transcribe_member},
     transcript::{Transcript, TranscriptSegment},
     work_dir::{job_work_dir, remove_work_dir},
@@ -32,7 +32,7 @@ pub(crate) async fn run(args: TranscribeArgs) -> Result<()> {
     let store = RecordingStore::open(&args.store)?;
     let search = SearchIndex::from_args(&args.search)?;
     store
-        .write_transcript_state(&key, &JobState::Running)
+        .write_job_state(&key, JobKind::Transcript, &JobState::Running)
         .await?;
     let work_dir = job_work_dir(&args.work_dir, &args.id, "transcribe");
     let result = async {
@@ -61,7 +61,9 @@ pub(crate) async fn run(args: TranscribeArgs) -> Result<()> {
             JobState::Failed(format!("{error:#}"))
         }
     };
-    store.write_transcript_state(&key, &state).await?;
+    store
+        .write_job_state(&key, JobKind::Transcript, &state)
+        .await?;
     if result.is_ok() {
         index_if_configured(&store, &key, search.as_ref()).await;
     }
@@ -80,13 +82,7 @@ async fn transcribe(
     tracing::info!(recording_id = id, "transcribing the room");
     let (origin_unix_us, mut segments) = match record.format {
         RecordingFormat::Mp4 => {
-            let manifest = store
-                .read_manifest(key)
-                .await?
-                .with_context(|| format!("recording {id} has no manifest"))?;
-            tokio::fs::create_dir_all(work_dir)
-                .await
-                .with_context(|| format!("cannot create {}", work_dir.display()))?;
+            let manifest = open_manifest(store, key, work_dir).await?;
             let mut members = Vec::new();
             for member in manifest.members {
                 let files = download_all(store, member.files, work_dir).await;

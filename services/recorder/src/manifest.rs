@@ -6,7 +6,11 @@ use object_store::{ObjectStoreExt, buffered::BufReader, path::Path};
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
 
-use crate::{composite::MemberFiles, recording::RecordedFile, store::RecordingStore};
+use crate::{
+    composite::MemberFiles,
+    recording::RecordedFile,
+    store::{RecordingKey, RecordingStore},
+};
 
 pub(crate) const MANIFEST_NAME: &str = "manifest.json";
 
@@ -55,6 +59,21 @@ pub(crate) fn manifest(members: &[MemberFiles], failed_uploads: &[PathBuf]) -> M
         })
         .collect();
     Manifest { members }
+}
+
+pub(crate) async fn open_manifest(
+    store: &RecordingStore,
+    key: &RecordingKey,
+    work_dir: &LocalPath,
+) -> Result<Manifest> {
+    let manifest = store
+        .read_manifest(key)
+        .await?
+        .with_context(|| format!("recording {} has no manifest", key.id()))?;
+    tokio::fs::create_dir_all(work_dir)
+        .await
+        .with_context(|| format!("cannot create {}", work_dir.display()))?;
+    Ok(manifest)
 }
 
 pub(crate) async fn download_all(
