@@ -1,6 +1,7 @@
 import asyncio
 from dataclasses import dataclass
 
+import pytest
 from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
     EndFrame,
@@ -152,13 +153,18 @@ def upcoming_times():
     return iter(range(1_700_000_000_000, 1_700_000_001_000))
 
 
-async def test_user_fragments_share_a_turn_and_the_final_replaces_them(monkeypatch):
-    # Arrange
+@pytest.fixture
+def user_transcript(monkeypatch):
     times = upcoming_times()
     monkeypatch.setattr(transcript_module, "_now_ms", lambda: next(times))
     timeline = RecordingTimeline()
     aggregator = FakeUserAggregator(timeline)
-    user = UserTranscript(aggregator)
+    return timeline, aggregator, UserTranscript(aggregator)
+
+
+async def test_user_fragments_share_a_turn_and_the_final_replaces_them(user_transcript):
+    # Arrange
+    timeline, aggregator, user = user_transcript
 
     # Act: Gemini reports the utterance as a growing hypothesis, then finalizes the same text
     await timeline.run(user.tap, [interim("こんに"), interim("こんにちは"), transcription("こんにちは")])
@@ -173,13 +179,9 @@ async def test_user_fragments_share_a_turn_and_the_final_replaces_them(monkeypat
     ]
 
 
-async def test_a_fragment_adds_the_interim_hypothesis_to_its_finalized_segments(monkeypatch):
+async def test_a_fragment_adds_the_interim_hypothesis_to_its_finalized_segments(user_transcript):
     # Arrange
-    times = upcoming_times()
-    monkeypatch.setattr(transcript_module, "_now_ms", lambda: next(times))
-    timeline = RecordingTimeline()
-    aggregator = FakeUserAggregator(timeline)
-    user = UserTranscript(aggregator)
+    timeline, aggregator, user = user_transcript
 
     # Act
     await timeline.run(user.tap, [transcription("こんにちは"), transcription("元気ですか"), interim("はい")])
@@ -197,13 +199,9 @@ async def test_a_fragment_adds_the_interim_hypothesis_to_its_finalized_segments(
     assert {record["data"]["turn"] for record in timeline.records} == {turn}
 
 
-async def test_a_turn_that_stops_with_no_fragments_sends_nothing(monkeypatch):
+async def test_a_turn_that_stops_with_no_fragments_sends_nothing(user_transcript):
     # Arrange
-    times = upcoming_times()
-    monkeypatch.setattr(transcript_module, "_now_ms", lambda: next(times))
-    timeline = RecordingTimeline()
-    aggregator = FakeUserAggregator(timeline)
-    user = UserTranscript(aggregator)
+    timeline, aggregator, user = user_transcript
 
     # Act
     await aggregator.stop_turn(None)
@@ -223,13 +221,9 @@ async def test_a_turn_that_stops_with_no_fragments_sends_nothing(monkeypatch):
     ]
 
 
-async def test_an_empty_stop_after_fragments_retracts_the_turn(monkeypatch):
+async def test_an_empty_stop_after_fragments_retracts_the_turn(user_transcript):
     # Arrange
-    times = upcoming_times()
-    monkeypatch.setattr(transcript_module, "_now_ms", lambda: next(times))
-    timeline = RecordingTimeline()
-    aggregator = FakeUserAggregator(timeline)
-    user = UserTranscript(aggregator)
+    timeline, aggregator, user = user_transcript
 
     # Act: the speech-to-text service showed fragments, then the turn stopped with only whitespace
     await timeline.run(user.tap, [interim("こんに")])

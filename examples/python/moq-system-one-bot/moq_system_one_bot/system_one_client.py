@@ -1,5 +1,5 @@
 import aiohttp
-from moq_bot_job.identity_token import IdentityToken
+from moq_bot_job.identity_token import IdentityToken, authorization_headers
 
 from moq_system_one_bot.system_one_status import SystemOneStatus
 
@@ -22,11 +22,7 @@ class SystemOneClient:
 
     async def ask(self, request: dict) -> dict:
         """Returns the answers keyed by question id."""
-        headers = (
-            {"Authorization": f"Bearer {await self._identity_token.value()}"}
-            if self._identity_token
-            else {}
-        )
+        headers = await authorization_headers(self._identity_token)
         async with (
             self._status.request(),
             self._session.post(self._url, json=request, headers=headers) as response,

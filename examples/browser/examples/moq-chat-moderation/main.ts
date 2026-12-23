@@ -1,9 +1,8 @@
 import type { TrackWriter } from 'moq-wasm'
 import { withNamespaceRoot } from '../../utils/access'
 import { pageRoomId } from '../../utils/roomId'
-import { icon } from '../../utils/icon'
 import { onEachSubscriber, setUpSystemOneBotPage } from '../../utils/systemOneBot'
-import { element, setStatus } from '../../utils/page'
+import { element, removeButton, setStatus } from '../../utils/page'
 import { startPageTelemetry } from '../../utils/pageTelemetry'
 import {
   type Label,
@@ -89,14 +88,7 @@ function addLabelRow({ name, description }: Label): HTMLInputElement {
   nameInput.classList.add('label-name')
   nameInput.dataset.testid = 'chat-moderation-label-name-input'
   const descriptionInput = labelInput(description, MAX_LABEL_DESCRIPTION_CHARS, t('ラベルの説明', 'Label description'))
-  const remove = document.createElement('button')
-  remove.type = 'button'
-  remove.className = 'remove'
-  remove.setAttribute('aria-label', t('削除', 'Remove'))
-  remove.title = t('削除', 'Remove')
-  remove.append(icon('trash'))
-  remove.dataset.testid = 'chat-moderation-remove-label-button'
-  remove.addEventListener('click', () => {
+  const remove = removeButton('chat-moderation-remove-label-button', () => {
     row.remove()
     updateLabelRows()
   })

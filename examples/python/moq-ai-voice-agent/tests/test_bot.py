@@ -22,6 +22,29 @@ class FakeUserTranscript:
         self.left += 1
 
 
+def set_bot_argv(monkeypatch, dispatcher_url: str, options: str) -> None:
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "moq-ai-voice-agent",
+            "--bot-type",
+            "voice-agent",
+            "--bot-id",
+            "bot-1",
+            "--bot-dispatcher-url",
+            dispatcher_url,
+            "--namespace-prefix",
+            "app/room",
+            "--grace-seconds",
+            "30",
+            "--no-telemetry",
+            "--options",
+            options,
+        ],
+    )
+
+
 async def test_a_non_listened_participant_leaving_does_not_retract_the_listened_turn():
     # Arrange
     listener = Listener()
@@ -114,26 +137,7 @@ async def test_main_reports_bad_options_to_the_dispatcher(
     # Arrange
     dispatcher_url, heartbeats = recording_dispatcher
     monkeypatch.setenv("BOT_DISPATCHER_BOT_KEY", "key")
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "moq-ai-voice-agent",
-            "--bot-type",
-            "voice-agent",
-            "--bot-id",
-            "bot-1",
-            "--bot-dispatcher-url",
-            dispatcher_url,
-            "--namespace-prefix",
-            "app/room",
-            "--grace-seconds",
-            "30",
-            "--no-telemetry",
-            "--options",
-            raw_options,
-        ],
-    )
+    set_bot_argv(monkeypatch, dispatcher_url, raw_options)
 
     def fail_if_built(*args, **kwargs):
         raise AssertionError("services must not be built for invalid options")
@@ -155,26 +159,7 @@ async def test_main_reports_a_missing_gemini_key_to_the_dispatcher(monkeypatch, 
     dispatcher_url, heartbeats = recording_dispatcher
     monkeypatch.setenv("BOT_DISPATCHER_BOT_KEY", "key")
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "moq-ai-voice-agent",
-            "--bot-type",
-            "voice-agent",
-            "--bot-id",
-            "bot-1",
-            "--bot-dispatcher-url",
-            dispatcher_url,
-            "--namespace-prefix",
-            "app/room",
-            "--grace-seconds",
-            "30",
-            "--no-telemetry",
-            "--options",
-            "{}",
-        ],
-    )
+    set_bot_argv(monkeypatch, dispatcher_url, "{}")
 
     def fail_if_built(*args, **kwargs):
         raise AssertionError("services must not be built without a Gemini key")

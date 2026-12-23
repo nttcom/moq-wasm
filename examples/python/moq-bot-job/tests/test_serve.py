@@ -20,6 +20,17 @@ def free_port() -> int:
         return probe.getsockname()[1]
 
 
+def write_body(marker: Path, args: tuple[str, ...] = ("--room", "app/room")) -> dict:
+    return {
+        "args": list(args),
+        "env": {
+            "FAKE_BOT_MODE": "write",
+            "FAKE_BOT_MARKER": str(marker),
+            "FAKE_BOT_VALUE": "value",
+        },
+    }
+
+
 class ServerProcess:
     def __init__(self, process: asyncio.subprocess.Process, session: aiohttp.ClientSession, url: str):
         self.process = process
@@ -110,14 +121,7 @@ async def server(server_factory):
 async def test_a_bot_runs_for_one_request_and_exits_cleanly(server, tmp_path):
     # Arrange
     marker = tmp_path / "marker.json"
-    body = {
-        "args": ["--room", "app/room"],
-        "env": {
-            "FAKE_BOT_MODE": "write",
-            "FAKE_BOT_MARKER": str(marker),
-            "FAKE_BOT_VALUE": "value",
-        },
-    }
+    body = write_body(marker)
 
     # Act
     async with server.run(body) as response:
@@ -203,14 +207,7 @@ async def test_the_response_sends_a_keepalive_line_while_the_bot_runs(server, tm
 async def test_another_bot_can_start_after_the_first_exits(server, tmp_path):
     # Arrange
     marker = tmp_path / "marker.json"
-    body = {
-        "args": [],
-        "env": {
-            "FAKE_BOT_MODE": "write",
-            "FAKE_BOT_MARKER": str(marker),
-            "FAKE_BOT_VALUE": "value",
-        },
-    }
+    body = write_body(marker, args=())
     async with server.run(body) as first:
         assert first.status == 200
         assert await asyncio.wait_for(first.content.readline(), 5) == b"started\n"
@@ -291,14 +288,7 @@ async def test_run_uses_the_warm_child_and_passes_args_and_env(server_factory, t
     marker = tmp_path / "marker.json"
     server = await server_factory(extra_env={"FAKE_BOT_IMPORT_MARKER": str(import_marker)})
     assert len(import_marker.read_text(encoding="utf-8").splitlines()) == 1
-    body = {
-        "args": ["--room", "app/room"],
-        "env": {
-            "FAKE_BOT_MODE": "write",
-            "FAKE_BOT_MARKER": str(marker),
-            "FAKE_BOT_VALUE": "value",
-        },
-    }
+    body = write_body(marker)
 
     # Act
     async with server.run(body) as response:
@@ -333,14 +323,7 @@ async def test_run_is_handed_to_a_warm_child_that_is_still_importing(server_fact
     )
     await asyncio.wait_for(wait_probe(server.session, server.url, server.process, 503), 5)
     await asyncio.wait_for(wait_for_file(import_marker), 5)
-    body = {
-        "args": ["--room", "app/room"],
-        "env": {
-            "FAKE_BOT_MODE": "write",
-            "FAKE_BOT_MARKER": str(marker),
-            "FAKE_BOT_VALUE": "value",
-        },
-    }
+    body = write_body(marker)
 
     # Act
     async with server.run(body) as response:
@@ -365,14 +348,7 @@ async def test_a_warm_child_that_fails_to_import_falls_back_to_a_fresh_process(s
     failure_marker = tmp_path / "import-failure"
     marker = tmp_path / "marker.json"
     server = await server_factory(extra_env={"FAKE_BOT_FAIL_IMPORT_ONCE": str(failure_marker)})
-    body = {
-        "args": ["--room", "app/room"],
-        "env": {
-            "FAKE_BOT_MODE": "write",
-            "FAKE_BOT_MARKER": str(marker),
-            "FAKE_BOT_VALUE": "value",
-        },
-    }
+    body = write_body(marker)
 
     # Act
     async with server.run(body) as response:

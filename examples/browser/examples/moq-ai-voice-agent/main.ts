@@ -13,7 +13,7 @@ import {
 import { connectOptions, withNamespaceRoot } from '../../utils/access'
 import { pageRoomId } from '../../utils/roomId'
 import { type BotOptionTable, RoomBotButton, botOptionTable } from '../../utils/roomBots'
-import { element, getErrorMessage, setStatus } from '../../utils/page'
+import { element, getErrorMessage, setStatus, showBotStatus } from '../../utils/page'
 import { startPageTelemetry } from '../../utils/pageTelemetry'
 import { warnUnlessSessionClosed } from '../../utils/sessionClosed'
 import { randomName } from '../../utils/randomName'
@@ -418,9 +418,5 @@ function resetResponseLatency(): void {
 
 function setBotStatus(joined: boolean): void {
   botButton.setBotPresent(joined)
-  setStatus(
-    'bot-status',
-    joined ? t('bot 接続済み', 'Bot connected') : t('bot 未接続', 'Bot not connected'),
-    joined ? 'ok' : 'idle'
-  )
+  showBotStatus('bot-status', joined)
 }

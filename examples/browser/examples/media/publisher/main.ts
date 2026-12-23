@@ -2,6 +2,7 @@ import { MoqSession } from 'moq-wasm'
 import { connectOptions } from '../../../utils/access'
 import { type LocalBroadcast, type LocalSource, createBroadcast, rnnoise } from 'moq-wasm/media'
 import { buildVideoEncoding } from '../videoEncoding'
+import { initializeStatuses, onClick } from '../publisherPage'
 import {
   element,
   getErrorMessage,
@@ -24,12 +25,6 @@ let videoMuted = false
 let screenShare: LocalSource | undefined
 
 setInterval(showEncodeStatus, 1000)
-
-function initializeStatuses(): void {
-  setStatusText('publisher-connection-status', t('未接続', 'Not connected'))
-  setStatusText('publisher-capture-status', t('キャプチャ前', 'Capture idle'))
-  setStatusText('publisher-send-status', t('Publish していません', 'Not publishing'))
-}
 
 /// What the camera's encoders output over the last second: a track nobody
 /// subscribes to is not encoded.
@@ -184,15 +179,6 @@ async function close(): Promise<void> {
   session?.close()
   session = undefined
   initializeStatuses()
-}
-
-function onClick(id: string, action: () => Promise<void>, statusId: string): void {
-  document.getElementById(id)?.addEventListener('click', () => {
-    action().catch((error: unknown) => {
-      console.error(error)
-      setStatusText(statusId, t(`失敗しました: ${getErrorMessage(error)}`, `Failed: ${getErrorMessage(error)}`))
-    })
-  })
 }
 
 initializeMediaExamplePage('publish-track-namespace')

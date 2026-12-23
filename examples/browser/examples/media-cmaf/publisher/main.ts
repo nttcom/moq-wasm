@@ -2,6 +2,7 @@ import { MoqSession } from 'moq-wasm'
 import { type LocalBroadcast, createBroadcast } from 'moq-wasm/media'
 import { connectOptions } from '../../../utils/access'
 import { buildVideoEncoding } from '../../media/videoEncoding'
+import { initializeStatuses, onClick } from '../../media/publisherPage'
 import {
   element,
   getErrorMessage,
@@ -17,12 +18,6 @@ startPageTelemetry('media-cmaf-publisher', () => form.url.value)
 let mediaStream: MediaStream | undefined
 let session: MoqSession | undefined
 let broadcast: LocalBroadcast | undefined
-
-function initializeStatuses(): void {
-  setStatusText('publisher-connection-status', t('未接続', 'Not connected'))
-  setStatusText('publisher-capture-status', t('キャプチャ前', 'Capture idle'))
-  setStatusText('publisher-send-status', t('Publish していません', 'Not publishing'))
-}
 
 async function connect(): Promise<void> {
   await close()
@@ -82,15 +77,6 @@ async function close(): Promise<void> {
   session?.close()
   session = undefined
   initializeStatuses()
-}
-
-function onClick(id: string, action: () => Promise<void>, statusId: string): void {
-  document.getElementById(id)?.addEventListener('click', () => {
-    action().catch((error: unknown) => {
-      console.error(error)
-      setStatusText(statusId, t(`失敗しました: ${getErrorMessage(error)}`, `Failed: ${getErrorMessage(error)}`))
-    })
-  })
 }
 
 initializeMediaExamplePage('publish-track-namespace')

@@ -1,10 +1,15 @@
 import argparse
 import asyncio
 from collections.abc import Awaitable, Callable
+from functools import partial
 
+import aiohttp
 import moq_wasm
 from loguru import logger
-from moq_bot_job.bot_job import BotDispatcher
+from moq_bot_job.bot_job import BotDispatcher, BotJob
+from moq_bot_job.identity_token import identity_token_from_arguments
+
+from moq_system_one_bot.system_one_client import REQUEST_TIMEOUT
 
 RECONNECT_DELAY_SECONDS = 2.0
 
@@ -38,3 +43,14 @@ async def stay_connected(
         finally:
             await session.close()
         await asyncio.sleep(RECONNECT_DELAY_SECONDS)
+
+
+async def run_in_room(
+    args: argparse.Namespace,
+    in_session: Callable[..., Awaitable[None]],
+    job: BotJob,
+    dispatcher: BotDispatcher,
+) -> None:
+    async with aiohttp.ClientSession(timeout=REQUEST_TIMEOUT) as http:
+        identity_token = identity_token_from_arguments(args, http, args.system_one_url)
+        await stay_connected(args, dispatcher, partial(in_session, args, http, identity_token, job))

@@ -3,8 +3,7 @@ import { withNamespaceRoot } from '../../utils/access'
 import { LivePlayer } from 'moq-wasm/media'
 import { latestRecordForPrompt, onEachSubscriber, setUpSystemOneBotPage } from '../../utils/systemOneBot'
 import { type BoxEdges, boxColor, drawBoxes } from '../../utils/boxOverlay'
-import { icon } from '../../utils/icon'
-import { element, setStatus } from '../../utils/page'
+import { element, removeButton, showBotStatus } from '../../utils/page'
 import { startPageTelemetry } from '../../utils/pageTelemetry'
 import 'moq-wasm/media/player.css'
 import { t } from '../../utils/i18n'
@@ -109,14 +108,7 @@ function addTargetRow(value: string): HTMLInputElement {
   input.autocomplete = 'off'
   input.setAttribute('aria-label', t('追従する対象', 'Target to track'))
   input.dataset.testid = 'ptz-tracking-target-input'
-  const remove = document.createElement('button')
-  remove.type = 'button'
-  remove.className = 'remove'
-  remove.setAttribute('aria-label', t('削除', 'Remove'))
-  remove.title = t('削除', 'Remove')
-  remove.append(icon('trash'))
-  remove.dataset.testid = 'ptz-tracking-remove-target-button'
-  remove.addEventListener('click', () => {
+  const remove = removeButton('ptz-tracking-remove-target-button', () => {
     row.remove()
     updateTargetRows()
   })
@@ -136,11 +128,7 @@ function updateTargetRows(): void {
 }
 
 function setTrackerStatus(joined: boolean): void {
-  setStatus(
-    'tracker-status',
-    joined ? t('bot 接続済み', 'Bot connected') : t('bot 未接続', 'Bot not connected'),
-    joined ? 'ok' : 'idle'
-  )
+  showBotStatus('tracker-status', joined)
   showRecord(undefined)
 }
 

@@ -184,46 +184,20 @@ async function main() {
       MEDIA_E2E_MOQT_URL: `https://127.0.0.1:${relays[0].port}`,
       LIVE_VIEWER_E2E_NAMESPACE: namespace,
     };
-    await runCommand(resolveCommandName("npm"), ["run", "e2e:goaway"], {
-      cwd: jsDir,
-      env: { ...specEnv, GOAWAY_E2E_RELAY_A_PID: String(relayA.pid) },
-    });
-
-    const restartedRelayA = spawnRelay(relays[0]);
-    childProcesses.push(restartedRelayA);
-    await waitForOutput(
-      restartedRelayA,
-      /Relay server started/,
-      "relay-a",
-      60_000,
-    );
-    await runCommand(
-      resolveCommandName("npm"),
-      ["run", "e2e:recorder-goaway"],
-      {
+    const runSpec = (script, relay) =>
+      runCommand(resolveCommandName("npm"), ["run", script], {
         cwd: jsDir,
-        env: {
-          ...specEnv,
-          GOAWAY_E2E_RELAY_A_PID: String(restartedRelayA.pid),
-        },
-      },
-    );
-
-    const meetingRelayA = spawnRelay(relays[0]);
-    childProcesses.push(meetingRelayA);
-    await waitForOutput(
-      meetingRelayA,
-      /Relay server started/,
-      "relay-a",
-      60_000,
-    );
-    await runCommand(resolveCommandName("npm"), ["run", "e2e:meeting-goaway"], {
-      cwd: jsDir,
-      env: {
-        ...specEnv,
-        GOAWAY_E2E_RELAY_A_PID: String(meetingRelayA.pid),
-      },
-    });
+        env: { ...specEnv, GOAWAY_E2E_RELAY_A_PID: String(relay.pid) },
+      });
+    const restartRelayA = async () => {
+      const relay = spawnRelay(relays[0]);
+      childProcesses.push(relay);
+      await waitForOutput(relay, /Relay server started/, "relay-a", 60_000);
+      return relay;
+    };
+    await runSpec("e2e:goaway", relayA);
+    await runSpec("e2e:recorder-goaway", await restartRelayA());
+    await runSpec("e2e:meeting-goaway", await restartRelayA());
   } finally {
     await cleanup();
   }
