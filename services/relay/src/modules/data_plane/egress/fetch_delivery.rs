@@ -81,13 +81,9 @@ pub(crate) async fn deliver_fetch(request: &EgressFetchRequest, sender: &dyn Fet
         };
         match next {
             Ok(Some(object)) => {
-                let Some(object) = load(request, sender, &object).await else {
+                let Some(at) = send_cached(request, sender, &object).await else {
                     return;
                 };
-                let at = object.location;
-                if let Err(error) = sender.send(object).await {
-                    return send_failed(request, sender, &error, at).await;
-                }
                 last_sent = Some(at);
             }
             Ok(None) => break,
@@ -101,9 +97,7 @@ pub(crate) async fn deliver_fetch(request: &EgressFetchRequest, sender: &dyn Fet
                     error = ?interrupted,
                     "fetch cannot be completed from cache; resetting fetch stream"
                 );
-                if let Err(e) = sender.reset(error_code).await {
-                    tracing::error!(error = ?e, "failed to reset fetch stream");
-                }
+                reset(sender, error_code).await;
                 return;
             }
         }
@@ -132,12 +126,8 @@ async fn deliver_reporting_unknown(
     }) {
         match step {
             PlannedFetch::Object(object) => {
-                let Some(object) = load(request, sender, &object).await else {
+                if send_cached(request, sender, &object).await.is_none() {
                     return;
-                };
-                let at = object.location;
-                if let Err(error) = sender.send(object).await {
-                    return send_failed(request, sender, &error, at).await;
                 }
             }
             PlannedFetch::Unknown { last } => match sender.report_unknown_range(last).await {
@@ -182,9 +172,27 @@ async fn send_failed(
         error = %field,
         "fetch ended: the subscriber's draft cannot carry an object"
     );
-    if let Err(error) = sender.reset(DataStreamResetCode::InternalError).await {
+    reset(sender, DataStreamResetCode::InternalError).await;
+}
+
+async fn reset(sender: &dyn FetchSender, code: DataStreamResetCode) {
+    if let Err(error) = sender.reset(code).await {
         tracing::error!(?error, "failed to reset fetch stream");
     }
+}
+
+async fn send_cached(
+    request: &EgressFetchRequest,
+    sender: &dyn FetchSender,
+    cached: &CachedObject,
+) -> Option<moqt::object::Location> {
+    let object = load(request, sender, cached).await?;
+    let at = object.location;
+    if let Err(error) = sender.send(object).await {
+        send_failed(request, sender, &error, at).await;
+        return None;
+    }
+    Some(at)
 }
 
 fn delivery_order(group_order: moqt::object::GroupOrder, at: moqt::object::Location) -> (u64, u64) {
@@ -213,9 +221,7 @@ async fn load(
                 ?error,
                 "cached object cannot be loaded; resetting fetch stream"
             );
-            if let Err(e) = sender.reset(DataStreamResetCode::InternalError).await {
-                tracing::error!(error = ?e, "failed to reset fetch stream");
-            }
+            reset(sender, DataStreamResetCode::InternalError).await;
             None
         }
     }
@@ -223,9 +229,7 @@ async fn load(
 
 async fn finish(request: &EgressFetchRequest, sender: &dyn FetchSender) {
     if request.cache.is_malformed() {
-        if let Err(e) = sender.reset(DataStreamResetCode::MalformedTrack).await {
-            tracing::error!(error = ?e, "failed to reset fetch stream");
-        }
+        reset(sender, DataStreamResetCode::MalformedTrack).await;
         return;
     }
     if let Err(e) = sender.close().await {

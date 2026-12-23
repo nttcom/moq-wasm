@@ -38,12 +38,7 @@ impl Unsubscribe {
             "UNSUBSCRIBE handled"
         );
 
-        super::release_upstream_subscriptions(
-            ctx,
-            &removed.track_key,
-            &removed.released_upstream_subscriptions,
-        )
-        .await;
+        super::release_removed_subscription(ctx, &removed).await;
     }
 }
 

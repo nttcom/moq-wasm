@@ -769,16 +769,12 @@ impl InMemoryLocalPubSubDirectory {
         publisher_session_id: SessionId,
         producer: Producer,
     ) -> (bool, Option<Producer>) {
-        let joined = self
-            .upstream_tracks
-            .entry(track_key.clone())
-            .or_insert_with(|| self.new_track(CreationState::Created))
-            .insert_producer(publisher_session_id, producer);
+        let joined =
+            self.register_upstream_subscription(track_key.clone(), publisher_session_id, producer);
         self.note_publisher_appeared(&track_key.track_namespace, Some(&track_key.track_name));
         joined
     }
 
-    #[cfg(test)]
     pub(crate) fn register_upstream_subscription(
         &self,
         track_key: TrackKey,

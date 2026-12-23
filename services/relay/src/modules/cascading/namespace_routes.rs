@@ -1,4 +1,7 @@
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use crate::modules::domain::track_key::TrackNamespace;
 #[cfg(test)]
@@ -6,7 +9,7 @@ use crate::modules::test_support::{
     namespace_steps::NamespaceStep, steps::Steps, track_route_steps::TrackRouteStep,
 };
 use crate::modules::{
-    cascading::route_registry::RelayRouteRegistry,
+    cascading::route_registry::{RelayRouteRegistry, Route},
     directory::InMemoryLocalPubSubDirectory,
     domain::track_key::TrackKey,
     namespace_registry::{
@@ -16,77 +19,40 @@ use crate::modules::{
     },
 };
 
-enum Route<'a> {
-    Namespace(&'a NamespaceRoute),
-    Track(&'a TrackKey),
-}
+#[derive(Default)]
+struct WatchedRoutes(HashMap<TrackNamespace, bool>);
 
-impl Route<'_> {
-    async fn register(&self, route_registry: &dyn RelayRouteRegistry) -> anyhow::Result<()> {
-        match self {
-            Self::Namespace(NamespaceRoute::Publisher(track_namespace)) => {
-                route_registry
-                    .register_namespace_publisher(track_namespace)
-                    .await
-            }
-            Self::Namespace(NamespaceRoute::Subscriber(track_namespace_prefix)) => {
-                route_registry
-                    .register_namespace_subscriber(track_namespace_prefix)
-                    .await
-            }
-            Self::Track(track_key) => route_registry.register_track_publisher(track_key).await,
-        }
+impl WatchedRoutes {
+    fn watch(&mut self, track_namespace: &TrackNamespace) -> bool {
+        self.0.insert(track_namespace.clone(), false).is_none()
     }
 
-    async fn unregister(&self, route_registry: &dyn RelayRouteRegistry) {
-        match self {
-            Self::Namespace(NamespaceRoute::Publisher(track_namespace)) => {
-                if let Err(error) = route_registry
-                    .unregister_namespace_publisher(track_namespace)
-                    .await
-                {
-                    tracing::warn!(?error, %track_namespace, "failed to unregister namespace publisher route");
-                }
-            }
-            Self::Namespace(NamespaceRoute::Subscriber(track_namespace_prefix)) => {
-                if let Err(error) = route_registry
-                    .unregister_namespace_subscriber(track_namespace_prefix)
-                    .await
-                {
-                    tracing::warn!(?error, %track_namespace_prefix, "failed to unregister namespace subscriber route");
-                }
-            }
-            Self::Track(track_key) => {
-                if let Err(error) = route_registry.unregister_track_publisher(track_key).await {
-                    tracing::warn!(
-                        ?error,
-                        track_namespace = %track_key.track_namespace,
-                        track_name = %track_key.track_name,
-                        "failed to unregister track route"
-                    );
-                }
-            }
-        }
+    fn forget(&mut self, track_namespace: &TrackNamespace) {
+        self.0.remove(track_namespace);
     }
 
-    async fn change(
-        &self,
-        route_registry: &dyn RelayRouteRegistry,
-        change: RouteChange,
-    ) -> anyhow::Result<()> {
-        match change {
-            RouteChange::Register => self.register(route_registry).await,
-            RouteChange::Withdraw => {
-                self.unregister(route_registry).await;
-                Ok(())
+    fn pass(&mut self, watched: &HashSet<TrackNamespace>) -> Vec<TrackNamespace> {
+        let mut released = Vec::new();
+        for (track_namespace, unwatched_at_last_pass) in self.0.iter_mut() {
+            if watched.contains(track_namespace) {
+                *unwatched_at_last_pass = false;
+            } else if *unwatched_at_last_pass {
+                released.push(track_namespace.clone());
+            } else {
+                *unwatched_at_last_pass = true;
             }
         }
+        for track_namespace in &released {
+            self.0.remove(track_namespace);
+        }
+        released
     }
 }
 
 pub(crate) struct NamespaceRoutes {
     route_registry: Arc<dyn RelayRouteRegistry>,
     held_tracks: std::sync::Mutex<HashSet<TrackKey>>,
+    watched_routes: std::sync::Mutex<WatchedRoutes>,
     track_turns: KeyedLocks<TrackKey>,
     #[cfg(test)]
     pub(crate) steps: Steps<TrackRouteStep>,
@@ -97,6 +63,7 @@ impl NamespaceRoutes {
         Self {
             route_registry,
             held_tracks: std::sync::Mutex::default(),
+            watched_routes: std::sync::Mutex::default(),
             track_turns: KeyedLocks::default(),
             #[cfg(test)]
             steps: Steps::default(),
@@ -199,55 +166,49 @@ impl NamespaceRoutes {
 
     /// A publisher of a track's namespace or of any of its prefixes can serve
     /// the track (draft-18 §9.5).
-    pub(crate) async fn watch(
-        &self,
-        track_namespace: &TrackNamespace,
-        namespaces: &NamespaceRegistry,
-    ) {
+    pub(crate) async fn watch(&self, track_namespace: &TrackNamespace) {
         for watched in track_namespace.prefixes() {
-            self.watch_one(&watched, namespaces).await;
+            self.watch_one(&watched).await;
         }
     }
 
-    async fn watch_one(&self, track_namespace: &TrackNamespace, namespaces: &NamespaceRegistry) {
-        if !namespaces.state().watch_route(track_namespace) {
+    async fn watch_one(&self, track_namespace: &TrackNamespace) {
+        let newly_watched = self.watched_routes().watch(track_namespace);
+        if !newly_watched {
             return;
         }
-        if let Err(err) = self
-            .route_registry
-            .register_watched_namespace(track_namespace)
+        if let Err(err) = Route::Watched(track_namespace)
+            .change(self.route_registry.as_ref(), RouteChange::Register)
             .await
         {
             tracing::warn!(error = ?err, %track_namespace, "failed to register the watched namespace");
-            namespaces.state().forget_watched_route(track_namespace);
+            self.watched_routes().forget(track_namespace);
         }
     }
 
-    pub(crate) async fn reconcile_watched(
-        &self,
-        watched: &HashSet<TrackNamespace>,
-        namespaces: &NamespaceRegistry,
-    ) {
+    pub(crate) async fn reconcile_watched(&self, watched: &HashSet<TrackNamespace>) {
         let watched: HashSet<TrackNamespace> =
             watched.iter().flat_map(TrackNamespace::prefixes).collect();
         for track_namespace in &watched {
-            self.watch_one(track_namespace, namespaces).await;
+            self.watch_one(track_namespace).await;
         }
 
-        let released = namespaces.state().pass_watched_routes(&watched);
-        for track_namespace in released {
-            if let Err(err) = self
-                .route_registry
-                .unregister_watched_namespace(&track_namespace)
-                .await
-            {
-                tracing::warn!(error = ?err, %track_namespace, "failed to unregister the watched namespace");
-            }
+        let released = self.watched_routes().pass(&watched);
+        for track_namespace in &released {
+            let _ = Route::Watched(track_namespace)
+                .change(self.route_registry.as_ref(), RouteChange::Withdraw)
+                .await;
         }
     }
 
     fn held_tracks(&self) -> std::sync::MutexGuard<'_, HashSet<TrackKey>> {
         self.held_tracks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn watched_routes(&self) -> std::sync::MutexGuard<'_, WatchedRoutes> {
+        self.watched_routes
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -265,8 +226,12 @@ mod track_route_model_based_tests;
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
+    use proptest::{collection::vec, prelude::*};
+
     use super::*;
-    use crate::modules::test_support::ns;
+    use crate::modules::test_support::{ns, ns_path};
     use crate::modules::{
         domain::session_peer::SessionPeer,
         test_support::{
@@ -347,13 +312,12 @@ mod tests {
         // Arrange
         let registry = recording_registry();
         let routes = NamespaceRoutes::new(registry.clone());
-        let namespaces = NamespaceRegistry::default();
-        routes.watch(&ns("ns"), &namespaces).await;
+        routes.watch(&ns("ns")).await;
 
         // Act
-        routes.reconcile_watched(&watched(&[]), &namespaces).await;
+        routes.reconcile_watched(&watched(&[])).await;
         let after_first_pass = registry.watched_namespace_calls();
-        routes.reconcile_watched(&watched(&[]), &namespaces).await;
+        routes.reconcile_watched(&watched(&[])).await;
 
         // Assert
         assert_eq!(after_first_pass, vec!["register ns"]);
@@ -368,15 +332,12 @@ mod tests {
         // Arrange
         let registry = recording_registry();
         let routes = NamespaceRoutes::new(registry.clone());
-        let namespaces = NamespaceRegistry::default();
-        routes.watch(&ns("ns"), &namespaces).await;
+        routes.watch(&ns("ns")).await;
 
         // Act
-        routes.reconcile_watched(&watched(&[]), &namespaces).await;
-        routes
-            .reconcile_watched(&watched(&["ns"]), &namespaces)
-            .await;
-        routes.reconcile_watched(&watched(&[]), &namespaces).await;
+        routes.reconcile_watched(&watched(&[])).await;
+        routes.reconcile_watched(&watched(&["ns"])).await;
+        routes.reconcile_watched(&watched(&[])).await;
 
         // Assert
         assert_eq!(registry.watched_namespace_calls(), vec!["register ns"]);
@@ -387,16 +348,11 @@ mod tests {
         // Arrange
         let registry = recording_registry();
         let routes = NamespaceRoutes::new(registry.clone());
-        let namespaces = NamespaceRegistry::default();
 
         // Act
-        routes.watch(&ns("a/b"), &namespaces).await;
-        routes
-            .reconcile_watched(&watched(&["a/b"]), &namespaces)
-            .await;
-        routes
-            .reconcile_watched(&watched(&["a/b"]), &namespaces)
-            .await;
+        routes.watch(&ns("a/b")).await;
+        routes.reconcile_watched(&watched(&["a/b"])).await;
+        routes.reconcile_watched(&watched(&["a/b"])).await;
 
         // Assert: a relay publishing `a` serves tracks of `a/b` (draft-18 §9.5),
         // so `a` stays registered while `a/b` is watched
@@ -411,14 +367,120 @@ mod tests {
         // Arrange
         let registry = recording_registry();
         let routes = NamespaceRoutes::new(registry.clone());
-        let namespaces = NamespaceRegistry::default();
 
         // Act
-        routes
-            .reconcile_watched(&watched(&["ns"]), &namespaces)
-            .await;
+        routes.reconcile_watched(&watched(&["ns"])).await;
 
         // Assert
         assert_eq!(registry.watched_namespace_calls(), vec!["register ns"]);
+    }
+
+    const WATCHED_NAMESPACES: [&str; 5] = ["a", "a/b", "a/b/c", "a/c", "ab"];
+
+    #[derive(Clone, Debug)]
+    enum WatchedOperation {
+        Watch { namespace: usize },
+        ForgetWatched { namespace: usize },
+        PassWatched { watched: Vec<usize> },
+    }
+
+    fn watched_operation() -> impl Strategy<Value = WatchedOperation> {
+        let namespace = || 0..WATCHED_NAMESPACES.len();
+        prop_oneof![
+            1 => namespace().prop_map(|namespace| WatchedOperation::Watch { namespace }),
+            1 => namespace().prop_map(|namespace| WatchedOperation::ForgetWatched { namespace }),
+            1 => vec(namespace(), 0..3).prop_map(|watched| WatchedOperation::PassWatched { watched }),
+        ]
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum WatchedOutput {
+        None,
+        Bool(bool),
+        Namespaces(Vec<String>),
+    }
+
+    fn apply_watched(routes: &mut WatchedRoutes, operation: &WatchedOperation) -> WatchedOutput {
+        match operation {
+            WatchedOperation::Watch { namespace } => {
+                WatchedOutput::Bool(routes.watch(&ns(WATCHED_NAMESPACES[*namespace])))
+            }
+            WatchedOperation::ForgetWatched { namespace } => {
+                routes.forget(&ns(WATCHED_NAMESPACES[*namespace]));
+                WatchedOutput::None
+            }
+            WatchedOperation::PassWatched { watched } => {
+                let watched = watched
+                    .iter()
+                    .map(|namespace| ns(WATCHED_NAMESPACES[*namespace]))
+                    .collect();
+                let mut released: Vec<String> = routes.pass(&watched).iter().map(ns_path).collect();
+                released.sort();
+                WatchedOutput::Namespaces(released)
+            }
+        }
+    }
+
+    fn apply_watched_model(
+        model: &mut BTreeMap<String, u8>,
+        operation: &WatchedOperation,
+    ) -> WatchedOutput {
+        match operation {
+            WatchedOperation::Watch { namespace } => {
+                let newly_watched = model
+                    .insert(WATCHED_NAMESPACES[*namespace].to_string(), 0)
+                    .is_none();
+                WatchedOutput::Bool(newly_watched)
+            }
+            WatchedOperation::ForgetWatched { namespace } => {
+                model.remove(WATCHED_NAMESPACES[*namespace]);
+                WatchedOutput::None
+            }
+            WatchedOperation::PassWatched { watched } => {
+                for (track_namespace, unwatched_passes) in model.iter_mut() {
+                    if watched
+                        .iter()
+                        .any(|namespace| WATCHED_NAMESPACES[*namespace] == track_namespace)
+                    {
+                        *unwatched_passes = 0;
+                    } else {
+                        *unwatched_passes += 1;
+                    }
+                }
+                let released: Vec<String> = model
+                    .iter()
+                    .filter(|(_, unwatched_passes)| **unwatched_passes >= 2)
+                    .map(|(track_namespace, _)| track_namespace.clone())
+                    .collect();
+                model.retain(|_, unwatched_passes| *unwatched_passes < 2);
+                WatchedOutput::Namespaces(released)
+            }
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(1024))]
+
+        #[test]
+        fn watched_routes_match_a_model_over_any_transition_sequence(
+            operations in vec(watched_operation(), 1..80)
+        ) {
+            // Arrange
+            let mut routes = WatchedRoutes::default();
+            let mut model = BTreeMap::new();
+
+            for operation in &operations {
+                // Act
+                let output = apply_watched(&mut routes, operation);
+
+                // Assert
+                prop_assert_eq!(
+                    output,
+                    apply_watched_model(&mut model, operation),
+                    "after {:?}",
+                    operation
+                );
+            }
+        }
     }
 }

@@ -126,7 +126,8 @@ impl PublishNamespaceDone {
         if !ctx
             .namespaces
             .state()
-            .unsubscribe_at_relay(session_id, track_namespace)
+            .relay_subscriptions
+            .remove(session_id, track_namespace)
         {
             return;
         }
@@ -486,7 +487,9 @@ mod tests {
         let ctx = RelayContext::for_test(repository);
         {
             let mut state = ctx.namespaces.state();
-            state.subscribe_at_relay(PUBLISHER_RELAY, &ns(NAMESPACE));
+            state
+                .relay_subscriptions
+                .insert(PUBLISHER_RELAY, &ns(NAMESPACE));
             state.publish(PUBLISHER_RELAY, SessionPeer::Relay, 0, &ns(NAMESPACE));
         }
 

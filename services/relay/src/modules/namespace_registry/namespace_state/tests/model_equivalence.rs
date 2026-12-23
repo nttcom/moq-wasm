@@ -148,15 +148,6 @@ enum Operation {
         route: usize,
         registers: bool,
     },
-    Watch {
-        namespace: usize,
-    },
-    ForgetWatched {
-        namespace: usize,
-    },
-    PassWatched {
-        watched: Vec<usize>,
-    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -218,9 +209,6 @@ fn operation() -> impl Strategy<Value = Operation> {
         1 => (session(), vec(0..REQUEST_IDS, 0..3)).prop_map(|(session, request_ids)| Operation::Supersede { session, request_ids }),
         1 => session().prop_map(|session| Operation::FinishReplacement { session }),
         3 => (0..ROUTES, prop::bool::weighted(0.8)).prop_map(|(route, registers)| Operation::ReconcileRoute { route, registers }),
-        1 => namespace().prop_map(|namespace| Operation::Watch { namespace }),
-        1 => namespace().prop_map(|namespace| Operation::ForgetWatched { namespace }),
-        1 => vec(namespace(), 0..3).prop_map(|watched| Operation::PassWatched { watched }),
     ]
 }
 
@@ -246,7 +234,6 @@ struct Model {
     superseded: BTreeSet<(SessionId, u64)>,
     replacing: BTreeMap<SessionId, (Vec<String>, Vec<String>)>,
     held_routes: BTreeSet<(bool, String)>,
-    watched_routes: BTreeMap<String, u8>,
 }
 
 impl Model {
@@ -757,38 +744,6 @@ impl Model {
                 }
                 Output::Route(Some(RouteChange::Register))
             }
-            Operation::Watch { namespace } => {
-                let newly_watched = self
-                    .watched_routes
-                    .insert(NAMESPACES[*namespace].to_string(), 0)
-                    .is_none();
-                Output::Bool(newly_watched)
-            }
-            Operation::ForgetWatched { namespace } => {
-                self.watched_routes.remove(NAMESPACES[*namespace]);
-                Output::None
-            }
-            Operation::PassWatched { watched } => {
-                for (track_namespace, unwatched_passes) in &mut self.watched_routes {
-                    if watched
-                        .iter()
-                        .any(|namespace| NAMESPACES[*namespace] == track_namespace)
-                    {
-                        *unwatched_passes = 0;
-                    } else {
-                        *unwatched_passes += 1;
-                    }
-                }
-                let released: Vec<String> = self
-                    .watched_routes
-                    .iter()
-                    .filter(|(_, unwatched_passes)| **unwatched_passes >= 2)
-                    .map(|(track_namespace, _)| track_namespace.clone())
-                    .collect();
-                self.watched_routes
-                    .retain(|_, unwatched_passes| *unwatched_passes < 2);
-                Output::Namespaces(released)
-            }
         }
     }
 }
@@ -893,12 +848,15 @@ fn apply(state: &mut NamespaceState, operation: &Operation) -> Output {
         Operation::RemoveSession { session } => Output::Removed(state.remove_session(*session)),
         Operation::SubscribeAtRelay { session, namespace } => Output::Replaced(
             state
-                .subscribe_at_relay(*session, &ns(NAMESPACES[*namespace]))
+                .relay_subscriptions
+                .insert(*session, &ns(NAMESPACES[*namespace]))
                 .map(paths),
         ),
-        Operation::UnsubscribeAtRelay { session, namespace } => {
-            Output::Bool(state.unsubscribe_at_relay(*session, &ns(NAMESPACES[*namespace])))
-        }
+        Operation::UnsubscribeAtRelay { session, namespace } => Output::Bool(
+            state
+                .relay_subscriptions
+                .remove(*session, &ns(NAMESPACES[*namespace])),
+        ),
         Operation::ReleaseRelaySubscriptions { session, prefix } => Output::Namespaces(paths(
             state.release_relay_subscriptions_under(*session, &ns(PREFIXES[*prefix])),
         )),
@@ -909,12 +867,14 @@ fn apply(state: &mut NamespaceState, operation: &Operation) -> Output {
             session,
             request_ids,
         } => {
-            state.supersede(*session, request_ids.iter().copied());
+            state
+                .relay_subscriptions
+                .supersede(*session, request_ids.iter().copied());
             Output::None
         }
-        Operation::FinishReplacement { session } => {
-            Output::Namespaces(paths(state.finish_replacement(*session)))
-        }
+        Operation::FinishReplacement { session } => Output::Namespaces(paths(
+            state.relay_subscriptions.finish_replacement(*session),
+        )),
         Operation::ReconcileRoute { route, registers } => {
             let route = namespace_route(*route);
             let change = state.route_change(&route);
@@ -924,22 +884,6 @@ fn apply(state: &mut NamespaceState, operation: &Operation) -> Output {
                 state.route_changed(&route, change);
             }
             Output::Route(change)
-        }
-        Operation::Watch { namespace } => {
-            Output::Bool(state.watch_route(&ns(NAMESPACES[*namespace])))
-        }
-        Operation::ForgetWatched { namespace } => {
-            state.forget_watched_route(&ns(NAMESPACES[*namespace]));
-            Output::None
-        }
-        Operation::PassWatched { watched } => {
-            let watched = watched
-                .iter()
-                .map(|namespace| ns(NAMESPACES[*namespace]))
-                .collect();
-            let mut released = paths(state.pass_watched_routes(&watched));
-            released.sort();
-            Output::Namespaces(released)
         }
     }
 }
@@ -1016,7 +960,10 @@ fn check(state: &NamespaceState, model: &Model) -> Result<(), TestCaseError> {
             .filter(|(_, track_namespace)| has_prefix(track_namespace, prefix))
             .map(|(session, _)| *session)
             .collect();
-        prop_assert_eq!(state.relays_subscribed_under(&ns(prefix)), relays);
+        prop_assert_eq!(
+            state.relay_subscriptions.sessions_under_prefix(&ns(prefix)),
+            relays
+        );
         for session in SESSIONS {
             for (index, &interest) in INTERESTS.iter().enumerate() {
                 prop_assert_eq!(

@@ -50,15 +50,6 @@ impl UpstreamSubscription {
             .max_cache_duration()
             .map(Duration::from_millis)
     }
-
-    pub(crate) fn publish_accept_options(&self) -> Option<(u8, FilterType)> {
-        match &self.inner {
-            moqt::Subscription::PublisherInitiated(subscription) => {
-                Some((subscription.subscriber_priority, subscription.filter_type))
-            }
-            moqt::Subscription::SubscriberInitiated(_) => None,
-        }
-    }
 }
 
 impl From<moqt::Subscription> for UpstreamSubscription {

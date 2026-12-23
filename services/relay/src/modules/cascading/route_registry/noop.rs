@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 
-use super::{MigrationCandidate, RelayInfo, RelayRouteRegistry};
+use super::{MigrationCandidate, RelayInfo, RelayRouteRegistry, Route};
 use crate::modules::domain::track_key::{TrackKey, TrackNamespace};
 
 #[derive(Debug)]
@@ -16,17 +16,11 @@ impl RelayRouteRegistry for NoopRelayRouteRegistry {
         Ok(Vec::new())
     }
 
-    async fn register_namespace_publisher(
-        &self,
-        _track_namespace: &TrackNamespace,
-    ) -> anyhow::Result<()> {
+    async fn register(&self, _route: Route<'_>) -> anyhow::Result<()> {
         Ok(())
     }
 
-    async fn register_namespace_subscriber(
-        &self,
-        _track_namespace_prefix: &TrackNamespace,
-    ) -> anyhow::Result<()> {
+    async fn unregister(&self, _route: Route<'_>) -> anyhow::Result<()> {
         Ok(())
     }
 
@@ -37,14 +31,6 @@ impl RelayRouteRegistry for NoopRelayRouteRegistry {
         Ok(Vec::new())
     }
 
-    async fn register_track_publisher(&self, _track_key: &TrackKey) -> anyhow::Result<()> {
-        Ok(())
-    }
-
-    async fn unregister_track_publisher(&self, _track_key: &TrackKey) -> anyhow::Result<()> {
-        Ok(())
-    }
-
     async fn find_active_track_publishers(
         &self,
         _track_key: &TrackKey,
@@ -52,39 +38,11 @@ impl RelayRouteRegistry for NoopRelayRouteRegistry {
         Ok(Vec::new())
     }
 
-    async fn register_watched_namespace(
-        &self,
-        _track_namespace: &TrackNamespace,
-    ) -> anyhow::Result<()> {
-        Ok(())
-    }
-
-    async fn unregister_watched_namespace(
-        &self,
-        _track_namespace: &TrackNamespace,
-    ) -> anyhow::Result<()> {
-        Ok(())
-    }
-
     async fn find_namespace_publishers_by_prefix(
         &self,
         _track_namespace_prefix: &TrackNamespace,
     ) -> anyhow::Result<Vec<TrackNamespace>> {
         Ok(Vec::new())
-    }
-
-    async fn unregister_namespace_publisher(
-        &self,
-        _track_namespace: &TrackNamespace,
-    ) -> anyhow::Result<()> {
-        Ok(())
-    }
-
-    async fn unregister_namespace_subscriber(
-        &self,
-        _track_namespace_prefix: &TrackNamespace,
-    ) -> anyhow::Result<()> {
-        Ok(())
     }
 
     async fn find_namespace_subscribers(

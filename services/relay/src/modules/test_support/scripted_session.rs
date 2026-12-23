@@ -781,15 +781,6 @@ struct ScriptedPublish {
     forward: bool,
 }
 
-impl std::fmt::Debug for ScriptedPublish {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ScriptedPublish")
-            .field("request_id", &self.request_id)
-            .field("track_key", &self.track_key)
-            .finish()
-    }
-}
-
 #[async_trait::async_trait]
 impl PublishHandler for ScriptedPublish {
     fn trace_context(&self) -> Option<&moqt::TraceContext> {
@@ -820,11 +811,7 @@ impl PublishHandler for ScriptedPublish {
         self.forward
     }
 
-    fn subscription(
-        &self,
-        subscriber_priority: u8,
-        filter_type: FilterType,
-    ) -> UpstreamSubscription {
+    fn subscription(&self) -> UpstreamSubscription {
         UpstreamSubscription::from(moqt::PublisherInitiatedSubscription {
             request_id: self.request_id,
             track_namespace: self.track_key.track_namespace.clone(),
@@ -832,9 +819,9 @@ impl PublishHandler for ScriptedPublish {
             track_alias: self.request_id,
             group_order: GroupOrder::Ascending,
             content_exists: ContentExists::False,
-            subscriber_priority,
+            subscriber_priority: 0,
             forward: true,
-            filter_type,
+            filter_type: FilterType::LargestObject,
             delivery_timeout: None,
             new_group_request: None,
             track_properties: TrackProperties::default(),
@@ -845,11 +832,7 @@ impl PublishHandler for ScriptedPublish {
 
     async fn accept_data_receiver(&self) {}
 
-    async fn ok(
-        &self,
-        _subscription: &UpstreamSubscription,
-        _forward: bool,
-    ) -> Result<(), moqt::TransportSendError> {
+    async fn ok(&self, _forward: bool) -> Result<(), moqt::TransportSendError> {
         self.state.log(Sent::PublishOk {
             request_id: self.request_id,
         });

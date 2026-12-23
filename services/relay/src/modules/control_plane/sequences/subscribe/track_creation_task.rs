@@ -65,9 +65,7 @@ impl TrackCreationTask {
                 };
                 let track_key = &entry.track_key;
                 if requester == SessionPeer::Client {
-                    ctx.namespace_routes
-                        .watch(&track_key.track_namespace, &ctx.namespaces)
-                        .await;
+                    ctx.namespace_routes.watch(&track_key.track_namespace).await;
                 }
                 #[cfg(test)]
                 ctx.directory.steps.before(TrackStep::Resolve).await;

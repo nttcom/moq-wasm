@@ -19,12 +19,8 @@ impl VerifiedToken {
     pub(crate) fn full_access() -> Self {
         Self {
             app_id: String::new(),
-            publish: Some(vec![]),
-            subscribe: Some(vec![]),
             is_relay: true,
-            expires_at: None,
-            relay_id: None,
-            unrestricted: false,
+            ..Self::anonymous()
         }
     }
 
@@ -43,12 +39,8 @@ impl VerifiedToken {
     pub(crate) fn unrestricted() -> Self {
         Self {
             app_id: String::new(),
-            publish: Some(vec![]),
-            subscribe: Some(vec![]),
-            is_relay: false,
-            expires_at: None,
-            relay_id: None,
             unrestricted: true,
+            ..Self::anonymous()
         }
     }
 

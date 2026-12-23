@@ -4,7 +4,7 @@ pub(crate) mod keyed_locks;
 mod model_based_tests;
 pub(crate) mod namespace_state;
 mod publish_namespace_response_task;
-mod relay_subscriptions;
+pub(crate) mod relay_subscriptions;
 pub(crate) mod routes;
 #[cfg(test)]
 mod tests;

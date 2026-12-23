@@ -8,7 +8,7 @@ use crate::modules::domain::{session_id::SessionId, track_key::TrackNamespace};
 /// namespace learned from the route registry came on no request, so this relay
 /// subscribes it at its publisher relay to be told when it is withdrawn.
 #[derive(Default)]
-pub(super) struct RelaySubscriptions {
+pub(crate) struct RelaySubscriptions {
     subscribed: BTreeSet<(SessionId, TrackNamespace)>,
     superseded: BTreeSet<(SessionId, u64)>,
     replacing: BTreeMap<SessionId, Replacement>,
@@ -20,7 +20,10 @@ struct Replacement {
 }
 
 impl RelaySubscriptions {
-    pub(super) fn insert(
+    /// Holds the namespace for the relay session and returns the narrower
+    /// subscriptions of the session it replaces, which the caller ends before
+    /// subscribing it: draft-18 §10.18 refuses an overlapping one.
+    pub(crate) fn insert(
         &mut self,
         session_id: SessionId,
         track_namespace: &TrackNamespace,
@@ -56,7 +59,7 @@ impl RelaySubscriptions {
         Some(replaced)
     }
 
-    pub(super) fn remove(
+    pub(crate) fn remove(
         &mut self,
         session_id: SessionId,
         track_namespace: &TrackNamespace,
@@ -65,7 +68,7 @@ impl RelaySubscriptions {
             .remove(&(session_id, track_namespace.clone()))
     }
 
-    pub(super) fn sessions_under_prefix(
+    pub(crate) fn sessions_under_prefix(
         &self,
         track_namespace_prefix: &TrackNamespace,
     ) -> BTreeSet<SessionId> {
@@ -99,7 +102,7 @@ impl RelaySubscriptions {
         released
     }
 
-    pub(super) fn supersede(
+    pub(crate) fn supersede(
         &mut self,
         session_id: SessionId,
         request_ids: impl IntoIterator<Item = u64>,
@@ -137,7 +140,7 @@ impl RelaySubscriptions {
         replaced
     }
 
-    pub(super) fn finish_replacement(&mut self, session_id: SessionId) -> Vec<TrackNamespace> {
+    pub(crate) fn finish_replacement(&mut self, session_id: SessionId) -> Vec<TrackNamespace> {
         self.replacing
             .remove(&session_id)
             .map(|replacement| replacement.withdrawn)
