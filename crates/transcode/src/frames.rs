@@ -7,7 +7,7 @@ use gstreamer_app::{AppSink, AppSrc};
 use mediapack::MediaEvent;
 
 use crate::compositor::{EventSource, push, source_properties, video_caps, with_samples};
-use crate::pipeline::{app_sink, app_source, end_of_stream, launch, video_buffer};
+use crate::pipeline::{app_sink, app_source, end_of_stream, launch, run_feeder, video_buffer};
 
 const PULL_TIMEOUT: gst::ClockTime = gst::ClockTime::from_mseconds(100);
 const JPEG_QUALITY: i32 = 85;
@@ -88,7 +88,7 @@ pub fn sample_frames(
     let feeder = match std::thread::Builder::new()
         .name("frames-video".to_string())
         .spawn(move || {
-            if let Err(error) = feed_video_samples(&source, events) {
+            if let Err(error) = run_feeder(|| feed_video_samples(&source, events)) {
                 let _ = failure_sender.send(error);
             }
         }) {
@@ -508,6 +508,57 @@ mod tests {
 
         // Act / Assert
         assert!(sample_frames(events, INTERVAL, MAX_SIDE).is_err());
+    }
+
+    #[test]
+    fn rejects_a_timestamp_out_of_range() {
+        // Arrange: every frame at a timestamp whose nanosecond form overflows
+        decode_in_software();
+        let events = shifted(
+            synthetic_video_events(VideoCodec::H264, 1),
+            Timestamp::from_micros(u64::MAX / 2),
+        );
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(sample_frames(source(events).unwrap(), INTERVAL, MAX_SIDE));
+        });
+
+        // Act / Assert: fails quickly instead of hanging
+        let result = receiver
+            .recv_timeout(Duration::from_secs(5))
+            .expect("sample_frames did not finish");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn rejects_a_jump_out_of_range_inside_a_video_track() {
+        // Arrange: the second frame jumps to a timestamp whose nanosecond form overflows
+        decode_in_software();
+        let mut seen = 0;
+        let events: Vec<MediaEvent> = synthetic_video_events(VideoCodec::H264, 2)
+            .into_iter()
+            .map(|event| match event {
+                MediaEvent::Video(mut sample) => {
+                    if seen > 0 {
+                        sample.pts = Timestamp::from_micros(u64::MAX / 2);
+                        sample.dts = Timestamp::from_micros(u64::MAX / 2);
+                    }
+                    seen += 1;
+                    MediaEvent::Video(sample)
+                }
+                other => other,
+            })
+            .collect();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(sample_frames(source(events).unwrap(), INTERVAL, MAX_SIDE));
+        });
+
+        // Act / Assert: fails quickly instead of hanging
+        let result = receiver
+            .recv_timeout(Duration::from_secs(5))
+            .expect("sample_frames did not finish");
+        assert!(result.is_err());
     }
 
     fn pts_and_interval() -> impl Strategy<Value = (u64, Vec<u64>)> {

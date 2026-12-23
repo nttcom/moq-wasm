@@ -6,7 +6,7 @@ use gstreamer_app::AppSrc;
 use mediapack::{AudioConfig, MediaEvent, VideoConfig, VideoSample};
 use tokio::sync::mpsc;
 
-use crate::pipeline::{app_source, end_of_stream, launch, video_buffer};
+use crate::pipeline::{app_source, clock_time, end_of_stream, launch, run_feeder, video_buffer};
 
 mod layout;
 mod loudness;
@@ -243,7 +243,7 @@ fn spawn_feeder(
     std::thread::Builder::new()
         .name(format!("composite-{name}"))
         .spawn(move || {
-            if let Err(error) = feed() {
+            if let Err(error) = run_feeder(feed) {
                 let _ = message_sender.send(Message::Error(error.context(format!("feed {name}"))));
             }
         })
@@ -266,9 +266,12 @@ fn feed_video(
             MediaEvent::Video(sample) => {
                 if let Some(previous) = held.take() {
                     let duration = gst::ClockTime::from_useconds(
-                        sample.dts.saturating_sub(previous.dts).micros(),
-                    )
-                    .min(max_duration);
+                        sample
+                            .dts
+                            .saturating_sub(previous.dts)
+                            .micros()
+                            .min(max_duration.useconds()),
+                    );
                     push_frame(source, frames, &previous, duration)?;
                 }
                 if let Some(caps) = next_caps.take() {
@@ -293,7 +296,7 @@ fn push_frame(
     sample: &VideoSample,
     duration: gst::ClockTime,
 ) -> Result<()> {
-    let pts = gst::ClockTime::from_useconds(sample.pts.micros());
+    let pts = clock_time(sample.pts)?;
     frames.record(pts, pts + duration);
     push(source, video_buffer(sample, Some(duration))?)
 }
@@ -311,7 +314,7 @@ pub(crate) fn feed_audio(source: &AppSrc, events: EventSource) -> Result<()> {
                 buffer
                     .get_mut()
                     .ok_or_else(|| anyhow!("fresh buffer is shared"))?
-                    .set_pts(gst::ClockTime::from_useconds(sample.pts.micros()));
+                    .set_pts(clock_time(sample.pts)?);
                 push(source, buffer)?;
             }
             MediaEvent::Streams(_) => {}
@@ -534,6 +537,42 @@ mod tests {
         // Assert
         assert!(index.audio.is_none());
         assert_duration(&index, expected_end);
+    }
+
+    #[tokio::test]
+    async fn rejects_a_video_timestamp_out_of_range() {
+        // Arrange: the second frame of one participant jumps past the clock range
+        decode_in_software();
+        let mut seen = 0;
+        let events: Vec<MediaEvent> = video_events()
+            .into_iter()
+            .map(|event| match event {
+                MediaEvent::Video(mut sample) => {
+                    if seen > 0 {
+                        sample.pts = Timestamp::from_micros(u64::MAX / 2);
+                        sample.dts = Timestamp::from_micros(u64::MAX / 2);
+                    }
+                    seen += 1;
+                    MediaEvent::Video(sample)
+                }
+                other => other,
+            })
+            .collect();
+        let inputs = vec![CompositeInput {
+            video: source(events),
+            ..Default::default()
+        }];
+
+        // Act
+        let output = output_path("clock-out-of-range");
+        let mut compositor = Compositor::start(inputs, &output).unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(10), compositor.finished())
+            .await
+            .expect("compositor did not finish");
+
+        // Assert: the feeder error reaches the compositor
+        assert!(result.is_err());
+        let _ = std::fs::remove_file(output);
     }
 
     #[tokio::test]

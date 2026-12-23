@@ -343,8 +343,8 @@ mod tests {
                 "asr": "cohere-transcribe-2",
                 "origin_unix_us": EARLIER_ORIGIN_US,
                 "segments": [
-                    { "speaker": "anon/room/a", "start_ms": 500, "end_ms": 1200, "text": "こんにちは。" },
-                    { "speaker": "anon/room/a", "start_ms": 1500, "end_ms": 3500, "text": "今日は晴れです！" },
+                    { "speaker": "anon/room/a", "start_ms": 2900, "end_ms": 3600, "text": "こんにちは。" },
+                    { "speaker": "anon/room/a", "start_ms": 3900, "end_ms": 5900, "text": "今日は晴れです！" },
                 ],
             })
         );
@@ -374,6 +374,67 @@ mod tests {
         ] {
             assert!(body.contains(expected), "request body lacks {expected}");
         }
+    }
+
+    #[tokio::test]
+    async fn transcribes_a_member_nine_hours_after_the_room_origin() {
+        // Arrange: two members with the same fixture audio, the second nine hours later
+        let (dir, store_dir, store, mut args) = arrange().await;
+        let key = RecordingKey::new("anon", "1").unwrap();
+        let later = store.recording_dir(&key).join("b.mp4");
+        let bytes = std::fs::read(dir.join("a.mp4")).unwrap();
+        store
+            .object_store()
+            .put(&later, PutPayload::from(bytes))
+            .await
+            .unwrap();
+        let later_origin_us = EARLIER_ORIGIN_US + 9 * 60 * 60 * 1_000_000;
+        let manifest = json!({ "members": [
+            {
+                "namespace": "anon/room/a",
+                "files": [{
+                    "key": store.recording_dir(&key).join("a.mp4").as_ref(),
+                    "capture_origin_us": ORIGIN_US,
+                }],
+                "screen_share_files": [{
+                    "key": "anon/recordings/1/share.mp4",
+                    "capture_origin_us": EARLIER_ORIGIN_US,
+                }],
+            },
+            {
+                "namespace": "anon/room/b",
+                "files": [{ "key": later.as_ref(), "capture_origin_us": later_origin_us }],
+                "screen_share_files": [],
+            },
+        ] });
+        std::fs::write(
+            store_dir.join("anon/recordings/1/manifest.json"),
+            manifest.to_string(),
+        )
+        .unwrap();
+        let answer = json!({
+            "text": "こんにちは。",
+            "words": [{ "word": "こんにちは", "start": 0.5, "end": 1.2 }],
+        });
+        let asr = StubServer::run(StatusCode::OK, answer.to_string()).await;
+        args.asr_url = asr.url().to_string();
+
+        // Act
+        run(args).await.unwrap();
+
+        // Assert: the late member's caption keeps its nine-hour offset on the room timeline
+        let transcript: Value = serde_json::from_str(
+            &std::fs::read_to_string(store_dir.join("anon/recordings/1/transcript.json")).unwrap(),
+        )
+        .unwrap();
+        let segments = transcript["segments"].as_array().unwrap();
+        let late = segments
+            .iter()
+            .find(|segment| segment["speaker"] == "anon/room/b")
+            .unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(late["start_ms"], 9 * 60 * 60 * 1000 + 1_400 + 500);
+        assert_eq!(late["text"], "こんにちは。");
     }
 
     #[tokio::test]
@@ -471,8 +532,8 @@ mod tests {
         // Act
         run(args).await.unwrap();
 
-        // Assert: the 480.5 s piece offset plus the 0.5 s word is on media time,
-        // the speaker is the source namespace, and the bot archive is skipped
+        // Assert: the first audio sample at 601.4 s plus the 0.5 s word is on
+        // media time, the speaker is the source namespace, and the bot archive is skipped
         let transcript =
             std::fs::read_to_string(store_dir.join("anon/recordings/id/transcript.json")).unwrap();
         let state =
@@ -489,8 +550,8 @@ mod tests {
                 "origin_unix_us": ORIGIN_US,
                 "segments": [{
                     "speaker": "anon/room/alice",
-                    "start_ms": 481_000,
-                    "end_ms": 481_700,
+                    "start_ms": 601_900,
+                    "end_ms": 602_600,
                     "text": "こんにちは。",
                 }],
             })

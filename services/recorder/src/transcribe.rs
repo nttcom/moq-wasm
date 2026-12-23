@@ -195,14 +195,14 @@ pub(crate) async fn transcribe_events(
 ) -> Result<Vec<TranscriptSegment>> {
     let (pcm, ranges) = tokio::task::spawn_blocking(move || {
         let pcm = transcode::decode_pcm(audio, SAMPLE_RATE)?;
-        let ranges = pieces(&pcm, SAMPLE_RATE);
+        let ranges = pieces(&pcm.samples, SAMPLE_RATE);
         Ok::<_, anyhow::Error>((pcm, ranges))
     })
     .await??;
     let speaker = speaker.to_string();
     let transcriptions = ranges.into_iter().map(|range| {
-        let pcm = &pcm[range.clone()];
-        let offset_ms = samples_to_ms(range.start, SAMPLE_RATE);
+        let offset_ms = samples_to_ms(pcm.start.saturating_add(range.start as u64), SAMPLE_RATE);
+        let pcm = &pcm.samples[range.clone()];
         let speaker = speaker.clone();
         async move {
             let response = asr.transcribe(pcm).await?;
@@ -514,11 +514,11 @@ fn seconds_to_ms(seconds: f64) -> u64 {
     (seconds * 1000.0).round() as u64
 }
 
-fn samples_to_ms(samples: usize, rate: u32) -> u64 {
+fn samples_to_ms(samples: u64, rate: u32) -> u64 {
     if rate == 0 {
         return 0;
     }
-    (samples as u128 * 1000 / u128::from(rate)) as u64
+    (u128::from(samples) * 1000 / u128::from(rate)) as u64
 }
 
 pub(crate) fn wav(pcm: &[i16], sample_rate: u32) -> Vec<u8> {
