@@ -502,6 +502,18 @@ pub(crate) struct RequestSummary {
     track_name: Option<String>,
 }
 
+// Calls spell `info!(..)` so that check-repo-rules.py finds each message and field.
+macro_rules! log_request {
+    ($this:ident, info!($($args:tt)*)) => {
+        tracing::info!(
+            request_id = $this.request_id,
+            track_namespace = $this.track_namespace.as_deref(),
+            track_name = $this.track_name.as_deref(),
+            $($args)*
+        )
+    };
+}
+
 impl RequestSummary {
     pub(crate) fn new(
         kind: RequestKind,
@@ -582,75 +594,34 @@ impl RequestSummary {
     }
 
     fn log_sent(&self) {
-        let request_id = self.request_id;
-        let track_namespace = self.track_namespace.as_deref();
-        let track_name = self.track_name.as_deref();
         match self.kind {
-            RequestKind::Subscribe => {
-                tracing::info!(request_id, track_namespace, track_name, "SUBSCRIBE sent")
-            }
-            RequestKind::TrackStatus => {
-                tracing::info!(request_id, track_namespace, track_name, "TRACK_STATUS sent")
-            }
-            RequestKind::Fetch => {
-                tracing::info!(request_id, track_namespace, track_name, "FETCH sent")
-            }
-            RequestKind::Publish => {
-                tracing::info!(request_id, track_namespace, track_name, "PUBLISH sent")
-            }
-            RequestKind::PublishNamespace => {
-                tracing::info!(request_id, track_namespace, "PUBLISH_NAMESPACE sent")
-            }
+            RequestKind::Subscribe => log_request!(self, info!("SUBSCRIBE sent")),
+            RequestKind::TrackStatus => log_request!(self, info!("TRACK_STATUS sent")),
+            RequestKind::Fetch => log_request!(self, info!("FETCH sent")),
+            RequestKind::Publish => log_request!(self, info!("PUBLISH sent")),
+            RequestKind::PublishNamespace => log_request!(self, info!("PUBLISH_NAMESPACE sent")),
             RequestKind::SubscribeNamespace => tracing::info!(
-                request_id,
-                track_namespace_prefix = track_namespace,
+                request_id = self.request_id,
+                track_namespace_prefix = self.track_namespace.as_deref(),
                 "SUBSCRIBE_NAMESPACE sent"
             ),
         }
     }
 
     fn log_timed_out(&self, duration_ms: u64) {
-        let request_id = self.request_id;
-        let track_namespace = self.track_namespace.as_deref();
-        let track_name = self.track_name.as_deref();
         match self.kind {
-            RequestKind::Subscribe => tracing::info!(
-                request_id,
-                track_namespace,
-                track_name,
-                duration_ms,
-                "SUBSCRIBE timed out"
-            ),
-            RequestKind::TrackStatus => tracing::info!(
-                request_id,
-                track_namespace,
-                track_name,
-                duration_ms,
-                "TRACK_STATUS timed out"
-            ),
-            RequestKind::Fetch => tracing::info!(
-                request_id,
-                track_namespace,
-                track_name,
-                duration_ms,
-                "FETCH timed out"
-            ),
-            RequestKind::Publish => tracing::info!(
-                request_id,
-                track_namespace,
-                track_name,
-                duration_ms,
-                "PUBLISH timed out"
-            ),
-            RequestKind::PublishNamespace => tracing::info!(
-                request_id,
-                track_namespace,
-                duration_ms,
-                "PUBLISH_NAMESPACE timed out"
-            ),
+            RequestKind::Subscribe => log_request!(self, info!(duration_ms, "SUBSCRIBE timed out")),
+            RequestKind::TrackStatus => {
+                log_request!(self, info!(duration_ms, "TRACK_STATUS timed out"))
+            }
+            RequestKind::Fetch => log_request!(self, info!(duration_ms, "FETCH timed out")),
+            RequestKind::Publish => log_request!(self, info!(duration_ms, "PUBLISH timed out")),
+            RequestKind::PublishNamespace => {
+                log_request!(self, info!(duration_ms, "PUBLISH_NAMESPACE timed out"))
+            }
             RequestKind::SubscribeNamespace => tracing::info!(
-                request_id,
-                track_namespace_prefix = track_namespace,
+                request_id = self.request_id,
+                track_namespace_prefix = self.track_namespace.as_deref(),
                 duration_ms,
                 "SUBSCRIBE_NAMESPACE timed out"
             ),
@@ -658,83 +629,44 @@ impl RequestSummary {
     }
 
     pub(crate) fn log_ok_sent(&self) {
-        let request_id = self.request_id;
-        let track_namespace = self.track_namespace.as_deref();
-        let track_name = self.track_name.as_deref();
         match self.kind {
-            RequestKind::Subscribe => {
-                tracing::info!(request_id, track_namespace, track_name, "SUBSCRIBE_OK sent")
-            }
-            RequestKind::TrackStatus => tracing::info!(
-                request_id,
-                track_namespace,
-                track_name,
-                "TRACK_STATUS_OK sent"
-            ),
-            RequestKind::Fetch => {
-                tracing::info!(request_id, track_namespace, track_name, "FETCH_OK sent")
-            }
-            RequestKind::Publish => {
-                tracing::info!(request_id, track_namespace, track_name, "PUBLISH_OK sent")
-            }
-            RequestKind::PublishNamespace => {
-                tracing::info!(request_id, track_namespace, "PUBLISH_NAMESPACE_OK sent")
-            }
+            RequestKind::Subscribe => log_request!(self, info!("SUBSCRIBE_OK sent")),
+            RequestKind::TrackStatus => log_request!(self, info!("TRACK_STATUS_OK sent")),
+            RequestKind::Fetch => log_request!(self, info!("FETCH_OK sent")),
+            RequestKind::Publish => log_request!(self, info!("PUBLISH_OK sent")),
+            RequestKind::PublishNamespace => log_request!(self, info!("PUBLISH_NAMESPACE_OK sent")),
             RequestKind::SubscribeNamespace => tracing::info!(
-                request_id,
-                track_namespace_prefix = track_namespace,
+                request_id = self.request_id,
+                track_namespace_prefix = self.track_namespace.as_deref(),
                 "SUBSCRIBE_NAMESPACE_OK sent"
             ),
         }
     }
 
     pub(crate) fn log_error_sent(&self, error_code: RequestErrorCode, reason_phrase: &str) {
-        let request_id = self.request_id;
-        let track_namespace = self.track_namespace.as_deref();
-        let track_name = self.track_name.as_deref();
         match self.kind {
-            RequestKind::Subscribe => tracing::info!(
-                request_id,
-                track_namespace,
-                track_name,
-                ?error_code,
-                %reason_phrase,
-                "SUBSCRIBE_ERROR sent"
+            RequestKind::Subscribe => log_request!(
+                self,
+                info!(?error_code, %reason_phrase, "SUBSCRIBE_ERROR sent")
             ),
-            RequestKind::TrackStatus => tracing::info!(
-                request_id,
-                track_namespace,
-                track_name,
-                ?error_code,
-                %reason_phrase,
-                "TRACK_STATUS_ERROR sent"
+            RequestKind::TrackStatus => log_request!(
+                self,
+                info!(?error_code, %reason_phrase, "TRACK_STATUS_ERROR sent")
             ),
-            RequestKind::Fetch => tracing::info!(
-                request_id,
-                track_namespace,
-                track_name,
-                ?error_code,
-                %reason_phrase,
-                "FETCH_ERROR sent"
+            RequestKind::Fetch => {
+                log_request!(self, info!(?error_code, %reason_phrase, "FETCH_ERROR sent"))
+            }
+            RequestKind::Publish => log_request!(
+                self,
+                info!(?error_code, %reason_phrase, "PUBLISH_ERROR sent")
             ),
-            RequestKind::Publish => tracing::info!(
-                request_id,
-                track_namespace,
-                track_name,
-                ?error_code,
-                %reason_phrase,
-                "PUBLISH_ERROR sent"
-            ),
-            RequestKind::PublishNamespace => tracing::info!(
-                request_id,
-                track_namespace,
-                ?error_code,
-                %reason_phrase,
-                "PUBLISH_NAMESPACE_ERROR sent"
+            RequestKind::PublishNamespace => log_request!(
+                self,
+                info!(?error_code, %reason_phrase, "PUBLISH_NAMESPACE_ERROR sent")
             ),
             RequestKind::SubscribeNamespace => tracing::info!(
-                request_id,
-                track_namespace_prefix = track_namespace,
+                request_id = self.request_id,
+                track_namespace_prefix = self.track_namespace.as_deref(),
                 ?error_code,
                 %reason_phrase,
                 "SUBSCRIBE_NAMESPACE_ERROR sent"

@@ -484,7 +484,7 @@ impl OutgoingRequestTask {
                 ResponseMessage::PublishError(error.into_rejection(request_id))
             }
             (RequestStreamKind::PublishNamespace(_), Message::RequestOk(_)) => {
-                ResponseMessage::PublishNamespaceOk(request_id)
+                ResponseMessage::PublishNamespaceOk
             }
             (RequestStreamKind::PublishNamespace(_), Message::RequestError(error)) => {
                 ResponseMessage::PublishNamespaceError(error.into_rejection(request_id))
@@ -492,7 +492,7 @@ impl OutgoingRequestTask {
             (
                 RequestStreamKind::SubscribeNamespace(_) | RequestStreamKind::SubscribeTracks(_),
                 Message::RequestOk(_),
-            ) => ResponseMessage::SubscribeNameSpaceOk(request_id),
+            ) => ResponseMessage::SubscribeNameSpaceOk,
             (
                 RequestStreamKind::SubscribeNamespace(_) | RequestStreamKind::SubscribeTracks(_),
                 Message::RequestError(error),

@@ -816,7 +816,7 @@ async fn handle_late_response(
             }
             _ => close_on_mismatched_late_response(connection, request_id, &response),
         },
-        ResponseMessage::SubscribeNameSpaceOk(_) => match action {
+        ResponseMessage::SubscribeNameSpaceOk => match action {
             LateResponseAction::UnsubscribeNamespace { namespace } => {
                 tracing::warn!(
                     request_id,
@@ -841,7 +841,7 @@ async fn handle_late_response(
             }
             _ => close_on_mismatched_late_response(connection, request_id, &response),
         },
-        ResponseMessage::PublishNamespaceOk(_) => match &action {
+        ResponseMessage::PublishNamespaceOk => match &action {
             LateResponseAction::PublishNamespaceDone { namespace } => {
                 tracing::warn!(
                     request_id,
@@ -1187,7 +1187,7 @@ mod tests {
             LateResponseAction::UnsubscribeNamespace {
                 namespace: TrackNamespace::from(["room", "a"]),
             },
-            ResponseMessage::SubscribeNameSpaceOk(REQUEST_ID),
+            ResponseMessage::SubscribeNameSpaceOk,
         )
         .await;
 
@@ -1215,7 +1215,7 @@ mod tests {
             LateResponseAction::PublishNamespaceDone {
                 namespace: TrackNamespace::from(["room", "a"]),
             },
-            ResponseMessage::PublishNamespaceOk(REQUEST_ID),
+            ResponseMessage::PublishNamespaceOk,
         )
         .await;
 
