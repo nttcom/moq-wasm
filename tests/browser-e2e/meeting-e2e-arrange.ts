@@ -91,7 +91,7 @@ type TrackGeneratorConstructor = new (init: { kind: 'video' }) => MediaStreamTra
 }
 
 // Serialized into the page by addInitScript, so nothing outside its body is in scope.
-function withholdCameraFrames(warmupMs: number): void {
+export function withholdCameraFrames(warmupMs: number): void {
   const page = window as unknown as {
     MediaStreamTrackProcessor?: TrackProcessorConstructor
     MediaStreamTrackGenerator?: TrackGeneratorConstructor

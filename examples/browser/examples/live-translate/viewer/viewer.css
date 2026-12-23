@@ -117,7 +117,7 @@
   overflow: hidden;
 }
 
-.viewer-language:hover {
+.viewer-language:hover:enabled {
   border-color: #fff;
 }
 

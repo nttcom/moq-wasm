@@ -1,9 +1,11 @@
 import { type BrowserContext, expect, test, type Page } from '@playwright/test'
+import { withholdCameraFrames } from '../../meeting-e2e-arrange'
 import { LIVE_TRANSLATE_STREAMER_PATH } from '../../playwright.helpers'
 
 type ViewerStats = {
   language: string
   forwardedAudioObjects: Record<string, number>
+  frameSize: { width: number; height: number } | undefined
   droppedLateAudio: number
   playingAudioMicros: number | undefined
   syncOffsetMs: number | undefined
@@ -110,6 +112,24 @@ test('a viewer switches from the original audio to English, hears it with the pi
     await expect
       .poll(async () => (await viewerStats(viewer)).forwardedAudioObjects['audio_en'] ?? 0, { timeout: 30_000 })
       .toBeGreaterThan(forwarded + 100)
+  } finally {
+    await context.close()
+  }
+})
+
+test('a language chosen as soon as its button can be pressed stays chosen', async ({ browser }) => {
+  // Arrange: the viewer joins while the catalog lists only audio
+  const context = await browser.newContext()
+  await context.addInitScript(withholdCameraFrames, 4_000)
+  const viewer = await watch(context, await startStreamer(context))
+
+  try {
+    // Act
+    await listenTo(viewer, 'en')
+
+    // Assert
+    await expect.poll(async () => (await viewerStats(viewer)).frameSize !== undefined, { timeout: 30_000 }).toBe(true)
+    expect((await viewerStats(viewer)).language).toBe('en')
   } finally {
     await context.close()
   }
