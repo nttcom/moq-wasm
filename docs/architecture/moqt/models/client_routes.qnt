@@ -7,9 +7,12 @@
 // - `receive(e)`: `session.receive_event().await` returns event `e`.
 //   `pass_handlers` snapshots the current handler list before the first
 //   await, so later adds/removes do not affect the event in flight.
-// - `callHandler(consume)`: one custom `EventHandler::handle(event).await`
+// - `callHandler(consume, serves)`: one custom `EventHandler::handle(event).await`
 //   call, in `add_handler` order. Returning `None` (`consume`) stops dispatch;
-//   returning `Some(event)` passes it to the next handler.
+//   returning `Some(event)` passes it to the next handler. `serves` marks a
+//   consuming handler that accepted a SUBSCRIBE through the origin
+//   (`accept_subscribe`), so `Routes` still calls `notify_subscribed` after
+//   the handler returns.
 // - `originStep`: `OriginalPublisher::handle` answers a registered
 //   `SUBSCRIBE` (`None`, then `Routes` calls `notify_subscribed`) and returns
 //   every other event, including an unregistered SUBSCRIBE, for the next
@@ -73,8 +76,9 @@
 // - `WATCHERS_CONSUME`: `NamespaceWatchers::handle` consumes and notifies
 //   namespace announcements (true in the code). Off, it passes them to
 //   `Routes::answer` without notifying.
-// - `NOTIFY_SUBSCRIBED`: an origin-answered SUBSCRIBE wakes the track's
-//   subscriber watcher (true in the code). Off, it does not.
+// - `NOTIFY_SUBSCRIBED`: a SUBSCRIBE the origin accepted wakes the track's
+//   subscriber watcher (true in the code), whether the origin was reached
+//   directly or through a handler. Off, it does not.
 // - `END_CLOSES_WATCHERS`, `END_CLEARS_HANDLERS`, `END_CLOSES_SUBSCRIBERS`,
 //   `END_SIGNALS_ENDED`: the four effects of `Routes::end` (all true in the
 //   code).
@@ -270,7 +274,7 @@ module client_routes {
 
   // One `EventHandler::handle(event).await`, taking the next handler from
   // the snapshot in add order (or its end when the order switch is off).
-  action callHandler(consume: bool): bool = {
+  action callHandler(consume: bool, serves: bool): bool = {
     val chosen =
       if (HANDLER_ADD_ORDER) s.remaining.head()
       else s.remaining[s.remaining.length() - 1]
@@ -283,11 +287,22 @@ module client_routes {
       else s.consumedAt
     val after = { ...s, remaining: rest, called: nextCalled, consumedAt: nextConsumed }
     val nextStage = if (rest.length() == 0) AtOrigin else AtHandlers
+    val servedInHandler =
+      consume and serves and CONSUME_STOPS and s.current == Subscribe and s.originTracks
+    val woke = servedInHandler and s.writer and NOTIFY_SUBSCRIBED
+    val owesWake = servedInHandler and s.writer and not(s.subscriberClosed)
     all {
       s.stage == AtHandlers,
       s.remaining.length() > 0,
       if (consume and CONSUME_STOPS)
-        s' = completed(after, ConsumedBy(chosen))
+        if (servedInHandler)
+          s' = {
+            ...completed(after, ConsumedBy(chosen)),
+            wakePending: s.wakePending or woke,
+            wakeOwed: s.wakeOwed or owesWake,
+          }
+        else
+          s' = completed(after, ConsumedBy(chosen))
       else
         s' = { ...after, stage: nextStage },
     }
@@ -452,6 +467,7 @@ module client_routes {
   action step = {
     nondet h = HANDLERS.oneOf()
     nondet consume = Set(true, false).oneOf()
+    nondet serves = Set(true, false).oneOf()
     any {
       receive(Subscribe),
       receive(Publish),
@@ -460,7 +476,7 @@ module client_routes {
       receive(NamespaceAnnounce(false)),
       receive(Other),
       receive(Disconnected),
-      callHandler(consume),
+      callHandler(consume, serves),
       originStep,
       watchersStep,
       answerStep,
@@ -486,6 +502,7 @@ module client_routes {
   action traceStep = {
     nondet h = HANDLERS.oneOf()
     nondet consume = Set(true, false).oneOf()
+    nondet serves = Set(true, false).oneOf()
     any {
       all { not(s.writer and s.wakePending), receive(Subscribe) },
       all { not(s.writer and s.wakePending), receive(Subscribe) },
@@ -500,15 +517,15 @@ module client_routes {
       receive(NamespaceAnnounce(false)),
       receive(Other), receive(Other), receive(Other),
       receive(Disconnected),
-      callHandler(consume), callHandler(consume), callHandler(consume), callHandler(consume),
-      callHandler(consume), callHandler(consume), callHandler(consume), callHandler(consume),
-      callHandler(consume), callHandler(consume), callHandler(consume), callHandler(consume),
-      callHandler(consume), callHandler(consume), callHandler(consume), callHandler(consume),
-      callHandler(consume), callHandler(consume), callHandler(consume), callHandler(consume),
-      callHandler(consume), callHandler(consume), callHandler(consume), callHandler(consume),
-      callHandler(consume), callHandler(consume), callHandler(consume), callHandler(consume),
-      callHandler(consume), callHandler(consume), callHandler(consume), callHandler(consume),
-      callHandler(consume), callHandler(consume), callHandler(consume), callHandler(consume),
+      callHandler(consume, serves), callHandler(consume, serves), callHandler(consume, serves), callHandler(consume, serves),
+      callHandler(consume, serves), callHandler(consume, serves), callHandler(consume, serves), callHandler(consume, serves),
+      callHandler(consume, serves), callHandler(consume, serves), callHandler(consume, serves), callHandler(consume, serves),
+      callHandler(consume, serves), callHandler(consume, serves), callHandler(consume, serves), callHandler(consume, serves),
+      callHandler(consume, serves), callHandler(consume, serves), callHandler(consume, serves), callHandler(consume, serves),
+      callHandler(consume, serves), callHandler(consume, serves), callHandler(consume, serves), callHandler(consume, serves),
+      callHandler(consume, serves), callHandler(consume, serves), callHandler(consume, serves), callHandler(consume, serves),
+      callHandler(consume, serves), callHandler(consume, serves), callHandler(consume, serves), callHandler(consume, serves),
+      callHandler(consume, serves), callHandler(consume, serves), callHandler(consume, serves), callHandler(consume, serves),
       originStep, originStep, originStep, originStep, originStep, originStep, originStep,
       originStep, originStep, originStep, originStep, originStep, originStep, originStep,
       originStep, originStep, originStep, originStep, originStep, originStep, originStep,
@@ -671,7 +688,7 @@ module client_routes {
   run handlerConsumesBeforeOriginTest = init
     .then(receive(Subscribe))
     .expect(s.stage == AtHandlers and s.remaining == List("h1") and safety)
-    .then(callHandler(true))
+    .then(callHandler(true, false))
     .expect(s.stage == Waiting and not(s.wakePending) and
       match s.last {
       | Done(d) =>
@@ -688,10 +705,10 @@ module client_routes {
     .then(receive(Subscribe))
     .expect(s.stage == AtHandlers and s.snapshot == List("h1", "h2") and
             s.remaining == List("h1", "h2") and safety)
-    .then(callHandler(false))
+    .then(callHandler(false, false))
     .expect(s.stage == AtHandlers and s.called == List("h1") and
             s.remaining == List("h2") and safety)
-    .then(callHandler(false))
+    .then(callHandler(false, false))
     .expect(s.stage == AtOrigin and s.called == List("h1", "h2") and
             s.remaining == List() and safety)
     .then(originStep)
@@ -703,6 +720,35 @@ module client_routes {
     .then(nextSubscriber)
     .expect(s.nextResult == NextTrue and not(s.wakePending) and safety)
 
+  // A handler that accepts a SUBSCRIBE through the origin and consumes the
+  // event still wakes the track's subscriber watcher.
+  run handlerServesSubscribeTest = init
+    .then(receive(Subscribe))
+    .expect(s.stage == AtHandlers and safety)
+    .then(callHandler(true, true))
+    .expect(s.stage == Waiting and s.wakePending and s.wakeOwed and
+      match s.last {
+      | Done(d) =>
+          d.outcome == ConsumedBy("h1") and
+          d.called == List("h1") and
+          d.consumedAt == ConsumedAt("h1")
+      | NoEvent => false
+      } and safety)
+    .then(nextSubscriber)
+    .expect(s.nextResult == NextTrue and not(s.wakePending) and safety)
+
+  // A handler that consumes a SUBSCRIBE for a track the origin does not
+  // publish wakes nobody.
+  run handlerServesUnknownTrackTest = init
+    .then(endTrack)
+    .then(receive(Subscribe))
+    .then(callHandler(true, true))
+    .expect(s.stage == Waiting and not(s.wakePending) and not(s.wakeOwed) and
+      match s.last {
+      | Done(d) => d.outcome == ConsumedBy("h1")
+      | NoEvent => false
+      } and safety)
+
   // A handler removed while the event is in flight still runs: the snapshot
   // was taken before the first await.
   run snapshotSurvivesRemovalTest = init
@@ -710,7 +756,7 @@ module client_routes {
     .expect(s.stage == AtHandlers and s.snapshot == List("h1") and safety)
     .then(removeHandler("h1"))
     .expect(s.handlers == List() and s.remaining == List("h1") and safety)
-    .then(callHandler(false))
+    .then(callHandler(false, false))
     .expect(s.stage == AtOrigin and s.called == List("h1") and safety)
     .then(originStep)
     .expect(s.stage == AtWatchers and safety)
@@ -784,7 +830,7 @@ module client_routes {
   run disconnectedEndsAndCleansTest = init
     .then(receive(Disconnected))
     .expect(s.sessionEnded and s.stage == AtHandlers and safety)
-    .then(callHandler(false))
+    .then(callHandler(false, false))
     .expect(s.stage == AtOrigin and safety)
     .then(originStep)
     .expect(s.stage == AtWatchers and safety)
@@ -805,7 +851,7 @@ module client_routes {
   // further events; `Session::close` then aborts it and runs `Routes::end`.
   run consumedDisconnectWaitsUntilCloseTest = init
     .then(receive(Disconnected))
-    .then(callHandler(true))
+    .then(callHandler(true, false))
     .expect(s.stage == Waiting and s.sessionEnded and not(s.routesEnded) and
             s.handlers == List("h1") and s.watchersOpen and
             not(s.endedSignal) and safety)
