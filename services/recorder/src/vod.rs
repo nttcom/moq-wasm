@@ -195,9 +195,19 @@ async fn transcripts(recording: &StoredRecording) -> Result<HashMap<&str, Vec<Va
         };
         let member = format!("{}/{speaker}", recording.room);
         let m_us = m.saturating_mul(MICROS_PER_MILLI);
-        if let Some((namespace, _, _)) = sessions
+        let nearest = sessions
             .iter()
-            .find(|(_, source, (start, end))| source == &member && (*start..=*end).contains(&m_us))
+            .filter(|(_, source, _)| source == &member)
+            .map(|session| {
+                let (start, end) = session.2;
+                (
+                    start.saturating_sub(m_us).max(m_us.saturating_sub(end)),
+                    session,
+                )
+            })
+            .min_by_key(|(distance, _)| *distance);
+        if let Some((distance, (namespace, _, _))) = nearest
+            && distance <= 1_000 * MICROS_PER_MILLI
         {
             split.entry(namespace).or_default().push(record);
         }
@@ -329,8 +339,8 @@ mod tests {
     use super::*;
     use crate::{
         test_support::{
-            recorded_camera, recorded_meeting, recorded_meeting_with_store, room_record_key,
-            stored_object, stored_recording, transcript_record,
+            recorded_audio_archive, recorded_camera, recorded_meeting, recorded_meeting_with_store,
+            room_record_key, stored_object, stored_recording, stored_room, transcript_record,
         },
         transcript::{Transcript, TranscriptSegment},
     };
@@ -685,6 +695,42 @@ mod tests {
         assert_eq!(
             transcript_in(&built, ALICE_SECOND),
             Some(vec![batch(11_000, "batch two")])
+        );
+    }
+
+    #[tokio::test]
+    async fn attaches_a_caption_just_before_a_sessions_first_timestamp() {
+        // Arrange: alice's first stored audio starts at 1,400,000 us and a caption rounds to 1,399 ms
+        let (store, recording) =
+            stored_room(vec![("anon/room/alice", vec![recorded_audio_archive(0)])]).await;
+        store
+            .write_transcript(
+                &room_record_key(),
+                &Transcript {
+                    version: 1,
+                    asr: "cohere-transcribe-2".to_string(),
+                    origin_unix_us: 0,
+                    segments: vec![TranscriptSegment {
+                        speaker: "anon/room/alice".to_string(),
+                        start_ms: 1_399,
+                        end_ms: 1_800,
+                        text: "first".to_string(),
+                    }],
+                },
+            )
+            .await
+            .unwrap();
+
+        // Act
+        let built = build_tracks(&recording).await.unwrap();
+
+        // Assert: the caption belongs to alice's first session
+        assert_eq!(
+            transcript_in(&built, ALICE_FIRST),
+            Some(vec![json!({
+                "M": 1_399,
+                "data": { "speaker": "alice", "text": "first" },
+            })])
         );
     }
 
