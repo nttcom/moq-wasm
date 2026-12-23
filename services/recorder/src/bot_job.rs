@@ -14,11 +14,11 @@ use url::Url;
 
 use crate::{
     BotArgs, RoomArgs,
-    bot_dispatcher_client::{BotDispatcherClient, BotState},
+    bot_dispatcher_client::{BotDispatcherClient, BotState, BotToken},
     recorder::{BroadcastOptions, Content},
     recordings::recording_id,
     relay::ServiceToken,
-    room_recording::{RecordingLimits, RoomConfig, lock, record},
+    room_recording::{RecordingLimits, RoomConfig, RoomRecording, lock, record},
     room_state::{JobState, RecordingFormat, RecordingOptions, RoomRecord, RoomState},
     search_index::{SearchIndex, index_if_configured},
     state_sync_task::{StateSyncTask, bot_state, now_ms},
@@ -44,8 +44,22 @@ pub(crate) async fn run(args: BotArgs) -> Result<()> {
         args.bot_type.clone(),
         args.bot_id.clone(),
     ));
+    run_with_dispatcher(args, dispatcher).await
+}
+
+async fn run_with_dispatcher(args: BotArgs, dispatcher: Arc<BotDispatcherClient>) -> Result<()> {
+    let bot_id = args.bot_id.clone();
+    let bot_type = args.bot_type.clone();
     let job = match prepare(args, &dispatcher).await {
-        Ok(job) => job,
+        Ok(Some(job)) => job,
+        Ok(None) => {
+            tracing::info!(
+                bot_id = %bot_id,
+                bot_type = %bot_type,
+                "bot cancelled before it started"
+            );
+            return Ok(());
+        }
         Err(error) => {
             let message = format!("{error:#}");
             if let Err(report) = dispatcher.heartbeat(BotState::Failed, Some(&message)).await {
@@ -94,7 +108,10 @@ enum VisualIndexLaunch {
     Failed(String),
 }
 
-async fn prepare(args: BotArgs, dispatcher: &Arc<BotDispatcherClient>) -> Result<RecordingJob> {
+async fn prepare(
+    args: BotArgs,
+    dispatcher: &Arc<BotDispatcherClient>,
+) -> Result<Option<RecordingJob>> {
     let options: Value = match &args.options {
         Some(options) => serde_json::from_str(options).context("--options is not JSON")?,
         None => Value::Object(Default::default()),
@@ -105,10 +122,14 @@ async fn prepare(args: BotArgs, dispatcher: &Arc<BotDispatcherClient>) -> Result
         "composite requires mp4 format"
     );
     let search = SearchIndex::from_args(&args.search)?;
-    let token = dispatcher
+    let token = match dispatcher
         .token()
         .await
-        .context("cannot get a token from bot-dispatcher")?;
+        .context("cannot get a token from bot-dispatcher")?
+    {
+        BotToken::Ended => return Ok(None),
+        BotToken::Issued(token) => token,
+    };
     let store = RecordingStore::open(&args.store)?;
     let id = recording_id();
     let key = RecordingKey::in_room(&args.namespace_prefix, &id)
@@ -138,7 +159,7 @@ async fn prepare(args: BotArgs, dispatcher: &Arc<BotDispatcherClient>) -> Result
         .transcribe
         .map(|model| transcribe_launch(&args, model, options.transcribe_language.clone()));
     let visual_index = visual_index_launch(&args);
-    Ok(RecordingJob {
+    Ok(Some(RecordingJob {
         store,
         store_url: args.store,
         launcher,
@@ -160,7 +181,7 @@ async fn prepare(args: BotArgs, dispatcher: &Arc<BotDispatcherClient>) -> Result
         output_dir: args.output_dir,
         dispatcher: Arc::clone(dispatcher),
         search,
-    })
+    }))
 }
 
 fn launcher(kind: LauncherKind, job: Option<&str>, flag: &str) -> Result<JobLauncher> {
@@ -278,10 +299,36 @@ impl RecordingJob {
             limits: self.limits,
             presence: format!("{prefix}/bots/{}", self.dispatcher.bot_type()),
         };
-        let result = record(config, stop, &record_state).await;
+        let recording = record(config, stop, &record_state, &self.dispatcher).await;
         sync.finish().await;
+        let result = match recording {
+            Ok(RoomRecording::StoppedBeforeJoining) => {
+                if let Err(error) = self.store.remove_recording(&self.record_state).await {
+                    tracing::error!(
+                        error = format!("{error:#}"),
+                        recording_id = %id,
+                        "cannot delete the cancelled recording"
+                    );
+                }
+                self.dispatcher.clear_recording_id();
+                if let Err(error) = self.dispatcher.heartbeat(BotState::Finished, None).await {
+                    tracing::warn!(
+                        error = format!("{error:#}"),
+                        "cannot report the end to bot-dispatcher"
+                    );
+                }
+                tracing::info!(
+                    recording_id = %id,
+                    track_namespace_prefix = %prefix,
+                    "recording stopped before it joined the room"
+                );
+                return Ok(());
+            }
+            Ok(RoomRecording::Recorded) => Ok(()),
+            Err(error) => Err(error),
+        };
         let final_state = match &result {
-            Ok(_) => RoomState::Finished,
+            Ok(()) => RoomState::Finished,
             Err(error) => {
                 tracing::error!(error = format!("{error:#}"), "room recording failed");
                 RoomState::Failed(format!("{error:#}"))
@@ -1004,7 +1051,7 @@ mod tests {
         args.output_dir = dir.join("out");
 
         // Act
-        let result = prepare(args, &dispatcher.client).await;
+        let result = run_with_dispatcher(args, Arc::clone(&dispatcher.client)).await;
 
         // Assert
         let state = store.read_state(&room_record_key()).await.unwrap();
