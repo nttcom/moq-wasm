@@ -13,7 +13,7 @@ use quinn::rustls::{
 use crate::modules::{
     moqt::domains::endpoint::CertificateVerification,
     transport::{
-        MAX_CONCURRENT_UNI_STREAMS, crypto_provider::install_default_crypto_provider,
+        MAX_CONCURRENT_UNI_STREAMS, crypto_provider::default_crypto_provider,
         quic::skip_certd_validation::SkipVerification,
     },
 };
@@ -21,8 +21,9 @@ use crate::modules::{
 pub(crate) fn client_crypto(
     verification: &CertificateVerification,
 ) -> anyhow::Result<rustls::ClientConfig> {
-    install_default_crypto_provider();
-    let builder = rustls::ClientConfig::builder();
+    let builder = rustls::ClientConfig::builder_with_provider(default_crypto_provider())
+        .with_safe_default_protocol_versions()
+        .context("failed to configure the TLS client protocol versions")?;
     let roots = match verification {
         CertificateVerification::NativeRoots => {
             let mut roots = rustls::RootCertStore::empty();

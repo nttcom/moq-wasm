@@ -7,7 +7,7 @@
 `aws-lc-rs` is the only crypto library in the workspace. Every `rustls` connection (QUIC, WebSocket, and HTTPS) uses it as the crypto provider, and packages call it directly for HMAC, signatures, digests, and random bytes.
 
 - `quinn`, `web-transport-quinn`, and `tokio-rustls` enable their `aws-lc-rs` feature.
-- `install_default_crypto_provider` installs `rustls::crypto::aws_lc_rs`, and `rcgen` signs self-signed certificates with it.
+- `default_crypto_provider` installs `rustls::crypto::aws_lc_rs` and returns the process default provider, and `rcgen` signs self-signed certificates with it.
 - `moqt` adds `rustls` as a direct dependency only to enable `prefer-post-quantum`. `telemetry-otlp` does the same for services that do not link `moqt`.
 
 ## Context

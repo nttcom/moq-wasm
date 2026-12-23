@@ -32,7 +32,7 @@ use crate::modules::{
         accept_error::AcceptError,
         application_protocol::ApplicationProtocols,
         connect_timing::{ConnectPhase, ConnectTiming},
-        crypto_provider::install_default_crypto_provider,
+        crypto_provider::default_crypto_provider,
         qmux::{qmux_connection::QmuxConnection, stream_id::Role, subprotocol},
         transport_addresses::TransportAddresses,
     },
@@ -52,10 +52,12 @@ impl WebSocketListener {
         protocols: ApplicationProtocols,
         refusing: Arc<AtomicBool>,
     ) -> anyhow::Result<Self> {
-        install_default_crypto_provider();
-        let mut server_crypto = rustls::ServerConfig::builder()
-            .with_no_client_auth()
-            .with_cert_resolver(certificate);
+        let mut server_crypto =
+            rustls::ServerConfig::builder_with_provider(default_crypto_provider())
+                .with_safe_default_protocol_versions()
+                .context("failed to configure the TLS server protocol versions")?
+                .with_no_client_auth()
+                .with_cert_resolver(certificate);
         server_crypto.alpn_protocols = vec![HTTP11_ALPN.to_vec()];
         let acceptor = TlsAcceptor::from(Arc::new(server_crypto));
 
