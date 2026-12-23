@@ -1,7 +1,5 @@
 use std::{
     env,
-    future::Future,
-    sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -72,12 +70,12 @@ pub fn unique_id() -> String {
 
 /// Sends one Normal object as the only object of subgroup 0 of `group_id`, then closes the stream.
 pub async fn send_object_at(
-    session: Arc<Session>,
-    subscription: Subscription,
+    session: &Session,
+    subscription: &Subscription,
     group_id: u64,
     payload: impl Into<Bytes>,
 ) -> anyhow::Result<()> {
-    let stream_factory = session.publisher().create_stream(&subscription);
+    let stream_factory = session.publisher().create_stream(subscription);
     let uninitialized = stream_factory
         .next(moqt::object::StreamPriority::NEUTRAL)
         .await?;
@@ -89,45 +87,40 @@ pub async fn send_object_at(
     Ok(())
 }
 
-/// Subscribes to the track, runs `after_subscribe`, and returns the first non-empty object payload.
-pub async fn subscribe_and_receive_one_object<F, Fut>(
-    session: Arc<Session>,
-    track_namespace: String,
-    track_name: String,
-    after_subscribe: F,
-) -> anyhow::Result<Vec<u8>>
-where
-    F: FnOnce() -> Fut,
-    Fut: Future<Output = anyhow::Result<()>>,
-{
+/// Subscribes to `track_name` in `track_namespace`, whose elements are joined by `/`.
+pub async fn subscribe(
+    session: &Session,
+    track_namespace: &str,
+    track_name: &str,
+) -> anyhow::Result<Subscription> {
+    tracing::info!(%track_namespace, %track_name, "subscriber sending SUBSCRIBE");
+    let subscription = session
+        .subscriber()
+        .subscribe(
+            TrackNamespace::from_fields(track_namespace.split('/')),
+            TrackName::from(track_name),
+            SubscribeOption::default(),
+        )
+        .await
+        .context("subscriber failed to subscribe")?;
+    tracing::info!(
+        track_alias = subscription.track_alias(),
+        "subscriber received SUBSCRIBE_OK"
+    );
+    Ok(subscription)
+}
+
+/// The payload of the first non-empty object of `subscription`; fails after 15 s without one.
+pub async fn receive_one_object(
+    session: &Session,
+    subscription: &Subscription,
+) -> anyhow::Result<Vec<u8>> {
     let receive = async {
-        let option = SubscribeOption::default();
-        tracing::info!(
-            %track_namespace,
-            %track_name,
-            "subscriber sending SUBSCRIBE"
-        );
-        let subscription = session
-            .subscriber()
-            .subscribe(
-                TrackNamespace::from_fields(track_namespace.split('/')),
-                TrackName::from(track_name),
-                option,
-            )
-            .await
-            .context("subscriber failed to subscribe")?;
-        tracing::info!(
-            track_alias = subscription.track_alias(),
-            "subscriber received SUBSCRIBE_OK; accepting data receiver"
-        );
-        after_subscribe().await?;
         let mut receiver = session
             .subscriber()
-            .accept_data_receiver(&subscription)
+            .accept_data_receiver(subscription)
             .await
             .context("subscriber failed to accept data receiver")?;
-        tracing::info!("subscriber accepted data receiver; waiting for object payload");
-
         loop {
             match receiver.next().await? {
                 None => bail!("the subscription ended before an object arrived"),

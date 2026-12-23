@@ -8,7 +8,7 @@ use std::{
 use anyhow::{Context as _, bail};
 use bytes::Bytes;
 use e2e_client::{
-    payload_object, receive_fetch, send_object_at, subgroup_zero, subscribe_and_receive_one_object,
+    payload_object, receive_fetch, receive_one_object, send_object_at, subgroup_zero, subscribe,
     unique_id,
 };
 use moqt::{
@@ -811,24 +811,11 @@ async fn run_pub_sub_scenario(
             .context("subscriber failed to subscribe namespace")?;
     }
 
-    let received = if let Some(published_resource) = published_resource {
-        let publisher_session = publisher_session.clone();
-        subscribe_and_receive_one_object(
-            subscriber_session.clone(),
-            track_namespace.to_string(),
-            track_name.to_string(),
-            move || send_object_at(publisher_session, published_resource, 0, TEST_PAYLOAD),
-        )
-        .await?
-    } else {
-        subscribe_and_receive_one_object(
-            subscriber_session.clone(),
-            track_namespace.to_string(),
-            track_name.to_string(),
-            || async { Ok(()) },
-        )
-        .await?
-    };
+    let subscription = subscribe(&subscriber_session, track_namespace, track_name).await?;
+    if let Some(published_resource) = &published_resource {
+        send_object_at(&publisher_session, published_resource, 0, TEST_PAYLOAD).await?;
+    }
+    let received = receive_one_object(&subscriber_session, &subscription).await?;
 
     if let Some(publisher_task) = publisher_task {
         publisher_task.await??;
@@ -912,14 +899,10 @@ async fn run_namespace_catalog_track_scenario(
     tracing::info!(%discovered, "subscriber discovered namespace via PUBLISH_NAMESPACE");
 
     // SUBSCRIBE the catalog track and verify its object.
-    let catalog = subscribe_and_receive_one_object(
-        subscriber_session.clone(),
-        track_namespace.to_string(),
-        CATALOG_TRACK_NAME.to_string(),
-        || async { Ok(()) },
-    )
-    .await
-    .context("subscriber failed to receive catalog object")?;
+    let subscription = subscribe(&subscriber_session, track_namespace, CATALOG_TRACK_NAME).await?;
+    let catalog = receive_one_object(&subscriber_session, &subscription)
+        .await
+        .context("subscriber failed to receive catalog object")?;
     if catalog != CATALOG_PAYLOAD {
         bail!(
             "unexpected catalog payload in {name}: expected {:?}, got {:?}",
@@ -930,14 +913,10 @@ async fn run_namespace_catalog_track_scenario(
     tracing::info!("subscriber received expected catalog object");
 
     // SUBSCRIBE the media track and verify its object.
-    let media = subscribe_and_receive_one_object(
-        subscriber_session.clone(),
-        track_namespace.to_string(),
-        media_track_name.to_string(),
-        || async { Ok(()) },
-    )
-    .await
-    .context("subscriber failed to receive track object")?;
+    let subscription = subscribe(&subscriber_session, track_namespace, media_track_name).await?;
+    let media = receive_one_object(&subscriber_session, &subscription)
+        .await
+        .context("subscriber failed to receive track object")?;
     if media != TEST_PAYLOAD {
         bail!(
             "unexpected track payload in {name}: expected {:?}, got {:?}",
@@ -986,7 +965,7 @@ fn spawn_catalog_track_publisher_loop(
                     // Hardcoding 0 collides once a second track is subscribed.
                     let track_alias = handler.ok(1_000_000, ContentExists::False).await?;
                     let downstream_subscription = handler.into_subscription(track_alias);
-                    send_object_at(session.clone(), downstream_subscription, 0, payload).await?;
+                    send_object_at(&session, &downstream_subscription, 0, payload).await?;
                 }
                 SessionEvent::ProtocolViolation() => bail!("publisher protocol violation"),
                 SessionEvent::Disconnected() => return Ok(()),
@@ -1057,14 +1036,14 @@ async fn run_joined_subscribe_joining_fetch_scenario(
         )
         .await
         .context("publisher failed to publish track")?;
-    send_object_at(publisher_session.clone(), published, 0, TEST_PAYLOAD).await?;
+    send_object_at(&publisher_session, &published, 0, TEST_PAYLOAD).await?;
 
     // Give relay-a time to cache the object and the namespace route time to
     // propagate to relay-b.
     tokio::time::sleep(Duration::from_millis(500)).await;
 
     let first_session = connect_with_retry(subscriber_url).await?;
-    let first_subscription = subscribe_largest_object(&first_session, track_namespace, track_name)
+    let first_subscription = subscribe(&first_session, track_namespace, track_name)
         .await
         .context("first subscriber failed to subscribe")?;
     let expected_largest = ContentExists::True {
@@ -1081,10 +1060,9 @@ async fn run_joined_subscribe_joining_fetch_scenario(
     }
 
     let second_session = connect_with_retry(subscriber_url).await?;
-    let second_subscription =
-        subscribe_largest_object(&second_session, track_namespace, track_name)
-            .await
-            .context("second subscriber failed to subscribe")?;
+    let second_subscription = subscribe(&second_session, track_namespace, track_name)
+        .await
+        .context("second subscriber failed to subscribe")?;
     let fetched = tokio::time::timeout(
         Duration::from_secs(15),
         joining_fetch_payloads(&second_session, &second_subscription),
@@ -1104,23 +1082,6 @@ async fn run_joined_subscribe_joining_fetch_scenario(
         "joined subscribe joining fetch scenario passed"
     );
     Ok(())
-}
-
-async fn subscribe_largest_object(
-    session: &Session,
-    track_namespace: &str,
-    track_name: &str,
-) -> anyhow::Result<Subscription> {
-    let option = SubscribeOption::default();
-    tracing::info!(%track_namespace, %track_name, "subscriber sending SUBSCRIBE");
-    Ok(session
-        .subscriber()
-        .subscribe(
-            TrackNamespace::from_fields(track_namespace.split('/')),
-            TrackName::from(track_name),
-            option,
-        )
-        .await?)
 }
 
 async fn joining_fetch_payloads(
@@ -1272,17 +1233,7 @@ async fn subscribe_and_receive_ordered_objects(
     track_name: String,
     count: usize,
 ) -> anyhow::Result<Vec<Vec<u8>>> {
-    let option = SubscribeOption::default();
-    tracing::info!(%track_namespace, %track_name, count, "subscriber sending SUBSCRIBE for ordered objects");
-    let subscription = session
-        .subscriber()
-        .subscribe(
-            TrackNamespace::from_fields(track_namespace.split('/')),
-            TrackName::from(track_name),
-            option,
-        )
-        .await
-        .context("subscriber failed to subscribe")?;
+    let subscription = subscribe(&session, &track_namespace, &track_name).await?;
     let mut receiver = session
         .subscriber()
         .accept_data_receiver(&subscription)
@@ -1928,7 +1879,7 @@ async fn run_publish_reconnect_handover_scenario(
     viewer_a.wait_for_subscribed(HANDOVER_EVENT_TIMEOUT).await?;
     viewer_b.wait_for_subscribed(HANDOVER_EVENT_TIMEOUT).await?;
 
-    send_object_at(old_session.clone(), old_subscription, 0, before.clone()).await?;
+    send_object_at(&old_session, &old_subscription, 0, before.clone()).await?;
     viewer_a
         .wait_for_payload(&before, HANDOVER_EVENT_TIMEOUT)
         .await?;
@@ -1988,7 +1939,7 @@ async fn run_subscribe_reconnect_handover_scenario(
         .wait_subscribed(HANDOVER_EVENT_TIMEOUT)
         .await?;
 
-    send_object_at(old_session.clone(), old_subscription, 0, before.clone()).await?;
+    send_object_at(&old_session, &old_subscription, 0, before.clone()).await?;
     viewer_a
         .wait_for_payload(&before, HANDOVER_EVENT_TIMEOUT)
         .await?;
@@ -2041,8 +1992,8 @@ async fn run_reconnect_handover(
         }
         let payload = handover_payload(during_index);
         send_object_at(
-            new_session.clone(),
-            new_subscription.clone(),
+            &new_session,
+            &new_subscription,
             during_index as u64,
             payload.clone(),
         )
@@ -2072,8 +2023,8 @@ async fn run_reconnect_handover(
     let after_index = during_index + 1;
     let after = handover_payload(after_index);
     send_object_at(
-        new_session.clone(),
-        new_subscription,
+        &new_session,
+        &new_subscription,
         after_index as u64,
         after.clone(),
     )
@@ -2140,13 +2091,7 @@ async fn run_goaway_handover_scenario(
     viewer_a.wait_for_subscribed(HANDOVER_EVENT_TIMEOUT).await?;
     viewer_b.wait_for_subscribed(HANDOVER_EVENT_TIMEOUT).await?;
 
-    send_object_at(
-        old_session.clone(),
-        old_subscription.clone(),
-        0,
-        payloads[0].clone(),
-    )
-    .await?;
+    send_object_at(&old_session, &old_subscription, 0, payloads[0].clone()).await?;
     viewer_a
         .wait_for_payload(&payloads[0], HANDOVER_EVENT_TIMEOUT)
         .await?;
@@ -2179,13 +2124,7 @@ async fn run_goaway_handover_scenario(
         .publish(namespace.clone(), track.clone(), PublishOption::default())
         .await
         .context("publisher failed to publish track on relay-b")?;
-    send_object_at(
-        new_session.clone(),
-        new_subscription.clone(),
-        1,
-        payloads[1].clone(),
-    )
-    .await?;
+    send_object_at(&new_session, &new_subscription, 1, payloads[1].clone()).await?;
     viewer_b
         .wait_for_payload(&payloads[1], HANDOVER_EVENT_TIMEOUT)
         .await?;
@@ -2215,8 +2154,8 @@ async fn run_goaway_handover_scenario(
 
     for (index, payload) in payloads.iter().enumerate().skip(2) {
         send_object_at(
-            new_session.clone(),
-            new_subscription.clone(),
+            &new_session,
+            &new_subscription,
             index as u64,
             payload.clone(),
         )
@@ -2313,7 +2252,7 @@ fn spawn_publisher_event_loop(
                     );
                     handler.ok(1_000_000, ContentExists::False).await?;
                     let downstream_subscription = handler.into_subscription(0);
-                    send_object_at(session.clone(), downstream_subscription, 0, payload).await?;
+                    send_object_at(&session, &downstream_subscription, 0, payload).await?;
                     return Ok(());
                 }
                 SessionEvent::ProtocolViolation() => bail!("publisher protocol violation"),

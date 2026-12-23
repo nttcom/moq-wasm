@@ -15,10 +15,10 @@
 //! `--scenario vts-down` runs only the check that connecting fails while the
 //! VTS is unreachable.
 
-use std::{env, sync::Arc, time::Duration};
+use std::{env, time::Duration};
 
 use anyhow::{Context, bail};
-use e2e_client::{send_object_at, subscribe_and_receive_one_object, unique_id};
+use e2e_client::{receive_one_object, send_object_at, subscribe, unique_id};
 use moqt::{
     CertificateVerification, ClientConfig, Endpoint, QUIC, RequestErrorCode, RequestFailure,
     Session, SessionEvent, TrackName, TrackNamespace, publish::PublishOption,
@@ -199,9 +199,9 @@ async fn expect_handshake_rejected(
 
 async fn cross_relay_pub_sub(config: &Config, tokens: &Tokens, run_id: &str) -> anyhow::Result<()> {
     let namespace = format!("{}/site1/{run_id}", tokens.app_id);
-    let track_name = "video".to_string();
+    let track_name = "video";
 
-    let publisher_session = Arc::new(connect(&config.relay_a_url, Some(&tokens.app)).await?);
+    let publisher_session = connect(&config.relay_a_url, Some(&tokens.app)).await?;
     let publisher = publisher_session.publisher();
     publisher
         .publish_namespace(TrackNamespace::from_fields(namespace.split('/')))
@@ -210,18 +210,17 @@ async fn cross_relay_pub_sub(config: &Config, tokens: &Tokens, run_id: &str) -> 
     let published = publisher
         .publish(
             TrackNamespace::from_fields(namespace.split('/')),
-            TrackName::from(track_name.clone()),
+            TrackName::from(track_name),
             PublishOption::default(),
         )
         .await
         .context("publisher failed to publish track")?;
     tokio::time::sleep(Duration::from_millis(500)).await;
 
-    let subscriber_session = Arc::new(connect(&config.relay_b_url, Some(&tokens.app)).await?);
-    let received =
-        subscribe_and_receive_one_object(subscriber_session, namespace, track_name, move || {
-            send_object_at(publisher_session, published, 0, TEST_PAYLOAD)
-        })
+    let subscriber_session = connect(&config.relay_b_url, Some(&tokens.app)).await?;
+    let subscription = subscribe(&subscriber_session, &namespace, track_name).await?;
+    send_object_at(&publisher_session, &published, 0, TEST_PAYLOAD).await?;
+    let received = receive_one_object(&subscriber_session, &subscription)
         .await
         .context("subscriber failed to receive the object across relays")?;
     if received != TEST_PAYLOAD {
