@@ -1,6 +1,8 @@
 import sys
 
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestServer
 from pipecat.frames.frames import BotStartedSpeakingFrame, LLMAssistantPushAggregationFrame, TTSSpeakFrame
 from pipecat.tests.utils import SleepFrame
 
@@ -78,15 +80,40 @@ async def test_the_first_participant_joining_queues_a_greeting_recorded_as_one_t
     assert answers(timeline) == [(1, greeting_text)]
 
 
+@pytest.fixture
+async def recording_dispatcher():
+    heartbeats = []
+
+    async def handle(request):
+        body = await request.json() if request.can_read_body else None
+        if request.path.endswith("/heartbeat"):
+            heartbeats.append((body["state"], body["error"]))
+        return web.json_response({"token": "jwt", "stop": False})
+
+    app = web.Application()
+    app.router.add_post("/bots/{type}/{id}/{call}", handle)
+    server = TestServer(app)
+    await server.start_server()
+    try:
+        yield str(server.make_url("")).rstrip("/"), heartbeats
+    finally:
+        await server.close()
+
+
 @pytest.mark.parametrize(
     ("raw_options", "error"),
     [
-        ('{"situation": "pirate"}', "invalid --options: unknown situation 'pirate'"),
-        ('["assistant"]', "invalid --options: options must be a JSON object"),
+        ('{"situation": "pirate"}', "unknown situation 'pirate'"),
+        ('["assistant"]', "options must be a JSON object"),
+        ('{"stt": "whisper"}', "unknown stt 'whisper'"),
     ],
 )
-async def test_main_exits_with_a_clear_error_on_bad_options_before_building_services(raw_options, error, monkeypatch):
+async def test_main_reports_bad_options_to_the_dispatcher(
+    raw_options, error, monkeypatch, recording_dispatcher
+):
     # Arrange
+    dispatcher_url, heartbeats = recording_dispatcher
+    monkeypatch.setenv("BOT_DISPATCHER_BOT_KEY", "key")
     monkeypatch.setattr(
         sys,
         "argv",
@@ -97,11 +124,12 @@ async def test_main_exits_with_a_clear_error_on_bad_options_before_building_serv
             "--bot-id",
             "bot-1",
             "--bot-dispatcher-url",
-            "https://example.test",
+            dispatcher_url,
             "--namespace-prefix",
             "app/room",
             "--grace-seconds",
             "30",
+            "--no-telemetry",
             "--options",
             raw_options,
         ],
@@ -113,8 +141,51 @@ async def test_main_exits_with_a_clear_error_on_bad_options_before_building_serv
     monkeypatch.setattr(bot, "GeminiServices", fail_if_built)
 
     # Act
-    with pytest.raises(SystemExit) as exit_info:
+    with pytest.raises((TypeError, ValueError)) as error_info:
         await bot.main()
 
-    # Assert
-    assert str(exit_info.value).startswith(error)
+    # Assert: the dispatcher gets the reason instead of waiting for the startup timeout
+    assert error in str(error_info.value)
+    assert heartbeats[-1][0] == "failed"
+    assert error in heartbeats[-1][1]
+
+
+async def test_main_reports_a_missing_gemini_key_to_the_dispatcher(monkeypatch, recording_dispatcher):
+    # Arrange
+    dispatcher_url, heartbeats = recording_dispatcher
+    monkeypatch.setenv("BOT_DISPATCHER_BOT_KEY", "key")
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "moq-ai-voice-agent",
+            "--bot-type",
+            "voice-agent",
+            "--bot-id",
+            "bot-1",
+            "--bot-dispatcher-url",
+            dispatcher_url,
+            "--namespace-prefix",
+            "app/room",
+            "--grace-seconds",
+            "30",
+            "--no-telemetry",
+            "--options",
+            "{}",
+        ],
+    )
+
+    def fail_if_built(*args, **kwargs):
+        raise AssertionError("services must not be built without a Gemini key")
+
+    monkeypatch.setattr(bot, "GeminiServices", fail_if_built)
+
+    # Act
+    with pytest.raises(ValueError) as error_info:
+        await bot.main()
+
+    # Assert: the dispatcher gets the reason instead of waiting for the startup timeout
+    assert "GOOGLE_API_KEY" in str(error_info.value)
+    assert heartbeats[-1][0] == "failed"
+    assert "GOOGLE_API_KEY" in heartbeats[-1][1]
