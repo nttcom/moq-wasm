@@ -352,12 +352,13 @@ impl ConnectedRelay {
             ledger: context.ledger.clone(),
         }));
         let catalog = Arc::new(CatalogTrack::new(context.clone(), client.clone()));
+        let catalog_refresh = CatalogRefreshTask::run(catalog.clone(), context.keys.as_ref());
         Self {
             client: client.clone(),
             context,
             handler,
             announcing: Mutex::new(()),
-            _catalog_refresh: CatalogRefreshTask::run(catalog.clone()),
+            _catalog_refresh: catalog_refresh,
             catalog,
         }
     }
