@@ -116,10 +116,6 @@ export class RecordingPlayback {
       this.fail('録画を再生する relay の URL が設定されていません。')
       return
     }
-    if (!('WebTransport' in window)) {
-      this.fail('このブラウザは WebTransport に対応していないため、録画を再生できません。')
-      return
-    }
     try {
       this.audioContext = new AudioContext()
       void this.audioContext.resume().catch(() => undefined)
