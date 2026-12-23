@@ -781,15 +781,6 @@ struct ScriptedPublish {
     forward: bool,
 }
 
-impl std::fmt::Debug for ScriptedPublish {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ScriptedPublish")
-            .field("request_id", &self.request_id)
-            .field("track_key", &self.track_key)
-            .finish()
-    }
-}
-
 #[async_trait::async_trait]
 impl PublishHandler for ScriptedPublish {
     fn trace_context(&self) -> Option<&moqt::TraceContext> {

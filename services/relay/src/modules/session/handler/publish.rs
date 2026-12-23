@@ -1,5 +1,4 @@
 use moqt::RequestErrorCode;
-use std::fmt::Debug;
 
 use async_trait::async_trait;
 use moqt::{
@@ -11,7 +10,7 @@ use crate::logging::mark_current_span_failed;
 use crate::modules::session::subscription::UpstreamSubscription;
 
 #[async_trait]
-pub(crate) trait PublishHandler: 'static + Send + Sync + Debug {
+pub(crate) trait PublishHandler: 'static + Send + Sync {
     fn trace_context(&self) -> Option<&moqt::TraceContext>;
     fn track_namespace(&self) -> &moqt::TrackNamespace;
     fn track_name(&self) -> &moqt::TrackName;
