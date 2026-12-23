@@ -7,10 +7,15 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use bytes::Bytes;
+use mediapack::{
+    MediaEvent,
+    loc::{self, LocObject},
+};
 use moqt::object::{ExtensionHeaders, ForwardingPreference, Location, Object, ObjectStatus};
 use msf::{CATALOG_TRACK_NAME, Catalog, KnownTrackRole};
 use object_store::{ObjectStore, ObjectStoreExt, path::Path};
 use serde_json::Value;
+use transcode::EventSource;
 
 use crate::{
     archive_chunks::{MAX_CHUNK_BYTES, digest},
@@ -205,6 +210,63 @@ impl TrackObjects {
             .map(|(_, data, value)| PendingEntry { data, value })
             .collect();
         Ok(())
+    }
+}
+
+/// Streams the track's LOC objects through `demuxer`, reading one chunk at a
+/// time from `dir` without holding the whole track in memory.
+pub(crate) async fn track_loc_events(
+    recording: &StoredRecording,
+    track: &StoredTrack,
+    demuxer: loc::Demuxer,
+    dir: &LocalPath,
+) -> Result<EventSource> {
+    let chunks = recording.download_track_chunks(track, dir).await?;
+    Ok(Box::new(LocEvents {
+        demuxer,
+        objects: chunks.objects(),
+        pending: VecDeque::new(),
+        failed: false,
+    }))
+}
+
+struct LocEvents {
+    demuxer: loc::Demuxer,
+    objects: TrackObjects,
+    pending: VecDeque<MediaEvent>,
+    failed: bool,
+}
+
+impl Iterator for LocEvents {
+    type Item = Result<MediaEvent>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.failed {
+            return None;
+        }
+        loop {
+            if let Some(event) = self.pending.pop_front() {
+                return Some(Ok(event));
+            }
+            let object = match self.objects.next()? {
+                Ok(object) => object,
+                Err(error) => {
+                    self.failed = true;
+                    return Some(Err(error));
+                }
+            };
+            let object = LocObject {
+                extensions: loc::from_extension_headers(&object.extension_headers),
+                payload: object.payload,
+            };
+            match self.demuxer.push(&object) {
+                Ok(events) => self.pending.extend(events),
+                Err(error) => {
+                    self.failed = true;
+                    return Some(Err(error));
+                }
+            }
+        }
     }
 }
 
