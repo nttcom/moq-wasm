@@ -75,16 +75,20 @@ pub async fn send_object_at(
     group_id: u64,
     payload: impl Into<Bytes>,
 ) -> anyhow::Result<()> {
-    let stream_factory = session.publisher().create_stream(subscription);
-    let uninitialized = stream_factory
-        .next(moqt::object::StreamPriority::NEUTRAL)
-        .await?;
-    let mut stream = uninitialized.start(subgroup_zero(group_id)).await?;
-    stream
-        .send_object(&payload_object(group_id, 0, payload))
-        .await?;
-    stream.close().await?;
-    Ok(())
+    let send = async {
+        let stream_factory = session.publisher().create_stream(subscription);
+        let uninitialized = stream_factory
+            .next(moqt::object::StreamPriority::NEUTRAL)
+            .await?;
+        let mut stream = uninitialized.start(subgroup_zero(group_id)).await?;
+        stream
+            .send_object(&payload_object(group_id, 0, payload))
+            .await?;
+        stream.close().await
+    };
+    tokio::time::timeout(Duration::from_secs(15), send)
+        .await
+        .context("timed out sending the object")?
 }
 
 /// Subscribes to `track_name` in `track_namespace`, whose elements are joined by `/`.
