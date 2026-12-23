@@ -5,7 +5,7 @@ use crate::{
     apps::random_uuid,
     identity::Caller,
     input::MAX_NAME_CHARS,
-    projects::{self, Member, Project, Projects, Role},
+    projects::{self, Project, Projects},
 };
 
 /// Moves the apps `caller.sub` owned before projects into a project named after their email, with
@@ -23,17 +23,8 @@ pub(crate) async fn move_legacy_apps(
     if !apps.iter().any(|app| is_legacy_of(app, &caller.sub)) {
         return Ok(());
     }
-    let personal = Project {
-        project_id: random_uuid()?,
-        name: caller.email.as_str().chars().take(MAX_NAME_CHARS).collect(),
-        created_at: now,
-        members: vec![Member {
-            email: caller.email.clone(),
-            role: Role::Owner,
-            added_at: now,
-        }],
-        legacy_sub: None,
-    };
+    let name: String = caller.email.as_str().chars().take(MAX_NAME_CHARS).collect();
+    let personal = Project::owned_by(&random_uuid()?, &name, &caller.email, now);
     let project_id = projects
         .update(|projects| {
             Ok(projects::find_or_create_legacy(

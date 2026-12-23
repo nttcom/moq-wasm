@@ -83,6 +83,21 @@ pub struct Project {
 }
 
 impl Project {
+    /// A project whose only member is `owner`, as its owner.
+    pub fn owned_by(project_id: &str, name: &str, owner: &Email, now: u64) -> Self {
+        Self {
+            project_id: project_id.to_owned(),
+            name: name.to_owned(),
+            created_at: now,
+            members: vec![Member {
+                email: owner.clone(),
+                role: Role::Owner,
+                added_at: now,
+            }],
+            legacy_sub: None,
+        }
+    }
+
     /// The role of `email` in the project, or `None` when it is not a member. Every route
     /// authorizes through this.
     pub fn role_of(&self, email: &Email) -> Option<Role> {

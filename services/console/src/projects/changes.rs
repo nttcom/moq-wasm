@@ -32,17 +32,7 @@ pub(crate) fn create(
     if membership_count(projects, caller) >= MAX_PROJECTS_PER_EMAIL {
         return Err(Denied::TooManyProjects);
     }
-    let project = Project {
-        project_id: project_id.to_owned(),
-        name: name.to_owned(),
-        created_at: now,
-        members: vec![Member {
-            email: caller.clone(),
-            role: Role::Owner,
-            added_at: now,
-        }],
-        legacy_sub: None,
-    };
+    let project = Project::owned_by(project_id, name, caller, now);
     projects.push(project.clone());
     Ok(project)
 }

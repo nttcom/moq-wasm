@@ -101,17 +101,11 @@ impl RecorderClient {
         app_id: &str,
         id: &str,
     ) -> anyhow::Result<Option<Bytes>> {
-        let response = self
-            .get(
-                self.url(&["apps", app_id, "recordings", id, "transcript"]),
-                token,
-            )
-            .await?;
-        match response.status() {
-            StatusCode::OK => Ok(Some(response.bytes().await?)),
-            StatusCode::NOT_FOUND => Ok(None),
-            status => anyhow::bail!("the recorder answered {status}"),
-        }
+        self.optional_bytes(
+            self.url(&["apps", app_id, "recordings", id, "transcript"]),
+            token,
+        )
+        .await
     }
 
     pub(crate) async fn frame(
@@ -121,12 +115,15 @@ impl RecorderClient {
         id: &str,
         name: &str,
     ) -> anyhow::Result<Option<Bytes>> {
-        let response = self
-            .get(
-                self.url(&["apps", app_id, "recordings", id, "frames", name]),
-                token,
-            )
-            .await?;
+        self.optional_bytes(
+            self.url(&["apps", app_id, "recordings", id, "frames", name]),
+            token,
+        )
+        .await
+    }
+
+    async fn optional_bytes(&self, url: Url, token: &str) -> anyhow::Result<Option<Bytes>> {
+        let response = self.get(url, token).await?;
         match response.status() {
             StatusCode::OK => Ok(Some(response.bytes().await?)),
             StatusCode::NOT_FOUND => Ok(None),
