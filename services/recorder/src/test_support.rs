@@ -321,17 +321,14 @@ pub(crate) fn write_fixture_fmp4(path: &std::path::Path) {
 }
 
 pub(crate) async fn write_fixture_progressive(path: &std::path::Path) {
-    let dir = scratch_dir();
-    let fragmented = dir.join("fragmented.mp4");
-    write_fixture_fmp4(&fragmented);
-    let plan = scan_fragmented_mp4(&fragmented).unwrap();
-    let mut source = tokio::fs::File::open(&fragmented).await.unwrap();
+    write_fixture_fmp4(path);
+    let plan = scan_fragmented_mp4(path).unwrap();
+    let mut source = tokio::fs::File::open(path).await.unwrap();
     let mut output = Vec::new();
     write_progressive(&mut output, &mut source, &plan)
         .await
         .unwrap();
     std::fs::write(path, output).unwrap();
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 pub(crate) fn assert_events_equivalent(left: &[MediaEvent], right: &[MediaEvent]) {
