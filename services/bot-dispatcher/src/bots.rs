@@ -146,14 +146,6 @@ impl Bots {
             return Err(StartError::Full);
         }
         let id = random_hex();
-        if !self
-            .store
-            .take_room(bot_type, namespace_prefix, &id, holder)
-            .await
-            .map_err(StartError::Internal)?
-        {
-            return Err(StartError::Conflict);
-        }
         let key = random_hex();
         let (auth, key_env) = launched_with(kind, &key);
         let record = BotRecord {
@@ -168,10 +160,20 @@ impl Bots {
             auth,
             output: None,
         };
+        // Before the room is taken: a start that finds this bot as the holder
+        // must also find its record, or it would take the room as free.
         self.store
             .write(&record)
             .await
             .map_err(StartError::Internal)?;
+        if !self
+            .store
+            .take_room(bot_type, namespace_prefix, &id, holder)
+            .await
+            .map_err(StartError::Internal)?
+        {
+            return Err(StartError::Conflict);
+        }
         self.store
             .add_active(&record)
             .await
