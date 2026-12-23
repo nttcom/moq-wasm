@@ -67,6 +67,33 @@ pub(crate) fn end_of_stream(source: &AppSrc) -> Result<()> {
         .map_err(|error| anyhow!("signal end of stream: {error:?}"))
 }
 
+pub(crate) fn bus_error(name: &str, error: &gst::message::Error) -> anyhow::Error {
+    anyhow!(
+        "{name} pipeline error: {} ({:?})",
+        error.error(),
+        error.debug()
+    )
+}
+
+/// A feeder that fails leaves `appsrc` without EOS, so `appsink` alone would
+/// wait forever.
+pub(crate) fn check_failure(
+    bus: &gst::Bus,
+    failure_receiver: &std::sync::mpsc::Receiver<anyhow::Error>,
+    name: &str,
+    feed_context: &str,
+) -> Result<()> {
+    if let Ok(error) = failure_receiver.try_recv() {
+        return Err(error.context(feed_context.to_string()));
+    }
+    if let Some(message) = bus.pop_filtered(&[gst::MessageType::Error])
+        && let gst::MessageView::Error(error) = message.view()
+    {
+        return Err(bus_error(name, error));
+    }
+    Ok(())
+}
+
 pub(crate) fn video_buffer(
     sample: &VideoSample,
     duration: Option<gst::ClockTime>,

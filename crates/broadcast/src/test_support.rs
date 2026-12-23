@@ -60,12 +60,7 @@ pub(crate) fn video_sample(dts_us: u64, is_keyframe: bool) -> VideoSample {
 }
 
 pub(crate) fn keyframe_at(pts_us: u64) -> MediaEvent {
-    MediaEvent::Video(VideoSample {
-        data: Bytes::from_static(b"nal"),
-        is_keyframe: true,
-        pts: Timestamp::from_micros(pts_us),
-        dts: Timestamp::from_micros(pts_us),
-    })
+    MediaEvent::Video(video_sample(pts_us, true))
 }
 
 pub(crate) const VIDEO_TICK_US: u64 = 12;

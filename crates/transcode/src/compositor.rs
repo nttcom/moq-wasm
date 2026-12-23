@@ -6,7 +6,9 @@ use gstreamer_app::AppSrc;
 use mediapack::{AudioConfig, MediaEvent, VideoConfig, VideoSample};
 use tokio::sync::mpsc;
 
-use crate::pipeline::{app_source, clock_time, end_of_stream, launch, run_feeder, video_buffer};
+use crate::pipeline::{
+    app_source, bus_error, clock_time, end_of_stream, launch, run_feeder, video_buffer,
+};
 
 mod layout;
 mod loudness;
@@ -377,11 +379,7 @@ fn forward_bus_messages(
     bus.set_sync_handler(move |_, message| {
         match message.view() {
             gst::MessageView::Error(error) => {
-                let _ = message_sender.send(Message::Error(anyhow!(
-                    "composite pipeline error: {} ({:?})",
-                    error.error(),
-                    error.debug()
-                )));
+                let _ = message_sender.send(Message::Error(bus_error("composite", error)));
             }
             gst::MessageView::Eos(_) => {
                 let _ = message_sender.send(Message::EndOfStream);
