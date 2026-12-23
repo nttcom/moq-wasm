@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::Result;
-use auth_token::{TEMPORARY_APP_ID_PREFIX, VtsClient};
+use auth_token::{AuthorizeError, TEMPORARY_APP_ID_PREFIX, VtsClient};
 use futures_util::{StreamExt, TryStreamExt, future, stream};
 use hyper::HeaderMap;
 use serde::Serialize;
@@ -15,7 +15,7 @@ use tokio::sync::{Mutex, OnceCell};
 
 use crate::{
     ServeArgs,
-    api_auth::{self, AuthError, Viewer},
+    api_auth::{self, Viewer},
     archive_reader::StoredRecording,
     recording::Layout,
     relay::ServiceToken,
@@ -82,14 +82,14 @@ impl Recordings {
         &self,
         headers: &HeaderMap,
         namespace: &str,
-    ) -> Result<(), AuthError> {
+    ) -> Result<(), AuthorizeError> {
         let Some(vts) = &self.vts else {
             return Ok(());
         };
         api_auth::authorize(headers, vts, namespace).await
     }
 
-    pub(crate) async fn viewer(&self, headers: &HeaderMap) -> Result<Viewer, AuthError> {
+    pub(crate) async fn viewer(&self, headers: &HeaderMap) -> Result<Viewer, AuthorizeError> {
         let Some(vts) = &self.vts else {
             return Ok(Viewer::Anyone);
         };

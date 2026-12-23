@@ -1,25 +1,12 @@
 use auth_token::{Access, AuthorizeError, ClaimPolicy, SignedToken, VtsClient};
 use http_server::bearer_token;
-use hyper::{HeaderMap, StatusCode};
-
-#[derive(Debug)]
-pub(crate) struct AuthError {
-    pub(crate) status: StatusCode,
-    pub(crate) message: &'static str,
-}
-
-impl From<AuthorizeError> for AuthError {
-    fn from(error: AuthorizeError) -> Self {
-        let (status, message) = error.http_error();
-        Self { status, message }
-    }
-}
+use hyper::HeaderMap;
 
 pub(crate) async fn authorize(
     headers: &HeaderMap,
     vts: &VtsClient,
     namespace: &str,
-) -> Result<(), AuthError> {
+) -> Result<(), AuthorizeError> {
     vts.authorize(
         bearer_token(headers),
         Access::Subscribe,
@@ -28,16 +15,14 @@ pub(crate) async fn authorize(
     )
     .await
     .map(|_| ())
-    .map_err(AuthError::from)
 }
 
 pub(crate) async fn authenticate(
     headers: &HeaderMap,
     vts: &VtsClient,
-) -> Result<SignedToken, AuthError> {
+) -> Result<SignedToken, AuthorizeError> {
     vts.authenticate(bearer_token(headers), ClaimPolicy::default())
         .await
-        .map_err(AuthError::from)
 }
 
 #[derive(Debug, Clone)]
@@ -79,12 +64,12 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use auth_token::{Claims, unix_now};
-    use hyper::header::AUTHORIZATION;
+    use hyper::{StatusCode, header::AUTHORIZATION};
     use serde_json::{Value, json};
 
     use super::*;
 
-    async fn authorize_token(token: Value, namespace: &str) -> Result<(), AuthError> {
+    async fn authorize_token(token: Value, namespace: &str) -> Result<(), AuthorizeError> {
         let server = http_server::testing::StubServer::run(StatusCode::OK, token.to_string()).await;
         let vts = VtsClient::new(format!("{}/verify", server.url()));
         let mut headers = HeaderMap::new();
@@ -136,21 +121,24 @@ mod tests {
             authorize(&HeaderMap::new(), &vts, "anon/room")
                 .await
                 .unwrap_err()
-                .status,
+                .http_error()
+                .0,
             StatusCode::UNAUTHORIZED
         );
         assert_eq!(
             authorize(&headers, &vts, "APP/room")
                 .await
                 .unwrap_err()
-                .status,
+                .http_error()
+                .0,
             StatusCode::UNAUTHORIZED
         );
         assert_eq!(
             authorize(&headers, &unreachable_vts, "APP/room")
                 .await
                 .unwrap_err()
-                .status,
+                .http_error()
+                .0,
             StatusCode::SERVICE_UNAVAILABLE
         );
     }
@@ -165,7 +153,7 @@ mod tests {
         let error = authorize_token(relay, "APP/room").await.unwrap_err();
 
         // Assert
-        assert_eq!(error.status, StatusCode::FORBIDDEN);
+        assert_eq!(error.http_error().0, StatusCode::FORBIDDEN);
     }
 
     #[tokio::test]
@@ -191,21 +179,24 @@ mod tests {
             authorize_token(token(false, "room", now - 10, now + 60), "APP/room2")
                 .await
                 .unwrap_err()
-                .status,
+                .http_error()
+                .0,
             StatusCode::FORBIDDEN
         );
         assert_eq!(
             authorize_token(token(false, "room", now - 10, now + 60), "OTHER/room")
                 .await
                 .unwrap_err()
-                .status,
+                .http_error()
+                .0,
             StatusCode::FORBIDDEN
         );
         assert_eq!(
             authorize_token(token(false, "room", now - 200, now - 120), "APP/room")
                 .await
                 .unwrap_err()
-                .status,
+                .http_error()
+                .0,
             StatusCode::UNAUTHORIZED
         );
     }
