@@ -11,6 +11,7 @@ from moq_wasm.media import MediaSource, RemoteBroadcast, create_broadcast
 
 from tests.conftest import started_relay
 from tests.fake_native import TIMEOUT_SECONDS, FakeRelay, called, open_session, within
+from tests.relay_sessions import wanted
 
 pytestmark = pytest.mark.usefixtures("no_resubscribe_delay")
 
@@ -968,13 +969,6 @@ async def test_demand_changes_a_producer_has_not_read_are_kept_as_each_tracks_la
         await audio.close()
     for session in (subscriber, publisher):
         await session.close()
-
-
-async def wanted(media: MediaSource, track_name: str) -> None:
-    while True:
-        demand = await media.demand_change()
-        if (demand.track_name, demand.wanted) == (track_name, True):
-            return
 
 
 async def catalog_without(catalogs, tracks: set[str]):

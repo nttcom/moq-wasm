@@ -16,7 +16,7 @@ from moq_wasm.media import (
     create_broadcast,
     watch_broadcasts,
 )
-from tests.relay_sessions import close_all, connect, within
+from tests.relay_sessions import close_all, connect, wanted, within
 
 KEY1 = bytes([1]) * 16
 KEY2 = bytes([2]) * 16
@@ -34,13 +34,6 @@ def signal(event: asyncio.Event):
         event.set()
 
     return on_subscribed
-
-
-async def wanted(media, track_name: str) -> None:
-    while True:
-        demand = await media.demand_change()
-        if (demand.track_name, demand.wanted) == (track_name, True):
-            return
 
 
 def test_key_ring_constructors_validate_keys_and_send_key_operations():
