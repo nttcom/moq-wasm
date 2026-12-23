@@ -1725,6 +1725,20 @@ test('a PlaybackGroup of two VOD players ends after the range of the one whose m
   }
 })
 
+test('a catalog that cannot be decrypted is reported as catalogError', async () => {
+  // Arrange
+  const fake = new FakeTextTrackSession()
+  const player = new LivePlayer({ container: new FakePictureContainer() as unknown as HTMLElement })
+  await player.start(fake.session, ['room'])
+
+  // Act
+  fake.open(CATALOG_TRACK_NAME)[0].outcome('missing-key')
+  await settle()
+
+  // Assert
+  expect(player.state.catalogStatus).toMatchObject({ key: 'catalogError' })
+})
+
 test('a PlaybackGroup does not end while a live player whose media timeline failed is in it', async () => {
   // Arrange
   const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
