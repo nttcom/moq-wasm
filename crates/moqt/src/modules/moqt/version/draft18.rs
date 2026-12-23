@@ -5198,7 +5198,7 @@ mod tests {
                 true,
             )
         } else {
-            messages::encode_subscribe_namespace(&crate::modules::moqt::control_plane::control_messages::messages::subscribe_namespace::SubscribeNamespace {
+            messages::encode_subscribe_namespace(&SubscribeNamespace {
                 request_id,
                 track_namespace_prefix: prefix,
                 authorization_token: vec![],

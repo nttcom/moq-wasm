@@ -34,7 +34,7 @@ use std::{
 
 use bytes::BytesMut;
 
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::{mpsc::UnboundedSender, oneshot::error::RecvError};
 use tracing::Span;
 
 use crate::modules::moqt::control_plane::control_messages::messages::fetch::FetchParams;
@@ -331,7 +331,7 @@ impl Version {
 }
 
 pub(crate) async fn await_answer<T>(
-    receiver: impl Future<Output = Result<Option<T>, tokio::sync::oneshot::error::RecvError>>,
+    receiver: impl Future<Output = Result<Option<T>, RecvError>>,
 ) -> Result<T, RequestFailure> {
     match executor::timeout(CONTROL_MESSAGE_RESPONSE_TIMEOUT, receiver).await {
         Ok(Ok(Some(answer))) => Ok(answer),
