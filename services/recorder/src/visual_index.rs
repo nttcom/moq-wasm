@@ -15,7 +15,7 @@ use crate::{
     recorder::Content,
     room_recording::is_under,
     room_state::{RecordingFormat, RoomRecord},
-    search_index::{BackfillKind, IndexOutcome, SearchIndex, VisualPoint, run_index},
+    search_index::{BackfillKind, IndexOutcome, SearchIndex, VisualPoint, backfill},
     store::{MAX_FRAME_NAME_BYTES, RecordingKey, RecordingStore},
     work_dir::{job_work_dir, remove_work_dir},
 };
@@ -350,12 +350,12 @@ async fn video_events(
 }
 
 pub(crate) async fn run(args: VisualIndexArgs) -> Result<()> {
-    let work_dir = args.work_dir;
-    run_index(
-        args.target,
+    backfill(
+        &args.target,
+        &args.search,
         BackfillKind::Visual,
         async |store, key, state, search| {
-            index_visual_recording(store, key, state, search, &work_dir).await
+            index_visual_recording(store, key, state, search, &args.work_dir).await
         },
     )
     .await
@@ -609,9 +609,9 @@ mod tests {
                 id: Some(key.id().to_string()),
                 all: false,
                 store: url::Url::from_directory_path(&store_dir).unwrap(),
-                search: search_args(&server.url),
             },
             work_dir: dir.join("work"),
+            search: search_args(&server.url),
         };
 
         // Act
@@ -715,9 +715,9 @@ mod tests {
                 id: Some("id".to_string()),
                 all: false,
                 store: url::Url::from_directory_path(&store_dir).unwrap(),
-                search: search_args(&server.url),
             },
             work_dir: dir.join("work"),
+            search: search_args(&server.url),
         };
 
         // Act
@@ -796,9 +796,9 @@ mod tests {
                 id: Some(key.id().to_string()),
                 all: false,
                 store: url::Url::from_directory_path(&store_dir).unwrap(),
-                search: search_args(&server.url),
             },
             work_dir: dir.join("work"),
+            search: search_args(&server.url),
         };
 
         // Act
@@ -856,9 +856,9 @@ mod tests {
                 id: None,
                 all: true,
                 store: url::Url::from_directory_path(&root).unwrap(),
-                search: search_args(&server.url),
             },
             work_dir: dir.join("work"),
+            search: search_args(&server.url),
         };
 
         // Act
@@ -896,9 +896,9 @@ mod tests {
                 id: None,
                 all: true,
                 store: url::Url::from_directory_path(&root).unwrap(),
-                search: search_args(&server.url),
             },
             work_dir: dir.join("work"),
+            search: search_args(&server.url),
         };
 
         // Act

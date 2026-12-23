@@ -1006,25 +1006,28 @@ impl BackfillKind {
 }
 
 pub(crate) async fn backfill<F>(
-    store: &RecordingStore,
-    app: &str,
-    id: Option<&str>,
-    all: bool,
+    target: &IndexTarget,
+    search: &SearchArgs,
     kind: BackfillKind,
     index: F,
 ) -> Result<()>
 where
-    F: AsyncFn(&RecordingKey, &RoomRecord) -> Result<IndexOutcome>,
+    F: AsyncFn(&RecordingStore, &RecordingKey, &RoomRecord, &SearchIndex) -> Result<IndexOutcome>,
 {
-    match (id, all) {
+    let search = SearchIndex::from_args(search)?
+        .context("--search-qdrant-url and --search-embedding-url are required for indexing")?;
+    ensure!(!target.app.is_empty(), "--app must not be empty");
+    let store = RecordingStore::open(&target.store)?;
+    match (&target.id, target.all) {
         (Some(id), false) => {
-            let key = RecordingKey::new(app, id).context("--app and --id must not be empty")?;
-            let state = match read_indexable_state(store, &key).await? {
+            let key =
+                RecordingKey::new(&target.app, id).context("--app and --id must not be empty")?;
+            let state = match read_indexable_state(&store, &key).await? {
                 IndexableState::Finished(state) => state,
                 IndexableState::Missing => bail!("recording {id} has no state"),
                 IndexableState::Unfinished => bail!("recording {id} is not finished"),
             };
-            match index(&key, &state).await? {
+            match index(&store, &key, &state, &search).await? {
                 IndexOutcome::Indexed => Ok(()),
                 IndexOutcome::Skipped => kind.id_skipped(id),
             }
@@ -1033,8 +1036,8 @@ where
             let mut indexed = 0usize;
             let mut skipped = 0usize;
             let mut failed = 0usize;
-            for key in store.app_recordings(app).await? {
-                let state = match read_indexable_state(store, &key).await {
+            for key in store.app_recordings(&target.app).await? {
+                let state = match read_indexable_state(&store, &key).await {
                     Ok(IndexableState::Finished(state)) => state,
                     Ok(IndexableState::Missing | IndexableState::Unfinished) => {
                         skipped += 1;
@@ -1046,7 +1049,7 @@ where
                         continue;
                     }
                 };
-                match index(&key, &state).await {
+                match index(&store, &key, &state, &search).await {
                     Ok(IndexOutcome::Indexed) => indexed += 1,
                     Ok(IndexOutcome::Skipped) => skipped += 1,
                     Err(error) => {
@@ -1063,30 +1066,12 @@ where
     }
 }
 
-pub(crate) async fn run_index<F>(target: IndexTarget, kind: BackfillKind, index: F) -> Result<()>
-where
-    F: AsyncFn(&RecordingStore, &RecordingKey, &RoomRecord, &SearchIndex) -> Result<IndexOutcome>,
-{
-    let search = SearchIndex::from_args(&target.search)?
-        .context("--search-qdrant-url and --search-embedding-url are required for indexing")?;
-    ensure!(!target.app.is_empty(), "--app must not be empty");
-    let store = RecordingStore::open(&target.store)?;
-    backfill(
-        &store,
-        &target.app,
-        target.id.as_deref(),
-        target.all,
-        kind,
-        async |key, state| index(&store, key, state, &search).await,
-    )
-    .await
-}
-
 pub(crate) async fn run(args: IndexArgs) -> Result<()> {
-    run_index(
-        args.target,
+    backfill(
+        &args.target,
+        &args.search,
         BackfillKind::Speech,
-        async |store, key, state, search| index_recording(store, key, state, search).await,
+        index_recording,
     )
     .await
 }
@@ -1442,11 +1427,11 @@ mod tests {
                 id: Some("id".to_string()),
                 all: false,
                 store: store_url,
-                search: SearchArgs {
-                    search_qdrant_url: Some(Url::parse(&server.url).unwrap()),
-                    search_embedding_url: Some(Url::parse(&server.url).unwrap()),
-                    search_qdrant_api_key: None,
-                },
+            },
+            search: SearchArgs {
+                search_qdrant_url: Some(Url::parse(&server.url).unwrap()),
+                search_embedding_url: Some(Url::parse(&server.url).unwrap()),
+                search_qdrant_api_key: None,
             },
         };
 
@@ -2496,11 +2481,11 @@ mod tests {
                 id: None,
                 all: true,
                 store: Url::from_directory_path(&root).unwrap(),
-                search: SearchArgs {
-                    search_qdrant_url: Some(Url::parse(&server.url).unwrap()),
-                    search_embedding_url: Some(Url::parse(&server.url).unwrap()),
-                    search_qdrant_api_key: None,
-                },
+            },
+            search: SearchArgs {
+                search_qdrant_url: Some(Url::parse(&server.url).unwrap()),
+                search_embedding_url: Some(Url::parse(&server.url).unwrap()),
+                search_qdrant_api_key: None,
             },
         };
 

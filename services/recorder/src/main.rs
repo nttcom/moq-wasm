@@ -352,7 +352,7 @@ fn parse_language(value: &str) -> Result<String, String> {
     }
 }
 
-#[derive(clap::Args, Debug, Clone)]
+#[derive(clap::Args, Debug)]
 pub(crate) struct IndexTarget {
     /// App of the recording, the first element of its room
     #[arg(long)]
@@ -370,10 +370,6 @@ pub(crate) struct IndexTarget {
     /// gs://bucket/prefix or file:///directory
     #[arg(long, env = "RECORDER_STORE_URL", value_name = "URL")]
     pub(crate) store: url::Url,
-
-    // Leaves display order 4 for `--work-dir` in `recorder index-visual`.
-    #[command(flatten, next_display_order = 5)]
-    pub(crate) search: SearchArgs,
 }
 
 /// Index one or all finished recordings of an app for search, then exit
@@ -382,6 +378,9 @@ pub(crate) struct IndexTarget {
 pub(crate) struct IndexArgs {
     #[command(flatten)]
     pub(crate) target: IndexTarget,
+
+    #[command(flatten)]
+    pub(crate) search: SearchArgs,
 }
 
 /// Index the video frames of one or all finished recordings for search, then exit
@@ -396,8 +395,11 @@ pub(crate) struct VisualIndexArgs {
     pub(crate) target: IndexTarget,
 
     /// Directory the recording's files are downloaded to while indexing
-    #[arg(long, default_value = "visual-index", display_order = 4)]
+    #[arg(long, default_value = "visual-index")]
     pub(crate) work_dir: PathBuf,
+
+    #[command(flatten)]
+    pub(crate) search: SearchArgs,
 }
 
 #[derive(clap::Args, Debug, Clone)]
