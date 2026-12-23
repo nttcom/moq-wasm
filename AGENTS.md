@@ -5,18 +5,18 @@
 - Write documentation and code comments in English unless noted otherwise below.
 
 ## 2. Project Scope
-This repository implements Media over QUIC Transport (MoQT), a low-latency QUIC-based transport protocol.
+This repository implements Media over QUIC Transport (MoQT).
 
 ### Workspace Layout
-- `services/` — standalone deployed processes (servers and bridges: `relay`, `vts`, `ingest-gateway`).
-- `crates/` — libraries linked by other crates and SDKs (`moqt`, `broadcast`), including libraries with an optional CLI (`auth-token`).
+- `services/` — deployed processes (`relay`, `vts`, `ingest-gateway`).
+- `crates/` — libraries (`moqt`, `broadcast`), some with an optional CLI (`auth-token`).
 - `sdk/` — SDKs and plugins released to external users:
   - `sdk/js`: crate `wasm` (Rust in `wasm/`) and npm package `moq-wasm` (TypeScript in `src/`).
   - `sdk/python`: crate `python` and Python package.
   - `sdk/rust`: crate `moq-wasm` (matches the other SDKs' install name for git dependencies).
   - `sdk/gstreamer`: crate `gst-plugin-moqt` (GStreamer `moqtsink` plugin).
 - `deploy/` — deployment manifests for `services/` (`deploy/helm/moq-wasm`: Helm chart for the relays, the VTS, and the optional services).
-- `moqt` is the central crate; all other crates depend on it, so changes there affect the entire workspace.
+- `moqt` is the central crate; changes there affect most of the workspace.
 
 ### Crate Naming
 - Omit any `moqt-` prefix (the workspace is the namespace). Binaries take the package name.
@@ -33,12 +33,10 @@ This repository implements Media over QUIC Transport (MoQT), a low-latency QUIC-
 | `moqt` | Core MoQT protocol | `docs/spec/draft-ietf-moq-transport-14.txt`; `docs/spec/draft-ietf-moq-transport-18.txt` (`modules/moqt/version/draft18`) |
 | `relay` | MoQT relay server extending `moqt` | `docs/spec/draft-ietf-moq-transport-14.txt`, `docs/spec/draft-ietf-moq-transport-18.txt` (relay sections) |
 | `crates/msf` | Object and catalog format over MoQT | `docs/spec/draft-ietf-moq-msf-02.txt`, `docs/spec/draft-ietf-moq-cmsf-01.txt` |
-| `crates/mediapack` | Container mux/demux (MPEG-TS, FLV, fMP4, LOC), progressive MP4 index, H.264/AAC helpers; `moqt` feature maps LOC properties to MoQT extension headers | `docs/spec/draft-ietf-moq-loc-04.txt` (`loc` module only) |
-| `crates/broadcast` | MSF broadcast writer/reader (`mediapack` ↔ catalog, LOC/CMAF tracks, media timeline, publish policy, track selection) for gateways, `recorder`, `robotics`, and SDKs; extends `msf` and `moqt` with original-publisher logic | `docs/spec/draft-ietf-moq-msf-02.txt` (§5 Catalog, §7 Media timeline, §11 Workflow), `docs/spec/draft-ietf-moq-cmsf-01.txt` (§3.2 switching sets) |
-| `crates/secure-objects` | End-to-end object encryption (`protect`/`unprotect`, HKDF key/salt derivation, AEAD limits, Immutable and Encrypted Properties framing over `moqt` objects) | `docs/spec/draft-ietf-moq-secure-objects-01.txt` |
-| `crates/robotics` | Robot teleoperation, cloud policies, and data collection (`state`, `control`, `episode`, `action` tracks; `Robot`/`Arbiter` dead-man arbitration; `Driver` writer); extends `broadcast` and `moqt` | `docs/spec/draft-ietf-moq-msf-02.txt` (§8 Event Timeline) |
-
-All other crates under `services/`, `crates/`, `sdk/`, and `examples/` are application/integration components (see each crate's `Cargo.toml` `description` and `docs/architecture/README.md`); draft lookup is normally not required.
+| `crates/mediapack` | Container mux/demux and codec helpers | `docs/spec/draft-ietf-moq-loc-04.txt` (`loc` module only) |
+| `crates/broadcast` | MSF broadcast writer/reader | `docs/spec/draft-ietf-moq-msf-02.txt` (§5 Catalog, §7 Media timeline, §11 Workflow), `docs/spec/draft-ietf-moq-cmsf-01.txt` (§3.2 switching sets) |
+| `crates/secure-objects` | End-to-end object encryption | `docs/spec/draft-ietf-moq-secure-objects-01.txt` |
+| `crates/robotics` | Robot teleoperation and data collection | `docs/spec/draft-ietf-moq-msf-02.txt` (§8 Event Timeline) |
 
 ### Architecture Documents
 - Located at `docs/architecture/<package_name>/` (`<package_name>` = `Cargo.toml` `name`, not the repository path). Main file: `architecture.md` (`sdk.md` for SDKs, `browser-sdk.md` for `wasm`). `docs/architecture/README.md` maps repository paths to package names and docs; add a new doc there.
@@ -48,11 +46,10 @@ All other crates under `services/`, `crates/`, `sdk/`, and `examples/` are appli
 
 ## 3. Specifications
 - For draft-governed components, treat **only** the listed `Related Draft` as authoritative unless explicitly asked otherwise.
-- For other components, skip draft lookup unless spec alignment is explicitly requested.
+- For other components, skip draft lookup unless spec alignment is requested.
 - Search drafts by section heading or keyword; do not read entire drafts.
-- Consult the draft before answering or coding when protocol details are unclear.
 - Ask the user how far to implement RFC 2119 requirements (`MUST`, `SHOULD`, `MAY`) before proceeding.
-- If still ambiguous after consulting the draft and this file, ask the user rather than guessing.
+- When protocol details are unclear, consult the draft before answering or coding; if still ambiguous, ask.
 
 ## 4. Coding Style
 Read `.agents/rules/coding-style.md` before your first code edit if not already in context.
