@@ -178,6 +178,7 @@ mod tests {
         TlsConnector,
         rustls::{
             ClientConfig, RootCertStore,
+            crypto::aws_lc_rs,
             pki_types::{CertificateDer, ServerName, pem::PemObject},
         },
     };
@@ -224,7 +225,9 @@ mod tests {
         roots
             .add(CertificateDer::from_pem_file(cert_path).unwrap())
             .unwrap();
-        let config = ClientConfig::builder()
+        let config = ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
             .with_root_certificates(roots)
             .with_no_client_auth();
         TlsConnector::from(Arc::new(config))
