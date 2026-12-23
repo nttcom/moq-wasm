@@ -109,6 +109,12 @@ export class TranslationPlayer {
     return this.translation?.lang ?? ORIGINAL_LANGUAGE
   }
 
+  /// The SDK replaces the audio-only source once the catalog lists the video,
+  /// which would lose a language chosen before that.
+  get canSelectLanguage(): boolean {
+    return this.view !== undefined && this.view.state.video !== 'off'
+  }
+
   get pendingLanguage(): string | undefined {
     return this.incoming?.lang
   }

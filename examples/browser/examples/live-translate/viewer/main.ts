@@ -136,6 +136,11 @@ function renderLanguages(): void {
   for (const button of languageOptions.querySelectorAll<HTMLButtonElement>('.viewer-language')) {
     button.setAttribute('aria-pressed', String(button.dataset.lang === player.language))
     button.dataset.pending = String(button.dataset.lang === player.pendingLanguage)
+    button.disabled = !player.canSelectLanguage
+  }
+  if (!player.canSelectLanguage) {
+    setStatusText('language-status', t('映像を待っています', 'Waiting for the video'))
+    return
   }
   setStatusText(
     'language-status',
