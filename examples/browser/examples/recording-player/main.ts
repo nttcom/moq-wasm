@@ -3,6 +3,7 @@ import {
   BroadcastCatalog,
   LivePlayer,
   PlaybackGroup,
+  type PlayerStatus,
   type RecordedEvent,
   extractCatalogTracks,
   parseCatalog,
@@ -262,6 +263,11 @@ async function listsMedia(catalog: BroadcastCatalog): Promise<boolean> {
   }
 }
 
+function failedStatus(player: LivePlayer): PlayerStatus | undefined {
+  const { catalogStatus, mediaTimelineStatus } = player.state
+  return [catalogStatus, mediaTimelineStatus].find((status) => status.state === 'error')
+}
+
 function requestRender(): void {
   if (renderQueued) {
     return
@@ -299,7 +305,7 @@ function render(): void {
   renderParticipants(current)
   renderEvents(current, shownEvents.events)
   const loading = [...current.sources.values()].some(
-    ({ player }) => !player.state.seek.seekable && player.state.catalogStatus.state !== 'error'
+    ({ player }) => !player.state.seek.seekable && failedStatus(player) === undefined
   )
   const buffering = !paused && shown.some(({ player }) => player.state.stalled)
   if (errorText) {
@@ -372,10 +378,10 @@ function renderTiles(
     }
     tile.element.hidden = !source && (positioned || tile.content !== 'camera')
     visible += tile.element.hidden ? 0 : 1
-    const failed = tile.sources.find(({ player }) => player.state.catalogStatus.state === 'error')?.player.state
+    const failed = tile.sources.map(({ player }) => failedStatus(player)).find((status) => status !== undefined)
     tile.state.value =
       (source && formatPlayerStatus(source.player.state.playbackStatus)) ??
-      (failed && formatPlayerStatus(failed.catalogStatus)) ??
+      (failed && formatPlayerStatus(failed)) ??
       t('この時刻の録画はありません', 'Not recorded at this time')
     const utterance = tile.content === 'camera' ? captions.get(tile.participant) : undefined
     tile.caption.textContent = utterance?.text ?? ''
