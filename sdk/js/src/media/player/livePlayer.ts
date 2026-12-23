@@ -1479,6 +1479,12 @@ export class LivePlayer {
     cached = false
   ): void {
     const endOfGroup = object.objectStatus === OBJECT_STATUS_END_OF_GROUP
+    const recordInTimeline = (timeline: SeekTimeline['groups'] | SeekTimeline['audio']): void => {
+      timeline.record(groupId, object.locHeader, cached)
+      if (endOfGroup) {
+        timeline.endGroup(groupId)
+      }
+    }
     if (kind === 'video') {
       if (!this.videoSwitcher.acceptOutgoing(trackName, groupId)) {
         return
@@ -1490,22 +1496,13 @@ export class LivePlayer {
         this.observeVideoDelivery(object)
       }
       this.videoObjectCount += 1
-      this.timeline.groups.record(groupId, object.locHeader, cached)
-      if (endOfGroup) {
-        this.timeline.groups.endGroup(groupId)
-      }
+      recordInTimeline(this.timeline.groups)
       this.notePlaying(trackName)
     } else {
-      this.timeline.audio.record(groupId, object.locHeader, cached)
-      if (endOfGroup) {
-        this.timeline.audio.endGroup(groupId)
-      }
+      recordInTimeline(this.timeline.audio)
       this.audioObjectCount += 1
       if (!this.subscriptions.get('video')) {
-        this.timeline.groups.record(groupId, object.locHeader, cached)
-        if (endOfGroup) {
-          this.timeline.groups.endGroup(groupId)
-        }
+        recordInTimeline(this.timeline.groups)
         this.notePlaying(trackName)
       }
       const audioLevel = readLocHeader(object.locHeader).audioLevel

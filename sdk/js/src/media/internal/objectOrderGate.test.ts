@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { permutations } from '../../testing/permutations'
 import { FakeMediaEnvironment } from '../player/testing/fakeMediaEnvironment'
 import { ObjectOrderGate, REORDER_HOLD_MS } from './objectOrderGate'
 import type { SubgroupObjectWithLoc } from './jitterBufferTypes'
@@ -139,12 +140,3 @@ test('objects of one group arriving in any order within the hold are released in
     expect(released, `arrival order ${order}`).toEqual(expected.map((objectId) => `1/${objectId}`))
   }
 })
-
-function permutations(values: number[]): number[][] {
-  if (values.length <= 1) {
-    return [values]
-  }
-  return values.flatMap((value, index) =>
-    permutations([...values.slice(0, index), ...values.slice(index + 1)]).map((rest) => [value, ...rest])
-  )
-}

@@ -46,10 +46,7 @@ export class JitterBuffer {
   }
 
   medianDelayMs(kind: MediaKind): number | undefined {
-    const delaysMs = this.arrivals
-      .filter((arrival) => arrival.kind === kind)
-      .map((arrival) => arrival.delayMs)
-      .sort((left, right) => left - right)
+    const delaysMs = this.sortedDelaysMs(kind)
     return delaysMs.length === 0 ? undefined : delaysMs[Math.floor(delaysMs.length / 2)]
   }
 
@@ -68,12 +65,16 @@ export class JitterBuffer {
   }
 
   private slowestDelayMs(kind: MediaKind): number {
-    const delaysMs = this.arrivals
+    const delaysMs = this.sortedDelaysMs(kind)
+    const index = Math.ceil((this.policy.arrivalQuantile ?? 1) * delaysMs.length) - 1
+    return delaysMs[Math.max(0, index)] ?? Number.NEGATIVE_INFINITY
+  }
+
+  private sortedDelaysMs(kind: MediaKind): number[] {
+    return this.arrivals
       .filter((arrival) => arrival.kind === kind)
       .map((arrival) => arrival.delayMs)
       .sort((left, right) => left - right)
-    const index = Math.ceil((this.policy.arrivalQuantile ?? 1) * delaysMs.length) - 1
-    return delaysMs[Math.max(0, index)] ?? Number.NEGATIVE_INFINITY
   }
 
   reset(): void {
