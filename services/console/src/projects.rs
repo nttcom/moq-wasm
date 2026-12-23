@@ -144,8 +144,8 @@ impl Projects {
             .find(|project| project.project_id == project_id)
     }
 
-    /// `project_id` and the role of `email` in it, or `None` when the project does not exist or
-    /// `email` is not a member.
+    /// The project `project_id` and the role of `email` in it, or `None` when the project does not
+    /// exist or `email` is not a member.
     pub fn for_member(&self, project_id: &str, email: &Email) -> Option<(&Project, Role)> {
         let project = self.get(project_id)?;
         Some((project, project.role_of(email)?))
