@@ -493,7 +493,15 @@ fn build_track_tables(track: &TrackState) -> Result<TrackTables> {
             .context("edit duration overflow")?;
         let edit_duration_media =
             u64::try_from(edit_duration_media).context("edit duration does not fit in 64 bits")?;
-        delay_movie = Timestamp::from_ticks(delay_media, timescale).micros();
+        // The edit list stores the delay in microseconds and the reader rounds
+        // it back to media ticks.
+        let delay = Timestamp::from_ticks(delay_media, timescale);
+        ensure!(
+            delay.ticks(timescale) == delay_media,
+            "track {} starts at tick {delay_media}, which microseconds cannot hold at timescale {timescale}",
+            track.track_id
+        );
+        delay_movie = delay.micros();
         edit_duration_movie = Timestamp::from_ticks(edit_duration_media, timescale).micros();
     }
     let ctts = if track
@@ -1194,6 +1202,37 @@ mod tests {
         // Assert
         assert_eq!(edits, [(41_333, 0)]);
         assert_eq!(movie_duration(moov), 41_333);
+    }
+
+    #[test]
+    fn rejects_a_start_time_the_edit_list_cannot_hold() {
+        // Arrange: audio starting at 100 ms, with a timescale finer than the
+        // edit list's microseconds
+        let events = vec![
+            MediaEvent::Streams(StreamSet {
+                has_video: false,
+                has_audio: true,
+            }),
+            MediaEvent::AudioConfig(AudioConfig::Aac(mono_48k())),
+            MediaEvent::Audio(AudioSample {
+                data: sample_data(2),
+                pts: Timestamp::from_millis(100),
+                audio_level: None,
+            }),
+        ];
+        let mut fragmented = mux(&events);
+        let mdhd = fragmented
+            .windows(4)
+            .position(|window| window == b"mdhd")
+            .unwrap()
+            - 4;
+        fragmented[mdhd + 20..mdhd + 24].copy_from_slice(&8_371_072_u32.to_be_bytes());
+
+        // Act
+        let error = try_convert(&fragmented).unwrap_err().to_string();
+
+        // Assert
+        assert!(error.contains("cannot hold"), "{error}");
     }
 
     #[test]
