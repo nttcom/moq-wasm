@@ -17,6 +17,8 @@ pub(crate) mod qmux;
 pub(crate) mod quic;
 pub(crate) mod read_error;
 #[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod reloading_certificate;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod server_transport_config;
 pub(crate) mod transport_addresses;
 pub(crate) mod transport_connection;

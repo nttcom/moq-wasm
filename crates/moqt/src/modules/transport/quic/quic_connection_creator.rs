@@ -2,7 +2,10 @@ use crate::modules::moqt::domains::endpoint::CertificateVerification;
 use crate::modules::transport::transport_connection::BoxedConnection;
 use anyhow::Context;
 use async_trait::async_trait;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::{
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use crate::modules::transport::{
     accept_error::AcceptError,
@@ -12,6 +15,7 @@ use crate::modules::transport::{
     connect_timing::{ConnectPhase, ConnectTiming},
     dual_stack_bind::bind_dual_stack,
     quic::quic_connection::QUICConnection,
+    reloading_certificate::ReloadingCertificate,
     server_transport_config::quic_server_config,
     transport_connection_creator::{TransportAccepting, TransportConnectionCreator},
 };
@@ -47,8 +51,7 @@ impl TransportConnectionCreator for QUICConnectionCreator {
         protocols: ApplicationProtocols,
     ) -> anyhow::Result<Self> {
         let server_config = quic_server_config(
-            cert_path,
-            key_path,
+            ReloadingCertificate::load(Path::new(cert_path), Path::new(key_path))?,
             keep_alive_sec,
             protocols.quic_alpn_list(),
         )?;

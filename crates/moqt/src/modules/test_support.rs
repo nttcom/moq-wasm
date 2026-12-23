@@ -22,7 +22,7 @@ pub(crate) use ::model_traces;
 use std::{
     collections::HashMap,
     net::Ipv4Addr,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -58,6 +58,7 @@ use crate::modules::transport::{
     connect_timing::ConnectTiming,
     native::native_connection_creator::NativeConnectionCreator,
     qmux::{in_memory::InMemorySource, message_transport::MessageSource},
+    reloading_certificate::ReloadingCertificate,
     transport_connection::{BoxedConnection, BoxedReceiveStream, BoxedSendStream},
     transport_connection_creator::{TransportAccepting, TransportConnectionCreator},
     transport_send_stream::{TransportSendError, TransportSendStream},
@@ -363,7 +364,12 @@ impl TransportConnectionCreator for WebSocketOnlyCreator {
         protocols: ApplicationProtocols,
     ) -> anyhow::Result<Self> {
         let refusing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let listener = WebSocketListener::bind(port, cert_path, key_path, protocols, refusing)?;
+        let listener = WebSocketListener::bind(
+            port,
+            ReloadingCertificate::load(Path::new(cert_path), Path::new(key_path))?,
+            protocols,
+            refusing,
+        )?;
         Ok(Self { listener, port })
     }
 
