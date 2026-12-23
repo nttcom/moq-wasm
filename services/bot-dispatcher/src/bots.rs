@@ -166,13 +166,20 @@ impl Bots {
             .write(&record)
             .await
             .map_err(StartError::Internal)?;
-        if !self
+        match self
             .store
             .take_room(bot_type, namespace_prefix, &id, holder)
             .await
-            .map_err(StartError::Internal)?
         {
-            return Err(StartError::Conflict);
+            Ok(true) => {}
+            Ok(false) => {
+                self.remove_unstarted_record(&id).await;
+                return Err(StartError::Conflict);
+            }
+            Err(error) => {
+                self.remove_unstarted_record(&id).await;
+                return Err(StartError::Internal(error));
+            }
         }
         self.store
             .add_active(&record)
@@ -199,6 +206,12 @@ impl Bots {
         self.view(&record, now_ms)
             .await
             .map_err(StartError::Internal)
+    }
+
+    async fn remove_unstarted_record(&self, id: &str) {
+        if let Err(error) = self.store.remove_record(id).await {
+            tracing::warn!(bot_id = id, %error, "cannot remove the unstarted bot record");
+        }
     }
 
     fn bot_args(&self, kind: &BotType, record: &BotRecord, request: &StartRequest) -> Vec<String> {
@@ -607,10 +620,18 @@ mod tests {
             let (a, b, c, d, e, f) =
                 tokio::join!(start(0), start(1), start(2), start(3), start(4), start(5));
 
-            // Assert
+            // Assert: only the winner's record remains
             let results = [a, b, c, d, e, f];
-            let started = results.iter().filter(|result| result.is_ok()).count();
-            assert_eq!(started, 1, "attempt {attempt}: {results:?}");
+            let winners: Vec<_> = results
+                .iter()
+                .filter_map(|result| result.as_ref().ok())
+                .collect();
+            assert_eq!(winners.len(), 1, "attempt {attempt}: {results:?}");
+            assert_eq!(
+                test.store.record_ids().await.unwrap(),
+                [winners[0].id.clone()],
+                "attempt {attempt}: {results:?}"
+            );
         }
     }
 
