@@ -216,14 +216,32 @@ mod tests {
             key_path,
         } = self_signed_cert(name);
         let acceptor = tls_acceptor(Path::new(&cert_path), Path::new(&key_path)).unwrap();
+        (acceptor, connector_trusting(&cert_path))
+    }
+
+    fn connector_trusting(cert_path: &str) -> TlsConnector {
         let mut roots = RootCertStore::empty();
         roots
-            .add(CertificateDer::from_pem_file(&cert_path).unwrap())
+            .add(CertificateDer::from_pem_file(cert_path).unwrap())
             .unwrap();
         let config = ClientConfig::builder()
             .with_root_certificates(roots)
             .with_no_client_auth();
-        (acceptor, TlsConnector::from(Arc::new(config)))
+        TlsConnector::from(Arc::new(config))
+    }
+
+    async fn rtmps_connection(
+        acceptor: &TlsAcceptor,
+        connector: &TlsConnector,
+    ) -> std::io::Result<(
+        tokio_rustls::client::TlsStream<TcpStream>,
+        tokio_rustls::server::TlsStream<TcpStream>,
+    )> {
+        let (client, server) = connected_pair().await;
+        let name = ServerName::try_from("localhost").unwrap();
+        let (client, server) =
+            tokio::join!(connector.connect(name, client), acceptor.accept(server));
+        Ok((client?, server?))
     }
 
     async fn complete_client_handshake<S: AsyncRead + AsyncWrite + Unpin>(client: &mut S) {
@@ -443,6 +461,44 @@ mod tests {
         // Assert
         let result = timeout(IDLE_TIMEOUT, session).await.unwrap().unwrap();
         assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn a_replaced_certificate_reaches_new_rtmps_clients_and_keeps_open_ones_running() {
+        // Arrange
+        let served = self_signed_cert("rtmps-cert-served");
+        let next = self_signed_cert("rtmps-cert-next");
+        let acceptor =
+            tls_acceptor(Path::new(&served.cert_path), Path::new(&served.key_path)).unwrap();
+        let trusts_old = connector_trusting(&served.cert_path);
+        let trusts_next = connector_trusting(&next.cert_path);
+        let (mut client, mut server) = rtmps_connection(&acceptor, &trusts_old).await.unwrap();
+        assert!(rtmps_connection(&acceptor, &trusts_next).await.is_err());
+
+        // Act: the files are compared once a minute
+        std::fs::copy(&next.cert_path, &served.cert_path).unwrap();
+        std::fs::copy(&next.key_path, &served.key_path).unwrap();
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(61)).await;
+        tokio::time::resume();
+        timeout(TEST_TIMEOUT, async {
+            while rtmps_connection(&acceptor, &trusts_next).await.is_err() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+
+        // Assert
+        assert!(rtmps_connection(&acceptor, &trusts_old).await.is_err());
+        client.write_all(b"still open").await.unwrap();
+        client.flush().await.unwrap();
+        let mut received = [0u8; 10];
+        timeout(TEST_TIMEOUT, server.read_exact(&mut received))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&received, b"still open");
     }
 
     #[tokio::test]
