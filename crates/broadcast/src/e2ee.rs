@@ -1317,6 +1317,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn encrypted_broadcast_debug_logs_omit_the_catalog() {
+        // Arrange: a DEBUG log subscriber installed before the broadcast is created
+        let (logs, _guard) = capture_logs(tracing::Level::DEBUG);
+        let mut relay = FakeRelay::spawn_draft18("e2ee-catalog-log");
+        let keys = keys_with_send_key(1, 1);
+        let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
+
+        // Act
+        broadcast
+            .update_audio_catalog("audio", audio_track_info())
+            .await
+            .unwrap();
+        relay.received_catalogs().await;
+
+        // Assert: the catalog JSON is not logged, while the catalog sent line remains
+        let text = logs.text();
+        assert!(text.contains("catalog sent"), "{text}");
+        assert!(!text.contains("\"tracks\""), "{text}");
+    }
+
+    #[tokio::test]
     async fn encrypted_broadcast_serves_catalog_and_audio_to_broadcast_reader() {
         // Arrange
         let mut relay = FakeRelay::spawn_draft18("e2ee-reader");

@@ -45,7 +45,9 @@ impl CatalogTrack {
             self.publish_track(track_name).await?;
         }
         let payload = Bytes::from(catalog.to_json());
-        tracing::debug!(track_namespace = %track_namespace, catalog = %String::from_utf8_lossy(&payload), "catalog snapshot");
+        if self.context.keys.is_none() {
+            tracing::debug!(track_namespace = %track_namespace, catalog = %String::from_utf8_lossy(&payload), "catalog snapshot");
+        }
         self.context.state.lock().await.catalog_sent_since_tick = Some(true);
         let (outcome, bytes) = self
             .context
