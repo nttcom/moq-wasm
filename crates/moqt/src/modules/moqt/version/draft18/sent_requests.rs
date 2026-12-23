@@ -161,24 +161,13 @@ impl PendingResponse {
     }
 
     pub(crate) async fn response(mut self) -> Result<ReceivedResponse, RequestFailure> {
-        match executor::timeout(
-            version::CONTROL_MESSAGE_RESPONSE_TIMEOUT,
-            &mut self.receiver,
-        )
-        .await
-        {
-            Ok(Ok(Some(message))) => {
-                let cancel = self.cancel.deliver(&message);
-                Ok(ReceivedResponse {
-                    message,
-                    cancel,
-                    _handed_over: self.handed_over.take(),
-                })
-            }
-            Ok(Ok(None)) => Err(RequestFailure::Withdrawn),
-            Ok(Err(_)) => Err(RequestFailure::SessionClosed(None)),
-            Err(_) => Err(RequestFailure::Timeout),
-        }
+        let message = version::await_answer(&mut self.receiver).await?;
+        let cancel = self.cancel.deliver(&message);
+        Ok(ReceivedResponse {
+            message,
+            cancel,
+            _handed_over: self.handed_over.take(),
+        })
     }
 }
 

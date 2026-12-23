@@ -43,7 +43,7 @@ use crate::modules::moqt::names::{FullTrackName, TrackName, TrackNamespace};
 use crate::{
     RequestFailure, TrackProperties,
     modules::{
-        executor::{JoinHandle, now},
+        executor::{self, JoinHandle, now},
         moqt::{
             control_plane::control_messages::messages::parameters::{
                 group_order::GroupOrder, location::Location,
@@ -327,6 +327,17 @@ impl Version {
             Self::Draft14 => draft14::objects::accept_uni_stream(stream).await,
             Self::Draft18 => draft18::objects::accept_uni_stream(stream).await,
         }
+    }
+}
+
+pub(crate) async fn await_answer<T>(
+    receiver: impl Future<Output = Result<Option<T>, tokio::sync::oneshot::error::RecvError>>,
+) -> Result<T, RequestFailure> {
+    match executor::timeout(CONTROL_MESSAGE_RESPONSE_TIMEOUT, receiver).await {
+        Ok(Ok(Some(answer))) => Ok(answer),
+        Ok(Ok(None)) => Err(RequestFailure::Withdrawn),
+        Ok(Err(_)) => Err(RequestFailure::SessionClosed(None)),
+        Err(_) => Err(RequestFailure::Timeout),
     }
 }
 
