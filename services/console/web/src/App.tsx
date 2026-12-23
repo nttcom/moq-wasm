@@ -127,7 +127,11 @@ export function App() {
     if (projectId !== null) setProjectApps({ projectId, apps: next })
   }
   const replaceApp = (app: ConsoleApp) =>
-    setApps((apps ?? []).map((existing) => (existing.appId === app.appId ? app : existing)))
+    setProjectApps((latest) =>
+      latest && 'apps' in latest
+        ? { ...latest, apps: latest.apps.map((existing) => (existing.appId === app.appId ? app : existing)) }
+        : latest
+    )
 
   const projectCreated = (created: ConsoleProject) => {
     setProjects([...projects, created])
