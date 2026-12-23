@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test'
 import { ReviewClock } from './reviewClock'
 import { ReviewPlayout } from './reviewPlayout'
 import type { ReviewFrame } from './rewind'
-import { FakeMediaEnvironment, fakeVideoFrame } from './testing/fakeMediaEnvironment'
+import { FakeMediaEnvironment, fakeAudioData, fakeVideoFrame } from './testing/fakeMediaEnvironment'
 
 const CAPTURE_MICROS = 1_759_924_100_000_000
 const FRAME_MICROS = 33_000
@@ -125,4 +125,47 @@ test('a review playing alone moves the clock by as much as its audio is late', (
 
   // Assert
   expect(clock.dueAt(CAPTURE_MICROS)).toBeCloseTo(dueMs + 100)
+})
+
+test('a review plays recorded speech across the silence its microphone skipped, on the review clock', async () => {
+  // Arrange: a decoder that outputs 20 ms for each packet, the silent one included
+  const AudioDecoderBefore = globalThis.AudioDecoder
+  const EncodedAudioChunkBefore = globalThis.EncodedAudioChunk
+  globalThis.AudioDecoder = class {
+    state = 'configured'
+    constructor(private readonly init: AudioDecoderInit) {}
+    configure() {}
+    close() {}
+    decode() {
+      queueMicrotask(() => this.init.output(fakeAudioData(48_000, 960)))
+    }
+  } as unknown as typeof AudioDecoder
+  globalThis.EncodedAudioChunk = class {} as unknown as typeof EncodedAudioChunk
+  const clock = new ReviewClock()
+  clock.anchor(CAPTURE_MICROS, false)
+  const { playout } = recordingPlayout(clock)
+  playout.start(clock, CAPTURE_MICROS)
+  playout.releaseClock()
+  const packet = (offsetMs: number, bytes: number) => ({
+    groupId: 1n,
+    objectId: BigInt(offsetMs),
+    captureMicros: CAPTURE_MICROS + offsetMs * 1_000,
+    data: new Uint8Array(bytes)
+  })
+
+  // Act: speech, a silent packet at 20 ms, and speech again from 400 ms
+  playout.decodeAudio([packet(0, 80), packet(20, 1), packet(400, 80)], {
+    codec: 'opus',
+    sampleRate: 48_000,
+    numberOfChannels: 1
+  })
+  await Promise.resolve()
+  environment.advanceTo(environment.nowMs + 540)
+  globalThis.AudioDecoder = AudioDecoderBefore
+  globalThis.EncodedAudioChunk = EncodedAudioChunkBefore
+
+  // Assert: only the speech plays, each packet when the clock says it is due
+  expect(environment.sourceStarts.map(({ when }) => Math.round(when * 1_000))).toEqual(
+    [0, 400].map((offsetMs) => Math.round(clock.dueAt(CAPTURE_MICROS + offsetMs * 1_000)))
+  )
 })

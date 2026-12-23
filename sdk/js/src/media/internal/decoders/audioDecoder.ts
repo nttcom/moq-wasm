@@ -3,6 +3,7 @@ import { GroupOrderGate } from '../groupOrderGate'
 import { ObjectOrderGate } from '../objectOrderGate'
 import type { AudioCatalogMessage, SubgroupObjectWithLoc, SubgroupWorkerMessage } from '../jitterBufferTypes'
 import { readLocHeader } from '../loc'
+import { isOpusSilence } from '../opusSilence'
 import { workerLog } from '../../../core/log'
 
 const TARGET = 'moq-wasm::media::audio_decoder'
@@ -22,20 +23,25 @@ let audioDecoder: AudioDecoder | undefined
 /// from the chunk timestamps, so a hole in the source would shift every later
 /// output; each output is labelled with the capture timestamp of the chunk it
 /// was decoded from instead.
-const pendingCaptureTimestamps: (number | undefined)[] = []
+const pendingOutputs: { captureTimestampMicros: number | undefined; silent: boolean }[] = []
 let decoderSignature: string | null = null
 let directDecodeQueue: Promise<void> = Promise.resolve()
 const groupOrder = new GroupOrderGate((_groupId, object) => enqueueDirectDecode(object))
 const objectOrder = new ObjectOrderGate((_groupId, object) => enqueueDirectDecode(object))
 let datagram = false
 
-function postAudioData(audioData: AudioData, captureTimestampMicros: number | undefined): void {
-  self.postMessage({ type: 'audioData', audioData, captureTimestampMicros }, [audioData])
+/// `silent` marks the output of a packet the publisher sent to say that it is
+/// silent from there on, not to be played.
+function postAudioData(audioData: AudioData, captureTimestampMicros: number | undefined, silent = false): void {
+  self.postMessage({ type: 'audioData', audioData, captureTimestampMicros, silent }, [audioData])
 }
 
 async function createAudioDecoder(config: AudioDecoderConfig, signature: string) {
   const init: AudioDecoderInit = {
-    output: (audioData) => postAudioData(audioData, pendingCaptureTimestamps.shift()),
+    output: (audioData) => {
+      const pending = pendingOutputs.shift()
+      postAudioData(audioData, pending?.captureTimestampMicros, pending?.silent)
+    },
     error: (e: any) => {
       workerLog('warn', TARGET, 'decoder error', { error: e })
     }
@@ -43,7 +49,7 @@ async function createAudioDecoder(config: AudioDecoderConfig, signature: string)
   const decoder = new AudioDecoder(init)
   decoder.configure(config)
   decoderSignature = signature
-  pendingCaptureTimestamps.length = 0
+  pendingOutputs.length = 0
   return decoder
 }
 
@@ -123,7 +129,7 @@ async function decode(payload: Uint8Array, captureTimestampMicros: number | unde
   }
 
   audioDecoder.decode(new EncodedAudioChunk({ type: 'key', timestamp, data: payload }))
-  pendingCaptureTimestamps.push(captureTimestampMicros)
+  pendingOutputs.push({ captureTimestampMicros, silent: isOpusSilence(audioConfig.codec, payload.byteLength) })
 }
 
 function buildDecoderConfig(config: AudioConfig): AudioDecoderConfig {

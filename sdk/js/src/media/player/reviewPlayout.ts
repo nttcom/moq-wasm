@@ -1,5 +1,6 @@
 import { alawToAudioData, isPcmAlawCodec } from '../internal/alaw'
 import type { AudioLevel } from '../internal/loc'
+import { isOpusSilence } from '../internal/opusSilence'
 import { AudioPlayout } from './audioPlayout'
 import { PlayingAudioLevel } from './playingAudioLevel'
 import { syncOffsetMs } from './playoutClock'
@@ -20,7 +21,7 @@ export class ReviewPlayout implements ClockFollower {
   /// The decoder stamps its outputs from the sample count it has produced, so
   /// each output is labelled with the capture timestamp of the chunk it was
   /// decoded from.
-  private readonly pendingCaptureMicros: number[] = []
+  private readonly pendingAudio: { captureMicros: number; silent: boolean }[] = []
   private shownFromMicros = 0
   private heldAudio: { chunks: ReviewFrame[]; config: AudioDecoderConfig }[] = []
 
@@ -55,7 +56,7 @@ export class ReviewPlayout implements ClockFollower {
     this.audio.setPaused(false)
     this.audioDecoder?.close()
     this.audioDecoder = undefined
-    this.pendingCaptureMicros.length = 0
+    this.pendingAudio.length = 0
     this.heldAudio = []
     this.clock.unfollow(this)
   }
@@ -134,7 +135,10 @@ export class ReviewPlayout implements ClockFollower {
         continue
       }
       this.audioDecoder.decode(new EncodedAudioChunk({ type: 'key', timestamp: chunk.captureMicros, data: chunk.data }))
-      this.pendingCaptureMicros.push(chunk.captureMicros)
+      this.pendingAudio.push({
+        captureMicros: chunk.captureMicros,
+        silent: isOpusSilence(config.codec, chunk.data.byteLength)
+      })
     }
   }
 
@@ -174,7 +178,7 @@ export class ReviewPlayout implements ClockFollower {
     return syncOffsetMs(this.video, this.audio)
   }
 
-  private playDecoded(audioData: AudioData, captureMicros: number | undefined): void {
+  private playDecoded(audioData: AudioData, captureMicros: number | undefined, silent = false): void {
     if (
       captureMicros === undefined ||
       captureMicros + (audioData.duration ?? 0) <= this.shownFromMicros ||
@@ -183,13 +187,20 @@ export class ReviewPlayout implements ClockFollower {
       audioData.close()
       return
     }
-    this.audio.play(audioData, captureMicros, () => this.clock.dueAt(captureMicros))
+    if (silent) {
+      this.audio.silence(audioData.sampleRate, captureMicros, () => this.clock.dueAt(captureMicros))
+    } else {
+      this.audio.play(audioData, captureMicros, () => this.clock.dueAt(captureMicros))
+    }
     audioData.close()
   }
 
   private createAudioDecoder(config: AudioDecoderConfig): AudioDecoder {
     const decoder = new AudioDecoder({
-      output: (audioData) => this.playDecoded(audioData, this.pendingCaptureMicros.shift()),
+      output: (audioData) => {
+        const pending = this.pendingAudio.shift()
+        this.playDecoded(audioData, pending?.captureMicros, pending?.silent)
+      },
       error: (error) => this.onError(`review audio decoder: ${error.message}`)
     })
     decoder.configure(config)

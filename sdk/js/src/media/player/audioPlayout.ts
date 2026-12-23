@@ -38,6 +38,12 @@ type Chunk = {
   joinFrom: Channels | undefined
 }
 
+/// The source has nothing to play from `captureMicros` on.
+type Silence = {
+  captureMicros: number
+  playoutTimeAt: (nowMs: number) => number
+}
+
 type Scheduled = {
   captureMicros: number | undefined
   atMs: number
@@ -58,16 +64,19 @@ export class AudioPlayout {
   private compressionDebtSamples = 0
   private skippedHead: Channels | undefined
   private readonly sources = new Map<AudioBufferSourceNode, number>()
-  private readonly waiting: Chunk[] = []
+  private readonly waiting: (Chunk | Silence)[] = []
   private writeHead: number | undefined
   private renderingPoll: ReturnType<typeof setTimeout> | undefined
   private concealmentTimer: ReturnType<typeof setTimeout> | undefined
   private lastChunk: { channels: Channels; sampleRate: number } | undefined
   private concealment: Concealment | undefined
   private last: Scheduled | undefined
+  private silent = false
   private held: Held | undefined
   breaks = 0
   shedMs = 0
+  /// The sound repeated in place of lost audio, counted once the audio after
+  /// it shows that it was lost and not silence.
   concealedMs = 0
 
   constructor(
@@ -96,14 +105,14 @@ export class AudioPlayout {
       joinFrom: this.skippedHead
     }
     this.skippedHead = undefined
-    if (!this.held && isRendering(output.context) && this.waiting.length === 0) {
-      this.schedule(output, chunk)
-    } else {
-      this.waiting.push(chunk)
-      if (!this.held) {
-        this.awaitRendering(output)
-      }
-    }
+    this.place(output, chunk)
+  }
+
+  /// The source is silent from `captureMicros` until the next chunk: that gap
+  /// is neither concealed nor counted as a break, and what was concealed while
+  /// the news of it was on its way was no loss.
+  silence(sampleRate: number, captureMicros: number, playoutTimeAt: (nowMs: number) => number): void {
+    this.place(this.ensureOutput(sampleRate), { captureMicros, playoutTimeAt })
   }
 
   skip(audioData: AudioData): void {
@@ -115,6 +124,8 @@ export class AudioPlayout {
   }
 
   flush(): void {
+    this.countConcealed()
+    this.silent = false
     this.stopSources()
     clearTimeout(this.renderingPoll)
     this.renderingPoll = undefined
@@ -127,7 +138,6 @@ export class AudioPlayout {
     this.skippedHead = undefined
     this.compressionDebtSamples = 0
     this.lastChunk = undefined
-    this.concealment = undefined
   }
 
   setCompressionRate(compressionRate: number): void {
@@ -234,7 +244,59 @@ export class AudioPlayout {
     }
   }
 
-  private schedule(output: Output, chunk: Chunk): void {
+  private place(output: Output, item: Chunk | Silence): void {
+    if (!this.held && isRendering(output.context) && this.waiting.length === 0) {
+      this.schedule(output, item)
+      return
+    }
+    this.waiting.push(item)
+    if (!this.held) {
+      this.awaitRendering(output)
+    }
+  }
+
+  private schedule(output: Output, item: Chunk | Silence): void {
+    if (!('channels' in item)) {
+      this.fallSilent(item)
+    } else if (this.silent) {
+      this.resumeFromSilence(output, item)
+    } else {
+      this.scheduleChunk(output, item)
+    }
+  }
+
+  private fallSilent({ captureMicros, playoutTimeAt }: Silence): void {
+    clearTimeout(this.concealmentTimer)
+    this.concealmentTimer = undefined
+    this.concealment = undefined
+    this.lastChunk = undefined
+    this.skippedHead = undefined
+    this.silent = true
+    this.last = { captureMicros, atMs: playoutTimeAt(performance.now()) }
+  }
+
+  /// A publisher sends the frame before the sound resumes together with it, a
+  /// frame late. What of it has passed its time is cut, so that it does not
+  /// push back the sound behind it.
+  private resumeFromSilence(output: Output, chunk: Chunk): void {
+    this.silent = false
+    const { context } = output
+    const nowMs = performance.now()
+    const atMs = chunk.playoutTimeAt(nowMs)
+    const target = contextTimeFor(context, atMs, nowMs)
+    const startAt = Math.max(target, context.currentTime, this.writeHead ?? 0)
+    const passed = Math.round((startAt - target) * chunk.sampleRate)
+    this.last = { captureMicros: chunk.captureMicros, atMs }
+    this.writeHead = undefined
+    if (passed >= chunk.channels[0].length) {
+      return
+    }
+    const channels = chunk.channels.map((channel) => channel.subarray(passed))
+    this.lastChunk = { channels, sampleRate: chunk.sampleRate }
+    this.start(output, channels, chunk.sampleRate, startAt)
+  }
+
+  private scheduleChunk(output: Output, chunk: Chunk): void {
     const { context } = output
     const nowMs = performance.now()
     const atMs = chunk.playoutTimeAt(nowMs)
@@ -255,7 +317,7 @@ export class AudioPlayout {
       { ...chunk, joinFrom: chunk.joinFrom ?? this.concealmentHead(chunk.sampleRate) },
       continues
     )
-    this.concealment = undefined
+    this.countConcealed()
     this.lastChunk = { channels, sampleRate: chunk.sampleRate }
     this.start(output, channels, chunk.sampleRate, startAt)
     this.last = { captureMicros: chunk.captureMicros, atMs }
@@ -314,8 +376,14 @@ export class AudioPlayout {
       return
     }
     this.concealment.played += length
-    this.concealedMs += (length * MILLIS_PER_SECOND) / sampleRate
     this.start(output, repeatPeriod(period, played, length, fadeSamples), sampleRate, this.writeHead)
+  }
+
+  private countConcealed(): void {
+    if (this.concealment) {
+      this.concealedMs += (this.concealment.played * MILLIS_PER_SECOND) / this.lastChunk!.sampleRate
+      this.concealment = undefined
+    }
   }
 
   private concealmentHead(sampleRate: number): Channels | undefined {
@@ -386,8 +454,8 @@ export class AudioPlayout {
         this.awaitRendering(output)
         return
       }
-      for (const chunk of this.waiting.splice(0)) {
-        this.schedule(output, chunk)
+      for (const item of this.waiting.splice(0)) {
+        this.schedule(output, item)
       }
     }, RENDERING_POLL_MS)
   }

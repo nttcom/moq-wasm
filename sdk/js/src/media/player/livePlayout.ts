@@ -27,7 +27,7 @@ const OPENING_AUDIO_SPREAD_MS = 150
 const MICROS_PER_MILLI = 1_000
 
 type Held = { captureMicros: number; arrivedAtMs: number } & (
-  { kind: 'video'; frame: VideoFrame } | { kind: 'audio'; audioData: AudioData }
+  { kind: 'video'; frame: VideoFrame } | { kind: 'audio'; audioData: AudioData; silent: boolean; heldBack: boolean }
 )
 
 export class LivePlayout {
@@ -40,13 +40,15 @@ export class LivePlayout {
   private newestAudioCaptureMicros: number | undefined
   private newestVideoCaptureMicros: number | undefined
   private audioChunkMs = 0
+  private audioSilent = false
+  private openedOnSilence = false
   private paused = false
   private catchUp: CatchUp = 'skip'
   private holdingOpeningAudioMargin = false
   private lateSamples: LateSamples = 'move-clock'
   audioVideoSync: AudioVideoSync = 'synced'
   private videoLeadMs = 0
-  private videoShedMs = 0
+  private clockShedMs = 0
   droppedLateAudio = 0
   droppedLateVideo = 0
 
@@ -73,6 +75,7 @@ export class LivePlayout {
       this.video.present(frame, performance.now())
       return
     }
+    this.reopenAfterSilence()
     if (!this.clock.anchored) {
       this.hold({ kind: 'video', frame, captureMicros, arrivedAtMs })
       return
@@ -83,11 +86,7 @@ export class LivePlayout {
     const master = !this.audioActive()
     const advancedMs = this.advanceVideo(captureMicros)
     if (master) {
-      const shedMs = this.videoCatchUpMs((this.excessMs() ?? 0) - leadMs, advancedMs)
-      if (shedMs > 0) {
-        this.shiftClock(-shedMs, captureMicros)
-        this.videoShedMs += shedMs
-      }
+      this.shedClock(this.clockCatchUpMs((this.excessMs() ?? 0) - leadMs, advancedMs), captureMicros)
     }
     if (this.lateSamples === 'drop' && this.isLate(captureMicros, nowMs, leadMs)) {
       frame.close()
@@ -105,24 +104,45 @@ export class LivePlayout {
     this.video.present(frame, performance.now())
   }
 
-  playAudio(audioData: AudioData, captureMicros: number | undefined): void {
+  /// `silent` audio is not played: it says that the source is silent from its
+  /// capture time on, until the next audio that is not.
+  playAudio(audioData: AudioData, captureMicros: number | undefined, silent = false): void {
     if (this.paused) {
       audioData.close()
       return
     }
     this.audio.prepare(audioData.sampleRate)
     if (!captureMicros) {
+      if (silent) {
+        audioData.close()
+        return
+      }
       this.audio.play(audioData, undefined, (nowMs) => nowMs)
       audioData.close()
       return
     }
     this.audioChunkMs = audioData.duration / MICROS_PER_MILLI
+    const arrivedAtMs = performance.now()
+    // The publisher sends a silent frame, and the one before the sound resumes,
+    // once it has captured the frame after it.
+    const heldBack = silent || this.audioSilent
+    this.reopenAfterSilence()
     if (!this.clock.anchored) {
-      this.hold({ kind: 'audio', audioData, captureMicros, arrivedAtMs: performance.now() })
+      this.hold({ kind: 'audio', audioData, captureMicros, silent, heldBack, arrivedAtMs })
       return
     }
-    const arrivedAtMs = performance.now()
-    if (this.scheduleAudio(audioData, captureMicros)) {
+    if (silent) {
+      // The first one may have waited in the relay's cache for the viewer.
+      const joins = this.newestAudioCaptureMicros === undefined
+      const waitedMs = this.audioChunkMs
+      if (this.fallSilent(audioData, captureMicros) && !joins) {
+        this.jitterBuffer.observe('audio', captureMicros, arrivedAtMs - waitedMs)
+      }
+      return
+    }
+    // The frame before the sound resumes is not observed: it would hold the
+    // buffer a frame larger for the 10 s an arrival counts.
+    if (this.scheduleAudio(audioData, captureMicros) && !heldBack) {
       this.jitterBuffer.observe('audio', captureMicros, arrivedAtMs)
     }
   }
@@ -138,7 +158,7 @@ export class LivePlayout {
   setBufferPolicy(policy: BufferPolicy): void {
     this.jitterBuffer.policy = policy
     this.clock.reset()
-    this.newestAudioCaptureMicros = undefined
+    this.forgetAudio()
   }
 
   bufferPolicy(): BufferPolicy {
@@ -232,7 +252,7 @@ export class LivePlayout {
       if (this.newestAudioCaptureMicros !== undefined) {
         this.clock.reset()
       }
-      this.newestAudioCaptureMicros = undefined
+      this.forgetAudio()
       void this.audio.resume()
     }
   }
@@ -267,7 +287,7 @@ export class LivePlayout {
   }
 
   shedMs(): number {
-    return this.audio.shedMs + this.videoShedMs
+    return this.audio.shedMs + this.clockShedMs
   }
 
   syncOffsetMs(): number | undefined {
@@ -282,8 +302,13 @@ export class LivePlayout {
   private resetClock(): void {
     this.clock.reset()
     this.jitterBuffer.reset()
-    this.newestAudioCaptureMicros = undefined
+    this.forgetAudio()
     this.newestVideoCaptureMicros = undefined
+  }
+
+  private forgetAudio(): void {
+    this.newestAudioCaptureMicros = undefined
+    this.audioSilent = false
   }
 
   private scheduleAudio(audioData: AudioData, captureMicros: number): boolean {
@@ -292,6 +317,7 @@ export class LivePlayout {
       return false
     }
     this.newestAudioCaptureMicros = captureMicros
+    this.audioSilent = false
     if (this.lateSamples === 'drop' && this.isLate(captureMicros, performance.now(), this.audio.outputLatencyMs())) {
       audioData.close()
       this.droppedLateAudio += 1
@@ -315,6 +341,25 @@ export class LivePlayout {
     return true
   }
 
+  /// A buffer above its target is shed while the source stays silent, where it
+  /// cuts no sound, so that none is left to skip when the sound resumes.
+  private fallSilent(audioData: AudioData, captureMicros: number): boolean {
+    const { sampleRate } = audioData
+    audioData.close()
+    const previous = this.newestAudioCaptureMicros
+    if (previous !== undefined && captureMicros <= previous) {
+      return false
+    }
+    this.newestAudioCaptureMicros = captureMicros
+    if (this.audioSilent && previous !== undefined) {
+      const silentMs = (captureMicros - previous) / MICROS_PER_MILLI
+      this.shedClock(Math.min(silentMs, this.clockCatchUpMs(this.excessMs() ?? 0, silentMs)), captureMicros)
+    }
+    this.audioSilent = true
+    this.audio.silence(sampleRate, captureMicros, (nowMs) => this.clock.dueAt(captureMicros) ?? nowMs)
+    return true
+  }
+
   /// Returns how far the capture time moved past the newest earlier frame.
   private advanceVideo(captureMicros: number): number {
     const previous = this.newestVideoCaptureMicros
@@ -322,10 +367,10 @@ export class LivePlayout {
     return previous === undefined ? 0 : Math.max(0, captureMicros - previous) / MICROS_PER_MILLI
   }
 
-  /// How much of `excessMs` a picture without sound sheds: all of it when
-  /// skipping or past `MAX_CATCH_UP_MS`, and when speeding up what playing
-  /// the frame's `advancedMs` at the catch-up rate saves.
-  private videoCatchUpMs(excessMs: number, advancedMs: number): number {
+  /// How much of `excessMs` the clock sheds while no sound plays: all of it
+  /// when skipping or past `MAX_CATCH_UP_MS`, and when speeding up what playing
+  /// `advancedMs` of media at the catch-up rate saves.
+  private clockCatchUpMs(excessMs: number, advancedMs: number): number {
     if (excessMs > MAX_CATCH_UP_MS || (this.catchUp === 'skip' && excessMs > CATCH_UP_EXCESS_MS)) {
       return excessMs
     }
@@ -333,6 +378,13 @@ export class LivePlayout {
       return Math.min(excessMs, advancedMs * (1 - 1 / CATCH_UP_COMPRESSION_RATE))
     }
     return 0
+  }
+
+  private shedClock(shedMs: number, fromCaptureMicros: number): void {
+    if (shedMs > 0) {
+      this.shiftClock(-shedMs, fromCaptureMicros)
+      this.clockShedMs += shedMs
+    }
   }
 
   private isLate(captureMicros: number, nowMs: number, leadMs: number): boolean {
@@ -408,6 +460,16 @@ export class LivePlayout {
     }
   }
 
+  /// The silent frame that a viewer joins with is up to 400 ms old, and a clock
+  /// opened on it as late. It opens anew with each sample until one is not
+  /// silent: nothing plays yet that this could cut.
+  private reopenAfterSilence(): void {
+    if (this.openedOnSilence) {
+      this.openedOnSilence = false
+      this.clock.reset()
+    }
+  }
+
   private endWarmup(): void {
     if (!this.warmup) {
       return
@@ -421,7 +483,10 @@ export class LivePlayout {
     this.holdingOpeningAudioMargin =
       held.every((sample) => sample.kind === 'audio') && this.audioVideoSync === 'synced' && this.catchUp !== 'off'
     const nowMs = performance.now()
-    const newest = Math.max(...held.map((sample) => sample.captureMicros))
+    const newest = Math.max(...held.map(liveEdgeMicros))
+    this.openedOnSilence = held.some(
+      (sample) => sample.kind === 'audio' && sample.silent && liveEdgeMicros(sample) === newest
+    )
     const floorMs = held.some((sample) => sample.kind === 'audio') ? this.audioFloorMs() : 0
     const heldSpreadMs = openingSpreadMs(held)
     const spreadMs = this.holdingOpeningAudioMargin ? Math.max(heldSpreadMs, OPENING_AUDIO_SPREAD_MS) : heldSpreadMs
@@ -429,6 +494,10 @@ export class LivePlayout {
     this.clock.anchor(newest, nowMs + targetMs)
     const leadMs = { audio: this.audio.outputLatencyMs(), video: this.updateVideoLead() }
     for (const sample of held.sort((left, right) => left.captureMicros - right.captureMicros)) {
+      if (sample.kind === 'audio' && sample.silent) {
+        this.fallSilent(sample.audioData, sample.captureMicros)
+        continue
+      }
       const due = this.clock.dueAt(sample.captureMicros) ?? nowMs
       if (due < nowMs + leadMs[sample.kind]) {
         close(sample)
@@ -460,6 +529,10 @@ function openingSpreadMs(held: Held[]): number {
     longest = Math.max(longest, arrivals[i] - arrivals[i - 1])
   }
   return longest
+}
+
+function liveEdgeMicros(sample: Held): number {
+  return sample.captureMicros + (sample.kind === 'audio' && sample.heldBack ? sample.audioData.duration : 0)
 }
 
 function close(sample: Held): void {

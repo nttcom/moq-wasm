@@ -105,6 +105,9 @@ function audioCatalog(codec?: string): string {
   })
 }
 
+/// Longer than the 2 bytes of a skipped silence.
+const AUDIO_PAYLOAD = new Uint8Array([1, 2, 3])
+
 /// A session whose audio SUBSCRIBE streams live LOC objects with capture timestamps.
 class AudioOnlySession extends FakeTextTrackSession {
   private readonly audioQueue: ReceivedObject[] = []
@@ -113,14 +116,13 @@ class AudioOnlySession extends FakeTextTrackSession {
   fetchFailure: Error | undefined
 
   deliverAudio(groupId: bigint, captureMs: number, audioLevel?: { level: number; voiceActivity: boolean }): void {
-    const payload = new Uint8Array([1])
     this.audioQueue.push({
       groupId,
       subgroupId: 0n,
       objectId: 0n,
       objectStatus: undefined,
-      objectPayload: payload,
-      objectPayloadLength: payload.byteLength,
+      objectPayload: AUDIO_PAYLOAD,
+      objectPayloadLength: AUDIO_PAYLOAD.byteLength,
       locHeader: buildLocHeader({ timestampMicros: captureMs * MICROS_PER_MILLI, audioLevel })
     })
     this.wakeAudio()
@@ -1093,8 +1095,8 @@ class LevelReviewSession extends AudioOnlySession {
           subgroupId: 0n,
           objectId,
           objectStatus: undefined,
-          objectPayload: new Uint8Array([1]),
-          objectPayloadLength: 1,
+          objectPayload: AUDIO_PAYLOAD,
+          objectPayloadLength: AUDIO_PAYLOAD.byteLength,
           locHeader: buildLocHeader({
             timestampMicros: captureMicros,
             audioLevel: objectId === 0n ? { level: 20, voiceActivity: true } : { level: 64, voiceActivity: false }

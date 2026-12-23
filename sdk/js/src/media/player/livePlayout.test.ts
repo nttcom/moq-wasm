@@ -513,3 +513,266 @@ test('with independent sync, a clock moved later by stalled audio leaves the fra
   expect(shownDelaysMs).toHaveLength(shownBefore + 1)
   expect(shownDelaysMs.at(-1)).toBeCloseTo(LIVE_VIDEO_DELAY_MS)
 })
+
+const SILENCE_INTERVAL_MS = 400
+
+type Segment = { talks: boolean; forMs: number }
+
+/// The network's delay varies by this much, more than a chunk, as it does on a
+/// real path.
+const JITTER_MS = 30
+
+/// Audio as a publisher with `skipSilence` sends it: a silent frame, and the
+/// frame before the sound resumes, leave a frame after they were captured.
+function arrivalsOf(segments: Segment[], delayMs: number, lost: (index: number) => boolean = () => false) {
+  const startMs = environment.nowMs
+  const frames = segments.flatMap(({ talks, forMs }) => Array.from({ length: forMs / AUDIO_CHUNK_MS }, () => talks))
+  const sent: { atMs: number; captureMicros: number; silent: boolean; index: number }[] = []
+  let sinceSilentMs = Number.POSITIVE_INFINITY
+  frames.forEach((talks, index) => {
+    const captureMs = startMs + index * AUDIO_CHUNK_MS
+    const captureMicros = captureMs * MICROS_PER_MILLI
+    const resumes = !talks && frames[index + 1] === true
+    if (talks || resumes) {
+      sent.push({ atMs: captureMs + (talks ? 0 : AUDIO_CHUNK_MS), captureMicros, silent: false, index })
+      sinceSilentMs = Number.POSITIVE_INFINITY
+      return
+    }
+    if (sinceSilentMs >= SILENCE_INTERVAL_MS) {
+      sent.push({ atMs: captureMs + AUDIO_CHUNK_MS, captureMicros, silent: true, index })
+      sinceSilentMs = 0
+    }
+    sinceSilentMs += AUDIO_CHUNK_MS
+  })
+  let arrivedAtMs = 0
+  return sent
+    .filter(({ index }) => !lost(index))
+    .map((frame) => {
+      arrivedAtMs = Math.max(arrivedAtMs, frame.atMs + delayMs + ((frame.index * 7) % 13) * (JITTER_MS / 12))
+      return { ...frame, atMs: arrivedAtMs }
+    })
+}
+
+function playArrivals(playout: LivePlayout, arrivals: ReturnType<typeof arrivalsOf>, untilMs: number, video = false, onArrival?: () => void) {
+  const startMs = environment.nowMs
+  const events = arrivals.map(({ atMs, captureMicros, silent }) => ({
+    atMs,
+    deliver: () =>
+      playout.playAudio(fakeAudioData(SAMPLE_RATE, (SAMPLE_RATE * AUDIO_CHUNK_MS) / 1_000), captureMicros, silent)
+  }))
+  for (let elapsedMs = 0; video && elapsedMs < untilMs; elapsedMs += VIDEO_FRAME_MS) {
+    const atMs = startMs + elapsedMs + LIVE_VIDEO_DELAY_MS
+    const captureMicros = (startMs + elapsedMs) * MICROS_PER_MILLI
+    events.push({ atMs, deliver: () => playout.presentVideo(fakeVideoFrame(captureMicros), atMs) })
+  }
+  for (const { atMs, deliver } of events.toSorted((left, right) => left.atMs - right.atMs)) {
+    environment.advanceTo(atMs)
+    onArrival?.()
+    deliver()
+  }
+}
+
+/// Room for the jitter, so that what a player conceals or sheds comes from the
+/// silence alone.
+const ROOMY_BUFFER = { minimumMs: 250, maximumMs: 250 }
+
+function roomyPlayout(): LivePlayout {
+  const playout = new LivePlayout((frame) => frame.close())
+  playout.setBufferPolicy(ROOMY_BUFFER)
+  return playout
+}
+
+for (const silenceMs of [40, 420, 5_000, 15_000]) {
+  for (const video of [false, true]) {
+    test(`sound resumes on the same clock after ${silenceMs} ms of silence ${video ? 'with' : 'without'} a picture`, () => {
+      // Arrange
+      const playout = roomyPlayout()
+      const segments = [
+        { talks: true, forMs: 2_000 },
+        { talks: false, forMs: silenceMs },
+        { talks: true, forMs: 2_000 }
+      ]
+      const startMs = environment.nowMs
+      const dueMs = () => playout.dueAt(startMs * MICROS_PER_MILLI)
+
+      // Act
+      const arrivals = arrivalsOf(segments, AUDIO_DELAY_MS)
+      const dueWhileTalking: (number | undefined)[] = []
+      playArrivals(playout, arrivals, 4_000 + silenceMs, video, () => dueWhileTalking.push(dueMs()))
+
+      // Assert
+      expect(playout.audioBreaks()).toBe(0)
+      expect(playout.audioConcealedMs()).toBe(0)
+      expect(playout.shedMs()).toBe(0)
+      expect(Math.abs(dueMs()! - dueWhileTalking[90]!)).toBeLessThan(0.01)
+      expect(environment.sourceStarts).toHaveLength(arrivals.filter(({ silent }) => !silent).length)
+    })
+  }
+}
+
+test('silence leaves the adaptive buffer target no larger than the same capture sent in full', () => {
+  // Arrange
+  const pauses = Array.from({ length: 20 }, (_, index) => [
+    { talks: true, forMs: 1_000 + index * AUDIO_CHUNK_MS },
+    { talks: false, forMs: 1_000 }
+  ]).flat()
+  const highestTargetMs = (segments: Segment[]) => {
+    const playout = new LivePlayout((frame) => frame.close())
+    let highest = 0
+    playArrivals(playout, arrivalsOf(segments, AUDIO_DELAY_MS), 40_000, true, () => {
+      highest = Math.max(highest, playout.targetBufferMs())
+    })
+    return highest
+  }
+
+  // Act / Assert: a frame the publisher waited to send would add that wait to the target
+  expect(highestTargetMs(pauses) - highestTargetMs([{ talks: true, forMs: 40_000 }])).toBeLessThan(1)
+})
+
+test('the picture stays in time with the sound position through a silence', () => {
+  // Arrange
+  const { playout, shownDelaysMs } = recordingPlayout()
+  const segments = [
+    { talks: true, forMs: SETTLE_MS },
+    { talks: false, forMs: 5_000 }
+  ]
+
+  // Act
+  playArrivals(playout, arrivalsOf(segments, AUDIO_DELAY_MS), SETTLE_MS + 5_000, true)
+
+  // Assert: the sound still tells the position, and no frame of the silence was shown off the clock
+  const inSilence = shownDelaysMs.slice(-100)
+  expect(playout.audioPositionMicros()).toBeDefined()
+  expect(Math.max(...inSilence) - Math.min(...inSilence)).toBeLessThan(1)
+  expect(Math.abs(playout.syncOffsetMs()!)).toBeLessThan(VIDEO_FRAME_MS)
+})
+
+test('a player that joins in a silence plays the sound that ends it on time, without a warm-up', () => {
+  // Arrange
+  const playout = roomyPlayout()
+  const segments = [
+    { talks: false, forMs: 1_000 },
+    { talks: true, forMs: 1_000 }
+  ]
+  const startMs = environment.nowMs
+
+  // Act
+  playArrivals(playout, arrivalsOf(segments, AUDIO_DELAY_MS), 2_000)
+
+  // Assert: every frame of the speech and the one before it started on the clock the silence opened
+  const heardAtMs = environment.sourceStarts.map(({ when }) => when * 1_000 + OUTPUT_LATENCY_MS)
+  expect(heardAtMs).toHaveLength(1_000 / AUDIO_CHUNK_MS + 1)
+  expect(heardAtMs[0]).toBeCloseTo(playout.dueAt((startMs + 980) * MICROS_PER_MILLI)!)
+  expect(playout.audioBreaks()).toBe(0)
+})
+
+/// A viewer joins in a silence, with the last silent frame the relay kept, sent `staleMs` before.
+function joinWithSilentFrame(playout: LivePlayout, staleMs: number, segments: Segment[], video = false): void {
+  const [kept, ...live] = arrivalsOf(segments, AUDIO_DELAY_MS)
+  const untilMs = segments.reduce((sum, { forMs }) => sum + forMs, 0)
+  playArrivals(playout, [{ ...kept, atMs: kept.atMs + staleMs }, ...live], untilMs, video)
+}
+
+for (const { silenceMs, buffer } of [
+  { silenceMs: 380, buffer: ROOMY_BUFFER },
+  { silenceMs: 380, buffer: undefined },
+  { silenceMs: 1_000, buffer: undefined }
+]) {
+  test(`a silent frame kept for a viewer to join with does not delay the sound ${silenceMs} ms after it in ${buffer ? 'a fixed' : 'an adaptive'} buffer`, () => {
+    // Arrange
+    const segments = [
+      { talks: false, forMs: silenceMs },
+      { talks: true, forMs: 500 }
+    ]
+    const heardAfterMs = [0, 340].map((staleMs) => {
+      reinstallWithOutputLatency(OUTPUT_LATENCY_MS)
+      const startMs = environment.nowMs
+      const playout = buffer ? roomyPlayout() : new LivePlayout((frame) => frame.close())
+
+      // Act
+      joinWithSilentFrame(playout, staleMs, segments)
+      return environment.sourceStarts[0].when * 1_000 - startMs
+    })
+
+    // Assert
+    expect(Math.abs(heardAfterMs[1] - heardAfterMs[0])).toBeLessThanOrEqual(JITTER_MS)
+  })
+}
+
+test('a silent frame kept for a viewer to join with leaves the buffer of the picture as it is', () => {
+  // Arrange
+  const targetsMs = [0, 340].map((staleMs) => {
+    reinstallWithOutputLatency(OUTPUT_LATENCY_MS)
+    const playout = new LivePlayout((frame) => frame.close())
+
+    // Act
+    joinWithSilentFrame(playout, staleMs, [{ talks: false, forMs: 2_000 }], true)
+    return playout.targetBufferMs()
+  })
+
+  // Assert
+  expect(targetsMs[1]).toBeCloseTo(targetsMs[0])
+})
+
+test('a lost first silent frame leaves the next one to end the repetition, uncounted', () => {
+  // Arrange
+  const playout = roomyPlayout()
+  const segments = [
+    { talks: true, forMs: 2_000 },
+    { talks: false, forMs: 1_000 },
+    { talks: true, forMs: 1_000 }
+  ]
+  const firstSilent = 2_000 / AUDIO_CHUNK_MS
+
+  // Act
+  playArrivals(playout, arrivalsOf(segments, AUDIO_DELAY_MS, (index) => index === firstSilent), 4_000)
+
+  // Assert
+  expect(playout.audioConcealedMs()).toBe(0)
+  expect(playout.audioBreaks()).toBe(0)
+})
+
+test('a silent frame that arrives after the sound that ended its silence is ignored', () => {
+  // Arrange
+  const playout = new LivePlayout((frame) => frame.close())
+  const arrivals = arrivalsOf([{ talks: true, forMs: 2_000 }], AUDIO_DELAY_MS)
+  playArrivals(playout, arrivals.slice(0, 50), 1_000)
+
+  // Act
+  playout.playAudio(fakeAudioData(SAMPLE_RATE, 960), arrivals[40].captureMicros, true)
+  playArrivals(playout, arrivals.slice(50, 52), 40)
+  environment.advanceTo(environment.nowMs + 1_000)
+  playArrivals(playout, [{ ...arrivals[53], atMs: environment.nowMs }], 20)
+
+  // Assert: the audio lost after it is still a loss
+  expect(playout.audioConcealedMs()).toBeGreaterThan(0)
+  expect(playout.audioBreaks()).toBe(1)
+})
+
+test('a buffer above its target is shed in the silence instead of from the words after it', () => {
+  // Arrange: a delay spike grows the buffer, and leaves the 10 s window during the silence
+  const playout = new LivePlayout((frame) => frame.close())
+  const segments = [
+    { talks: true, forMs: SETTLE_MS },
+    { talks: false, forMs: SETTLE_MS },
+    { talks: true, forMs: 1_000 }
+  ]
+  const arrivals = arrivalsOf(segments, AUDIO_DELAY_MS)
+  const spikeAt = SETTLE_MS / AUDIO_CHUNK_MS - 20
+  const stalledUntilMs = arrivals[spikeAt].captureMicros / MICROS_PER_MILLI + 300
+  for (const arrival of arrivals.slice(spikeAt)) {
+    arrival.atMs = Math.max(arrival.atMs, stalledUntilMs)
+  }
+  const silenceAt = SETTLE_MS / AUDIO_CHUNK_MS
+  const words = 1_000 / AUDIO_CHUNK_MS + 1
+
+  // Act
+  playArrivals(playout, arrivals.slice(0, silenceAt), 0)
+  const grownMs = playout.bufferMs()!
+  playArrivals(playout, arrivals.slice(silenceAt, -words), 0)
+
+  // Assert
+  expect(grownMs - playout.bufferMs()!).toBeGreaterThan(50)
+  expect(playout.bufferMs()! - playout.targetBufferMs()).toBeLessThanOrEqual(CATCH_UP_EXCESS_MS)
+  expect(playout.audioBreaks()).toBe(0)
+})

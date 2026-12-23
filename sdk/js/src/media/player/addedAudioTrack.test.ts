@@ -47,8 +47,9 @@ async function openOnPlayout(
   return { added, decoder: workers.at(-1)! }
 }
 
-function decode(decoder: FakeWorker, captureTimestampMicros: number | undefined): void {
-  decoder.post({ type: 'audioData', audioData: fakeAudioData(SAMPLE_RATE, CHUNK_FRAMES), captureTimestampMicros })
+function decode(decoder: FakeWorker, captureTimestampMicros: number | undefined, silent = false): void {
+  const audioData = fakeAudioData(SAMPLE_RATE, CHUNK_FRAMES)
+  decoder.post({ type: 'audioData', audioData, captureTimestampMicros, silent })
 }
 
 test('an added audio track joins its current group, and closing it unsubscribes once', async () => {
@@ -259,4 +260,22 @@ test('an added audio track starts silent and its volume moves to the one set', a
 
   // Assert
   expect(environment.gains).toContainEqual({ initial: 0, targets: [{ value: 0.8, timeConstant: 0.25 }] })
+})
+
+test('an added audio track silent when it is caught up with reports it, and starts no sound of its own', async () => {
+  // Arrange
+  const live = playingPlayout()
+  const dueMs: number[] = []
+  const { decoder } = await openOnPlayout(live, { onFirstScheduled: (due) => dueMs.push(due) })
+  const startsBefore = environment.sourceStarts.length
+
+  // Act
+  decode(decoder, LIVE_CAPTURE_MICROS + CHUNK_MICROS, true)
+  const startsInSilence = environment.sourceStarts.length
+  decode(decoder, LIVE_CAPTURE_MICROS + 2 * CHUNK_MICROS)
+
+  // Assert
+  expect(dueMs).toEqual([live.dueAt(LIVE_CAPTURE_MICROS + CHUNK_MICROS)])
+  expect(startsInSilence).toBe(startsBefore)
+  expect(environment.sourceStarts).toHaveLength(startsBefore + 1)
 })
