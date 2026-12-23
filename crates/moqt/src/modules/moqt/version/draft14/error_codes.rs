@@ -1,6 +1,5 @@
-use crate::modules::moqt::control_plane::{
-    constants::TerminationErrorCode,
-    error_codes::{DataStreamResetCode, PublishDoneCode, RequestErrorCode, RequestKind},
+use crate::modules::moqt::control_plane::error_codes::{
+    DataStreamResetCode, PublishDoneCode, RequestErrorCode, RequestKind,
 };
 
 type CodeTable = &'static [(RequestErrorCode, u64)];
@@ -113,56 +112,20 @@ pub fn publish_done_code_from_wire(value: u64) -> Option<PublishDoneCode> {
         .map(|(code, _)| *code)
 }
 
-pub(crate) fn data_stream_reset_code_to_wire(code: DataStreamResetCode) -> u64 {
-    match code {
-        DataStreamResetCode::InternalError => 0x0,
-        DataStreamResetCode::Cancelled => 0x1,
-        DataStreamResetCode::DeliveryTimeout => 0x2,
-        DataStreamResetCode::SessionClosed => 0x3,
+wire_codes! {
+    DataStreamResetCode: data_stream_reset_code_to_wire, data_stream_reset_code_from_wire {
+        InternalError
+            | GoingAway
+            | TooFarBehind
+            | UnknownObjectStatus
+            | ExpiredAuthToken
+            | ExcessiveLoad = 0x0,
+        Cancelled = 0x1,
+        DeliveryTimeout = 0x2,
+        SessionClosed = 0x3,
         // §2.5 resets the FETCH stream of a malformed track "with Status Code
         // MALFORMED_TRACK", which draft-14 defines only as FETCH_ERROR 0x9.
-        DataStreamResetCode::MalformedTrack => 0x9,
-        DataStreamResetCode::GoingAway
-        | DataStreamResetCode::TooFarBehind
-        | DataStreamResetCode::UnknownObjectStatus
-        | DataStreamResetCode::ExpiredAuthToken
-        | DataStreamResetCode::ExcessiveLoad => 0x0,
-    }
-}
-
-pub(crate) fn data_stream_reset_code_from_wire(value: u64) -> DataStreamResetCode {
-    match value {
-        0x1 => DataStreamResetCode::Cancelled,
-        0x2 => DataStreamResetCode::DeliveryTimeout,
-        0x3 => DataStreamResetCode::SessionClosed,
-        0x9 => DataStreamResetCode::MalformedTrack,
-        _ => DataStreamResetCode::InternalError,
-    }
-}
-
-pub(crate) fn termination_code_to_wire(code: TerminationErrorCode) -> u32 {
-    match code {
-        TerminationErrorCode::NoError => 0x0,
-        TerminationErrorCode::InternalError => 0x1,
-        TerminationErrorCode::Unauthorized => 0x2,
-        TerminationErrorCode::ProtocolViolation => 0x3,
-        TerminationErrorCode::InvalidRequestId => 0x4,
-        TerminationErrorCode::DuplicateTrackAlias => 0x5,
-        TerminationErrorCode::KeyValueFormattingError => 0x6,
-        TerminationErrorCode::TooManyRequests => 0x7,
-        TerminationErrorCode::InvalidPath => 0x8,
-        TerminationErrorCode::MalformedPath => 0x9,
-        TerminationErrorCode::GoawayTimeout => 0x10,
-        TerminationErrorCode::ControlMessageTimeout => 0x11,
-        TerminationErrorCode::DataStreamTimeout => 0x12,
-        TerminationErrorCode::AuthTokenCacheOverflow => 0x13,
-        TerminationErrorCode::DuplicateAuthTokenAlias => 0x14,
-        TerminationErrorCode::VersionNegotiationFailed => 0x15,
-        TerminationErrorCode::MalformedAuthToken => 0x16,
-        TerminationErrorCode::UnknownAuthTokenAlias => 0x17,
-        TerminationErrorCode::ExpiredAuthToken => 0x18,
-        TerminationErrorCode::InvalidAuthority => 0x19,
-        TerminationErrorCode::MalformedAuthority => 0x1A,
+        MalformedTrack = 0x9,
     }
 }
 

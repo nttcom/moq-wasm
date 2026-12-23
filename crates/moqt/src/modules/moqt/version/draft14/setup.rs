@@ -60,19 +60,21 @@ async fn send_client_setup(
     Ok(())
 }
 
+async fn receive_first(
+    receive_stream: &mut BiStreamReceiver,
+    label: &str,
+) -> anyhow::Result<ReceivedMessage> {
+    match receive_stream.receive().await {
+        Ok(Some(message)) => Ok(message),
+        Ok(None) => anyhow::bail!("Stream ended before receiving {label} setup."),
+        Err(error) => anyhow::bail!("Stream failed before receiving {label} setup: {error}"),
+    }
+}
+
 async fn receive_server_setup(
     receive_stream: &mut BiStreamReceiver,
 ) -> anyhow::Result<ServerSetup> {
-    let received_message = match receive_stream.receive().await {
-        Ok(Some(b)) => b,
-        Ok(None) => {
-            anyhow::bail!("Stream ended before receiving server setup.")
-        }
-        Err(error) => {
-            anyhow::bail!("Stream failed before receiving server setup: {error}")
-        }
-    };
-    match received_message {
+    match receive_first(receive_stream, "server").await? {
         ReceivedMessage::ServerSetup(server_setup) => {
             tracing::info!(
                 selected_version = server_setup.selected_version,
@@ -87,16 +89,7 @@ async fn receive_server_setup(
 async fn receive_client_setup(
     receive_stream: &mut BiStreamReceiver,
 ) -> anyhow::Result<ClientSetup> {
-    let received_message = match receive_stream.receive().await {
-        Ok(Some(b)) => b,
-        Ok(None) => {
-            anyhow::bail!("Stream ended before receiving client setup.")
-        }
-        Err(error) => {
-            anyhow::bail!("Stream failed before receiving client setup: {error}")
-        }
-    };
-    match received_message {
+    match receive_first(receive_stream, "client").await? {
         ReceivedMessage::ClientSetup(client_setup) => {
             tracing::info!(
                 supported_versions = ?client_setup.supported_versions,

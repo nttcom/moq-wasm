@@ -374,25 +374,6 @@ pub(crate) enum IncomingObjectNotification {
     Discarded,
 }
 
-#[cfg(test)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SinkKind {
-    Buffer,
-    Receiver,
-    Cancelled,
-}
-
-#[cfg(test)]
-impl ObjectSinks {
-    pub(crate) fn kind(&self, track_alias: u64) -> Option<SinkKind> {
-        self.sinks.get(&track_alias).map(|sink| match sink {
-            ObjectSink::Buffer { .. } => SinkKind::Buffer,
-            ObjectSink::Receiver(_) => SinkKind::Receiver,
-            ObjectSink::Cancelled { .. } => SinkKind::Cancelled,
-        })
-    }
-}
-
 impl Connection {
     pub(crate) async fn send_request(
         self: &Arc<Self>,

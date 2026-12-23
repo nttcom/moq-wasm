@@ -69,6 +69,10 @@ pub enum RequestFailure {
 }
 
 impl RequestFailure {
+    pub(crate) fn mismatched_response() -> Self {
+        Self::ProtocolViolation("response type does not match the request")
+    }
+
     /// The code the peer rejected the request with, TIMEOUT when no response
     /// came, and INTERNAL_ERROR for a failure on this side or of the session.
     pub fn code(&self) -> RequestErrorCode {

@@ -22,7 +22,7 @@ use crate::{
                     parameters::group_order::GroupOrder, publish_namespace::PublishNamespace,
                     publish_namespace_done::PublishNamespaceDone,
                 },
-                enums::{RequestId, RequestRejection, ResponseMessage},
+                enums::{RequestId, ResponseMessage},
                 error_codes::{DataStreamResetCode, PublishDoneCode, RequestErrorCode},
                 handler::{
                     publish_blocked_handler::PublishBlockedHandler,
@@ -444,13 +444,8 @@ impl OutgoingRequestTask {
     ) -> Option<ResponseMessage> {
         Some(match (kind, message) {
             (RequestStreamKind::Subscribe, Message::SubscribeOk(ok)) => {
-                match refused_track(&ok.track_properties) {
-                    Some((code, reason)) => ResponseMessage::SubscribeError(RequestRejection {
-                        request_id,
-                        code,
-                        reason: reason.to_string(),
-                        redirect: None,
-                    }),
+                match refused_track(request_id, &ok.track_properties) {
+                    Some(rejection) => ResponseMessage::SubscribeError(rejection),
                     None => ResponseMessage::SubscribeOk(ok.into_subscribe_ok(request_id)),
                 }
             }
@@ -464,13 +459,8 @@ impl OutgoingRequestTask {
                 ResponseMessage::TrackStatusError(error.into_rejection(request_id))
             }
             (RequestStreamKind::Fetch, Message::FetchOk(ok)) => {
-                match refused_track(&ok.track_properties) {
-                    Some((code, reason)) => ResponseMessage::FetchError(RequestRejection {
-                        request_id,
-                        code,
-                        reason: reason.to_string(),
-                        redirect: None,
-                    }),
+                match refused_track(request_id, &ok.track_properties) {
+                    Some(rejection) => ResponseMessage::FetchError(rejection),
                     None => ResponseMessage::FetchOk(ok.into_fetch_ok(request_id, group_order)),
                 }
             }

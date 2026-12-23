@@ -24,7 +24,7 @@ use crate::{
                 control_messages::messages::{
                     go_away::GoAway, parameters::track_properties::TrackProperties,
                 },
-                enums::RequestId,
+                enums::{RequestId, RequestRejection},
                 error_codes::RequestErrorCode,
                 handler::{
                     go_away_handler::GoAwayHandler, publish_done_handler::PublishDoneHandler,
@@ -76,20 +76,26 @@ fn accept_request_id(scope: &Scope, request_id: RequestId) -> bool {
     false
 }
 
-fn refused_track(properties: &TrackProperties) -> Option<(RequestErrorCode, &'static str)> {
-    if messages::has_malformed_immutable_properties(properties.iter()) {
-        Some((
+fn refused_track(request_id: RequestId, properties: &TrackProperties) -> Option<RequestRejection> {
+    let (code, reason) = if messages::has_malformed_immutable_properties(properties.iter()) {
+        (
             RequestErrorCode::MalformedTrack,
             "malformed Immutable Properties",
-        ))
+        )
     } else if has_mandatory_track_property(properties) {
-        Some((
+        (
             RequestErrorCode::UnsupportedExtension,
             "mandatory track property not understood",
-        ))
+        )
     } else {
-        None
-    }
+        return None;
+    };
+    Some(RequestRejection {
+        request_id,
+        code,
+        reason: reason.to_string(),
+        redirect: None,
+    })
 }
 
 fn accept_request_go_away(scope: &Scope, received_before: bool, new_session_uri: &str) -> bool {

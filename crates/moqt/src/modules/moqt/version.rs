@@ -1,3 +1,22 @@
+macro_rules! wire_codes {
+    ($code:ident: $to_wire:ident, $from_wire:ident {
+        $($first:ident $(| $alias:ident)* = $value:literal),+ $(,)?
+    }) => {
+        pub(crate) fn $to_wire(code: $code) -> u64 {
+            match code {
+                $($code::$first $(| $code::$alias)* => $value),+
+            }
+        }
+
+        pub(crate) fn $from_wire(value: u64) -> $code {
+            match value {
+                $($value => $code::$first,)+
+                _ => $code::InternalError,
+            }
+        }
+    };
+}
+
 #[cfg(test)]
 mod cross_draft_codec;
 pub(crate) mod draft14;
@@ -15,7 +34,7 @@ use std::{
 
 use bytes::BytesMut;
 
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::{mpsc::UnboundedSender, oneshot::error::RecvError};
 use tracing::Span;
 
 use crate::modules::moqt::control_plane::control_messages::messages::fetch::FetchParams;
@@ -24,7 +43,7 @@ use crate::modules::moqt::names::{FullTrackName, TrackName, TrackNamespace};
 use crate::{
     RequestFailure, TrackProperties,
     modules::{
-        executor::{JoinHandle, now},
+        executor::{self, JoinHandle, now},
         moqt::{
             control_plane::control_messages::messages::parameters::{
                 group_order::GroupOrder, location::Location,
@@ -165,9 +184,31 @@ impl Version {
     }
 
     pub(crate) fn termination_code(self, code: TerminationErrorCode) -> u32 {
-        match self {
-            Self::Draft14 => draft14::error_codes::termination_code_to_wire(code),
-            Self::Draft18 => draft18::error_codes::termination_code_to_wire(code),
+        match code {
+            TerminationErrorCode::NoError => 0x0,
+            TerminationErrorCode::InternalError => 0x1,
+            TerminationErrorCode::TooManyRequests => match self {
+                Self::Draft14 => 0x7,
+                Self::Draft18 => 0x1,
+            },
+            TerminationErrorCode::Unauthorized => 0x2,
+            TerminationErrorCode::ProtocolViolation => 0x3,
+            TerminationErrorCode::InvalidRequestId => 0x4,
+            TerminationErrorCode::DuplicateTrackAlias => 0x5,
+            TerminationErrorCode::KeyValueFormattingError => 0x6,
+            TerminationErrorCode::InvalidPath => 0x8,
+            TerminationErrorCode::MalformedPath => 0x9,
+            TerminationErrorCode::GoawayTimeout => 0x10,
+            TerminationErrorCode::ControlMessageTimeout => 0x11,
+            TerminationErrorCode::DataStreamTimeout => 0x12,
+            TerminationErrorCode::AuthTokenCacheOverflow => 0x13,
+            TerminationErrorCode::DuplicateAuthTokenAlias => 0x14,
+            TerminationErrorCode::VersionNegotiationFailed => 0x15,
+            TerminationErrorCode::MalformedAuthToken => 0x16,
+            TerminationErrorCode::UnknownAuthTokenAlias => 0x17,
+            TerminationErrorCode::ExpiredAuthToken => 0x18,
+            TerminationErrorCode::InvalidAuthority => 0x19,
+            TerminationErrorCode::MalformedAuthority => 0x1A,
         }
     }
 
@@ -289,6 +330,17 @@ impl Version {
     }
 }
 
+pub(crate) async fn await_answer<T>(
+    receiver: impl Future<Output = Result<Option<T>, RecvError>>,
+) -> Result<T, RequestFailure> {
+    match executor::timeout(CONTROL_MESSAGE_RESPONSE_TIMEOUT, receiver).await {
+        Ok(Ok(Some(answer))) => Ok(answer),
+        Ok(Ok(None)) => Err(RequestFailure::Withdrawn),
+        Ok(Err(_)) => Err(RequestFailure::SessionClosed(None)),
+        Err(_) => Err(RequestFailure::Timeout),
+    }
+}
+
 pub(crate) enum IncomingStream {
     Subgroup(StreamDataReceiver),
     Fetch(FetchDataReceiver),
@@ -404,10 +456,9 @@ impl SubgroupEncoder {
     }
 
     pub(crate) fn object(&mut self, object: &Object) -> anyhow::Result<BytesMut> {
-        match self {
-            Self::Draft14(encoder) => encoder.object(object),
-            Self::Draft18(encoder) => encoder.object(object),
-        }
+        let mut bytes = self.object_head(object, object.payload.len())?;
+        bytes.extend_from_slice(&object.payload);
+        Ok(bytes)
     }
 
     pub(crate) fn object_head(

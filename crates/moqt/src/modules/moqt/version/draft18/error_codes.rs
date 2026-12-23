@@ -1,26 +1,6 @@
-use crate::modules::moqt::control_plane::{
-    constants::TerminationErrorCode,
-    error_codes::{DataStreamResetCode, PublishDoneCode, RequestErrorCode},
+use crate::modules::moqt::control_plane::error_codes::{
+    DataStreamResetCode, PublishDoneCode, RequestErrorCode,
 };
-
-macro_rules! wire_codes {
-    ($code:ident: $to_wire:ident, $from_wire:ident {
-        $($first:ident $(| $alias:ident)* = $value:literal),+ $(,)?
-    }) => {
-        pub(crate) fn $to_wire(code: $code) -> u64 {
-            match code {
-                $($code::$first $(| $code::$alias)* => $value),+
-            }
-        }
-
-        pub(crate) fn $from_wire(value: u64) -> $code {
-            match value {
-                $($value => $code::$first,)+
-                _ => $code::InternalError,
-            }
-        }
-    };
-}
 
 wire_codes! {
     RequestErrorCode: request_error_code_to_wire, request_error_code_from_wire {
@@ -72,31 +52,6 @@ wire_codes! {
         ExpiredAuthToken = 0x7,
         ExcessiveLoad = 0x9,
         MalformedTrack = 0x12,
-    }
-}
-
-pub(crate) fn termination_code_to_wire(code: TerminationErrorCode) -> u32 {
-    match code {
-        TerminationErrorCode::NoError => 0x0,
-        TerminationErrorCode::InternalError | TerminationErrorCode::TooManyRequests => 0x1,
-        TerminationErrorCode::Unauthorized => 0x2,
-        TerminationErrorCode::ProtocolViolation => 0x3,
-        TerminationErrorCode::InvalidRequestId => 0x4,
-        TerminationErrorCode::DuplicateTrackAlias => 0x5,
-        TerminationErrorCode::KeyValueFormattingError => 0x6,
-        TerminationErrorCode::InvalidPath => 0x8,
-        TerminationErrorCode::MalformedPath => 0x9,
-        TerminationErrorCode::GoawayTimeout => 0x10,
-        TerminationErrorCode::ControlMessageTimeout => 0x11,
-        TerminationErrorCode::DataStreamTimeout => 0x12,
-        TerminationErrorCode::AuthTokenCacheOverflow => 0x13,
-        TerminationErrorCode::DuplicateAuthTokenAlias => 0x14,
-        TerminationErrorCode::VersionNegotiationFailed => 0x15,
-        TerminationErrorCode::MalformedAuthToken => 0x16,
-        TerminationErrorCode::UnknownAuthTokenAlias => 0x17,
-        TerminationErrorCode::ExpiredAuthToken => 0x18,
-        TerminationErrorCode::InvalidAuthority => 0x19,
-        TerminationErrorCode::MalformedAuthority => 0x1A,
     }
 }
 

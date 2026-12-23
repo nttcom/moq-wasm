@@ -93,12 +93,6 @@ impl SubgroupEncoder {
         Ok(bytes)
     }
 
-    pub(crate) fn object(&mut self, object: &Object) -> anyhow::Result<BytesMut> {
-        let mut bytes = self.object_head(object, object.payload.len())?;
-        bytes.extend_from_slice(&object.payload);
-        Ok(bytes)
-    }
-
     pub(crate) fn object_head(
         &mut self,
         object: &Object,
@@ -399,7 +393,7 @@ mod tests {
 
     use std::task::Poll;
 
-    use super::{SubgroupEncoder, SubgroupReader, encode_datagram, encode_fetch_object};
+    use super::{SubgroupReader, encode_datagram, encode_fetch_object};
     use crate::modules::{
         moqt::{
             control_plane::control_messages::messages::parameters::location::Location,
@@ -414,12 +408,13 @@ mod tests {
                 },
                 stream::stream_receiver::{StreamReceiveError, UniStreamReceiver},
             },
+            version::{SubgroupEncoder, Version},
         },
         transport::transport_receive_stream::MockTransportReceiveStream,
     };
 
     fn encoder() -> SubgroupEncoder {
-        let mut encoder = SubgroupEncoder::new(1);
+        let mut encoder = SubgroupEncoder::new(Version::Draft14, 1);
         encoder
             .header(SubgroupStart {
                 group_id: 0,
@@ -487,7 +482,7 @@ mod tests {
     #[test]
     fn a_header_of_group_2_62_fails() {
         // Arrange: a draft-18 Group ID no draft-14 varint carries
-        let mut encoder = SubgroupEncoder::new(1);
+        let mut encoder = SubgroupEncoder::new(Version::Draft14, 1);
         let start = SubgroupStart {
             group_id: 1 << 62,
             subgroup_id: 0,
@@ -511,7 +506,7 @@ mod tests {
     #[test]
     fn a_header_of_subgroup_2_62_fails() {
         // Arrange
-        let mut encoder = SubgroupEncoder::new(1);
+        let mut encoder = SubgroupEncoder::new(Version::Draft14, 1);
         let start = SubgroupStart {
             group_id: 0,
             subgroup_id: 1 << 62,
