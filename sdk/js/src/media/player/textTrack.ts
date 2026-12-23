@@ -21,6 +21,7 @@ type TextTrackOptions = {
   /// arrive before the older ones of the FETCH.
   /// Setting it reads the group with a FETCH of its own, because
   /// `subscribeCurrentGroup` does not report that its joining FETCH failed.
+  /// `onEnded` is called after that FETCH finishes.
   onCurrentGroupMissing?: (error: unknown) => void
   onEnded?: (done: PublishDone) => void
   priority?: number
@@ -68,20 +69,26 @@ export class TextTracks {
         }
       }
     )
-    void handle.done.then((done) => done && this.end(subscription, done, options.onEnded))
     const receive = (object: ReceivedObject) => {
       if (this.subscribed.includes(subscription)) {
         observed(object.groupId, object, false)
       }
     }
     const onMissing = options.currentGroup ? options.onCurrentGroupMissing : undefined
-    if (onMissing) {
-      void this.fetchCurrentGroup(name, handle.largest, receive).catch((error: unknown) => {
+    const fetched =
+      onMissing &&
+      this.fetchCurrentGroup(name, handle.largest, receive).catch((error: unknown) => {
         if (this.subscribed.includes(subscription)) {
           onMissing(error)
         }
       })
-    }
+    void handle.done.then(async (done) => {
+      if (done) {
+        // PUBLISH_DONE ends the subscription only; the FETCH still delivers.
+        await fetched
+        this.end(subscription, done, options.onEnded)
+      }
+    })
     void (async () => {
       for await (const object of handle) {
         receive(object)

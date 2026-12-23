@@ -1311,9 +1311,9 @@ export class LivePlayer {
       if (isAtOrBefore({ groupId, objectId }, newest)) {
         return
       }
-      newest = { groupId, objectId }
       try {
         this.timeline.replaceMediaTimeline(text, this.seekedTrack()?.name)
+        newest = { groupId, objectId }
       } catch (error) {
         this.context.log('error', `media timeline: ${getErrorMessage(error)}`)
         this.mediaTimelineFailed(getErrorMessage(error))
@@ -1334,8 +1334,10 @@ export class LivePlayer {
         currentGroup: !this.timeline.live,
         delivery: this.subscriptions.delivery,
         onEnded: (done) => {
-          const reason = done.reason ? `: ${done.reason}` : ''
-          this.mediaTimelineFailed(`the publisher ended the media timeline before a document arrived${reason}`)
+          if (this.mediaTimelineStatus.key === 'mediaTimelineNotLoaded') {
+            const reason = done.reason ? `: ${done.reason}` : ''
+            this.mediaTimelineFailed(`the publisher ended the media timeline before a document arrived${reason}`)
+          }
         },
         onCurrentGroupMissing: (error) => {
           this.context.log('warn', `media timeline FETCH failed: ${getErrorMessage(error)}`)

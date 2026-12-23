@@ -1332,7 +1332,7 @@ type MediaTimelineFailure = {
   message?: string
   withTimeline?: boolean
   arrange: (session: VodSession) => void
-  afterCatalog?: (session: VodSession) => void
+  afterCatalog?: (session: VodSession) => Promise<void>
 }
 
 const MEDIA_TIMELINE_FAILURES: MediaTimelineFailure[] = [
@@ -1400,13 +1400,16 @@ const MEDIA_TIMELINE_FAILURES: MediaTimelineFailure[] = [
     }
   },
   {
-    name: 'PUBLISH_DONE before a document',
-    message: 'the publisher ended the media timeline before a document arrived: recording ended',
+    name: 'a FETCH refused after PUBLISH_DONE',
+    message: 'fetch refused',
     arrange: (session) => {
       session.holdFetch = true
     },
-    afterCatalog: (session) => {
+    afterCatalog: async (session) => {
       session.open('timeline')[0].end({ code: 'TRACK_ENDED', reason: 'recording ended' })
+      await settle()
+      session.fetchRejection = new Error('fetch refused')
+      session.releaseTimeline([])
     }
   },
   {
@@ -1425,7 +1428,7 @@ for (const { name, message, withTimeline = true, arrange, afterCatalog } of MEDI
     arrange(session)
     const player = await startedVodPlayer(session, withTimeline)
     if (afterCatalog) {
-      afterCatalog(session)
+      await afterCatalog(session)
       await settle()
     }
 
@@ -1523,6 +1526,48 @@ for (const { fetched, objects } of [
     expect(statuses).not.toContain('mediaTimelineError')
   })
 }
+
+test('a VOD media timeline whose FETCH completes after PUBLISH_DONE still loads', async () => {
+  // Arrange: the FETCH is pending
+  const session = new VodSession()
+  session.holdFetch = true
+  const statuses: string[] = []
+  const player = new LivePlayer({
+    container: new FakePictureContainer() as unknown as HTMLElement,
+    callbacks: { onStateChange: () => statuses.push(player.state.mediaTimelineStatus.key) }
+  })
+  await player.start(session.session, ['room'])
+  session.open(CATALOG_TRACK_NAME)[0].deliver(1n, vodCatalog())
+  await settle()
+
+  // Act
+  session.open('timeline')[0].end({ code: 'TRACK_ENDED', reason: 'recording ended' })
+  await settle()
+  session.releaseTimeline([textObject(1n, TIMELINE_DOCUMENT)])
+  await settle()
+
+  // Assert
+  expect(player.state.mediaTimelineStatus.key).toBe('mediaTimelineLoaded')
+  expect(player.state.seek.seekable).toBe(true)
+  expect(statuses).not.toContain('mediaTimelineError')
+})
+
+test('a malformed live media timeline document does not keep the older one of the FETCH from loading', async () => {
+  // Arrange: the FETCH is pending
+  const session = new VodSession()
+  session.holdFetch = true
+  const player = await startedVodPlayer(session)
+
+  // Act
+  session.open('timeline')[0].deliver(2n, '{')
+  await settle()
+  session.releaseTimeline([textObject(1n, TIMELINE_DOCUMENT)])
+  await settle()
+
+  // Assert
+  expect(player.state.mediaTimelineStatus.key).toBe('mediaTimelineLoaded')
+  expect(player.state.seek.seekable).toBe(true)
+})
 
 test('a catalog that no longer lists the media timeline still pending reports the failure', async () => {
   // Arrange
@@ -1655,9 +1700,12 @@ test('a PlaybackGroup does not end while a live player whose media timeline fail
     await live.start(liveSession.session, ['room'])
     liveSession.open(CATALOG_TRACK_NAME)[0].deliver(1n, catalog())
     await flushEnvironment(environment)
-    liveSession.open('timeline')[0].end({ code: 'TRACK_ENDED', reason: '' })
+    liveSession.open('timeline')[0].end({ code: 'TRACK_ENDED', reason: 'left' })
     await flushEnvironment(environment)
-    expect(live.state.mediaTimelineStatus.key).toBe('mediaTimelineError')
+    expect(live.state.mediaTimelineStatus).toMatchObject({
+      key: 'mediaTimelineError',
+      message: 'the publisher ended the media timeline before a document arrived: left'
+    })
     const group = new PlaybackGroup()
     group.add(await startedVodPlayerIn(environment, vodSession))
     group.add(live)

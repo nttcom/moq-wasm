@@ -131,7 +131,7 @@ When audio groups are unaligned (not covered by the media timeline and starts di
 - **VOD is FETCH-only**: Non-live broadcasts open no media `SUBSCRIBE` and send no `TRACK_STATUS`.
 - **Closed-group review boundary**: A review FETCH never reaches into the open live-edge group, since such a FETCH does not end until the publisher closes that group. A group whose live subscription delivered an End of Group status object is closed even while it is the newest; it becomes reviewable and the live seek boundary moves to the live edge.
 - **Ordered Forward updates**: `SUBSCRIBE_UPDATE` Forward toggles apply strictly in issue order.
-- **Immediate `PUBLISH_DONE` drop**: Drops ended subscriptions immediately rather than reading late objects during `moqt`'s draft-14 §9.12 grace period.
+- **Immediate `PUBLISH_DONE` drop**: Drops ended subscriptions immediately rather than reading late objects during `moqt`'s draft-14 §9.12 grace period. A recording's media timeline waits for its standalone FETCH first, since PUBLISH_DONE does not end that request.
 
 **Recovery, rendering & sync**
 - **Publisher return detection**: Catalog end (or video end for `LiveTracks`) clears tracks and retries `SUBSCRIBE` every 2 s (relays answer `TRACK_DOES_NOT_EXIST` when no live publisher exists). Given tracks refused with `TRACK_DOES_NOT_EXIST` wait for the publisher the same way: all requested kinds absent clears tracks, while a partly present broadcast keeps the playing kind subscribed and retries only the absent kind.
@@ -169,7 +169,7 @@ stateDiagram-v2
 - **Playback speed**: `0.5x`–`2x` (with `preservesPitch`) enabled in CMAF review only; > 1x auto-returns to live upon reaching the live edge and resets to `1x`.
 
 ### VOD (`isLive: false`)
-- Reads the media timeline with `SUBSCRIBE` and a standalone FETCH (all groups closed, including newest); plays from group 0 via review FETCH windows without `TRACK_STATUS` or media `SUBSCRIBE`. A timeline that cannot be received (SUBSCRIBE or FETCH failure, a track without content, a malformed document or one without a playable group, PUBLISH_DONE before a document, or a catalog without one) is reported in `state.mediaTimelineStatus`; stopping and starting the player tries again, and `PlaybackGroup` no longer waits for its range.
+- Reads the media timeline with `SUBSCRIBE` and a standalone FETCH (all groups closed, including newest); plays from group 0 via review FETCH windows without `TRACK_STATUS` or media `SUBSCRIBE`. A timeline that cannot be received (SUBSCRIBE or FETCH failure, a track without content, a malformed document or one without a playable group, or a catalog without one) is reported in `state.mediaTimelineStatus`; stopping and starting the player tries again, and `PlaybackGroup` no longer waits for its range.
 - Seek bar spans timeline start to `trackDuration` (§5.2.36); `goLive` is a no-op and `LIVE` button is hidden; finishing sets `state.ended` (resuming restarts from group 0).
 
 ### Playback Group (`PlaybackGroup`)
