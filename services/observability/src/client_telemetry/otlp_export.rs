@@ -768,8 +768,7 @@ mod tests {
         // Act
         let request = metrics_request(&report, "anon").unwrap();
 
-        // Assert: the six metrics carry the source's identity, and only the
-        // renditions' points name the rendition
+        // Assert: only the renditions' points name the rendition
         let identity = json!([
             { "key": "app_id", "value": { "stringValue": "anon" } },
             { "key": "client_id", "value": { "stringValue": "c1" } },
@@ -799,27 +798,19 @@ mod tests {
             }));
             assert_eq!(points[1]["attributes"], rendition_identity);
         }
-        let dropped = &metric(&request, "client.publisher.video_dropped")["sum"];
-        assert_eq!(dropped["isMonotonic"], true);
-        assert_eq!(dropped["dataPoints"][0]["asDouble"], 2.0);
-        assert_eq!(dropped["dataPoints"][0]["attributes"], identity);
-        let errors = &metric(&request, "client.publisher.video_encoder_errors")["sum"];
-        assert_eq!(errors["isMonotonic"], true);
-        assert_eq!(errors["dataPoints"][0]["asDouble"], 1.0);
-        assert_eq!(errors["dataPoints"][0]["attributes"], identity);
-        let names: Vec<&str> = request["resourceMetrics"][0]["scopeMetrics"][0]["metrics"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|metric| metric["name"].as_str().unwrap())
-            .collect();
-        assert_eq!(names.len(), 6);
-        assert!(
-            names
-                .iter()
-                .all(|name| !name.starts_with("client.publisher.audio")),
-            "{names:?}"
-        );
+        for (name, value) in [
+            ("client.publisher.video_dropped", 2.0),
+            ("client.publisher.video_encoder_errors", 1.0),
+        ] {
+            let sum = &metric(&request, name)["sum"];
+            assert_eq!(sum["isMonotonic"], true);
+            let points = sum["dataPoints"].as_array().unwrap();
+            assert_eq!(points.len(), 1);
+            assert_eq!(points[0]["asDouble"], value);
+            assert_eq!(points[0]["attributes"], identity);
+        }
+        let metrics = &request["resourceMetrics"][0]["scopeMetrics"][0]["metrics"];
+        assert_eq!(metrics.as_array().unwrap().len(), 6);
     }
 
     #[test]

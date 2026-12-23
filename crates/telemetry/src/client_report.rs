@@ -182,9 +182,7 @@ pub struct AudioInputStatValues {
     pub mean_level_dbov: Option<f64>,
 }
 
-/// One sample of a video publisher's statistics over the trailing second; a
-/// `None` field produces no point. Rates are gauges and counts are cumulative
-/// since the source was published.
+/// A missing video statistic produces no metric point.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VideoPublisherStatValues {
@@ -194,7 +192,6 @@ pub struct VideoPublisherStatValues {
     pub dropped_frames: Option<f64>,
     /// Encoder failures since the source was published.
     pub encoder_errors: Option<f64>,
-    /// By rendition name.
     #[serde(default)]
     pub renditions: BTreeMap<String, EncodedVideoStatValues>,
 }
@@ -206,9 +203,7 @@ pub struct VideoPublisherStatValues {
 pub struct EncodedVideoStatValues {
     /// Encoded video bitrate in kbit/s.
     pub encoded_kbps: Option<f64>,
-    /// Encoded video frames per second.
     pub encoded_frames_per_second: Option<f64>,
-    /// Coded size of the latest decoder configuration the encoder output.
     pub frame_size: Option<FrameSize>,
 }
 
