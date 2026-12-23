@@ -131,6 +131,7 @@ When the user corrects a repeated mistake, fix it, add a row, and enforce it at 
 | GitHub Actions workflow files parse and pass lint | CI `actionlint` |
 | `Cargo.lock` matches `Cargo.toml` and formatting is clean before pushing | CI `repo-rules` (`cargo metadata --locked`) and Claude Code hook `.claude/hooks/check-push.py` |
 | Replies to Japanese messages are written in Japanese | Claude Code Stop hook `.claude/hooks/reply-language.py` |
+| Child branches are restacked after a parent PR is squash-merged | Script `.github/scripts/restack.sh`; not enforced |
 | Never `pkill`/`killall` processes of another worktree | Claude Code hook `.claude/hooks/guard-pkill.py`; other agents and scripts: nothing |
 | An unmatched glob reaches the command and unquoted variables split into words as in bash | Claude Code hook `.claude/hooks/shell-options.sh`; other agents: quote the glob |
 
