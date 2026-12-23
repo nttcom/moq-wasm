@@ -160,6 +160,27 @@ test('audio is held until the output reports its latency and then opens the cloc
   expect(playout.audioBreaks()).toBe(0)
 })
 
+test('a stall in the opening second is covered without concealing or breaking the sound', () => {
+  // Arrange: audio only, whose chunks captured during a stall arrive together at its end
+  const playout = new LivePlayout((frame) => frame.close())
+  const startMs = environment.nowMs
+  const stall = { fromMs: 200, untilMs: 340 }
+
+  // Act
+  for (let elapsedMs = 0; elapsedMs < 1_000; elapsedMs += AUDIO_CHUNK_MS) {
+    const stalled = elapsedMs >= stall.fromMs && elapsedMs < stall.untilMs
+    environment.advanceTo(startMs + (stalled ? stall.untilMs : elapsedMs))
+    playout.playAudio(
+      fakeAudioData(SAMPLE_RATE, (SAMPLE_RATE * AUDIO_CHUNK_MS) / 1_000),
+      (startMs + elapsedMs - AUDIO_DELAY_MS) * MICROS_PER_MILLI
+    )
+  }
+
+  // Assert
+  expect(playout.audioConcealedMs()).toBe(0)
+  expect(playout.audioBreaks()).toBe(0)
+})
+
 test('a picture without sound opens after the warm-up limit', () => {
   // Arrange
   const playout = new LivePlayout((frame) => frame.close())
