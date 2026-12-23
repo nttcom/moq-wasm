@@ -21,11 +21,7 @@ export const CHAT_MODERATION_PATH = '/moq-wasm/examples/moq-chat-moderation/inde
 export const CAMERA_DETECTION_PATH = '/moq-wasm/examples/moq-camera-detection/index.html'
 export const PTZ_TRACKING_PATH = '/moq-wasm/examples/moq-ptz-tracking/index.html'
 
-export function ensureLinuxEnvironment(): void {
-  if (process.platform !== 'linux' && process.platform !== 'darwin') {
-    throw new Error('The automated media E2E flow is supported on Linux and macOS only.')
-  }
-}
+export { ensureLinuxEnvironment } from '../../scripts/dev-env.mjs'
 
 export async function jsonRequest<T>(url: string, init: RequestInit): Promise<T> {
   const response = await fetch(url, init)
