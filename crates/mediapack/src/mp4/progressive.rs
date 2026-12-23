@@ -841,6 +841,52 @@ mod tests {
         convert_fragmented_mp4(file).unwrap()
     }
 
+    fn audio_fragmented_file() -> Vec<u8> {
+        mux(&[
+            MediaEvent::Streams(StreamSet {
+                has_video: false,
+                has_audio: true,
+            }),
+            MediaEvent::AudioConfig(AudioConfig::Aac(mono_48k())),
+            MediaEvent::Audio(AudioSample {
+                data: sample_data(2),
+                pts: Timestamp::ZERO,
+                audio_level: None,
+            }),
+            MediaEvent::Audio(AudioSample {
+                data: sample_data(2),
+                pts: Timestamp::from_millis(20),
+                audio_level: None,
+            }),
+        ])
+    }
+
+    fn first_fragment(file: &[u8]) -> (Vec<u8>, u64, u64) {
+        let mut offset = 0_usize;
+        while offset < file.len() {
+            let header = parse_atom_header(&file[offset..], (file.len() - offset) as u64).unwrap();
+            let size = header.size as usize;
+            if header.kind == *b"moof" {
+                let mdat_offset = offset + size;
+                let mdat =
+                    parse_atom_header(&file[mdat_offset..], (file.len() - mdat_offset) as u64)
+                        .unwrap();
+                assert_eq!(mdat.kind, *b"mdat");
+                return (
+                    file[offset..offset + size].to_vec(),
+                    offset as u64,
+                    mdat.size,
+                );
+            }
+            offset += size;
+        }
+        panic!("file has no moof");
+    }
+
+    fn atom_body_offset(bytes: &[u8], kind: &[u8; 4]) -> usize {
+        bytes.windows(4).position(|window| window == kind).unwrap() + 8
+    }
+
     fn moov_payload(moov: &[u8]) -> &[u8] {
         let header = parse_atom_header(moov, moov.len() as u64).unwrap();
         &moov[header.header_length as usize..header.size as usize]
@@ -1008,6 +1054,98 @@ mod tests {
 
         // Assert
         assert!(error.contains("no samples"), "{error}");
+    }
+
+    #[test]
+    fn push_fragment_rejects_an_unknown_track() {
+        // Arrange
+        let fragmented = audio_fragmented_file();
+        let moov_bytes = moov(&fragmented).to_vec();
+        let (mut moof, moof_offset, mdat_size) = first_fragment(&fragmented);
+        let tfhd = atom_body_offset(&moof, b"tfhd");
+        moof[tfhd..tfhd + 4].copy_from_slice(&9999_u32.to_be_bytes());
+        let mut builder = ProgressiveMp4::new(&moov_bytes).unwrap();
+
+        // Act
+        let error = builder
+            .push_fragment(&moof, moof_offset, mdat_size)
+            .unwrap_err()
+            .to_string();
+
+        // Assert
+        assert!(
+            error.contains("fragment references unknown track 9999"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn push_fragment_rejects_an_mdat_with_uncovered_bytes() {
+        // Arrange
+        let fragmented = audio_fragmented_file();
+        let moov_bytes = moov(&fragmented).to_vec();
+        let (moof, moof_offset, mdat_size) = first_fragment(&fragmented);
+        let mut builder = ProgressiveMp4::new(&moov_bytes).unwrap();
+
+        // Act
+        let error = builder
+            .push_fragment(&moof, moof_offset, mdat_size + 1)
+            .unwrap_err()
+            .to_string();
+
+        // Assert
+        assert!(
+            error.contains("mdat payload has 1 bytes after the last sample"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn push_fragment_rejects_a_moof_offset_that_overflows() {
+        // Arrange
+        let fragmented = audio_fragmented_file();
+        let moov_bytes = moov(&fragmented).to_vec();
+        let (moof, _, mdat_size) = first_fragment(&fragmented);
+        let mut builder = ProgressiveMp4::new(&moov_bytes).unwrap();
+
+        // Act
+        let error = builder
+            .push_fragment(&moof, u64::MAX, mdat_size)
+            .unwrap_err()
+            .to_string();
+
+        // Assert
+        assert!(error.contains("fragment offset overflow"), "{error}");
+    }
+
+    #[test]
+    fn push_fragment_leaves_the_builder_unchanged_on_error() {
+        // Arrange
+        let fragmented = audio_fragmented_file();
+        let moov_bytes = moov(&fragmented).to_vec();
+        let (mut bad_moof, moof_offset, mdat_size) = first_fragment(&fragmented);
+        let tfhd = atom_body_offset(&bad_moof, b"tfhd");
+        bad_moof[tfhd..tfhd + 4].copy_from_slice(&9999_u32.to_be_bytes());
+        let (moof, _, _) = first_fragment(&fragmented);
+        let mut expected_builder = ProgressiveMp4::new(&moov_bytes).unwrap();
+        expected_builder
+            .push_fragment(&moof, moof_offset, mdat_size)
+            .unwrap();
+        let expected = expected_builder.finish().unwrap();
+        let mut builder = ProgressiveMp4::new(&moov_bytes).unwrap();
+
+        // Act
+        builder
+            .push_fragment(&bad_moof, moof_offset, mdat_size)
+            .unwrap_err();
+        builder
+            .push_fragment(&moof, moof_offset, mdat_size)
+            .unwrap();
+        let plan = builder.finish().unwrap();
+
+        // Assert
+        assert_eq!(plan.header, expected.header);
+        assert_eq!(plan.ranges, expected.ranges);
     }
 
     #[test]
