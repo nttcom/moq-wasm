@@ -2546,14 +2546,11 @@ mod tests {
         (url, requests, server)
     }
 
-    async fn gated_streaming_recorder() -> (
-        String,
-        Arc<std::sync::Mutex<Vec<RecordedRequest>>>,
-        tokio::sync::watch::Sender<bool>,
-        HttpServer,
-    ) {
+    #[tokio::test]
+    async fn a_recording_replay_streams_the_first_line_before_the_recorder_ends() {
+        // Arrange: the recorder sends its second line only after the gate opens
         let (gate, gate_rx) = tokio::sync::watch::channel(false);
-        let (url, requests, server) = replay_recorder(move || {
+        let (url, requests, _server) = replay_recorder(move || {
             let mut gate = gate_rx.clone();
             let (sender, receiver) = tokio::sync::mpsc::channel(4);
             sender
@@ -2572,41 +2569,6 @@ mod tests {
             })
         })
         .await;
-        (url, requests, gate, server)
-    }
-
-    async fn drop_detecting_recorder() -> (
-        String,
-        Arc<std::sync::Mutex<Vec<RecordedRequest>>>,
-        Arc<tokio::sync::Notify>,
-        HttpServer,
-    ) {
-        let closed = Arc::new(tokio::sync::Notify::new());
-        let closed_in_handler = Arc::clone(&closed);
-        let (url, requests, server) = replay_recorder(move || {
-            let (sender, receiver) = tokio::sync::mpsc::channel(1);
-            tokio::spawn(async move {
-                let mut tick = tokio::time::interval(Duration::from_millis(25));
-                loop {
-                    tick.tick().await;
-                    if sender.send(Bytes::from_static(b"line\n")).await.is_err() {
-                        break;
-                    }
-                }
-            });
-            streaming_answer(ChannelBody {
-                receiver,
-                closed: Some(Arc::clone(&closed_in_handler)),
-            })
-        })
-        .await;
-        (url, requests, closed, server)
-    }
-
-    #[tokio::test]
-    async fn a_recording_replay_streams_the_first_line_before_the_recorder_ends() {
-        // Arrange
-        let (url, requests, gate, _server) = gated_streaming_recorder().await;
         let console = start_console_with_recorder(&url).await;
 
         // Act
@@ -2880,8 +2842,26 @@ mod tests {
 
     #[tokio::test]
     async fn dropping_the_console_response_closes_the_recorder_stream() {
-        // Arrange
-        let (url, requests, closed, _server) = drop_detecting_recorder().await;
+        // Arrange: the recorder streams until its response is dropped
+        let closed = Arc::new(tokio::sync::Notify::new());
+        let closed_in_handler = Arc::clone(&closed);
+        let (url, requests, _server) = replay_recorder(move || {
+            let (sender, receiver) = tokio::sync::mpsc::channel(1);
+            tokio::spawn(async move {
+                let mut tick = tokio::time::interval(Duration::from_millis(25));
+                loop {
+                    tick.tick().await;
+                    if sender.send(Bytes::from_static(b"line\n")).await.is_err() {
+                        break;
+                    }
+                }
+            });
+            streaming_answer(ChannelBody {
+                receiver,
+                closed: Some(Arc::clone(&closed_in_handler)),
+            })
+        })
+        .await;
         let console = start_console_with_recorder(&url).await;
         let mut response = send(
             &console,
