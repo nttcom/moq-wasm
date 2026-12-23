@@ -1,7 +1,7 @@
 use moqt::RequestErrorCode;
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 
 use crate::modules::directory::track::DownstreamSubscription;
 #[cfg(test)]
@@ -10,7 +10,7 @@ use crate::modules::{
     control_plane::{relay_context::RelayContext, sequences::new_group_request::NewGroupRequest},
     data_plane::cache::store::TrackCacheStore,
     directory::{
-        RendezvousWaiter, RendezvousWake, TrackEntry, TrackLookup, TrackReservation,
+        RendezvousWaiter, TrackEntry, TrackLookup, TrackReservation,
         track::{CreationFailure, CreationState, TrackState},
     },
     domain::{
@@ -26,10 +26,7 @@ pub(crate) mod pending_producer_task;
 mod rendezvous;
 pub(crate) mod track_creation_task;
 
-use self::{
-    rendezvous::{HoldEnd, wait_for_publisher},
-    track_creation_task::TrackCreationTask,
-};
+use self::{rendezvous::wait_for_publisher, track_creation_task::TrackCreationTask};
 
 pub(crate) struct Subscribe;
 
@@ -128,13 +125,15 @@ pub(crate) enum SubscribeWait {
         track_key: TrackKey,
         requester: SessionPeer,
         timeout: Duration,
-        wake: RendezvousWake,
+        wake: Arc<Notify>,
     },
     Creation(watch::Receiver<CreationState>),
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum WaitEnd {
-    Hold(HoldEnd),
+    PublisherAppeared,
+    TimedOut,
     Creation,
     Failed(CreationFailure),
 }
@@ -148,9 +147,7 @@ impl SubscribeWait {
                 requester,
                 timeout,
                 wake,
-            } => {
-                WaitEnd::Hold(wait_for_publisher(&ctx, &track_key, requester, timeout, &wake).await)
-            }
+            } => wait_for_publisher(&ctx, &track_key, requester, timeout, &wake).await,
             Self::Creation(mut creation) => {
                 let state = creation
                     .wait_for(|state| *state != CreationState::Creating)
@@ -314,11 +311,11 @@ impl Subscribe {
     ) -> SubscribeStep {
         let PendingSubscribe { request, awaiting } = pending;
         match (awaiting, end) {
-            (Awaiting::Publisher(waiter), WaitEnd::Hold(HoldEnd::PublisherAppeared)) => {
+            (Awaiting::Publisher(waiter), WaitEnd::PublisherAppeared) => {
                 drop(waiter);
                 self.serve(ctx, session_id, request, None).await
             }
-            (Awaiting::Publisher(_), WaitEnd::Hold(HoldEnd::TimedOut)) => {
+            (Awaiting::Publisher(_), WaitEnd::TimedOut) => {
                 self.timeout(session_id, &*request.handler).await;
                 SubscribeStep::Answered
             }
@@ -1448,7 +1445,7 @@ mod tests {
 
         // Act
         let step = Subscribe
-            .resume(&ctx, 2, pending, WaitEnd::Hold(HoldEnd::PublisherAppeared))
+            .resume(&ctx, 2, pending, WaitEnd::PublisherAppeared)
             .await;
 
         // Assert: the hold ended, and the SUBSCRIBE waits for its upstream

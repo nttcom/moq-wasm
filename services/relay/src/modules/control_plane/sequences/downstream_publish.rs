@@ -65,15 +65,11 @@ impl DownstreamPublish {
             .await;
         // Drop the guard before notifying the worker so in-flight checks see it gone.
         drop(forwarding);
-        let mailbox_sender = ctx
-            .forwarder
+        ctx.forwarder
             .repository
             .lock()
             .await
-            .mailbox(subscriber_session_id);
-        if let Some(mailbox_sender) = mailbox_sender {
-            let _ = mailbox_sender.send(SessionEvent::ForwardedPublishEnded);
-        }
+            .send_event(subscriber_session_id, SessionEvent::ForwardedPublishEnded);
         sent
     }
 

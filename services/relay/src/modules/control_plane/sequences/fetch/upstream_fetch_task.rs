@@ -57,17 +57,10 @@ impl UpstreamFetchTask {
                     .cache_store
                     .get_or_create(&start.target.track_key)
                     .mark_malformed();
-                let publisher_mailbox_sender = start
-                    .ctx
-                    .forwarder
-                    .repository
-                    .lock()
-                    .await
-                    .mailbox(publisher_session_id);
-                if let Some(publisher_mailbox_sender) = publisher_mailbox_sender {
-                    let _ = publisher_mailbox_sender
-                        .send(SessionEvent::MalformedTrackDetected(start.target.track_key));
-                }
+                start.ctx.forwarder.repository.lock().await.send_event(
+                    publisher_session_id,
+                    SessionEvent::MalformedTrackDetected(start.target.track_key),
+                );
                 return;
             }
             Err(NoUpstreamFetch::Refused) => return,

@@ -1,26 +1,20 @@
 use std::time::Duration;
 
-use tokio::time::Instant;
+use tokio::{sync::Notify, time::Instant};
 
+use super::WaitEnd;
 use crate::modules::{
     control_plane::relay_context::RelayContext,
-    directory::RendezvousWake,
     domain::{session_peer::SessionPeer, track_key::TrackKey},
 };
-
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum HoldEnd {
-    PublisherAppeared,
-    TimedOut,
-}
 
 pub(super) async fn wait_for_publisher(
     ctx: &RelayContext,
     track_key: &TrackKey,
     requester: SessionPeer,
     timeout: Duration,
-    wake: &RendezvousWake,
-) -> HoldEnd {
+    wake: &Notify,
+) -> WaitEnd {
     let deadline = Instant::now() + timeout;
     if requester == SessionPeer::Client {
         ctx.namespace_routes
@@ -33,11 +27,11 @@ pub(super) async fn wait_for_publisher(
             .resolve(&ctx.directory, &ctx.namespaces, track_key, requester)
             .await;
         if !publishers.is_empty() {
-            return HoldEnd::PublisherAppeared;
+            return WaitEnd::PublisherAppeared;
         }
         tokio::select! {
-            _ = wake.publisher_appeared() => {}
-            _ = tokio::time::sleep_until(deadline) => return HoldEnd::TimedOut,
+            _ = wake.notified() => {}
+            _ = tokio::time::sleep_until(deadline) => return WaitEnd::TimedOut,
         }
     }
 }
@@ -110,7 +104,7 @@ mod tests {
             .await
             .expect("the appearing publisher should end the wait")
             .unwrap();
-        assert_eq!(outcome, HoldEnd::PublisherAppeared);
+        assert_eq!(outcome, WaitEnd::PublisherAppeared);
     }
 
     #[tokio::test(start_paused = true)]
@@ -136,7 +130,7 @@ mod tests {
         .await;
 
         // Assert: a publisher relay now sends PUBLISH_NAMESPACE here
-        assert_eq!(outcome, HoldEnd::TimedOut);
+        assert_eq!(outcome, WaitEnd::TimedOut);
         assert_eq!(registry.watched_namespace_calls(), vec!["register ns"]);
     }
 }

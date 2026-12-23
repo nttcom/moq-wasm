@@ -167,6 +167,12 @@ impl SessionRepository {
             .map(|entry| entry.mailbox_sender.clone())
     }
 
+    pub(crate) fn send_event(&self, session_id: SessionId, event: SessionEvent) {
+        if let Some(entry) = self.sessions.get(&session_id) {
+            let _ = entry.mailbox_sender.send(event);
+        }
+    }
+
     pub(crate) fn session_span(&self, session_id: SessionId) -> Option<Span> {
         self.sessions
             .get(&session_id)
@@ -250,6 +256,11 @@ impl SessionRepository {
     }
 
     pub(crate) fn close_with_protocol_violation(&self, session_id: SessionId, reason: &str) {
+        tracing::error!(
+            session_id,
+            error = %reason,
+            "protocol violation detected; closing session"
+        );
         self.close(
             session_id,
             moqt::TerminationErrorCode::ProtocolViolation,

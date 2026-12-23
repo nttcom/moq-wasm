@@ -230,14 +230,13 @@ impl EgressScheduler {
                         if control.forward
                             && let Some(object_id) = position.first_object_id(group_id)
                         {
-                            let _ = self
-                                .schedule(
-                                    run,
-                                    ObjectCursor::At(object_id),
-                                    &control,
-                                    &mut scheduled,
-                                )
-                                .await;
+                            self.schedule(
+                                run,
+                                ObjectCursor::At(object_id),
+                                &control,
+                                &mut scheduled,
+                            )
+                            .await;
                         }
                         continue;
                     }
@@ -289,7 +288,7 @@ impl EgressScheduler {
             };
             let object_id = ObjectCursor::At(object_id);
             for run in self.cache.subgroup_runs_in_group(group_id, object_id) {
-                let _ = self.schedule(run, object_id, control, scheduled).await;
+                self.schedule(run, object_id, control, scheduled).await;
             }
         }
     }
@@ -300,9 +299,9 @@ impl EgressScheduler {
         object_id: ObjectCursor,
         control: &DeliveryControl,
         scheduled: &mut ScheduledRuns,
-    ) -> Option<()> {
+    ) {
         if !scheduled.record(&run, &self.cache) {
-            return Some(());
+            return;
         }
         let task = GroupSendTask {
             key: run.key,
@@ -311,8 +310,7 @@ impl EgressScheduler {
             resumes: control.resumes,
             restarts: control.restarts,
         };
-        self.sender.send(task).await.ok()?;
-        Some(())
+        let _ = self.sender.send(task).await;
     }
 }
 
