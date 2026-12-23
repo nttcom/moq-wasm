@@ -41,6 +41,7 @@ use crate::{
     room_state::{RecordingFormat, RoomRecord, RoomState},
     search_index::COLLECTION,
     store::{RecordingKey, RecordingStore},
+    upload_task::{scan_fragmented_mp4, write_progressive},
 };
 
 const TEST_VERSIONS: &[moqt::Version] = &[moqt::Version::Draft14];
@@ -319,47 +320,17 @@ pub(crate) fn write_fixture_fmp4(path: &std::path::Path) {
     std::fs::write(path, fixture_fmp4_bytes()).unwrap();
 }
 
-pub(crate) fn progressive_fmp4(fragmented: &[u8]) -> Vec<u8> {
-    let mut builder = None;
-    let mut offset = 0;
-    while offset < fragmented.len() {
-        let header =
-            mp4::parse_atom_header(&fragmented[offset..], (fragmented.len() - offset) as u64)
-                .unwrap();
-        let size = header.size as usize;
-        let atom = &fragmented[offset..offset + size];
-        match &header.kind {
-            b"moov" => builder = Some(mp4::ProgressiveMp4::new(atom).unwrap()),
-            b"moof" => {
-                let mdat_offset = offset + size;
-                let mdat = mp4::parse_atom_header(
-                    &fragmented[mdat_offset..],
-                    (fragmented.len() - mdat_offset) as u64,
-                )
-                .unwrap();
-                assert_eq!(mdat.kind, *b"mdat");
-                builder
-                    .as_mut()
-                    .unwrap()
-                    .push_fragment(atom, offset as u64, mdat.size)
-                    .unwrap();
-                offset += size + mdat.size as usize;
-                continue;
-            }
-            _ => {}
-        }
-        offset += size;
-    }
-    let plan = builder.unwrap().finish().unwrap();
-    let mut output = plan.header.to_vec();
-    for range in plan.ranges {
-        output.extend_from_slice(&fragmented[range.start as usize..range.end as usize]);
-    }
-    output
-}
-
-pub(crate) fn write_fixture_progressive(path: &std::path::Path) {
-    std::fs::write(path, progressive_fmp4(&fixture_fmp4_bytes())).unwrap();
+pub(crate) async fn write_fixture_progressive(path: &std::path::Path) {
+    let dir = scratch_dir();
+    let fragmented = dir.join("fragmented.mp4");
+    write_fixture_fmp4(&fragmented);
+    let plan = scan_fragmented_mp4(&fragmented).unwrap();
+    let mut source = tokio::fs::File::open(&fragmented).await.unwrap();
+    let mut output = tokio::fs::File::create(path).await.unwrap();
+    write_progressive(&mut output, &mut source, &plan)
+        .await
+        .unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 pub(crate) fn assert_events_equivalent(left: &[MediaEvent], right: &[MediaEvent]) {

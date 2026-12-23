@@ -83,7 +83,7 @@ mod tests {
             let store_dir = dir.join("store");
             let source = dir.join("a.mp4");
             if progressive {
-                write_fixture_progressive(&source);
+                write_fixture_progressive(&source).await;
             } else {
                 write_fixture_fmp4(&source);
             }

@@ -154,7 +154,7 @@ async fn upload_file(store: &Arc<dyn ObjectStore>, upload: &Upload) -> Result<()
         .with_context(|| format!("uploaded, but cannot delete {}", upload.path.display()))
 }
 
-fn scan_fragmented_mp4(path: &LocalPath) -> Result<ProgressivePlan> {
+pub(crate) fn scan_fragmented_mp4(path: &LocalPath) -> Result<ProgressivePlan> {
     let mut file =
         std::fs::File::open(path).with_context(|| format!("cannot open {}", path.display()))?;
     let file_len = file.metadata()?.len();
@@ -249,7 +249,7 @@ fn read_atom_bytes(file: &mut std::fs::File, offset: u64, size: u64) -> Result<V
     Ok(bytes)
 }
 
-async fn write_progressive<R, W>(
+pub(crate) async fn write_progressive<R, W>(
     writer: &mut W,
     reader: &mut R,
     plan: &ProgressivePlan,
