@@ -532,6 +532,16 @@ export class LivePlayer {
           await (done
             ? this.forgetPublisher(true, publisherEnded(CATALOG_TRACK_NAME, done))
             : this.forgetPublisher(false, { key: 'playbackIdle' }))
+        }),
+      onDecryptionError: (reason) =>
+        void this.queueTrackChange(async () => {
+          if (!this.started) {
+            return
+          }
+          const message = `the catalog cannot be decrypted (${reason})`
+          this.catalogStatus = playerStatus({ key: 'catalogError', message })
+          this.changed()
+          this.context.log('error', `catalog: ${message}`)
         })
     })
     this.catalog = { catalog, owned, unlisten }

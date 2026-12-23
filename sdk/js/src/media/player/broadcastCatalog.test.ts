@@ -332,6 +332,39 @@ test('a listener added after a decryption error is told the unresolved reasons',
   expect(errors).toEqual(['missing-key'])
 })
 
+test('a decryption error is told again after the publisher leaves and returns', async () => {
+  // Arrange
+  const fake = new FakeTextTrackSession()
+  const catalog = new BroadcastCatalog(fake.session, ['room', 'alice'])
+  const errors: string[] = []
+  catalog.listen({
+    onCatalog: () => {},
+    onPublisherAbsent: () => {},
+    onDecryptionError: (reason) => errors.push(reason)
+  })
+  await catalog.start()
+  const done: PublishDone = { code: 'TRACK_ENDED', reason: 'left' }
+  fake.open('catalog')[0].outcome('wrong-key')
+  await settle()
+
+  // Act: the publisher leaves; a late error on the ended subscription is not told
+  fake.open('catalog')[0].end(done)
+  await settle()
+  fake.open('catalog')[0].outcome('wrong-key')
+  await settle()
+
+  // Assert
+  expect(errors).toEqual(['wrong-key'])
+  await expect.poll(() => fake.subscriptions.length, { timeout: 5_000 }).toBe(2)
+
+  // Act: the publisher returns with the same reason
+  fake.subscriptions.at(-1)!.outcome('wrong-key')
+  await settle()
+
+  // Assert
+  expect(errors).toEqual(['wrong-key', 'wrong-key'])
+})
+
 test('a listener whose onDecryptionError throws is reported and every listener still hears the error', async () => {
   // Arrange
   const fake = new FakeTextTrackSession()

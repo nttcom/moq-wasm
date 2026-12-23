@@ -40,7 +40,8 @@ export type BroadcastCatalogListener = {
   /// listener.
   onClosed?(): void
   /// A catalog object could not be decrypted for `reason`; told once per
-  /// reason until a catalog object decrypts or arrives in plaintext.
+  /// reason until a catalog object decrypts, arrives in plaintext, or the
+  /// publisher leaves.
   onDecryptionError?(reason: CatalogDecryptionError): void
 }
 
@@ -167,6 +168,7 @@ export class BroadcastCatalog {
       return
     }
     this.newestGroupId = undefined
+    this.decryptionErrors.clear()
     this.update({ kind: 'absent', done })
     void this.waitForPublisher(generation)
   }

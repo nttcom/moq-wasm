@@ -54,11 +54,16 @@ export class TextTracks {
       options.currentGroup && !options.onCurrentGroupMissing
         ? await session.subscribeCurrentGroup(namespace, name, subscribe)
         : await session.subscribe(namespace, name, subscribe)
-    if (options.onDecryptionOutcome) {
-      handle.setDecryptionOutcomeListener(options.onDecryptionOutcome)
-    }
     const subscription = { deliveryId: nextDeliveryId(), name, handle }
     this.subscribed.push(subscription)
+    const { onDecryptionOutcome } = options
+    if (onDecryptionOutcome) {
+      handle.setDecryptionOutcomeListener((reason) => {
+        if (this.subscribed.includes(subscription)) {
+          onDecryptionOutcome(reason)
+        }
+      })
+    }
     const observed = observedObjectHandler(
       this.context,
       subscription.deliveryId,
