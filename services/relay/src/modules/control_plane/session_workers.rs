@@ -1,4 +1,3 @@
-mod held_subscription_requests;
 mod pending_subscribes;
 pub(crate) mod session_cleanup;
 mod session_event_span;

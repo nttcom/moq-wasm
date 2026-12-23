@@ -6,7 +6,6 @@ use tokio::sync::mpsc;
 use tracing::{Instrument, Span};
 
 use super::{
-    held_subscription_requests::{HeldSubscriptionRequests, SubscriptionRequest},
     pending_subscribes::{FollowUp, Pending, PendingSubscribes},
     session_cleanup::cleanup_session,
     session_event_span::session_event_span,
@@ -53,12 +52,26 @@ use crate::modules::{
     },
 };
 
+enum SubscriptionRequest {
+    Update(Box<dyn SubscribeUpdateHandler>, Span),
+    Unsubscribe { request_id: u64, span: Span },
+}
+
+impl SubscriptionRequest {
+    fn subscription_request_id(&self) -> u64 {
+        match self {
+            Self::Update(handler, _) => handler.subscription_request_id(),
+            Self::Unsubscribe { request_id, .. } => *request_id,
+        }
+    }
+}
+
 pub(super) struct SessionWorker {
     session_id: SessionId,
     session_span: Span,
     ctx: RelayContext,
     pending_subscribes: PendingSubscribes,
-    held_subscription_requests: HeldSubscriptionRequests,
+    held_subscription_requests: Vec<SubscriptionRequest>,
 }
 
 impl SessionWorker {
@@ -82,7 +95,7 @@ impl SessionWorker {
             session_span,
             ctx,
             pending_subscribes: PendingSubscribes::default(),
-            held_subscription_requests: HeldSubscriptionRequests::default(),
+            held_subscription_requests: Vec::new(),
         };
 
         loop {
@@ -181,7 +194,9 @@ impl SessionWorker {
 
     // PUBLISH_OK and the subscriber's next request reach different tasks.
     fn must_hold(&self, request_id: u64) -> bool {
-        self.held_subscription_requests.holds(request_id)
+        self.held_subscription_requests
+            .iter()
+            .any(|request| request.subscription_request_id() == request_id)
             || (self
                 .ctx
                 .directory
@@ -195,7 +210,7 @@ impl SessionWorker {
 
     async fn subscription_request(&mut self, request: SubscriptionRequest) {
         if self.must_hold(request.subscription_request_id()) {
-            self.held_subscription_requests.hold(request);
+            self.held_subscription_requests.push(request);
             return;
         }
         match request {
@@ -260,7 +275,7 @@ impl SessionWorker {
                     .await;
             }
             SessionEvent::ForwardedPublishEnded => {
-                for request in self.held_subscription_requests.take_all() {
+                for request in std::mem::take(&mut self.held_subscription_requests) {
                     self.subscription_request(request).await;
                 }
             }
