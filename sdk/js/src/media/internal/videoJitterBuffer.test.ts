@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { permutations } from '../../testing/permutations'
 import { VideoJitterBuffer, type VideoJitterBufferEntry } from './videoJitterBuffer'
 
 const CAPACITY = 9_000
@@ -20,15 +21,6 @@ function drain(buffer: VideoJitterBuffer): [number, number, number][] {
     left.push([Number(next.groupId), Number(next.objectId), next.receivedAtMs])
   }
   return left
-}
-
-function permutations<T>(items: T[]): T[][] {
-  if (items.length <= 1) {
-    return [items]
-  }
-  return items.flatMap((item, index) =>
-    permutations([...items.slice(0, index), ...items.slice(index + 1)]).map((rest) => [item, ...rest])
-  )
 }
 
 test('video objects leave the jitter buffer in group then object order, whatever order they arrive in', () => {

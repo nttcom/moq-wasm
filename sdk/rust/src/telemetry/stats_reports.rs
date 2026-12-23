@@ -15,19 +15,17 @@ type PlayerSample = Arc<dyn Fn() -> PlayerStatValues + Send + Sync>;
 type PublisherSample = Arc<dyn Fn() -> AudioPublisherStatValues + Send + Sync>;
 
 #[derive(Clone)]
-enum Registration {
-    Player {
-        scope: SessionScope,
-        track_namespace: String,
-        media_source: String,
-        sample: PlayerSample,
-    },
-    Publisher {
-        scope: SessionScope,
-        track_namespace: String,
-        media_source: String,
-        sample: PublisherSample,
-    },
+enum Sample {
+    Player(PlayerSample),
+    Publisher(PublisherSample),
+}
+
+#[derive(Clone)]
+struct Registration {
+    scope: SessionScope,
+    track_namespace: String,
+    media_source: String,
+    sample: Sample,
 }
 
 #[derive(Default)]
@@ -74,13 +72,14 @@ impl StatsRegistry {
         };
         let time_ms = now_ms();
         for (id, registration) in registrations {
-            match registration {
-                Registration::Player {
-                    scope,
-                    track_namespace,
-                    media_source,
-                    sample,
-                } => {
+            let Registration {
+                scope,
+                track_namespace,
+                media_source,
+                sample,
+            } = registration;
+            match sample {
+                Sample::Player(sample) => {
                     let Some(values) =
                         self.sample_or_unregister(id, &track_namespace, &media_source, || sample())
                     else {
@@ -96,12 +95,7 @@ impl StatsRegistry {
                         },
                     );
                 }
-                Registration::Publisher {
-                    scope,
-                    track_namespace,
-                    media_source,
-                    sample,
-                } => {
+                Sample::Publisher(sample) => {
                     let Some(audio) =
                         self.sample_or_unregister(id, &track_namespace, &media_source, || sample())
                     else {
@@ -170,11 +164,11 @@ impl Telemetry {
         media_source: &str,
         sample: impl Fn() -> PlayerStatValues + Send + Sync + 'static,
     ) -> StatsReport {
-        self.stats.register(Registration::Player {
+        self.stats.register(Registration {
             scope: session.telemetry_scope(),
             track_namespace: track_namespace.join("/"),
             media_source: media_source.to_string(),
-            sample: Arc::new(sample),
+            sample: Sample::Player(Arc::new(sample)),
         })
     }
 
@@ -190,11 +184,11 @@ impl Telemetry {
         media_source: &str,
         sample: impl Fn() -> AudioPublisherStatValues + Send + Sync + 'static,
     ) -> StatsReport {
-        self.stats.register(Registration::Publisher {
+        self.stats.register(Registration {
             scope: session.telemetry_scope(),
             track_namespace: track_namespace.join("/"),
             media_source: media_source.to_string(),
-            sample: Arc::new(sample),
+            sample: Sample::Publisher(Arc::new(sample)),
         })
     }
 }

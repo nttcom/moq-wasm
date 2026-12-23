@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import type { AudioLevel, LocHeader } from '../internal/loc'
+import { seededRandom } from '../../testing/seededRandom'
 import { buildLocHeader } from '../internal/testing/locHeader'
 import { LivePlayout } from './livePlayout'
 import { AUDIO_LEVEL_HOLD_MICROS, PlayingAudioLevel } from './playingAudioLevel'
@@ -96,16 +97,6 @@ test('entries older than the retention window behind the newest object are forgo
   // Assert
   expect(history.levelAt(2_000)).toBeUndefined()
 })
-
-function seededRandom(seed: number): () => number {
-  let state = seed >>> 0
-  return () => {
-    state = (state + 0x6d2b79f5) >>> 0
-    let value = Math.imul(state ^ (state >>> 15), 1 | state)
-    value = (value + Math.imul(value ^ (value >>> 7), 61 | value)) ^ value
-    return ((value ^ (value >>> 14)) >>> 0) / 4_294_967_296
-  }
-}
 
 function sameLevel(left: AudioLevel | undefined, right: AudioLevel | undefined): boolean {
   if (left === undefined || right === undefined) {

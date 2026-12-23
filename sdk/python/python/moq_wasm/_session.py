@@ -1,4 +1,5 @@
 import asyncio
+import functools
 import logging
 import weakref
 from collections import deque
@@ -678,24 +679,19 @@ class Session:
 
     async def _publish_track(self, writer: TrackWriter) -> _native.TrackWriter:
         key = (writer._namespace, writer.name)
-        if writer._broadcast is not None:
-            self._connected()
-            registering = writer._broadcast.publish_track(
-                writer.name,
-                retention_seconds=writer.retention_seconds,
-                publish=writer.publish,
-                datagram=writer.datagram,
-                priority=writer.priority,
-            )
-        else:
-            registering = self._connected().publish_track(
-                list(writer.namespace),
-                writer.name,
-                retention_seconds=writer.retention_seconds,
-                publish=writer.publish,
-                datagram=writer.datagram,
-                priority=writer.priority,
-            )
+        connected = self._connected()
+        publish_track = (
+            writer._broadcast.publish_track
+            if writer._broadcast is not None
+            else functools.partial(connected.publish_track, list(writer.namespace))
+        )
+        registering = publish_track(
+            writer.name,
+            retention_seconds=writer.retention_seconds,
+            publish=writer.publish,
+            datagram=writer.datagram,
+            priority=writer.priority,
+        )
         registration = _Registration(writer.datagram, writer.retention_seconds)
         try:
             registered = await registering
