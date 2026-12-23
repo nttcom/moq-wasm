@@ -736,8 +736,8 @@ mod tests {
         },
         sample::{AudioConfig, AudioSample, StreamSet, VideoSample},
         test_support::{
-            FIXTURE_MP4, convert_fragmented_mp4, cuts, delta_frame_annexb, fixture_video_config,
-            keyframe_annexb, mono_48k, push_in_chunks,
+            FIXTURE_MP4, atom_offsets, convert_fragmented_mp4, cuts, delta_frame_annexb,
+            fixture_video_config, keyframe_annexb, mono_48k, push_in_chunks,
         },
     };
 
@@ -808,35 +808,15 @@ mod tests {
     }
 
     fn audio_fragment() -> (Vec<u8>, Vec<u8>, u64, u64) {
-        let fragmented = audio_file();
-        let mut offset = 0_usize;
-        while offset < fragmented.len() {
-            let header =
-                parse_atom_header(&fragmented[offset..], (fragmented.len() - offset) as u64)
-                    .unwrap();
-            let size = header.size as usize;
-            if header.kind == *b"moof" {
-                let mdat_offset = offset + size;
-                let mdat = parse_atom_header(
-                    &fragmented[mdat_offset..],
-                    (fragmented.len() - mdat_offset) as u64,
-                )
-                .unwrap();
-                assert_eq!(mdat.kind, *b"mdat");
-                return (
-                    moov(&fragmented).to_vec(),
-                    fragmented[offset..offset + size].to_vec(),
-                    offset as u64,
-                    mdat.size,
-                );
-            }
-            offset += size;
-        }
-        panic!("file has no moof");
-    }
-
-    fn atom_body_offset(bytes: &[u8], kind: &[u8; 4]) -> usize {
-        bytes.windows(4).position(|window| window == kind).unwrap() + 8
+        let file = audio_file();
+        let moof = atom_offsets(&file, b"moof")[0];
+        let mdat = atom_offsets(&file, b"mdat")[0];
+        (
+            moov(&file).to_vec(),
+            file[moof..mdat].to_vec(),
+            moof as u64,
+            u64::from(read_u32(&file, mdat).unwrap()),
+        )
     }
 
     fn moov_payload(moov: &[u8]) -> &[u8] {
@@ -1012,8 +992,8 @@ mod tests {
     fn push_fragment_rejects_an_unknown_track() {
         // Arrange
         let (moov_bytes, mut moof, moof_offset, mdat_size) = audio_fragment();
-        let tfhd = atom_body_offset(&moof, b"tfhd");
-        moof[tfhd..tfhd + 4].copy_from_slice(&9999_u32.to_be_bytes());
+        let track_id = atom_offsets(&moof, b"tfhd")[0] + 12;
+        moof[track_id..track_id + 4].copy_from_slice(&9999_u32.to_be_bytes());
         let mut builder = ProgressiveMp4::new(&moov_bytes).unwrap();
 
         // Act
