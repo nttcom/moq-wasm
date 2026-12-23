@@ -1,3 +1,22 @@
+macro_rules! wire_codes {
+    ($code:ident: $to_wire:ident, $from_wire:ident {
+        $($first:ident $(| $alias:ident)* = $value:literal),+ $(,)?
+    }) => {
+        pub(crate) fn $to_wire(code: $code) -> u64 {
+            match code {
+                $($code::$first $(| $code::$alias)* => $value),+
+            }
+        }
+
+        pub(crate) fn $from_wire(value: u64) -> $code {
+            match value {
+                $($value => $code::$first,)+
+                _ => $code::InternalError,
+            }
+        }
+    };
+}
+
 #[cfg(test)]
 mod cross_draft_codec;
 pub(crate) mod draft14;

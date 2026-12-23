@@ -112,30 +112,20 @@ pub fn publish_done_code_from_wire(value: u64) -> Option<PublishDoneCode> {
         .map(|(code, _)| *code)
 }
 
-pub(crate) fn data_stream_reset_code_to_wire(code: DataStreamResetCode) -> u64 {
-    match code {
-        DataStreamResetCode::InternalError => 0x0,
-        DataStreamResetCode::Cancelled => 0x1,
-        DataStreamResetCode::DeliveryTimeout => 0x2,
-        DataStreamResetCode::SessionClosed => 0x3,
+wire_codes! {
+    DataStreamResetCode: data_stream_reset_code_to_wire, data_stream_reset_code_from_wire {
+        InternalError
+            | GoingAway
+            | TooFarBehind
+            | UnknownObjectStatus
+            | ExpiredAuthToken
+            | ExcessiveLoad = 0x0,
+        Cancelled = 0x1,
+        DeliveryTimeout = 0x2,
+        SessionClosed = 0x3,
         // §2.5 resets the FETCH stream of a malformed track "with Status Code
         // MALFORMED_TRACK", which draft-14 defines only as FETCH_ERROR 0x9.
-        DataStreamResetCode::MalformedTrack => 0x9,
-        DataStreamResetCode::GoingAway
-        | DataStreamResetCode::TooFarBehind
-        | DataStreamResetCode::UnknownObjectStatus
-        | DataStreamResetCode::ExpiredAuthToken
-        | DataStreamResetCode::ExcessiveLoad => 0x0,
-    }
-}
-
-pub(crate) fn data_stream_reset_code_from_wire(value: u64) -> DataStreamResetCode {
-    match value {
-        0x1 => DataStreamResetCode::Cancelled,
-        0x2 => DataStreamResetCode::DeliveryTimeout,
-        0x3 => DataStreamResetCode::SessionClosed,
-        0x9 => DataStreamResetCode::MalformedTrack,
-        _ => DataStreamResetCode::InternalError,
+        MalformedTrack = 0x9,
     }
 }
 

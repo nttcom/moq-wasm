@@ -2,25 +2,6 @@ use crate::modules::moqt::control_plane::error_codes::{
     DataStreamResetCode, PublishDoneCode, RequestErrorCode,
 };
 
-macro_rules! wire_codes {
-    ($code:ident: $to_wire:ident, $from_wire:ident {
-        $($first:ident $(| $alias:ident)* = $value:literal),+ $(,)?
-    }) => {
-        pub(crate) fn $to_wire(code: $code) -> u64 {
-            match code {
-                $($code::$first $(| $code::$alias)* => $value),+
-            }
-        }
-
-        pub(crate) fn $from_wire(value: u64) -> $code {
-            match value {
-                $($value => $code::$first,)+
-                _ => $code::InternalError,
-            }
-        }
-    };
-}
-
 wire_codes! {
     RequestErrorCode: request_error_code_to_wire, request_error_code_from_wire {
         InternalError | UnknownStatusInRange = 0x0,
