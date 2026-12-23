@@ -353,6 +353,7 @@ fn parse_language(value: &str) -> Result<String, String> {
 }
 
 #[derive(clap::Args, Debug)]
+#[group(skip)]
 pub(crate) struct IndexTarget {
     /// App of the recording, the first element of its room
     #[arg(long)]
