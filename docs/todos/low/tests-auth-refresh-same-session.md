@@ -1,6 +1,6 @@
 # [S] Make the auth E2E fail when the relay ignores a token refresh
 
-Next: after the wait at `tests/auth-e2e/src/main.rs:348`, check that the client is still on its first connection.
+Next: after the wait at `tests/auth-e2e/src/main.rs:342`, check that the client is still on its first connection.
 
 ## Goal
 
