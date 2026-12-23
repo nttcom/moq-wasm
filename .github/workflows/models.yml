@@ -47,7 +47,8 @@ jobs:
     env:
       RUSTFLAGS: "--cfg=tokio_unstable --cfg=web_sys_unstable_apis"
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+      - &checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           persist-credentials: false
       - name: Install Rust
@@ -60,7 +61,8 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
-      - name: Setup Node.js
+      - &setup_node_js
+        name: Setup Node.js
         # actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 = v7.0.0
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
@@ -72,33 +74,21 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
-        with:
-          persist-credentials: false
-      - name: Setup Node.js
-        # actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 = v7.0.0
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
-        with:
-          node-version: 22.23.4
+      - *checkout
+      - *setup_node_js
       - name: Run the model tests
         run: docs/architecture/moqt/models/test.sh
   model-check:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
-        with:
-          persist-credentials: false
+      - *checkout
       - name: Setup Java
         # actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 = v6.3.0
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
         with:
           distribution: temurin
           java-version: "21"
-      - name: Setup Node.js
-        # actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 = v7.0.0
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
-        with:
-          node-version: 22.23.4
+      - *setup_node_js
       - name: Check every model instance against its expectation
         run: docs/architecture/moqt/models/check.sh
