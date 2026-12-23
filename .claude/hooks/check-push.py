@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """PreToolUse hook for Bash: denies `git push` when Cargo.lock or formatting is stale.
 
-Runs `cargo metadata --locked` and `cargo fmt --all -- --check` in the pushed checkout,
-following a leading `cd` and `git -C`. Runs no build.
+Follows a leading `cd` and `git -C`; runs no build.
 """
 
 import json
@@ -20,7 +19,6 @@ def resolve(directory, path):
 
 
 def push_directories(command, cwd):
-    """Directories of the checkouts each `git push` in `command` pushes."""
     directories, directory = [], cwd
     for words in simple_commands(command):
         if words[0] == "cd" and len(words) > 1:

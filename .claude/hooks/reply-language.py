@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Stop hook: asks for a Japanese reply when the last human message is Japanese.
 
-Reads the Stop hook JSON from stdin. Ignores injected user entries and stays silent for
-subagent tasks in English. Respects stop_hook_active so it blocks only once.
+Ignores injected user entries, stays silent for English subagent tasks, and blocks at most once
+via `stop_hook_active`.
 """
 
 import json

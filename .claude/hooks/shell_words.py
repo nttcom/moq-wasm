@@ -4,7 +4,6 @@ import shlex
 
 
 def simple_commands(command):
-    """Yields the words of each simple command in `command`, and nothing if it does not lex."""
     lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|()\n")
     lexer.whitespace = " \t\r"
     lexer.commenters = ""

@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
-# SessionStart hook: zsh aborts a command whose glob matches nothing, so
-# `grep --include=*.rs` fails before it searches and reads as "no results",
-# and keeps an unquoted variable as one word, unlike bash. Match bash: pass
-# the glob through unchanged and split unquoted variables into words.
+# SessionStart hook: unlike bash, zsh aborts on an unmatched glob (`grep --include=*.rs`
+# fails before it searches) and does not split unquoted variables into words.
 set -u
 
 [ -n "${CLAUDE_ENV_FILE:-}" ] || exit 0

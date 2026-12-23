@@ -263,7 +263,6 @@ def rust_paused(masked, functions):
 
 
 def rust_fixed_waits(path, source):
-    """Fixed sleeps in Rust test code without a paused clock or a polling loop."""
     masked = mask(source, RUST_LITERAL_OR_COMMENT)
     brace_pairs, polling = rust_braces(masked)
     functions = rust_functions(masked, brace_pairs)
@@ -300,7 +299,6 @@ def is_browser_test(path):
 
 
 def browser_fixed_waits(path, source):
-    """Fixed waits in browser E2E tests."""
     masked = mask(source, JS_LITERAL_OR_COMMENT)
     found = []
     for match in WAIT_FOR_TIMEOUT.finditer(masked):
