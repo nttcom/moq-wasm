@@ -1,12 +1,13 @@
 use std::{sync::Arc, time::Duration};
 
+use anyhow::Context;
 use quinn::{
     TransportConfig, VarInt,
     rustls::{self, server::ResolvesServerCert},
 };
 
 use crate::modules::transport::{
-    MAX_CONCURRENT_UNI_STREAMS, crypto_provider::install_default_crypto_provider,
+    MAX_CONCURRENT_UNI_STREAMS, crypto_provider::default_crypto_provider,
 };
 
 pub(crate) fn server_transport_config(
@@ -29,8 +30,9 @@ pub(crate) fn quic_server_config(
     alpn_protocols: Vec<Vec<u8>>,
     max_concurrent_bidi_streams: u32,
 ) -> anyhow::Result<quinn::ServerConfig> {
-    install_default_crypto_provider();
-    let mut server_crypto = rustls::ServerConfig::builder()
+    let mut server_crypto = rustls::ServerConfig::builder_with_provider(default_crypto_provider())
+        .with_safe_default_protocol_versions()
+        .context("failed to configure the TLS server protocol versions")?
         .with_no_client_auth()
         .with_cert_resolver(certificate);
     server_crypto.alpn_protocols = alpn_protocols;

@@ -17,7 +17,7 @@ QMux over WebSocket runs over TCP, where TLS is not built into the transport as 
 
 ## Decision
 
-Use `tokio-rustls` directly, matching `quinn`'s `rustls` 0.23 version so `ServerConfig`, `ClientConfig`, and `install_default_crypto_provider` (`aws-lc-rs`, see [aws-lc-rs.md](aws-lc-rs.md)) are shared. Both server and client WebSocket TLS configs set ALPN to `http/1.1` for the WebSocket upgrade.
+Use `tokio-rustls` directly, matching `quinn`'s `rustls` 0.23 version so `ServerConfig`, `ClientConfig`, and `default_crypto_provider` (`aws-lc-rs`, see [aws-lc-rs.md](aws-lc-rs.md)) are shared. Both server and client WebSocket TLS configs set ALPN to `http/1.1` for the WebSocket upgrade.
 
 ## Usage
 
