@@ -253,10 +253,10 @@ export class RecordingPlayback {
   }
 
   private sourceSettled(source: Source): boolean {
-    if (source.state === 'failed' || source.state === 'empty') return true
+    if (source.state === 'empty' || sourceFailed(source)) return true
     const player = source.player
     if (!player) return false
-    return player.state.seek.seekable || player.state.catalogStatus.state === 'error'
+    return player.state.seek.seekable
   }
 
   private async consumeWatch(watch: MoqNamespaceWatch): Promise<void> {
@@ -397,16 +397,14 @@ export class RecordingPlayback {
           candidate.container.hidden = candidate !== source
         }
         if (source) shown.push(source)
-        const failed = tile.sources.find(
-          (candidate) => candidate.state === 'failed' || candidate.player?.state.catalogStatus.state === 'error'
-        )
+        const failed = tile.sources.find((candidate) => sourceFailed(candidate))
         const loading = tile.sources.some(
           (candidate) =>
             candidate.state === 'loading' ||
             (candidate.state === 'ready' &&
               candidate.player !== undefined &&
               !candidate.player.state.seek.seekable &&
-              candidate.player.state.catalogStatus.state !== 'error')
+              !sourceFailed(candidate))
         )
         const empty = tile.sources.some((candidate) => candidate.state === 'empty')
         let tileState = ''
@@ -449,6 +447,16 @@ export class RecordingPlayback {
         phase = 'playing'
       }
     } else if (!span && allSettled && pastDeadline) {
+      if ([...this.sources.values()].some((source) => sourceFailed(source))) {
+        return {
+          phase: 'error',
+          error: '録画を読み込めませんでした。',
+          range: undefined,
+          positionMicros: undefined,
+          paused: true,
+          tiles
+        }
+      }
       phase = 'empty'
     } else {
       phase = this.group ? 'loading' : 'opening'
@@ -521,6 +529,14 @@ async function listsMedia(catalog: BroadcastCatalog): Promise<boolean> {
   } finally {
     unlisten()
   }
+}
+
+function sourceFailed(source: Source): boolean {
+  if (source.state === 'failed') return true
+  const player = source.player
+  if (!player) return false
+  const { catalogStatus, mediaTimelineStatus } = player.state
+  return catalogStatus.state === 'error' || mediaTimelineStatus.state === 'error'
 }
 
 function covers(source: Source, at: number, endMicros: number): boolean {
