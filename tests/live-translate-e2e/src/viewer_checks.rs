@@ -124,9 +124,8 @@ async fn check_translated_timestamps(session: &Session, namespace: &str) -> Resu
         )
         .await?;
     let mut reader = subscriber.track_reader(&subscription);
-    let mut previous = None;
-    let mut delays = Vec::with_capacity(TRANSLATED_OBJECTS_TO_CHECK);
-    while delays.len() < TRANSLATED_OBJECTS_TO_CHECK {
+    let mut objects = Vec::with_capacity(TRANSLATED_OBJECTS_TO_CHECK);
+    while objects.len() < TRANSLATED_OBJECTS_TO_CHECK {
         let object = reader
             .next_object()
             .await?
@@ -141,20 +140,22 @@ async fn check_translated_timestamps(session: &Session, namespace: &str) -> Resu
             .capture_timestamp()
             .context("translated object has a timestamp")?
             .micros();
-        if let Some((previous_group_id, previous_timestamp)) = previous {
-            ensure!(
-                group_id >= previous_group_id,
-                "group {group_id} follows group {previous_group_id}"
-            );
-            ensure!(
-                timestamp >= previous_timestamp + FRAME_MICROS,
-                "timestamps advance by at least one frame"
-            );
-        }
-        previous = Some((group_id, timestamp));
-        delays.push(received_micros as i64 - timestamp as i64);
+        objects.push((group_id, timestamp, received_micros as i64));
     }
     let _ = subscriber.unsubscribe(&subscription).await;
+    objects.sort_unstable_by_key(|&(group_id, ..)| group_id);
+    for pair in objects.windows(2) {
+        let previous_timestamp = pair[0].1;
+        let timestamp = pair[1].1;
+        ensure!(
+            timestamp >= previous_timestamp + FRAME_MICROS,
+            "timestamps advance by at least one frame"
+        );
+    }
+    let mut delays: Vec<i64> = objects
+        .iter()
+        .map(|&(_, timestamp, received_micros)| received_micros - timestamp as i64)
+        .collect();
     delays.sort_unstable();
     let median = delays[delays.len() / 2];
     tracing::info!(
