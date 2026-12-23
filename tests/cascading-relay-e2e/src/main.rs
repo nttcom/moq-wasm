@@ -43,8 +43,6 @@ static CLIENT_VERSIONS: OnceLock<Vec<Version>> = OnceLock::new();
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Scenario {
     All,
-    ReconnectPublish,
-    ReconnectSubscribe,
     Goaway,
 }
 
@@ -101,8 +99,8 @@ impl Config {
                 .next()
                 .ok_or_else(|| anyhow::anyhow!("missing value for {arg}"))?;
             match arg.as_str() {
-                "--relay-a-url" | "--publisher-url" => config.relay_a_url = value,
-                "--relay-b-url" | "--subscriber-url" => config.relay_b_url = value,
+                "--relay-a-url" => config.relay_a_url = value,
+                "--relay-b-url" => config.relay_b_url = value,
                 "--redis-url" => config.redis_url = value,
                 "--track-namespace" => config.track_namespace = value,
                 "--track-name" => config.track_name = value,
@@ -110,12 +108,8 @@ impl Config {
                 "--scenario" => {
                     config.scenario = match value.as_str() {
                         "all" => Scenario::All,
-                        "reconnect-publish" => Scenario::ReconnectPublish,
-                        "reconnect-subscribe" => Scenario::ReconnectSubscribe,
                         "goaway" => Scenario::Goaway,
-                        other => bail!(
-                            "--scenario accepts all, reconnect-publish, reconnect-subscribe, goaway; got {other:?}"
-                        ),
+                        other => bail!("--scenario accepts all, goaway; got {other:?}"),
                     };
                 }
                 "--relay-a-container" => config.relay_a_container = Some(value),
@@ -176,26 +170,6 @@ async fn run(config: Config) -> anyhow::Result<()> {
                 &config.track_name,
             )
             .await?;
-            run_subscribe_reconnect_handover_scenario(
-                "reconnect handover with namespace and SUBSCRIBE relay-a to relay-b",
-                &config.relay_a_url,
-                &config.relay_b_url,
-                &scenario_namespace(&config.track_namespace, &run_id, "reconnect-subscribe"),
-                &config.track_name,
-            )
-            .await?;
-        }
-        Scenario::ReconnectPublish => {
-            run_publish_reconnect_handover_scenario(
-                "reconnect handover with PUBLISH relay-a to relay-b",
-                &config.relay_a_url,
-                &config.relay_b_url,
-                &scenario_namespace(&config.track_namespace, &run_id, "reconnect-publish"),
-                &config.track_name,
-            )
-            .await?;
-        }
-        Scenario::ReconnectSubscribe => {
             run_subscribe_reconnect_handover_scenario(
                 "reconnect handover with namespace and SUBSCRIBE relay-a to relay-b",
                 &config.relay_a_url,
