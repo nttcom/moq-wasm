@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -54,6 +54,11 @@ pub(crate) async fn records(recording: &StoredRecording) -> Result<Vec<(u64, Val
     if let Some(transcript) = recording.transcript().await? {
         return Ok(records_from_transcript(&transcript, &recording.room));
     }
+    let members: HashSet<&str> = recording
+        .tracks
+        .iter()
+        .map(|track| track.source_namespace.as_str())
+        .collect();
     let mut records = BTreeMap::new();
     for track in recording
         .transcriber
@@ -64,7 +69,10 @@ pub(crate) async fn records(recording: &StoredRecording) -> Result<Vec<(u64, Val
             .documents(track, |payload| serde_json::from_slice(payload))
             .await?;
         for record in documents.into_iter().flatten() {
-            if let Some(m) = record["M"].as_u64() {
+            if let (Some(m), Some(speaker)) =
+                (record["M"].as_u64(), record["data"]["speaker"].as_str())
+                && members.contains(format!("{}/{speaker}", recording.room).as_str())
+            {
                 records.insert((m, record.to_string()), record);
             }
         }
