@@ -22,6 +22,8 @@ const WARMUP_MS = 400
 const CATCH_UP_COMPRESSION_RATE = 1.1
 const CATCH_UP_EXCESS_MS = 20
 const MAX_CATCH_UP_MS = 400
+/// Arrival jitter is unknown at opening; excess is shed once the jitter buffer settles.
+const OPENING_AUDIO_SPREAD_MS = 150
 const MICROS_PER_MILLI = 1_000
 
 type Held = { captureMicros: number; arrivedAtMs: number } & (
@@ -40,6 +42,7 @@ export class LivePlayout {
   private audioChunkMs = 0
   private paused = false
   private catchUp: CatchUp = 'skip'
+  private holdingOpeningAudioMargin = false
   private lateSamples: LateSamples = 'move-clock'
   audioVideoSync: AudioVideoSync = 'synced'
   private videoLeadMs = 0
@@ -295,8 +298,12 @@ export class LivePlayout {
       return false
     }
     const excessMs = this.excessMs() ?? 0
+    if (this.holdingOpeningAudioMargin && this.jitterBuffer.settled && excessMs <= CATCH_UP_EXCESS_MS) {
+      this.holdingOpeningAudioMargin = false
+    }
     const durationMs = audioData.duration / MICROS_PER_MILLI
-    if (excessMs > durationMs && (this.catchUp === 'skip' || excessMs > MAX_CATCH_UP_MS)) {
+    const catchUp = this.audioCatchUp()
+    if (excessMs > durationMs && (catchUp === 'skip' || excessMs > MAX_CATCH_UP_MS)) {
       this.audio.skip(audioData)
       this.shiftClock(-durationMs, captureMicros)
       audioData.close()
@@ -333,11 +340,16 @@ export class LivePlayout {
     return due !== undefined && due < nowMs + leadMs
   }
 
+  private audioCatchUp(): CatchUp {
+    return this.holdingOpeningAudioMargin && this.catchUp === 'skip' ? 'speed-up' : this.catchUp
+  }
+
   private compressionRateFor(excessMs: number): number {
-    if (this.catchUp === 'speed-up' && excessMs > CATCH_UP_EXCESS_MS) {
+    const catchUp = this.audioCatchUp()
+    if (catchUp === 'speed-up' && excessMs > CATCH_UP_EXCESS_MS) {
       return CATCH_UP_COMPRESSION_RATE
     }
-    if (this.catchUp !== 'off' && excessMs < -CATCH_UP_EXCESS_MS) {
+    if (catchUp !== 'off' && excessMs < -CATCH_UP_EXCESS_MS) {
       return 1 / CATCH_UP_COMPRESSION_RATE
     }
     return 1
@@ -406,10 +418,14 @@ export class LivePlayout {
     if (held.length === 0) {
       return
     }
+    this.holdingOpeningAudioMargin =
+      held.every((sample) => sample.kind === 'audio') && this.audioVideoSync === 'synced' && this.catchUp !== 'off'
     const nowMs = performance.now()
     const newest = Math.max(...held.map((sample) => sample.captureMicros))
     const floorMs = held.some((sample) => sample.kind === 'audio') ? this.audioFloorMs() : 0
-    const targetMs = this.jitterBuffer.targetMs(this.audio.scheduleAheadMs(), floorMs, openingSpreadMs(held))
+    const heldSpreadMs = openingSpreadMs(held)
+    const spreadMs = this.holdingOpeningAudioMargin ? Math.max(heldSpreadMs, OPENING_AUDIO_SPREAD_MS) : heldSpreadMs
+    const targetMs = this.jitterBuffer.targetMs(this.audio.scheduleAheadMs(), floorMs, spreadMs)
     this.clock.anchor(newest, nowMs + targetMs)
     const leadMs = { audio: this.audio.outputLatencyMs(), video: this.updateVideoLead() }
     for (const sample of held.sort((left, right) => left.captureMicros - right.captureMicros)) {
