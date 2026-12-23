@@ -21,7 +21,6 @@ use crate::modules::{
     control_plane::{
         relay_context::RelayContext,
         sequences::{
-            close_on_protocol_violation,
             drain_release::ReleaseUnwatchedPublishes,
             fetch::Fetch,
             go_away::GoAway,
@@ -295,9 +294,9 @@ impl SessionWorker {
                     .await;
             }
             SessionEvent::ProtocolViolationDetected { reason } => {
-                close_on_protocol_violation(&self.ctx.forwarder, session_id, &reason)
-                    .instrument(self.session_span.clone())
-                    .await;
+                let repository = self.ctx.forwarder.repository.lock().await;
+                self.session_span
+                    .in_scope(|| repository.close_with_protocol_violation(session_id, &reason));
             }
         }
     }
@@ -542,9 +541,9 @@ impl SessionWorker {
                     .await;
             }
             UpdateVerdict::CloseSession(reason) => {
-                close_on_protocol_violation(&ctx.forwarder, session_id, reason)
-                    .instrument(event_span)
-                    .await;
+                let repository = ctx.forwarder.repository.lock().await;
+                event_span
+                    .in_scope(|| repository.close_with_protocol_violation(session_id, reason));
             }
         }
     }

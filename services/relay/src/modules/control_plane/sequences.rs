@@ -66,23 +66,6 @@ pub(crate) async fn record_upstream_relay(
     }
 }
 
-pub(crate) async fn close_on_protocol_violation(
-    forwarder: &ControlMessageForwarder,
-    session_id: SessionId,
-    reason: &str,
-) {
-    tracing::error!(
-        session_id,
-        error = %reason,
-        "protocol violation detected; closing session"
-    );
-    forwarder
-        .repository
-        .lock()
-        .await
-        .close_with_protocol_violation(session_id, reason);
-}
-
 pub(crate) async fn session_peer(
     session_id: SessionId,
     forwarder: &ControlMessageForwarder,

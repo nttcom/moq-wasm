@@ -256,6 +256,11 @@ impl SessionRepository {
     }
 
     pub(crate) fn close_with_protocol_violation(&self, session_id: SessionId, reason: &str) {
+        tracing::error!(
+            session_id,
+            error = %reason,
+            "protocol violation detected; closing session"
+        );
         self.close(
             session_id,
             moqt::TerminationErrorCode::ProtocolViolation,
