@@ -1344,13 +1344,13 @@ fn handover_payload(index: usize) -> Vec<u8> {
     format!("handover-object-{index}").into_bytes()
 }
 
-/// A publisher that announces its namespace and answers SUBSCRIBE, sending
-/// objects when the scenario asks it to.
+/// A publisher the scenarios send objects through, either accepting SUBSCRIBE
+/// or already publishing a track.
 struct SubscribePublisher {
     session: Arc<Session>,
     subscription: Arc<tokio::sync::Mutex<Option<Subscription>>>,
     subscribed: tokio::sync::watch::Receiver<bool>,
-    task: tokio::task::JoinHandle<()>,
+    task: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl SubscribePublisher {
@@ -1370,11 +1370,24 @@ impl SubscribePublisher {
             session,
             subscription,
             subscribed,
-            task,
+            task: Some(task),
+        }
+    }
+
+    fn published(session: Arc<Session>, subscription: Subscription) -> Self {
+        let (_, subscribed) = tokio::sync::watch::channel(true);
+        Self {
+            session,
+            subscription: Arc::new(tokio::sync::Mutex::new(Some(subscription))),
+            subscribed,
+            task: None,
         }
     }
 
     async fn wait_subscribed(&self, timeout: Duration) -> anyhow::Result<()> {
+        if *self.subscribed.borrow() {
+            return Ok(());
+        }
         let mut subscribed = self.subscribed.clone();
         tokio::time::timeout(timeout, subscribed.wait_for(|subscribed| *subscribed))
             .await
@@ -1400,7 +1413,9 @@ impl SubscribePublisher {
 
 impl Drop for SubscribePublisher {
     fn drop(&mut self) {
-        self.task.abort();
+        if let Some(task) = &self.task {
+            task.abort();
+        }
     }
 }
 
@@ -2006,16 +2021,11 @@ async fn run_publish_reconnect_handover_scenario(
         .publish(namespace.clone(), track.clone(), PublishOption::default())
         .await
         .context("publisher failed to publish track on relay-a")?;
+    let old_publisher = SubscribePublisher::published(old_session.clone(), old_subscription);
     viewer_a.wait_for_subscribed(HANDOVER_EVENT_TIMEOUT).await?;
     viewer_b.wait_for_subscribed(HANDOVER_EVENT_TIMEOUT).await?;
 
-    send_object_at(
-        old_session.clone(),
-        old_subscription.clone(),
-        0,
-        before.clone(),
-    )
-    .await?;
+    old_publisher.send_object(0, before.clone()).await?;
     viewer_a
         .wait_for_payload(&before, HANDOVER_EVENT_TIMEOUT)
         .await?;
@@ -2031,87 +2041,18 @@ async fn run_publish_reconnect_handover_scenario(
         .publish(namespace.clone(), track.clone(), PublishOption::default())
         .await
         .context("publisher failed to publish track on relay-b")?;
+    let new_publisher = SubscribePublisher::published(new_session.clone(), new_subscription);
 
-    // The new PUBLISH is forwarded to relay-a asynchronously. Keep sending
-    // objects from the new session while the old one is open until relay-a's
-    // viewer receives one, so both relays accepted the new PUBLISH before the
-    // old session closes.
-    let during_deadline = tokio::time::Instant::now() + HANDOVER_EVENT_TIMEOUT;
-    let mut during_index = 1usize;
-    let during = loop {
-        if tokio::time::Instant::now() >= during_deadline {
-            bail!(
-                "relay-a viewer did not receive an object from the new publisher while the old session was open"
-            );
-        }
-        let payload = handover_payload(during_index);
-        send_object_at(
-            new_session.clone(),
-            new_subscription.clone(),
-            during_index as u64,
-            payload.clone(),
-        )
-        .await?;
-        viewer_b
-            .wait_for_payload(&payload, HANDOVER_EVENT_TIMEOUT)
-            .await?;
-        let attempt_timeout = during_deadline
-            .saturating_duration_since(tokio::time::Instant::now())
-            .min(Duration::from_millis(500));
-        if viewer_a
-            .try_wait_for_payload(&payload, attempt_timeout)
-            .await?
-        {
-            break payload;
-        }
-        during_index += 1;
-    };
-    viewer_a.assert_no_publish_done()?;
-    viewer_b.assert_no_publish_done()?;
-
-    old_session.close_with_error(TerminationErrorCode::NoError, "handover");
-    tokio::time::timeout(HANDOVER_EVENT_TIMEOUT, old_session.closed())
-        .await
-        .context("old publisher session did not close")?;
-    drop(old_subscription);
-
-    let after_index = during_index + 1;
-    let after = handover_payload(after_index);
-    send_object_at(
-        new_session.clone(),
-        new_subscription.clone(),
-        after_index as u64,
-        after.clone(),
+    run_reconnect_handover(
+        name,
+        viewer_a,
+        viewer_b,
+        old_session,
+        old_publisher,
+        new_session,
+        new_publisher,
     )
-    .await?;
-    viewer_a
-        .wait_for_payload(&after, HANDOVER_EVENT_TIMEOUT)
-        .await?;
-    viewer_b
-        .wait_for_payload(&after, HANDOVER_EVENT_TIMEOUT)
-        .await?;
-    viewer_a.assert_no_publish_done()?;
-    viewer_b.assert_no_publish_done()?;
-    viewer_a.wait_for_payload(&during, Duration::ZERO).await?;
-    viewer_b.wait_for_payload(&during, Duration::ZERO).await?;
-
-    new_session.close_with_error(TerminationErrorCode::NoError, "handover done");
-    tokio::time::timeout(HANDOVER_EVENT_TIMEOUT, new_session.closed())
-        .await
-        .context("new publisher session did not close")?;
-    drop(new_subscription);
-    viewer_a
-        .wait_for_publish_done(HANDOVER_PUBLISH_DONE_TIMEOUT)
-        .await?;
-    viewer_b
-        .wait_for_publish_done(HANDOVER_PUBLISH_DONE_TIMEOUT)
-        .await?;
-
-    tracing::info!(
-        scenario = name,
-        "publish reconnect handover scenario passed"
-    );
-    Ok(())
+    .await
 }
 
 async fn run_subscribe_reconnect_handover_scenario(
@@ -2167,10 +2108,30 @@ async fn run_subscribe_reconnect_handover_scenario(
         .wait_subscribed(HANDOVER_EVENT_TIMEOUT)
         .await?;
 
-    // relay-a subscribes to relay-b's track when the new namespace
-    // announcement arrives. Keep sending objects from the new session while
-    // the old one is open until relay-a's viewer receives one, so its
-    // upstream subscription is established before the old session closes.
+    run_reconnect_handover(
+        name,
+        viewer_a,
+        viewer_b,
+        old_session,
+        old_publisher,
+        new_session,
+        new_publisher,
+    )
+    .await
+}
+
+async fn run_reconnect_handover(
+    name: &str,
+    mut viewer_a: Viewer,
+    mut viewer_b: Viewer,
+    old_session: Arc<Session>,
+    old_publisher: SubscribePublisher,
+    new_session: Arc<Session>,
+    new_publisher: SubscribePublisher,
+) -> anyhow::Result<()> {
+    // Keep sending objects from the new publisher while the old session is
+    // open until relay-a's viewer receives one, so the handover is established
+    // before the old session closes.
     let during_deadline = tokio::time::Instant::now() + HANDOVER_EVENT_TIMEOUT;
     let mut during_index = 1usize;
     let during = loop {
@@ -2234,10 +2195,7 @@ async fn run_subscribe_reconnect_handover_scenario(
         .wait_for_publish_done(HANDOVER_PUBLISH_DONE_TIMEOUT)
         .await?;
 
-    tracing::info!(
-        scenario = name,
-        "subscribe reconnect handover scenario passed"
-    );
+    tracing::info!(scenario = name, "reconnect handover scenario passed");
     Ok(())
 }
 
