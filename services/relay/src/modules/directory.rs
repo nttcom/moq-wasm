@@ -1528,9 +1528,9 @@ mod tests {
             remove.await.unwrap();
 
             // Assert
-            if let Some(mut runner_stop) = registered {
+            if let Some(mut runner_stop_receiver) = registered {
                 assert_eq!(
-                    runner_stop.try_recv(),
+                    runner_stop_receiver.try_recv(),
                     Ok(PublishDoneReason::publisher_session_closed())
                 );
             }
