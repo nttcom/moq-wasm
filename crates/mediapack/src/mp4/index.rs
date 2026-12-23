@@ -84,6 +84,10 @@ impl Mp4Index {
             video.is_some() || audio.is_some(),
             "moov declares no supported track"
         );
+        ensure!(
+            !samples.is_empty(),
+            "the movie lists no samples; a fragmented MP4 is not supported"
+        );
         let (samples, duration) = rebase(samples)?;
         Ok(Self {
             video,
@@ -766,6 +770,18 @@ mod tests {
 
     fn bytes_of<'a>(file: &'a [u8], sample: &IndexedSample) -> &'a [u8] {
         &file[sample.offset as usize..sample.offset as usize + sample.size as usize]
+    }
+
+    #[test]
+    fn rejects_a_fragmented_movie_that_lists_no_samples() {
+        // Arrange / Act
+        let error = parse_file(FIXTURE_MP4)
+            .err()
+            .expect("a moov without samples is rejected")
+            .to_string();
+
+        // Assert
+        assert!(error.contains("lists no samples"), "{error}");
     }
 
     #[test]
