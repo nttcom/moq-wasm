@@ -600,7 +600,17 @@ impl InMemoryLocalPubSubDirectory {
         match_kind: PublisherMatch,
     ) -> bool {
         match track.get_mut().pending_producer_ended(failure, match_kind) {
-            PendingProducersOutcome::Kept => false,
+            PendingProducersOutcome::Kept => {
+                if !track.get().producers.is_empty() {
+                    let track_key = track.key().clone();
+                    self.end_relay_consumers(
+                        track.get_mut(),
+                        &track_key,
+                        PublishDoneReason::publisher_session_closed(),
+                    );
+                }
+                false
+            }
             PendingProducersOutcome::CreationFailed => {
                 track.remove();
                 false
@@ -896,7 +906,11 @@ impl InMemoryLocalPubSubDirectory {
             return None;
         };
         track.get_mut().producers.remove(&publisher_session_id)?;
-        if !track.get().producers.is_empty() || track.get_mut().outlive_last_producer(end.clone()) {
+        if !track.get().producers.is_empty() {
+            self.end_relay_consumers(track.get_mut(), track_key, end);
+            return Some(Vec::new());
+        }
+        if track.get_mut().outlive_last_producer(end.clone()) {
             return Some(Vec::new());
         }
         let removed = self.end_downstream_subscriptions(track.get_mut(), track_key, end);
@@ -915,6 +929,9 @@ impl InMemoryLocalPubSubDirectory {
     ) -> Option<DownstreamRunnerSignals> {
         let track_key = subscription.track_key.clone();
         let mut track = self.track_mut(entry)?;
+        if subscriber_peer == SessionPeer::Relay && !track.serves_relay_consumers() {
+            return None;
+        }
         let (consumer, signals) = Consumer::new(subscription, subscriber_peer, delivery_control);
         let key = (downstream_session_id, downstream_subscribe_id);
         track.consumers.insert(key, consumer);
@@ -1025,6 +1042,28 @@ impl InMemoryLocalPubSubDirectory {
             entry.remove();
         }
         released_upstream_subscriptions
+    }
+
+    /// Split horizon: ends the relay consumers of a track that has producers
+    /// but no client producer and no pending upstream SUBSCRIBE. Client
+    /// consumers stay.
+    fn end_relay_consumers(&self, track: &mut Track, track_key: &TrackKey, end: PublishDoneReason) {
+        if track.producers.is_empty() || track.serves_relay_consumers() {
+            return;
+        }
+        let relay_keys: Vec<_> = track
+            .consumers
+            .iter()
+            .filter(|(_, consumer)| consumer.peer == SessionPeer::Relay)
+            .map(|(key, _)| *key)
+            .collect();
+        for key in relay_keys {
+            if let Some(consumer) = track.consumers.remove(&key) {
+                self.consumer_tracks.remove(&key);
+                consumer.end(end.clone());
+            }
+        }
+        track.report_upstream_forward(track_key);
     }
 
     fn end_downstream_subscriptions(
@@ -1876,10 +1915,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_relay_subscriber_left_on_a_track_fed_only_by_relays_ends_with_it() {
-        // Arrange
+        // Arrange: a relay publisher, a prefix-matched publisher still joining,
+        // a client consumer and a relay consumer
         let table = InMemoryLocalPubSubDirectory::new();
         let track_key = TrackKey::new(ns("ns"), "track");
         add_relay_publisher(&table, &track_key);
+        let entry = table.track_entry(&track_key).unwrap();
+        table.add_pending_producers(&entry, 1, 0);
         register_downstream(
             &table,
             2,
@@ -1912,10 +1954,7 @@ mod tests {
         assert!(table.downstream_subscription_states().is_empty());
     }
 
-    fn add_published_relay_producer(
-        table: &InMemoryLocalPubSubDirectory,
-        track_key: &TrackKey,
-    ) {
+    fn add_published_relay_producer(table: &InMemoryLocalPubSubDirectory, track_key: &TrackKey) {
         table.register_upstream_subscription(
             track_key.clone(),
             RELAY_PUBLISHER_SESSION,

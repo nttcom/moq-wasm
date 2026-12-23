@@ -24,10 +24,10 @@
 // both PUBLISHERS and SUBSCRIBERS is those two sessions. As a publisher it
 // is listed in the route registry while announced, may forward its
 // PUBLISH_NAMESPACE (joining the tracks wanting relays), answers the upstream
-// SUBSCRIBEs from its own clients (so with OK or an error) and never sends
-// PUBLISH (`offers_track` gives relays no tracks); its session, once closed,
-// is not dialled again. As a subscriber it SUBSCRIBEs and UNSUBSCRIBEs at
-// any time, as its clients come and go.
+// SUBSCRIBEs from its own clients (so with OK or an error) and may PUBLISH
+// the track to this relay too (`notify_remote_subscribers`); its session, once
+// closed, is not dialled again. As a subscriber it SUBSCRIBEs and UNSUBSCRIBEs
+// at any time, as its clients come and go.
 //
 // FETCH, SUBSCRIBE_UPDATE, the Forward State, the cache, the track route in
 // the route registry, malformed tracks and the drain are left out. So is the
@@ -209,6 +209,28 @@ module track {
       { ...state, creations: state.creations.set(state.track.gen, Created) }
     else state
 
+  // `Track::serves_relay_consumers`: a client producer feeds the track or an
+  // upstream SUBSCRIBE is still pending.
+  pure def servesRelayConsumers(t: Track): bool =
+    t.producers.exists(p => not(isRelay(p.pub))) or t.pending > 0
+
+  // `InMemoryLocalPubSubDirectory::end_relay_consumers`: ends the relay
+  // consumers of a track that has producers but no client producer and no
+  // pending producer; client consumers stay.
+  pure def endRelayConsumers(state: State): State =
+    val t = state.track
+    if (not(t.live) or t.producers == Set() or servesRelayConsumers(t)) state
+    else
+      val ended = t.consumers.filter(x => isRelay(x))
+      {
+        ...state,
+        track: { ...t, consumers: t.consumers.exclude(ended) },
+        subs: state.subs.keys().mapBy(x =>
+          val sub = state.subs.get(x)
+          if (sub.phase == Subscribed and sub.gen == t.gen and ended.contains(x)) idleSub
+          else sub),
+      }
+
   // Removes the entry and ends its consumers with PUBLISH_DONE
   // (`end_downstream_subscriptions`).
   pure def endTrack(state: State): State =
@@ -228,7 +250,7 @@ module track {
     if (not(t.live) or not(feeders(t).contains(publisher))) state
     else
       val left = { ...t, producers: t.producers.filter(p => p.pub != publisher) }
-      if (left.producers != Set()) { ...state, track: left }
+      if (left.producers != Set()) endRelayConsumers({ ...state, track: left })
       // `Track::outlive_last_producer`.
       else if (left.pending > 0)
         {
@@ -244,7 +266,7 @@ module track {
     if (not(isLive(t, g))) state
     else
       val left = { ...t, pending: max0(t.pending - 1) }
-      if (left.pending > 0 or left.producers != Set()) { ...state, track: left }
+      if (left.pending > 0 or left.producers != Set()) endRelayConsumers({ ...state, track: left })
       else
         val failed = { ...state, track: left, creations: state.creations.set(g, Failed) }
         if (left.lastProducerEnd) endTrack(failed) else { ...failed, track: noTrack }
@@ -387,7 +409,7 @@ module track {
     all {
       sub.phase == Registering,
       st' =
-        if (isLive(st.track, sub.gen))
+        if (isLive(st.track, sub.gen) and not(isRelay(x) and not(servesRelayConsumers(st.track))))
           {
             ...st,
             track: { ...st.track, consumers: st.track.consumers.union(Set(x)) },
@@ -584,7 +606,6 @@ module track {
   }
 
   action publish(p: str): bool = all {
-    not(isRelay(p)),
     st.connected.contains(p),
     not(st.publishing.contains(p)),
     not(st.track.producers.exists(pr => pr.pub == p and pr.initiator == ByPublisher)),
@@ -757,17 +778,12 @@ module track {
   // flight instead of ending.
   val noDoneWhileAwaitingProducer: bool = not(st.doneWhileAwaitingProducer)
 
-  // Split horizon: a relay subscriber is served from relay publishers alone
-  // only while a client wants the track, so two relays feeding each other
-  // never keep a track alive between them.
+  // Split horizon: a relay consumer is served only while the track has a
+  // client producer or an upstream SUBSCRIBE is still pending, so two relays
+  // feeding each other never keep a track alive between them.
   val splitHorizon: bool =
     val t = st.track
-    val relayServedByRelays = and {
-      t.consumers.exists(x => isRelay(x)),
-      t.producers != Set(),
-      t.producers.forall(p => isRelay(p.pub)),
-    }
-    relayServedByRelays implies clientRemains(t)
+    t.consumers.exists(x => isRelay(x)) implies servesRelayConsumers(t)
 
   // With nothing in flight, a relay feeds the track by SUBSCRIBE only while
   // a client receives it.
