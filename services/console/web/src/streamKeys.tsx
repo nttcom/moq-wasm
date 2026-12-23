@@ -1,34 +1,10 @@
-import { Component, lazy, Suspense, useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useState, type FormEvent } from 'react'
 
 import { api, describeError, formatUnixTime, type ConsoleApp, type StreamKey, type StreamKeyWithSecret } from './api'
 import { PageHeading } from './pages'
-import { Alert, Button, Card, Code, ErrorText } from './ui'
+import { Alert, Button, Card, Code, ErrorText, LazyBoundary } from './ui'
 
 const BroadcastPreview = lazy(() => import('./broadcastPreview'))
-
-class PreviewErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
-  state = { failed: false }
-
-  static getDerivedStateFromError() {
-    return { failed: true }
-  }
-
-  render() {
-    if (!this.state.failed) {
-      return this.props.children
-    }
-    return (
-      <Card title="配信中">
-        <p className="py-4 text-center text-sm text-muted">
-          プレビューを読み込めませんでした。ページを再読み込みしてください。
-        </p>
-        <div className="flex justify-center">
-          <Button onClick={() => window.location.reload()}>再読み込み</Button>
-        </div>
-      </Card>
-    )
-  }
-}
 
 const maxNameChars = 64
 const maxPathChars = 255
@@ -77,7 +53,18 @@ export function StreamKeysPage({ app, relayUrl, onCreated, onDelete }: Props) {
         subtitle="いま配信中のストリームを確認し、OBS や ffmpeg から RTMPS・SRT でこの app に配信するためのキーを管理します"
       />
       <div className="flex max-w-4xl flex-col gap-4.5">
-        <PreviewErrorBoundary>
+        <LazyBoundary
+          fallback={
+            <Card title="配信中">
+              <p className="py-4 text-center text-sm text-muted">
+                プレビューを読み込めませんでした。ページを再読み込みしてください。
+              </p>
+              <div className="flex justify-center">
+                <Button onClick={() => window.location.reload()}>再読み込み</Button>
+              </div>
+            </Card>
+          }
+        >
           <Suspense
             fallback={
               <Card title="配信中">
@@ -87,7 +74,7 @@ export function StreamKeysPage({ app, relayUrl, onCreated, onDelete }: Props) {
           >
             <BroadcastPreview key={app.appId} app={app} relayUrl={relayUrl} streamKeys={keys ?? []} />
           </Suspense>
-        </PreviewErrorBoundary>
+        </LazyBoundary>
         <CreateStreamKeyCard app={app} onCreated={created} />
         <Card title="発行済みのキー">
           <ErrorText message={error} />

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from 'react'
+import { Component, useEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from 'react'
 
 import { Icon, type IconName } from './icons'
 
@@ -91,6 +91,18 @@ export function Card({
       <div className="px-6 py-5">{children}</div>
     </section>
   )
+}
+
+export class LazyBoundary extends Component<{ fallback: ReactNode; children: ReactNode }, { failed: boolean }> {
+  state = { failed: false }
+
+  static getDerivedStateFromError() {
+    return { failed: true }
+  }
+
+  render() {
+    return this.state.failed ? this.props.fallback : this.props.children
+  }
 }
 
 type AlertTone = 'info' | 'warning' | 'danger'
