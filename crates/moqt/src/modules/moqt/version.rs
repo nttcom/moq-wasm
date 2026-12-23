@@ -1103,26 +1103,6 @@ pub(crate) fn negotiated_version(
     Ok(version)
 }
 
-fn draft14(
-    channel: draft14::ControlChannel,
-    receiver: BiStreamReceiver,
-) -> (ControlChannel, ControlReceiver) {
-    (
-        ControlChannel::Draft14(Box::new(channel)),
-        ControlReceiver::Draft14(receiver),
-    )
-}
-
-fn draft18(
-    channel: draft18::ControlChannel,
-    receiver: draft18::message_stream::MessageReceiver,
-) -> (ControlChannel, ControlReceiver) {
-    (
-        ControlChannel::Draft18(Box::new(channel)),
-        ControlReceiver::Draft18(receiver),
-    )
-}
-
 pub(crate) async fn connect(
     transport_connection: &BoxedConnection,
     offered: &[Version],
@@ -1133,12 +1113,18 @@ pub(crate) async fn connect(
         Version::Draft14 => {
             let (channel, receiver) =
                 draft14::setup::connect(transport_connection, authorization_token, target).await?;
-            Ok(draft14(channel, receiver))
+            Ok((
+                ControlChannel::Draft14(Box::new(channel)),
+                ControlReceiver::Draft14(receiver),
+            ))
         }
         Version::Draft18 => {
             let (channel, receiver) =
                 draft18::setup::connect(transport_connection, authorization_token, target).await?;
-            Ok(draft18(channel, receiver))
+            Ok((
+                ControlChannel::Draft18(Box::new(channel)),
+                ControlReceiver::Draft18(receiver),
+            ))
         }
     }
 }
@@ -1195,11 +1181,17 @@ impl ServerHandshake {
         match self {
             Self::Draft14(handshake) => {
                 let (channel, receiver) = handshake.accept().await?;
-                Ok(draft14(channel, receiver))
+                Ok((
+                    ControlChannel::Draft14(Box::new(channel)),
+                    ControlReceiver::Draft14(receiver),
+                ))
             }
             Self::Draft18(handshake) => {
                 let (channel, receiver) = handshake.accept(transport_connection).await?;
-                Ok(draft18(channel, receiver))
+                Ok((
+                    ControlChannel::Draft18(Box::new(channel)),
+                    ControlReceiver::Draft18(receiver),
+                ))
             }
         }
     }
