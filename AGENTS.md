@@ -130,6 +130,7 @@ When the user corrects a repeated mistake, fix it, add a row, and enforce it at 
 | A change to the states or transitions of code a Quint model describes updates the model | CI `model-sync` (`.github/scripts/check-model-sync.py`), a warning: compare the two by hand; CI `model-based-tests` for models with a `// mbt:` line; CI `model-check` holds every instance to its `// expect:` line |
 | GitHub Actions workflow files parse and pass lint | CI `actionlint` |
 | `Cargo.lock` matches `Cargo.toml` and formatting is clean before pushing | CI `repo-rules` (`cargo metadata --locked`) and Claude Code hook `.claude/hooks/check-push.py` |
+| Replies to Japanese messages are written in Japanese | Claude Code Stop hook `.claude/hooks/reply-language.py` |
 | Never `pkill`/`killall` processes of another worktree | Claude Code hook `.claude/hooks/guard-pkill.py`; other agents and scripts: nothing |
 | An unmatched glob reaches the command and unquoted variables split into words as in bash | Claude Code hook `.claude/hooks/shell-options.sh`; other agents: quote the glob |
 
