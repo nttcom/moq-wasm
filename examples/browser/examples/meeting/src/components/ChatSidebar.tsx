@@ -70,7 +70,7 @@ export function ChatSidebar({
           transcribing && captions ? (
             <TranscriptPanel records={captions.records} />
           ) : (
-            <TranscriptionNotice captions={captions} />
+            <TranscriptionNotice captions={captions} e2ee={e2ee} />
           )
         ) : (
           <ChatPanel messages={messages} chatMessage={chatMessage} onMessageChange={onMessageChange} onSend={onSend} />
@@ -80,7 +80,14 @@ export function ChatSidebar({
   )
 }
 
-function TranscriptionNotice({ captions }: { captions: CaptionsControls | null }) {
+function TranscriptionNotice({ captions, e2ee }: { captions: CaptionsControls | null; e2ee: boolean }) {
+  if (e2ee && !captions?.active) {
+    return (
+      <p data-testid="transcription-e2ee-unavailable" className="mt-4 text-sm text-muted">
+        {t('E2EE ルームでは文字起こしは利用できません', 'Transcription is not available in E2EE rooms')}
+      </p>
+    )
+  }
   if (!captions) {
     return (
       <p className="mt-4 text-sm text-muted">{t('文字起こしは利用できません', 'Transcription is not available')}</p>

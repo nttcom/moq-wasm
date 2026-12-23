@@ -246,7 +246,7 @@ function ActivitiesButton({
           {recording && (
             <>
               <ReplaySection recording={recording} onChoose={menu.close} />
-              {e2ee ? (
+              {e2ee && !recordingLive ? (
                 <>
                   <MenuDivider />
                   <MenuNote testId="record-e2ee-unavailable">
@@ -262,7 +262,7 @@ function ActivitiesButton({
             </>
           )}
           {recording && captions && <MenuDivider />}
-          {captions && <TranscriptionSection captions={captions} onChoose={menu.close} />}
+          {captions && <TranscriptionSection captions={captions} e2ee={e2ee} onChoose={menu.close} />}
         </MenuPanel>
       )}
     </div>
@@ -329,7 +329,22 @@ function RecordSection({ recording, onChoose }: { recording: RoomRecordingContro
   )
 }
 
-function TranscriptionSection({ captions, onChoose }: { captions: CaptionsControls; onChoose: () => void }) {
+function TranscriptionSection({
+  captions,
+  e2ee,
+  onChoose
+}: {
+  captions: CaptionsControls
+  e2ee: boolean
+  onChoose: () => void
+}) {
+  if (e2ee && !captions.active) {
+    return (
+      <MenuNote testId="transcription-e2ee-unavailable">
+        {t('E2EE ルームでは文字起こしは利用できません', 'Transcription is not available in E2EE rooms')}
+      </MenuNote>
+    )
+  }
   const items: { id: string; label: string; checked?: boolean; onClick: () => void }[] = captions.active
     ? [
         {
