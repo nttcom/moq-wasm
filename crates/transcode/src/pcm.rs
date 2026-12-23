@@ -1,9 +1,9 @@
-use anyhow::{Context, Result, anyhow, bail, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use gstreamer::{self as gst, prelude::*};
 use gstreamer_app::AppSink;
 
 use crate::compositor::{EventSource, feed_audio, source_properties, with_samples};
-use crate::pipeline::{app_sink, app_source, launch, run_feeder};
+use crate::pipeline::{app_sink, app_source, check_failure, launch, run_feeder};
 
 const NANOS_PER_SECOND: u128 = 1_000_000_000;
 const MAX_PCM_SECONDS: u64 = 6 * 60 * 60;
@@ -56,8 +56,6 @@ pub(crate) fn decode_audio(
     decoded
 }
 
-/// A feeder that fails leaves `appsrc` without EOS, so `appsink` alone would
-/// wait forever.
 fn pull_audio(
     sink: &AppSink,
     bus: &gst::Bus,
@@ -65,6 +63,7 @@ fn pull_audio(
     name: &str,
     on_buffer: &mut impl FnMut(gst::ClockTime, &[u8]) -> Result<()>,
 ) -> Result<()> {
+    let feed_context = format!("feed {name} audio");
     loop {
         if let Some(sample) = sink.try_pull_sample(PULL_TIMEOUT) {
             let buffer = sample
@@ -77,18 +76,7 @@ fn pull_audio(
             on_buffer(pts, map.as_slice())?;
             continue;
         }
-        if let Ok(error) = failure_receiver.try_recv() {
-            return Err(error.context(format!("feed {name} audio")));
-        }
-        if let Some(message) = bus.pop_filtered(&[gst::MessageType::Error])
-            && let gst::MessageView::Error(error) = message.view()
-        {
-            bail!(
-                "{name} pipeline error: {} ({:?})",
-                error.error(),
-                error.debug()
-            );
-        }
+        check_failure(bus, failure_receiver, name, &feed_context)?;
         if sink.is_eos() {
             return Ok(());
         }

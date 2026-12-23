@@ -11,7 +11,7 @@ use tokio::sync::mpsc;
 
 use crate::{
     ladder::Rendition,
-    pipeline::{app_sink, app_source, end_of_stream, launch, video_buffer},
+    pipeline::{app_sink, app_source, bus_error, end_of_stream, launch, video_buffer},
 };
 
 /// Renditions key only where the source does: the encoder's own keyframe
@@ -233,11 +233,7 @@ fn forward_bus_errors(
     let bus = pipeline.bus().context("transcode pipeline has no bus")?;
     bus.set_sync_handler(move |_, message| {
         if let gst::MessageView::Error(error) = message.view() {
-            let _ = message_sender.send(Message::Error(anyhow!(
-                "transcode pipeline error: {} ({:?})",
-                error.error(),
-                error.debug()
-            )));
+            let _ = message_sender.send(Message::Error(bus_error("transcode", error)));
         }
         gst::BusSyncReply::Drop
     });

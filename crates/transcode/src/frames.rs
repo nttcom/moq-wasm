@@ -7,7 +7,9 @@ use gstreamer_app::{AppSink, AppSrc};
 use mediapack::MediaEvent;
 
 use crate::compositor::{EventSource, push, source_properties, video_caps, with_samples};
-use crate::pipeline::{app_sink, app_source, end_of_stream, launch, run_feeder, video_buffer};
+use crate::pipeline::{
+    app_sink, app_source, check_failure, end_of_stream, launch, run_feeder, video_buffer,
+};
 
 const PULL_TIMEOUT: gst::ClockTime = gst::ClockTime::from_mseconds(100);
 const JPEG_QUALITY: i32 = 85;
@@ -227,18 +229,7 @@ fn pull_frames(
         if let Some(message) = probe_error.lock().expect("gate error lock").take() {
             return Err(anyhow!(message));
         }
-        if let Ok(error) = failure_receiver.try_recv() {
-            return Err(error.context("feed video frames"));
-        }
-        if let Some(message) = bus.pop_filtered(&[gst::MessageType::Error])
-            && let gst::MessageView::Error(error) = message.view()
-        {
-            bail!(
-                "frames pipeline error: {} ({:?})",
-                error.error(),
-                error.debug()
-            );
-        }
+        check_failure(bus, failure_receiver, "frames", "feed video frames")?;
         if jpeg_sink.is_eos() && luma_sink.is_eos() {
             if jpeg_pending.is_some() || luma_pending.is_some() {
                 bail!("unpaired sample at end of frames pipeline");
