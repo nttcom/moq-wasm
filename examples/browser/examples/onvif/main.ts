@@ -341,7 +341,7 @@ function showTemporaryCameraCommand(): void {
   }
   const namespace = (path: string) => withNamespaceRoot(['anon', 'onvif', path]).join('/')
   element('cloud-onvif-command').textContent = [
-    'RELAY=https://relay-1.moqt.research.skyway.io:443',
+    'RELAY=https://relay.moqt.research.skyway.io:443',
     '',
     'ONVIF_MOQT_URL=$RELAY \\',
     `  ONVIF_AUTH_TOKEN='${token}' \\`,

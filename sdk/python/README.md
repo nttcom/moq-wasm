@@ -37,7 +37,7 @@ from uuid import uuid4
 
 from moq_wasm import connect
 
-RELAY = "https://relay-1.moqt.research.skyway.io:443"
+RELAY = "https://relay.moqt.research.skyway.io:443"
 
 
 async def main():

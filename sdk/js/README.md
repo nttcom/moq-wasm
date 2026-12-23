@@ -48,7 +48,7 @@ import { MoqSession } from 'moq-wasm'
 
 export default function Page() {
   useEffect(() => {
-    const connecting = MoqSession.connect('https://relay-1.moqt.research.skyway.io:443')
+    const connecting = MoqSession.connect('https://relay.moqt.research.skyway.io:443')
     connecting
       .then((session) => {
         // use session
@@ -82,7 +82,7 @@ import { createBroadcast } from 'moq-wasm/media'
 const button = document.querySelector('#publish')
 button.onclick = async () => {
   button.disabled = true
-  const session = await MoqSession.connect('https://relay-1.moqt.research.skyway.io:443')
+  const session = await MoqSession.connect('https://relay.moqt.research.skyway.io:443')
   const namespace = ['anon', crypto.randomUUID()]
   const broadcast = await createBroadcast(session, namespace)
   const camera = await broadcast.addSource('camera', { video: true })
@@ -133,7 +133,7 @@ import 'moq-wasm/media/player.css'
 const player = new LivePlayer({ container: document.querySelector('#player') })
 
 document.querySelector('#watch').onclick = async () => {
-  const session = await MoqSession.connect('https://relay-1.moqt.research.skyway.io:443')
+  const session = await MoqSession.connect('https://relay.moqt.research.skyway.io:443')
   await player.start(session, document.querySelector('input').value.split('/'))
 }
 ```
@@ -161,7 +161,7 @@ import 'moq-wasm/media/controls.css'
 const player = document.querySelector('moq-player')
 document.querySelector('#watch').onclick = () => {
   player.setAttribute('namespace', document.querySelector('input').value)
-  player.setAttribute('src', 'https://relay-1.moqt.research.skyway.io:443')
+  player.setAttribute('src', 'https://relay.moqt.research.skyway.io:443')
 }
 ```
 
