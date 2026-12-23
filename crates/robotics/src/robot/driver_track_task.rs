@@ -1,3 +1,4 @@
+use broadcast::TrackDecryption;
 use moqt::{TrackNamespace, client::Subscription};
 use tokio::{sync::mpsc, task::JoinHandle};
 
@@ -16,6 +17,7 @@ pub(super) struct DriverTrack {
     pub(super) subscription: Subscription,
     pub(super) namespace: TrackNamespace,
     pub(super) sender: String,
+    pub(super) decryption: Option<TrackDecryption>,
     pub(super) record_sender: mpsc::UnboundedSender<DriverRecord>,
 }
 
@@ -55,6 +57,9 @@ impl DriverTrack {
                     tracing::debug!(%error, track_namespace = %self.namespace, track_name = TrackKind::Action.name(), "driver track ended");
                     return;
                 }
+            };
+            let Some(object) = TrackDecryption::decrypt(self.decryption.as_ref(), object) else {
+                continue;
             };
             let location = (object.group_id, object.object_id);
             if last_read.is_some_and(|last| location <= last) {

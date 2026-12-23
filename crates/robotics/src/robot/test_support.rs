@@ -1,12 +1,17 @@
 use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 
-use broadcast::Broadcast;
+use async_trait::async_trait;
+use broadcast::{Broadcast, NamespaceKeys};
 use bytes::Bytes;
 use moqt::{
-    CertificateVerification, ClientConfig, Endpoint, NATIVE,
-    client::{self, GroupStartOptions, PublishTrackOptions, Subscription, TrackWriter, WatchEvent},
+    CertificateVerification, ClientConfig, Endpoint, NATIVE, SessionEvent, TrackReader,
+    client::{
+        self, EventHandler, GroupStartOptions, PublishTrackOptions, Subscription, TrackWriter,
+        WatchEvent,
+    },
     object::ExtensionHeaders,
     server::{CertificateFiles, ServerConfig, write_self_signed_cert},
+    subscribe::FilterType,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::{
@@ -156,6 +161,29 @@ impl TestRobot {
         Self { robot, session }
     }
 
+    pub(super) async fn run_with_keys(
+        room: &mut TestRoom,
+        config: ArbiterConfig,
+        keys: NamespaceKeys,
+    ) -> Self {
+        let session = room.robot_session.take().expect("one robot per room");
+        session.add_handler(Arc::new(AcceptCatalog {
+            session: session.clone(),
+        }));
+        let broadcast =
+            Broadcast::with_keys(&session, elements(&format!("{}/robot", room.room)), keys)
+                .unwrap();
+        let robot = within(Robot::run(
+            session.clone(),
+            &broadcast,
+            elements(&room.room),
+            config,
+        ))
+        .await
+        .unwrap();
+        Self { robot, session }
+    }
+
     pub(super) async fn next_command(&mut self) -> Command {
         within(self.robot.next_command())
             .await
@@ -228,6 +256,75 @@ impl TestDriver {
             actions: vec![values],
         };
         self.send(TrackKind::Action, action).await;
+    }
+}
+
+/// Stands in for the relay: a keyed driver's broadcast publishes its catalog
+/// to the robot's session, which reads only `action`.
+struct AcceptCatalog {
+    session: Arc<client::Session>,
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+impl EventHandler for AcceptCatalog {
+    async fn handle(&self, event: SessionEvent) -> Option<SessionEvent> {
+        match event {
+            SessionEvent::Publish(handler) if handler.track_name.to_str() == Some("catalog") => {
+                handler.accept_data_receiver().await;
+                if let Ok(subscription) = handler
+                    .ok(0, FilterType::LargestObject, handler.forward)
+                    .await
+                {
+                    let session = self.session.clone();
+                    tokio::spawn(async move {
+                        if let Ok(receiver) = session
+                            .subscriber()
+                            .accept_data_receiver(&subscription)
+                            .await
+                        {
+                            let mut reader = TrackReader::new(receiver);
+                            while let Ok(Some(_)) = reader.next_object().await {}
+                        }
+                    });
+                }
+                None
+            }
+            event => Some(event),
+        }
+    }
+}
+
+pub(super) fn test_keys() -> NamespaceKeys {
+    NamespaceKeys::new(
+        secure_objects::KeyId::new(1),
+        secure_objects::TrackBaseKey::from_bytes(
+            secure_objects::CipherSuite::Aes128GcmSha256_128,
+            &[1; 16],
+        )
+        .unwrap(),
+    )
+}
+
+pub(super) struct KeyedTestDriver {
+    driver: crate::Driver,
+    _broadcast: Broadcast,
+}
+
+impl KeyedTestDriver {
+    pub(super) async fn join(room: &TestRoom, namespace: &str, keys: NamespaceKeys) -> Self {
+        let broadcast = Broadcast::with_keys(&room.peer, elements(namespace), keys).unwrap();
+        let driver = within(crate::Driver::offer(&broadcast)).await.unwrap();
+        Self {
+            driver,
+            _broadcast: broadcast,
+        }
+    }
+
+    pub(super) async fn send_fresh_action(&self, values: Vec<f64>) {
+        within(self.driver.send(now_ms(), 20, vec![values]))
+            .await
+            .unwrap();
     }
 }
 

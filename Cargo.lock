@@ -3874,12 +3874,14 @@ name = "robotics"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "broadcast",
  "bytes",
  "model-traces",
  "moqt",
  "msf",
  "proptest",
+ "secure-objects",
  "serde",
  "serde_json",
  "tokio",

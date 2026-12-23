@@ -7,7 +7,7 @@ use std::{
 use anyhow::{Result, bail};
 use broadcast::Broadcast;
 use moqt::{
-    TrackNamespace,
+    TrackName, TrackNamespace,
     client::{self, GroupStartOptions, PublishRequest, TrackWatch, WatchEvent},
     namespace::NamespaceEvent,
     publish::GroupBoundary,
@@ -163,6 +163,19 @@ impl RobotLoop {
             }
             return;
         };
+        let decryption = match self
+            .broadcast
+            .track_decryption(namespace.clone(), TrackName::from(TrackKind::Action.name()))
+        {
+            Ok(decryption) => decryption,
+            Err(error) => {
+                tracing::warn!(%error, track_namespace = %namespace, track_name = TrackKind::Action.name(), "driver track not decrypted");
+                if let Err(error) = request.reject().await {
+                    tracing::debug!(%error, track_namespace = %namespace, "PUBLISH not rejected");
+                }
+                return;
+            }
+        };
         let options = GroupStartOptions {
             priority: TrackKind::Action.priority(),
             delivery_timeout: Some(Duration::from_millis(self.config.max_action_age_ms)),
@@ -180,6 +193,7 @@ impl RobotLoop {
             subscription,
             namespace,
             sender: sender.clone(),
+            decryption,
             record_sender: self.record_sender.clone(),
         });
         self.driver_tracks.insert(sender, task);
