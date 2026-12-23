@@ -70,6 +70,7 @@ Read `.agents/rules/coding-style.md` before your first code edit if not already 
 - Test (Python): `cd sdk/python && uv run pyright && uv run pytest` (and `uv run pytest` in `examples/python/<project>`)
 - Wasm / JS SDK: `npm run wasm -w moq-wasm && npm run build -w moq-wasm`
 - Repo rules (§9): `git fetch origin master && .github/scripts/check-repo-rules.py "$(git merge-base origin/master HEAD)"`
+- Before push (§9): `cargo metadata --locked --format-version 1 >/dev/null && cargo fmt --all -- --check`
 - Quint model sync (§9): `.github/scripts/check-model-sync.py "$(git merge-base origin/master HEAD)"`
 - Console web: `npm ci && npm run wasm -w moq-wasm && npm run build -w moq-wasm && npm --prefix services/console/web run format:check && npm --prefix services/console/web run lint && npm --prefix services/console/web run build`
 - Relay: `cargo run --bin relay`
@@ -128,6 +129,7 @@ When the user corrects a repeated mistake, fix it, add a row, and enforce it at 
 | `INFO` and above logs and spans use `.agents/rules/log-fields.md` names and fixed messages | CI `repo-rules`, new lines only |
 | A change to the states or transitions of code a Quint model describes updates the model | CI `model-sync` (`.github/scripts/check-model-sync.py`), a warning: compare the two by hand; CI `model-based-tests` for models with a `// mbt:` line; CI `model-check` holds every instance to its `// expect:` line |
 | GitHub Actions workflow files parse and pass lint | CI `actionlint` |
+| `Cargo.lock` matches `Cargo.toml` and formatting is clean before pushing | CI `repo-rules` (`cargo metadata --locked`) and Claude Code hook `.claude/hooks/check-push.py` |
 | Never `pkill`/`killall` processes of another worktree | Claude Code hook `.claude/hooks/guard-pkill.py`; other agents and scripts: nothing |
 | An unmatched glob reaches the command (`grep --include=*.rs`) | Claude Code hook `.claude/hooks/shell-options.sh`; other agents: quote the glob |
 
