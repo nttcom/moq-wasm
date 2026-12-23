@@ -33,29 +33,13 @@ pub(super) struct Run {
 }
 
 pub(super) struct SampleEntry {
-    pub(super) size: usize,
+    pub(super) size: u32,
     pub(super) duration: u64,
     pub(super) composition_offset: i64,
     pub(super) is_sync: bool,
 }
 
 pub(super) fn read_fragment(
-    payload: &[u8],
-    moof_size: usize,
-    media_data_length: usize,
-) -> Result<Fragment> {
-    read_fragment_with(payload, moof_size, media_data_length, false)
-}
-
-pub(super) fn read_fragment_strict(
-    payload: &[u8],
-    moof_size: usize,
-    media_data_length: usize,
-) -> Result<Fragment> {
-    read_fragment_with(payload, moof_size, media_data_length, true)
-}
-
-fn read_fragment_with(
     payload: &[u8],
     moof_size: usize,
     media_data_length: usize,
@@ -212,7 +196,7 @@ fn read_run(
             }
         });
         samples.push(SampleEntry {
-            size: size as usize,
+            size,
             duration: duration as u64,
             composition_offset,
             is_sync: flags & SAMPLE_IS_NON_SYNC == 0,

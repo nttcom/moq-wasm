@@ -9,6 +9,7 @@ use crate::{
     },
     hevc::{self, HevcDecoderConfigurationRecord},
     loc,
+    mp4::{ProgressiveMp4, parse_atom_header},
     mpegts::parser::{PACKET_SIZE, SYNC_BYTE},
     sample::{
         AudioConfig, AudioSample, MediaEvent, StreamSet, Timestamp, VideoConfig, VideoSample,
@@ -342,6 +343,39 @@ fn loc_events(codec: loc::VideoCodec, payloads: Vec<Bytes>) -> Vec<MediaEvent> {
         events.extend(demuxer.push(&object).unwrap());
     }
     events
+}
+
+pub(crate) fn convert_fragmented_mp4(file: &[u8]) -> anyhow::Result<Vec<u8>> {
+    let mut builder = None;
+    let mut offset = 0_usize;
+    while offset < file.len() {
+        let header = parse_atom_header(&file[offset..], (file.len() - offset) as u64)?;
+        let size = header.size as usize;
+        let atom = &file[offset..offset + size];
+        match &header.kind {
+            b"moov" => builder = Some(ProgressiveMp4::new(atom)?),
+            b"moof" => {
+                let mdat_offset = offset + size;
+                let mdat =
+                    parse_atom_header(&file[mdat_offset..], (file.len() - mdat_offset) as u64)?;
+                assert_eq!(mdat.kind, *b"mdat");
+                builder
+                    .as_mut()
+                    .unwrap()
+                    .push_fragment(atom, offset as u64, mdat.size)?;
+                offset += size + mdat.size as usize;
+                continue;
+            }
+            _ => {}
+        }
+        offset += size;
+    }
+    let plan = builder.unwrap().finish()?;
+    let mut out = plan.header.to_vec();
+    for range in plan.ranges {
+        out.extend_from_slice(&file[range.start as usize..range.end as usize]);
+    }
+    Ok(out)
 }
 
 pub(crate) fn cuts() -> impl proptest::strategy::Strategy<Value = Vec<proptest::sample::Index>> {

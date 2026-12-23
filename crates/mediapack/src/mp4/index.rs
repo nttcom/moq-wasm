@@ -570,13 +570,16 @@ mod tests {
     use super::*;
     use crate::{
         mp4::{
-            Demuxer, ProgressiveMp4,
+            Demuxer,
             atom::peek,
             isobmff::{full_box, plain_box},
         },
         parameter_sets::NalDecoderConfig,
         sample::MediaEvent,
-        test_support::{FIXTURE_MP3_MP4, FIXTURE_MP4, FIXTURE_PROGRESSIVE_MP4, atom_offsets},
+        test_support::{
+            FIXTURE_MP3_MP4, FIXTURE_MP4, FIXTURE_PROGRESSIVE_MP4, atom_offsets,
+            convert_fragmented_mp4,
+        },
     };
 
     fn set_uniform_samples(moov: &mut [u8], track_index: usize, count: u32) {
@@ -664,50 +667,11 @@ mod tests {
         assert!(error.contains("sample limit"), "{error}");
     }
 
-    fn converted_moov() -> Vec<u8> {
-        let mut builder = None;
-        let mut offset = 0_usize;
-        while offset < FIXTURE_MP4.len() {
-            let header =
-                parse_atom_header(&FIXTURE_MP4[offset..], (FIXTURE_MP4.len() - offset) as u64)
-                    .unwrap();
-            let size = header.size as usize;
-            let atom = &FIXTURE_MP4[offset..offset + size];
-            match &header.kind {
-                b"moov" => builder = Some(ProgressiveMp4::new(atom).unwrap()),
-                b"moof" => {
-                    let mdat_offset = offset + size;
-                    let mdat = parse_atom_header(
-                        &FIXTURE_MP4[mdat_offset..],
-                        (FIXTURE_MP4.len() - mdat_offset) as u64,
-                    )
-                    .unwrap();
-                    assert_eq!(mdat.kind, *b"mdat");
-                    builder
-                        .as_mut()
-                        .unwrap()
-                        .push_fragment(atom, offset as u64, mdat.size)
-                        .unwrap();
-                    offset += size + mdat.size as usize;
-                    continue;
-                }
-                _ => {}
-            }
-            offset += size;
-        }
-        let header = builder.unwrap().finish().unwrap().header;
-        let ftyp = parse_atom_header(&header, header.len() as u64).unwrap();
-        let moov_offset = ftyp.size as usize;
-        let moov =
-            parse_atom_header(&header[moov_offset..], (header.len() - moov_offset) as u64).unwrap();
-        assert_eq!(moov.kind, *b"moov");
-        header[moov_offset..moov_offset + moov.size as usize].to_vec()
-    }
-
     #[test]
     fn rejects_a_hostile_media_edit_through_public_parse() {
         // Arrange: a version 1 edit list whose first entry starts at media time i64::MIN
-        let mut moov = converted_moov();
+        let converted = convert_fragmented_mp4(FIXTURE_MP4).unwrap();
+        let mut moov = moov(&converted).to_vec();
         let elst = atom_offsets(&moov, b"elst")[0];
         assert_eq!(moov[elst + 8], 1, "version 1 elst");
         let entry = elst + 16;

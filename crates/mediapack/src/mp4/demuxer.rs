@@ -237,6 +237,7 @@ impl Demuxer {
             &moof.atom[moof.header_length..],
             moof.atom.len(),
             payload.len(),
+            false,
         )?;
 
         let mut events = Vec::new();
@@ -252,7 +253,7 @@ impl Demuxer {
                 .context("trun data offset precedes mdat payload")?;
             for sample in &run.samples {
                 let end = offset
-                    .checked_add(sample.size)
+                    .checked_add(sample.size as usize)
                     .context("sample offset overflow")?;
                 ensure!(
                     end <= payload.len(),

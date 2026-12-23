@@ -6,7 +6,7 @@ use bytes::{BufMut, Bytes, BytesMut};
 use crate::{
     mp4::{
         atom::{Atom, FullAtom, find, full_atom, parse_atom_header, read_u32, strict_atoms},
-        fragment::read_fragment_strict,
+        fragment::read_fragment,
         isobmff::{UNITY_MATRIX, ftyp, full_box, plain_box},
         track::{Media, read_track},
     },
@@ -52,7 +52,6 @@ struct TrackState {
 
 struct SourceTkhd {
     flags: u32,
-    track_id: u32,
     layer: u16,
     alternate_group: u16,
     volume: u16,
@@ -145,43 +144,63 @@ impl ProgressiveMp4 {
             .get(header.header_length as usize..)
             .context("moof atom is truncated")?;
         ensure!(mdat_size >= 8, "mdat size {mdat_size} is below its header");
+        let mdat_payload_bytes = mdat_size - 8;
         let mdat_payload_length =
-            usize::try_from(mdat_size - 8).context("mdat is too large to index")?;
-        let fragment = read_fragment_strict(payload, moof_size, mdat_payload_length)?;
+            usize::try_from(mdat_payload_bytes).context("mdat is too large to index")?;
+        let fragment = read_fragment(payload, moof_size, mdat_payload_length, true)?;
         let mdat_payload_start = moof_offset
             .checked_add(header.size)
             .and_then(|offset| offset.checked_add(8))
             .context("fragment offset overflow")?;
-        let mdat_payload_bytes =
-            u64::try_from(mdat_payload_length).context("mdat is too large to index")?;
         mdat_payload_start
             .checked_add(mdat_payload_bytes)
             .context("fragment offset overflow")?;
 
+        let mut payload_offset = self.payload_offset;
         let mut intervals = Vec::new();
-        let mut total_samples = 0_usize;
+        let mut staged_samples = Vec::new();
         for run in &fragment.runs {
+            let track_index = self
+                .tracks
+                .iter()
+                .position(|track| track.track_id == run.track_id)
+                .with_context(|| format!("fragment references unknown track {}", run.track_id))?;
             let mut offset_in_mdat = run
                 .data_offset
                 .checked_sub(fragment.media_data_offset)
                 .context("trun data offset precedes mdat payload")?;
+            let mut decode_time = run.decode_time;
             for sample in &run.samples {
                 let end = offset_in_mdat
-                    .checked_add(sample.size)
+                    .checked_add(sample.size as usize)
                     .context("sample offset overflow")?;
                 ensure!(
                     end <= mdat_payload_length,
                     "mdat is shorter than sample at offset {offset_in_mdat}"
                 );
-                u32::try_from(sample.size).context("sample size does not fit in 32 bits")?;
                 intervals.push((offset_in_mdat, end));
-                total_samples = total_samples
-                    .checked_add(1)
-                    .context("sample count overflow")?;
+                staged_samples.push((
+                    track_index,
+                    mdat_payload_start + offset_in_mdat as u64,
+                    SampleRecord {
+                        decode_time,
+                        duration: sample.duration,
+                        size: sample.size,
+                        composition_offset: sample.composition_offset,
+                        is_sync: sample.is_sync,
+                        output_offset: payload_offset,
+                    },
+                ));
+                payload_offset = payload_offset
+                    .checked_add(u64::from(sample.size))
+                    .context("mdat payload size overflow")?;
                 offset_in_mdat = end;
+                decode_time = decode_time
+                    .checked_add(sample.duration)
+                    .context("decode time overflow")?;
             }
         }
-        ensure!(total_samples > 0, "fragment has no samples");
+        ensure!(!staged_samples.is_empty(), "fragment has no samples");
         intervals.sort_unstable();
         let mut position = 0_usize;
         for (start, end) in intervals {
@@ -202,84 +221,15 @@ impl ProgressiveMp4 {
             mdat_payload_length - position
         );
 
-        let Self {
-            tracks,
-            ranges,
-            payload_offset,
-        } = self;
-        for run in &fragment.runs {
-            tracks
-                .iter()
-                .position(|track| track.track_id == run.track_id)
-                .with_context(|| format!("fragment references unknown track {}", run.track_id))?;
-            let mut decode_time = run.decode_time;
-            for sample in &run.samples {
-                decode_time = decode_time
-                    .checked_add(sample.duration)
-                    .context("decode time overflow")?;
-            }
+        for (track_index, source_offset, sample) in staged_samples {
+            push_range(
+                &mut self.ranges,
+                source_offset,
+                source_offset + u64::from(sample.size),
+            );
+            self.tracks[track_index].samples.push(sample);
         }
-        payload_offset
-            .checked_add(mdat_payload_bytes)
-            .context("mdat payload size overflow")?;
-
-        for run in &fragment.runs {
-            let track_index = tracks
-                .iter()
-                .position(|track| track.track_id == run.track_id)
-                .context("fragment references a track that disappeared")?;
-            let track = &mut tracks[track_index];
-            let mut offset_in_mdat = run
-                .data_offset
-                .checked_sub(fragment.media_data_offset)
-                .context("trun data offset precedes mdat payload")?;
-            let mut decode_time = run.decode_time;
-            let mut chunk_source = None;
-            let mut chunk_bytes = 0_u64;
-            let mut chunk_samples = 0_u32;
-            let mut output_offset = *payload_offset;
-            for sample in &run.samples {
-                let end = offset_in_mdat
-                    .checked_add(sample.size)
-                    .context("sample offset overflow")?;
-                let size =
-                    u32::try_from(sample.size).context("sample size does not fit in 32 bits")?;
-                let source_offset = mdat_payload_start
-                    .checked_add(offset_in_mdat as u64)
-                    .context("sample offset overflow")?;
-                if chunk_source.is_none() {
-                    chunk_source = Some(source_offset);
-                }
-                track.samples.push(SampleRecord {
-                    decode_time,
-                    duration: sample.duration,
-                    size,
-                    composition_offset: sample.composition_offset,
-                    is_sync: sample.is_sync,
-                    output_offset,
-                });
-                chunk_bytes = chunk_bytes
-                    .checked_add(sample.size as u64)
-                    .context("chunk size overflow")?;
-                chunk_samples = chunk_samples
-                    .checked_add(1)
-                    .context("sample count overflow")?;
-                output_offset = output_offset
-                    .checked_add(sample.size as u64)
-                    .context("mdat payload size overflow")?;
-                offset_in_mdat = end;
-                decode_time = decode_time
-                    .checked_add(sample.duration)
-                    .context("decode time overflow")?;
-            }
-            if chunk_samples > 0 {
-                *payload_offset = output_offset;
-                if let Some(start) = chunk_source {
-                    let end = start.checked_add(chunk_bytes).context("range overflow")?;
-                    push_range(ranges, start, end);
-                }
-            }
-        }
+        self.payload_offset = payload_offset;
         Ok(())
     }
 
@@ -345,11 +295,6 @@ fn read_source_track(trak: &Atom) -> Result<TrackState> {
     let tkhd_atom = find(trak.payload, b"tkhd").context("trak has no tkhd")?;
     let tkhd = parse_tkhd(&full_atom(tkhd_atom.payload, "tkhd")?)?;
     let (track_id, track) = read_track(trak)?.context("trak declares an unsupported codec")?;
-    ensure!(
-        track_id == tkhd.track_id,
-        "trak track id {track_id} disagrees with tkhd {}",
-        tkhd.track_id
-    );
     let mdia = find(trak.payload, b"mdia").context("trak has no mdia")?;
     let mdhd_atom = find(mdia.payload, b"mdhd").context("mdia has no mdhd")?;
     let mdhd = parse_mdhd(&full_atom(mdhd_atom.payload, "mdhd")?)?;
@@ -374,7 +319,7 @@ fn read_source_track(trak: &Atom) -> Result<TrackState> {
     let stbl = find(minf.payload, b"stbl").context("minf has no stbl")?;
     let stsd = find(stbl.payload, b"stsd").context("stbl has no stsd")?;
     Ok(TrackState {
-        track_id: tkhd.track_id,
+        track_id,
         handler,
         tkhd,
         mdhd,
@@ -397,7 +342,6 @@ fn copy_box(atom: &Atom) -> Result<Bytes> {
 fn parse_tkhd(header: &FullAtom) -> Result<SourceTkhd> {
     let body = header.body;
     let v1 = header.is_version_one();
-    let track_id = read_u32(body, if v1 { 16 } else { 8 })?;
     let (layer_offset, volume_offset, matrix_offset, width_offset, height_offset) = if v1 {
         (40, 44, 48, 84, 88)
     } else {
@@ -409,7 +353,6 @@ fn parse_tkhd(header: &FullAtom) -> Result<SourceTkhd> {
     }
     Ok(SourceTkhd {
         flags: header.flags,
-        track_id,
         layer: read_u16(body, layer_offset)?,
         alternate_group: read_u16(body, layer_offset + 2)?,
         volume: read_u16(body, volume_offset)?,
@@ -647,7 +590,7 @@ fn write_tkhd(track: &TrackState, duration: u64) -> Bytes {
     let mut payload = BytesMut::new();
     payload.put_u64(0);
     payload.put_u64(0);
-    payload.put_u32(tkhd.track_id);
+    payload.put_u32(track.track_id);
     payload.put_u32(0);
     payload.put_u64(duration);
     payload.put_bytes(0, 8);
@@ -790,8 +733,8 @@ mod tests {
         },
         sample::{AudioConfig, AudioSample, StreamSet, VideoSample},
         test_support::{
-            FIXTURE_MP4, cuts, delta_frame_annexb, fixture_video_config, keyframe_annexb, mono_48k,
-            push_in_chunks,
+            FIXTURE_MP4, atom_offsets, convert_fragmented_mp4, cuts, delta_frame_annexb,
+            fixture_video_config, keyframe_annexb, mono_48k, push_in_chunks,
         },
     };
 
@@ -837,41 +780,40 @@ mod tests {
         (events, error)
     }
 
-    fn try_convert(file: &[u8]) -> anyhow::Result<Vec<u8>> {
-        let mut builder = None;
-        let mut offset = 0_usize;
-        while offset < file.len() {
-            let header = parse_atom_header(&file[offset..], (file.len() - offset) as u64)?;
-            let size = header.size as usize;
-            let atom = &file[offset..offset + size];
-            match &header.kind {
-                b"moov" => builder = Some(ProgressiveMp4::new(atom)?),
-                b"moof" => {
-                    let mdat_offset = offset + size;
-                    let mdat =
-                        parse_atom_header(&file[mdat_offset..], (file.len() - mdat_offset) as u64)?;
-                    assert_eq!(mdat.kind, *b"mdat");
-                    builder
-                        .as_mut()
-                        .unwrap()
-                        .push_fragment(atom, offset as u64, mdat.size)?;
-                    offset += size + mdat.size as usize;
-                    continue;
-                }
-                _ => {}
-            }
-            offset += size;
-        }
-        let plan = builder.unwrap().finish()?;
-        let mut out = plan.header.to_vec();
-        for range in plan.ranges {
-            out.extend_from_slice(&file[range.start as usize..range.end as usize]);
-        }
-        Ok(out)
+    fn convert(file: &[u8]) -> Vec<u8> {
+        convert_fragmented_mp4(file).unwrap()
     }
 
-    fn convert(file: &[u8]) -> Vec<u8> {
-        try_convert(file).unwrap()
+    fn audio_file() -> Vec<u8> {
+        mux(&[
+            MediaEvent::Streams(StreamSet {
+                has_video: false,
+                has_audio: true,
+            }),
+            MediaEvent::AudioConfig(AudioConfig::Aac(mono_48k())),
+            MediaEvent::Audio(AudioSample {
+                data: sample_data(2),
+                pts: Timestamp::ZERO,
+                audio_level: None,
+            }),
+            MediaEvent::Audio(AudioSample {
+                data: sample_data(2),
+                pts: Timestamp::from_millis(20),
+                audio_level: None,
+            }),
+        ])
+    }
+
+    fn audio_fragment() -> (Vec<u8>, Vec<u8>, u64, u64) {
+        let file = audio_file();
+        let moof = atom_offsets(&file, b"moof")[0];
+        let mdat = atom_offsets(&file, b"mdat")[0];
+        (
+            moov(&file).to_vec(),
+            file[moof..mdat].to_vec(),
+            moof as u64,
+            u64::from(read_u32(&file, mdat).unwrap()),
+        )
     }
 
     fn moov_payload(moov: &[u8]) -> &[u8] {
@@ -1044,6 +986,74 @@ mod tests {
     }
 
     #[test]
+    fn push_fragment_rejects_an_unknown_track() {
+        // Arrange
+        let (moov_bytes, mut moof, moof_offset, mdat_size) = audio_fragment();
+        let track_id = atom_offsets(&moof, b"tfhd")[0] + 12;
+        moof[track_id..track_id + 4].copy_from_slice(&9999_u32.to_be_bytes());
+        let mut builder = ProgressiveMp4::new(&moov_bytes).unwrap();
+
+        // Act
+        let error = builder
+            .push_fragment(&moof, moof_offset, mdat_size)
+            .unwrap_err()
+            .to_string();
+
+        // Assert
+        assert!(
+            error.contains("fragment references unknown track 9999"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn push_fragment_rejects_a_moof_offset_that_overflows() {
+        // Arrange
+        let (moov_bytes, moof, _, mdat_size) = audio_fragment();
+        let moof_offset = u64::MAX - moof.len() as u64 - 8;
+        let mut builder = ProgressiveMp4::new(&moov_bytes).unwrap();
+
+        // Act
+        let error = builder
+            .push_fragment(&moof, moof_offset, mdat_size)
+            .unwrap_err()
+            .to_string();
+
+        // Assert
+        assert!(error.contains("fragment offset overflow"), "{error}");
+    }
+
+    #[test]
+    fn push_fragment_leaves_the_builder_unchanged_on_error() {
+        // Arrange
+        let (moov_bytes, moof, moof_offset, mdat_size) = audio_fragment();
+        let mut expected_builder = ProgressiveMp4::new(&moov_bytes).unwrap();
+        expected_builder
+            .push_fragment(&moof, moof_offset, mdat_size)
+            .unwrap();
+        let expected = expected_builder.finish().unwrap();
+        let mut builder = ProgressiveMp4::new(&moov_bytes).unwrap();
+
+        // Act
+        let error = builder
+            .push_fragment(&moof, moof_offset, mdat_size + 1)
+            .unwrap_err()
+            .to_string();
+        builder
+            .push_fragment(&moof, moof_offset, mdat_size)
+            .unwrap();
+        let plan = builder.finish().unwrap();
+
+        // Assert
+        assert!(
+            error.contains("mdat payload has 1 bytes after the last sample"),
+            "{error}"
+        );
+        assert_eq!(plan.header, expected.header);
+        assert_eq!(plan.ranges, expected.ranges);
+    }
+
+    #[test]
     fn converts_out_of_order_audio_samples_in_file_order() {
         // Arrange: the second fragment starts before the first ends
         let events = vec![
@@ -1175,24 +1185,7 @@ mod tests {
     #[test]
     fn omits_the_empty_edit_when_the_delay_is_zero() {
         // Arrange: audio starting at zero
-        let events = vec![
-            MediaEvent::Streams(StreamSet {
-                has_video: false,
-                has_audio: true,
-            }),
-            MediaEvent::AudioConfig(AudioConfig::Aac(mono_48k())),
-            MediaEvent::Audio(AudioSample {
-                data: sample_data(2),
-                pts: Timestamp::ZERO,
-                audio_level: None,
-            }),
-            MediaEvent::Audio(AudioSample {
-                data: sample_data(2),
-                pts: Timestamp::from_millis(20),
-                audio_level: None,
-            }),
-        ];
-        let fragmented = mux(&events);
+        let fragmented = audio_file();
 
         // Act
         let progressive = convert(&fragmented);
@@ -1229,7 +1222,7 @@ mod tests {
         fragmented[mdhd + 20..mdhd + 24].copy_from_slice(&8_371_072_u32.to_be_bytes());
 
         // Act
-        let error = try_convert(&fragmented).unwrap_err().to_string();
+        let error = convert_fragmented_mp4(&fragmented).unwrap_err().to_string();
 
         // Assert
         assert!(error.contains("cannot hold"), "{error}");
@@ -1260,7 +1253,7 @@ mod tests {
         let fragmented = mux(&events);
 
         // Act
-        let error = try_convert(&fragmented).unwrap_err().to_string();
+        let error = convert_fragmented_mp4(&fragmented).unwrap_err().to_string();
 
         // Assert
         assert!(error.contains("presentation time"), "{error}");

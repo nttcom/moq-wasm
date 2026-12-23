@@ -177,7 +177,6 @@ fn scan_fragmented_mp4(path: &LocalPath) -> Result<ProgressivePlan> {
     let mut builder = ProgressiveMp4::new(&moov)?;
     offset = atom_end(offset, moov_header)?;
 
-    let mut fragment_count = 0_usize;
     while offset < file_len {
         let moof_header = read_atom_header(&mut file, offset, file_len)?;
         ensure!(
@@ -201,9 +200,7 @@ fn scan_fragmented_mp4(path: &LocalPath) -> Result<ProgressivePlan> {
         let mdat_end = atom_end(moof_end, mdat_header)?;
         builder.push_fragment(&moof, offset, mdat_header.size)?;
         offset = mdat_end;
-        fragment_count += 1;
     }
-    ensure!(fragment_count > 0, "fragmented MP4 has no fragments");
     builder.finish()
 }
 
