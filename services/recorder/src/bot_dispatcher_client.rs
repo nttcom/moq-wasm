@@ -134,71 +134,14 @@ impl BotDispatcherClient {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
-
-    use http_server::{HttpServer, error_response, json_response, read_json};
-    use hyper::{StatusCode as HttpStatus, header::AUTHORIZATION};
-    use tokio::net::TcpListener;
-
     use super::*;
-
-    type Calls = Arc<Mutex<Vec<(String, String, Option<String>, Value)>>>;
-
-    const BINDING_KEY_HEADER: &str = "x-bot-binding-key";
-
-    async fn bot_dispatcher(
-        key: Option<&str>,
-        binding_key: Option<&str>,
-    ) -> (BotDispatcherClient, Calls, HttpServer) {
-        let calls: Calls = Arc::default();
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}/", listener.local_addr().unwrap());
-        let seen = Arc::clone(&calls);
-        let server = HttpServer::run(listener, move |request, _| {
-            let path = request.uri().path().to_string();
-            let authorization = request
-                .headers()
-                .get(AUTHORIZATION)
-                .and_then(|value| value.to_str().ok())
-                .unwrap_or_default()
-                .to_string();
-            let binding_key = request
-                .headers()
-                .get(BINDING_KEY_HEADER)
-                .and_then(|value| value.to_str().ok())
-                .map(str::to_string);
-            let seen = Arc::clone(&seen);
-            async move {
-                let body = read_json::<Value, _>(request.into_body())
-                    .await
-                    .unwrap_or_default();
-                seen.lock()
-                    .unwrap()
-                    .push((path.clone(), authorization, binding_key, body));
-                if path.ends_with("/heartbeat") {
-                    error_response(HttpStatus::GONE, "ended")
-                } else {
-                    json_response(HttpStatus::OK, &json!({ "token": "jwt" }))
-                }
-            }
-        });
-        (
-            BotDispatcherClient::new(
-                url,
-                "recorder".into(),
-                "b1".into(),
-                key.map(str::to_string),
-                binding_key.map(str::to_string),
-            ),
-            calls,
-            server,
-        )
-    }
+    use crate::test_support::fake_bot_dispatcher;
 
     #[tokio::test]
     async fn a_bot_presents_its_key_and_stops_once_bot_dispatcher_takes_it_as_ended() {
         // Arrange
-        let (client, calls, _server) = bot_dispatcher(Some("key"), None).await;
+        let fake = fake_bot_dispatcher(Some("key"), None).await;
+        let (client, calls) = (&fake.client, &fake.calls);
 
         // Act
         let token = client.token().await.unwrap();
@@ -230,7 +173,8 @@ mod tests {
     #[tokio::test]
     async fn a_bot_sends_its_binding_key_header_alongside_the_bearer() {
         // Arrange
-        let (client, calls, _server) = bot_dispatcher(Some("key"), Some("binding-key")).await;
+        let fake = fake_bot_dispatcher(Some("key"), Some("binding-key")).await;
+        let (client, calls) = (&fake.client, &fake.calls);
 
         // Act
         client.token().await.unwrap();
@@ -264,7 +208,8 @@ mod tests {
     #[tokio::test]
     async fn heartbeats_report_the_recording_once_it_exists() {
         // Arrange
-        let (client, calls, _server) = bot_dispatcher(Some("key"), None).await;
+        let fake = fake_bot_dispatcher(Some("key"), None).await;
+        let (client, calls) = (&fake.client, &fake.calls);
 
         // Act
         client

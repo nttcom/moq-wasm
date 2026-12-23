@@ -516,6 +516,7 @@ async fn launch_composite(
 mod tests {
     use super::*;
     use crate::test_support::{
+        FakeBotDispatcherOptions, FakeHeartbeatReply, fake_bot_dispatcher_with,
         namespace_accepting_relay, room_record, room_record_key, scratch_dir,
         unreachable_dispatcher,
     };
@@ -746,7 +747,7 @@ mod tests {
             &dir,
             store.clone(),
             store_url,
-            namespace_accepting_relay().await,
+            namespace_accepting_relay().await.url,
             JobLauncher::Local {
                 program: PathBuf::from("unused"),
             },
@@ -782,7 +783,7 @@ mod tests {
             &dir,
             store.clone(),
             store_url.clone(),
-            namespace_accepting_relay().await,
+            namespace_accepting_relay().await.url,
             JobLauncher::Local {
                 program: PathBuf::from("unused"),
             },
@@ -842,7 +843,7 @@ mod tests {
             &dir,
             store.clone(),
             store_url,
-            namespace_accepting_relay().await,
+            namespace_accepting_relay().await.url,
             JobLauncher::Local {
                 program: PathBuf::from("unused"),
             },
@@ -886,7 +887,7 @@ mod tests {
             &dir,
             store.clone(),
             store_url,
-            namespace_accepting_relay().await,
+            namespace_accepting_relay().await.url,
             JobLauncher::Local {
                 program: dir.join("missing"),
             },
@@ -915,6 +916,152 @@ mod tests {
         assert!(matches!(composite, Some(JobState::Failed(_))));
         assert_eq!(transcript, Some(JobState::Waiting));
         assert_eq!(args.first().map(String::as_str), Some("transcribe"));
+    }
+
+    #[tokio::test]
+    async fn a_stop_before_the_join_leaves_no_recording_and_reports_finished() {
+        // Arrange
+        let dir = scratch_dir();
+        let store_url = Url::from_directory_path(dir.join("store")).unwrap();
+        let store = RecordingStore::open(&store_url).unwrap();
+        let dispatcher = fake_bot_dispatcher_with(
+            Some("key"),
+            None,
+            FakeBotDispatcherOptions {
+                token_ended: false,
+                heartbeats: vec![
+                    FakeHeartbeatReply::Stop(false),
+                    FakeHeartbeatReply::Stop(true),
+                ],
+            },
+        )
+        .await;
+        dispatcher.client.set_recording_id("id");
+        let relay = namespace_accepting_relay().await;
+        let args_file = dir.join("args.txt");
+        let launcher = fake_job(&dir, &args_file);
+        let mut job = recording_job(
+            &dir,
+            store.clone(),
+            store_url,
+            relay.url.clone(),
+            launcher.clone(),
+            Some(TranscribeLaunch::Ready {
+                model: "cohere-transcribe-2".to_string(),
+                language: "ja".to_string(),
+                asr_url: "http://asr.invalid".to_string(),
+                asr_identity_token: false,
+                launcher: launcher.clone(),
+            }),
+        );
+        job.visual_index = VisualIndexLaunch::Ready { launcher };
+        job.record_state.composite = true;
+        job.dispatcher = Arc::clone(&dispatcher.client);
+        store.write_state(&job.record_state).await.unwrap();
+        store.add_to_room(&job.record_state).await.unwrap();
+
+        // Act
+        let result = job.record().await;
+
+        // Assert
+        let state = store.read_state(&room_record_key()).await.unwrap();
+        let room = store.room_recordings("anon/room").await.unwrap();
+        let requests = relay.requests.lock().unwrap().clone();
+        let calls = dispatcher.calls.lock().unwrap();
+        let last = calls.last().expect("a final heartbeat");
+        let last_path = last.0.clone();
+        let last_body = last.3.clone();
+        drop(calls);
+        let job_launched = args_file.exists();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(result.is_ok());
+        assert!(state.is_none());
+        assert!(room.is_empty());
+        assert!(requests.is_empty());
+        assert!(!job_launched);
+        assert_eq!(last_path, "/bots/recorder/b1/heartbeat");
+        assert_eq!(last_body["state"], "finished");
+        assert!(last_body.get("output").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_bot_creates_nothing_and_ends_ok() {
+        // Arrange
+        let dir = scratch_dir();
+        let store_url = Url::from_directory_path(dir.join("store")).unwrap();
+        let store = RecordingStore::open(&store_url).unwrap();
+        let dispatcher = fake_bot_dispatcher_with(
+            Some("key"),
+            None,
+            FakeBotDispatcherOptions {
+                token_ended: true,
+                ..Default::default()
+            },
+        )
+        .await;
+        let mut args = bot_args(LauncherKind::Local, None, None);
+        args.store = store_url;
+        args.output_dir = dir.join("out");
+
+        // Act
+        let result = prepare(args, &dispatcher.client).await;
+
+        // Assert
+        let state = store.read_state(&room_record_key()).await.unwrap();
+        let room = store.room_recordings("anon/room").await.unwrap();
+        let calls = dispatcher.calls.lock().unwrap();
+        let paths: Vec<&str> = calls.iter().map(|(path, ..)| path.as_str()).collect();
+        let paths: Vec<String> = paths.into_iter().map(str::to_string).collect();
+        drop(calls);
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(result.is_ok());
+        assert!(state.is_none());
+        assert!(room.is_empty());
+        assert_eq!(paths, ["/bots/recorder/b1/token"]);
+    }
+
+    #[tokio::test]
+    async fn a_stop_after_joining_keeps_the_finished_recording() {
+        // Arrange
+        let dir = scratch_dir();
+        let store_url = Url::from_directory_path(dir.join("store")).unwrap();
+        let store = RecordingStore::open(&store_url).unwrap();
+        let dispatcher = fake_bot_dispatcher_with(
+            Some("key"),
+            None,
+            FakeBotDispatcherOptions {
+                token_ended: false,
+                heartbeats: vec![FakeHeartbeatReply::Stop(false)],
+            },
+        )
+        .await;
+        let relay = namespace_accepting_relay().await;
+        let mut job = recording_job(
+            &dir,
+            store.clone(),
+            store_url,
+            relay.url.clone(),
+            JobLauncher::Local {
+                program: PathBuf::from("unused"),
+            },
+            None,
+        );
+        job.dispatcher = Arc::clone(&dispatcher.client);
+        store.write_state(&job.record_state).await.unwrap();
+        store.add_to_room(&job.record_state).await.unwrap();
+
+        // Act
+        let result = job.record().await;
+
+        // Assert
+        let state = store.read_state(&room_record_key()).await.unwrap().unwrap();
+        let room = store.room_recordings("anon/room").await.unwrap();
+        let requests = relay.requests.lock().unwrap().clone();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(result.is_ok());
+        assert_eq!(state.state, RoomState::Finished);
+        assert_eq!(room, [room_record_key()]);
+        assert_eq!(requests, ["SUBSCRIBE_NAMESPACE", "PUBLISH_NAMESPACE"]);
     }
 
     #[test]
@@ -963,7 +1110,7 @@ mod tests {
             &dir,
             store.clone(),
             store_url.clone(),
-            namespace_accepting_relay().await,
+            namespace_accepting_relay().await.url,
             JobLauncher::Local {
                 program: PathBuf::from("unused"),
             },
