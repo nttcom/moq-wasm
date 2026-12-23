@@ -141,8 +141,9 @@ impl Config {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn,cascading_relay_e2e=info"));
+    let env_filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+        tracing_subscriber::EnvFilter::new("warn,cascading_relay_e2e=info,e2e_client=info")
+    });
     tracing_subscriber::fmt().with_env_filter(env_filter).init();
 
     let config = Config::from_args()?;
