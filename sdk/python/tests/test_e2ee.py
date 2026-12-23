@@ -178,7 +178,14 @@ async def test_encrypted_broadcast_round_trips_catalog_media_tracks_timeline_and
             sensor_rotated = await within(anext(sensors_follow))
             audio_rotated = await within(anext(audio))
             await within(media.remove_track("audio"))
-            rotated_catalog = await within(anext(catalogs))
+
+            async def catalog_without_audio():
+                while True:
+                    catalog = await anext(catalogs)
+                    if catalog.select(role="audio") is None:
+                        return catalog
+
+            rotated_catalog = await within(catalog_without_audio())
 
             # Assert: everything under key 2 decrypts
             assert second_record == {"T": 2, "data": "after"}
