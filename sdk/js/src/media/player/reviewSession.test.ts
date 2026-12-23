@@ -10,6 +10,7 @@ import {
   steppedFrameMicros
 } from './reviewSession'
 import { StreamResetError } from '../../core/session'
+import { settle } from '../../testing/settle'
 import { FakeSession, receivedObject } from './testing/fakeSession'
 import {
   followingVideoTimeline,
@@ -159,6 +160,28 @@ test('a review that has ended does not tell the host its windows have ended', as
 
   // Assert
   expect(calls.windowsEnded).toBe(0)
+})
+
+test('a review the page ends as its window starts plays nothing', async () => {
+  // Arrange
+  const session = new FakeSession(undefined, [], vodObjects())
+  const tracks = vodTracks(20_000)
+  const { host, played } = recordingHost(tracks)
+  const review = reviewOf(FIRST_GROUP, session, vodTimeline(tracks), host, groupStore())
+  const started = new Promise<void>((resolve) => {
+    host.windowStarted = () => {
+      review.end()
+      resolve()
+    }
+  })
+
+  // Act
+  review.start()
+  await started
+  await settle()
+
+  // Assert
+  expect(played).toEqual([])
 })
 
 test('a paused review fetches its group and the two it was moving toward, not the window after it', async () => {

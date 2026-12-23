@@ -3,7 +3,7 @@ import { type GroupLink, type GroupMember, type PlayableRange, registerGroupMemb
 import type { LivePlayer } from './livePlayer'
 import { PlaybackGroup } from './playbackGroup'
 import type { RecordedEvent } from '../recordedEvents'
-import { FakeMediaEnvironment } from './testing/fakeMediaEnvironment'
+import { type FakeAudioContext, FakeMediaEnvironment } from './testing/fakeMediaEnvironment'
 import { collectReportedErrors } from '../internal/testing/reportedErrors'
 
 const SECOND = 1_000_000
@@ -346,6 +346,55 @@ test('a removed player is told the position to play on from alone, and the group
     { kind: 'leave', positionMicros: T0 + 30 * SECOND }
   ])
   expect(stays.last).toEqual({ kind: 'align', positionMicros: T0 + 40 * SECOND })
+})
+
+test('the group closes the context it made when the last player leaves, and makes a new one for a later player', () => {
+  // Arrange
+  const first = new FakeMember(live(0, 60))
+  const second = new FakeMember(live(0, 60))
+  const firstPlayer = fakePlayer(first)
+  const secondPlayer = fakePlayer(second)
+  const group = new PlaybackGroup()
+  group.add(firstPlayer)
+  group.add(secondPlayer)
+  const context = first.link!.clock.audioContext(48_000) as FakeAudioContext
+  expect(environment.audioContexts).toEqual([context])
+  expect(context.lifecycleCalls).toEqual([])
+
+  // Act
+  group.remove(firstPlayer)
+  const whileOneRemains = [...context.lifecycleCalls]
+  group.remove(secondPlayer)
+
+  // Assert
+  expect(whileOneRemains).toEqual([])
+  expect(context.lifecycleCalls).toEqual(['close'])
+
+  // Act
+  const added = new FakeMember(live(0, 60))
+  group.add(fakePlayer(added))
+  const next = added.link!.clock.audioContext(48_000) as FakeAudioContext
+
+  // Assert
+  expect(next).not.toBe(context)
+  expect(next.lifecycleCalls).toEqual([])
+})
+
+test('a context given by the page is never closed when every player leaves', () => {
+  // Arrange
+  const pageContext = new AudioContext({ sampleRate: 48_000 }) as FakeAudioContext
+  const member = new FakeMember(live(0, 60))
+  member.audioContext = pageContext
+  const player = fakePlayer(member)
+  const group = new PlaybackGroup()
+  group.add(player)
+  expect(member.link!.clock.audioContext(48_000)).toBe(pageContext)
+
+  // Act
+  group.remove(player)
+
+  // Assert
+  expect(pageContext.lifecycleCalls).toEqual([])
 })
 
 test('pausing stops the position and pauses every player', () => {
