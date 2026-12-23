@@ -27,20 +27,28 @@
 //!
 //! ```rust,no_run
 //! # use moq_wasm::e2ee::{KeyRotationNeeded, NamespaceKeys};
+//! # use tokio::sync::broadcast::error::RecvError;
 //! # fn watch(keys: &NamespaceKeys) {
 //! let mut rotations = keys.key_rotation_needed();
 //! tokio::spawn(async move {
-//!     while let Ok(KeyRotationNeeded { key_id, track }) = rotations.recv().await {
-//!         eprintln!(
-//!             "rotate key {} for {}/{}",
-//!             key_id.get(),
-//!             track.namespace(),
-//!             track.track_name()
-//!         );
+//!     loop {
+//!         match rotations.recv().await {
+//!             Ok(KeyRotationNeeded { key_id, track }) => eprintln!(
+//!                 "rotate key {} for {}/{}",
+//!                 key_id.get(),
+//!                 track.namespace(),
+//!                 track.track_name()
+//!             ),
+//!             Err(RecvError::Lagged(_)) => continue,
+//!             Err(RecvError::Closed) => break,
+//!         }
 //!     }
 //! });
 //! # }
 //! ```
+//!
+//! `Lagged` means signals were dropped, so the handler should rotate the
+//! current send key rather than rely on having seen every track.
 
 pub use broadcast::{E2eeError, KeyRotationNeeded, NamespaceKeys};
 pub use secure_objects::{CipherSuite, FullTrackName, KeyError, KeyId, TrackBaseKey};
