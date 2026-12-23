@@ -6,7 +6,7 @@ use bytes::{BufMut, Bytes, BytesMut};
 use crate::{
     mp4::{
         atom::{Atom, FullAtom, find, full_atom, parse_atom_header, read_u32, strict_atoms},
-        fragment::read_fragment_with,
+        fragment::read_fragment,
         isobmff::{UNITY_MATRIX, ftyp, full_box, plain_box},
         track::{Media, read_track},
     },
@@ -147,7 +147,7 @@ impl ProgressiveMp4 {
         let mdat_payload_bytes = mdat_size - 8;
         let mdat_payload_length =
             usize::try_from(mdat_payload_bytes).context("mdat is too large to index")?;
-        let fragment = read_fragment_with(payload, moof_size, mdat_payload_length, true)?;
+        let fragment = read_fragment(payload, moof_size, mdat_payload_length, true)?;
         let mdat_payload_start = moof_offset
             .checked_add(header.size)
             .and_then(|offset| offset.checked_add(8))
