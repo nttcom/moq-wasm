@@ -161,6 +161,9 @@ export class ReviewSession {
       }
       this.behindSeconds = this.timeline.groups.secondsBehindLive(pending.start)
       this.host.windowStarted()
+      if (!this.isCurrent()) {
+        return
+      }
       const played = await this.host.playWindow({ ...pending, audio: this.unplayedAudio(pending.audio) }, this)
       previous = pending
       pending = played ? await (upcoming ?? this.fetchWindow(pending.nextGroup)) : undefined
