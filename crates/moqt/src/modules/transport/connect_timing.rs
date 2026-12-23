@@ -39,9 +39,7 @@ impl ConnectPhase {
 #[derive(Debug, Clone, Copy)]
 enum Operation {
     Connect,
-    Attempt {
-        start_offset: Duration,
-    },
+    Attempt,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     Accept,
 }
@@ -52,10 +50,14 @@ pub(crate) struct ConnectTiming {
     connect_id: Option<String>,
     attempt_id: Option<String>,
     transport: Option<&'static str>,
+    remote_address: Option<std::net::SocketAddr>,
     started: Duration,
+    start_offset: Option<Duration>,
     pending: Option<(ConnectPhase, Duration)>,
     phases: [Option<Duration>; PHASE_COUNT],
     outcome: &'static str,
+    error: Option<String>,
+    absorbed: bool,
 }
 
 impl ConnectTiming {
@@ -65,10 +67,14 @@ impl ConnectTiming {
             connect_id: None,
             attempt_id: None,
             transport: None,
+            remote_address: None,
             started: executor::now(),
+            start_offset: None,
             pending: None,
             phases: [None; PHASE_COUNT],
             outcome: "cancelled",
+            error: None,
+            absorbed: false,
         }
     }
 
@@ -83,11 +89,10 @@ impl ConnectTiming {
     }
 
     pub(crate) fn attempt(&self, transport: &'static str) -> Self {
-        let mut timing = Self::new(Operation::Attempt {
-            start_offset: executor::now() - self.started,
-        });
+        let mut timing = Self::new(Operation::Attempt);
         timing.connect_id = self.connect_id.clone();
         timing.transport = Some(transport);
+        timing.start_offset = Some(executor::now() - self.started);
         timing
     }
 
@@ -112,19 +117,40 @@ impl ConnectTiming {
         self.transport = Some(transport);
     }
 
+    pub(crate) fn set_remote_address(&mut self, remote: std::net::SocketAddr) {
+        self.remote_address = Some(remote);
+    }
+
     pub(crate) fn enter(&mut self, phase: ConnectPhase) {
         let now = executor::now();
         self.end_phase(now);
         self.pending = Some((phase, now));
     }
 
-    pub(crate) fn finish<T>(mut self, result: &anyhow::Result<T>) {
+    pub(crate) fn complete<T>(&mut self, result: &anyhow::Result<T>) {
         if result.is_ok() {
             self.end_phase(executor::now());
             self.outcome = "ok";
         } else {
             self.outcome = "failed";
+            self.error = result.as_ref().err().map(|error| format!("{error:#}"));
         }
+    }
+
+    pub(crate) fn finish<T>(mut self, result: &anyhow::Result<T>) {
+        self.complete(result);
+    }
+
+    pub(crate) fn take_over(&mut self, mut attempt: ConnectTiming) {
+        self.attempt_id = attempt.attempt_id.take();
+        self.transport = attempt.transport;
+        self.start_offset = attempt.start_offset;
+        for (phase, attempt_phase) in self.phases.iter_mut().zip(attempt.phases) {
+            if attempt_phase.is_some() {
+                *phase = attempt_phase;
+            }
+        }
+        attempt.absorbed = true;
     }
 
     fn end_phase(&mut self, now: Duration) {
@@ -140,21 +166,19 @@ impl ConnectTiming {
 
 impl Drop for ConnectTiming {
     fn drop(&mut self) {
-        if cfg!(target_arch = "wasm32") {
+        if cfg!(target_arch = "wasm32") || self.absorbed {
             return;
         }
         let now = executor::now();
         let elapsed_ms = millis(now - self.started);
-        let start_offset_ms = match self.operation {
-            Operation::Attempt { start_offset } => Some(millis(start_offset)),
-            Operation::Connect | Operation::Accept => None,
-        };
+        let start_offset_ms = self.start_offset.map(millis);
         macro_rules! log_timing {
-            ($message:literal) => {
-                tracing::info!(
+            ($level:ident, $message:literal) => {
+                tracing::$level!(
                     connect_id = self.connect_id.as_deref(),
                     connect_attempt_id = self.attempt_id.as_deref(),
                     transport = self.transport,
+                    remote_address = ?self.remote_address,
                     outcome = self.outcome,
                     pending_phase = self.pending.map(|(phase, _)| phase.name()),
                     pending_phase_ms = self.pending.map(|(_, started)| millis(now - started)),
@@ -169,14 +193,25 @@ impl Drop for ConnectTiming {
                     tls_handshake_ms = self.phase_ms(ConnectPhase::TlsHandshake),
                     web_socket_upgrade_ms = self.phase_ms(ConnectPhase::WebSocketUpgrade),
                     qmux_setup_ms = self.phase_ms(ConnectPhase::QmuxSetup),
+                    error = self.error.as_deref(),
                     $message
                 )
             };
         }
         match self.operation {
-            Operation::Connect => log_timing!("transport connect finished"),
-            Operation::Attempt { .. } => log_timing!("transport attempt finished"),
-            Operation::Accept => log_timing!("transport accept finished"),
+            Operation::Connect if self.outcome == "ok" => {
+                log_timing!(info, "transport connected");
+            }
+            Operation::Connect => log_timing!(debug, "transport connect finished"),
+            Operation::Attempt => log_timing!(info, "transport attempt finished"),
+            Operation::Accept => {
+                let tls_pending = matches!(self.pending, Some((ConnectPhase::TlsHandshake, _)));
+                if self.outcome != "ok" && tls_pending {
+                    log_timing!(debug, "transport accept finished");
+                } else {
+                    log_timing!(info, "transport accept finished");
+                }
+            }
         }
     }
 }

@@ -88,6 +88,14 @@ fn log_connect_failure(target: &ConnectTarget, error: &anyhow::Error) {
     );
 }
 
+fn dial_transport(target: &ConnectTarget) -> &'static str {
+    match target.transport {
+        ClientTransport::Quic => "QUIC",
+        ClientTransport::WebTransport => "WebTransport",
+        ClientTransport::WebSocket => "WebSocket",
+    }
+}
+
 pub(crate) struct SessionCreator<T: TransportProtocol> {
     pub(crate) transport_creator: T::ConnectionCreator,
     pub(crate) authorization_token: Option<AuthorizationTokenSource>,
@@ -224,7 +232,11 @@ impl<T: TransportProtocol> SessionCreator<T> {
             Ok(connection) => connect_span.in_scope(|| {
                 let transport = connection.negotiated_protocol().transport_name();
                 connect.set_transport(transport);
+                if let Some(remote) = connection.addresses().remote {
+                    connect.set_remote_address(remote);
+                }
                 connect.finish(&opened);
+                #[cfg(target_arch = "wasm32")]
                 tracing::info!(
                     transport,
                     remote_address = ?connection.addresses().remote,
@@ -276,7 +288,10 @@ impl<T: TransportProtocol> SessionCreator<T> {
             .filter(|_| target.web_socket_fallback().is_some());
         let Some(head_start) = head_start else {
             connect.enter(ConnectPhase::Transport);
-            return self.dial(target, connect).await;
+            let attempt = connect.attempt(dial_transport(target));
+            let (attempt, connection) = self.dial(target, attempt).await?;
+            connect.take_over(attempt);
+            return Ok(connection);
         };
         if !target.is_resolved() {
             connect.enter(ConnectPhase::Dns);
@@ -292,19 +307,20 @@ impl<T: TransportProtocol> SessionCreator<T> {
     async fn dial(
         &self,
         target: &ConnectTarget,
-        connect: &ConnectTiming,
-    ) -> anyhow::Result<BoxedConnection> {
-        let mut attempt = connect.attempt(match target.transport {
-            ClientTransport::Quic => "QUIC",
-            ClientTransport::WebTransport => "WebTransport",
-            ClientTransport::WebSocket => "WebSocket",
-        });
+        mut attempt: ConnectTiming,
+    ) -> anyhow::Result<(ConnectTiming, BoxedConnection)> {
         let dialed = self
             .transport_creator
             .create_new_transport(target, &mut attempt)
             .await;
-        attempt.finish(&dialed);
-        dialed
+        attempt.complete(&dialed);
+        match dialed {
+            Ok(connection) => Ok((attempt, connection)),
+            Err(error) => {
+                drop(attempt);
+                Err(error)
+            }
+        }
     }
 
     async fn race(
@@ -312,25 +328,34 @@ impl<T: TransportProtocol> SessionCreator<T> {
         target: &ConnectTarget,
         web_socket: &ConnectTarget,
         head_start: Duration,
-        connect: &ConnectTiming,
+        connect: &mut ConnectTiming,
     ) -> anyhow::Result<BoxedConnection> {
-        let mut primary = pin!(self.dial(target, connect));
+        let primary_attempt = connect.attempt(dial_transport(target));
+        let mut primary = pin!(self.dial(target, primary_attempt));
         let early_failure = match executor::timeout(head_start, primary.as_mut()).await {
-            Ok(Ok(connection)) => return Ok(connection),
+            Ok(Ok((attempt, connection))) => {
+                connect.take_over(attempt);
+                return Ok(connection);
+            }
             Ok(Err(error)) => Some(error),
             Err(()) => None,
         };
-        let mut fallback = pin!(self.dial(web_socket, connect));
+        let fallback_attempt = connect.attempt(dial_transport(web_socket));
+        let mut fallback = pin!(self.dial(web_socket, fallback_attempt));
         let primary_error = match early_failure {
             Some(error) => error,
             None => tokio::select! {
                 biased;
                 result = primary.as_mut() => match result {
-                    Ok(connection) => return Ok(connection),
+                    Ok((attempt, connection)) => {
+                        connect.take_over(attempt);
+                        return Ok(connection);
+                    }
                     Err(error) => error,
                 },
                 result = fallback.as_mut() => match result {
-                    Ok(connection) => {
+                    Ok((attempt, connection)) => {
+                        connect.take_over(attempt);
                         tracing::warn!(
                             url = %target.url,
                             fallback_url = %web_socket.url,
@@ -339,15 +364,25 @@ impl<T: TransportProtocol> SessionCreator<T> {
                         return Ok(connection);
                     }
                     Err(web_socket_error) => {
-                        return primary.await.map_err(|error| {
-                            Self::both_failed(target, &error, web_socket, &web_socket_error)
-                        });
+                        return match primary.await {
+                            Ok((attempt, connection)) => {
+                                connect.take_over(attempt);
+                                Ok(connection)
+                            }
+                            Err(error) => Err(Self::both_failed(
+                                target,
+                                &error,
+                                web_socket,
+                                &web_socket_error,
+                            )),
+                        };
                     }
                 },
             },
         };
         match fallback.await {
-            Ok(connection) => {
+            Ok((attempt, connection)) => {
+                connect.take_over(attempt);
                 tracing::warn!(
                     url = %target.url,
                     fallback_url = %web_socket.url,
@@ -749,17 +784,34 @@ mod tests {
             .unwrap();
 
             // Assert
-            let attempts = telemetry.events("transport attempt finished");
             let accepts = telemetry.events("transport accept finished");
-            let attempt = logged_over(&attempts, transport);
             let accepted = logged_over(&accepts, transport);
-            assert!(attempt.field("connect_attempt_id").is_some());
+            let connects = telemetry.events("transport connected");
+            let connected = logged_over(&connects, transport);
+            assert_eq!(connected.level(), Some(tracing::Level::INFO));
+            assert_eq!(connected.span(), Some("moqt.session.connect"));
+            assert_eq!(connected.field("outcome"), Some("ok"));
+            assert_eq!(connected.field("pending_phase"), None, "{transport}");
+            assert_eq!(connected.field("pending_phase_ms"), None, "{transport}");
+            assert!(connected.field("connect_id").is_some(), "{transport}");
+            assert!(
+                connected.field("connect_attempt_id").is_some(),
+                "{transport}"
+            );
+            assert!(
+                connected
+                    .field("start_offset_ms")
+                    .is_some_and(|offset| offset.parse::<u64>().is_ok()),
+                "{transport}"
+            );
+            assert!(connected.field("remote_address").is_some(), "{transport}");
             assert_eq!(
-                attempt.field("connect_attempt_id"),
+                connected.field("connect_attempt_id"),
                 accepted.field("connect_attempt_id"),
                 "{transport}"
             );
-            for (logged, phases) in [(attempt, dial_phases), (accepted, accept_phases)] {
+            assert_eq!(accepted.level(), Some(tracing::Level::INFO));
+            for (logged, phases) in [(connected, dial_phases), (accepted, accept_phases)] {
                 assert_eq!(logged.field("outcome"), Some("ok"), "{transport}");
                 assert_eq!(logged.field("pending_phase"), None, "{transport}");
                 assert_eq!(logged.field("pending_phase_ms"), None, "{transport}");
@@ -767,12 +819,18 @@ mod tests {
                     assert!(logged.field(phase).is_some(), "{transport} {phase}");
                 }
             }
-            let connects = telemetry.events("transport connect finished");
-            let connected = logged_over(&connects, transport);
-            assert_eq!(connected.span(), Some("moqt.session.connect"));
-            assert_eq!(connected.field("outcome"), Some("ok"));
-            assert_eq!(connected.field("connect_id"), attempt.field("connect_id"));
+            assert!(accepted.field("remote_address").is_some(), "{transport}");
+            let info_connected = telemetry
+                .events("transport connected")
+                .into_iter()
+                .filter(|event| {
+                    event.field("transport") == Some(transport)
+                        && event.level() == Some(tracing::Level::INFO)
+                })
+                .count();
+            assert_eq!(info_connected, 1, "{transport}");
         }
+        assert!(telemetry.events("transport attempt finished").is_empty());
     }
 
     #[tokio::test]
@@ -796,7 +854,7 @@ mod tests {
         // Assert
         let attempts = telemetry.events("transport attempt finished");
         let primary = logged_over(&attempts, "WebTransport");
-        let web_socket = logged_over(&attempts, "WebSocket");
+        assert_eq!(primary.level(), Some(tracing::Level::INFO));
         assert_eq!(primary.field("outcome"), Some("cancelled"));
         assert_eq!(primary.field("pending_phase"), Some("quic_handshake"));
         let pending_ms = primary
@@ -807,21 +865,24 @@ mod tests {
         let elapsed_ms = primary.field("elapsed_ms").unwrap().parse::<u64>().unwrap();
         assert!(pending_ms > 0 && pending_ms <= elapsed_ms);
         assert_eq!(primary.field("quic_handshake_ms"), None);
-        assert_eq!(web_socket.field("outcome"), Some("ok"));
+        assert!(
+            attempts
+                .iter()
+                .all(|event| event.field("transport") != Some("WebSocket"))
+        );
+        let connects = telemetry.events("transport connected");
+        let connected = logged_over(&connects, "WebSocket");
+        assert_eq!(connected.level(), Some(tracing::Level::INFO));
+        assert_eq!(connected.field("outcome"), Some("ok"));
         assert!(primary.field("connect_id").is_some());
-        assert_eq!(primary.field("connect_id"), web_socket.field("connect_id"));
+        assert_eq!(primary.field("connect_id"), connected.field("connect_id"));
         assert_ne!(
             primary.field("connect_attempt_id"),
-            web_socket.field("connect_attempt_id")
+            connected.field("connect_attempt_id")
         );
-        let fallback_start: u64 = web_socket
-            .field("start_offset_ms")
-            .unwrap()
-            .parse()
-            .unwrap();
+        let fallback_start: u64 = connected.field("start_offset_ms").unwrap().parse().unwrap();
         assert!(fallback_start >= 100, "{fallback_start}");
-        let connects = telemetry.events("transport connect finished");
-        assert_eq!(connects[0].field("transport"), Some("WebSocket"));
+        assert!(telemetry.events("transport connect finished").is_empty());
     }
 
     #[tokio::test]
@@ -841,12 +902,16 @@ mod tests {
             ("WebSocket", "web_socket_upgrade"),
         ] {
             let attempt = logged_over(&attempts, transport);
+            assert_eq!(attempt.level(), Some(tracing::Level::INFO), "{transport}");
             assert_eq!(attempt.field("outcome"), Some("failed"), "{transport}");
             assert_eq!(attempt.field("pending_phase"), Some(phase), "{transport}");
             assert!(attempt.field("pending_phase_ms").is_some(), "{transport}");
+            assert!(attempt.field("error").is_some(), "{transport}");
         }
         let connects = telemetry.events("transport connect finished");
+        assert_eq!(connects[0].level(), Some(tracing::Level::DEBUG));
         assert_eq!(connects[0].field("outcome"), Some("failed"));
+        assert!(connects[0].field("error").is_some());
     }
 
     #[tokio::test]
@@ -863,15 +928,65 @@ mod tests {
 
         // Assert
         assert!(timed_out.is_err());
-        for (message, phase) in [
-            ("transport attempt finished", "quic_handshake"),
-            ("transport connect finished", "transport"),
+        for (message, phase, level) in [
+            (
+                "transport attempt finished",
+                "quic_handshake",
+                tracing::Level::INFO,
+            ),
+            (
+                "transport connect finished",
+                "transport",
+                tracing::Level::DEBUG,
+            ),
         ] {
             let logged = telemetry.events(message);
             assert_eq!(logged.len(), 1, "{message}");
+            assert_eq!(logged[0].level(), Some(level), "{message}");
             assert_eq!(logged[0].field("outcome"), Some("cancelled"));
             assert_eq!(logged[0].field("pending_phase"), Some(phase));
+            assert_eq!(logged[0].field("error"), None, "{message}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_tcp_connect_and_close_to_the_web_socket_listener_logs_no_info() {
+        // Arrange
+        let (telemetry, _guard) = capture_telemetry();
+        let (port, accept) = spawn_native_server_handshake("websocket-probe-close");
+
+        // Act: a readiness probe connects to TCP and closes before TLS
+        drop(
+            tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .unwrap(),
+        );
+
+        // Assert
+        let accepted = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let events = telemetry.events("transport accept finished");
+                if !events.is_empty() {
+                    return events;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the WebSocket listener logs the failed accept");
+        assert_eq!(accepted.len(), 1);
+        assert_eq!(accepted[0].level(), Some(tracing::Level::DEBUG));
+        assert_eq!(accepted[0].field("transport"), Some("WebSocket"));
+        assert_eq!(accepted[0].field("pending_phase"), Some("tls_handshake"));
+        assert!(accepted[0].field("error").is_some());
+        assert!(accepted[0].field("remote_address").is_some());
+        assert!(
+            telemetry
+                .events("transport accept finished")
+                .iter()
+                .all(|event| event.level() != Some(tracing::Level::INFO))
+        );
+        accept.abort();
     }
 
     #[tokio::test]

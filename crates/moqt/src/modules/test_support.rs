@@ -1508,6 +1508,7 @@ pub(crate) struct Captured {
     name: String,
     fields: HashMap<String, String>,
     span: Option<String>,
+    level: Option<tracing::Level>,
 }
 
 impl Captured {
@@ -1517,6 +1518,10 @@ impl Captured {
 
     pub(crate) fn span(&self) -> Option<&str> {
         self.span.as_deref()
+    }
+
+    pub(crate) fn level(&self) -> Option<tracing::Level> {
+        self.level
     }
 }
 
@@ -1615,6 +1620,7 @@ where
             name,
             fields: fields.0,
             span: ctx.event_span(event).map(|span| span.name().to_string()),
+            level: Some(*event.metadata().level()),
         });
     }
 
@@ -1630,6 +1636,7 @@ where
             name: span.name().to_string(),
             fields: fields.0,
             span: None,
+            level: None,
         });
     }
 }

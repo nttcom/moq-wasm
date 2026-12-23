@@ -110,17 +110,15 @@ async fn accept_loop(
         executor::spawn("WebSocket Handshake", async move {
             let mut timing = ConnectTiming::accept();
             timing.set_transport("WebSocket");
+            timing.set_remote_address(remote);
             let handshake = handshake(tcp, acceptor, protocols, refusing, &mut timing);
             let result = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake)
                 .await
                 .context("WebSocket handshake timed out")
                 .and_then(|result| result);
             timing.finish(&result);
-            match result {
-                Ok(connection) => {
-                    let _ = accepted_sender.send(connection).await;
-                }
-                Err(error) => tracing::debug!(%error, %remote, "WebSocket handshake failed"),
+            if let Ok(connection) = result {
+                let _ = accepted_sender.send(connection).await;
             }
         });
     }
@@ -133,12 +131,12 @@ async fn handshake(
     refusing: Arc<AtomicBool>,
     timing: &mut ConnectTiming,
 ) -> anyhow::Result<QmuxConnection> {
+    timing.enter(ConnectPhase::TlsHandshake);
     tcp.set_nodelay(true)?;
     let addresses = TransportAddresses {
         remote: Some(tcp.peer_addr()?),
         local_ip: Some(tcp.local_addr()?.ip()),
     };
-    timing.enter(ConnectPhase::TlsHandshake);
     let tls = acceptor.accept(tcp).await.context("TLS handshake failed")?;
 
     timing.enter(ConnectPhase::WebSocketUpgrade);

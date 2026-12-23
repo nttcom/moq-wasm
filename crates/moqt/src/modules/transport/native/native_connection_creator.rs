@@ -205,6 +205,7 @@ impl TransportConnectionCreator for NativeConnectionCreator {
                     }
                     let mut timing = ConnectTiming::accept();
                     timing.set_attempt_id(incoming.orig_dst_cid().to_string());
+                    timing.set_remote_address(incoming.remote_address());
                     return Ok(Box::pin(accept_quic(incoming, self.protocols.clone(), timing)));
                 }
                 accepted = server.web_socket.accept() => {
