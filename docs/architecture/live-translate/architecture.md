@@ -7,7 +7,7 @@ Living document. Update alongside any change to design intent, module boundaries
 `live-translate` (`examples/rust/live-translate`) is an example built on the public Rust SDK (`moq-wasm`, `sdk/rust`) only: it watches a root namespace on a relay and, for each broadcast `{root}/{id}`, publishes `{root}/{id}/translated` with:
 - **MSF catalog**: References the source video/audio plus translated audio and transcript tracks.
 - **Translated audio**: One Opus track per target language (`audio_en`, `audio_es`, `audio_de`, `audio_ko`, `audio_zh-Hans`).
-- **Transcripts**: `text_<lang>` (Gemini output, stamped like translated audio) and `text_ja` (source speech heard by Gemini, stamped with newest source audio time; written by one active language and ended when none runs), each as JSON `{"text", "final"}`.
+- **Transcripts**: `text_<lang>` (Gemini output, stamped like translated audio) and `text_ja` (source speech as transcribed by Gemini, with the spaces it puts between Japanese words removed, stamped with newest source audio time; written by one active language and ended when none runs), each as JSON `{"text", "final"}`.
 
 ### Translation Backends & Limits
 - **Gemini Live Translate** (`gemini/platform.rs`): Connects to Gemini Enterprise Agent Platform (`global` Live API over WebSocket with `Authorization: Bearer`) using the metadata server's access token (`gemini/metadata_token.rs`) on Cloud Run, or `gcloud` impersonation (`LIVE_TRANSLATE_GCLOUD_IMPERSONATE`) locally.
