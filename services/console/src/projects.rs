@@ -144,10 +144,11 @@ impl Projects {
             .find(|project| project.project_id == project_id)
     }
 
-    /// The role of `email` in `project_id`, or `None` when the project does not exist or `email`
-    /// is not a member.
-    pub fn role_of(&self, project_id: &str, email: &Email) -> Option<Role> {
-        self.get(project_id)?.role_of(email)
+    /// `project_id` and the role of `email` in it, or `None` when the project does not exist or
+    /// `email` is not a member.
+    pub fn for_member(&self, project_id: &str, email: &Email) -> Option<(&Project, Role)> {
+        let project = self.get(project_id)?;
+        Some((project, project.role_of(email)?))
     }
 
     /// The ID of the project the apps `sub` owned before projects move into, while `caller` still
@@ -258,7 +259,9 @@ mod tests {
         // Assert
         assert_eq!(written, text);
         assert_eq!(
-            projects.role_of("p-1", &Email::parse("b@example.com").unwrap()),
+            projects
+                .for_member("p-1", &Email::parse("b@example.com").unwrap())
+                .map(|(_, role)| role),
             Some(Role::Member)
         );
     }
@@ -273,7 +276,9 @@ mod tests {
 
         // Assert
         assert_eq!(
-            projects.role_of("p-1", &Email::parse("a@example.com").unwrap()),
+            projects
+                .for_member("p-1", &Email::parse("a@example.com").unwrap())
+                .map(|(_, role)| role),
             Some(Role::Owner)
         );
     }
