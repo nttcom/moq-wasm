@@ -1,5 +1,6 @@
 import { createHmac } from 'node:crypto'
 import { expect, type BrowserContext, type Locator, type Page } from '@playwright/test'
+import { jsonRequest } from './playwright.helpers'
 
 const verifyUrl = process.env.CONSOLE_E2E_VERIFY_URL ?? 'http://127.0.0.1:8081/verify'
 const botDispatcherUrl = process.env.CONSOLE_E2E_BOT_DISPATCHER_URL ?? 'http://127.0.0.1:8098'
@@ -65,15 +66,6 @@ export async function startPublisher(context: BrowserContext, token: string, nam
   await publisher.getByTestId('publisher-send-button').click()
   await expect(publisher.getByTestId('publisher-send-status')).toContainText('Publish を開始しました')
   return publisher
-}
-
-async function jsonRequest<T>(url: string, init: RequestInit): Promise<T> {
-  const response = await fetch(url, init)
-  const body = await response.json().catch(() => ({}))
-  if (!response.ok) {
-    throw new Error(body.error ?? `${url} answered ${response.status}`)
-  }
-  return body as T
 }
 
 /// Starts a MoQ recording of `room` through `bot-dispatcher` and returns the bot ID.

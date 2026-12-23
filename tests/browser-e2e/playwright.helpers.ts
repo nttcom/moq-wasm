@@ -27,6 +27,15 @@ export function ensureLinuxEnvironment(): void {
   }
 }
 
+export async function jsonRequest<T>(url: string, init: RequestInit): Promise<T> {
+  const response = await fetch(url, init)
+  const body = await response.json().catch(() => ({}))
+  if (!response.ok) {
+    throw new Error(body.error ?? `${url} answered ${response.status}`)
+  }
+  return body as T
+}
+
 export function computeCertificateSpkiBase64(): string {
   const certPath = resolve(import.meta.dirname, '..', '..', 'services', 'relay', 'keys', 'cert.pem')
   const certificatePem = readFileSync(certPath, 'utf8')
