@@ -463,6 +463,10 @@ impl ConnectedRelay {
         self.context.keys.is_some()
     }
 
+    pub(crate) fn keys(&self) -> Option<&NamespaceKeys> {
+        self.context.keys.as_ref()
+    }
+
     pub(crate) async fn publish_track(
         &self,
         track_name: &str,
