@@ -24,7 +24,7 @@ Reference: `docs/architecture/wasm/browser-sdk.md` ("配布").
    - Verify `node sdk/js/scripts/release-notes.mjs sdk/js/CHANGELOG.md <version>` prints the section; run prettier on changed files.
    - Commit: `chore(wasm): release moq-wasm <version>`.
 7. Open the release PR via `create-pull-request`:
-   - Title: `chore(wasm): moq-wasm <version> をリリースする`
+   - Title: `chore(wasm): release moq-wasm <version>`
    - Body: list included PRs; omit all `## リリースノート*` sections.
 8. After the user merges, confirm with them, verify `<merge commit>`'s `sdk/js/package.json` has `<version>` (workflow fails otherwise), then tag and push:
    `git tag js-sdk-v<version> <merge commit> && git push origin js-sdk-v<version>`

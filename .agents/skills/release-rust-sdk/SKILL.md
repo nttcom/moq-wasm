@@ -25,7 +25,7 @@ Reference: `docs/architecture/moq-wasm/sdk.md` ("Release").
    - Verify `node sdk/js/scripts/release-notes.mjs sdk/rust/CHANGELOG.md <version>` prints the section.
    - Commit: `chore(moq-wasm): release moq-wasm (Rust) <version>`.
 7. Open the release PR via `create-pull-request`:
-   - Title: `chore(moq-wasm): moq-wasm (Rust) <version> をリリースする`
+   - Title: `chore(moq-wasm): release moq-wasm (Rust) <version>`
    - Body: list included PRs; omit all `## リリースノート*` sections.
 8. After the user merges, confirm with them, verify `<merge commit>`'s `sdk/rust/Cargo.toml` has `<version>` (workflow fails otherwise), then tag and push:
    `git tag rust-sdk-v<version> <merge commit> && git push origin rust-sdk-v<version>`

@@ -112,8 +112,8 @@ Use only field names from `.agents/rules/log-fields.md`. Read it before adding o
   - Types: `feat`, `fix`, `refactor`, `test`, `docs`, `chore`, `ci`.
   - Scope: crate or component name (`moqt`, `relay`, `wasm`, `python`, `moq-wasm`, `broadcast`, `ingest-gateway`, `egress-gateway`, `msf`, `mediapack`, etc.).
   - One logical change per commit (if the message needs "and", split it).
-  - Squash-merged commits on `master` take the Japanese PR title; branch commits stay English.
-- **PRs**: Japanese title and body, following `.github/pull_request_template.md` and `.agents/skills/create-pull-request/SKILL.md`.
+  - Squash merges take the PR title as the commit subject on `master`.
+- **PRs**: English title in the commit format above, Japanese body, following `.github/pull_request_template.md` and `.agents/skills/create-pull-request/SKILL.md`.
 - **Public repo**: never reference private repos or internal trackers (URLs, repo names, issue/PR numbers) in code, docs, commits, or PRs. Link only from private to public.
 - **SDK releases**:
   - Browser (`moq-wasm`): `.agents/skills/release-sdk/SKILL.md`

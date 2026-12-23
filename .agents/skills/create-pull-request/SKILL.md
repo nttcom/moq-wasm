@@ -58,7 +58,7 @@ Run checks for every touched area regardless of how files were edited (the PostT
 
 ## Title
 
-- Japanese, prefixed with Conventional Commits type and scope matching the commits (`feat(relay): ...`).
+- English, prefixed with Conventional Commits type and scope matching the commits (`feat(relay): ...`).
 - State what changed, not how.
 
 ## Body

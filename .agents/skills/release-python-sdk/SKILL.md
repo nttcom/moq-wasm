@@ -25,7 +25,7 @@ Reference: `docs/architecture/python/sdk.md` ("Package").
    - Verify `node sdk/js/scripts/release-notes.mjs sdk/python/CHANGELOG.md <version>` prints the section.
    - Commit: `chore(python): release moq-wasm (Python) <version>`.
 7. Open the release PR via `create-pull-request`:
-   - Title: `chore(python): moq-wasm (Python) <version> をリリースする`
+   - Title: `chore(python): release moq-wasm (Python) <version>`
    - Body: list included PRs; omit all `## リリースノート*` sections.
 8. After the user merges, confirm with them, verify `<merge commit>`'s `sdk/python/pyproject.toml` has `<version>` (workflow fails otherwise), then tag and push:
    `git tag python-sdk-v<version> <merge commit> && git push origin python-sdk-v<version>`
