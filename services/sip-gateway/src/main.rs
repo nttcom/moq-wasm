@@ -11,10 +11,7 @@ use std::{sync::Arc, time::Duration};
 use anyhow::Context;
 use app_registry::{Location, LocationVariables, RegistryStore};
 use telemetry_otlp::non_empty_env;
-use tokio::{
-    net::TcpListener,
-    signal::unix::{SignalKind, signal},
-};
+use tokio::net::TcpListener;
 
 use crate::{
     call::CallContext,
@@ -124,12 +121,7 @@ async fn main() -> anyhow::Result<()> {
     let _server = GatewayServer::run(listener, calls.clone(), call_auth);
     tracing::info!(listen_port = port, "sip-gateway listening");
 
-    // Linux ignores SIGTERM for PID 1 unless a handler is installed.
-    let mut terminate = signal(SignalKind::terminate())?;
-    tokio::select! {
-        result = tokio::signal::ctrl_c() => result?,
-        _ = terminate.recv() => {}
-    }
+    http_server::shutdown_signal().await?;
     tracing::info!("sip-gateway shutting down");
     calls.hang_up_all().await;
     Ok(())
