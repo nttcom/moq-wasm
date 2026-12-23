@@ -40,7 +40,7 @@ module relay_handover {
   // `MAX_LOOKUPS`: lookups in a row before a relay ends a watched track. 0: no `LostTrackLookupJob`.
   const LOOKUPS: int
   // A PUBLISH_OK for a track the relay no longer serves is answered with the
-  // reason `publisher_session_closed`, not `track ended before PUBLISH_OK`.
+  // reason `publisher_session_closed`, which starts a lookup.
   const FIX_PUBLISH_OK_REASON: bool
   // The properties `safety` covers.
   const CHECKED: Set[str]
@@ -68,7 +68,7 @@ module relay_handover {
     | Taken     // producer at `down`; PUBLISH_OK under way
     | Active
     | Ending    // ended at `up`; PUBLISH_DONE under way
-    | EndedEarly // PUBLISH_OK found no track at `up`; as Ending, with a reason that starts no lookup
+    | EndedEarly // without FIX_PUBLISH_OK_REASON: as Ending, with a reason that starts no lookup
     | Leaving   // released at `down`; UNSUBSCRIBE under way
 
   type Kind = Sub | Pub
@@ -437,7 +437,7 @@ module watched_namespace {
     RELAYS = Set("a", "b"), HOME = Map("old" -> "a", "new" -> "b"),
     MODE = Map("old" -> "P", "new" -> "P"), NEXT = Map("old" -> "new"),
     FOLLOWS_GOAWAY = false, WATCHERS = Set("a", "b"), VIEWERS = Set(), DRAINABLE = Set(),
-    SPLIT_HORIZON = true, LOOKUPS = 3, FIX_PUBLISH_OK_REASON = false,
+    SPLIT_HORIZON = true, LOOKUPS = 3, FIX_PUBLISH_OK_REASON = true,
     CHECKED = Set("noRelayLoop"),
   ).*
 }
@@ -449,7 +449,7 @@ module watched_namespace_without_split_horizon {
     RELAYS = Set("a", "b"), HOME = Map("old" -> "a", "new" -> "b"),
     MODE = Map("old" -> "P", "new" -> "P"), NEXT = Map("old" -> "new"),
     FOLLOWS_GOAWAY = false, WATCHERS = Set("a", "b"), VIEWERS = Set(), DRAINABLE = Set(),
-    SPLIT_HORIZON = false, LOOKUPS = 3, FIX_PUBLISH_OK_REASON = false,
+    SPLIT_HORIZON = false, LOOKUPS = 3, FIX_PUBLISH_OK_REASON = true,
     CHECKED = Set("noRelayLoop"),
   ).*
 }
@@ -462,7 +462,7 @@ module move_publish {
     RELAYS = Set("a", "b", "c"), HOME = Map("old" -> "a", "new" -> "b"),
     MODE = Map("old" -> "P", "new" -> "P"), NEXT = Map("old" -> "new"),
     FOLLOWS_GOAWAY = false, WATCHERS = Set("a", "b"), VIEWERS = Set("a", "c"), DRAINABLE = Set(),
-    SPLIT_HORIZON = true, LOOKUPS = 3, FIX_PUBLISH_OK_REASON = false,
+    SPLIT_HORIZON = true, LOOKUPS = 3, FIX_PUBLISH_OK_REASON = true,
     CHECKED = Set("noRelayLoop", "relayNotDenied", "viewerNotEnded"),
   ).*
 }
@@ -474,7 +474,7 @@ module move_publish_without_lookups {
     RELAYS = Set("a", "b", "c"), HOME = Map("old" -> "a", "new" -> "b"),
     MODE = Map("old" -> "P", "new" -> "P"), NEXT = Map("old" -> "new"),
     FOLLOWS_GOAWAY = false, WATCHERS = Set("a", "b"), VIEWERS = Set("a", "c"), DRAINABLE = Set(),
-    SPLIT_HORIZON = true, LOOKUPS = 0, FIX_PUBLISH_OK_REASON = false,
+    SPLIT_HORIZON = true, LOOKUPS = 0, FIX_PUBLISH_OK_REASON = true,
     CHECKED = Set("viewerNotEnded"),
   ).*
 }
@@ -487,7 +487,7 @@ module move_namespace {
     RELAYS = Set("a", "b", "c"), HOME = Map("old" -> "a", "new" -> "b"),
     MODE = Map("old" -> "N", "new" -> "N"), NEXT = Map("old" -> "new"),
     FOLLOWS_GOAWAY = false, WATCHERS = Set(), VIEWERS = Set("c"), DRAINABLE = Set(),
-    SPLIT_HORIZON = true, LOOKUPS = 3, FIX_PUBLISH_OK_REASON = false,
+    SPLIT_HORIZON = true, LOOKUPS = 3, FIX_PUBLISH_OK_REASON = true,
     CHECKED = Set("noRelayLoop", "relayNotDenied", "viewerNotEnded"),
   ).*
 }
@@ -501,7 +501,7 @@ module move_namespace_new_viewer {
     RELAYS = Set("a", "b", "c"), HOME = Map("old" -> "a", "new" -> "b"),
     MODE = Map("old" -> "N", "new" -> "N"), NEXT = Map("old" -> "new"),
     FOLLOWS_GOAWAY = false, WATCHERS = Set(), VIEWERS = Set("c"), DRAINABLE = Set(),
-    SPLIT_HORIZON = true, LOOKUPS = 3, FIX_PUBLISH_OK_REASON = false,
+    SPLIT_HORIZON = true, LOOKUPS = 3, FIX_PUBLISH_OK_REASON = true,
     CHECKED = Set("viewerNotRefused"),
   ).*
 }
@@ -515,14 +515,13 @@ module move_namespace_watched_target {
     RELAYS = Set("a", "b", "c"), HOME = Map("old" -> "a", "new" -> "b"),
     MODE = Map("old" -> "N", "new" -> "N"), NEXT = Map("old" -> "new"),
     FOLLOWS_GOAWAY = false, WATCHERS = Set(), VIEWERS = Set("b", "c"), DRAINABLE = Set(),
-    SPLIT_HORIZON = true, LOOKUPS = 3, FIX_PUBLISH_OK_REASON = false,
+    SPLIT_HORIZON = true, LOOKUPS = 3, FIX_PUBLISH_OK_REASON = true,
     CHECKED = Set("viewerNotEnded"),
   ).*
 }
 
-// Relay a drains and an SDK publisher follows its GOAWAY to b. With
-// FIX_PUBLISH_OK_REASON no served viewer is cut off, even one whose SUBSCRIBE
-// arrived during the move.
+// Relay a drains and an SDK publisher follows its GOAWAY to b. No served viewer
+// is cut off, even one whose SUBSCRIBE arrived during the move.
 // expect: ok
 module go_away {
   import relay_handover(
@@ -534,11 +533,10 @@ module go_away {
   ).*
 }
 
-// Known gap: the same drain with the relay as it is. If a loses the track before
-// c answers its forwarded PUBLISH, a ends it with a reason that starts no
-// lookup, and c ends its viewer.
+// If a loses the track before c answers its forwarded PUBLISH and gives another
+// reason, c ends its viewer without a lookup.
 // expect: violation
-module go_away_current {
+module go_away_without_fix_publish_ok_reason {
   import relay_handover(
     RELAYS = Set("a", "b", "c"), HOME = Map("old" -> "a", "new" -> "b"),
     MODE = Map("old" -> "NP", "new" -> "NP"), NEXT = Map("old" -> "new"),
@@ -557,7 +555,7 @@ module go_away_drain {
     RELAYS = Set("a", "b", "c"), HOME = Map("old" -> "a", "new" -> "b"),
     MODE = Map("old" -> "NP", "new" -> "NP"), NEXT = Map("old" -> "new"),
     FOLLOWS_GOAWAY = true, WATCHERS = Set("a"), VIEWERS = Set("c"), DRAINABLE = Set("a"),
-    SPLIT_HORIZON = true, LOOKUPS = 3, FIX_PUBLISH_OK_REASON = false,
+    SPLIT_HORIZON = true, LOOKUPS = 3, FIX_PUBLISH_OK_REASON = true,
     CHECKED = Set("drainedIsReleased"),
   ).*
 }
@@ -570,7 +568,7 @@ module forwarded_publish {
     RELAYS = Set("a", "b", "c"), HOME = Map("old" -> "b", "new" -> "a"),
     MODE = Map("old" -> "P", "new" -> "N"), NEXT = Map("old" -> "new"),
     FOLLOWS_GOAWAY = false, WATCHERS = Set("a"), VIEWERS = Set("c"), DRAINABLE = Set(),
-    SPLIT_HORIZON = true, LOOKUPS = 3, FIX_PUBLISH_OK_REASON = false,
+    SPLIT_HORIZON = true, LOOKUPS = 3, FIX_PUBLISH_OK_REASON = true,
     CHECKED = Set("relayNotDenied"),
   ).*
 }
