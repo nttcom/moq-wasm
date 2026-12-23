@@ -125,7 +125,7 @@ impl Pipeline {
         let group_complete = self.video_codec.is_none() && self.group_complete(object);
         let loc_object = LocObject::from(object);
         let events = demuxer(&mut self.audio, capture_origin, || {
-            loc::Demuxer::audio(config)
+            loc::Demuxer::audio(config).with_skipped_silence()
         })
         .push(&loc_object)?;
         let mut output = self.mux(events)?;
@@ -412,6 +412,53 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_microphones_skipped_silence_leaves_no_gap_in_the_file() {
+        // Arrange: speech, a silence sent as one DTX packet every 400 ms, and speech again
+        let fixture = fixture();
+        let mut pipeline = Pipeline::new(tracks(Some(opus_config())), None).unwrap();
+        let origin = capture_timestamp(&fixture.video[0]);
+        let start = first_video_capture(&fixture.video[0]);
+        let sent = [
+            (0, &OPUS_20_MS_FRAME[..]),
+            (1, &OPUS_20_MS_FRAME[..1]),
+            (21, &OPUS_20_MS_FRAME[..1]),
+            (30, &OPUS_20_MS_FRAME[..]),
+        ];
+        let mut file = BytesMut::new();
+
+        // Act
+        file.extend_from_slice(&pipeline.push_video(&fixture.video[0], origin).unwrap().data);
+        for (object_id, (frame, payload)) in sent.into_iter().enumerate() {
+            let audio = track_object(
+                1,
+                object_id as u64,
+                LocObject {
+                    extensions: vec![loc::LocExtension::varint(
+                        loc::TIMESTAMP_ID,
+                        start + frame * 20_000,
+                    )],
+                    payload: Bytes::copy_from_slice(payload),
+                },
+            );
+            file.extend_from_slice(&pipeline.push_audio(&audio, origin).unwrap().data);
+        }
+        file.extend_from_slice(&pipeline.finish().unwrap());
+
+        // Assert
+        let recorded: Vec<_> = audio_samples(&demux(&file))
+            .into_iter()
+            .map(|sample| (sample.pts, sample.data.len()))
+            .collect();
+        let expected: Vec<_> = (0..=30)
+            .map(|frame| {
+                let bytes = if matches!(frame, 0 | 30) { 4 } else { 1 };
+                (Timestamp::from_millis(frame * 20), bytes)
+            })
+            .collect();
+        assert_eq!(recorded, expected);
     }
 
     #[test]

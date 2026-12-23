@@ -5,7 +5,7 @@ use crate::{
     av1::{self, Av1Config},
     h264::{AvcDecoderConfigurationRecord, avcc::avcc_to_annexb},
     hevc::HevcDecoderConfigurationRecord,
-    loc::object::LocObject,
+    loc::{object::LocObject, skipped_silence::SkippedSilence},
     parameter_sets::{NalDecoderConfig, ParameterSetTracker},
     sample::{
         AudioConfig, AudioSample, MediaEvent, StreamSet, Timestamp, VideoConfig, VideoSample,
@@ -58,6 +58,7 @@ pub struct Demuxer {
     capture_origin: Option<Timestamp>,
     last_pts: Timestamp,
     announced: bool,
+    skipped_silence: Option<SkippedSilence>,
 }
 
 enum Track {
@@ -90,6 +91,7 @@ impl Demuxer {
             capture_origin: None,
             last_pts: Timestamp::ZERO,
             announced: false,
+            skipped_silence: None,
         }
     }
 
@@ -98,6 +100,17 @@ impl Demuxer {
     /// one broadcast share one origin and their samples stay aligned.
     pub fn with_capture_origin(mut self, capture_origin: Timestamp) -> Self {
         self.capture_origin = Some(capture_origin);
+        self
+    }
+
+    /// Puts back the packets an Opus microphone did not send while it was
+    /// silent, for a container whose players close a gap in the audio and so
+    /// play what follows early. They come with the object after the gap, up to
+    /// 400 ms late, so live output goes without.
+    pub fn with_skipped_silence(mut self) -> Self {
+        if let Track::Audio(AudioConfig::Opus { .. }) = self.track {
+            self.skipped_silence = Some(SkippedSilence::default());
+        }
         self
     }
 
@@ -142,11 +155,15 @@ impl Demuxer {
                 (payload.clone(), unit.is_keyframe)
             }
             Track::Audio(_) => {
-                events.push(MediaEvent::Audio(AudioSample {
+                let sample = AudioSample {
                     data: payload.clone(),
                     pts,
                     audio_level: object.audio_level(),
-                }));
+                };
+                if let Some(skipped) = &mut self.skipped_silence {
+                    events.extend(skipped.before(&sample).into_iter().map(MediaEvent::Audio));
+                }
+                events.push(MediaEvent::Audio(sample));
                 return Ok(events);
             }
         };

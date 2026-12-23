@@ -1,4 +1,5 @@
 mod bits;
+mod opus;
 #[cfg(test)]
 mod test_support;
 
