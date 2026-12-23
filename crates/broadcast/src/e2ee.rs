@@ -260,21 +260,13 @@ impl NamespaceKeys {
         if !self.record_decryption_failure(track, key_id, error) {
             return;
         }
-        match key_id {
-            Some(key_id) => tracing::warn!(
-                %error,
-                track_namespace = %track.namespace(),
-                track_name = %track.track_name(),
-                key_id = key_id.get(),
-                "discarded object that could not be decrypted"
-            ),
-            None => tracing::warn!(
-                %error,
-                track_namespace = %track.namespace(),
-                track_name = %track.track_name(),
-                "discarded object that could not be decrypted"
-            ),
-        }
+        tracing::warn!(
+            %error,
+            track_namespace = %track.namespace(),
+            track_name = %track.track_name(),
+            key_id = key_id.map(KeyId::get),
+            "discarded object that could not be decrypted"
+        );
     }
 
     fn record_decryption_failure(
@@ -903,6 +895,35 @@ mod tests {
 
         // Assert
         assert!(matches!(result, Err(UnprotectError::MissingKeyId)));
+
+        // Arrange: a valid Key ID header with an empty payload still fails authentication.
+        let track = full_track_name(NAMESPACE, VIDEO_TRACK_NAME);
+        let protected = keys_with_send_key(1, 1)
+            .protect(
+                &track,
+                metadata(3, 7),
+                &PlainObject::plain(Bytes::from_static(b"x")),
+            )
+            .unwrap()
+            .object;
+        let object = ReceivedObject {
+            group_id: 3,
+            subgroup_id: 0,
+            object_id: 7,
+            publisher_priority: 128,
+            status: Some(ObjectStatus::Normal),
+            extension_headers: protected.extension_headers,
+            payload: Bytes::new(),
+        };
+
+        // Act
+        let result = decryption.try_unprotect(object);
+
+        // Assert
+        assert!(matches!(
+            result,
+            Err(UnprotectError::AuthenticationFailed { key_id }) if key_id == KeyId::new(1)
+        ));
     }
 
     #[test]
