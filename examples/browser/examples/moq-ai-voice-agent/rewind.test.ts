@@ -242,6 +242,7 @@ test('Live clears an error state when the live button is pressed', async () => {
   // Arrange
   const { controls, nodes, player } = await attachControls({
     mode: 'live',
+    seek: { replayableStartSeconds: 90, liveEdgeSeconds: 100, seekable: true },
     rewindStatus: { key: 'rewindFailed', text: 'boom', state: 'error', message: 'boom' }
   })
   try {

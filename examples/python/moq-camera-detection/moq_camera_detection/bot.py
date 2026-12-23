@@ -4,7 +4,7 @@ from functools import partial
 
 import aiohttp
 import moq_wasm
-from moq_bot_job.bot_job import BotDispatcher, BotJob, add_bot_job_arguments, serve_bot_job
+from moq_bot_job.bot_job import BotJob, add_bot_job_arguments, serve_bot_job
 from moq_bot_job.identity_token import IdentityToken, add_identity_token_arguments
 from moq_system_one_bot.system_one_status import SystemOneStatus
 from moq_system_one_bot.pipeline_track import PipelineTrack
