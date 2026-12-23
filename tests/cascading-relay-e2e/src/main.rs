@@ -1,19 +1,21 @@
 use std::{
-    future::Future,
     net::{SocketAddr, ToSocketAddrs},
     str::FromStr,
     sync::{Arc, OnceLock},
-    time::{Duration, SystemTime},
+    time::Duration,
 };
 
 use anyhow::{Context as _, bail};
 use bytes::Bytes;
-use e2e_client::{payload_object, subgroup_zero};
+use e2e_client::{
+    payload_object, receive_fetch, send_object_at, subgroup_zero, subscribe_and_receive_one_object,
+    unique_id,
+};
 use moqt::{
     CertificateVerification, ClientConfig, Endpoint, QUIC, RequestErrorCode, Session, SessionEvent,
     Subscription, TerminationErrorCode, TrackName, TrackNamespace, TrackProperties, TrackReader,
     Version,
-    fetch::{Fetch, FetchOption},
+    fetch::FetchOption,
     namespace::NamespaceInterest,
     object::{ContentExists, KeyValuePair, Location, Subgroup, TrackData, VariantType},
     publish::PublishOption,
@@ -162,7 +164,7 @@ async fn main() -> anyhow::Result<()> {
 }
 
 async fn run(config: Config) -> anyhow::Result<()> {
-    let run_id = run_id();
+    let run_id = format!("run-{}", unique_id());
     match config.scenario {
         Scenario::All => {
             run_existing_scenarios(&config, &run_id).await?;
@@ -837,11 +839,11 @@ async fn run_pub_sub_scenario(
 
     let received = if let Some(published_resource) = published_resource {
         let publisher_session = publisher_session.clone();
-        subscribe_and_receive_one_object_after_subscribe(
+        subscribe_and_receive_one_object(
             subscriber_session.clone(),
             track_namespace.to_string(),
             track_name.to_string(),
-            move || send_test_object(publisher_session, published_resource, TEST_PAYLOAD),
+            move || send_object_at(publisher_session, published_resource, 0, TEST_PAYLOAD),
         )
         .await?
     } else {
@@ -849,6 +851,7 @@ async fn run_pub_sub_scenario(
             subscriber_session.clone(),
             track_namespace.to_string(),
             track_name.to_string(),
+            || async { Ok(()) },
         )
         .await?
     };
@@ -939,6 +942,7 @@ async fn run_namespace_catalog_track_scenario(
         subscriber_session.clone(),
         track_namespace.to_string(),
         CATALOG_TRACK_NAME.to_string(),
+        || async { Ok(()) },
     )
     .await
     .context("subscriber failed to receive catalog object")?;
@@ -956,6 +960,7 @@ async fn run_namespace_catalog_track_scenario(
         subscriber_session.clone(),
         track_namespace.to_string(),
         media_track_name.to_string(),
+        || async { Ok(()) },
     )
     .await
     .context("subscriber failed to receive track object")?;
@@ -1007,7 +1012,7 @@ fn spawn_catalog_track_publisher_loop(
                     // Hardcoding 0 collides once a second track is subscribed.
                     let track_alias = handler.ok(1_000_000, ContentExists::False).await?;
                     let downstream_subscription = handler.into_subscription(track_alias);
-                    send_test_object(session.clone(), downstream_subscription, payload).await?;
+                    send_object_at(session.clone(), downstream_subscription, 0, payload).await?;
                 }
                 SessionEvent::ProtocolViolation() => bail!("publisher protocol violation"),
                 SessionEvent::Disconnected() => return Ok(()),
@@ -1078,7 +1083,7 @@ async fn run_joined_subscribe_joining_fetch_scenario(
         )
         .await
         .context("publisher failed to publish track")?;
-    send_test_object(publisher_session.clone(), published, TEST_PAYLOAD).await?;
+    send_object_at(publisher_session.clone(), published, 0, TEST_PAYLOAD).await?;
 
     // Give relay-a time to cache the object and the namespace route time to
     // propagate to relay-b.
@@ -1153,18 +1158,15 @@ async fn joining_fetch_payloads(
         .fetch_relative_joining(subscription, 0, FetchOption::default())
         .await
         .context("joining fetch was rejected")?;
-    let mut receiver = subscriber.accept_fetch_receiver(&handle).await?;
-    let mut payloads = Vec::new();
-    loop {
-        match receiver.receive().await? {
-            Fetch::Object(object) => {
-                tracing::info!(location = ?object.location, "joining fetch received object");
-                payloads.push(object.payload.to_vec());
-            }
-            Fetch::UnknownRange { last } => bail!("unknown range through {last:?}"),
-            Fetch::End => return Ok(payloads),
-        }
-    }
+    let receiver = subscriber.accept_fetch_receiver(&handle).await?;
+    let objects = receive_fetch(receiver).await?;
+    Ok(objects
+        .into_iter()
+        .map(|object| {
+            tracing::info!(location = ?object.location, "joining fetch received object");
+            object.payload.to_vec()
+        })
+        .collect())
 }
 
 /// Publisher sends `count` objects in order on a single subgroup stream, then the
@@ -1340,24 +1342,6 @@ fn ordered_object_payload(index: usize) -> Vec<u8> {
 
 fn handover_payload(index: usize) -> Vec<u8> {
     format!("handover-object-{index}").into_bytes()
-}
-
-async fn send_object_at(
-    session: Arc<Session>,
-    subscription: Subscription,
-    group_id: u64,
-    payload: Vec<u8>,
-) -> anyhow::Result<()> {
-    let stream_factory = session.publisher().create_stream(&subscription);
-    let uninitialized = stream_factory
-        .next(moqt::object::StreamPriority::NEUTRAL)
-        .await?;
-    let mut stream = uninitialized.start(subgroup_zero(group_id)).await?;
-    stream
-        .send_object(&payload_object(group_id, 0, Bytes::from(payload)))
-        .await?;
-    stream.close().await?;
-    Ok(())
 }
 
 /// A publisher that announces its namespace and answers SUBSCRIBE, sending
@@ -2478,7 +2462,7 @@ fn spawn_publisher_event_loop(
                     );
                     handler.ok(1_000_000, ContentExists::False).await?;
                     let downstream_subscription = handler.into_subscription(0);
-                    send_test_object(session.clone(), downstream_subscription, payload).await?;
+                    send_object_at(session.clone(), downstream_subscription, 0, payload).await?;
                     return Ok(());
                 }
                 SessionEvent::ProtocolViolation() => bail!("publisher protocol violation"),
@@ -2487,24 +2471,6 @@ fn spawn_publisher_event_loop(
             }
         }
     })
-}
-
-async fn send_test_object(
-    session: Arc<Session>,
-    downstream_subscription: Subscription,
-    payload: &'static [u8],
-) -> anyhow::Result<()> {
-    let stream_factory = session.publisher().create_stream(&downstream_subscription);
-    let uninitialized = stream_factory
-        .next(moqt::object::StreamPriority::NEUTRAL)
-        .await?;
-    let mut stream = uninitialized.start(subgroup_zero(0)).await?;
-    stream
-        .send_object(&payload_object(0, 0, Bytes::from_static(payload)))
-        .await?;
-    stream.close().await?;
-    tracing::info!("publisher sent test object");
-    Ok(())
 }
 
 fn spawn_subscriber_namespace_event_loop(
@@ -2531,91 +2497,6 @@ fn spawn_subscriber_namespace_event_loop(
             }
         }
     })
-}
-
-async fn subscribe_and_receive_one_object(
-    session: Arc<Session>,
-    track_namespace: String,
-    track_name: String,
-) -> anyhow::Result<Vec<u8>> {
-    subscribe_and_receive_one_object_after_subscribe(
-        session,
-        track_namespace,
-        track_name,
-        || async { Ok(()) },
-    )
-    .await
-}
-
-async fn subscribe_and_receive_one_object_after_subscribe<F, Fut>(
-    session: Arc<Session>,
-    track_namespace: String,
-    track_name: String,
-    after_subscribe: F,
-) -> anyhow::Result<Vec<u8>>
-where
-    F: FnOnce() -> Fut,
-    Fut: Future<Output = anyhow::Result<()>>,
-{
-    let receive = async {
-        let option = SubscribeOption::default();
-        tracing::info!(
-            %track_namespace,
-            %track_name,
-            "subscriber sending SUBSCRIBE"
-        );
-        let subscription = session
-            .subscriber()
-            .subscribe(
-                TrackNamespace::from_fields(track_namespace.split('/')),
-                TrackName::from(track_name),
-                option,
-            )
-            .await
-            .context("subscriber failed to subscribe")?;
-        tracing::info!(
-            track_alias = subscription.track_alias(),
-            "subscriber received SUBSCRIBE_OK; accepting data receiver"
-        );
-        after_subscribe().await?;
-        let mut receiver = session
-            .subscriber()
-            .accept_data_receiver(&subscription)
-            .await
-            .context("subscriber failed to accept data receiver")?;
-        tracing::info!("subscriber accepted data receiver; waiting for object payload");
-
-        loop {
-            match receiver.next().await? {
-                None => anyhow::bail!("the subscription ended before an object arrived"),
-                Some(TrackData::Subgroup(mut stream)) => loop {
-                    let Some(subgroup) = stream.receive().await? else {
-                        anyhow::bail!("stream ended before receiving an object");
-                    };
-                    if let Subgroup::Object(object) = subgroup
-                        && !object.payload.is_empty()
-                    {
-                        tracing::info!(
-                            payload_len = object.payload.len(),
-                            "subscriber received stream object"
-                        );
-                        return Ok(object.payload.to_vec());
-                    }
-                },
-                Some(TrackData::Datagram(object)) if !object.payload.is_empty() => {
-                    tracing::info!(
-                        payload_len = object.payload.len(),
-                        "subscriber received datagram object"
-                    );
-                    return Ok(object.payload.to_vec());
-                }
-                Some(TrackData::Datagram(_)) => {}
-            }
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(15), receive)
-        .await
-        .context("timed out waiting for subscriber object")?
 }
 
 async fn delete_redis_keys(redis_url: &str, keys: &[String]) -> anyhow::Result<()> {
@@ -2681,12 +2562,4 @@ fn relay_key(relay_id: &str) -> String {
 
 fn scenario_namespace(base: &str, run_id: &str, scenario: &str) -> String {
     format!("{base}/{run_id}/{scenario}")
-}
-
-fn run_id() -> String {
-    let millis = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map(|duration| duration.as_millis())
-        .unwrap_or_default();
-    format!("run-{millis}")
 }

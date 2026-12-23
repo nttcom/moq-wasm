@@ -25,13 +25,13 @@
 //! root. Any range that resolves to the wrong object set fails an assertion.
 
 use std::env;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use anyhow::Context;
-use e2e_client::{connect, payload_object, relay_url, subgroup_zero};
+use e2e_client::{connect, payload_object, receive_fetch, relay_url, subgroup_zero, unique_id};
 use moqt::{
     Session, TrackName, TrackNamespace,
-    fetch::{Fetch, FetchDataReceiver, FetchOption},
+    fetch::{FetchDataReceiver, FetchOption},
     object::{ContentExists, Location, StreamDataSenderFactory, Subgroup, TrackData},
     publish::PublishOption,
     subscribe::SubscribeOption,
@@ -48,11 +48,7 @@ struct FetchRunResult {
 }
 
 fn unique_namespace(label: &str) -> String {
-    let now_ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
-    format!("anon/room/{}-{}-{}", label, std::process::id(), now_ms)
+    format!("anon/room/{}-{}-{}", label, std::process::id(), unique_id())
 }
 
 async fn send_group(
@@ -107,7 +103,7 @@ async fn run_fetch_ns(
         "g{}:o{}..g{}:o{}",
         start.group_id, start.object_id, end.group_id, end.object_id
     );
-    let objects = receive_fetch(receiver, label, "", &format!("fetch {range}")).await?;
+    let objects = receive_fetch_ids(receiver, label, "", &format!("fetch {range}")).await?;
     tracing::info!("[{}] fetch done {}", label, range);
     Ok(FetchRunResult {
         objects,
@@ -133,52 +129,40 @@ async fn run_joining_fetch(
         .fetch_relative_joining(joining, joining_start, FetchOption::default())
         .await?;
     let receiver = subscriber.accept_fetch_receiver(&handle).await?;
-    let received = receive_fetch(receiver, label, "joining ", "joining fetch").await?;
+    let received = receive_fetch_ids(receiver, label, "joining ", "joining fetch").await?;
     tracing::info!("[{}] joining fetch done", label);
     Ok(received)
 }
 
 /// `prefix` starts the name of each logged object and `request` names the
 /// FETCH in a receive error.
-async fn receive_fetch(
-    mut receiver: FetchDataReceiver,
+async fn receive_fetch_ids(
+    receiver: FetchDataReceiver,
     label: &str,
     prefix: &str,
     request: &str,
 ) -> anyhow::Result<Vec<(u64, u64)>> {
+    let objects = receive_fetch(receiver)
+        .await
+        .with_context(|| format!("[{label}] {request} failed"))?;
     let mut received = Vec::new();
-    loop {
-        match receiver.receive().await {
-            Ok(Fetch::Object(obj)) => {
-                let payload = if obj.payload.is_empty() {
-                    format!("{:?}", obj.status)
-                } else {
-                    String::from_utf8_lossy(&obj.payload).to_string()
-                };
-                tracing::info!(
-                    "[{}] {}g{}:o{} = {}",
-                    label,
-                    prefix,
-                    obj.location.group_id,
-                    obj.location.object_id,
-                    payload
-                );
-                received.push((obj.location.group_id, obj.location.object_id));
-            }
-            Ok(Fetch::UnknownRange { last }) => {
-                return Err(anyhow::anyhow!(
-                    "[{}] {}fetch: unknown range through {:?}",
-                    label,
-                    prefix,
-                    last
-                ));
-            }
-            Ok(Fetch::End) => return Ok(received),
-            Err(e) => {
-                return Err(anyhow::anyhow!("[{}] {} failed: {}", label, request, e));
-            }
-        }
+    for obj in objects {
+        let payload = if obj.payload.is_empty() {
+            format!("{:?}", obj.status)
+        } else {
+            String::from_utf8_lossy(&obj.payload).to_string()
+        };
+        tracing::info!(
+            "[{}] {}g{}:o{} = {}",
+            label,
+            prefix,
+            obj.location.group_id,
+            obj.location.object_id,
+            payload
+        );
+        received.push((obj.location.group_id, obj.location.object_id));
     }
+    Ok(received)
 }
 
 async fn carol(

@@ -18,13 +18,10 @@
 use std::{env, sync::Arc, time::Duration};
 
 use anyhow::{Context, bail};
-use bytes::Bytes;
-use e2e_client::{payload_object, subgroup_zero};
+use e2e_client::{send_object_at, subscribe_and_receive_one_object, unique_id};
 use moqt::{
     CertificateVerification, ClientConfig, Endpoint, QUIC, RequestErrorCode, RequestFailure,
-    Session, SessionEvent, Subscription, TrackName, TrackNamespace,
-    object::{Subgroup, TrackData},
-    publish::PublishOption,
+    Session, SessionEvent, TrackName, TrackNamespace, publish::PublishOption,
     subscribe::SubscribeOption,
 };
 
@@ -126,7 +123,7 @@ async fn main() -> anyhow::Result<()> {
 }
 
 async fn run_all(config: &Config, tokens: Tokens) -> anyhow::Result<()> {
-    let run_id = run_id();
+    let run_id = unique_id();
 
     wait_until_relay_accepts(&config.relay_a_url, &tokens.app).await?;
     wait_until_relay_accepts(&config.relay_b_url, &tokens.app).await?;
@@ -224,7 +221,7 @@ async fn cross_relay_pub_sub(config: &Config, tokens: &Tokens, run_id: &str) -> 
     let received = tokio::time::timeout(
         Duration::from_secs(15),
         subscribe_and_receive_one_object(subscriber_session, namespace, track_name, move || {
-            send_test_object(publisher_session, published)
+            send_object_at(publisher_session, published, 0, TEST_PAYLOAD)
         }),
     )
     .await
@@ -371,65 +368,4 @@ fn expect_unauthorized(error: RequestFailure, label: &str) -> anyhow::Result<()>
         }
         other => bail!("{label}: expected a request rejection, got {other}"),
     }
-}
-
-async fn send_test_object(session: Arc<Session>, subscription: Subscription) -> anyhow::Result<()> {
-    let stream_factory = session.publisher().create_stream(&subscription);
-    let uninitialized = stream_factory
-        .next(moqt::object::StreamPriority::NEUTRAL)
-        .await?;
-    let mut stream = uninitialized.start(subgroup_zero(0)).await?;
-    stream
-        .send_object(&payload_object(0, 0, Bytes::from_static(TEST_PAYLOAD)))
-        .await?;
-    stream.close().await?;
-    Ok(())
-}
-
-async fn subscribe_and_receive_one_object<F, Fut>(
-    session: Arc<Session>,
-    track_namespace: String,
-    track_name: String,
-    after_subscribe: F,
-) -> anyhow::Result<Vec<u8>>
-where
-    F: FnOnce() -> Fut,
-    Fut: Future<Output = anyhow::Result<()>>,
-{
-    let option = SubscribeOption::default();
-    let subscription = session
-        .subscriber()
-        .subscribe(
-            TrackNamespace::from_fields(track_namespace.split('/')),
-            TrackName::from(track_name),
-            option,
-        )
-        .await
-        .context("subscriber failed to subscribe")?;
-    after_subscribe().await?;
-    let mut receiver = session
-        .subscriber()
-        .accept_data_receiver(&subscription)
-        .await
-        .context("subscriber failed to accept data receiver")?;
-    let Some(TrackData::Subgroup(mut stream)) = receiver.next().await? else {
-        bail!("expected a subgroup stream, got a datagram");
-    };
-    loop {
-        let Some(subgroup) = stream.receive().await? else {
-            bail!("stream ended before receiving an object");
-        };
-        if let Subgroup::Object(object) = subgroup
-            && !object.payload.is_empty()
-        {
-            return Ok(object.payload.to_vec());
-        }
-    }
-}
-
-fn run_id() -> String {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_millis().to_string())
-        .unwrap_or_else(|_| "0".to_string())
 }

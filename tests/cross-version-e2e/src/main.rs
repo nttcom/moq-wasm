@@ -26,11 +26,11 @@
 
 use std::{
     sync::Mutex,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context as _, bail, ensure};
-use e2e_client::{relay_url, subgroup_zero};
+use e2e_client::{receive_fetch, relay_url, subgroup_zero, unique_id};
 use moqt::{
     CertificateVerification, ClientConfig, Endpoint, QUIC, RequestErrorCode, RequestFailure,
     Session, SessionEvent, Subscription, TrackName, TrackNamespace, TrackObject, TrackProperties,
@@ -66,11 +66,7 @@ async fn connect(version: Version) -> anyhow::Result<Session> {
 
 /// A namespace no earlier run used, so the relay cache holds nothing for it.
 fn unique_namespace(scenario: &str) -> String {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_nanos())
-        .unwrap_or(0);
-    format!("anon/cross-version/{scenario}-{nanos}")
+    format!("anon/cross-version/{scenario}-{}", unique_id())
 }
 
 fn payload(group_id: u64, object_id: u64) -> String {
@@ -216,20 +212,14 @@ async fn fetch_ids(
             FetchOption::default(),
         )
         .await?;
-    let mut receiver = subscriber.accept_fetch_receiver(&handle).await?;
-    let mut ids = Vec::new();
-    loop {
-        match tokio::time::timeout(RECEIVE_TIMEOUT, receiver.receive())
-            .await
-            .context("the FETCH stalled")??
-        {
-            Fetch::Object(object) => {
-                ids.push((object.location.group_id, object.location.object_id))
-            }
-            Fetch::End => return Ok(ids),
-            Fetch::UnknownRange { last } => bail!("unknown range through {last:?}"),
-        }
-    }
+    let receiver = subscriber.accept_fetch_receiver(&handle).await?;
+    let objects = tokio::time::timeout(RECEIVE_TIMEOUT, receive_fetch(receiver))
+        .await
+        .context("the FETCH stalled")??;
+    Ok(objects
+        .into_iter()
+        .map(|object| (object.location.group_id, object.location.object_id))
+        .collect())
 }
 
 async fn relays_live_and_fetched_objects(

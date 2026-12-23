@@ -34,10 +34,10 @@
 
 use std::time::Duration;
 
-use e2e_client::{connect, payload_object, relay_url, subgroup_zero};
+use e2e_client::{connect, payload_object, receive_fetch, relay_url, subgroup_zero};
 use moqt::{
     Session, TrackName, TrackNamespace,
-    fetch::{Fetch, FetchDataReceiver, FetchOption},
+    fetch::FetchOption,
     object::{ContentExists, Location, StreamDataSenderFactory},
     subscribe::SubscribeOption,
 };
@@ -123,21 +123,12 @@ async fn fetch_group(namespace: &str, group_id: u64) -> anyhow::Result<Vec<(u64,
             FetchOption::default(),
         )
         .await?;
-    let mut receiver: FetchDataReceiver = subscriber.accept_fetch_receiver(&handle).await?;
-    let mut received = Vec::new();
-    loop {
-        match receiver.receive().await {
-            Ok(Fetch::Object(obj)) => {
-                received.push((obj.location.group_id, obj.location.object_id))
-            }
-            Ok(Fetch::UnknownRange { last }) => {
-                return Err(anyhow::anyhow!("unknown range through {last:?}"));
-            }
-            Ok(Fetch::End) => break,
-            Err(e) => return Err(anyhow::anyhow!("fetch receive failed: {}", e)),
-        }
-    }
-    Ok(received)
+    let receiver = subscriber.accept_fetch_receiver(&handle).await?;
+    let objects = receive_fetch(receiver).await?;
+    Ok(objects
+        .into_iter()
+        .map(|obj| (obj.location.group_id, obj.location.object_id))
+        .collect())
 }
 
 fn full_group(group_id: u64) -> Vec<(u64, u64)> {

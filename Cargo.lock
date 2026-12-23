@@ -1045,6 +1045,8 @@ dependencies = [
  "anyhow",
  "bytes",
  "moqt",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
