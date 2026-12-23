@@ -269,7 +269,7 @@ const session = await MoqSession.connect('https://relay.example.com:443', {
 
 ## End-to-end encryption
 
-Attach a `KeyRing` to a broadcast to encrypt every object (catalog, media, raw tracks, and event timelines) and to a receiver to decrypt one. Both require MoQT draft-18. Rotate by adding the new key on every endpoint before switching the publisher's send key. Create the ring after the wasm module has loaded (for example after `MoqSession.connect` or `await init()`):
+Attach a `KeyRing` to a broadcast to encrypt every object (catalog, media, and event timelines) and to a receiver to decrypt one. Tracks published with `MoqSession.publishTrack` are not encrypted. Both require MoQT draft-18. Rotate by adding the new key on every endpoint before switching the publisher's send key. Create the ring after the wasm module has loaded (for example after `MoqSession.connect` or `await init()`):
 
 ```js
 import { MoqSession } from 'moq-wasm'
