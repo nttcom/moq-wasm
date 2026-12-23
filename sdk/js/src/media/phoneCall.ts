@@ -1,7 +1,7 @@
 import type { TrackWriter } from '../../pkg/moqt'
 import type { MoqSession } from '../core/session'
 import { CallStates, type CallStateUpdate, type PhoneCallState } from './callStates'
-import { callPage } from './internal/callPage'
+import { callEach, callPage } from './internal/callPage'
 import { type LocalBroadcast, type TrackInput, createBroadcast } from './localBroadcast'
 import { RemoteBroadcast } from './remoteBroadcast'
 
@@ -115,9 +115,7 @@ export class PhoneCall {
 
   private update(update: CallStateUpdate): void {
     this.current = update
-    for (const listener of this.listeners) {
-      callPage(() => listener(update.state, update.reason))
-    }
+    callEach(this.listeners, (listener) => listener(update.state, update.reason))
     if (update.state === 'ended') {
       void this.finish()
     }

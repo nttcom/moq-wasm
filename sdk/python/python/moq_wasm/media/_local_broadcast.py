@@ -267,11 +267,8 @@ class LocalBroadcast:
     def _build_media(self, native: _native.Session) -> _native.MediaBroadcast:
         broadcast = self._media_broadcast
         if broadcast is None:
-            broadcast = (
-                native.media_broadcast(self.namespace)
-                if self._keys is None
-                else native.media_broadcast(self.namespace, keys=key_handle(self._keys))
-            )
+            assert self._keys is None, "entering opened the encrypted media broadcast"
+            broadcast = native.media_broadcast(self.namespace)
             self._media_broadcast = broadcast
         try:
             for source in self._media_sources:

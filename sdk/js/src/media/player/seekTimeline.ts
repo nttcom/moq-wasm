@@ -22,6 +22,14 @@ export type SeekAxis = {
   seekable: boolean
 }
 
+const NO_SEEK_AXIS: SeekAxis = {
+  liveEdgeSeconds: 0,
+  replayableStartSeconds: 0,
+  broadcastStartSeconds: undefined,
+  replayableSeconds: 0,
+  seekable: false
+}
+
 export class SeekTimeline {
   readonly groups = new GroupTimeline(RELAY_CACHE_TTL_MICROS)
   readonly media = new MediaTimeline()
@@ -132,13 +140,7 @@ export class SeekTimeline {
     }
     const liveEdgeMicros = snapshot.liveEdgeMicros
     if (liveEdgeMicros === undefined) {
-      return {
-        liveEdgeSeconds: 0,
-        replayableStartSeconds: 0,
-        broadcastStartSeconds: undefined,
-        replayableSeconds: 0,
-        seekable: false
-      }
+      return NO_SEEK_AXIS
     }
     const replayableStartMicros = snapshot.oldest?.captureMicros ?? liveEdgeMicros
     const replayableMicros = Math.max(0, liveEdgeMicros - replayableStartMicros)
@@ -155,13 +157,7 @@ export class SeekTimeline {
     const startMicros = this.media.groupMarks()[0]?.captureMicros
     const { oldest, latest } = snapshot
     if (startMicros === undefined || !oldest || !latest) {
-      return {
-        liveEdgeSeconds: 0,
-        replayableStartSeconds: 0,
-        broadcastStartSeconds: undefined,
-        replayableSeconds: 0,
-        seekable: false
-      }
+      return NO_SEEK_AXIS
     }
     const endMicros = this.durationMicros === undefined ? latest.captureMicros : startMicros + this.durationMicros
     return {

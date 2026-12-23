@@ -6,3 +6,9 @@ export function callPage<T>(callback: () => T): T | undefined {
     return undefined
   }
 }
+
+export function callEach<T>(listeners: Iterable<T>, call: (listener: T) => void): void {
+  for (const listener of listeners) {
+    callPage(() => call(listener))
+  }
+}

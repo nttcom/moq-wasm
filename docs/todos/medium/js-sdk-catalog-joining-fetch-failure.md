@@ -1,6 +1,6 @@
 # [S] Surface a failed catalog joining FETCH
 
-Next: pass `onCurrentGroupMissing` to the catalog's `TextTracks.subscribe` call in `sdk/js/src/media/player/broadcastCatalog.ts:144`.
+Next: pass `onCurrentGroupMissing` to the catalog's `TextTracks.subscribe` call in `sdk/js/src/media/player/broadcastCatalog.ts:142`.
 
 ## Goal
 
