@@ -8,7 +8,9 @@ use transcode::EventSource;
 
 use crate::{
     composite::{Kind, MemberFiles, events, placed_files},
-    retry::{RetryBudget, RetryPolicy, delay_ms, retry_after_seconds},
+    retry::{
+        RetryBudget, RetryPolicy, delay_ms, fetch_identity_token, retry_after_seconds, retryable,
+    },
     transcript::TranscriptSegment,
 };
 
@@ -70,12 +72,57 @@ impl AsrClient {
         let url = format!("{}/v1/audio/transcriptions", self.url);
         let mut retry = RetryBudget::new(RetryPolicy::STANDARD);
         loop {
-            let response = self.send(&url, pcm).await?;
+            let token = if self.identity_token {
+                Some(
+                    fetch_identity_token(&self.http, &self.url, RetryPolicy::STANDARD)
+                        .await
+                        .context("cannot get an ID token for the ASR service")?,
+                )
+            } else {
+                None
+            };
+            let response = match self.send(&url, pcm, token.as_deref()).await {
+                Ok(response) => response,
+                Err(error)
+                    if error
+                        .downcast_ref::<reqwest::Error>()
+                        .is_some_and(retryable) =>
+                {
+                    let Some((attempt, delay)) = retry.next(None) else {
+                        return Err(error);
+                    };
+                    tracing::warn!(
+                        error = %format!("{error:#}"),
+                        retry_delay_ms = delay_ms(delay),
+                        attempt,
+                        "retrying the ASR request"
+                    );
+                    tokio::time::sleep(delay).await;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             let status = response.status();
             if status.is_success() {
-                return response
-                    .json()
-                    .await
+                let bytes = match response.bytes().await {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        let Some((attempt, delay)) = retry.next(None) else {
+                            return Err(error).with_context(|| {
+                                format!("cannot read the ASR response from {url}")
+                            });
+                        };
+                        tracing::warn!(
+                            error = %format!("{error:#}"),
+                            retry_delay_ms = delay_ms(delay),
+                            attempt,
+                            "retrying the ASR request"
+                        );
+                        tokio::time::sleep(delay).await;
+                        continue;
+                    }
+                };
+                return serde_json::from_slice(&bytes)
                     .with_context(|| format!("ASR service answered malformed JSON from {url}"));
             }
             let retry_after = retry_after_seconds(&response);
@@ -99,7 +146,7 @@ impl AsrClient {
         }
     }
 
-    async fn send(&self, url: &str, pcm: &[i16]) -> Result<reqwest::Response> {
+    async fn send(&self, url: &str, pcm: &[i16], token: Option<&str>) -> Result<reqwest::Response> {
         let file = reqwest::multipart::Part::bytes(wav(pcm, SAMPLE_RATE))
             .file_name("piece.wav")
             .mime_str("audio/wav")
@@ -111,10 +158,7 @@ impl AsrClient {
             .text("response_format", "verbose_json")
             .text("timestamp_granularities[]", "word");
         let mut request = self.http.post(url).timeout(ASR_TIMEOUT).multipart(form);
-        if self.identity_token {
-            let token = google_cloud::identity_token(&self.http, &self.url)
-                .await
-                .context("cannot get an ID token for the ASR service")?;
+        if let Some(token) = token {
             request = request.bearer_auth(token);
         }
         request
@@ -509,7 +553,10 @@ fn wav_header(data_bytes: u32, sample_rate: u32) -> [u8; 44] {
 mod tests {
     use std::{
         collections::VecDeque,
-        sync::{Arc, Mutex},
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        },
     };
 
     use http_body_util::Full;
@@ -1370,6 +1417,47 @@ mod tests {
         }
     }
 
+    async fn read_request(stream: &mut tokio::net::TcpStream) {
+        use tokio::io::AsyncReadExt;
+
+        let mut data = Vec::new();
+        let mut buffer = [0u8; 4096];
+        let header_end = loop {
+            let read = stream.read(&mut buffer).await.unwrap();
+            if read == 0 {
+                return;
+            }
+            data.extend_from_slice(&buffer[..read]);
+            if let Some(position) = data.windows(4).position(|window| window == b"\r\n\r\n") {
+                break position + 4;
+            }
+        };
+        let headers = String::from_utf8_lossy(&data[..header_end]).to_ascii_lowercase();
+        let content_length = headers
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length:"))
+            .and_then(|value| value.trim().parse::<usize>().ok())
+            .unwrap_or(0);
+        while data.len() < header_end + content_length {
+            let read = stream.read(&mut buffer).await.unwrap();
+            if read == 0 {
+                break;
+            }
+            data.extend_from_slice(&buffer[..read]);
+        }
+    }
+
+    async fn write_http_response(stream: &mut tokio::net::TcpStream, status: &str, body: &str) {
+        use tokio::io::AsyncWriteExt;
+
+        let response = format!(
+            "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(response.as_bytes()).await.unwrap();
+        stream.shutdown().await.unwrap();
+    }
+
     struct RetryLog(tokio::sync::mpsc::UnboundedSender<()>);
 
     impl<S> tracing_subscriber::Layer<S> for RetryLog
@@ -1526,6 +1614,121 @@ mod tests {
         // Assert: Retry-After is honoured and capped at 60 s
         assert_eq!(second - first, Duration::from_secs(7));
         assert_eq!(third - second, Duration::from_secs(60));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retries_a_dropped_connection() {
+        // Arrange: the first connection closes without an answer, the second succeeds
+        let (_gate_sender, mut warns, _guard) = retry_harness();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let requests = Arc::new(AtomicUsize::new(0));
+        let requests_server = Arc::clone(&requests);
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                read_request(&mut stream).await;
+                let count = requests_server.fetch_add(1, Ordering::Relaxed) + 1;
+                if count == 1 {
+                    drop(stream);
+                } else {
+                    write_http_response(&mut stream, "200 OK", r#"{"text":"ok","words":[]}"#).await;
+                }
+            }
+        });
+        let client = AsrClient::new(&url, "cohere-transcribe-2", "ja", false);
+        let pcm = [1i16, 2, 3];
+
+        // Act
+        let mut task = tokio::spawn(async move { client.transcribe(&pcm).await });
+        wait_for_retry(&mut task, &mut warns).await;
+        tokio::time::advance(Duration::from_secs(2)).await;
+        let response = task.await.unwrap().unwrap();
+
+        // Assert: one retry followed the dropped connection
+        assert_eq!(response.text, "ok");
+        assert_eq!(requests.load(Ordering::Relaxed), 2);
+        server.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retries_a_body_cut_off_mid_answer() {
+        // Arrange: the first answer stops before its content-length, the second is whole
+        let (_gate_sender, mut warns, _guard) = retry_harness();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let requests = Arc::new(AtomicUsize::new(0));
+        let requests_server = Arc::clone(&requests);
+        let server = tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                read_request(&mut stream).await;
+                let count = requests_server.fetch_add(1, Ordering::Relaxed) + 1;
+                if count == 1 {
+                    stream
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 100\r\nconnection: close\r\n\r\n{\"text\":",
+                        )
+                        .await
+                        .unwrap();
+                    stream.shutdown().await.unwrap();
+                } else {
+                    write_http_response(&mut stream, "200 OK", r#"{"text":"ok","words":[]}"#).await;
+                }
+            }
+        });
+        let client = AsrClient::new(&url, "cohere-transcribe-2", "ja", false);
+        let pcm = [1i16, 2, 3];
+
+        // Act
+        let mut task = tokio::spawn(async move { client.transcribe(&pcm).await });
+        wait_for_retry(&mut task, &mut warns).await;
+        tokio::time::advance(Duration::from_secs(2)).await;
+        let response = task.await.unwrap().unwrap();
+
+        // Assert: the cut-off body was retried
+        assert_eq!(response.text, "ok");
+        assert_eq!(requests.load(Ordering::Relaxed), 2);
+        server.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retries_a_503_that_arrives_after_six_minutes() {
+        // Arrange: the first request answers 503 after six minutes, then the next succeeds
+        let (_gate_sender, mut warns, _guard) = retry_harness();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (arrival_sender, mut arrivals) = tokio::sync::mpsc::unbounded_channel();
+        let (release_sender, release_receiver) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            read_request(&mut stream).await;
+            arrival_sender.send(tokio::time::Instant::now()).ok();
+            release_receiver.await.unwrap();
+            write_http_response(&mut stream, "503 Service Unavailable", "cold").await;
+            let (mut stream, _) = listener.accept().await.unwrap();
+            read_request(&mut stream).await;
+            arrival_sender.send(tokio::time::Instant::now()).ok();
+            write_http_response(&mut stream, "200 OK", r#"{"text":"ok","words":[]}"#).await;
+        });
+        let client = AsrClient::new(&url, "cohere-transcribe-2", "ja", false);
+
+        // Act
+        let mut task = tokio::spawn(async move { client.transcribe(&[1i16]).await });
+        let first = arrivals.recv().await.unwrap();
+        tokio::time::advance(Duration::from_secs(6 * 60)).await;
+        release_sender.send(()).unwrap();
+        wait_for_retry(&mut task, &mut warns).await;
+        tokio::time::advance(Duration::from_secs(2)).await;
+        let second = arrivals.recv().await.unwrap();
+        let response = task.await.unwrap().unwrap();
+
+        // Assert: the budget starts at the first failure, not before the request
+        assert_eq!(response.text, "ok");
+        assert_eq!(second - first, Duration::from_secs(6 * 60 + 2));
+        server.await.unwrap();
     }
 
     #[tokio::test(start_paused = true)]

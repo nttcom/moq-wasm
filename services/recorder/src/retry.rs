@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+use anyhow::Result;
+
 const RETRY_INITIAL_DELAY: Duration = Duration::from_secs(2);
 const RETRY_MAX_DELAY: Duration = Duration::from_secs(60);
 const RETRY_MAX_ELAPSED: Duration = Duration::from_secs(5 * 60);
@@ -49,7 +51,7 @@ impl RetryPolicy {
 /// Tracks attempts and elapsed time for one retried request.
 pub(crate) struct RetryBudget {
     policy: RetryPolicy,
-    started: tokio::time::Instant,
+    started: Option<tokio::time::Instant>,
     attempt: u32,
 }
 
@@ -57,22 +59,52 @@ impl RetryBudget {
     pub(crate) fn new(policy: RetryPolicy) -> Self {
         Self {
             policy,
-            started: tokio::time::Instant::now(),
+            started: None,
             attempt: 1,
         }
     }
 
     /// Returns the failed attempt number and how long to wait, or `None` once
-    /// the retry budget is spent.
+    /// the retry budget is spent. The budget starts at the first failure.
     pub(crate) fn next(&mut self, retry_after: Option<u64>) -> Option<(u32, Duration)> {
-        let remaining = self
-            .policy
-            .max_elapsed
-            .saturating_sub(self.started.elapsed());
+        let started = *self.started.get_or_insert_with(tokio::time::Instant::now);
+        let remaining = self.policy.max_elapsed.saturating_sub(started.elapsed());
         let delay = self.policy.delay(self.attempt, retry_after, remaining)?;
         let attempt = self.attempt;
         self.attempt += 1;
         Some((attempt, delay))
+    }
+}
+
+/// Whether a failed request can be retried: a timeout, refused connection,
+/// reset, or another error before an answer arrived.
+pub(crate) fn retryable(error: &reqwest::Error) -> bool {
+    error.is_request()
+}
+
+/// Fetches a Google ID token for `audience`, retrying failures under `policy`.
+pub(crate) async fn fetch_identity_token(
+    http: &reqwest::Client,
+    audience: &str,
+    policy: RetryPolicy,
+) -> Result<String> {
+    let mut retry = RetryBudget::new(policy);
+    loop {
+        match google_cloud::identity_token(http, audience).await {
+            Ok(token) => return Ok(token),
+            Err(error) => {
+                let Some((attempt, delay)) = retry.next(None) else {
+                    return Err(error);
+                };
+                tracing::warn!(
+                    error = %format!("{error:#}"),
+                    retry_delay_ms = delay_ms(delay),
+                    attempt,
+                    "retrying the ID token fetch"
+                );
+                tokio::time::sleep(delay).await;
+            }
+        }
     }
 }
 
@@ -122,5 +154,21 @@ mod tests {
             Some(Duration::from_secs(1))
         );
         assert_eq!(RetryPolicy::STANDARD.delay(1, None, Duration::ZERO), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn budget_starts_at_the_first_failure() {
+        // Arrange
+        let mut budget = RetryBudget::new(RetryPolicy::STANDARD);
+        let mut disabled = RetryBudget::new(RetryPolicy::NONE);
+        tokio::time::advance(Duration::from_secs(6 * 60)).await;
+
+        // Act
+        let first = budget.next(None);
+        let none = disabled.next(None);
+
+        // Assert: six minutes before the first failure do not spend the budget
+        assert_eq!(first, Some((1, Duration::from_secs(2))));
+        assert_eq!(none, None);
     }
 }

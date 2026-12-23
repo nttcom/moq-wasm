@@ -14,7 +14,9 @@ use url::Url;
 use crate::{
     IndexArgs, SearchArgs,
     archive_reader::StoredRecording,
-    retry::{RetryBudget, RetryPolicy, delay_ms, retry_after_seconds},
+    retry::{
+        RetryBudget, RetryPolicy, delay_ms, fetch_identity_token, retry_after_seconds, retryable,
+    },
     room_state::{RecordingFormat, RoomRecord, RoomState},
     store::{RecordingKey, RecordingStore},
     transcript,
@@ -185,25 +187,10 @@ impl Embedder {
             return Ok(None);
         }
         let audience = self.base.origin().ascii_serialization();
-        let mut retry = RetryBudget::new(policy);
-        loop {
-            match google_cloud::identity_token(&self.http, &audience).await {
-                Ok(token) => return Ok(Some(token)),
-                Err(error) => {
-                    let Some((attempt, delay)) = retry.next(None) else {
-                        return Err(error)
-                            .context("cannot get an ID token from the metadata server");
-                    };
-                    tracing::warn!(
-                        error = %format!("{error:#}"),
-                        retry_delay_ms = delay_ms(delay),
-                        attempt,
-                        "retrying the ID token fetch"
-                    );
-                    tokio::time::sleep(delay).await;
-                }
-            }
-        }
+        fetch_identity_token(&self.http, &audience, policy)
+            .await
+            .map(Some)
+            .context("cannot get an ID token from the metadata server")
     }
 
     async fn embed(&self, texts: &[String], policy: RetryPolicy) -> Result<Vec<Vec<f32>>> {
@@ -286,7 +273,7 @@ impl Embedder {
             }
             let response = match request.send().await {
                 Ok(response) => response,
-                Err(error) if retryable_transport(&error) => {
+                Err(error) if retryable(&error) => {
                     let Some((attempt, delay)) = retry.next(None) else {
                         return Err(error).with_context(|| {
                             format!("cannot reach the embedding service at {url}")
@@ -308,12 +295,12 @@ impl Embedder {
             };
             let status = response.status();
             if status.is_success() {
-                let body: EmbeddingResponse = match response.json().await {
-                    Ok(body) => body,
-                    Err(error) if retryable_transport(&error) => {
+                let bytes = match response.bytes().await {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
                         let Some((attempt, delay)) = retry.next(None) else {
                             return Err(error).with_context(|| {
-                                format!("embedding service answered invalid JSON at {url}")
+                                format!("cannot read the embedding response from {url}")
                             });
                         };
                         tracing::warn!(
@@ -325,12 +312,9 @@ impl Embedder {
                         tokio::time::sleep(delay).await;
                         continue;
                     }
-                    Err(error) => {
-                        return Err(error).with_context(|| {
-                            format!("embedding service answered invalid JSON at {url}")
-                        });
-                    }
                 };
+                let body: EmbeddingResponse = serde_json::from_slice(&bytes)
+                    .with_context(|| format!("embedding service answered invalid JSON at {url}"))?;
                 ensure!(
                     body.data.len() == input_count,
                     "embedding service returned {} vectors for {} inputs",
@@ -368,10 +352,6 @@ impl Embedder {
             tokio::time::sleep(delay).await;
         }
     }
-}
-
-fn retryable_transport(error: &reqwest::Error) -> bool {
-    error.is_timeout() || error.is_connect()
 }
 
 pub(crate) struct SearchIndex {
