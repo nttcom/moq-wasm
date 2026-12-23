@@ -36,6 +36,7 @@ type Chunk = {
   captureMicros: number | undefined
   playoutTimeAt: (nowMs: number) => number
   joinFrom: Channels | undefined
+  heldBack: boolean
 }
 
 /// The source has nothing to play from `captureMicros` on.
@@ -95,14 +96,23 @@ export class AudioPlayout {
     this.ensureOutput(sampleRate)
   }
 
-  play(audioData: AudioData, captureMicros: number | undefined, playoutTimeAt: (nowMs: number) => number): void {
+  /// `heldBack` audio is the first after a silence, which its publisher sends
+  /// together with the frame behind it, a frame late. What of it has passed its
+  /// time is cut, so that it does not push back the sound behind it.
+  play(
+    audioData: AudioData,
+    captureMicros: number | undefined,
+    playoutTimeAt: (nowMs: number) => number,
+    heldBack = false
+  ): void {
     const output = this.ensureOutput(audioData.sampleRate)
     const chunk = {
       channels: copyChannels(audioData, audioData.numberOfFrames),
       sampleRate: audioData.sampleRate,
       captureMicros,
       playoutTimeAt,
-      joinFrom: this.skippedHead
+      joinFrom: this.skippedHead,
+      heldBack
     }
     this.skippedHead = undefined
     this.place(output, chunk)
@@ -270,14 +280,10 @@ export class AudioPlayout {
     this.concealmentTimer = undefined
     this.concealment = undefined
     this.lastChunk = undefined
-    this.skippedHead = undefined
     this.silent = true
     this.last = { captureMicros, atMs: playoutTimeAt(performance.now()) }
   }
 
-  /// A publisher sends the frame before the sound resumes together with it, a
-  /// frame late. What of it has passed its time is cut, so that it does not
-  /// push back the sound behind it.
   private resumeFromSilence(output: Output, chunk: Chunk): void {
     this.silent = false
     const { context } = output
@@ -285,7 +291,10 @@ export class AudioPlayout {
     const atMs = chunk.playoutTimeAt(nowMs)
     const target = contextTimeFor(context, atMs, nowMs)
     const startAt = Math.max(target, context.currentTime, this.writeHead ?? 0)
-    const passed = Math.round((startAt - target) * chunk.sampleRate)
+    const passed = chunk.heldBack ? Math.round((startAt - target) * chunk.sampleRate) : 0
+    if (!chunk.heldBack && chunk.captureMicros !== undefined) {
+      this.onDrift((startAt - target) * MILLIS_PER_SECOND, chunk.captureMicros)
+    }
     this.last = { captureMicros: chunk.captureMicros, atMs }
     this.writeHead = undefined
     if (passed >= chunk.channels[0].length) {

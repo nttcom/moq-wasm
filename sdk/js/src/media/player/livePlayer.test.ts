@@ -115,14 +115,19 @@ class AudioOnlySession extends FakeTextTrackSession {
   readonly mediaFetches: string[] = []
   fetchFailure: Error | undefined
 
-  deliverAudio(groupId: bigint, captureMs: number, audioLevel?: { level: number; voiceActivity: boolean }): void {
+  deliverAudio(
+    groupId: bigint,
+    captureMs: number,
+    audioLevel?: { level: number; voiceActivity: boolean },
+    payload = AUDIO_PAYLOAD
+  ): void {
     this.audioQueue.push({
       groupId,
       subgroupId: 0n,
       objectId: 0n,
       objectStatus: undefined,
-      objectPayload: AUDIO_PAYLOAD,
-      objectPayloadLength: AUDIO_PAYLOAD.byteLength,
+      objectPayload: payload,
+      objectPayloadLength: payload.byteLength,
       locHeader: buildLocHeader({ timestampMicros: captureMs * MICROS_PER_MILLI, audioLevel })
     })
     this.wakeAudio()
@@ -833,6 +838,35 @@ test('playingAudioLevel follows the live LOC audio objects at the playout positi
     expect(stalePosition).toBeGreaterThan(captureMicros + 20_000 + 100_000)
     expect(stale).toBeUndefined()
     expect(paused).toBeUndefined()
+    await player.dispose()
+  } finally {
+    environment.uninstall()
+  }
+})
+
+test('the end of a group that arrives in a skipped silence does not make the silence an arrival gap', async () => {
+  // Arrange
+  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0.04 })
+  try {
+    const session = new AudioOnlySession()
+    const player = await audioOnlyPlayer(environment, session, audioCatalog('opus'))
+    const baseMs = 1_759_924_100_000
+    const silence = new Uint8Array([0x48])
+    await deliverAudio(environment, session, 100n, baseMs)
+
+    // Act: the silence begins in the next group, ahead of the end of this one, and is told again 400 ms later
+    environment.advanceTo(environment.nowMs + 20)
+    session.deliverAudio(101n, baseMs + 20, undefined, silence)
+    await flushEnvironment(environment)
+    environment.advanceTo(environment.nowMs + 10)
+    session.deliverEndOfGroup(100n, baseMs)
+    await flushEnvironment(environment)
+    environment.advanceTo(environment.nowMs + 390)
+    session.deliverAudio(101n, baseMs + 420, undefined, silence)
+    await flushEnvironment(environment)
+
+    // Assert
+    expect(player.stats().maxArrivalGapMs.audio).toBe(20)
     await player.dispose()
   } finally {
     environment.uninstall()

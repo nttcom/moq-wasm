@@ -51,9 +51,8 @@ export type LiveStats = {
   audioCaptureMicros: number | undefined
   shedMs: number
   /// Longest wait between two objects of that kind within the last
-  /// 10 s; undefined until two have arrived. The waits of a
-  /// microphone that sends only its silence (`SourceOptions.skipSilence`) do
-  /// not count.
+  /// 10 s; undefined until two have arrived. The wait after a silent object
+  /// (`SourceOptions.skipSilence`) does not count.
   maxArrivalGapMs: Record<MediaKind, number | undefined>
   /// Median delay from capture to arrival of the live samples of that kind
   /// within the last 10 s. Each carries the offset between the publisher's
@@ -170,7 +169,7 @@ export class LocLive {
     }
     if (cached) {
       this.cachedFrameKeys.add(frameKey(groupId, object.objectId))
-    } else {
+    } else if (object.objectPayloadLength > 0) {
       const silent = kind === 'audio' && isOpusSilence(this.audioCodec, object.objectPayloadLength)
       this.arrivals[kind].add(performance.now(), silent)
     }

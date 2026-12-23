@@ -123,7 +123,7 @@ Chrome は静止した画面共有や canvas の capture を変化時しか出�
 **受信側（`LivePlayout` / `AudioPlayout`、録画再生の `ReviewPlayout`）**
 - DTX packet は decode するが鳴らさず、次の音声までの隙間を補間せず、`audioBreaks` / `audioConcealedMs` / `maxArrivalGapMs` に数えない。無音中も `POSITION_STALE_MS` = 1 s までは再生位置が進み、映像の同期が続く。
 - 20 ms 遅れて届く分は到着遅延の観測から引き、jitter buffer を膨らませない。余分な buffer は無音中に減らす。comfort noise は鳴らさない。
-- 無音中に参加した視聴者が最初に受ける DTX packet は、relay の cache にある最大 400 ms 前のもの。それを基準に clock を開くと以後の音声がその分遅れるので、無音だけで開いた clock は次の object ごとに開き直す。
+- 無音中に参加した視聴者には、次の DTX packet が最大 400 ms 後に届く（relay は参加前の object を送り直さない）。clock はその到着時刻を基準に開く。音声出力の準備を待つ間に保持した DTX packet を「準備が終わった時刻に届いた」と扱うと、以後の音声がその分遅れる。映像だけで先に開いた clock は、音が鳴る前の DTX packet で音声に必要な分だけ後ろへずらす。
 - DTX packet が届かないまま音声が途切れたら、従来どおり欠落として扱う。
 
 **他の受信者**: Python SDK の pipecat transport は無音を実時間で補う（[`python/sdk.md`](../python/sdk.md)）。recorder の MP4 は省かれた packet を戻す（[`recorder/architecture.md`](../recorder/architecture.md)）。`live-translate` は無音の間 PCM を受け取らない。

@@ -1,6 +1,5 @@
-/// The network of libopus's tonality analysis (`src/mlp.c`, `src/mlp_data.c`),
-/// whose weights are unchanged since libopus 1.3. Adapted from the TypeScript
-/// port of moq-dev/moq#9031. Licenses: `sdk/js/third-party/opus-activity.txt`.
+/// The network of libopus's tonality analysis (`src/mlp.c`, `src/mlp_data.c`).
+/// Adapted from the TypeScript port of moq-dev/moq#9031. Licenses: `sdk/js/third-party/opus-activity.txt`.
 
 // mlp_data.c's int8 tables, in order: layer0 weights and bias, layer1 input weights, recurrent
 // weights, and bias, then layer2 weights and bias.

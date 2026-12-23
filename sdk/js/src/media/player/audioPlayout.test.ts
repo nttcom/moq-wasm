@@ -231,7 +231,8 @@ function playAcrossSilence(playout: AudioPlayout, silenceArrivesAfterMs: number,
   resumed.forEach(({ lateMs }, index) => {
     const offsetMs = SILENCE_MS + 20 * index
     environment.advanceTo(startMs + 100 + offsetMs - OUTPUT_LATENCY_SECONDS * 1_000 + lateMs)
-    playout.play(fakeAudioData(SAMPLE_RATE, CHUNK_FRAMES), 1_000_000 + offsetMs * 1_000, dueMs(offsetMs))
+    const heldBack = index === 0
+    playout.play(fakeAudioData(SAMPLE_RATE, CHUNK_FRAMES), 1_000_000 + offsetMs * 1_000, dueMs(offsetMs), heldBack)
   })
 }
 
