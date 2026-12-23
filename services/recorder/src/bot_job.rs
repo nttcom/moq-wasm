@@ -1,5 +1,5 @@
 use std::{
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -152,7 +152,11 @@ async fn prepare(
         track_namespace_prefix = %record_state.namespace_prefix,
         "recording bot started"
     );
-    let launcher = composite_launcher(&args)?;
+    let launcher = launcher(
+        args.launcher,
+        args.composite_job.as_deref(),
+        "composite-job",
+    )?;
     let transcribe = options
         .transcribe
         .map(|model| transcribe_launch(&args, model, options.transcribe_language.clone()));
@@ -205,14 +209,6 @@ fn launcher(kind: LauncherKind, job: Option<&str>, flag: &str) -> Result<JobLaun
     })
 }
 
-fn composite_launcher(args: &BotArgs) -> Result<JobLauncher> {
-    launcher(
-        args.launcher,
-        args.composite_job.as_deref(),
-        "composite-job",
-    )
-}
-
 fn transcribe_launch(args: &BotArgs, model: String, language: String) -> TranscribeLaunch {
     let Some(asr_url) = args.asr_url.clone() else {
         return TranscribeLaunch::Skipped("--asr-url is not configured".to_string());
@@ -258,6 +254,20 @@ fn visual_index_launch(args: &BotArgs) -> VisualIndexLaunch {
 }
 
 impl RecordingJob {
+    fn job_command(&self, name: &str) -> Vec<String> {
+        vec![
+            name.to_string(),
+            "--app".to_string(),
+            self.key.app().to_string(),
+            "--id".to_string(),
+            self.key.id().to_string(),
+            "--store".to_string(),
+            self.store_url.to_string(),
+            "--work-dir".to_string(),
+            self.output_dir.display().to_string(),
+        ]
+    }
+
     async fn record(self) -> Result<()> {
         let RoomRecord {
             id,
@@ -397,17 +407,7 @@ impl RecordingJob {
                 );
             }
             VisualIndexLaunch::Ready { launcher } => {
-                let command = vec![
-                    "index-visual".to_string(),
-                    "--app".to_string(),
-                    self.key.app().to_string(),
-                    "--id".to_string(),
-                    id.to_string(),
-                    "--store".to_string(),
-                    self.store_url.to_string(),
-                    "--work-dir".to_string(),
-                    self.output_dir.display().to_string(),
-                ];
+                let command = self.job_command("index-visual");
                 match launcher.launch(id, command, Vec::new()).await {
                     Ok(()) => {
                         tracing::info!(recording_id = id, "visual index job launched");
@@ -427,7 +427,7 @@ impl RecordingJob {
     async fn write_composite_state(&self, result: &Result<()>) -> Result<()> {
         let composite = match result {
             Ok(()) => {
-                launch_composite(&self.launcher, &self.key, &self.store_url, &self.output_dir).await
+                launch_composite(&self.launcher, self.key.id(), self.job_command("composite")).await
             }
             Err(_) => Some(JobState::Skipped("the recording failed".to_string())),
         };
@@ -488,23 +488,15 @@ impl RecordingJob {
                 self.store
                     .write_job_state(&self.key, JobKind::Transcript, &JobState::Waiting)
                     .await?;
-                let mut command = vec![
-                    "transcribe".to_string(),
-                    "--app".to_string(),
-                    self.key.app().to_string(),
-                    "--id".to_string(),
-                    id.to_string(),
-                    "--store".to_string(),
-                    self.store_url.to_string(),
-                    "--work-dir".to_string(),
-                    self.output_dir.display().to_string(),
+                let mut command = self.job_command("transcribe");
+                command.extend([
                     "--asr-url".to_string(),
                     asr_url.clone(),
                     "--asr-model".to_string(),
                     model.clone(),
                     "--asr-language".to_string(),
                     language.clone(),
-                ];
+                ]);
                 if *asr_identity_token {
                     command.push("--asr-identity-token".to_string());
                 }
@@ -536,22 +528,9 @@ impl RecordingJob {
 
 async fn launch_composite(
     launcher: &JobLauncher,
-    key: &RecordingKey,
-    store_url: &Url,
-    work_dir: &Path,
+    id: &str,
+    command: Vec<String>,
 ) -> Option<JobState> {
-    let id = key.id();
-    let command = vec![
-        "composite".to_string(),
-        "--app".to_string(),
-        key.app().to_string(),
-        "--id".to_string(),
-        id.to_string(),
-        "--store".to_string(),
-        store_url.to_string(),
-        "--work-dir".to_string(),
-        work_dir.display().to_string(),
-    ];
     match launcher.launch(id, command, Vec::new()).await {
         Ok(()) => {
             tracing::info!(recording_id = id, "composite job launched");
@@ -571,6 +550,8 @@ async fn launch_composite(
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
     use crate::test_support::{
         FakeBotDispatcherOptions, FakeHeartbeatReply, fake_bot_dispatcher_with,
