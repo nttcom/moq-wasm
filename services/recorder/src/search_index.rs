@@ -927,10 +927,14 @@ pub(crate) async fn index_if_configured(
             return;
         }
     };
-    let error = match tokio::time::timeout(
-        INDEX_TIMEOUT,
-        index_recording(store, key, &state, search),
-    )
+    let error = match tokio::time::timeout(INDEX_TIMEOUT, async {
+        let had_transcript = store.read_transcript(key).await?.is_some();
+        index_recording(store, key, &state, search).await?;
+        if !had_transcript && store.read_transcript(key).await?.is_some() {
+            index_recording(store, key, &state, search).await?;
+        }
+        Ok::<(), anyhow::Error>(())
+    })
     .await
     {
         Ok(Ok(_)) => None,
@@ -2188,6 +2192,67 @@ mod tests {
         assert_eq!(points[0]["payload"]["room"], "anon/room");
         assert_eq!(points[0]["payload"]["scopes"], json!(["anon", "anon/room"]));
         assert_eq!(points[0]["payload"]["recorded_at"], 1_700_000_000_000_u64);
+    }
+
+    #[tokio::test]
+    async fn index_if_configured_reindexes_when_the_batch_transcript_appears_during_the_first_pass()
+    {
+        // Arrange: a MoQ recording with live captions and a held first embedding request
+        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
+        let release = server.hold_embeddings();
+        let (store, _) = crate::test_support::recorded_meeting_with_store(vec![json!([
+            crate::test_support::transcript_record(1_000, "alice"),
+        ])])
+        .await;
+        let key = room_record_key();
+        let state = RoomRecord {
+            format: RecordingFormat::Moq,
+            ..room_record(RoomState::Finished)
+        };
+        store.write_state(&state).await.unwrap();
+        let url = Url::parse(&server.url).unwrap();
+
+        // Act
+        let task = tokio::spawn({
+            let store = store.clone();
+            let key = key.clone();
+            async move {
+                let search =
+                    SearchIndex::new(url.clone(), url, Some("testkey".to_string())).unwrap();
+                index_if_configured(&store, &key, Some(&search)).await;
+            }
+        });
+        server.wait_for_embedding_requests(1).await;
+        store
+            .write_transcript(
+                &key,
+                &crate::transcript::Transcript {
+                    version: 1,
+                    asr: "cohere-transcribe-2".to_string(),
+                    origin_unix_us: 0,
+                    segments: vec![crate::transcript::TranscriptSegment {
+                        speaker: "anon/room/alice".to_string(),
+                        start_ms: 5_000,
+                        end_ms: 6_000,
+                        text: "batch text".to_string(),
+                    }],
+                },
+            )
+            .await
+            .unwrap();
+        release.send(true).unwrap();
+        task.await.unwrap();
+
+        // Assert: the last upsert carries the batch transcript, not the live captions
+        let requests = server.requests.lock().unwrap().clone();
+        let upsert = requests
+            .iter()
+            .rev()
+            .find(|request| request.uri.ends_with("/points?wait=true"))
+            .unwrap();
+        let points = upsert.body["points"].as_array().unwrap();
+        assert_eq!(points.len(), 1);
+        assert_eq!(points[0]["payload"]["text"], "batch text");
     }
 
     #[tokio::test]
