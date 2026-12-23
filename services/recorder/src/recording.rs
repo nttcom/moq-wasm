@@ -222,9 +222,25 @@ impl Recording {
     }
 
     pub(crate) async fn finish(mut self) -> Result<Vec<RecordedFile>> {
+        if self.capture_origin.is_none() {
+            self.end_video().await?;
+        }
         for mut file in std::mem::take(&mut self.files) {
             let tail = file.pipeline.finish()?;
             let closed = file.file.finish(&tail).await?;
+            let metadata = tokio::fs::metadata(&closed.path)
+                .await
+                .with_context(|| format!("cannot read {}", closed.path.display()))?;
+            if metadata.len() == 0 {
+                if let Err(error) = tokio::fs::remove_file(&closed.path).await {
+                    tracing::warn!(
+                        file_path = %closed.path.display(),
+                        %error,
+                        "cannot remove an empty recording file"
+                    );
+                }
+                continue;
+            }
             self.close(file.track.as_deref(), closed);
         }
         Ok(self.closed)
@@ -816,6 +832,95 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(video_samples(&recorded).len(), 2);
         assert_eq!(audio_samples(&recorded).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn per_track_finish_leaves_out_a_track_that_never_wrote_media() {
+        // Arrange: audio is listed but only video objects arrive
+        let fixture = fixture();
+        let dir = scratch_dir();
+        let mut recording = Recording::create(
+            &selection(),
+            Layout::PerTrack,
+            dir.join("rec.mp4"),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        recording.push_video(&fixture.video[0]).await.unwrap();
+        recording.push_video(&fixture.video[1]).await.unwrap();
+
+        // Act
+        let files = recording.finish().await.unwrap();
+
+        // Assert: only the video file is returned and the empty audio file is gone
+        let audio_exists = dir.join("rec-audio.mp4").exists();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            files
+                .iter()
+                .map(|file| file.path.as_path())
+                .collect::<Vec<_>>(),
+            [dir.join("rec-video_profile_1.mp4").as_path()]
+        );
+        assert!(!audio_exists);
+    }
+
+    #[tokio::test]
+    async fn combined_finish_leaves_out_a_file_without_media() {
+        // Arrange: only a non-keyframe arrives, so the pipeline drops it
+        let fixture = fixture();
+        let dir = scratch_dir();
+        let mut recording = Recording::create(
+            &selection(),
+            Layout::Combined,
+            dir.join("rec.mp4"),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        recording.push_video(&fixture.video[1]).await.unwrap();
+
+        // Act
+        let files = recording.finish().await.unwrap();
+
+        // Assert
+        let file_exists = dir.join("rec.mp4").exists();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(files.is_empty());
+        assert!(!file_exists);
+    }
+
+    #[tokio::test]
+    async fn finish_writes_audio_held_while_the_camera_never_sent_a_frame() {
+        // Arrange: audio is held waiting for a video object that never arrives
+        let start = first_video_capture(&fixture().video[0]);
+        let dir = scratch_dir();
+        let mut recording = Recording::create(
+            &selection(),
+            Layout::Combined,
+            dir.join("rec.mp4"),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        recording
+            .push_audio(&opus_object(1, 0, start))
+            .await
+            .unwrap();
+
+        // Act
+        let files = recording.finish().await.unwrap();
+
+        // Assert: the held audio is written on its own origin
+        let recorded = demux(&std::fs::read(dir.join("rec.mp4")).unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(audio_samples(&recorded).len(), 1);
+        assert_eq!(audio_samples(&recorded)[0].pts, Timestamp::ZERO);
     }
 
     #[tokio::test]
