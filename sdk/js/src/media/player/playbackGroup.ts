@@ -90,7 +90,7 @@ export class PlaybackGroup {
     if (groupContext && audioContext && audioContext !== groupContext) {
       throw new Error('the players in a PlaybackGroup must be given the same audioContext')
     }
-    entry.member.join(this.linkFor(entry))
+    entry.member.join(this.linkFor(player, entry))
     this.members.set(player, entry)
     this.clock.usePageContext(audioContext ?? groupContext)
     entry.member.setPaused(this.paused)
@@ -131,7 +131,9 @@ export class PlaybackGroup {
     this.changed()
   }
 
-  /// The player plays on alone from the group's position.
+  /// The player plays on alone from the group's position. The AudioContext the
+  /// group made is closed once the last player leaves; one given by the page
+  /// stays open.
   remove(player: LivePlayer): void {
     const entry = this.members.get(player)
     if (!entry) {
@@ -140,6 +142,9 @@ export class PlaybackGroup {
     this.members.delete(player)
     this.clock.usePageContext(this.pageAudioContext())
     entry.member.leave(this.state.positionMicros)
+    if (this.members.size === 0) {
+      this.clock.close()
+    }
     this.changed()
   }
 
@@ -339,7 +344,7 @@ export class PlaybackGroup {
     return positions.length > 0 ? Math.max(...positions) : undefined
   }
 
-  private linkFor(entry: Entry): GroupLink {
+  private linkFor(player: LivePlayer, entry: Entry): GroupLink {
     return {
       clock: this.clock,
       seek: (captureMicros) => this.seek(captureMicros),
@@ -349,7 +354,8 @@ export class PlaybackGroup {
       placeAgain: () => {
         entry.placement = undefined
         this.place(entry)
-      }
+      },
+      leave: () => this.remove(player)
     }
   }
 
