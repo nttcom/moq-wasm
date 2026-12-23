@@ -6,7 +6,7 @@ use crate::modules::test_support::{
     namespace_steps::NamespaceStep, steps::Steps, track_route_steps::TrackRouteStep,
 };
 use crate::modules::{
-    cascading::route_registry::RelayRouteRegistry,
+    cascading::route_registry::{RelayRouteRegistry, Route},
     directory::InMemoryLocalPubSubDirectory,
     domain::track_key::TrackKey,
     namespace_registry::{
@@ -15,74 +15,6 @@ use crate::modules::{
         routes::{NamespaceRoute, RouteChange},
     },
 };
-
-enum Route<'a> {
-    Namespace(&'a NamespaceRoute),
-    Track(&'a TrackKey),
-}
-
-impl Route<'_> {
-    async fn register(&self, route_registry: &dyn RelayRouteRegistry) -> anyhow::Result<()> {
-        match self {
-            Self::Namespace(NamespaceRoute::Publisher(track_namespace)) => {
-                route_registry
-                    .register_namespace_publisher(track_namespace)
-                    .await
-            }
-            Self::Namespace(NamespaceRoute::Subscriber(track_namespace_prefix)) => {
-                route_registry
-                    .register_namespace_subscriber(track_namespace_prefix)
-                    .await
-            }
-            Self::Track(track_key) => route_registry.register_track_publisher(track_key).await,
-        }
-    }
-
-    async fn unregister(&self, route_registry: &dyn RelayRouteRegistry) {
-        match self {
-            Self::Namespace(NamespaceRoute::Publisher(track_namespace)) => {
-                if let Err(error) = route_registry
-                    .unregister_namespace_publisher(track_namespace)
-                    .await
-                {
-                    tracing::warn!(?error, %track_namespace, "failed to unregister namespace publisher route");
-                }
-            }
-            Self::Namespace(NamespaceRoute::Subscriber(track_namespace_prefix)) => {
-                if let Err(error) = route_registry
-                    .unregister_namespace_subscriber(track_namespace_prefix)
-                    .await
-                {
-                    tracing::warn!(?error, %track_namespace_prefix, "failed to unregister namespace subscriber route");
-                }
-            }
-            Self::Track(track_key) => {
-                if let Err(error) = route_registry.unregister_track_publisher(track_key).await {
-                    tracing::warn!(
-                        ?error,
-                        track_namespace = %track_key.track_namespace,
-                        track_name = %track_key.track_name,
-                        "failed to unregister track route"
-                    );
-                }
-            }
-        }
-    }
-
-    async fn change(
-        &self,
-        route_registry: &dyn RelayRouteRegistry,
-        change: RouteChange,
-    ) -> anyhow::Result<()> {
-        match change {
-            RouteChange::Register => self.register(route_registry).await,
-            RouteChange::Withdraw => {
-                self.unregister(route_registry).await;
-                Ok(())
-            }
-        }
-    }
-}
 
 pub(crate) struct NamespaceRoutes {
     route_registry: Arc<dyn RelayRouteRegistry>,
@@ -213,9 +145,8 @@ impl NamespaceRoutes {
         if !namespaces.state().watch_route(track_namespace) {
             return;
         }
-        if let Err(err) = self
-            .route_registry
-            .register_watched_namespace(track_namespace)
+        if let Err(err) = Route::Watched(track_namespace)
+            .change(self.route_registry.as_ref(), RouteChange::Register)
             .await
         {
             tracing::warn!(error = ?err, %track_namespace, "failed to register the watched namespace");
@@ -235,14 +166,10 @@ impl NamespaceRoutes {
         }
 
         let released = namespaces.state().pass_watched_routes(&watched);
-        for track_namespace in released {
-            if let Err(err) = self
-                .route_registry
-                .unregister_watched_namespace(&track_namespace)
-                .await
-            {
-                tracing::warn!(error = ?err, %track_namespace, "failed to unregister the watched namespace");
-            }
+        for track_namespace in &released {
+            let _ = Route::Watched(track_namespace)
+                .change(self.route_registry.as_ref(), RouteChange::Withdraw)
+                .await;
         }
     }
 

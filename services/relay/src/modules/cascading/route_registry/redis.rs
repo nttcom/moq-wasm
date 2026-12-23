@@ -10,8 +10,11 @@ use async_trait::async_trait;
 use redis::AsyncCommands;
 use tokio::sync::watch;
 
-use super::{MigrationCandidate, RelayInfo, RelayRouteRegistry};
-use crate::modules::domain::track_key::{TrackKey, TrackNamespace};
+use super::{MigrationCandidate, RelayInfo, RelayRouteRegistry, Route};
+use crate::modules::{
+    domain::track_key::{TrackKey, TrackNamespace},
+    namespace_registry::routes::NamespaceRoute,
+};
 use crate::modules::observability::stats_export_task::unix_millis_now;
 
 pub(crate) struct RedisRelayRouteRegistry {
@@ -253,6 +256,19 @@ impl RedisRelayRouteRegistry {
     fn watched_namespace_key(track_namespace: &TrackNamespace) -> String {
         format!("route:subscriber:watched:{track_namespace}")
     }
+
+    fn route_key(route: Route<'_>) -> String {
+        match route {
+            Route::Namespace(NamespaceRoute::Publisher(track_namespace)) => {
+                Self::publisher_namespace_key(track_namespace)
+            }
+            Route::Namespace(NamespaceRoute::Subscriber(track_namespace_prefix)) => {
+                Self::subscriber_namespace_key(track_namespace_prefix)
+            }
+            Route::Track(track_key) => Self::publisher_track_key(track_key),
+            Route::Watched(track_namespace) => Self::watched_namespace_key(track_namespace),
+        }
+    }
 }
 
 #[async_trait]
@@ -278,20 +294,12 @@ impl RelayRouteRegistry for RedisRelayRouteRegistry {
         Ok(Self::migration_candidates(&self.relay.relay_id, &relays))
     }
 
-    async fn register_namespace_publisher(
-        &self,
-        track_namespace: &TrackNamespace,
-    ) -> anyhow::Result<()> {
-        self.register_route(Self::publisher_namespace_key(track_namespace))
-            .await
+    async fn register(&self, route: Route<'_>) -> anyhow::Result<()> {
+        self.register_route(Self::route_key(route)).await
     }
 
-    async fn register_namespace_subscriber(
-        &self,
-        track_namespace_prefix: &TrackNamespace,
-    ) -> anyhow::Result<()> {
-        self.register_route(Self::subscriber_namespace_key(track_namespace_prefix))
-            .await
+    async fn unregister(&self, route: Route<'_>) -> anyhow::Result<()> {
+        self.unregister_route(&Self::route_key(route)).await
     }
 
     async fn find_active_namespace_publishers(
@@ -302,37 +310,11 @@ impl RelayRouteRegistry for RedisRelayRouteRegistry {
             .await
     }
 
-    async fn register_track_publisher(&self, track_key: &TrackKey) -> anyhow::Result<()> {
-        self.register_route(Self::publisher_track_key(track_key))
-            .await
-    }
-
-    async fn unregister_track_publisher(&self, track_key: &TrackKey) -> anyhow::Result<()> {
-        self.unregister_route(&Self::publisher_track_key(track_key))
-            .await
-    }
-
     async fn find_active_track_publishers(
         &self,
         track_key: &TrackKey,
     ) -> anyhow::Result<Vec<RelayInfo>> {
         self.find_active_routes(Self::publisher_track_key(track_key))
-            .await
-    }
-
-    async fn register_watched_namespace(
-        &self,
-        track_namespace: &TrackNamespace,
-    ) -> anyhow::Result<()> {
-        self.register_route(Self::watched_namespace_key(track_namespace))
-            .await
-    }
-
-    async fn unregister_watched_namespace(
-        &self,
-        track_namespace: &TrackNamespace,
-    ) -> anyhow::Result<()> {
-        self.unregister_route(&Self::watched_namespace_key(track_namespace))
             .await
     }
 
@@ -360,22 +342,6 @@ impl RelayRouteRegistry for RedisRelayRouteRegistry {
         }
 
         Ok(track_namespaces)
-    }
-
-    async fn unregister_namespace_publisher(
-        &self,
-        track_namespace: &TrackNamespace,
-    ) -> anyhow::Result<()> {
-        self.unregister_route(&Self::publisher_namespace_key(track_namespace))
-            .await
-    }
-
-    async fn unregister_namespace_subscriber(
-        &self,
-        track_namespace_prefix: &TrackNamespace,
-    ) -> anyhow::Result<()> {
-        self.unregister_route(&Self::subscriber_namespace_key(track_namespace_prefix))
-            .await
     }
 
     async fn find_namespace_subscribers(
