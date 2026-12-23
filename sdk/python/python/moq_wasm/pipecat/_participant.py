@@ -424,7 +424,11 @@ class ParticipantReceiver:
                 if silence is not None and captured_at is not None:
                     await self._push_silence(silence, silence.until(captured_at))
                 if _is_opus_silence(audio_object.payload) and captured_at is not None:
-                    filled_to = captured_at if silence is None else max(silence.filled_to_micros, captured_at)
+                    # A publisher that started again may count its capture time from an earlier one.
+                    if silence is not None and captured_at >= silence.announced_micros:
+                        filled_to = max(silence.filled_to_micros, captured_at)
+                    else:
+                        filled_to = captured_at
                     now = asyncio.get_running_loop().time()
                     silence = _Silence(sample_rate, self._options.audio_in_channels, captured_at, now, filled_to)
                     continue

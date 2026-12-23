@@ -831,6 +831,14 @@ async def test_silence_ends_a_second_after_a_microphone_last_told_of_it(monkeypa
     assert passed[-1][0] <= 1.41
 
 
+async def test_silence_of_a_publisher_whose_capture_time_starts_over_is_passed_on(monkeypatch, virtual_clock):
+    # Act: the second silence is captured 5 s before the first
+    passed = await heard(monkeypatch, virtual_clock, [(0.0, 5.0, OPUS_SILENCE), (0.4, 0.0, OPUS_SILENCE)])
+
+    # Assert: 400 ms of the first, and the second for the second after it
+    assert sum(seconds_of(part) for _, part in passed) == pytest.approx(1.4, abs=0.03)
+
+
 async def test_audio_after_a_longer_break_is_not_preceded_by_all_of_it(monkeypatch, virtual_clock):
     # Act
     passed = await heard(monkeypatch, virtual_clock, [(0.0, 0.0, OPUS_SILENCE), (2.5, 60.0, SPEECH)])
