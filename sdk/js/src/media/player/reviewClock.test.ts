@@ -80,6 +80,27 @@ test('only the first follower to report drift since the anchor moves the clock, 
   expect(clock.dueAt(CAPTURE_MICROS)).toBe(dueMs + 11)
 })
 
+test('while no follower has reported drift, late audio of several followers moves the clock only until the anchor falls due', () => {
+  // Arrange
+  const first = idleFollower()
+  const second = idleFollower()
+  const clock = new ReviewClock()
+  clock.follow(first)
+  clock.follow(second)
+  clock.anchor(CAPTURE_MICROS, false)
+  const movedBeforeDue = clock.movedBy(second)
+
+  // Act
+  environment.advanceTo(clock.dueAt(CAPTURE_MICROS))
+  const movedOnceDue = clock.movedBy(second)
+  clock.unfollow(first)
+
+  // Assert
+  expect(movedBeforeDue).toBe(true)
+  expect(movedOnceDue).toBe(false)
+  expect(clock.movedBy(second)).toBe(true)
+})
+
 test('a clock given the page context plays through it at any rate and leaves it running while paused', () => {
   // Arrange
   const pageContext = new AudioContext({ sampleRate: 48_000 }) as FakeAudioContext
