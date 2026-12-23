@@ -489,11 +489,7 @@ impl InMemoryLocalPubSubDirectory {
     }
 
     pub(crate) fn has_client_published_track(&self, track_key: &TrackKey) -> bool {
-        self.upstream_tracks.get(track_key).is_some_and(|track| {
-            track
-                .publishers()
-                .any(|(_, peer)| peer == SessionPeer::Client)
-        })
+        !self.client_track_publishers(track_key).is_empty()
     }
 
     pub(crate) fn has_track(&self, track_key: &TrackKey) -> bool {
