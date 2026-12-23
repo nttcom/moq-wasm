@@ -973,6 +973,40 @@ mod tests {
         }
     }
 
+    fn check_upload(source: &[u8]) -> Result<bool, TestCaseError> {
+        let (uploaded, exists) = runtime().block_on(upload_fragmented("mutated.mp4", source));
+        prop_assert!(!exists);
+        let converted = uploaded != source;
+        if converted {
+            prop_assert_eq!(demux_events(&uploaded), demux_events(source));
+            prop_assert_eq!(mdat_payloads(&uploaded), mdat_payloads(source));
+        }
+        Ok(converted)
+    }
+
+    #[test]
+    fn mutations_found_by_proptest_are_converted_exactly_or_uploaded_unchanged() {
+        // Arrange: a timescale the edit list cannot hold, and a corrupt NAL length size
+        let complete = fixture_fmp4();
+        let mdhd = box_offsets(complete, b"mdhd")[1];
+        let mut bad_timescale = complete.to_vec();
+        bad_timescale[mdhd + 21] = 127;
+        let avcc = complete
+            .windows(4)
+            .position(|window| window == b"avcC")
+            .unwrap();
+        let mut bad_nal_length_size = complete.to_vec();
+        bad_nal_length_size[avcc + 8] = 0xfc;
+
+        // Act
+        let converted_bad_timescale = check_upload(&bad_timescale).unwrap();
+        let converted_bad_nal_length_size = check_upload(&bad_nal_length_size).unwrap();
+
+        // Assert
+        assert!(!converted_bad_timescale);
+        assert!(converted_bad_nal_length_size);
+    }
+
     proptest! {
         #[test]
         fn mutated_recordings_are_converted_exactly_or_uploaded_unchanged(
@@ -981,28 +1015,8 @@ mod tests {
             // Arrange
             let source = mutate_fixture(&mutations);
 
-            // Act
-            let (uploaded, exists) =
-                runtime().block_on(upload_fragmented("mutated.mp4", &source));
-
-            // Assert
-            prop_assert!(!exists);
-            if uploaded != source {
-                let source_events = demux_events(&source);
-                prop_assert!(
-                    source_events.is_ok(),
-                    "converted a source that does not demux: {:?}",
-                    source_events.err()
-                );
-                let uploaded_events = demux_events(&uploaded);
-                prop_assert!(
-                    uploaded_events.is_ok(),
-                    "converted upload does not demux: {:?}",
-                    uploaded_events.err()
-                );
-                prop_assert_eq!(uploaded_events.unwrap(), source_events.unwrap());
-                prop_assert_eq!(mdat_payloads(&uploaded), mdat_payloads(&source));
-            }
+            // Act / Assert
+            check_upload(&source)?;
         }
     }
 
