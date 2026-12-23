@@ -478,25 +478,19 @@ impl SearchIndex {
         )
     }
 
-    fn qdrant(&self, method: Method, url: &str) -> reqwest::RequestBuilder {
-        let request = self.http.request(method, url);
-        match &self.api_key {
-            Some(key) => request.header("api-key", key),
-            None => request,
-        }
-    }
-
     async fn qdrant_request(
         &self,
         method: Method,
         url: &str,
         body: Option<&Value>,
     ) -> Result<reqwest::Response> {
-        let request = self.qdrant(method, url);
-        let request = match body {
-            Some(body) => request.json(body),
-            None => request,
-        };
+        let mut request = self.http.request(method, url);
+        if let Some(key) = &self.api_key {
+            request = request.header("api-key", key);
+        }
+        if let Some(body) = body {
+            request = request.json(body);
+        }
         request
             .send()
             .await
