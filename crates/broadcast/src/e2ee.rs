@@ -1,5 +1,6 @@
 use std::{
     collections::HashMap,
+    hash::Hash,
     sync::{
         Arc, RwLock, RwLockReadGuard, RwLockWriteGuard,
         atomic::{AtomicU64, Ordering},
@@ -19,10 +20,11 @@ use secure_objects::{
     UnprotectError, UnprotectedObject,
 };
 
-const UNKNOWN_KEY_CAP_PER_TRACK: usize = 64;
-const DECRYPTION_FAILURE_CAP_PER_TRACK: usize = 64;
+const DROPS_CAP_PER_TRACK: usize = 64;
 const ROTATION_CHANNEL_CAPACITY: usize = 16;
 const LAST_OBJECT_IN_GROUP: u64 = u32::MAX as u64;
+
+type DecryptionFailureMark = (Option<KeyId>, std::mem::Discriminant<UnprotectError>);
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -66,8 +68,8 @@ struct KeyState {
     keys: NamespaceKeySet,
     usage: HashMap<(FullTrackName, KeyId), Arc<KeyUsage>>,
     derived: HashMap<(FullTrackName, KeyId), Arc<DerivedTrackKey>>,
-    unknown_key_drops: HashMap<FullTrackName, UnknownKeyDrops>,
-    decryption_failure_drops: HashMap<FullTrackName, DecryptionFailureDrops>,
+    unknown_key_drops: HashMap<FullTrackName, Drops<KeyId>>,
+    decryption_failure_drops: HashMap<FullTrackName, Drops<DecryptionFailureMark>>,
     rotation_needed: tokio::sync::broadcast::Sender<KeyRotationNeeded>,
     send_key_changes: tokio::sync::watch::Sender<()>,
 }
@@ -87,16 +89,34 @@ impl KeyState {
     }
 }
 
-#[derive(Default)]
-struct UnknownKeyDrops {
-    counts: HashMap<KeyId, u64>,
+struct Drops<K> {
+    counts: HashMap<K, u64>,
     overflow: u64,
 }
 
-#[derive(Default)]
-struct DecryptionFailureDrops {
-    counts: HashMap<(Option<KeyId>, std::mem::Discriminant<UnprotectError>), u64>,
-    overflow: u64,
+impl<K> Default for Drops<K> {
+    fn default() -> Self {
+        Self {
+            counts: HashMap::new(),
+            overflow: 0,
+        }
+    }
+}
+
+impl<K: Eq + Hash> Drops<K> {
+    fn record(&mut self, mark: K) -> bool {
+        if let Some(count) = self.counts.get_mut(&mark) {
+            *count = count.saturating_add(1);
+            return false;
+        }
+        if self.counts.len() < DROPS_CAP_PER_TRACK {
+            self.counts.insert(mark, 1);
+            true
+        } else {
+            self.overflow = self.overflow.saturating_add(1);
+            false
+        }
+    }
 }
 
 /// Shared key set for one or more namespaces; clones observe key updates.
@@ -305,33 +325,13 @@ impl NamespaceKeys {
             .entry(track.clone())
             .or_default();
         let mark = (key_id, std::mem::discriminant(error));
-        if let Some(count) = drops.counts.get_mut(&mark) {
-            *count = count.saturating_add(1);
-            return false;
-        }
-        if drops.counts.len() < DECRYPTION_FAILURE_CAP_PER_TRACK {
-            drops.counts.insert(mark, 1);
-            true
-        } else {
-            drops.overflow = drops.overflow.saturating_add(1);
-            false
-        }
+        drops.record(mark)
     }
 
     fn record_unknown_key(&self, track: &FullTrackName, key_id: KeyId) -> bool {
         let mut state = self.write_state();
         let drops = state.unknown_key_drops.entry(track.clone()).or_default();
-        if let Some(count) = drops.counts.get_mut(&key_id) {
-            *count = count.saturating_add(1);
-            return false;
-        }
-        if drops.counts.len() < UNKNOWN_KEY_CAP_PER_TRACK {
-            drops.counts.insert(key_id, 1);
-            true
-        } else {
-            drops.overflow = drops.overflow.saturating_add(1);
-            false
-        }
+        drops.record(key_id)
     }
 
     #[cfg(test)]
