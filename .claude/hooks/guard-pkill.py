@@ -9,9 +9,10 @@ command itself, not the scripts it runs. Patterns holding a shell variable are l
 import json
 import os
 import re
-import shlex
 import subprocess
 import sys
+
+from shell_words import simple_commands
 
 SIGNAL = re.compile(r"-(\d+|[A-Z][A-Z0-9]+)")
 
@@ -22,25 +23,12 @@ def output(*command, cwd=None):
 
 def kill_invocations(command):
     """Yields the pgrep arguments that select what each pkill or killall in `command` would stop."""
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|()\n")
-    lexer.whitespace = " \t\r"
-    lexer.commenters = ""
-    lexer.whitespace_split = True
-    try:
-        tokens = list(lexer)
-    except ValueError:
-        return
-    words = []
-    for token in [*tokens, ";"]:
-        if token.strip(";&|()\n"):
-            words.append(token)
-            continue
-        if words and os.path.basename(words[0]) in ("pkill", "killall"):
+    for words in simple_commands(command):
+        if os.path.basename(words[0]) in ("pkill", "killall"):
             arguments = [word for word in words[1:] if not SIGNAL.fullmatch(word) and not re.match(r"\d*[<>]", word)]
             if arguments and not any("$" in word for word in arguments):
                 exact = ["-x"] if os.path.basename(words[0]) == "killall" else []
                 yield [*exact, *arguments]
-        words = []
 
 
 def working_directories(pids):
