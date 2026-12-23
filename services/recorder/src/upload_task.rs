@@ -38,35 +38,17 @@ impl UploadTask {
         let handle = tokio::spawn(async move {
             let mut failed = Vec::new();
             while let Some(upload) = upload_receiver.recv().await {
-                match upload_file(&store, &upload).await {
-                    Ok(()) => tracing::info!(object_key = %upload.key, "uploaded"),
-                    Err(error) => {
-                        tracing::error!(
-                            file_path = %upload.path.display(),
-                            object_key = %upload.key,
-                            error = format!("{error:#}"),
-                            "upload failed; the file stays on disk"
-                        );
-                        failed.push(upload);
-                    }
+                if !try_upload(&store, &upload).await {
+                    failed.push(upload);
                 }
             }
             let mut retry = failed.into_iter();
             let mut still_failed = Vec::new();
             while let Some(upload) = retry.next() {
-                match upload_file(&store, &upload).await {
-                    Ok(()) => tracing::info!(object_key = %upload.key, "uploaded"),
-                    Err(error) => {
-                        tracing::error!(
-                            file_path = %upload.path.display(),
-                            object_key = %upload.key,
-                            error = format!("{error:#}"),
-                            "upload failed; the file stays on disk"
-                        );
-                        still_failed.push(upload);
-                        still_failed.extend(retry);
-                        break;
-                    }
+                if !try_upload(&store, &upload).await {
+                    still_failed.push(upload);
+                    still_failed.extend(retry);
+                    break;
                 }
             }
             still_failed
@@ -104,6 +86,24 @@ impl UploadQueue {
         };
         if let Err(upload) = queued {
             tracing::error!(file_path = %upload.path.display(), "upload task gone; the file stays on disk");
+        }
+    }
+}
+
+async fn try_upload(store: &Arc<dyn ObjectStore>, upload: &Upload) -> bool {
+    match upload_file(store, upload).await {
+        Ok(()) => {
+            tracing::info!(object_key = %upload.key, "uploaded");
+            true
+        }
+        Err(error) => {
+            tracing::error!(
+                file_path = %upload.path.display(),
+                object_key = %upload.key,
+                error = format!("{error:#}"),
+                "upload failed; the file stays on disk"
+            );
+            false
         }
     }
 }

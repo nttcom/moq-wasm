@@ -1,5 +1,6 @@
 use std::{collections::HashMap, convert::Infallible, sync::Arc};
 
+use auth_token::AuthorizeError;
 use http_body_util::{Either, Full, combinators::BoxBody};
 use http_server::{HttpServer, bearer_token, query_params};
 use hyper::{
@@ -15,7 +16,7 @@ use tokio::net::TcpListener;
 use tracing::Instrument;
 
 use crate::{
-    api_auth::{AuthError, SearchScope},
+    api_auth::SearchScope,
     recordings::{PublishRejection, Recordings, Replay},
     replay_stream::replay_stream,
     search_index::SearchIndex,
@@ -259,9 +260,10 @@ enum Refusal {
     Internal(anyhow::Error),
 }
 
-impl From<AuthError> for Refusal {
-    fn from(error: AuthError) -> Self {
-        Self::Status(error.status, error.message)
+impl From<AuthorizeError> for Refusal {
+    fn from(error: AuthorizeError) -> Self {
+        let (status, message) = error.http_error();
+        Self::Status(status, message)
     }
 }
 

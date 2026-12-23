@@ -136,17 +136,9 @@ async fn record_until_interrupted(session: &Session, args: &Args) -> Result<()> 
 async fn list_tracks(session: &Session, namespace: &str) -> Result<()> {
     let feed = CatalogFeed::subscribe(session, namespace, CurrentGroup::Optional).await?;
     let mut catalog = feed.reader()?;
-    let catalog = loop {
-        match catalog.next().await? {
-            Some(Event::Object(object))
-                if object.status == ObjectStatus::Normal && !object.payload.is_empty() =>
-            {
-                break Catalog::parse(&object.payload).context("catalog is not MSF JSON")?;
-            }
-            Some(_) => {}
-            None => anyhow::bail!("catalog track ended"),
-        }
-    };
+    let catalog = next_catalog(&mut catalog)
+        .await?
+        .context("catalog track ended")?;
     println!("{}", track_table(&catalog));
     Ok(())
 }
