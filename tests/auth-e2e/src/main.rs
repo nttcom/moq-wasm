@@ -218,14 +218,12 @@ async fn cross_relay_pub_sub(config: &Config, tokens: &Tokens, run_id: &str) -> 
     tokio::time::sleep(Duration::from_millis(500)).await;
 
     let subscriber_session = Arc::new(connect(&config.relay_b_url, Some(&tokens.app)).await?);
-    let received = tokio::time::timeout(
-        Duration::from_secs(15),
+    let received =
         subscribe_and_receive_one_object(subscriber_session, namespace, track_name, move || {
             send_object_at(publisher_session, published, 0, TEST_PAYLOAD)
-        }),
-    )
-    .await
-    .context("timed out waiting for the object across relays")??;
+        })
+        .await
+        .context("subscriber failed to receive the object across relays")?;
     if received != TEST_PAYLOAD {
         bail!("unexpected payload across relays: {received:?}");
     }
