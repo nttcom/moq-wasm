@@ -145,26 +145,21 @@ impl ProgressiveMp4 {
             .get(header.header_length as usize..)
             .context("moof atom is truncated")?;
         ensure!(mdat_size >= 8, "mdat size {mdat_size} is below its header");
+        let mdat_payload_bytes = mdat_size - 8;
         let mdat_payload_length =
-            usize::try_from(mdat_size - 8).context("mdat is too large to index")?;
+            usize::try_from(mdat_payload_bytes).context("mdat is too large to index")?;
         let fragment = read_fragment_with(payload, moof_size, mdat_payload_length, true)?;
         let mdat_payload_start = moof_offset
             .checked_add(header.size)
             .and_then(|offset| offset.checked_add(8))
             .context("fragment offset overflow")?;
-        let mdat_payload_bytes =
-            u64::try_from(mdat_payload_length).context("mdat is too large to index")?;
         mdat_payload_start
             .checked_add(mdat_payload_bytes)
             .context("fragment offset overflow")?;
-        let mut payload_offset = self.payload_offset;
-        payload_offset
-            .checked_add(mdat_payload_bytes)
-            .context("mdat payload size overflow")?;
 
+        let mut payload_offset = self.payload_offset;
         let mut intervals = Vec::new();
         let mut staged_samples = Vec::new();
-        let mut staged_ranges = Vec::new();
         for run in &fragment.runs {
             let track_index = self
                 .tracks
@@ -176,52 +171,34 @@ impl ProgressiveMp4 {
                 .checked_sub(fragment.media_data_offset)
                 .context("trun data offset precedes mdat payload")?;
             let mut decode_time = run.decode_time;
-            let mut chunk_source = None;
-            let mut chunk_bytes = 0_u64;
-            let mut output_offset = payload_offset;
             for sample in &run.samples {
                 let end = offset_in_mdat
-                    .checked_add(sample.size)
+                    .checked_add(sample.size as usize)
                     .context("sample offset overflow")?;
                 ensure!(
                     end <= mdat_payload_length,
                     "mdat is shorter than sample at offset {offset_in_mdat}"
                 );
-                let size =
-                    u32::try_from(sample.size).context("sample size does not fit in 32 bits")?;
-                let source_offset = mdat_payload_start
-                    .checked_add(offset_in_mdat as u64)
-                    .context("sample offset overflow")?;
-                if chunk_source.is_none() {
-                    chunk_source = Some(source_offset);
-                }
                 intervals.push((offset_in_mdat, end));
                 staged_samples.push((
                     track_index,
+                    mdat_payload_start + offset_in_mdat as u64,
                     SampleRecord {
                         decode_time,
                         duration: sample.duration,
-                        size,
+                        size: sample.size,
                         composition_offset: sample.composition_offset,
                         is_sync: sample.is_sync,
-                        output_offset,
+                        output_offset: payload_offset,
                     },
                 ));
-                chunk_bytes = chunk_bytes
-                    .checked_add(sample.size as u64)
-                    .context("chunk size overflow")?;
-                output_offset = output_offset
-                    .checked_add(sample.size as u64)
+                payload_offset = payload_offset
+                    .checked_add(u64::from(sample.size))
                     .context("mdat payload size overflow")?;
                 offset_in_mdat = end;
                 decode_time = decode_time
                     .checked_add(sample.duration)
                     .context("decode time overflow")?;
-            }
-            if let Some(start) = chunk_source {
-                payload_offset = output_offset;
-                let end = start.checked_add(chunk_bytes).context("range overflow")?;
-                push_range(&mut staged_ranges, start, end);
             }
         }
         ensure!(!staged_samples.is_empty(), "fragment has no samples");
@@ -245,11 +222,13 @@ impl ProgressiveMp4 {
             mdat_payload_length - position
         );
 
-        for (track_index, sample) in staged_samples {
+        for (track_index, source_offset, sample) in staged_samples {
+            push_range(
+                &mut self.ranges,
+                source_offset,
+                source_offset + u64::from(sample.size),
+            );
             self.tracks[track_index].samples.push(sample);
-        }
-        for range in staged_ranges {
-            push_range(&mut self.ranges, range.start, range.end);
         }
         self.payload_offset = payload_offset;
         Ok(())
@@ -1073,11 +1052,12 @@ mod tests {
     fn push_fragment_rejects_a_moof_offset_that_overflows() {
         // Arrange
         let (moov_bytes, moof, _, mdat_size) = audio_fragment();
+        let moof_offset = u64::MAX - moof.len() as u64 - 8;
         let mut builder = ProgressiveMp4::new(&moov_bytes).unwrap();
 
         // Act
         let error = builder
-            .push_fragment(&moof, u64::MAX, mdat_size)
+            .push_fragment(&moof, moof_offset, mdat_size)
             .unwrap_err()
             .to_string();
 
