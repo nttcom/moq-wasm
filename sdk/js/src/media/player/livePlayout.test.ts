@@ -15,6 +15,7 @@ const CAPTURE_EPOCH_MS = 1_000_000
 const MICROS_PER_MILLI = 1_000
 const OUTPUT_LATENCY_MS = 40
 const SCHEDULE_AHEAD_MS = OUTPUT_LATENCY_MS + 20
+const OPENING_AUDIO_SPREAD_MS = 150
 
 let environment: FakeMediaEnvironment
 
@@ -154,14 +155,14 @@ test('audio is held until the output reports its latency and then opens the cloc
   const dueWhileStartingMs = playout.dueAt(firstCaptureMicros)
   streamLive(playout, 1_000)
 
-  // Assert: the anchor's target is an audio chunk plus the schedule-ahead, and no held chunk pushed the clock back
+  // Assert: no held chunk pushed the clock back
   expect(dueWhileStartingMs).toBeUndefined()
-  expect(playout.bufferMs()!).toBeCloseTo(AUDIO_CHUNK_MS + SCHEDULE_AHEAD_MS)
+  expect(playout.bufferMs()!).toBeCloseTo(OPENING_AUDIO_SPREAD_MS + SCHEDULE_AHEAD_MS)
   expect(playout.audioBreaks()).toBe(0)
 })
 
 test('a stall in the opening second is covered without concealing or breaking the sound', () => {
-  // Arrange: audio only, whose chunks captured during a stall arrive together at its end
+  // Arrange
   const playout = new LivePlayout((frame) => frame.close())
   const startMs = environment.nowMs
   const stall = { fromMs: 200, untilMs: 340 }
@@ -179,6 +180,51 @@ test('a stall in the opening second is covered without concealing or breaking th
   // Assert
   expect(playout.audioConcealedMs()).toBe(0)
   expect(playout.audioBreaks()).toBe(0)
+})
+
+test('the opening audio margin is shed without skipping a chunk once the buffer settles', () => {
+  // Arrange
+  const playout = new LivePlayout((frame) => frame.close())
+  const shedStepsMs: number[] = []
+  let previousShedMs = playout.shedMs()
+  const startMs = environment.nowMs
+
+  // Act
+  for (let elapsedMs = 0; elapsedMs < SETTLE_MS + 4_000; elapsedMs += AUDIO_CHUNK_MS) {
+    environment.advanceTo(startMs + elapsedMs)
+    playout.playAudio(
+      fakeAudioData(SAMPLE_RATE, (SAMPLE_RATE * AUDIO_CHUNK_MS) / 1_000),
+      (environment.nowMs - AUDIO_DELAY_MS) * MICROS_PER_MILLI
+    )
+    shedStepsMs.push(playout.shedMs() - previousShedMs)
+    previousShedMs = playout.shedMs()
+  }
+
+  // Assert
+  expect(playout.bufferMs()! - playout.targetBufferMs()).toBeLessThanOrEqual(CATCH_UP_EXCESS_MS + 1e-9)
+  expect(Math.max(...shedStepsMs)).toBeLessThan(AUDIO_CHUNK_MS)
+  expect(playout.audioBreaks()).toBe(0)
+})
+
+test('audio only keeps its one-chunk opening with catch-up off or video ahead, and a finite maximum caps it', () => {
+  // Arrange
+  const off = new LivePlayout((frame) => frame.close())
+  off.setCatchUp('off')
+  const videoAhead = new LivePlayout((frame) => frame.close())
+  videoAhead.setAudioVideoSync('video-ahead')
+  const capped = new LivePlayout((frame) => frame.close())
+  const maximumMs = 120
+  capped.setBufferPolicy({ minimumMs: 0, maximumMs })
+
+  // Act
+  streamLive(off, 1_000)
+  streamLive(videoAhead, 1_000)
+  streamLive(capped, 1_000)
+
+  // Assert
+  expect(off.bufferMs()!).toBeCloseTo(AUDIO_CHUNK_MS + SCHEDULE_AHEAD_MS)
+  expect(videoAhead.bufferMs()!).toBeCloseTo(AUDIO_CHUNK_MS + SCHEDULE_AHEAD_MS)
+  expect(capped.bufferMs()!).toBeCloseTo(maximumMs)
 })
 
 test('a picture without sound opens after the warm-up limit', () => {
@@ -312,19 +358,17 @@ function reinstallWithOutputLatency(outputLatencyMs: number): void {
 
 test('with the video ahead, a frame is shown the schedule-ahead before its sound is heard', () => {
   // Arrange
-  const synced = recordingPlayout()
-  const ahead = recordingPlayout()
-  ahead.playout.setAudioVideoSync('video-ahead')
+  const { playout, shownDelaysMs } = recordingPlayout()
+  playout.setAudioVideoSync('video-ahead')
 
   // Act
-  streamLive(synced.playout, SETTLE_MS, AUDIO_DELAY_MS)
-  streamLive(ahead.playout, SETTLE_MS, AUDIO_DELAY_MS)
+  streamLive(playout, SETTLE_MS, AUDIO_DELAY_MS)
 
   // Assert
-  expect(Math.max(...ahead.shownDelaysMs)).toBeCloseTo(synced.shownDelaysMs.at(-1)! - SCHEDULE_AHEAD_MS)
-  expect(ahead.playout.syncOffsetMs()).toBeCloseTo(SCHEDULE_AHEAD_MS)
-  expect(ahead.playout.bufferMs()).toBeCloseTo(synced.playout.bufferMs()!)
-  expect(ahead.playout.audioConcealedMs()).toBe(0)
+  expect(playout.bufferMs()).toBeCloseTo(AUDIO_CHUNK_MS + SCHEDULE_AHEAD_MS)
+  expect(Math.max(...shownDelaysMs)).toBeCloseTo(AUDIO_DELAY_MS + AUDIO_CHUNK_MS)
+  expect(playout.syncOffsetMs()).toBeCloseTo(SCHEDULE_AHEAD_MS)
+  expect(playout.audioConcealedMs()).toBe(0)
 })
 
 test('with the video ahead, the frames held for the audio output open ahead of their sound', () => {
