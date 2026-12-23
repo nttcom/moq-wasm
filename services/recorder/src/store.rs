@@ -188,7 +188,8 @@ impl RecordingStore {
             .room_dir(&key.app, &record.namespace_prefix)
             .join(key.id.as_str());
         let state = self.state_key(&key, "json");
-        for path in [marker, state] {
+        // The state first: a listing skips a room marker without one.
+        for path in [state, marker] {
             match self.store.delete(&path).await {
                 Ok(()) | Err(object_store::Error::NotFound { .. }) => {}
                 Err(error) => return Err(error).with_context(|| format!("cannot delete {path}")),
