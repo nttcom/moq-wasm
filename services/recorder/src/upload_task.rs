@@ -214,20 +214,17 @@ fn read_atom_header(file: &mut std::fs::File, offset: u64, file_len: u64) -> Res
     let remaining = file_len
         .checked_sub(offset)
         .context("atom offset passes the file end")?;
-    ensure!(
-        remaining >= 8,
-        "atom header is truncated: {remaining} bytes left"
-    );
     file.seek(SeekFrom::Start(offset))?;
     let mut bytes = [0_u8; 16];
     let read = remaining.min(16) as usize;
     file.read_exact(&mut bytes[..read])?;
+    let header = parse_atom_header(&bytes[..read], remaining)?;
     ensure!(
-        bytes[..4] != [0, 0, 0, 0],
+        bytes[..4] != [0; 4],
         "atom {} has invalid size 0",
-        bytes[4..8].escape_ascii()
+        header.kind.escape_ascii()
     );
-    parse_atom_header(&bytes[..read], remaining)
+    Ok(header)
 }
 
 fn read_atom_bytes(file: &mut std::fs::File, offset: u64, size: u64) -> Result<Vec<u8>> {
