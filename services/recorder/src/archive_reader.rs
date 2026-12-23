@@ -21,7 +21,7 @@ use crate::{
     archive_chunks::{MAX_CHUNK_BYTES, digest},
     recorder::Content,
     room_recording::TRANSCRIBER_MEMBER,
-    store::{RecordingKey, RecordingStore},
+    store::{self, RecordingKey, RecordingStore},
     transcript::{TRANSCRIPT_FILE_NAME, Transcript},
 };
 
@@ -554,16 +554,7 @@ impl StoredRecording {
 
     pub(crate) async fn transcript(&self) -> Result<Option<Transcript>> {
         let key = self.prefix.clone().join(TRANSCRIPT_FILE_NAME);
-        match self.store.get(&key).await {
-            Ok(object) => {
-                let bytes = object.bytes().await?;
-                Ok(Some(
-                    serde_json::from_slice(&bytes).with_context(|| format!("malformed {key}"))?,
-                ))
-            }
-            Err(object_store::Error::NotFound { .. }) => Ok(None),
-            Err(error) => Err(error).with_context(|| format!("cannot read {key}")),
-        }
+        store::get_json(&*self.store, &key).await
     }
 
     pub(crate) async fn documents<T>(

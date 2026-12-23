@@ -69,6 +69,24 @@ pub(crate) struct RecordingFiles {
     pub(crate) cover_frame: Option<String>,
 }
 
+pub(crate) async fn get_json<T: DeserializeOwned>(
+    store: &dyn ObjectStore,
+    key: &Path,
+) -> Result<Option<T>> {
+    get(store, key)
+        .await?
+        .map(|bytes| serde_json::from_slice(&bytes).with_context(|| format!("malformed {key}")))
+        .transpose()
+}
+
+pub(crate) async fn get(store: &dyn ObjectStore, key: &Path) -> Result<Option<bytes::Bytes>> {
+    match store.get(key).await {
+        Ok(object) => Ok(Some(object.bytes().await?)),
+        Err(object_store::Error::NotFound { .. }) => Ok(None),
+        Err(error) => Err(error).with_context(|| format!("cannot read {key}")),
+    }
+}
+
 impl RecordingStore {
     pub(crate) fn open(url: &Url) -> Result<Self> {
         let (store, prefix) = object_store::parse_url_opts(url, std::env::vars())
@@ -346,18 +364,11 @@ impl RecordingStore {
     }
 
     async fn get_json<T: DeserializeOwned>(&self, key: &Path) -> Result<Option<T>> {
-        self.get(key)
-            .await?
-            .map(|bytes| serde_json::from_slice(&bytes).with_context(|| format!("malformed {key}")))
-            .transpose()
+        get_json(&*self.store, key).await
     }
 
     async fn get(&self, key: &Path) -> Result<Option<bytes::Bytes>> {
-        match self.store.get(key).await {
-            Ok(object) => Ok(Some(object.bytes().await?)),
-            Err(object_store::Error::NotFound { .. }) => Ok(None),
-            Err(error) => Err(error).with_context(|| format!("cannot read {key}")),
-        }
+        get(&*self.store, key).await
     }
 
     /// `app` is not empty: an empty one would put its keys beside the apps.
