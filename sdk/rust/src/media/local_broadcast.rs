@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use broadcast::{Broadcast, BroadcastTrackWriter};
 use moqt::{client::PublishTrackOptions, executor, publish::Retention};
 
@@ -18,24 +20,31 @@ pub fn create_broadcast(session: &Session, namespace: &[impl AsRef<str>]) -> Bro
         .collect();
     BroadcastBuilder {
         broadcast: Broadcast::new(session.client(), namespace),
+        tracks_registered: AtomicBool::new(false),
     }
 }
 
 /// Builder for registering tracks before `PUBLISH_NAMESPACE` so immediate `SUBSCRIBE`s succeed.
 pub struct BroadcastBuilder {
     broadcast: Broadcast,
+    tracks_registered: AtomicBool,
 }
 
 impl BroadcastBuilder {
     /// Encrypts every object of this broadcast; requires MoQT draft-18.
-    /// Call before `publish_track` and `event_timeline`.
+    /// Call before `publish_track` and `event_timeline`; returns
+    /// `E2eeError::TracksRegistered` once a track is registered.
     pub fn with_keys(self, keys: NamespaceKeys) -> Result<Self, E2eeError> {
+        if self.tracks_registered.load(Ordering::Relaxed) {
+            return Err(E2eeError::TracksRegistered);
+        }
         Ok(Self {
             broadcast: Broadcast::with_keys(
                 self.broadcast.session(),
                 self.broadcast.namespace().to_vec(),
                 keys,
             )?,
+            tracks_registered: self.tracks_registered,
         })
     }
 
@@ -50,6 +59,7 @@ impl BroadcastBuilder {
             !options.publish,
             "a PUBLISH follows the namespace: publish the track after announce"
         );
+        self.tracks_registered.store(true, Ordering::Relaxed);
         self.broadcast.publish_track(name, options).await
     }
 
@@ -58,6 +68,7 @@ impl BroadcastBuilder {
         name: &str,
         retention: Retention,
     ) -> anyhow::Result<EventTimeline> {
+        self.tracks_registered.store(true, Ordering::Relaxed);
         event_timeline(&self.broadcast, name, retention).await
     }
 
@@ -143,12 +154,15 @@ async fn event_timeline(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use serde_json::json;
 
     use super::*;
     use crate::{
+        e2ee::{CipherSuite, KeyId, TrackBaseKey},
         media::MediaSourceError,
-        test_support::{TEST_TIMEOUT, TestRelay},
+        test_support::{LocalRelay, TEST_TIMEOUT, TestRelay},
     };
 
     #[tokio::test]
@@ -181,6 +195,28 @@ mod tests {
 
         // Assert
         assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn with_keys_refuses_a_track_registered_before_it() {
+        // Arrange: a draft-18 session with a timeline track already registered
+        let relay = LocalRelay::spawn("with-keys-registered").await;
+        let session = relay.connect().await;
+        let builder = create_broadcast(&session, &["anon", "robot"]);
+        builder
+            .event_timeline("chat", Retention::For(Duration::from_secs(60)))
+            .await
+            .unwrap();
+        let keys = NamespaceKeys::new(
+            KeyId::new(1),
+            TrackBaseKey::from_bytes(CipherSuite::Aes128GcmSha256_128, &[1; 16]).unwrap(),
+        );
+
+        // Act
+        let result = builder.with_keys(keys);
+
+        // Assert
+        assert!(matches!(result, Err(E2eeError::TracksRegistered)));
     }
 
     #[tokio::test]
