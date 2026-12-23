@@ -3,12 +3,12 @@ use tokio::process::Command;
 
 use super::MetadataToken;
 
-const MODEL_ID: &str = "gemini-3.5-live-translate-preview";
+const MODEL_ID: &str = "gemini-4-live-translate";
 const BIDI_PATH: &str = "/ws/google.cloud.aiplatform.v1beta1.LlmBidiService/BidiGenerateContent";
 const GLOBAL_LOCATION: &str = "global";
 
 /// Where, and as whom, the Agent Platform's Live API is called. The
-/// translate model is served from the `global` location only (2026-11).
+/// translate model is served from the `global` location only (2026-12).
 pub(crate) struct AgentPlatform {
     pub(crate) endpoint: String,
     pub(crate) model: String,
@@ -109,7 +109,7 @@ mod tests {
         );
         assert_eq!(
             platform.model,
-            "projects/demo-project/locations/global/publishers/google/models/gemini-3.5-live-translate-preview"
+            "projects/demo-project/locations/global/publishers/google/models/gemini-4-live-translate"
         );
     }
 
