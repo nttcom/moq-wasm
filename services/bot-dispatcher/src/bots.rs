@@ -903,6 +903,17 @@ mod tests {
         // Arrange
         let test = test_bots();
         let bot = started(&test, "app/a").await;
+        test.bots
+            .heartbeat(
+                "recorder",
+                &bot.id,
+                Some(KEY),
+                None,
+                heartbeat(BotState::Running),
+                NOW,
+            )
+            .await
+            .unwrap();
 
         // Act
         test.bots.stop(&bot.id).await.unwrap();
@@ -918,6 +929,17 @@ mod tests {
         let test = test_bots();
         let stopped = started(&test, "app/a").await;
         let long = started(&test, "app/b").await;
+        test.bots
+            .heartbeat(
+                "recorder",
+                &stopped.id,
+                Some(KEY),
+                None,
+                heartbeat(BotState::Running),
+                NOW,
+            )
+            .await
+            .unwrap();
         test.bots.stop(&stopped.id).await.unwrap();
 
         // Act
@@ -966,6 +988,163 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(latest.unwrap().state, BotState::Running);
+    }
+
+    #[tokio::test]
+    async fn a_starting_bot_that_has_its_token_keeps_the_room_until_it_ends() {
+        // Arrange
+        let test = test_bots();
+        let bot = started(&test, "app/a").await;
+        test.bots
+            .token("recorder", &bot.id, Some(KEY), None, NOW)
+            .await
+            .unwrap();
+
+        // Act
+        test.bots.stop(&bot.id).await.unwrap();
+        let while_starting = test
+            .bots
+            .start("app", "recorder", &launch("app/a"), NOW)
+            .await;
+        let stop = test
+            .bots
+            .heartbeat(
+                "recorder",
+                &bot.id,
+                Some(KEY),
+                None,
+                heartbeat(BotState::Running),
+                NOW,
+            )
+            .await
+            .unwrap();
+        test.bots
+            .heartbeat(
+                "recorder",
+                &bot.id,
+                Some(KEY),
+                None,
+                heartbeat(BotState::Finished),
+                NOW,
+            )
+            .await
+            .unwrap();
+        let after_finish = test
+            .bots
+            .start("app", "recorder", &launch("app/a"), NOW)
+            .await;
+
+        // Assert
+        assert!(matches!(while_starting, Err(StartError::Conflict)));
+        assert!(stop);
+        assert!(after_finish.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_running_bot_keeps_the_room_after_stop_until_it_ends() {
+        // Arrange
+        let test = test_bots();
+        let bot = started(&test, "app/a").await;
+        test.bots
+            .heartbeat(
+                "recorder",
+                &bot.id,
+                Some(KEY),
+                None,
+                heartbeat(BotState::Running),
+                NOW,
+            )
+            .await
+            .unwrap();
+
+        // Act
+        test.bots.stop(&bot.id).await.unwrap();
+        let while_running = test
+            .bots
+            .start("app", "recorder", &launch("app/a"), NOW)
+            .await;
+        let stop = test
+            .bots
+            .heartbeat(
+                "recorder",
+                &bot.id,
+                Some(KEY),
+                None,
+                heartbeat(BotState::Running),
+                NOW,
+            )
+            .await
+            .unwrap();
+        test.bots
+            .heartbeat(
+                "recorder",
+                &bot.id,
+                Some(KEY),
+                None,
+                heartbeat(BotState::Finished),
+                NOW,
+            )
+            .await
+            .unwrap();
+        let after_finish = test
+            .bots
+            .start("app", "recorder", &launch("app/a"), NOW)
+            .await;
+
+        // Assert
+        assert!(matches!(while_running, Err(StartError::Conflict)));
+        assert!(stop);
+        assert!(after_finish.is_ok());
+    }
+
+    #[tokio::test]
+    async fn stopping_a_starting_bot_twice_frees_the_room() {
+        // Arrange
+        let test = test_bots();
+        let bot = started(&test, "app/a").await;
+
+        // Act
+        test.bots.stop(&bot.id).await.unwrap();
+        test.bots.stop(&bot.id).await.unwrap();
+
+        // Assert
+        let record = test.store.read(&bot.id).await.unwrap().unwrap();
+        let next = test
+            .bots
+            .start("app", "recorder", &launch("app/a"), NOW)
+            .await;
+        assert_eq!(record.state, BotState::Finished);
+        assert!(next.is_ok());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_token_raced_by_a_stop_never_both_issues_a_token_and_ends_the_bot() {
+        for attempt in 0..40 {
+            // Arrange
+            let test = test_bots();
+            let bot = started(&test, "app/a").await;
+
+            // Act
+            let (token, stopped) = tokio::join!(
+                test.bots.token("recorder", &bot.id, Some(KEY), None, NOW),
+                test.bots.stop(&bot.id),
+            );
+            stopped.unwrap();
+
+            // Assert
+            let record = test.store.read(&bot.id).await.unwrap().unwrap();
+            let issued = token.is_ok();
+            let ended = record.state == BotState::Finished;
+            assert!(
+                !(issued && ended),
+                "attempt {attempt}: token {token:?}, record state {:?}",
+                record.state
+            );
+            if !issued {
+                assert!(matches!(token, Err(BotError::Ended)), "attempt {attempt}");
+                assert!(ended, "attempt {attempt}");
+            }
+        }
     }
 
     #[tokio::test]
