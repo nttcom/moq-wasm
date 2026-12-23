@@ -50,9 +50,6 @@ enum Scenario {
 struct Config {
     relay_a_url: String,
     relay_b_url: String,
-    redis_url: String,
-    track_namespace: String,
-    track_name: String,
     /// The drafts the clients offer, most preferred first.
     versions: Vec<Version>,
     scenario: Scenario,
@@ -85,9 +82,6 @@ impl Config {
         let mut config = Self {
             relay_a_url: DEFAULT_RELAY_A_URL.to_string(),
             relay_b_url: DEFAULT_RELAY_B_URL.to_string(),
-            redis_url: DEFAULT_REDIS_URL.to_string(),
-            track_namespace: DEFAULT_TRACK_NAMESPACE.to_string(),
-            track_name: DEFAULT_TRACK_NAME.to_string(),
             versions: moqt::DEFAULT_VERSIONS.to_vec(),
             scenario: Scenario::All,
             relay_a_container: None,
@@ -101,9 +95,6 @@ impl Config {
             match arg.as_str() {
                 "--relay-a-url" => config.relay_a_url = value,
                 "--relay-b-url" => config.relay_b_url = value,
-                "--redis-url" => config.redis_url = value,
-                "--track-namespace" => config.track_namespace = value,
-                "--track-name" => config.track_name = value,
                 "--moqt-versions" => config.versions = moqt_versions(&value)?,
                 "--scenario" => {
                     config.scenario = match value.as_str() {
@@ -167,16 +158,16 @@ async fn run(config: Config) -> anyhow::Result<()> {
                 "reconnect handover with PUBLISH relay-a to relay-b",
                 &config.relay_a_url,
                 &config.relay_b_url,
-                &scenario_namespace(&config.track_namespace, &run_id, "reconnect-publish"),
-                &config.track_name,
+                &scenario_namespace(DEFAULT_TRACK_NAMESPACE, &run_id, "reconnect-publish"),
+                DEFAULT_TRACK_NAME,
             )
             .await?;
             run_subscribe_reconnect_handover_scenario(
                 "reconnect handover with namespace and SUBSCRIBE relay-a to relay-b",
                 &config.relay_a_url,
                 &config.relay_b_url,
-                &scenario_namespace(&config.track_namespace, &run_id, "reconnect-subscribe"),
-                &config.track_name,
+                &scenario_namespace(DEFAULT_TRACK_NAMESPACE, &run_id, "reconnect-subscribe"),
+                DEFAULT_TRACK_NAME,
             )
             .await?;
         }
@@ -184,8 +175,8 @@ async fn run(config: Config) -> anyhow::Result<()> {
             run_goaway_handover_scenario(
                 "goaway handover relay-a to relay-b",
                 &config,
-                &scenario_namespace(&config.track_namespace, &run_id, "goaway"),
-                &config.track_name,
+                &scenario_namespace(DEFAULT_TRACK_NAMESPACE, &run_id, "goaway"),
+                DEFAULT_TRACK_NAME,
             )
             .await?;
         }
@@ -201,8 +192,8 @@ async fn run_existing_scenarios(config: &Config, run_id: &str) -> anyhow::Result
         "single relay pub/sub",
         &config.relay_a_url,
         &config.relay_a_url,
-        &scenario_namespace(&config.track_namespace, run_id, "single"),
-        &config.track_name,
+        &scenario_namespace(DEFAULT_TRACK_NAMESPACE, run_id, "single"),
+        DEFAULT_TRACK_NAME,
         None,
         PublisherSetup::PublishNamespaceAndTrack,
     )
@@ -212,8 +203,8 @@ async fn run_existing_scenarios(config: &Config, run_id: &str) -> anyhow::Result
         "dual relay pub/sub relay-a to relay-b",
         &config.relay_a_url,
         &config.relay_b_url,
-        &scenario_namespace(&config.track_namespace, run_id, "dual-a-to-b"),
-        &config.track_name,
+        &scenario_namespace(DEFAULT_TRACK_NAMESPACE, run_id, "dual-a-to-b"),
+        DEFAULT_TRACK_NAME,
         None,
         PublisherSetup::PublishNamespaceAndTrack,
     )
@@ -223,8 +214,8 @@ async fn run_existing_scenarios(config: &Config, run_id: &str) -> anyhow::Result
         "dual relay pub/sub relay-b to relay-a",
         &config.relay_b_url,
         &config.relay_a_url,
-        &scenario_namespace(&config.track_namespace, run_id, "dual-b-to-a"),
-        &config.track_name,
+        &scenario_namespace(DEFAULT_TRACK_NAMESPACE, run_id, "dual-b-to-a"),
+        DEFAULT_TRACK_NAME,
         None,
         PublisherSetup::PublishNamespaceAndTrack,
     )
@@ -234,20 +225,20 @@ async fn run_existing_scenarios(config: &Config, run_id: &str) -> anyhow::Result
         "dual relay pub/sub caused by end subscriber subscribe",
         &config.relay_a_url,
         &config.relay_b_url,
-        &scenario_namespace(&config.track_namespace, run_id, "subscribe-caused"),
-        &config.track_name,
+        &scenario_namespace(DEFAULT_TRACK_NAMESPACE, run_id, "subscribe-caused"),
+        DEFAULT_TRACK_NAME,
         None,
         PublisherSetup::PublishNamespaceOnly,
     )
     .await?;
 
     run_publish_only_scenario(
-        &config.redis_url,
+        DEFAULT_REDIS_URL,
         "relay-a",
         &config.relay_a_url,
         &config.relay_b_url,
-        &scenario_namespace(&config.track_namespace, run_id, "publish-only-a-to-b"),
-        &config.track_name,
+        &scenario_namespace(DEFAULT_TRACK_NAMESPACE, run_id, "publish-only-a-to-b"),
+        DEFAULT_TRACK_NAME,
     )
     .await?;
 
@@ -255,8 +246,8 @@ async fn run_existing_scenarios(config: &Config, run_id: &str) -> anyhow::Result
         "dual relay namespace -> catalog -> track relay-a to relay-b",
         &config.relay_a_url,
         &config.relay_b_url,
-        &scenario_namespace(&config.track_namespace, run_id, "catalog-track-a-to-b"),
-        &config.track_name,
+        &scenario_namespace(DEFAULT_TRACK_NAMESPACE, run_id, "catalog-track-a-to-b"),
+        DEFAULT_TRACK_NAME,
     )
     .await?;
 
@@ -264,8 +255,8 @@ async fn run_existing_scenarios(config: &Config, run_id: &str) -> anyhow::Result
         "dual relay ordered objects relay-a to relay-b",
         &config.relay_a_url,
         &config.relay_b_url,
-        &scenario_namespace(&config.track_namespace, run_id, "ordered-a-to-b"),
-        &config.track_name,
+        &scenario_namespace(DEFAULT_TRACK_NAMESPACE, run_id, "ordered-a-to-b"),
+        DEFAULT_TRACK_NAME,
         ORDERED_OBJECT_COUNT,
     )
     .await?;
@@ -274,8 +265,8 @@ async fn run_existing_scenarios(config: &Config, run_id: &str) -> anyhow::Result
         "dual relay joining fetch on a joined upstream relay-a to relay-b",
         &config.relay_a_url,
         &config.relay_b_url,
-        &scenario_namespace(&config.track_namespace, run_id, "joined-joining-fetch"),
-        &config.track_name,
+        &scenario_namespace(DEFAULT_TRACK_NAMESPACE, run_id, "joined-joining-fetch"),
+        DEFAULT_TRACK_NAME,
     )
     .await?;
 
@@ -284,8 +275,8 @@ async fn run_existing_scenarios(config: &Config, run_id: &str) -> anyhow::Result
             "dual relay draft-18 track properties relay-a to relay-b",
             &config.relay_a_url,
             &config.relay_b_url,
-            &scenario_namespace(&config.track_namespace, run_id, "track-properties"),
-            &config.track_name,
+            &scenario_namespace(DEFAULT_TRACK_NAMESPACE, run_id, "track-properties"),
+            DEFAULT_TRACK_NAME,
         )
         .await?;
 
@@ -293,8 +284,8 @@ async fn run_existing_scenarios(config: &Config, run_id: &str) -> anyhow::Result
             "dual relay rendezvous: publisher on relay-a after a held SUBSCRIBE on relay-b",
             &config.relay_a_url,
             &config.relay_b_url,
-            &scenario_namespace(&config.track_namespace, run_id, "rendezvous"),
-            &config.track_name,
+            &scenario_namespace(DEFAULT_TRACK_NAMESPACE, run_id, "rendezvous"),
+            DEFAULT_TRACK_NAME,
         )
         .await?;
     }
@@ -303,33 +294,33 @@ async fn run_existing_scenarios(config: &Config, run_id: &str) -> anyhow::Result
         "dual relay prefix matching: track below a namespace published on relay-a",
         &config.relay_a_url,
         &config.relay_b_url,
-        &scenario_namespace(&config.track_namespace, run_id, "prefix"),
-        &config.track_name,
+        &scenario_namespace(DEFAULT_TRACK_NAMESPACE, run_id, "prefix"),
+        DEFAULT_TRACK_NAME,
     )
     .await?;
 
     run_namespace_cleanup_scenario(
-        &config.redis_url,
+        DEFAULT_REDIS_URL,
         "relay-b",
         &config.relay_a_url,
         &config.relay_b_url,
-        &scenario_namespace(&config.track_namespace, run_id, "cleanup"),
-        &config.track_name,
+        &scenario_namespace(DEFAULT_TRACK_NAMESPACE, run_id, "cleanup"),
+        DEFAULT_TRACK_NAME,
     )
     .await?;
 
     run_publisher_leave_scenario(
         &config.relay_a_url,
         &config.relay_b_url,
-        &scenario_namespace(&config.track_namespace, run_id, "publisher-leave"),
+        &scenario_namespace(DEFAULT_TRACK_NAMESPACE, run_id, "publisher-leave"),
     )
     .await?;
 
     run_lost_route_restore_scenario(
-        &config.redis_url,
+        DEFAULT_REDIS_URL,
         "relay-a",
         &config.relay_a_url,
-        &scenario_namespace(&config.track_namespace, run_id, "route-restore"),
+        &scenario_namespace(DEFAULT_TRACK_NAMESPACE, run_id, "route-restore"),
     )
     .await?;
 
