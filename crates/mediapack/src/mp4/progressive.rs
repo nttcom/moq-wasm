@@ -1088,10 +1088,7 @@ mod tests {
     #[test]
     fn push_fragment_leaves_the_builder_unchanged_on_error() {
         // Arrange
-        let (moov_bytes, mut bad_moof, moof_offset, mdat_size) = audio_fragment();
-        let tfhd = atom_body_offset(&bad_moof, b"tfhd");
-        bad_moof[tfhd..tfhd + 4].copy_from_slice(&9999_u32.to_be_bytes());
-        let (_, moof, _, _) = audio_fragment();
+        let (moov_bytes, moof, moof_offset, mdat_size) = audio_fragment();
         let mut expected_builder = ProgressiveMp4::new(&moov_bytes).unwrap();
         expected_builder
             .push_fragment(&moof, moof_offset, mdat_size)
@@ -1101,7 +1098,7 @@ mod tests {
 
         // Act
         builder
-            .push_fragment(&bad_moof, moof_offset, mdat_size)
+            .push_fragment(&moof, moof_offset, mdat_size + 1)
             .unwrap_err();
         builder
             .push_fragment(&moof, moof_offset, mdat_size)
