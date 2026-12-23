@@ -149,19 +149,25 @@ impl Routes {
             let Ok(event) = session.receive_event().await else {
                 break;
             };
-            let Some(event) = self.pass_handlers(event).await else {
-                continue;
-            };
-            let subscribed = match &event {
-                SessionEvent::Subscribe(handler) => {
-                    Some((handler.track_namespace.clone(), handler.track_name.clone()))
-                }
+            let subscribing = match &event {
+                SessionEvent::Subscribe(handler) => Some((
+                    (handler.track_namespace.clone(), handler.track_name.clone()),
+                    (handler.session_context.id, handler.request_id()),
+                )),
                 _ => None,
             };
-            #[cfg(test)]
-            self.route_steps.before(RouteStep::BeforeOrigin).await;
-            let Some(event) = self.origin.handle(event).await else {
-                if let Some(track) = subscribed {
+            let event = match self.pass_handlers(event).await {
+                Some(event) => {
+                    #[cfg(test)]
+                    self.route_steps.before(RouteStep::BeforeOrigin).await;
+                    self.origin.handle(event).await
+                }
+                None => None,
+            };
+            let Some(event) = event else {
+                if let Some((track, request)) = subscribing
+                    && self.origin.is_subscribed(request).await
+                {
                     self.notify_subscribed(&track);
                 }
                 continue;
@@ -338,7 +344,7 @@ mod tests {
                 capture_telemetry, provide_trace_context, spawn_connected_native_sessions, within,
             },
         },
-        publish::PublishOption,
+        publish::{OriginalPublisher, PublishOption},
         set_trace_context_joiner,
         subscribe::SubscribeOption,
     };
@@ -379,6 +385,22 @@ mod tests {
         }
     }
 
+    struct AcceptThroughOrigin(OriginalPublisher);
+
+    #[async_trait]
+    impl EventHandler for AcceptThroughOrigin {
+        async fn handle(&self, event: SessionEvent) -> Option<SessionEvent> {
+            let SessionEvent::Subscribe(handler) = event else {
+                return Some(event);
+            };
+            self.0
+                .accept_subscribe(handler)
+                .await
+                .expect("accept SUBSCRIBE");
+            None
+        }
+    }
+
     #[derive(Default)]
     struct CountEvents(AtomicUsize);
 
@@ -410,6 +432,48 @@ mod tests {
         // Assert: a writer of another track hears nothing
         assert!(subscribed);
         assert_eq!(other_track.next_subscriber().now_or_never(), None);
+    }
+
+    #[tokio::test]
+    async fn a_subscribe_a_handler_accepts_through_the_origin_reaches_the_track_s_next_subscriber()
+    {
+        // Arrange
+        let (client, server) = routed_sessions("client-handler-accepts").await;
+        let writer = client
+            .publish_track(&["ns"], "track", PublishTrackOptions::default())
+            .await
+            .unwrap();
+        let origin = client.original_publisher().clone();
+        client.add_handler(Arc::new(AcceptThroughOrigin(origin)));
+
+        // Act
+        let subscribed = subscribe_from(&server, "track").await;
+        let woken = within(writer.next_subscriber()).await;
+
+        // Assert
+        assert!(subscribed.is_ok());
+        assert!(woken);
+    }
+
+    #[tokio::test]
+    async fn a_subscribe_a_handler_rejects_does_not_wake_the_track_s_next_subscriber() {
+        // Arrange
+        let (client, server) = routed_sessions("client-handler-rejects").await;
+        let writer = client
+            .publish_track(&["ns"], "track", PublishTrackOptions::default())
+            .await
+            .unwrap();
+        client.add_handler(Arc::new(RejectSubscribes));
+
+        // Act
+        let rejected = subscribe_from(&server, "track").await;
+
+        // Assert
+        assert_eq!(
+            rejection_code(rejected),
+            Some(RequestErrorCode::Unauthorized)
+        );
+        assert_eq!(writer.next_subscriber().now_or_never(), None);
     }
 
     #[tokio::test]

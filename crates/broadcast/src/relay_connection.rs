@@ -2198,6 +2198,34 @@ mod tests {
         assert!(after_subscribe.is_ok_and(|waited| waited.is_ok()));
     }
     #[tokio::test]
+    async fn a_subscribe_the_broadcast_accepts_reaches_the_catalog_writer_s_next_subscriber() {
+        // Arrange
+        let mut relay = FakeRelay::spawn("catalog-next-subscriber");
+        let broadcast = connected_broadcast(&relay).await;
+        let writer = broadcast
+            .publish_track(
+                CATALOG_TRACK_NAME,
+                client::PublishTrackOptions {
+                    retention: Retention::NewestOnly,
+                    ..client::PublishTrackOptions::default()
+                },
+            )
+            .await
+            .unwrap();
+        relay.received_catalogs().await;
+        let relay_session = relay.session().await;
+        relay.unsubscribe_published(&relay_session).await;
+
+        // Act
+        let subscribed = relay_subscribe(&relay_session, "live/cam", CATALOG_TRACK_NAME).await;
+        let woken = tokio::time::timeout(TEST_TIMEOUT, writer.next_subscriber()).await;
+
+        // Assert
+        assert!(subscribed);
+        assert!(woken.is_ok_and(|woken| woken));
+    }
+
+    #[tokio::test]
     async fn a_new_group_request_for_an_encoded_video_reaches_its_source() {
         // Arrange
         let mut relay = FakeRelay::spawn_draft18("new-group-request");
