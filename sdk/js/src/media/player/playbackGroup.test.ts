@@ -349,7 +349,7 @@ test('a removed player is told the position to play on from alone, and the group
 })
 
 test('the group closes the context it made when the last player leaves, and makes a new one for a later player', () => {
-  // Arrange: a group of two players whose clock made its own context
+  // Arrange
   const first = new FakeMember(live(0, 60))
   const second = new FakeMember(live(0, 60))
   const firstPlayer = fakePlayer(first)
@@ -361,16 +361,16 @@ test('the group closes the context it made when the last player leaves, and make
   expect(environment.audioContexts).toEqual([context])
   expect(context.lifecycleCalls).toEqual([])
 
-  // Act: one player leaves, then the last one
+  // Act
   group.remove(firstPlayer)
   const whileOneRemains = [...context.lifecycleCalls]
   group.remove(secondPlayer)
 
-  // Assert: the context stays open while a player remains, and closes once when the last leaves
+  // Assert
   expect(whileOneRemains).toEqual([])
   expect(context.lifecycleCalls).toEqual(['close'])
 
-  // Act: a player added after that gets a new context
+  // Act
   const added = new FakeMember(live(0, 60))
   group.add(fakePlayer(added))
   const next = added.link!.clock.audioContext(48_000) as FakeAudioContext

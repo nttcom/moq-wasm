@@ -174,7 +174,7 @@ test('a pause stops the sound on a given context and resumes it from where it st
 })
 
 test('flush while waiting for a context to render leaves no timer pending and a later chunk plays once it renders', () => {
-  // Arrange: a suspended context, which does not render
+  // Arrange
   const context = new AudioContext({ sampleRate: SAMPLE_RATE }) as FakeAudioContext
   ;(context as { state: string }).state = 'suspended'
   const playout = new AudioPlayout(
@@ -185,18 +185,18 @@ test('flush while waiting for a context to render leaves no timer pending and a 
   playout.play(fakeAudioData(SAMPLE_RATE, CHUNK_FRAMES), 1_000_000, (nowMs) => nowMs)
   expect(environment.pendingTimers).toBe(timersBefore + 1)
 
-  // Act: flush while the playout waits for the context
+  // Act
   playout.flush()
 
   // Assert
   expect(environment.pendingTimers).toBe(timersBefore)
 
-  // Act: play a chunk while the context is still suspended, then let it render
+  // Act
   playout.play(fakeAudioData(SAMPLE_RATE, 4_800), 1_000_000, (nowMs) => nowMs)
   ;(context as { state: string }).state = 'running'
   environment.advanceTo(environment.nowMs + 10)
 
-  // Assert: the chunk is scheduled once the context renders
+  // Assert
   expect(environment.sourceStarts).toHaveLength(1)
 })
 
