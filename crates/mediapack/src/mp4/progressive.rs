@@ -790,8 +790,8 @@ mod tests {
         },
         sample::{AudioConfig, AudioSample, StreamSet, VideoSample},
         test_support::{
-            FIXTURE_MP4, cuts, delta_frame_annexb, fixture_video_config, keyframe_annexb, mono_48k,
-            push_in_chunks,
+            FIXTURE_MP4, convert_fragmented_mp4, cuts, delta_frame_annexb, fixture_video_config,
+            keyframe_annexb, mono_48k, push_in_chunks,
         },
     };
 
@@ -837,41 +837,8 @@ mod tests {
         (events, error)
     }
 
-    fn try_convert(file: &[u8]) -> anyhow::Result<Vec<u8>> {
-        let mut builder = None;
-        let mut offset = 0_usize;
-        while offset < file.len() {
-            let header = parse_atom_header(&file[offset..], (file.len() - offset) as u64)?;
-            let size = header.size as usize;
-            let atom = &file[offset..offset + size];
-            match &header.kind {
-                b"moov" => builder = Some(ProgressiveMp4::new(atom)?),
-                b"moof" => {
-                    let mdat_offset = offset + size;
-                    let mdat =
-                        parse_atom_header(&file[mdat_offset..], (file.len() - mdat_offset) as u64)?;
-                    assert_eq!(mdat.kind, *b"mdat");
-                    builder
-                        .as_mut()
-                        .unwrap()
-                        .push_fragment(atom, offset as u64, mdat.size)?;
-                    offset += size + mdat.size as usize;
-                    continue;
-                }
-                _ => {}
-            }
-            offset += size;
-        }
-        let plan = builder.unwrap().finish()?;
-        let mut out = plan.header.to_vec();
-        for range in plan.ranges {
-            out.extend_from_slice(&file[range.start as usize..range.end as usize]);
-        }
-        Ok(out)
-    }
-
     fn convert(file: &[u8]) -> Vec<u8> {
-        try_convert(file).unwrap()
+        convert_fragmented_mp4(file).unwrap()
     }
 
     fn moov_payload(moov: &[u8]) -> &[u8] {
@@ -1229,7 +1196,7 @@ mod tests {
         fragmented[mdhd + 20..mdhd + 24].copy_from_slice(&8_371_072_u32.to_be_bytes());
 
         // Act
-        let error = try_convert(&fragmented).unwrap_err().to_string();
+        let error = convert_fragmented_mp4(&fragmented).unwrap_err().to_string();
 
         // Assert
         assert!(error.contains("cannot hold"), "{error}");
@@ -1260,7 +1227,7 @@ mod tests {
         let fragmented = mux(&events);
 
         // Act
-        let error = try_convert(&fragmented).unwrap_err().to_string();
+        let error = convert_fragmented_mp4(&fragmented).unwrap_err().to_string();
 
         // Assert
         assert!(error.contains("presentation time"), "{error}");
