@@ -138,16 +138,13 @@ impl Projects {
         Ok(Self(projects))
     }
 
-    pub fn get(&self, project_id: &str) -> Option<&Project> {
-        self.0
-            .iter()
-            .find(|project| project.project_id == project_id)
-    }
-
     /// The project `project_id` and the role of `email` in it, or `None` when the project does not
     /// exist or `email` is not a member.
     pub fn for_member(&self, project_id: &str, email: &Email) -> Option<(&Project, Role)> {
-        let project = self.get(project_id)?;
+        let project = self
+            .0
+            .iter()
+            .find(|project| project.project_id == project_id)?;
         Some((project, project.role_of(email)?))
     }
 
