@@ -1,4 +1,4 @@
-use std::{sync::OnceLock, time::Duration};
+use std::{sync::Mutex, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use reqwest::StatusCode;
@@ -29,6 +29,12 @@ impl BotState {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum BotToken {
+    Issued(Option<String>),
+    Ended,
+}
+
 pub(crate) struct BotDispatcherClient {
     http: reqwest::Client,
     url: String,
@@ -36,7 +42,7 @@ pub(crate) struct BotDispatcherClient {
     id: String,
     key: Option<String>,
     binding_key: Option<String>,
-    output: OnceLock<Value>,
+    output: Mutex<Option<String>>,
 }
 
 impl BotDispatcherClient {
@@ -64,7 +70,7 @@ impl BotDispatcherClient {
             id,
             key,
             binding_key,
-            output: OnceLock::new(),
+            output: Mutex::new(None),
         }
     }
 
@@ -72,26 +78,34 @@ impl BotDispatcherClient {
         &self.bot_type
     }
 
-    pub(crate) async fn token(&self) -> Result<Option<String>> {
+    pub(crate) async fn token(&self) -> Result<BotToken> {
         let (status, body) = self.post("token", None).await?;
+        if status == StatusCode::GONE {
+            return Ok(BotToken::Ended);
+        }
         if !status.is_success() {
             bail!("bot-dispatcher answered {status}: {}", body["error"]);
         }
         match &body["token"] {
-            Value::String(token) => Ok(Some(token.clone())),
-            Value::Null => Ok(None),
+            Value::String(token) => Ok(BotToken::Issued(Some(token.clone()))),
+            Value::Null => Ok(BotToken::Issued(None)),
             _ => bail!("bot-dispatcher answered without a token"),
         }
     }
 
     pub(crate) fn set_recording_id(&self, recording_id: &str) {
-        let _ = self.output.set(json!({ "recording_id": recording_id }));
+        *self.output.lock().unwrap() = Some(recording_id.to_string());
+    }
+
+    pub(crate) fn clear_recording_id(&self) {
+        *self.output.lock().unwrap() = None;
     }
 
     pub(crate) async fn heartbeat(&self, state: BotState, error: Option<&str>) -> Result<bool> {
+        let recording_id = self.output.lock().unwrap().clone();
         let mut body = json!({ "state": state.as_str(), "error": error });
-        if let Some(output) = self.output.get() {
-            body["output"] = output.clone();
+        if let Some(recording_id) = recording_id {
+            body["output"] = json!({ "recording_id": recording_id });
         }
         let (status, body) = self.post("heartbeat", Some(body)).await?;
         if status == StatusCode::GONE {
@@ -134,78 +148,23 @@ impl BotDispatcherClient {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
-
-    use http_server::{HttpServer, error_response, json_response, read_json};
-    use hyper::{StatusCode as HttpStatus, header::AUTHORIZATION};
-    use tokio::net::TcpListener;
-
     use super::*;
-
-    type Calls = Arc<Mutex<Vec<(String, String, Option<String>, Value)>>>;
-
-    const BINDING_KEY_HEADER: &str = "x-bot-binding-key";
-
-    async fn bot_dispatcher(
-        key: Option<&str>,
-        binding_key: Option<&str>,
-    ) -> (BotDispatcherClient, Calls, HttpServer) {
-        let calls: Calls = Arc::default();
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}/", listener.local_addr().unwrap());
-        let seen = Arc::clone(&calls);
-        let server = HttpServer::run(listener, move |request, _| {
-            let path = request.uri().path().to_string();
-            let authorization = request
-                .headers()
-                .get(AUTHORIZATION)
-                .and_then(|value| value.to_str().ok())
-                .unwrap_or_default()
-                .to_string();
-            let binding_key = request
-                .headers()
-                .get(BINDING_KEY_HEADER)
-                .and_then(|value| value.to_str().ok())
-                .map(str::to_string);
-            let seen = Arc::clone(&seen);
-            async move {
-                let body = read_json::<Value, _>(request.into_body())
-                    .await
-                    .unwrap_or_default();
-                seen.lock()
-                    .unwrap()
-                    .push((path.clone(), authorization, binding_key, body));
-                if path.ends_with("/heartbeat") {
-                    error_response(HttpStatus::GONE, "ended")
-                } else {
-                    json_response(HttpStatus::OK, &json!({ "token": "jwt" }))
-                }
-            }
-        });
-        (
-            BotDispatcherClient::new(
-                url,
-                "recorder".into(),
-                "b1".into(),
-                key.map(str::to_string),
-                binding_key.map(str::to_string),
-            ),
-            calls,
-            server,
-        )
-    }
+    use crate::test_support::{
+        FakeBotDispatcherOptions, fake_bot_dispatcher, fake_bot_dispatcher_with,
+    };
 
     #[tokio::test]
     async fn a_bot_presents_its_key_and_stops_once_bot_dispatcher_takes_it_as_ended() {
         // Arrange
-        let (client, calls, _server) = bot_dispatcher(Some("key"), None).await;
+        let fake = fake_bot_dispatcher(Some("key"), None).await;
+        let (client, calls) = (&fake.client, &fake.calls);
 
         // Act
         let token = client.token().await.unwrap();
         let stop = client.heartbeat(BotState::Running, None).await.unwrap();
 
         // Assert
-        assert_eq!(token.as_deref(), Some("jwt"));
+        assert_eq!(token, BotToken::Issued(Some("jwt".to_string())));
         assert!(stop);
         let calls = calls.lock().unwrap();
         let seen: Vec<_> = calls
@@ -230,7 +189,8 @@ mod tests {
     #[tokio::test]
     async fn a_bot_sends_its_binding_key_header_alongside_the_bearer() {
         // Arrange
-        let (client, calls, _server) = bot_dispatcher(Some("key"), Some("binding-key")).await;
+        let fake = fake_bot_dispatcher(Some("key"), Some("binding-key")).await;
+        let (client, calls) = (&fake.client, &fake.calls);
 
         // Act
         client.token().await.unwrap();
@@ -264,7 +224,8 @@ mod tests {
     #[tokio::test]
     async fn heartbeats_report_the_recording_once_it_exists() {
         // Arrange
-        let (client, calls, _server) = bot_dispatcher(Some("key"), None).await;
+        let fake = fake_bot_dispatcher(Some("key"), None).await;
+        let (client, calls) = (&fake.client, &fake.calls);
 
         // Act
         client
@@ -273,6 +234,8 @@ mod tests {
             .unwrap();
         client.set_recording_id("r1");
         client.heartbeat(BotState::Running, None).await.unwrap();
+        client.clear_recording_id();
+        client.heartbeat(BotState::Finished, None).await.unwrap();
 
         // Assert
         let calls = calls.lock().unwrap();
@@ -281,5 +244,26 @@ mod tests {
             calls[1].3,
             json!({ "state": "running", "error": null, "output": { "recording_id": "r1" } })
         );
+        assert_eq!(calls[2].3, json!({ "state": "finished", "error": null }));
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_bot_learns_that_its_token_call_ended() {
+        // Arrange
+        let fake = fake_bot_dispatcher_with(
+            Some("key"),
+            None,
+            FakeBotDispatcherOptions {
+                token_ended: true,
+                ..Default::default()
+            },
+        )
+        .await;
+
+        // Act
+        let token = fake.client.token().await.unwrap();
+
+        // Assert
+        assert_eq!(token, BotToken::Ended);
     }
 }

@@ -14,11 +14,11 @@ use url::Url;
 
 use crate::{
     BotArgs, RoomArgs,
-    bot_dispatcher_client::{BotDispatcherClient, BotState},
+    bot_dispatcher_client::{BotDispatcherClient, BotState, BotToken},
     recorder::{BroadcastOptions, Content},
     recordings::recording_id,
     relay::ServiceToken,
-    room_recording::{RecordingLimits, RoomConfig, lock, record},
+    room_recording::{RecordingLimits, RoomConfig, RoomRecording, lock, record},
     room_state::{JobState, RecordingFormat, RecordingOptions, RoomRecord, RoomState},
     search_index::{SearchIndex, index_if_configured},
     state_sync_task::{StateSyncTask, bot_state, now_ms},
@@ -44,8 +44,13 @@ pub(crate) async fn run(args: BotArgs) -> Result<()> {
         args.bot_type.clone(),
         args.bot_id.clone(),
     ));
+    run_with_dispatcher(args, dispatcher).await
+}
+
+async fn run_with_dispatcher(args: BotArgs, dispatcher: Arc<BotDispatcherClient>) -> Result<()> {
     let job = match prepare(args, &dispatcher).await {
-        Ok(job) => job,
+        Ok(Some(job)) => job,
+        Ok(None) => return Ok(()),
         Err(error) => {
             let message = format!("{error:#}");
             if let Err(report) = dispatcher.heartbeat(BotState::Failed, Some(&message)).await {
@@ -94,7 +99,10 @@ enum VisualIndexLaunch {
     Failed(String),
 }
 
-async fn prepare(args: BotArgs, dispatcher: &Arc<BotDispatcherClient>) -> Result<RecordingJob> {
+async fn prepare(
+    args: BotArgs,
+    dispatcher: &Arc<BotDispatcherClient>,
+) -> Result<Option<RecordingJob>> {
     let options: Value = match &args.options {
         Some(options) => serde_json::from_str(options).context("--options is not JSON")?,
         None => Value::Object(Default::default()),
@@ -105,10 +113,21 @@ async fn prepare(args: BotArgs, dispatcher: &Arc<BotDispatcherClient>) -> Result
         "composite requires mp4 format"
     );
     let search = SearchIndex::from_args(&args.search)?;
-    let token = dispatcher
+    let token = match dispatcher
         .token()
         .await
-        .context("cannot get a token from bot-dispatcher")?;
+        .context("cannot get a token from bot-dispatcher")?
+    {
+        BotToken::Ended => {
+            tracing::info!(
+                bot_id = %args.bot_id,
+                bot_type = %args.bot_type,
+                "bot cancelled before it started"
+            );
+            return Ok(None);
+        }
+        BotToken::Issued(token) => token,
+    };
     let store = RecordingStore::open(&args.store)?;
     let id = recording_id();
     let key = RecordingKey::in_room(&args.namespace_prefix, &id)
@@ -138,7 +157,7 @@ async fn prepare(args: BotArgs, dispatcher: &Arc<BotDispatcherClient>) -> Result
         .transcribe
         .map(|model| transcribe_launch(&args, model, options.transcribe_language.clone()));
     let visual_index = visual_index_launch(&args);
-    Ok(RecordingJob {
+    Ok(Some(RecordingJob {
         store,
         store_url: args.store,
         launcher,
@@ -160,7 +179,7 @@ async fn prepare(args: BotArgs, dispatcher: &Arc<BotDispatcherClient>) -> Result
         output_dir: args.output_dir,
         dispatcher: Arc::clone(dispatcher),
         search,
-    })
+    }))
 }
 
 fn launcher(kind: LauncherKind, job: Option<&str>, flag: &str) -> Result<JobLauncher> {
@@ -278,10 +297,36 @@ impl RecordingJob {
             limits: self.limits,
             presence: format!("{prefix}/bots/{}", self.dispatcher.bot_type()),
         };
-        let result = record(config, stop, &record_state).await;
+        let recording = record(config, stop, &record_state, &self.dispatcher).await;
         sync.finish().await;
+        let result = match recording {
+            Ok(RoomRecording::StoppedBeforeJoining) => {
+                if let Err(error) = self.store.remove_recording(&self.record_state).await {
+                    tracing::error!(
+                        error = format!("{error:#}"),
+                        recording_id = %id,
+                        "cannot delete the cancelled recording"
+                    );
+                }
+                self.dispatcher.clear_recording_id();
+                if let Err(error) = self.dispatcher.heartbeat(BotState::Finished, None).await {
+                    tracing::warn!(
+                        error = format!("{error:#}"),
+                        "cannot report the end to bot-dispatcher"
+                    );
+                }
+                tracing::info!(
+                    recording_id = %id,
+                    track_namespace_prefix = %prefix,
+                    "recording stopped before it joined the room"
+                );
+                return Ok(());
+            }
+            Ok(RoomRecording::Recorded) => Ok(()),
+            Err(error) => Err(error),
+        };
         let final_state = match &result {
-            Ok(_) => RoomState::Finished,
+            Ok(()) => RoomState::Finished,
             Err(error) => {
                 tracing::error!(error = format!("{error:#}"), "room recording failed");
                 RoomState::Failed(format!("{error:#}"))
@@ -516,6 +561,7 @@ async fn launch_composite(
 mod tests {
     use super::*;
     use crate::test_support::{
+        FakeBotDispatcherOptions, FakeHeartbeatReply, fake_bot_dispatcher_with,
         namespace_accepting_relay, room_record, room_record_key, scratch_dir,
         unreachable_dispatcher,
     };
@@ -746,7 +792,7 @@ mod tests {
             &dir,
             store.clone(),
             store_url,
-            namespace_accepting_relay().await,
+            namespace_accepting_relay().await.url,
             JobLauncher::Local {
                 program: PathBuf::from("unused"),
             },
@@ -782,7 +828,7 @@ mod tests {
             &dir,
             store.clone(),
             store_url.clone(),
-            namespace_accepting_relay().await,
+            namespace_accepting_relay().await.url,
             JobLauncher::Local {
                 program: PathBuf::from("unused"),
             },
@@ -842,7 +888,7 @@ mod tests {
             &dir,
             store.clone(),
             store_url,
-            namespace_accepting_relay().await,
+            namespace_accepting_relay().await.url,
             JobLauncher::Local {
                 program: PathBuf::from("unused"),
             },
@@ -886,7 +932,7 @@ mod tests {
             &dir,
             store.clone(),
             store_url,
-            namespace_accepting_relay().await,
+            namespace_accepting_relay().await.url,
             JobLauncher::Local {
                 program: dir.join("missing"),
             },
@@ -915,6 +961,157 @@ mod tests {
         assert!(matches!(composite, Some(JobState::Failed(_))));
         assert_eq!(transcript, Some(JobState::Waiting));
         assert_eq!(args.first().map(String::as_str), Some("transcribe"));
+    }
+
+    #[tokio::test]
+    async fn a_stop_before_the_join_leaves_no_recording_and_reports_finished() {
+        // Arrange
+        let dir = scratch_dir();
+        let store_url = Url::from_directory_path(dir.join("store")).unwrap();
+        let store = RecordingStore::open(&store_url).unwrap();
+        let dispatcher = fake_bot_dispatcher_with(
+            Some("key"),
+            None,
+            FakeBotDispatcherOptions {
+                token_ended: false,
+                heartbeats: vec![
+                    FakeHeartbeatReply::Stop(false),
+                    FakeHeartbeatReply::Stop(true),
+                ],
+            },
+        )
+        .await;
+        dispatcher.client.set_recording_id("id");
+        let relay = namespace_accepting_relay().await;
+        let args_file = dir.join("args.txt");
+        let launcher = fake_job(&dir, &args_file);
+        let mut job = recording_job(
+            &dir,
+            store.clone(),
+            store_url,
+            relay.url.clone(),
+            launcher.clone(),
+            Some(TranscribeLaunch::Ready {
+                model: "cohere-transcribe-2".to_string(),
+                language: "ja".to_string(),
+                asr_url: "http://asr.invalid".to_string(),
+                asr_identity_token: false,
+                launcher: launcher.clone(),
+            }),
+        );
+        job.visual_index = VisualIndexLaunch::Ready { launcher };
+        job.record_state.composite = true;
+        job.dispatcher = Arc::clone(&dispatcher.client);
+        store.write_state(&job.record_state).await.unwrap();
+        store.add_to_room(&job.record_state).await.unwrap();
+
+        // Act
+        let result = job.record().await;
+
+        // Assert
+        let state = store.read_state(&room_record_key()).await.unwrap();
+        let room = store.room_recordings("anon/room").await.unwrap();
+        let requests = relay.requests.lock().unwrap().clone();
+        let calls = dispatcher.calls.lock().unwrap();
+        let last = calls.last().expect("a final heartbeat");
+        let last_path = last.0.clone();
+        let last_body = last.3.clone();
+        drop(calls);
+        let job_launched = args_file.exists();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(result.is_ok());
+        assert!(state.is_none());
+        assert!(room.is_empty());
+        assert!(requests.is_empty());
+        assert!(!job_launched);
+        assert_eq!(last_path, "/bots/recorder/b1/heartbeat");
+        assert_eq!(last_body["state"], "finished");
+        assert!(last_body.get("output").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_bot_creates_nothing_and_ends_ok() {
+        // Arrange
+        let dir = scratch_dir();
+        let store_url = Url::from_directory_path(dir.join("store")).unwrap();
+        let store = RecordingStore::open(&store_url).unwrap();
+        let dispatcher = fake_bot_dispatcher_with(
+            Some("key"),
+            None,
+            FakeBotDispatcherOptions {
+                token_ended: true,
+                ..Default::default()
+            },
+        )
+        .await;
+        let mut args = bot_args(LauncherKind::Local, None, None);
+        args.store = store_url;
+        args.output_dir = dir.join("out");
+
+        // Act
+        let result = run_with_dispatcher(args, Arc::clone(&dispatcher.client)).await;
+
+        // Assert
+        let state = store.read_state(&room_record_key()).await.unwrap();
+        let room = store.room_recordings("anon/room").await.unwrap();
+        let calls = dispatcher.calls.lock().unwrap();
+        let paths: Vec<String> = calls.iter().map(|(path, ..)| path.clone()).collect();
+        drop(calls);
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(result.is_ok());
+        assert!(state.is_none());
+        assert!(room.is_empty());
+        assert_eq!(paths, ["/bots/recorder/b1/token"]);
+    }
+
+    #[tokio::test]
+    async fn a_stop_after_joining_keeps_the_finished_recording() {
+        // Arrange: the first poll and the check before the join go through, and
+        // the next poll asks to stop
+        let dir = scratch_dir();
+        let store_url = Url::from_directory_path(dir.join("store")).unwrap();
+        let store = RecordingStore::open(&store_url).unwrap();
+        let dispatcher = fake_bot_dispatcher_with(
+            Some("key"),
+            None,
+            FakeBotDispatcherOptions {
+                token_ended: false,
+                heartbeats: vec![
+                    FakeHeartbeatReply::Stop(false),
+                    FakeHeartbeatReply::Stop(false),
+                    FakeHeartbeatReply::Stop(true),
+                ],
+            },
+        )
+        .await;
+        let relay = namespace_accepting_relay().await;
+        let mut job = recording_job(
+            &dir,
+            store.clone(),
+            store_url,
+            relay.url.clone(),
+            JobLauncher::Local {
+                program: PathBuf::from("unused"),
+            },
+            None,
+        );
+        job.limits.max_duration = Duration::from_secs(60);
+        job.dispatcher = Arc::clone(&dispatcher.client);
+        store.write_state(&job.record_state).await.unwrap();
+        store.add_to_room(&job.record_state).await.unwrap();
+
+        // Act
+        let result = job.record().await;
+
+        // Assert
+        let state = store.read_state(&room_record_key()).await.unwrap().unwrap();
+        let room = store.room_recordings("anon/room").await.unwrap();
+        let requests = relay.requests.lock().unwrap().clone();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(result.is_ok());
+        assert_eq!(state.state, RoomState::Finished);
+        assert_eq!(room, [room_record_key()]);
+        assert_eq!(requests, ["SUBSCRIBE_NAMESPACE", "PUBLISH_NAMESPACE"]);
     }
 
     #[test]
@@ -963,7 +1160,7 @@ mod tests {
             &dir,
             store.clone(),
             store_url.clone(),
-            namespace_accepting_relay().await,
+            namespace_accepting_relay().await.url,
             JobLauncher::Local {
                 program: PathBuf::from("unused"),
             },

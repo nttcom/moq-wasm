@@ -180,6 +180,24 @@ impl RecordingStore {
         Ok(())
     }
 
+    /// Undoes `write_state` and `add_to_room` for a recording that never
+    /// joined its room.
+    pub(crate) async fn remove_recording(&self, record: &RoomRecord) -> Result<()> {
+        let key = record_key(record)?;
+        let marker = self
+            .room_dir(&key.app, &record.namespace_prefix)
+            .join(key.id.as_str());
+        let state = self.state_key(&key, "json");
+        // The state first: a listing skips a room marker without one.
+        for path in [state, marker] {
+            match self.store.delete(&path).await {
+                Ok(()) | Err(object_store::Error::NotFound { .. }) => {}
+                Err(error) => return Err(error).with_context(|| format!("cannot delete {path}")),
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) async fn room_recordings(
         &self,
         namespace_prefix: &str,

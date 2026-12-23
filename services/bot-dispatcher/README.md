@@ -79,7 +79,7 @@ Pass the launch token as `Authorization: Bearer <token>` on the routes below (`n
 | `GET /bot-types/{type}` | `200 {"choices": [{"id", "label", "options"}], "options": {key: [values]}}` selectable option sets (`[]` if none) and the option allow-list (`{}` if none), or `404` |
 | `GET /bots/{type}?namespace_prefix=` | `200` latest bot for that room/type, or `404` |
 | `GET /bots/{type}/{id}` | `200` bot record |
-| `DELETE /bots/{type}/{id}` | `202` (stops on next heartbeat) |
+| `DELETE /bots/{type}/{id}` | `202`; a bot that has not called in yet ends as `finished` at once, any other stops on its next heartbeat |
 | `GET /healthz` | `200 {"status": "ok"}` |
 
 ```
@@ -124,7 +124,7 @@ While a bot's latest heartbeat reports a type-specific JSON object as `output`, 
 | --- | --- |
 | `starting` | Launched, awaiting first report |
 | `running` | Active in the room |
-| `stopping` | `DELETE` received, awaiting next heartbeat |
+| `stopping` | `DELETE` received after the bot first called in, awaiting its next heartbeat |
 | `finished` | Exited cleanly |
 | `failed` | Launch failed, crashed, or timed out (see `error`) |
 

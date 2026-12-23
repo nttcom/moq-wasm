@@ -6,7 +6,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use auth_token::renew_temporary_app_token;
 
-use crate::bot_dispatcher_client::BotDispatcherClient;
+use crate::bot_dispatcher_client::{BotDispatcherClient, BotToken};
 
 #[derive(Clone)]
 pub(crate) enum TokenRenewal {
@@ -20,7 +20,10 @@ impl TokenRenewal {
         match self {
             Self::File(path) => read_token_file(path).await,
             Self::Issuer(url) => renew_temporary_app_token(url, &current).await,
-            Self::BotDispatcher(dispatcher) => Ok(dispatcher.token().await?.unwrap_or(current)),
+            Self::BotDispatcher(dispatcher) => match dispatcher.token().await? {
+                BotToken::Issued(token) => Ok(token.unwrap_or(current)),
+                BotToken::Ended => bail!("bot-dispatcher ended the bot"),
+            },
         }
     }
 }

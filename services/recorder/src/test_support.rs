@@ -9,8 +9,8 @@ use std::{
 use base64::Engine as _;
 use broadcast::parse_namespace_path;
 use http_body_util::BodyExt;
-use http_server::{HttpServer, json_response};
-use hyper::{Request, StatusCode as HttpStatus, body::Incoming};
+use http_server::{HttpServer, error_response, json_response, read_json};
+use hyper::{Request, StatusCode as HttpStatus, body::Incoming, header::AUTHORIZATION};
 use mediapack::{
     AudioConfig, AudioSample, MediaEvent, Timestamp, VideoSample,
     loc::{self, LocObject},
@@ -181,6 +181,111 @@ pub(crate) fn unreachable_dispatcher() -> Arc<BotDispatcherClient> {
         Some("key".to_string()),
         None,
     ))
+}
+
+pub(crate) type DispatcherCalls = Arc<Mutex<Vec<(String, String, Option<String>, Value)>>>;
+
+const BOT_BINDING_KEY_HEADER: &str = "x-bot-binding-key";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FakeHeartbeatReply {
+    Gone,
+    Stop(bool),
+}
+
+pub(crate) struct FakeBotDispatcher {
+    pub(crate) client: Arc<BotDispatcherClient>,
+    pub(crate) calls: DispatcherCalls,
+    _server: HttpServer,
+}
+
+pub(crate) struct FakeBotDispatcherOptions {
+    pub(crate) token_ended: bool,
+    pub(crate) heartbeats: Vec<FakeHeartbeatReply>,
+}
+
+impl Default for FakeBotDispatcherOptions {
+    fn default() -> Self {
+        Self {
+            token_ended: false,
+            heartbeats: vec![FakeHeartbeatReply::Gone],
+        }
+    }
+}
+
+pub(crate) async fn fake_bot_dispatcher(
+    key: Option<&str>,
+    binding_key: Option<&str>,
+) -> FakeBotDispatcher {
+    fake_bot_dispatcher_with(key, binding_key, FakeBotDispatcherOptions::default()).await
+}
+
+pub(crate) async fn fake_bot_dispatcher_with(
+    key: Option<&str>,
+    binding_key: Option<&str>,
+    options: FakeBotDispatcherOptions,
+) -> FakeBotDispatcher {
+    let calls: DispatcherCalls = Arc::default();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let seen = Arc::clone(&calls);
+    let heartbeats = Arc::new(Mutex::new(options.heartbeats));
+    let token_ended = options.token_ended;
+    let server = HttpServer::run(listener, move |request, _| {
+        let path = request.uri().path().to_string();
+        let authorization = request
+            .headers()
+            .get(AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
+        let binding_key = request
+            .headers()
+            .get(BOT_BINDING_KEY_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+        let seen = Arc::clone(&seen);
+        let heartbeats = Arc::clone(&heartbeats);
+        async move {
+            let body = read_json::<Value, _>(request.into_body())
+                .await
+                .unwrap_or_default();
+            seen.lock()
+                .unwrap()
+                .push((path.clone(), authorization, binding_key, body));
+            if path.ends_with("/heartbeat") {
+                let reply = {
+                    let mut queue = heartbeats.lock().unwrap();
+                    if queue.len() > 1 {
+                        queue.remove(0)
+                    } else {
+                        queue.first().copied().unwrap_or(FakeHeartbeatReply::Gone)
+                    }
+                };
+                match reply {
+                    FakeHeartbeatReply::Gone => error_response(HttpStatus::GONE, "ended"),
+                    FakeHeartbeatReply::Stop(stop) => {
+                        json_response(HttpStatus::OK, &json!({ "stop": stop }))
+                    }
+                }
+            } else if token_ended {
+                error_response(HttpStatus::GONE, "ended")
+            } else {
+                json_response(HttpStatus::OK, &json!({ "token": "jwt" }))
+            }
+        }
+    });
+    FakeBotDispatcher {
+        client: Arc::new(BotDispatcherClient::new(
+            url,
+            "recorder".into(),
+            "b1".into(),
+            key.map(str::to_string),
+            binding_key.map(str::to_string),
+        )),
+        calls,
+        _server: server,
+    }
 }
 
 pub(crate) fn scratch_dir() -> std::path::PathBuf {
@@ -687,23 +792,32 @@ async fn accept_session(endpoint: &Endpoint<NATIVE>) -> moqt::Session {
         .unwrap()
 }
 
-pub(crate) async fn namespace_accepting_relay() -> String {
+pub(crate) struct NamespaceAcceptingRelay {
+    pub(crate) url: String,
+    pub(crate) requests: Arc<Mutex<Vec<&'static str>>>,
+}
+
+pub(crate) async fn namespace_accepting_relay() -> NamespaceAcceptingRelay {
     let (endpoint, url) = test_server();
+    let requests: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+    let seen = Arc::clone(&requests);
     tokio::spawn(async move {
         let session = accept_session(&endpoint).await;
         while let Ok(event) = session.receive_event().await {
             match event {
                 SessionEvent::SubscribeNameSpace(handler) => {
+                    seen.lock().unwrap().push("SUBSCRIBE_NAMESPACE");
                     handler.ok().await.unwrap();
                 }
                 SessionEvent::PublishNamespace(handler) => {
+                    seen.lock().unwrap().push("PUBLISH_NAMESPACE");
                     handler.ok().await.unwrap();
                 }
                 _ => {}
             }
         }
     });
-    url
+    NamespaceAcceptingRelay { url, requests }
 }
 
 async fn first_subscription(session: &moqt::Session) -> Option<moqt::Subscription> {
