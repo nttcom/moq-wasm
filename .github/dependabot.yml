@@ -1,0 +1,96 @@
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: Asia/Tokyo
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: chore
+      include: scope
+    # Stay inside the Cargo.toml ranges: docs/architecture/decisions/ pins some on purpose.
+    versioning-strategy: lockfile-only
+    groups:
+      cargo:
+        patterns: ["*"]
+
+  - package-ecosystem: npm
+    directories:
+      - /
+      - /sdk/js/typedoc
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: Asia/Tokyo
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: chore
+      include: scope
+    versioning-strategy: lockfile-only
+    groups:
+      npm:
+        patterns: ["*"]
+
+  - package-ecosystem: uv
+    directories:
+      - /sdk/python
+      - /examples/python
+      - /examples/python/haas-asr-server
+      - /examples/python/system-one-server
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: Asia/Tokyo
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: chore
+      include: scope
+    versioning-strategy: lockfile-only
+    groups:
+      uv:
+        patterns: ["*"]
+
+  # The GPU model servers are left out: their images are chosen to match the model.
+  - package-ecosystem: docker
+    directories:
+      - /docker
+      - /examples/browser
+      - /examples/python
+      - /examples/python/haas-asr-server
+      - /examples/rust/live-translate
+      - /examples/rust/moq-cli
+      - /services/console
+      - /services/ingest-gateway
+      - /services/recorder
+      - /services/relay
+      - /services/relay/interop
+      - /tests/interop-client
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: Asia/Tokyo
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: chore
+      include: scope
+    ignore:
+      # Build stages only; these move together with rust-toolchain and the CI images.
+      - dependency-name: rust
+      - dependency-name: lukemathwalker/cargo-chef
+      - dependency-name: node
+        update-types: ["version-update:semver-major"]
+      - dependency-name: python
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+    groups:
+      docker:
+        patterns: ["*"]
