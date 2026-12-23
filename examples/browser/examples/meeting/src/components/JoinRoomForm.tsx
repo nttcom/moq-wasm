@@ -1,5 +1,4 @@
 import { useState, FormEvent, ChangeEvent } from 'react'
-import type { SourceInput } from 'moq-wasm/media'
 import { Loader2, Lock, LogIn, User, Users } from 'lucide-react'
 import { LOAD_BALANCED_RELAY_PRESET } from '../../../../utils/relayPresets'
 import { Button } from '../../../../lib/ui/button'
@@ -7,15 +6,10 @@ import { Input } from '../../../../lib/ui/input'
 import { Label } from '../../../../lib/ui/label'
 import { RelayPicker } from '../../../../lib/ui/relay-picker'
 import { t } from '../../../../utils/i18n'
+import type { LocalSessionOptions } from '../session/localSession'
 
 interface JoinRoomFormProps {
-  onJoin: (
-    roomName: string,
-    userName: string,
-    relayUrl: string,
-    audioDelivery: SourceInput['audioDelivery'],
-    passphrase: string
-  ) => void
+  onJoin: (options: LocalSessionOptions) => void
   joinError: Error | null
   connecting: boolean
 }
@@ -28,12 +22,20 @@ export function JoinRoomForm({ onJoin, joinError, connecting }: JoinRoomFormProp
   const [userName, setUserName] = useState('')
   const [relayUrl, setRelayUrl] = useState<string>(LOAD_BALANCED_RELAY_PRESET.value)
   const [audioDatagram, setAudioDatagram] = useState(false)
+  const [skipSilence, setSkipSilence] = useState(true)
   const [passphrase, setPassphrase] = useState('')
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault()
     if (roomName.trim() && userName.trim()) {
-      onJoin(roomName.trim(), userName.trim(), relayUrl, audioDatagram ? 'datagram' : 'stream', passphrase)
+      onJoin({
+        roomName: roomName.trim(),
+        userName: userName.trim(),
+        relayUrl,
+        audioDelivery: audioDatagram ? 'datagram' : 'stream',
+        skipSilence,
+        passphrase
+      })
     }
   }
 
@@ -107,6 +109,17 @@ export function JoinRoomForm({ onJoin, joinError, connecting }: JoinRoomFormProp
             checked={audioDatagram}
             onChange={(e: ChangeEvent<HTMLInputElement>) => setAudioDatagram(e.target.checked)}
             data-testid="join-audio-datagram-checkbox"
+          />
+        </label>
+        <label className="flex items-center justify-between gap-2 text-sm text-fg">
+          <span>
+            {t('無音の間はマイクの音声を送らない (Opus DTX)', 'Skip microphone audio while silent (Opus DTX)')}
+          </span>
+          <input
+            type="checkbox"
+            checked={skipSilence}
+            onChange={(e: ChangeEvent<HTMLInputElement>) => setSkipSilence(e.target.checked)}
+            data-testid="join-skip-silence-checkbox"
           />
         </label>
         {joinError && (

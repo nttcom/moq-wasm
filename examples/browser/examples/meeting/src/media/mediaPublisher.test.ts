@@ -32,7 +32,7 @@ test.afterEach(() => {
 
 test('a microphone selected while the ended one is being recaptured stays live and encoded', async () => {
   // Arrange
-  const publisher = new MediaPublisher(['room'])
+  const publisher = new MediaPublisher(['room'], {})
   const audioStreams: (MediaStream | null)[] = []
   const lost: number[] = []
   publisher.setHandlers({
@@ -73,7 +73,7 @@ test('a microphone selected while the ended one is being recaptured stays live a
 
 test('a member who joined with datagram audio publishes the camera source with it', async () => {
   // Arrange
-  const publisher = new MediaPublisher(['room'], 'datagram')
+  const publisher = new MediaPublisher(['room'], { audioDelivery: 'datagram' })
 
   // Act
   await publisher.start(environment.session)
@@ -81,3 +81,18 @@ test('a member who joined with datagram audio publishes the camera source with i
   // Assert: `addSource` takes whether the audio travels in datagrams after `cmaf`
   expect(environment.broadcast.addedSources.map((args) => args[7])).toEqual([true])
 })
+
+for (const skipSilence of [true, false]) {
+  test(`a member who joined with skipSilence ${skipSilence} publishes the microphone with it`, async () => {
+    // Arrange
+    const publisher = new MediaPublisher(['room'], { skipSilence })
+    await publisher.start(environment.session)
+
+    // Act
+    await publisher.startAudio()
+
+    // Assert
+    const [encoder] = environment.encoders(environment.capturedTracks[0] as FakeTrack)
+    expect(encoder.messages).toContainEqual(expect.objectContaining({ skipSilence }))
+  })
+}

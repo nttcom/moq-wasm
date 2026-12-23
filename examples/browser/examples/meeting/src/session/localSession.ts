@@ -3,7 +3,6 @@ import {
   KeyRing,
   type BroadcastWatch,
   type RemoteBroadcast,
-  type SourceInput,
   type TranscriptRecord,
   type TranscriptSubscription,
   parseEventTimelineObject,
@@ -12,7 +11,7 @@ import {
 } from 'moq-wasm/media'
 import { LocalMember } from '../types/member'
 import { ChatMessage } from '../types/chat'
-import { MediaPublisher } from '../media/mediaPublisher'
+import { MediaPublisher, type MicrophoneSending } from '../media/mediaPublisher'
 import { RemotePlayers } from '../media/remotePlayers'
 import { type LiveCaption, parseLiveCaption, parseTranscriberStatus, type TranscriberStatus } from '../media/transcript'
 import { connectOptions } from '../../../../utils/access'
@@ -27,11 +26,10 @@ import {
   parseTrackNamespace
 } from './trackNamespace'
 
-export interface LocalSessionOptions {
+export interface LocalSessionOptions extends MicrophoneSending {
   roomName: string
   userName: string
   relayUrl: string
-  audioDelivery: SourceInput['audioDelivery']
   passphrase?: string
 }
 
@@ -72,11 +70,11 @@ export class LocalSession {
   private readonly subscriptions = new Map<bigint, MoqSubscription | TranscriptSubscription>()
   private nextSubscriptionId = 0n
 
-  constructor({ roomName, userName, relayUrl, audioDelivery, passphrase }: LocalSessionOptions) {
+  constructor({ roomName, userName, relayUrl, audioDelivery, skipSilence, passphrase }: LocalSessionOptions) {
     this.roomName = roomName
     this.relayUrl = relayUrl
     this.localMember = { id: userName, name: userName }
-    this.publisher = new MediaPublisher(this.trackNamespace, audioDelivery)
+    this.publisher = new MediaPublisher(this.trackNamespace, { audioDelivery, skipSilence })
     this.passphrase = passphrase?.trim() ? passphrase : undefined
   }
 

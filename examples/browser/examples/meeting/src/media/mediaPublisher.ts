@@ -16,6 +16,9 @@ import { SCREEN_SHARE_SOURCE } from '../utils/catalogTrackName'
 import { captureWithRetry } from './captureRetry'
 import { getErrorMessage } from '../../../../utils/page'
 
+/// How the microphone's audio is sent, fixed when the member joins.
+export type MicrophoneSending = Pick<SourceInput, 'audioDelivery' | 'skipSilence'>
+
 type LocalStreamHandler = (stream: MediaStream | null) => void
 
 export type MediaPublisherHandlers = {
@@ -56,7 +59,7 @@ export class MediaPublisher {
 
   constructor(
     private readonly trackNamespace: string[],
-    private readonly audioDelivery: SourceInput['audioDelivery'] = 'stream'
+    private readonly microphoneSending: MicrophoneSending
   ) {}
 
   /// Announces the member's namespace on `session`; call before starting a device.
@@ -211,7 +214,7 @@ export class MediaPublisher {
       ...sourceVideoEncoding(this.videoEncodingSettings),
       renditions: CAMERA_RENDITIONS,
       audioProcessor: this.audioProcessor(),
-      audioDelivery: this.audioDelivery
+      ...this.microphoneSending
     })
     camera.listen({
       onTrackEnded: (kind) => {

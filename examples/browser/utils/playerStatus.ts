@@ -104,6 +104,7 @@ const LIVE_STATS_DATA: Record<string, (stats: LiveStats) => number | undefined> 
   'data-viewer-delay-ms': (stats) => stats.viewerDelayMs,
   'data-sync-offset-ms': (stats) => stats.syncOffsetMs,
   'data-buffer-ms': (stats) => stats.bufferMs,
+  'data-audio-kbps': (stats) => stats.receivedKbps.audio,
   'data-arrival-delay-audio-ms': (stats) => stats.arrivalDelayMs.audio,
   'data-arrival-delay-video-ms': (stats) => stats.arrivalDelayMs.video,
   'data-audio-capture-ms': (stats) =>
