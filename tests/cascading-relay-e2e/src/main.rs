@@ -1937,14 +1937,15 @@ async fn wait_for_session_go_away(session: &Session, timeout: Duration) -> anyho
     .context("timed out waiting for GOAWAY")?
 }
 
+/// `localhost` can resolve to `::1` first, so any of its addresses may match.
 fn assert_goaway_names_relay(new_session_uri: &str, relay_b_url: &str) -> anyhow::Result<()> {
-    let goaway_address = relay_socket_addr(new_session_uri).with_context(|| {
+    let goaway_addresses = relay_socket_addrs(new_session_uri).with_context(|| {
         format!("GOAWAY new session URI {new_session_uri:?} is not a usable relay URL")
     })?;
     let expected_address = relay_socket_addr(relay_b_url)?;
-    if goaway_address != expected_address {
+    if !goaway_addresses.contains(&expected_address) {
         bail!(
-            "GOAWAY named {new_session_uri} ({goaway_address}), expected relay-b {relay_b_url} ({expected_address})"
+            "GOAWAY named {new_session_uri} ({goaway_addresses:?}), expected relay-b {relay_b_url} ({expected_address})"
         );
     }
     Ok(())
@@ -2333,7 +2334,7 @@ async fn run_goaway_handover_scenario(
         "GOAWAY named relay-b"
     );
 
-    let new_session = Arc::new(connect_with_retry(&publisher_goaway).await?);
+    let new_session = Arc::new(connect_with_retry(&config.relay_b_url).await?);
     let new_subscription = new_session
         .publisher()
         .publish(namespace.clone(), track.clone(), PublishOption::default())
@@ -2358,7 +2359,7 @@ async fn run_goaway_handover_scenario(
     drop(old_subscription);
 
     let mut migrated_viewer = Viewer::connect_publish_viewer(
-        &publisher_goaway,
+        &config.relay_b_url,
         namespace.clone(),
         namespace.clone(),
         track.clone(),
@@ -2430,13 +2431,17 @@ async fn connect(url: &str) -> anyhow::Result<Session> {
 }
 
 fn relay_socket_addr(url: &str) -> anyhow::Result<SocketAddr> {
+    relay_socket_addrs(url)?
+        .first()
+        .copied()
+        .context("failed to resolve relay address")
+}
+
+fn relay_socket_addrs(url: &str) -> anyhow::Result<Vec<SocketAddr>> {
     let url = url::Url::from_str(url)?;
     let host = url.host_str().context("missing host")?;
     let port = url.port().unwrap_or(443);
-    (host, port)
-        .to_socket_addrs()?
-        .next()
-        .context("failed to resolve relay address")
+    Ok((host, port).to_socket_addrs()?.collect())
 }
 
 async fn connect_with_retry(url: &str) -> anyhow::Result<Session> {
