@@ -274,7 +274,6 @@ impl RecordingJob {
             namespace_prefix: prefix,
             layout,
             format,
-            composite,
             ..
         } = self.record_state.clone();
         let record_state = Arc::new(Mutex::new(self.record_state.clone()));
@@ -364,23 +363,29 @@ impl RecordingJob {
             );
         }
         tracing::info!(recording_id = %id, bot_state = ?bot_state(&finished.state), error, "recording job finished");
-        index_if_configured(&self.store, &self.key, self.search.as_ref()).await;
-        if composite && let Err(error) = self.write_composite_state(&result).await {
+        self.launch_follow_ups(&result).await;
+        result
+    }
+
+    async fn launch_follow_ups(&self, result: &Result<()>) {
+        if self.record_state.composite
+            && let Err(error) = self.write_composite_state(result).await
+        {
             tracing::error!(
                 error = format!("{error:#}"),
                 "cannot write the composite state"
             );
         }
         if let Some(transcribe) = &self.transcribe
-            && let Err(error) = self.write_transcript_state(transcribe, &result).await
+            && let Err(error) = self.write_transcript_state(transcribe, result).await
         {
             tracing::error!(
                 error = format!("{error:#}"),
                 "cannot write the transcript state"
             );
         }
-        self.launch_visual_index(&self.visual_index, &result).await;
-        result
+        self.launch_visual_index(&self.visual_index, result).await;
+        index_if_configured(&self.store, &self.key, self.search.as_ref()).await;
     }
 
     async fn launch_visual_index(&self, visual_index: &VisualIndexLaunch, result: &Result<()>) {
@@ -790,6 +795,57 @@ mod tests {
             transcript,
             Some(JobState::Skipped("--asr-url is not configured".to_string()))
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_finished_recording_launches_follow_ups_before_indexing() {
+        // Arrange: a finished MoQ recording with live captions, a launcher that records its args, and a held embedding request
+        let dir = scratch_dir();
+        let args_file = dir.join("args.txt");
+        let launcher = fake_job(&dir, &args_file);
+        let (store, _) =
+            crate::test_support::recorded_meeting_with_store(vec![serde_json::json!([
+                crate::test_support::transcript_record(1_000, "alice"),
+            ])])
+            .await;
+        let state = RoomRecord {
+            format: RecordingFormat::Moq,
+            ..room_record(RoomState::Finished)
+        };
+        store.write_state(&state).await.unwrap();
+        let server =
+            crate::test_support::fake_search_server(crate::search_index::EMBEDDING_DIMENSIONS)
+                .await;
+        let _release = server.hold_embeddings();
+        let mut job = recording_job(
+            &dir,
+            store.clone(),
+            Url::parse("file:///tmp/store").unwrap(),
+            namespace_accepting_relay().await.url,
+            launcher.clone(),
+            Some(TranscribeLaunch::Ready {
+                model: "cohere-transcribe-2".to_string(),
+                language: "ja".to_string(),
+                asr_url: "http://asr.example".to_string(),
+                asr_identity_token: false,
+                launcher,
+            }),
+        );
+        job.record_state = state;
+        job.search = Some(crate::test_support::search_index(&server));
+
+        // Act
+        let task = tokio::spawn(async move {
+            job.launch_follow_ups(&Ok(())).await;
+        });
+        let args = wait_for_args(&args_file).await;
+
+        // Assert: the transcribe launch happens while indexing waits for the embedding answer
+        assert!(!task.is_finished());
+        assert_eq!(args.first().map(String::as_str), Some("transcribe"));
+        task.abort();
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[cfg(unix)]

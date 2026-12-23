@@ -1034,6 +1034,8 @@ pub(crate) struct FakeSearchServer {
     embedding_responses: EmbeddingResponses,
     health_status: Arc<Mutex<HttpStatus>>,
     request_count: watch::Sender<usize>,
+    embedding_requests: watch::Sender<usize>,
+    embedding_gate: Arc<Mutex<Option<watch::Receiver<bool>>>>,
     _server: HttpServer,
 }
 
@@ -1071,6 +1073,20 @@ impl FakeSearchServer {
             .await
             .expect("the fake server stays alive");
     }
+
+    pub(crate) async fn wait_for_embedding_requests(&self, count: usize) {
+        let mut receiver = self.embedding_requests.subscribe();
+        receiver
+            .wait_for(|len| *len >= count)
+            .await
+            .expect("the fake server stays alive");
+    }
+
+    pub(crate) fn hold_embeddings(&self) -> watch::Sender<bool> {
+        let (sender, receiver) = watch::channel(false);
+        *self.embedding_gate.lock().unwrap() = Some(receiver);
+        sender
+    }
 }
 
 pub(crate) async fn fake_search_server(dimensions: usize) -> FakeSearchServer {
@@ -1103,6 +1119,8 @@ async fn fake_search_server_with_flags(
     let embedding_responses: EmbeddingResponses = Arc::default();
     let health_status = Arc::new(Mutex::new(HttpStatus::OK));
     let (request_count, _) = watch::channel(0usize);
+    let (embedding_requests, _) = watch::channel(0usize);
+    let embedding_gate: Arc<Mutex<Option<watch::Receiver<bool>>>> = Arc::default();
     let recorded = Arc::clone(&requests);
     let exists_in_handler = Arc::clone(&exists);
     let groups_in_handler = Arc::clone(&groups);
@@ -1111,6 +1129,8 @@ async fn fake_search_server_with_flags(
     let embedding_responses_in_handler = Arc::clone(&embedding_responses);
     let health_status_in_handler = Arc::clone(&health_status);
     let request_count_in_handler = request_count.clone();
+    let embedding_requests_in_handler = embedding_requests.clone();
+    let embedding_gate_in_handler = Arc::clone(&embedding_gate);
     let server = HttpServer::run(listener, move |request: Request<Incoming>, _peer| {
         let recorded = Arc::clone(&recorded);
         let exists = Arc::clone(&exists_in_handler);
@@ -1120,6 +1140,8 @@ async fn fake_search_server_with_flags(
         let embedding_responses = Arc::clone(&embedding_responses_in_handler);
         let health_status = Arc::clone(&health_status_in_handler);
         let request_count = request_count_in_handler.clone();
+        let embedding_requests = embedding_requests_in_handler.clone();
+        let embedding_gate = Arc::clone(&embedding_gate_in_handler);
         async move {
             let (parts, body) = request.into_parts();
             let bytes = body
@@ -1154,6 +1176,11 @@ async fn fake_search_server_with_flags(
                 return json_response(status, &json!({"status": "ok"}));
             }
             if uri == "/v1/embeddings" {
+                embedding_requests.send_modify(|count| *count += 1);
+                let gate = embedding_gate.lock().unwrap().clone();
+                if let Some(mut gate) = gate {
+                    while !*gate.borrow() && gate.changed().await.is_ok() {}
+                }
                 let scripted = embedding_responses.lock().unwrap().pop_front();
                 if let Some((status, retry_after)) = scripted {
                     let mut response =
@@ -1248,6 +1275,8 @@ async fn fake_search_server_with_flags(
         embedding_responses,
         health_status,
         request_count,
+        embedding_requests,
+        embedding_gate,
         _server: server,
     }
 }
