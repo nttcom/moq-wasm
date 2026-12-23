@@ -71,6 +71,13 @@ impl BrowserConnection {
     }
 }
 
+impl Drop for BrowserConnection {
+    fn drop(&mut self) {
+        // A JS WebTransport outlives its last Rust handle, unlike quinn's connection.
+        self.transport.close();
+    }
+}
+
 #[async_trait(?Send)]
 impl TransportConnection for BrowserConnection {
     async fn closed(&self) -> TransportClose {
