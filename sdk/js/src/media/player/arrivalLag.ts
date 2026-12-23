@@ -16,7 +16,6 @@ export type ArrivalObservation = {
 type PendingShift = {
   direction: 1 | -1
   firstArrivalMicros: number
-  samples: number
   minLagMicros: number
 }
 
@@ -59,11 +58,10 @@ export class ArrivalLag {
     const direction = deviation > 0 ? 1 : -1
     const pending = this.pendingShift
     if (!pending || pending.direction !== direction) {
-      this.pendingShift = { direction, firstArrivalMicros: now, samples: 1, minLagMicros: lagMicros }
+      this.pendingShift = { direction, firstArrivalMicros: now, minLagMicros: lagMicros }
     } else {
-      pending.samples += 1
       pending.minLagMicros = Math.min(pending.minLagMicros, lagMicros)
-      if (pending.samples >= 2 && now - pending.firstArrivalMicros >= STEP_CONFIRM_MICROS) {
+      if (now - pending.firstArrivalMicros >= STEP_CONFIRM_MICROS) {
         this.lagMicros = pending.minLagMicros
         this.pendingShift = undefined
         this.latestLiveObjectCaptureMicros = timestampMicros
