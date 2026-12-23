@@ -122,6 +122,7 @@ keys.set_send_key(2)
 def on_rotation(event):
     print(f"rotate key {event.key_id} for {'/'.join(event.namespace)}/{event.track_name}")
 
+# Call inside a running event loop (RuntimeError otherwise).
 unsubscribe = keys.on_key_rotation_needed(on_rotation)
 
 async with LocalBroadcast(publisher, ["anon", "room"], keys=keys) as broadcast:
