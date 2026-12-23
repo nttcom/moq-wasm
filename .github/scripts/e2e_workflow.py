@@ -6,8 +6,8 @@ REPO = Path(__file__).resolve().parents[2]
 WORKFLOW = REPO / ".github/workflows/e2e.yml"
 
 
-def workflow_lines():
-    return WORKFLOW.read_text(encoding="utf-8").splitlines()
+def workflow_lines(workflow=WORKFLOW):
+    return workflow.read_text(encoding="utf-8").splitlines()
 
 
 def case_blocks():

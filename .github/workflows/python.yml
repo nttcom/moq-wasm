@@ -25,6 +25,8 @@ on:
       - "crates/app-registry/**"
       - "crates/google-cloud/**"
       - "crates/http-server/**"
+      - "crates/secure-objects/**"
+      - "crates/noise-suppressor/**"
       - "docker-compose.yml"
       - "docker/rust-service.Dockerfile"
       - "Cargo.toml"
@@ -75,7 +77,7 @@ jobs:
           while IFS= read -r path; do
             case "$path" in
               *.md) ;;
-              .github/workflows/python.yml|.cargo/config.toml|sdk/python/*|examples/python/pyproject.toml|examples/python/uv.lock|examples/python/moq-meeting-transcriber/*|examples/python/moq-bot-job/*|examples/python/system-one-server/*|examples/python/haas-asr-server/*|crates/moqt/*|crates/broadcast/*|crates/mediapack/*|crates/msf/*|crates/telemetry-report/*|crates/telemetry/*|services/relay/*|docker/rust-service.Dockerfile|services/vts/*|crates/auth-token/*|crates/telemetry-otlp/*|crates/app-registry/*|crates/google-cloud/*|crates/http-server/*|docker-compose.yml|Cargo.toml|rust-toolchain) pytest=true ;;
+              .github/workflows/python.yml|.cargo/config.toml|sdk/python/*|examples/python/pyproject.toml|examples/python/uv.lock|examples/python/moq-meeting-transcriber/*|examples/python/moq-bot-job/*|examples/python/system-one-server/*|examples/python/haas-asr-server/*|crates/moqt/*|crates/broadcast/*|crates/mediapack/*|crates/msf/*|crates/telemetry-report/*|crates/telemetry/*|services/relay/*|docker/rust-service.Dockerfile|services/vts/*|crates/auth-token/*|crates/telemetry-otlp/*|crates/app-registry/*|crates/google-cloud/*|crates/http-server/*|crates/secure-objects/*|crates/noise-suppressor/*|docker-compose.yml|Cargo.toml|rust-toolchain) pytest=true ;;
             esac
           done < changed-files.txt
 
