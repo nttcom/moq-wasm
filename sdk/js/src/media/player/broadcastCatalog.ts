@@ -2,7 +2,7 @@ import type { MoqSession, PublishDone } from '../../core/session'
 import { forwardSdkLog, sdkLog } from '../../core/log'
 import { CATALOG_TRACK_NAME } from '../catalog'
 import { getErrorMessage } from '../internal/status'
-import { callPage } from '../internal/callPage'
+import { callEach, callPage } from '../internal/callPage'
 import { PUBLISHER_RENDEZVOUS_MS, type PublisherAbsence, publisherAbsence } from '../internal/publisherRendezvous'
 import { type DeliveryObserver, UNOBSERVED_DELIVERIES } from './deliveryObserver'
 import { TextTracks } from './textTrack'
@@ -117,9 +117,7 @@ export class BroadcastCatalog {
     this.latest = undefined
     this.decryptionErrors.clear()
     const unsubscribing = this.textTracks.unsubscribeAll()
-    for (const listener of [...this.listeners]) {
-      callPage(() => listener.onClosed?.())
-    }
+    callEach([...this.listeners], (listener) => listener.onClosed?.())
     await unsubscribing
   }
 
@@ -211,9 +209,7 @@ export class BroadcastCatalog {
       return
     }
     this.decryptionErrors.add(reason)
-    for (const listener of this.listeners) {
-      callPage(() => listener.onDecryptionError?.(reason))
-    }
+    callEach(this.listeners, (listener) => listener.onDecryptionError?.(reason))
   }
 
   /** @internal */
