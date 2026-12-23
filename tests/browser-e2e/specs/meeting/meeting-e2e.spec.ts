@@ -930,16 +930,26 @@ test('a quiet microphone sends next to nothing unless its member turned that off
     // Act
     await joinRoom(bob.page, roomName, 'bob', 'b')
 
-    // Assert: bob receives both microphones, and only carol's costs bandwidth
+    // Assert: bob receives both microphones, and only carol's costs bandwidth. The capture time of
+    // alice's sound stops a second after the last packet of her silence, as if she had left.
     const audioKbps = async (name: string) =>
       Number((await getMemberStats(bob.page.page, name).getAttribute('data-audio-kbps')) ?? Number.NaN)
     await expect.poll(() => audioKbps('carol'), { timeout: 30_000 }).toBeGreaterThan(10)
     await expectTrackStatus(bob.page.page, 'audio', 'alice', 'subscribed', 30_000)
+    const aliceCaptureMs = async () =>
+      Number((await getMemberStats(bob.page.page, 'alice').getAttribute('data-audio-capture-ms')) ?? Number.NaN)
+    await expect.poll(aliceCaptureMs, { timeout: 30_000 }).toBeGreaterThan(0)
+    const firstCaptureMs = await aliceCaptureMs()
     const aliceKbps: number[] = []
-    for (let second = 0; second < 4; second++) {
-      await bob.page.page.waitForTimeout(1_000)
-      aliceKbps.push(await audioKbps('alice'))
-    }
+    await expect
+      .poll(
+        async () => {
+          aliceKbps.push(await audioKbps('alice'))
+          return aliceCaptureMs()
+        },
+        { timeout: 30_000 }
+      )
+      .toBeGreaterThan(firstCaptureMs + 3_000)
     expect(Math.max(...aliceKbps), `alice's audio ${aliceKbps.join(', ')} kbps`).toBeLessThanOrEqual(1)
   } finally {
     await Promise.all([alice, carol, bob].map(({ context }) => context.close()))
