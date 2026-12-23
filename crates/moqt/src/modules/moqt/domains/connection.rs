@@ -32,7 +32,7 @@ use crate::{
             },
             version::{ControlChannel, OutgoingRequest, PendingResponse, RequestIdReservation},
         },
-        transport::transport_connection::{BoxedConnection, BoxedSendStream},
+        transport::transport_connection::{BoxedConnection, BoxedReceiveStream, BoxedSendStream},
     },
 };
 
@@ -44,6 +44,7 @@ const UNKNOWN_TRACK_ALIAS_PERIOD: Duration = Duration::from_secs(10);
 const MAX_PENDING_OBJECTS_PER_TRACK_ALIAS: usize = 256;
 const MAX_PENDING_OBJECTS: usize = 1024;
 const TRANSPORT_CLOSE_WAIT: Duration = Duration::from_secs(1);
+const STREAM_LIMIT_WARNING_DELAY: Duration = Duration::from_secs(1);
 mod logical_ids;
 
 use logical_ids::ConnectionIds;
@@ -438,6 +439,28 @@ impl Connection {
             let connection = connection.clone();
             Box::pin(async move { connection.transport.open_uni().await })
         })
+    }
+
+    pub(crate) async fn open_request_stream(
+        &self,
+        request_id: RequestId,
+    ) -> Result<(BoxedSendStream, BoxedReceiveStream), RequestFailure> {
+        let mut opening = self.transport.open_bi();
+        let opened = match executor::timeout(STREAM_LIMIT_WARNING_DELAY, &mut opening).await {
+            Ok(opened) => opened,
+            Err(_) => {
+                tracing::warn!(
+                    request_id,
+                    remote_address = ?self.transport.addresses().remote,
+                    "request waits for a stream: the peer's bidirectional stream limit is reached"
+                );
+                opening.await
+            }
+        };
+        match opened {
+            Ok(streams) => Ok(streams),
+            Err(_) => Err(self.session_closed().await),
+        }
     }
 
     fn ids(&self) -> std::sync::MutexGuard<'_, ConnectionIds> {
