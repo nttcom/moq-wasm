@@ -273,22 +273,10 @@ impl Embedder {
             }
             let response = match request.send().await {
                 Ok(response) => response,
-                Err(error) if retryable(&error) => {
-                    let Some((attempt, delay)) = retry.next(None) else {
-                        return Err(error).with_context(|| {
-                            format!("cannot reach the embedding service at {url}")
-                        });
-                    };
-                    tracing::warn!(
-                        error = %format!("{error:#}"),
-                        retry_delay_ms = delay_ms(delay),
-                        attempt,
-                        "retrying the embedding request"
-                    );
-                    tokio::time::sleep(delay).await;
-                    continue;
-                }
                 Err(error) => {
+                    if retryable(&error) && wait_to_retry(&mut retry, &error).await {
+                        continue;
+                    }
                     return Err(error)
                         .with_context(|| format!("cannot reach the embedding service at {url}"));
                 }
@@ -298,19 +286,12 @@ impl Embedder {
                 let bytes = match response.bytes().await {
                     Ok(bytes) => bytes,
                     Err(error) => {
-                        let Some((attempt, delay)) = retry.next(None) else {
-                            return Err(error).with_context(|| {
-                                format!("cannot read the embedding response from {url}")
-                            });
-                        };
-                        tracing::warn!(
-                            error = %format!("{error:#}"),
-                            retry_delay_ms = delay_ms(delay),
-                            attempt,
-                            "retrying the embedding request"
-                        );
-                        tokio::time::sleep(delay).await;
-                        continue;
+                        if wait_to_retry(&mut retry, &error).await {
+                            continue;
+                        }
+                        return Err(error).with_context(|| {
+                            format!("cannot read the embedding response from {url}")
+                        });
                     }
                 };
                 let body: EmbeddingResponse = serde_json::from_slice(&bytes)
@@ -352,6 +333,20 @@ impl Embedder {
             tokio::time::sleep(delay).await;
         }
     }
+}
+
+async fn wait_to_retry(retry: &mut RetryBudget, error: &reqwest::Error) -> bool {
+    let Some((attempt, delay)) = retry.next(None) else {
+        return false;
+    };
+    tracing::warn!(
+        error = %format!("{error:#}"),
+        retry_delay_ms = delay_ms(delay),
+        attempt,
+        "retrying the embedding request"
+    );
+    tokio::time::sleep(delay).await;
+    true
 }
 
 pub(crate) struct SearchIndex {
@@ -491,16 +486,29 @@ impl SearchIndex {
         }
     }
 
+    async fn qdrant_request(
+        &self,
+        method: Method,
+        url: &str,
+        body: Option<&Value>,
+    ) -> Result<reqwest::Response> {
+        let request = self.qdrant(method, url);
+        let request = match body {
+            Some(body) => request.json(body),
+            None => request,
+        };
+        request
+            .send()
+            .await
+            .with_context(|| format!("cannot reach Qdrant at {url}"))
+    }
+
     /// Creates the collection when missing, and creates the payload indexes
     /// when the collection was just created, a concurrent create won (409), or
     /// this is the first call in the process. Index creation is idempotent.
     async fn ensure_collection(&self) -> Result<()> {
         let url = self.collection_url();
-        let response = self
-            .qdrant(Method::GET, &url)
-            .send()
-            .await
-            .with_context(|| format!("cannot reach Qdrant at {url}"))?;
+        let response = self.qdrant_request(Method::GET, &url, None).await?;
         let created = match response.status() {
             StatusCode::OK => false,
             StatusCode::NOT_FOUND => {
@@ -540,12 +548,7 @@ impl SearchIndex {
 
     /// Creates the collection, treating a concurrent creation (409) as success.
     async fn create_collection(&self, url: &str, body: &Value) -> Result<()> {
-        let response = self
-            .qdrant(Method::PUT, url)
-            .json(body)
-            .send()
-            .await
-            .with_context(|| format!("cannot reach Qdrant at {url}"))?;
+        let response = self.qdrant_request(Method::PUT, url, Some(body)).await?;
         let status = response.status();
         if status.is_success() || status == StatusCode::CONFLICT {
             return Ok(());
@@ -555,12 +558,7 @@ impl SearchIndex {
     }
 
     async fn send_json(&self, method: Method, url: &str, body: &Value, action: &str) -> Result<()> {
-        let response = self
-            .qdrant(method, url)
-            .json(body)
-            .send()
-            .await
-            .with_context(|| format!("cannot reach Qdrant at {url}"))?;
+        let response = self.qdrant_request(method, url, Some(body)).await?;
         let status = response.status();
         if !status.is_success() {
             let body = response.text().await.unwrap_or_default();
@@ -616,18 +614,23 @@ impl SearchIndex {
                     })
                 })
                 .collect();
-            let url = format!("{}/points?wait=true", self.collection_url());
-            for chunk in points.chunks(UPSERT_BATCH_SIZE) {
-                self.send_json(
-                    Method::PUT,
-                    &url,
-                    &json!({"points": chunk}),
-                    "upsert points",
-                )
-                .await?;
-            }
+            self.upsert_points(&points).await?;
         }
         self.delete_recording(key, &ids).await
+    }
+
+    async fn upsert_points(&self, points: &[Value]) -> Result<()> {
+        let url = format!("{}/points?wait=true", self.collection_url());
+        for chunk in points.chunks(UPSERT_BATCH_SIZE) {
+            self.send_json(
+                Method::PUT,
+                &url,
+                &json!({"points": chunk}),
+                "upsert points",
+            )
+            .await?;
+        }
+        Ok(())
     }
 
     /// Upserts the embedded visual points under deterministic point IDs
@@ -672,16 +675,7 @@ impl SearchIndex {
                 })
             })
             .collect();
-        let url = format!("{}/points?wait=true", self.collection_url());
-        for chunk in body_points.chunks(UPSERT_BATCH_SIZE) {
-            self.send_json(
-                Method::PUT,
-                &url,
-                &json!({"points": chunk}),
-                "upsert points",
-            )
-            .await?;
-        }
+        self.upsert_points(&body_points).await?;
         Ok(ids)
     }
 
@@ -692,7 +686,6 @@ impl SearchIndex {
         keep: &[String],
     ) -> Result<()> {
         self.ensure_collection().await?;
-        let url = format!("{}/points/delete?wait=true", self.collection_url());
         let must = json!([
             {"key": "app", "match": {"value": key.app()}},
             {"key": "recording_id", "match": {"value": key.id()}},
@@ -702,13 +695,10 @@ impl SearchIndex {
         if !keep.is_empty() {
             filter["must_not"] = json!([{"has_id": keep}]);
         }
-        let body = json!({"filter": filter});
-        self.send_json(Method::POST, &url, &body, "delete points")
-            .await
+        self.delete_points(filter).await
     }
 
     async fn delete_recording(&self, key: &RecordingKey, keep: &[String]) -> Result<()> {
-        let url = format!("{}/points/delete?wait=true", self.collection_url());
         let must = json!([
             {"key": "app", "match": {"value": key.app()}},
             {"key": "recording_id", "match": {"value": key.id()}},
@@ -718,7 +708,13 @@ impl SearchIndex {
             must_not.push(json!({"has_id": keep}));
         }
         must_not.push(json!({"key": "kind", "match": {"value": PointKind::Visual}}));
-        let body = json!({"filter": {"must": must, "must_not": must_not}});
+        self.delete_points(json!({"must": must, "must_not": must_not}))
+            .await
+    }
+
+    async fn delete_points(&self, filter: Value) -> Result<()> {
+        let url = format!("{}/points/delete?wait=true", self.collection_url());
+        let body = json!({"filter": filter});
         self.send_json(Method::POST, &url, &body, "delete points")
             .await
     }
@@ -758,12 +754,7 @@ impl SearchIndex {
             "filter": {"must": must},
         });
         let url = format!("{}/points/query/groups", self.collection_url());
-        let response = self
-            .qdrant(Method::POST, &url)
-            .json(&body)
-            .send()
-            .await
-            .with_context(|| format!("cannot reach Qdrant at {url}"))?;
+        let response = self.qdrant_request(Method::POST, &url, Some(&body)).await?;
         let status = response.status();
         if status == StatusCode::NOT_FOUND {
             return Ok(Vec::new());
@@ -823,12 +814,7 @@ impl SearchIndex {
                 "must": [{"key": "recorded_at", "range": {"lt": before_ms}}],
             },
         });
-        let response = self
-            .qdrant(Method::POST, &url)
-            .json(&body)
-            .send()
-            .await
-            .with_context(|| format!("cannot reach Qdrant at {url}"))?;
+        let response = self.qdrant_request(Method::POST, &url, Some(&body)).await?;
         let status = response.status();
         if status == StatusCode::NOT_FOUND || status.is_success() {
             return Ok(());
