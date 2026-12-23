@@ -6,13 +6,6 @@ import type { MediaCatalogTrack } from '../catalog'
 
 const MICROS_PER_SECOND = 1_000_000
 const MICROS_PER_MILLI = 1_000
-const NO_SEEK_AXIS: SeekAxis = {
-  liveEdgeSeconds: 0,
-  replayableStartSeconds: 0,
-  broadcastStartSeconds: undefined,
-  replayableSeconds: 0,
-  seekable: false
-}
 
 export type SeekAxis = {
   /// The right end: the live edge, or the end of a broadcast that is not live.
@@ -27,6 +20,14 @@ export type SeekAxis = {
   /// live edge as it advances through silence, so this can shrink to 0.
   replayableSeconds: number
   seekable: boolean
+}
+
+const NO_SEEK_AXIS: SeekAxis = {
+  liveEdgeSeconds: 0,
+  replayableStartSeconds: 0,
+  broadcastStartSeconds: undefined,
+  replayableSeconds: 0,
+  seekable: false
 }
 
 export class SeekTimeline {
