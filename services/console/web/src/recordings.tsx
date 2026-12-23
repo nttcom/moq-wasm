@@ -1,14 +1,4 @@
-import {
-  Component,
-  lazy,
-  Suspense,
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  type FormEvent,
-  type ReactNode
-} from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 
 import {
   ApiError,
@@ -29,33 +19,9 @@ import {
 import { PageHeading } from './pages'
 import { displayName } from './Sidebar'
 import { formatClock, formatTranscriptText, formatTranscriptVtt, speakerName } from './transcript'
-import { Badge, Button, Card, ErrorText } from './ui'
+import { Badge, Button, Card, ErrorText, LazyBoundary } from './ui'
 
 const RecordingPlayer = lazy(() => import('./recordingPlayer'))
-
-class RecordingPlayerErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
-  state = { failed: false }
-
-  static getDerivedStateFromError() {
-    return { failed: true }
-  }
-
-  render() {
-    if (!this.state.failed) {
-      return this.props.children
-    }
-    return (
-      <div className="rounded-lg border border-line bg-surface px-4 py-3 text-center text-[13px] text-muted">
-        <p>録画プレーヤーを読み込めませんでした。ページを再読み込みしてください。</p>
-        <div className="mt-2 flex justify-center">
-          <Button variant="secondary" size="sm" onClick={() => window.location.reload()}>
-            再読み込み
-          </Button>
-        </div>
-      </div>
-    )
-  }
-}
 
 const STATE_LABELS: Record<Recording['state'], string> = {
   starting: '開始中',
@@ -121,7 +87,6 @@ export function RecordingsPage({ app, relayUrl }: { app: ConsoleApp; relayUrl: s
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [selectedHit, setSelectedHit] = useState<SelectedHit | null>(null)
   const [columns, setColumns] = useState<ColumnCount>(readColumns)
-  const searchRequestRef = useRef(0)
   const pendingFocusRef = useRef<string | null>(null)
 
   const load = useCallback(() => {
@@ -144,19 +109,7 @@ export function RecordingsPage({ app, relayUrl }: { app: ConsoleApp; relayUrl: s
     }
   }, [app.appId])
 
-  useEffect(() => {
-    searchRequestRef.current += 1
-    setRecordings(null)
-    setQuery('')
-    setSearchedQuery('')
-    setSearchResults(null)
-    setSearchError(null)
-    setSearching(false)
-    setPlayback(null)
-    setSelectedId(null)
-    setSelectedHit(null)
-    return load()
-  }, [load])
+  useEffect(load, [load])
 
   const warmUpSearch = useCallback(() => {
     void api.warmUpSearch(app.appId).catch(() => {})
@@ -213,8 +166,6 @@ export function RecordingsPage({ app, relayUrl }: { app: ConsoleApp; relayUrl: s
     if (text === '' || searching) {
       return
     }
-    const requestId = searchRequestRef.current + 1
-    searchRequestRef.current = requestId
     setSearching(true)
     setSearchError(null)
     setSelectedHit(null)
@@ -222,23 +173,15 @@ export function RecordingsPage({ app, relayUrl }: { app: ConsoleApp; relayUrl: s
     api
       .searchRecordings(app.appId, text)
       .then((answer) => {
-        if (searchRequestRef.current !== requestId) {
-          return
-        }
         setSearchResults(answer.results)
         setSearchedQuery(text)
       })
       .catch((reason: unknown) => {
-        if (searchRequestRef.current !== requestId) {
-          return
-        }
         setSearchResults(null)
         setSearchError(describeError(reason))
       })
       .finally(() => {
-        if (searchRequestRef.current === requestId) {
-          setSearching(false)
-        }
+        setSearching(false)
       })
   }
 
@@ -395,7 +338,7 @@ function RecordingTile({
   const [failedCover, setFailedCover] = useState<Recording | null>(null)
   const coverFrame = recording.cover_frame
   const room = roomName(recording.namespace_prefix)
-  const total = recording.files.reduce((sum, file) => sum + file.size_bytes, 0)
+  const summary = recordingSummary(recording)
   const isMoq = recording.format === 'moq'
   return (
     <button
@@ -434,9 +377,7 @@ function RecordingTile({
           </Badge>
         </span>
       )}
-      <span className="mt-auto text-xs text-muted">
-        {`${recording.members.length} 人${isMoq ? '' : ` · ${recording.files.length} ファイル · ${formatBytes(total)}`}`}
-      </span>
+      <span className="mt-auto text-xs text-muted">{summary}</span>
     </button>
   )
 }
@@ -456,15 +397,14 @@ function RecordingDetail({
 }) {
   const [playing, setPlaying] = useState<string | null>(null)
   const [moqOpen, setMoqOpen] = useState(false)
-  const [transcript, setTranscript] = useState<Transcript | null>(null)
-  const [transcriptError, setTranscriptError] = useState<string | null>(null)
   const [vttUrl, setVttUrl] = useState<string | null>(null)
   const [pendingSeekMs, setPendingSeekMs] = useState<number | null>(null)
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const panelRef = useRef<HTMLDivElement | null>(null)
   const room = roomName(recording.namespace_prefix)
-  const total = recording.files.reduce((sum, file) => sum + file.size_bytes, 0)
+  const summary = recordingSummary(recording)
   const transcriptDone = recording.transcript?.state === 'done'
+  const { transcript, failure } = useTranscript(appId, recording.id, transcriptDone)
   const playingComposite = playing === 'composite.mp4'
   const hasComposite = recording.files.some((file) => file.name === 'composite.mp4')
   const isMoq = recording.format === 'moq'
@@ -513,26 +453,6 @@ function RecordingDetail({
   }, [pendingSeekMs, playingComposite])
 
   useEffect(() => {
-    setTranscript(null)
-    setTranscriptError(null)
-    if (!transcriptDone) {
-      return
-    }
-    let stopped = false
-    api
-      .transcript(appId, recording.id)
-      .then((answer) => {
-        if (!stopped) setTranscript(answer)
-      })
-      .catch((reason: unknown) => {
-        if (!stopped) setTranscriptError(describeError(reason))
-      })
-    return () => {
-      stopped = true
-    }
-  }, [appId, recording.id, transcriptDone])
-
-  useEffect(() => {
     if (!playingComposite || !transcript) {
       setVttUrl(null)
       return
@@ -572,8 +492,7 @@ function RecordingDetail({
             />
           ))}
         <p className="mb-2 text-xs text-muted">
-          {`${recording.members.length} 人${isMoq ? '' : ` · ${recording.files.length} ファイル · ${formatBytes(total)}`}`}{' '}
-          · <span className="font-mono">{recording.id}</span>
+          {summary} · <span className="font-mono">{recording.id}</span>
         </p>
         {recording.transcript && (
           <p className="mb-2 flex items-center gap-2 text-xs text-muted">
@@ -586,11 +505,22 @@ function RecordingDetail({
         {isMoq ? (
           <div>
             {moqOpen ? (
-              <RecordingPlayerErrorBoundary>
+              <LazyBoundary
+                fallback={
+                  <div className="rounded-lg border border-line bg-surface px-4 py-3 text-center text-[13px] text-muted">
+                    <p>録画プレーヤーを読み込めませんでした。ページを再読み込みしてください。</p>
+                    <div className="mt-2 flex justify-center">
+                      <Button variant="secondary" size="sm" onClick={() => window.location.reload()}>
+                        再読み込み
+                      </Button>
+                    </div>
+                  </div>
+                }
+              >
                 <Suspense fallback={<p className="py-4 text-center text-sm text-muted">読み込んでいます…</p>}>
                   <RecordingPlayer appId={appId} relayUrl={relayUrl} recordingId={recording.id} playback={playback} />
                 </Suspense>
-              </RecordingPlayerErrorBoundary>
+              </LazyBoundary>
             ) : recording.state === 'finished' ? (
               <Button variant="secondary" size="sm" onClick={() => setMoqOpen(true)}>
                 再生
@@ -684,13 +614,11 @@ function RecordingDetail({
                 </div>
               )}
             </div>
-            <ErrorText message={transcriptError} />
+            <ErrorText message={failure ? describeError(failure) : null} />
             {transcript && transcript.segments.length > 0 && (
               <TranscriptList segments={transcript.segments} highlightedIndex={highlightedIndex} />
             )}
-            {transcriptDone && !transcript && !transcriptError && (
-              <p className="mt-2 text-xs text-muted">読み込み中…</p>
-            )}
+            {transcriptDone && !transcript && !failure && <p className="mt-2 text-xs text-muted">読み込み中…</p>}
           </section>
         )}
       </Card>
@@ -793,35 +721,36 @@ function PassageContent({ appId, recordingId, passage }: { appId: string; record
   )
 }
 
-function SearchTranscript({ appId, hit, startMs }: { appId: string; hit: RecordingHits; startMs: number }) {
+function useTranscript(appId: string, id: string, enabled = true) {
   const [transcript, setTranscript] = useState<Transcript | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [missing, setMissing] = useState(false)
+  const [failure, setFailure] = useState<unknown>(null)
 
   useEffect(() => {
-    let stopped = false
     setTranscript(null)
-    setError(null)
-    setMissing(false)
+    setFailure(null)
+    if (!enabled) {
+      return
+    }
+    let stopped = false
     api
-      .transcript(appId, hit.recording_id)
+      .transcript(appId, id)
       .then((answer) => {
         if (!stopped) setTranscript(answer)
       })
       .catch((reason: unknown) => {
-        if (stopped) {
-          return
-        }
-        if (reason instanceof ApiError && reason.code === 'no_transcript') {
-          setMissing(true)
-          return
-        }
-        setError(describeError(reason))
+        if (!stopped) setFailure(reason)
       })
     return () => {
       stopped = true
     }
-  }, [appId, hit.recording_id])
+  }, [appId, id, enabled])
+
+  return { transcript, failure }
+}
+
+function SearchTranscript({ appId, hit, startMs }: { appId: string; hit: RecordingHits; startMs: number }) {
+  const { transcript, failure } = useTranscript(appId, hit.recording_id)
+  const missing = failure instanceof ApiError && failure.code === 'no_transcript'
 
   const highlightedIndex = transcript ? passageSegmentIndex(transcript.segments, startMs) : -1
 
@@ -831,7 +760,7 @@ function SearchTranscript({ appId, hit, startMs }: { appId: string; hit: Recordi
       aside={<span className="text-xs text-muted">{formatUnixTime(hit.recorded_at / 1000)}</span>}
       className="mb-4.5"
     >
-      <ErrorText message={error} />
+      <ErrorText message={failure && !missing ? describeError(failure) : null} />
       {transcript && transcript.segments.length > 0 && (
         <TranscriptList segments={transcript.segments} highlightedIndex={highlightedIndex} />
       )}
@@ -848,7 +777,7 @@ function SearchTranscript({ appId, hit, startMs }: { appId: string; hit: Recordi
           </ol>
         </>
       )}
-      {!transcript && !missing && !error && <p className="text-xs text-muted">読み込み中…</p>}
+      {!transcript && !failure && <p className="text-xs text-muted">読み込み中…</p>}
     </Card>
   )
 }
@@ -878,6 +807,12 @@ function downloadText(name: string, content: string, type: string) {
 
 function roomName(namespace: string): string {
   return namespace.split('/').slice(1).join('/')
+}
+
+function recordingSummary(recording: Recording): string {
+  const total = recording.files.reduce((sum, file) => sum + file.size_bytes, 0)
+  const files = recording.format === 'moq' ? '' : ` · ${recording.files.length} ファイル · ${formatBytes(total)}`
+  return `${recording.members.length} 人${files}`
 }
 
 function fileLabel(recording: Recording, name: string): string {

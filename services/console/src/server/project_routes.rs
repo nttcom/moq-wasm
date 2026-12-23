@@ -9,7 +9,6 @@ use super::{
 };
 use crate::{
     apps::{self, Creation},
-    identity::Caller,
     input::{AddMemberRequest, ChangeRoleRequest, NameRequest, member_email},
     migration,
     projects::{self, Denied, Member, Project, Role},
@@ -126,8 +125,9 @@ async fn list_apps(
     let caller = authenticate(headers, state).await?;
     let shows_demo = {
         let projects = state.projects.load().await.map_err(registry_unavailable)?;
-        let project = projects.get(project_id).ok_or(NO_PROJECT)?;
-        project.role_of(&caller.email).ok_or(NO_PROJECT)?;
+        let (project, _) = projects
+            .for_member(project_id, &caller.email)
+            .ok_or(NO_PROJECT)?;
         project.name == apps::DEMO_PROJECT_NAME
     };
     let mut apps: Vec<Value> = state
@@ -160,7 +160,13 @@ async fn create_app(
     let caller = authenticate(headers, state).await?;
     let request: NameRequest = read_json(body).await?;
     let name = request.name().map_err(invalid_input)?;
-    role_in(&caller, project_id, state).await?;
+    state
+        .projects
+        .load()
+        .await
+        .map_err(registry_unavailable)?
+        .for_member(project_id, &caller.email)
+        .ok_or(NO_PROJECT)?;
     match apps::create_app(&state.store, project_id, name, unix_now())
         .await
         .map_err(registry_unavailable)?
@@ -183,8 +189,9 @@ async fn list_members(
 ) -> Result<JsonResponse, Refusal> {
     let caller = authenticate(headers, state).await?;
     let projects = state.projects.load().await.map_err(registry_unavailable)?;
-    let project = projects.get(project_id).ok_or(NO_PROJECT)?;
-    let role = project.role_of(&caller.email).ok_or(NO_PROJECT)?;
+    let (project, role) = projects
+        .for_member(project_id, &caller.email)
+        .ok_or(NO_PROJECT)?;
     let members: Vec<Value> = project.members.iter().map(member_json).collect();
     Ok(json_response(
         StatusCode::OK,
@@ -255,17 +262,6 @@ async fn remove_member(
     .await?;
     tracing::info!(project_id, "member removed");
     Ok(empty_response(StatusCode::NO_CONTENT))
-}
-
-/// The caller's role in `project_id`; `404 no_project` when they are not a member.
-async fn role_in(caller: &Caller, project_id: &str, state: &ConsoleState) -> Result<Role, Refusal> {
-    state
-        .projects
-        .load()
-        .await
-        .map_err(registry_unavailable)?
-        .role_of(project_id, &caller.email)
-        .ok_or(NO_PROJECT)
 }
 
 async fn change<T>(

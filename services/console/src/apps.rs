@@ -128,10 +128,7 @@ pub(crate) async fn rotate_secret(
     let secret = random_secret()?;
     store
         .update(|apps| {
-            let Some(app) = apps
-                .iter_mut()
-                .find(|app| app.app_id == app_id && reachable(app, project_ids))
-            else {
+            let Some(app) = reachable_mut(apps, project_ids, app_id) else {
                 return Ok(None);
             };
             app.secret = secret.clone();
@@ -149,10 +146,7 @@ pub(crate) async fn rename_app(
 ) -> anyhow::Result<Option<App>> {
     store
         .update(|apps| {
-            let Some(app) = apps
-                .iter_mut()
-                .find(|app| app.app_id == app_id && reachable(app, project_ids))
-            else {
+            let Some(app) = reachable_mut(apps, project_ids, app_id) else {
                 return Ok(None);
             };
             app.name = Some(name.clone());
@@ -196,10 +190,7 @@ pub(crate) async fn create_stream_key(
     };
     store
         .update(|apps| {
-            let Some(app) = apps
-                .iter_mut()
-                .find(|app| app.app_id == app_id && reachable(app, project_ids))
-            else {
+            let Some(app) = reachable_mut(apps, project_ids, app_id) else {
                 return Ok(None);
             };
             if app.stream_keys.len() >= MAX_STREAM_KEYS_PER_APP {
@@ -221,10 +212,7 @@ pub(crate) async fn delete_stream_key(
 ) -> anyhow::Result<Option<bool>> {
     store
         .update(|apps| {
-            let Some(app) = apps
-                .iter_mut()
-                .find(|app| app.app_id == app_id && reachable(app, project_ids))
-            else {
+            let Some(app) = reachable_mut(apps, project_ids, app_id) else {
                 return Ok(None);
             };
             let before = app.stream_keys.len();
@@ -245,6 +233,15 @@ pub(crate) fn reachable(app: &App, project_ids: &HashSet<String>) -> bool {
             .project_id
             .as_ref()
             .is_some_and(|project_id| project_ids.contains(project_id))
+}
+
+fn reachable_mut<'a>(
+    apps: &'a mut [App],
+    project_ids: &HashSet<String>,
+    app_id: &str,
+) -> Option<&'a mut App> {
+    apps.iter_mut()
+        .find(|app| app.app_id == app_id && reachable(app, project_ids))
 }
 
 pub(crate) fn random_uuid() -> anyhow::Result<String> {

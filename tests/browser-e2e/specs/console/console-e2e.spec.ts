@@ -107,6 +107,17 @@ test('apps of one project keep their own appId, secret and tokens', async ({ pag
     }
   }
 
+  // Act
+  const recordingSearch = page.locator('main').getByLabel('録画を検索')
+  await openAppPage(page, '録画')
+  await recordingSearch.fill('typed for the second app')
+  await selectApp(page, firstId)
+
+  // Assert: switching the app remounts the open page
+  await expect(page.locator('main')).toContainText('app: e2e-first')
+  await expect(recordingSearch).toHaveValue('')
+  await selectApp(page, secondId)
+
   // Act / Assert
   expect(await verifyWithVts(firstToken)).toMatchObject({
     status: 200,

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from 'react'
+import { Component, useEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from 'react'
 
 import { Icon, type IconName } from './icons'
 
@@ -71,17 +71,15 @@ export function Card({
   title,
   aside,
   children,
-  className = '',
-  id
+  className = ''
 }: {
   title?: string
   aside?: ReactNode
   children: ReactNode
   className?: string
-  id?: string
 }) {
   return (
-    <section id={id} className={`rounded-xl border border-line bg-white shadow-card ${className}`}>
+    <section className={`rounded-xl border border-line bg-white shadow-card ${className}`}>
       {title && (
         <header className="flex items-center justify-between gap-3 border-b border-line px-6 py-4">
           <h2 className="text-base font-bold text-strong">{title}</h2>
@@ -91,6 +89,18 @@ export function Card({
       <div className="px-6 py-5">{children}</div>
     </section>
   )
+}
+
+export class LazyBoundary extends Component<{ fallback: ReactNode; children: ReactNode }, { failed: boolean }> {
+  state = { failed: false }
+
+  static getDerivedStateFromError() {
+    return { failed: true }
+  }
+
+  render() {
+    return this.state.failed ? this.props.fallback : this.props.children
+  }
 }
 
 type AlertTone = 'info' | 'warning' | 'danger'
