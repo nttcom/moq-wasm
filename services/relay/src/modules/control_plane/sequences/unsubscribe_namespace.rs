@@ -67,7 +67,8 @@ impl UnsubscribeNamespace {
         let relay_sessions = ctx
             .namespaces
             .state()
-            .relays_subscribed_under(track_namespace_prefix);
+            .relay_subscriptions
+            .sessions_under_prefix(track_namespace_prefix);
         for session_id in relay_sessions {
             let _serialized = ctx.namespaces.lock_relay_session(session_id).await;
             let released = ctx
@@ -150,7 +151,8 @@ mod tests {
         for track_namespace in ["APP/room/alice", "APP/lobby/bob"] {
             ctx.namespaces
                 .state()
-                .subscribe_at_relay(PUBLISHER_RELAY, &ns(track_namespace));
+                .relay_subscriptions
+                .insert(PUBLISHER_RELAY, &ns(track_namespace));
         }
 
         // Act

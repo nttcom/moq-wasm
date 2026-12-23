@@ -893,12 +893,15 @@ fn apply(state: &mut NamespaceState, operation: &Operation) -> Output {
         Operation::RemoveSession { session } => Output::Removed(state.remove_session(*session)),
         Operation::SubscribeAtRelay { session, namespace } => Output::Replaced(
             state
-                .subscribe_at_relay(*session, &ns(NAMESPACES[*namespace]))
+                .relay_subscriptions
+                .insert(*session, &ns(NAMESPACES[*namespace]))
                 .map(paths),
         ),
-        Operation::UnsubscribeAtRelay { session, namespace } => {
-            Output::Bool(state.unsubscribe_at_relay(*session, &ns(NAMESPACES[*namespace])))
-        }
+        Operation::UnsubscribeAtRelay { session, namespace } => Output::Bool(
+            state
+                .relay_subscriptions
+                .remove(*session, &ns(NAMESPACES[*namespace])),
+        ),
         Operation::ReleaseRelaySubscriptions { session, prefix } => Output::Namespaces(paths(
             state.release_relay_subscriptions_under(*session, &ns(PREFIXES[*prefix])),
         )),
@@ -909,12 +912,14 @@ fn apply(state: &mut NamespaceState, operation: &Operation) -> Output {
             session,
             request_ids,
         } => {
-            state.supersede(*session, request_ids.iter().copied());
+            state
+                .relay_subscriptions
+                .supersede(*session, request_ids.iter().copied());
             Output::None
         }
-        Operation::FinishReplacement { session } => {
-            Output::Namespaces(paths(state.finish_replacement(*session)))
-        }
+        Operation::FinishReplacement { session } => Output::Namespaces(paths(
+            state.relay_subscriptions.finish_replacement(*session),
+        )),
         Operation::ReconcileRoute { route, registers } => {
             let route = namespace_route(*route);
             let change = state.route_change(&route);
@@ -1016,7 +1021,10 @@ fn check(state: &NamespaceState, model: &Model) -> Result<(), TestCaseError> {
             .filter(|(_, track_namespace)| has_prefix(track_namespace, prefix))
             .map(|(session, _)| *session)
             .collect();
-        prop_assert_eq!(state.relays_subscribed_under(&ns(prefix)), relays);
+        prop_assert_eq!(
+            state.relay_subscriptions.sessions_under_prefix(&ns(prefix)),
+            relays
+        );
         for session in SESSIONS {
             for (index, &interest) in INTERESTS.iter().enumerate() {
                 prop_assert_eq!(

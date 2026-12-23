@@ -401,7 +401,8 @@ async fn subscribe_at_publisher_relays(ctx: &RelayContext, track_namespace: &Tra
         let Some(replaced) = ctx
             .namespaces
             .state()
-            .subscribe_at_relay(session_id, track_namespace)
+            .relay_subscriptions
+            .insert(session_id, track_namespace)
         else {
             continue;
         };
@@ -413,7 +414,8 @@ async fn subscribe_at_publisher_relays(ctx: &RelayContext, track_namespace: &Tra
         if let Err(error) = &subscribed {
             ctx.namespaces
                 .state()
-                .unsubscribe_at_relay(session_id, track_namespace);
+                .relay_subscriptions
+                .remove(session_id, track_namespace);
             tracing::warn!(
                 %error,
                 peer_relay_id = %relay.relay_id,
@@ -424,7 +426,12 @@ async fn subscribe_at_publisher_relays(ctx: &RelayContext, track_namespace: &Tra
         }
         if !replaced.is_empty() {
             let mut withdrawn = superseded;
-            withdrawn.extend(ctx.namespaces.state().finish_replacement(session_id));
+            withdrawn.extend(
+                ctx.namespaces
+                    .state()
+                    .relay_subscriptions
+                    .finish_replacement(session_id),
+            );
             withdrawn.sort_unstable();
             withdrawn.dedup();
             withdraw_unpublished(ctx, track_namespace, withdrawn, subscribed.is_ok()).await;
@@ -451,7 +458,11 @@ async fn end_replaced_subscriptions(
             .unsubscribe_namespace(session_id, track_namespace_prefix.clone())
             .await
         {
-            Ok(ended) => ctx.namespaces.state().supersede(session_id, ended),
+            Ok(ended) => ctx
+                .namespaces
+                .state()
+                .relay_subscriptions
+                .supersede(session_id, ended),
             Err(error) => {
                 tracing::debug!(%error, session_id, %track_namespace_prefix, "failed to unsubscribe the replaced namespace subscription")
             }
@@ -863,7 +874,8 @@ mod tests {
         let publisher_relay = dial_publisher_relay(&ctx, &manager).await;
         ctx.namespaces
             .state()
-            .subscribe_at_relay(PUBLISHER_RELAY_SESSION, &ns("ns/bob"));
+            .relay_subscriptions
+            .insert(PUBLISHER_RELAY_SESSION, &ns("ns/bob"));
 
         // Act
         handle_subscribe_namespace_with(
@@ -905,7 +917,8 @@ mod tests {
         for track_namespace in narrower {
             ctx.namespaces
                 .state()
-                .subscribe_at_relay(PUBLISHER_RELAY_SESSION, &ns(track_namespace));
+                .relay_subscriptions
+                .insert(PUBLISHER_RELAY_SESSION, &ns(track_namespace));
         }
         if refuse_replacement {
             publisher_relay.refuse_namespace_subscriptions();
@@ -1062,7 +1075,8 @@ mod tests {
         assert_eq!(
             ctx.namespaces
                 .state()
-                .subscribe_at_relay(PUBLISHER_RELAY_SESSION, &ns("ns/bob")),
+                .relay_subscriptions
+                .insert(PUBLISHER_RELAY_SESSION, &ns("ns/bob")),
             Some(vec![])
         );
     }
@@ -1079,7 +1093,8 @@ mod tests {
         let publisher_relay = dial_publisher_relay(&ctx, &manager).await;
         ctx.namespaces
             .state()
-            .subscribe_at_relay(PUBLISHER_RELAY_SESSION, &ns("ns/bob/transcript"));
+            .relay_subscriptions
+            .insert(PUBLISHER_RELAY_SESSION, &ns("ns/bob/transcript"));
         let gate = publisher_relay.hold_namespace_subscriptions();
         let subscribe_namespace = tokio::spawn({
             let (ctx, manager) = (ctx.clone(), manager.clone());
@@ -1128,7 +1143,8 @@ mod tests {
         let publisher_relay = dial_publisher_relay(&ctx, &manager).await;
         ctx.namespaces
             .state()
-            .subscribe_at_relay(PUBLISHER_RELAY_SESSION, &ns("ns/bob/transcript"));
+            .relay_subscriptions
+            .insert(PUBLISHER_RELAY_SESSION, &ns("ns/bob/transcript"));
         publisher_relay.end_on_namespace_unsubscribe(&[MID_SWAP_REQUEST_ID]);
 
         // Act: this relay hears of it only after the wider subscription was answered

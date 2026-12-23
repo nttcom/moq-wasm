@@ -64,7 +64,7 @@ pub(crate) struct NamespaceState {
     publications: BTreeMap<TrackNamespace, NamespacePublishers>,
     subscriptions: BTreeMap<TrackNamespacePrefix, PrefixSubscriptions>,
     announced: HashMap<SessionId, BTreeSet<TrackNamespace>>,
-    relay_subscriptions: RelaySubscriptions,
+    pub(crate) relay_subscriptions: RelaySubscriptions,
     held_routes: HashSet<NamespaceRoute>,
     watched_routes: WatchedRoutes,
 }
@@ -635,33 +635,6 @@ impl NamespaceState {
         removed
     }
 
-    /// Holds the namespace for the relay session and returns the narrower
-    /// subscriptions of the session it replaces, which the caller ends before
-    /// subscribing it: draft-18 §10.18 refuses an overlapping one.
-    pub(crate) fn subscribe_at_relay(
-        &mut self,
-        session_id: SessionId,
-        track_namespace: &TrackNamespace,
-    ) -> Option<Vec<TrackNamespace>> {
-        self.relay_subscriptions.insert(session_id, track_namespace)
-    }
-
-    pub(crate) fn unsubscribe_at_relay(
-        &mut self,
-        session_id: SessionId,
-        track_namespace: &TrackNamespace,
-    ) -> bool {
-        self.relay_subscriptions.remove(session_id, track_namespace)
-    }
-
-    pub(crate) fn relays_subscribed_under(
-        &self,
-        track_namespace_prefix: &TrackNamespace,
-    ) -> BTreeSet<SessionId> {
-        self.relay_subscriptions
-            .sessions_under_prefix(track_namespace_prefix)
-    }
-
     pub(crate) fn release_relay_subscriptions_under(
         &mut self,
         session_id: SessionId,
@@ -699,18 +672,6 @@ impl NamespaceState {
             .retain(|_, publishers| !publishers.is_empty());
         self.relay_subscriptions.supersede(session_id, request_ids);
         withdrawn
-    }
-
-    pub(crate) fn supersede(
-        &mut self,
-        session_id: SessionId,
-        request_ids: impl IntoIterator<Item = u64>,
-    ) {
-        self.relay_subscriptions.supersede(session_id, request_ids);
-    }
-
-    pub(crate) fn finish_replacement(&mut self, session_id: SessionId) -> Vec<TrackNamespace> {
-        self.relay_subscriptions.finish_replacement(session_id)
     }
 
     pub(crate) fn route_change(&self, route: &NamespaceRoute) -> Option<RouteChange> {
