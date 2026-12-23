@@ -105,6 +105,9 @@ function audioCatalog(codec?: string): string {
   })
 }
 
+/// Longer than the 2 bytes of a skipped silence.
+const AUDIO_PAYLOAD = new Uint8Array([1, 2, 3])
+
 /// A session whose audio SUBSCRIBE streams live LOC objects with capture timestamps.
 class AudioOnlySession extends FakeTextTrackSession {
   private readonly audioQueue: ReceivedObject[] = []
@@ -112,8 +115,12 @@ class AudioOnlySession extends FakeTextTrackSession {
   readonly mediaFetches: string[] = []
   fetchFailure: Error | undefined
 
-  deliverAudio(groupId: bigint, captureMs: number, audioLevel?: { level: number; voiceActivity: boolean }): void {
-    const payload = new Uint8Array([1])
+  deliverAudio(
+    groupId: bigint,
+    captureMs: number,
+    audioLevel?: { level: number; voiceActivity: boolean },
+    payload = AUDIO_PAYLOAD
+  ): void {
     this.audioQueue.push({
       groupId,
       subgroupId: 0n,
@@ -837,6 +844,35 @@ test('playingAudioLevel follows the live LOC audio objects at the playout positi
   }
 })
 
+test('the end of a group that arrives in a skipped silence does not make the silence an arrival gap', async () => {
+  // Arrange
+  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0.04 })
+  try {
+    const session = new AudioOnlySession()
+    const player = await audioOnlyPlayer(environment, session, audioCatalog('opus'))
+    const baseMs = 1_759_924_100_000
+    const silence = new Uint8Array([0x48])
+    await deliverAudio(environment, session, 100n, baseMs)
+
+    // Act: the silence begins in the next group, ahead of the end of this one, and is told again 400 ms later
+    environment.advanceTo(environment.nowMs + 20)
+    session.deliverAudio(101n, baseMs + 20, undefined, silence)
+    await flushEnvironment(environment)
+    environment.advanceTo(environment.nowMs + 10)
+    session.deliverEndOfGroup(100n, baseMs)
+    await flushEnvironment(environment)
+    environment.advanceTo(environment.nowMs + 390)
+    session.deliverAudio(101n, baseMs + 420, undefined, silence)
+    await flushEnvironment(environment)
+
+    // Assert
+    expect(player.stats().maxArrivalGapMs.audio).toBe(20)
+    await player.dispose()
+  } finally {
+    environment.uninstall()
+  }
+})
+
 function installReviewAudioDecoderFakes(): () => void {
   const globals = globalThis as Record<string, unknown>
   globals.AudioDecoder = class {
@@ -1093,8 +1129,8 @@ class LevelReviewSession extends AudioOnlySession {
           subgroupId: 0n,
           objectId,
           objectStatus: undefined,
-          objectPayload: new Uint8Array([1]),
-          objectPayloadLength: 1,
+          objectPayload: AUDIO_PAYLOAD,
+          objectPayloadLength: AUDIO_PAYLOAD.byteLength,
           locHeader: buildLocHeader({
             timestampMicros: captureMicros,
             audioLevel: objectId === 0n ? { level: 20, voiceActivity: true } : { level: 64, voiceActivity: false }

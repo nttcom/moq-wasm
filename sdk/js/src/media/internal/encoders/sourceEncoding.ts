@@ -38,6 +38,14 @@ export type SourceOptions = {
   /// cannot send datagrams the source stops at the first audio a subscriber
   /// takes and `onError` reports why.
   audioDelivery?: 'stream' | 'datagram'
+  /// Sends almost nothing while the source's audio is silent, for the
+  /// microphone of a call; false by default. After 200 ms with neither speech
+  /// nor music in it, a 1-byte Opus DTX packet goes out every 400 ms in place
+  /// of the audio, and the players of this SDK play the gaps as silence. Not
+  /// for music or the sound of a shared screen, whose quiet passages it cuts.
+  /// The relay and anyone who sees the traffic can tell when somebody speaks,
+  /// from its amount, encrypted or not.
+  skipSilence?: boolean
 }
 
 /// Encoder settings shared by the video and its renditions.
@@ -190,7 +198,7 @@ export function publishSource(
     )
     return kind === 'video'
       ? encodeVideo(source, track, options, renditionIndices, timeline, videoStats, report, session)
-      : encodeAudio(source, track, timeline, audioStats, report, session)
+      : encodeAudio(source, track, options.skipSilence ?? false, timeline, audioStats, report, session)
   }
   for (const [kind, track] of [
     ['video', stream.getVideoTracks()[0]],
@@ -386,6 +394,7 @@ function encodeVideo(
 function encodeAudio(
   source: MediaSource,
   track: MediaStreamTrack,
+  skipSilence: boolean,
   timeline: EncoderTimeline,
   stats: AudioEncodeStats,
   report: (error: unknown) => void,
@@ -442,11 +451,11 @@ function encodeAudio(
   }
   if (typeof MediaStreamTrackProcessor === 'function') {
     const audioStream = new MediaStreamTrackProcessor({ track }).readable
-    worker.postMessage({ audioStream }, [audioStream])
+    worker.postMessage({ audioStream, skipSilence }, [audioStream])
     return { stop: () => worker.terminate() }
   }
   const capture = capturePcm(track)
-  capture.then(({ port }) => worker.postMessage({ audioPort: port }, [port]), report)
+  capture.then(({ port }) => worker.postMessage({ audioPort: port, skipSilence }, [port]), report)
   return {
     stop: () => {
       worker.terminate()

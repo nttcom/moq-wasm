@@ -1,13 +1,24 @@
-import { louderAudioLevel, measureAudioLevel } from '../audioLevel'
+import { SILENT_AUDIO_LEVEL, louderAudioLevel, measureAudioLevel } from '../audioLevel'
 import type { AudioLevel } from '../loc'
 import { CaptureTimestamps } from './captureTimestamps'
 import { encoderConfigForInput } from './audioInputFormat'
 import { pcmFrames } from './pcmCapture'
 import { EncoderSamplePosition } from './encoderSamplePosition'
+import { InputActivity } from './inputActivity'
+import { SilenceGate } from './silenceGate'
+import { opusSilenceLike } from '../opusSilence'
 import { workerLog } from '../../../core/log'
 import type { AudioInput } from './publishStats'
 
 const TARGET = 'moq-wasm::media::audio_encoder'
+const OPUS_FRAME_MICROS = 20_000
+
+type EncodedFrame = {
+  init: EncodedAudioChunkInit & { data: ArrayBuffer }
+  metadata: EncodedAudioChunkMetadata | undefined
+  captureTimestampMicros: number | undefined
+  audioLevel: AudioLevel | undefined
+}
 
 let audioEncoder: AudioEncoder | undefined
 let encoderConfig: AudioEncoderConfig = {
@@ -19,17 +30,38 @@ let encoderConfig: AudioEncoderConfig = {
 const captureTimestamps = new CaptureTimestamps()
 const samplePosition = new EncoderSamplePosition()
 let pendingAudioLevel: AudioLevel | undefined
+/// Set for a source with `skipSilence`.
+let silenceSkipping: { activity: InputActivity; gate: SilenceGate<EncodedFrame> } | undefined
 
-function sendAudioChunkMessage(chunk: EncodedAudioChunk, metadata: EncodedAudioChunkMetadata | undefined) {
+function takeAudioChunk(chunk: EncodedAudioChunk, metadata: EncodedAudioChunkMetadata | undefined) {
   const { init, captureTimestampMicros } = captureTimestamps.restamp(chunk)
-  const audioLevel = pendingAudioLevel
+  const frame = { init, metadata, captureTimestampMicros, audioLevel: pendingAudioLevel }
   pendingAudioLevel = undefined
-  self.postMessage({ type: 'chunk', chunk: new EncodedAudioChunk(init), metadata, captureTimestampMicros, audioLevel })
+  if (!silenceSkipping) {
+    sendAudioFrame(frame)
+    return
+  }
+  const durationMicros = chunk.duration ?? OPUS_FRAME_MICROS
+  const carriesSound = silenceSkipping.activity.takeActive(chunk.timestamp, durationMicros)
+  // The decoder configuration comes with one output only, which must be sent.
+  const active = carriesSound || metadata?.decoderConfig !== undefined
+  for (const { kind, frame: gated } of silenceSkipping.gate.push(frame, durationMicros, active)) {
+    sendAudioFrame(kind === 'audio' ? gated : silentFrame(gated))
+  }
+}
+
+function silentFrame(frame: EncodedFrame): EncodedFrame {
+  const data = opusSilenceLike(new Uint8Array(frame.init.data)).buffer
+  return { ...frame, init: { ...frame.init, data }, audioLevel: SILENT_AUDIO_LEVEL }
+}
+
+function sendAudioFrame({ init, ...frame }: EncodedFrame) {
+  self.postMessage({ type: 'chunk', chunk: new EncodedAudioChunk(init), ...frame })
 }
 
 async function initializeAudioEncoder() {
   const init: AudioEncoderInit = {
-    output: sendAudioChunkMessage,
+    output: takeAudioChunk,
     error: (e: any) => {
       workerLog('error', TARGET, 'encoder error', { error: e })
       self.postMessage({ type: 'encoderError' })
@@ -61,6 +93,7 @@ async function startAudioEncode(audioReadableStream: ReadableStream<AudioData>) 
     }
     const { positionMicros, gapMicros } = samplePosition.take(audio)
     captureTimestamps.recordCapture(positionMicros, gapMicros)
+    silenceSkipping?.activity.push(audio, positionMicros)
     const audioLevel = measureAudioLevel(audio)
     pendingAudioLevel = louderAudioLevel(pendingAudioLevel, audioLevel)
     const input: AudioInput = {
@@ -77,6 +110,7 @@ async function startAudioEncode(audioReadableStream: ReadableStream<AudioData>) 
 function configure(encoder: AudioEncoder): void {
   encoder.configure(encoderConfig)
   samplePosition.reset()
+  silenceSkipping?.activity.reset()
 }
 
 async function encoderFor(audio: AudioData): Promise<AudioEncoder | undefined> {
@@ -101,6 +135,9 @@ async function encoderFor(audio: AudioData): Promise<AudioEncoder | undefined> {
 }
 
 self.onmessage = async (event) => {
+  if (event.data.skipSilence) {
+    silenceSkipping = { activity: new InputActivity(), gate: new SilenceGate() }
+  }
   // A page without MediaStreamTrackProcessor (Safari) sends the port of `capturePcm` instead.
   await startAudioEncode(event.data.audioStream ?? pcmFrames(event.data.audioPort))
 }

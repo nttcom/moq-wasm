@@ -104,6 +104,7 @@ class FakeSubscription:
                 status=None,
                 payload=payload,
                 extension_headers=[],
+                timestamp_micros=None,
             )
         except StopIteration:
             if self._stay_open:

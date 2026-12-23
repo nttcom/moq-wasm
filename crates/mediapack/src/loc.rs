@@ -3,6 +3,7 @@ pub mod demuxer;
 mod extension_headers;
 pub mod muxer;
 pub mod object;
+mod skipped_silence;
 
 pub use demuxer::{Demuxer, VideoCodec};
 #[cfg(feature = "moqt")]

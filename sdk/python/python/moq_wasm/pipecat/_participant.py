@@ -12,7 +12,7 @@ from pipecat.frames.frames import UserImageRequestFrame
 from moq_wasm._errors import SessionEnded
 from moq_wasm._native import Location, Object
 from moq_wasm._once import in_thread, retrieve, wait_through_cancellation
-from moq_wasm.codecs import DecodedPicture, OpusDecoder, _decoder_name, follow_pictures
+from moq_wasm.codecs import DecodedPicture, OpusDecoder, _decoder_name, _is_opus_silence, follow_pictures
 from moq_wasm.media import Catalog, CatalogTrack, Following, RemoteBroadcast
 from moq_wasm.media._remote_broadcast import DEFAULT_DELIVERY_TIMEOUT_SECONDS, RESUBSCRIBE_DELAY_SECONDS
 
@@ -23,6 +23,9 @@ RETRY_DELAY_SECONDS = 1.0
 MAX_RETRY_DELAY_SECONDS = 30.0
 IMAGE_REQUEST_TIMEOUT_SECONDS = 5.0
 JITTER_TOLERANCE_SECONDS = 0.05
+SILENCE_STEP_SECONDS = 0.02
+# A silent microphone says so every 400 ms: after a second without, two were lost or it is gone.
+MAX_SILENCE_SECONDS = 1.0
 
 ON_REQUEST_ONLY = 0.0
 EVERY_PICTURE = math.inf
@@ -399,13 +402,14 @@ class ParticipantReceiver:
         sample_rate = 0
         decoder: OpusDecoder | None = None
         newest: tuple[int, int] | None = None
+        silence: _Silence | None = None
 
         def subscribed() -> None:
             nonlocal newest
             newest = None
 
         async with aclosing(self._follow(track.name, track.namespace, "audio", subscribed)) as objects:
-            async for audio_object in objects:
+            while (audio_object := await self._next_audio(objects, silence)) is not None:
                 location = (audio_object.group_id, audio_object.object_id)
                 if newest is not None and location <= newest:
                     continue
@@ -416,8 +420,36 @@ class ParticipantReceiver:
                     decoder = OpusDecoder(sample_rate, self._options.audio_in_channels)
                 newest = location
                 pcm = decoder.decode(audio_object.payload)
+                captured_at = audio_object.timestamp_micros
+                if silence is not None and captured_at is not None:
+                    await self._push_silence(silence, silence.until(captured_at))
+                if _is_opus_silence(audio_object.payload) and captured_at is not None:
+                    # A publisher that started again may count its capture time from an earlier one.
+                    if silence is not None and captured_at >= silence.announced_micros:
+                        filled_to = max(silence.filled_to_micros, captured_at)
+                    else:
+                        filled_to = captured_at
+                    now = asyncio.get_running_loop().time()
+                    silence = _Silence(sample_rate, self._options.audio_in_channels, captured_at, now, filled_to)
+                    continue
+                silence = None
                 if pcm:
                     await self._sink.push_audio(pcm, sample_rate, self.participant_id)
+
+    async def _next_audio(self, objects: Following[Object], silence: "_Silence | None") -> Object | None:
+        """The track's next object. While a microphone skips its silence, passes it on as it is
+        captured: a voice activity detector tells that speech ended from the silence after it."""
+        loop = asyncio.get_running_loop()
+        while silence is not None and not silence.is_over(loop.time()):
+            try:
+                return await asyncio.wait_for(anext(objects, None), SILENCE_STEP_SECONDS)
+            except asyncio.TimeoutError:
+                await self._push_silence(silence, silence.until_now(loop.time()))
+        return await anext(objects, None)
+
+    async def _push_silence(self, silence: "_Silence", pcm: bytes) -> None:
+        if pcm:
+            await self._sink.push_audio(pcm, silence.sample_rate, self.participant_id)
 
     async def _receive_video(self, source: str, track: CatalogTrack, known: "_KnownConfig") -> None:
         sampler = self._sampler(source)
@@ -477,6 +509,31 @@ class ParticipantReceiver:
         if source not in self._samplers:
             self._samplers[source] = _Sampler(self._sources.get(source, ON_REQUEST_ONLY))
         return self._samplers[source]
+
+
+@dataclass
+class _Silence:
+    """The silence a microphone announced, as far as it was passed on: up to the capture time
+    `filled_to_micros`."""
+
+    sample_rate: int
+    channels: int
+    announced_micros: int
+    received_at: float
+    filled_to_micros: float
+
+    def is_over(self, now: float) -> bool:
+        return now - self.received_at >= MAX_SILENCE_SECONDS
+
+    def until_now(self, now: float) -> bytes:
+        return self.until(self.announced_micros + (now - self.received_at) * 1_000_000)
+
+    def until(self, captured_micros: float) -> bytes:
+        """The silence not passed on yet of what was captured before `captured_micros`."""
+        end = min(captured_micros, self.announced_micros + MAX_SILENCE_SECONDS * 1_000_000)
+        samples = max(int((end - self.filled_to_micros) * self.sample_rate / 1_000_000), 0)
+        self.filled_to_micros += samples * 1_000_000 / self.sample_rate
+        return bytes(samples * self.channels * 2)
 
 
 @dataclass

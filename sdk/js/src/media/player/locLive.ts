@@ -2,8 +2,10 @@ import { latencyMsFromCaptureMicros } from '../internal/clock'
 import { parseAudioChannelCount } from '../internal/audioChannelConfig'
 import { createBitrateLogger } from '../internal/bitrate'
 import { readLocHeader } from '../internal/loc'
+import { isOpusSilence } from '../internal/opusSilence'
 import type { AudioCatalogMessage, SubgroupObjectWithLoc, SubgroupWorkerMessage } from '../internal/jitterBufferTypes'
 import type { BufferPolicy } from './jitterBuffer'
+import { ArrivalGaps } from './arrivalGaps'
 import { type AudioVideoSync, LivePlayout } from './livePlayout'
 import { type LivePictureKind, type LivePictureSink, createLivePictureSink } from './livePictureSink'
 import type { MediaKind } from './trackContext'
@@ -11,7 +13,6 @@ import type { MediaCatalogTrack } from '../catalog'
 import { type LogSession, receiveWorkerLog } from '../../core/log'
 
 const PRESENTATION_MARGIN_MS = 200
-const ARRIVAL_GAP_WINDOW_MS = 10_000
 
 export type DecodedFrameIds = { groupId: bigint; objectId: bigint }
 
@@ -50,7 +51,8 @@ export type LiveStats = {
   audioCaptureMicros: number | undefined
   shedMs: number
   /// Longest wait between two objects of that kind within the last
-  /// `ARRIVAL_GAP_WINDOW_MS`; undefined until two have arrived.
+  /// 10 s; undefined until two have arrived. The wait after a silent object
+  /// (`SourceOptions.skipSilence`) does not count.
   maxArrivalGapMs: Record<MediaKind, number | undefined>
   /// Median delay from capture to arrival of the live samples of that kind
   /// within the last 10 s. Each carries the offset between the publisher's
@@ -69,7 +71,8 @@ export class LocLive {
   })
   private readonly decodedFrameIds = new Map<number, DecodedFrameIds>()
   private readonly cachedFrameKeys = new Set<string>()
-  private readonly arrivalsMs: Record<MediaKind, number[]> = { video: [], audio: [] }
+  private readonly arrivals: Record<MediaKind, ArrivalGaps> = { video: new ArrivalGaps(), audio: new ArrivalGaps() }
+  private audioCodec: string | undefined
   private readonly receivedKbps: Record<MediaKind, number> = { video: 0, audio: 0 }
   private readonly addReceivedBytes: Record<MediaKind, (byteLength: number) => void> = {
     video: createBitrateLogger((kbps) => {
@@ -134,7 +137,8 @@ export class LocLive {
       if (event.data.type === 'audioData') {
         this.playout.playAudio(
           event.data.audioData as AudioData,
-          event.data.captureTimestampMicros as number | undefined
+          event.data.captureTimestampMicros as number | undefined,
+          event.data.silent as boolean
         )
       }
     }
@@ -145,6 +149,7 @@ export class LocLive {
       this.videoWorker.postMessage({ type: 'catalog', codec: track.codec, descriptionBase64: track.initData })
       return
     }
+    this.audioCodec = track.codec
     this.audioWorker.postMessage(audioCatalogMessage(track))
   }
 
@@ -164,12 +169,9 @@ export class LocLive {
     }
     if (cached) {
       this.cachedFrameKeys.add(frameKey(groupId, object.objectId))
-    } else {
-      const arrivals = this.arrivalsMs[kind]
-      arrivals.push(performance.now())
-      while (arrivals[0] < arrivals[arrivals.length - 1] - ARRIVAL_GAP_WINDOW_MS) {
-        arrivals.shift()
-      }
+    } else if (object.objectPayloadLength > 0) {
+      const silent = kind === 'audio' && isOpusSilence(this.audioCodec, object.objectPayloadLength)
+      this.arrivals[kind].add(performance.now(), silent)
     }
     const [message, transfer] = objectMessage(groupId, object, codec)
     const worker = kind === 'video' ? this.videoWorker : this.audioWorker
@@ -190,8 +192,8 @@ export class LocLive {
     this.shownCaptureMicros = undefined
     this.picture.detach()
     this.decodedFrameIds.clear()
-    this.arrivalsMs.video.length = 0
-    this.arrivalsMs.audio.length = 0
+    this.arrivals.video.reset()
+    this.arrivals.audio.reset()
     this.playout.reset()
   }
 
@@ -223,7 +225,7 @@ export class LocLive {
       videoDroppedLateFrames: this.playout.droppedLateVideo,
       audioCaptureMicros: this.playout.audioPositionMicros(),
       shedMs: this.playout.shedMs(),
-      maxArrivalGapMs: { video: longestGapMs(this.arrivalsMs.video), audio: longestGapMs(this.arrivalsMs.audio) },
+      maxArrivalGapMs: { video: this.arrivals.video.longestMs(), audio: this.arrivals.audio.longestMs() },
       arrivalDelayMs: { video: this.playout.arrivalDelayMs('video'), audio: this.playout.arrivalDelayMs('audio') }
     }
   }
@@ -306,10 +308,6 @@ export function formatLiveStats(stats: LiveStats): string {
 
 function frameKey(groupId: bigint, objectId: bigint): string {
   return `${groupId}:${objectId}`
-}
-
-function longestGapMs(arrivalsMs: number[]): number | undefined {
-  return arrivalsMs.length < 2 ? undefined : Math.max(...arrivalsMs.slice(1).map((ms, i) => ms - arrivalsMs[i]))
 }
 
 function formatMs(gapMs: number | undefined): string {

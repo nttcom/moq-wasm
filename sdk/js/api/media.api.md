@@ -897,6 +897,7 @@ export type SourceOptions = {
     renditions?: Rendition[];
     cmaf?: boolean;
     audioDelivery?: 'stream' | 'datagram';
+    skipSilence?: boolean;
 };
 
 // @public (undocumented)

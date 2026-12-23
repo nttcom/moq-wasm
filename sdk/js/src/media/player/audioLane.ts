@@ -25,7 +25,11 @@ export class AudioLane {
     this.worker.postMessage(audioCatalogMessage(track))
     this.worker.onmessage = (event) => {
       if (event.data.type === 'audioData') {
-        this.schedule(event.data.audioData as AudioData, event.data.captureTimestampMicros as number | undefined)
+        this.schedule(
+          event.data.audioData as AudioData,
+          event.data.captureTimestampMicros as number | undefined,
+          event.data.silent as boolean
+        )
       }
     }
   }
@@ -54,7 +58,7 @@ export class AudioLane {
     this.audio.close()
   }
 
-  private schedule(audioData: AudioData, captureMicros: number | undefined): void {
+  private schedule(audioData: AudioData, captureMicros: number | undefined, silent: boolean): void {
     const dueMs = captureMicros === undefined ? undefined : this.playout.dueAt(captureMicros)
     if (
       captureMicros === undefined ||
@@ -73,7 +77,11 @@ export class AudioLane {
       }
       return
     }
-    this.audio.play(audioData, captureMicros, () => dueMs)
+    if (silent) {
+      this.audio.silence(audioData.sampleRate, captureMicros, () => dueMs)
+    } else {
+      this.audio.play(audioData, captureMicros, () => dueMs)
+    }
     audioData.close()
     if (!this.firstScheduledReported) {
       this.firstScheduledReported = true

@@ -77,6 +77,12 @@ def _family_decoder_name(family: str) -> str | None:
     return None
 
 
+def _is_opus_silence(packet: bytes) -> bool:
+    """Whether the packet is the DTX one (RFC 6716 §2.1.9) a microphone that skips its silence sends
+    in place of it, of a table of contents and at most one more byte."""
+    return 1 <= len(packet) <= 2
+
+
 class OpusDecoder:
     """Turns the Opus packets of a LOC audio track into 16-bit PCM at `sample_rate` with `channels`
     interleaved channels, mono or stereo, mixed from the track's own. Raises ValueError for another

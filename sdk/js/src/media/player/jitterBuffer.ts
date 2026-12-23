@@ -3,8 +3,8 @@ import type { MediaKind } from './trackContext'
 const WINDOW_MS = 10_000
 const MICROS_PER_MILLI = 1_000
 
-/// `arrivalQuantile` is the share of the window's arrivals the buffer is in
-/// time for: 1, the default, covers the slowest of them, and a lower one
+/// `arrivalQuantile` is the share of each kind's arrivals in the window that
+/// the buffer is in time for: 1, the default, covers the slowest of them, and a lower one
 /// leaves the rarest delays to the audio concealment for less latency.
 /// While audio plays, a `maximumMs` below what the audio output needs is
 /// raised to it. From a chunk's arrival the output needs its latency, the
@@ -63,9 +63,17 @@ export class JitterBuffer {
     if (fastest === undefined) {
       return undefined
     }
-    const delaysMs = this.arrivals.map((arrival) => arrival.delayMs).sort((left, right) => left - right)
+    // A kind that arrives seldom, as the audio of a silence does, would be lost in the share of both.
+    return Math.max(this.slowestDelayMs('audio'), this.slowestDelayMs('video')) - fastest
+  }
+
+  private slowestDelayMs(kind: MediaKind): number {
+    const delaysMs = this.arrivals
+      .filter((arrival) => arrival.kind === kind)
+      .map((arrival) => arrival.delayMs)
+      .sort((left, right) => left - right)
     const index = Math.ceil((this.policy.arrivalQuantile ?? 1) * delaysMs.length) - 1
-    return delaysMs[Math.max(0, index)] - fastest
+    return delaysMs[Math.max(0, index)] ?? Number.NEGATIVE_INFINITY
   }
 
   reset(): void {

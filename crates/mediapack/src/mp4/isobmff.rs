@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Result, bail, ensure};
 use bytes::{BufMut, Bytes, BytesMut};
 
 use crate::{
@@ -7,6 +7,7 @@ use crate::{
     h264::AvcDecoderConfigurationRecord,
     hevc::HevcDecoderConfigurationRecord,
     mp4::track::{MPEG1_AUDIO_OBJECT_TYPE_INDICATION, MPEG2_AUDIO_OBJECT_TYPE_INDICATION},
+    opus,
     parameter_sets::NalDecoderConfig,
     sample::{AudioConfig, AudioSample, VideoConfig, VideoSample},
     vp9::{self, Vp9Config},
@@ -15,7 +16,6 @@ use crate::{
 pub(super) const VIDEO_TIMESCALE: u32 = 90_000;
 /// ISO/IEC 14496-1 Table 5: objectTypeIndication of MPEG-4 audio.
 const AAC_OBJECT_TYPE_INDICATION: u8 = 0x40;
-const OPUS_TIMESCALE: u32 = 48_000;
 const MOVIE_TIMESCALE: u32 = 1_000;
 pub(super) const SYNC_SAMPLE_FLAGS: u32 = 0x0200_0000;
 pub(super) const NON_SYNC_SAMPLE_FLAGS: u32 = 0x0101_0000;
@@ -105,7 +105,7 @@ pub(super) fn audio_fragment(
 
 fn audio_timescale(config: &AudioConfig) -> u32 {
     match config {
-        AudioConfig::Opus { .. } => OPUS_TIMESCALE,
+        AudioConfig::Opus { .. } => opus::OPUS_TIMESCALE,
         other => other.sample_rate(),
     }
 }
@@ -113,7 +113,7 @@ fn audio_timescale(config: &AudioConfig) -> u32 {
 fn audio_sample_duration(config: &AudioConfig, data: &[u8]) -> Result<u32> {
     match config {
         AudioConfig::Aac(_) => Ok(SAMPLES_PER_FRAME as u32),
-        AudioConfig::Opus { .. } => opus_packet_duration(data),
+        AudioConfig::Opus { .. } => opus::packet_duration(data),
         AudioConfig::Pcma { channels, .. } => {
             ensure!(*channels > 0, "A-law audio without channels");
             Ok((data.len() / *channels as usize) as u32)
@@ -132,31 +132,6 @@ fn mp3_frame_duration(frame: &[u8]) -> Result<u32> {
     ensure!(version != 0b01, "MP3 frame has the reserved version");
     ensure!((second >> 1) & 0x03 == 0b01, "MP3 frame is not Layer III");
     Ok(if version == 0b11 { 1_152 } else { 576 })
-}
-
-/// RFC 6716 §3.1: the TOC byte's configuration number gives the frame size
-/// and its code the frame count; code 3 stores the count in the next byte.
-fn opus_packet_duration(packet: &[u8]) -> Result<u32> {
-    let toc = *packet.first().context("empty Opus packet")?;
-    let configuration = toc >> 3;
-    let frame_ticks = match configuration {
-        0..=11 => [480, 960, 1_920, 2_880][(configuration % 4) as usize],
-        12..=15 => [480, 960][(configuration % 2) as usize],
-        _ => [120, 240, 480, 960][(configuration % 4) as usize],
-    };
-    let frame_count = match toc & 0x03 {
-        0 => 1,
-        1 | 2 => 2,
-        _ => {
-            let count = packet
-                .get(1)
-                .context("Opus code 3 packet without a frame count")?
-                & 0x3F;
-            ensure!(count > 0, "Opus code 3 packet with zero frames");
-            count as u32
-        }
-    };
-    Ok(frame_ticks * frame_count)
 }
 
 fn moof_mdat(
@@ -674,29 +649,6 @@ mod tests {
         assert!(mp3_frame_duration(&[0xFF, 0xE9]).is_err());
         assert!(mp3_frame_duration(&[0xFF, 0xFD]).is_err());
         assert!(mp3_frame_duration(&[0xFF]).is_err());
-    }
-
-    #[test]
-    fn opus_packet_duration_follows_the_toc_byte() {
-        // Arrange
-        let cases: [(&[u8], u32); 5] = [
-            (&[0x00, 1, 2], 480),         // SILK 10 ms, one frame
-            (&[0x68, 1, 2], 960),         // Hybrid 20 ms, one frame
-            (&[0x81, 1, 2], 240),         // CELT 2.5 ms, two frames
-            (&[0xFA, 1, 2], 1_920),       // CELT 20 ms, two frames
-            (&[0x0B, 0x03, 1, 2], 2_880), // SILK 20 ms, code 3 with three frames
-        ];
-
-        // Act / Assert
-        for (packet, expected) in cases {
-            assert_eq!(
-                opus_packet_duration(packet).unwrap(),
-                expected,
-                "{packet:?}"
-            );
-        }
-        assert!(opus_packet_duration(&[]).is_err());
-        assert!(opus_packet_duration(&[0x0B, 0x00]).is_err());
     }
 
     #[test]

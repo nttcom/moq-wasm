@@ -733,6 +733,121 @@ async def test_a_participants_audio_is_decoded_in_order_with_a_fresh_decoder_aft
     await session.close()
 
 
+OPUS_SILENCE = b"\x48"
+
+
+def captured(object_id: int, seconds: float, payload: bytes) -> SimpleNamespace:
+    timestamp = 5_000_000 + round(seconds * 1_000_000)
+    return SimpleNamespace(
+        group_id=0, object_id=object_id, status=None, payload=payload, extension_headers=[], timestamp_micros=timestamp
+    )
+
+
+async def heard(monkeypatch, virtual_clock: VirtualTimeLoop, arrivals: list[tuple[float, float, bytes]]) -> list[tuple[float, bytes]]:
+    """What the sink was passed of a track, with when: `arrivals` are when an object arrives, when it was
+    captured and its payload. A 20 ms packet of audio is decoded to its own bytes repeated."""
+
+    class Decoder:
+        def __init__(self, sample_rate: int, channels: int = 1):
+            self._samples = sample_rate // 50
+
+        def decode(self, packet: bytes) -> bytes:
+            return packet[:2] * self._samples if len(packet) > 2 else bytes(self._samples * 2)
+
+    passed: list[tuple[float, bytes]] = []
+
+    class TimedSink(RecordingSink):
+        async def push_audio(self, pcm: bytes, sample_rate: int, participant_id: str) -> None:
+            passed.append((virtual_clock.time() - started, pcm))
+
+    monkeypatch.setattr(_participant, "OpusDecoder", Decoder)
+    relay = FakeRelay()
+    session = await open_session(relay)
+    native = relay.sessions[0]
+    native.tracks["catalog"] = [[AUDIO_CATALOG, STAY_OPEN]]
+    arrived = [asyncio.Event() for _ in arrivals]
+    objects = [captured(index, at, payload) for index, (_, at, payload) in enumerate(arrivals)]
+    native.tracks["audio"] = [[item for pair in zip(arrived, objects) for item in pair] + [STAY_OPEN]]
+    receiver = ParticipantReceiver(RemoteBroadcast(session, [*ROOM, "alice"]), receive_options(audio_in=True), TimedSink())
+    running = asyncio.create_task(receiver.run())
+    await until(lambda: bool(native.subscribed))
+    started = virtual_clock.time()
+    for (at, _, _), event in zip(arrivals, arrived):
+        await asyncio.sleep(started + at - virtual_clock.time())
+        event.set()
+    await asyncio.sleep(3)
+    running.cancel()
+    await asyncio.gather(running, return_exceptions=True)
+    await session.close()
+    return passed
+
+
+def seconds_of(pcm: bytes) -> float:
+    return len(pcm) / 2 / SAMPLE_RATE
+
+
+SPEECH = b"\x01\x02\x03"
+
+
+async def test_the_silence_a_microphone_skips_is_passed_on_as_it_is_captured(monkeypatch, virtual_clock):
+    # Arrange: speech, a silence told twice, and speech again 600 ms after it began
+    speech = [(at, at, SPEECH) for at in (0.0, 0.02)]
+    silence = [(0.06, 0.04, OPUS_SILENCE), (0.46, 0.44, OPUS_SILENCE)]
+    resumed = [(0.66, 0.64, SPEECH), (0.66, 0.66, SPEECH)]
+
+    # Act
+    passed = await heard(monkeypatch, virtual_clock, [*speech, *silence, *resumed])
+
+    # Assert: no silence before it was captured, none missing after, and the audio takes as long as it did
+    pcm = b"".join(pcm for _, pcm in passed)
+    assert pcm == SPEECH[:2] * 640 + bytes(2 * round(0.6 * SAMPLE_RATE)) + SPEECH[:2] * 640
+    given = 0.0
+    for at, part in passed:
+        given += seconds_of(part)
+        if not any(part):
+            assert at - 0.05 <= given <= at + 0.001
+
+
+async def test_speech_that_arrives_late_or_early_after_a_silence_is_passed_on_whole(monkeypatch, virtual_clock):
+    for delay in (-0.1, 0.0, 0.1):
+        # Arrange
+        resumed = [(0.3 + delay + index * 0.02, 0.3 + index * 0.02, SPEECH) for index in range(3)]
+
+        # Act
+        passed = await heard(monkeypatch, virtual_clock, [(0.0, 0.0, OPUS_SILENCE), *resumed])
+
+        # Assert: late speech finds at most as much more silence before it as it is late
+        silence = sum(seconds_of(part) for _, part in passed if not any(part))
+        assert 0.299 <= silence <= 0.301 + max(delay, 0)
+        assert b"".join(part for _, part in passed if any(part)) == SPEECH[:2] * 960
+
+
+async def test_silence_ends_a_second_after_a_microphone_last_told_of_it(monkeypatch, virtual_clock):
+    # Act
+    passed = await heard(monkeypatch, virtual_clock, [(0.0, 0.0, OPUS_SILENCE), (0.4, 0.4, OPUS_SILENCE)])
+
+    # Assert
+    assert sum(seconds_of(part) for _, part in passed) == pytest.approx(1.4, abs=0.03)
+    assert passed[-1][0] <= 1.41
+
+
+async def test_silence_of_a_publisher_whose_capture_time_starts_over_is_passed_on(monkeypatch, virtual_clock):
+    # Act: the second silence is captured 5 s before the first
+    passed = await heard(monkeypatch, virtual_clock, [(0.0, 5.0, OPUS_SILENCE), (0.4, 0.0, OPUS_SILENCE)])
+
+    # Assert: 400 ms of the first, and the second for the second after it
+    assert sum(seconds_of(part) for _, part in passed) == pytest.approx(1.4, abs=0.03)
+
+
+async def test_audio_after_a_longer_break_is_not_preceded_by_all_of_it(monkeypatch, virtual_clock):
+    # Act
+    passed = await heard(monkeypatch, virtual_clock, [(0.0, 0.0, OPUS_SILENCE), (2.5, 60.0, SPEECH)])
+
+    # Assert
+    assert sum(seconds_of(part) for _, part in passed if not any(part)) <= 1.001
+    assert passed[-1][1] == SPEECH[:2] * 320
+
+
 async def test_a_track_the_catalog_puts_in_another_namespace_is_subscribed_there():
     # Arrange: alice's catalog names her audio in a namespace of its own
     relay = FakeRelay()
