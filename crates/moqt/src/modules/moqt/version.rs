@@ -165,9 +165,31 @@ impl Version {
     }
 
     pub(crate) fn termination_code(self, code: TerminationErrorCode) -> u32 {
-        match self {
-            Self::Draft14 => draft14::error_codes::termination_code_to_wire(code),
-            Self::Draft18 => draft18::error_codes::termination_code_to_wire(code),
+        match code {
+            TerminationErrorCode::NoError => 0x0,
+            TerminationErrorCode::InternalError => 0x1,
+            TerminationErrorCode::TooManyRequests => match self {
+                Self::Draft14 => 0x7,
+                Self::Draft18 => 0x1,
+            },
+            TerminationErrorCode::Unauthorized => 0x2,
+            TerminationErrorCode::ProtocolViolation => 0x3,
+            TerminationErrorCode::InvalidRequestId => 0x4,
+            TerminationErrorCode::DuplicateTrackAlias => 0x5,
+            TerminationErrorCode::KeyValueFormattingError => 0x6,
+            TerminationErrorCode::InvalidPath => 0x8,
+            TerminationErrorCode::MalformedPath => 0x9,
+            TerminationErrorCode::GoawayTimeout => 0x10,
+            TerminationErrorCode::ControlMessageTimeout => 0x11,
+            TerminationErrorCode::DataStreamTimeout => 0x12,
+            TerminationErrorCode::AuthTokenCacheOverflow => 0x13,
+            TerminationErrorCode::DuplicateAuthTokenAlias => 0x14,
+            TerminationErrorCode::VersionNegotiationFailed => 0x15,
+            TerminationErrorCode::MalformedAuthToken => 0x16,
+            TerminationErrorCode::UnknownAuthTokenAlias => 0x17,
+            TerminationErrorCode::ExpiredAuthToken => 0x18,
+            TerminationErrorCode::InvalidAuthority => 0x19,
+            TerminationErrorCode::MalformedAuthority => 0x1A,
         }
     }
 
