@@ -8,3 +8,5 @@ description = "The MoQT client calls and objects the relay E2E suites share"
 anyhow = { workspace = true }
 bytes = { workspace = true }
 moqt = { path = "../../crates/moqt" }
+tokio = { workspace = true, features = ["full"] }
+tracing = { workspace = true }

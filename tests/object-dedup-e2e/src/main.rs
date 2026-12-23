@@ -13,12 +13,12 @@
 //!
 //! Run a relay on localhost:4433, then `cargo run -p object-dedup-e2e`.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
-use e2e_client::{connect, payload_object, relay_url, subgroup_zero};
+use e2e_client::{connect, payload_object, receive_fetch, relay_url, subgroup_zero, unique_id};
 use moqt::{
     RequestErrorCode, RequestFailure, TrackName, TrackNamespace,
-    fetch::{Fetch, FetchDataReceiver, FetchOption},
+    fetch::FetchOption,
     object::{Location, StreamDataSenderFactory},
     publish::PublishOption,
 };
@@ -30,11 +30,7 @@ const OBJECTS_PER_GROUP: u64 = 5;
 /// A fresh track name per run so a relay's persistent cache (it never evicts)
 /// is not polluted by objects from earlier runs of this test.
 fn unique_track_name() -> String {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    format!("data-{}", nanos)
+    format!("data-{}", unique_id())
 }
 
 fn object_payload(obj_id: u64) -> String {
@@ -161,32 +157,19 @@ async fn run_fetch(
             FetchOption::default(),
         )
         .await?;
-    let mut receiver: FetchDataReceiver = subscriber.accept_fetch_receiver(&handle).await?;
-    let mut received = Vec::new();
-    loop {
-        match receiver.receive().await {
-            Ok(Fetch::Object(obj)) => {
-                let payload = if obj.payload.is_empty() {
-                    format!("{:?}", obj.status)
-                } else {
-                    String::from_utf8_lossy(&obj.payload).to_string()
-                };
-                tracing::info!(
-                    "[bob] g{}:o{} = {}",
-                    obj.location.group_id,
-                    obj.location.object_id,
-                    payload
-                );
-                received.push((obj.location.group_id, obj.location.object_id, payload));
-            }
-            Ok(Fetch::UnknownRange { last }) => {
-                return Err(anyhow::anyhow!("[bob] unknown range through {last:?}"));
-            }
-            Ok(Fetch::End) => break,
-            Err(e) => return Err(anyhow::anyhow!("[bob] fetch failed: {}", e)),
-        }
-    }
-    Ok(received)
+    let receiver = subscriber.accept_fetch_receiver(&handle).await?;
+    let objects = receive_fetch(receiver).await?;
+    Ok(objects
+        .into_iter()
+        .map(|object| {
+            let payload = if object.payload.is_empty() {
+                format!("{:?}", object.status)
+            } else {
+                String::from_utf8_lossy(&object.payload).to_string()
+            };
+            (object.location.group_id, object.location.object_id, payload)
+        })
+        .collect())
 }
 
 #[tokio::main]

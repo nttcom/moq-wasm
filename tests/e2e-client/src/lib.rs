@@ -1,11 +1,19 @@
-use std::env;
+use std::{
+    env,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
+use anyhow::{Context as _, bail};
 use bytes::Bytes;
 use moqt::{
-    CertificateVerification, ClientConfig, Endpoint, QUIC, Session,
+    CertificateVerification, ClientConfig, Endpoint, QUIC, Session, Subscription, TrackName,
+    TrackNamespace,
+    fetch::{Fetch, FetchDataReceiver},
     object::{
-        ExtensionHeaders, ForwardingPreference, Location, Object, ObjectStatus, SubgroupStart,
+        ExtensionHeaders, ForwardingPreference, Location, Object, ObjectStatus, Subgroup,
+        SubgroupStart, TrackData,
     },
+    subscribe::SubscribeOption,
 };
 
 const DEFAULT_RELAY_URL: &str = "moqt://127.0.0.1:4433";
@@ -48,5 +56,124 @@ pub fn payload_object(group_id: u64, object_id: u64, payload: impl Into<Bytes>) 
         extension_headers: ExtensionHeaders::default(),
         payload: payload.into(),
         ends_group: false,
+    }
+}
+
+/// A clock-based ID no earlier run shares, for track and namespace names.
+pub fn unique_id() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or(0);
+    nanos.to_string()
+}
+
+/// Sends one Normal object as the only object of subgroup 0 of `group_id`, then closes the stream.
+pub async fn send_object_at(
+    session: &Session,
+    subscription: &Subscription,
+    group_id: u64,
+    payload: impl Into<Bytes>,
+) -> anyhow::Result<()> {
+    let send = async {
+        let stream_factory = session.publisher().create_stream(subscription);
+        let uninitialized = stream_factory
+            .next(moqt::object::StreamPriority::NEUTRAL)
+            .await?;
+        let mut stream = uninitialized.start(subgroup_zero(group_id)).await?;
+        stream
+            .send_object(&payload_object(group_id, 0, payload))
+            .await?;
+        stream.close().await
+    };
+    tokio::time::timeout(Duration::from_secs(15), send)
+        .await
+        .context("timed out sending the object")?
+}
+
+/// Subscribes to `track_name` in `track_namespace`, whose elements are joined by `/`.
+pub async fn subscribe(
+    session: &Session,
+    track_namespace: &str,
+    track_name: &str,
+) -> anyhow::Result<Subscription> {
+    tracing::info!(%track_namespace, %track_name, "subscriber sending SUBSCRIBE");
+    let subscription = session
+        .subscriber()
+        .subscribe(
+            TrackNamespace::from_fields(track_namespace.split('/')),
+            TrackName::from(track_name),
+            SubscribeOption::default(),
+        )
+        .await
+        .context("subscriber failed to subscribe")?;
+    tracing::info!(
+        track_alias = subscription.track_alias(),
+        "subscriber received SUBSCRIBE_OK"
+    );
+    Ok(subscription)
+}
+
+/// The payload of the first non-empty object of `subscription`; fails after 15 s without one.
+pub async fn receive_one_object(
+    session: &Session,
+    subscription: &Subscription,
+) -> anyhow::Result<Vec<u8>> {
+    let receive = async {
+        let mut receiver = session
+            .subscriber()
+            .accept_data_receiver(subscription)
+            .await
+            .context("subscriber failed to accept data receiver")?;
+        loop {
+            match receiver.next().await? {
+                None => bail!("the subscription ended before an object arrived"),
+                Some(TrackData::Subgroup(mut stream)) => loop {
+                    let Some(subgroup) = stream.receive().await? else {
+                        bail!("stream ended before receiving an object");
+                    };
+                    if let Subgroup::Object(object) = subgroup
+                        && !object.payload.is_empty()
+                    {
+                        tracing::info!(
+                            payload_len = object.payload.len(),
+                            "subscriber received stream object"
+                        );
+                        return Ok(object.payload.to_vec());
+                    }
+                },
+                Some(TrackData::Datagram(object)) if !object.payload.is_empty() => {
+                    tracing::info!(
+                        payload_len = object.payload.len(),
+                        "subscriber received datagram object"
+                    );
+                    return Ok(object.payload.to_vec());
+                }
+                Some(TrackData::Datagram(_)) => {}
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(15), receive)
+        .await
+        .context("timed out waiting for subscriber object")?
+}
+
+/// Receives every object of a FETCH until `Fetch::End`, failing on an unknown range.
+pub async fn receive_fetch(mut receiver: FetchDataReceiver) -> anyhow::Result<Vec<Object>> {
+    let mut objects = Vec::new();
+    loop {
+        match receiver.receive().await? {
+            Fetch::Object(object) => {
+                tracing::info!(
+                    location = ?object.location,
+                    status = ?object.status,
+                    payload_len = object.payload.len(),
+                    "received FETCH object"
+                );
+                objects.push(object);
+            }
+            Fetch::UnknownRange { last } => bail!("unknown range through {last:?}"),
+            Fetch::End => return Ok(objects),
+        }
     }
 }

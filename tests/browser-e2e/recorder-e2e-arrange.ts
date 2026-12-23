@@ -8,6 +8,8 @@ import { pathToFileURL } from 'node:url'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { RecordingFormat, RecordingLayout, RoomRecording } from 'moq-wasm/recording'
 import { liveViewerE2EConfig } from './live-viewer-e2e-arrange'
+import { jsonRequest } from './playwright.helpers'
+import { waitForOutput } from './process.mjs'
 import { recorderBotType, recorderServeArgs } from './recorder-dev.mjs'
 
 const REPO_ROOT = resolve(import.meta.dirname, '..', '..')
@@ -48,20 +50,8 @@ export async function recordFromCache(namespace: string, liveSeconds: number): P
     { cwd: REPO_ROOT, env: { ...process.env, RUST_LOG: 'info' }, stdio: ['ignore', 'inherit', 'pipe'] }
   )
   const exited = new Promise<number | null>((resolveExit) => recorder.on('exit', resolveExit))
-  await new Promise<void>((resolveStarted, rejectStarted) => {
-    const timer = setTimeout(
-      () => rejectStarted(new Error('the recorder did not start recording')),
-      RECORDER_START_TIMEOUT_MS
-    )
-    recorder.stderr.on('data', (chunk: Buffer) => {
-      process.stderr.write(chunk)
-      if (chunk.toString().includes('recording started')) {
-        clearTimeout(timer)
-        resolveStarted()
-      }
-    })
-    void exited.then((code) => rejectStarted(new Error(`the recorder exited with ${code} before recording`)))
-  })
+  recorder.stderr.on('data', (chunk: Buffer) => process.stderr.write(chunk))
+  await waitForOutput(recorder, /recording started/, 'recorder', RECORDER_START_TIMEOUT_MS)
   await new Promise((resolveWait) => setTimeout(resolveWait, liveSeconds * 1_000))
   recorder.kill('SIGINT')
   const code = await exited
@@ -399,13 +389,4 @@ function packetTimes(path: string, stream: 'v' | 'a'): number[] {
 
 function largestGap(times: number[]): number {
   return times.slice(1).reduce((largest, time, index) => Math.max(largest, time - times[index]), 0)
-}
-
-async function jsonRequest<T>(url: string, init: RequestInit): Promise<T> {
-  const response = await fetch(url, init)
-  const body = await response.json().catch(() => ({}))
-  if (!response.ok) {
-    throw new Error(body.error ?? `${url} answered ${response.status}`)
-  }
-  return body as T
 }

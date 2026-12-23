@@ -3,17 +3,17 @@
 import fnmatch
 import re
 import shlex
-import tomllib
 import unittest
-from functools import cache
-from pathlib import Path
 
-from e2e_workflow import case_blocks, workflow_lines
+from e2e_workflow import (
+    REPO,
+    case_blocks,
+    dependency_closure,
+    workflow_lines,
+)
 
-REPO = Path(__file__).resolve().parents[2]
 PYTHON_WORKFLOW = REPO / ".github/workflows/python.yml"
 PYTHON_ROOTS = ("python", "relay", "vts", "auth-token")
-DEPENDENCY_TABLES = ("dependencies", "build-dependencies")
 EXPECTED_SUITES = frozenset(
     {
         "auth",
@@ -38,56 +38,6 @@ EXPECTED_SUITES = frozenset(
         "robot_teleop",
     }
 )
-
-
-def manifest_path_dependencies(directory, manifest):
-    tables = [manifest, *manifest.get("target", {}).values()]
-    for table in tables:
-        for table_name in DEPENDENCY_TABLES:
-            for spec in table.get(table_name, {}).values():
-                if isinstance(spec, dict) and "path" in spec:
-                    path = (REPO / directory / spec["path"]).resolve()
-                    yield path.relative_to(REPO).as_posix()
-
-
-@cache
-def workspace_path_dependencies():
-    """Map each workspace package directory to its workspace path dependencies."""
-    workspace = tomllib.loads((REPO / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]
-    manifests = {}
-    for pattern in workspace["members"]:
-        for directory in sorted(REPO.glob(pattern)):
-            manifest = directory / "Cargo.toml"
-            if manifest.is_file():
-                relative = directory.resolve().relative_to(REPO).as_posix()
-                manifests[relative] = tomllib.loads(manifest.read_text(encoding="utf-8"))
-    package_directories = {
-        manifest["package"]["name"]: directory for directory, manifest in manifests.items()
-    }
-    dependencies = {}
-    for directory, manifest in manifests.items():
-        dependencies[directory] = {
-            path for path in manifest_path_dependencies(directory, manifest)
-        }
-        missing = sorted(path for path in dependencies[directory] if path not in manifests)
-        if missing:
-            raise AssertionError(
-                f"{directory}/Cargo.toml has path dependencies outside the workspace: {missing}"
-            )
-    return package_directories, dependencies
-
-
-def dependency_closure(packages, dependencies):
-    package_directories, _ = workspace_path_dependencies()
-    closure = set()
-    pending = [package_directories[package] for package in packages]
-    while pending:
-        directory = pending.pop()
-        if directory in closure:
-            continue
-        closure.add(directory)
-        pending.extend(dependencies[directory])
-    return closure
 
 
 def on_paths(workflow=None):
@@ -255,7 +205,6 @@ class E2ECratePaths(unittest.TestCase):
 
     def test_case_patterns_cover_suite_dependencies(self):
         # Arrange
-        _, dependencies = workspace_path_dependencies()
         roots = lock_select_roots()
         patterns = suite_patterns()
 
@@ -263,7 +212,7 @@ class E2ECratePaths(unittest.TestCase):
         missing = {
             suite: sorted(
                 directory
-                for directory in dependency_closure(packages, dependencies)
+                for directory in dependency_closure(packages)
                 if not is_selected(directory, patterns[suite])
             )
             for suite, packages in sorted(roots.items())
@@ -280,7 +229,6 @@ class E2ECratePaths(unittest.TestCase):
 
     def test_on_paths_cover_suite_dependencies(self):
         # Arrange
-        _, dependencies = workspace_path_dependencies()
         roots = lock_select_roots()
         patterns = on_paths()
 
@@ -288,7 +236,7 @@ class E2ECratePaths(unittest.TestCase):
         missing = {
             suite: sorted(
                 directory
-                for directory in dependency_closure(packages, dependencies)
+                for directory in dependency_closure(packages)
                 if not is_selected(directory, patterns)
             )
             for suite, packages in sorted(roots.items())
@@ -305,13 +253,12 @@ class E2ECratePaths(unittest.TestCase):
 
     def test_python_workflow_case_covers_dependencies(self):
         # Arrange
-        _, dependencies = workspace_path_dependencies()
         patterns = python_case_patterns()
 
         # Act
         missing = sorted(
             directory
-            for directory in dependency_closure(PYTHON_ROOTS, dependencies)
+            for directory in dependency_closure(PYTHON_ROOTS)
             if not is_selected(directory, patterns)
         )
 
@@ -324,13 +271,12 @@ class E2ECratePaths(unittest.TestCase):
 
     def test_python_workflow_on_paths_cover_dependencies(self):
         # Arrange
-        _, dependencies = workspace_path_dependencies()
         patterns = on_paths(PYTHON_WORKFLOW)
 
         # Act
         missing = sorted(
             directory
-            for directory in dependency_closure(PYTHON_ROOTS, dependencies)
+            for directory in dependency_closure(PYTHON_ROOTS)
             if not is_selected(directory, patterns)
         )
 

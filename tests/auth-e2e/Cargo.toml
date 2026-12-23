@@ -11,4 +11,3 @@ tokio = { workspace = true, features = ["full"] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true, default-features = true, features = ["env-filter"] }
 anyhow = { workspace = true, features = ["backtrace"] }
-bytes = { workspace = true }

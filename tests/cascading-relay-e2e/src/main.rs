@@ -1,19 +1,21 @@
 use std::{
-    future::Future,
     net::{SocketAddr, ToSocketAddrs},
     str::FromStr,
     sync::{Arc, OnceLock},
-    time::{Duration, SystemTime},
+    time::Duration,
 };
 
 use anyhow::{Context as _, bail};
 use bytes::Bytes;
-use e2e_client::{payload_object, subgroup_zero};
+use e2e_client::{
+    payload_object, receive_fetch, receive_one_object, send_object_at, subgroup_zero, subscribe,
+    unique_id,
+};
 use moqt::{
     CertificateVerification, ClientConfig, Endpoint, QUIC, RequestErrorCode, Session, SessionEvent,
     Subscription, TerminationErrorCode, TrackName, TrackNamespace, TrackProperties, TrackReader,
     Version,
-    fetch::{Fetch, FetchOption},
+    fetch::FetchOption,
     namespace::NamespaceInterest,
     object::{ContentExists, KeyValuePair, Location, Subgroup, TrackData, VariantType},
     publish::PublishOption,
@@ -41,8 +43,6 @@ static CLIENT_VERSIONS: OnceLock<Vec<Version>> = OnceLock::new();
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Scenario {
     All,
-    ReconnectPublish,
-    ReconnectSubscribe,
     Goaway,
 }
 
@@ -50,9 +50,6 @@ enum Scenario {
 struct Config {
     relay_a_url: String,
     relay_b_url: String,
-    redis_url: String,
-    track_namespace: String,
-    track_name: String,
     /// The drafts the clients offer, most preferred first.
     versions: Vec<Version>,
     scenario: Scenario,
@@ -85,9 +82,6 @@ impl Config {
         let mut config = Self {
             relay_a_url: DEFAULT_RELAY_A_URL.to_string(),
             relay_b_url: DEFAULT_RELAY_B_URL.to_string(),
-            redis_url: DEFAULT_REDIS_URL.to_string(),
-            track_namespace: DEFAULT_TRACK_NAMESPACE.to_string(),
-            track_name: DEFAULT_TRACK_NAME.to_string(),
             versions: moqt::DEFAULT_VERSIONS.to_vec(),
             scenario: Scenario::All,
             relay_a_container: None,
@@ -99,21 +93,14 @@ impl Config {
                 .next()
                 .ok_or_else(|| anyhow::anyhow!("missing value for {arg}"))?;
             match arg.as_str() {
-                "--relay-a-url" | "--publisher-url" => config.relay_a_url = value,
-                "--relay-b-url" | "--subscriber-url" => config.relay_b_url = value,
-                "--redis-url" => config.redis_url = value,
-                "--track-namespace" => config.track_namespace = value,
-                "--track-name" => config.track_name = value,
+                "--relay-a-url" => config.relay_a_url = value,
+                "--relay-b-url" => config.relay_b_url = value,
                 "--moqt-versions" => config.versions = moqt_versions(&value)?,
                 "--scenario" => {
                     config.scenario = match value.as_str() {
                         "all" => Scenario::All,
-                        "reconnect-publish" => Scenario::ReconnectPublish,
-                        "reconnect-subscribe" => Scenario::ReconnectSubscribe,
                         "goaway" => Scenario::Goaway,
-                        other => bail!(
-                            "--scenario accepts all, reconnect-publish, reconnect-subscribe, goaway; got {other:?}"
-                        ),
+                        other => bail!("--scenario accepts all, goaway; got {other:?}"),
                     };
                 }
                 "--relay-a-container" => config.relay_a_container = Some(value),
@@ -145,8 +132,9 @@ impl Config {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn,cascading_relay_e2e=info"));
+    let env_filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+        tracing_subscriber::EnvFilter::new("warn,cascading_relay_e2e=info,e2e_client=info")
+    });
     tracing_subscriber::fmt().with_env_filter(env_filter).init();
 
     let config = Config::from_args()?;
@@ -162,7 +150,7 @@ async fn main() -> anyhow::Result<()> {
 }
 
 async fn run(config: Config) -> anyhow::Result<()> {
-    let run_id = run_id();
+    let run_id = format!("run-{}", unique_id());
     match config.scenario {
         Scenario::All => {
             run_existing_scenarios(&config, &run_id).await?;
@@ -170,36 +158,16 @@ async fn run(config: Config) -> anyhow::Result<()> {
                 "reconnect handover with PUBLISH relay-a to relay-b",
                 &config.relay_a_url,
                 &config.relay_b_url,
-                &scenario_namespace(&config.track_namespace, &run_id, "reconnect-publish"),
-                &config.track_name,
+                &scenario_namespace(DEFAULT_TRACK_NAMESPACE, &run_id, "reconnect-publish"),
+                DEFAULT_TRACK_NAME,
             )
             .await?;
             run_subscribe_reconnect_handover_scenario(
                 "reconnect handover with namespace and SUBSCRIBE relay-a to relay-b",
                 &config.relay_a_url,
                 &config.relay_b_url,
-                &scenario_namespace(&config.track_namespace, &run_id, "reconnect-subscribe"),
-                &config.track_name,
-            )
-            .await?;
-        }
-        Scenario::ReconnectPublish => {
-            run_publish_reconnect_handover_scenario(
-                "reconnect handover with PUBLISH relay-a to relay-b",
-                &config.relay_a_url,
-                &config.relay_b_url,
-                &scenario_namespace(&config.track_namespace, &run_id, "reconnect-publish"),
-                &config.track_name,
-            )
-            .await?;
-        }
-        Scenario::ReconnectSubscribe => {
-            run_subscribe_reconnect_handover_scenario(
-                "reconnect handover with namespace and SUBSCRIBE relay-a to relay-b",
-                &config.relay_a_url,
-                &config.relay_b_url,
-                &scenario_namespace(&config.track_namespace, &run_id, "reconnect-subscribe"),
-                &config.track_name,
+                &scenario_namespace(DEFAULT_TRACK_NAMESPACE, &run_id, "reconnect-subscribe"),
+                DEFAULT_TRACK_NAME,
             )
             .await?;
         }
@@ -207,8 +175,8 @@ async fn run(config: Config) -> anyhow::Result<()> {
             run_goaway_handover_scenario(
                 "goaway handover relay-a to relay-b",
                 &config,
-                &scenario_namespace(&config.track_namespace, &run_id, "goaway"),
-                &config.track_name,
+                &scenario_namespace(DEFAULT_TRACK_NAMESPACE, &run_id, "goaway"),
+                DEFAULT_TRACK_NAME,
             )
             .await?;
         }
@@ -224,8 +192,8 @@ async fn run_existing_scenarios(config: &Config, run_id: &str) -> anyhow::Result
         "single relay pub/sub",
         &config.relay_a_url,
         &config.relay_a_url,
-        &scenario_namespace(&config.track_namespace, run_id, "single"),
-        &config.track_name,
+        &scenario_namespace(DEFAULT_TRACK_NAMESPACE, run_id, "single"),
+        DEFAULT_TRACK_NAME,
         None,
         PublisherSetup::PublishNamespaceAndTrack,
     )
@@ -235,8 +203,8 @@ async fn run_existing_scenarios(config: &Config, run_id: &str) -> anyhow::Result
         "dual relay pub/sub relay-a to relay-b",
         &config.relay_a_url,
         &config.relay_b_url,
-        &scenario_namespace(&config.track_namespace, run_id, "dual-a-to-b"),
-        &config.track_name,
+        &scenario_namespace(DEFAULT_TRACK_NAMESPACE, run_id, "dual-a-to-b"),
+        DEFAULT_TRACK_NAME,
         None,
         PublisherSetup::PublishNamespaceAndTrack,
     )
@@ -246,8 +214,8 @@ async fn run_existing_scenarios(config: &Config, run_id: &str) -> anyhow::Result
         "dual relay pub/sub relay-b to relay-a",
         &config.relay_b_url,
         &config.relay_a_url,
-        &scenario_namespace(&config.track_namespace, run_id, "dual-b-to-a"),
-        &config.track_name,
+        &scenario_namespace(DEFAULT_TRACK_NAMESPACE, run_id, "dual-b-to-a"),
+        DEFAULT_TRACK_NAME,
         None,
         PublisherSetup::PublishNamespaceAndTrack,
     )
@@ -257,20 +225,20 @@ async fn run_existing_scenarios(config: &Config, run_id: &str) -> anyhow::Result
         "dual relay pub/sub caused by end subscriber subscribe",
         &config.relay_a_url,
         &config.relay_b_url,
-        &scenario_namespace(&config.track_namespace, run_id, "subscribe-caused"),
-        &config.track_name,
+        &scenario_namespace(DEFAULT_TRACK_NAMESPACE, run_id, "subscribe-caused"),
+        DEFAULT_TRACK_NAME,
         None,
         PublisherSetup::PublishNamespaceOnly,
     )
     .await?;
 
     run_publish_only_scenario(
-        &config.redis_url,
+        DEFAULT_REDIS_URL,
         "relay-a",
         &config.relay_a_url,
         &config.relay_b_url,
-        &scenario_namespace(&config.track_namespace, run_id, "publish-only-a-to-b"),
-        &config.track_name,
+        &scenario_namespace(DEFAULT_TRACK_NAMESPACE, run_id, "publish-only-a-to-b"),
+        DEFAULT_TRACK_NAME,
     )
     .await?;
 
@@ -278,8 +246,8 @@ async fn run_existing_scenarios(config: &Config, run_id: &str) -> anyhow::Result
         "dual relay namespace -> catalog -> track relay-a to relay-b",
         &config.relay_a_url,
         &config.relay_b_url,
-        &scenario_namespace(&config.track_namespace, run_id, "catalog-track-a-to-b"),
-        &config.track_name,
+        &scenario_namespace(DEFAULT_TRACK_NAMESPACE, run_id, "catalog-track-a-to-b"),
+        DEFAULT_TRACK_NAME,
     )
     .await?;
 
@@ -287,8 +255,8 @@ async fn run_existing_scenarios(config: &Config, run_id: &str) -> anyhow::Result
         "dual relay ordered objects relay-a to relay-b",
         &config.relay_a_url,
         &config.relay_b_url,
-        &scenario_namespace(&config.track_namespace, run_id, "ordered-a-to-b"),
-        &config.track_name,
+        &scenario_namespace(DEFAULT_TRACK_NAMESPACE, run_id, "ordered-a-to-b"),
+        DEFAULT_TRACK_NAME,
         ORDERED_OBJECT_COUNT,
     )
     .await?;
@@ -297,8 +265,8 @@ async fn run_existing_scenarios(config: &Config, run_id: &str) -> anyhow::Result
         "dual relay joining fetch on a joined upstream relay-a to relay-b",
         &config.relay_a_url,
         &config.relay_b_url,
-        &scenario_namespace(&config.track_namespace, run_id, "joined-joining-fetch"),
-        &config.track_name,
+        &scenario_namespace(DEFAULT_TRACK_NAMESPACE, run_id, "joined-joining-fetch"),
+        DEFAULT_TRACK_NAME,
     )
     .await?;
 
@@ -307,8 +275,8 @@ async fn run_existing_scenarios(config: &Config, run_id: &str) -> anyhow::Result
             "dual relay draft-18 track properties relay-a to relay-b",
             &config.relay_a_url,
             &config.relay_b_url,
-            &scenario_namespace(&config.track_namespace, run_id, "track-properties"),
-            &config.track_name,
+            &scenario_namespace(DEFAULT_TRACK_NAMESPACE, run_id, "track-properties"),
+            DEFAULT_TRACK_NAME,
         )
         .await?;
 
@@ -316,8 +284,8 @@ async fn run_existing_scenarios(config: &Config, run_id: &str) -> anyhow::Result
             "dual relay rendezvous: publisher on relay-a after a held SUBSCRIBE on relay-b",
             &config.relay_a_url,
             &config.relay_b_url,
-            &scenario_namespace(&config.track_namespace, run_id, "rendezvous"),
-            &config.track_name,
+            &scenario_namespace(DEFAULT_TRACK_NAMESPACE, run_id, "rendezvous"),
+            DEFAULT_TRACK_NAME,
         )
         .await?;
     }
@@ -326,33 +294,33 @@ async fn run_existing_scenarios(config: &Config, run_id: &str) -> anyhow::Result
         "dual relay prefix matching: track below a namespace published on relay-a",
         &config.relay_a_url,
         &config.relay_b_url,
-        &scenario_namespace(&config.track_namespace, run_id, "prefix"),
-        &config.track_name,
+        &scenario_namespace(DEFAULT_TRACK_NAMESPACE, run_id, "prefix"),
+        DEFAULT_TRACK_NAME,
     )
     .await?;
 
     run_namespace_cleanup_scenario(
-        &config.redis_url,
+        DEFAULT_REDIS_URL,
         "relay-b",
         &config.relay_a_url,
         &config.relay_b_url,
-        &scenario_namespace(&config.track_namespace, run_id, "cleanup"),
-        &config.track_name,
+        &scenario_namespace(DEFAULT_TRACK_NAMESPACE, run_id, "cleanup"),
+        DEFAULT_TRACK_NAME,
     )
     .await?;
 
     run_publisher_leave_scenario(
         &config.relay_a_url,
         &config.relay_b_url,
-        &scenario_namespace(&config.track_namespace, run_id, "publisher-leave"),
+        &scenario_namespace(DEFAULT_TRACK_NAMESPACE, run_id, "publisher-leave"),
     )
     .await?;
 
     run_lost_route_restore_scenario(
-        &config.redis_url,
+        DEFAULT_REDIS_URL,
         "relay-a",
         &config.relay_a_url,
-        &scenario_namespace(&config.track_namespace, run_id, "route-restore"),
+        &scenario_namespace(DEFAULT_TRACK_NAMESPACE, run_id, "route-restore"),
     )
     .await?;
 
@@ -835,23 +803,11 @@ async fn run_pub_sub_scenario(
             .context("subscriber failed to subscribe namespace")?;
     }
 
-    let received = if let Some(published_resource) = published_resource {
-        let publisher_session = publisher_session.clone();
-        subscribe_and_receive_one_object_after_subscribe(
-            subscriber_session.clone(),
-            track_namespace.to_string(),
-            track_name.to_string(),
-            move || send_test_object(publisher_session, published_resource, TEST_PAYLOAD),
-        )
-        .await?
-    } else {
-        subscribe_and_receive_one_object(
-            subscriber_session.clone(),
-            track_namespace.to_string(),
-            track_name.to_string(),
-        )
-        .await?
-    };
+    let subscription = subscribe(&subscriber_session, track_namespace, track_name).await?;
+    if let Some(published_resource) = &published_resource {
+        send_object_at(&publisher_session, published_resource, 0, TEST_PAYLOAD).await?;
+    }
+    let received = receive_one_object(&subscriber_session, &subscription).await?;
 
     if let Some(publisher_task) = publisher_task {
         publisher_task.await??;
@@ -935,13 +891,10 @@ async fn run_namespace_catalog_track_scenario(
     tracing::info!(%discovered, "subscriber discovered namespace via PUBLISH_NAMESPACE");
 
     // SUBSCRIBE the catalog track and verify its object.
-    let catalog = subscribe_and_receive_one_object(
-        subscriber_session.clone(),
-        track_namespace.to_string(),
-        CATALOG_TRACK_NAME.to_string(),
-    )
-    .await
-    .context("subscriber failed to receive catalog object")?;
+    let subscription = subscribe(&subscriber_session, track_namespace, CATALOG_TRACK_NAME).await?;
+    let catalog = receive_one_object(&subscriber_session, &subscription)
+        .await
+        .context("subscriber failed to receive catalog object")?;
     if catalog != CATALOG_PAYLOAD {
         bail!(
             "unexpected catalog payload in {name}: expected {:?}, got {:?}",
@@ -952,13 +905,10 @@ async fn run_namespace_catalog_track_scenario(
     tracing::info!("subscriber received expected catalog object");
 
     // SUBSCRIBE the media track and verify its object.
-    let media = subscribe_and_receive_one_object(
-        subscriber_session.clone(),
-        track_namespace.to_string(),
-        media_track_name.to_string(),
-    )
-    .await
-    .context("subscriber failed to receive track object")?;
+    let subscription = subscribe(&subscriber_session, track_namespace, media_track_name).await?;
+    let media = receive_one_object(&subscriber_session, &subscription)
+        .await
+        .context("subscriber failed to receive track object")?;
     if media != TEST_PAYLOAD {
         bail!(
             "unexpected track payload in {name}: expected {:?}, got {:?}",
@@ -1007,7 +957,7 @@ fn spawn_catalog_track_publisher_loop(
                     // Hardcoding 0 collides once a second track is subscribed.
                     let track_alias = handler.ok(1_000_000, ContentExists::False).await?;
                     let downstream_subscription = handler.into_subscription(track_alias);
-                    send_test_object(session.clone(), downstream_subscription, payload).await?;
+                    send_object_at(&session, &downstream_subscription, 0, payload).await?;
                 }
                 SessionEvent::ProtocolViolation() => bail!("publisher protocol violation"),
                 SessionEvent::Disconnected() => return Ok(()),
@@ -1078,14 +1028,14 @@ async fn run_joined_subscribe_joining_fetch_scenario(
         )
         .await
         .context("publisher failed to publish track")?;
-    send_test_object(publisher_session.clone(), published, TEST_PAYLOAD).await?;
+    send_object_at(&publisher_session, &published, 0, TEST_PAYLOAD).await?;
 
     // Give relay-a time to cache the object and the namespace route time to
     // propagate to relay-b.
     tokio::time::sleep(Duration::from_millis(500)).await;
 
     let first_session = connect_with_retry(subscriber_url).await?;
-    let first_subscription = subscribe_largest_object(&first_session, track_namespace, track_name)
+    let first_subscription = subscribe(&first_session, track_namespace, track_name)
         .await
         .context("first subscriber failed to subscribe")?;
     let expected_largest = ContentExists::True {
@@ -1102,10 +1052,9 @@ async fn run_joined_subscribe_joining_fetch_scenario(
     }
 
     let second_session = connect_with_retry(subscriber_url).await?;
-    let second_subscription =
-        subscribe_largest_object(&second_session, track_namespace, track_name)
-            .await
-            .context("second subscriber failed to subscribe")?;
+    let second_subscription = subscribe(&second_session, track_namespace, track_name)
+        .await
+        .context("second subscriber failed to subscribe")?;
     let fetched = tokio::time::timeout(
         Duration::from_secs(15),
         joining_fetch_payloads(&second_session, &second_subscription),
@@ -1127,23 +1076,6 @@ async fn run_joined_subscribe_joining_fetch_scenario(
     Ok(())
 }
 
-async fn subscribe_largest_object(
-    session: &Session,
-    track_namespace: &str,
-    track_name: &str,
-) -> anyhow::Result<Subscription> {
-    let option = SubscribeOption::default();
-    tracing::info!(%track_namespace, %track_name, "subscriber sending SUBSCRIBE");
-    Ok(session
-        .subscriber()
-        .subscribe(
-            TrackNamespace::from_fields(track_namespace.split('/')),
-            TrackName::from(track_name),
-            option,
-        )
-        .await?)
-}
-
 async fn joining_fetch_payloads(
     session: &Session,
     subscription: &Subscription,
@@ -1153,18 +1085,12 @@ async fn joining_fetch_payloads(
         .fetch_relative_joining(subscription, 0, FetchOption::default())
         .await
         .context("joining fetch was rejected")?;
-    let mut receiver = subscriber.accept_fetch_receiver(&handle).await?;
-    let mut payloads = Vec::new();
-    loop {
-        match receiver.receive().await? {
-            Fetch::Object(object) => {
-                tracing::info!(location = ?object.location, "joining fetch received object");
-                payloads.push(object.payload.to_vec());
-            }
-            Fetch::UnknownRange { last } => bail!("unknown range through {last:?}"),
-            Fetch::End => return Ok(payloads),
-        }
-    }
+    let receiver = subscriber.accept_fetch_receiver(&handle).await?;
+    let objects = receive_fetch(receiver).await?;
+    Ok(objects
+        .into_iter()
+        .map(|object| object.payload.to_vec())
+        .collect())
 }
 
 /// Publisher sends `count` objects in order on a single subgroup stream, then the
@@ -1296,17 +1222,7 @@ async fn subscribe_and_receive_ordered_objects(
     track_name: String,
     count: usize,
 ) -> anyhow::Result<Vec<Vec<u8>>> {
-    let option = SubscribeOption::default();
-    tracing::info!(%track_namespace, %track_name, count, "subscriber sending SUBSCRIBE for ordered objects");
-    let subscription = session
-        .subscriber()
-        .subscribe(
-            TrackNamespace::from_fields(track_namespace.split('/')),
-            TrackName::from(track_name),
-            option,
-        )
-        .await
-        .context("subscriber failed to subscribe")?;
+    let subscription = subscribe(&session, &track_namespace, &track_name).await?;
     let mut receiver = session
         .subscriber()
         .accept_data_receiver(&subscription)
@@ -1342,75 +1258,31 @@ fn handover_payload(index: usize) -> Vec<u8> {
     format!("handover-object-{index}").into_bytes()
 }
 
-async fn send_object_at(
-    session: Arc<Session>,
-    subscription: Subscription,
-    group_id: u64,
-    payload: Vec<u8>,
-) -> anyhow::Result<()> {
-    let stream_factory = session.publisher().create_stream(&subscription);
-    let uninitialized = stream_factory
-        .next(moqt::object::StreamPriority::NEUTRAL)
-        .await?;
-    let mut stream = uninitialized.start(subgroup_zero(group_id)).await?;
-    stream
-        .send_object(&payload_object(group_id, 0, Bytes::from(payload)))
-        .await?;
-    stream.close().await?;
-    Ok(())
-}
-
-/// A publisher that announces its namespace and answers SUBSCRIBE, sending
-/// objects when the scenario asks it to.
+/// Accepts every SUBSCRIBE on its session until dropped.
 struct SubscribePublisher {
-    session: Arc<Session>,
-    subscription: Arc<tokio::sync::Mutex<Option<Subscription>>>,
-    subscribed: tokio::sync::watch::Receiver<bool>,
+    accepted_receiver: tokio::sync::mpsc::UnboundedReceiver<Subscription>,
     task: tokio::task::JoinHandle<()>,
 }
 
 impl SubscribePublisher {
     fn spawn(session: Arc<Session>) -> Self {
-        let subscription = Arc::new(tokio::sync::Mutex::new(None));
-        let (subscribed_sender, subscribed) = tokio::sync::watch::channel(false);
-        let task_subscription = subscription.clone();
-        let task_session = session.clone();
+        let (accepted_sender, accepted_receiver) = tokio::sync::mpsc::unbounded_channel();
         let task = tokio::spawn(async move {
-            if let Err(error) =
-                run_subscribe_publisher(task_session, task_subscription, subscribed_sender).await
-            {
+            if let Err(error) = run_subscribe_publisher(session, accepted_sender).await {
                 tracing::warn!(?error, "subscribe publisher event loop failed");
             }
         });
         Self {
-            session,
-            subscription,
-            subscribed,
+            accepted_receiver,
             task,
         }
     }
 
-    async fn wait_subscribed(&self, timeout: Duration) -> anyhow::Result<()> {
-        let mut subscribed = self.subscribed.clone();
-        tokio::time::timeout(timeout, subscribed.wait_for(|subscribed| *subscribed))
+    async fn wait_subscribed(&mut self, timeout: Duration) -> anyhow::Result<Subscription> {
+        tokio::time::timeout(timeout, self.accepted_receiver.recv())
             .await
             .context("timed out waiting for publisher to receive SUBSCRIBE")?
-            .context("publisher subscribe notification closed")?;
-        Ok(())
-    }
-
-    async fn send_object(&self, group_id: u64, payload: Vec<u8>) -> anyhow::Result<()> {
-        let subscription = self
-            .subscription
-            .lock()
-            .await
-            .clone()
-            .context("publisher has not received SUBSCRIBE yet")?;
-        send_object_at(self.session.clone(), subscription, group_id, payload).await
-    }
-
-    fn close_with_error(&self, code: TerminationErrorCode, reason: &str) {
-        self.session.close_with_error(code, reason);
+            .context("publisher subscribe notification closed")
     }
 }
 
@@ -1422,8 +1294,7 @@ impl Drop for SubscribePublisher {
 
 async fn run_subscribe_publisher(
     session: Arc<Session>,
-    subscription: Arc<tokio::sync::Mutex<Option<Subscription>>>,
-    subscribed: tokio::sync::watch::Sender<bool>,
+    accepted_sender: tokio::sync::mpsc::UnboundedSender<Subscription>,
 ) -> anyhow::Result<()> {
     loop {
         match session.receive_event().await? {
@@ -1434,9 +1305,7 @@ async fn run_subscribe_publisher(
                     "publisher received subscribe"
                 );
                 let track_alias = handler.ok(1_000_000, ContentExists::False).await?;
-                let accepted = handler.into_subscription(track_alias);
-                *subscription.lock().await = Some(accepted);
-                subscribed.send_replace(true);
+                let _ = accepted_sender.send(handler.into_subscription(track_alias));
             }
             SessionEvent::Disconnected() => return Ok(()),
             SessionEvent::ProtocolViolation() => bail!("publisher protocol violation"),
@@ -1494,16 +1363,15 @@ struct Viewer {
 impl Viewer {
     async fn connect_publish_viewer(
         url: &str,
-        namespace_prefix: TrackNamespace,
-        track_namespace: TrackNamespace,
+        namespace: TrackNamespace,
         track_name: TrackName,
     ) -> anyhow::Result<Self> {
         Self::connect(
             url,
-            namespace_prefix,
+            namespace.clone(),
             NamespaceInterest::NamespacesAndTracks,
             ViewerMode::AcceptPublish {
-                track_namespace,
+                track_namespace: namespace,
                 track_name,
             },
         )
@@ -1643,28 +1511,13 @@ impl Viewer {
     }
 
     async fn wait_for_payload(&mut self, payload: &[u8], timeout: Duration) -> anyhow::Result<()> {
-        let deadline = tokio::time::Instant::now() + timeout;
-        loop {
-            if self.objects.iter().any(|object| object.payload == payload) {
-                return Ok(());
-            }
-            if let Some(done) = &self.publish_done {
-                bail!(
-                    "viewer got PUBLISH_DONE ({}) before payload {:?}: {}",
-                    done.code,
-                    String::from_utf8_lossy(payload),
-                    done.reason
-                );
-            }
-            if self.disconnected {
-                bail!(
-                    "viewer disconnected before payload {:?}",
-                    String::from_utf8_lossy(payload)
-                );
-            }
-            let what = format!("payload {:?}", String::from_utf8_lossy(payload));
-            let event = self.receive_event_until(deadline, &what).await?;
-            self.record_event(event)?;
+        if self.try_wait_for_payload(payload, timeout).await? {
+            Ok(())
+        } else {
+            bail!(
+                "timed out waiting for payload {:?}",
+                String::from_utf8_lossy(payload)
+            )
         }
     }
 
@@ -2001,20 +1854,10 @@ async fn run_publish_reconnect_handover_scenario(
     let track = TrackName::from(track_name);
     let before = handover_payload(0);
 
-    let mut viewer_a = Viewer::connect_publish_viewer(
-        relay_a_url,
-        namespace.clone(),
-        namespace.clone(),
-        track.clone(),
-    )
-    .await?;
-    let mut viewer_b = Viewer::connect_publish_viewer(
-        relay_b_url,
-        namespace.clone(),
-        namespace.clone(),
-        track.clone(),
-    )
-    .await?;
+    let mut viewer_a =
+        Viewer::connect_publish_viewer(relay_a_url, namespace.clone(), track.clone()).await?;
+    let mut viewer_b =
+        Viewer::connect_publish_viewer(relay_b_url, namespace.clone(), track.clone()).await?;
 
     let old_session = Arc::new(connect_with_retry(relay_a_url).await?);
     let old_subscription = old_session
@@ -2025,13 +1868,7 @@ async fn run_publish_reconnect_handover_scenario(
     viewer_a.wait_for_subscribed(HANDOVER_EVENT_TIMEOUT).await?;
     viewer_b.wait_for_subscribed(HANDOVER_EVENT_TIMEOUT).await?;
 
-    send_object_at(
-        old_session.clone(),
-        old_subscription.clone(),
-        0,
-        before.clone(),
-    )
-    .await?;
+    send_object_at(&old_session, &old_subscription, 0, before.clone()).await?;
     viewer_a
         .wait_for_payload(&before, HANDOVER_EVENT_TIMEOUT)
         .await?;
@@ -2048,9 +1885,92 @@ async fn run_publish_reconnect_handover_scenario(
         .await
         .context("publisher failed to publish track on relay-b")?;
 
-    // The new PUBLISH is forwarded to relay-a asynchronously. Keep sending
-    // objects from the new session while the old one is open until relay-a's
-    // viewer receives one, so both relays accepted the new PUBLISH before the
+    run_reconnect_handover(
+        name,
+        viewer_a,
+        viewer_b,
+        old_session,
+        new_session,
+        new_subscription,
+    )
+    .await
+}
+
+async fn run_subscribe_reconnect_handover_scenario(
+    name: &str,
+    relay_a_url: &str,
+    relay_b_url: &str,
+    track_namespace: &str,
+    track_name: &str,
+) -> anyhow::Result<()> {
+    tracing::info!(scenario = name, %track_namespace, "running subscribe reconnect handover scenario");
+    let namespace = TrackNamespace::from_fields(track_namespace.split('/'));
+    let track = TrackName::from(track_name);
+    let before = handover_payload(0);
+
+    let mut viewer_a = Viewer::connect_subscribe_viewer(relay_a_url, namespace.clone()).await?;
+    let mut viewer_b = Viewer::connect_subscribe_viewer(relay_b_url, namespace.clone()).await?;
+
+    let old_session = Arc::new(connect_with_retry(relay_a_url).await?);
+    let mut old_publisher = SubscribePublisher::spawn(old_session.clone());
+    old_session
+        .publisher()
+        .publish_namespace(namespace.clone())
+        .await
+        .context("publisher failed to publish namespace on relay-a")?;
+    viewer_a
+        .subscribe_track(namespace.clone(), track.clone())
+        .await?;
+    viewer_b
+        .subscribe_track(namespace.clone(), track.clone())
+        .await?;
+    let old_subscription = old_publisher
+        .wait_subscribed(HANDOVER_EVENT_TIMEOUT)
+        .await?;
+
+    send_object_at(&old_session, &old_subscription, 0, before.clone()).await?;
+    viewer_a
+        .wait_for_payload(&before, HANDOVER_EVENT_TIMEOUT)
+        .await?;
+    viewer_b
+        .wait_for_payload(&before, HANDOVER_EVENT_TIMEOUT)
+        .await?;
+    viewer_a.assert_no_publish_done()?;
+    viewer_b.assert_no_publish_done()?;
+
+    let new_session = Arc::new(connect_with_retry(relay_b_url).await?);
+    let mut new_publisher = SubscribePublisher::spawn(new_session.clone());
+    new_session
+        .publisher()
+        .publish_namespace(namespace.clone())
+        .await
+        .context("publisher failed to publish namespace on relay-b")?;
+    let new_subscription = new_publisher
+        .wait_subscribed(HANDOVER_EVENT_TIMEOUT)
+        .await?;
+
+    run_reconnect_handover(
+        name,
+        viewer_a,
+        viewer_b,
+        old_session,
+        new_session,
+        new_subscription,
+    )
+    .await
+}
+
+async fn run_reconnect_handover(
+    name: &str,
+    mut viewer_a: Viewer,
+    mut viewer_b: Viewer,
+    old_session: Arc<Session>,
+    new_session: Arc<Session>,
+    new_subscription: Subscription,
+) -> anyhow::Result<()> {
+    // The new track reaches relay-a asynchronously: as a forwarded PUBLISH, or
+    // by relay-a's own SUBSCRIBE after the namespace announcement. Send until
+    // its viewer receives an object, so relay-a has the new track before the
     // old session closes.
     let during_deadline = tokio::time::Instant::now() + HANDOVER_EVENT_TIMEOUT;
     let mut during_index = 1usize;
@@ -2062,8 +1982,8 @@ async fn run_publish_reconnect_handover_scenario(
         }
         let payload = handover_payload(during_index);
         send_object_at(
-            new_session.clone(),
-            new_subscription.clone(),
+            &new_session,
+            &new_subscription,
             during_index as u64,
             payload.clone(),
         )
@@ -2089,13 +2009,12 @@ async fn run_publish_reconnect_handover_scenario(
     tokio::time::timeout(HANDOVER_EVENT_TIMEOUT, old_session.closed())
         .await
         .context("old publisher session did not close")?;
-    drop(old_subscription);
 
     let after_index = during_index + 1;
     let after = handover_payload(after_index);
     send_object_at(
-        new_session.clone(),
-        new_subscription.clone(),
+        &new_session,
+        &new_subscription,
         after_index as u64,
         after.clone(),
     )
@@ -2115,7 +2034,6 @@ async fn run_publish_reconnect_handover_scenario(
     tokio::time::timeout(HANDOVER_EVENT_TIMEOUT, new_session.closed())
         .await
         .context("new publisher session did not close")?;
-    drop(new_subscription);
     viewer_a
         .wait_for_publish_done(HANDOVER_PUBLISH_DONE_TIMEOUT)
         .await?;
@@ -2123,137 +2041,7 @@ async fn run_publish_reconnect_handover_scenario(
         .wait_for_publish_done(HANDOVER_PUBLISH_DONE_TIMEOUT)
         .await?;
 
-    tracing::info!(
-        scenario = name,
-        "publish reconnect handover scenario passed"
-    );
-    Ok(())
-}
-
-async fn run_subscribe_reconnect_handover_scenario(
-    name: &str,
-    relay_a_url: &str,
-    relay_b_url: &str,
-    track_namespace: &str,
-    track_name: &str,
-) -> anyhow::Result<()> {
-    tracing::info!(scenario = name, %track_namespace, "running subscribe reconnect handover scenario");
-    let namespace = TrackNamespace::from_fields(track_namespace.split('/'));
-    let track = TrackName::from(track_name);
-    let before = handover_payload(0);
-
-    let mut viewer_a = Viewer::connect_subscribe_viewer(relay_a_url, namespace.clone()).await?;
-    let mut viewer_b = Viewer::connect_subscribe_viewer(relay_b_url, namespace.clone()).await?;
-
-    let old_session = Arc::new(connect_with_retry(relay_a_url).await?);
-    let old_publisher = SubscribePublisher::spawn(old_session.clone());
-    old_session
-        .publisher()
-        .publish_namespace(namespace.clone())
-        .await
-        .context("publisher failed to publish namespace on relay-a")?;
-    viewer_a
-        .subscribe_track(namespace.clone(), track.clone())
-        .await?;
-    viewer_b
-        .subscribe_track(namespace.clone(), track.clone())
-        .await?;
-    old_publisher
-        .wait_subscribed(HANDOVER_EVENT_TIMEOUT)
-        .await?;
-
-    old_publisher.send_object(0, before.clone()).await?;
-    viewer_a
-        .wait_for_payload(&before, HANDOVER_EVENT_TIMEOUT)
-        .await?;
-    viewer_b
-        .wait_for_payload(&before, HANDOVER_EVENT_TIMEOUT)
-        .await?;
-    viewer_a.assert_no_publish_done()?;
-    viewer_b.assert_no_publish_done()?;
-
-    let new_session = Arc::new(connect_with_retry(relay_b_url).await?);
-    let new_publisher = SubscribePublisher::spawn(new_session.clone());
-    new_session
-        .publisher()
-        .publish_namespace(namespace.clone())
-        .await
-        .context("publisher failed to publish namespace on relay-b")?;
-    new_publisher
-        .wait_subscribed(HANDOVER_EVENT_TIMEOUT)
-        .await?;
-
-    // relay-a subscribes to relay-b's track when the new namespace
-    // announcement arrives. Keep sending objects from the new session while
-    // the old one is open until relay-a's viewer receives one, so its
-    // upstream subscription is established before the old session closes.
-    let during_deadline = tokio::time::Instant::now() + HANDOVER_EVENT_TIMEOUT;
-    let mut during_index = 1usize;
-    let during = loop {
-        if tokio::time::Instant::now() >= during_deadline {
-            bail!(
-                "relay-a viewer did not receive an object from the new publisher while the old session was open"
-            );
-        }
-        let payload = handover_payload(during_index);
-        new_publisher
-            .send_object(during_index as u64, payload.clone())
-            .await?;
-        viewer_b
-            .wait_for_payload(&payload, HANDOVER_EVENT_TIMEOUT)
-            .await?;
-        let attempt_timeout = during_deadline
-            .saturating_duration_since(tokio::time::Instant::now())
-            .min(Duration::from_millis(500));
-        if viewer_a
-            .try_wait_for_payload(&payload, attempt_timeout)
-            .await?
-        {
-            break payload;
-        }
-        during_index += 1;
-    };
-    viewer_a.assert_no_publish_done()?;
-    viewer_b.assert_no_publish_done()?;
-
-    old_publisher.close_with_error(TerminationErrorCode::NoError, "handover");
-    tokio::time::timeout(HANDOVER_EVENT_TIMEOUT, old_session.closed())
-        .await
-        .context("old publisher session did not close")?;
-    drop(old_publisher);
-
-    let after_index = during_index + 1;
-    let after = handover_payload(after_index);
-    new_publisher
-        .send_object(after_index as u64, after.clone())
-        .await?;
-    viewer_a
-        .wait_for_payload(&after, HANDOVER_EVENT_TIMEOUT)
-        .await?;
-    viewer_b
-        .wait_for_payload(&after, HANDOVER_EVENT_TIMEOUT)
-        .await?;
-    viewer_a.assert_no_publish_done()?;
-    viewer_b.assert_no_publish_done()?;
-    viewer_a.wait_for_payload(&during, Duration::ZERO).await?;
-    viewer_b.wait_for_payload(&during, Duration::ZERO).await?;
-
-    new_publisher.close_with_error(TerminationErrorCode::NoError, "handover done");
-    tokio::time::timeout(HANDOVER_EVENT_TIMEOUT, new_session.closed())
-        .await
-        .context("new publisher session did not close")?;
-    drop(new_publisher);
-    viewer_a
-        .wait_for_publish_done(HANDOVER_PUBLISH_DONE_TIMEOUT)
-        .await?;
-    viewer_b
-        .wait_for_publish_done(HANDOVER_PUBLISH_DONE_TIMEOUT)
-        .await?;
-
-    tracing::info!(
-        scenario = name,
-        "subscribe reconnect handover scenario passed"
-    );
+    tracing::info!(scenario = name, "reconnect handover scenario passed");
     Ok(())
 }
 
@@ -2277,20 +2065,12 @@ async fn run_goaway_handover_scenario(
     let track = TrackName::from(track_name);
     let payloads: Vec<Vec<u8>> = (0..5).map(handover_payload).collect();
 
-    let mut viewer_a = Viewer::connect_publish_viewer(
-        &config.relay_a_url,
-        namespace.clone(),
-        namespace.clone(),
-        track.clone(),
-    )
-    .await?;
-    let mut viewer_b = Viewer::connect_publish_viewer(
-        &config.relay_b_url,
-        namespace.clone(),
-        namespace.clone(),
-        track.clone(),
-    )
-    .await?;
+    let mut viewer_a =
+        Viewer::connect_publish_viewer(&config.relay_a_url, namespace.clone(), track.clone())
+            .await?;
+    let mut viewer_b =
+        Viewer::connect_publish_viewer(&config.relay_b_url, namespace.clone(), track.clone())
+            .await?;
 
     let old_session = Arc::new(connect_with_retry(&config.relay_a_url).await?);
     let old_subscription = old_session
@@ -2301,13 +2081,7 @@ async fn run_goaway_handover_scenario(
     viewer_a.wait_for_subscribed(HANDOVER_EVENT_TIMEOUT).await?;
     viewer_b.wait_for_subscribed(HANDOVER_EVENT_TIMEOUT).await?;
 
-    send_object_at(
-        old_session.clone(),
-        old_subscription.clone(),
-        0,
-        payloads[0].clone(),
-    )
-    .await?;
+    send_object_at(&old_session, &old_subscription, 0, payloads[0].clone()).await?;
     viewer_a
         .wait_for_payload(&payloads[0], HANDOVER_EVENT_TIMEOUT)
         .await?;
@@ -2340,13 +2114,7 @@ async fn run_goaway_handover_scenario(
         .publish(namespace.clone(), track.clone(), PublishOption::default())
         .await
         .context("publisher failed to publish track on relay-b")?;
-    send_object_at(
-        new_session.clone(),
-        new_subscription.clone(),
-        1,
-        payloads[1].clone(),
-    )
-    .await?;
+    send_object_at(&new_session, &new_subscription, 1, payloads[1].clone()).await?;
     viewer_b
         .wait_for_payload(&payloads[1], HANDOVER_EVENT_TIMEOUT)
         .await?;
@@ -2358,13 +2126,9 @@ async fn run_goaway_handover_scenario(
         .context("old publisher session did not close")?;
     drop(old_subscription);
 
-    let mut migrated_viewer = Viewer::connect_publish_viewer(
-        &config.relay_b_url,
-        namespace.clone(),
-        namespace.clone(),
-        track.clone(),
-    )
-    .await?;
+    let mut migrated_viewer =
+        Viewer::connect_publish_viewer(&config.relay_b_url, namespace.clone(), track.clone())
+            .await?;
     migrated_viewer
         .wait_for_subscribed(HANDOVER_EVENT_TIMEOUT)
         .await?;
@@ -2380,8 +2144,8 @@ async fn run_goaway_handover_scenario(
 
     for (index, payload) in payloads.iter().enumerate().skip(2) {
         send_object_at(
-            new_session.clone(),
-            new_subscription.clone(),
+            &new_session,
+            &new_subscription,
             index as u64,
             payload.clone(),
         )
@@ -2478,7 +2242,7 @@ fn spawn_publisher_event_loop(
                     );
                     handler.ok(1_000_000, ContentExists::False).await?;
                     let downstream_subscription = handler.into_subscription(0);
-                    send_test_object(session.clone(), downstream_subscription, payload).await?;
+                    send_object_at(&session, &downstream_subscription, 0, payload).await?;
                     return Ok(());
                 }
                 SessionEvent::ProtocolViolation() => bail!("publisher protocol violation"),
@@ -2487,24 +2251,6 @@ fn spawn_publisher_event_loop(
             }
         }
     })
-}
-
-async fn send_test_object(
-    session: Arc<Session>,
-    downstream_subscription: Subscription,
-    payload: &'static [u8],
-) -> anyhow::Result<()> {
-    let stream_factory = session.publisher().create_stream(&downstream_subscription);
-    let uninitialized = stream_factory
-        .next(moqt::object::StreamPriority::NEUTRAL)
-        .await?;
-    let mut stream = uninitialized.start(subgroup_zero(0)).await?;
-    stream
-        .send_object(&payload_object(0, 0, Bytes::from_static(payload)))
-        .await?;
-    stream.close().await?;
-    tracing::info!("publisher sent test object");
-    Ok(())
 }
 
 fn spawn_subscriber_namespace_event_loop(
@@ -2531,91 +2277,6 @@ fn spawn_subscriber_namespace_event_loop(
             }
         }
     })
-}
-
-async fn subscribe_and_receive_one_object(
-    session: Arc<Session>,
-    track_namespace: String,
-    track_name: String,
-) -> anyhow::Result<Vec<u8>> {
-    subscribe_and_receive_one_object_after_subscribe(
-        session,
-        track_namespace,
-        track_name,
-        || async { Ok(()) },
-    )
-    .await
-}
-
-async fn subscribe_and_receive_one_object_after_subscribe<F, Fut>(
-    session: Arc<Session>,
-    track_namespace: String,
-    track_name: String,
-    after_subscribe: F,
-) -> anyhow::Result<Vec<u8>>
-where
-    F: FnOnce() -> Fut,
-    Fut: Future<Output = anyhow::Result<()>>,
-{
-    let receive = async {
-        let option = SubscribeOption::default();
-        tracing::info!(
-            %track_namespace,
-            %track_name,
-            "subscriber sending SUBSCRIBE"
-        );
-        let subscription = session
-            .subscriber()
-            .subscribe(
-                TrackNamespace::from_fields(track_namespace.split('/')),
-                TrackName::from(track_name),
-                option,
-            )
-            .await
-            .context("subscriber failed to subscribe")?;
-        tracing::info!(
-            track_alias = subscription.track_alias(),
-            "subscriber received SUBSCRIBE_OK; accepting data receiver"
-        );
-        after_subscribe().await?;
-        let mut receiver = session
-            .subscriber()
-            .accept_data_receiver(&subscription)
-            .await
-            .context("subscriber failed to accept data receiver")?;
-        tracing::info!("subscriber accepted data receiver; waiting for object payload");
-
-        loop {
-            match receiver.next().await? {
-                None => anyhow::bail!("the subscription ended before an object arrived"),
-                Some(TrackData::Subgroup(mut stream)) => loop {
-                    let Some(subgroup) = stream.receive().await? else {
-                        anyhow::bail!("stream ended before receiving an object");
-                    };
-                    if let Subgroup::Object(object) = subgroup
-                        && !object.payload.is_empty()
-                    {
-                        tracing::info!(
-                            payload_len = object.payload.len(),
-                            "subscriber received stream object"
-                        );
-                        return Ok(object.payload.to_vec());
-                    }
-                },
-                Some(TrackData::Datagram(object)) if !object.payload.is_empty() => {
-                    tracing::info!(
-                        payload_len = object.payload.len(),
-                        "subscriber received datagram object"
-                    );
-                    return Ok(object.payload.to_vec());
-                }
-                Some(TrackData::Datagram(_)) => {}
-            }
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(15), receive)
-        .await
-        .context("timed out waiting for subscriber object")?
 }
 
 async fn delete_redis_keys(redis_url: &str, keys: &[String]) -> anyhow::Result<()> {
@@ -2681,12 +2342,4 @@ fn relay_key(relay_id: &str) -> String {
 
 fn scenario_namespace(base: &str, run_id: &str, scenario: &str) -> String {
     format!("{base}/{run_id}/{scenario}")
-}
-
-fn run_id() -> String {
-    let millis = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map(|duration| duration.as_millis())
-        .unwrap_or_default();
-    format!("run-{millis}")
 }
