@@ -220,15 +220,6 @@ pub(crate) struct RequestUpdateMessage {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct SubscribeTracksMessage {
-    pub(crate) request_id: u64,
-    pub(crate) track_namespace_prefix: TrackNamespace,
-    pub(crate) authorization_tokens: Vec<AuthorizationToken>,
-    pub(crate) forward: bool,
-    pub(crate) trace_context: Option<TraceContext>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PublishBlockedMessage {
     pub(crate) track_namespace_suffix: TrackNamespace,
     pub(crate) track_name: TrackName,
@@ -241,7 +232,9 @@ pub(crate) enum Message {
     Subscribe(Subscribe),
     SubscribeOk(SubscribeOkMessage),
     RequestUpdate(RequestUpdateMessage),
-    Publish { publish: Publish },
+    Publish {
+        publish: Publish,
+    },
     PublishDone(PublishDoneMessage),
     Fetch(Fetch),
     FetchOk(FetchOkMessage),
@@ -250,7 +243,10 @@ pub(crate) enum Message {
     Namespace(TrackNamespace),
     NamespaceDone(TrackNamespace),
     SubscribeNamespace(SubscribeNamespace),
-    SubscribeTracks(SubscribeTracksMessage),
+    SubscribeTracks {
+        request: SubscribeNamespace,
+        forward: bool,
+    },
     PublishBlocked(PublishBlockedMessage),
     RequestOk(RequestOkMessage),
     RequestError(RequestErrorMessage),
@@ -311,9 +307,8 @@ fn decode_payload(message_type: u64, buf: &mut Bytes) -> Result<Message, DecodeE
             track_properties: get_track_properties(buf)?,
         }),
         PUBLISH_NAMESPACE => {
-            let request_id = get_vi64(buf)?;
-            let track_namespace = get_track_namespace(buf)?;
-            let parameters = get_parameters(buf, NAMESPACE_PARAMETERS)?;
+            let (request_id, track_namespace, parameters) =
+                decode_namespace_request(buf, NAMESPACE_PARAMETERS)?;
             Message::PublishNamespace(PublishNamespace {
                 request_id,
                 track_namespace,
@@ -322,9 +317,8 @@ fn decode_payload(message_type: u64, buf: &mut Bytes) -> Result<Message, DecodeE
             })
         }
         SUBSCRIBE_NAMESPACE => {
-            let request_id = get_vi64(buf)?;
-            let track_namespace_prefix = get_track_namespace(buf)?;
-            let parameters = get_parameters(buf, NAMESPACE_PARAMETERS)?;
+            let (request_id, track_namespace_prefix, parameters) =
+                decode_namespace_request(buf, NAMESPACE_PARAMETERS)?;
             Message::SubscribeNamespace(SubscribeNamespace {
                 request_id,
                 track_namespace_prefix,
@@ -333,19 +327,20 @@ fn decode_payload(message_type: u64, buf: &mut Bytes) -> Result<Message, DecodeE
             })
         }
         SUBSCRIBE_TRACKS => {
-            let request_id = get_vi64(buf)?;
-            let track_namespace_prefix = get_track_namespace(buf)?;
-            let parameters = get_parameters(buf, SUBSCRIBE_TRACKS_PARAMETERS)?;
+            let (request_id, track_namespace_prefix, parameters) =
+                decode_namespace_request(buf, SUBSCRIBE_TRACKS_PARAMETERS)?;
             let forward = !parameters
                 .iter()
                 .any(|parameter| *parameter == Parameter::Forward(false));
-            Message::SubscribeTracks(SubscribeTracksMessage {
-                request_id,
-                track_namespace_prefix,
-                trace_context: trace_context(&parameters),
-                authorization_tokens: tokens(parameters),
+            Message::SubscribeTracks {
+                request: SubscribeNamespace {
+                    request_id,
+                    track_namespace_prefix,
+                    trace_context: trace_context(&parameters),
+                    authorization_token: tokens(parameters),
+                },
                 forward,
-            })
+            }
         }
         NAMESPACE => Message::Namespace(get_track_namespace(buf)?),
         NAMESPACE_DONE => Message::NamespaceDone(get_track_namespace(buf)?),
@@ -384,6 +379,16 @@ fn trace_context(parameters: &[Parameter]) -> Option<TraceContext> {
         Parameter::TraceContext(trace_context) => trace_context.clone(),
         _ => None,
     })
+}
+
+fn decode_namespace_request(
+    buf: &mut Bytes,
+    allowed: &[u64],
+) -> Result<(u64, TrackNamespace, Vec<Parameter>), DecodeError> {
+    let request_id = get_vi64(buf)?;
+    let track_namespace = get_track_namespace(buf)?;
+    let parameters = get_parameters(buf, allowed)?;
+    Ok((request_id, track_namespace, parameters))
 }
 
 fn trace_context_parameter(trace_context: &Option<TraceContext>) -> Option<Parameter> {
@@ -822,8 +827,12 @@ fn encode_namespace_request(
     namespace: &TrackNamespace,
     tokens: &[AuthorizationToken],
     trace_context: &Option<TraceContext>,
+    forward: bool,
 ) -> anyhow::Result<BytesMut> {
     let mut parameters = token_parameters(tokens);
+    if !forward {
+        parameters.push(Parameter::Forward(false));
+    }
     parameters.extend(trace_context_parameter(trace_context));
     let mut payload = BytesMut::new();
     put_vi64(&mut payload, request_id);
@@ -839,6 +848,7 @@ pub(crate) fn encode_publish_namespace(message: &PublishNamespace) -> anyhow::Re
         &message.track_namespace,
         &message.authorization_token,
         &message.trace_context,
+        true,
     )
 }
 
@@ -849,22 +859,22 @@ pub(crate) fn encode_subscribe_namespace(message: &SubscribeNamespace) -> anyhow
         &message.track_namespace_prefix,
         &message.authorization_token,
         &message.trace_context,
+        true,
     )
 }
 
 pub(crate) fn encode_subscribe_tracks(
-    message: &SubscribeTracksMessage,
+    message: &SubscribeNamespace,
+    forward: bool,
 ) -> anyhow::Result<BytesMut> {
-    let mut payload = BytesMut::new();
-    put_vi64(&mut payload, message.request_id);
-    put_track_namespace(&mut payload, &message.track_namespace_prefix)?;
-    let mut parameters = token_parameters(&message.authorization_tokens);
-    if !message.forward {
-        parameters.push(Parameter::Forward(false));
-    }
-    parameters.extend(trace_context_parameter(&message.trace_context));
-    put_parameters(&mut payload, &parameters)?;
-    frame(SUBSCRIBE_TRACKS, &payload)
+    encode_namespace_request(
+        SUBSCRIBE_TRACKS,
+        message.request_id,
+        &message.track_namespace_prefix,
+        &message.authorization_token,
+        &message.trace_context,
+        forward,
+    )
 }
 
 pub(crate) fn encode_publish_blocked(
@@ -1395,19 +1405,18 @@ mod tests {
     fn subscribe_tracks_round_trips_with_its_forward_state() {
         for forward in [false, true] {
             // Arrange
-            let subscribe_tracks = SubscribeTracksMessage {
+            let request = SubscribeNamespace {
                 request_id: 12,
                 track_namespace_prefix: TrackNamespace::from(["live"]),
-                authorization_tokens: vec![AuthorizationToken::use_value_utf8("jwt")],
-                forward,
+                authorization_token: vec![AuthorizationToken::use_value_utf8("jwt")],
                 trace_context: traceparent(),
             };
 
             // Act
-            let decoded = decode(encode_subscribe_tracks(&subscribe_tracks).unwrap());
+            let decoded = decode(encode_subscribe_tracks(&request, forward).unwrap());
 
             // Assert
-            assert_eq!(decoded, Message::SubscribeTracks(subscribe_tracks));
+            assert_eq!(decoded, Message::SubscribeTracks { request, forward });
         }
     }
 

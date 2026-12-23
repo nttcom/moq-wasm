@@ -28,8 +28,7 @@ use crate::{
                 control_messages::messages::{
                     fetch::FetchParams, fetch_cancel::FetchCancel,
                     publish_namespace_done::PublishNamespaceDone,
-                    subscribe_namespace::SubscribeNamespace, subscribe_update::SubscribeUpdate,
-                    unsubscribe_namespace::UnsubscribeNamespace,
+                    subscribe_update::SubscribeUpdate, unsubscribe_namespace::UnsubscribeNamespace,
                 },
                 enums::RequestId,
                 error_codes::{PublishDoneCode, RequestErrorCode},
@@ -269,7 +268,7 @@ impl IncomingRequestTask {
             Message::Publish { publish, .. } => publish.request_id,
             Message::PublishNamespace(m) => m.request_id,
             Message::SubscribeNamespace(m) => m.request_id,
-            Message::SubscribeTracks(m) => m.request_id,
+            Message::SubscribeTracks { request, .. } => request.request_id,
             _ => {
                 close_on_violation(scope, "a request stream does not begin with a request");
                 return None;
@@ -394,18 +393,13 @@ impl IncomingRequestTask {
                     true,
                 )),
             ),
-            Message::SubscribeTracks(subscribe_tracks) => (
-                RequestStreamKind::SubscribeTracks(subscribe_tracks.track_namespace_prefix.clone()),
+            Message::SubscribeTracks { request, forward } => (
+                RequestStreamKind::SubscribeTracks(request.track_namespace_prefix.clone()),
                 SessionEvent::SubscribeNameSpace(SubscribeNamespaceHandler::with_interest(
                     scope.connection.clone(),
-                    SubscribeNamespace {
-                        request_id: subscribe_tracks.request_id,
-                        track_namespace_prefix: subscribe_tracks.track_namespace_prefix,
-                        authorization_token: subscribe_tracks.authorization_tokens,
-                        trace_context: subscribe_tracks.trace_context,
-                    },
+                    request,
                     NamespaceInterest::Tracks,
-                    subscribe_tracks.forward,
+                    forward,
                 )),
             ),
             _ => unreachable!("non-request messages returned above"),

@@ -483,14 +483,8 @@ impl ControlChannel {
             OutgoingRequest::SubscribeTracks(subscribe_tracks) => (
                 subscribe_tracks.request_id,
                 RequestStreamKind::SubscribeTracks(subscribe_tracks.track_namespace_prefix.clone()),
-                messages::encode_subscribe_tracks(&messages::SubscribeTracksMessage {
-                    request_id: subscribe_tracks.request_id,
-                    track_namespace_prefix: subscribe_tracks.track_namespace_prefix,
-                    authorization_tokens: subscribe_tracks.authorization_token,
-                    forward: true,
-                    trace_context: subscribe_tracks.trace_context,
-                })
-                .map_err(encoding_failed)?,
+                messages::encode_subscribe_tracks(&subscribe_tracks, true)
+                    .map_err(encoding_failed)?,
                 None,
             ),
         };
@@ -878,7 +872,7 @@ mod tests {
                     control_messages::messages::{
                         fetch::Fetch as FetchMessage, parameters::group_order::GroupOrder,
                         publish_namespace::PublishNamespace, subscribe::Subscribe,
-                        subscribe_ok::SubscribeOk,
+                        subscribe_namespace::SubscribeNamespace, subscribe_ok::SubscribeOk,
                     },
                     enums::{RequestRejection, ResponseMessage},
                 },
@@ -3002,14 +2996,13 @@ mod tests {
         let connection = client.publisher().session.connection();
         let (send_stream, receive_stream) = connection.transport.open_bi().await.unwrap();
         let sender = StreamSender::new(send_stream);
-        let message = messages::encode_subscribe_tracks(&messages::SubscribeTracksMessage {
+        let request = SubscribeNamespace {
             request_id: connection.control.take_request_id().await,
             track_namespace_prefix: TrackNamespace::from([prefix]),
-            authorization_tokens: vec![],
-            forward,
+            authorization_token: vec![],
             trace_context: None,
-        })
-        .unwrap();
+        };
+        let message = messages::encode_subscribe_tracks(&request, forward).unwrap();
         sender.send(&message).await.unwrap();
         let event = next_event(server).await;
         let SessionEvent::SubscribeNameSpace(handler) = event else {
@@ -5195,13 +5188,15 @@ mod tests {
         let request_id = connection.control.take_request_id().await;
         let prefix = TrackNamespace::from(["live"]);
         let request = if tracks {
-            messages::encode_subscribe_tracks(&messages::SubscribeTracksMessage {
-                request_id,
-                track_namespace_prefix: prefix,
-                authorization_tokens: vec![],
-                forward: true,
-                trace_context: None,
-            })
+            messages::encode_subscribe_tracks(
+                &SubscribeNamespace {
+                    request_id,
+                    track_namespace_prefix: prefix,
+                    authorization_token: vec![],
+                    trace_context: None,
+                },
+                true,
+            )
         } else {
             messages::encode_subscribe_namespace(&crate::modules::moqt::control_plane::control_messages::messages::subscribe_namespace::SubscribeNamespace {
                 request_id,
