@@ -168,6 +168,22 @@ fn transcript(transcription: Transcription) -> Option<Transcript> {
     })
 }
 
+/// Removes the spaces Gemini puts between Japanese words. A space between two
+/// ASCII characters stays, so English words remain separate.
+fn without_japanese_word_spacing(text: &str) -> String {
+    let characters: Vec<char> = text.chars().collect();
+    let is_japanese = |index: usize| characters.get(index).is_some_and(|c| !c.is_ascii());
+    characters
+        .iter()
+        .enumerate()
+        .filter(|&(index, &character)| {
+            let after_japanese = index.checked_sub(1).is_some_and(is_japanese);
+            character != ' ' || !(after_japanese || is_japanese(index + 1))
+        })
+        .map(|(_, character)| character)
+        .collect()
+}
+
 pub(crate) fn audio_message(samples: &[i16]) -> String {
     let bytes: Vec<u8> = samples
         .iter()
@@ -203,7 +219,10 @@ pub(crate) fn parse_server_message(text: &str) -> Result<Vec<ServerEvent>> {
         None => (Vec::new(), None, None),
     };
     if let Some(transcript) = input_transcription.and_then(transcript) {
-        events.push(ServerEvent::InputTranscript(transcript));
+        events.push(ServerEvent::InputTranscript(Transcript {
+            text: without_japanese_word_spacing(&transcript.text),
+            ..transcript
+        }));
     }
     if let Some(transcript) = output_transcription.and_then(transcript) {
         events.push(ServerEvent::OutputTranscript(transcript));
@@ -325,6 +344,30 @@ mod tests {
                 }),
                 ServerEvent::OutputTranscript(Transcript {
                     text: "Hello".to_string(),
+                    finished: false
+                }),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_source_transcript_loses_spaces_next_to_japanese_only() {
+        // Arrange
+        let text = r#"{"serverContent":{"inputTranscription":{"text":"今日 は Google Cloud の 話 です 。"},"outputTranscription":{"text":"오늘은 구글 이야기"}}}"#;
+
+        // Act
+        let events = parse_server_message(text).expect("parsed");
+
+        // Assert: the translation keeps its spaces, which Korean needs
+        assert_eq!(
+            events,
+            vec![
+                ServerEvent::InputTranscript(Transcript {
+                    text: "今日はGoogle Cloudの話です。".to_string(),
+                    finished: false
+                }),
+                ServerEvent::OutputTranscript(Transcript {
+                    text: "오늘은 구글 이야기".to_string(),
                     finished: false
                 }),
             ]
