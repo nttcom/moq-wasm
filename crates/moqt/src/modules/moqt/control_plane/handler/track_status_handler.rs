@@ -20,7 +20,6 @@ use crate::{
     },
     modules::transport::transport_send_stream::TransportSendError,
     object::GroupOrder,
-    subscribe::FilterType,
 };
 
 #[derive(Debug, Clone)]
@@ -28,10 +27,7 @@ pub struct TrackStatusHandler {
     request_id: u64,
     track_namespace: TrackNamespace,
     track_name: TrackName,
-    subscriber_priority: u8,
     group_order: GroupOrder,
-    forward: bool,
-    filter_type: FilterType,
     authorization_tokens: Vec<AuthorizationToken>,
     guard: ResponseGuard,
 }
@@ -54,10 +50,7 @@ impl TrackStatusHandler {
                 .get(),
             track_namespace: track_status.track_namespace,
             track_name: track_status.track_name,
-            subscriber_priority: track_status.subscriber_priority,
             group_order: track_status.group_order,
-            forward: track_status.forward,
-            filter_type: track_status.filter_type,
             authorization_tokens: track_status.authorization_tokens,
             guard,
         }
@@ -120,22 +113,6 @@ impl TrackStatusHandler {
 
     pub fn track_name(&self) -> &TrackName {
         &self.track_name
-    }
-
-    pub fn subscriber_priority(&self) -> u8 {
-        self.subscriber_priority
-    }
-
-    pub fn group_order(&self) -> GroupOrder {
-        self.group_order
-    }
-
-    pub fn forward(&self) -> bool {
-        self.forward
-    }
-
-    pub fn filter_type(&self) -> FilterType {
-        self.filter_type
     }
 }
 
