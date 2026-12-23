@@ -1098,10 +1098,7 @@ async fn joining_fetch_payloads(
     let objects = receive_fetch(receiver).await?;
     Ok(objects
         .into_iter()
-        .map(|object| {
-            tracing::info!(location = ?object.location, "joining fetch received object");
-            object.payload.to_vec()
-        })
+        .map(|object| object.payload.to_vec())
         .collect())
 }
 

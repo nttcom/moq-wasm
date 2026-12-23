@@ -103,7 +103,7 @@ async fn run_fetch_ns(
         "g{}:o{}..g{}:o{}",
         start.group_id, start.object_id, end.group_id, end.object_id
     );
-    let objects = receive_fetch_ids(receiver, label, "", &format!("fetch {range}")).await?;
+    let objects = receive_fetch_ids(receiver, label, &format!("fetch {range}")).await?;
     tracing::info!("[{}] fetch done {}", label, range);
     Ok(FetchRunResult {
         objects,
@@ -129,40 +129,24 @@ async fn run_joining_fetch(
         .fetch_relative_joining(joining, joining_start, FetchOption::default())
         .await?;
     let receiver = subscriber.accept_fetch_receiver(&handle).await?;
-    let received = receive_fetch_ids(receiver, label, "joining ", "joining fetch").await?;
+    let received = receive_fetch_ids(receiver, label, "joining fetch").await?;
     tracing::info!("[{}] joining fetch done", label);
     Ok(received)
 }
 
-/// `prefix` starts the name of each logged object and `request` names the
-/// FETCH in a receive error.
+/// `request` names the FETCH in a receive error.
 async fn receive_fetch_ids(
     receiver: FetchDataReceiver,
     label: &str,
-    prefix: &str,
     request: &str,
 ) -> anyhow::Result<Vec<(u64, u64)>> {
     let objects = receive_fetch(receiver)
         .await
         .with_context(|| format!("[{label}] {request} failed"))?;
-    let mut received = Vec::new();
-    for obj in objects {
-        let payload = if obj.payload.is_empty() {
-            format!("{:?}", obj.status)
-        } else {
-            String::from_utf8_lossy(&obj.payload).to_string()
-        };
-        tracing::info!(
-            "[{}] {}g{}:o{} = {}",
-            label,
-            prefix,
-            obj.location.group_id,
-            obj.location.object_id,
-            payload
-        );
-        received.push((obj.location.group_id, obj.location.object_id));
-    }
-    Ok(received)
+    Ok(objects
+        .into_iter()
+        .map(|object| (object.location.group_id, object.location.object_id))
+        .collect())
 }
 
 async fn carol(

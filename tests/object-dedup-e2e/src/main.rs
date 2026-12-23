@@ -159,22 +159,17 @@ async fn run_fetch(
         .await?;
     let receiver = subscriber.accept_fetch_receiver(&handle).await?;
     let objects = receive_fetch(receiver).await?;
-    let mut received = Vec::new();
-    for obj in objects {
-        let payload = if obj.payload.is_empty() {
-            format!("{:?}", obj.status)
-        } else {
-            String::from_utf8_lossy(&obj.payload).to_string()
-        };
-        tracing::info!(
-            "[bob] g{}:o{} = {}",
-            obj.location.group_id,
-            obj.location.object_id,
-            payload
-        );
-        received.push((obj.location.group_id, obj.location.object_id, payload));
-    }
-    Ok(received)
+    Ok(objects
+        .into_iter()
+        .map(|object| {
+            let payload = if object.payload.is_empty() {
+                format!("{:?}", object.status)
+            } else {
+                String::from_utf8_lossy(&object.payload).to_string()
+            };
+            (object.location.group_id, object.location.object_id, payload)
+        })
+        .collect())
 }
 
 #[tokio::main]
