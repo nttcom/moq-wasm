@@ -1,18 +1,15 @@
-use std::{collections::VecDeque, path::Path as LocalPath, sync::Arc, time::Duration};
+use std::{path::Path as LocalPath, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, ensure};
 use broadcast::selection::{self, AudioChoice, SourceChoice, TrackChoice, VideoChoice};
-use mediapack::{
-    MediaEvent, Timestamp,
-    loc::{self, LocObject},
-};
+use mediapack::{Timestamp, loc};
 use msf::KnownTrackRole;
 use transcode::{EventSource, SampledFrame};
 
 use crate::{
     VisualIndexArgs,
     archive_chunks::digest,
-    archive_reader::{StoredRecording, StoredTrack, TrackObjects, latest_listed_track},
+    archive_reader::{StoredRecording, StoredTrack, latest_listed_track, track_loc_events},
     composite::{Kind, MemberFiles, PlacedFiles, events, placed_files, room_origin},
     manifest::download_all_strict,
     recorder::Content,
@@ -349,53 +346,13 @@ async fn video_events(
     codec: loc::VideoCodec,
     dir: &LocalPath,
 ) -> Result<EventSource> {
-    let chunks = recording.download_track_chunks(track, dir).await?;
-    Ok(Box::new(LocEvents {
-        demuxer: loc::Demuxer::video(codec).with_capture_origin(Timestamp::ZERO),
-        objects: chunks.objects(),
-        pending: VecDeque::new(),
-        failed: false,
-    }))
-}
-
-struct LocEvents {
-    demuxer: loc::Demuxer,
-    objects: TrackObjects,
-    pending: VecDeque<MediaEvent>,
-    failed: bool,
-}
-
-impl Iterator for LocEvents {
-    type Item = Result<MediaEvent>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.failed {
-            return None;
-        }
-        loop {
-            if let Some(event) = self.pending.pop_front() {
-                return Some(Ok(event));
-            }
-            let object = match self.objects.next()? {
-                Ok(object) => object,
-                Err(error) => {
-                    self.failed = true;
-                    return Some(Err(error));
-                }
-            };
-            let object = LocObject {
-                extensions: loc::from_extension_headers(&object.extension_headers),
-                payload: object.payload,
-            };
-            match self.demuxer.push(&object) {
-                Ok(events) => self.pending.extend(events),
-                Err(error) => {
-                    self.failed = true;
-                    return Some(Err(error));
-                }
-            }
-        }
-    }
+    track_loc_events(
+        recording,
+        track,
+        loc::Demuxer::video(codec).with_capture_origin(Timestamp::ZERO),
+        dir,
+    )
+    .await
 }
 
 pub(crate) async fn run(args: VisualIndexArgs) -> Result<()> {
