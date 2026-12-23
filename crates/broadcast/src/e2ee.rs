@@ -31,6 +31,8 @@ pub enum E2eeError {
     UnsupportedMoqtVersion(Version),
     #[error("an end-to-end encrypted broadcast does not accept GroupBoundary::At")]
     GroupBoundaryAt,
+    #[error("with_keys must be called before the broadcast registers a track")]
+    TracksRegistered,
     #[error(transparent)]
     InvalidTrackName(#[from] InvalidTrackName),
     #[error(transparent)]
