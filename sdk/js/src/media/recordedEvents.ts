@@ -1,12 +1,12 @@
-import { type MoqLocation, type MoqSession, SessionClosedError } from '../core/session'
+import { type MoqSession, SessionClosedError } from '../core/session'
 import { parseCatalog } from '../../pkg/moqt'
 import { catalogTrackNamespace, extractCatalogTracks } from './catalog'
 import { type EventKind, dataText, eventKindOf } from './chat'
 import { type EventRecord, parseEventTimelineObject } from './eventTimeline'
 import { isObject } from './internal/json'
+import { endAfter } from './internal/location'
 import type { BroadcastCatalog } from './player/broadcastCatalog'
 
-const MAX_U64 = 0xffff_ffff_ffff_ffffn
 const CAPTION_US = 4_000_000
 
 /// One record of a participant's event timeline track in a replayed
@@ -174,10 +174,4 @@ async function fetchTrackPayloads(
     }
   }
   return payloads
-}
-
-/// Point after `largest`, with an object ID of `u64::MAX` wrapping to Object 0,
-/// the whole group (draft-18 §10.12.1), as `Location::end_after`.
-function endAfter(largest: MoqLocation): bigint {
-  return largest.objectId === MAX_U64 ? 0n : largest.objectId + 1n
 }

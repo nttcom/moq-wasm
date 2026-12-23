@@ -7,6 +7,8 @@ export type PlayableRange = { startMicros: number; endMicros: number; live: bool
 export type GroupMember = {
   readonly audioContext: AudioContext | undefined
   range(): PlayableRange | undefined
+  /// True when `range()` is undefined because the media timeline could not be received, not because it is still loading.
+  rangeFailed(): boolean
   livePositionMicros(): number | undefined
   join(link: GroupLink): void
   leave(positionMicros: number | undefined): void

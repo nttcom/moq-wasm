@@ -362,6 +362,7 @@ export type LivePlayerState = {
     playbackRate: number;
     playbackRateAdjustable: boolean;
     catalogStatus: PlayerStatus;
+    mediaTimelineStatus: PlayerStatus;
     playbackStatus: PlayerStatus;
     rewindStatus: PlayerStatus;
     seek: SeekAxis & {
@@ -723,6 +724,13 @@ export type PlayerStatusDetail = {
     returning: boolean;
 } | {
     key: 'catalogError';
+    message: string;
+} | {
+    key: 'mediaTimelineNotLoaded';
+} | {
+    key: 'mediaTimelineLoaded';
+} | {
+    key: 'mediaTimelineError';
     message: string;
 } | {
     key: 'tracksLoaded';

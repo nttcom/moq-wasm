@@ -241,6 +241,22 @@ await player.dispose()
 await catalog.close()
 ```
 
+A recording's media timeline gives its player the range. When the timeline cannot be received, `start` still resolves and the player reports it in `state.mediaTimelineStatus`; read it in `onStateChange` to show the error and stop waiting for that participant:
+
+```ts
+const player = new LivePlayer({
+  container,
+  callbacks: {
+    onStateChange: () => {
+      const { mediaTimelineStatus } = player.state
+      if (mediaTimelineStatus.state === 'error') {
+        showError(mediaTimelineStatus.text)
+      }
+    }
+  }
+})
+```
+
 ## Authentication
 
 Pass a static JWT or an async provider to `MoqSession.connect`. The provider is called before every `CLIENT_SETUP` (including reconnects and `GOAWAY` moves) and during a session before its token expires, so it must return a token of the same app that expires later than the one the session has:

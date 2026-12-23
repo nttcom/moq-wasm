@@ -79,7 +79,7 @@ class LivePlayer {
 - **Lifecycle**: `start`/`stop` preserve user settings (packaging, volume, buffer policy, catch-up). Call `dispose` when discarding a per-broadcast player to close decoder workers, `AudioContext`s, and picture elements.
 - **`LocLive`**: Standalone live LOC pipeline (`configureTrack`, `push`, `setBufferPolicy`, `reset`, `dispose`, `stats`, exposing `playout` and `picture`) for pages managing their own subscriptions.
 - **`PlaybackGroup`**: Coordinates multiple players on one capture-time position (`add`, `remove`, `play`, `pause`, `seek`, `skip`, `goLive`, `state: { mode, positionMicros, paused, ended }`).
-- **State & stats**: `LivePlayerState` exposes tracks, selection, `mode` (`live`/`review`), `isLive`, `ended`, `inRange`, `paused`, `stalled`, playback rate, statuses, seek range, and observer aliases. `LivePlayerStats` = `LiveStats` (frame size, viewer delay, buffer/target, output latency, arrival spread, bitrates, A/V offset, audio breaks, video drops/late, shed) + object count.
+- **State & stats**: `LivePlayerState` exposes tracks, selection, `mode` (`live`/`review`), `isLive`, `ended`, `inRange`, `paused`, `stalled`, playback rate, statuses (`catalogStatus`, `mediaTimelineStatus`, `playbackStatus`, `rewindStatus`), seek range, and observer aliases. `LivePlayerStats` = `LiveStats` (frame size, viewer delay, buffer/target, output latency, arrival spread, bitrates, A/V offset, audio breaks, video drops/late, shed) + object count.
 
 ## Modules (L1)
 
@@ -169,13 +169,13 @@ stateDiagram-v2
 - **Playback speed**: `0.5x`–`2x` (with `preservesPitch`) enabled in CMAF review only; > 1x auto-returns to live upon reaching the live edge and resets to `1x`.
 
 ### VOD (`isLive: false`)
-- Reads media timeline via `SUBSCRIBE` + joining FETCH (all groups closed, including newest); plays from group 0 via review FETCH windows without `TRACK_STATUS` or media `SUBSCRIBE`.
+- Reads the media timeline with `SUBSCRIBE` and a standalone FETCH (all groups closed, including newest); plays from group 0 via review FETCH windows without `TRACK_STATUS` or media `SUBSCRIBE`. A timeline that cannot be received (SUBSCRIBE or FETCH failure, empty or malformed document, PUBLISH_DONE before a document, or a catalog without one) is reported in `state.mediaTimelineStatus`; the VOD then cannot be played until the player is stopped and started again, and `PlaybackGroup` no longer waits for its range.
 - Seek bar spans timeline start to `trackDuration` (§5.2.36); `goLive` is a no-op and `LIVE` button is hidden; finishing sets `state.ended` (resuming restarts from group 0).
 
 ### Playback Group (`PlaybackGroup`)
 - Aligns players **only during review/VOD** using one shared `ReviewClock` + `AudioContext` (drifted by the first scheduled sound; late chunks on other players drop). Live players run independently at their own live edges.
 - Checks every 250 ms whether the group position falls inside each player's replayable/VOD range: out-of-range players hold (`state.inRange = false`, Forward `0`, no FETCH) until reached. A live player's range ends at its live seek boundary (the newest group start, or the live edge with no group) so the group goes live there rather than fetching an open group. CMAF players align at seek time but pace on their own media element clock.
-- `add`/`remove` work dynamically; adding a VOD player (or receiving its first timeline) starts the group at the earliest known start. A seek or skip keeps the group pause, including when it goes live; an explicit `goLive()` resumes. All VOD players finishing pauses the group and sets `state.ended`.
+- `add`/`remove` work dynamically; adding a VOD player (or receiving its first timeline) starts the group at the earliest known start. A seek or skip keeps the group pause, including when it goes live; an explicit `goLive()` resumes. All VOD players finishing pauses the group and sets `state.ended`; a player whose media timeline failed (`rangeFailed`) is ignored for that check, while one still loading keeps the group from ending.
 
 ### Catalog, Packaging, Rendition Switch & ABR
 - **Catalog**: Subscribed + joining FETCH of `SUBSCRIBE_OK`'s largest group (skipped if no content exists). Newest group wins regardless of arrival order; redefining a track reconfigures its decoder. Invalid/missing `initRef` logs a warning. Tracks specifying `namespace` (§5.2.2) subscribe under that namespace (e.g., `live-translate`).

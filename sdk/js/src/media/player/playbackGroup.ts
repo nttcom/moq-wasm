@@ -21,8 +21,9 @@ export type PlaybackGroupState = {
   /// undefined while live.
   positionMicros: number | undefined
   paused: boolean
-  /// Set once every player is VOD and the position has passed the end of
-  /// every range and the last added event; ending pauses the group.
+  /// Set once the position has passed the end of every VOD range (a player
+  /// whose media timeline could not be received is ignored) and the last added
+  /// event; ending pauses the group.
   ended: boolean
   /// From the earliest start to the latest end of the players' ranges and the
   /// added events (a live player's range ends at its live edge); undefined
@@ -308,7 +309,9 @@ export class PlaybackGroup {
     if (this.ended || this.paused || positionMicros === undefined) {
       return
     }
-    const ranges = [...this.members.values()].map(({ member }) => member.range())
+    const ranges = [...this.members.values()]
+      .filter(({ member }) => !member.rangeFailed())
+      .map(({ member }) => member.range())
     if (this.events) {
       ranges.push({ ...this.events, live: false })
     }

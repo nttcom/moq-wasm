@@ -1,11 +1,14 @@
 import {
+  type MoqLocation,
   type MoqSubscribeOptions,
   type MoqSubscription,
   type PublishDone,
+  type ReceivedObject,
   SessionClosedError
 } from '../../core/session'
 import { type TrackContext, nextDeliveryId, observedObjectHandler, sessionOf } from './trackContext'
 import { getErrorMessage } from '../internal/status'
+import { endAfter } from '../internal/location'
 import { TEXT_PRIORITY } from './trackPriority'
 import type { CatalogDecryptionError } from './broadcastCatalog'
 
@@ -13,6 +16,12 @@ export type TextTrackHandler = (text: string, groupId: bigint) => void
 
 type TextTrackOptions = {
   currentGroup?: boolean
+  /// Called when a `currentGroup` track is read with `SUBSCRIBE` and a standalone
+  /// FETCH, and the FETCH fails or returns no object with a payload.
+  /// `subscribeCurrentGroup` reads the group through a joining FETCH whose
+  /// failure moqt only logs at debug level, so a one-object track such as a VOD
+  /// media timeline would wait forever.
+  onCurrentGroupMissing?: (error: unknown) => void
   onEnded?: (done: PublishDone) => void
   priority?: number
   delivery?: Pick<MoqSubscribeOptions, 'deliveryTimeoutMs' | 'groupOrder'>
@@ -40,9 +49,10 @@ export class TextTracks {
       ...options.delivery,
       keys: this.context.keys
     }
-    const handle = options.currentGroup
-      ? await session.subscribeCurrentGroup(namespace, name, subscribe)
-      : await session.subscribe(namespace, name, subscribe)
+    const handle =
+      options.currentGroup && !options.onCurrentGroupMissing
+        ? await session.subscribeCurrentGroup(namespace, name, subscribe)
+        : await session.subscribe(namespace, name, subscribe)
     if (options.onDecryptionOutcome) {
       handle.setDecryptionOutcomeListener(options.onDecryptionOutcome)
     }
@@ -70,10 +80,52 @@ export class TextTracks {
         this.context.log('info', `${name} read ended: ${error}`)
       }
     })
+    if (options.currentGroup && options.onCurrentGroupMissing) {
+      const largest = handle.largest
+      if (largest) {
+        void this.fetchCurrentGroup(subscription, largest, observed, options.onCurrentGroupMissing)
+      }
+    }
     this.context.log('info', `subscribed ${namespace.join('/')}/${name}`)
     return () => {
       const index = this.subscribed.indexOf(subscription)
       return this.close(index < 0 ? [] : this.subscribed.splice(index, 1))
+    }
+  }
+
+  private async fetchCurrentGroup(
+    subscription: TextSubscription,
+    largest: MoqLocation,
+    observed: (groupId: bigint, object: ReceivedObject, cached: boolean) => void,
+    onMissing: (error: unknown) => void
+  ): Promise<void> {
+    const { namespace } = this.context
+    const session = sessionOf(this.context)
+    let received = false
+    try {
+      const objects = await session.fetch(
+        namespace,
+        subscription.name,
+        { groupId: largest.groupId, objectId: 0n },
+        { groupId: largest.groupId, objectId: endAfter(largest) },
+        { keys: this.context.keys }
+      )
+      for await (const object of objects) {
+        if (!this.subscribed.includes(subscription)) {
+          return
+        }
+        if (object.objectPayload.byteLength > 0) {
+          received = true
+        }
+        observed(object.groupId, object, false)
+      }
+      if (!received && this.subscribed.includes(subscription)) {
+        onMissing(new Error('the FETCH returned no object'))
+      }
+    } catch (error) {
+      if (this.subscribed.includes(subscription)) {
+        onMissing(error)
+      }
     }
   }
 
