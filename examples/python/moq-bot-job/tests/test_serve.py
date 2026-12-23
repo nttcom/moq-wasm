@@ -58,7 +58,7 @@ async def read_exited(response: aiohttp.ClientResponse) -> bytes:
         line = await asyncio.wait_for(response.content.readline(), 5)
         if not line:
             raise RuntimeError("response ended before exited")
-        if line.startswith(b"exited "):
+        if line != b"\n":
             return line
 
 
