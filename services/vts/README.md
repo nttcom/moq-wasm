@@ -66,12 +66,12 @@ To use your own apps in Compose, override `VTS_APPS_FILE` and mint a distinct to
 ## Run the prebuilt image
 
 ```shell
-docker run --rm -p 8081:8081 \
+docker run --rm --platform linux/amd64 -p 8081:8081 \
   -v "$PWD/services/vts/apps.example.json:/etc/vts/apps.json:ro" \
   ghcr.io/nttcom/moq-wasm/vts:master
 ```
 
-Mount your app registry at `/etc/vts/apps.json` or set `VTS_APPS_FILE` to another path. `VTS_PORT` defaults to `8081`. Set `VTS_TEMPORARY_APP_SECRET` to enable `temp-*` apps.
+The published image is `linux/amd64` only; an arm64 machine needs emulation, which Docker Desktop provides. Mount your app registry at `/etc/vts/apps.json` or set `VTS_APPS_FILE` to another path. `VTS_PORT` defaults to `8081`. Set `VTS_TEMPORARY_APP_SECRET` to enable `temp-*` apps.
 
 ## Deployment
 
