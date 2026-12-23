@@ -138,11 +138,11 @@ class BotDispatcher:
             headers=headers,
             timeout=REQUEST_TIMEOUT,
         ) as response:
-            answer = await response.json(content_type=None) or {}
             if response.status == 410:
+                answer = await response.json(content_type=None) or {}
                 raise BotEnded(answer.get("error", response.reason))
             response.raise_for_status()
-            return answer
+            return await response.json(content_type=None) or {}
 
 
 # Runs the bot in the job's room until it is cancelled, or returns once nobody is in the room. It
