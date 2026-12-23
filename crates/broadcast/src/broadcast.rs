@@ -376,15 +376,13 @@ impl Broadcast {
 
     /// Lists `track`, an event timeline (draft-ietf-moq-msf-02 §8), in the
     /// catalog, and sends the catalog. The caller writes its objects with
-    /// `send_object`, or with a `client::Session::publish_track` writer
-    /// registered with the same `retention`, which is how long the track
-    /// keeps each object for a FETCH. Its subgroups carry
-    /// `publisher_priority`, which a subscription keeps from the moment it
-    /// begins, so offering the track again with another priority reaches only
-    /// the later subscriptions. Offering a track of the same name again
-    /// replaces its entry. Fails for a track whose packaging is not
-    /// `eventtimeline`, once `close` was called, when the relay session has
-    /// ended, and with `PublishTrackError::OtherRetention` for a track
+    /// `send_object`, or with `Self::publish_track` registered with the same
+    /// `retention` (how long the track keeps each object for a FETCH) and
+    /// `priority`. Its subgroups carry `publisher_priority`, which a new
+    /// priority changes from the next group. Offering a track of the same
+    /// name again replaces its entry. Fails for a track whose packaging is
+    /// not `eventtimeline`, once `close` was called, when the relay session
+    /// has ended, and with `PublishTrackError::OtherRetention` for a track
     /// registered before with another retention.
     pub async fn offer_event_timeline(
         &self,

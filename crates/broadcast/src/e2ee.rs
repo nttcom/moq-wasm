@@ -512,6 +512,7 @@ mod tests {
     use moqt::{
         TrackName, Version,
         client::{self, GroupStartOptions, PublishTrackOptions, ReceivedObject, SubscribeOptions},
+        fetch::{Fetch, FetchOption},
         object::{ExtensionHeaders, KeyValuePair, Location, ObjectStatus, VariantType},
         publish::{GroupBoundary, OutgoingObject, Retention},
         wire::draft18,
@@ -1319,6 +1320,128 @@ mod tests {
 
         // Assert
         assert_eq!(record, serde_json::json!({"T": 1, "data": "a"}));
+    }
+
+    #[tokio::test]
+    async fn an_offered_priority_change_decrypts_on_an_open_subscription() {
+        // Arrange
+        let mut relay = FakeRelay::spawn_draft18("e2ee-offer-priority-live");
+        let keys = keys_with_send_key(1, 1);
+        let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
+        let retention = Retention::For(TEST_TIMEOUT);
+        broadcast
+            .offer_event_timeline(
+                Track::new("events", KnownPackaging::EventTimeline, true),
+                200,
+                retention,
+            )
+            .await
+            .unwrap();
+        broadcast
+            .offer_event_timeline(
+                Track::new("events", KnownPackaging::EventTimeline, true),
+                100,
+                retention,
+            )
+            .await
+            .unwrap();
+        let payload = Bytes::from_static(br#"[{"T":2}]"#);
+
+        // Act
+        broadcast
+            .send_object(
+                "events",
+                OutgoingObject::plain(GroupBoundary::Next, payload.clone()),
+            )
+            .await
+            .unwrap();
+        let object = relay.first_track_object("events").await;
+        let received = track_decryption(&keys, NAMESPACE, "events")
+            .try_unprotect(object.into())
+            .unwrap();
+
+        // Assert
+        assert_eq!(received.publisher_priority, 100);
+        assert_eq!(received.payload, payload);
+    }
+
+    #[tokio::test]
+    async fn an_offered_priority_change_decrypts_on_fetched_objects() {
+        // Arrange
+        let mut relay = FakeRelay::spawn_draft18("e2ee-offer-priority-fetch");
+        let keys = keys_with_send_key(1, 1);
+        let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
+        let retention = Retention::For(TEST_TIMEOUT);
+        broadcast
+            .offer_event_timeline(
+                Track::new("events", KnownPackaging::EventTimeline, true),
+                200,
+                retention,
+            )
+            .await
+            .unwrap();
+        for (group, payload) in [
+            (GroupBoundary::Next, &b"a"[..]),
+            (GroupBoundary::Within, &b"b"[..]),
+        ] {
+            broadcast
+                .send_object(
+                    "events",
+                    OutgoingObject::plain(group, Bytes::copy_from_slice(payload)),
+                )
+                .await
+                .unwrap();
+        }
+        broadcast
+            .offer_event_timeline(
+                Track::new("events", KnownPackaging::EventTimeline, true),
+                100,
+                retention,
+            )
+            .await
+            .unwrap();
+        let relay_session = relay.session().await;
+
+        // Act
+        let objects = tokio::time::timeout(TEST_TIMEOUT, async {
+            let mut subscriber = relay_session.subscriber();
+            let handle = subscriber
+                .fetch(
+                    parse_namespace_path(NAMESPACE),
+                    TrackName::from("events"),
+                    Location {
+                        group_id: 0,
+                        object_id: 0,
+                    },
+                    Location {
+                        group_id: u64::MAX,
+                        object_id: 0,
+                    },
+                    FetchOption::default(),
+                )
+                .await
+                .unwrap();
+            let mut receiver = subscriber.accept_fetch_receiver(&handle).await.unwrap();
+            let mut objects = Vec::new();
+            while let Fetch::Object(object) = receiver.receive().await.unwrap() {
+                objects.push(object);
+            }
+            objects
+        })
+        .await
+        .expect("the FETCH must be answered");
+
+        // Assert
+        assert_eq!(objects.len(), 2);
+        for object in objects {
+            assert_eq!(
+                track_decryption(&keys, NAMESPACE, "events")
+                    .try_unprotect(object.into())
+                    .unwrap()
+                    .publisher_priority,
+                200
+            );
+        }
     }
 
     #[tokio::test]

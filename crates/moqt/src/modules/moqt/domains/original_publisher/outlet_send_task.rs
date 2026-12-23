@@ -34,6 +34,7 @@ enum OutletCommand {
     Send {
         placement: Placement,
         payload: Payload,
+        publisher_priority: u8,
         reply: oneshot::Sender<Result<bool>>,
     },
     LeaveGroup,
@@ -74,11 +75,13 @@ impl OutletSendTask {
         &self,
         placement: Placement,
         payload: Payload,
+        publisher_priority: u8,
     ) -> impl Future<Output = Result<bool>> + use<> {
         let (reply, sent) = oneshot::channel();
         self.queue(OutletCommand::Send {
             placement,
             payload,
+            publisher_priority,
             reply,
         });
         async move { sent.await.unwrap_or(Ok(false)) }
@@ -125,8 +128,10 @@ async fn serve(
             OutletCommand::Send {
                 placement,
                 payload,
+                publisher_priority,
                 reply,
             } => {
+                writer.set_publisher_priority(publisher_priority);
                 let send = send(&mut writer, placement, payload);
                 let Some(result) = cancellation.run_until_cancelled(send).await else {
                     break;

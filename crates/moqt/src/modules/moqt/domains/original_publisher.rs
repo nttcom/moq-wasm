@@ -188,6 +188,7 @@ struct OriginTrack {
     subscribed: watch::Sender<bool>,
     delivery: Delivery,
     publisher_priority: u8,
+    group_priority: u8,
     lifecycle: Lifecycle,
     publish_withdrawal: Option<oneshot::Sender<()>>,
 }
@@ -275,6 +276,7 @@ impl OriginTrack {
             subscribed,
             delivery: Delivery::Undecided { datagrams: false },
             publisher_priority: DEFAULT_PRIORITY,
+            group_priority: DEFAULT_PRIORITY,
             lifecycle: Lifecycle::Live,
             publish_withdrawal: None,
         }
@@ -338,6 +340,7 @@ impl OriginTrack {
         state: Weak<Mutex<OriginState>>,
         key: &TrackKey,
         placement: Placement,
+        publisher_priority: u8,
         extension_headers: ExtensionHeaders,
         payload: Bytes,
     ) {
@@ -348,6 +351,7 @@ impl OriginTrack {
         self.cache.insert(
             CachedObject {
                 location: placement.location,
+                publisher_priority,
                 extension_headers,
                 payload,
             },
@@ -509,10 +513,10 @@ impl OriginalPublisher {
             })
     }
 
-    /// Sets the priority the track's subgroups, datagrams and FETCH responses
-    /// carry (draft-14 §7.1). Call this before the track is subscribed to: an
-    /// open subscription keeps the priority it began with. Fails for a track
-    /// that is not registered.
+    /// Sets the Publisher Priority the track's subgroups, datagrams and FETCH
+    /// responses carry (draft-14 §7.1). A new priority applies from the next
+    /// group; the open group and cached objects keep the priority they were
+    /// written with. Fails for a track that is not registered.
     pub async fn set_publisher_priority(
         &self,
         namespace: &TrackNamespace,
@@ -661,7 +665,7 @@ impl OriginalPublisher {
         Ok(())
     }
 
-    /// Sends an object built from its assigned `Location` and the track's
+    /// Sends an object built from its assigned `Location` and its group's
     /// Publisher Priority (draft-14 §7.1), with the same delivery semantics as
     /// `write`. `build` runs before committing the placement: an `Err` leaves
     /// numbering and cache untouched and returns `Ok(Err(error))`.
@@ -700,8 +704,8 @@ impl OriginalPublisher {
         Ok(outcome)
     }
 
-    /// Sends a single-object group built from its assigned `Location` and the
-    /// track's Publisher Priority (draft-14 §7.1), closing the group as
+    /// Sends a single-object group built from its assigned `Location` and its
+    /// group's Publisher Priority (draft-14 §7.1), closing the group as
     /// `write_group` does. A failed `build` leaves numbering and cache
     /// untouched and returns `Ok(Err(error))`.
     pub async fn write_group_transform<E>(
@@ -745,12 +749,17 @@ impl OriginalPublisher {
             let Some(placement) = track.preview(group)? else {
                 return Ok(Ok(WriteOutcome::NotSent));
             };
-            let (extension_headers, payload) =
-                match build(placement.location, track.publisher_priority) {
-                    Ok(built) => built,
-                    Err(error) => return Ok(Err(error)),
-                };
+            let priority = if placement.starts_group {
+                track.publisher_priority
+            } else {
+                track.group_priority
+            };
+            let (extension_headers, payload) = match build(placement.location, priority) {
+                Ok(built) => built,
+                Err(error) => return Ok(Err(error)),
+            };
             track.commit(placement);
+            track.group_priority = priority;
             if end_group && !track.delivery.datagrams() {
                 track.numbering.end_group();
             }
@@ -758,12 +767,12 @@ impl OriginalPublisher {
                 Arc::downgrade(&self.state),
                 &key,
                 placement,
+                priority,
                 extension_headers.clone(),
                 payload.clone(),
             );
             if track.delivery.datagrams() {
                 let senders = datagram_senders(track, placement);
-                let priority = track.publisher_priority;
                 drop(state);
                 let object = OutgoingObject {
                     group,
@@ -786,7 +795,7 @@ impl OriginalPublisher {
                     payload,
                 })
             };
-            let sends = queue_sends(track, placement, payload);
+            let sends = queue_sends(track, placement, payload, priority);
             (placement, sends)
         };
         write_outcome(&key, placement, join_all(sends).await).map(Ok)
@@ -1069,28 +1078,20 @@ impl OriginalPublisher {
             }
         };
         let range = state.tracks.get_mut(&key).map(|track| {
-            (
-                track
-                    .cache
-                    .resolve(start_location, end_location, executor::now()),
-                track.publisher_priority,
-            )
+            track
+                .cache
+                .resolve(start_location, end_location, executor::now())
         });
         let (code, reason) = match range {
             None => (RequestErrorCode::TrackDoesNotExist, "track not published"),
-            Some((FetchRange::InvalidRange, _)) => {
-                (RequestErrorCode::InvalidRange, "invalid range")
-            }
-            Some((FetchRange::NoObjects, _)) => {
+            Some(FetchRange::InvalidRange) => (RequestErrorCode::InvalidRange, "invalid range"),
+            Some(FetchRange::NoObjects) => {
                 (RequestErrorCode::NoObjects, "no cached objects in range")
             }
-            Some((
-                FetchRange::Serve {
-                    objects,
-                    end_location,
-                },
-                publisher_priority,
-            )) => {
+            Some(FetchRange::Serve {
+                objects,
+                end_location,
+            }) => {
                 tracing::info!(
                     request_id = handler.request_id,
                     track_namespace = %key.0,
@@ -1105,7 +1106,6 @@ impl OriginalPublisher {
                     handler,
                     objects,
                     end_location,
-                    publisher_priority,
                 );
                 state.fetches.insert(request_key, task);
                 return Ok(());
@@ -1239,13 +1239,18 @@ fn queue_sends(
     track: &OriginTrack,
     placement: Placement,
     payload: Payload,
+    publisher_priority: u8,
 ) -> Vec<impl Future<Output = Result<bool>> + use<>> {
     let mut sends = Vec::new();
     for serving in track.outlets.iter().filter_map(Outlet::serving) {
         if !serving.forward {
             serving.send_task.leave_group();
         } else if starts_at_or_before(serving.start, placement.location) {
-            sends.push(serving.send_task.send(placement, payload.clone()));
+            sends.push(
+                serving
+                    .send_task
+                    .send(placement, payload.clone(), publisher_priority),
+            );
         }
     }
     sends
@@ -2538,6 +2543,81 @@ mod tests {
                     received.payload
                 ),
                 (FIRST_GROUP_ID, 0, 9, Bytes::from_static(b"a"))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_publisher_priority_applies_from_the_next_group() {
+        for version in DRAFTS {
+            // Arrange
+            let peers = origin_with_track("origin-group-priority", RETENTION, version).await;
+            let origin = &peers.origin;
+            origin
+                .set_publisher_priority(&NAMESPACE, &TRACK, 7)
+                .await
+                .unwrap();
+            let accepted = publish(&peers).await;
+            let mut reader = subscribed_track_reader(&peers.server, &accepted).await;
+            let mut built = Vec::new();
+
+            // Act: the priority changes within the open group, then a new group starts
+            let mut write = async |boundary: GroupBoundary, payload: &'static [u8]| {
+                origin
+                    .write_transform(&NAMESPACE, &TRACK, boundary, |location, priority| {
+                        built.push((location, priority));
+                        Ok::<_, ()>((ExtensionHeaders::default(), Bytes::from_static(payload)))
+                    })
+                    .await
+                    .unwrap()
+                    .unwrap()
+            };
+            write(GroupBoundary::Next, b"a").await;
+            origin
+                .set_publisher_priority(&NAMESPACE, &TRACK, 9)
+                .await
+                .unwrap();
+            write(GroupBoundary::Within, b"b").await;
+            write(GroupBoundary::Next, b"c").await;
+            let live = [
+                within(reader.next_object()).await.unwrap().unwrap(),
+                within(reader.next_object()).await.unwrap().unwrap(),
+                within(reader.next_object()).await.unwrap().unwrap(),
+            ];
+            let (_, cached) = fetch(
+                &peers,
+                &TRACK,
+                location(FIRST_GROUP_ID, 0),
+                location(FIRST_GROUP_ID + 2, 0),
+                GroupOrder::Ascending,
+            )
+            .await
+            .unwrap();
+
+            // Assert: build, live headers and FETCH all see 7, 7, 9
+            assert_eq!(
+                built,
+                [
+                    (location(FIRST_GROUP_ID, 0), 7),
+                    (location(FIRST_GROUP_ID, 1), 7),
+                    (location(FIRST_GROUP_ID + 1, 0), 9),
+                ],
+                "{version:?}"
+            );
+            assert_eq!(
+                live.iter()
+                    .map(|object| object.publisher_priority)
+                    .collect::<Vec<_>>(),
+                [7, 7, 9],
+                "{version:?}"
+            );
+            assert_eq!(
+                cached
+                    .iter()
+                    .map(|object| object.publisher_priority)
+                    .collect::<Vec<_>>(),
+                [7, 7, 9],
+                "{version:?}"
             );
         }
     }
