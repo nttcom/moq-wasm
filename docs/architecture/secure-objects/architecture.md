@@ -463,7 +463,7 @@ Why ciphertext MoQ archiving is deferred from v1:
 | `examples/python/moq-meeting-transcriber`, `moq-ai-voice-agent`, `moq-camera-detection`, `moq-chat-moderation`, `moq-ptz-tracking` | `catalog`, LOC audio/video, `chat` via `moq_wasm.pipecat` | Unsupported in E2EE rooms (server-side AI bots hold no keys) |
 | `examples/rust/live-translate` | `catalog`, LOC audio via `RemoteBroadcast` | Unsupported in E2EE rooms (server-side translation holds no keys) |
 | `examples/rust/moq-cli` | `catalog`, raw tracks (`subscribe.rs`) | Plaintext only in v1 |
-| `examples/browser/examples/meeting` (and `media`) | `LocalBroadcast`, `RemoteBroadcast`, `LivePlayer` | E2EE-capable via `KeyRing` (optional room passphrase in the example UI; server-side recording unavailable) |
+| `examples/browser/examples/meeting` (and `media`) | `LocalBroadcast`, `RemoteBroadcast`, `LivePlayer` | E2EE-capable via `KeyRing` (optional room passphrase in the example UI; server-side recording and transcription unavailable) |
 
 ## 9. RFC 2119 Scope (`draft-ietf-moq-secure-objects-01`)
 

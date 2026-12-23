@@ -161,7 +161,7 @@ export function useRoomRecording(
   if (!reachable) {
     return null
   }
-  return { active, canRecord: !e2ee && temporaryAppToken() !== undefined, busy, error, start, stop, replays }
+  return { active, canRecord: temporaryAppToken() !== undefined, busy, error, start, stop, replays }
 }
 
 function replayUrl(recorderUrl: string, relayUrl: string, namespacePrefix: string, id: string): string {

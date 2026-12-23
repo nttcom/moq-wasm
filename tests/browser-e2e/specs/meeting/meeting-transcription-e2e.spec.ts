@@ -190,3 +190,57 @@ test('a GPU recognizer that is starting is announced, then its text reaches the 
   }
   asr.close()
 })
+
+test('a passphrase room offers no transcription choices', async ({ browser }) => {
+  // Arrange
+  const room = `e2ee captions room ${Date.now() % 100_000}`
+  const token = await newTemporaryApp()
+  const alice = await arrangeAppClient(browser, token)
+  await joinRoom(alice.page, room, 'alice', 'a', { passphrase: 'e2ee-captions-passphrase' })
+
+  // Act
+  await alice.page.page.getByTestId('activities-button').click()
+
+  // Assert: the menu says transcription is unavailable instead of offering a recognizer
+  await expect(alice.page.page.getByTestId('transcription-e2ee-unavailable')).toBeVisible()
+  await expect(alice.page.page.getByTestId('captions-e2e-haas-ja')).toHaveCount(0)
+  await alice.page.page.keyboard.press('Escape')
+
+  // Act
+  await openChat(alice.page)
+  await alice.page.page.getByTestId('transcript-tab').click()
+
+  // Assert: the sidebar says so too
+  await expect(alice.page.page.getByTestId('transcription-e2ee-unavailable')).toBeVisible()
+
+  await alice.page.leaveButton.click()
+  await alice.context.close()
+})
+
+test('a passphrase participant can stop an active recording', async ({ browser }) => {
+  // Arrange: the room's recorder bot is running
+  const room = `e2ee recording room ${Date.now() % 100_000}`
+  const token = await newTemporaryApp()
+  const alice = await arrangeAppClient(browser, token)
+  await alice.page.page.route('**/bots/recorder?*', (route) => route.fulfill({ json: { id: 'r1', state: 'running' } }))
+  await alice.page.page.route('**/recordings?*', (route) => route.fulfill({ json: { recordings: [] } }))
+  await joinRoom(alice.page, room, 'alice', 'a', { passphrase: 'e2ee-recording-passphrase' })
+
+  // Act
+  await alice.page.page.getByTestId('activities-button').click()
+
+  // Assert: the activities menu stops it instead of saying recording is unavailable
+  await expect(alice.page.page.getByTestId('record-stop')).toBeVisible()
+  await expect(alice.page.page.getByTestId('record-e2ee-unavailable')).toHaveCount(0)
+  await alice.page.page.keyboard.press('Escape')
+
+  // Act
+  await openChat(alice.page)
+  await alice.page.page.getByTestId('record-tab').click()
+
+  // Assert: the recording sidebar stops it too
+  await expect(alice.page.page.getByTestId('record-panel-stop')).toBeVisible()
+
+  await alice.page.leaveButton.click()
+  await alice.context.close()
+})

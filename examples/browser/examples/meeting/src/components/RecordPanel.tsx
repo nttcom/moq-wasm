@@ -3,19 +3,22 @@ import { RECORDING_CHOICES, type RoomRecordingControls, pendingRecordingLabel } 
 import { t } from '../../../../utils/i18n'
 
 export function RecordPanel({ recording, e2ee }: { recording: RoomRecordingControls | null; e2ee: boolean }) {
-  if (e2ee) {
-    return (
-      <p data-testid="record-e2ee-unavailable" className="mt-4 text-sm text-muted">
-        {t('E2EE ルームでは録画は利用できません', 'Recording is not available in E2EE rooms')}
-      </p>
-    )
-  }
+  const unavailable = e2ee && !recording?.active
+  const note = (
+    <p data-testid="record-e2ee-unavailable" className="mt-4 text-sm text-muted">
+      {t('E2EE ルームでは録画は利用できません', 'Recording is not available in E2EE rooms')}
+    </p>
+  )
   if (!recording) {
-    return <p className="mt-4 text-sm text-muted">{t('録画は利用できません', 'Recording is not available')}</p>
+    return unavailable ? (
+      note
+    ) : (
+      <p className="mt-4 text-sm text-muted">{t('録画は利用できません', 'Recording is not available')}</p>
+    )
   }
   return (
     <div className="mt-4 flex min-h-0 flex-1 flex-col gap-4">
-      {recording.canRecord && <RecordControls recording={recording} />}
+      {unavailable ? note : recording.canRecord && <RecordControls recording={recording} />}
       <div className="text-xs font-semibold uppercase tracking-wide text-muted">{t('録画', 'Recordings')}</div>
       <div className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-1">
         {recording.replays.length === 0 ? (
