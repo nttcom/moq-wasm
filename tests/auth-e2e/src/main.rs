@@ -18,7 +18,7 @@
 use std::{env, time::Duration};
 
 use anyhow::{Context, bail};
-use e2e_client::{receive_one_object, send_object_at, subscribe, unique_id};
+use e2e_client::{receive_one_object, retry_connect, send_object_at, subscribe, unique_id};
 use moqt::{
     CertificateVerification, ClientConfig, Endpoint, QUIC, RequestErrorCode, RequestFailure,
     Session, SessionEvent, TrackName, TrackNamespace, publish::PublishOption,
@@ -156,19 +156,8 @@ async fn run_all(config: &Config, tokens: Tokens) -> anyhow::Result<()> {
 }
 
 async fn wait_until_relay_accepts(url: &str, token: &str) -> anyhow::Result<()> {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-    let mut last_error = None;
-    while tokio::time::Instant::now() < deadline {
-        match connect(url, Some(token)).await {
-            Ok(_) => return Ok(()),
-            Err(error) => {
-                tracing::info!(?error, url, "relay is not ready yet");
-                last_error = Some(error);
-                tokio::time::sleep(Duration::from_millis(500)).await;
-            }
-        }
-    }
-    Err(last_error.unwrap_or_else(|| anyhow::anyhow!("failed to connect to {url}")))
+    retry_connect(url, || connect(url, Some(token))).await?;
+    Ok(())
 }
 
 async fn connect(url: &str, token: Option<&str>) -> anyhow::Result<Session> {

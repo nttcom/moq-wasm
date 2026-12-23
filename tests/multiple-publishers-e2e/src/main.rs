@@ -21,12 +21,11 @@ use std::collections::HashMap;
 use std::env;
 use std::time::Duration;
 
-use e2e_client::{connect, payload_object, relay_url, subgroup_zero};
+use e2e_client::{connect, relay_url, subscribe};
 use moqt::{
     TrackName, TrackNamespace,
-    object::{StreamDataSenderFactory, Subgroup, TrackData},
+    object::{Subgroup, TrackData},
     publish::PublishOption,
-    subscribe::SubscribeOption,
 };
 use tokio::sync::oneshot;
 
@@ -42,22 +41,6 @@ const LATE_GROUP: u64 = 4;
 
 pub(crate) fn object_payload(group_id: u64, object_id: u64) -> String {
     format!("g{group_id}:o{object_id}")
-}
-
-async fn send_group(
-    factory: &StreamDataSenderFactory,
-    who: &str,
-    group_id: u64,
-) -> anyhow::Result<()> {
-    let sender = factory.next(moqt::object::StreamPriority::NEUTRAL).await?;
-    let mut stream = sender.start(subgroup_zero(group_id)).await?;
-    for obj_id in 0..OBJECTS_PER_GROUP {
-        let payload = object_payload(group_id, obj_id);
-        let object = payload_object(group_id, obj_id, payload);
-        stream.send_object(&object).await?;
-        tracing::info!("[{}] sent g{}:o{}", who, group_id, obj_id);
-    }
-    stream.close().await
 }
 
 async fn alice(
@@ -78,7 +61,10 @@ async fn alice(
     let _ = ready_tx.send(());
 
     for group_id in 0..ALICE_GROUPS {
-        send_group(&factory, "alice", group_id).await?;
+        e2e_client::send_group(&factory, group_id, OBJECTS_PER_GROUP, |obj_id| {
+            object_payload(group_id, obj_id)
+        })
+        .await?;
         tokio::time::sleep(Duration::from_millis(300)).await;
     }
     tracing::info!("[alice] all groups sent");
@@ -110,7 +96,10 @@ async fn carol(go_rx: oneshot::Receiver<()>) -> anyhow::Result<()> {
     tracing::info!("[carol] publish ok");
     let factory = publisher.create_stream(&subscription);
     for group_id in 0..CAROL_GROUPS {
-        send_group(&factory, "carol", group_id).await?;
+        e2e_client::send_group(&factory, group_id, OBJECTS_PER_GROUP, |obj_id| {
+            object_payload(group_id, obj_id)
+        })
+        .await?;
     }
     tracing::info!("[carol] sent its groups");
     Ok(())
@@ -125,13 +114,7 @@ async fn bob(
 
     let session = connect(&relay_url()).await?;
     let mut subscriber = session.subscriber();
-    let subscription = subscriber
-        .subscribe(
-            TrackNamespace::from_fields(NAMESPACE.split('/')),
-            TrackName::from(TRACK_NAME),
-            SubscribeOption::default(),
-        )
-        .await?;
+    let subscription = subscribe(&session, NAMESPACE, TRACK_NAME).await?;
     tracing::info!(
         "[bob] subscribe ok, track_alias={}",
         subscription.track_alias()

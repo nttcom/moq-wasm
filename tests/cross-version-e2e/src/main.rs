@@ -30,22 +30,17 @@ use std::{
 };
 
 use anyhow::{Context as _, bail, ensure};
-use e2e_client::{receive_fetch, relay_url, subgroup_zero, unique_id};
+use e2e_client::{connect_with, payload_object, receive_fetch, relay_url, unique_id};
 use moqt::{
-    CertificateVerification, ClientConfig, Endpoint, QUIC, RequestErrorCode, RequestFailure,
-    Session, SessionEvent, Subscription, TrackName, TrackNamespace, TrackObject, TrackProperties,
-    TrackReader, Version,
+    CertificateVerification, ClientConfig, RequestErrorCode, RequestFailure, Session, SessionEvent,
+    Subscription, TrackName, TrackNamespace, TrackObject, TrackProperties, TrackReader, Version,
     fetch::{Fetch, FetchOption, FetchParams},
-    object::{
-        ContentExists, ExtensionHeaders, ForwardingPreference, KeyValuePair, Location, Object,
-        ObjectStatus, VariantType,
-    },
+    object::{ContentExists, ForwardingPreference, KeyValuePair, Location, Object, VariantType},
     publish::PublishOption,
     subscribe::SubscribeOption,
 };
 
 const TRACK_NAME: &str = "data";
-const PUBLISHER_PRIORITY: u8 = 128;
 const OBJECTS_PER_GROUP: u64 = 2;
 const RECEIVE_TIMEOUT: Duration = Duration::from_secs(5);
 /// The relay sends the datagram of Object ID `n` to a draft-14 subscriber
@@ -55,13 +50,16 @@ const CONVERTED_DATAGRAM_SUBGROUPS: u64 = 1 << 61;
 const SETTLE: Duration = Duration::from_millis(300);
 
 async fn connect(version: Version) -> anyhow::Result<Session> {
-    let endpoint = Endpoint::<QUIC>::create_client(&ClientConfig {
-        certificate_verification: CertificateVerification::Disabled,
-        follow_go_away: false,
-        versions: vec![version],
-        ..ClientConfig::default()
-    })?;
-    endpoint.connect(&relay_url()).await?.await
+    connect_with(
+        &relay_url(),
+        &ClientConfig {
+            certificate_verification: CertificateVerification::Disabled,
+            follow_go_away: false,
+            versions: vec![version],
+            ..ClientConfig::default()
+        },
+    )
+    .await
 }
 
 /// A namespace no earlier run used, so the relay cache holds nothing for it.
@@ -75,16 +73,8 @@ fn payload(group_id: u64, object_id: u64) -> String {
 
 fn object(group_id: u64, object_id: u64, forwarding: ForwardingPreference) -> Object {
     Object {
-        location: Location {
-            group_id,
-            object_id,
-        },
         forwarding,
-        publisher_priority: PUBLISHER_PRIORITY,
-        status: ObjectStatus::Normal,
-        extension_headers: ExtensionHeaders::default(),
-        payload: payload(group_id, object_id).into(),
-        ends_group: false,
+        ..payload_object(group_id, object_id, payload(group_id, object_id))
     }
 }
 
@@ -113,21 +103,10 @@ impl ServedTrack {
 
     async fn send_stream_group(&self, group_id: u64) -> anyhow::Result<()> {
         let factory = self.session.publisher().create_stream(&self.subscription);
-        let mut stream = factory
-            .next(moqt::object::StreamPriority::NEUTRAL)
-            .await?
-            .start(subgroup_zero(group_id))
-            .await?;
-        for object_id in 0..OBJECTS_PER_GROUP {
-            stream
-                .send_object(&object(
-                    group_id,
-                    object_id,
-                    ForwardingPreference::Subgroup { subgroup_id: 0 },
-                ))
-                .await?;
-        }
-        stream.close().await
+        e2e_client::send_group(&factory, group_id, OBJECTS_PER_GROUP, |object_id| {
+            payload(group_id, object_id)
+        })
+        .await
     }
 
     async fn send_datagram_group(&self, group_id: u64) -> anyhow::Result<()> {
