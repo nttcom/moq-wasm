@@ -445,10 +445,9 @@ impl SubgroupEncoder {
     }
 
     pub(crate) fn object(&mut self, object: &Object) -> anyhow::Result<BytesMut> {
-        match self {
-            Self::Draft14(encoder) => encoder.object(object),
-            Self::Draft18(encoder) => encoder.object(object),
-        }
+        let mut bytes = self.object_head(object, object.payload.len())?;
+        bytes.extend_from_slice(&object.payload);
+        Ok(bytes)
     }
 
     pub(crate) fn object_head(
