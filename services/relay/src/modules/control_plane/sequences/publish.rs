@@ -67,7 +67,6 @@ impl Publish {
                 self.send_publish_error(
                     session_id,
                     handler.as_ref(),
-                    RequestErrorCode::InternalError,
                     "Failed to start ingress for published track",
                 )
                 .await;
@@ -161,13 +160,8 @@ impl Publish {
             cache_store.publisher_left(track_key);
         }
         namespace_routes.withdraw_track(track_key, table).await;
-        self.send_publish_error(
-            session_id,
-            handler,
-            RequestErrorCode::InternalError,
-            "failed to register the track route",
-        )
-        .await;
+        self.send_publish_error(session_id, handler, "failed to register the track route")
+            .await;
         false
     }
 
@@ -175,10 +169,12 @@ impl Publish {
         &self,
         session_id: SessionId,
         handler: &dyn PublishHandler,
-        code: RequestErrorCode,
         reason: &str,
     ) {
-        if let Err(error) = handler.error(code, reason.to_string()).await {
+        if let Err(error) = handler
+            .error(RequestErrorCode::InternalError, reason.to_string())
+            .await
+        {
             tracing::debug!(
                 ?error,
                 session_id = %session_id,
