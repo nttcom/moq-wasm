@@ -80,16 +80,21 @@ class KeyRing:
     def on_key_rotation_needed(self, callback: Callable[[KeyRotationNeeded], None]) -> Callable[[], None]:
         """Call `callback` once per track and key when encryption reaches 75% of the AEAD limit.
 
+        Call it inside a running event loop (`RuntimeError` otherwise). A callback that refers to the
+        ring keeps it alive until the returned function is called.
+
         Returns a callable that stops the subscription.
         """
         if not callable(callback):
             raise TypeError(f"callback must be callable: {callback!r}")
+        loop = asyncio.get_running_loop()
         watch = self._handle.rotation_watch()
-        task = asyncio.ensure_future(_deliver_rotations(watch, callback))
-        self._rotation_tasks.add(task)
+        tasks = self._rotation_tasks
+        task = loop.create_task(_deliver_rotations(watch, callback))
+        tasks.add(task)
 
         def finished(task: asyncio.Task[None]) -> None:
-            self._rotation_tasks.discard(task)
+            tasks.discard(task)
             if not task.cancelled():
                 task.exception()
 

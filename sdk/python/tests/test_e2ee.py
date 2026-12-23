@@ -1,5 +1,7 @@
 import asyncio
+import gc
 import uuid
+import weakref
 from types import SimpleNamespace
 
 import pytest
@@ -106,6 +108,31 @@ async def test_key_ring_rotation_callbacks_receive_events_until_unsubscribed():
     # Assert
     assert received == [KeyRotationNeeded(7, ["anon", "room"], "video")]
     assert tasks[0].cancelled()
+
+
+def test_key_ring_rotation_callback_requires_a_running_event_loop():
+    # Arrange
+    ring = KeyRing.with_send_key(1, KEY1)
+
+    # Act / Assert
+    with pytest.raises(RuntimeError, match="no running event loop"):
+        ring.on_key_rotation_needed(lambda event: None)
+
+
+async def test_key_ring_rotation_callback_does_not_keep_the_ring_alive():
+    # Arrange: a rotation callback that does not refer to the ring
+    ring = KeyRing.with_send_key(1, KEY1)
+    reference = weakref.ref(ring)
+    ring.on_key_rotation_needed(lambda event: None)
+    tasks = list(ring._rotation_tasks)
+
+    # Act
+    del ring
+    gc.collect()
+
+    # Assert: nothing in the watch task holds the ring, so it can be collected and the watch ends
+    assert reference() is None
+    await within(asyncio.wait(tasks))
 
 
 async def test_encrypted_broadcast_round_trips_catalog_media_tracks_timeline_and_rotation(relay_url):
