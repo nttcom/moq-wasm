@@ -13,7 +13,7 @@ use crate::modules::{
         egress::fetch_delivery::{EgressFetchRequest, FetchDeliveryTask, FetchWait},
     },
     domain::{location_cursor::LocationCursor, session_id::SessionId, track_key::TrackKey},
-    session::{session_event::SessionEvent, session_repository::SessionRepository},
+    session::session_repository::SessionRepository,
 };
 
 pub(crate) struct FetchIngestStart {
@@ -121,14 +121,10 @@ impl FetchIngest {
                 if let Err(error) = filled {
                     tracing::error!(error = %format!("{error:#}"), "fetch ingest failed");
                     let error_code = if cache.is_malformed() {
-                        let publisher_mailbox_sender = session_repo
-                            .lock()
-                            .await
-                            .mailbox(upstream_publisher_session_id);
-                        if let Some(publisher_mailbox_sender) = publisher_mailbox_sender {
-                            let _ = publisher_mailbox_sender
-                                .send(SessionEvent::MalformedTrackDetected(track_key));
-                        }
+                        session_repo.lock().await.send_malformed_track_detected(
+                            upstream_publisher_session_id,
+                            track_key,
+                        );
                         Self::cancel_upstream_fetch(
                             session_repo.clone(),
                             upstream_publisher_session_id,

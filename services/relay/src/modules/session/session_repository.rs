@@ -6,7 +6,7 @@ use tracing::Span;
 use crate::modules::{
     auth::{session_expiry_task::SessionExpiryTask, verified_token::VerifiedToken},
     data_plane::egress::preemptible_streams::PreemptibleStreams,
-    domain::{session_id::SessionId, session_peer::SessionPeer},
+    domain::{session_id::SessionId, session_peer::SessionPeer, track_key::TrackKey},
     session::{
         Session, publisher::Publisher, remote_address_watch_task::RemoteAddressWatchTask,
         session_event::SessionEvent, subscriber::Subscriber,
@@ -165,6 +165,16 @@ impl SessionRepository {
         self.sessions
             .get(&session_id)
             .map(|entry| entry.mailbox_sender.clone())
+    }
+
+    pub(crate) fn send_malformed_track_detected(
+        &self,
+        publisher_session_id: SessionId,
+        track_key: TrackKey,
+    ) {
+        if let Some(mailbox) = self.mailbox(publisher_session_id) {
+            let _ = mailbox.send(SessionEvent::MalformedTrackDetected(track_key));
+        }
     }
 
     pub(crate) fn session_span(&self, session_id: SessionId) -> Option<Span> {

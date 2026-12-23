@@ -9,7 +9,7 @@ use crate::modules::{
         ingress::fetch_ingest::{FetchIngest, FetchIngestStart, FillBudget},
     },
     domain::session_id::SessionId,
-    session::{handler::fetch::FetchHandler, session_event::SessionEvent},
+    session::handler::fetch::FetchHandler,
 };
 
 pub(super) struct UpstreamFetchStart {
@@ -57,17 +57,13 @@ impl UpstreamFetchTask {
                     .cache_store
                     .get_or_create(&start.target.track_key)
                     .mark_malformed();
-                let publisher_mailbox_sender = start
+                start
                     .ctx
                     .forwarder
                     .repository
                     .lock()
                     .await
-                    .mailbox(publisher_session_id);
-                if let Some(publisher_mailbox_sender) = publisher_mailbox_sender {
-                    let _ = publisher_mailbox_sender
-                        .send(SessionEvent::MalformedTrackDetected(start.target.track_key));
-                }
+                    .send_malformed_track_detected(publisher_session_id, start.target.track_key);
                 return;
             }
             Err(NoUpstreamFetch::Refused) => return,
@@ -129,7 +125,7 @@ mod tests {
             data_plane::cache::store::TrackCacheStore,
             domain::{session_peer::SessionPeer, track_key::TrackKey},
             namespace_registry::NamespaceRegistry,
-            session::session_repository::SessionRepository,
+            session::{session_event::SessionEvent, session_repository::SessionRepository},
             test_support::{
                 mock_session::{
                     FetchAnswer, MockFetchHandler, mock_session_answering_fetch,
