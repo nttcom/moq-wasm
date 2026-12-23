@@ -83,6 +83,55 @@ async function subscribeAndExpectMedia(viewer: import('@playwright/test').Page, 
   await expectMediaFlowing(viewer, memberName)
 }
 
+async function expectTrioExchangesMedia(browser: Browser, roomPrefix: string, bobRelay: 'a' | 'b'): Promise<void> {
+  // Arrange
+  const alice = await arrangeMeetingClient(browser)
+  const bob = await arrangeMeetingClient(browser)
+  const carol = await arrangeMeetingClient(browser)
+
+  try {
+    const roomName = `${roomPrefix}-${Date.now()}`
+
+    // Act
+    await joinRoom(alice.page, roomName, 'alice', 'a')
+    await enableMedia(alice.page)
+    await joinRoom(bob.page, roomName, 'bob', bobRelay)
+    await enableMedia(bob.page)
+    await joinRoom(carol.page, roomName, 'carol', 'a')
+    await enableMedia(carol.page)
+
+    // Assert
+    await Promise.all([
+      expectCatalogSubscribed(alice.page.page, 'bob'),
+      expectCatalogSubscribed(alice.page.page, 'carol'),
+      expectCatalogSubscribed(bob.page.page, 'alice'),
+      expectCatalogSubscribed(bob.page.page, 'carol'),
+      expectCatalogSubscribed(carol.page.page, 'alice'),
+      expectCatalogSubscribed(carol.page.page, 'bob')
+    ])
+
+    // Act: subscribe all 6 paths up front to catch the initial keyframes.
+    await subscribeMedia(alice.page.page, 'bob')
+    await subscribeMedia(alice.page.page, 'carol')
+    await subscribeMedia(bob.page.page, 'alice')
+    await subscribeMedia(bob.page.page, 'carol')
+    await subscribeMedia(carol.page.page, 'alice')
+    await subscribeMedia(carol.page.page, 'bob')
+
+    // Assert
+    await expectMediaFlowing(alice.page.page, 'bob')
+    await expectMediaFlowing(alice.page.page, 'carol')
+    await expectMediaFlowing(bob.page.page, 'alice')
+    await expectMediaFlowing(bob.page.page, 'carol')
+    await expectMediaFlowing(carol.page.page, 'alice')
+    await expectMediaFlowing(carol.page.page, 'bob')
+  } finally {
+    await alice.context.close()
+    await bob.context.close()
+    await carol.context.close()
+  }
+}
+
 test('cross-relay: two clients on different relays see each other and receive video+audio', async ({ browser }) => {
   // Arrange
   const client1 = await arrangeMeetingClient(browser)
@@ -403,52 +452,7 @@ test('leave and rejoin with same memberName succeeds without stale-member failur
 })
 
 test('three clients in the same room all see each other and receive video+audio', async ({ browser }) => {
-  // Arrange
-  const alice = await arrangeMeetingClient(browser)
-  const bob = await arrangeMeetingClient(browser)
-  const carol = await arrangeMeetingClient(browser)
-
-  try {
-    const roomName = `e2e-trio-${Date.now()}`
-
-    // Act
-    await joinRoom(alice.page, roomName, 'alice', 'a')
-    await enableMedia(alice.page)
-    await joinRoom(bob.page, roomName, 'bob', 'b')
-    await enableMedia(bob.page)
-    await joinRoom(carol.page, roomName, 'carol', 'a')
-    await enableMedia(carol.page)
-
-    // Assert
-    await Promise.all([
-      expectCatalogSubscribed(alice.page.page, 'bob'),
-      expectCatalogSubscribed(alice.page.page, 'carol'),
-      expectCatalogSubscribed(bob.page.page, 'alice'),
-      expectCatalogSubscribed(bob.page.page, 'carol'),
-      expectCatalogSubscribed(carol.page.page, 'alice'),
-      expectCatalogSubscribed(carol.page.page, 'bob')
-    ])
-
-    // Act: subscribe all 6 paths up front to catch the initial keyframes.
-    await subscribeMedia(alice.page.page, 'bob')
-    await subscribeMedia(alice.page.page, 'carol')
-    await subscribeMedia(bob.page.page, 'alice')
-    await subscribeMedia(bob.page.page, 'carol')
-    await subscribeMedia(carol.page.page, 'alice')
-    await subscribeMedia(carol.page.page, 'bob')
-
-    // Assert
-    await expectMediaFlowing(alice.page.page, 'bob')
-    await expectMediaFlowing(alice.page.page, 'carol')
-    await expectMediaFlowing(bob.page.page, 'alice')
-    await expectMediaFlowing(bob.page.page, 'carol')
-    await expectMediaFlowing(carol.page.page, 'alice')
-    await expectMediaFlowing(carol.page.page, 'bob')
-  } finally {
-    await alice.context.close()
-    await bob.context.close()
-    await carol.context.close()
-  }
+  await expectTrioExchangesMedia(browser, 'e2e-trio', 'b')
 })
 
 test('repeated leave and rejoin keeps reconnecting with the same memberName', async ({ browser }) => {
@@ -980,52 +984,7 @@ test('the stats charts of a member are drawn across the full panel width', async
 })
 
 test('multiple clients on a single relay all connect and receive video+audio', async ({ browser }) => {
-  // Arrange
-  const alice = await arrangeMeetingClient(browser)
-  const bob = await arrangeMeetingClient(browser)
-  const carol = await arrangeMeetingClient(browser)
-
-  try {
-    const roomName = `e2e-single-relay-${Date.now()}`
-
-    // Act
-    await joinRoom(alice.page, roomName, 'alice', 'a')
-    await enableMedia(alice.page)
-    await joinRoom(bob.page, roomName, 'bob', 'a')
-    await enableMedia(bob.page)
-    await joinRoom(carol.page, roomName, 'carol', 'a')
-    await enableMedia(carol.page)
-
-    // Assert
-    await Promise.all([
-      expectCatalogSubscribed(alice.page.page, 'bob'),
-      expectCatalogSubscribed(alice.page.page, 'carol'),
-      expectCatalogSubscribed(bob.page.page, 'alice'),
-      expectCatalogSubscribed(bob.page.page, 'carol'),
-      expectCatalogSubscribed(carol.page.page, 'alice'),
-      expectCatalogSubscribed(carol.page.page, 'bob')
-    ])
-
-    // Act
-    await subscribeMedia(alice.page.page, 'bob')
-    await subscribeMedia(alice.page.page, 'carol')
-    await subscribeMedia(bob.page.page, 'alice')
-    await subscribeMedia(bob.page.page, 'carol')
-    await subscribeMedia(carol.page.page, 'alice')
-    await subscribeMedia(carol.page.page, 'bob')
-
-    // Assert
-    await expectMediaFlowing(alice.page.page, 'bob')
-    await expectMediaFlowing(alice.page.page, 'carol')
-    await expectMediaFlowing(bob.page.page, 'alice')
-    await expectMediaFlowing(bob.page.page, 'carol')
-    await expectMediaFlowing(carol.page.page, 'alice')
-    await expectMediaFlowing(carol.page.page, 'bob')
-  } finally {
-    await alice.context.close()
-    await bob.context.close()
-    await carol.context.close()
-  }
+  await expectTrioExchangesMedia(browser, 'e2e-single-relay', 'a')
 })
 
 test('chat message sent by one client is displayed on the receiving client', async ({ browser }) => {
