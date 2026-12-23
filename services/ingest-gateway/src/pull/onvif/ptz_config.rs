@@ -110,7 +110,7 @@ pub(crate) fn extract_tokens(body: &str) -> Vec<String> {
         return Vec::new();
     };
     doc.descendants()
-        .filter(|node| node.is_element() && node.tag_name().name() == "PTZConfiguration")
+        .filter(|node| has_tag(*node, "PTZConfiguration"))
         .filter_map(|node| node.attribute("token").map(str::to_string))
         .collect()
 }
@@ -119,11 +119,10 @@ pub(crate) fn extract_range_from_config(body: &str, token: &str) -> PtzRange {
     let Ok(doc) = Document::parse(body) else {
         return PtzRange::default();
     };
-    let Some(config) = doc.descendants().find(|node| {
-        node.is_element()
-            && node.tag_name().name() == "PTZConfiguration"
-            && node.attribute("token") == Some(token)
-    }) else {
+    let Some(config) = doc
+        .descendants()
+        .find(|node| has_tag(*node, "PTZConfiguration") && node.attribute("token") == Some(token))
+    else {
         return PtzRange::default();
     };
     let node_token = find_text(config, "NodeToken").unwrap_or_else(|| "-".to_string());
@@ -181,14 +180,11 @@ pub(crate) fn update_range_from_options(mut range: PtzRange, body: &str) -> PtzR
     };
     let Some(options) = doc
         .descendants()
-        .find(|node| node.is_element() && node.tag_name().name() == "PTZConfigurationOptions")
+        .find(|node| has_tag(*node, "PTZConfigurationOptions"))
     else {
         return range;
     };
-    let Some(spaces) = options
-        .descendants()
-        .find(|node| node.is_element() && node.tag_name().name() == "Spaces")
-    else {
+    let Some(spaces) = options.descendants().find(|node| has_tag(*node, "Spaces")) else {
         return range;
     };
     for space in spaces.children().filter(|node| node.is_element()) {
