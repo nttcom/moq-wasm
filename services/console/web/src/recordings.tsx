@@ -737,7 +737,6 @@ function useTranscript(appId: string, id: string, enabled = true) {
         }
         if (reason instanceof ApiError && reason.code === 'no_transcript') {
           setMissing(true)
-          return
         }
         setError(describeError(reason))
       })
@@ -760,7 +759,7 @@ function SearchTranscript({ appId, hit, startMs }: { appId: string; hit: Recordi
       aside={<span className="text-xs text-muted">{formatUnixTime(hit.recorded_at / 1000)}</span>}
       className="mb-4.5"
     >
-      <ErrorText message={error} />
+      <ErrorText message={missing ? null : error} />
       {transcript && transcript.segments.length > 0 && (
         <TranscriptList segments={transcript.segments} highlightedIndex={highlightedIndex} />
       )}
