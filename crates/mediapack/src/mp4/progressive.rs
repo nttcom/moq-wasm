@@ -157,14 +157,30 @@ impl ProgressiveMp4 {
         mdat_payload_start
             .checked_add(mdat_payload_bytes)
             .context("fragment offset overflow")?;
+        let mut payload_offset = self.payload_offset;
+        payload_offset
+            .checked_add(mdat_payload_bytes)
+            .context("mdat payload size overflow")?;
 
         let mut intervals = Vec::new();
         let mut total_samples = 0_usize;
+        let mut staged_samples = Vec::new();
+        let mut staged_ranges = Vec::new();
         for run in &fragment.runs {
+            let track_index = self
+                .tracks
+                .iter()
+                .position(|track| track.track_id == run.track_id)
+                .with_context(|| format!("fragment references unknown track {}", run.track_id))?;
             let mut offset_in_mdat = run
                 .data_offset
                 .checked_sub(fragment.media_data_offset)
                 .context("trun data offset precedes mdat payload")?;
+            let mut decode_time = run.decode_time;
+            let mut chunk_source = None;
+            let mut chunk_bytes = 0_u64;
+            let mut chunk_samples = 0_u32;
+            let mut output_offset = payload_offset;
             for sample in &run.samples {
                 let end = offset_in_mdat
                     .checked_add(sample.size)
@@ -173,12 +189,49 @@ impl ProgressiveMp4 {
                     end <= mdat_payload_length,
                     "mdat is shorter than sample at offset {offset_in_mdat}"
                 );
-                u32::try_from(sample.size).context("sample size does not fit in 32 bits")?;
+                let size =
+                    u32::try_from(sample.size).context("sample size does not fit in 32 bits")?;
+                let source_offset = mdat_payload_start
+                    .checked_add(offset_in_mdat as u64)
+                    .context("sample offset overflow")?;
+                if chunk_source.is_none() {
+                    chunk_source = Some(source_offset);
+                }
                 intervals.push((offset_in_mdat, end));
                 total_samples = total_samples
                     .checked_add(1)
                     .context("sample count overflow")?;
+                staged_samples.push((
+                    track_index,
+                    SampleRecord {
+                        decode_time,
+                        duration: sample.duration,
+                        size,
+                        composition_offset: sample.composition_offset,
+                        is_sync: sample.is_sync,
+                        output_offset,
+                    },
+                ));
+                chunk_bytes = chunk_bytes
+                    .checked_add(sample.size as u64)
+                    .context("chunk size overflow")?;
+                chunk_samples = chunk_samples
+                    .checked_add(1)
+                    .context("sample count overflow")?;
+                output_offset = output_offset
+                    .checked_add(sample.size as u64)
+                    .context("mdat payload size overflow")?;
                 offset_in_mdat = end;
+                decode_time = decode_time
+                    .checked_add(sample.duration)
+                    .context("decode time overflow")?;
+            }
+            if chunk_samples > 0 {
+                payload_offset = output_offset;
+                if let Some(start) = chunk_source {
+                    let end = start.checked_add(chunk_bytes).context("range overflow")?;
+                    push_range(&mut staged_ranges, start, end);
+                }
             }
         }
         ensure!(total_samples > 0, "fragment has no samples");
@@ -202,84 +255,13 @@ impl ProgressiveMp4 {
             mdat_payload_length - position
         );
 
-        let Self {
-            tracks,
-            ranges,
-            payload_offset,
-        } = self;
-        for run in &fragment.runs {
-            tracks
-                .iter()
-                .position(|track| track.track_id == run.track_id)
-                .with_context(|| format!("fragment references unknown track {}", run.track_id))?;
-            let mut decode_time = run.decode_time;
-            for sample in &run.samples {
-                decode_time = decode_time
-                    .checked_add(sample.duration)
-                    .context("decode time overflow")?;
-            }
+        for (track_index, sample) in staged_samples {
+            self.tracks[track_index].samples.push(sample);
         }
-        payload_offset
-            .checked_add(mdat_payload_bytes)
-            .context("mdat payload size overflow")?;
-
-        for run in &fragment.runs {
-            let track_index = tracks
-                .iter()
-                .position(|track| track.track_id == run.track_id)
-                .context("fragment references a track that disappeared")?;
-            let track = &mut tracks[track_index];
-            let mut offset_in_mdat = run
-                .data_offset
-                .checked_sub(fragment.media_data_offset)
-                .context("trun data offset precedes mdat payload")?;
-            let mut decode_time = run.decode_time;
-            let mut chunk_source = None;
-            let mut chunk_bytes = 0_u64;
-            let mut chunk_samples = 0_u32;
-            let mut output_offset = *payload_offset;
-            for sample in &run.samples {
-                let end = offset_in_mdat
-                    .checked_add(sample.size)
-                    .context("sample offset overflow")?;
-                let size =
-                    u32::try_from(sample.size).context("sample size does not fit in 32 bits")?;
-                let source_offset = mdat_payload_start
-                    .checked_add(offset_in_mdat as u64)
-                    .context("sample offset overflow")?;
-                if chunk_source.is_none() {
-                    chunk_source = Some(source_offset);
-                }
-                track.samples.push(SampleRecord {
-                    decode_time,
-                    duration: sample.duration,
-                    size,
-                    composition_offset: sample.composition_offset,
-                    is_sync: sample.is_sync,
-                    output_offset,
-                });
-                chunk_bytes = chunk_bytes
-                    .checked_add(sample.size as u64)
-                    .context("chunk size overflow")?;
-                chunk_samples = chunk_samples
-                    .checked_add(1)
-                    .context("sample count overflow")?;
-                output_offset = output_offset
-                    .checked_add(sample.size as u64)
-                    .context("mdat payload size overflow")?;
-                offset_in_mdat = end;
-                decode_time = decode_time
-                    .checked_add(sample.duration)
-                    .context("decode time overflow")?;
-            }
-            if chunk_samples > 0 {
-                *payload_offset = output_offset;
-                if let Some(start) = chunk_source {
-                    let end = start.checked_add(chunk_bytes).context("range overflow")?;
-                    push_range(ranges, start, end);
-                }
-            }
+        for range in staged_ranges {
+            push_range(&mut self.ranges, range.start, range.end);
         }
+        self.payload_offset = payload_offset;
         Ok(())
     }
 
