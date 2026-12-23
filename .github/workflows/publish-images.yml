@@ -9,9 +9,11 @@ on:
       - master
   workflow_dispatch:
 
+# Runs wait in commit order instead of cancelling the waiting run, which would
+# leave that commit without its image.
 concurrency:
   group: publish-images
-  cancel-in-progress: false
+  queue: max
 
 jobs:
   publish:
