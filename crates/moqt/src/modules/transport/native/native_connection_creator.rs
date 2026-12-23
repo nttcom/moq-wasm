@@ -271,7 +271,7 @@ mod tests {
     use crate::modules::{
         moqt::version::{DEFAULT_VERSIONS, application_protocols},
         test_support::{
-            HANDSHAKE_TIMEOUT, assert_both_sides_open_bi_streams, connect_sessions,
+            HANDSHAKE_TIMEOUT, assert_both_sides_open_streams, connect_sessions,
             connect_transports, native_client, self_signed_server_config, server_transport_creator,
             spawn_native_server, within,
         },
@@ -337,7 +337,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn web_transport_sessions_keep_more_than_a_hundred_bidirectional_streams_open() {
+    async fn web_transport_sessions_keep_more_than_a_hundred_streams_of_each_kind_open() {
         // Arrange
         let protocols = application_protocols(DEFAULT_VERSIONS).unwrap();
         let (client, server) = connect_transports(
@@ -350,7 +350,7 @@ mod tests {
         .await;
 
         // Act / Assert
-        assert_both_sides_open_bi_streams(&client, &server).await;
+        assert_both_sides_open_streams(&client, &server).await;
     }
 
     #[tokio::test]
