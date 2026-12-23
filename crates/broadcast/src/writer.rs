@@ -111,31 +111,22 @@ pub(crate) async fn remove_track_after(
 
 async fn publish_queued_events(mut consumer: QueueConsumer, mut tracks: TrackPublisher) {
     while let Some(queued) = consumer.event_receiver.recv().await {
-        match queued {
-            Queued::Event(event) => {
-                if let Err(err) = tracks.push(&event).await {
-                    if !tracks.broadcast().is_closed() {
-                        tracing::error!(error = %format!("{err:#}"), "media publishing stopped");
-                    }
-                    let _ = consumer.failure_sender.send(err);
-                    return;
-                }
-            }
-            Queued::EndAudioGroup => {
-                if let Err(err) = tracks.end_audio_group().await {
-                    if !tracks.broadcast().is_closed() {
-                        tracing::error!(error = %format!("{err:#}"), "media publishing stopped");
-                    }
-                    let _ = consumer.failure_sender.send(err);
-                    return;
-                }
-            }
+        if let Err(err) = match queued {
+            Queued::Event(event) => tracks.push(&event).await,
+            Queued::EndAudioGroup => tracks.end_audio_group().await,
             Queued::RemoveTrack {
                 track_name,
                 done_sender,
             } => {
                 let _ = done_sender.send(tracks.remove_track(&track_name).await);
+                Ok(())
             }
+        } {
+            if !tracks.broadcast().is_closed() {
+                tracing::error!(error = %format!("{err:#}"), "media publishing stopped");
+            }
+            let _ = consumer.failure_sender.send(err);
+            return;
         }
     }
     if let Err(err) = tracks.finish_cmaf_video().await
