@@ -170,10 +170,13 @@ mod tests {
 
     use super::*;
     use crate::record::{Control, ControlReason, Episode, decode_object};
-    use test_support::{TestDriver, TestRobot, TestRoom, next_record, within};
+    use test_support::{
+        KeyedTestDriver, TestDriver, TestRobot, TestRoom, next_record, test_keys, within,
+    };
 
     const ROOM: &str = "anon/lab";
     const ALICE: &str = "anon/lab/operators/alice";
+    const BOB: &str = "anon/lab/operators/bob";
 
     const NEVER_STALE: ArbiterConfig = ArbiterConfig {
         max_action_age_ms: 300,
@@ -383,6 +386,66 @@ mod tests {
         assert_eq!(
             decode_object::<Episode>(&end.payload).unwrap()[0].data,
             Episode::End { id, success: true }
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_keyed_driver_drives_a_keyed_robot() {
+        // Arrange
+        let mut room = TestRoom::spawn("keyed-drive", ROOM).await;
+        let keys = test_keys();
+        let mut robot = TestRobot::run_with_keys(&mut room, NEVER_STALE, keys.clone()).await;
+        let bob = KeyedTestDriver::join(&room, BOB, keys).await;
+
+        // Act
+        let command = within(async {
+            loop {
+                bob.send_fresh_action(vec![0.5, -0.25]).await;
+                if let Ok(Some(command)) =
+                    tokio::time::timeout(Duration::from_millis(20), robot.robot.next_command())
+                        .await
+                {
+                    return command;
+                }
+            }
+        })
+        .await;
+
+        // Assert
+        assert!(
+            matches!(&command, Command::Apply { driver, .. } if driver == "operators/bob"),
+            "got {command:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_keyed_robot_ignores_a_plaintext_driver() {
+        // Arrange
+        let mut room = TestRoom::spawn("keyed-plaintext", ROOM).await;
+        let keys = test_keys();
+        let mut robot = TestRobot::run_with_keys(&mut room, NEVER_STALE, keys.clone()).await;
+        let mut alice = TestDriver::join(&room, ALICE).await;
+        let bob = KeyedTestDriver::join(&room, BOB, keys).await;
+
+        // Act: alice sends a plaintext action first, then bob keyed actions
+        alice.send_fresh_action(vec![1.0]).await;
+        let command = within(async {
+            loop {
+                bob.send_fresh_action(vec![0.5]).await;
+                if let Ok(Some(command)) =
+                    tokio::time::timeout(Duration::from_millis(20), robot.robot.next_command())
+                        .await
+                {
+                    return command;
+                }
+            }
+        })
+        .await;
+
+        // Assert: the first applied action is bob's, not alice's plaintext one
+        assert!(
+            matches!(&command, Command::Apply { driver, .. } if driver == "operators/bob"),
+            "got {command:?}"
         );
     }
 

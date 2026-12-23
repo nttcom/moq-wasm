@@ -455,7 +455,7 @@ Why ciphertext MoQ archiving is deferred from v1:
 | `services/ingest-gateway` | Publishes plaintext via `Broadcast` | Plaintext only (untrusted server; not an E2EE endpoint) |
 | `crates/broadcast` | All broadcast tracks | E2EE boundary (`protect` on send, `unprotect` on receive) |
 | `crates/mediapack`, `crates/msf` | Plaintext `LocObject`, `Catalog` | Works unchanged (runs before `protect` and after `unprotect`) |
-| `crates/robotics` | `Broadcast` event timelines (`state`, `control`, `episode`, `action`) | Works with `Broadcast::with_keys` (cloud policies excluded unless trusted endpoint) |
+| `crates/robotics` | `Broadcast` event timelines (`state`, `control`, `episode`, `action`) | Works with `Broadcast::with_keys`; the robot decrypts `action` with its own broadcast's keys, so that key set must hold every driver's key |
 | `sdk/js` (`LivePlayer`, `PlayingAudioLevel`, `onAudioLevel`, `DeliveryObserver`, `videoDecoder`, `BroadcastCatalog`, `EventTimelineWriter`) | `catalog`, LOC `TIMESTAMP_ID`/`TIMESCALE_ID`/`AUDIO_LEVEL_ID`/`VIDEO_CONFIG_ID`, payloads | Full E2EE — `wasm::Session` unprotects via `broadcast::TrackDecryption` and flattens `0x0B`/`0x0A` into `locHeader`; `LivePlayer.playingAudioLevel()` and `onAudioLevel` work client-side without leaking audio level |
 | `sdk/python` (`RemoteBroadcast`, `codecs.py`, `Object`) | `catalog`, `VIDEO_CONFIG_ID`, `TIMESTAMP_ID`, payloads | Full E2EE — `_native.Subscription` unprotects via `broadcast::TrackDecryption` |
 | `sdk/rust` (`RemoteBroadcast`, `loc_timestamp_micros`) | `catalog`, `TIMESTAMP_ID`, payloads | Full E2EE — `broadcast::following` unprotects via `NamespaceKeys` |

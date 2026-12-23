@@ -10,7 +10,7 @@ use base64::{Engine, engine::general_purpose};
 use bytes::Bytes;
 use mediapack::{AudioConfig, VideoConfig, loc::VideoCodec, mp4::Fmp4TrackMuxer};
 use moqt::{
-    TransportStats, client, executor,
+    TrackName, TrackNamespace, TransportStats, client, executor,
     publish::{GroupBoundary, OutgoingObject, Retention, TrackDemand},
 };
 use msf::{
@@ -21,7 +21,7 @@ use msf::{
 use tokio::sync::{Notify, mpsc, watch};
 
 use crate::{
-    e2ee::{BroadcastTrackWriter, E2eeError, NamespaceKeys, ensure_draft18},
+    e2ee::{BroadcastTrackWriter, E2eeError, NamespaceKeys, TrackDecryption, ensure_draft18},
     media_source::SourceEnding,
     relay_connection::ConnectedRelay,
     stream_ledger::StreamRecord,
@@ -146,6 +146,21 @@ impl Broadcast {
 
     pub fn namespace(&self) -> &[String] {
         self.relay.namespace()
+    }
+
+    /// Decryption of another broadcast's track with this broadcast's keys;
+    /// `None` without keys.
+    pub fn track_decryption(
+        &self,
+        namespace: TrackNamespace,
+        track_name: TrackName,
+    ) -> Result<Option<TrackDecryption>, E2eeError> {
+        TrackDecryption::for_track(
+            self.relay.keys(),
+            self.session().version(),
+            namespace,
+            track_name,
+        )
     }
 
     /// The group streams sent to the relay that are open or finished less
