@@ -149,7 +149,7 @@ impl Broadcast {
     }
 
     /// The group streams sent to the relay that are open or finished less
-    /// than 5 s ago.
+    /// than 5 s ago. Tracks written through `publish_track` are not recorded.
     pub fn streams(&self) -> Vec<StreamRecord> {
         self.relay.streams()
     }
