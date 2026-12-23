@@ -3,6 +3,8 @@ import type { AudioLevel } from './loc'
 const VOICE_ACTIVITY_MAX_LEVEL = 50
 const QUIETEST_LEVEL = 127
 
+export const SILENT_AUDIO_LEVEL: AudioLevel = { level: QUIETEST_LEVEL, voiceActivity: false }
+
 export function audioLevelOfSamples(samples: Float32Array): AudioLevel {
   let sumOfSquares = 0
   for (const sample of samples) {

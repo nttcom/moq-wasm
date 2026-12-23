@@ -32,7 +32,7 @@ export class CaptureTimestamps {
   }
 
   restamp(chunk: EncodedAudioChunk | EncodedVideoChunk): {
-    init: EncodedVideoChunkInit
+    init: EncodedVideoChunkInit & { data: ArrayBuffer }
     captureTimestampMicros: number | undefined
   } {
     this.firstTimestamp ??= chunk.timestamp

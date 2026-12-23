@@ -74,6 +74,7 @@ type WorkerMessage = {
   track?: FakeTrack
   videoStream?: FakeReadable
   audioStream?: FakeReadable
+  skipSilence?: boolean
   rendition?: number
   wanted?: boolean
 }

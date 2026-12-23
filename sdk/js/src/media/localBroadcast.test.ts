@@ -153,6 +153,20 @@ test('a source sends its audio in datagrams only when it asks for them', async (
   expect(environment.broadcast.addedSources.map((args) => args[7])).toEqual([false, false, true])
 })
 
+test('a source skips the silence of its audio only when it asks to', async () => {
+  // Arrange
+  const broadcast = await createBroadcast(environment.session, ['room'])
+  const tracks = [new FakeTrack('audio'), new FakeTrack('audio')]
+
+  // Act
+  await broadcast.addSource('music', { audio: tracks[0] as unknown as MediaStreamTrack })
+  await broadcast.addSource('microphone', { audio: tracks[1] as unknown as MediaStreamTrack, skipSilence: true })
+
+  // Assert
+  const skipping = tracks.map((track) => environment.encoders(track)[0].messages[0].skipSilence)
+  expect(skipping).toEqual([false, true])
+})
+
 test('addSource rejects and releases the camera when the broadcast closes while its tracks are declared', async () => {
   // Arrange
   const broadcast = await createBroadcast(environment.session, ['room'])

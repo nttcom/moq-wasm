@@ -553,7 +553,13 @@ function arrivalsOf(segments: Segment[], delayMs: number, lost: (index: number) 
     })
 }
 
-function playArrivals(playout: LivePlayout, arrivals: ReturnType<typeof arrivalsOf>, untilMs: number, video = false, onArrival?: () => void) {
+function playArrivals(
+  playout: LivePlayout,
+  arrivals: ReturnType<typeof arrivalsOf>,
+  untilMs: number,
+  video = false,
+  onArrival?: () => void
+) {
   const startMs = environment.nowMs
   const events = arrivals.map(({ atMs, captureMicros, silent }) => ({
     atMs,
@@ -725,7 +731,11 @@ test('a lost first silent frame leaves the next one to end the repetition, uncou
   const firstSilent = 2_000 / AUDIO_CHUNK_MS
 
   // Act
-  playArrivals(playout, arrivalsOf(segments, AUDIO_DELAY_MS, (index) => index === firstSilent), 4_000)
+  playArrivals(
+    playout,
+    arrivalsOf(segments, AUDIO_DELAY_MS, (index) => index === firstSilent),
+    4_000
+  )
 
   // Assert
   expect(playout.audioConcealedMs()).toBe(0)

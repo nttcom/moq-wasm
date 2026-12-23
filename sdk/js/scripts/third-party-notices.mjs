@@ -1,6 +1,7 @@
 // Writes THIRD_PARTY_NOTICES.md with the license of every crate built into
 // moqt_bg.wasm and noise_suppressor.wasm and every npm package Vite bundles
-// into dist, the workers included.
+// into dist, the workers included, and with the notices of `third-party/`, for
+// source adapted from other projects.
 // Run `npm run wasm` first. check-pack.mjs imports the lists to check the
 // packed notices.
 import { execFileSync } from 'node:child_process'
@@ -128,11 +129,18 @@ const entry = (dependency) =>
 const byName = (a, b) =>
   a.name.localeCompare(b.name) || a.version.localeCompare(b.version, undefined, { numeric: true })
 
+function adaptedSources() {
+  const dir = join(packageDir, 'third-party')
+  return readdirSync(dir).map(
+    (file) => `## ${file.replace(/\.txt$/, '')}\n\n\`\`\`text\n${readFileSync(join(dir, file), 'utf8').trim()}\n\`\`\``
+  )
+}
+
 export function renderNotices(crates, packages = []) {
   const bundles = packages.length > 0 ? ', and dist bundles the following npm packages' : ''
   return `\`moqt_bg.wasm\` and \`noise_suppressor.wasm\` are built from the following crates${bundles}. A crate or package offered under several licenses is used under the MIT License.
 
-${[...[...crates].sort(byName), ...[...packages].sort(byName)].map(entry).join('\n\n')}`
+${[...[...[...crates].sort(byName), ...[...packages].sort(byName)].map(entry), ...adaptedSources()].join('\n\n')}`
 }
 
 if (process.argv[1] === import.meta.filename) {

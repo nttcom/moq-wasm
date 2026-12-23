@@ -1,4 +1,5 @@
-/// What one encoder output over the last second.
+/// What one encoder output over the last second, without the audio that
+/// `SourceOptions.skipSilence` kept from being sent.
 export type EncodedRateStats = {
   encodedKbps: number
   encodedFramesPerSecond: number

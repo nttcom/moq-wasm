@@ -311,7 +311,6 @@ function frameKey(groupId: bigint, objectId: bigint): string {
   return `${groupId}:${objectId}`
 }
 
-
 function formatMs(gapMs: number | undefined): string {
   return gapMs === undefined ? '--' : String(Math.round(gapMs))
 }
