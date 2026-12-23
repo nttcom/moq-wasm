@@ -2,10 +2,9 @@ import type { TrackWriter } from 'moq-wasm'
 import { withNamespaceRoot } from '../../utils/access'
 import { createBroadcast } from 'moq-wasm/media'
 import { pageRoomId } from '../../utils/roomId'
-import { icon } from '../../utils/icon'
 import { type BoxEdges, boxColor, drawBoxes } from '../../utils/boxOverlay'
 import { latestRecordForPrompt, onEachSubscriber, setUpSystemOneBotPage } from '../../utils/systemOneBot'
-import { element, setStatus } from '../../utils/page'
+import { element, removeButton, showBotStatus } from '../../utils/page'
 import { startPageTelemetry } from '../../utils/pageTelemetry'
 import { t } from '../../utils/i18n'
 
@@ -125,14 +124,7 @@ function addQuestionRow(question: Question): void {
   choices.className = 'question-choices'
   choices.dataset.testid = 'camera-detection-choices-input'
   choices.value = question.type === 'choice' ? question.choices.join(', ') : ''
-  const remove = document.createElement('button')
-  remove.type = 'button'
-  remove.className = 'remove'
-  remove.setAttribute('aria-label', t('削除', 'Remove'))
-  remove.title = t('削除', 'Remove')
-  remove.append(icon('trash'))
-  remove.dataset.testid = 'camera-detection-remove-question-button'
-  remove.addEventListener('click', () => {
+  const remove = removeButton('camera-detection-remove-question-button', () => {
     row.remove()
     updateQuestionRows()
   })
@@ -232,11 +224,7 @@ async function sendPrompt(): Promise<void> {
 }
 
 function setDetectorStatus(joined: boolean): void {
-  setStatus(
-    'detector-status',
-    joined ? t('bot 接続済み', 'Bot connected') : t('bot 未接続', 'Bot not connected'),
-    joined ? 'ok' : 'idle'
-  )
+  showBotStatus('detector-status', joined)
 }
 
 /// One badge per applied question, and the boxes of every boxes question over the preview.

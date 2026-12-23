@@ -170,8 +170,7 @@ async function loadControls() {
   return RewindControls
 }
 
-test('a scrub released at the frozen right edge goes live even after the live edge advances', async () => {
-  // Arrange: the player is 5 s behind live when the drag starts
+async function attachControls(overrides: Partial<PlayerState> = {}) {
   const RewindControls = await loadControls()
   const { elements, nodes } = makeElements()
   const player = new FakePlayer({
@@ -182,11 +181,18 @@ test('a scrub released at the frozen right edge goes live even after the live ed
       seekable: true,
       anchorSeconds: 95,
       playheadSeconds: 95
-    }
+    },
+    ...overrides
   })
   const view = new FakeView(player)
   const controls = new RewindControls(elements)
   controls.attach(view as unknown as SourceView)
+  return { controls, nodes, player, view }
+}
+
+test('a scrub released at the frozen right edge goes live even after the live edge advances', async () => {
+  // Arrange: the player is 5 s behind live when the drag starts
+  const { controls, nodes, player, view } = await attachControls()
   try {
     // Act: drag to the right edge, let the live edge advance while still dragging, then release
     nodes.scrubber.value = '100'
@@ -209,21 +215,7 @@ test('a scrub released at the frozen right edge goes live even after the live ed
 
 test('End goes live and clears the review state', async () => {
   // Arrange
-  const RewindControls = await loadControls()
-  const { elements, nodes } = makeElements()
-  const player = new FakePlayer({
-    mode: 'review',
-    seek: {
-      replayableStartSeconds: 90,
-      liveEdgeSeconds: 100,
-      seekable: true,
-      anchorSeconds: 95,
-      playheadSeconds: 95
-    }
-  })
-  const view = new FakeView(player)
-  const controls = new RewindControls(elements)
-  controls.attach(view as unknown as SourceView)
+  const { controls, nodes, player, view } = await attachControls()
   try {
     let prevented = false
 
@@ -248,15 +240,10 @@ test('End goes live and clears the review state', async () => {
 
 test('Live clears an error state when the live button is pressed', async () => {
   // Arrange
-  const RewindControls = await loadControls()
-  const { elements, nodes } = makeElements()
-  const player = new FakePlayer({
+  const { controls, nodes, player } = await attachControls({
     mode: 'live',
     rewindStatus: { key: 'rewindFailed', text: 'boom', state: 'error', message: 'boom' }
   })
-  const view = new FakeView(player)
-  const controls = new RewindControls(elements)
-  controls.attach(view as unknown as SourceView)
   try {
     expect(nodes.state.dataset.state).toBe('error')
     expect(nodes.live.disabled).toBe(false)
@@ -276,21 +263,7 @@ test('Live clears an error state when the live button is pressed', async () => {
 
 test('releasing a scrub at its starting value stops scrubbing without a change event', async () => {
   // Arrange
-  const RewindControls = await loadControls()
-  const { elements, nodes } = makeElements()
-  const player = new FakePlayer({
-    mode: 'review',
-    seek: {
-      replayableStartSeconds: 90,
-      liveEdgeSeconds: 100,
-      seekable: true,
-      anchorSeconds: 95,
-      playheadSeconds: 95
-    }
-  })
-  const view = new FakeView(player)
-  const controls = new RewindControls(elements)
-  controls.attach(view as unknown as SourceView)
+  const { controls, nodes, player, view } = await attachControls()
   try {
     // Act: input starts a drag, then the pointer is released without a change event
     nodes.scrubber.value = '95'
@@ -310,10 +283,7 @@ test('releasing a scrub at its starting value stops scrubbing without a change e
 
 test('keyboard keys step, clamp and go live at the right edge', async () => {
   // Arrange
-  const RewindControls = await loadControls()
-  const { elements, nodes } = makeElements()
-  const player = new FakePlayer({
-    mode: 'review',
+  const { controls, nodes, player } = await attachControls({
     seek: {
       replayableStartSeconds: 80,
       liveEdgeSeconds: 100,
@@ -322,9 +292,6 @@ test('keyboard keys step, clamp and go live at the right edge', async () => {
       playheadSeconds: 95
     }
   })
-  const view = new FakeView(player)
-  const controls = new RewindControls(elements)
-  controls.attach(view as unknown as SourceView)
   try {
     const press = (key: string): void => {
       let prevented = false
@@ -375,21 +342,7 @@ test('keyboard keys step, clamp and go live at the right edge', async () => {
 
 test('the play button names and shows the action that a press will take', async () => {
   // Arrange
-  const RewindControls = await loadControls()
-  const { elements, nodes } = makeElements()
-  const player = new FakePlayer({
-    mode: 'review',
-    seek: {
-      replayableStartSeconds: 90,
-      liveEdgeSeconds: 100,
-      seekable: true,
-      anchorSeconds: 95,
-      playheadSeconds: 95
-    }
-  })
-  const view = new FakeView(player)
-  const controls = new RewindControls(elements)
-  controls.attach(view as unknown as SourceView)
+  const { controls, nodes, player, view } = await attachControls()
   try {
     // Assert: a playing review offers Pause
     expect(nodes.play.dataset.action).toBe('pause')
@@ -431,15 +384,10 @@ test('the play button names and shows the action that a press will take', async 
 
 test('an attached view waits for audio, then shows live bars before seeking becomes possible', async () => {
   // Arrange: the view has no audio yet
-  const RewindControls = await loadControls()
-  const { elements, nodes } = makeElements()
-  const player = new FakePlayer({
+  const { controls, nodes, player, view } = await attachControls({
     mode: 'live',
     seek: { replayableStartSeconds: 0, liveEdgeSeconds: 0, seekable: false }
   })
-  const view = new FakeView(player)
-  const controls = new RewindControls(elements)
-  controls.attach(view as unknown as SourceView)
   try {
     // Assert: waiting disables every control and hides the cursor
     expect(nodes.state.dataset.state).toBe('idle')
@@ -495,22 +443,7 @@ test('an attached view waits for audio, then shows live bars before seeking beco
 
 test('paused review shows the play glyph and keeps the absolute cursor as live advances', async () => {
   // Arrange
-  const RewindControls = await loadControls()
-  const { elements, nodes } = makeElements()
-  const player = new FakePlayer({
-    mode: 'review',
-    paused: true,
-    seek: {
-      replayableStartSeconds: 90,
-      liveEdgeSeconds: 100,
-      seekable: true,
-      anchorSeconds: 95,
-      playheadSeconds: 95
-    }
-  })
-  const view = new FakeView(player)
-  const controls = new RewindControls(elements)
-  controls.attach(view as unknown as SourceView)
+  const { controls, nodes, player, view } = await attachControls({ paused: true })
   try {
     // Assert
     expect(nodes.state.dataset.state).toBe('paused')
@@ -538,21 +471,7 @@ test('paused review shows the play glyph and keeps the absolute cursor as live a
 
 test('a scrub freezes the canvas projection to its starting axis', async () => {
   // Arrange
-  const RewindControls = await loadControls()
-  const { elements, nodes } = makeElements()
-  const player = new FakePlayer({
-    mode: 'review',
-    seek: {
-      replayableStartSeconds: 90,
-      liveEdgeSeconds: 100,
-      seekable: true,
-      anchorSeconds: 95,
-      playheadSeconds: 95
-    }
-  })
-  const view = new FakeView(player)
-  const controls = new RewindControls(elements)
-  controls.attach(view as unknown as SourceView)
+  const { controls, nodes, player, view } = await attachControls()
   try {
     // Act: start a drag, then let the live edge advance under it
     nodes.scrubber.value = '95'
@@ -579,21 +498,7 @@ test('a scrub freezes the canvas projection to its starting axis', async () => {
 
 test('the ruler stays frozen with the projection during a drag and follows the window after release', async () => {
   // Arrange: a 10 s window with a wide plot shows six intervals
-  const RewindControls = await loadControls()
-  const { elements, nodes } = makeElements()
-  const player = new FakePlayer({
-    mode: 'review',
-    seek: {
-      replayableStartSeconds: 90,
-      liveEdgeSeconds: 100,
-      seekable: true,
-      anchorSeconds: 95,
-      playheadSeconds: 95
-    }
-  })
-  const view = new FakeView(player)
-  const controls = new RewindControls(elements)
-  controls.attach(view as unknown as SourceView)
+  const { controls, nodes, player, view } = await attachControls()
   try {
     expect(nodes.ruler.children.map((tick) => tick.textContent)).toEqual([
       '−10 s',

@@ -216,6 +216,31 @@ function installBrowserFakes(): {
   }
 }
 
+async function startMonitor({
+  liveEdgeSeconds,
+  amplitude = 0.5,
+  window = { startSeconds: 90, endSeconds: 100, seekable: true },
+  positionSeconds = 100
+}: {
+  liveEdgeSeconds: number
+  amplitude?: number
+  window?: { startSeconds: number; endSeconds: number; seekable: boolean }
+  positionSeconds?: number
+}) {
+  const fakes = installBrowserFakes()
+  const { AcousticMonitor } = await import('./acoustic')
+  const nodes = makeElements()
+  const monitor = new AcousticMonitor(nodes.elements)
+  const seek = makeSeek(90, liveEdgeSeconds)
+  const { context, analyser } = makeMicContext()
+  analyser.amplitude = amplitude
+  monitor.start(context)
+  monitor.setMicrophone({} as MediaStream)
+  monitor.setBotView(makeBotView(seek))
+  monitor.setWaveform({ window, projectionWindow: window, positionSeconds })
+  return { fakes, monitor, window, seek, analyser, ...nodes }
+}
+
 test('the bot meter follows the playing audio level from the bot view and releases when none plays', async () => {
   // Arrange: fake animation frames and a bot view reporting the playing object's level
   const fakes = installBrowserFakes()
@@ -345,18 +370,7 @@ function barX(edgeSeconds: number, startSeconds: number, endSeconds: number): nu
 
 test('coincident microphone and bot peaks at one SDK edge draw on the same column in each row', async () => {
   // Arrange: both rows receive a level at the same live edge
-  const fakes = installBrowserFakes()
-  const { AcousticMonitor } = await import('./acoustic')
-  const { elements, micCanvas, canvas } = makeElements()
-  const monitor = new AcousticMonitor(elements)
-  const window = { startSeconds: 90, endSeconds: 100, seekable: true }
-  const seek = makeSeek(90, 99.95)
-  const { context, analyser } = makeMicContext()
-  analyser.amplitude = 0.5
-  monitor.start(context)
-  monitor.setMicrophone({} as MediaStream)
-  monitor.setBotView(makeBotView(seek))
-  monitor.setWaveform({ window, projectionWindow: window, positionSeconds: 100 })
+  const { fakes, monitor, window, micCanvas, canvas } = await startMonitor({ liveEdgeSeconds: 99.95 })
   monitor.observeAudioLevel({ level: 20, voiceActivity: true }, 99.95, window)
   try {
     // Act
@@ -381,18 +395,7 @@ test('coincident microphone and bot peaks at one SDK edge draw on the same colum
 
 test('a silent microphone measurement draws a two-pixel mark while a missing bot measurement stays blank', async () => {
   // Arrange: the microphone measures digital silence and the bot reports no level
-  const fakes = installBrowserFakes()
-  const { AcousticMonitor } = await import('./acoustic')
-  const { elements, micCanvas, canvas } = makeElements()
-  const monitor = new AcousticMonitor(elements)
-  const window = { startSeconds: 90, endSeconds: 100, seekable: true }
-  const seek = makeSeek(90, 99.95)
-  const { context, analyser } = makeMicContext()
-  analyser.amplitude = 0
-  monitor.start(context)
-  monitor.setMicrophone({} as MediaStream)
-  monitor.setBotView(makeBotView(seek))
-  monitor.setWaveform({ window, projectionWindow: window, positionSeconds: 100 })
+  const { fakes, monitor, micCanvas, canvas } = await startMonitor({ liveEdgeSeconds: 99.95, amplitude: 0 })
   try {
     // Act
     fakes.advanceFrame(performance.now() + 16)
@@ -411,18 +414,7 @@ test('a silent microphone measurement draws a two-pixel mark while a missing bot
 
 test('muting skips microphone bins, keeps older ones, and resumes with fresh samples only', async () => {
   // Arrange: a live window where the microphone samples before and after a muted gap
-  const fakes = installBrowserFakes()
-  const { AcousticMonitor } = await import('./acoustic')
-  const { elements, micCanvas } = makeElements()
-  const monitor = new AcousticMonitor(elements)
-  const window = { startSeconds: 90, endSeconds: 100, seekable: true }
-  const seek = makeSeek(90, 95.05)
-  const { context, analyser } = makeMicContext()
-  analyser.amplitude = 0.5
-  monitor.start(context)
-  monitor.setMicrophone({} as MediaStream)
-  monitor.setBotView(makeBotView(seek))
-  monitor.setWaveform({ window, projectionWindow: window, positionSeconds: 100 })
+  const { fakes, monitor, seek, micCanvas } = await startMonitor({ liveEdgeSeconds: 95.05 })
   let nowMs = performance.now()
   try {
     nowMs += 16
@@ -450,17 +442,7 @@ test('muting skips microphone bins, keeps older ones, and resumes with fresh sam
 
 test('multiple microphone frames at a stalled edge share one bin and keep the loudest level', async () => {
   // Arrange: the SDK edge does not advance across three frames
-  const fakes = installBrowserFakes()
-  const { AcousticMonitor } = await import('./acoustic')
-  const { elements, micCanvas } = makeElements()
-  const monitor = new AcousticMonitor(elements)
-  const window = { startSeconds: 90, endSeconds: 100, seekable: true }
-  const seek = makeSeek(90, 99.95)
-  const { context, analyser } = makeMicContext()
-  monitor.start(context)
-  monitor.setMicrophone({} as MediaStream)
-  monitor.setBotView(makeBotView(seek))
-  monitor.setWaveform({ window, projectionWindow: window, positionSeconds: 100 })
+  const { fakes, monitor, analyser, micCanvas } = await startMonitor({ liveEdgeSeconds: 99.95, amplitude: 0 })
   let nowMs = performance.now()
   try {
     // Act: quiet, loud, then quiet again at the same edge
@@ -487,18 +469,7 @@ test('multiple microphone frames at a stalled edge share one bin and keep the lo
 
 test('replacing the bot view, detaching and stopping clear both waveform histories and canvases', async () => {
   // Arrange: both rows have a bar under the first view
-  const fakes = installBrowserFakes()
-  const { AcousticMonitor } = await import('./acoustic')
-  const { elements, micCanvas, canvas } = makeElements()
-  const monitor = new AcousticMonitor(elements)
-  const window = { startSeconds: 90, endSeconds: 100, seekable: true }
-  const seek = makeSeek(90, 99.95)
-  const { context, analyser } = makeMicContext()
-  analyser.amplitude = 0.5
-  monitor.start(context)
-  monitor.setMicrophone({} as MediaStream)
-  monitor.setBotView(makeBotView(seek))
-  monitor.setWaveform({ window, projectionWindow: window, positionSeconds: 100 })
+  const { fakes, monitor, window, micCanvas, canvas } = await startMonitor({ liveEdgeSeconds: 99.95 })
   let nowMs = performance.now()
   const fill = (): void => {
     monitor.observeAudioLevel({ level: 20, voiceActivity: true }, 99.95, window)
@@ -553,18 +524,11 @@ test('replacing the bot view, detaching and stopping clear both waveform histori
 
 test('microphone levels arriving during paused review update only the live end', async () => {
   // Arrange: a paused review with the cursor a quarter of the way through the window
-  const fakes = installBrowserFakes()
-  const { AcousticMonitor } = await import('./acoustic')
-  const { elements, micCanvas, canvas } = makeElements()
-  const monitor = new AcousticMonitor(elements)
-  const window = { startSeconds: 90, endSeconds: 110, seekable: true }
-  const seek = makeSeek(90, 109.95)
-  const { context, analyser } = makeMicContext()
-  analyser.amplitude = 0.5
-  monitor.start(context)
-  monitor.setMicrophone({} as MediaStream)
-  monitor.setBotView(makeBotView(seek))
-  monitor.setWaveform({ window, projectionWindow: window, positionSeconds: 95 })
+  const { fakes, monitor, window, micCanvas, canvas } = await startMonitor({
+    liveEdgeSeconds: 109.95,
+    window: { startSeconds: 90, endSeconds: 110, seekable: true },
+    positionSeconds: 95
+  })
   monitor.observeAudioLevel({ level: 20, voiceActivity: true }, 94.05, window)
   try {
     // Act: the live microphone samples while the review position stays paused
@@ -595,19 +559,8 @@ test('microphone levels arriving during paused review update only the live end',
 
 test('both rows stay aligned while a drag is frozen and drop bins beyond the frozen window', async () => {
   // Arrange: both rows record a peak inside a window that will be frozen by a drag
-  const fakes = installBrowserFakes()
-  const { AcousticMonitor } = await import('./acoustic')
-  const { elements, micCanvas, canvas } = makeElements()
-  const monitor = new AcousticMonitor(elements)
-  const frozen = { startSeconds: 90, endSeconds: 100, seekable: true }
+  const { fakes, monitor, window: frozen, seek, micCanvas, canvas } = await startMonitor({ liveEdgeSeconds: 94.05 })
   const live = { startSeconds: 90, endSeconds: 110, seekable: true }
-  const seek = makeSeek(90, 94.05)
-  const { context, analyser } = makeMicContext()
-  analyser.amplitude = 0.5
-  monitor.start(context)
-  monitor.setMicrophone({} as MediaStream)
-  monitor.setBotView(makeBotView(seek))
-  monitor.setWaveform({ window: frozen, projectionWindow: frozen, positionSeconds: 100 })
   let nowMs = performance.now()
   try {
     nowMs += 16
