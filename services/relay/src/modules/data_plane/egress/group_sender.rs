@@ -58,7 +58,6 @@ const STREAM_CREDIT_TIMEOUT: Duration = Duration::from_secs(10);
 type SharedStreamSenderFactory = Arc<dyn StreamSenderFactory>;
 
 pub(crate) struct GroupSender {
-    track_key: TrackKey,
     cache: Arc<TrackCache>,
     downstream: Downstream,
     receiver: mpsc::Receiver<GroupSendTask>,
@@ -170,8 +169,7 @@ enum SubgroupNext {
 
 enum DatagramNext {
     Cache(NextDatagram),
-    Malformed,
-    PastEnd,
+    End,
     Held,
 }
 
@@ -278,7 +276,7 @@ impl SubgroupSource {
         };
         tokio::select! {
             biased;
-            () = past_end => DatagramNext::PastEnd,
+            () = past_end => DatagramNext::End,
             next = self.cache.next_datagram_or_wait(self.key, self.generation, from_seq) => {
                 match next {
                     Ok(next) => match interruption(
@@ -287,11 +285,11 @@ impl SubgroupSource {
                         resumes,
                         None,
                     ) {
-                        Some(SubgroupNext::PastEnd) => DatagramNext::PastEnd,
+                        Some(SubgroupNext::PastEnd) => DatagramNext::End,
                         Some(SubgroupNext::Held) => DatagramNext::Held,
                         _ => DatagramNext::Cache(next),
                     },
-                    Err(TrackMalformed) => DatagramNext::Malformed,
+                    Err(TrackMalformed) => DatagramNext::End,
                 }
             }
         }
@@ -403,8 +401,7 @@ impl ArrivingDatagrams {
                     self.from_seq = next_seq;
                 }
                 DatagramNext::Cache(NextDatagram::Finished | NextDatagram::Aborted)
-                | DatagramNext::Malformed
-                | DatagramNext::PastEnd => return None,
+                | DatagramNext::End => return None,
                 DatagramNext::Held => match self.source.held_datagram().await {
                     Some(largest) => {
                         if let Some(largest) = largest {
@@ -453,12 +450,11 @@ impl GroupSender {
         Self {
             group_positions: GroupPositions::new(downstream.subscription.group_order()),
             unencodable: Unencodable {
-                track_key: track_key.clone(),
+                track_key,
                 session_id: downstream.session_id,
                 request_id: downstream.subscription.request_id(),
                 subscription_end_sender,
             },
-            track_key,
             cache,
             downstream,
             receiver,
@@ -563,7 +559,7 @@ impl GroupSender {
                         SubgroupKey::Stream { group_id, subgroup_id } => {
                             let span = tracing::debug_span!(
                                 "relay.dataplane.egress.stream",
-                                track_namespace = %self.track_key.track_namespace, track_name = %self.track_key.track_name,
+                                track_namespace = %self.unencodable.track_key.track_namespace, track_name = %self.unencodable.track_key.track_name,
                                 track_alias = track_alias,
                                 group_id = group_id,
                                 subgroup_id = subgroup_id,
@@ -1105,13 +1101,13 @@ impl GroupSender {
 
     async fn send_datagram_object(
         track_alias: u64,
-        group_id: u64,
         object: Arc<CachedObject>,
         sender: &mut dyn DatagramSender,
         delivery_stats: &DeliveryStats,
         unencodable: &Unencodable,
     ) -> bool {
         let object_id = object.object.location.object_id;
+        let group_id = object.object.location.group_id;
         let mut loaded = match object.load().await {
             Ok(loaded) => loaded,
             Err(error) => {
@@ -1173,10 +1169,8 @@ impl GroupSender {
             };
             let object_id = object.object.location.object_id;
             cursor = ObjectCursor::after(object_id);
-            let group_id = source.key.group_id();
             if !Self::send_datagram_object(
                 track_alias,
-                group_id,
                 object,
                 sender.as_mut(),
                 &delivery_stats,
@@ -1200,10 +1194,8 @@ impl GroupSender {
         } = task;
         let mut datagrams = ArrivingDatagrams::new(source, object_id);
         while let Some(object) = datagrams.next().await {
-            let group_id = object.object.location.group_id;
             if !Self::send_datagram_object(
                 track_alias,
-                group_id,
                 object,
                 sender.as_mut(),
                 &delivery_stats,
