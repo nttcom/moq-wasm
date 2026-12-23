@@ -1331,7 +1331,7 @@ test('a PlaybackGroup of two VOD players ends after the range of the one whose m
   }
 })
 
-test('a PlaybackGroup does not end while another VOD player media timeline is still pending', async () => {
+test('a PlaybackGroup waits for a VOD player whose media timeline is pending until it fails', async () => {
   // Arrange
   const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
   try {
@@ -1344,6 +1344,7 @@ test('a PlaybackGroup does not end while another VOD player media timeline is st
     const group = new PlaybackGroup()
     group.add(loaded)
     group.add(pending)
+    await flushEnvironment(environment)
 
     // Act
     environment.advanceTo(environment.nowMs + 5_000)
@@ -1351,6 +1352,14 @@ test('a PlaybackGroup does not end while another VOD player media timeline is st
 
     // Assert
     expect(group.state.ended).toBe(false)
+
+    // Act: the pending FETCH ends without the document
+    pendingSession.releaseTimeline([])
+    await flushEnvironment(environment)
+    environment.advanceTo(environment.nowMs + 500)
+
+    // Assert
+    expect(group.state.ended).toBe(true)
   } finally {
     environment.uninstall()
   }

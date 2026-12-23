@@ -241,7 +241,7 @@ await player.dispose()
 await catalog.close()
 ```
 
-A recording's media timeline gives its player the range. When the timeline cannot be received, `start` still resolves and the player reports it in `state.mediaTimelineStatus`; read it in `onStateChange` to show the error and stop waiting for that participant:
+A recording cannot play without its media timeline. When a player cannot receive it, `start` still resolves and `state.mediaTimelineStatus` becomes `mediaTimelineError`. The player does not retry; `stop` and `start` it to try again. A `PlaybackGroup` ends without waiting for that player, so it need not be removed:
 
 ```ts
 const player = new LivePlayer({

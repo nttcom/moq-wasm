@@ -16,11 +16,9 @@ export type TextTrackHandler = (text: string, groupId: bigint) => void
 
 type TextTrackOptions = {
   currentGroup?: boolean
-  /// Called when a `currentGroup` track is read with `SUBSCRIBE` and a standalone
-  /// FETCH, and the FETCH fails or returns no object with a payload.
-  /// `subscribeCurrentGroup` reads the group through a joining FETCH whose
-  /// failure moqt only logs at debug level, so a one-object track such as a VOD
-  /// media timeline would wait forever.
+  /// Called when the FETCH of the `currentGroup` fails or returns no payload.
+  /// Setting it reads the group with a FETCH of its own, because
+  /// `subscribeCurrentGroup` does not report that its joining FETCH failed.
   onCurrentGroupMissing?: (error: unknown) => void
   onEnded?: (done: PublishDone) => void
   priority?: number
@@ -80,11 +78,8 @@ export class TextTracks {
         this.context.log('info', `${name} read ended: ${error}`)
       }
     })
-    if (options.currentGroup && options.onCurrentGroupMissing) {
-      const largest = handle.largest
-      if (largest) {
-        void this.fetchCurrentGroup(subscription, largest, observed, options.onCurrentGroupMissing)
-      }
+    if (options.currentGroup && options.onCurrentGroupMissing && handle.largest) {
+      void this.fetchCurrentGroup(subscription, handle.largest, observed, options.onCurrentGroupMissing)
     }
     this.context.log('info', `subscribed ${namespace.join('/')}/${name}`)
     return () => {

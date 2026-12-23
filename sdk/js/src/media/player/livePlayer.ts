@@ -155,10 +155,11 @@ export type LivePlayerState = {
   playbackRate: number
   playbackRateAdjustable: boolean
   catalogStatus: PlayerStatus
-  /// The media timeline gives a broadcast that is not live its range, so there
-  /// `mediaTimelineError` means it cannot be played until the player is stopped
-  /// and started again; a live broadcast plays on without one, and one whose
-  /// catalog lists none stays `mediaTimelineNotLoaded`.
+  /// `mediaTimelineNotLoaded`, `mediaTimelineLoaded` or `mediaTimelineError`.
+  /// A broadcast that is not live cannot play without its media timeline: the
+  /// player does not retry after an error, so `stop` and `start` it to try
+  /// again. A live broadcast plays on, and one whose catalog lists no media
+  /// timeline stays `mediaTimelineNotLoaded`.
   mediaTimelineStatus: PlayerStatus
   playbackStatus: PlayerStatus
   rewindStatus: PlayerStatus
@@ -1294,11 +1295,8 @@ export class LivePlayer {
     if (!this.timeline.followMediaTimeline(track)) {
       return
     }
-    const wasError = this.mediaTimelineStatus.key === 'mediaTimelineError'
     this.mediaTimelineStatus = playerStatus({ key: 'mediaTimelineNotLoaded' })
-    if (wasError) {
-      this.changed()
-    }
+    this.changed()
     let newestGroup: bigint | undefined
     const onTimeline = (text: string, groupId: bigint) => {
       if (newestGroup !== undefined && groupId < newestGroup) {
@@ -1330,13 +1328,10 @@ export class LivePlayer {
           const reason = done.reason ? `: ${done.reason}` : ''
           this.mediaTimelineFailed(`the publisher ended the media timeline before a document arrived${reason}`)
         },
-        onCurrentGroupMissing: this.timeline.live
-          ? undefined
-          : (error) => {
-              const message = getErrorMessage(error)
-              this.context.log('warn', `media timeline FETCH failed: ${message}`)
-              this.mediaTimelineFailed(message)
-            }
+        onCurrentGroupMissing: (error) => {
+          this.context.log('warn', `media timeline FETCH failed: ${getErrorMessage(error)}`)
+          this.mediaTimelineFailed(getErrorMessage(error))
+        }
       })
     } catch (error) {
       this.timeline.forgetMediaTimeline()

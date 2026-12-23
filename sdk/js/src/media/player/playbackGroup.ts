@@ -21,9 +21,10 @@ export type PlaybackGroupState = {
   /// undefined while live.
   positionMicros: number | undefined
   paused: boolean
-  /// Set once the position has passed the end of every VOD range (a player
-  /// whose media timeline could not be received is ignored) and the last added
-  /// event; ending pauses the group.
+  /// Set once every player is VOD and the position has passed the end of
+  /// every range and the last added event; ending pauses the group. A VOD
+  /// player whose `mediaTimelineStatus` is `mediaTimelineError` is not waited
+  /// for; one still loading is.
   ended: boolean
   /// From the earliest start to the latest end of the players' ranges and the
   /// added events (a live player's range ends at its live edge); undefined
