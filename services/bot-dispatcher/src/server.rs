@@ -94,7 +94,7 @@ async fn handle(request: Request<Incoming>, state: Arc<ServerState>) -> JsonResp
 }
 
 async fn start(
-    state: &ServerState,
+    state: &Arc<ServerState>,
     headers: &HeaderMap,
     bot_type: &str,
     body: Incoming,
@@ -107,45 +107,73 @@ async fn start(
         Ok(app_id) => app_id,
         Err(rejection) => return refused(rejection, prefix),
     };
-    let result = state
-        .bots
-        .start(&app_id, bot_type, &request, now_ms())
-        .await;
-    let (status, error) = match result {
-        Ok(bot) => {
-            tracing::info!(
-                bot_id = %bot.id,
-                bot_type = %bot.bot_type,
-                app_id = %app_id,
-                track_namespace_prefix = prefix,
-                "bot launched"
-            );
-            return json_response(StatusCode::CREATED, &bot);
-        }
-        Err(StartError::UnknownType) => (StatusCode::NOT_FOUND, "not_found"),
-        Err(StartError::InvalidRoom) => (StatusCode::BAD_REQUEST, "invalid_room"),
-        Err(StartError::InvalidOptions) => (StatusCode::BAD_REQUEST, "invalid_options"),
-        Err(StartError::Conflict) => (StatusCode::CONFLICT, "conflict"),
-        Err(StartError::Full) => (StatusCode::SERVICE_UNAVAILABLE, "full"),
-        Err(StartError::Internal(error)) => {
-            tracing::error!(
-                error = format!("{error:#}"),
-                bot_type,
-                app_id = %app_id,
-                track_namespace_prefix = prefix,
-                "bot launch failed"
-            );
-            return error_response(StatusCode::INTERNAL_SERVER_ERROR, "internal_error");
-        }
+    launch(Arc::clone(state), app_id, bot_type.to_owned(), request).await
+}
+
+/// Runs on its own task: hyper drops the handler of a caller who left, and a start
+/// that stops half-way blocks its room for 5 min.
+async fn launch(
+    state: Arc<ServerState>,
+    app_id: String,
+    bot_type: String,
+    request: StartRequest,
+) -> JsonResponse {
+    let task_app_id = app_id.clone();
+    let task_bot_type = bot_type.clone();
+    let started = async move {
+        let prefix = request.namespace_prefix.as_str();
+        let result = state
+            .bots
+            .start(&task_app_id, &task_bot_type, &request, now_ms())
+            .await;
+        let (status, error) = match result {
+            Ok(bot) => {
+                tracing::info!(
+                    bot_id = %bot.id,
+                    bot_type = %bot.bot_type,
+                    app_id = %task_app_id,
+                    track_namespace_prefix = prefix,
+                    "bot launched"
+                );
+                return json_response(StatusCode::CREATED, &bot);
+            }
+            Err(StartError::UnknownType) => (StatusCode::NOT_FOUND, "not_found"),
+            Err(StartError::InvalidRoom) => (StatusCode::BAD_REQUEST, "invalid_room"),
+            Err(StartError::InvalidOptions) => (StatusCode::BAD_REQUEST, "invalid_options"),
+            Err(StartError::Conflict) => (StatusCode::CONFLICT, "conflict"),
+            Err(StartError::Full) => (StatusCode::SERVICE_UNAVAILABLE, "full"),
+            Err(StartError::Internal(error)) => {
+                tracing::error!(
+                    error = format!("{error:#}"),
+                    bot_type = %task_bot_type,
+                    app_id = %task_app_id,
+                    track_namespace_prefix = prefix,
+                    "bot launch failed"
+                );
+                return error_response(StatusCode::INTERNAL_SERVER_ERROR, "internal_error");
+            }
+        };
+        tracing::info!(
+            error,
+            bot_type = %task_bot_type,
+            app_id = %task_app_id,
+            track_namespace_prefix = prefix,
+            "bot launch refused"
+        );
+        error_response(status, error)
     };
-    tracing::info!(
-        error,
-        bot_type,
-        app_id = %app_id,
-        track_namespace_prefix = prefix,
-        "bot launch refused"
-    );
-    error_response(status, error)
+    match tokio::spawn(started.in_current_span()).await {
+        Ok(response) => response,
+        Err(error) => {
+            tracing::error!(
+                %error,
+                bot_type = %bot_type,
+                app_id = %app_id,
+                "bot launch task failed"
+            );
+            error_response(StatusCode::INTERNAL_SERVER_ERROR, "internal_error")
+        }
+    }
 }
 
 async fn bot_type_choices(
@@ -419,6 +447,55 @@ mod tests {
             .unwrap();
         let (base, server) = serve(test.bots, vts).await;
         (base, server, bot.id)
+    }
+
+    #[tokio::test]
+    async fn a_start_whose_caller_leaves_still_settles_in_the_room() {
+        // Arrange
+        let test = test_bots();
+        let state = Arc::new(ServerState {
+            bots: test.bots,
+            launch_auth: LaunchAuth::Insecure,
+        });
+        let request = StartRequest {
+            namespace_prefix: "app/room".to_string(),
+            options: None,
+            stay_when_empty: false,
+        };
+        let mut started = Box::pin(launch(
+            Arc::clone(&state),
+            "app".to_string(),
+            "recorder".to_string(),
+            request,
+        ));
+
+        // Act: poll once, as hyper does before dropping the handler of a caller who left
+        let pending =
+            std::future::poll_fn(|cx| match std::future::Future::poll(started.as_mut(), cx) {
+                std::task::Poll::Pending => std::task::Poll::Ready(true),
+                std::task::Poll::Ready(_) => std::task::Poll::Ready(false),
+            })
+            .await;
+        assert!(pending, "launch must not finish in its first poll");
+        drop(started);
+
+        // Assert: the bot record still reaches the room
+        let bot = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                if let Some(bot) = state
+                    .bots
+                    .latest("recorder", "app/room", now_ms())
+                    .await
+                    .unwrap()
+                {
+                    return bot;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the bot record did not appear after the caller left");
+        assert_eq!(bot.state, crate::store::BotState::Starting);
     }
 
     #[tokio::test]
