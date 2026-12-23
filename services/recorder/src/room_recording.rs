@@ -202,6 +202,17 @@ async fn follow_members(
     let mut event_sources: HashSet<String> = HashSet::new();
     let mut auto_stop = AutoStop::new(Instant::now(), config.limits);
     let mut failure = None;
+    let record = |namespace: String| {
+        record_member(
+            Arc::clone(session),
+            namespace,
+            output_dir,
+            Arc::clone(options),
+            archive_target.clone(),
+            member_stop.clone(),
+            Arc::clone(record_state),
+        )
+    };
     loop {
         let (deadline, reason) = auto_stop.next();
         let event = tokio::select! {
@@ -267,15 +278,7 @@ async fn follow_members(
                 {
                     if event_sources.insert(namespace.clone()) {
                         tracing::info!(track_namespace = %namespace, "recording the policy bot");
-                        members.spawn(record_member(
-                            Arc::clone(session),
-                            namespace,
-                            output_dir,
-                            Arc::clone(options),
-                            archive_target.clone(),
-                            member_stop.clone(),
-                            Arc::clone(record_state),
-                        ));
+                        members.spawn(record(namespace));
                     }
                     continue;
                 }
@@ -286,15 +289,7 @@ async fn follow_members(
                     continue;
                 }
                 tracing::info!(track_namespace = %namespace, "recording a participant");
-                members.spawn(record_member(
-                    Arc::clone(session),
-                    namespace,
-                    output_dir,
-                    Arc::clone(options),
-                    archive_target.clone(),
-                    member_stop.clone(),
-                    Arc::clone(record_state),
-                ));
+                members.spawn(record(namespace));
                 auto_stop.members_changed(recorded.len(), Instant::now());
             }
             SessionEvent::Publish(handler) => {
