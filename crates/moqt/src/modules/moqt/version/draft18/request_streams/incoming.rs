@@ -288,8 +288,8 @@ impl IncomingRequestTask {
         };
         let mut default_publisher_priority = messages::DEFAULT_PUBLISHER_PRIORITY;
         if let Message::Publish { publish } = &message {
-            if let Some((code, reason)) = refused_track(&publish.track_properties) {
-                Self::reject(sender, code, reason).await;
+            if let Some(rejection) = refused_track(request_id, &publish.track_properties) {
+                Self::reject(sender, rejection.code, &rejection.reason).await;
                 return None;
             }
             default_publisher_priority =
