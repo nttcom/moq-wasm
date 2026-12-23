@@ -94,6 +94,7 @@ impl TransportConnectionCreator for QUICConnectionCreator {
             }
             let mut timing = ConnectTiming::accept();
             timing.set_attempt_id(incoming.orig_dst_cid().to_string());
+            timing.set_remote_address(incoming.remote_address());
             timing.set_transport("QUIC");
             return Ok(Box::pin(async move {
                 timing.enter(ConnectPhase::QuicHandshake);
