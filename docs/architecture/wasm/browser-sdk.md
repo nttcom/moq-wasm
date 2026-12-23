@@ -110,6 +110,28 @@ Chrome は静止した画面共有や canvas の capture を変化時しか出�
 - **catalog**: 対象 source の映像・rendition・CMAF sibling に独自 field `io.skyway.research.moqt.stillFrameRepeat`（ms、値 1000）を載せる。MSF-02 §5 は producer の field 追加を認め parser に未知 field の無視を求める。draft の field 名は dot を含まないので dot 区切りの名前は衝突しない（`io.skyway.research.moqt` は chat の `eventType` と同じ接頭辞）。
 - **player**: `stallTimeoutMs` は 500 ms・catalog `framerate` の 2 フレーム間隔・`stillFrameRepeat` の 3 倍（= 3 s、ジッターや再送 1〜2 回の欠落を許す）の最大を使う。field を知らない旧 player は 500 ms のままなので、静止画面では 1 s ごとに `buffering` が点滅する。
 
+### 無音の省略 (`skipSilence`)
+会議のマイクは大半の時間が無音なので、`addSource` の `skipSilence: true`（既定 `false`）で無音中の音声送信を省く。音楽や共有画面の音は弱い部分まで切れるため対象外で、examples では meeting のマイクだけが有効にする。
+
+**送信側（音声 encoder worker）**
+- **判定 (`OpusActivity`)**: libopus 1.6.1 の音声・音楽判定（tonality 解析 + 小さな RNN）を移植し、20 ms ごとの入力 PCM を採点する。確率 0.1 以上か、直近の最大音量から 25 dB 以内なら有音とする。迷えば送る側に倒すため、話者との差が 25 dB 以内の騒音は送り続ける。16 kHz 未満の入力は判定せず常に送る。RNNoise の VAD は小さな声を落とすので使わない。
+- **送出 (`SilenceGate`)**: 全フレームを encode し、出力だけを止める（encoder の状態と timestamp に穴を作らない）。無音が 200 ms 続いたら止め、発話が戻る直前の 1 フレーム（20 ms）を先に送る。そのため無音中は常に最新の 1 フレームを手元に残し、無音の通知と直前フレームは 20 ms 遅れて出る。発話中の音声に追加遅延はない。
+- **WebCodecs の `usedtx` は使わない**: 止め方がブラウザ実装に依存し、直前フレームも得られない。
+
+**送り方（アプリ間の取り決め）**: 無音の開始時と以後 400 ms ごとに、Opus の DTX packet（RFC 6716 §2.1.9、TOC 1 byte、Audio Level 127）を通常の音声 object として送る。空の object は PyAV と Chrome の decoder が扱えない。catalog には何も載せない。payload が 1〜2 byte の Opus を受けたら「次の object まで無音」と読むのはこのリポジトリの受信側の約束で、MSF / LOC の規定ではない。知らない受信側も decode はできるが、間を欠落と数えることがある。
+
+**受信側（`LivePlayout` / `AudioPlayout`、録画再生の `ReviewPlayout`）**
+- DTX packet は decode するが鳴らさず、次の音声までの隙間を補間せず、`audioBreaks` / `audioConcealedMs` / `maxArrivalGapMs` に数えない。無音中も `POSITION_STALE_MS` = 1 s までは再生位置が進み、映像の同期が続く。
+- 20 ms 遅れて届く分は到着遅延の観測から引き、jitter buffer を膨らませない。余分な buffer は無音中に減らす。comfort noise は鳴らさない。
+- 無音中に参加した視聴者が最初に受ける DTX packet は、relay の cache にある最大 400 ms 前のもの。それを基準に clock を開くと以後の音声がその分遅れるので、無音だけで開いた clock は次の object ごとに開き直す。
+- DTX packet が届かないまま音声が途切れたら、従来どおり欠落として扱う。
+
+**他の受信者**: Python SDK の pipecat transport は無音を実時間で補う（[`python/sdk.md`](../python/sdk.md)）。recorder の MP4 は省かれた packet を戻す（[`recorder/architecture.md`](../recorder/architecture.md)）。`live-translate` は無音の間 PCM を受け取らない。
+
+**プライバシー**: 送信量から発話の有無が分かる。E2EE でも隠れない。
+
+**DRED / libopus encoder を入れるとき**: `SilenceGate` より後の送り方と受信側はそのまま使える。libopus 内蔵の DTX を使う場合は、最初の「送信不要」packet（2 byte 以下）で無音に入り、その後も `OPUS_GET_IN_DTX` を見る（flag だけでは 1 フレーム早い）。DTX packet で始まった隙間は欠落ではないので、DRED で復元しない。
+
 ### Safari 対応 (Safari 27.0.1 確認)
 - **WebTransport datagram**: wasm が `datagrams.createWritable()` を優先試行。
 - **映像 capture**: page に `MediaStreamTrackProcessor` が無いため track clone を worker へ transfer して読み、停止時は worker 側で clone を stop/close（`terminate` だけでは残る）。
