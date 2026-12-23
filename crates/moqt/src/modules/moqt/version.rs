@@ -502,6 +502,7 @@ pub(crate) struct RequestSummary {
     track_name: Option<String>,
 }
 
+// Calls spell `info!(..)` so that check-repo-rules.py finds each message and field.
 macro_rules! log_request {
     ($this:ident, info!($($args:tt)*)) => {
         tracing::info!(
