@@ -21,6 +21,7 @@ use crate::modules::{
     control_plane::{
         relay_context::RelayContext,
         sequences::{
+            close_on_protocol_violation,
             drain_release::ReleaseUnwatchedPublishes,
             fetch::Fetch,
             go_away::GoAway,
@@ -294,19 +295,9 @@ impl SessionWorker {
                     .await;
             }
             SessionEvent::ProtocolViolationDetected { reason } => {
-                self.session_span.in_scope(|| {
-                    tracing::error!(
-                        session_id,
-                        error = %reason,
-                        "protocol violation detected; closing session"
-                    );
-                });
-                self.ctx
-                    .forwarder
-                    .repository
-                    .lock()
-                    .await
-                    .close_with_protocol_violation(session_id, &reason);
+                close_on_protocol_violation(&self.ctx.forwarder, session_id, &reason)
+                    .instrument(self.session_span.clone())
+                    .await;
             }
         }
     }
@@ -551,18 +542,9 @@ impl SessionWorker {
                     .await;
             }
             UpdateVerdict::CloseSession(reason) => {
-                event_span.in_scope(|| {
-                    tracing::error!(
-                        session_id,
-                        error = %reason,
-                        "protocol violation detected; closing session"
-                    );
-                });
-                ctx.forwarder
-                    .repository
-                    .lock()
-                    .await
-                    .close_with_protocol_violation(session_id, reason);
+                close_on_protocol_violation(&ctx.forwarder, session_id, reason)
+                    .instrument(event_span)
+                    .await;
             }
         }
     }

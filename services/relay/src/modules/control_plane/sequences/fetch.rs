@@ -142,16 +142,7 @@ impl Fetch {
                         let _ = handler.error(code, reason).await;
                     }
                     None => {
-                        tracing::error!(
-                            session_id,
-                            error = %reason,
-                            "protocol violation detected; closing session"
-                        );
-                        forwarder
-                            .repository
-                            .lock()
-                            .await
-                            .close_with_protocol_violation(session_id, &reason);
+                        super::close_on_protocol_violation(forwarder, session_id, &reason).await;
                     }
                 }
                 return;
