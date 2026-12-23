@@ -1130,6 +1130,15 @@ impl Harness {
                 entry.key(),
                 entry.consumers.len()
             );
+            let has_relay_consumer = entry
+                .consumers
+                .values()
+                .any(|consumer| consumer.peer == SessionPeer::Relay);
+            prop_assert!(
+                !has_relay_consumer || entry.serves_relay_consumers(),
+                "{} has a relay consumer with no client producer or pending upstream SUBSCRIBE",
+                entry.key()
+            );
             for (publisher, producer) in &entry.producers {
                 if producer.state.initiator != SubscriptionInitiator::Subscriber {
                     continue;

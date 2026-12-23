@@ -475,6 +475,15 @@ impl Track {
             .any(|consumer| consumer.peer == SessionPeer::Client)
     }
 
+    /// Whether a relay consumer may be served: a client producer feeds the
+    /// track or an upstream SUBSCRIBE is still pending (split horizon).
+    pub(crate) fn serves_relay_consumers(&self) -> bool {
+        self.producers
+            .values()
+            .any(|producer| producer.state.peer == SessionPeer::Client)
+            || self.pending_producers.total > 0
+    }
+
     pub(crate) fn downstream_remains(&self) -> bool {
         !self.consumers.is_empty() || self.reservations.client + self.reservations.relay > 0
     }
