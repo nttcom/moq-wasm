@@ -34,7 +34,9 @@ interval slot that has a frame, taking the first decoded frame at or after the
 slot start (`first_pts + k * interval`); slots with no frames get no frame. A
 pad probe on an `identity` gate after `decodebin3` drops frames between slots
 before `videoconvert` and the `tee`, so only selected frames reach the two
-branches: `videoscale ! jpegenc` for a JPEG (quality 85, longer side at most
-`max_side`, aspect kept) and `videoscale ! videoconvert` for a 64×36 `GRAY8`
+branches: `videoscale ! videoconvert ! video/x-raw,format=RGBx ! videoconvert !
+video/x-raw,format=I420,colorimetry=1:4:0:0 ! jpegenc` for a full-range JPEG
+(quality 85, longer side at most `max_side`, aspect kept) and `videoscale !
+videoconvert` for a 64×36 `GRAY8`
 luma thumbnail. `SlotSelector` drives the streaming selection; the pure
 `select_slot_frames` function exposes the same slot logic to the property test.
