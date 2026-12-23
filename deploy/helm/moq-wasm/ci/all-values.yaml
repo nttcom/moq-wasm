@@ -8,6 +8,8 @@ relay:
   replicas: 3
   image:
     tag: ci-main
+  nodeSelector:
+    kubernetes.io/os: linux
   publicHost: relay-$(POD_INDEX).example.com:443
   tls:
     secretName: relay-tls
@@ -22,6 +24,8 @@ relay:
       replicas: 2
       image:
         tag: ci-next
+      nodeSelector:
+        cloud.google.com/compute-class: Scale-Out
       publicHost: relay-next-$(POD_INDEX).example.com:443
       service:
         loadBalancerIPs: ["203.0.113.14", "203.0.113.15"]

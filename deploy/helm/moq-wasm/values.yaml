@@ -26,6 +26,9 @@ relay:
   image:
     # Main group only; empty uses `image.tag`.
     tag: ""
+  # Nodes the main group runs on; empty runs on any node. For example,
+  # `cloud.google.com/compute-class: Scale-Out` on GKE Autopilot.
+  nodeSelector: {}
   # Spread the relays evenly over at least this many zones, so that losing a
   # zone stops only its relays. Extra relays stay pending while the cluster offers
   # fewer zones. 0 ignores zones.
@@ -77,6 +80,7 @@ relay:
   #     replicas: 1
   #     image:
   #       tag: ""   # empty uses `image.tag`
+  #     nodeSelector: {}
   #     publicHost: relay-next-$(POD_INDEX).example.com:443
   #     service:
   #       loadBalancerIPs: []
