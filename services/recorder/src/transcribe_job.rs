@@ -21,7 +21,7 @@ use crate::{
     room_recording::is_under,
     room_state::{JobState, RecordingFormat, RoomRecord},
     search_index::{SearchIndex, index_if_configured},
-    store::{JobKind, RecordingKey, RecordingStore},
+    store::{RecordingKey, RecordingStore},
     transcribe::{AsrClient, transcribe_events, transcribe_member},
     transcript::{Transcript, TranscriptSegment},
     work_dir::{job_work_dir, remove_work_dir},
@@ -32,7 +32,7 @@ pub(crate) async fn run(args: TranscribeArgs) -> Result<()> {
     let store = RecordingStore::open(&args.store)?;
     let search = SearchIndex::from_args(&args.search)?;
     store
-        .write_job_state(&key, JobKind::Transcript, &JobState::Running)
+        .write_transcript_state(&key, &JobState::Running)
         .await?;
     let work_dir = job_work_dir(&args.work_dir, &args.id, "transcribe");
     let result = async {
@@ -61,9 +61,7 @@ pub(crate) async fn run(args: TranscribeArgs) -> Result<()> {
             JobState::Failed(format!("{error:#}"))
         }
     };
-    store
-        .write_job_state(&key, JobKind::Transcript, &state)
-        .await?;
+    store.write_transcript_state(&key, &state).await?;
     if result.is_ok() {
         index_if_configured(&store, &key, search.as_ref()).await;
     }

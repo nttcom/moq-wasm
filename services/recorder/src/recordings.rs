@@ -22,7 +22,7 @@ use crate::{
     replay::{RENEW_AFTER, ReplayLease, ReplayTask},
     room_state::{JobState, MemberStatus, RecordingFormat, RoomRecord, RoomState},
     state_sync_task::{HEARTBEAT_INTERVAL, now_ms},
-    store::{JobKind, RecordingKey, RecordingStore},
+    store::{RecordingKey, RecordingStore},
     token_renewal::TokenRenewal,
 };
 
@@ -264,17 +264,15 @@ impl Recordings {
         let state = effective_state(&record, now_ms());
         let failed = matches!(state, RoomState::Failed(_));
         let composite = if record.composite {
-            Some(
-                match self.store.read_job_state(key, JobKind::Composite).await? {
-                    Some(composite) => composite,
-                    None if failed => JobState::Skipped("the recording failed".to_string()),
-                    None => JobState::Waiting,
-                },
-            )
+            Some(match self.store.read_composite(key).await? {
+                Some(composite) => composite,
+                None if failed => JobState::Skipped("the recording failed".to_string()),
+                None => JobState::Waiting,
+            })
         } else {
             None
         };
-        let transcript = self.store.read_job_state(key, JobKind::Transcript).await?;
+        let transcript = self.store.read_transcript_state(key).await?;
         Ok(serde_json::to_value(RecordingView {
             requested_at_ms: minted_ms(&record.id),
             id: record.id,
@@ -520,7 +518,7 @@ mod tests {
             .unwrap();
         recordings
             .store
-            .write_job_state(&key, JobKind::Transcript, &JobState::Done)
+            .write_transcript_state(&key, &JobState::Done)
             .await
             .unwrap();
         let found = recordings.transcript(&key).await.unwrap().unwrap();

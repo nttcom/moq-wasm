@@ -57,21 +57,6 @@ impl RecordingKey {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum JobKind {
-    Composite,
-    Transcript,
-}
-
-impl JobKind {
-    fn file(self) -> &'static str {
-        match self {
-            Self::Composite => "composite.json",
-            Self::Transcript => "transcript.json",
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StoredFile {
     pub(crate) name: String,
@@ -125,22 +110,27 @@ impl RecordingStore {
         Ok(record.filter(|record| record_key(record).is_ok_and(|stored| stored == *key)))
     }
 
-    pub(crate) async fn write_job_state(
-        &self,
-        key: &RecordingKey,
-        kind: JobKind,
-        state: &JobState,
-    ) -> Result<()> {
-        self.put_json(&self.state_key(key, kind.file()), state)
-            .await
+    pub(crate) async fn write_composite(&self, key: &RecordingKey, state: &JobState) -> Result<()> {
+        self.write_job_state(key, "composite.json", state).await
     }
 
-    pub(crate) async fn read_job_state(
+    pub(crate) async fn read_composite(&self, key: &RecordingKey) -> Result<Option<JobState>> {
+        self.read_job_state(key, "composite.json").await
+    }
+
+    pub(crate) async fn write_transcript_state(
         &self,
         key: &RecordingKey,
-        kind: JobKind,
+        state: &JobState,
+    ) -> Result<()> {
+        self.write_job_state(key, "transcript.json", state).await
+    }
+
+    pub(crate) async fn read_transcript_state(
+        &self,
+        key: &RecordingKey,
     ) -> Result<Option<JobState>> {
-        self.get_json(&self.state_key(key, kind.file())).await
+        self.read_job_state(key, "transcript.json").await
     }
 
     pub(crate) async fn write_transcript(
@@ -158,6 +148,19 @@ impl RecordingStore {
     pub(crate) async fn read_transcript(&self, key: &RecordingKey) -> Result<Option<Transcript>> {
         self.get_json(&self.recording_dir(key).join(TRANSCRIPT_FILE_NAME))
             .await
+    }
+
+    async fn write_job_state(
+        &self,
+        key: &RecordingKey,
+        file: &str,
+        state: &JobState,
+    ) -> Result<()> {
+        self.put_json(&self.state_key(key, file), state).await
+    }
+
+    async fn read_job_state(&self, key: &RecordingKey, file: &str) -> Result<Option<JobState>> {
+        self.get_json(&self.state_key(key, file)).await
     }
 
     pub(crate) async fn read_manifest(&self, key: &RecordingKey) -> Result<Option<Manifest>> {
@@ -467,11 +470,11 @@ mod tests {
         // Act
         store.write_state(&record).await.unwrap();
         store
-            .write_job_state(&recording, JobKind::Composite, &JobState::Done)
+            .write_composite(&recording, &JobState::Done)
             .await
             .unwrap();
         store
-            .write_job_state(&recording, JobKind::Transcript, &JobState::Done)
+            .write_transcript_state(&recording, &JobState::Done)
             .await
             .unwrap();
         store
