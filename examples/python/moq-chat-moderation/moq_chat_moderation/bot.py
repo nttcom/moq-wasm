@@ -5,11 +5,10 @@ from functools import partial
 import aiohttp
 import moq_wasm
 from moq_bot_job.bot_job import BotDispatcher, BotJob, add_bot_job_arguments, serve_bot_job
-from moq_bot_job.identity_token import IdentityToken, add_identity_token_arguments, identity_token_from_arguments
-from moq_system_one_bot.system_one_client import REQUEST_TIMEOUT
+from moq_bot_job.identity_token import IdentityToken, add_identity_token_arguments
 from moq_system_one_bot.system_one_status import SystemOneStatus
 from moq_system_one_bot.pipeline_track import PipelineTrack
-from moq_system_one_bot.relay import stay_connected
+from moq_system_one_bot.relay import run_in_room
 from moq_wasm.pipecat import MoqWasmParams, MoqWasmTransport
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineWorker, ProcessorUnusablePolicy
@@ -75,15 +74,9 @@ async def moderate_session(
     await runner.run()
 
 
-async def moderate_room(args: argparse.Namespace, job: BotJob, dispatcher: BotDispatcher) -> None:
-    async with aiohttp.ClientSession(timeout=REQUEST_TIMEOUT) as http:
-        identity_token = identity_token_from_arguments(args, http, args.system_one_url)
-        await stay_connected(args, dispatcher, partial(moderate_session, args, http, identity_token, job))
-
-
 async def main():
     args = parse_args()
-    await serve_bot_job(args, partial(moderate_room, args))
+    await serve_bot_job(args, partial(run_in_room, args, moderate_session))
 
 
 if __name__ == "__main__":

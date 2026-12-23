@@ -6,7 +6,7 @@ from collections.abc import Awaitable, Callable
 
 import aiohttp
 from loguru import logger
-from moq_bot_job.identity_token import IdentityToken
+from moq_bot_job.identity_token import IdentityToken, authorization_headers
 
 from moq_meeting_transcriber.audio import SAMPLE_RATE
 from moq_meeting_transcriber.stt import LANGUAGE
@@ -51,7 +51,7 @@ class HttpRecognizer:
         while True:
             try:
                 async with self._session.get(
-                    f"{self._url}/health", headers=await self._headers(), timeout=HEALTH_TIMEOUT
+                    f"{self._url}/health", headers=await authorization_headers(self._identity_token), timeout=HEALTH_TIMEOUT
                 ) as response:
                     if response.status == 200:
                         return
@@ -63,7 +63,7 @@ class HttpRecognizer:
     async def recognize(self, pcm: bytes) -> str:
         form = self._form(pcm)
         async with self._session.post(
-            f"{self._url}/v1/audio/transcriptions", data=form, headers=await self._headers(), timeout=REQUEST_TIMEOUT
+            f"{self._url}/v1/audio/transcriptions", data=form, headers=await authorization_headers(self._identity_token), timeout=REQUEST_TIMEOUT
         ) as response:
             response.raise_for_status()
             return (await response.json())["text"]
@@ -75,11 +75,6 @@ class HttpRecognizer:
         form.add_field("language", LANGUAGE.value)
         form.add_field("response_format", "json")
         return form
-
-    async def _headers(self) -> dict[str, str]:
-        if self._identity_token is None:
-            return {}
-        return {"Authorization": f"Bearer {await self._identity_token.value()}"}
 
 
 class HaasRecognizer(HttpRecognizer):
@@ -102,7 +97,7 @@ class HaasRecognizer(HttpRecognizer):
 
     async def _connect_stream(self) -> aiohttp.ClientWebSocketResponse:
         return await self._session.ws_connect(
-            f"{self._url}/v1/stream", params={"mode": self._style}, headers=await self._headers(), timeout=STREAM_TIMEOUT
+            f"{self._url}/v1/stream", params={"mode": self._style}, headers=await authorization_headers(self._identity_token), timeout=STREAM_TIMEOUT
         )
 
 
@@ -182,7 +177,7 @@ class GraniteSpeechRecognizer(HttpRecognizer):
         ]
         body = {"model": self.name, "temperature": 0, "messages": [{"role": "user", "content": content}]}
         async with self._session.post(
-            f"{self._url}/v1/chat/completions", json=body, headers=await self._headers(), timeout=REQUEST_TIMEOUT
+            f"{self._url}/v1/chat/completions", json=body, headers=await authorization_headers(self._identity_token), timeout=REQUEST_TIMEOUT
         ) as response:
             response.raise_for_status()
             return (await response.json())["choices"][0]["message"]["content"]

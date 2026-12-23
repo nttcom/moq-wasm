@@ -30,6 +30,12 @@ class IdentityToken:
         return self._token
 
 
+async def authorization_headers(token: IdentityToken | None) -> dict[str, str]:
+    if token is None:
+        return {}
+    return {"Authorization": f"Bearer {await token.value()}"}
+
+
 def gcloud_identity_token() -> IdentityToken:
     async def fetch() -> str:
         process = await asyncio.create_subprocess_exec(*GCLOUD_COMMAND, stdout=asyncio.subprocess.PIPE)
