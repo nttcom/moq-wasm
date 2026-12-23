@@ -48,7 +48,7 @@ pub(crate) fn temporary_store() -> BotStore {
 pub(crate) struct TestBots {
     pub(crate) bots: Bots,
     pub(crate) store: BotStore,
-    _registry: TemporaryRegistryFile,
+    pub(crate) _registry: TemporaryRegistryFile,
 }
 
 pub(crate) fn test_bots() -> TestBots {

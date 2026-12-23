@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 use crate::{
     bot_types::{BotType, BotTypes},
     signer::BotTokenSigner,
-    store::{BotAuth, BotRecord, BotState, BotStore},
+    store::{BotAuth, BotRecord, BotState, BotStore, StartOutcome},
 };
 
 const HEARTBEAT_TIMEOUT_MS: u64 = 90_000;
@@ -282,8 +282,25 @@ impl Bots {
             .filter(|record| record.bot_type == bot_type))
     }
 
-    pub(crate) async fn stop(&self, id: &str) -> Result<()> {
-        self.store.request_stop(id).await
+    pub(crate) async fn stop(&self, record: &BotRecord, now_ms: u64) -> Result<()> {
+        self.store.request_stop(&record.id).await?;
+        if record.state == BotState::Starting
+            && is_active(record, now_ms)
+            && self
+                .store
+                .settle_start(&record.id, StartOutcome::Cancelled)
+                .await?
+                == StartOutcome::Cancelled
+        {
+            let finished = BotRecord {
+                state: BotState::Finished,
+                updated_at_ms: now_ms,
+                ..record.clone()
+            };
+            self.store.write(&finished).await?;
+            self.store.remove_active(&finished).await?;
+        }
+        Ok(())
     }
 
     pub(crate) async fn token(
@@ -369,7 +386,11 @@ impl Bots {
         };
         if !authentic {
             Err(BotError::Unauthorized)
-        } else if !is_active(&record, now_ms) {
+        } else if !is_active(&record, now_ms)
+            || (record.state == BotState::Starting
+                && self.store.settle_start(id, StartOutcome::Admitted).await?
+                    == StartOutcome::Cancelled)
+        {
             Err(BotError::Ended)
         } else {
             Ok(record)
@@ -916,7 +937,13 @@ mod tests {
             .unwrap();
 
         // Act
-        test.bots.stop(&bot.id).await.unwrap();
+        let record = test
+            .bots
+            .record("recorder", &bot.id)
+            .await
+            .unwrap()
+            .unwrap();
+        test.bots.stop(&record, NOW).await.unwrap();
 
         // Assert
         let latest = test.bots.latest("recorder", "app/a", NOW).await.unwrap();
@@ -940,7 +967,13 @@ mod tests {
             )
             .await
             .unwrap();
-        test.bots.stop(&stopped.id).await.unwrap();
+        let record = test
+            .bots
+            .record("recorder", &stopped.id)
+            .await
+            .unwrap()
+            .unwrap();
+        test.bots.stop(&record, NOW).await.unwrap();
 
         // Act
         let stop_requested = test
@@ -1001,7 +1034,13 @@ mod tests {
             .unwrap();
 
         // Act
-        test.bots.stop(&bot.id).await.unwrap();
+        let record = test
+            .bots
+            .record("recorder", &bot.id)
+            .await
+            .unwrap()
+            .unwrap();
+        test.bots.stop(&record, NOW).await.unwrap();
         let while_starting = test
             .bots
             .start("app", "recorder", &launch("app/a"), NOW)
@@ -1058,7 +1097,13 @@ mod tests {
             .unwrap();
 
         // Act
-        test.bots.stop(&bot.id).await.unwrap();
+        let record = test
+            .bots
+            .record("recorder", &bot.id)
+            .await
+            .unwrap()
+            .unwrap();
+        test.bots.stop(&record, NOW).await.unwrap();
         let while_running = test
             .bots
             .start("app", "recorder", &launch("app/a"), NOW)
@@ -1104,8 +1149,20 @@ mod tests {
         let bot = started(&test, "app/a").await;
 
         // Act
-        test.bots.stop(&bot.id).await.unwrap();
-        test.bots.stop(&bot.id).await.unwrap();
+        let record = test
+            .bots
+            .record("recorder", &bot.id)
+            .await
+            .unwrap()
+            .unwrap();
+        test.bots.stop(&record, NOW).await.unwrap();
+        let record = test
+            .bots
+            .record("recorder", &bot.id)
+            .await
+            .unwrap()
+            .unwrap();
+        test.bots.stop(&record, NOW).await.unwrap();
 
         // Assert
         let record = test.store.read(&bot.id).await.unwrap().unwrap();
@@ -1125,9 +1182,15 @@ mod tests {
             let bot = started(&test, "app/a").await;
 
             // Act
+            let record = test
+                .bots
+                .record("recorder", &bot.id)
+                .await
+                .unwrap()
+                .unwrap();
             let (token, stopped) = tokio::join!(
                 test.bots.token("recorder", &bot.id, Some(KEY), None, NOW),
-                test.bots.stop(&bot.id),
+                test.bots.stop(&record, NOW),
             );
             stopped.unwrap();
 

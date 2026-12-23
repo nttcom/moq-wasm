@@ -235,7 +235,7 @@ async fn stop(state: &ServerState, headers: &HeaderMap, bot_type: &str, id: &str
         Ok(record) => record,
         Err(rejection) => return rejection_response(&rejection),
     };
-    match state.bots.stop(id).await {
+    match state.bots.stop(&record, now_ms()).await {
         Ok(()) => {
             tracing::info!(
                 bot_id = id,
@@ -391,19 +391,6 @@ mod tests {
         let vts = StubServer::run(StatusCode::OK, launch_token_answer()).await;
         let (base, server) = serve(test_bots().bots, &vts).await;
         (base, server, vts)
-    }
-
-    async fn start_server_with_store() -> (
-        String,
-        BotDispatcherServer,
-        StubServer,
-        crate::store::BotStore,
-    ) {
-        let vts = StubServer::run(StatusCode::OK, launch_token_answer()).await;
-        let test = test_bots();
-        let store = test.store.clone();
-        let (base, server) = serve(test.bots, &vts).await;
-        (base, server, vts, store)
     }
 
     async fn serve(bots: Bots, vts: &StubServer) -> (String, BotDispatcherServer) {
@@ -611,7 +598,11 @@ mod tests {
     #[tokio::test]
     async fn cancelling_a_starting_bot_frees_the_room_and_ends_it() {
         // Arrange
-        let (base, _server, _vts, store) = start_server_with_store().await;
+        let vts = StubServer::run(StatusCode::OK, launch_token_answer()).await;
+        let test = test_bots();
+        let store = test.store.clone();
+        let _registry = test._registry;
+        let (base, _server) = serve(test.bots, &vts).await;
         let client = reqwest::Client::new();
         let started = client
             .post(format!("{base}/bots/recorder"))

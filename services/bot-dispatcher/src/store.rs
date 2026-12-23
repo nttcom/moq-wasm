@@ -25,6 +25,13 @@ impl BotState {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum StartOutcome {
+    Admitted,
+    Cancelled,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum BotAuth {
@@ -112,6 +119,33 @@ impl BotStore {
 
     pub(crate) async fn stop_requested(&self, id: &str) -> Result<bool> {
         Ok(self.get(&self.bot_key(id, "stop")).await?.is_some())
+    }
+
+    /// Settles a bot's start once across instances: the first caller decides,
+    /// and a bot settled as cancelled is never admitted afterwards.
+    pub(crate) async fn settle_start(
+        &self,
+        id: &str,
+        outcome: StartOutcome,
+    ) -> Result<StartOutcome> {
+        let key = self.bot_key(id, "start");
+        let payload = PutPayload::from(serde_json::to_vec(&outcome)?);
+        match self
+            .store
+            .put_opts(&key, payload, PutOptions::from(PutMode::Create))
+            .await
+        {
+            Ok(_) => Ok(outcome),
+            Err(object_store::Error::AlreadyExists { .. })
+            | Err(object_store::Error::Precondition { .. }) => {
+                let stored = self
+                    .get(&key)
+                    .await?
+                    .with_context(|| format!("{key} disappeared after create conflict"))?;
+                serde_json::from_slice(&stored).with_context(|| format!("malformed {key}"))
+            }
+            Err(error) => Err(error).with_context(|| format!("cannot write {key}")),
+        }
     }
 
     pub(crate) async fn room_holder(
