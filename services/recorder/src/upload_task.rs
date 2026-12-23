@@ -28,7 +28,7 @@ pub(crate) struct Upload {
 }
 
 pub(crate) struct UploadTask {
-    handle: JoinHandle<Vec<PathBuf>>,
+    handle: JoinHandle<Vec<Upload>>,
     upload_sender: Option<mpsc::UnboundedSender<Upload>>,
 }
 
@@ -47,7 +47,7 @@ impl UploadTask {
                             error = format!("{error:#}"),
                             "upload failed; the file stays on disk"
                         );
-                        failed.push(upload.path);
+                        failed.push(upload);
                     }
                 }
             }
@@ -66,7 +66,7 @@ impl UploadTask {
         UploadQueue(sender.downgrade())
     }
 
-    pub(crate) async fn finish(mut self) -> Vec<PathBuf> {
+    pub(crate) async fn finish(mut self) -> Vec<Upload> {
         self.upload_sender = None;
         (&mut self.handle).await.unwrap_or_else(|error| {
             tracing::error!(%error, "upload task failed");
@@ -803,7 +803,13 @@ mod tests {
         let failed = task.finish().await;
 
         // Assert: the failed upload is reported, the next one succeeds
-        assert_eq!(failed, vec![failed_path.clone()]);
+        assert_eq!(
+            failed
+                .iter()
+                .map(|upload| upload.path.clone())
+                .collect::<Vec<_>>(),
+            vec![failed_path.clone()]
+        );
         assert!(failed_path.exists());
         assert!(!next_path.exists());
         let uploaded = store.get(&next_key).await.unwrap().bytes().await.unwrap();
@@ -1110,7 +1116,7 @@ mod tests {
         let finished = tokio::time::timeout(Duration::from_secs(5), task.finish()).await;
 
         // Assert
-        assert_eq!(finished, Ok(vec![]));
+        assert!(finished.unwrap().is_empty());
         drop(queue);
     }
 

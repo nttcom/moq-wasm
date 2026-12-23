@@ -563,6 +563,14 @@ function RecordingDetail({
         }
       >
         {recording.error && <ErrorText message={recording.error} />}
+        {recording.members
+          .filter((member) => member.error)
+          .map((member) => (
+            <ErrorText
+              key={`${member.namespace}-${member.started_at_ms}`}
+              message={`${member.namespace}: ${member.error}`}
+            />
+          ))}
         <p className="mb-2 text-xs text-muted">
           {`${recording.members.length} 人${isMoq ? '' : ` · ${recording.files.length} ファイル · ${formatBytes(total)}`}`}{' '}
           · <span className="font-mono">{recording.id}</span>
