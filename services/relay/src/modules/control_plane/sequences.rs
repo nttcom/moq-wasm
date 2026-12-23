@@ -157,10 +157,7 @@ pub(crate) async fn release_reservation(ctx: &RelayContext, reservation: TrackRe
     release_removed_subscription(ctx, &removed).await;
 }
 
-pub(crate) async fn release_removed_subscription(
-    ctx: &RelayContext,
-    removed: &RemovedDownstreamSubscription,
-) {
+async fn release_removed_subscription(ctx: &RelayContext, removed: &RemovedDownstreamSubscription) {
     release_upstream_subscriptions(
         ctx,
         &removed.track_key,
