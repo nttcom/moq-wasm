@@ -39,23 +39,7 @@ pub(super) struct SampleEntry {
     pub(super) is_sync: bool,
 }
 
-pub(super) fn read_fragment(
-    payload: &[u8],
-    moof_size: usize,
-    media_data_length: usize,
-) -> Result<Fragment> {
-    read_fragment_with(payload, moof_size, media_data_length, false)
-}
-
-pub(super) fn read_fragment_strict(
-    payload: &[u8],
-    moof_size: usize,
-    media_data_length: usize,
-) -> Result<Fragment> {
-    read_fragment_with(payload, moof_size, media_data_length, true)
-}
-
-fn read_fragment_with(
+pub(super) fn read_fragment_with(
     payload: &[u8],
     moof_size: usize,
     media_data_length: usize,

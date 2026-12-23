@@ -6,7 +6,7 @@ use bytes::{BufMut, Bytes, BytesMut};
 use crate::{
     mp4::{
         atom::{Atom, FullAtom, find, full_atom, parse_atom_header, read_u32, strict_atoms},
-        fragment::read_fragment_strict,
+        fragment::read_fragment_with,
         isobmff::{UNITY_MATRIX, ftyp, full_box, plain_box},
         track::{Media, read_track},
     },
@@ -147,7 +147,7 @@ impl ProgressiveMp4 {
         ensure!(mdat_size >= 8, "mdat size {mdat_size} is below its header");
         let mdat_payload_length =
             usize::try_from(mdat_size - 8).context("mdat is too large to index")?;
-        let fragment = read_fragment_strict(payload, moof_size, mdat_payload_length)?;
+        let fragment = read_fragment_with(payload, moof_size, mdat_payload_length, true)?;
         let mdat_payload_start = moof_offset
             .checked_add(header.size)
             .and_then(|offset| offset.checked_add(8))
@@ -327,11 +327,6 @@ fn read_source_track(trak: &Atom) -> Result<TrackState> {
     let tkhd_atom = find(trak.payload, b"tkhd").context("trak has no tkhd")?;
     let tkhd = parse_tkhd(&full_atom(tkhd_atom.payload, "tkhd")?)?;
     let (track_id, track) = read_track(trak)?.context("trak declares an unsupported codec")?;
-    ensure!(
-        track_id == tkhd.track_id,
-        "trak track id {track_id} disagrees with tkhd {}",
-        tkhd.track_id
-    );
     let mdia = find(trak.payload, b"mdia").context("trak has no mdia")?;
     let mdhd_atom = find(mdia.payload, b"mdhd").context("mdia has no mdhd")?;
     let mdhd = parse_mdhd(&full_atom(mdhd_atom.payload, "mdhd")?)?;

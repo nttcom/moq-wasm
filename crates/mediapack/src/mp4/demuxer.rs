@@ -6,7 +6,7 @@ use bytes::{Bytes, BytesMut};
 use crate::{
     mp4::{
         atom::{atoms, find, full_atom, read_u32},
-        fragment::{SampleEntry, read_fragment},
+        fragment::{SampleEntry, read_fragment_with},
         index::{
             UNKNOWN_FILE_SAMPLE_LIMIT, read_edit_timeline, read_movie_timescale, read_sample_table,
         },
@@ -233,10 +233,11 @@ impl Demuxer {
         let Some(moof) = self.pending_moof.take() else {
             return Ok(Vec::new());
         };
-        let fragment = read_fragment(
+        let fragment = read_fragment_with(
             &moof.atom[moof.header_length..],
             moof.atom.len(),
             payload.len(),
+            false,
         )?;
 
         let mut events = Vec::new();
