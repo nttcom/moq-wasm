@@ -352,10 +352,8 @@ fn parse_language(value: &str) -> Result<String, String> {
     }
 }
 
-/// Index one or all finished recordings of an app for search, then exit
-#[derive(Parser, Debug)]
-#[command(name = "recorder index", bin_name = "recorder index", version)]
-pub(crate) struct IndexArgs {
+#[derive(clap::Args, Debug, Clone)]
+pub(crate) struct IndexTarget {
     /// App of the recording, the first element of its room
     #[arg(long)]
     pub(crate) app: String,
@@ -373,8 +371,17 @@ pub(crate) struct IndexArgs {
     #[arg(long, env = "RECORDER_STORE_URL", value_name = "URL")]
     pub(crate) store: url::Url,
 
-    #[command(flatten)]
+    // Leaves display order 4 for `--work-dir` in `recorder index-visual`.
+    #[command(flatten, next_display_order = 5)]
     pub(crate) search: SearchArgs,
+}
+
+/// Index one or all finished recordings of an app for search, then exit
+#[derive(Parser, Debug)]
+#[command(name = "recorder index", bin_name = "recorder index", version)]
+pub(crate) struct IndexArgs {
+    #[command(flatten)]
+    pub(crate) target: IndexTarget,
 }
 
 /// Index the video frames of one or all finished recordings for search, then exit
@@ -385,29 +392,12 @@ pub(crate) struct IndexArgs {
     version
 )]
 pub(crate) struct VisualIndexArgs {
-    /// App of the recording, the first element of its room
-    #[arg(long)]
-    pub(crate) app: String,
-
-    /// Id of the recording; the store holds its manifest
-    #[arg(long, conflicts_with = "all", required_unless_present = "all")]
-    pub(crate) id: Option<String>,
-
-    /// Index every finished recording of the app
-    #[arg(long, conflicts_with = "id")]
-    pub(crate) all: bool,
-
-    /// Object store holding the recordings and their state, e.g.
-    /// gs://bucket/prefix or file:///directory
-    #[arg(long, env = "RECORDER_STORE_URL", value_name = "URL")]
-    pub(crate) store: url::Url,
+    #[command(flatten)]
+    pub(crate) target: IndexTarget,
 
     /// Directory the recording's files are downloaded to while indexing
-    #[arg(long, default_value = "visual-index")]
+    #[arg(long, default_value = "visual-index", display_order = 4)]
     pub(crate) work_dir: PathBuf,
-
-    #[command(flatten)]
-    pub(crate) search: SearchArgs,
 }
 
 #[derive(clap::Args, Debug, Clone)]

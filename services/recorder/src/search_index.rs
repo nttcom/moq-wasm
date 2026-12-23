@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use url::Url;
 
 use crate::{
-    IndexArgs, SearchArgs,
+    IndexArgs, IndexTarget, SearchArgs,
     archive_reader::StoredRecording,
     retry::{
         RetryBudget, RetryPolicy, delay_ms, fetch_identity_token, retry_after_seconds, retryable,
@@ -1063,18 +1063,30 @@ where
     }
 }
 
-pub(crate) async fn run(args: IndexArgs) -> Result<()> {
-    let search = SearchIndex::from_args(&args.search)?
+pub(crate) async fn run_index<F>(target: IndexTarget, kind: BackfillKind, index: F) -> Result<()>
+where
+    F: AsyncFn(&RecordingStore, &RecordingKey, &RoomRecord, &SearchIndex) -> Result<IndexOutcome>,
+{
+    let search = SearchIndex::from_args(&target.search)?
         .context("--search-qdrant-url and --search-embedding-url are required for indexing")?;
-    ensure!(!args.app.is_empty(), "--app must not be empty");
-    let store = RecordingStore::open(&args.store)?;
+    ensure!(!target.app.is_empty(), "--app must not be empty");
+    let store = RecordingStore::open(&target.store)?;
     backfill(
         &store,
-        &args.app,
-        args.id.as_deref(),
-        args.all,
+        &target.app,
+        target.id.as_deref(),
+        target.all,
+        kind,
+        async |key, state| index(&store, key, state, &search).await,
+    )
+    .await
+}
+
+pub(crate) async fn run(args: IndexArgs) -> Result<()> {
+    run_index(
+        args.target,
         BackfillKind::Speech,
-        async |key, state| index_recording(&store, key, state, &search).await,
+        async |store, key, state, search| index_recording(store, key, state, search).await,
     )
     .await
 }
@@ -1425,14 +1437,16 @@ mod tests {
             .await
             .unwrap();
         let args = IndexArgs {
-            app: "anon".to_string(),
-            id: Some("id".to_string()),
-            all: false,
-            store: store_url,
-            search: SearchArgs {
-                search_qdrant_url: Some(Url::parse(&server.url).unwrap()),
-                search_embedding_url: Some(Url::parse(&server.url).unwrap()),
-                search_qdrant_api_key: None,
+            target: IndexTarget {
+                app: "anon".to_string(),
+                id: Some("id".to_string()),
+                all: false,
+                store: store_url,
+                search: SearchArgs {
+                    search_qdrant_url: Some(Url::parse(&server.url).unwrap()),
+                    search_embedding_url: Some(Url::parse(&server.url).unwrap()),
+                    search_qdrant_api_key: None,
+                },
             },
         };
 
@@ -2477,14 +2491,16 @@ mod tests {
             std::fs::write(recording.join("manifest.json"), "{}").unwrap();
         }
         let args = IndexArgs {
-            app: "app".to_string(),
-            id: None,
-            all: true,
-            store: Url::from_directory_path(&root).unwrap(),
-            search: SearchArgs {
-                search_qdrant_url: Some(Url::parse(&server.url).unwrap()),
-                search_embedding_url: Some(Url::parse(&server.url).unwrap()),
-                search_qdrant_api_key: None,
+            target: IndexTarget {
+                app: "app".to_string(),
+                id: None,
+                all: true,
+                store: Url::from_directory_path(&root).unwrap(),
+                search: SearchArgs {
+                    search_qdrant_url: Some(Url::parse(&server.url).unwrap()),
+                    search_embedding_url: Some(Url::parse(&server.url).unwrap()),
+                    search_qdrant_api_key: None,
+                },
             },
         };
 

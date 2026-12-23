@@ -1,6 +1,6 @@
 use std::{path::Path as LocalPath, sync::Arc, time::Duration};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use broadcast::selection::{self, AudioChoice, SourceChoice, TrackChoice, VideoChoice};
 use mediapack::{Timestamp, loc};
 use msf::KnownTrackRole;
@@ -15,7 +15,7 @@ use crate::{
     recorder::Content,
     room_recording::is_under,
     room_state::{RecordingFormat, RoomRecord},
-    search_index::{BackfillKind, IndexOutcome, SearchIndex, VisualPoint, backfill},
+    search_index::{BackfillKind, IndexOutcome, SearchIndex, VisualPoint, run_index},
     store::{MAX_FRAME_NAME_BYTES, RecordingKey, RecordingStore},
     work_dir::{job_work_dir, remove_work_dir},
 };
@@ -350,18 +350,12 @@ async fn video_events(
 }
 
 pub(crate) async fn run(args: VisualIndexArgs) -> Result<()> {
-    let search = SearchIndex::from_args(&args.search)?
-        .context("--search-qdrant-url and --search-embedding-url are required for indexing")?;
-    ensure!(!args.app.is_empty(), "--app must not be empty");
-    let store = RecordingStore::open(&args.store)?;
-    backfill(
-        &store,
-        &args.app,
-        args.id.as_deref(),
-        args.all,
+    let work_dir = args.work_dir;
+    run_index(
+        args.target,
         BackfillKind::Visual,
-        async |key, state| {
-            index_visual_recording(&store, key, state, &search, &args.work_dir).await
+        async |store, key, state, search| {
+            index_visual_recording(store, key, state, search, &work_dir).await
         },
     )
     .await
@@ -374,7 +368,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        SearchArgs,
+        IndexTarget, SearchArgs,
         room_state::RoomState,
         search_index::EMBEDDING_DIMENSIONS,
         test_support::{
@@ -610,12 +604,14 @@ mod tests {
             .unwrap();
         let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
         let args = VisualIndexArgs {
-            app: "anon".to_string(),
-            id: Some(key.id().to_string()),
-            all: false,
-            store: url::Url::from_directory_path(&store_dir).unwrap(),
+            target: IndexTarget {
+                app: "anon".to_string(),
+                id: Some(key.id().to_string()),
+                all: false,
+                store: url::Url::from_directory_path(&store_dir).unwrap(),
+                search: search_args(&server.url),
+            },
             work_dir: dir.join("work"),
-            search: search_args(&server.url),
         };
 
         // Act
@@ -714,12 +710,14 @@ mod tests {
         store.write_state(&record).await.unwrap();
         let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
         let args = VisualIndexArgs {
-            app: "anon".to_string(),
-            id: Some("id".to_string()),
-            all: false,
-            store: url::Url::from_directory_path(&store_dir).unwrap(),
+            target: IndexTarget {
+                app: "anon".to_string(),
+                id: Some("id".to_string()),
+                all: false,
+                store: url::Url::from_directory_path(&store_dir).unwrap(),
+                search: search_args(&server.url),
+            },
             work_dir: dir.join("work"),
-            search: search_args(&server.url),
         };
 
         // Act
@@ -793,12 +791,14 @@ mod tests {
         let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
         server.fail_embeddings_after(1);
         let args = VisualIndexArgs {
-            app: "anon".to_string(),
-            id: Some(key.id().to_string()),
-            all: false,
-            store: url::Url::from_directory_path(&store_dir).unwrap(),
+            target: IndexTarget {
+                app: "anon".to_string(),
+                id: Some(key.id().to_string()),
+                all: false,
+                store: url::Url::from_directory_path(&store_dir).unwrap(),
+                search: search_args(&server.url),
+            },
             work_dir: dir.join("work"),
-            search: search_args(&server.url),
         };
 
         // Act
@@ -851,12 +851,14 @@ mod tests {
         }
         let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
         let args = VisualIndexArgs {
-            app: "app".to_string(),
-            id: None,
-            all: true,
-            store: url::Url::from_directory_path(&root).unwrap(),
+            target: IndexTarget {
+                app: "app".to_string(),
+                id: None,
+                all: true,
+                store: url::Url::from_directory_path(&root).unwrap(),
+                search: search_args(&server.url),
+            },
             work_dir: dir.join("work"),
-            search: search_args(&server.url),
         };
 
         // Act
@@ -889,12 +891,14 @@ mod tests {
             .unwrap();
         let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
         let args = VisualIndexArgs {
-            app: "anon".to_string(),
-            id: None,
-            all: true,
-            store: url::Url::from_directory_path(&root).unwrap(),
+            target: IndexTarget {
+                app: "anon".to_string(),
+                id: None,
+                all: true,
+                store: url::Url::from_directory_path(&root).unwrap(),
+                search: search_args(&server.url),
+            },
             work_dir: dir.join("work"),
-            search: search_args(&server.url),
         };
 
         // Act
