@@ -5,11 +5,11 @@ use anyhow::{Context, Result};
 use crate::{
     CompositeArgs,
     composite::{MemberFiles, composite_room},
-    manifest::{download_all, open_manifest},
+    manifest::download_all,
     room_state::JobState,
     store::{RecordingKey, RecordingStore},
     upload_task::{Upload, UploadFormat, UploadTask},
-    work_dir::{job_work_dir, remove_work_dir},
+    work_dir::{create_work_dir, job_work_dir, remove_work_dir},
 };
 
 pub(crate) const COMPOSITE_FILE_NAME: &str = "composite.mp4";
@@ -34,7 +34,8 @@ pub(crate) async fn run(args: CompositeArgs) -> Result<()> {
 
 async fn composite(store: &RecordingStore, key: &RecordingKey, work_dir: &LocalPath) -> Result<()> {
     let id = key.id();
-    let manifest = open_manifest(store, key, work_dir).await?;
+    let manifest = store.read_manifest(key).await?;
+    create_work_dir(work_dir).await?;
     let mut members = Vec::new();
     for member in manifest.members {
         members.push(MemberFiles {

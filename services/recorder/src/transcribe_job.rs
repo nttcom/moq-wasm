@@ -14,7 +14,7 @@ use crate::{
     archive_chunks::digest,
     archive_reader::{StoredRecording, StoredTrack, latest_listed_track, track_loc_events},
     composite::{MemberFiles, room_origin},
-    manifest::{download_all, open_manifest},
+    manifest::download_all,
     recorder::Content,
     recording::RecordedFile,
     recording_clock::MICROS_PER_MILLI,
@@ -24,7 +24,7 @@ use crate::{
     store::{RecordingKey, RecordingStore},
     transcribe::{AsrClient, transcribe_events, transcribe_member},
     transcript::{Transcript, TranscriptSegment},
-    work_dir::{job_work_dir, remove_work_dir},
+    work_dir::{create_work_dir, job_work_dir, remove_work_dir},
 };
 
 pub(crate) async fn run(args: TranscribeArgs) -> Result<()> {
@@ -80,7 +80,8 @@ async fn transcribe(
     tracing::info!(recording_id = id, "transcribing the room");
     let (origin_unix_us, mut segments) = match record.format {
         RecordingFormat::Mp4 => {
-            let manifest = open_manifest(store, key, work_dir).await?;
+            let manifest = store.read_manifest(key).await?;
+            create_work_dir(work_dir).await?;
             let mut members = Vec::new();
             for member in manifest.members {
                 let files = download_all(store, member.files, work_dir).await;

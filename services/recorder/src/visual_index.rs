@@ -11,13 +11,13 @@ use crate::{
     archive_chunks::digest,
     archive_reader::{StoredRecording, StoredTrack, latest_listed_track, track_loc_events},
     composite::{Kind, MemberFiles, PlacedFiles, events, placed_files, room_origin},
-    manifest::{download_all_strict, open_manifest},
+    manifest::download_all_strict,
     recorder::Content,
     room_recording::is_under,
     room_state::{RecordingFormat, RoomRecord},
     search_index::{BackfillKind, IndexOutcome, SearchIndex, VisualPoint, backfill},
     store::{MAX_FRAME_NAME_BYTES, RecordingKey, RecordingStore},
-    work_dir::{job_work_dir, remove_work_dir},
+    work_dir::{create_work_dir, job_work_dir, remove_work_dir},
 };
 
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(10);
@@ -252,7 +252,8 @@ async fn mp4_sources(
     key: &RecordingKey,
     work_dir: &LocalPath,
 ) -> Result<Option<(Vec<VideoSource>, u64)>> {
-    let manifest = open_manifest(store, key, work_dir).await?;
+    let manifest = store.read_manifest(key).await?;
+    create_work_dir(work_dir).await?;
     let mut members = Vec::new();
     for member in manifest.members {
         members.push(MemberFiles {

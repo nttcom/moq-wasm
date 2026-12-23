@@ -1,9 +1,17 @@
 use std::path::{Path as LocalPath, PathBuf};
 
+use anyhow::{Context, Result};
+
 /// Work directory of one job for a recording, kept apart from the other jobs
 /// launched for the same recording.
 pub(crate) fn job_work_dir(root: &LocalPath, id: &str, job: &str) -> PathBuf {
     root.join(id).join(job)
+}
+
+pub(crate) async fn create_work_dir(work_dir: &LocalPath) -> Result<()> {
+    tokio::fs::create_dir_all(work_dir)
+        .await
+        .with_context(|| format!("cannot create {}", work_dir.display()))
 }
 
 /// Removes a job's work directory, leaving the recording directory for other
