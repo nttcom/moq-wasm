@@ -26,14 +26,18 @@ pub(crate) struct TranscriptSegment {
 }
 
 /// A transcript's records (`{"M": <ms>, "data": {"speaker", "text"}}`),
-/// sorted by `M` with the speaker reduced to its last `/` element. Equal
+/// sorted by `M` with the speaker reduced to its path below `room`. Equal
 /// starts keep the order of `segments`.
-pub(crate) fn records_from_transcript(transcript: &Transcript) -> Vec<(u64, Value)> {
+pub(crate) fn records_from_transcript(transcript: &Transcript, room: &str) -> Vec<(u64, Value)> {
     let mut records: Vec<(u64, Value)> = transcript
         .segments
         .iter()
         .map(|segment| {
-            let speaker = segment.speaker.rsplit('/').next().unwrap_or_default();
+            let speaker = segment
+                .speaker
+                .strip_prefix(room)
+                .and_then(|rest| rest.strip_prefix('/'))
+                .unwrap_or(&segment.speaker);
             let record = serde_json::json!({
                 "M": segment.start_ms,
                 "data": { "speaker": speaker, "text": segment.text },
@@ -48,7 +52,7 @@ pub(crate) fn records_from_transcript(transcript: &Transcript) -> Vec<(u64, Valu
 /// A recording's transcript records (`{"M": <ms>, "data": {"speaker", "text", ...}}`), deduplicated and sorted by `M`.
 pub(crate) async fn records(recording: &StoredRecording) -> Result<Vec<(u64, Value)>> {
     if let Some(transcript) = recording.transcript().await? {
-        return Ok(records_from_transcript(&transcript));
+        return Ok(records_from_transcript(&transcript, &recording.room));
     }
     let mut records = BTreeMap::new();
     for track in recording
@@ -196,7 +200,7 @@ mod tests {
         };
 
         // Act
-        let records = records_from_transcript(&transcript);
+        let records = records_from_transcript(&transcript, "app/room");
 
         // Assert: the records keep the segment order
         let texts: Vec<_> = records

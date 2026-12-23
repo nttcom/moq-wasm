@@ -17,16 +17,19 @@ export function formatVttTimestamp(ms: number): string {
   return `${pad(hours, 2)}:${pad(minutes, 2)}:${pad(seconds, 2)}.${pad(value % 1000, 3)}`
 }
 
-export function speakerName(speaker: string): string {
-  return speaker.split('/').pop() ?? speaker
+export function speakerName(speaker: string, room: string): string {
+  if (speaker.startsWith(`${room}/`)) {
+    return speaker.slice(room.length + 1)
+  }
+  return speaker
 }
 
-export function formatTranscriptText(segments: TranscriptSegment[]): string {
+export function formatTranscriptText(segments: TranscriptSegment[], room: string): string {
   if (segments.length === 0) {
     return ''
   }
   const lines = segments.map(
-    (segment) => `[${formatClock(segment.start_ms)}] ${speakerName(segment.speaker)}: ${segment.text}`
+    (segment) => `[${formatClock(segment.start_ms)}] ${speakerName(segment.speaker, room)}: ${segment.text}`
   )
   return `${lines.join('\n')}\n`
 }
@@ -35,13 +38,13 @@ function escapeVtt(value: string): string {
   return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
 }
 
-export function formatTranscriptVtt(segments: TranscriptSegment[]): string {
+export function formatTranscriptVtt(segments: TranscriptSegment[], room: string): string {
   if (segments.length === 0) {
     return 'WEBVTT\n'
   }
   const cues = segments.map((segment) => {
     const timing = `${formatVttTimestamp(segment.start_ms)} --> ${formatVttTimestamp(segment.end_ms)}`
-    return `${timing}\n<v ${escapeVtt(speakerName(segment.speaker))}>${escapeVtt(segment.text)}`
+    return `${timing}\n<v ${escapeVtt(speakerName(segment.speaker, room))}>${escapeVtt(segment.text)}`
   })
   return `WEBVTT\n\n${cues.join('\n\n')}\n`
 }
