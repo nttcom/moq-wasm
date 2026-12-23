@@ -114,6 +114,24 @@ async fn check_unknown_language_is_rejected(session: &Session, namespace: &str) 
     Ok(())
 }
 
+struct ReceivedAudio {
+    group_id: u64,
+    object_id: u64,
+    timestamp: u64,
+    received_micros: i64,
+}
+
+fn check_ordered_timestamps(mut objects: Vec<ReceivedAudio>) -> Result<Vec<ReceivedAudio>> {
+    objects.sort_unstable_by_key(|object| (object.group_id, object.object_id));
+    for pair in objects.windows(2) {
+        ensure!(
+            pair[1].timestamp >= pair[0].timestamp + FRAME_MICROS,
+            "timestamps advance by at least one frame"
+        );
+    }
+    Ok(objects)
+}
+
 async fn check_translated_timestamps(session: &Session, namespace: &str) -> Result<()> {
     let mut subscriber = session.subscriber();
     let subscription = subscriber
@@ -131,7 +149,6 @@ async fn check_translated_timestamps(session: &Session, namespace: &str) -> Resu
             .await?
             .context("translated audio ended")?;
         let received_micros = unix_micros();
-        let group_id = object.group_id;
         let loc = LocObject {
             extensions: from_extension_headers(&object.extension_headers),
             payload: object.payload,
@@ -140,21 +157,18 @@ async fn check_translated_timestamps(session: &Session, namespace: &str) -> Resu
             .capture_timestamp()
             .context("translated object has a timestamp")?
             .micros();
-        objects.push((group_id, timestamp, received_micros as i64));
+        objects.push(ReceivedAudio {
+            group_id: object.group_id,
+            object_id: object.object_id,
+            timestamp,
+            received_micros: received_micros as i64,
+        });
     }
     let _ = subscriber.unsubscribe(&subscription).await;
-    objects.sort_unstable_by_key(|&(group_id, ..)| group_id);
-    for pair in objects.windows(2) {
-        let previous_timestamp = pair[0].1;
-        let timestamp = pair[1].1;
-        ensure!(
-            timestamp >= previous_timestamp + FRAME_MICROS,
-            "timestamps advance by at least one frame"
-        );
-    }
+    let objects = check_ordered_timestamps(objects)?;
     let mut delays: Vec<i64> = objects
         .iter()
-        .map(|&(_, timestamp, received_micros)| received_micros - timestamp as i64)
+        .map(|object| object.received_micros - object.timestamp as i64)
         .collect();
     delays.sort_unstable();
     let median = delays[delays.len() / 2];
@@ -167,4 +181,56 @@ async fn check_translated_timestamps(session: &Session, namespace: &str) -> Resu
         "translated timestamps sit at the source time: median arrival lag {median} µs, expected about {ECHO_DELAY_MICROS} µs"
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sorts_interleaved_groups_by_location() {
+        // Arrange: objects from two groups arrive interleaved and out of order inside each group.
+        let objects = vec![
+            ReceivedAudio {
+                group_id: 2,
+                object_id: 0,
+                timestamp: 4 * FRAME_MICROS,
+                received_micros: 0,
+            },
+            ReceivedAudio {
+                group_id: 1,
+                object_id: 2,
+                timestamp: 3 * FRAME_MICROS,
+                received_micros: 0,
+            },
+            ReceivedAudio {
+                group_id: 2,
+                object_id: 1,
+                timestamp: 5 * FRAME_MICROS,
+                received_micros: 0,
+            },
+            ReceivedAudio {
+                group_id: 1,
+                object_id: 0,
+                timestamp: FRAME_MICROS,
+                received_micros: 0,
+            },
+            ReceivedAudio {
+                group_id: 1,
+                object_id: 1,
+                timestamp: 2 * FRAME_MICROS,
+                received_micros: 0,
+            },
+        ];
+
+        // Act
+        let ordered = check_ordered_timestamps(objects).expect("timestamps are in order");
+
+        // Assert: groups are sorted and objects keep their order inside each group.
+        let locations: Vec<(u64, u64)> = ordered
+            .iter()
+            .map(|object| (object.group_id, object.object_id))
+            .collect();
+        assert_eq!(locations, vec![(1, 0), (1, 1), (1, 2), (2, 0), (2, 1)]);
+    }
 }
