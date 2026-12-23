@@ -50,6 +50,7 @@ impl Publish {
                 session_id,
                 publisher_peer,
                 handler.as_ref(),
+                &track_key,
                 &upstream_subscription,
             )
             .await
@@ -63,22 +64,13 @@ impl Publish {
                     track_name = %upstream_subscription.track_name(),
                     "failed to register upstream subscription"
                 );
-                if let Err(error) = handler
-                    .error(
-                        RequestErrorCode::InternalError,
-                        "Failed to start ingress for published track".to_string(),
-                    )
-                    .await
-                {
-                    tracing::debug!(
-                        ?error,
-                        session_id = %session_id,
-                        track_namespace = %upstream_subscription.track_namespace(),
-                        track_name = %upstream_subscription.track_name(),
-                        track_alias = %upstream_subscription.track_alias(),
-                        "failed to send PUBLISH_ERROR"
-                    );
-                }
+                self.send_publish_error(
+                    session_id,
+                    handler.as_ref(),
+                    RequestErrorCode::InternalError,
+                    "Failed to start ingress for published track",
+                )
+                .await;
                 return;
             }
         };
@@ -169,13 +161,24 @@ impl Publish {
             cache_store.publisher_left(track_key);
         }
         namespace_routes.withdraw_track(track_key, table).await;
-        if let Err(error) = handler
-            .error(
-                RequestErrorCode::InternalError,
-                "failed to register the track route".to_string(),
-            )
-            .await
-        {
+        self.send_publish_error(
+            session_id,
+            handler,
+            RequestErrorCode::InternalError,
+            "failed to register the track route",
+        )
+        .await;
+        false
+    }
+
+    async fn send_publish_error(
+        &self,
+        session_id: SessionId,
+        handler: &dyn PublishHandler,
+        code: RequestErrorCode,
+        reason: &str,
+    ) {
+        if let Err(error) = handler.error(code, reason.to_string()).await {
             tracing::debug!(
                 ?error,
                 session_id = %session_id,
@@ -185,7 +188,6 @@ impl Publish {
                 "failed to send PUBLISH_ERROR"
             );
         }
-        false
     }
 
     #[tracing::instrument(
@@ -248,12 +250,9 @@ impl Publish {
         session_id: SessionId,
         publisher_peer: SessionPeer,
         handler: &dyn PublishHandler,
+        track_key: &TrackKey,
         subscription: &UpstreamSubscription,
     ) -> anyhow::Result<bool> {
-        let track_key = TrackKey::new(
-            subscription.track_namespace().clone(),
-            subscription.track_name().clone(),
-        );
         let state = ProducerState {
             subscription: subscription.clone(),
             initiator: SubscriptionInitiator::Publisher,
@@ -282,7 +281,7 @@ impl Publish {
         Ok(super::register_published_subscription(
             &ctx.directory,
             &ctx.forwarder,
-            track_key,
+            track_key.clone(),
             session_id,
             Producer::new(state, ingest),
         )
