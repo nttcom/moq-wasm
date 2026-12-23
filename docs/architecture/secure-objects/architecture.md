@@ -368,7 +368,8 @@ In JS and Python, `KeyRing` holds an opaque handle to `broadcast::NamespaceKeys`
   - **Flood-safe logging (AGENTS.md §7)**: Track seen unknown Key IDs per track, capped at 64 entries per track so a relay spraying random Key IDs cannot exhaust memory or flood `WARN`:
     - First drop for `(FullTrackName, KeyId)`: emit one `WARN` (`tracing::warn!(%track_namespace, %track_name, key_id = key_id.get(), "discarded object with unknown key id")`).
     - Subsequent drops for the same `(FullTrackName, KeyId)` (or any unseen Key ID past the 64-entry cap): increment a counter without logging at `WARN`.
-- **Indistinguishable discard (§3.9 SHOULD, §6.1.1)**: On any `UnprotectError` (`MissingKeyId`, `MalformedImmutableProperties`, `UnknownKeyId`, `AuthenticationFailed`, `MalformedPlaintext`, `ObjectIdOutOfRange`), the subscriber drops the object silently without resetting the QUIC stream, sending `UNSUBSCRIBE`, or closing the session, preventing a relay from using transport reactions as a forgery oracle.
+- **Other decryption failures**: `MissingKeyId`, `MalformedImmutableProperties`, `AuthenticationFailed`, `MalformedPlaintext` and `ObjectIdOutOfRange` warn once per `(FullTrackName, Option<KeyId>, failure kind)` with `"discarded object that could not be decrypted"`, capped at 64 entries per track in their own set. Replacing a key's bytes or removing the key forgets its marks, so a second wrong key warns again.
+- **Indistinguishable discard (§3.9 SHOULD, §6.1.1)**: On any `UnprotectError` (`MissingKeyId`, `MalformedImmutableProperties`, `UnknownKeyId`, `AuthenticationFailed`, `MalformedPlaintext`, `ObjectIdOutOfRange`), the subscriber drops the object without resetting the QUIC stream, sending `UNSUBSCRIBE`, or closing the session, preventing a relay from using transport reactions as a forgery oracle. Local `WARN` lines give the relay no transport oracle.
 
 ## 4. Nonce Uniqueness Invariant
 
