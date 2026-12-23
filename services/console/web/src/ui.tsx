@@ -71,17 +71,15 @@ export function Card({
   title,
   aside,
   children,
-  className = '',
-  id
+  className = ''
 }: {
   title?: string
   aside?: ReactNode
   children: ReactNode
   className?: string
-  id?: string
 }) {
   return (
-    <section id={id} className={`rounded-xl border border-line bg-white shadow-card ${className}`}>
+    <section className={`rounded-xl border border-line bg-white shadow-card ${className}`}>
       {title && (
         <header className="flex items-center justify-between gap-3 border-b border-line px-6 py-4">
           <h2 className="text-base font-bold text-strong">{title}</h2>

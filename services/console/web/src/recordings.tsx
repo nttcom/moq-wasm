@@ -87,7 +87,6 @@ export function RecordingsPage({ app, relayUrl }: { app: ConsoleApp; relayUrl: s
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [selectedHit, setSelectedHit] = useState<SelectedHit | null>(null)
   const [columns, setColumns] = useState<ColumnCount>(readColumns)
-  const searchRequestRef = useRef(0)
   const pendingFocusRef = useRef<string | null>(null)
 
   const load = useCallback(() => {
@@ -110,19 +109,7 @@ export function RecordingsPage({ app, relayUrl }: { app: ConsoleApp; relayUrl: s
     }
   }, [app.appId])
 
-  useEffect(() => {
-    searchRequestRef.current += 1
-    setRecordings(null)
-    setQuery('')
-    setSearchedQuery('')
-    setSearchResults(null)
-    setSearchError(null)
-    setSearching(false)
-    setPlayback(null)
-    setSelectedId(null)
-    setSelectedHit(null)
-    return load()
-  }, [load])
+  useEffect(load, [load])
 
   const warmUpSearch = useCallback(() => {
     void api.warmUpSearch(app.appId).catch(() => {})
@@ -179,8 +166,6 @@ export function RecordingsPage({ app, relayUrl }: { app: ConsoleApp; relayUrl: s
     if (text === '' || searching) {
       return
     }
-    const requestId = searchRequestRef.current + 1
-    searchRequestRef.current = requestId
     setSearching(true)
     setSearchError(null)
     setSelectedHit(null)
@@ -188,23 +173,15 @@ export function RecordingsPage({ app, relayUrl }: { app: ConsoleApp; relayUrl: s
     api
       .searchRecordings(app.appId, text)
       .then((answer) => {
-        if (searchRequestRef.current !== requestId) {
-          return
-        }
         setSearchResults(answer.results)
         setSearchedQuery(text)
       })
       .catch((reason: unknown) => {
-        if (searchRequestRef.current !== requestId) {
-          return
-        }
         setSearchResults(null)
         setSearchError(describeError(reason))
       })
       .finally(() => {
-        if (searchRequestRef.current === requestId) {
-          setSearching(false)
-        }
+        setSearching(false)
       })
   }
 
