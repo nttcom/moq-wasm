@@ -468,15 +468,17 @@ class Source implements LocalSource {
       this.attach(track)
     }
     this.unregisterStats = registerPublisherStats(() => {
-      const audio = this.encoding.stats().audio
-      return (
-        audio && {
-          session: identity.session,
-          trackNamespace: identity.namespace.join('/'),
-          mediaSource: identity.name,
-          audio
-        }
-      )
+      const { audio, video } = this.encoding.stats()
+      if (!audio && !video) {
+        return undefined
+      }
+      return {
+        session: identity.session,
+        trackNamespace: identity.namespace.join('/'),
+        mediaSource: identity.name,
+        audio,
+        video
+      }
     })
   }
 

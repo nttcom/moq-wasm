@@ -50,8 +50,19 @@ pub(super) fn parse_report(body: &[u8]) -> anyhow::Result<ClientReport> {
             ]
         })
         .filter_map(|(name, label)| Some((name, label.as_ref()?)));
+    let rendition_labels = report.publisher_stats.iter().flat_map(|stats| {
+        stats
+            .video
+            .iter()
+            .flat_map(|video| video.renditions.keys())
+            .map(|name| ("rendition", name))
+    });
     let required = [("clientId", &report.client_id), ("page", &report.page)];
-    for (name, label) in required.into_iter().chain(stats_labels) {
+    for (name, label) in required
+        .into_iter()
+        .chain(stats_labels)
+        .chain(rendition_labels)
+    {
         ensure!(
             !label.is_empty() && label.chars().count() <= MAX_LABEL_CHARS,
             "{name} is empty or longer than {MAX_LABEL_CHARS} characters"
@@ -158,6 +169,18 @@ mod tests {
     fn a_publisher_s_media_source_over_the_label_limit_is_rejected() {
         // Arrange
         let stats = json!({ "timeMs": 1, "mediaSource": "s".repeat(129), "audio": {} });
+        let body = json!({ "clientId": "c1", "page": "p", "publisherStats": [stats] });
+
+        // Act / Assert
+        assert!(parse_report(body.to_string().as_bytes()).is_err());
+    }
+
+    #[test]
+    fn a_publisher_s_rendition_name_over_the_label_limit_is_rejected() {
+        // Arrange
+        let mut renditions = serde_json::Map::new();
+        renditions.insert("r".repeat(129), json!({}));
+        let stats = json!({ "timeMs": 1, "video": { "renditions": renditions } });
         let body = json!({ "clientId": "c1", "page": "p", "publisherStats": [stats] });
 
         // Act / Assert

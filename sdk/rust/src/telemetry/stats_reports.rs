@@ -95,7 +95,8 @@ impl StatsRegistry {
                         time_ms,
                         track_namespace: Some(track_namespace),
                         media_source: Some(media_source),
-                        audio: sample(),
+                        audio: Some(sample()),
+                        video: None,
                     },
                 ),
             }

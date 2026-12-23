@@ -146,14 +146,20 @@ VPC-isolated collectors cannot be reached directly by browsers, Python bots, Rus
 | `client.player.audio_breaks` / `.audio_concealed` / `.shed` | `{break}` / `ms` / `ms` | cumulative sum | `audioBreaks`, `audioConcealedMs`, `shedMs` |
 | `client.player.video_dropped` / `.video_late` | `{frame}` | cumulative sum | `videoDroppedFrames`, `videoLateFrames` |
 
-- **Publisher stats** (`publisherStats`, one sample per audio-publishing source (browser `LocalBroadcast` or Rust SDK registration), trailing 1 s window except latest format):
+- **Publisher stats** (`publisherStats`, one sample per source publishing audio or video (browser `LocalBroadcast` or Rust SDK registration), trailing 1 s window except latest format and cumulative counts):
 
-| Metric | Unit | Kind | `AudioPublishStats` field |
+| Metric | Unit | Kind | Field |
 | --- | --- | --- | --- |
-| `client.publisher.audio_input_frames` | `{frame}/s` | gauge | `input.framesPerSecond` |
-| `client.publisher.audio_input_sample_rate` / `.channels` | `Hz` / `{channel}` | gauge | `input.sampleRate`, `input.numberOfChannels` |
-| `client.publisher.audio_input_level_min` / `.mean` | `dBov` | gauge (`-127` = silence) | `input.minLevelDbov`, `input.meanLevelDbov` |
-| `client.publisher.audio_encoded` | `kbit/s` | gauge | `encodedKbps` |
+| `client.publisher.audio_input_frames` | `{frame}/s` | gauge | `audio.input.framesPerSecond` |
+| `client.publisher.audio_input_sample_rate` / `.channels` | `Hz` / `{channel}` | gauge | `audio.input.sampleRate`, `audio.input.numberOfChannels` |
+| `client.publisher.audio_input_level_min` / `.mean` | `dBov` | gauge (`-127` = silence) | `audio.input.minLevelDbov`, `audio.input.meanLevelDbov` |
+| `client.publisher.audio_encoded` | `kbit/s` | gauge | `audio.encodedKbps` |
+| `client.publisher.video_encoded` | `kbit/s` | gauge | `video.encodedKbps` |
+| `client.publisher.video_encoded_frames` | `{frame}/s` | gauge | `video.encodedFramesPerSecond` |
+| `client.publisher.video_width` / `.video_height` | `pixel` | gauge | `video.frameSize.width`, `video.frameSize.height` |
+| `client.publisher.video_dropped` / `.video_encoder_errors` | `{frame}` / `{error}` | cumulative sum | `video.droppedFrames`, `video.encoderErrors` |
+
+The four video rate and size metrics are also exported for each rendition, with a `rendition` attribute naming it; points of the source's main video carry no `rendition`.
 
 ## Browser Topology Page (`examples/browser/examples/observability`)
 

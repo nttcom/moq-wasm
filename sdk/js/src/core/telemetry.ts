@@ -1,5 +1,5 @@
 import type { LiveStats } from '../media/player/locLive'
-import type { AudioPublishStats } from '../media/internal/encoders/publishStats'
+import type { AudioPublishStats, VideoPublishStats } from '../media/internal/encoders/publishStats'
 import type { LogRecord, SpanRecord } from './init'
 import { type LogSession, sessionToken } from './log'
 
@@ -47,7 +47,8 @@ export type PublisherStatsSample = {
   session: LogSession
   trackNamespace: string
   mediaSource: string
-  audio: AudioPublishStats
+  audio?: AudioPublishStats
+  video?: VideoPublishStats
 }
 
 const publishers = new Set<() => PublisherStatsSample | undefined>()
