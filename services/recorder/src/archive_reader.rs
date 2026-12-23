@@ -311,12 +311,9 @@ impl StoredRecording {
         recording_key: &RecordingKey,
         room: &str,
     ) -> Result<Self> {
-        let recording = Self::load(store, recording_key, room).await?;
-        ensure!(
-            !recording.tracks.is_empty(),
-            "recording contains no objects"
-        );
-        Ok(recording)
+        Self::open_if_any(store, recording_key, room)
+            .await?
+            .context("recording contains no objects")
     }
 
     /// `None` when the recording has no tracks, as an empty MoQ room does.
