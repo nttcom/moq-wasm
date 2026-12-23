@@ -19,7 +19,6 @@ pub(crate) const LANGUAGE_ERROR: &str = "must be 2 lowercase ASCII letters";
 const PIECE_SECONDS: usize = 9 * 60;
 const QUIET_SEARCH_SECONDS: usize = 60;
 const WINDOW_SECONDS: usize = 1;
-const MAX_LOOKAHEAD: usize = 8;
 const MAX_IN_FLIGHT: usize = 2;
 const ASR_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
@@ -273,8 +272,8 @@ fn window_energy(pcm: &[i16], start: usize, len: usize) -> u128 {
         .sum()
 }
 
-/// Aligns each `text` char to the time of the word char it matches. Words are
-/// a subsequence of `text`; unmatched text chars take the previous matched
+/// Aligns each `text` char to the time of the word char it matches along a
+/// longest common subsequence. Unmatched text chars take the previous matched
 /// char's time, or the first word's start before the first match.
 #[cfg(test)]
 pub(crate) fn align(text: &str, words: &[Word]) -> Vec<CharTime> {
@@ -297,31 +296,37 @@ fn align_chars(text: &str, words: &[Word]) -> AlignedChars {
         start_ms: first_start,
         end_ms: first_start,
     };
-    let mut times = vec![first; text_chars.len()];
-    let mut matched = vec![false; text_chars.len()];
-    let mut next_text = 0usize;
-    let mut last = first;
-    for (ch, time) in word_chars {
-        let window_end = next_text
-            .saturating_add(MAX_LOOKAHEAD)
-            .min(text_chars.len());
-        let Some(offset) = text_chars[next_text..window_end]
-            .iter()
-            .position(|&candidate| candidate == ch)
-        else {
-            continue;
-        };
-        let index = next_text + offset;
-        for slot in &mut times[next_text..index] {
-            *slot = last;
+    // common[row * width + column]: most chars text[row..] and words[column..] share in order
+    let width = word_chars.len() + 1;
+    let mut common = vec![0u16; (text_chars.len() + 1) * width];
+    for row in (0..text_chars.len()).rev() {
+        for column in (0..word_chars.len()).rev() {
+            common[row * width + column] = if text_chars[row] == word_chars[column].0 {
+                common[(row + 1) * width + column + 1].saturating_add(1)
+            } else {
+                common[(row + 1) * width + column].max(common[row * width + column + 1])
+            };
         }
-        times[index] = time;
-        matched[index] = true;
-        last = time;
-        next_text = index + 1;
     }
-    for slot in &mut times[next_text..] {
-        *slot = last;
+    let mut times = Vec::with_capacity(text_chars.len());
+    let mut matched = vec![false; text_chars.len()];
+    let mut column = 0;
+    let mut last = first;
+    for (row, ch) in text_chars.iter().enumerate() {
+        while column < word_chars.len()
+            && *ch != word_chars[column].0
+            && common[row * width + column + 1] > common[(row + 1) * width + column]
+        {
+            column += 1;
+        }
+        if let Some((candidate, time)) = word_chars.get(column)
+            && candidate == ch
+        {
+            last = *time;
+            matched[row] = true;
+            column += 1;
+        }
+        times.push(last);
     }
     AlignedChars { times, matched }
 }
@@ -408,7 +413,8 @@ fn word_cues(words: &[Word], offset_ms: u64) -> Vec<Cue> {
             *last = true;
         }
     }
-    cues_with_breaks(&chars, &times, offset_ms, &breaks)
+    let matched = vec![true; chars.len()];
+    cues_with_breaks(&chars, &times, &matched, offset_ms, &breaks)
 }
 
 fn piece_cues(text: &str, words: &[Word], offset_ms: u64) -> Vec<Cue> {
@@ -416,7 +422,7 @@ fn piece_cues(text: &str, words: &[Word], offset_ms: u64) -> Vec<Cue> {
     if !words.is_empty() && !has_enough_coverage(text, &aligned.matched) {
         word_cues(words, offset_ms)
     } else {
-        cues(text, &aligned.times, offset_ms)
+        cues(text, &aligned.times, &aligned.matched, offset_ms)
     }
 }
 
@@ -453,16 +459,18 @@ fn piece_segments(
 }
 
 /// Splits `text` after sentence marks, keeping the mark, with ms times on the
-/// room clock.
-pub(crate) fn cues(text: &str, times: &[CharTime], offset_ms: u64) -> Vec<Cue> {
+/// room clock. A cue starts at its first matched char, or at the inherited
+/// time when none matched.
+pub(crate) fn cues(text: &str, times: &[CharTime], matched: &[bool], offset_ms: u64) -> Vec<Cue> {
     let chars: Vec<char> = text.chars().collect();
     let breaks = vec![false; chars.len()];
-    cues_with_breaks(&chars, times, offset_ms, &breaks)
+    cues_with_breaks(&chars, times, matched, offset_ms, &breaks)
 }
 
 fn cues_with_breaks(
     chars: &[char],
     times: &[CharTime],
+    matched: &[bool],
     offset_ms: u64,
     breaks: &[bool],
 ) -> Vec<Cue> {
@@ -487,8 +495,9 @@ fn cues_with_breaks(
             end -= 1;
         }
         if begin < end {
+            let first = (begin..end).find(|&i| matched[i]).unwrap_or(begin);
             cues.push(Cue {
-                start_ms: offset_ms.saturating_add(times[begin].start_ms),
+                start_ms: offset_ms.saturating_add(times[first].start_ms),
                 end_ms: offset_ms.saturating_add(times[end - 1].end_ms),
                 text: chars[begin..end].iter().collect(),
             });
@@ -759,8 +768,8 @@ mod tests {
     }
 
     #[test]
-    fn ignores_a_word_char_that_matches_beyond_the_lookahead() {
-        // Arrange: "そ" is more than 8 text chars ahead
+    fn skips_a_word_char_that_would_cross_later_words() {
+        // Arrange: "そ" comes after "うえお" in the text but before it in the words
         let words = [
             Word {
                 word: "あい".to_string(),
@@ -782,7 +791,7 @@ mod tests {
         // Act
         let times = align("あいうえおかきくけこさしすせそ", &words);
 
-        // Assert: the far "そ" is skipped and "う" keeps the third word's time
+        // Assert: "そ" is skipped and "う" keeps the third word's time
         assert_eq!(times[2], time(2_000, 2_500));
     }
 
@@ -817,13 +826,6 @@ mod tests {
                 .collect();
             let first_kept = kept.iter().position(|keep| *keep);
             let first_start = first_kept.map_or(0, |index| index as u64 * 1_000);
-            let mut next_text = 0;
-            for (index, keep) in kept.iter().enumerate() {
-                if *keep {
-                    prop_assume!(index < next_text + MAX_LOOKAHEAD);
-                    next_text = index + 1;
-                }
-            }
 
             let times = align(&text, &words);
 
@@ -966,6 +968,127 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn a_caption_starts_at_its_first_matched_char() {
+        // Arrange: the second sentence's first kanji is missing from the words
+        let words = [
+            Word {
+                word: "はい。".to_string(),
+                start: 10.0,
+                end: 10.4,
+            },
+            Word {
+                word: "に".to_string(),
+                start: 95.2,
+                end: 95.3,
+            },
+            Word {
+                word: "移り".to_string(),
+                start: 95.3,
+                end: 95.6,
+            },
+            Word {
+                word: "ます".to_string(),
+                start: 95.6,
+                end: 96.0,
+            },
+        ];
+
+        // Act
+        let segments = piece_segments("anon/room/a", "はい。議題に移ります。", &words, 0);
+
+        // Assert: the second caption starts at its own first word, not the previous sentence's last
+        assert_eq!(segments.len(), 2);
+        assert_eq!(segments[1].text, "議題に移ります。");
+        assert_eq!(segments[1].start_ms, 95_200);
+    }
+
+    #[test]
+    fn a_long_run_missing_from_the_words_keeps_later_captions_on_their_own_times() {
+        // Arrange: a 13-character run is absent from the words after a matched prefix
+        let words = [
+            Word {
+                word: "はじめの文はここにあります。".to_string(),
+                start: 1.0,
+                end: 2.0,
+            },
+            Word {
+                word: "ふたつめの文もあります。".to_string(),
+                start: 2.5,
+                end: 3.5,
+            },
+            Word {
+                word: "次。".to_string(),
+                start: 20.0,
+                end: 21.0,
+            },
+            Word {
+                word: "終。".to_string(),
+                start: 30.0,
+                end: 31.0,
+            },
+        ];
+        let text = "はじめの文はここにあります。ふたつめの文もあります。これは十四文字の欠落です。次。終。";
+
+        // Act
+        let segments = piece_segments("anon/room/a", text, &words, 0);
+
+        // Assert: the last caption starts at its own word time
+        let last = segments.last().unwrap();
+        assert_eq!(last.text, "終。");
+        assert_eq!(last.start_ms, 30_000);
+    }
+
+    #[test]
+    fn an_unknown_word_char_does_not_skip_the_sentences_before_a_repeated_phrase() {
+        // Arrange: the words contain a char absent from the text, and "テスト。" comes again later
+        let words = [
+            Word {
+                word: "はじめの文はここにあります。".to_string(),
+                start: 1.0,
+                end: 2.0,
+            },
+            Word {
+                word: "ふたつめの文もあります。".to_string(),
+                start: 2.5,
+                end: 3.5,
+            },
+            Word {
+                word: "Xテスト。".to_string(),
+                start: 10.0,
+                end: 11.0,
+            },
+            Word {
+                word: "ええ。".to_string(),
+                start: 20.0,
+                end: 21.0,
+            },
+            Word {
+                word: "もっと。".to_string(),
+                start: 25.0,
+                end: 26.0,
+            },
+            Word {
+                word: "テスト。".to_string(),
+                start: 30.0,
+                end: 31.0,
+            },
+        ];
+        let text = "はじめの文はここにあります。ふたつめの文もあります。さん。よん。ご。テストを。ええ。もっと。テスト。";
+
+        // Act
+        let segments = piece_segments("anon/room/a", text, &words, 0);
+
+        // Assert: the sentences between the two phrases keep their own times
+        let starts: Vec<_> = segments
+            .iter()
+            .map(|segment| (segment.text.as_str(), segment.start_ms))
+            .collect();
+        assert!(starts.contains(&("ええ。", 20_000)), "{starts:?}");
+        assert!(starts.contains(&("もっと。", 25_000)), "{starts:?}");
+        assert!(starts.contains(&("テスト。", 30_000)), "{starts:?}");
     }
 
     #[test]
@@ -1139,30 +1262,9 @@ mod tests {
             })
     }
 
-    fn words_match_within_lookahead(text: &str, words: &[Word]) -> bool {
-        let text_chars: Vec<char> = text.chars().collect();
-        let mut next_text = 0usize;
-        for word in words {
-            for ch in word.word.chars() {
-                let window_end = next_text
-                    .saturating_add(MAX_LOOKAHEAD)
-                    .min(text_chars.len());
-                let Some(offset) = text_chars[next_text..window_end]
-                    .iter()
-                    .position(|&candidate| candidate == ch)
-                else {
-                    return false;
-                };
-                next_text += offset + 1;
-            }
-        }
-        true
-    }
-
     proptest! {
         #[test]
         fn cues_follow_the_dropped_character_coverage((text, words, offset) in dropped_text_and_words()) {
-            prop_assume!(words_match_within_lookahead(&text, &words));
             let significant = text
                 .chars()
                 .filter(|ch| !ch.is_whitespace() && !is_punctuation(*ch))
@@ -1176,7 +1278,8 @@ mod tests {
             let dropped = significant - kept;
             let actual = piece_cues(&text, &words, offset);
             if dropped * 2 <= significant {
-                let expected = cues(&text, &align(&text, &words), offset);
+                let aligned = align_chars(&text, &words);
+                let expected = cues(&text, &aligned.times, &aligned.matched, offset);
                 prop_assert_eq!(actual, expected);
             } else {
                 prop_assume!(!words.is_empty());
@@ -1195,7 +1298,8 @@ mod tests {
             .collect();
 
         // Act
-        let split = cues(text, &times, 1_000);
+        let matched = vec![true; times.len()];
+        let split = cues(text, &times, &matched, 1_000);
 
         // Assert
         assert_eq!(
@@ -1218,8 +1322,8 @@ mod tests {
                 },
             ]
         );
-        assert!(cues("", &[], 0).is_empty());
-        assert!(cues("   ", &[time(0, 0), time(0, 0), time(0, 0)], 0).is_empty());
+        assert!(cues("", &[], &[], 0).is_empty());
+        assert!(cues("   ", &[time(0, 0), time(0, 0), time(0, 0)], &[true; 3], 0).is_empty());
     }
 
     #[test]
@@ -1231,7 +1335,8 @@ mod tests {
             .collect();
 
         // Act
-        let split = cues(text, &times, 0);
+        let matched = vec![true; times.len()];
+        let split = cues(text, &times, &matched, 0);
 
         // Assert: three cues and no split inside 3.5 or after a period with no following space
         assert_eq!(
@@ -1245,8 +1350,9 @@ mod tests {
         let dotted_times: Vec<CharTime> = (0..dotted.chars().count() as u64)
             .map(|index| time(index * 100, index * 100 + 50))
             .collect();
+        let dotted_matched = vec![true; dotted_times.len()];
         assert_eq!(
-            cues(dotted, &dotted_times, 0)
+            cues(dotted, &dotted_times, &dotted_matched, 0)
                 .iter()
                 .map(|cue| cue.text.as_str())
                 .collect::<Vec<_>>(),

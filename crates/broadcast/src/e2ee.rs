@@ -31,6 +31,8 @@ pub enum E2eeError {
     UnsupportedMoqtVersion(Version),
     #[error("an end-to-end encrypted broadcast does not accept GroupBoundary::At")]
     GroupBoundaryAt,
+    #[error("with_keys must be called before the broadcast registers a track")]
+    TracksRegistered,
     #[error(transparent)]
     InvalidTrackName(#[from] InvalidTrackName),
     #[error(transparent)]
@@ -67,6 +69,7 @@ struct KeyState {
     unknown_key_drops: HashMap<FullTrackName, UnknownKeyDrops>,
     decryption_failure_drops: HashMap<FullTrackName, DecryptionFailureDrops>,
     rotation_needed: tokio::sync::broadcast::Sender<KeyRotationNeeded>,
+    send_key_changes: tokio::sync::watch::Sender<()>,
 }
 
 impl KeyState {
@@ -113,6 +116,7 @@ impl NamespaceKeys {
 
     fn from_key_set(keys: NamespaceKeySet) -> Self {
         let (rotation_needed, _) = tokio::sync::broadcast::channel(ROTATION_CHANNEL_CAPACITY);
+        let (send_key_changes, _) = tokio::sync::watch::channel(());
         Self {
             state: Arc::new(RwLock::new(KeyState {
                 keys,
@@ -121,6 +125,7 @@ impl NamespaceKeys {
                 unknown_key_drops: HashMap::new(),
                 decryption_failure_drops: HashMap::new(),
                 rotation_needed,
+                send_key_changes,
             })),
         }
     }
@@ -148,13 +153,26 @@ impl NamespaceKeys {
         if unchanged {
             return;
         }
+        let active = state
+            .keys
+            .send_key()
+            .is_some_and(|(active_id, _)| active_id == key_id);
         state.forget_key(key_id);
         state.keys.add_key(key_id, key);
+        if active {
+            state.send_key_changes.send_replace(());
+        }
     }
 
     /// Switches the active send key; fails if `key_id` is not in the set.
     pub fn set_send_key(&self, key_id: KeyId) -> Result<(), KeyError> {
-        self.write_state().keys.set_send_key(key_id)
+        let mut state = self.write_state();
+        let previous = state.keys.send_key().map(|(key_id, _)| key_id);
+        state.keys.set_send_key(key_id)?;
+        if previous != Some(key_id) {
+            state.send_key_changes.send_replace(());
+        }
+        Ok(())
     }
 
     /// Removes a retired key; fails if it is the active send key or absent.
@@ -167,6 +185,12 @@ impl NamespaceKeys {
 
     pub fn key_rotation_needed(&self) -> tokio::sync::broadcast::Receiver<KeyRotationNeeded> {
         self.read_state().rotation_needed.subscribe()
+    }
+
+    /// Wakes when what this key set encrypts with changes: a new active send
+    /// key ID, or new key material for the active send key.
+    pub(crate) fn send_key_changes(&self) -> tokio::sync::watch::Receiver<()> {
+        self.read_state().send_key_changes.subscribe()
     }
 
     pub(crate) fn protect(
@@ -1317,6 +1341,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn encrypted_broadcast_debug_logs_omit_the_catalog() {
+        // Arrange: a DEBUG log subscriber installed before the broadcast is created
+        let (logs, _guard) = capture_logs(tracing::Level::DEBUG);
+        let mut relay = FakeRelay::spawn_draft18("e2ee-catalog-log");
+        let keys = keys_with_send_key(1, 1);
+        let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
+
+        // Act
+        broadcast
+            .update_audio_catalog("audio", audio_track_info())
+            .await
+            .unwrap();
+        relay.received_catalogs().await;
+
+        // Assert: the catalog JSON is not logged, while the catalog sent line remains
+        let text = logs.text();
+        assert!(text.contains("catalog sent"), "{text}");
+        assert!(!text.contains("\"tracks\""), "{text}");
+    }
+
+    #[tokio::test]
     async fn encrypted_broadcast_serves_catalog_and_audio_to_broadcast_reader() {
         // Arrange
         let mut relay = FakeRelay::spawn_draft18("e2ee-reader");
@@ -1470,6 +1515,87 @@ mod tests {
 
         // Assert
         assert!(catalog.tracks.iter().any(|track| track.name == "audio"));
+    }
+
+    #[tokio::test]
+    async fn a_send_key_change_resends_the_catalog_under_the_new_key() {
+        // Arrange
+        let mut relay = FakeRelay::spawn_draft18("e2ee-rotation-catalog");
+        let keys = NamespaceKeys::new(KeyId::new(1), base_key(1));
+        keys.add_key(KeyId::new(2), base_key(2));
+        let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
+        broadcast
+            .update_video_catalog(VIDEO_TRACK_NAME, video_track_info())
+            .await
+            .unwrap();
+        let first = relay.received_catalogs().await;
+        assert!(
+            first
+                .iter()
+                .any(|object| key_id_in_headers(&object.extension_headers) == Some(1))
+        );
+
+        // Act: the sender switches to key 2 and a receiver holds only key 2
+        keys.set_send_key(KeyId::new(2)).unwrap();
+        let resent = tokio::time::timeout(TEST_TIMEOUT, async {
+            loop {
+                let object = relay
+                    .catalog_objects
+                    .recv()
+                    .await
+                    .expect("the catalog channel stays open");
+                if key_id_in_headers(&object.extension_headers) == Some(2) {
+                    return object;
+                }
+            }
+        })
+        .await
+        .expect("a catalog sealed with the new send key must arrive");
+        let receiver = NamespaceKeys::receive_only();
+        receiver.add_key(KeyId::new(2), base_key(2));
+        let publisher = FakePublisher::spawn_draft18("e2ee-rotation-catalog-reader");
+        publish_wire_objects(&publisher, "catalog", Retention::NewestOnly, &[resent]).await;
+        let session = client_session(&publisher).await;
+        let mut stream = CatalogStream::open(&session, &namespace(), None, Some(receiver))
+            .await
+            .unwrap();
+
+        // Assert
+        let catalog = tokio::time::timeout(TEST_TIMEOUT, stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(
+            catalog
+                .tracks
+                .iter()
+                .any(|track| track.name == VIDEO_TRACK_NAME)
+        );
+    }
+
+    #[tokio::test]
+    async fn send_key_changes_reports_only_a_new_active_key() {
+        // Arrange
+        let keys = NamespaceKeys::new(KeyId::new(1), base_key(1));
+        let mut changes = keys.send_key_changes();
+
+        // Act / Assert: a spare key, the same bytes, and the same send key stay quiet
+        keys.add_key(KeyId::new(2), base_key(2));
+        assert!(!changes.has_changed().unwrap());
+        keys.add_key(KeyId::new(1), base_key(1));
+        assert!(!changes.has_changed().unwrap());
+        keys.set_send_key(KeyId::new(1)).unwrap();
+        assert!(!changes.has_changed().unwrap());
+
+        // Act / Assert: another send key, then new bytes for the active key
+        keys.set_send_key(KeyId::new(2)).unwrap();
+        assert!(changes.has_changed().unwrap());
+        changes.borrow_and_update();
+        keys.set_send_key(KeyId::new(2)).unwrap();
+        assert!(!changes.has_changed().unwrap());
+        keys.add_key(KeyId::new(2), base_key(3));
+        assert!(changes.has_changed().unwrap());
     }
 
     #[tokio::test]

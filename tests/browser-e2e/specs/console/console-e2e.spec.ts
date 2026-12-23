@@ -562,6 +562,59 @@ test('an owner renames a project and deletes it once its apps are gone', async (
   await expect(menu.getByRole('menuitem', { name: /e2e-kept/ })).toHaveCount(1)
 })
 
+test('a late app rename answer does not overwrite another project', async ({ page }) => {
+  // Arrange
+  await page.goto('/')
+  await createProject(page, 'e2e-rename-first')
+  await createApp(page, 'e2e-rename-first-app')
+  await createProject(page, 'e2e-rename-second')
+  await createApp(page, 'e2e-rename-second-app')
+  const secondAppId = appIdOf(await issueToken(page, 'site1'))
+  const projectMenu = await openProjectSwitcher(page)
+  await projectMenu.getByRole('menuitem', { name: /e2e-rename-first/ }).click()
+  await expect(projectSwitcher(page)).toContainText('e2e-rename-first')
+  await openAppPage(page, '概要')
+  const main = page.locator('main')
+  await expect(main.getByLabel('app 名')).toHaveValue('e2e-rename-first-app')
+
+  let releaseRename!: () => void
+  const renameHeld = new Promise<void>((resolve) => {
+    releaseRename = resolve
+  })
+  let renameAnswered!: () => void
+  const renameResponseHeld = new Promise<void>((resolve) => {
+    renameAnswered = resolve
+  })
+  await page.route('**/api/apps/*', async (route) => {
+    if (route.request().method() !== 'PATCH') {
+      await route.continue()
+      return
+    }
+    const response = await route.fetch()
+    renameAnswered()
+    await renameHeld
+    await route.fulfill({ response })
+  })
+
+  // Act: save a rename, then switch projects before the answer reaches the page
+  await main.getByLabel('app 名').fill('e2e-renamed-app')
+  await main.getByRole('button', { name: '保存' }).click()
+  await renameResponseHeld
+  const menu = await openProjectSwitcher(page)
+  await menu.getByRole('menuitem', { name: /e2e-rename-second/ }).click()
+  await expect(projectSwitcher(page)).toContainText('e2e-rename-second')
+  await expect(main.getByLabel('app 名')).toHaveValue('e2e-rename-second-app')
+  const patched = page.waitForResponse(
+    (response) => response.request().method() === 'PATCH' && response.url().includes('/api/apps/')
+  )
+  releaseRename()
+  await patched
+
+  // Assert: the second project's app is still shown
+  await openAppPage(page, '認証（secret）')
+  await expect(main).toContainText(secondAppId)
+})
+
 type ConsoleRecording = {
   id: string
   namespace_prefix: string

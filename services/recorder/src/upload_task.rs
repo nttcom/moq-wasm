@@ -28,7 +28,7 @@ pub(crate) struct Upload {
 }
 
 pub(crate) struct UploadTask {
-    handle: JoinHandle<Vec<PathBuf>>,
+    handle: JoinHandle<Vec<Upload>>,
     upload_sender: Option<mpsc::UnboundedSender<Upload>>,
 }
 
@@ -47,11 +47,29 @@ impl UploadTask {
                             error = format!("{error:#}"),
                             "upload failed; the file stays on disk"
                         );
-                        failed.push(upload.path);
+                        failed.push(upload);
                     }
                 }
             }
-            failed
+            let mut retry = failed.into_iter();
+            let mut still_failed = Vec::new();
+            while let Some(upload) = retry.next() {
+                match upload_file(&store, &upload).await {
+                    Ok(()) => tracing::info!(object_key = %upload.key, "uploaded"),
+                    Err(error) => {
+                        tracing::error!(
+                            file_path = %upload.path.display(),
+                            object_key = %upload.key,
+                            error = format!("{error:#}"),
+                            "upload failed; the file stays on disk"
+                        );
+                        still_failed.push(upload);
+                        still_failed.extend(retry);
+                        break;
+                    }
+                }
+            }
+            still_failed
         });
         Self {
             handle,
@@ -66,7 +84,7 @@ impl UploadTask {
         UploadQueue(sender.downgrade())
     }
 
-    pub(crate) async fn finish(mut self) -> Vec<PathBuf> {
+    pub(crate) async fn finish(mut self) -> Vec<Upload> {
         self.upload_sender = None;
         (&mut self.handle).await.unwrap_or_else(|error| {
             tracing::error!(%error, "upload task failed");
@@ -715,6 +733,8 @@ mod tests {
     struct FailingStore {
         inner: InMemory,
         fail: Path,
+        failures: AtomicUsize,
+        puts: AtomicUsize,
     }
 
     impl fmt::Display for FailingStore {
@@ -731,7 +751,11 @@ mod tests {
             payload: PutPayload,
             opts: PutOptions,
         ) -> StoreResult<PutResult> {
-            if location == &self.fail {
+            self.puts.fetch_add(1, Ordering::Relaxed);
+            if location.as_ref().starts_with(self.fail.as_ref())
+                && self.failures.load(Ordering::Relaxed) > 0
+            {
+                self.failures.fetch_sub(1, Ordering::Relaxed);
                 return Err(object_store::Error::Generic {
                     store: "test",
                     source: "completion failed".into(),
@@ -785,6 +809,8 @@ mod tests {
         let store = Arc::new(FailingStore {
             inner: InMemory::new(),
             fail: failed_key.clone(),
+            failures: AtomicUsize::new(usize::MAX),
+            puts: AtomicUsize::new(0),
         });
         let task = UploadTask::run(store.clone());
         let queue = task.queue();
@@ -803,12 +829,94 @@ mod tests {
         let failed = task.finish().await;
 
         // Assert: the failed upload is reported, the next one succeeds
-        assert_eq!(failed, vec![failed_path.clone()]);
+        assert_eq!(
+            failed
+                .iter()
+                .map(|upload| upload.path.clone())
+                .collect::<Vec<_>>(),
+            vec![failed_path.clone()]
+        );
         assert!(failed_path.exists());
         assert!(!next_path.exists());
         let uploaded = store.get(&next_key).await.unwrap().bytes().await.unwrap();
         assert_eq!(&uploaded[..], b"second");
         tokio::fs::remove_dir_all(&dir).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn retries_a_failed_upload_once_at_the_end() {
+        // Arrange: the first upload attempt fails, the next one succeeds
+        let dir = scratch_dir();
+        let path = dir.join("rec-1.mp4");
+        tokio::fs::write(&path, b"content").await.unwrap();
+        let key = Path::from("recordings/anon/live/1.mp4");
+        let store = Arc::new(FailingStore {
+            inner: InMemory::new(),
+            fail: key.clone(),
+            failures: AtomicUsize::new(1),
+            puts: AtomicUsize::new(0),
+        });
+        let task = UploadTask::run(store.clone());
+
+        // Act
+        task.queue().upload(Upload {
+            path: path.clone(),
+            key: key.clone(),
+            format: UploadFormat::ProgressiveMp4,
+        });
+        let failed = task.finish().await;
+
+        // Assert: the file was retried, uploaded, and deleted
+        let uploaded = store.get(&key).await.unwrap().bytes().await.unwrap();
+        let puts = store.puts.load(Ordering::Relaxed);
+        let exists = path.exists();
+        tokio::fs::remove_dir_all(&dir).await.unwrap();
+        assert!(failed.is_empty());
+        assert_eq!(&uploaded[..], b"content");
+        assert_eq!(puts, 2);
+        assert!(!exists);
+    }
+
+    #[tokio::test]
+    async fn retry_stops_at_the_first_file_that_fails_again() {
+        // Arrange: two uploads fail and the store stays unreachable
+        let dir = scratch_dir();
+        let first = dir.join("rec-1.mp4");
+        let second = dir.join("rec-2.mp4");
+        tokio::fs::write(&first, b"first").await.unwrap();
+        tokio::fs::write(&second, b"second").await.unwrap();
+        let store = Arc::new(FailingStore {
+            inner: InMemory::new(),
+            fail: Path::from("recordings/anon/live"),
+            failures: AtomicUsize::new(usize::MAX),
+            puts: AtomicUsize::new(0),
+        });
+        let task = UploadTask::run(store.clone());
+
+        // Act
+        task.queue().upload(Upload {
+            path: first.clone(),
+            key: Path::from("recordings/anon/live/1.mp4"),
+            format: UploadFormat::ProgressiveMp4,
+        });
+        task.queue().upload(Upload {
+            path: second.clone(),
+            key: Path::from("recordings/anon/live/2.mp4"),
+            format: UploadFormat::ProgressiveMp4,
+        });
+        let failed = task.finish().await;
+
+        // Assert: both are reported and the second file was not retried
+        let puts = store.puts.load(Ordering::Relaxed);
+        tokio::fs::remove_dir_all(&dir).await.unwrap();
+        assert_eq!(
+            failed
+                .iter()
+                .map(|upload| upload.path.clone())
+                .collect::<Vec<_>>(),
+            vec![first, second]
+        );
+        assert_eq!(puts, 3);
     }
 
     #[tokio::test]
@@ -1110,7 +1218,7 @@ mod tests {
         let finished = tokio::time::timeout(Duration::from_secs(5), task.finish()).await;
 
         // Assert
-        assert_eq!(finished, Ok(vec![]));
+        assert!(finished.unwrap().is_empty());
         drop(queue);
     }
 
