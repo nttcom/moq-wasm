@@ -162,6 +162,7 @@ use moq_wasm::{
     e2ee::{CipherSuite, KeyId, NamespaceKeys, TrackBaseKey},
     media::{self, MediaSourceOptions},
 };
+use tokio::sync::broadcast::error::RecvError;
 
 # async fn run(publisher: &moq_wasm::Session) -> anyhow::Result<()> {
 let suite = CipherSuite::Aes128GcmSha256_128;
@@ -171,13 +172,17 @@ keys.set_send_key(KeyId::new(2))?;
 
 let mut rotations = keys.key_rotation_needed();
 tokio::spawn(async move {
-    while let Ok(event) = rotations.recv().await {
-        eprintln!(
-            "rotate key {} for {}/{}",
-            event.key_id.get(),
-            event.track.namespace(),
-            event.track.track_name()
-        );
+    loop {
+        match rotations.recv().await {
+            Ok(event) => eprintln!(
+                "rotate key {} for {}/{}",
+                event.key_id.get(),
+                event.track.namespace(),
+                event.track.track_name()
+            ),
+            Err(RecvError::Lagged(_)) => continue,
+            Err(RecvError::Closed) => break,
+        }
     }
 });
 
@@ -190,7 +195,7 @@ camera.configure_video("vp8")?;
 # }
 ```
 
-On the subscriber, `remote.with_keys(keys)` decrypts `catalogs()`, `follow()` and `event_timeline()`; undecryptable objects are dropped.
+`Lagged` means signals were dropped, so the handler should rotate the current send key rather than rely on having seen every track. On the subscriber, `remote.with_keys(keys)` decrypts `catalogs()`, `follow()` and `event_timeline()`; undecryptable objects are dropped.
 
 ## A robot
 
