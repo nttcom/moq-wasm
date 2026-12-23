@@ -193,6 +193,7 @@ Bots join with a 1-hour token that subscribes to `<room>` and publishes only und
 ```
 
 - `launcher`: `{"kind": "cloud-run", "job": ...}` (requires `run.jobs.runWithOverrides`), `{"kind": "cloud-run-service", "url": "https://<service>"}` (requires `run.routes.invoke`), `{"kind": "kubernetes", "job": <batch/v1 Job manifest>}` or `{"kind": "local", "program": <path>}`.
+- A `cloud-run-service` bot lives inside one HTTP request, so keep `max_seconds` at least 60 s below the service's request timeout (at most 3600 s on Cloud Run). A bot cut off by the timeout may stop without a last report, and its instance answers the next launch with `409` until the bot has ended.
 - A `kubernetes` bot is a Job in `bot-dispatcher`'s own namespace: the manifest with `args` and the arguments below appended to its first container's, named `metadata.generateName` followed by the bot ID (keep the prefix within 31 characters). The service account of `bot-dispatcher` needs to create Jobs and Secrets and to delete Jobs there; [`deploy/helm`](../../deploy/helm) sets this up.
 - `options` (optional): map from option name to a non-empty array of allowed JSON scalars (string, boolean, number). Malformed tables fail startup.
 - `choices` (optional): non-empty array of `{"id", "label", "options"}` (mutually exclusive with `options`). Malformed lists fail startup.

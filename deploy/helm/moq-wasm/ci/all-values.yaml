@@ -80,7 +80,7 @@ bots:
         kind: cloud-run-service
         url: https://cloud-agent.example.run.app
       graceSeconds: 30
-      maxSeconds: 3600
+      maxSeconds: 3540
       maxRunning: 4
 jobs:
   quota:
