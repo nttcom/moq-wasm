@@ -8,7 +8,7 @@ use std::{
 };
 
 use anyhow::Context;
-use quinn::rustls;
+use quinn::rustls::{self, server::ResolvesServerCert};
 use tokio::{
     net::{TcpListener, TcpStream},
     sync::mpsc,
@@ -32,8 +32,8 @@ use crate::modules::{
         accept_error::AcceptError,
         application_protocol::ApplicationProtocols,
         connect_timing::{ConnectPhase, ConnectTiming},
+        crypto_provider::install_default_crypto_provider,
         qmux::{qmux_connection::QmuxConnection, stream_id::Role, subprotocol},
-        server_transport_config::load_cert_and_key,
         transport_addresses::TransportAddresses,
     },
 };
@@ -48,16 +48,14 @@ pub(crate) struct WebSocketListener {
 impl WebSocketListener {
     pub(crate) fn bind(
         port: u16,
-        cert_path: &str,
-        key_path: &str,
+        certificate: Arc<dyn ResolvesServerCert>,
         protocols: ApplicationProtocols,
         refusing: Arc<AtomicBool>,
     ) -> anyhow::Result<Self> {
-        let (certs, key) = load_cert_and_key(cert_path, key_path)?;
+        install_default_crypto_provider();
         let mut server_crypto = rustls::ServerConfig::builder()
             .with_no_client_auth()
-            .with_single_cert(certs, key)
-            .context("failed to build the TLS server config")?;
+            .with_cert_resolver(certificate);
         server_crypto.alpn_protocols = vec![HTTP11_ALPN.to_vec()];
         let acceptor = TlsAcceptor::from(Arc::new(server_crypto));
 
