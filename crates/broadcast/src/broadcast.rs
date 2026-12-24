@@ -3,9 +3,10 @@ use std::{
     fmt,
     future::Future,
     sync::{Arc, Mutex, Weak},
+    time::Duration,
 };
 
-use anyhow::{Result, ensure};
+use anyhow::{Result, anyhow, ensure};
 use base64::{Engine, engine::general_purpose};
 use bytes::Bytes;
 use mediapack::{AudioConfig, VideoConfig, loc::VideoCodec, mp4::Fmp4TrackMuxer};
@@ -33,6 +34,9 @@ const CMAF_TRACK_SUFFIX: &str = "_cmaf";
 const TIMELINE_TRACK_SUFFIX: &str = "_timeline";
 const CHAT_TRACK_NAME: &str = "chat";
 const CHAT_EVENT_TYPE: &str = "io.skyway.research.moqt.chat.v1";
+/// How long `Broadcast::close` waits for all of its steps, as long as `moqt`
+/// waits for the answer to one request.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
 const NOMINAL_FRAMERATE: u32 = 30;
 const AAC_BITRATE_PER_CHANNEL: u64 = 128_000;
 const OPUS_BITRATE_PER_CHANNEL: u64 = 64_000;
@@ -176,8 +180,7 @@ impl Broadcast {
     /// Ends the broadcast. First each live
     /// `MediaSource` on it ends its tracks with PUBLISH_DONE after the media
     /// it queued before, as `MediaSource::remove_track` does, withdrawing a
-    /// PUBLISH still awaiting the relay's answer first, and giving up on one
-    /// sent from then on that stays unanswered for 5 s; then PUBLISH_DONE
+    /// PUBLISH still awaiting the relay's answer first; then PUBLISH_DONE
     /// follows for every other track the broadcast lists, declared, sent
     /// PUBLISH for, or registered with `publish_track`, then for the catalog,
     /// then PUBLISH_NAMESPACE_DONE unless
@@ -189,11 +192,15 @@ impl Broadcast {
     /// adding or sending anything else. A failed step, as once the session
     /// ended, does not stop the others; the first failure is returned. A
     /// later call awaits the first close and returns its failure too.
+    ///
+    /// All of this takes 10 s at most. After that `close` returns an error,
+    /// stops answering for its tracks and sends PUBLISH_NAMESPACE_DONE ahead
+    /// of the steps still waiting. Those go on in the background, so media
+    /// still queued is sent if the relay answers while the session is open.
+    /// Until they end, they may end the tracks or withdraw the namespace of
+    /// another broadcast on the same namespace of the session.
     pub fn close(&self) -> impl Future<Output = Result<()>> + use<> {
         let closing = !self.lifecycle.closed.send_replace(true);
-        if closing {
-            self.relay.start_closing();
-        }
         let sources = if closing {
             std::mem::take(&mut *self.lifecycle.sources.lock().unwrap())
         } else {
@@ -217,11 +224,30 @@ impl Broadcast {
                     .expect("the close result is set");
                 return result.map_err(anyhow::Error::msg);
             };
-            let mut result = Ok(());
-            for ended in ends {
-                result = result.and(ended.await);
-            }
-            let result = result.and(relay.close().await);
+            let closing_relay = relay.clone();
+            let mut ending = Box::pin(async move {
+                let mut result = Ok(());
+                for ended in ends {
+                    result = result.and(ended.await);
+                }
+                result.and(closing_relay.close().await)
+            });
+            let result = tokio::select! {
+                biased;
+                result = &mut ending => result,
+                () = executor::sleep(CLOSE_TIMEOUT) => {
+                    relay.stop_answering();
+                    executor::spawn("broadcast-release", async move {
+                        let (ended, withdrawn) = tokio::join!(ending, relay.withdraw_namespace());
+                        if let Err(error) = ended.and(withdrawn) {
+                            tracing::debug!(%error, "releasing a timed out broadcast failed");
+                        }
+                    });
+                    Err(anyhow!(
+                        "the broadcast did not close within 10 s; the rest goes on in the background"
+                    ))
+                }
+            };
             outcome.send(match &result {
                 Ok(()) => Ok(()),
                 Err(error) => Err(format!("{error:#}")),

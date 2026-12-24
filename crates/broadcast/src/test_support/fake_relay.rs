@@ -48,6 +48,8 @@ impl FakeRelay {
         Self::spawn_with(name, Version::Draft18, None, None, None)
     }
 
+    /// Holds the first PUBLISH of `track_name` until `publish_gate`. `*`
+    /// answers no PUBLISH at all.
     pub(crate) fn spawn_holding_publish(
         name: &str,
         version: Version,
@@ -106,6 +108,7 @@ impl FakeRelay {
             let (mut namespace_gate, mut catalog_gate, mut first_publish) =
                 (namespace_gate, catalog_gate, first_publish);
             let mut published_tracks = HashMap::new();
+            let mut unanswered = Vec::new();
             let handshake = endpoint.accept().await.unwrap().await.unwrap();
             let session = Arc::new(handshake.accept(&tracing::Span::current()).await.unwrap());
             let _ = session_sender.send(session.clone());
@@ -130,6 +133,10 @@ impl FakeRelay {
                             utf8_path(&handler.track_namespace),
                             utf8_name(&handler.track_name)
                         ));
+                        if matches!(first_publish, Some(("*", _))) {
+                            unanswered.push(handler);
+                            continue;
+                        }
                         if let Some((track_name, _)) = &first_publish
                             && handler.track_name == *track_name
                             && let Some((_, first)) = first_publish.take()

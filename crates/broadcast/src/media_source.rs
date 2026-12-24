@@ -552,7 +552,10 @@ mod tests {
     };
 
     use mediapack::loc::AUDIO_LEVEL_ID;
-    use moqt::{Subscription, TrackEvent, Version, object::ForwardingPreference};
+    use moqt::{
+        Subscription, TrackEvent, Version, client::PublishTrackOptions,
+        object::ForwardingPreference,
+    };
     use msf::KnownTrackRole;
 
     use super::*;
@@ -1290,18 +1293,87 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn closing_returns_when_a_publish_sent_after_it_is_never_answered() {
+    async fn closing_a_broadcast_has_one_deadline_however_many_publishes_go_unanswered() {
         for version in [Version::Draft14, Version::Draft18] {
-            // Arrange: nothing is sent before the close, and the relay holds the audio PUBLISH
+            // Arrange: three sources with two renditions each, against a relay answering no PUBLISH
             let (_answer_publish, publish_gate) = oneshot::channel();
-            let relay = FakeRelay::spawn_holding_publish(
-                "media-source-end-never-answered",
+            let mut relay = FakeRelay::spawn_holding_publish(
+                "media-source-end-silent",
                 version,
-                "audio",
+                "*",
                 publish_gate,
             );
             let session = relay.connect().await;
-            let mut source = source_on(Broadcast::new(&session, vec!["live".to_string()]), false);
+            let broadcast = Broadcast::new(&session, vec!["live".to_string()]);
+            broadcast.announce().await.unwrap();
+            let mut sources = Vec::new();
+            for index in 0..3 {
+                let mut source = MediaSource::new(
+                    broadcast.clone(),
+                    MediaSourceConfig {
+                        video: format!("video{index}"),
+                        audio: Some(format!("audio{index}")),
+                        ..config(false)
+                    },
+                );
+                source.configure_video("vp8").unwrap();
+                source.push_video(vp8_keyframe(), 0).unwrap();
+                source.configure_audio("opus", 48_000, 1, None).unwrap();
+                source
+                    .push_audio(Bytes::from_static(b"a"), 0, None)
+                    .unwrap();
+                let renditions = ["low", "mid"].map(|name| {
+                    let mut rendition = source.add_rendition(name, name.to_string(), None, None);
+                    rendition.configure_video("vp8").unwrap();
+                    rendition.push_video(vp8_keyframe(), 0).unwrap();
+                    rendition
+                });
+                sources.push((source, renditions));
+            }
+
+            // Act
+            tokio::time::pause();
+            let started = tokio::time::Instant::now();
+            let ended = broadcast.close().await;
+            let waited = started.elapsed();
+            tokio::time::resume();
+
+            // Assert: the namespace is withdrawn although the tracks are not all ended
+            assert!(ended.is_err(), "{version:?}: {ended:?}");
+            assert!(
+                (Duration::from_secs(10)..Duration::from_secs(11)).contains(&waited),
+                "{version:?}: {waited:?}"
+            );
+            relay.wait_for_request("PUBLISH_NAMESPACE_DONE live").await;
+        }
+    }
+
+    #[tokio::test]
+    async fn closing_returns_while_the_app_holds_the_publishing_lock_and_later_sends_the_media() {
+        for version in [Version::Draft14, Version::Draft18] {
+            // Arrange: a `publish_track` the app stops polling holds the session's publishing lock
+            let (_answer_publish, publish_gate) = oneshot::channel();
+            let mut relay = FakeRelay::spawn_holding_publish(
+                "media-source-end-publishing-lock",
+                version,
+                "app",
+                publish_gate,
+            );
+            let session = relay.connect().await;
+            let broadcast = Broadcast::new(&session, vec!["live".to_string()]);
+            broadcast.announce().await.unwrap();
+            let mut publishing = Box::pin(broadcast.publish_track(
+                "app",
+                PublishTrackOptions {
+                    publish: true,
+                    ..PublishTrackOptions::default()
+                },
+            ));
+            tokio::select! {
+                _ = &mut publishing => panic!("the relay holds the PUBLISH"),
+                _ = relay.wait_for_request("PUBLISH live/app") => {}
+            }
+            let mut source = source_on(broadcast.clone(), false);
             source.configure_audio("opus", 48_000, 1, None).unwrap();
             source
                 .push_audio(Bytes::from_static(b"a"), 0, None)
@@ -1310,17 +1382,67 @@ mod tests {
             // Act
             tokio::time::pause();
             let started = tokio::time::Instant::now();
-            let ended =
-                tokio::time::timeout(Duration::from_secs(60), source.writer.broadcast().close())
-                    .await;
+            let ended = tokio::time::timeout(Duration::from_secs(60), broadcast.close()).await;
             let waited = started.elapsed();
             tokio::time::resume();
+            let again = broadcast.close().await;
+
+            // Assert: once the app drops its future the queued media is sent and the track ended
+            assert!(matches!(ended, Ok(Err(_))), "{version:?}: {ended:?}");
+            assert!(waited < Duration::from_secs(11), "{version:?}: {waited:?}");
+            assert!(again.is_err(), "{version:?}: {again:?}");
+            relay.wait_for_request("PUBLISH_NAMESPACE_DONE live").await;
+            drop(publishing);
+            let audio = relay.track_objects("audio", 1).await;
+            assert_eq!(audio[0].payload.as_ref(), b"a");
+            relay.wait_for_publish_done("live", &["audio"]).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn closing_sends_the_queued_media_after_another_broadcast_s_publish_times_out() {
+        for version in [Version::Draft14, Version::Draft18] {
+            // Arrange: another broadcast's PUBLISH, sent 4 s before the close, is never answered
+            let (_answer_publish, publish_gate) = oneshot::channel();
+            let mut relay = FakeRelay::spawn_holding_publish(
+                "media-source-end-other-broadcast",
+                version,
+                "stuck",
+                publish_gate,
+            );
+            let session = relay.connect().await;
+            let mut other = MediaSource::new(
+                Broadcast::new(&session, vec!["other".to_string()]),
+                MediaSourceConfig {
+                    audio: Some("stuck".to_string()),
+                    ..config(false)
+                },
+            );
+            other.configure_audio("opus", 48_000, 1, None).unwrap();
+            relay.wait_for_request("PUBLISH other/stuck").await;
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(4)).await;
+            tokio::time::resume();
+            let mut source = source_on(Broadcast::new(&session, vec!["live".to_string()]), false);
+            source.configure_audio("opus", 48_000, 1, None).unwrap();
+            for index in 0..3u8 {
+                source
+                    .push_audio(Bytes::from(vec![index]), u64::from(index) * 20_000, None)
+                    .unwrap();
+            }
+
+            // Act: the other PUBLISH times out 6 s into the close
+            tokio::time::pause();
+            let (ended, ()) = tokio::join!(source.writer.broadcast().close(), async {
+                tokio::time::advance(Duration::from_millis(6_100)).await;
+                tokio::time::resume();
+            });
 
             // Assert
-            assert!(
-                matches!(ended, Ok(Ok(()))) && waited < Duration::from_secs(8),
-                "{version:?}: {waited:?} {ended:?}"
-            );
+            assert!(ended.is_ok(), "{version:?}: {ended:?}");
+            let audio = relay.track_objects("audio", 3).await;
+            let payloads: Vec<&[u8]> = audio.iter().map(|object| object.payload.as_ref()).collect();
+            assert_eq!(payloads, [[0], [1], [2]], "{version:?}");
         }
     }
 

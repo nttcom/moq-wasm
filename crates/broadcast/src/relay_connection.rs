@@ -383,7 +383,7 @@ impl ConnectedRelay {
         self.client.transport_stats()
     }
 
-    fn stop_answering(&self) {
+    pub(crate) fn stop_answering(&self) {
         self.client.remove_handler(self.handler);
     }
 
@@ -410,20 +410,20 @@ impl ConnectedRelay {
             self.context.ledger.finish(track_name);
         }
         result = result.and(self.catalog.end().await);
-        {
-            let _announcing = self.announcing.lock().await;
-            if self.client.announces(&self.context.namespace) {
-                result = result.and(self.client.unannounce(&self.context.namespace).await);
-            }
-        }
+        result = result.and(self.withdraw_namespace().await);
         self.stop_answering();
         tracing::info!(track_namespace = %self.context.track_namespace, "broadcast closed");
         result
     }
 
-    /// From now on, gives up on a PUBLISH the relay leaves unanswered.
-    pub(crate) fn start_closing(&self) {
-        self.catalog.start_closing();
+    /// Waits for an announce still running, then sends PUBLISH_NAMESPACE_DONE
+    /// if the session still announces the namespace.
+    pub(crate) async fn withdraw_namespace(&self) -> Result<()> {
+        let _announcing = self.announcing.lock().await;
+        if self.client.announces(&self.context.namespace) {
+            self.client.unannounce(&self.context.namespace).await?;
+        }
+        Ok(())
     }
 
     pub(crate) async fn withdraw_publishes(&self, track_names: &[String]) {
