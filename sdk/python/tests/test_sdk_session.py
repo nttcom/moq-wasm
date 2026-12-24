@@ -727,7 +727,7 @@ async def test_a_watch_acquired_as_the_session_ended_ends_at_once():
     watch = await within(acquiring)
 
     # Assert
-    assert [event async for event in watch] == []
+    assert await within(anext(watch, None)) is None
 
 
 async def test_a_second_read_of_a_subscription_while_one_waits_is_refused_and_the_first_gets_the_object():
