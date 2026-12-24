@@ -1,12 +1,12 @@
 use std::{
     collections::{BTreeSet, HashMap},
-    sync::Arc,
-    time::Duration,
+    sync::{Arc, Mutex},
 };
 
 use moqt::{
     CertificateVerification, ClientConfig, Endpoint, NATIVE, RequestErrorCode, Session,
-    SessionEvent, Subscription, TrackEvent, TrackName, TrackObject, TrackReader, Version, client,
+    SessionEvent, Subscription, TrackEvent, TrackName, TrackNamespace, TrackObject, TrackReader,
+    Version, client,
     object::{DataReceiver, Subgroup, SubgroupStart, TrackData},
     server::ServerConfig,
     subscribe::{FilterType, SubscribeOption},
@@ -33,6 +33,9 @@ pub(crate) struct FakeRelay {
     pub(crate) published: mpsc::UnboundedReceiver<Subscription>,
     pub(crate) video_objects: mpsc::UnboundedReceiver<TrackObject>,
     pub(crate) catalog_objects: mpsc::UnboundedReceiver<TrackObject>,
+    /// The namespaces whose catalog track was published.
+    catalog_namespaces: Arc<Mutex<Vec<TrackNamespace>>>,
+    newest_read_catalog_group: Option<u64>,
     track_data: mpsc::UnboundedReceiver<(String, DataReceiver)>,
 }
 
@@ -97,6 +100,8 @@ impl FakeRelay {
         let (video_object_sender, video_objects) = mpsc::unbounded_channel();
         let (catalog_object_sender, catalog_objects) = mpsc::unbounded_channel();
         let (track_data_sender, track_data) = mpsc::unbounded_channel();
+        let catalog_namespaces = Arc::new(Mutex::new(Vec::new()));
+        let seen_catalog_namespaces = catalog_namespaces.clone();
         tokio::spawn(async move {
             let (mut namespace_gate, mut catalog_gate, mut first_publish) =
                 (namespace_gate, catalog_gate, first_publish);
@@ -153,6 +158,12 @@ impl FakeRelay {
                                 }
                             }
                             continue;
+                        }
+                        if handler.track_name == CATALOG_TRACK_NAME {
+                            let mut seen = seen_catalog_namespaces.lock().unwrap();
+                            if !seen.contains(&handler.track_namespace) {
+                                seen.push(handler.track_namespace.clone());
+                            }
                         }
                         let object_sender = match utf8_name(&handler.track_name) {
                             VIDEO_TRACK_NAME => Some(video_object_sender.clone()),
@@ -228,6 +239,8 @@ impl FakeRelay {
             published,
             video_objects,
             catalog_objects,
+            catalog_namespaces,
+            newest_read_catalog_group: None,
             track_data,
         }
     }
@@ -386,12 +399,17 @@ impl FakeRelay {
         seen
     }
 
+    /// The catalogs not read yet, once every catalog sent so far arrived: the publisher's
+    /// TRACK_STATUS names the newest one. A background task may not have sent its catalog yet;
+    /// wait for that one with `catalog_where`.
     pub(crate) async fn received_catalogs(&mut self) -> Vec<TrackObject> {
         let mut catalogs = Vec::new();
-        while let Ok(Some(object)) =
-            tokio::time::timeout(Duration::from_millis(300), self.catalog_objects.recv()).await
-        {
-            catalogs.push(object);
+        if self.newest_read_catalog_group.is_none() {
+            catalogs.push(self.next_catalog().await);
+        }
+        let newest_sent = self.newest_sent_catalog_group().await;
+        while self.newest_read_catalog_group < Some(newest_sent) {
+            catalogs.push(self.next_catalog().await);
         }
         catalogs
     }
@@ -403,6 +421,49 @@ impl FakeRelay {
             .max_by_key(|object| object.group_id)
             .expect("a catalog must arrive");
         serde_json::from_slice(&newest.payload).unwrap()
+    }
+
+    pub(crate) async fn catalog_where(&mut self, expected: impl Fn(&Catalog) -> bool) -> Catalog {
+        loop {
+            let object = self.next_catalog().await;
+            let catalog = serde_json::from_slice(&object.payload).unwrap();
+            if expected(&catalog) {
+                return catalog;
+            }
+        }
+    }
+
+    async fn next_catalog(&mut self) -> TrackObject {
+        let object = tokio::time::timeout(TEST_TIMEOUT, self.catalog_objects.recv())
+            .await
+            .expect("a catalog must arrive")
+            .expect("the relay keeps reading the catalog");
+        self.newest_read_catalog_group = self.newest_read_catalog_group.max(Some(object.group_id));
+        object
+    }
+
+    async fn newest_sent_catalog_group(&mut self) -> u64 {
+        let namespaces = self.catalog_namespaces.lock().unwrap().clone();
+        let [namespace] = namespaces.as_slice() else {
+            panic!("catalogs are read from a relay of one namespace, saw {namespaces:?}");
+        };
+        let subscriber = self.session().await.subscriber();
+        let status = tokio::time::timeout(
+            TEST_TIMEOUT,
+            subscriber.track_status(
+                namespace.clone(),
+                TrackName::from(CATALOG_TRACK_NAME),
+                Vec::new(),
+            ),
+        )
+        .await
+        .expect("the TRACK_STATUS must be answered")
+        .expect("the publisher has the catalog track");
+        status
+            .content_exists
+            .largest()
+            .expect("the publisher sent a catalog")
+            .group_id
     }
 
     pub(crate) async fn track_reader(&mut self, track_name: &str) -> TrackReader {
