@@ -85,15 +85,16 @@ export class PhoneCall {
   }
 
   /// Sends each digit (`0`-`9`, `*`, `#`, `A`-`D`) to the phone as a DTMF
-  /// event. Rejects for any other character and once the call has ended.
+  /// event. Rejects for any other character and once the call has ended,
+  /// without sending the digits left.
   async sendDtmf(digits: string): Promise<void> {
     if (!DTMF_DIGITS.test(digits)) {
       throw new Error(`${JSON.stringify(digits)} is not a sequence of DTMF digits`)
     }
-    if (this.finishing) {
-      throw new Error('the call has ended')
-    }
     for (const digit of digits) {
+      if (this.finishing) {
+        throw new Error('the call has ended')
+      }
       await this.send({ event: 'dtmf', digit })
     }
   }
