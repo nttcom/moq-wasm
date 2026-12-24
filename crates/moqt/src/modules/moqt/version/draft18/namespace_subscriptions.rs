@@ -45,7 +45,11 @@ impl ControlChannel {
             .iter()
             .filter_map(|(&request_id, stream)| {
                 let prefix = stream.kind.namespace_prefix_of(namespace)?;
-                Some((request_id, stream.accepted, prefix.fields().len()))
+                Some((
+                    request_id,
+                    *stream.answer_written.borrow(),
+                    prefix.fields().len(),
+                ))
             })
             .max_by_key(|&(request_id, accepted, _)| (accepted, Reverse(request_id)))
             .map(|(request_id, _, fields)| (request_id, fields))

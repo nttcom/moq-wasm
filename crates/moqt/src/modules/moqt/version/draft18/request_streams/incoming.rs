@@ -11,9 +11,8 @@ use super::{
     accept_request_error, accept_request_go_away, accept_request_id, close_on_violation, emit,
     refused_track, room_for_event,
     updates::{
-        DueUpdate, UpdateAnswers, accepted_update_after, apply_update, emit_update,
-        namespace_prefix_answer_after, send_update_answer, subscription_answer_after,
-        update_baseline,
+        DueUpdate, UpdateAnswers, UpdateReply, after_answer, apply_update, emit_update,
+        namespace_prefix_answer, send_update_answer, subscription_answer, update_baseline,
     },
 };
 use crate::modules::moqt::names::{FullTrackName, TrackNamespace};
@@ -212,20 +211,25 @@ impl IncomingRequestTask {
                         FollowUp::Continue => {}
                         FollowUp::AcceptUpdate => {
                             update_answers
-                                .push(Box::pin(accepted_update_after(answer_written.clone())));
+                                .push(Box::pin(after_answer(answer_written.clone(), async {
+                                    DueUpdate::Subscription(UpdateReply::Answered(None))
+                                })));
                         }
                         FollowUp::AnswerUpdate(answer_receiver) => {
-                            update_answers.push(Box::pin(subscription_answer_after(
+                            update_answers.push(Box::pin(after_answer(
                                 answer_written.clone(),
-                                answer_receiver,
+                                async {
+                                    DueUpdate::Subscription(
+                                        subscription_answer(answer_receiver).await,
+                                    )
+                                },
                             )));
                         }
                         FollowUp::AnswerNamespaceUpdate(answer_receiver, prefix) => {
                             updated_kind = updated_kind.with_namespace_prefix(prefix.clone());
-                            update_answers.push(Box::pin(namespace_prefix_answer_after(
+                            update_answers.push(Box::pin(after_answer(
                                 answer_written.clone(),
-                                answer_receiver,
-                                prefix,
+                                namespace_prefix_answer(answer_receiver, prefix),
                             )));
                         }
                         FollowUp::Done => return,

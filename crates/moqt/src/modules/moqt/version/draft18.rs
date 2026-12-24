@@ -129,7 +129,6 @@ struct RequestStream {
     update_waiters: Arc<UpdateWaiters>,
     blocked_tracks: HashSet<(TrackNamespace, TrackName)>,
     announced: Arc<AnnouncedNamespaces>,
-    accepted: bool,
     /// Whether the request's own answer was written. The channel closes when
     /// the incoming entry goes without one (refused or cancelled).
     answer_written: watch::Sender<bool>,
@@ -149,7 +148,6 @@ impl RequestStream {
             update_waiters: Arc::default(),
             blocked_tracks: HashSet::new(),
             announced: Arc::default(),
-            accepted: false,
             answer_written: watch::channel(false).0,
         }
     }
@@ -198,7 +196,7 @@ fn cancelled() -> u64 {
 
 async fn cancel_incoming(stream: Option<RequestStream>) -> Result<(), TransportSendError> {
     match stream {
-        Some(stream) if stream.accepted => {
+        Some(stream) if *stream.answer_written.borrow() => {
             stream.reader_stop.notify_one();
             stream.sender.close().await
         }
@@ -606,7 +604,6 @@ impl ControlChannel {
         if ends_request {
             stream.sender.close().await?;
         } else if let Some(open) = self.requests().incoming.get_mut(&request_id) {
-            open.accepted = true;
             open.answer_written.send_replace(true);
         }
         Ok(())
@@ -867,7 +864,10 @@ impl Drop for TrackClaim<'_> {
 #[cfg(test)]
 mod tests {
     use crate::modules::moqt::names::{TrackName, TrackNamespace};
-    use std::sync::{Arc, atomic::Ordering};
+    use std::{
+        sync::{Arc, atomic::Ordering},
+        time::Duration,
+    };
 
     use bytes::{Bytes, BytesMut};
     use futures::FutureExt;
@@ -901,7 +901,10 @@ mod tests {
                     connection::IncomingObjectNotification, session_events::MAX_UNREAD_EVENTS,
                 },
             },
-            moqt::{data_plane::stream::stream_sender::StreamSender, version::Version},
+            moqt::{
+                data_plane::stream::stream_sender::StreamSender,
+                version::{CONTROL_MESSAGE_RESPONSE_TIMEOUT, Version},
+            },
             test_support::{
                 DISCONNECT_TIMEOUT, HANDSHAKE_TIMEOUT, StallingSendStream, accept_namespace,
                 accept_publish,
@@ -2355,8 +2358,7 @@ mod tests {
         let _sender = raw_joining_fetch(&client, publish_request_id).await;
 
         // Assert: §10.12.2 lets a Joining FETCH join a PUBLISH; it is delivered at once
-        let delivered =
-            tokio::time::timeout(std::time::Duration::from_secs(1), next_event(&server)).await;
+        let delivered = tokio::time::timeout(Duration::from_secs(1), next_event(&server)).await;
         assert!(
             matches!(delivered, Ok(SessionEvent::Fetch(_))),
             "{delivered:?}"
@@ -2370,8 +2372,7 @@ mod tests {
         let _sender = raw_joining_fetch(&client, 98).await;
 
         // Act
-        let delivered =
-            tokio::time::timeout(std::time::Duration::from_secs(1), next_event(&server)).await;
+        let delivered = tokio::time::timeout(Duration::from_secs(1), next_event(&server)).await;
 
         // Assert: §10.12.2 the FETCH reaches the application to be refused, without the wire wait
         assert!(
@@ -4574,11 +4575,7 @@ mod tests {
         let _update = requested_update(&client, &server, &sender).await;
 
         // Act: the update's timeout passes while the SUBSCRIBE is pending, then the SUBSCRIBE is refused
-        tokio::time::sleep(
-            crate::modules::moqt::version::CONTROL_MESSAGE_RESPONSE_TIMEOUT
-                + std::time::Duration::from_millis(100),
-        )
-        .await;
+        tokio::time::sleep(CONTROL_MESSAGE_RESPONSE_TIMEOUT + Duration::from_millis(100)).await;
         subscribe
             .error(RequestErrorCode::Unauthorized, "refused".to_string())
             .await
@@ -4603,18 +4600,10 @@ mod tests {
         let update = requested_update(&client, &server, &sender).await;
 
         // Act: more than the timeout passes before SUBSCRIBE_OK is written
-        tokio::time::sleep(
-            crate::modules::moqt::version::CONTROL_MESSAGE_RESPONSE_TIMEOUT
-                + std::time::Duration::from_millis(100),
-        )
-        .await;
+        tokio::time::sleep(CONTROL_MESSAGE_RESPONSE_TIMEOUT + Duration::from_millis(100)).await;
         subscribe.ok(0, ContentExists::False).await.unwrap();
         let first = within(receiver.receive()).await.unwrap();
-        tokio::time::sleep(
-            crate::modules::moqt::version::CONTROL_MESSAGE_RESPONSE_TIMEOUT
-                + std::time::Duration::from_millis(100),
-        )
-        .await;
+        tokio::time::sleep(CONTROL_MESSAGE_RESPONSE_TIMEOUT + Duration::from_millis(100)).await;
         let second = within(receiver.receive()).await.unwrap();
 
         // Assert: SUBSCRIBE_OK comes first, then the update times out from the write
@@ -4642,7 +4631,7 @@ mod tests {
             update.ok(Some(told)),
             UpdateAnswer::Accepted { largest_told: true }
         );
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
         subscribe.ok(0, ContentExists::False).await.unwrap();
         let first = within(receiver.receive()).await.unwrap();
         let second = request_ok_largest(&mut receiver).await;
@@ -6185,11 +6174,7 @@ mod tests {
             requested_namespace_update(&client, &server, &sender, &["live", "room"]).await;
 
         // Act: the update's timeout passes while the subscription is pending, then it is refused
-        tokio::time::sleep(
-            crate::modules::moqt::version::CONTROL_MESSAGE_RESPONSE_TIMEOUT
-                + std::time::Duration::from_millis(100),
-        )
-        .await;
+        tokio::time::sleep(CONTROL_MESSAGE_RESPONSE_TIMEOUT + Duration::from_millis(100)).await;
         subscribe
             .error(RequestErrorCode::Unauthorized, "refused".to_string())
             .await

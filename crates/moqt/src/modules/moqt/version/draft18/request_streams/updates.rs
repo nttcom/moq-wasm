@@ -1,3 +1,5 @@
+use std::future::Future;
+
 use futures::{StreamExt, stream::FuturesOrdered};
 use tokio::sync::{oneshot, watch};
 
@@ -83,8 +85,14 @@ pub(super) enum DueUpdate {
 /// Request-stream answers go out in request order: an update's answer and
 /// its timeout start only once the request's own answer is written. A closed
 /// gate means the request was refused or cancelled, so the reply is silent.
-async fn wait_answer_written(mut gate: watch::Receiver<bool>) -> bool {
-    gate.wait_for(|written| *written).await.is_ok()
+pub(super) async fn after_answer(
+    mut gate: watch::Receiver<bool>,
+    answer: impl Future<Output = DueUpdate>,
+) -> DueUpdate {
+    if gate.wait_for(|written| *written).await.is_err() {
+        return DueUpdate::Silent;
+    }
+    answer.await
 }
 
 pub(super) async fn subscription_answer(answer_receiver: UpdateAnswerReceiver) -> UpdateReply {
@@ -96,23 +104,6 @@ pub(super) async fn subscription_answer(answer_receiver: UpdateAnswerReceiver) -
         DueAnswer::Dropped => UpdateReply::Answered(None),
         DueAnswer::TimedOut => UpdateReply::TimedOut,
     }
-}
-
-pub(super) async fn subscription_answer_after(
-    gate: watch::Receiver<bool>,
-    answer_receiver: UpdateAnswerReceiver,
-) -> DueUpdate {
-    if !wait_answer_written(gate).await {
-        return DueUpdate::Silent;
-    }
-    DueUpdate::Subscription(subscription_answer(answer_receiver).await)
-}
-
-pub(super) async fn accepted_update_after(gate: watch::Receiver<bool>) -> DueUpdate {
-    if !wait_answer_written(gate).await {
-        return DueUpdate::Silent;
-    }
-    DueUpdate::Subscription(UpdateReply::Answered(None))
 }
 
 pub(super) async fn namespace_prefix_answer(
@@ -147,17 +138,6 @@ pub(super) async fn namespace_prefix_answer(
         decision,
         moved_sender,
     }
-}
-
-pub(super) async fn namespace_prefix_answer_after(
-    gate: watch::Receiver<bool>,
-    answer_receiver: NamespaceUpdateAnswerReceiver,
-    prefix: TrackNamespace,
-) -> DueUpdate {
-    if !wait_answer_written(gate).await {
-        return DueUpdate::Silent;
-    }
-    namespace_prefix_answer(answer_receiver, prefix).await
 }
 
 pub(super) async fn send_update_answer(sender: &StreamSender, answer: UpdateReply) {

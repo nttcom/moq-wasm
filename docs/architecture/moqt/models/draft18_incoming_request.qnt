@@ -8,7 +8,7 @@
 //   malformed/mandatory PUBLISH property. A PUBLISH replaces an outgoing
 //   SUBSCRIBE that is only awaiting OK (§5.1); a SUBSCRIBE waits for the
 //   same-kind role and is refused by an opposite Held standing.
-// - `accepted` becomes true only after the OK write completes; a cancel
+// - `answer_written` becomes true only after the OK write completes; a cancel
 //   before then resets.
 // - `peerFin` on a FETCH half-closes and keeps watching STOP_SENDING; a FETCH
 //   reset or STOP_SENDING cancels once.
@@ -649,7 +649,7 @@ module draft18_incoming_request {
       },
   }
 
-  // `send_on_incoming` sets `accepted` only after the OK write completed.
+  // `send_on_incoming` sets `answer_written` only after the OK write completed.
   action appOkWritten = all {
     KIND != K_TS,
     not(s.sessionClosed),
