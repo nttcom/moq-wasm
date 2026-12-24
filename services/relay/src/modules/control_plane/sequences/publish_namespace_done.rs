@@ -860,6 +860,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_namespace_published_again_keeps_its_relay_subscription() {
+        // Arrange: "APP/room" was withdrawn, and is published again while a
+        // child of it keeps the subscription
+        let (ctx, relay_recorded, _) =
+            relay_session_publishing("APP/room", &["APP/room", "APP/room/cam1"]).await;
+        withdraw_relay_namespace(&ctx, "APP/room").await;
+        let replaced = ctx
+            .namespaces
+            .state()
+            .relay_subscriptions
+            .insert(REMOTE_RELAY, &ns("APP/room"));
+        assert_eq!(replaced, None);
+
+        // Act: the child goes before the new announcement arrives
+        withdraw_relay_namespace(&ctx, "APP/room/cam1").await;
+
+        // Assert
+        assert!(relay_recorded.namespace_subscriptions().is_empty());
+    }
+
+    #[tokio::test]
     async fn withdrawing_a_child_keeps_a_wider_relay_subscription() {
         // Arrange: "APP" was subscribed, and its own announcement is still on the way
         let (ctx, relay_recorded, _) = relay_session_publishing("APP", &["APP/room/cam1"]).await;

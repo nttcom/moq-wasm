@@ -30,10 +30,9 @@ impl RelaySubscriptions {
         session_id: SessionId,
         track_namespace: &TrackNamespace,
     ) -> Option<Vec<TrackNamespace>> {
-        let covered = self.subscribed.keys().any(|(subscriber, held)| {
-            *subscriber == session_id && track_namespace.starts_with(held)
-        });
-        if covered {
+        if let Some(((_, held), withdrawn)) = self.covering(session_id, track_namespace) {
+            // Published again: its announcement is on the way.
+            *withdrawn &= held != track_namespace;
             return None;
         }
         let replaced: Vec<TrackNamespace> = self
@@ -71,6 +70,16 @@ impl RelaySubscriptions {
             .is_some()
     }
 
+    fn covering(
+        &mut self,
+        session_id: SessionId,
+        track_namespace: &TrackNamespace,
+    ) -> Option<(&(SessionId, TrackNamespace), &mut bool)> {
+        self.subscribed.iter_mut().find(|((subscriber, held), _)| {
+            *subscriber == session_id && track_namespace.starts_with(held)
+        })
+    }
+
     /// Notes that the session withdrew `track_namespace` and returns the
     /// subscription covering it once its own namespace was withdrawn. Until
     /// then that announcement may still be on the way.
@@ -79,10 +88,7 @@ impl RelaySubscriptions {
         session_id: SessionId,
         track_namespace: &TrackNamespace,
     ) -> Option<TrackNamespace> {
-        let ((_, held), withdrawn) =
-            self.subscribed.iter_mut().find(|((subscriber, held), _)| {
-                *subscriber == session_id && track_namespace.starts_with(held)
-            })?;
+        let ((_, held), withdrawn) = self.covering(session_id, track_namespace)?;
         *withdrawn |= held == track_namespace;
         withdrawn.then(|| held.clone())
     }
