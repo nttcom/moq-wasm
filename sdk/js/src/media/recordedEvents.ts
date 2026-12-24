@@ -1,11 +1,11 @@
-import { type MoqSession, SessionClosedError } from '../core/session'
+import type { MoqSession } from '../core/session'
 import { parseCatalog } from '../../pkg/moqt'
 import { catalogTrackNamespace, extractCatalogTracks } from './catalog'
 import { type EventKind, dataText, eventKindOf } from './chat'
 import { type EventRecord, parseEventTimelineObject } from './eventTimeline'
 import { isObject } from './internal/json'
 import { endAfter } from './internal/location'
-import type { BroadcastCatalog } from './player/broadcastCatalog'
+import { type BroadcastCatalog, catalogText } from './player/broadcastCatalog'
 
 const CAPTION_US = 4_000_000
 
@@ -126,25 +126,6 @@ function mergeEvents(events: RecordedEvent[]): RecordedEvent[] {
     merged.set(key, event)
   }
   return [...merged.values()].sort((a, b) => a.atMicros - b.atMicros)
-}
-
-/// The newest catalog text a `BroadcastCatalog` reports, starting its
-/// subscription if needed.
-async function catalogText(catalog: BroadcastCatalog): Promise<string> {
-  const { promise, resolve, reject } = Promise.withResolvers<string>()
-  const where = catalog.namespace.join('/')
-  const unlisten = catalog.listen({
-    onCatalog: resolve,
-    onPublisherAbsent: () => reject(new Error(`${where} has no catalog`)),
-    onClosed: () => reject(new Error(`${where} catalog closed`))
-  })
-  void catalog.session.closed.then((info) => reject(new SessionClosedError(info)))
-  try {
-    const [, text] = await Promise.all([catalog.start(), promise])
-    return text
-  } finally {
-    unlisten()
-  }
 }
 
 /// Every object of a track that is not live. The relay answers TRACK_STATUS

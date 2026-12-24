@@ -130,6 +130,9 @@ export const CATALOG_TRACK_NAME = "catalog";
 export type CatalogDecryptionError = 'missing-key' | 'wrong-key' | 'not-encrypted';
 
 // @public (undocumented)
+export function catalogText(catalog: BroadcastCatalog): Promise<string>;
+
+// @public (undocumented)
 export type CatalogTrackRole = 'video' | 'audio' | 'mediatimeline';
 
 // @public (undocumented)

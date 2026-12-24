@@ -68,7 +68,7 @@ for await (const ev of await session.watchNamespaces(['room-1'])) {
 | Subpath | 公開内容 |
 | --- | --- |
 | `moq-wasm` | core: `init`, `MoqSession`, `MoqSubscription`, `MoqGroup`, `MoqFetch`, `MoqNamespaceWatch`, `TrackWriter`, `RequestError`, `SessionClosedError`, 型 |
-| `moq-wasm/media` | `createBroadcast`, `watchBroadcasts`, `RemoteBroadcast`, `BroadcastCatalog`, `KeyRing`, `KeyRotationNeeded`, `botNamespace`, `botTypeOf`, `subscribeTranscript`, `PhoneCall`, `LivePlayer`, `PlaybackGroup`, `PlayerControls`, `parseCatalog`, `Mp4Broadcast`, `openMp4`, `Mp4File`, `readRecordedEvents`, `encodeChatPayload`, `decodeChatPayload` |
+| `moq-wasm/media` | `createBroadcast`, `watchBroadcasts`, `RemoteBroadcast`, `BroadcastCatalog`, `catalogText`, `KeyRing`, `KeyRotationNeeded`, `botNamespace`, `botTypeOf`, `subscribeTranscript`, `PhoneCall`, `LivePlayer`, `PlaybackGroup`, `PlayerControls`, `parseCatalog`, `Mp4Broadcast`, `openMp4`, `Mp4File`, `readRecordedEvents`, `encodeChatPayload`, `decodeChatPayload` |
 | `moq-wasm/media/{player,controls}.css` | プレイヤー / コントロール用スタイル |
 | `moq-wasm/recording` | `openRecording`, `Recording`, `RecorderError`, `listRecordings`, `Recorder`, `RoomRecording`（recorder HTTP API のみ。wasm/media 非依存） |
 | `moq-wasm/element` | `<moq-player>`（import 時に `customElements.define` を実行） |

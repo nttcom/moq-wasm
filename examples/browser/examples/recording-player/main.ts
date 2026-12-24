@@ -3,6 +3,7 @@ import {
   BroadcastCatalog,
   LivePlayer,
   PlaybackGroup,
+  catalogText,
   type PlayerStatus,
   type RecordedEvent,
   extractCatalogTracks,
@@ -248,19 +249,8 @@ async function addSource(current: OpenedRecording, namespace: string[]): Promise
 }
 
 async function listsMedia(catalog: BroadcastCatalog): Promise<boolean> {
-  const { promise, resolve, reject } = Promise.withResolvers<string>()
-  const unlisten = catalog.listen({
-    onCatalog: resolve,
-    onPublisherAbsent: () => reject(new Error(`${catalog.namespace.join('/')} has no catalog`)),
-    onClosed: () => reject(new Error(`${catalog.namespace.join('/')} catalog closed`))
-  })
-  try {
-    const [, text] = await Promise.all([catalog.start(), promise])
-    const document = parseCatalog(text)
-    return extractCatalogTracks(document, 'video').length + extractCatalogTracks(document, 'audio').length > 0
-  } finally {
-    unlisten()
-  }
+  const document = parseCatalog(await catalogText(catalog))
+  return extractCatalogTracks(document, 'video').length + extractCatalogTracks(document, 'audio').length > 0
 }
 
 function failedStatus(player: LivePlayer): PlayerStatus | undefined {
