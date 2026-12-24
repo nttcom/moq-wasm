@@ -70,7 +70,8 @@ module track {
   // An upstream subscription: the publisher and the relay's Request ID.
   type Upstream = { pub: str, request: int }
 
-  type Producer = { pub: str, request: int, initiator: Initiator }
+  // `held` is `Producer::held_end.is_some()`.
+  type Producer = { pub: str, request: int, initiator: Initiator, held: bool }
 
   // `Reservations`.
   type Reservations = { client: int, relay: int }
@@ -262,6 +263,14 @@ module track {
         }
       else endTrack({ ...state, track: left })
 
+  // `Track::pass_held_ends`, then the drain it starts, which ends each producer
+  // (`UpstreamPublishDone::finish`).
+  pure def passHeldEnds(state: State): State =
+    val t = state.track
+    if (not(t.live) or t.reservations.client + t.reservations.relay > 0) state
+    else t.producers.filter(p => p.held).map(p => p.pub)
+      .fold(state, (s, p) => endPublisherSubscription(s, p))
+
   // `InMemoryLocalPubSubDirectory::pending_producer_ended`.
   pure def pendingProducerEnded(state: State, g: int): State =
     val t = state.track
@@ -303,11 +312,15 @@ module track {
           state.doneWhileAwaitingProducer or (left.pending > 0 and left.consumers != Set()),
       }
 
-  // `TrackReservation::release`: gives subscriber `x`'s reservation back,
-  // then releases the upstream subscriptions the track no longer wants.
-  pure def releaseReservation(state: State, g: int, x: str): State =
+  pure def giveBackReservation(state: State, g: int, x: str): State =
     val t = state.track
     if (isLive(t, g)) releaseUnwanted({ ...state, track: reserve(t, x, -1) }) else state
+
+  // `TrackReservation::release`: gives subscriber `x`'s reservation back,
+  // releases the upstream subscriptions the track no longer wants and passes
+  // the held ends on.
+  pure def releaseReservation(state: State, g: int, x: str): State =
+    passHeldEnds(giveBackReservation(state, g, x))
 
   // `track_or_begin_creation` for subscriber `x`: starts a creator if the
   // track has no entry. A creator counts as one pending producer until it
@@ -537,20 +550,19 @@ module track {
       else withTask(st, t, Ingesting),
   }
 
-  // `start_ingest`, then `add_upstream_subscription_to_track`, which drops
-  // the producer of a subscription a PUBLISH_DONE ended meanwhile
-  // (`Track::upstream_subscription_ended`).
+  // `start_ingest`, then `add_upstream_subscription_to_track`. A subscription
+  // no longer in `alive` was ended by a PUBLISH_DONE meanwhile
+  // (`Track::upstream_subscription_ended`), so its producer joins holding
+  // that end.
   action taskIngest(t: Task): bool = all {
     t.phase == Ingesting,
     st' =
       if (not(st.connected.contains(t.pub))) finish(st, t, true)
-      else if (not(st.alive.contains({ pub: t.pub, request: t.id }))) finish(st, t, true)
       else if (isLive(st.track, t.gen) and takes(st, t.pub))
-        val added = {
-          ...st,
-          track: { ...st.track, producers: st.track.producers.union(Set({ pub: t.pub, request: t.id, initiator: BySubscriber })) },
-        }
-        withTask(markCreated(added), t, Joined)
+        val held = not(st.alive.contains({ pub: t.pub, request: t.id }))
+        val producer = { pub: t.pub, request: t.id, initiator: BySubscriber, held: held }
+        val added = { ...st, track: { ...st.track, producers: st.track.producers.union(Set(producer)) } }
+        withTask(passHeldEnds(markCreated(added)), t, Joined)
       else finish(unsubscribeUpstream(st, t), t, true),
   }
 
@@ -625,7 +637,7 @@ module track {
       else
         val t = if (done.track.live) done.track else { ...noTrack, live: true, gen: done.nextGen }
         val replaced = t.producers.filter(pr => pr.pub == p)
-        val producer = { pub: p, request: done.nextId, initiator: ByPublisher }
+        val producer = { pub: p, request: done.nextId, initiator: ByPublisher, held: false }
         val registered = {
           ...done,
           track: { ...t, producers: t.producers.exclude(replaced).union(Set(producer)) },
@@ -747,10 +759,16 @@ module track {
       st.creators.exists(c => c.gen == st.track.gen),
     }
 
-  // Every producer reads a subscription its publisher still serves, or one
-  // of a publisher whose `remove_session` is next.
+  // Every producer reads a subscription its publisher still serves, holds its
+  // end, or belongs to a publisher whose `remove_session` is next.
   val producersAreServed: bool =
-    st.track.producers.forall(p => st.alive.contains(upstreamOf(p)) or st.cleaningUp.contains(p.pub))
+    st.track.producers.forall(p =>
+      st.alive.contains(upstreamOf(p)) or p.held or st.cleaningUp.contains(p.pub))
+
+  // Releasing the last reservation passes every held end on.
+  val heldEndsArePassed: bool =
+    st.track.producers.exists(p => p.held) implies
+      st.track.reservations.client + st.track.reservations.relay > 0
 
   // With nothing in flight, every subscription a publisher serves feeds the
   // track, and a SUBSCRIBE-initiated one only while someone receives it.
@@ -798,6 +816,7 @@ module track {
     unfedTrackIsCreating,
     noStuckCreation,
     producersAreServed,
+    heldEndsArePassed,
     quiescentUpstreamsAreNeeded,
     reservationsMatch,
     creationFailsLast,

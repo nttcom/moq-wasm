@@ -22,7 +22,7 @@ impl UpstreamPublishDone {
             upstream_request_id,
             end,
         ) else {
-            tracing::debug!("PUBLISH_DONE received; reading the streams still inbound");
+            tracing::debug!("PUBLISH_DONE received; the ingest ends the subscription");
             return;
         };
         self.finish(ctx, publisher_session_id, upstream_request_id, end.reason)

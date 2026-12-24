@@ -41,7 +41,7 @@ pub(crate) struct IngestStart {
     pub(crate) publisher_session_span: Span,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct UpstreamEnd {
     pub(crate) reason: PublishDoneReason,
     /// Data streams the publisher opened for the subscription; 2^62-1 when

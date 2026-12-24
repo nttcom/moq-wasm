@@ -307,14 +307,6 @@ impl PendingProducerTask {
                 release_upstream(&ctx.forwarder, publisher_session_id, &subscription).await;
                 return Outcome::Ended(None);
             }
-            ProducerJoin::Ended => {
-                tracing::debug!(
-                    publisher_session_id = %publisher_session_id,
-                    request_id = upstream_request_id,
-                    "publisher ended the upstream subscription before it joined the track"
-                );
-                return Outcome::Ended(Some(CreationFailure::publisher_not_found()));
-            }
         }
         #[cfg(test)]
         ctx.directory.steps.before(TrackStep::TaskCheckGone).await;

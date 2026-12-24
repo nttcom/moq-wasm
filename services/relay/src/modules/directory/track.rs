@@ -11,7 +11,7 @@ use moqt::{
 use tokio::sync::{oneshot, watch};
 
 use crate::modules::{
-    data_plane::ingress::ingest_task::IngestTask,
+    data_plane::ingress::ingest_task::{IngestTask, UpstreamEnd},
     domain::{
         delivery_control::DeliveryControl,
         delivery_stats::{DeliveryCounters, DeliveryStats},
@@ -48,11 +48,31 @@ pub(crate) struct ProducerState {
 pub(crate) struct Producer {
     pub(crate) state: ProducerState,
     pub(crate) ingest: IngestTask,
+    /// A PUBLISH_DONE handled before this producer joined the track, held until
+    /// no SUBSCRIBE for the track is waiting for its answer.
+    held_end: Option<UpstreamEnd>,
 }
 
 impl Producer {
     pub(crate) fn new(state: ProducerState, ingest: IngestTask) -> Self {
-        Self { state, ingest }
+        Self {
+            state,
+            ingest,
+            held_end: None,
+        }
+    }
+
+    fn pass_held_end(&mut self) {
+        let Some(end) = self.held_end.take() else {
+            return;
+        };
+        if let Err(end) = self.ingest.end_upstream(end) {
+            self.ingest
+                .notify_publisher(SessionEvent::UpstreamSubscriptionDrained {
+                    request_id: self.state.subscription.request_id(),
+                    reason: end.reason,
+                });
+        }
     }
 }
 
@@ -178,7 +198,9 @@ pub(crate) struct PublishWaitId(u64);
 
 enum UpstreamSubscribe {
     Unanswered {
-        ended: HashSet<u64>,
+        /// The publisher's PUBLISH_DONEs handled meanwhile, by Request ID; they
+        /// may be for its other tracks.
+        ended: HashMap<u64, UpstreamEnd>,
         publish_handled: bool,
         match_kind: PublisherMatch,
     },
@@ -295,7 +317,7 @@ impl Track {
         self.subscribing.insert(
             publisher_session_id,
             UpstreamSubscribe::Unanswered {
-                ended: HashSet::new(),
+                ended: HashMap::new(),
                 publish_handled: false,
                 match_kind,
             },
@@ -307,23 +329,40 @@ impl Track {
         &mut self,
         publisher_session_id: SessionId,
         upstream_request_id: u64,
+        end: &UpstreamEnd,
+    ) -> bool {
+        let Some(UpstreamSubscribe::Unanswered { ended, .. }) =
+            self.subscribing.get_mut(&publisher_session_id)
+        else {
+            return false;
+        };
+        ended.insert(upstream_request_id, end.clone());
+        true
+    }
+
+    /// A producer whose PUBLISH_DONE came first still joins, so that the
+    /// SUBSCRIBEs waiting for the track can be answered SUBSCRIBE_OK.
+    pub(crate) fn join_subscribed_producer(
+        &mut self,
+        publisher_session_id: SessionId,
+        mut producer: Producer,
     ) {
         if let Some(UpstreamSubscribe::Unanswered { ended, .. }) =
             self.subscribing.get_mut(&publisher_session_id)
         {
-            ended.insert(upstream_request_id);
+            producer.held_end = ended.remove(&producer.state.subscription.request_id());
         }
+        self.producers.insert(publisher_session_id, producer);
+        self.producer_joined();
+        self.pass_held_ends();
     }
 
-    pub(crate) fn upstream_subscription_has_ended(
-        &self,
-        publisher_session_id: SessionId,
-        upstream_request_id: u64,
-    ) -> bool {
-        matches!(
-            self.subscribing.get(&publisher_session_id),
-            Some(UpstreamSubscribe::Unanswered { ended, .. }) if ended.contains(&upstream_request_id)
-        )
+    fn pass_held_ends(&mut self) {
+        if self.reservations.client + self.reservations.relay == 0 {
+            self.producers
+                .values_mut()
+                .for_each(Producer::pass_held_end);
+        }
     }
 
     pub(crate) fn end_upstream_subscribe(&mut self, publisher_session_id: SessionId) {
@@ -497,6 +536,7 @@ impl Track {
             SessionPeer::Relay => &mut self.reservations.relay,
         };
         *count = count.saturating_sub(1);
+        self.pass_held_ends();
     }
 
     pub(crate) fn state(&self) -> TrackState {
