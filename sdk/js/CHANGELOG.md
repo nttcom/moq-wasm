@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.15.1
+
+- `SourceOptions.skipSilence` stops sending the silence of a call's microphone: while the audio is silent, a 1-byte Opus DTX packet goes out every 400 ms in place of the audio. It is off by default, and not for music or the sound of a shared screen. Update every receiver to this version before a publisher turns it on: older players can count the silence as audio breaks. `LivePlayer` and recording playback play these gaps as silence, and leave them out of `audioBreaks`, `audioConcealedMs`, and `maxArrivalGapMs`.
+
+- `LivePlayerState.mediaTimelineStatus` reports the status of the broadcast's media timeline: `mediaTimelineNotLoaded`, `mediaTimelineLoaded`, or `mediaTimelineError` with a `message`. A recording cannot play without its media timeline; `stop` and `start` the player to try again. `PlayerStatusDetail` has these three new keys, so an exhaustive `switch` over `key` needs a case for each.
+
+- `LivePlayer` reports a catalog it cannot decrypt as `catalogError` in `state.catalogStatus` and logs it, instead of staying at `catalogNotLoaded`. A decryption error is told again after the publisher leaves and returns.
+
+- `BufferPolicy.arrivalQuantile` applies to the audio and the video separately, and the buffer follows the slower of the two. A policy below 1 can hold a slightly larger buffer than before.
+
+- Browser telemetry reports video publisher statistics for `LocalBroadcast`, including video-only sources and per-rendition bitrate, frame rate, and resolution.
+
+- Fixed the first words of a participant sounding robotic or breaking up when their audio arrives before any video, including after each unmute without a camera. When live playback opens on audio alone, `LivePlayer` and `RemoteBroadcast` leave room for 150 ms of arrival jitter instead of one audio chunk, capped by `setBufferPolicy`'s `maximumMs`, and shed the excess by playing slightly faster once 10 s of arrivals have been measured. With `setCatchUp('off')` or an `audioVideoSync` other than `'synced'`, playback opens as before.
+
+- Fixed audio timestamps after lost microphone input in Chrome: when the encoder worker stalls and Chrome drops captured audio, later audio keeps its true capture time, so players no longer show the video late against the sound.
+
+- Fixed `PlaybackGroup`:
+  - It closes the `AudioContext` it made once its last player leaves, by `group.remove(player)` or `player.dispose()`. An `AudioContext` passed as `LivePlayerOptions.audioContext` stays open. `player.dispose()` also takes the player out of its group, so calling `group.remove(player)` first is no longer required.
+  - It ends even when the media timeline of one recorded player could not be received.
+  - Adding a player back while the group plays no longer moves the group's position when that player's audio arrives late. Audio that arrives too late is skipped.
+
+- Fixed `MoqSession.connect` leaving its WebTransport open when connecting fails after the transport opened, for example when the `token` function rejects.
+
+- Fixed `TrackWriter.nextSubscriber()` not resolving for subscriptions the broadcast accepts itself (the catalog, declared tracks, and offered timelines).
+
+- End-to-end encrypted broadcasts:
+  - The catalog is resent immediately when the send key changes, so a joiner holding only the new key sees it without waiting for the refresh interval.
+  - Encrypting and decrypting large objects is faster.
+  - The catalog JSON is no longer logged at DEBUG level, so telemetry no longer receives it.
+  - Keyed group readers no longer pass an empty Normal object through as decrypted; a relay can no longer inject forged extension headers this way.
+
+- Fixed edge cases: extension headers that other readers could not decode are refused before they are sent (#2903), writing to a track after `end()` no longer makes it subscribable again, and timeline or chat writes no longer grow a record without limit (#2883), an MP4 whose edit list holds extreme values no longer crashes the parser (#2818), and an MP4 that lists no samples is rejected (#2892).
+
 ## 0.15.0
 
 - Breaking: in `moq-wasm/recording`, the type `CompositeState` is renamed to `JobState`, and its state `composing` is now `running`. Replace the type name, and compare with `'running'` where you compared with `'composing'`.
