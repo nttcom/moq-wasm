@@ -307,7 +307,7 @@ pub fn init(config: TelemetryConfig) -> Result<TelemetryGuard> {
     tracing::info!(
         service_name = %service_name,
         resource_attributes = ?config.resource_attributes,
-        otel_enabled = tracer_provider.is_some(),
+        otlp_traces = tracer_provider.is_some(),
         otlp_protocol = %otel_protocol_name(protocol),
         "logging initialized"
     );

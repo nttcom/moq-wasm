@@ -105,7 +105,7 @@ impl RenditionTrack {
                     && alignment.aligned(sample.pts.micros()).is_none()
                 {
                     tracing::warn!(
-                        %track,
+                        track_name = %track,
                         pts_us = sample.pts.micros(),
                         nearest_source_keyframe_us = ?alignment.nearest_keyframe_us(sample.pts.micros()),
                         "rendition keyframe has no aligned source keyframe; its frames are dropped until one aligns"

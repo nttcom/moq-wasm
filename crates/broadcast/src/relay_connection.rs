@@ -719,7 +719,7 @@ impl RelayEvents {
         };
         if let Err((code, reason)) = servable {
             if let Err(err) = handler.error(code, reason).await {
-                tracing::warn!(track_namespace = %namespace, %track_name, ?err, "failed to reject SUBSCRIBE");
+                tracing::warn!(track_namespace = %namespace, %track_name, error = ?err, "failed to reject SUBSCRIBE");
             }
             return None;
         }
@@ -727,7 +727,7 @@ impl RelayEvents {
             Ok(None) => {}
             Ok(Some(handler)) => return Some(handler),
             Err(err) => {
-                tracing::warn!(track_namespace = %namespace, %track_name, ?err, "failed to accept SUBSCRIBE");
+                tracing::warn!(track_namespace = %namespace, %track_name, error = ?err, "failed to accept SUBSCRIBE");
                 return None;
             }
         }
