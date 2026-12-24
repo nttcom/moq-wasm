@@ -188,6 +188,24 @@ mod tests {
     }
 
     #[test]
+    fn a_later_upstream_subscribe_keeps_a_request_sent_since_outstanding() {
+        // Arrange: after the first publisher answered, a request for group 8
+        // went upstream, then a second publisher is sent its SUBSCRIBE with
+        // the creator's request
+        let mut gate = NewGroupRequestGate::default();
+        gate.record_in_subscribe(0);
+        gate.subscribe_answered(LARGEST_GROUP);
+        gate.admit(8, LARGEST_GROUP);
+        gate.record_in_subscribe(0);
+
+        // Act
+        let admitted = gate.admit(8, LARGEST_GROUP);
+
+        // Assert
+        assert!(!admitted, "the request for group 8 went upstream twice");
+    }
+
+    #[test]
     fn a_late_subscribe_ok_leaves_a_request_sent_since_as_it_is() {
         // Arrange: the track got to group 8, where another request was sent
         let mut gate = NewGroupRequestGate::default();

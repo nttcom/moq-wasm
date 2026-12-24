@@ -106,7 +106,8 @@ mod tests {
                 MockSubscribeHandler, RecordedControlMessages, detached_session_repository,
                 mock_session_failing_subscribe, recorded_session_answering_subscribe,
                 recorded_session_answering_subscribe_after, recorded_session_refusing_subscribe,
-                recorded_session_refusing_subscribe_after, wait_until,
+                recorded_session_refusing_subscribe_after, recorded_session_with_dynamic_groups,
+                wait_until,
             },
             ns,
             relay_harness::fixtures::{

@@ -80,6 +80,7 @@ pub(crate) struct RecordedControlMessages {
     pub(crate) fetch_cancelled_request_ids: Arc<Mutex<Vec<u64>>>,
     fetch_fill_timeouts: Arc<Mutex<Vec<Option<std::time::Duration>>>>,
     fetch_senders_opened: Arc<Mutex<Vec<u64>>>,
+    new_group_requests: Arc<std::sync::Mutex<Vec<u64>>>,
     subscribed_track_names: Arc<Mutex<Vec<String>>>,
     closes: Arc<Mutex<Vec<(TerminationErrorCode, String)>>>,
     go_aways: Arc<Mutex<Vec<String>>>,
@@ -117,6 +118,7 @@ impl Default for RecordedControlMessages {
             namespace_subscription_gate: Arc::default(),
             ended_by_namespace_unsubscribe: Arc::default(),
             publishes: Arc::default(),
+            new_group_requests: Arc::default(),
             publish_dones: Arc::default(),
         }
     }
@@ -191,6 +193,10 @@ impl RecordedControlMessages {
         self.fetch_fill_timeouts.lock().unwrap().clone()
     }
 
+    pub(crate) fn new_group_requests(&self) -> Vec<u64> {
+        self.new_group_requests.lock().unwrap().clone()
+    }
+
     pub(crate) fn subscribed_track_names(&self) -> Vec<String> {
         self.subscribed_track_names.lock().unwrap().clone()
     }
@@ -261,6 +267,7 @@ enum SubscribeAnswer {
     RefuseAfter(Arc<tokio::sync::Notify>, RequestErrorCode),
     Fail(Arc<dyn Fn() -> moqt::RequestFailure + Send + Sync>),
     Never,
+    SubscribeOkWithDynamicGroups,
 }
 
 #[derive(Clone)]
@@ -386,6 +393,16 @@ pub(crate) fn recorded_session_refusing_subscribe_after(
     let recorded = RecordedControlMessages::default();
     let session = Box::new(MockUpstreamSession {
         answer_subscribe: Some(SubscribeAnswer::RefuseAfter(gate, code)),
+        ..MockUpstreamSession::new(recorded.clone())
+    });
+    (session, recorded)
+}
+
+pub(crate) fn recorded_session_with_dynamic_groups() -> (Box<dyn Session>, RecordedControlMessages)
+{
+    let recorded = RecordedControlMessages::default();
+    let session = Box::new(MockUpstreamSession {
+        answer_subscribe: Some(SubscribeAnswer::SubscribeOkWithDynamicGroups),
         ..MockUpstreamSession::new(recorded.clone())
     });
     (session, recorded)
@@ -859,8 +876,16 @@ impl Subscriber for MockUpstreamSubscriber {
             }
             Some(SubscribeAnswer::Fail(failure)) => return Err(failure()),
             Some(SubscribeAnswer::Never) => std::future::pending().await,
+            Some(SubscribeAnswer::SubscribeOkWithDynamicGroups) => ContentExists::False,
             None => unimplemented!("not used by MockUpstreamSession tests"),
         };
+        let mut track_properties = TrackProperties::default();
+        if matches!(
+            self.answer_subscribe,
+            Some(SubscribeAnswer::SubscribeOkWithDynamicGroups)
+        ) {
+            track_properties.set_dynamic_groups(true);
+        }
         Ok(UpstreamSubscription::from(
             moqt::Subscription::SubscriberInitiated(moqt::SubscriberInitiatedSubscription {
                 request_id: 1,
@@ -873,7 +898,7 @@ impl Subscriber for MockUpstreamSubscriber {
                 forward: true,
                 content_exists,
                 filter_type: FilterType::LargestObject,
-                track_properties: TrackProperties::default(),
+                track_properties,
                 last_update: moqt::LastSubscribeUpdate::default(),
                 end: moqt::SubscriptionEnd::default(),
             }),
@@ -896,8 +921,13 @@ impl Subscriber for MockUpstreamSubscriber {
     async fn send_new_group_request(
         &self,
         _subscription: &UpstreamSubscription,
-        _new_group_request: u64,
+        new_group_request: u64,
     ) -> anyhow::Result<bool> {
+        self.recorded
+            .new_group_requests
+            .lock()
+            .unwrap()
+            .push(new_group_request);
         Ok(true)
     }
 
