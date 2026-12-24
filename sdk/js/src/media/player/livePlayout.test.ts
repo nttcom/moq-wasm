@@ -580,6 +580,23 @@ test('with independent sync, each frame is shown as it arrives however late its 
   expect(playout.audioConcealedMs()).toBe(0)
 })
 
+test('switching to independent sync while playing drops the buffer the video needed at once', () => {
+  // Arrange: the picture arrives later than the sound, which waits for it
+  const playout = new LivePlayout((frame) => frame.close())
+  streamLive(playout, SETTLE_MS, VIDEO_DELAY_MS)
+
+  // Act: too short for the jitter buffer to shed the excess on its own
+  playout.setAudioVideoSync('independent')
+  streamLive(playout, 1_000, VIDEO_DELAY_MS)
+  const independentTargetMs = playout.targetBufferMs()
+  playout.setAudioVideoSync('synced')
+  streamLive(playout, SETTLE_MS, VIDEO_DELAY_MS)
+
+  // Assert
+  expect(independentTargetMs).toBeCloseTo(SCHEDULE_AHEAD_MS)
+  expect(playout.targetBufferMs()).toBeCloseTo(VIDEO_DELAY_MS - AUDIO_DELAY_MS + SCHEDULE_AHEAD_MS)
+})
+
 test('with independent sync, video arriving later than the audio leaves the buffer target alone', () => {
   // Arrange
   const playout = new LivePlayout((frame) => frame.close())

@@ -2,7 +2,8 @@ import { type GroupLink, type GroupMember, type PlayableRange, groupMemberOf } f
 import type { LivePlayer } from './livePlayer'
 import { callPage } from '../internal/callPage'
 import { ReviewClock } from './reviewClock'
-import { type RecordedEvent, type ShownRecordedEvents, shownRecordedEvents } from '../recordedEvents'
+import type { RecordedEvent } from '../recordedEvents'
+import { type ShownRecordedEvents, shownRecordedEvents } from './shownRecordedEvents'
 
 const MICROS_PER_SECOND = 1_000_000
 const PLACE_INTERVAL_MS = 250

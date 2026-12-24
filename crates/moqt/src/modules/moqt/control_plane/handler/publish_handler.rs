@@ -4,7 +4,8 @@ use crate::modules::moqt::version::{OutgoingResponse, RequestSummary};
 use std::sync::Arc;
 
 use crate::{
-    LastSubscribeUpdate, PublisherInitiatedSubscription, Subscription, TrackProperties,
+    LastSubscribeUpdate, PublisherInitiatedSubscription, Subscription, SubscriptionEnd,
+    TrackProperties,
     modules::moqt::{
         control_plane::{
             control_messages::messages::{
@@ -41,6 +42,9 @@ pub struct PublishHandler {
     pub new_group_request: Option<u64>,
     trace_context: Option<TraceContext>,
     guard: ResponseGuard,
+    /// Registered when the PUBLISH is read, since the publisher may send
+    /// PUBLISH_DONE before the PUBLISH_OK.
+    end: SubscriptionEnd,
 }
 
 impl PublishHandler {
@@ -70,9 +74,14 @@ impl PublishHandler {
             .connection()
             .assign_peer_track_alias(publish_message.track_alias)
             .get();
+        let end = session_context
+            .event_sender
+            .subscription_ends()
+            .register(request_id);
         Self {
             session_context,
             guard,
+            end,
             request_id,
             wire_track_alias: publish_message.track_alias,
             track_namespace: publish_message.track_namespace_tuple,
@@ -111,16 +120,9 @@ impl PublishHandler {
             delivery_timeout: self.delivery_timeout,
             new_group_request,
         };
-        let ends = self.session_context.event_sender.subscription_ends();
-        let end = ends.register(self.request_id);
-        if let Err(error) = self
-            .guard
+        self.guard
             .accept(OutgoingResponse::PublishOk(publish_ok))
-            .await
-        {
-            ends.forget(self.request_id);
-            return Err(error);
-        }
+            .await?;
         if self.session_context.follows_go_away() {
             self.guard
                 .connection()
@@ -142,7 +144,7 @@ impl PublishHandler {
                 new_group_request,
                 track_properties: self.track_properties.clone(),
                 last_update: LastSubscribeUpdate::default(),
-                end,
+                end: self.end.clone(),
             },
         ))
     }
@@ -192,11 +194,11 @@ mod tests {
 
     use crate::publish::{PublishDoneCode, PublishOption};
     use crate::subscribe::FilterType;
-    use crate::{RequestErrorCode, Subscription, TrackProperties};
+    use crate::{RequestErrorCode, Subscription, TrackProperties, Version};
     use crate::{
         SessionEvent,
         modules::{
-            moqt::domains::connection::IncomingObjectNotification,
+            moqt::{domains::connection::IncomingObjectNotification, version::Notification},
             test_support::{
                 DRAFTS, connected_sessions, next_event, notify_datagram,
                 register_and_take_data_receiver, spawn_connected_native_sessions, within,
@@ -325,6 +327,55 @@ mod tests {
                 "{version:?}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_publish_done_read_before_the_publish_ok_ends_the_subscription() {
+        // Arrange: draft-14 only, since on draft-18 PUBLISH_DONE ends the request stream and `ok` fails
+        let (client, server) =
+            connected_sessions("publish-handler-early-done", Version::Draft14).await;
+        let publisher = client.publisher();
+        let request = tokio::spawn(async move {
+            publisher
+                .publish(
+                    TrackNamespace::from(["ns"]),
+                    TrackName::from("track"),
+                    PublishOption::default(),
+                )
+                .await
+        });
+        let SessionEvent::Publish(handler) = next_event(&server).await else {
+            panic!("expected PUBLISH from the client");
+        };
+        client
+            .context()
+            .connection()
+            .control
+            .notify(Notification::PublishDone {
+                request_id: handler.request_id,
+                code: PublishDoneCode::TrackEnded,
+                stream_count: 0,
+                reason: String::new(),
+            })
+            .await
+            .unwrap();
+        let SessionEvent::PublishDone(_) = next_event(&server).await else {
+            panic!("expected PUBLISH_DONE");
+        };
+
+        // Act
+        let accepted = handler
+            .ok(128, FilterType::LargestObject, true)
+            .await
+            .unwrap();
+        let done = within(accepted.done()).await;
+
+        // Assert
+        assert_eq!(
+            done.map(|done| done.status_code()),
+            Some(PublishDoneCode::TrackEnded)
+        );
+        request.abort();
     }
 
     #[tokio::test]

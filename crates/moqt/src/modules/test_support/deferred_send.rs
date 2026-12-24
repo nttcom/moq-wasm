@@ -25,6 +25,8 @@ use crate::{
 pub(crate) enum DeferredSendKind {
     Reset,
     PublishDone,
+    /// Resets fail once the gate is opened.
+    FailedReset,
 }
 
 #[derive(Debug)]
@@ -148,6 +150,9 @@ impl TransportSendStream for DeferredSendStream {
     }
 
     async fn reset(&mut self, error_code: u64) -> Result<(), TransportSendError> {
+        if matches!(self.kind, DeferredSendKind::FailedReset) && *self.gate.open.borrow() {
+            return Err(TransportSendError::ClosedStream);
+        }
         let Some(mut inner) = self.inner.take() else {
             return Ok(());
         };

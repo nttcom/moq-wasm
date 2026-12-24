@@ -48,7 +48,7 @@ fn boxed_bi(
 impl TransportConnection for QUICConnection {
     async fn closed(&self) -> TransportClose {
         let error = self.connection.closed().await;
-        tracing::info!(reason = %error, "QUIC connection closed");
+        tracing::info!(transport_close = %error, "QUIC connection closed");
         match error {
             quinn::ConnectionError::ApplicationClosed(close) => TransportClose {
                 code: u32::try_from(close.error_code.into_inner()).ok(),
@@ -64,7 +64,11 @@ impl TransportConnection for QUICConnection {
     fn close(&self, code: u32, reason: &str) {
         self.connection
             .close(quinn::VarInt::from_u32(code), reason.as_bytes());
-        tracing::info!(code, reason, "QUIC connection close requested");
+        tracing::info!(
+            error_code = code,
+            error_reason = reason,
+            "QUIC connection close requested"
+        );
     }
 
     async fn open_bi(&self) -> anyhow::Result<(BoxedSendStream, BoxedReceiveStream)> {

@@ -64,7 +64,7 @@ impl TransportConnectionCreator for QUICConnectionCreator {
         )?;
         let endpoint = bind_dual_stack(port_num, |address| {
             let endpoint = quinn::Endpoint::server(server_config.clone(), address)?;
-            tracing::info!(%address, "QUIC server ready");
+            tracing::info!(listen_address = %address, "QUIC server ready");
             Ok(endpoint)
         })?;
         Ok(QUICConnectionCreator {

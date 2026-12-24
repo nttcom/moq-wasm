@@ -1,8 +1,6 @@
-type LocValue = { varint: number } | { bytes: Uint8Array }
+import type { LocHeader } from '../../core/session'
 
-export type LocExtension = { id: number; value: LocValue }
-
-export type LocHeader = LocExtension[]
+export type { LocHeader } from '../../core/session'
 
 export const TIMESCALE_ID = 0x08
 export const AUDIO_LEVEL_ID = 0x0c

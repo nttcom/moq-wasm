@@ -155,15 +155,13 @@ impl Publisher {
     /// still sending records the namespace after this withdrawal.
     pub async fn publish_namespace_done(&self, namespace: TrackNamespace) -> anyhow::Result<()> {
         self.session.withdraw_published_namespace(&namespace).await;
+        let mut sent = Ok(());
         for connection in self.session.live_connections() {
-            connection
-                .control
-                .notify_end(Notification::PublishNamespaceDone(
-                    PublishNamespaceDone::new(namespace.clone()),
-                ))
-                .await?;
+            let done =
+                Notification::PublishNamespaceDone(PublishNamespaceDone::new(namespace.clone()));
+            sent = sent.and(connection.control.notify_end(done).await);
         }
-        Ok(())
+        Ok(sent?)
     }
 
     /// Tells the peer this side no longer serves `namespace` (draft-14
@@ -212,17 +210,16 @@ impl Publisher {
             };
         let mut sent = Ok(());
         for (connection, wire_request_id) in targets {
-            if sent.is_ok() {
-                sent = connection
-                    .control
-                    .notify_end(Notification::PublishDone {
-                        request_id: wire_request_id,
-                        code: status_code,
-                        stream_count,
-                        reason: error_reason.clone(),
-                    })
-                    .await;
-            }
+            let result = connection
+                .control
+                .notify_end(Notification::PublishDone {
+                    request_id: wire_request_id,
+                    code: status_code,
+                    stream_count,
+                    reason: error_reason.clone(),
+                })
+                .await;
+            sent = sent.and(result);
             connection.stop_serving(request_id);
         }
         self.session.note_served_changed();
@@ -437,7 +434,7 @@ pub(crate) async fn send_publish(
                 %track_namespace,
                 %track_name,
                 error_code = ?rejection.code,
-                reason_phrase = %rejection.reason,
+                error_reason = %rejection.reason,
                 duration_ms = elapsed_ms(sent_at),
                 "PUBLISH_ERROR received"
             );
@@ -450,7 +447,7 @@ pub(crate) async fn send_publish(
 #[cfg(test)]
 mod tests {
     use crate::{TrackName, TrackNamespace};
-    use std::{pin::pin, time::Duration};
+    use std::{pin::pin, sync::Arc, time::Duration};
 
     use bytes::Bytes;
     use futures::FutureExt;
@@ -461,15 +458,22 @@ mod tests {
         fetch::FetchOption,
         modules::{
             moqt::{
-                domains::session_context::SessionContext,
+                domains::{
+                    connection::LogicalId,
+                    session_context::{
+                        PublishSubscription, PublishSubscriptionTarget, SessionContext,
+                    },
+                },
                 runtime::tasks::publish_done_expiry_task::PUBLISH_DONE_GRACE_PERIOD,
             },
             test_support::{
                 DRAFTS, HANDSHAKE_TIMEOUT, accept_namespace, capture_telemetry, connected_sessions,
-                connected_sessions_following_go_away, data_receiver, first_subgroup_stream,
-                location, mandatory_track_properties, next_event, next_subgroup,
-                object_with_extensions, published_track_between, read_subgroup_objects,
-                send_subgroup_object, send_without_waiting, spawn_connected_draft18_sessions,
+                connected_sessions_following_go_away, data_receiver,
+                deferred_send::{DeferredSendKind, in_memory_draft18_sessions_deferring},
+                first_subgroup_stream, in_memory_draft18_sessions, location,
+                mandatory_track_properties, next_event, next_subgroup, object_with_extensions,
+                published_track_between, read_subgroup_objects, send_subgroup_object,
+                send_without_waiting, spawn_connected_draft18_sessions,
                 spawn_connected_draft18_sessions_following_go_away,
                 spawn_connected_native_sessions, spawn_connected_native_sessions_following_go_away,
                 stream_open_gate::in_memory_draft18_sessions_gating_open_uni,
@@ -1177,6 +1181,76 @@ mod tests {
         };
         assert_eq!(done.request_id(), handler.request_id);
         assert_eq!(done.stream_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn publish_done_reaches_the_other_targets_after_one_send_fails() {
+        // Arrange: the first target names a request stream that is gone
+        let (client, server) =
+            connected_sessions("publish-done-failed-target", Version::Draft18).await;
+        let (published, accepted) = within(active_publish(&client, &server, "track")).await;
+        let connection = client.context().connection();
+        let target = |request_id| PublishSubscriptionTarget {
+            connection: Arc::downgrade(&connection),
+            track_alias: published.track_alias(),
+            request_id,
+        };
+        client.context().add_publish_subscription(
+            LogicalId::new(published.request_id()),
+            PublishSubscription {
+                track_namespace: published.track_namespace().clone(),
+                track_name: published.track_name().clone(),
+                option: PublishOption::default(),
+                targets: vec![target(1_000), target(published.request_id())],
+            },
+        );
+
+        // Act
+        let sent = client
+            .publisher()
+            .publish_done(&published, PublishDoneCode::TrackEnded, 0, String::new())
+            .await;
+        let event = next_event(&server).await;
+
+        // Assert
+        assert!(sent.is_err());
+        let SessionEvent::PublishDone(done) = event else {
+            panic!("expected PUBLISH_DONE, got {event:?}");
+        };
+        assert_eq!(done.request_id(), accepted.request_id());
+    }
+
+    #[tokio::test]
+    async fn publish_namespace_done_reaches_the_other_connection_after_one_send_fails() {
+        // Arrange: a client on two connections, as while it follows a GOAWAY
+        let (client, server) = in_memory_draft18_sessions().await;
+        let (next, next_server, gate) =
+            in_memory_draft18_sessions_deferring(DeferredSendKind::FailedReset).await;
+        let namespace = TrackNamespace::from(["ns"]);
+        for (client, server) in [(&client, &server), (&next, &next_server)] {
+            let publisher = client.publisher();
+            let (announced, ()) = within(async {
+                tokio::join!(
+                    publisher.publish_namespace(namespace.clone()),
+                    accept_namespace(server)
+                )
+            })
+            .await;
+            announced.unwrap();
+        }
+        client.context().move_to(next.context().connection());
+        gate.open();
+
+        // Act
+        let done = client.publisher().publish_namespace_done(namespace).await;
+        let event = next_event(&server).await;
+
+        // Assert
+        assert!(done.is_err());
+        assert!(
+            matches!(event, SessionEvent::PublishNamespaceDone(_)),
+            "expected PUBLISH_NAMESPACE_DONE, got {event:?}"
+        );
     }
 
     #[tokio::test]

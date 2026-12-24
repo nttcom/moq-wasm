@@ -1,5 +1,6 @@
 use std::{
     collections::HashMap,
+    fmt,
     sync::{Arc, Mutex, MutexGuard},
 };
 
@@ -75,6 +76,26 @@ struct Ends {
     session_ended: bool,
 }
 
+/// Removes the entry once no `SubscriptionEnd` is left to read it.
+pub(crate) struct EndRegistration {
+    ends: SubscriptionEnds,
+    request_id: u64,
+}
+
+impl fmt::Debug for EndRegistration {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EndRegistration")
+            .field("request_id", &self.request_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for EndRegistration {
+    fn drop(&mut self) {
+        self.ends.forget(self.request_id);
+    }
+}
+
 impl SubscriptionEnds {
     pub(crate) fn register(&self, request_id: u64) -> SubscriptionEnd {
         let (sender, receiver) = watch::channel(None);
@@ -82,7 +103,11 @@ impl SubscriptionEnds {
         if !ends.session_ended {
             ends.open.insert(request_id, sender);
         }
-        SubscriptionEnd::new(receiver)
+        let registration = EndRegistration {
+            ends: self.clone(),
+            request_id,
+        };
+        SubscriptionEnd::new(receiver, registration)
     }
 
     pub(crate) fn forget(&self, request_id: u64) {
@@ -99,6 +124,11 @@ impl SubscriptionEnds {
         let mut ends = self.lock();
         ends.session_ended = true;
         ends.open.clear();
+    }
+
+    #[cfg(test)]
+    fn open_len(&self) -> usize {
+        self.lock().open.len()
     }
 
     #[cfg(test)]
@@ -169,6 +199,23 @@ mod tests {
 
         // Assert
         assert!(matches!(end.done().now_or_never(), Some(None)));
+    }
+
+    #[tokio::test]
+    async fn a_subscription_end_is_dropped_with_its_last_holder() {
+        // Arrange
+        let (sender, _receiver) = channel();
+        let ends = sender.subscription_ends();
+        let end = ends.register(0);
+        let done = end.done();
+
+        // Act
+        drop(end);
+        let while_awaited = ends.open_len();
+        drop(done);
+
+        // Assert
+        assert_eq!((while_awaited, ends.open_len()), (1, 0));
     }
 
     #[tokio::test]

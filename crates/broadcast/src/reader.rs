@@ -62,12 +62,12 @@ impl BroadcastReader {
         let mut subscriber = catalog.into_subscriber().await;
         let tracks = tracks?.context("catalog track ended before it listed a track to read")?;
         tracing::info!(
-            namespace,
-            video = tracks
+            track_namespace = namespace,
+            video_track_name = tracks
                 .video
                 .as_ref()
                 .map_or("-", |video| video.name.as_str()),
-            audio = tracks
+            audio_track_name = tracks
                 .audio
                 .as_ref()
                 .map_or("-", |audio| audio.name.as_str()),

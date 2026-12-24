@@ -11,6 +11,8 @@ on:
       - "crates/moqt/src/**"
       - "crates/robotics/**"
       - "services/relay/src/**"
+      # The code of the handwritten tla-ts models, for model-sync.
+      - "sdk/js/src/media/player/broadcastCatalog.ts"
       - "docs/architecture/*/models/**"
       - ".github/scripts/check-model-sync.py"
       - ".github/workflows/models.yml"
@@ -79,8 +81,17 @@ jobs:
       - name: Run the model tests
         run: docs/architecture/moqt/models/test.sh
   model-check:
+    name: model-check (${{ matrix.models }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - models: moqt
+            grep: -F
+          - models: other packages
+            grep: -vF
     steps:
       - *checkout
       - name: Setup Java
@@ -91,4 +102,5 @@ jobs:
           java-version: "21"
       - *setup_node_js
       - name: Check every model instance against its expectation
-        run: docs/architecture/moqt/models/check.sh
+        working-directory: docs/architecture/moqt/models
+        run: printf '%s\n' ../../*/models/*.qnt | grep ${{ matrix.grep }} /moqt/ | xargs ./check.sh

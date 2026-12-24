@@ -73,8 +73,8 @@ pub(super) struct Ledger {
     /// the reader's search, so it need not split a range.
     evicted_ranges: BTreeMap<(SubgroupKey, usize), BTreeMap<u64, u64>>,
     reopened_run_first_object_ids: BTreeMap<SubgroupKey, Vec<ObjectCursor>>,
-    /// Datagrams by (group ID, arrival sequence); removals follow objects out
-    /// of the cache so a slow reader never retains their payloads.
+    /// Live datagrams by (group ID, arrival sequence); removals follow objects
+    /// out of the cache so a slow reader never retains their payloads.
     pub(super) datagram_arrivals: BTreeMap<(u64, u64), moqt::object::Location>,
     pub(super) next_datagram_arrival: u64,
     pub(super) datagram_runs: BTreeMap<SubgroupKey, Vec<DatagramRun>>,
@@ -470,6 +470,20 @@ impl Ledger {
                         ..latest
                     }),
             );
+            // So does each run of a reopened Stream subgroup, from where the
+            // one before it ends.
+            let reopened = self.reopened_run_first_object_ids.get(&key);
+            let mut first_object_id = ObjectCursor::At(0);
+            for (generation, &end) in reopened.into_iter().flatten().enumerate() {
+                if first_object_id.max(from) < end {
+                    runs.push(SubgroupRun {
+                        key,
+                        generation,
+                        first_object_id,
+                    });
+                }
+                first_object_id = end;
+            }
             runs.push(latest);
         }
         runs

@@ -129,11 +129,10 @@ mod tests {
                 %error,
                 track_name = "video",
                 group_id = 7u64,
-                offset = -3i64,
-                ratio = 0.5,
-                keyframe = true,
-                "frame dropped after {} retries",
-                2
+                start_offset_ms = -3i64,
+                loop_latency_ms = 0.5,
+                forward = true,
+                "frame dropped"
             );
         });
 
@@ -144,14 +143,14 @@ mod tests {
                 "timeMs": 1234,
                 "level": "warn",
                 "target": "wasm::media_broadcast",
-                "message": "frame dropped after 2 retries",
+                "message": "frame dropped",
                 "fields": {
                     "error": "decoder closed",
                     "track_name": "video",
                     "group_id": 7,
-                    "offset": -3,
-                    "ratio": 0.5,
-                    "keyframe": true,
+                    "start_offset_ms": -3,
+                    "loop_latency_ms": 0.5,
+                    "forward": true,
                 },
             })]
         );

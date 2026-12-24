@@ -1,11 +1,11 @@
 import { VideoJitterBuffer, type VideoJitterBufferEntry } from '../videoJitterBuffer'
-import type { SubgroupWorkerMessage } from '../jitterBufferTypes'
 import { readLocHeader } from '../loc'
 import { differsOnlyInLevel } from './codecLevel'
 import { videoDecoderConfig } from './videoDecoderConfig'
 import { withLengthPrefixes } from './lengthPrefixes'
 import { workerLog } from '../../../core/log'
 import { KeyFrameWait } from './keyFrameWait'
+import type { FrameIds, VideoDecoderInput, VideoDecoderOutput } from './decoderMessages'
 
 const TARGET = 'moq-wasm::media::video_decoder'
 
@@ -25,7 +25,7 @@ function isSupersededGroup(groupId: bigint): boolean {
 async function initializeVideoDecoder(config: VideoDecoderConfig) {
   const init: VideoDecoderInit = {
     output: postDecodedFrame,
-    error: (e: any) => {
+    error: (e) => {
       workerLog('warn', TARGET, 'decoder error', { error: e })
       videoDecoder = undefined
       cachedVideoConfig = null
@@ -88,9 +88,6 @@ function holdReleaseAtMs(entry: VideoJitterBufferEntry): number {
 
 const jitterBuffer = new VideoJitterBuffer()
 let popTimer: ReturnType<typeof setTimeout> | undefined
-/// `receivedAtUnixMs` is Unix time, because the page and this worker have
-/// different `performance.now()` origins.
-type FrameIds = { groupId: bigint; objectId: bigint; receivedAtUnixMs: number }
 const outputPendingIds = new Map<number, FrameIds[]>()
 let lastOutputMetaResetAtMs = Number.NEGATIVE_INFINITY
 
@@ -167,18 +164,12 @@ function postDecodedFrame(frame: VideoFrame): void {
     frame.close()
     return
   }
-  self.postMessage({ type: 'frame', frame, ...ids }, [frame])
+  self.postMessage({ type: 'frame', frame, ...ids } satisfies VideoDecoderOutput, [frame])
 }
 
 schedulePop(POP_INTERVAL_MS)
 
-type WorkerMessage =
-  | SubgroupWorkerMessage
-  | { type: 'config'; holdMs: number; releaseMarginMs: number }
-  | { type: 'catalog'; codec?: string; descriptionBase64?: string }
-  | { type: 'timeline'; captureMicros?: number; dueAtUnixMs?: number }
-
-self.onmessage = (event: MessageEvent<WorkerMessage>) => {
+self.onmessage = (event: MessageEvent<VideoDecoderInput>) => {
   const data = event.data
   switch (data.type) {
     case 'config':
@@ -290,7 +281,7 @@ async function decode({ groupId, objectId, videoConfig, codec, chunk }: VideoJit
 
 function dropDelta(groupId: bigint): void {
   if (keyFrames.deltaDropped()) {
-    self.postMessage({ type: 'keyFrameNeeded', groupId })
+    self.postMessage({ type: 'keyFrameNeeded', groupId } satisfies VideoDecoderOutput)
   }
 }
 

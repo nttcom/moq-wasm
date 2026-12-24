@@ -48,6 +48,7 @@ d1-2B の認証・デプロイは [moq-camera-detection](../moq-camera-detection
 | `{app}/moq-chat-moderation/{room}/bots/chat-moderation` | `status` | bot | System One の状態 `{"system_one", "since"}` |
 
 - ラベルは 0〜16 個（名前 1〜20 文字、説明 100 文字以内）。
+- System One が `500` を返すと 5 秒間隔で最大 72 回（約 6 分）聞き直します（0 台からの起動中に返ることがあるため）。
 - 1 ルームで同時にチャット送信できるページは 1 つです（退出時に他ページへ移行）。
 
 ## テスト

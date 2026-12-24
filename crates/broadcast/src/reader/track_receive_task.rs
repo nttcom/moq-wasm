@@ -83,11 +83,11 @@ async fn receive_track(
         let object = match reader.next_object().await {
             Ok(Some(object)) => object,
             Ok(None) => {
-                tracing::info!(track = %name, "track ended");
+                tracing::info!(track_name = %name, "track ended");
                 break;
             }
             Err(error) => {
-                tracing::warn!(track = %name, %error, "track is malformed");
+                tracing::warn!(track_name = %name, %error, "track is malformed");
                 break;
             }
         };
@@ -117,7 +117,7 @@ async fn receive_track(
         let events = match demuxer.push(&object) {
             Ok(events) => events,
             Err(error) => {
-                tracing::warn!(track = %name, %error, "object dropped");
+                tracing::warn!(track_name = %name, %error, "object dropped");
                 continue;
             }
         };

@@ -15,6 +15,8 @@ EXTENSIONS = ("", ".ts", ".tsx", ".mjs", ".js")
 INDEX_FILES = ("index.ts", "index.tsx", "index.js", "index.mjs")
 PATH_ON_COMMAND = re.compile(r"tests/browser-e2e/[\w./-]+\.(?:mjs|spec\.ts)")
 NODE_PATH = re.compile(r"\bnode\s+(tests/browser-e2e/[\w./-]+\.mjs)")
+# The changes job passes these runners to `node ${{ matrix.runner }}` as JSON matrix rows.
+MATRIX_RUNNER = re.compile(r'"runner":"(tests/browser-e2e/[\w./-]+\.mjs)"')
 
 # Runners and specs each browser E2E job runs, from e2e.yml jobs, matrix rows,
 # and examples/browser/package.json e2e scripts.
@@ -86,10 +88,8 @@ BROWSER_JOBS = {
         "tests/browser-e2e/run-console-e2e.mjs",
         "tests/browser-e2e/specs/console/console-e2e.spec.ts",
     ),
-}
-
-NOT_IN_CI = {
-    "tests/browser-e2e/specs/phone/phone-e2e.spec.ts": "runs only in tests/sip-gateway-e2e/run.sh",
+    # tests/sip-gateway-e2e/run.sh runs the spec.
+    "sip_gateway": ("tests/browser-e2e/specs/phone/phone-e2e.spec.ts",),
 }
 
 # Shared setup step, not a browser E2E job runner.
@@ -97,9 +97,10 @@ WORKFLOW_SETUP = {"tests/browser-e2e/setup-media-e2e.mjs"}
 
 
 def workflow_commands():
-    """Browser E2E paths a `run:` step executes or a matrix `specs:` row passes."""
-    lines = WORKFLOW.read_text(encoding="utf-8").splitlines()
-    paths = set()
+    """Browser E2E paths a `run:` step executes or a matrix `specs:` or `runner` entry passes."""
+    text = WORKFLOW.read_text(encoding="utf-8")
+    lines = text.splitlines()
+    paths = set(MATRIX_RUNNER.findall(text))
     index = 0
     while index < len(lines):
         match = re.match(r"^\s*(?:-\s+)?(run|specs):\s*(.*)$", lines[index])
@@ -190,7 +191,7 @@ class BrowserE2EFilterPaths(unittest.TestCase):
                 with self.subTest(job=job, entry=entry):
                     self.assertTrue((REPO / entry).is_file(), f"{entry} does not exist")
 
-    def test_every_spec_is_run_or_excluded(self):
+    def test_every_spec_is_run(self):
         # Arrange
         listed = {entry for entries in BROWSER_JOBS.values() for entry in entries}
         specs = {
@@ -199,17 +200,7 @@ class BrowserE2EFilterPaths(unittest.TestCase):
         }
 
         # Act / Assert
-        self.assertEqual(sorted(specs - listed - NOT_IN_CI.keys()), [])
-
-    def test_not_in_ci_entries_exist_and_are_not_run(self):
-        # Arrange
-        listed = {entry for entries in BROWSER_JOBS.values() for entry in entries}
-
-        # Act / Assert
-        for entry in NOT_IN_CI:
-            with self.subTest(entry=entry):
-                self.assertTrue((REPO / entry).is_file(), f"{entry} does not exist")
-                self.assertNotIn(entry, listed)
+        self.assertEqual(sorted(specs - listed), [])
 
     def test_matrix_specs_in_table_are_run(self):
         # Arrange: live-viewer specs run only through the live_viewer matrix `specs:` rows
@@ -221,6 +212,13 @@ class BrowserE2EFilterPaths(unittest.TestCase):
 
         # Act / Assert
         self.assertEqual(sorted(matrix_specs - workflow_commands()), [])
+
+    def test_runners_in_table_are_run(self):
+        # Arrange
+        runners = {entry for entries in BROWSER_JOBS.values() for entry in entries if entry.endswith(".mjs")}
+
+        # Act / Assert
+        self.assertEqual(sorted(runners - workflow_commands()), [])
 
     def test_workflow_commands_are_in_table(self):
         # Arrange

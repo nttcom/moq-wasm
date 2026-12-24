@@ -2,9 +2,12 @@ import { test } from '@playwright/test'
 
 export class FakeWorker {
   onmessage: ((event: MessageEvent) => void) | null = null
+  readonly messages: unknown[] = []
   private terminated = false
 
-  postMessage(): void {}
+  postMessage(message: unknown): void {
+    this.messages.push(message)
+  }
 
   terminate(): void {
     this.terminated = true

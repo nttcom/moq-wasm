@@ -38,14 +38,18 @@ def records(frames) -> list[dict]:
 
 @dataclass
 class FakeSystemOneServer:
-    """`requests` keeps each request's Authorization header and JSON body."""
+    """`requests` keeps each request's Authorization header and JSON body. The first requests are
+    answered with `failures`, one status each."""
 
     answers: dict[str, Any]
     url: str = ""
     requests: list[tuple[str | None, dict[str, Any]]] = field(default_factory=list)
+    failures: list[int] = field(default_factory=list)
 
     async def handle(self, request: web.Request) -> web.Response:
         self.requests.append((request.headers.get("Authorization"), await request.json()))
+        if self.failures:
+            return web.Response(status=self.failures.pop(0))
         return web.json_response({"answers": self.answers})
 
 

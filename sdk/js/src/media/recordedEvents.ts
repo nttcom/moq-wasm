@@ -7,8 +7,6 @@ import { isObject } from './internal/json'
 import { endAfter } from './internal/location'
 import { type BroadcastCatalog, catalogText } from './player/broadcastCatalog'
 
-const CAPTION_US = 4_000_000
-
 /// One record of a participant's event timeline track in a replayed
 /// recording, with its media time in microseconds since the recording
 /// started (record `M` in milliseconds × 1000), the clock of
@@ -44,7 +42,8 @@ export type RecordedEvent = {
 /// starts if needed. Either this call or `LivePlayer.start` may begin first.
 /// The catalog stays open for the caller to close: closing the catalog or the
 /// session rejects the wait, and a catalog whose publisher is absent rejects
-/// without waiting for the publisher. Event timeline tracks are not shared:
+/// without waiting for the publisher. A catalog that cannot be decrypted
+/// rejects or waits as in `catalogText`. Event timeline tracks are not shared:
 /// this call subscribes each once.
 export async function readRecordedEvents(catalog: BroadcastCatalog, participant: string): Promise<RecordedEvent[]> {
   const { session, namespace } = catalog
@@ -67,30 +66,6 @@ export async function readRecordedEvents(catalog: BroadcastCatalog, participant:
     }
   }
   return mergeEvents(events)
-}
-
-/// What `PlaybackGroup.shownEvents` returns: `events` for a chat or
-/// transcript list, `captions` keyed by speaker.
-export type ShownRecordedEvents = {
-  readonly events: readonly RecordedEvent[]
-  readonly captions: ReadonlyMap<string, RecordedEvent>
-}
-
-export function shownRecordedEvents(
-  events: readonly RecordedEvent[],
-  positionMicros: number | undefined
-): ShownRecordedEvents {
-  if (positionMicros === undefined) {
-    return { events: [], captions: new Map() }
-  }
-  const shown = events.filter((event) => event.atMicros <= positionMicros).sort((a, b) => a.atMicros - b.atMicros)
-  const captions = new Map<string, RecordedEvent>()
-  for (const event of shown) {
-    if (event.kind === 'transcript' && positionMicros - event.atMicros < CAPTION_US) {
-      captions.set(event.speaker, event)
-    }
-  }
-  return { events: shown, captions }
 }
 
 function recordedEvent(

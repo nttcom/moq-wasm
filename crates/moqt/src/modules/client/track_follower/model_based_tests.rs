@@ -1,7 +1,8 @@
 use std::{collections::BTreeSet, sync::Arc};
 
 use futures::FutureExt;
-use serde_json::Value;
+use quint_replay::{Step, assert_eq, replay_all};
+use serde::Deserialize;
 use tokio::{sync::mpsc, task::JoinHandle};
 
 use super::{FollowEvent, TrackFollower};
@@ -14,9 +15,7 @@ use crate::{
         moqt::domains::namespace_watchers::QueueProbe,
         test_support::{
             follow_steps::{FollowSource, FollowStep, FollowSteps, FollowerKind},
-            in_memory_draft18_sessions,
-            quint_replay::{Trace, action, boolean, nondet, set, tag, traces, var},
-            settle, within,
+            in_memory_draft18_sessions, settle, within,
         },
     },
     object::ContentExists,
@@ -30,7 +29,8 @@ const TRACK: &str = "input";
 /// it, so `TrackWatch::next` returns only `None`.
 const WATCHED: &[&str] = &["watched"];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag")]
 enum Follower {
     Idle,
     Subscribing,
@@ -39,21 +39,24 @@ enum Follower {
     Ended,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag")]
 enum Phase {
     Live,
     SessionEnded,
     RoutesEnded,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag")]
 enum WatchNext {
     NotWaiting,
     Waiting,
     ReturnedNone,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Observed {
     follower: Follower,
     inbox: Vec<bool>,
@@ -65,13 +68,6 @@ struct Observed {
     handlers_held: bool,
     watch_closed: bool,
     watch_next: WatchNext,
-}
-
-struct ModelState {
-    action: String,
-    publisher: Option<String>,
-    ok: Option<bool>,
-    observed: Observed,
 }
 
 struct Driver {
@@ -97,8 +93,10 @@ struct Driver {
     watch_returned: bool,
 }
 
-impl Driver {
-    async fn new() -> Self {
+impl quint_replay::Driver for Driver {
+    type State = Observed;
+
+    async fn new(_init: &Observed) -> Self {
         let (client, peer) = in_memory_draft18_sessions().await;
         let peer = Arc::new(peer);
         let (peer_events, _peer_pump) = pump(peer.clone());
@@ -134,10 +132,10 @@ impl Driver {
         }
     }
 
-    async fn step(&mut self, after: &ModelState) {
-        match after.action.as_str() {
+    async fn step(&mut self, _before: &Observed, step: &Step<Observed>) {
+        match step.action.as_str() {
             "announce" => {
-                let publisher = after.publisher.clone().expect("announce picks p");
+                let publisher: String = step.pick("p");
                 if self.announcers.is_empty() {
                     within(self.peer.publisher().publish_namespace(namespace()))
                         .await
@@ -146,8 +144,8 @@ impl Driver {
                 self.announcers.insert(publisher);
             }
             "withdraw" => {
-                let publisher = after.publisher.as_ref().expect("withdraw picks p");
-                self.announcers.remove(publisher);
+                let publisher: String = step.pick("p");
+                self.announcers.remove(&publisher);
                 if self.announcers.is_empty() {
                     within(self.peer.publisher().publish_namespace_done(namespace()))
                         .await
@@ -165,8 +163,7 @@ impl Driver {
                 self.last_seen = taken.expect("an announcement is queued");
             }
             "subscribeAnswered" => {
-                self.answer(after.ok.expect("subscribeAnswered picks ok"))
-                    .await;
+                self.answer(step.pick("ok")).await;
             }
             "takePublish" => {
                 let publisher = self.peer.publisher();
@@ -244,6 +241,19 @@ impl Driver {
         self.take_peer_events();
     }
 
+    fn check(&mut self, model: &Observed) {
+        assert_eq!(self.observe(), *model);
+        let next_may_return = model.watch_closed || !model.handlers_held;
+        if let Some(next) = &self.watch_next {
+            assert!(
+                next_may_return || !next.is_finished(),
+                "TrackWatch::next returned while the watch is open"
+            );
+        }
+    }
+}
+
+impl Driver {
     async fn answer(&mut self, ok: bool) {
         let subscribe = self.subscribe.take();
         if ok {
@@ -355,17 +365,6 @@ impl Driver {
             watch_next: self.watch_next(),
         }
     }
-
-    fn check(&mut self, model: &Observed, at: &str) {
-        assert_eq!(self.observe(), *model, "{at}");
-        let next_may_return = model.watch_closed || !model.handlers_held;
-        if let Some(next) = &self.watch_next {
-            assert!(
-                next_may_return || !next.is_finished(),
-                "{at}: TrackWatch::next returned while the watch is open"
-            );
-        }
-    }
 }
 
 /// Answers the client's SUBSCRIBE_NAMESPACEs and hands over the peer's other
@@ -389,81 +388,9 @@ fn namespace() -> TrackNamespace {
     TrackNamespace::from(NAMESPACE)
 }
 
-fn follower(value: &Value) -> Follower {
-    match tag(value) {
-        "Idle" => Follower::Idle,
-        "Subscribing" => Follower::Subscribing,
-        "Following" => Follower::Following,
-        "FollowingWithHandover" => Follower::FollowingWithHandover,
-        "Ended" => Follower::Ended,
-        other => panic!("unknown Follower {other}"),
-    }
-}
-
-fn phase(value: &Value) -> Phase {
-    match tag(value) {
-        "Live" => Phase::Live,
-        "SessionEnded" => Phase::SessionEnded,
-        "RoutesEnded" => Phase::RoutesEnded,
-        other => panic!("unknown Phase {other}"),
-    }
-}
-
-fn watch_next(value: &Value) -> WatchNext {
-    match tag(value) {
-        "NotWaiting" => WatchNext::NotWaiting,
-        "Waiting" => WatchNext::Waiting,
-        "ReturnedNone" => WatchNext::ReturnedNone,
-        other => panic!("unknown WatchNext {other}"),
-    }
-}
-
-fn name(value: &Value) -> String {
-    value.as_str().unwrap().to_owned()
-}
-
-fn model_state(state: &Value) -> ModelState {
-    let s = var(state, "s");
-    ModelState {
-        action: action(state).to_owned(),
-        publisher: nondet(state, "p").map(name),
-        ok: nondet(state, "ok").map(boolean),
-        observed: Observed {
-            follower: follower(&s["follower"]),
-            inbox: s["inbox"].as_array().unwrap().iter().map(boolean).collect(),
-            announcers: set(&s["announcers"]).iter().map(name).collect(),
-            last_seen: boolean(&s["lastSeen"]),
-            subscribed_withdrawn: boolean(&s["subscribedWithdrawn"]),
-            phase: phase(&s["phase"]),
-            announcements_open: boolean(&s["announcementsOpen"]),
-            handlers_held: boolean(&s["handlersHeld"]),
-            watch_closed: boolean(&s["watchClosed"]),
-            watch_next: watch_next(&s["watchNext"]),
-        },
-    }
-}
-
-async fn replay(trace: &Trace) {
-    let states: Vec<ModelState> = trace.states.iter().map(model_state).collect();
-    let mut driver = Driver::new().await;
-    let path = trace.path.display();
-    driver.check(&states[0].observed, &format!("{path} init"));
-    for (step, after) in states.iter().enumerate().skip(1) {
-        let at = format!("{path} step {step}: {}", after.action);
-        eprintln!("{at}");
-        driver.step(after).await;
-        driver.check(&after.observed, &at);
-    }
-}
-
-#[tokio::test(start_paused = true)]
+#[test]
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
-async fn the_code_follows_every_trace_of_the_model() {
-    // Arrange
-    let traces = traces();
-
+fn the_code_follows_every_trace_of_the_model() {
     // Act / Assert
-    for trace in &traces {
-        replay(trace).await;
-    }
+    replay_all::<Driver>();
 }

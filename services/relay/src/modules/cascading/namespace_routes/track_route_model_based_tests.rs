@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use moqt::publish::PublishDoneCode;
-use quint_replay::{Trace, Value, action, boolean, map, nondet, set, tag, var};
+use quint_replay::{Trace, Value, action, boolean, map, nondet, replay_every_trace, set, tag, var};
 use tokio::{
     sync::mpsc,
     task::{self, JoinHandle},
@@ -35,7 +35,6 @@ use crate::modules::{
         relay_harness::fixtures::subscription::upstream_subscription,
         scripted_session::{ScriptedPeer, Sent},
         steps::settle,
-        trace_replay::replay_every_trace,
         track_route_steps::TrackRouteStep,
         within,
     },
@@ -209,8 +208,6 @@ impl Driver {
             route_registry.clone(),
         );
         ctx.namespace_routes.steps.hold();
-        // The releases of a draining relay may come at any time in the model.
-        ctx.directory.begin_draining(0);
         let mut driver = Self {
             ctx,
             route_registry,
@@ -262,7 +259,28 @@ impl Driver {
                 let task = work.task.id();
                 self.release(task).await;
             }
-            "publishOk" => self.release(self.work(&step.client()).task.id()).await,
+            "publishOk" => {
+                let draining = self.ctx.directory.draining_since_ms().is_some();
+                let client = self.clients.get_mut(&step.client()).unwrap();
+                let session_id = client.session_id;
+                let work = client.work.as_mut();
+                let work = work.expect("the client's phase was compared");
+                let task = work.task.id();
+                // A draining relay goes on to release the PUBLISH it answered.
+                if draining
+                    && self
+                        .ctx
+                        .directory
+                        .tracks_fed_by(session_id)
+                        .iter()
+                        .any(|entry| entry.track_key == track_key())
+                {
+                    work.handling = Handling::End;
+                    client.publish = None;
+                }
+                self.release(task).await;
+            }
+            "drain" => self.ctx.directory.begin_draining(0),
             "publishDone" => self.publish_done(&step.client()).await,
             "subscribedPublishDone" => self.subscribed_publish_done(&step.client()).await,
             "disconnect" => {
@@ -540,5 +558,5 @@ async fn replay(trace: &Trace, replayed: &mut BTreeMap<String, usize>) {
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
 fn the_code_follows_every_trace_of_the_model() {
     // Act / Assert
-    replay_every_trace(b"track route model", replay);
+    replay_every_trace(replay);
 }

@@ -15,7 +15,7 @@ use tracing::Instrument;
 use crate::{
     bots::{BotError, Bots, Heartbeat, StartError, StartRequest},
     launch_auth::{LaunchAuth, Rejection, rejected},
-    store::BotRecord,
+    store::{BotRecord, BotState},
 };
 
 const BOT_BINDING_KEY_HEADER: &str = "x-bot-binding-key";
@@ -341,6 +341,10 @@ async fn heartbeat(
         return error_response(StatusCode::BAD_REQUEST, "invalid_request");
     };
     let reported = heartbeat.state;
+    // A bot could report it forever to look like one that has not reported yet.
+    if reported == BotState::Starting {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_request");
+    }
     match state
         .bots
         .heartbeat(
@@ -495,7 +499,7 @@ mod tests {
         })
         .await
         .expect("the bot record did not appear after the caller left");
-        assert_eq!(bot.state, crate::store::BotState::Starting);
+        assert_eq!(bot.state, BotState::Starting);
     }
 
     #[tokio::test]
@@ -1026,5 +1030,24 @@ mod tests {
         // Assert
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(body, json!({ "error": "invalid_request" }));
+    }
+
+    #[tokio::test]
+    async fn a_heartbeat_cannot_report_a_bot_as_starting() {
+        // Arrange
+        let vts = StubServer::run(StatusCode::OK, launch_token_answer()).await;
+        let (base, _server, bot_id) = serve_with_a_bot(&vts).await;
+
+        // Act
+        let response = reqwest::Client::new()
+            .post(format!("{base}/bots/recorder/{bot_id}/heartbeat"))
+            .bearer_auth("key")
+            .json(&json!({ "state": "starting" }))
+            .send()
+            .await
+            .unwrap();
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 }

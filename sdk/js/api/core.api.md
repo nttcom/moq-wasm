@@ -37,6 +37,22 @@ export interface InitOptions {
 }
 
 // @public (undocumented)
+export type LocExtension = {
+    id: number;
+    value: LocValue;
+};
+
+// @public (undocumented)
+export type LocHeader = LocExtension[];
+
+// @public (undocumented)
+export type LocValue = {
+    varint: number;
+} | {
+    bytes: Uint8Array;
+};
+
+// @public (undocumented)
 export type LogLevel = 'error' | 'warn' | 'info' | 'debug' | 'trace';
 
 // @public (undocumented)
@@ -212,7 +228,7 @@ export type ReceivedObject = {
     readonly objectStatus: number | undefined;
     readonly objectPayload: Uint8Array;
     readonly objectPayloadLength: number;
-    readonly locHeader: any;
+    readonly locHeader: LocHeader;
 };
 
 // @public (undocumented)
@@ -333,7 +349,7 @@ export type TransportStats = {
 
 // Warnings were encountered during analysis:
 //
-// types/core/session.d.ts:71:5 - (ae-forgotten-export) The symbol "KeyRing" needs to be exported by the entry point index.d.ts
+// types/core/session.d.ts:81:5 - (ae-forgotten-export) The symbol "KeyRing" needs to be exported by the entry point index.d.ts
 
 // (No @packageDocumentation comment for this package)
 

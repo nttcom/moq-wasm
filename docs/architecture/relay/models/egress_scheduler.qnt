@@ -5,7 +5,8 @@
 //
 // Two stream keys, one per group. Runs 1,2 and 3,4 are successive
 // generations of each key. Each arrival caches one object and supersedes
-// the previous run for scans. Locations encode (group, object) as 4*g+o.
+// the previous run, which a scan still takes up from the scan's position.
+// Locations encode (group, object) as 4*g+o.
 // An Opened wake can enqueue a cursor beyond the last cached object,
 // unlike a cache scan.
 // No eviction/pruning, datagram history, range end, overflow, channel
@@ -14,8 +15,9 @@
 // A capacity-one broadcast retains the newest event after Lagged. The
 // watch can coalesce updates. A dirty restart bit represents inequality
 // of the (restarts, resumes) pair. A scan snapshots all keys together
-// (Rust reads each group separately), then sends in arbitrary order with
-// arrivals and updates between sends. Its control is frozen at wake time.
+// (Rust reads each group separately), then sends a key's runs in order and
+// the keys in arbitrary order, with arrivals and updates between sends. Its
+// control is frozen at wake time.
 // Startup subscribes before the initial scan. The initial control has no
 // Largest Object at restart. Pre-start control updates are out of scope.
 // Run 1 may arrive between subscription acceptance and receiver creation.
@@ -84,7 +86,7 @@ module relay_egress_scheduler {
   action wake(w: Wake): bool = {
     val pos = higher(s.start, if (s.restart) s.floor + 1 else s.position)
     val scan = s.restart or w == Lagged
-    val cached = groups.map(k => s.cache.get(k)).filter(r => r != 0 and loc(r) >= pos)
+    val cached = groups.map(k => (2*k + 1).to(s.cache.get(k))).flatten().filter(r => loc(r) >= pos)
     val live = if (w == Opened and 4*key(s.opened) + 3 >= pos) Set(s.opened) else Set()
     all {
       s.work == Set(),
@@ -110,6 +112,7 @@ module relay_egress_scheduler {
       or cursor >= 4*k + 4 or (cursor > s.lower and cursor > loc(r))
     all {
       s.work.contains(r),
+      not(s.work.exists(o => key(o) == k and o < r)),
       s' = { ...s, work: s.work.exclude(Set(r)),
         recorded: if (fresh) s.recorded.set(k, r) else s.recorded,
         observed: if (fresh) s.observed.union(Set(r)) else s.observed,
@@ -134,10 +137,9 @@ module relay_egress_scheduler {
   }
 
   val quiescent = s.work == Set() and s.opened == 0 and not(s.lag) and not(s.changed)
-  val complete = (quiescent and s.forward) implies groups.forall(k => {
-    val r = s.cache.get(k)
-    (r != 0 and loc(r) >= s.start and loc(r) > s.floor) implies s.observed.contains(r)
-  })
+  val complete = (quiescent and s.forward) implies groups.forall(k =>
+    (2*k + 1).to(s.cache.get(k)).forall(r =>
+      (loc(r) >= s.start and loc(r) > s.floor) implies s.observed.contains(r)))
   val safety = not(s.duplicate) and not(s.invalid) and complete
 
   run startupTest = begin(true, 0, true)
@@ -147,9 +149,14 @@ module relay_egress_scheduler {
   run lagTest = begin(true, 0, false)
     .then(arrive(0)).then(arrive(1)).then(wake(Lagged))
     .then(send(1)).then(arrive(0)).then(send(3))
-    .then(wake(Lagged)).then(send(3)).then(send(2))
+    .then(wake(Lagged)).then(send(1)).then(send(2)).then(send(3))
     .then(wake(Opened)).then(send(2))
     .then(all { s' = s, assert(quiescent and safety and s.observed == Set(1, 2, 3)) })
+
+  run reopenedLagTest = begin(true, 0, false)
+    .then(arrive(0)).then(arrive(0)).then(wake(Lagged))
+    .then(send(1)).then(send(2)).then(wake(Opened)).then(send(2))
+    .then(all { s' = s, assert(quiescent and safety and s.observed == Set(1, 2)) })
 
   run resumeTest = begin(true, 0, false)
     .then(update(false, 0)).then(arrive(0)).then(wake(Opened))

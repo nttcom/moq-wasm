@@ -1,10 +1,12 @@
 import { type TrackWriter, reportLog } from 'moq-wasm'
 import { withNamespaceRoot } from '../../utils/access'
 import { LivePlayer } from 'moq-wasm/media'
-import { latestRecordForPrompt, onEachSubscriber, setUpSystemOneBotPage } from '../../utils/systemOneBot'
-import { type BoxEdges, boxColor, drawBoxes } from '../../utils/boxOverlay'
+import { onEachSubscriber, setUpSystemOneBotPage } from '../../utils/systemOneBot'
+import { latestRecordForPrompt } from '../../utils/systemOneWire'
+import { boxColor, drawBoxes } from '../../utils/boxOverlay'
 import { element, removeButton, showBotStatus } from '../../utils/page'
 import { startPageTelemetry } from '../../utils/pageTelemetry'
+import { type TargetBox, type TrackerRecord, parseTrackerRecord } from './recordWire'
 import 'moq-wasm/media/player.css'
 import { t } from '../../utils/i18n'
 
@@ -18,8 +20,6 @@ const PROMPT_TRACK = 'prompt'
 const MAX_TARGETS = 16
 
 type Prompt = { targets: string[]; video?: string }
-/// [index into the prompt's targets, edges]
-type TargetBox = [number, BoxEdges]
 
 startPageTelemetry('moq-ptz-tracking', () => element<HTMLInputElement>('url').value.trim())
 const stage = element<HTMLDivElement>('stage')
@@ -66,13 +66,9 @@ setUpSystemOneBotPage({
   afterConnect: (session) => player.start(session, CAMERA_NAMESPACE),
   onBotLeft: () => setTrackerStatus(false),
   onTimelineObject: (payload) => {
-    const data = latestRecordForPrompt<{
-      boxes: TrackerRecord['boxes']
-      pan_seconds: number
-      tilt_seconds: number
-    }>(payload, promptGroupId)
-    if (data) {
-      showRecord({ boxes: data.boxes, panSeconds: data.pan_seconds, tiltSeconds: data.tilt_seconds })
+    const record = parseTrackerRecord(latestRecordForPrompt(payload, promptGroupId))
+    if (record) {
+      showRecord(record)
     }
   },
   onReset: async () => {
@@ -163,12 +159,6 @@ async function sendPrompt(prompt: Prompt): Promise<void> {
   } catch (error) {
     console.error('[moq-ptz-tracking] prompt send failed', error)
   }
-}
-
-type TrackerRecord = {
-  boxes: TargetBox[] | 'not visible'
-  panSeconds: number
-  tiltSeconds: number
 }
 
 function showRecord(record: TrackerRecord | undefined): void {

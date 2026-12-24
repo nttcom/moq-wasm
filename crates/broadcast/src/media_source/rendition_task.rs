@@ -302,7 +302,15 @@ mod tests {
 
         // Act
         let keyframe = stalled.push_frame(true);
-        let catalog = stalled.relay.newest_catalog().await;
+        let catalog = stalled
+            .relay
+            .catalog_where(|catalog| {
+                catalog
+                    .tracks
+                    .iter()
+                    .any(|track| track.name == "video_low" && track.width == Some(1280))
+            })
+            .await;
 
         // Assert
         assert_eq!(refused, PushOutcome::Queued);

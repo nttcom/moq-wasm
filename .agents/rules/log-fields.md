@@ -14,6 +14,7 @@ Use only field names from this table; add new names here before using them:
 | `client_id` | Browser page load ID sent with telemetry |
 | `request_id` | Draft Request ID (not `subscribe_id`) |
 | `message_type` | Control message type when not named in the message |
+| `response` | Response message read for a request, formatted as `?response` |
 | `track_namespace` / `track_name` | Track identifier (not `track_key` or `namespace`) |
 | `video_track_name` / `audio_track_name` | Video and audio track names of one source when both are logged |
 | `track_namespace_prefix` | `SUBSCRIBE_NAMESPACE` prefix |
@@ -119,12 +120,23 @@ Use only field names from this table; add new names here before using them:
 | `track_count` | Number of tracks a departing upstream relay fed |
 | `disk_cache_dir` / `disk_cache_max_bytes` | Disk cache directory and byte limit |
 | `dropped_objects` | Objects left in memory because the disk cache write queue was full |
+| `object_count` | Objects served to a `FETCH` |
+| `pending_objects` | Objects buffered for track aliases not yet registered |
 | `lagged_messages` | Broadcast messages skipped by a lagging receiver |
 | `error_code` | MoQT request or termination error code |
 | `exit_code` | Process exit code a Cloud Run service bot reports when its stream ends |
 | `error_reason` | Reason phrase sent with a MoQT error or rejection |
+| `transport_close` | How a transport connection closed |
 | `publish_done_status_code` | `PUBLISH_DONE` status code |
 | `last_location` | Last `Location` of a range a `FETCH` reports as unknown |
+| `start_location` | First `Location` of the range a `FETCH` sent again asks for |
 | `http.request.method` / `url.path` / `http.response.status_code` | HTTP request method, path, and response status of a request span (OpenTelemetry semantic conventions) |
 | `sdp_port` | RTP port of an SDP media section that is not bridged |
 | `key_id` | Secure Object Key ID (draft-ietf-moq-secure-objects-01 §4.1) |
+| `queued` / `capacity` | Entries waiting in a publish queue, and the number it holds |
+| `dropped_video` / `dropped_audio` | Video and audio samples a full publish queue dropped |
+| `pts_us` / `nearest_source_keyframe_us` | Presentation time of a media sample, and of the source keyframe nearest to it, in microseconds |
+| `pad` | GStreamer pad name |
+| `exit_status` | Exit status of a job process started locally |
+| `service_name` / `resource_attributes` | OpenTelemetry service name and resource attributes of the process |
+| `otlp_protocol` | OTLP export protocol |

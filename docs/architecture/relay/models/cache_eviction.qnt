@@ -47,7 +47,7 @@ module relay_cache_eviction {
   }
 
   // OpenSubgroupGuard::insert, then optional restoration of an evicted
-  // payload by an identical FETCH fill (TrackCache::insert_with_knowledge).
+  // payload by an identical FETCH fill (TrackCache::insert_copy).
   action insert = all {
     st.phase == Open, st.nextId < 3,
     st' = { ...st, nextId: st.nextId + 1, cached: st.cached.union(Set(st.nextId)),

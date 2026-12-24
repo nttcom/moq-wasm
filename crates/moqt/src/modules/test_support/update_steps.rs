@@ -84,6 +84,12 @@ impl UpdateSteps {
         self.steps.hold();
     }
 
+    /// Releases every held task and lets the later ones pass.
+    pub(crate) fn pass(&self) {
+        *self.mode.lock().unwrap() = HoldMode::None;
+        self.steps.pass();
+    }
+
     pub(crate) async fn before(&self, step: UpdateStep) {
         let stops = match *self.mode.lock().unwrap() {
             HoldMode::None => false,

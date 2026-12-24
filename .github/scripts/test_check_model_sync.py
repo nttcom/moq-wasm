@@ -12,6 +12,7 @@ check_model_sync = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(check_model_sync)
 
 MODEL = "docs/architecture/a/models/a.qnt"
+TLA_TS_MODEL = "docs/architecture/a/models/a.tla.ts"
 CODE = "crates/a/src/a.rs"
 SOURCE = "fn a() {}\n\n#[cfg(test)]\nmod tests {\n    fn t() {}\n}\n"
 
@@ -66,6 +67,19 @@ class ModelSync(unittest.TestCase):
 
     def test_a_model_that_names_no_code_is_an_error(self):
         self.commit("module a {}\n")
+        self.assertEqual(self.found(), (1, 0))
+
+    def test_a_handwritten_tla_ts_model_is_reported(self):
+        self.commit(f"// models: {CODE}\n")
+        self.write(TLA_TS_MODEL, f"// models: {CODE}\n")
+        self.write(CODE, "fn b() {}\n")
+        self.assertEqual(self.found(), (0, 2))
+
+    def test_a_tla_ts_model_that_imports_the_code_names_none(self):
+        self.commit(f"// models: {CODE}\n")
+        self.write(TLA_TS_MODEL, "import { A } from '../../../../sdk/js/src/a'\n")
+        self.assertEqual(self.found(), (0, 0))
+        self.write(TLA_TS_MODEL, "import type { A } from '../../../../sdk/js/src/a'\n")
         self.assertEqual(self.found(), (1, 0))
 
 

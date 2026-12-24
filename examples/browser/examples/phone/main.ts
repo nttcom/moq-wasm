@@ -1,18 +1,19 @@
 import { MoqSession } from 'moq-wasm'
 import { PhoneCall, type PhoneCallState } from 'moq-wasm/media'
 import { offeredVersions } from '../../utils/moqtVersion'
+import { answerError } from '../../utils/json'
 import { element, getErrorMessage, setStatusText } from '../../utils/page'
 import { pageRoomId } from '../../utils/roomId'
 import { setUpRelayUrlControls } from '../../utils/relayPicker'
 import { randomName } from '../../utils/randomName'
 import { urlFromQuery } from '../../utils/serviceUrl'
 import { startPageTelemetry } from '../../utils/pageTelemetry'
+import { type Incoming, parseIncoming, parsePhoneToken, parsePlacedCall } from './phoneWire'
 import { t } from '../../utils/i18n'
 
 const DEFAULT_APP_SERVER_URL = 'http://127.0.0.1:8097'
 const AUDIO_STATS_MS = 1_000
 
-type Incoming = { call_id: string; from: string; to: string }
 type Joined = { session: MoqSession; namespace: string[] }
 
 const STATE_LABELS: Record<PhoneCallState, string> = {
@@ -60,7 +61,7 @@ for (const key of document.querySelectorAll<HTMLButtonElement>('[data-digit]')) 
   key.addEventListener('click', () => void call?.sendDtmf(key.dataset.digit!))
 }
 
-async function appServer<T>(path: string, body?: object): Promise<T | undefined> {
+async function appServer(path: string, body?: object): Promise<unknown> {
   const response = await fetch(`${appServerUrl}${path}`, {
     method: body ? 'POST' : 'GET',
     headers: body ? { 'content-type': 'application/json' } : undefined,
@@ -69,11 +70,18 @@ async function appServer<T>(path: string, body?: object): Promise<T | undefined>
   if (response.status === 204) {
     return undefined
   }
-  const answer = await response.json()
+  const answer: unknown = await response.json()
   if (!response.ok) {
-    throw new Error(`${path}: ${response.status} ${answer.error ?? ''}`)
+    throw new Error(`${path}: ${response.status} ${answerError(answer) ?? ''}`)
   }
-  return answer as T
+  return answer
+}
+
+function valid<T>(path: string, parsed: T | undefined): T {
+  if (parsed === undefined) {
+    throw new Error(`${path}: the app server's answer is invalid`)
+  }
+  return parsed
 }
 
 /// Browsers start an AudioContext only on a user gesture, so every click that can lead to a call resumes it.
@@ -88,7 +96,7 @@ async function join(): Promise<void> {
   joinButton.disabled = true
   setStatusText('status', t('接続しています', 'Connecting'))
   try {
-    const { token, namespace } = (await appServer<{ token: string; namespace: string[] }>('/token', { room: ROOM }))!
+    const { token, namespace } = valid('/token', parsePhoneToken(await appServer('/token', { room: ROOM })))
     const session = await MoqSession.connect(urlInput.value.trim(), { token, versions: offeredVersions() })
     joined = { session, namespace }
     setStatusText('status', t('接続中', 'Connected'))
@@ -116,12 +124,9 @@ async function dial(to: string): Promise<void> {
   const local = localNamespace(namespace)
   callButton.disabled = true
   try {
-    const placed = await appServer<{ call_id: string; namespace: string }>('/calls', {
-      to,
-      room: ROOM,
-      peer: local.join('/')
-    })
-    await start(session, placed!.namespace.split('/'), local)
+    const answer = await appServer('/calls', { to, room: ROOM, peer: local.join('/') })
+    const placed = valid('/calls', parsePlacedCall(answer))
+    await start(session, placed.namespace.split('/'), local)
   } catch (error) {
     showState('ended', getErrorMessage(error))
     callButton.disabled = false
@@ -132,10 +137,10 @@ async function dial(to: string): Promise<void> {
 async function waitForCalls(): Promise<void> {
   while (joined) {
     try {
-      const offered = await appServer<Incoming>(`/incoming?room=${encodeURIComponent(ROOM)}`)
-      if (offered) {
-        incoming = offered
-        element('incomingFrom').textContent = offered.from
+      const answer = await appServer(`/incoming?room=${encodeURIComponent(ROOM)}`)
+      if (answer !== undefined) {
+        incoming = valid('/incoming', parseIncoming(answer))
+        element('incomingFrom').textContent = incoming.from
         incomingBox.hidden = false
       }
     } catch (error) {

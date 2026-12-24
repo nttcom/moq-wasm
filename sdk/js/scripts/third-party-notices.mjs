@@ -4,7 +4,7 @@
 // included, and with the notices of `third-party/`, for source adapted from
 // other projects.
 // Run `npm run wasm` first. check-pack.mjs imports the lists to check the
-// packed notices.
+// packed notices, and sdk/gstreamer/third-party-notices.mjs lists its crates.
 import { execFileSync } from 'node:child_process'
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -18,12 +18,13 @@ const cargo = (args) =>
     stdio: ['ignore', 'pipe', 'inherit']
   })
 
-// Registry crates in the normal dependencies of the two wasm builds, with the
-// features each build resolves. Path crates are this repository's own.
-export function bundledCrates() {
+// Registry crates in the normal dependencies of the workspace crates `roots`, with the
+// features each build resolves, for `target` or else the host. Path crates are this
+// repository's own.
+export function linkedCrates(roots, target) {
   const listed = new Set(
-    ['wasm', 'noise-suppressor'].flatMap((crate) =>
-      cargo(['tree', '-p', crate, '--target', 'wasm32-unknown-unknown', '-e', 'normal', '--prefix', 'none'])
+    roots.flatMap((crate) =>
+      cargo(['tree', '-p', crate, ...(target ? ['--target', target] : []), '-e', 'normal', '--prefix', 'none'])
         .split('\n')
         .filter(Boolean)
         .map((line) => line.split(' ').slice(0, 2).join(' '))
@@ -31,18 +32,21 @@ export function bundledCrates() {
   )
   // The metadata resolves the whole workspace, so it only locates the crates.
   const { packages } = JSON.parse(
-    cargo(['metadata', '--format-version', '1', '--filter-platform', 'wasm32-unknown-unknown'])
+    cargo(['metadata', '--format-version', '1', ...(target ? ['--filter-platform', target] : [])])
   )
   return packages
     .filter(({ name, version, source }) => source && listed.has(`${name} v${version}`))
-    .map(({ name, version, license, repository, manifest_path }) => ({
+    .map(({ name, version, license, authors, repository, manifest_path }) => ({
       name,
       version,
       license,
+      authors,
       url: repository ?? `https://crates.io/crates/${name}`,
       dir: dirname(manifest_path)
     }))
 }
+
+export const bundledCrates = () => linkedCrates(['wasm', 'noise-suppressor'], 'wasm32-unknown-unknown')
 
 // The C library opus/build.sh builds into the committed opus_dred_*.wasm.
 export function bundledLibraries() {
@@ -85,17 +89,18 @@ export async function bundledPackages() {
   })
 }
 
-// The license each `AND` term needs, taking MIT where a term offers a choice.
+// The license each `AND` term needs, taking MIT, else Apache-2.0, where a term offers a choice.
 function chosenLicenses(expression) {
   return expression.split(' AND ').map((term) => {
     const choices = term.replace(/[()]/g, '').split(/ OR |\//)
-    if (choices.includes('MIT')) {
-      return 'MIT'
+    const preferred = ['MIT', 'Apache-2.0'].find((license) => choices.includes(license))
+    if (preferred) {
+      return preferred
     }
     if (choices.length === 1) {
       return choices[0]
     }
-    throw new Error(`${expression} offers no MIT choice`)
+    throw new Error(`${expression} offers neither MIT nor Apache-2.0`)
   })
 }
 
@@ -104,10 +109,14 @@ const mitPermission = ownLicense.slice(ownLicense.indexOf('Permission is hereby 
 
 // The text of each license `chosenLicenses` picks: the file named after it
 // (LICENSE-MIT), else the package's only LICENSE or COPYING.
-function licenseTexts({ name, license, dir }) {
+function licenseTexts({ name, license, authors, dir }) {
   const files = readdirSync(dir).filter((file) => /^(licen[cs]e|copying)/i.test(file))
+  // Some crates publish no license file; MIT then names their authors.
+  if (files.length === 0 && authors?.length && chosenLicenses(license).join() === 'MIT') {
+    return [`Copyright (c) ${authors.join(', ')}\n\n${mitPermission}`.trim()]
+  }
   const unnamed = files.filter((file) => /^(licen[cs]e|copying)(\.(md|txt))?$/i.test(file))
-  return chosenLicenses(license).map((chosen) => {
+  const texts = chosenLicenses(license).map((chosen) => {
     const family = chosen.split(/[-.]/)[0].toLowerCase()
     const file =
       files.find((file) => file.toLowerCase().split(/[-_.]/)[1] === family) ??
@@ -126,6 +135,8 @@ function licenseTexts({ name, license, dir }) {
     }
     return `${copyright.join('\n')}\n\n${mitPermission}`.trim()
   })
+  // A crate may keep the licenses of all its terms in one file, as aws-lc-sys does.
+  return [...new Set(texts)]
 }
 
 const entry = (dependency) =>
@@ -145,11 +156,20 @@ function adaptedSources() {
   )
 }
 
+// One section per dependency, by name and version.
+export const renderEntries = (dependencies) => [...dependencies].sort(byName).map(entry).join('\n\n')
+
 export function renderNotices(crates, packages = []) {
   const bundles = packages.length > 0 ? ', and dist bundles the following npm packages' : ''
+  const sections = [
+    renderEntries(crates),
+    ...bundledLibraries().map(entry),
+    renderEntries(packages),
+    ...adaptedSources()
+  ]
   return `\`moqt_bg.wasm\` and \`noise_suppressor.wasm\` are built from the following crates, \`opus_dred_encoder.wasm\` and \`opus_dred_decoder.wasm\` from libopus${bundles}. A crate or package offered under several licenses is used under the MIT License.
 
-${[...[...[...crates].sort(byName), ...bundledLibraries(), ...[...packages].sort(byName)].map(entry), ...adaptedSources()].join('\n\n')}`
+${sections.filter(Boolean).join('\n\n')}`
 }
 
 if (process.argv[1] === import.meta.filename) {

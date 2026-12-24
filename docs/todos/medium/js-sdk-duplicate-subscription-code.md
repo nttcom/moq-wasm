@@ -1,0 +1,7 @@
+# [XS] Report DUPLICATE_SUBSCRIPTION from the browser SDK
+
+Next: give `DuplicateSubscription` the code `0x19` at `sdk/js/wasm/session.rs:1088`, as `sdk/python/src/errors.rs` does.
+
+## Goal
+
+An application can tell a duplicate subscription from other failures. The browser SDK converts it to the draft-14 wire code, which has none, and reports `0`.

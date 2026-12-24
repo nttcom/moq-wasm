@@ -7,7 +7,7 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail};
 use bytes::Bytes;
 use futures::future::join_all;
-use tokio::sync::{Mutex, MutexGuard, Notify, mpsc, oneshot, watch};
+use tokio::sync::{Mutex, MutexGuard, Notify, mpsc, watch};
 
 use crate::modules::moqt::control_plane::error_codes::RequestErrorCode;
 use crate::modules::moqt::names::{TrackName, TrackNamespace};
@@ -192,7 +192,7 @@ struct OriginTrack {
     publisher_priority: u8,
     group_priority: u8,
     lifecycle: Lifecycle,
-    publish_withdrawal: Option<oneshot::Sender<()>>,
+    publish_withdrawals: watch::Sender<()>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -280,7 +280,7 @@ impl OriginTrack {
             publisher_priority: DEFAULT_PRIORITY,
             group_priority: DEFAULT_PRIORITY,
             lifecycle: Lifecycle::Live,
-            publish_withdrawal: None,
+            publish_withdrawals: watch::Sender::new(()),
         }
     }
 
@@ -584,8 +584,18 @@ impl OriginalPublisher {
         let key = track_key(namespace, track_name);
         let context = session.context();
         let key_of_session = context.id;
+        // Subscribed before waiting for `publishing`, so a withdrawal reaches
+        // a PUBLISH still waiting to be sent.
+        let mut withdrawals = self
+            .state
+            .lock()
+            .await
+            .track_mut(&key)
+            .map_err(PublishTrackError::Other)?
+            .publish_withdrawals
+            .subscribe();
         let _publishing = self.publishing.lock().await;
-        let (option, withdrawn) = {
+        let option = {
             let mut state = self.state.lock().await;
             let track = state.track_mut(&key).map_err(PublishTrackError::Other)?;
             let current_generation = session.connection_generation();
@@ -602,21 +612,19 @@ impl OriginalPublisher {
             }
             let mut track_properties = TrackProperties::default();
             track_properties.set_dynamic_groups(track.new_group_requests.is_some());
-            let (withdrawal, withdrawn) = oneshot::channel();
-            track.publish_withdrawal = Some(withdrawal);
-            let option = PublishOption {
+            PublishOption {
                 content_exists: content_exists(track.numbering.largest()),
                 forward: track.demand.is_none(),
                 track_properties,
-            };
-            (option, withdrawn)
+            }
         };
         let publisher = session.publisher();
         let published = tokio::select! {
-            published = publisher.publish(namespace.clone(), track_name.clone(), option) => published,
-            Ok(()) = withdrawn => return Err(PublishTrackError::Other(anyhow!(
+            biased;
+            Ok(()) = withdrawals.changed() => return Err(PublishTrackError::Other(anyhow!(
                 "PUBLISH of {namespace}--{track_name} withdrawn before its answer"
             ))),
+            published = publisher.publish(namespace.clone(), track_name.clone(), option) => published,
         };
         let subscription = match published {
             Err(RequestFailure::DuplicateSubscription) => return Ok(()),
@@ -638,7 +646,6 @@ impl OriginalPublisher {
         };
         let mut state = self.state.lock().await;
         let track = state.track_mut(&key).map_err(PublishTrackError::Other)?;
-        track.publish_withdrawal = None;
         track.lifecycle = Lifecycle::Live;
         let start = subscription
             .filter_type()
@@ -1021,19 +1028,13 @@ impl OriginalPublisher {
         Some(key)
     }
 
-    /// Makes a `publish` of the track still awaiting PUBLISH_OK fail, dropping
-    /// its PUBLISH request. Does nothing when none waits.
+    /// Makes every `publish` of the track called before this and not yet
+    /// answered fail: one awaiting PUBLISH_OK drops its PUBLISH request, one
+    /// still waiting its turn sends none. Does nothing when there is none.
     pub async fn withdraw_publish(&self, namespace: &TrackNamespace, track_name: &TrackName) {
         let key = track_key(namespace, track_name);
-        if let Some(withdrawal) = self
-            .state
-            .lock()
-            .await
-            .tracks
-            .get_mut(&key)
-            .and_then(|track| track.publish_withdrawal.take())
-        {
-            let _ = withdrawal.send(());
+        if let Some(track) = self.state.lock().await.tracks.get(&key) {
+            track.publish_withdrawals.send_replace(());
         }
     }
 
@@ -1110,7 +1111,7 @@ impl OriginalPublisher {
                     request_id = handler.request_id,
                     track_namespace = %key.0,
                     track_name = %key.1,
-                    objects = objects.len(),
+                    object_count = objects.len(),
                     "FETCH served from the origin cache"
                 );
                 let request_key = (handler.session_context.id, handler.request_id);
@@ -1581,10 +1582,9 @@ mod tests {
         peers: &Peers,
         handler: &crate::publish::PublishHandler,
     ) -> crate::publish::PublishDoneHandler {
-        handler
-            .ok(128, FilterType::LargestObject, true)
-            .await
-            .unwrap();
+        // draft-18 fails this write once the server has read the withdrawn
+        // PUBLISH's reset and closed its half; PUBLISH_DONE arrives either way.
+        let _ = handler.ok(128, FilterType::LargestObject, true).await;
         let SessionEvent::PublishDone(done) = next_event(&peers.server).await else {
             panic!("expected PUBLISH_DONE");
         };
@@ -3323,6 +3323,36 @@ mod tests {
             assert_eq!(done.request_id(), handler.request_id);
             assert_eq!(done.status_code(), PublishDoneCode::InternalError);
             assert!(!origin.is_serving(&peers.client).await);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_track_ended_while_a_publish_waits_behind_another_withdraws_both() {
+        for version in DRAFTS {
+            // Arrange
+            let peers = origin_with_track("origin-end-track-queued", RETENTION, version).await;
+            let origin = &peers.origin;
+
+            // Act: the second PUBLISH waits its turn while the first is unanswered
+            let (first, queued, ended) = within(async {
+                tokio::join!(
+                    origin.publish(&peers.client, &NAMESPACE, &TRACK),
+                    origin.publish(&peers.client, &NAMESPACE, &TRACK),
+                    async {
+                        let SessionEvent::Publish(_unanswered) = next_event(&peers.server).await
+                        else {
+                            panic!("expected PUBLISH from the client");
+                        };
+                        origin.end_track(&NAMESPACE, &TRACK).await
+                    }
+                )
+            })
+            .await;
+
+            // Assert
+            assert!(first.is_err(), "{version:?}");
+            assert!(queued.is_err(), "{version:?}");
+            ended.unwrap();
         }
     }
 

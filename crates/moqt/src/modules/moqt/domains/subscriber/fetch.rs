@@ -268,7 +268,7 @@ impl Subscriber {
                     track_namespace,
                     track_name,
                     error_code = ?rejection.code,
-                    reason_phrase = %rejection.reason,
+                    error_reason = %rejection.reason,
                     duration_ms = elapsed_ms(sent_at),
                     "FETCH_ERROR received"
                 );

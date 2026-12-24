@@ -5,6 +5,12 @@ import { readLocHeader } from '../internal/loc'
 import { isOpusSilence } from '../internal/opusSilence'
 import type { AudioCatalogMessage, SubgroupObjectWithLoc, SubgroupWorkerMessage } from '../internal/jitterBufferTypes'
 import type { DredRecovery } from '../internal/decoders/dredPlayout'
+import type {
+  AudioDecoderInput,
+  AudioDecoderOutput,
+  VideoDecoderInput,
+  VideoDecoderOutput
+} from '../internal/decoders/decoderMessages'
 import type { BufferPolicy } from './jitterBuffer'
 import { ArrivalGaps } from './arrivalGaps'
 import { type AudioVideoSync, LivePlayout } from './livePlayout'
@@ -109,27 +115,27 @@ export class LocLive {
           type: 'timeline',
           captureMicros: origin?.captureMicros,
           dueAtUnixMs: origin && performance.timeOrigin + origin.atMs
-        })
+        } satisfies VideoDecoderInput)
         this.audioWorker.postMessage({
           type: 'timeline',
           captureMicros: origin?.captureMicros,
           handOverAtUnixMs: origin && performance.timeOrigin + origin.atMs - this.playout.outputLatencyMs()
-        })
+        } satisfies AudioDecoderInput)
       },
       audioContext
     )
     this.applyDecoderConfig()
-    this.videoWorker.onmessage = (event) => {
+    this.videoWorker.onmessage = (event: MessageEvent<VideoDecoderOutput>) => {
       if (receiveWorkerLog(event.data, logSession())) {
         return
       }
       if (event.data.type === 'keyFrameNeeded') {
-        callbacks.onKeyFrameNeeded(event.data.groupId as bigint)
+        callbacks.onKeyFrameNeeded(event.data.groupId)
         return
       }
       if (event.data.type === 'frame') {
-        const frame = event.data.frame as VideoFrame
-        const { groupId, objectId } = event.data as DecodedFrameIds
+        const frame = event.data.frame
+        const { groupId, objectId } = event.data
         this.decodedFrameIds.set(frame.timestamp, { groupId, objectId })
         if (this.cachedFrameKeys.delete(frameKey(groupId, objectId))) {
           this.playout.presentCachedVideo(frame)
@@ -138,28 +144,27 @@ export class LocLive {
         }
       }
     }
-    this.audioWorker.onmessage = (event) => {
+    this.audioWorker.onmessage = (event: MessageEvent<AudioDecoderOutput>) => {
       if (receiveWorkerLog(event.data, logSession())) {
         return
       }
       if (event.data.type === 'audioData') {
-        const audioData = event.data.audioData as AudioData
-        const recovery = event.data.recovery as DredRecovery | undefined
+        const { audioData, recovery, captureTimestampMicros, silent } = event.data
         if (recovery) {
           this.madeAudioMs[recovery] += audioData.duration / MICROS_PER_MILLI
         }
-        this.playout.playAudio(
-          audioData,
-          event.data.captureTimestampMicros as number | undefined,
-          event.data.silent as boolean
-        )
+        this.playout.playAudio(audioData, captureTimestampMicros, silent)
       }
     }
   }
 
   configureTrack(kind: MediaKind, track: MediaCatalogTrack): void {
     if (kind === 'video') {
-      this.videoWorker.postMessage({ type: 'catalog', codec: track.codec, descriptionBase64: track.initData })
+      this.videoWorker.postMessage({
+        type: 'catalog',
+        codec: track.codec,
+        descriptionBase64: track.initData
+      } satisfies VideoDecoderInput)
       return
     }
     this.audioCodec = track.codec
@@ -259,7 +264,11 @@ export class LocLive {
       this.playout.audioVideoSync === 'independent'
         ? 0
         : Math.max(0, this.playout.bufferPolicy().minimumMs - PRESENTATION_MARGIN_MS)
-    this.videoWorker.postMessage({ type: 'config', holdMs, releaseMarginMs: PRESENTATION_MARGIN_MS })
+    this.videoWorker.postMessage({
+      type: 'config',
+      holdMs,
+      releaseMarginMs: PRESENTATION_MARGIN_MS
+    } satisfies VideoDecoderInput)
   }
 }
 

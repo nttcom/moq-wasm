@@ -12,6 +12,7 @@ import {
   type VideoEncoderSettings
 } from './videoEncoderConfig'
 import { workerLog } from '../../../core/log'
+import type { VideoEncoderInput, VideoEncoderOutput } from './encoderMessages'
 
 const TARGET = 'moq-wasm::media::video_encoder'
 
@@ -54,7 +55,11 @@ class Rendition {
       output: (chunk, metadata) => this.send(chunk, metadata),
       error: (e: DOMException) => {
         workerLog('error', TARGET, 'encoder error', { error: e, rendition: this.index })
-        self.postMessage({ type: 'encoderError', message: e.message, rendition: this.index })
+        self.postMessage({
+          type: 'encoderError',
+          message: e.message,
+          rendition: this.index
+        } satisfies VideoEncoderOutput)
       }
     }
     const config = await this.supportedConfig(frame)
@@ -130,7 +135,13 @@ class Rendition {
   private postConfigError(reason: 'unsupported' | 'reconfigure_failed', config: VideoEncoderConfig, error?: unknown) {
     const cause = error === undefined ? '' : `: ${error instanceof Error ? error.message : String(error)}`
     const message = `${reason} ${config.codec} ${config.width}x${config.height} at ${config.framerate} fps${cause}`
-    self.postMessage({ type: 'configError', reason, message, config, rendition: this.index })
+    self.postMessage({
+      type: 'configError',
+      reason,
+      message,
+      config,
+      rendition: this.index
+    } satisfies VideoEncoderOutput)
   }
 
   private configFor(frame: VideoFrame, bounds: Size | undefined): VideoEncoderConfig {
@@ -183,7 +194,7 @@ class Rendition {
       metadata,
       captureTimestampMicros,
       rendition: this.index
-    })
+    } satisfies VideoEncoderOutput)
   }
 }
 
@@ -248,7 +259,7 @@ async function encodeFrame(videoFrame: VideoFrame): Promise<boolean> {
     started = true
     if (!initialized) {
       workerLog('error', TARGET, 'encoders failed to initialize, frame dropped')
-      self.postMessage({ type: 'frameDropped' })
+      self.postMessage({ type: 'frameDropped' } satisfies VideoEncoderOutput)
       videoFrame.close()
       return true
     }
@@ -256,7 +267,7 @@ async function encodeFrame(videoFrame: VideoFrame): Promise<boolean> {
   }
 
   if (!warmUp.admit(videoFrame, renditions)) {
-    self.postMessage({ type: 'frameDropped' })
+    self.postMessage({ type: 'frameDropped' } satisfies VideoEncoderOutput)
     videoFrame.close()
     return true
   }
@@ -264,7 +275,7 @@ async function encodeFrame(videoFrame: VideoFrame): Promise<boolean> {
   const busiest = Math.max(...renditions.map((rendition) => rendition.encoder?.encodeQueueSize ?? 0))
   if (busiest > 5) {
     workerLog('debug', TARGET, 'encode queue full, frame dropped', { encode_queue_size: busiest })
-    self.postMessage({ type: 'frameDropped' })
+    self.postMessage({ type: 'frameDropped' } satisfies VideoEncoderOutput)
     videoFrame.close()
     return true
   }
@@ -322,34 +333,45 @@ async function encodeStream(videoReader: ReadableStreamDefaultReader<VideoFrame>
   }
 }
 
-self.onmessage = async (event) => {
-  if (event.data.type === 'keyframeInterval') {
-    keyframeSchedule.intervalMicros = event.data.keyframeIntervalMicros
-  } else if (event.data.type === 'forceKeyframe') {
-    forceNextKeyframe = true
-  } else if (event.data.type === 'wanted') {
-    const rendition = renditions.find(({ index }) => index === event.data.rendition)
-    if (rendition && rendition.wanted !== event.data.wanted) {
-      rendition.wanted = event.data.wanted
-      forceNextKeyframe ||= rendition.wanted
+self.onmessage = async (event: MessageEvent<VideoEncoderInput>) => {
+  const data = event.data
+  switch (data.type) {
+    case 'keyframeInterval':
+      keyframeSchedule.intervalMicros = data.keyframeIntervalMicros
+      break
+    case 'forceKeyframe':
+      forceNextKeyframe = true
+      break
+    case 'wanted': {
+      const rendition = renditions.find(({ index }) => index === data.rendition)
+      if (rendition && rendition.wanted !== data.wanted) {
+        rendition.wanted = data.wanted
+        forceNextKeyframe ||= rendition.wanted
+      }
+      break
     }
-  } else if (event.data.type === 'resendStillFrames') {
-    stillFrames = new StillFrameResend((frame, timestamp) => {
-      void encodeInTurn(new VideoFrame(frame, { timestamp }))
-    })
-  } else if (event.data.type === 'encoderConfig') {
-    renditions[0].setConfig(event.data.config)
-  } else if (event.data.type === 'renditionConfigs') {
-    const configs: RenditionEncoderConfig[] = event.data.configs
-    renditions = [renditions[0], ...configs.map((config, index) => new Rendition(index + 1, config))]
-  } else if (event.data.type === 'videoStream') {
-    await startVideoEncode(event.data.videoStream)
-  } else if (event.data.type === 'videoTrack') {
-    // A page without MediaStreamTrackProcessor (Safari) transfers the track to read it here.
-    capturedTrack = event.data.track
-    await startVideoEncode(new MediaStreamTrackProcessor({ track: event.data.track }).readable)
-  } else if (event.data.type === 'stop') {
-    capturedTrack?.stop()
-    self.close()
+    case 'resendStillFrames':
+      stillFrames = new StillFrameResend((frame, timestamp) => {
+        void encodeInTurn(new VideoFrame(frame, { timestamp }))
+      })
+      break
+    case 'encoderConfig':
+      renditions[0].setConfig(data.config)
+      break
+    case 'renditionConfigs':
+      renditions = [renditions[0], ...data.configs.map((config, index) => new Rendition(index + 1, config))]
+      break
+    case 'videoStream':
+      await startVideoEncode(data.videoStream)
+      break
+    case 'videoTrack':
+      // A page without MediaStreamTrackProcessor (Safari) transfers the track to read it here.
+      capturedTrack = data.track
+      await startVideoEncode(new MediaStreamTrackProcessor({ track: data.track }).readable)
+      break
+    case 'stop':
+      capturedTrack?.stop()
+      self.close()
+      break
   }
 }

@@ -719,6 +719,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn removing_the_video_ends_the_source_s_video_track() {
+        // Arrange
+        let mut relay = FakeRelay::spawn("media-source-remove-video");
+        let mut source = source_on(relay.broadcast(&["live"]).await, false);
+        source.configure_video("vp8").unwrap();
+        source.push_video(vp8_keyframe(), 0).unwrap();
+
+        // Act
+        let removed = source.remove_track(TrackKind::Video).await;
+
+        // Assert
+        assert!(removed.is_ok(), "{removed:?}");
+        relay.wait_for_publish_done("live", &["video"]).await;
+    }
+
+    #[tokio::test]
     async fn aac_accepts_mp4a_40_with_a_valid_audio_specific_config() {
         // Arrange
         let mut source = source("aac-accepts-mp4a-40-with-a-valid-audio-s").await;

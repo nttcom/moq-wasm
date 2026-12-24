@@ -345,13 +345,16 @@ mod tests {
                 session_repository_with_session,
                 session_repository_with_upstream_session_and_mailbox,
             },
-            relay_harness::fixtures::{
-                cached_object::{
-                    datagram_object, status_object, stream_object, stream_object_in_subgroup,
-                    stream_object_with_payload,
+            relay_harness::{
+                EgressRunnerHandle, RelayHarness, Sent,
+                fixtures::{
+                    cached_object::{
+                        datagram_object, status_object, stream_object, stream_object_in_subgroup,
+                        stream_object_with_payload,
+                    },
+                    location, planned_steps,
+                    subscription::unknown_track_properties,
                 },
-                location, planned_steps,
-                subscription::unknown_track_properties,
             },
         },
     };
@@ -777,6 +780,88 @@ mod tests {
         let cache = fill_over_a_datagram(FetchAnswer::RespondWithPreference).await;
         // Assert
         assert!(cache.is_malformed());
+    }
+
+    fn holds_datagram_0(harness: &RelayHarness) -> bool {
+        let cached = harness.cache().cached_payloads();
+        cached.iter().any(|(at, _)| *at == location(0, 0))
+    }
+
+    async fn fill_with_copy_of_datagram_0(harness: &RelayHarness, answer: FetchAnswer) {
+        let ingested = ingest_into(
+            harness.cache().clone(),
+            answer,
+            unlimited(),
+            moqt::TrackProperties::default(),
+        )
+        .await;
+        ingested.result.unwrap();
+        assert!(holds_datagram_0(harness));
+    }
+
+    /// A draft-14 copy is in the subgroup of its Object ID (§10.4.4); a
+    /// draft-18 copy is marked a datagram (§11.4.4).
+    fn copies_of_datagram_0() -> [FetchAnswer; 2] {
+        let response = |copy: CachedObject| {
+            vec![
+                moqt::fetch::Fetch::Object(copy.object),
+                moqt::fetch::Fetch::End,
+            ]
+        };
+        [
+            FetchAnswer::Respond(response(stream_object(0, 0))),
+            FetchAnswer::RespondWithPreference(response(datagram_object(0, 0))),
+        ]
+    }
+
+    async fn sent_datagram(egress: &mut EgressRunnerHandle) -> moqt::object::Location {
+        match egress.expect_sent().await {
+            Sent::Datagram(object) => object.location,
+            other => panic!("expected a datagram, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_datagram_fetched_again_after_eviction_is_not_sent_to_live_subscribers_again() {
+        for answer in copies_of_datagram_0() {
+            // Arrange: the subscriber has datagram 0, which the relay evicted while the group is open
+            let harness = RelayHarness::new();
+            let mut egress = harness.start_draft18_egress().await;
+            let upstream = harness.start_draft18_track_ingest();
+            for object_id in [0, 1] {
+                upstream.datagram(datagram_object(0, object_id).object);
+                assert_eq!(sent_datagram(&mut egress).await, location(0, object_id));
+            }
+            harness.cache().evict_oldest_payload_for_memory_cap();
+            assert!(!holds_datagram_0(&harness));
+
+            // Act
+            fill_with_copy_of_datagram_0(&harness, answer).await;
+            upstream.datagram(datagram_object(0, 2).object);
+
+            // Assert
+            assert_eq!(sent_datagram(&mut egress).await, location(0, 2));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_live_datagram_is_sent_once_when_a_fetched_copy_came_first() {
+        for answer in copies_of_datagram_0() {
+            // Arrange
+            let harness = RelayHarness::new();
+            let mut egress = harness.start_draft18_egress().await;
+            fill_with_copy_of_datagram_0(&harness, answer).await;
+
+            // Act
+            let upstream = harness.start_draft18_track_ingest();
+            for object_id in [0, 0, 1] {
+                upstream.datagram(datagram_object(0, object_id).object);
+            }
+
+            // Assert
+            assert_eq!(sent_datagram(&mut egress).await, location(0, 0));
+            assert_eq!(sent_datagram(&mut egress).await, location(0, 1));
+        }
     }
 
     async fn fill_with_a_status_only_duplicate(

@@ -7,7 +7,7 @@ use std::{
 use anyhow::{Context, Result};
 use broadcast::selection::{AudioTrack, Selection, VideoTrack};
 use clap::ValueEnum;
-use mediapack::Timestamp;
+use mediapack::{Timestamp, loc};
 use moqt::TrackObject;
 use serde::{Deserialize, Serialize};
 
@@ -26,7 +26,17 @@ pub(crate) enum Layout {
     PerTrack,
 }
 
+/// Audio held while the video has yet to send its first object; one more and the
+/// recording starts from the audio.
 const MAX_PENDING_AUDIO: usize = 500;
+
+#[derive(Clone, Copy)]
+enum VideoInput {
+    Off,
+    On(loc::VideoCodec),
+    /// Listed, but it sent no object before the held audio passed the limit.
+    Late(loc::VideoCodec),
+}
 
 pub(crate) struct Uploader {
     pub(crate) queue: UploadQueue,
@@ -45,7 +55,7 @@ pub(crate) struct Recording {
     files: Vec<TrackFile>,
     video: Option<usize>,
     audio: Option<usize>,
-    reads_video: bool,
+    video_input: VideoInput,
     layout: Layout,
     path: PathBuf,
     segment_length: Option<Duration>,
@@ -73,7 +83,7 @@ impl Recording {
             files: Vec::new(),
             video: None,
             audio: None,
-            reads_video: false,
+            video_input: VideoInput::Off,
             layout,
             path,
             segment_length,
@@ -117,12 +127,12 @@ impl Recording {
         };
         self.files[index].pipeline.add_video(track.codec);
         self.video = Some(index);
-        self.reads_video = true;
+        self.video_input = VideoInput::On(track.codec);
         Ok(())
     }
 
     pub(crate) async fn end_video(&mut self) -> Result<()> {
-        self.reads_video = false;
+        self.video_input = VideoInput::Off;
         if let Some(index) = self.video {
             self.files[index].pipeline.end_video()?;
         }
@@ -167,6 +177,10 @@ impl Recording {
             self.capture_origin = capture_timestamp(object);
         }
         let index = self.video.context("video object without a video track")?;
+        if let VideoInput::Late(codec) = self.video_input {
+            self.files[index].pipeline.add_video(codec);
+            self.video_input = VideoInput::On(codec);
+        }
         let output = self.files[index]
             .pipeline
             .push_video(object, self.capture_origin)?;
@@ -176,19 +190,37 @@ impl Recording {
     }
 
     pub(crate) async fn push_audio(&mut self, object: &TrackObject) -> Result<()> {
-        if self.capture_origin.is_none() && !self.reads_video {
+        if self.capture_origin.is_none() && !matches!(self.video_input, VideoInput::On(_)) {
             self.capture_origin = capture_timestamp(object);
         }
         match self.capture_origin {
             Some(origin) => self.write_audio(object, origin).await,
             None => {
-                if self.pending_audio.len() == MAX_PENDING_AUDIO {
-                    self.pending_audio.pop_front();
-                }
                 self.pending_audio.push_back(object.clone());
+                if self.pending_audio.len() > MAX_PENDING_AUDIO {
+                    if self
+                        .pending_audio
+                        .front()
+                        .and_then(capture_timestamp)
+                        .is_some()
+                    {
+                        self.stop_waiting_for_video().await?;
+                    } else {
+                        self.pending_audio.pop_front();
+                    }
+                }
                 Ok(())
             }
         }
+    }
+
+    async fn stop_waiting_for_video(&mut self) -> Result<()> {
+        let video_input = self.video_input;
+        self.end_video().await?;
+        if let VideoInput::On(codec) = video_input {
+            self.video_input = VideoInput::Late(codec);
+        }
+        Ok(())
     }
 
     async fn write_pending_audio(&mut self, pending: VecDeque<TrackObject>) -> Result<()> {
@@ -445,21 +477,91 @@ mod tests {
         assert_eq!(audio_samples(&recorded)[0].pts, Timestamp::from_millis(30));
     }
 
+    fn audio_outlasting_the_wait_for_video(end: u64) -> Vec<TrackObject> {
+        let count = MAX_PENDING_AUDIO as u64 + 1;
+        (0..count)
+            .map(|index| opus_object(1, index, end - (count - index) * 20_000))
+            .collect()
+    }
+
     #[tokio::test]
-    async fn audio_held_for_the_first_video_object_is_capped() {
-        // Arrange: one frame more than the cap arrives before any video
+    async fn a_camera_that_sends_no_frame_loses_no_audio() {
+        // Arrange: more audio than is held while waiting for the camera's first frame
         let start = first_video_capture(&fixture().video[0]);
-        let audio: Vec<_> = (0..=MAX_PENDING_AUDIO as u64)
-            .map(|index| opus_object(1, index, start + index * 20_000))
-            .collect();
+        let audio = audio_outlasting_the_wait_for_video(start);
+        let dir = scratch_dir();
+        let mut recording = Recording::create(
+            &selection(),
+            Layout::Combined,
+            dir.join("rec.mp4"),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
 
         // Act
-        let recorded = record_combined(&audio, &[]).await;
+        for audio in &audio {
+            recording.push_audio(audio).await.unwrap();
+        }
+        recording.finish().await.unwrap();
 
-        // Assert: the oldest held frame was dropped
-        let audio = audio_samples(&recorded);
-        assert_eq!(audio.len(), MAX_PENDING_AUDIO);
-        assert_eq!(audio[0].pts, Timestamp::from_millis(20));
+        // Assert: every frame is written, from the first one
+        let recorded = demux(&std::fs::read(dir.join("rec.mp4")).unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+        let recorded = audio_samples(&recorded);
+        assert_eq!(recorded.len(), audio.len());
+        assert_eq!(recorded[0].pts, Timestamp::ZERO);
+    }
+
+    async fn record_a_camera_slower_than_the_wait(layout: Layout, dir: &Path) -> Vec<RecordedFile> {
+        let fixture = fixture();
+        let start = first_video_capture(&fixture.video[0]);
+        let mut recording =
+            Recording::create(&selection(), layout, dir.join("rec.mp4"), None, None)
+                .await
+                .unwrap();
+        for audio in audio_outlasting_the_wait_for_video(start) {
+            recording.push_audio(&audio).await.unwrap();
+        }
+        for object in &fixture.video {
+            recording.push_video(object).await.unwrap();
+        }
+        recording.finish().await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_camera_slower_than_the_wait_joins_the_combined_recording_in_the_next_file() {
+        // Arrange
+        let dir = scratch_dir();
+
+        // Act
+        let files = record_a_camera_slower_than_the_wait(Layout::Combined, &dir).await;
+
+        // Assert: the video follows on the audio's timeline
+        let next = demux(&std::fs::read(dir.join("rec-2.mp4")).unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(files.len(), 2);
+        let video = video_samples(&next);
+        assert_eq!(video.len(), video_samples(&fixture().events).len());
+        assert_eq!(video[0].pts, Timestamp::from_millis(10_020));
+    }
+
+    #[tokio::test]
+    async fn a_camera_slower_than_the_wait_is_recorded_in_its_own_file() {
+        // Arrange
+        let dir = scratch_dir();
+
+        // Act
+        let files = record_a_camera_slower_than_the_wait(Layout::PerTrack, &dir).await;
+
+        // Assert
+        let video = demux(&std::fs::read(dir.join("rec-video_profile_1.mp4")).unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(files.len(), 2);
+        let video = video_samples(&video);
+        assert_eq!(video.len(), video_samples(&fixture().events).len());
+        assert_eq!(video[0].pts, Timestamp::from_millis(10_020));
     }
 
     #[tokio::test]
@@ -937,7 +1039,7 @@ mod tests {
 
         // Act
         let paths = record(Layout::PerTrack, &dir, Some(uploader)).await;
-        task.finish().await;
+        task.finish(None).await;
 
         // Assert: a `/` in the track name nests the key
         let video = store

@@ -58,7 +58,7 @@ enum FirstMessage {
     Cancelled,
     Received(Message),
     Finished,
-    Reset,
+    Reset(u64),
     Closed,
     Malformed(String),
 }
@@ -98,7 +98,7 @@ impl FirstMessage {
             None => Self::Cancelled,
             Some(Ok(Some(message))) => Self::Received(message),
             Some(Ok(None)) => Self::Finished,
-            Some(Err(StreamReceiveError::Closed(ReadError::Reset(_)))) => Self::Reset,
+            Some(Err(StreamReceiveError::Closed(ReadError::Reset(code)))) => Self::Reset(code),
             Some(Err(StreamReceiveError::Closed(_))) => Self::Closed,
             Some(Err(
                 StreamReceiveError::Decode(reason) | StreamReceiveError::ProtocolViolation(reason),
@@ -107,6 +107,24 @@ impl FirstMessage {
                 unreachable!("only object streams report a malformed track")
             }
         }
+    }
+}
+
+/// The REQUEST_ERROR standing for a request stream the peer reset: the reset
+/// code's namesake among the request error codes, else INTERNAL_ERROR.
+fn reset_rejection(wire_code: u64) -> messages::RequestErrorMessage {
+    let reset_code = error_codes::stream_reset_code_from_wire(wire_code);
+    let code = match reset_code {
+        DataStreamResetCode::GoingAway => RequestErrorCode::GoingAway,
+        DataStreamResetCode::ExpiredAuthToken => RequestErrorCode::ExpiredAuthToken,
+        DataStreamResetCode::ExcessiveLoad => RequestErrorCode::ExcessiveLoad,
+        DataStreamResetCode::MalformedTrack => RequestErrorCode::MalformedTrack,
+        _ => RequestErrorCode::InternalError,
+    };
+    messages::RequestErrorMessage {
+        code,
+        reason: format!("request stream reset with code {wire_code:#x}"),
+        redirect: None,
     }
 }
 
@@ -177,14 +195,7 @@ impl OutgoingRequestTask {
         let (message, reset) = match first {
             FirstMessage::Cancelled => return,
             FirstMessage::Received(message) => (message, false),
-            FirstMessage::Reset => (
-                Message::RequestError(messages::RequestErrorMessage {
-                    code: RequestErrorCode::InternalError,
-                    reason: "request stream reset".to_string(),
-                    redirect: None,
-                }),
-                true,
-            ),
+            FirstMessage::Reset(code) => (Message::RequestError(reset_rejection(code)), true),
             FirstMessage::Closed => {
                 Self::end_unanswered(&context, request_id).await;
                 return;
@@ -531,10 +542,12 @@ impl OutgoingRequestTask {
                 request_id,
             ))),
             RequestStreamKind::PublishNamespace(namespace) => {
-                if !going_away {
-                    scope
-                        .session
-                        .forget_cancelled_namespace(scope.connection.generation, namespace.clone());
+                // A session that follows GOAWAY keeps the record for its next connection.
+                if !(going_away && scope.session.follows_go_away()) {
+                    scope.session.forget_ended_namespace_request(
+                        scope.connection.generation,
+                        scope.connection.logical_request_id(request_id),
+                    );
                 }
                 Some(SessionEvent::PublishNamespaceCancel(
                     PublishNamespaceCancelHandler::new(

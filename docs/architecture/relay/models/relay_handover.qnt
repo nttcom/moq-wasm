@@ -5,6 +5,7 @@
 //
 // models: services/relay/src/modules/directory.rs
 // models: services/relay/src/modules/directory/track.rs
+// models: services/relay/src/modules/directory/publisher_search.rs
 // models: services/relay/src/modules/control_plane/lost_track_lookup_job.rs
 // models: services/relay/src/modules/control_plane/sequences/subscribe.rs
 // models: services/relay/src/modules/control_plane/sequences/publish.rs
@@ -80,7 +81,7 @@ module relay_handover {
     pubs: str -> Publisher,
     links: Key -> Link,
     viewers: str -> Viewer,
-    // `Track::lookups`: lookups since a producer last joined the relay's track.
+    // `PublisherSearch::lookups`: lookups since a producer last joined the relay's track.
     lookups: str -> int,
     // Relays asked since the relay's track last had a producer, while its viewer waits.
     tried: str -> Set[str],
@@ -136,7 +137,7 @@ module relay_handover {
   pure def isAsked(s: State, r: str): bool =
     PUBLISHERS.exists(p => HOME.get(p) == r and s.pubs.get(p).feed == Requested)
 
-  // `pending_producers`.
+  // `PublisherSearch::attempts`.
   pure def isPending(s: State, r: str): bool = or {
     isAsked(s, r),
     KEYS.exists(k => k.down == r and Set(Asked, Waits, Accepted, OkDone, Refused).contains(s.links.get(k))),
@@ -223,7 +224,12 @@ module relay_handover {
         else link),
     }
 
-  // `Track::producer_joined`, for a relay that may have taken a producer.
+  // `ReleaseUnwatchedPublishes`: not while a forwarded PUBLISH is unanswered.
+  pure def releaseUnwatched(s: State, r: str): State =
+    val offered = KEYS.exists(k => k.up == r and Set(Offered, Taken).contains(s.links.get(k)))
+    if (s.draining.contains(r) and not(offered) and not(downstreamRemains(s, r))) release(s, r) else s
+
+  // `PublisherSearch::producer_joined`, for a relay that may have taken a producer.
   pure def joined(s: State, r: str): State =
     if (isFed(s, r)) { ...s, lookups: s.lookups.set(r, 0), tried: s.tried.set(r, Set()) } else s
 
@@ -303,12 +309,12 @@ module relay_handover {
       not(pub.published),
       if (MODE.get(p) == "P") pub.phase == Out and not(st.draining.contains(r))
       else MODE.get(p) == "NP" and pub.phase == Joined,
-      st' = joined({
+      st' = releaseUnwatched(joined({
         ...setPub(st, p, { phase: Joined, feed: ByPublish, published: true }),
         links: KEYS.mapBy(k =>
           if (k.kind == Pub and k.up == r and st.links.get(k) == NoLink and interested(st, r).contains(k.down)) Offered
           else st.links.get(k)),
-      }, r),
+      }, r), r),
     },
   }
 
@@ -364,10 +370,10 @@ module relay_handover {
       // PUBLISH_OK of the forwarded PUBLISH registers the consumer.
       all {
         link == Taken,
-        st' = setLink(st, k,
+        st' = releaseUnwatched(setLink(st, k,
           if (isFed(st, k.up) and servesRelays(st, k.up)) Active
           else if (FIX_PUBLISH_OK_REASON) Ending
-          else EndedEarly),
+          else EndedEarly), k.up),
       },
       all { link == Leaving, st' = settle(release(setLink(st, k, NoLink), k.up), k.up) },
     }
@@ -376,7 +382,7 @@ module relay_handover {
   action atDown(k: Key): bool = {
     val link = st.links.get(k)
     any {
-      all { link == Offered, st' = joined(setLink(st, k, Taken), k.down) },
+      all { link == Offered, st' = releaseUnwatched(joined(setLink(st, k, Taken), k.down), k.down) },
       all { link == Accepted, st' = settle(joined(setLink(st, k, if (viewerRemains(st, k.down)) Active else Leaving), k.down), k.down) },
       all { link == Refused, st' = settle(setLink(st, k, NoLink), k.down) },
       all {
@@ -400,7 +406,7 @@ module relay_handover {
   action drain(r: str): bool = all {
     not(st.draining.contains(r)),
     val draining = { ...st, draining: st.draining.union(Set(r)), goAways: st.goAways.union(RELAYS.exclude(Set(r)).map(d => (r, d))) }
-    st' = { ...draining, pubs: if (downstreamRemains(st, r)) st.pubs else release(draining, r).pubs },
+    st' = { ...draining, pubs: releaseUnwatched(draining, r).pubs },
   }
 
   // `GoAway::handle` of a relay's GOAWAY.
@@ -544,23 +550,34 @@ module go_away {
   ).*
 }
 
-// If a loses the track before c answers its forwarded PUBLISH and gives another
-// reason, c ends its viewer without a lookup.
-// expect: violation
-module go_away_without_fix_publish_ok_reason {
+// A publisher that sent PUBLISH at a moves to b and only announces there. Its
+// PUBLISH may reach c after a lost the track.
+// expect: ok
+module move_publish_to_namespace {
   import relay_handover(
     RELAYS = Set("a", "b", "c"), HOME = Map("old" -> "a", "new" -> "b"),
-    MODE = Map("old" -> "NP", "new" -> "NP"), NEXT = Map("old" -> "new"),
-    FOLLOWS_GOAWAY = true, WATCHERS = Set("a"), VIEWERS = Set("c"), DRAINABLE = Set("a"),
+    MODE = Map("old" -> "P", "new" -> "N"), NEXT = Map("old" -> "new"),
+    FOLLOWS_GOAWAY = false, WATCHERS = Set("c"), VIEWERS = Set("c"), DRAINABLE = Set(),
+    SPLIT_HORIZON = true, LOOKUPS = 3, FIX_PUBLISH_OK_REASON = true,
+    CHECKED = Set("noRelayLoop", "viewerNotRefused", "viewerNotEnded"),
+  ).*
+}
+
+// If a ends that forwarded PUBLISH with another reason, c ends its viewer
+// without a lookup.
+// expect: violation
+module move_publish_to_namespace_without_fix_publish_ok_reason {
+  import relay_handover(
+    RELAYS = Set("a", "b", "c"), HOME = Map("old" -> "a", "new" -> "b"),
+    MODE = Map("old" -> "P", "new" -> "N"), NEXT = Map("old" -> "new"),
+    FOLLOWS_GOAWAY = false, WATCHERS = Set("c"), VIEWERS = Set("c"), DRAINABLE = Set(),
     SPLIT_HORIZON = true, LOOKUPS = 3, FIX_PUBLISH_OK_REASON = false,
     CHECKED = Set("viewerNotEnded"),
   ).*
 }
 
-// Known gap: `ReleaseUnwatchedPublishes` runs once, when GOAWAY is sent. A
-// PUBLISH that arrives later keeps feeding the draining relay, though nobody
-// there subscribes to the track.
-// expect: violation
+// A PUBLISH that reaches the draining relay after its GOAWAY is released too.
+// expect: ok
 module go_away_drain {
   import relay_handover(
     RELAYS = Set("a", "b", "c"), HOME = Map("old" -> "a", "new" -> "b"),

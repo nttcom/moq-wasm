@@ -875,6 +875,7 @@ mod tests {
                         subscribe_namespace::SubscribeNamespace, subscribe_ok::SubscribeOk,
                     },
                     enums::{RequestRejection, ResponseMessage},
+                    error_codes::DataStreamResetCode,
                 },
                 domains::{
                     connection::IncomingObjectNotification, session_events::MAX_UNREAD_EVENTS,
@@ -2774,6 +2775,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_request_stream_reset_before_its_response_fails_with_the_reset_code() {
+        // Arrange
+        let (client, server) =
+            spawn_connected_draft18_sessions("draft18-reset-before-response", "moqt").await;
+        let (request, handler) =
+            subscribe_requested(&client, &server, SubscribeOption::default()).await;
+
+        // Act
+        incoming_stream(&server, handler.request_id())
+            .sender
+            .reset(super::error_codes::stream_reset_code_to_wire(
+                DataStreamResetCode::GoingAway,
+            ))
+            .await
+            .unwrap();
+        let failure = request.await.unwrap().unwrap_err();
+
+        // Assert
+        assert_eq!(failure.code(), RequestErrorCode::GoingAway, "{failure}");
+    }
+
+    #[tokio::test]
     async fn namespaces_announced_as_namespace_each_keep_their_own_request_id() {
         // Arrange
         let (client, server) =
@@ -3626,6 +3649,74 @@ mod tests {
 
         // Assert: §10.4 PROTOCOL_VIOLATION
         assert_eq!(close.code, Some(0x3), "{close:?}");
+    }
+
+    #[tokio::test]
+    async fn a_goaway_forgets_the_publish_namespace_of_a_session_not_following_goaway() {
+        // Arrange
+        let (client, server) =
+            spawn_connected_draft18_sessions("draft18-request-goaway-namespace", "moqt").await;
+        let namespace = TrackNamespace::from(["ns"]);
+        let publisher = client.publisher();
+        let announced_namespace = namespace.clone();
+        let request =
+            tokio::spawn(async move { publisher.publish_namespace(announced_namespace).await });
+        let SessionEvent::PublishNamespace(handler) = next_event(&server).await else {
+            panic!("expected PUBLISH_NAMESPACE");
+        };
+        handler.ok().await.unwrap();
+        request.await.unwrap().unwrap();
+
+        // Act
+        incoming_stream(&server, handler.request_id())
+            .sender
+            .send(&request_go_away(""))
+            .await
+            .unwrap();
+        let event = next_event(&client).await;
+
+        // Assert
+        assert!(
+            matches!(event, SessionEvent::PublishNamespaceCancel(_)),
+            "{event:?}"
+        );
+        assert!(!client.publishes_namespace(&namespace));
+    }
+
+    #[tokio::test]
+    async fn a_goaway_on_one_publish_namespace_keeps_the_other_of_the_same_namespace() {
+        // Arrange
+        let (client, server) =
+            spawn_connected_draft18_sessions("draft18-request-goaway-namespaces", "moqt").await;
+        let namespace = TrackNamespace::from(["ns"]);
+        let mut announced = Vec::new();
+        for _ in 0..2 {
+            let publisher = client.publisher();
+            let announced_namespace = namespace.clone();
+            let request =
+                tokio::spawn(async move { publisher.publish_namespace(announced_namespace).await });
+            let SessionEvent::PublishNamespace(handler) = next_event(&server).await else {
+                panic!("expected PUBLISH_NAMESPACE");
+            };
+            handler.ok().await.unwrap();
+            request.await.unwrap().unwrap();
+            announced.push(handler);
+        }
+
+        // Act
+        incoming_stream(&server, announced[0].request_id())
+            .sender
+            .send(&request_go_away(""))
+            .await
+            .unwrap();
+        let event = next_event(&client).await;
+
+        // Assert
+        assert!(
+            matches!(event, SessionEvent::PublishNamespaceCancel(_)),
+            "{event:?}"
+        );
+        assert!(client.publishes_namespace(&namespace));
     }
 
     #[tokio::test]

@@ -8,7 +8,7 @@ use crate::modules::{
     control_plane::relay_context::RelayContext,
     directory::{
         TrackEntry,
-        track::{CreationFailure, PendingProducer},
+        publisher_search::{AttemptId, CreationFailure},
     },
     domain::{session_id::SessionId, session_peer::SessionPeer},
 };
@@ -20,6 +20,7 @@ pub(crate) struct TrackCreationTask {
 struct Creation<'a> {
     ctx: &'a RelayContext,
     entry: &'a TrackEntry,
+    attempt: AttemptId,
 }
 
 impl Drop for Creation<'_> {
@@ -32,11 +33,11 @@ impl Drop for Creation<'_> {
             );
             CreationFailure::lookup_failed()
         });
-        if self.ctx.directory.pending_producer_ended(
-            self.entry,
-            failure,
-            PendingProducer::EXACT_CLIENT,
-        ) {
+        if self
+            .ctx
+            .directory
+            .pending_producer_ended(self.entry, failure, self.attempt)
+        {
             self.ctx.cache_store.publisher_left(&self.entry.track_key);
         }
     }
@@ -48,6 +49,7 @@ impl TrackCreationTask {
         session_id: SessionId,
         requester: SessionPeer,
         entry: TrackEntry,
+        attempt: AttemptId,
         new_group_request: Option<u64>,
     ) -> Self {
         let span = tracing::debug_span!(
@@ -61,6 +63,7 @@ impl TrackCreationTask {
                 let _creation = Creation {
                     ctx: &ctx,
                     entry: &entry,
+                    attempt,
                 };
                 let track_key = &entry.track_key;
                 if requester == SessionPeer::Client {

@@ -19,7 +19,7 @@ async def stay_connected(
 ) -> None:
     """Runs `in_session` on a relay session with the bot's token until it returns. Retries the first
     connection, and runs `in_session` again on a new session when `in_session` raises
-    RuntimeError. Raises what ended the session, such as `moq_wasm.ConnectionLost` or
+    RuntimeError, each time with a new token. Raises what ended the session, such as `moq_wasm.ConnectionLost` or
     `moq_wasm.TokenExpired`."""
     token = await dispatcher.token()
     while True:
@@ -33,6 +33,7 @@ async def stay_connected(
         except RuntimeError as error:
             logger.warning(f"cannot connect to {args.relay_url}: {error}")
             await asyncio.sleep(RECONNECT_DELAY_SECONDS)
+            token = await dispatcher.token_to_reconnect(token)
             continue
         logger.info(f"connected to {args.relay_url}")
         try:
@@ -43,6 +44,7 @@ async def stay_connected(
         finally:
             await session.close()
         await asyncio.sleep(RECONNECT_DELAY_SECONDS)
+        token = await dispatcher.token_to_reconnect(token)
 
 
 async def run_in_room(

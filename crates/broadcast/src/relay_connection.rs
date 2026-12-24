@@ -669,7 +669,10 @@ impl EventHandler for RelayEvents {
                 let Some((namespace, track_name)) = self.origin.release(&handler).await else {
                     return Some(SessionEvent::Unsubscribe(handler));
                 };
-                if let Some(track_name) = track_name.to_str() {
+                // The session's first handler releases every broadcast's subscriptions.
+                if namespace == self.track_namespace
+                    && let Some(track_name) = track_name.to_str()
+                {
                     self.ledger.finish(track_name);
                 }
                 tracing::info!(request_id, track_namespace = %namespace, %track_name, "UNSUBSCRIBE received; track released");
@@ -716,7 +719,7 @@ impl RelayEvents {
         };
         if let Err((code, reason)) = servable {
             if let Err(err) = handler.error(code, reason).await {
-                tracing::warn!(track_namespace = %namespace, %track_name, ?err, "failed to reject SUBSCRIBE");
+                tracing::warn!(track_namespace = %namespace, %track_name, error = ?err, "failed to reject SUBSCRIBE");
             }
             return None;
         }
@@ -724,7 +727,7 @@ impl RelayEvents {
             Ok(None) => {}
             Ok(Some(handler)) => return Some(handler),
             Err(err) => {
-                tracing::warn!(track_namespace = %namespace, %track_name, ?err, "failed to accept SUBSCRIBE");
+                tracing::warn!(track_namespace = %namespace, %track_name, error = ?err, "failed to accept SUBSCRIBE");
                 return None;
             }
         }
@@ -1761,6 +1764,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_unsubscribe_leaves_the_same_named_track_of_another_broadcast_open() {
+        // Arrange: two broadcasts on one session, each sending an open group of its CMAF
+        // track, which the relay takes by SUBSCRIBE
+        let mut relay = FakeRelay::spawn("unsubscribe-other-broadcast");
+        let session = relay.connect().await;
+        let first = Broadcast::new(&session, vec!["first".to_string()]);
+        let second = Broadcast::new(&session, vec!["second".to_string()]);
+        let mut subscriptions = Vec::new();
+        for (broadcast, namespace) in [(&first, "first"), (&second, "second")] {
+            broadcast
+                .update_video_catalog(VIDEO_TRACK_NAME, video_track_info())
+                .await
+                .unwrap();
+            subscriptions.push(relay.subscribe(namespace, "video_cmaf").await);
+            broadcast
+                .send_object("video_cmaf", keyframe_object(1))
+                .await
+                .unwrap();
+        }
+        let subscriber = relay.session().await.subscriber();
+
+        // Act: the UNSUBSCRIBE is handled once the TRACK_STATUS sent after it is answered
+        subscriber.unsubscribe(&subscriptions[1]).await.unwrap();
+        tokio::time::timeout(
+            TEST_TIMEOUT,
+            subscriber.track_status(
+                parse_namespace_path("second"),
+                TrackName::from("video_cmaf"),
+                Vec::new(),
+            ),
+        )
+        .await
+        .expect("the TRACK_STATUS must be answered")
+        .unwrap();
+
+        // Assert
+        let streams = first.streams();
+        assert!(
+            streams
+                .iter()
+                .any(|stream| stream.track_name == "video_cmaf" && stream.is_open()),
+            "{streams:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn close_ends_the_tracks_then_the_catalog_then_the_namespace() {
         // Arrange
         let mut relay = FakeRelay::spawn("close-order");
@@ -2005,6 +2054,23 @@ mod tests {
 
         // Assert
         assert!(!refreshing);
+    }
+
+    #[tokio::test]
+    async fn an_idle_catalog_is_resent_at_every_second_tick() {
+        // Arrange: the catalog is sent once, after the refresh started
+        let mut relay = FakeRelay::spawn("refresh-idle-catalog");
+        let _broadcast = connected_broadcast(&relay).await;
+        assert_eq!(relay.received_catalogs().await.len(), 1);
+
+        // Act: four 15 s ticks pass
+        tokio::time::pause();
+        tokio::time::sleep(Duration::from_secs(61)).await;
+        tokio::time::resume();
+        let resent = relay.received_catalogs().await;
+
+        // Assert: the second and fourth ticks resend; the first and third follow a send
+        assert_eq!(resent.len(), 2);
     }
 
     #[tokio::test]
@@ -2421,5 +2487,34 @@ mod tests {
         // Assert
         assert!(announced.is_ok());
         relay.wait_for_request("PUBLISH_NAMESPACE live/a%2Fb").await;
+    }
+
+    #[tokio::test]
+    async fn a_failed_announce_names_the_request_failure_as_its_source() {
+        // Arrange: the relay holds its PUBLISH_NAMESPACE answer
+        let (_answer_namespace, namespace_gate) = oneshot::channel();
+        let mut relay = FakeRelay::spawn_gated("announce-failure", Some(namespace_gate), None);
+        let broadcast = live_cam(&relay).await;
+        let announcing = tokio::spawn({
+            let broadcast = broadcast.clone();
+            async move { broadcast.announce().await }
+        });
+        relay.wait_for_request("PUBLISH_NAMESPACE live/cam").await;
+
+        // Act
+        relay.session().await.close().await;
+        let error = tokio::time::timeout(TEST_TIMEOUT, announcing)
+            .await
+            .expect("the announce ends with the session")
+            .unwrap()
+            .unwrap_err();
+
+        // Assert
+        let source = std::error::Error::source(&error)
+            .and_then(|source| source.downcast_ref::<RequestFailure>());
+        assert!(
+            matches!(source, Some(RequestFailure::SessionClosed(_))),
+            "{error:?}"
+        );
     }
 }

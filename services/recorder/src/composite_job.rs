@@ -24,7 +24,11 @@ pub(crate) async fn run(args: CompositeArgs) -> Result<()> {
     let state = match &result {
         Ok(()) => JobState::Done,
         Err(error) => {
-            tracing::error!(error = format!("{error:#}"), "compositing failed");
+            tracing::error!(
+                recording_id = key.id(),
+                error = format!("{error:#}"),
+                "compositing failed"
+            );
             JobState::Failed(format!("{error:#}"))
         }
     };
@@ -54,7 +58,7 @@ async fn composite(store: &RecordingStore, key: &RecordingKey, work_dir: &LocalP
         format: UploadFormat::ProgressiveMp4,
     });
     anyhow::ensure!(
-        task.finish().await.is_empty(),
+        task.finish(Some(key.id())).await.is_empty(),
         "cannot upload the composite"
     );
     tracing::info!(recording_id = id, "room composited");
@@ -68,7 +72,33 @@ mod tests {
     use url::Url;
 
     use super::*;
-    use crate::test_support::{scratch_dir, write_fixture_fmp4, write_fixture_progressive};
+    use crate::test_support::{
+        ErrorLogs, scratch_dir, write_fixture_fmp4, write_fixture_progressive,
+    };
+
+    #[tokio::test]
+    async fn a_failed_composite_logs_the_recording_it_belongs_to() {
+        // Arrange: a recording without a manifest
+        let dir = scratch_dir();
+        let args = CompositeArgs {
+            app: "anon".to_string(),
+            id: "1".to_string(),
+            store: Url::from_directory_path(dir.join("store")).unwrap(),
+            work_dir: dir.join("work"),
+        };
+        let (errors, _guard) = ErrorLogs::capture();
+
+        // Act
+        let result = run(args).await;
+
+        // Assert
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(result.is_err());
+        assert_eq!(
+            errors.take(),
+            [("compositing failed".to_string(), Some("1".to_string()))]
+        );
+    }
 
     #[tokio::test]
     async fn composites_the_files_of_the_manifest_into_the_store() {

@@ -4,14 +4,15 @@ use std::{
 };
 
 use moqt::publish::PublishDoneCode;
-use quint_replay::Trace;
+use quint_replay::{Trace, replay_every_trace};
 use tokio::{
     sync::mpsc,
     task::{self, JoinHandle},
 };
 
 use self::model::{
-    Creation, CreatorPhase, Entry, Initiator, State, Step, SubscribePhase, TaskPhase, Upstream,
+    Creation, CreatorPhase, Entry, Initiator, ProducerEnd, State, Step, SubscribePhase, TaskPhase,
+    Upstream,
 };
 use super::*;
 use crate::modules::{
@@ -29,6 +30,8 @@ use crate::modules::{
         upstream_publisher_resolver::UpstreamPublisher,
     },
     data_plane::ingress::ingest_task::UpstreamEnd,
+    directory::publisher_search::CreationState,
+    domain::{publisher_match::PublisherMatch, session_peer::SessionPeer},
     session::{
         Session, handler::publish::PublishHandler, moqt_session_event::MoqtSessionEvent,
         session_repository::SessionAdded,
@@ -40,7 +43,6 @@ use crate::modules::{
         ns,
         scripted_session::{ScriptedPeer, Sent, SubscribeAnswer},
         steps::settle,
-        trace_replay::replay_every_trace,
         track_steps::TrackStep,
         within,
     },
@@ -74,6 +76,9 @@ struct Publisher {
     /// The Request IDs of the subscriptions it accepted or the relay accepted
     /// from it, until its PUBLISH_DONE.
     accepted: BTreeSet<u64>,
+    /// The `UpstreamSubscriptionDrained` events its worker has yet to handle,
+    /// by Request ID.
+    drained: BTreeMap<u64, PublishDoneReason>,
 }
 
 struct Subscriber {
@@ -127,8 +132,8 @@ fn relay_id(name: &str) -> String {
     format!("<{name}>")
 }
 
-fn creation_state(creation: &watch::Sender<CreationState>) -> Creation {
-    match *creation.borrow() {
+fn creation_state(creation: CreationState) -> Creation {
+    match creation {
         CreationState::Creating => Creation::Creating,
         CreationState::Created => Creation::Created,
         CreationState::Failed(_) => Creation::Failed,
@@ -169,6 +174,7 @@ impl Driver {
                 announcement: None,
                 cleanup: None,
                 accepted: BTreeSet::new(),
+                drained: BTreeMap::new(),
             };
             driver.publishers.insert(name.clone(), publisher);
         }
@@ -248,6 +254,7 @@ impl Driver {
                     .await;
             }
             "publishDone" => self.publish_done(&step.ended()).await,
+            "endDrained" => self.end_drained(&step.publisher()).await,
             "disconnect" => {
                 let publisher = self.publishers.get_mut(&step.publisher()).unwrap();
                 let (ctx, session_id) = (self.ctx.clone(), publisher.peer.session_id);
@@ -266,7 +273,7 @@ impl Driver {
             }
             other => panic!("unknown action {other}"),
         }
-        self.end_drained_subscriptions().await;
+        self.receive_drained();
         self.settle_workers().await;
         self.adopt_creator();
         self.adopt_tasks(before.next_id);
@@ -515,16 +522,27 @@ impl Driver {
         settle().await;
     }
 
-    async fn end_drained_subscriptions(&mut self) {
+    async fn end_drained(&mut self, name: &str) {
+        let publisher = self.publishers.get_mut(name).unwrap();
+        for (request_id, reason) in mem::take(&mut publisher.drained) {
+            UpstreamPublishDone
+                .finish(&self.ctx, publisher.peer.session_id, request_id, reason)
+                .await;
+        }
+        settle().await;
+    }
+
+    fn receive_drained(&mut self) {
         for publisher in self.publishers.values_mut() {
             while let Ok(event) = publisher.peer.mailbox_receiver.try_recv() {
                 let SessionEvent::UpstreamSubscriptionDrained { request_id, reason } = event else {
                     panic!("a publisher's worker was told something the model leaves out");
                 };
-                UpstreamPublishDone
-                    .finish(&self.ctx, publisher.peer.session_id, request_id, reason)
-                    .await;
-                settle().await;
+                publisher.drained.insert(request_id, reason);
+            }
+            // The worker exits before its session is cleaned up.
+            if publisher.cleanup.is_some() {
+                publisher.drained.clear();
             }
         }
     }
@@ -731,13 +749,24 @@ impl Driver {
             };
             self.subscribers.iter().find(of).unwrap().0.clone()
         });
+        let pending = track.search.attempts().count();
+        let exact = track
+            .search
+            .attempts()
+            .filter(|attempt| attempt.match_kind == PublisherMatch::Exact)
+            .count();
         assert_eq!(
-            track.pending_producers.total, track.pending_producers.exact,
+            pending, exact,
             "every publisher matches the exact namespace"
         );
+        let pending_client = track
+            .search
+            .attempts()
+            .filter(|attempt| attempt.peer == SessionPeer::Client)
+            .count();
         Some(Entry {
             generation: track.generation,
-            creation: creation_state(&track.creation),
+            creation: creation_state(track.search.creation().borrow().clone()),
             producers: track
                 .producers
                 .iter()
@@ -747,19 +776,30 @@ impl Driver {
                         SubscriptionInitiator::Subscriber => Initiator::Subscriber,
                         SubscriptionInitiator::Publisher => Initiator::Publisher,
                     };
-                    (self.upstream(*session_id, request_id), initiator)
+                    let upstream = self.upstream(*session_id, request_id);
+                    let end = if producer.held_end.is_some() {
+                        ProducerEnd::Held
+                    } else if self.publishers[&upstream.0]
+                        .drained
+                        .contains_key(&request_id)
+                    {
+                        ProducerEnd::Draining
+                    } else {
+                        ProducerEnd::NoEnd
+                    };
+                    (upstream, initiator, end)
                 })
                 .collect(),
             consumers: consumers.collect(),
-            pending: track.pending_producers.total,
-            pending_client: track.pending_producers.client,
-            client_producer: creation_state(&track.client_producer),
+            pending,
+            pending_client,
+            client_producer: creation_state(track.search.client_producer_state()),
             subscribing: track
                 .subscribing
                 .keys()
                 .map(|session_id| self.publisher_of(*session_id))
                 .collect(),
-            last_producer_end: track.last_producer_end.is_some(),
+            last_producer_end: track.search.lost_a_producer(),
             client_reservations: track.reservations.client,
             relay_reservations: track.reservations.relay,
         })
@@ -854,5 +894,5 @@ async fn replay(trace: &Trace, replayed: &mut BTreeMap<String, usize>) {
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
 fn the_code_follows_every_trace_of_the_model() {
     // Act / Assert
-    replay_every_trace(b"track model", replay);
+    replay_every_trace(replay);
 }

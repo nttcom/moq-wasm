@@ -82,7 +82,7 @@ pub(crate) async fn drain_client_sessions(
             tracing::warn!(%error, "failed to send GOAWAY");
         }
         if let Some(mailbox_sender) = mailbox_sender {
-            let _ = mailbox_sender.send(SessionEvent::GoAwaySent);
+            let _ = mailbox_sender.send(SessionEvent::ReleaseUnwatchedPublishes);
         }
     }
     for (_, session) in &relay_sessions {
@@ -299,6 +299,6 @@ mod tests {
         let event = mailbox_receiver
             .try_recv()
             .expect("the drain must tell the session that its GOAWAY was sent");
-        assert!(matches!(event, SessionEvent::GoAwaySent));
+        assert!(matches!(event, SessionEvent::ReleaseUnwatchedPublishes));
     }
 }

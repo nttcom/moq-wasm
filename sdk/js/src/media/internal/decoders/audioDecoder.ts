@@ -1,12 +1,13 @@
 import { alawToAudioData, isPcmAlawCodec } from '../alaw'
 import { GroupOrderGate } from '../groupOrderGate'
 import { ObjectOrderGate } from '../objectOrderGate'
-import type { AudioCatalogMessage, SubgroupObjectWithLoc, SubgroupWorkerMessage } from '../jitterBufferTypes'
+import type { SubgroupObjectWithLoc } from '../jitterBufferTypes'
 import { readLocHeader } from '../loc'
 import { isOpusSilence } from '../opusSilence'
 import { DredDecoder, loadDredDecoderModule } from '../opusDred'
 import { DredPlayout, type DredRecovery } from './dredPlayout'
 import { workerLog } from '../../../core/log'
+import type { AudioDecoderInput, AudioDecoderOutput } from './decoderMessages'
 
 const TARGET = 'moq-wasm::media::audio_decoder'
 
@@ -43,7 +44,10 @@ function postAudioData(
   silent = false,
   recovery?: DredRecovery
 ): void {
-  self.postMessage({ type: 'audioData', audioData, captureTimestampMicros, silent, recovery }, [audioData])
+  self.postMessage(
+    { type: 'audioData', audioData, captureTimestampMicros, silent, recovery } satisfies AudioDecoderOutput,
+    [audioData]
+  )
 }
 
 async function createAudioDecoder(config: AudioDecoderConfig, signature: string) {
@@ -52,7 +56,7 @@ async function createAudioDecoder(config: AudioDecoderConfig, signature: string)
       const pending = pendingOutputs.shift()
       postAudioData(audioData, pending?.captureTimestampMicros, pending?.silent)
     },
-    error: (e: any) => {
+    error: (e) => {
       workerLog('warn', TARGET, 'decoder error', { error: e })
     }
   }
@@ -63,10 +67,7 @@ async function createAudioDecoder(config: AudioDecoderConfig, signature: string)
   return decoder
 }
 
-type AudioWorkerMessage =
-  SubgroupWorkerMessage | AudioCatalogMessage | { type: 'timeline'; captureMicros?: number; handOverAtUnixMs?: number }
-
-self.onmessage = (event: MessageEvent<AudioWorkerMessage>) => {
+self.onmessage = (event: MessageEvent<AudioDecoderInput>) => {
   const data = event.data
   switch (data.type) {
     case 'catalog':
