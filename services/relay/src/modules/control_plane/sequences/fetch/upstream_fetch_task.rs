@@ -55,7 +55,10 @@ impl UpstreamFetchTask {
                 &start.target,
             ) => match prepared {
                 Ok(prepared) => prepared,
-                Err(NoUpstreamFetch::MalformedTrack(publisher_session_id)) => {
+                Err(NoUpstreamFetch::MalformedTrack {
+                    publisher_session_id,
+                    failure,
+                }) => {
                     tracing::warn!(
                         publisher_session_id,
                         track_namespace = %start.target.track_key.track_namespace,
@@ -72,6 +75,7 @@ impl UpstreamFetchTask {
                     MalformedTrackCleanup
                         .handle(&start.ctx, &start.target.track_key)
                         .await;
+                    let _ = start.handler.error(failure.code(), failure.reason()).await;
                     return;
                 }
                 Err(NoUpstreamFetch::Refused) => return,

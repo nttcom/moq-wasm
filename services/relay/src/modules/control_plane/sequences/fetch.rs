@@ -46,10 +46,15 @@ struct PreparedUpstreamFetch {
     upstream_publisher_session_id: SessionId,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 enum NoUpstreamFetch {
     Refused,
-    MalformedTrack(SessionId),
+    /// draft-18 §2.4.2: the track is malformed whoever else publishes it, so
+    /// no other publisher is tried. The FETCH is not answered yet.
+    MalformedTrack {
+        publisher_session_id: SessionId,
+        failure: moqt::RequestFailure,
+    },
 }
 
 #[derive(Debug)]
@@ -225,9 +230,10 @@ impl Fetch {
             match Self::fetch_from(forwarder, publisher_session_id, target).await {
                 Ok(prepared) => return Ok(prepared),
                 Err(failure) if refused_as_malformed(&failure) => {
-                    return Err(
-                        Self::malformed_refusal(handler, publisher_session_id, &failure).await,
-                    );
+                    return Err(NoUpstreamFetch::MalformedTrack {
+                        publisher_session_id,
+                        failure,
+                    });
                 }
                 Err(failure) => last_error = Some(failure),
             }
@@ -249,9 +255,10 @@ impl Fetch {
             match Self::fetch_from(forwarder, publisher_session_id, target).await {
                 Ok(prepared) => return Ok(prepared),
                 Err(failure) if refused_as_malformed(&failure) => {
-                    return Err(
-                        Self::malformed_refusal(handler, publisher_session_id, &failure).await,
-                    );
+                    return Err(NoUpstreamFetch::MalformedTrack {
+                        publisher_session_id,
+                        failure,
+                    });
                 }
                 Err(failure) => last_error = Some(failure),
             }
@@ -273,17 +280,6 @@ impl Fetch {
         };
         let _ = handler.error(error_code, reason).await;
         Err(NoUpstreamFetch::Refused)
-    }
-
-    /// draft-18 §2.4.2: the track is malformed whoever else publishes it, so
-    /// no other publisher is tried.
-    async fn malformed_refusal(
-        handler: &dyn FetchHandler,
-        publisher_session_id: SessionId,
-        failure: &moqt::RequestFailure,
-    ) -> NoUpstreamFetch {
-        let _ = handler.error(failure.code(), failure.reason()).await;
-        NoUpstreamFetch::MalformedTrack(publisher_session_id)
     }
 
     fn subscribed_publishers(
