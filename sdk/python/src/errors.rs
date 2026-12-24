@@ -1,6 +1,6 @@
 use broadcast::AnnounceError;
 use moqt::{
-    RequestFailure, TransportClose,
+    RequestErrorCode, RequestFailure, TransportClose,
     client::{PublishTrackError, RequestError as ClientRequestError},
     wire::{RequestKind, request_error_code_to_wire},
 };
@@ -12,11 +12,15 @@ use pyo3::{
 
 use crate::runtime::while_attachable;
 
+/// draft-14 defines no code for DUPLICATE_SUBSCRIPTION, so `RequestError.code` takes draft-18's
+/// (§10.6) on every draft.
+const DUPLICATE_SUBSCRIPTION: u64 = 0x19;
+
 create_exception!(
     moq_wasm,
     RequestError,
     PyRuntimeError,
-    "A request the peer rejected or that failed, with the draft-14 error code of its message."
+    "A request the peer rejected or that failed, with the draft-14 error code of its message, or draft-18's DUPLICATE_SUBSCRIPTION."
 );
 
 pub(crate) fn request_error(error: ClientRequestError) -> PyErr {
@@ -46,7 +50,10 @@ pub(crate) fn publish_track_error(error: PublishTrackError) -> PyErr {
 }
 
 fn failed_request(kind: RequestKind, failure: &RequestFailure) -> PyErr {
-    let code = request_error_code_to_wire(failure.code(), kind);
+    let code = match failure.code() {
+        RequestErrorCode::DuplicateSubscription => DUPLICATE_SUBSCRIPTION,
+        code => request_error_code_to_wire(code, kind),
+    };
     let message_type = message_type(kind);
     let exception = RequestError::new_err(failure.to_string());
     while_attachable(|| {

@@ -193,7 +193,7 @@ class RequestError(RuntimeError):
     message_type: str
     """Request name (e.g. `"SUBSCRIBE"`, `"FETCH"`)."""
     code: int
-    """Draft-14 error code number (also mapped on draft-18); see `RequestErrorCode`."""
+    """Draft-14 error code number (also mapped on draft-18), except `DUPLICATE_SUBSCRIPTION`; see `RequestErrorCode`."""
     reason: str
     """Relay reason phrase or local failure description."""
 
