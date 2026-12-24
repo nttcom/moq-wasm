@@ -289,7 +289,7 @@ impl RelayHarness {
         &self.ingest.track_key
     }
 
-    pub(crate) fn cache(&self) -> &TrackCache {
+    pub(crate) fn cache(&self) -> &Arc<TrackCache> {
         &self.ingest.cache
     }
 

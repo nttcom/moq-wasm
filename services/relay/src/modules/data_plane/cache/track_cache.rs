@@ -1109,7 +1109,7 @@ mod tests {
         // Arrange
         let cache = TrackCache::new();
         let key = SubgroupKey::Datagram { group_id: 0 };
-        let _ = cache.insert(datagram_object(0, 0));
+        let _ = cache.insert_live(datagram_object(0, 0));
         // Act
         let open = cache.open_subgroup(key);
         let _ = open.insert(datagram_object(0, 1));
@@ -1253,6 +1253,62 @@ mod tests {
         assert_eq!((seq, object.object.location), (2, location(0, 3)));
         assert!(matches!(
             cache.next_datagram_or_wait(key, 0, 3).await,
+            Ok(NextDatagram::Finished)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_live_datagram_is_read_once_when_a_fetched_copy_came_first() {
+        // Arrange: a draft-18 FETCH marks its copy a datagram but cannot carry End of Group
+        let cache = TrackCache::new();
+        let _ = cache.insert(datagram_object(0, 5));
+        let key = SubgroupKey::Datagram { group_id: 0 };
+        let open = cache.open_subgroup(key);
+        let generation = cache.read().latest_run(key).generation;
+        let mut live = datagram_object(0, 5);
+        live.object.ends_group = true;
+        // Act
+        let _ = open.insert(live.clone());
+        let _ = open.insert(live);
+        open.finish();
+        // Assert
+        let NextDatagram::Object { seq, object } = cache
+            .next_datagram_or_wait(key, generation, 0)
+            .await
+            .unwrap()
+        else {
+            panic!("expected the live datagram");
+        };
+        assert_eq!(object.object.location, location(0, 5));
+        assert!(object.object.ends_group);
+        assert!(matches!(
+            cache.next_datagram_or_wait(key, generation, seq + 1).await,
+            Ok(NextDatagram::Finished)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_datagram_fetched_again_after_eviction_is_not_read_again() {
+        // Arrange: the reader has read the live datagram before its eviction
+        let cache = TrackCache::new();
+        let key = SubgroupKey::Datagram { group_id: 0 };
+        let open = cache.open_subgroup(key);
+        let generation = cache.read().latest_run(key).generation;
+        let _ = open.insert(datagram_object(0, 5));
+        let NextDatagram::Object { seq, .. } = cache
+            .next_datagram_or_wait(key, generation, 0)
+            .await
+            .unwrap()
+        else {
+            panic!("expected the live datagram");
+        };
+        assert!(cache.evict_oldest_payload_for_memory_cap().is_some());
+        // Act
+        let _ = cache.insert(datagram_object(0, 5));
+        open.finish();
+        // Assert
+        assert!(matches!(
+            cache.next_datagram_or_wait(key, generation, seq + 1).await,
             Ok(NextDatagram::Finished)
         ));
     }

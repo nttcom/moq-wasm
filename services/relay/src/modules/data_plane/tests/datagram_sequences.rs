@@ -41,6 +41,8 @@ enum Operation {
     Stream {
         group_id: u64,
     },
+    /// A draft-18 FETCH fills a datagram of a group that has begun.
+    Fetch(Location),
     /// The control plane reads the Largest Object for the update it applies next.
     ReadLargest,
     Forward(bool),
@@ -69,6 +71,7 @@ fn arrival() -> impl Strategy<Value = Operation> {
 fn operation() -> impl Strategy<Value = Operation> {
     prop_oneof![
         34 => arrival(),
+        6 => at().prop_map(Operation::Fetch),
         4 => Just(Operation::ReadLargest),
         6 => any::<bool>().prop_map(Operation::Forward),
         4 => at().prop_map(Operation::Start),
@@ -434,6 +437,12 @@ async fn run(sequence: &Sequence) -> Result<(), TestCaseError> {
             Operation::Stream { group_id } => {
                 track.apply(operation);
                 model.begin(group_id);
+            }
+            Operation::Fetch(at) => {
+                if model.groups.contains(&at.group_id) {
+                    let fetched = datagram_object(at.group_id, at.object_id);
+                    harness.cache().insert(fetched).unwrap();
+                }
             }
             Operation::ReadLargest => read_largest = Some(harness.cache().largest_location()),
             Operation::EndUpstream => {
