@@ -17,6 +17,7 @@ class FakeBotDispatcher:
 
     def __init__(self, token: str | None = "jwt", stop: bool = False, bad_heartbeat: web.Response | None = None):
         self.token = token
+        self.token_status = 200
         self.stop = stop
         self.bad_heartbeat = bad_heartbeat
         self.after_bad_heartbeat = asyncio.Event()
@@ -33,7 +34,7 @@ class FakeBotDispatcher:
             )
         )
         if request.path.endswith("/token"):
-            return web.json_response({"token": self.token})
+            return web.json_response({"token": self.token}, status=self.token_status)
         if self.bad_heartbeat is not None:
             response = self.bad_heartbeat
             self.bad_heartbeat = None
@@ -100,6 +101,23 @@ def test_the_arguments_name_the_room_and_the_options():
 
     # Assert
     assert job == BotJob("transcriber", "b1", "http://bot-dispatcher.example", ["app", "team a"], 30.0, {"asr": "whisper"})
+
+
+async def test_a_bot_reconnects_with_its_current_token_while_the_service_fails(open_dispatcher):
+    # Arrange
+    service = FakeBotDispatcher()
+    _, dispatcher, _ = await open_dispatcher(service)
+
+    # Act
+    renewed = await dispatcher.token_to_reconnect("current")
+    service.token_status = 503
+    kept = await dispatcher.token_to_reconnect("current")
+    service.token_status = 410
+    with pytest.raises(bot_job.BotEnded):
+        await dispatcher.token_to_reconnect("current")
+
+    # Assert
+    assert (renewed, kept) == ("jwt", "current")
 
 
 async def test_a_bot_presents_its_key_for_its_token(open_dispatcher):

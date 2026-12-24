@@ -114,6 +114,14 @@ class BotDispatcher:
         answer = await self._post("token", None)
         return answer["token"]
 
+    async def token_to_reconnect(self, current: str | None) -> str | None:
+        """A new token, or `current` while the service cannot give one. Raises `BotEnded` like `token`."""
+        try:
+            return await self.token()
+        except (aiohttp.ClientError, TimeoutError) as error:
+            logger.warning(f"cannot get a new token from the bot service: {error!r}")
+            return current
+
     async def refresh(self, _token: str) -> str:
         """`moq_wasm.connect`'s `refresh_token`."""
         token = await self.token()
@@ -192,7 +200,9 @@ async def _asked_to_stop(dispatcher: BotDispatcher) -> bool:
 async def _report(dispatcher: BotDispatcher, state: BotState, error: str | None = None) -> None:
     try:
         await dispatcher.heartbeat(state, error)
-    except (BotEnded, aiohttp.ClientError, TimeoutError) as report:
+    except BotEnded:
+        logger.info("the bot service had already ended the bot")
+    except (aiohttp.ClientError, TimeoutError) as report:
         logger.warning(f"cannot report {state} to the bot service: {report!r}")
 
 

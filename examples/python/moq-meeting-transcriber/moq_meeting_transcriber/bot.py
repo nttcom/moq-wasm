@@ -96,15 +96,20 @@ def recognizer_named(
 async def transcribe_room(args: argparse.Namespace, job: BotJob, dispatcher: BotDispatcher) -> None:
     async with aiohttp.ClientSession() as http:
         recognizer = recognizer_named(args, http, job.options.get("asr", DEFAULT_ASR), job.options.get("style"))
+        token = await dispatcher.token()
 
         async def connect() -> moq_wasm.Session:
-            token = await dispatcher.token()
-            return await moq_wasm.connect(
-                args.relay_url,
-                verify_certificate=not args.insecure,
-                token=token,
-                refresh_token=dispatcher.refresh if token else None,
-            )
+            nonlocal token
+            try:
+                return await moq_wasm.connect(
+                    args.relay_url,
+                    verify_certificate=not args.insecure,
+                    token=token,
+                    refresh_token=dispatcher.refresh if token else None,
+                )
+            except RuntimeError:
+                token = await dispatcher.token_to_reconnect(token)
+                raise
 
         await Room(connect, job.namespace_prefix, recognizer, job.grace_seconds).run()
 

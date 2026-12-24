@@ -22,6 +22,9 @@ class FakeDispatcher:
         self.issued += 1
         return f"token-{self.issued}"
 
+    async def token_to_reconnect(self, _current: str) -> str:
+        return await self.token()
+
     async def refresh(self, _token: str) -> str:
         return await self.token()
 
