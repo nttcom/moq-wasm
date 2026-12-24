@@ -127,6 +127,7 @@ When the user corrects a repeated mistake, fix it, add a row, and enforce it at 
 | `INFO` and above logs and spans use `.agents/rules/log-fields.md` names and fixed messages, and `ERROR` logs have a field that names what they are about | CI `repo-rules`, new lines only |
 | A change to the states or transitions of code a Quint or handwritten tla-ts model describes updates the model | CI `model-sync` (`.github/scripts/check-model-sync.py`), a warning: compare the two by hand; CI `model-based-tests` for models with a `// mbt:` line; CI `model-check` holds every instance to its `// expect:` line |
 | A function is shared, not copied from another file | CI `repo-rules`, new functions whose body has 7 lines or more |
+| TypeScript checks after an `await` that its session or call is still the current one | Nothing: `.agents/rules/coding-style.md` "Async / Tasks"; ESLint's `require-atomic-updates` misses it |
 | GitHub Actions workflow files parse and pass lint | CI `actionlint` |
 | CI runs every `tests/*/run.sh` and every Python example's tests, and a workflow starts for every path it selects a suite on | CI `repo-rules` (`.github/scripts/test_ci_runs_every_suite.py`) |
 | `Cargo.lock` matches `Cargo.toml` and formatting is clean before pushing | CI `repo-rules` (`cargo metadata --locked`) and Claude Code hook `.claude/hooks/check-push.py` |
