@@ -669,7 +669,10 @@ impl EventHandler for RelayEvents {
                 let Some((namespace, track_name)) = self.origin.release(&handler).await else {
                     return Some(SessionEvent::Unsubscribe(handler));
                 };
-                if let Some(track_name) = track_name.to_str() {
+                // The session's first handler releases every broadcast's subscriptions.
+                if namespace == self.track_namespace
+                    && let Some(track_name) = track_name.to_str()
+                {
                     self.ledger.finish(track_name);
                 }
                 tracing::info!(request_id, track_namespace = %namespace, %track_name, "UNSUBSCRIBE received; track released");
@@ -1758,6 +1761,52 @@ mod tests {
         relay
             .wait_for_request(&format!("PUBLISH live/cam/{VIDEO_TRACK_NAME}"))
             .await;
+    }
+
+    #[tokio::test]
+    async fn an_unsubscribe_leaves_the_same_named_track_of_another_broadcast_open() {
+        // Arrange: two broadcasts on one session, each sending an open group of its CMAF
+        // track, which the relay takes by SUBSCRIBE
+        let mut relay = FakeRelay::spawn("unsubscribe-other-broadcast");
+        let session = relay.connect().await;
+        let first = Broadcast::new(&session, vec!["first".to_string()]);
+        let second = Broadcast::new(&session, vec!["second".to_string()]);
+        let mut subscriptions = Vec::new();
+        for (broadcast, namespace) in [(&first, "first"), (&second, "second")] {
+            broadcast
+                .update_video_catalog(VIDEO_TRACK_NAME, video_track_info())
+                .await
+                .unwrap();
+            subscriptions.push(relay.subscribe(namespace, "video_cmaf").await);
+            broadcast
+                .send_object("video_cmaf", keyframe_object(1))
+                .await
+                .unwrap();
+        }
+        let subscriber = relay.session().await.subscriber();
+
+        // Act: the UNSUBSCRIBE is handled once the TRACK_STATUS sent after it is answered
+        subscriber.unsubscribe(&subscriptions[1]).await.unwrap();
+        tokio::time::timeout(
+            TEST_TIMEOUT,
+            subscriber.track_status(
+                parse_namespace_path("second"),
+                TrackName::from("video_cmaf"),
+                Vec::new(),
+            ),
+        )
+        .await
+        .expect("the TRACK_STATUS must be answered")
+        .unwrap();
+
+        // Assert
+        let streams = first.streams();
+        assert!(
+            streams
+                .iter()
+                .any(|stream| stream.track_name == "video_cmaf" && stream.is_open()),
+            "{streams:?}"
+        );
     }
 
     #[tokio::test]
