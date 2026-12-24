@@ -7,20 +7,9 @@ use std::{
 use anyhow::Context;
 use moqt::server::{CertificateFiles, write_self_signed_cert};
 use relay::ProcessGauges;
-use tokio::signal::unix::{SignalKind, signal};
 
 const CERT_DIR: &str = "keys";
 const CLOSE_FLUSH_TIMEOUT: Duration = Duration::from_secs(3);
-
-/// `docker stop` and Kubernetes stop the relay with SIGTERM, not SIGINT.
-async fn shutdown_signal() -> anyhow::Result<()> {
-    let mut terminate = signal(SignalKind::terminate())?;
-    tokio::select! {
-        result = tokio::signal::ctrl_c() => result?,
-        _ = terminate.recv() => {}
-    }
-    Ok(())
-}
 
 fn env_dir(name: &str) -> Option<PathBuf> {
     std::env::var_os(name)
@@ -110,7 +99,7 @@ async fn main() -> anyhow::Result<()> {
     );
     tracing::debug!("Ctrl+C or SIGTERM to shut down");
 
-    shutdown_signal().await?;
+    http_server::shutdown_signal().await?;
     tracing::info!(
         drain_timeout_secs = config.drain_timeout.as_secs(),
         "Shutdown signal received; draining client sessions (signal again to exit at once)"
@@ -121,7 +110,7 @@ async fn main() -> anyhow::Result<()> {
             let _ = tokio::time::timeout(CLOSE_FLUSH_TIMEOUT, client_handler.wait_idle()).await;
             tracing::info!("Relay server gracefully shutdown.");
         }
-        _ = shutdown_signal() => {
+        _ = http_server::shutdown_signal() => {
             tracing::warn!("Second shutdown signal received; exiting without waiting for the clients");
         }
     }
