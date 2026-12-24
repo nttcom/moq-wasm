@@ -24,7 +24,7 @@ impl LostTrackLookupJob {
                 tracing::debug!(
                     track_namespace = %entry.track_key.track_namespace,
                     track_name = %entry.track_key.track_name,
-                    "looking up publishers for a track that lost its last producer"
+                    "looking up publishers again for a track without a producer"
                 );
                 // The next publisher's ingest clears this; without one the
                 // cache is purged even if the viewers leave during the lookup.
@@ -762,7 +762,7 @@ mod tests {
 
         // Act
         let (handler, answered) = view(&ctx);
-        wait_until(|| ctx.directory.client_waits(&track_key()))
+        wait_until(|| ctx.directory.has_waiting_client(&track_key()))
             .await
             .expect("the viewer should join the creation");
         refusal.notify_one();

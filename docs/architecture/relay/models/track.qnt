@@ -31,8 +31,8 @@
 //
 // FETCH, SUBSCRIBE_UPDATE, the Forward State, the cache, the track route in
 // the route registry, malformed tracks, the drain and the lookup that follows
-// a lost publisher (`LostTrackLookupJob`; here the track ends without it) are
-// left out. So is the
+// a lost publisher or a failed creation (`LostTrackLookupJob`; here the track
+// ends or the creation fails without it) are left out. So is the
 // rule of a publisher's connection that its PUBLISH and the relay's SUBSCRIBE
 // of one track never both hold it (draft-18 §5.1, moqt `TrackSubscriptions`).
 // The model lets them meet in any order, so it covers every order moqt

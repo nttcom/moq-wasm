@@ -44,6 +44,10 @@ pub(crate) fn subscribe_publishers(
         .count();
     ctx.directory
         .add_pending_producers(entry, publishers.len(), exact_count);
+    ctx.directory.record_tried(
+        entry,
+        publishers.iter().map(|resolved| resolved.publisher.id()),
+    );
     for resolved in publishers {
         let _task = PendingProducerTask::run(
             ctx.clone(),

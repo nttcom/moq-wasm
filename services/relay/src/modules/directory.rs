@@ -24,6 +24,7 @@ use crate::modules::{
         delivery_control::DeliveryControl,
         delivery_stats::DeliveryCounters,
         publish_done_reason::PublishDoneReason,
+        publisher_id::PublisherId,
         publisher_match::PublisherMatch,
         runner_signals::DownstreamRunnerSignals,
         session_id::SessionId,
@@ -41,7 +42,9 @@ pub(crate) struct TrackEntry {
     generation: u64,
 }
 
-/// A track kept for a lookup, with a pending producer that stands for it.
+/// A track kept for a lookup, with a pending producer that stands for it: one
+/// that lost its last producer, or one whose creation failed while a client
+/// waits for it.
 pub(crate) struct LostTrack {
     pub(crate) entry: TrackEntry,
     pub(crate) viewer_session_id: SessionId,
@@ -175,7 +178,7 @@ impl InMemoryLocalPubSubDirectory {
     }
 
     /// The tracks to look publishers up for again. Without a receiver a track
-    /// ends with its last producer.
+    /// ends with its last producer, and a failed creation is not retried.
     pub(crate) fn lost_tracks(&self) -> mpsc::UnboundedReceiver<LostTrack> {
         let (sender, receiver) = mpsc::unbounded_channel();
         let _ = self.lost_tracks.set(sender);
@@ -503,7 +506,7 @@ impl InMemoryLocalPubSubDirectory {
     }
 
     #[cfg(test)]
-    pub(crate) fn client_waits(&self, track_key: &TrackKey) -> bool {
+    pub(crate) fn has_waiting_client(&self, track_key: &TrackKey) -> bool {
         self.upstream_tracks
             .get(track_key)
             .is_some_and(|track| track.client_remains())
@@ -572,6 +575,27 @@ impl InMemoryLocalPubSubDirectory {
         }
     }
 
+    pub(crate) fn record_waiting_client(&self, entry: &TrackEntry, session_id: SessionId) {
+        if let Some(mut track) = self.track_mut(entry) {
+            track.record_waiting_client(session_id);
+        }
+    }
+
+    pub(crate) fn record_tried(
+        &self,
+        entry: &TrackEntry,
+        publishers: impl IntoIterator<Item = PublisherId>,
+    ) {
+        if let Some(mut track) = self.track_mut(entry) {
+            track.record_tried(publishers);
+        }
+    }
+
+    pub(crate) fn may_try(&self, entry: &TrackEntry, publisher: &PublisherId) -> bool {
+        self.track_mut(entry)
+            .is_none_or(|track| track.may_try(publisher))
+    }
+
     pub(crate) fn begin_upstream_subscribe(
         &self,
         entry: &TrackEntry,
@@ -620,6 +644,10 @@ impl InMemoryLocalPubSubDirectory {
                 false
             }
             PendingProducersOutcome::CreationFailed => {
+                let track_key = track.key().clone();
+                if self.retry_creation(track.get_mut(), &track_key) {
+                    return false;
+                }
                 track.get_mut().fail_creation();
                 track.remove();
                 false
@@ -895,6 +923,21 @@ impl InMemoryLocalPubSubDirectory {
             .map(|entry| entry.key().clone())?;
         self.end_publisher_subscription(&track_key, publisher_session_id, end)
             .then_some(track_key)
+    }
+
+    fn retry_creation(&self, track: &mut Track, track_key: &TrackKey) -> bool {
+        let Some(sender) = self.lost_tracks.get() else {
+            return false;
+        };
+        let Some(viewer_session_id) = track.begin_retry() else {
+            return false;
+        };
+        sender
+            .send(LostTrack {
+                entry: Self::entry_of(track_key, track),
+                viewer_session_id,
+            })
+            .is_ok()
     }
 
     fn look_up_publishers_again(

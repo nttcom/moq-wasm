@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use crate::modules::domain::{
-    publisher_match::PublisherMatch, session_id::SessionId, session_peer::SessionPeer,
-    track_key::TrackKey,
+    publisher_id::PublisherId, publisher_match::PublisherMatch, session_id::SessionId,
+    session_peer::SessionPeer, track_key::TrackKey,
 };
 use crate::modules::{
     cascading::{
@@ -18,6 +18,15 @@ use crate::modules::{
 pub(crate) enum UpstreamPublisher {
     Session(SessionId),
     Relay(RelayInfo),
+}
+
+impl UpstreamPublisher {
+    pub(crate) fn id(&self) -> PublisherId {
+        match self {
+            Self::Session(session_id) => PublisherId::Session(*session_id),
+            Self::Relay(relay) => PublisherId::Relay(relay.relay_id.clone()),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
