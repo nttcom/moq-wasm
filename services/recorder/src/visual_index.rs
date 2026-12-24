@@ -700,6 +700,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn moq_sources_carry_the_content_they_were_recorded_as() {
+        // Arrange: a member with two video archives, the second listed as a screen share
+        let store = RecordingStore::open(&url::Url::parse("memory:///").unwrap()).unwrap();
+        let archives = vec![recorded_video_archive(0), recorded_video_archive(0)];
+        stored_room_in(&store, vec![("anon/room/alice", archives)]).await;
+        let key = room_record_key();
+        let manifest_path = store.recording_dir(&key).join("manifest.json");
+        let stored = store.object_store().get(&manifest_path).await.unwrap();
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&stored.bytes().await.unwrap()).unwrap();
+        let member = &mut manifest["members"][0];
+        let screen_share = member["camera"].as_array_mut().unwrap().pop().unwrap();
+        member["screen_share"] = serde_json::json!([screen_share]);
+        store
+            .object_store()
+            .put(&manifest_path, PutPayload::from(manifest.to_string()))
+            .await
+            .unwrap();
+        let recording = StoredRecording::open(&store, &key, "anon/room")
+            .await
+            .unwrap();
+
+        // Act
+        let sources = moq_video_sources(Arc::new(recording)).await.unwrap();
+
+        // Assert
+        let mut contents: Vec<_> = sources
+            .iter()
+            .map(|source| (source.source.as_str(), source.content))
+            .collect();
+        contents.sort_by_key(|(source, _)| *source);
+        assert_eq!(
+            contents,
+            [
+                ("anon/room/alice/camera", Content::Camera),
+                ("anon/room/alice/screen_share", Content::ScreenShare),
+            ]
+        );
+    }
+
+    #[tokio::test]
     async fn indexes_mp4_video_frames_of_each_member_and_screen_share_on_the_room_timeline() {
         // Arrange: two members' camera files and a screen share, shifted 3 s and 5 s
         let dir = scratch_dir();
