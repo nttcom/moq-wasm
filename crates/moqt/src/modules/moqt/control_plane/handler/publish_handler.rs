@@ -4,7 +4,8 @@ use crate::modules::moqt::version::{OutgoingResponse, RequestSummary};
 use std::sync::Arc;
 
 use crate::{
-    LastSubscribeUpdate, PublisherInitiatedSubscription, Subscription, TrackProperties,
+    LastSubscribeUpdate, PublisherInitiatedSubscription, Subscription, SubscriptionEnd,
+    TrackProperties,
     modules::moqt::{
         control_plane::{
             control_messages::messages::{
@@ -41,6 +42,9 @@ pub struct PublishHandler {
     pub new_group_request: Option<u64>,
     trace_context: Option<TraceContext>,
     guard: ResponseGuard,
+    /// Registered when the PUBLISH is read, since the publisher may send
+    /// PUBLISH_DONE before the PUBLISH_OK.
+    end: SubscriptionEnd,
 }
 
 impl PublishHandler {
@@ -70,9 +74,14 @@ impl PublishHandler {
             .connection()
             .assign_peer_track_alias(publish_message.track_alias)
             .get();
+        let end = session_context
+            .event_sender
+            .subscription_ends()
+            .register(request_id);
         Self {
             session_context,
             guard,
+            end,
             request_id,
             wire_track_alias: publish_message.track_alias,
             track_namespace: publish_message.track_namespace_tuple,
@@ -111,11 +120,6 @@ impl PublishHandler {
             delivery_timeout: self.delivery_timeout,
             new_group_request,
         };
-        let end = self
-            .session_context
-            .event_sender
-            .subscription_ends()
-            .register(self.request_id);
         self.guard
             .accept(OutgoingResponse::PublishOk(publish_ok))
             .await?;
@@ -140,7 +144,7 @@ impl PublishHandler {
                 new_group_request,
                 track_properties: self.track_properties.clone(),
                 last_update: LastSubscribeUpdate::default(),
-                end,
+                end: self.end.clone(),
             },
         ))
     }
