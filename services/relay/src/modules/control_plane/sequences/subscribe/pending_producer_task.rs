@@ -268,6 +268,10 @@ impl UpstreamRequest<'_> {
         } = *self;
         let track_key = &entry.track_key;
         let publisher_peer = session_peer(publisher_session_id, &ctx.forwarder).await;
+        if let Some(new_group_request) = new_group_request {
+            ctx.directory
+                .record_new_group_request(entry, new_group_request);
+        }
         let subscription = match ctx
             .forwarder
             .subscribe(

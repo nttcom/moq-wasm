@@ -35,7 +35,16 @@ impl NewGroupRequestGate {
         true
     }
 
+    /// Recorded before each upstream SUBSCRIBE that carries it; repeating it
+    /// keeps what an earlier one's SUBSCRIBE_OK told.
     pub(crate) fn record_in_subscribe(&mut self, new_group_request: u64) {
+        if self
+            .last_sent
+            .as_ref()
+            .is_some_and(|sent| sent.in_subscribe && sent.new_group_request == new_group_request)
+        {
+            return;
+        }
         self.last_sent = Some(SentRequest {
             new_group_request,
             largest_group: None,
@@ -158,6 +167,21 @@ mod tests {
 
         // Act
         let admitted = gate.admit(0, Some(9));
+
+        // Assert
+        assert!(!admitted);
+    }
+
+    #[test]
+    fn a_second_upstream_subscribe_keeps_what_the_first_one_was_told() {
+        // Arrange: one publisher answered before the other one was asked
+        let mut gate = NewGroupRequestGate::default();
+        gate.record_in_subscribe(0);
+        gate.subscribe_answered(LARGEST_GROUP);
+        gate.record_in_subscribe(0);
+
+        // Act
+        let admitted = gate.admit(0, LARGEST_GROUP);
 
         // Assert
         assert!(!admitted);
