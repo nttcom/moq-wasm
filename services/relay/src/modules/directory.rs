@@ -577,7 +577,7 @@ impl InMemoryLocalPubSubDirectory {
             Entry::Vacant(entry) => {
                 let mut track = self.new_track(CreationState::Creating);
                 track.reserve(session_id, requester);
-                let lookup = track.search.start(Attempt::EXACT_CLIENT);
+                let lookup = track.search.start_lookup(requester);
                 let creation = match requester {
                     SessionPeer::Client => track.search.creation(),
                     SessionPeer::Relay => track.search.await_client_producer().0,
@@ -603,13 +603,6 @@ impl InMemoryLocalPubSubDirectory {
             .into_iter()
             .map(|(publisher, attempt)| track.search.start_for(publisher, attempt))
             .collect()
-    }
-
-    pub(crate) fn found_no_publisher(&self, entry: &TrackEntry) {
-        if let Some(mut track) = self.track_mut(entry) {
-            let has_producers = !track.producers.is_empty();
-            track.search.found_no_publisher(has_producers);
-        }
     }
 
     pub(crate) fn may_try(
@@ -654,8 +647,8 @@ impl InMemoryLocalPubSubDirectory {
         self.end_pending_producer(track, failure, attempt)
     }
 
-    /// The attempt's SUBSCRIBE is unanswered for too long for anyone to wait
-    /// for it. Returns whether the track ended.
+    /// The attempt's SUBSCRIBE is unanswered for `PATIENCE`. Returns whether
+    /// that ended the track.
     pub(crate) fn attempt_overdue(&self, entry: &TrackEntry, attempt: AttemptId) -> bool {
         let Some(mut track) = self.occupied_track(entry) else {
             return false;

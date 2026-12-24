@@ -28,10 +28,13 @@ impl LostTrackLookupJob {
                     track_name = %entry.track_key.track_name,
                     "looking up publishers again for a track"
                 );
-                // A lookup for a client is for a track without a producer. The
-                // next publisher's ingest clears this; without one the cache is
-                // purged even if the viewers leave during the lookup.
-                if requester == SessionPeer::Client {
+                // A lookup for a client is for a track without a producer,
+                // unless one joined meanwhile. The next publisher's ingest
+                // clears this; without one the cache is purged even if the
+                // viewers leave during the lookup.
+                if requester == SessionPeer::Client
+                    && ctx.directory.track_state(&entry.track_key).is_none()
+                {
                     ctx.cache_store.publisher_left(&entry.track_key);
                 }
                 let _task = TrackCreationTask::run(
@@ -400,23 +403,6 @@ mod tests {
             Some(moqt::RequestFailure::Timeout.into()),
             attempt,
         );
-
-        // Act
-        relay.lose_publisher().await;
-
-        // Assert
-        relay.wait_for_producer(RELAY_B_SESSION).await;
-        assert_eq!(relay.viewer.try_recv(), Err(TryRecvError::Empty));
-    }
-
-    #[tokio::test]
-    async fn a_lookup_that_found_nobody_before_a_producer_joined_does_not_stop_the_next() {
-        // Arrange: a PUBLISH fed the track while the first lookup ran
-        let mut relay = Relay::watching(track_key(), SessionPeer::Relay).await;
-        let (session, _) = recorded_session_answering_subscribe(|| ContentExists::False);
-        relay.publish_on_relay_b(session).await;
-        let entry = relay.ctx.directory.track_entry(&relay.track_key).unwrap();
-        relay.ctx.directory.found_no_publisher(&entry);
 
         // Act
         relay.lose_publisher().await;

@@ -324,7 +324,6 @@ async fn a_lookup_for_a_relay_leaves_the_viewers_lost_publisher_to_be_looked_up_
         .await
         .expect("the client viewer's track is kept for a lookup at other relays");
     // The lookup, which the relay waits for too, finds nobody.
-    ctx.directory.found_no_publisher(&lost.entry);
     ctx.directory
         .pending_producer_ended(&lost.entry, None, lost.attempt);
     finish(&ctx, RELAY_SUBSCRIBER, step).await;

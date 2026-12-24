@@ -161,9 +161,6 @@ module track {
     publishing: Set[str],
     // The subscriptions each publisher serves the relay.
     alive: Set[Upstream],
-    // A subscriber was told PUBLISH_DONE while an upstream SUBSCRIBE could
-    // still feed the track.
-    doneWhileAwaitingProducer: bool,
   }
 
   var st: State
@@ -192,7 +189,6 @@ module track {
     joining: Set(),
     publishing: Set(),
     alive: Set(),
-    doneWhileAwaitingProducer: false,
   }
 
   // --- Track helpers -----------------------------------------------------
@@ -305,34 +301,11 @@ module track {
       creations: state.creations.set(state.track.gen, Creating),
     }
 
-  // Whether a relay SUBSCRIBE waits for a client producer of the live track.
-  pure def relayWaits(state: State): bool =
-    val g = state.track.gen
-    and {
-      state.track.reservations.relay > 0,
-      state.clientCreations.keys().contains(g),
-      state.clientCreations.get(g) == Creating,
-    }
-
-  // Whether something left in flight can serve whoever waits: an overdue
-  // attempt still can.
-  pure def waitedFor(state: State): bool =
-    val t = state.track
-    or {
-      fresh(state) > 0,
-      clientRemains(t) and t.pending > 0,
-      relayWaits(state) and t.pendingClient > 0,
-    }
-
-  // `outlive_last_producer`, then `last_producer_left`.
+  // `outlive_last_producer`, then `last_producer_left`: an attempt keeps the
+  // track whoever waits, and one that is overdue still can bring a producer.
   pure def lastProducerLeft(state: State): State =
-    if (waitedFor(state)) endRelayConsumers(awaitProducer(state))
-    else
-      {
-        ...endTrack(state),
-        doneWhileAwaitingProducer:
-          state.doneWhileAwaitingProducer or (fresh(state) > 0 and state.track.consumers != Set()),
-      }
+    if (state.track.pending > 0) endRelayConsumers(awaitProducer(state))
+    else endTrack(state)
 
   // `InMemoryLocalPubSubDirectory::end_publisher_subscription`.
   pure def endPublisherSubscription(state: State, publisher: str): State =
@@ -359,7 +332,7 @@ module track {
     val g = state.track.gen
     val settled = if (state.track.pendingClient == 0) settleClient(state, g, Failed) else state
     val t = settled.track
-    if (t.producers != Set() or waitedFor(settled))
+    if (t.producers != Set() or t.pending > 0)
       endRelayConsumers(settled)
     else
       val failed = { ...settled, creations: settled.creations.set(g, Failed) }
@@ -430,23 +403,16 @@ module track {
     else
       val reserved = { ...state, track: reserve(t, x, 1) }
       if (isRelay(x) and not(hasClientProducer(t)))
-        // `PublisherSearch::await_client_producer`: a new wait begins a new
+        // `PublisherSearch::await_client_producer`: each wait begins a new
         // round, and a lookup belongs to it.
-        val waitsAlready =
-          state.clientCreations.keys().contains(t.gen) and state.clientCreations.get(t.gen) == Creating
-        val round =
-          if (waitsAlready) t.relayRound
-          else {
-            lookedUp: false,
-            tried: state.tasks.filter(task => task.gen == t.gen).map(task => task.pub),
-          }
         val startsLookup = freshClient(state) == 0
+        val round = {
+          lookedUp: startsLookup,
+          tried: state.tasks.filter(task => task.gen == t.gen).map(task => task.pub),
+        }
         val awaiting = {
           ...reserved,
-          track: {
-            ...reserved.track,
-            relayRound: { ...round, lookedUp: round.lookedUp or startsLookup },
-          },
+          track: { ...reserved.track, relayRound: round },
           clientCreations: state.clientCreations.put(t.gen, Creating),
           subs: state.subs.set(x, { phase: Waiting, gen: t.gen, attempts: attempts, client: true }),
         }
@@ -638,12 +604,7 @@ module track {
         val skipped = overdueTasks(st).map(task => task.pub)
         c.found.exclude(
           if (round.lookedUp and not(asksAgain)) skipped.union(round.tried) else skipped)
-    // `found_no_publisher`.
-    val exhausted =
-      if (found == Set() and not(isRelay(c.requester)) and isLive(t, c.gen) and t.producers == Set())
-        { ...done, track: { ...t, clientRound: { ...t.clientRound, lookedUp: true } } }
-      else done
-    val spawned = if (found == Set()) exhausted else spawnTasks(exhausted, c.gen, found)
+    val spawned = if (found == Set()) done else spawnTasks(done, c.gen, found)
     // The creator stands for a lookup that can bring a client producer.
     st' = pendingProducerEnded(spawned, c.gen, "lookup"),
   }
@@ -965,16 +926,10 @@ module track {
       st.track.reservations.relay == holders.filter(x => isRelay(x)).size(),
     }
 
-  // A creation fails only once no upstream SUBSCRIBE that is not overdue is
-  // in flight for it; only relays gone or not waiting leave an overdue one
-  // behind.
+  // A creation fails only once no upstream SUBSCRIBE is in flight for it.
   val creationFailsLast: bool =
     st.tasks.forall(t =>
-      (t.phase == Subscribing and not(t.overdue)) implies st.creations.get(t.gen) != Failed)
-
-  // `outlive_last_producer`: consumers wait for an upstream SUBSCRIBE in
-  // flight instead of ending.
-  val noDoneWhileAwaitingProducer: bool = not(st.doneWhileAwaitingProducer)
+      t.phase == Subscribing implies st.creations.get(t.gen) != Failed)
 
   // Split horizon: a relay consumer is served only while the track has a
   // client producer or an attempt is not overdue, so two relays
@@ -999,7 +954,6 @@ module track {
     quiescentUpstreamsAreNeeded,
     reservationsMatch,
     creationFailsLast,
-    noDoneWhileAwaitingProducer,
     splitHorizon,
     quiescentRelayUpstreamsServeClients,
   }
