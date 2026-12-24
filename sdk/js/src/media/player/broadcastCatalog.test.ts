@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
-import { BroadcastCatalog, type BroadcastCatalogListener } from './broadcastCatalog'
-import type { PublishDone } from '../../core/session'
+import { BroadcastCatalog, type BroadcastCatalogListener, catalogText } from './broadcastCatalog'
+import { SessionClosedError, type PublishDone } from '../../core/session'
 import { FakeTextTrackSession } from './testing/fakeTextTrackSession'
 import { settle } from '../../testing/settle'
 import { collectReportedErrors } from '../internal/testing/reportedErrors'
@@ -392,4 +392,61 @@ test('a listener whose onDecryptionError throws is reported and every listener s
   // Assert
   expect(reported).toEqual([error])
   expect(errors).toEqual(['wrong-key'])
+})
+
+test('catalogText resolves with the catalog text and starts the subscription if needed', async () => {
+  // Arrange
+  const fake = new FakeTextTrackSession()
+  const catalog = new BroadcastCatalog(fake.session, ['room', 'alice'])
+
+  // Act
+  const reading = catalogText(catalog)
+  await settle()
+  fake.open('catalog')[0].deliver(1n, 'v1')
+
+  // Assert
+  await expect(reading).resolves.toBe('v1')
+  await catalog.close()
+})
+
+test('catalogText rejects when the publisher is absent', async () => {
+  // Arrange
+  const fake = new FakeTextTrackSession()
+  fake.absent = true
+  const catalog = new BroadcastCatalog(fake.session, ['room', 'alice'])
+
+  // Act / Assert
+  await expect(catalogText(catalog)).rejects.toThrow('room/alice has no catalog')
+  await catalog.close()
+})
+
+test('catalogText rejects when the catalog closes while it waits', async () => {
+  // Arrange
+  const fake = new FakeTextTrackSession()
+  const catalog = new BroadcastCatalog(fake.session, ['room', 'alice'])
+  await catalog.start()
+  const reading = catalogText(catalog)
+  await settle()
+
+  // Act
+  await catalog.close()
+
+  // Assert
+  await expect(reading).rejects.toThrow('room/alice catalog closed')
+})
+
+test('catalogText rejects with SessionClosedError when the session closes while it waits', async () => {
+  // Arrange
+  const fake = new FakeTextTrackSession()
+  const catalog = new BroadcastCatalog(fake.session, ['room', 'alice'])
+  await catalog.start()
+  const reading = catalogText(catalog)
+  await settle()
+
+  // Act
+  fake.finishSession({ code: 16, reason: 'lost' })
+
+  // Assert
+  await expect(reading).rejects.toBeInstanceOf(SessionClosedError)
+  await catalog.close()
 })

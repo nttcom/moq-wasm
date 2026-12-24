@@ -1,4 +1,5 @@
 import type {
+  CloseInfo,
   MoqLocation,
   MoqNamespaceWatch,
   MoqSession,
@@ -32,10 +33,18 @@ export class FakeTextTrackSession {
   readonly subscriptions: FakeTextSubscription[] = []
   readonly watches: FakeNamespaceWatch[] = []
   readonly absentTracks = new Set<string>()
+  readonly closed: Promise<CloseInfo>
+  readonly finishSession: (info: CloseInfo) => void
   absent = false
   holdsForPublisher = false
   largest: MoqLocation | undefined
   private held: { accept: () => void; refuse: (error: RequestError) => void }[] = []
+
+  constructor() {
+    const deferred = Promise.withResolvers<CloseInfo>()
+    this.closed = deferred.promise
+    this.finishSession = deferred.resolve
+  }
 
   get heldCount(): number {
     return this.held.length

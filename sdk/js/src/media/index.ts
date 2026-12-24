@@ -62,7 +62,8 @@ export {
   type BroadcastCatalogListener,
   type BroadcastCatalogOptions,
   type CatalogDecryptionError,
-  BroadcastCatalog
+  BroadcastCatalog,
+  catalogText
 } from './player/broadcastCatalog'
 export { type PlaybackGroupCallbacks, type PlaybackGroupState, PlaybackGroup } from './player/playbackGroup'
 export type { LatencyTolerance } from './player/adaptiveBitrate'

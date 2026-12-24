@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import type { CloseInfo, MoqFetch, MoqLocation, MoqSubscription, ReceivedObject } from '../core/session'
+import type { MoqFetch, MoqLocation, MoqSubscription, ReceivedObject } from '../core/session'
 import { SessionClosedError } from '../core/session'
 import { settle } from '../testing/settle'
 import { BroadcastCatalog } from './player/broadcastCatalog'
@@ -32,15 +32,6 @@ class FakeRecordingSession extends FakeTextTrackSession {
   readonly largestByTrack = new Map<string, MoqLocation>()
   readonly closeFailures = new Map<string, Error>()
   catalogError: Error | undefined
-  readonly closed: Promise<CloseInfo>
-  readonly finishSession: (info: CloseInfo) => void
-
-  constructor() {
-    super()
-    const deferred = Promise.withResolvers<CloseInfo>()
-    this.closed = deferred.promise
-    this.finishSession = deferred.resolve
-  }
 
   override async subscribeCurrentGroup(
     namespace: string[],

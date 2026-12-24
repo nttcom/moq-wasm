@@ -1,4 +1,4 @@
-import type { MoqSession, PublishDone } from '../../core/session'
+import { type MoqSession, type PublishDone, SessionClosedError } from '../../core/session'
 import { forwardSdkLog, sdkLog } from '../../core/log'
 import { CATALOG_TRACK_NAME } from '../catalog'
 import { getErrorMessage } from '../internal/status'
@@ -217,6 +217,28 @@ export class BroadcastCatalog {
   /** @internal */
   unresolvedDecryptionErrors(): readonly CatalogDecryptionError[] {
     return [...this.decryptionErrors]
+  }
+}
+
+/// The newest catalog text a `BroadcastCatalog` reports, starting its
+/// subscription if needed. The caller closes the catalog: closing the catalog
+/// or the session rejects the wait (with `SessionClosedError` for the
+/// session), and a catalog whose publisher is absent rejects without waiting
+/// for the publisher.
+export async function catalogText(catalog: BroadcastCatalog): Promise<string> {
+  const { promise, resolve, reject } = Promise.withResolvers<string>()
+  const where = catalog.namespace.join('/')
+  const unlisten = catalog.listen({
+    onCatalog: resolve,
+    onPublisherAbsent: () => reject(new Error(`${where} has no catalog`)),
+    onClosed: () => reject(new Error(`${where} catalog closed`))
+  })
+  void catalog.session.closed.then((info) => reject(new SessionClosedError(info)))
+  try {
+    const [, text] = await Promise.all([catalog.start(), promise])
+    return text
+  } finally {
+    unlisten()
   }
 }
 
