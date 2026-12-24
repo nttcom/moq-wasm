@@ -40,6 +40,7 @@ Lower layers are shared crates: `moqt`, `broadcast`, `msf`, `mediapack`, `sdk/js
 - Encapsulate background tasks in a struct owning `JoinHandle`; spawn via `run() -> Self`.
 - For command-driven tasks, store `mpsc::Sender` alongside `JoinHandle` (actor pattern).
 - Place task files in the directory matching their responsibility, not necessarily their spawn site (e.g. `crates/moqt/src/modules/moqt/runtime/tasks/uni_stream_receive_task.rs`).
+- After an `await` in TypeScript, the call, session, or page may have been closed, restarted, or switched. Before writing state or sending, check that what you started with is still the current one, on every pass of a loop; update React state from its previous value (`setX((x) => ...)`).
 
 ## Async Primitives
 - Prefer `tokio` over `std` for async synchronization, file I/O, and time.

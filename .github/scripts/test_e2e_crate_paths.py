@@ -6,13 +6,14 @@ import shlex
 import unittest
 
 from e2e_workflow import (
-    REPO,
-    case_blocks,
+    PYTHON_WORKFLOW,
+    appended_suites,
     dependency_closure,
+    on_paths,
+    suite_patterns,
     workflow_lines,
 )
 
-PYTHON_WORKFLOW = REPO / ".github/workflows/python.yml"
 PYTHON_ROOTS = ("python", "relay", "vts", "auth-token")
 EXPECTED_SUITES = frozenset(
     {
@@ -39,60 +40,6 @@ EXPECTED_SUITES = frozenset(
         "sip_gateway",
     }
 )
-
-
-def on_paths(workflow=None):
-    patterns = []
-    in_paths = False
-    lines = workflow_lines() if workflow is None else workflow_lines(workflow)
-    for line in lines:
-        if line.strip() == "paths: &paths":
-            in_paths = True
-            continue
-        if not in_paths:
-            continue
-        if line.strip().startswith("push:"):
-            break
-        match = re.fullmatch(r'\s*-\s+"?([^"\s]+)"?\s*', line)
-        if match:
-            patterns.append(match.group(1))
-    return patterns
-
-
-def loop_suites_before(index):
-    for line in reversed(workflow_lines()[:index]):
-        match = re.fullmatch(r"\s*for suite in (.+); do", line)
-        if match:
-            return match.group(1).split()
-    raise AssertionError(f"no for suite loop encloses the case block at line {index + 1}")
-
-
-def appended_suites(statement):
-    match = re.fullmatch(r"compose_suites\+=\((.+)\);?", statement)
-    if not match:
-        return None
-    return [token.strip('"') for token in match.group(1).split()]
-
-
-def suite_patterns():
-    patterns = {}
-    for block_patterns, body, start in case_blocks():
-        if any('"$suite"' in pattern for pattern in block_patterns):
-            for suite in loop_suites_before(start):
-                expanded = [pattern.replace('"$suite"', suite) for pattern in block_patterns]
-                patterns.setdefault(suite, []).extend(expanded)
-            continue
-        for statement in body:
-            statement = statement.removesuffix(";;").strip()
-            match = re.fullmatch(r"([a-z_]+)=true", statement)
-            if match:
-                patterns.setdefault(match.group(1), []).extend(block_patterns)
-                continue
-            appended = appended_suites(statement)
-            if appended is not None:
-                for suite in appended:
-                    patterns.setdefault(suite, []).extend(block_patterns)
-    return patterns
 
 
 def expand_tokens(tokens, arrays, loop_suite=None):
@@ -180,17 +127,6 @@ def is_selected(directory, patterns):
     return included and not excluded
 
 
-def python_case_patterns():
-    patterns = []
-    for line in workflow_lines(PYTHON_WORKFLOW):
-        match = re.fullmatch(r"\s*(.+)\) pytest=true ;;", line)
-        if match:
-            patterns.extend(match.group(1).split("|"))
-    if not patterns:
-        raise AssertionError("no pytest=true case block in python.yml")
-    return patterns
-
-
 class E2ECratePaths(unittest.TestCase):
     def test_suites_match_expected(self):
         # Arrange
@@ -254,7 +190,7 @@ class E2ECratePaths(unittest.TestCase):
 
     def test_python_workflow_case_covers_dependencies(self):
         # Arrange
-        patterns = python_case_patterns()
+        patterns = suite_patterns(PYTHON_WORKFLOW)["pytest"]
 
         # Act
         missing = sorted(
