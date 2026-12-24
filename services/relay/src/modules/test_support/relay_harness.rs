@@ -33,7 +33,10 @@ use crate::modules::{
         session_id::SessionId,
         track_key::TrackKey,
     },
-    session::{data_receiver::receiver::DataReceiver, session_event::SessionEvent},
+    session::{
+        data_receiver::receiver::DataReceiver, running_fetches::RunningFetches,
+        session_event::SessionEvent,
+    },
 };
 
 pub(crate) mod fixtures;
@@ -621,7 +624,12 @@ impl RelayHarness {
             group_order,
             wait,
         };
-        let join_handle = tokio::spawn(async move { deliver_fetch(&request, &sender).await });
+        let running_fetch = Arc::new(RunningFetches::default()).register(0);
+        let join_handle = tokio::spawn(async move {
+            let mut cancellation = running_fetch.cancellation();
+            deliver_fetch(&request, &sender, &mut cancellation).await;
+            drop(running_fetch);
+        });
         FetchDeliveryHandle { sent, join_handle }
     }
 

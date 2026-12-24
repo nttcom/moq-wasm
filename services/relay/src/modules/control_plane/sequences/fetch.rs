@@ -25,7 +25,7 @@ use crate::modules::{
     },
     directory::InMemoryLocalPubSubDirectory,
     domain::{session_id::SessionId, session_peer::SessionPeer, track_key::TrackKey},
-    session::handler::fetch::FetchHandler,
+    session::{handler::fetch::FetchHandler, running_fetches::RunningFetches},
 };
 
 pub(crate) struct Fetch;
@@ -112,6 +112,7 @@ impl Fetch {
         ctx: &RelayContext,
         session_id: SessionId,
         handler: Box<dyn FetchHandler>,
+        running_fetches: &Arc<RunningFetches>,
     ) {
         let RelayContext {
             directory: table,
@@ -183,18 +184,21 @@ impl Fetch {
                     group_order: handler.group_order(),
                     wait: fill_budget.delivery_wait(handler.marks_unknown_ranges()),
                 };
-                super::start_fetch_delivery(forwarder, fetch_request).await;
+                let running_fetch = running_fetches.register(request_id);
+                super::start_fetch_delivery(forwarder, fetch_request, running_fetch).await;
             }
             None => {
                 // Joining Fetches forward as Standalone: the target is already
                 // resolved to the absolute range whose end is the equivalent
                 // Standalone Fetch encoding (§9.16.2.1, largest + 1).
+                let running_fetch = running_fetches.register(request_id);
                 let _upstream_fetch = UpstreamFetchTask::run(UpstreamFetchStart {
                     session_id,
                     handler,
                     target,
                     ctx: ctx.clone(),
                     fill_budget,
+                    running_fetch,
                 });
             }
         }
@@ -790,6 +794,7 @@ mod tests {
         )
         .await;
         let oks = handler.oks.clone();
+        let running_fetches = Arc::new(RunningFetches::default());
         Fetch
             .handle(
                 &RelayContext {
@@ -800,6 +805,7 @@ mod tests {
                 },
                 SUBSCRIBER,
                 Box::new(handler),
+                &running_fetches,
             )
             .await;
         let delivered = wait_until(|| !subscriber_recorded.fetch_senders_opened().is_empty())
@@ -1215,6 +1221,7 @@ mod tests {
             session_repository_with_sessions(vec![], VerifiedToken::full_access()).await;
         let handler =
             MockFetchHandler::fetching(standalone_fetch_params(location(1, 2), location(1, 4)));
+        let running_fetches = Arc::new(RunningFetches::default());
         Fetch
             .handle(
                 &RelayContext {
@@ -1224,6 +1231,7 @@ mod tests {
                 },
                 2,
                 Box::new(handler.clone()),
+                &running_fetches,
             )
             .await;
         handler.fetch_oks.lock().unwrap().clone()

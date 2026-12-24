@@ -504,4 +504,8 @@ impl FetchSender for MockFetchSender {
             .send(FetchSent::Reset(error_code))
             .map_err(|_| anyhow::anyhow!("subscriber side dropped"))
     }
+
+    async fn cancel(&self) -> anyhow::Result<()> {
+        self.reset(DataStreamResetCode::Cancelled).await
+    }
 }
