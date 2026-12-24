@@ -500,6 +500,8 @@ impl TrackWriter {
 #[wasm_bindgen]
 impl TrackWriter {
     /// `loc_header` is the object's LOC properties (draft-ietf-moq-loc-04).
+    /// On a broadcast with keys only Audio Level and Video Config of them are
+    /// encrypted; the relay can read the others.
     /// Resolves to the object's group id when a subscriber took it, and to
     /// `undefined` otherwise; it is cached either way. An object within a
     /// group that was never started is dropped.

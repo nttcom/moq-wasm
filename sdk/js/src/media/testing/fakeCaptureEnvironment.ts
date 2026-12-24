@@ -158,8 +158,8 @@ class FakeMediaBroadcast {
   async publishTrack(
     name: string,
     retentionMs?: number,
-    _publish?: boolean,
-    _datagram?: boolean,
+    publish?: boolean,
+    datagram?: boolean,
     priority?: number
   ): Promise<FakeTrackWriter> {
     if (this.publishTrackFailure) {
@@ -170,6 +170,8 @@ class FakeMediaBroadcast {
       namespace: [...this.namespace],
       track: name,
       options: { priority, retentionMs },
+      publish,
+      datagram,
       writer
     })
     return writer
@@ -180,6 +182,11 @@ export type FakeTrackWrite = { payload: string; newGroup: boolean }
 
 export class FakeTrackWriter {
   readonly writes: FakeTrackWrite[] = []
+  ends = 0
+
+  async end(): Promise<void> {
+    this.ends += 1
+  }
 
   async write(payload: Uint8Array, newGroup: boolean, _locHeader: unknown): Promise<undefined> {
     this.writes.push({ payload: new TextDecoder().decode(payload), newGroup })
@@ -191,6 +198,8 @@ export type FakePublishedTrack = {
   namespace: string[]
   track: string
   options: PublishTrackOptions
+  publish?: boolean
+  datagram?: boolean
   writer: FakeTrackWriter
 }
 

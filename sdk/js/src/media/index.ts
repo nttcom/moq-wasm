@@ -21,6 +21,7 @@ export {
   type TrackInput,
   createBroadcast
 } from './localBroadcast'
+export type { PublishTrackOptions } from '../core/session'
 export { type AudioProcessor, type ProcessedAudio, rnnoise } from './audioProcessor'
 export {
   type RemoteBroadcastListener,
@@ -91,5 +92,5 @@ export {
   buildMsfCatalogJson,
   extractCatalogTracks
 } from './catalog'
-export { Mp4Broadcast, parseCatalog } from '../../pkg/moqt'
+export { Mp4Broadcast, parseCatalog, type TrackWriter } from '../../pkg/moqt'
 export { type Mp4AudioInfo, type Mp4VideoInfo, Mp4File, openMp4 } from './mp4File'

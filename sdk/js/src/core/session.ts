@@ -371,7 +371,9 @@ export class MoqSession {
   }
 
   /// Numbers, caches and sends what the writer writes, and answers the track's
-  /// SUBSCRIBE and FETCH. The track is sent in plaintext, never encrypted.
+  /// SUBSCRIBE and FETCH. The track is sent in plaintext, never encrypted; to
+  /// publish an encrypted track in a broadcast, use `LocalBroadcast.publishTrack`
+  /// from `moq-wasm/media`.
   async publishTrack(namespace: string[], track: string, options: PublishTrackOptions = {}): Promise<Moqt.TrackWriter> {
     checkInteger('publisher priority', options.priority, 0, 0xff)
     return this.inner.publishTrack(

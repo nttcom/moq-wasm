@@ -438,6 +438,8 @@ export interface LocalBroadcast {
     // (undocumented)
     readonly namespace: string[];
     // (undocumented)
+    publishTrack(name: string, options?: PublishTrackOptions): Promise<TrackWriter>;
+    // (undocumented)
     removeSource(name: string): Promise<void>;
     // (undocumented)
     source(name: string): LocalSource | undefined;
@@ -786,6 +788,14 @@ export type ProcessedAudio = {
 };
 
 // @public (undocumented)
+export type PublishTrackOptions = {
+    retentionMs?: number;
+    publish?: boolean;
+    datagram?: boolean;
+    priority?: number;
+};
+
+// @public (undocumented)
 export function readRecordedEvents(catalog: BroadcastCatalog, participant: string): Promise<RecordedEvent[]>;
 
 // @public (undocumented)
@@ -955,6 +965,18 @@ export function subscribeTranscript(session: MoqSession, room: string[], onRecor
 
 // @public (undocumented)
 export type TrackInput = true | MediaTrackConstraints | MediaStreamTrack;
+
+// @public (undocumented)
+export class TrackWriter {
+    // (undocumented)
+    [Symbol.dispose](): void;
+    end(): Promise<void>;
+    // (undocumented)
+    free(): void;
+    nextSubscriber(): Promise<boolean>;
+    write(payload: Uint8Array, new_group: boolean, loc_header: any): Promise<bigint | undefined>;
+    writeGroup(payload: Uint8Array): Promise<bigint | undefined>;
+}
 
 // @public (undocumented)
 export type TranscriptRecord = {
