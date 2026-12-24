@@ -12,7 +12,7 @@ const MICROS_PER_MILLI = 1_000
 /// every chunk would miss its time.
 export type BufferPolicy = { minimumMs: number; maximumMs: number; arrivalQuantile?: number }
 
-type Arrival = { atMs: number; delayMs: number; kind: MediaKind }
+type Arrival = { atMs: number; delayMs: number; kind: MediaKind; paces: boolean }
 
 export class JitterBuffer {
   private readonly arrivals: Arrival[] = []
@@ -24,9 +24,11 @@ export class JitterBuffer {
     return this.policy.minimumMs >= this.policy.maximumMs
   }
 
-  observe(kind: MediaKind, captureMicros: number, arrivedAtMs: number): void {
+  /// `paces` false records the arrival for the delay stats without letting it
+  /// shape the target spread.
+  observe(kind: MediaKind, captureMicros: number, arrivedAtMs: number, paces = true): void {
     this.observingSinceMs ??= arrivedAtMs
-    this.arrivals.push({ atMs: arrivedAtMs, delayMs: arrivedAtMs - captureMicros / MICROS_PER_MILLI, kind })
+    this.arrivals.push({ atMs: arrivedAtMs, delayMs: arrivedAtMs - captureMicros / MICROS_PER_MILLI, kind, paces })
     while (this.arrivals[0].atMs < arrivedAtMs - WINDOW_MS) {
       this.arrivals.shift()
     }
@@ -41,7 +43,7 @@ export class JitterBuffer {
   }
 
   fastestDelayMs(kind?: MediaKind): number | undefined {
-    const arrivals = kind === undefined ? this.arrivals : this.arrivals.filter((arrival) => arrival.kind === kind)
+    const arrivals = this.arrivals.filter((arrival) => arrival.paces && (kind === undefined || arrival.kind === kind))
     return arrivals.length === 0 ? undefined : Math.min(...arrivals.map((arrival) => arrival.delayMs))
   }
 
@@ -65,14 +67,14 @@ export class JitterBuffer {
   }
 
   private slowestDelayMs(kind: MediaKind): number {
-    const delaysMs = this.sortedDelaysMs(kind)
+    const delaysMs = this.sortedDelaysMs(kind, true)
     const index = Math.ceil((this.policy.arrivalQuantile ?? 1) * delaysMs.length) - 1
     return delaysMs[Math.max(0, index)] ?? Number.NEGATIVE_INFINITY
   }
 
-  private sortedDelaysMs(kind: MediaKind): number[] {
+  private sortedDelaysMs(kind: MediaKind, paced = false): number[] {
     return this.arrivals
-      .filter((arrival) => arrival.kind === kind)
+      .filter((arrival) => (!paced || arrival.paces) && arrival.kind === kind)
       .map((arrival) => arrival.delayMs)
       .sort((left, right) => left - right)
   }

@@ -168,6 +168,23 @@ test("an audio track keeps whether this SDK's publisher sends it in datagrams", 
   expect([datagram.datagram, subgroup.datagram]).toEqual([true, undefined])
 })
 
+test("an audio track keeps whether this SDK's publisher put DRED in its packets", () => {
+  // Arrange
+  const catalog = {
+    version: 1,
+    tracks: [
+      { name: 'mic', packaging: 'loc', role: 'audio', isLive: true, 'io.skyway.research.moqt.dred': true },
+      { name: 'audio', packaging: 'loc', role: 'audio', isLive: true }
+    ]
+  }
+
+  // Act
+  const [dred, plain] = extractCatalogTracks(catalog)
+
+  // Assert
+  expect([dred.dred, plain.dred]).toEqual([true, undefined])
+})
+
 test('an event timeline keeps the type of its records', () => {
   // Arrange
   const catalog = {
