@@ -109,13 +109,9 @@ impl PublisherSearch {
         }
     }
 
-    pub(crate) fn is_creating(&self) -> bool {
-        *self.creation.borrow() == CreationState::Creating
-    }
-
     /// Creating a track that has not lost a producer.
     pub(crate) fn is_first_creation(&self) -> bool {
-        self.is_creating() && self.last_producer_end.is_none()
+        *self.creation.borrow() == CreationState::Creating && self.last_producer_end.is_none()
     }
 
     pub(crate) fn creation(&self) -> watch::Receiver<CreationState> {
@@ -279,11 +275,6 @@ impl PublisherSearch {
     #[cfg(test)]
     pub(crate) fn attempts(&self) -> impl Iterator<Item = &Attempt> {
         self.attempts.values()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn creation_state(&self) -> CreationState {
-        self.creation.borrow().clone()
     }
 
     #[cfg(test)]

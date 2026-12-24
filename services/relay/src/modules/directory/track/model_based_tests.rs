@@ -749,7 +749,7 @@ impl Driver {
             .count();
         Some(Entry {
             generation: track.generation,
-            creation: creation_state(track.search.creation_state()),
+            creation: creation_state(track.search.creation().borrow().clone()),
             producers: track
                 .producers
                 .iter()
