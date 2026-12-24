@@ -108,6 +108,11 @@ impl HandlerTask {
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        pin::Pin,
+        sync::{Mutex, mpsc as std_mpsc},
+    };
+
     use tokio::sync::mpsc;
 
     use super::*;
@@ -119,6 +124,53 @@ mod tests {
         fn drop(&mut self) {
             let _ = self.0.send(true);
         }
+    }
+
+    struct HeldDrop {
+        namespace: String,
+        events: mpsc::UnboundedSender<String>,
+        hold: Option<std_mpsc::Receiver<()>>,
+    }
+
+    impl Drop for HeldDrop {
+        fn drop(&mut self) {
+            let _ = self.events.send(format!("drop {}", self.namespace));
+            if let Some(hold) = self.hold.take() {
+                let _ = hold.recv();
+            }
+        }
+    }
+
+    fn held_handler(
+        events: mpsc::UnboundedSender<String>,
+        hold: Arc<Mutex<Option<std_mpsc::Receiver<()>>>>,
+    ) -> impl Fn(RemoteBroadcast) -> Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send>> {
+        move |broadcast| {
+            let namespace = broadcast.namespace().join("/");
+            let _ = events.send(format!("start {namespace}"));
+            let hold = if namespace == "anon/room" {
+                hold.lock().unwrap().take()
+            } else {
+                None
+            };
+            let events = events.clone();
+            Box::pin(async move {
+                let _guard = HeldDrop {
+                    namespace,
+                    events,
+                    hold,
+                };
+                std::future::pending::<()>().await;
+                Ok(())
+            })
+        }
+    }
+
+    async fn next_event(receiver: &mut mpsc::UnboundedReceiver<String>) -> String {
+        tokio::time::timeout(TEST_TIMEOUT, receiver.recv())
+            .await
+            .expect("no event arrived")
+            .expect("the event channel closed")
     }
 
     #[tokio::test]
@@ -216,5 +268,79 @@ mod tests {
         // Assert
         assert_eq!(aborted.unwrap(), Some(true));
         assert!(ended.unwrap().unwrap().is_ok());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_republished_namespace_starts_its_handler_after_the_old_one_ended() {
+        // Arrange
+        let mut relay = TestRelay::spawn("watch-republish-order");
+        let session = Arc::new(relay.connect().await);
+        let (event_sender, mut event_receiver) = mpsc::unbounded_channel();
+        let (release_sender, release_receiver) = std_mpsc::channel();
+        let hold = Arc::new(Mutex::new(Some(release_receiver)));
+        let watching = session.clone();
+        let _watch = tokio::spawn(async move {
+            watch_broadcasts(
+                &watching,
+                &["anon"],
+                WatchOptions::default(),
+                held_handler(event_sender.clone(), hold.clone()),
+            )
+            .await
+        });
+        relay.next_request().await;
+        relay.publish_namespace("anon/room").await;
+        assert_eq!(next_event(&mut event_receiver).await, "start anon/room");
+
+        // Act: anon/other, published last, shows that the republish was handled
+        relay.publish_namespace_done("anon/room").await;
+        assert_eq!(next_event(&mut event_receiver).await, "drop anon/room");
+        relay.publish_namespace("anon/room").await;
+        relay.publish_namespace("anon/other").await;
+        assert_eq!(next_event(&mut event_receiver).await, "start anon/other");
+
+        // Assert: the other namespace started while the republished one waited
+        assert!(matches!(
+            event_receiver.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+        release_sender.send(()).unwrap();
+        assert_eq!(next_event(&mut event_receiver).await, "start anon/room");
+    }
+
+    #[tokio::test]
+    async fn dropping_the_watch_aborts_the_running_handlers() {
+        // Arrange
+        let mut relay = TestRelay::spawn("watch-drop");
+        let session = Arc::new(relay.connect().await);
+        let (started_sender, mut started_receiver) = mpsc::unbounded_channel();
+        let (dropped_sender, mut dropped_receiver) = mpsc::unbounded_channel();
+        let watching = session.clone();
+        let watch = tokio::spawn(async move {
+            watch_broadcasts(&watching, &["anon"], WatchOptions::default(), |_| {
+                let started_sender = started_sender.clone();
+                let dropped_sender = dropped_sender.clone();
+                async move {
+                    let _ = started_sender.send(());
+                    let _dropped = Dropped(dropped_sender);
+                    std::future::pending::<()>().await;
+                    Ok(())
+                }
+            })
+            .await
+        });
+        relay.next_request().await;
+        relay.publish_namespace("anon/room").await;
+        tokio::time::timeout(TEST_TIMEOUT, started_receiver.recv())
+            .await
+            .expect("handler did not start")
+            .expect("the start channel closed");
+
+        // Act
+        watch.abort();
+        let aborted = tokio::time::timeout(TEST_TIMEOUT, dropped_receiver.recv()).await;
+
+        // Assert
+        assert_eq!(aborted.unwrap(), Some(true));
     }
 }
