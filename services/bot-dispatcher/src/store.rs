@@ -93,6 +93,32 @@ impl BotStore {
             .transpose()
     }
 
+    /// Reads a record for room and active-index decisions, treating one that
+    /// exists but does not parse as absent.
+    pub(crate) async fn read_or_skip(&self, id: &str) -> Result<Option<BotRecord>> {
+        let key = self.bot_key(id, "json");
+        let Some(bytes) = self.get(&key).await? else {
+            return Ok(None);
+        };
+        match serde_json::from_slice(&bytes) {
+            Ok(record) => Ok(Some(record)),
+            Err(error) => {
+                tracing::warn!(bot_id = id, %error, "unreadable bot record");
+                Ok(None)
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn write_raw(&self, id: &str, bytes: &[u8]) -> Result<()> {
+        let key = self.bot_key(id, "json");
+        self.store
+            .put(&key, PutPayload::from(bytes.to_vec()))
+            .await
+            .with_context(|| format!("cannot write {key}"))?;
+        Ok(())
+    }
+
     pub(crate) async fn request_stop(&self, id: &str) -> Result<()> {
         let key = self.bot_key(id, "stop");
         self.store
@@ -198,7 +224,17 @@ impl BotStore {
     }
 
     pub(crate) async fn remove_active(&self, record: &BotRecord) -> Result<()> {
-        let key = self.active_key(&record.bot_type, &record.app_id, &record.id);
+        self.remove_active_entry(&record.bot_type, &record.app_id, &record.id)
+            .await
+    }
+
+    pub(crate) async fn remove_active_entry(
+        &self,
+        bot_type: &str,
+        app_id: &str,
+        id: &str,
+    ) -> Result<()> {
+        let key = self.active_key(bot_type, app_id, id);
         self.delete(&key).await
     }
 
@@ -214,27 +250,38 @@ impl BotStore {
         }
     }
 
-    pub(crate) async fn active_ids(
+    /// Lists `(app_id, bot_id)` pairs in the active index of `bot_type`.
+    pub(crate) async fn active_entries(
         &self,
         bot_type: &str,
         app_id: Option<&str>,
-    ) -> Result<Vec<String>> {
+    ) -> Result<Vec<(String, String)>> {
         let index = self.prefix.clone().join("active").join(bot_type);
         let apps = match app_id {
             Some(app_id) => vec![index.clone().join(app_id)],
             None => self.list(&index).await?.common_prefixes,
         };
-        let mut ids = Vec::new();
+        let mut entries = Vec::new();
         for app in apps {
-            ids.extend(
-                self.list(&app)
-                    .await?
-                    .objects
-                    .iter()
-                    .filter_map(|object| object.location.filename().map(str::to_string)),
-            );
+            let Some(app_id) = app.filename().map(str::to_string) else {
+                continue;
+            };
+            entries.extend(self.list(&app).await?.objects.iter().filter_map(|object| {
+                let id = object.location.filename()?;
+                Some((app_id.clone(), id.to_string()))
+            }));
         }
-        Ok(ids)
+        Ok(entries)
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn active_ids(
+        &self,
+        bot_type: &str,
+        app_id: Option<&str>,
+    ) -> Result<Vec<String>> {
+        let entries = self.active_entries(bot_type, app_id).await?;
+        Ok(entries.into_iter().map(|(_, id)| id).collect())
     }
 
     #[cfg(test)]
