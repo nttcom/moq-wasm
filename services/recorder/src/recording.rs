@@ -1039,7 +1039,7 @@ mod tests {
 
         // Act
         let paths = record(Layout::PerTrack, &dir, Some(uploader)).await;
-        task.finish().await;
+        task.finish(None).await;
 
         // Assert: a `/` in the track name nests the key
         let video = store

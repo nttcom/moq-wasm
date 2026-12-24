@@ -1,0 +1,2 @@
+# The counterexample tla-ts writes when a model fails.
+*_TTrace_*.tla

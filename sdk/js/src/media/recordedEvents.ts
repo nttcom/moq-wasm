@@ -7,8 +7,6 @@ import { isObject } from './internal/json'
 import { endAfter } from './internal/location'
 import { type BroadcastCatalog, catalogText } from './player/broadcastCatalog'
 
-const CAPTION_US = 4_000_000
-
 /// One record of a participant's event timeline track in a replayed
 /// recording, with its media time in microseconds since the recording
 /// started (record `M` in milliseconds × 1000), the clock of
@@ -68,30 +66,6 @@ export async function readRecordedEvents(catalog: BroadcastCatalog, participant:
     }
   }
   return mergeEvents(events)
-}
-
-/// What `PlaybackGroup.shownEvents` returns: `events` for a chat or
-/// transcript list, `captions` keyed by speaker.
-export type ShownRecordedEvents = {
-  readonly events: readonly RecordedEvent[]
-  readonly captions: ReadonlyMap<string, RecordedEvent>
-}
-
-export function shownRecordedEvents(
-  events: readonly RecordedEvent[],
-  positionMicros: number | undefined
-): ShownRecordedEvents {
-  if (positionMicros === undefined) {
-    return { events: [], captions: new Map() }
-  }
-  const shown = events.filter((event) => event.atMicros <= positionMicros).sort((a, b) => a.atMicros - b.atMicros)
-  const captions = new Map<string, RecordedEvent>()
-  for (const event of shown) {
-    if (event.kind === 'transcript' && positionMicros - event.atMicros < CAPTION_US) {
-      captions.set(event.speaker, event)
-    }
-  }
-  return { events: shown, captions }
 }
 
 function recordedEvent(

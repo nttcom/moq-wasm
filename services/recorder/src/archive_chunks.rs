@@ -78,6 +78,13 @@ impl ChunkWriter {
                 "archive track exceeds one million objects"
             );
             track.seen.insert(identity, fingerprint);
+            if track.seen.len() == 1 {
+                tracing::debug!(
+                    track_namespace = %self.namespace,
+                    track_name = %name,
+                    "first object of the track recorded"
+                );
+            }
         }
         let length = match event {
             Event::Object(object) => object.payload.len(),

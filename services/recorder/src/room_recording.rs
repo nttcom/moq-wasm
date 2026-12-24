@@ -123,7 +123,8 @@ pub(crate) async fn record(
     .await;
     connection.close().await;
     tracing::info!(track_namespace_prefix = %config.namespace_prefix, "waiting for the uploads to finish");
-    let failed_uploads = upload_task.finish().await;
+    let recording_id = lock(record_state).id.clone();
+    let failed_uploads = upload_task.finish(Some(&recording_id)).await;
     let failed_paths: Vec<PathBuf> = failed_uploads
         .into_iter()
         .map(|upload| upload.path)
@@ -202,6 +203,7 @@ async fn follow_members(
     let mut event_sources: HashSet<String> = HashSet::new();
     let mut auto_stop = AutoStop::new(Instant::now(), config.limits);
     let mut failure = None;
+    let recording_id = lock(record_state).id.clone();
     let record = |namespace: String| {
         record_member(
             Arc::clone(session),
@@ -230,7 +232,7 @@ async fn follow_members(
                 break;
             }
             Some(finished) = members.join_next(), if !members.is_empty() => {
-                match member_finished(finished, archive_target.is_some()) {
+                match member_finished(finished, archive_target.is_some(), &recording_id) {
                     Ok(Some(files)) => {
                         recorded.remove(&files.namespace);
                         event_sources.remove(&files.namespace);
@@ -314,7 +316,7 @@ async fn follow_members(
     }
     let _ = member_stop_sender.send(true);
     while let Some(result) = members.join_next().await {
-        match member_finished(result, archive_target.is_some()) {
+        match member_finished(result, archive_target.is_some(), &recording_id) {
             Ok(files) => recorded_files.extend(files),
             Err(error) => failure = Some(error),
         }
@@ -328,12 +330,13 @@ async fn follow_members(
 fn member_finished(
     result: Result<MemberFiles, JoinError>,
     archive: bool,
+    recording_id: &str,
 ) -> Result<Option<MemberFiles>> {
     match result {
         Ok(files) => Ok(Some(files)),
         Err(error) if archive => Err(error.into()),
         Err(error) => {
-            tracing::error!(%error, "participant recording task failed");
+            tracing::error!(recording_id, %error, "participant recording task failed");
             Ok(None)
         }
     }
@@ -1095,12 +1098,20 @@ mod tests {
     async fn a_panicked_participant_is_left_out_of_an_mp4_recording() {
         // Arrange
         let result = panicked_member().await;
+        let (errors, _guard) = crate::test_support::ErrorLogs::capture();
 
         // Act
-        let files = member_finished(result, false);
+        let files = member_finished(result, false, "1");
 
-        // Assert
+        // Assert: the log says which recording lost the participant
         assert!(files.unwrap().is_none());
+        assert_eq!(
+            errors.take(),
+            [(
+                "participant recording task failed".to_string(),
+                Some("1".to_string())
+            )]
+        );
     }
 
     #[tokio::test]
@@ -1109,7 +1120,7 @@ mod tests {
         let result = panicked_member().await;
 
         // Act
-        let files = member_finished(result, true);
+        let files = member_finished(result, true, "1");
 
         // Assert
         assert!(files.is_err());

@@ -215,6 +215,7 @@ impl Subscriber {
         let logical_id = LogicalId::new(subscription.request_id());
         self.session.stop_serving(logical_id);
         self.session.note_served_changed();
+        let mut sent = Ok(());
         for (connection, request_id) in self.on_live_connections(logical_id) {
             self.session
                 .cancel_subscription(&connection, request_id)
@@ -222,12 +223,13 @@ impl Subscriber {
             if !connection.end_subscription(request_id) {
                 continue;
             }
-            connection
+            let result = connection
                 .control
                 .notify_end(Notification::Unsubscribe(Unsubscribe { request_id }))
-                .await?;
+                .await;
+            sent = sent.and(result);
         }
-        Ok(())
+        Ok(sent?)
     }
 
     /// Subscribes with Largest Object and reads the group that object is in from

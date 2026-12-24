@@ -58,7 +58,7 @@ async fn composite(store: &RecordingStore, key: &RecordingKey, work_dir: &LocalP
         format: UploadFormat::ProgressiveMp4,
     });
     anyhow::ensure!(
-        task.finish().await.is_empty(),
+        task.finish(Some(key.id())).await.is_empty(),
         "cannot upload the composite"
     );
     tracing::info!(recording_id = id, "room composited");

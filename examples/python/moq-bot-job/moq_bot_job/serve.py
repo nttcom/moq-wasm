@@ -3,6 +3,7 @@
 `python -m moq_bot_job.serve <module>` listens on `0.0.0.0:$PORT` (default 8080). `POST /run`
 starts `[sys.executable, "-m", <module>, *args]` with the request's environment and streams
 `started`, a blank line every keep-alive interval, and `exited <returncode>` until the bot exits.
+It writes `listening on port <n>` to stderr once bound, which names the port `PORT=0` got.
 At startup it spawns one warm child that imports the module ahead of the request, so the import
 runs while Cloud Run still allocates CPU. `GET /` answers 503 until that import finishes.
 """
@@ -278,6 +279,7 @@ def _send_warm_request(bot: _RunningBot, args: list[str], env: dict[str, str]) -
 
 def serve(module: str, port: int, keepalive_seconds: float) -> None:
     server = _BotServer(("0.0.0.0", port), module, keepalive_seconds)
+    server._log(f"listening on port {server.server_port}")
 
     def handle_term(signum: int, frame: Any) -> None:
         server.begin_shutdown()
