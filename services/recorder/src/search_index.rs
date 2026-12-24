@@ -268,10 +268,7 @@ impl Embedder {
             if let Some(token) = token {
                 request = request.bearer_auth(token);
             }
-            request
-                .send()
-                .await
-                .with_context(|| format!("cannot reach the embedding service at {url}"))
+            Ok(request)
         })
         .await?;
         let body: EmbeddingResponse = serde_json::from_slice(&bytes)

@@ -80,7 +80,7 @@ impl RetryBudget {
 
 /// Whether a failed request can be retried: a timeout, refused connection,
 /// reset, or another error before an answer arrived.
-pub(crate) fn retryable(error: &reqwest::Error) -> bool {
+fn retryable(error: &reqwest::Error) -> bool {
     error.is_request()
 }
 
@@ -110,32 +110,30 @@ pub(crate) async fn fetch_identity_token(
     }
 }
 
-/// Sends a request built by `send` and returns its successful body. Retries
+/// Sends a request built by `build` and returns its successful body. Retries
 /// retryable connection failures, body read failures, and 429/503 responses
 /// under `policy`.
 pub(crate) async fn send_with_retry<F, Fut>(
     policy: RetryPolicy,
     service: &str,
     url: &str,
-    mut send: F,
+    mut build: F,
 ) -> Result<Bytes>
 where
     F: FnMut() -> Fut,
-    Fut: Future<Output = Result<reqwest::Response>>,
+    Fut: Future<Output = Result<reqwest::RequestBuilder>>,
 {
     let mut retry = RetryBudget::new(policy);
     loop {
-        let response = match send().await {
+        let request = build().await?;
+        let response = match request.send().await {
             Ok(response) => response,
             Err(error) => {
-                if error
-                    .downcast_ref::<reqwest::Error>()
-                    .is_some_and(retryable)
-                    && wait_to_retry(&mut retry, service, &error).await
-                {
+                if retryable(&error) && wait_to_retry(&mut retry, service, &error).await {
                     continue;
                 }
-                return Err(error);
+                return Err(error)
+                    .with_context(|| format!("cannot reach the {service} service at {url}"));
             }
         };
         let status = response.status();
@@ -143,7 +141,6 @@ where
             return match response.bytes().await {
                 Ok(bytes) => Ok(bytes),
                 Err(error) => {
-                    let error = anyhow::Error::from(error);
                     if wait_to_retry(&mut retry, service, &error).await {
                         continue;
                     }
@@ -164,7 +161,7 @@ where
     }
 }
 
-async fn wait_to_retry(retry: &mut RetryBudget, service: &str, error: &anyhow::Error) -> bool {
+async fn wait_to_retry(retry: &mut RetryBudget, service: &str, error: &reqwest::Error) -> bool {
     let Some((attempt, delay)) = retry.next(None) else {
         return false;
     };

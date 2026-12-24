@@ -73,23 +73,24 @@ impl AsrClient {
                 Some(
                     fetch_identity_token(&self.http, &self.url, RetryPolicy::STANDARD)
                         .await
-                        // Flatten so send_with_retry does not retry a token failure as a connect error.
-                        .map_err(|error| {
-                            anyhow::anyhow!("{error:#}")
-                                .context("cannot get an ID token for the ASR service")
-                        })?,
+                        .context("cannot get an ID token for the ASR service")?,
                 )
             } else {
                 None
             };
-            self.send(&url, pcm, token.as_deref()).await
+            self.build(&url, pcm, token.as_deref())
         })
         .await?;
         serde_json::from_slice(&bytes)
             .with_context(|| format!("ASR service answered malformed JSON from {url}"))
     }
 
-    async fn send(&self, url: &str, pcm: &[i16], token: Option<&str>) -> Result<reqwest::Response> {
+    fn build(
+        &self,
+        url: &str,
+        pcm: &[i16],
+        token: Option<&str>,
+    ) -> Result<reqwest::RequestBuilder> {
         let file = reqwest::multipart::Part::bytes(wav(pcm, SAMPLE_RATE))
             .file_name("piece.wav")
             .mime_str("audio/wav")
@@ -104,10 +105,7 @@ impl AsrClient {
         if let Some(token) = token {
             request = request.bearer_auth(token);
         }
-        request
-            .send()
-            .await
-            .with_context(|| format!("cannot reach {url}"))
+        Ok(request)
     }
 }
 
