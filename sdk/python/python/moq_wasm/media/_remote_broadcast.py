@@ -231,6 +231,10 @@ def _decode_records(payload: bytes, name: str, namespace: list[str]) -> list[Eve
     return records
 
 
+class UnreadableCatalog(RuntimeError):
+    """A catalog `Catalog.parse` refuses."""
+
+
 class _Catalogs(Following[Catalog]):
     def __init__(self, broadcast: "RemoteBroadcast"):
         super().__init__("the catalogs")
@@ -261,7 +265,7 @@ class _Catalogs(Following[Catalog]):
             try:
                 catalog = Catalog.parse(catalog_object.payload)
             except ValueError as error:
-                raise RuntimeError(f"cannot read the catalog of {broadcast.namespace}: {error}") from error
+                raise UnreadableCatalog(f"cannot read the catalog of {broadcast.namespace}: {error}") from error
             broadcast._newest_catalog_group = catalog_object.group_id
             return catalog
 
