@@ -29,18 +29,23 @@ export interface Recorder {
 }
 
 /// The recorder's recordings under `namespacePrefix`. Rejects with
-/// `RecorderError` when the recorder refuses the request.
+/// `RecorderError` when the recorder refuses the request or answers without a
+/// recordings list.
 export async function listRecordings(recorder: Recorder, namespacePrefix: string): Promise<RoomRecording[]> {
   const query = new URLSearchParams({ namespace_prefix: namespacePrefix })
   const response = await fetch(`${recorder.url}/recordings?${query}`, {
     headers: await bearerHeaders(recorder.token)
   })
-  const body = await response.json().catch(() => ({}))
+  const body: { recordings?: RoomRecording[]; error?: unknown } | null = await response.json().catch(() => ({}))
   if (!response.ok) {
     throw new RecorderError(
       response.status,
-      typeof body.error === 'string' ? body.error : `recorder answered ${response.status}`
+      typeof body?.error === 'string' ? body.error : `recorder answered ${response.status}`
     )
   }
-  return (body as { recordings: RoomRecording[] }).recordings
+  const recordings = body?.recordings
+  if (!Array.isArray(recordings)) {
+    throw new RecorderError(response.status, 'recorder answered without a recordings list')
+  }
+  return recordings
 }
