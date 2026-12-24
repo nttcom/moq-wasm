@@ -470,6 +470,20 @@ impl Ledger {
                         ..latest
                     }),
             );
+            // So does each run of a reopened Stream subgroup, from where the
+            // one before it ends.
+            let reopened = self.reopened_run_first_object_ids.get(&key);
+            let mut first_object_id = ObjectCursor::At(0);
+            for (generation, &end) in reopened.into_iter().flatten().enumerate() {
+                if first_object_id.max(from) < end {
+                    runs.push(SubgroupRun {
+                        key,
+                        generation,
+                        first_object_id,
+                    });
+                }
+                first_object_id = end;
+            }
             runs.push(latest);
         }
         runs

@@ -289,7 +289,11 @@ impl Driver {
                 .iter()
                 .map(|run| run.generation)
                 .collect();
-            let expected: Vec<usize> = (run != 0).then(|| generation(run)).into_iter().collect();
+            let expected: Vec<usize> = (run != 0)
+                .then(|| 0..=generation(run))
+                .into_iter()
+                .flatten()
+                .collect();
             assert_eq!(generations, expected, "the runs of group {group_id}");
         }
     }
