@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::{cmp::Reverse, collections::HashSet};
 
 use super::{
     ControlChannel, PendingResponse, RequestStream, RequestStreamKind, Requests, encode_error,
@@ -33,9 +33,9 @@ impl ControlChannel {
     }
 
     /// The incoming namespace subscription a NAMESPACE for `namespace` goes
-    /// to: the accepted one over a pending one, as overlapping subscriptions
-    /// are refused (draft-18 §10.18), then the longest matching prefix and the
-    /// largest Request ID. The Request ID is its key in `Requests::incoming`.
+    /// to: the accepted one, else the pending one that came first, as the
+    /// later of two overlapping subscriptions is refused (draft-18 §10.18).
+    /// The Request ID is its key in `Requests::incoming`.
     pub(super) fn namespace_subscription_id(
         requests: &Requests,
         namespace: &TrackNamespace,
@@ -47,7 +47,7 @@ impl ControlChannel {
                 let prefix = stream.kind.namespace_prefix_of(namespace)?;
                 Some((request_id, stream.accepted, prefix.fields().len()))
             })
-            .max_by_key(|&(request_id, accepted, fields)| (accepted, fields, request_id))
+            .max_by_key(|&(request_id, accepted, _)| (accepted, Reverse(request_id)))
             .map(|(request_id, _, fields)| (request_id, fields))
     }
 

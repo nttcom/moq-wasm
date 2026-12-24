@@ -5929,6 +5929,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_namespace_announced_while_two_subscriptions_wait_goes_to_the_first() {
+        // Arrange: two unanswered subscriptions of the same prefix
+        let (client, server) = in_memory_draft18_sessions().await;
+        let (_first_sender, mut first_receiver, first) =
+            raw_namespace_subscription_requested(&client, &server, false).await;
+        let (_second_sender, _second_receiver, second) =
+            raw_namespace_subscription_requested(&client, &server, false).await;
+
+        // Act: the namespace is announced before the application accepts the
+        // first and refuses the second as overlapping (draft-18 §10.18)
+        let _pending = server
+            .publisher()
+            .begin_publish_subscribed_namespace(TrackNamespace::from(["live", "room"]))
+            .await
+            .unwrap();
+        first.ok().await.unwrap();
+        second
+            .error(
+                RequestErrorCode::NamespacePrefixOverlap,
+                "overlap".to_string(),
+            )
+            .await
+            .unwrap();
+
+        // Assert
+        let answer = within(first_receiver.receive()).await.unwrap();
+        assert!(
+            matches!(answer, Some(messages::Message::RequestOk(_))),
+            "{answer:?}"
+        );
+        assert_eq!(
+            within(first_receiver.receive()).await.unwrap(),
+            Some(messages::Message::Namespace(TrackNamespace::from(["room"])))
+        );
+    }
+
+    #[tokio::test]
     async fn a_namespace_announcement_on_a_shared_prefix_goes_to_the_accepted_subscription() {
         // Arrange: one accepted subscription and a second unanswered one on the same prefix
         let (client, server) = in_memory_draft18_sessions().await;
