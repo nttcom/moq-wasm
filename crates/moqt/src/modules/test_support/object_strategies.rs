@@ -54,7 +54,7 @@ fn pair<S: Strategy<Value = u64> + 'static>(
     })
 }
 
-fn draft14_extension_headers() -> impl Strategy<Value = ExtensionHeaders> {
+pub(crate) fn draft14_extension_headers() -> impl Strategy<Value = ExtensionHeaders> {
     vec(pair(varint(), varint), 0..4).prop_map(ExtensionHeaders::new)
 }
 
