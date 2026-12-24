@@ -190,13 +190,17 @@ async fn send_cached(
         .cache
         .fetch_forwarding(cached, request.subscriber_session_id)
     else {
+        // Not skipped: draft-14 §9.16 reads a gap as objects that do not exist.
         let at = cached.object.location;
-        tracing::debug!(
+        tracing::warn!(
+            session_id = %request.subscriber_session_id,
+            request_id = request.request_id,
             group_id = at.group_id,
             object_id = at.object_id,
-            "fetch object skipped: its Subgroup ID is shared with a converted datagram"
+            "fetch ended: no Subgroup ID is free to send an object on"
         );
-        return Some(at);
+        reset(sender, DataStreamResetCode::InternalError).await;
+        return None;
     };
     let mut object = load(request, sender, cached).await?;
     object.forwarding = forwarding;

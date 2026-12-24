@@ -1,15 +1,19 @@
 use std::time::Duration;
 
-use moqt::object::{ForwardingPreference, SubgroupPart, SubgroupStart};
+use moqt::object::{DataStreamResetCode, ForwardingPreference, SubgroupPart, SubgroupStart};
+use tracing_subscriber::layer::SubscriberExt;
 
 use crate::modules::{
     domain::single_preference::CONVERTED_DATAGRAM_SUBGROUPS,
-    test_support::relay_harness::{
-        EgressRunnerHandle, FetchSent, RelayHarness, Sent, UnknownRangeDraft, UpstreamTrack,
-        fixtures::{
-            cached_object::datagram_object,
-            data_object::{make_header_with, make_object_in_subgroup, subgroup_start},
-            location,
+    test_support::{
+        event_spans::EventSpans,
+        relay_harness::{
+            EgressRunnerHandle, FetchSent, RelayHarness, Sent, UnknownRangeDraft, UpstreamTrack,
+            fixtures::{
+                cached_object::datagram_object,
+                data_object::{make_header_with, make_object_in_subgroup, subgroup_start},
+                location,
+            },
         },
     },
 };
@@ -302,16 +306,17 @@ async fn sent_forwarding(
     sent
 }
 
-async fn fetched_forwarding(harness: &RelayHarness) -> Vec<(u64, u64, ForwardingPreference)> {
+async fn fetched(harness: &RelayHarness) -> Vec<FetchSent> {
     let fetch = harness.start_fetch_reporting_unknown(
         location(0, 0),
         location(2, 0),
         UnknownRangeDraft::AnyRange,
     );
-    fetch
-        .finished()
-        .await
-        .into_iter()
+    fetch.finished().await
+}
+
+fn forwarding_of(sent: &[FetchSent]) -> Vec<(u64, u64, ForwardingPreference)> {
+    sent.iter()
         .filter_map(|sent| match sent {
             FetchSent::Object(object) => Some((
                 object.location.group_id,
@@ -321,6 +326,21 @@ async fn fetched_forwarding(harness: &RelayHarness) -> Vec<(u64, u64, Forwarding
             _ => None,
         })
         .collect()
+}
+
+async fn fetched_forwarding(harness: &RelayHarness) -> Vec<(u64, u64, ForwardingPreference)> {
+    forwarding_of(&fetched(harness).await)
+}
+
+fn assert_reset_after(sent: &[FetchSent], delivered: &[(u64, u64, ForwardingPreference)]) {
+    assert_eq!(forwarding_of(sent), delivered);
+    assert!(
+        matches!(
+            sent.last(),
+            Some(FetchSent::Reset(DataStreamResetCode::InternalError))
+        ),
+        "{sent:?}"
+    );
 }
 
 async fn assert_fetch_matches_the_live_conversion(datagram_first: bool) {
@@ -424,9 +444,10 @@ async fn a_stream_subgroup_on_a_converted_subgroup_id_is_skipped_after_the_track
         .assert_nothing_sent_within(NO_PUBLISH_DONE_WINDOW)
         .await;
     harness.wait_largest_location(location(2, 0)).await;
-    let fetched = fetched_forwarding(&harness).await;
+    let fetched = fetched(&harness).await;
 
-    // Assert: group 1 has one subgroup 2^61+3 and the subscription goes on
+    // Assert: group 1 has one subgroup 2^61+3, the subscription goes on, and draft-14
+    // §9.16: a FETCH is reset rather than leaving a gap at the skipped object
     assert_eq!(
         live,
         vec![
@@ -435,7 +456,7 @@ async fn a_stream_subgroup_on_a_converted_subgroup_id_is_skipped_after_the_track
             (2, 0, on_subgroup(0)),
         ]
     );
-    assert_eq!(fetched, live);
+    assert_reset_after(&fetched, &live[..1]);
 }
 
 #[tokio::test]
@@ -458,9 +479,9 @@ async fn a_datagram_converting_onto_an_already_forwarded_stream_subgroup_is_skip
         .assert_nothing_sent_within(NO_PUBLISH_DONE_WINDOW)
         .await;
     harness.wait_largest_location(location(1, 4)).await;
-    let fetched = fetched_forwarding(&harness).await;
+    let fetched = fetched(&harness).await;
 
-    // Assert
+    // Assert: draft-14 §9.16, a FETCH is reset rather than leaving a gap at datagram (1, 3)
     assert_eq!(
         live,
         vec![
@@ -469,7 +490,7 @@ async fn a_datagram_converting_onto_an_already_forwarded_stream_subgroup_is_skip
             (1, 4, on_subgroup(CONVERTED_DATAGRAM_SUBGROUPS + 4)),
         ]
     );
-    assert_eq!(fetched, live);
+    assert_reset_after(&fetched, &live[..2]);
 }
 
 #[tokio::test]
@@ -496,4 +517,63 @@ async fn a_stream_only_track_keeps_its_subgroup_in_the_converted_range() {
         ]
     );
     assert_eq!(fetched, live);
+}
+
+#[tokio::test]
+async fn a_datagram_an_upstream_relay_converted_is_relayed_after_the_track_carried_datagrams() {
+    // Arrange
+    let harness = RelayHarness::new();
+    let mut egress = harness.start_single_preference_egress().await;
+    let upstream = harness.start_track_ingest();
+    send_group(&upstream, false, 0);
+    let mut live = sent_forwarding(&mut egress, 1).await;
+    upstream.datagram(datagram_object(1, 2).object);
+    live.extend(sent_forwarding(&mut egress, 1).await);
+    let converted = CONVERTED_DATAGRAM_SUBGROUPS + 3;
+
+    // Act: a draft-14 upstream sends datagram (1, 3) on its converted subgroup
+    let stream = upstream.open_stream();
+    stream.send(make_header_with(1, converted, false));
+    stream.send(make_object_in_subgroup(1, converted, 3));
+    stream.fin();
+    send_group(&upstream, false, 2);
+    live.extend(sent_forwarding(&mut egress, 2).await);
+    harness.wait_largest_location(location(2, 0)).await;
+    let fetched = fetched_forwarding(&harness).await;
+
+    // Assert
+    assert_eq!(live[2], (1, 3, on_subgroup(converted)));
+    assert_eq!(fetched, live);
+}
+
+#[tokio::test]
+async fn a_datagram_past_the_converted_subgroups_is_left_out_quietly_and_resets_a_fetch() {
+    // Arrange
+    let events = EventSpans::default();
+    let _default =
+        telemetry_otlp::testing::set_default(tracing_subscriber::registry().with(events.clone()));
+    let harness = RelayHarness::new();
+    let mut egress = harness.start_single_preference_egress().await;
+    let upstream = harness.start_track_ingest();
+    send_group(&upstream, false, 0);
+    let mut live = sent_forwarding(&mut egress, 1).await;
+
+    // Act
+    upstream.datagram(datagram_object(1, CONVERTED_DATAGRAM_SUBGROUPS).object);
+    upstream.datagram(datagram_object(2, 0).object);
+    live.extend(sent_forwarding(&mut egress, 1).await);
+    harness.wait_largest_location(location(2, 0)).await;
+    let warnings_of_live_delivery = events.warnings();
+    let fetched = fetched(&harness).await;
+
+    // Assert
+    assert_eq!(
+        live,
+        vec![
+            (0, 0, on_subgroup(0)),
+            (2, 0, on_subgroup(CONVERTED_DATAGRAM_SUBGROUPS)),
+        ]
+    );
+    assert_eq!(warnings_of_live_delivery, Vec::<String>::new());
+    assert_reset_after(&fetched, &live[..1]);
 }

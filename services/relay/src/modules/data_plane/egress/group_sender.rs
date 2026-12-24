@@ -29,7 +29,7 @@ use crate::modules::{
         object_cursor::ObjectCursor,
         publish_done_reason::PublishDoneReason,
         session_id::SessionId,
-        single_preference::SinglePreference,
+        single_preference::{SinglePreference, converted_datagram_subgroup},
         track_key::TrackKey,
     },
     session::{
@@ -1061,12 +1061,19 @@ impl GroupSender {
                     ForwardingPreference::Datagram,
                 )
             else {
-                tracing::warn!(
-                    session_id = %unencodable.session_id, request_id = unencodable.request_id,
-                    track_namespace = %unencodable.track_key.track_namespace,
-                    track_name = %unencodable.track_key.track_name, group_id, object_id,
-                    "datagram skipped: no Subgroup ID is free to send it on"
-                );
+                if converted_datagram_subgroup(object_id).is_none() {
+                    tracing::debug!(
+                        object_id,
+                        "dropping a datagram past the converted subgroups"
+                    );
+                } else {
+                    tracing::warn!(
+                        session_id = %unencodable.session_id, request_id = unencodable.request_id,
+                        track_namespace = %unencodable.track_key.track_namespace,
+                        track_name = %unencodable.track_key.track_name, group_id, object_id,
+                        "datagram skipped: no Subgroup ID is free to send it on"
+                    );
+                }
                 continue;
             };
             let mut loaded = match object.load().await {

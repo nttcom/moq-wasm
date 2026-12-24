@@ -158,9 +158,13 @@ impl Ledger {
                 continue;
             }
             for keys in subgroup_keys_of(group_id) {
-                self.early_converted_id_subgroups
-                    .extract_if(keys.clone(), |_| true)
-                    .for_each(drop);
+                // Kept once the track carries datagrams, so a refilled group
+                // gets the answers live delivery got.
+                if !self.carries_datagrams {
+                    self.early_converted_id_subgroups
+                        .extract_if(keys.clone(), |_| true)
+                        .for_each(drop);
+                }
                 self.aborted_subgroups
                     .extract_if(keys.clone(), |_| true)
                     .for_each(drop);

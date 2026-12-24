@@ -325,7 +325,10 @@ impl TrackCache {
     /// §10) gets the object at `at` on, or `None` when it goes without the
     /// object because a converted datagram and a publisher's stream subgroup
     /// would share that ID. Whichever an egress reader could see first keeps
-    /// it, so the answer for an object never changes while its group is cached.
+    /// it, so the answer for an object never changes while its group is cached,
+    /// or after a refill once the track carries datagrams. A stream object on
+    /// the converted ID of its own Object ID is a datagram an upstream relay
+    /// converted, and stays.
     pub(crate) fn subgroup_id_for_subgroups_only_session(
         &self,
         at: moqt::object::Location,
@@ -342,10 +345,11 @@ impl TrackCache {
         match forwarding {
             ForwardingPreference::Datagram => converted_datagram_subgroup(at.object_id)
                 .filter(|&subgroup_id| !stream_keeps(subgroup_id)),
-            ForwardingPreference::Subgroup { subgroup_id } => {
-                (subgroup_id < CONVERTED_DATAGRAM_SUBGROUPS || stream_keeps(subgroup_id))
-                    .then_some(subgroup_id)
-            }
+            ForwardingPreference::Subgroup { subgroup_id } => (subgroup_id
+                < CONVERTED_DATAGRAM_SUBGROUPS
+                || converted_datagram_subgroup(at.object_id) == Some(subgroup_id)
+                || stream_keeps(subgroup_id))
+            .then_some(subgroup_id),
         }
     }
 
@@ -959,6 +963,31 @@ mod tests {
                 .next_subgroup_object(key, ObjectCursor::At(0))
                 .is_some()
         );
+    }
+
+    #[test]
+    fn a_group_refilled_after_eviction_gets_the_converted_subgroup_id_answers_again() {
+        // Arrange: a stream subgroup was cached before the first datagram, then evicted
+        let cache = TrackCache::new();
+        let subgroup_id = CONVERTED_DATAGRAM_SUBGROUPS + 3;
+        let _ = cache.insert_live(stream_object_in_subgroup(0, subgroup_id, 0));
+        let _ = cache.insert_live(datagram_object(1, 0));
+        cache.evict(Duration::ZERO);
+
+        // Act: a FETCH from upstream fills group 0 again
+        let _ = cache.insert(stream_object_in_subgroup(0, subgroup_id, 0));
+        let _ = cache.insert(datagram_object(0, 3));
+
+        // Assert
+        let kept = |at, forwarding| cache.subgroup_id_for_subgroups_only_session(at, forwarding);
+        assert_eq!(
+            kept(
+                location(0, 0),
+                ForwardingPreference::Subgroup { subgroup_id }
+            ),
+            Some(subgroup_id)
+        );
+        assert_eq!(kept(location(0, 3), ForwardingPreference::Datagram), None);
     }
 
     #[test]
