@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use crate::pcm_framer::PcmFramer;
+use crate::{pcm_framer::PcmFramer, translation_engine::TRANSCRIPTION_DELAY};
 
 const FRAME_DURATION: Duration = Duration::from_millis(20);
 
@@ -42,8 +42,11 @@ impl TranslatedAudioSequencer {
         )
     }
 
-    pub(crate) fn input_timestamp_micros(&self) -> Option<u64> {
-        self.input_cursor_micros
+    pub(crate) fn source_text_timestamp_micros(&self) -> Option<u64> {
+        Some(
+            self.input_cursor_micros?
+                .saturating_sub(duration_micros(TRANSCRIPTION_DELAY)),
+        )
     }
 
     pub(crate) fn restart(&mut self) -> Vec<TranslatedFrame> {
@@ -109,6 +112,18 @@ mod tests {
 
         // Assert
         assert_eq!(timestamps(&frames), vec![103_000_000]);
+    }
+
+    #[test]
+    fn source_text_sits_one_transcription_delay_before_the_latest_input() {
+        // Arrange
+        let mut sequencer = TranslatedAudioSequencer::new(GEMINI_DELAY, SAMPLE_RATE);
+        sequencer.record_input(100_000_000);
+        sequencer.push_chunk(&vec![1; SAMPLES_PER_FRAME]);
+        sequencer.record_input(106_700_000);
+
+        // Act / Assert
+        assert_eq!(sequencer.source_text_timestamp_micros(), Some(105_400_000));
     }
 
     #[test]

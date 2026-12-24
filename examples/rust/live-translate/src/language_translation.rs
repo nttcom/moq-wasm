@@ -153,8 +153,7 @@ impl Translation {
                         self.publish_text(Track::Translated, timestamp, transcript).await;
                     }
                     Some(TranslationOutput::SourceTranscript(transcript)) => {
-                        // Heard up to the newest source audio sent.
-                        let timestamp = self.sequencer.input_timestamp_micros();
+                        let timestamp = self.sequencer.source_text_timestamp_micros();
                         self.publish_text(Track::Source, timestamp, transcript).await;
                     }
                 },
@@ -209,7 +208,7 @@ impl Translation {
         }
     }
 
-    /// Stamped like the audio, so the viewer shows it when that audio plays.
+    /// Stamped like the audio it transcribes, so the viewer shows it when that audio plays.
     async fn publish_text(
         &mut self,
         track: Track,
