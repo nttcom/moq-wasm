@@ -125,7 +125,7 @@ for (capture_micros, samples) in captured {
 
 ## Watch and follow broadcasts
 
-`media::watch_broadcasts` spawns a handler for each remote broadcast under a prefix (skipping this session's own) and aborts it on withdrawal. `RemoteBroadcast` reads the MSF catalog, follows tracks across restarts, and reads retained event timelines:
+`media::watch_broadcasts` spawns a handler for each remote broadcast under a prefix (skipping this session's own) and aborts it on withdrawal; a republished namespace starts its next handler only after the old handler has ended. `RemoteBroadcast` reads the MSF catalog, follows tracks across restarts, and reads retained event timelines:
 
 ```rust,no_run
 use moq_wasm::media::{self, EventTimelineOptions, FollowOptions, TrackQuery, WatchOptions};

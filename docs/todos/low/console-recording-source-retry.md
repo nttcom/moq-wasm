@@ -1,6 +1,6 @@
 # [S] Let a recording's tile recover when its catalog is not there at first
 
-Next: in `listsMedia` (`services/console/web/src/recordingPlayback.ts:518`), stop rejecting on the first `onPublisherAbsent`.
+Next: in `listsMedia` (`services/console/web/src/recordingPlayback.ts:516`), call `catalogText` again for a limited time while the publisher is absent.
 
 ## Goal
 

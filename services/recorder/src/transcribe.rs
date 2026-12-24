@@ -1,6 +1,6 @@
 use std::{ops::Range, time::Duration};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use futures_util::{StreamExt, TryStreamExt};
 use mediapack::Timestamp;
 use serde::Deserialize;
@@ -8,9 +8,7 @@ use transcode::EventSource;
 
 use crate::{
     composite::{Kind, MemberFiles, events, placed_files},
-    retry::{
-        RetryBudget, RetryPolicy, delay_ms, fetch_identity_token, retry_after_seconds, retryable,
-    },
+    retry::{RetryPolicy, fetch_identity_token, send_with_retry},
     transcript::TranscriptSegment,
 };
 
@@ -70,8 +68,7 @@ impl AsrClient {
 
     async fn transcribe(&self, pcm: &[i16]) -> Result<AsrResponse> {
         let url = format!("{}/v1/audio/transcriptions", self.url);
-        let mut retry = RetryBudget::new(RetryPolicy::STANDARD);
-        loop {
+        let bytes = send_with_retry(RetryPolicy::STANDARD, "ASR", &url, || async {
             let token = if self.identity_token {
                 Some(
                     fetch_identity_token(&self.http, &self.url, RetryPolicy::STANDARD)
@@ -81,72 +78,19 @@ impl AsrClient {
             } else {
                 None
             };
-            let response = match self.send(&url, pcm, token.as_deref()).await {
-                Ok(response) => response,
-                Err(error)
-                    if error
-                        .downcast_ref::<reqwest::Error>()
-                        .is_some_and(retryable) =>
-                {
-                    let Some((attempt, delay)) = retry.next(None) else {
-                        return Err(error);
-                    };
-                    tracing::warn!(
-                        error = %format!("{error:#}"),
-                        retry_delay_ms = delay_ms(delay),
-                        attempt,
-                        "retrying the ASR request"
-                    );
-                    tokio::time::sleep(delay).await;
-                    continue;
-                }
-                Err(error) => return Err(error),
-            };
-            let status = response.status();
-            if status.is_success() {
-                let bytes = match response.bytes().await {
-                    Ok(bytes) => bytes,
-                    Err(error) => {
-                        let Some((attempt, delay)) = retry.next(None) else {
-                            return Err(error).with_context(|| {
-                                format!("cannot read the ASR response from {url}")
-                            });
-                        };
-                        tracing::warn!(
-                            error = %format!("{error:#}"),
-                            retry_delay_ms = delay_ms(delay),
-                            attempt,
-                            "retrying the ASR request"
-                        );
-                        tokio::time::sleep(delay).await;
-                        continue;
-                    }
-                };
-                return serde_json::from_slice(&bytes)
-                    .with_context(|| format!("ASR service answered malformed JSON from {url}"));
-            }
-            let retry_after = retry_after_seconds(&response);
-            let body = response.text().await.unwrap_or_default();
-            if !matches!(
-                status,
-                reqwest::StatusCode::TOO_MANY_REQUESTS | reqwest::StatusCode::SERVICE_UNAVAILABLE
-            ) {
-                bail!("ASR service answered {status}: {body}");
-            }
-            let Some((attempt, delay)) = retry.next(retry_after) else {
-                bail!("ASR service answered {status}: {body}");
-            };
-            tracing::warn!(
-                http_status = status.as_u16(),
-                retry_delay_ms = delay_ms(delay),
-                attempt,
-                "retrying the ASR request"
-            );
-            tokio::time::sleep(delay).await;
-        }
+            self.build(&url, pcm, token.as_deref())
+        })
+        .await?;
+        serde_json::from_slice(&bytes)
+            .with_context(|| format!("ASR service answered malformed JSON from {url}"))
     }
 
-    async fn send(&self, url: &str, pcm: &[i16], token: Option<&str>) -> Result<reqwest::Response> {
+    fn build(
+        &self,
+        url: &str,
+        pcm: &[i16],
+        token: Option<&str>,
+    ) -> Result<reqwest::RequestBuilder> {
         let file = reqwest::multipart::Part::bytes(wav(pcm, SAMPLE_RATE))
             .file_name("piece.wav")
             .mime_str("audio/wav")
@@ -161,10 +105,7 @@ impl AsrClient {
         if let Some(token) = token {
             request = request.bearer_auth(token);
         }
-        request
-            .send()
-            .await
-            .with_context(|| format!("cannot reach {url}"))
+        Ok(request)
     }
 }
 
@@ -1473,26 +1414,35 @@ mod tests {
                 return;
             }
             let mut message = String::new();
-            struct Message<'a>(&'a mut String);
-            impl tracing::field::Visit for Message<'_> {
+            let mut service = String::new();
+            struct Fields<'a> {
+                message: &'a mut String,
+                service: &'a mut String,
+            }
+            impl tracing::field::Visit for Fields<'_> {
                 fn record_debug(
                     &mut self,
                     field: &tracing::field::Field,
                     value: &dyn std::fmt::Debug,
                 ) {
                     if field.name() == "message" {
-                        *self.0 = format!("{value:?}");
+                        *self.message = format!("{value:?}");
                     }
                 }
 
                 fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-                    if field.name() == "message" {
-                        *self.0 = value.to_string();
+                    match field.name() {
+                        "message" => *self.message = value.to_string(),
+                        "service" => *self.service = value.to_string(),
+                        _ => {}
                     }
                 }
             }
-            event.record(&mut Message(&mut message));
-            if message.contains("retrying the ASR request") {
+            event.record(&mut Fields {
+                message: &mut message,
+                service: &mut service,
+            });
+            if message == "retrying request" && service == "ASR" {
                 let _ = self.0.send(());
             }
         }

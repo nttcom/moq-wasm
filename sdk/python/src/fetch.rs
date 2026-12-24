@@ -39,17 +39,11 @@ impl Fetch {
         let fetch = self.fetch.clone();
         let decryption = self.decryption.clone();
         self.scope.future_into_py(py, async move {
-            loop {
-                match fetch.next().await.map_err(anyhow::Error::from)? {
-                    Some(object) => {
-                        if let Some(object) = TrackDecryption::decrypt(decryption.as_ref(), object)
-                        {
-                            return Ok(Object::from(object));
-                        }
-                    }
-                    None => return Err(PyStopAsyncIteration::new_err("the response ended")),
-                }
-            }
+            TrackDecryption::next_decrypted(decryption.as_ref(), || fetch.next())
+                .await
+                .map_err(anyhow::Error::from)?
+                .map(Object::from)
+                .ok_or_else(|| PyStopAsyncIteration::new_err("the response ended"))
         })
     }
 }

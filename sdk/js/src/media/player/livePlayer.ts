@@ -1025,6 +1025,10 @@ export class LivePlayer {
 
   private playReview(session: ReviewSession, clock: ReviewClock): void {
     this.locReview.playout.start(clock, session.anchorMicros)
+    if (this.packaging === 'cmaf') {
+      // MSE paces CMAF, so no frame of it would ever release the clock.
+      this.locReview.playout.releaseClock()
+    }
     this.applyPaused(this.paused)
     this.applyVolume()
     this.playbackStatus = playerStatus(

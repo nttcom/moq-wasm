@@ -1,7 +1,7 @@
 // Packs the package, installs the tarball in a new Vite project, and checks
-// that tsc passes, the build emits the wasm, the four workers and the noise
-// suppressor's wasm as files, and the packed THIRD_PARTY_NOTICES.md lists every
-// bundled crate, C library and npm package.
+// that tsc passes, the build emits the wasm, the five workers, the noise
+// suppressor's wasm and the libopus encoder and decoder as files, and the packed
+// THIRD_PARTY_NOTICES.md lists every bundled crate, C library and npm package.
 // Run `npm run wasm` and `npm run build` first.
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -73,9 +73,17 @@ run('npx', ['tsc'], projectDir)
 run('npx', ['vite', 'build'], projectDir)
 
 const assets = readdirSync(join(projectDir, 'dist', 'assets'))
-const missing = ['moqt_bg', 'videoEncoder', 'audioEncoder', 'videoDecoder', 'audioDecoder', 'noise_suppressor'].filter(
-  (part) => !assets.some((asset) => asset.includes(part))
-)
+const missing = [
+  'moqt_bg',
+  'videoEncoder',
+  'audioEncoder',
+  'dredAudioEncoder',
+  'videoDecoder',
+  'audioDecoder',
+  'noise_suppressor',
+  'opus_dred_encoder',
+  'opus_dred_decoder'
+].filter((part) => !assets.some((asset) => asset.includes(part)))
 if (missing.length > 0) {
   console.error(`The consumer build lacks ${missing.join(', ')}; it has ${assets.join(', ')}`)
   process.exit(1)
@@ -90,5 +98,5 @@ if (unlisted.length > 0) {
   process.exit(1)
 }
 console.log(
-  `The consumer build in ${projectDir} has the wasm, the workers and the noise suppressor's wasm, and the notices list every bundled crate, C library and npm package.`
+  `The consumer build in ${projectDir} has the wasm, the workers, the noise suppressor's wasm and the libopus encoder and decoder, and the notices list every bundled crate, C library and npm package.`
 )

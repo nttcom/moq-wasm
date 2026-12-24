@@ -17,21 +17,18 @@ pub(crate) struct TrackCreationTask {
 struct Creation<'a> {
     ctx: &'a RelayContext,
     entry: &'a TrackEntry,
-    failure: Option<CreationFailure>,
 }
 
 impl Drop for Creation<'_> {
     fn drop(&mut self) {
-        let failure = if std::thread::panicking() {
+        let failure = std::thread::panicking().then(|| {
             tracing::error!(
                 track_namespace = %self.entry.track_key.track_namespace,
                 track_name = %self.entry.track_key.track_name,
                 "Publisher lookup panicked"
             );
-            Some(CreationFailure::lookup_failed())
-        } else {
-            self.failure.take()
-        };
+            CreationFailure::lookup_failed()
+        });
         if self
             .ctx
             .directory
@@ -58,10 +55,9 @@ impl TrackCreationTask {
         );
         let join_handle = tokio::spawn(
             async move {
-                let mut creation = Creation {
+                let _creation = Creation {
                     ctx: &ctx,
                     entry: &entry,
-                    failure: None,
                 };
                 let track_key = &entry.track_key;
                 if requester == SessionPeer::Client {
@@ -69,15 +65,18 @@ impl TrackCreationTask {
                 }
                 #[cfg(test)]
                 ctx.directory.steps.before(TrackStep::Resolve).await;
-                let publishers = ctx
+                let mut publishers = ctx
                     .upstream_publisher_resolver
                     .resolve(&ctx.directory, &ctx.namespaces, track_key, requester)
                     .await;
                 #[cfg(test)]
                 ctx.directory.steps.before(TrackStep::Dispatch).await;
-                if publishers.is_empty() {
+                publishers
+                    .retain(|resolved| ctx.directory.may_try(&entry, &resolved.publisher.id()));
+                // A relay asks local publishers only, so a client that joins
+                // its creation may still find one.
+                if publishers.is_empty() && requester == SessionPeer::Client {
                     ctx.directory.found_no_publisher(&entry);
-                    creation.failure = Some(CreationFailure::publisher_not_found());
                 }
                 subscribe_publishers(&ctx, &entry, session_id, publishers, new_group_request);
             }

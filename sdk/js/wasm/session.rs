@@ -775,22 +775,12 @@ impl FetchStream {
     /// Rejects when the stream was reset, with an `Error` whose
     /// `streamResetCode` names the reset code.
     pub async fn next(&self) -> Result<Option<MoqObject>, JsValue> {
-        loop {
-            let object = self
-                .scope
-                .scoped(self.fetch.next())
-                .await
-                .map_err(fetch_read_error)?;
-            match object {
-                Some(object) => {
-                    if let Some(object) = TrackDecryption::decrypt(self.decryption.as_ref(), object)
-                    {
-                        return Ok(Some(MoqObject(object)));
-                    }
-                }
-                None => return Ok(None),
-            }
-        }
+        TrackDecryption::next_decrypted(self.decryption.as_ref(), || {
+            self.scope.scoped(self.fetch.next())
+        })
+        .await
+        .map(|object| object.map(MoqObject))
+        .map_err(fetch_read_error)
     }
 }
 
@@ -819,22 +809,12 @@ impl Group {
     /// stream was reset, with an `Error` whose `streamResetCode` names the
     /// reset code.
     pub async fn next(&self) -> Result<Option<MoqObject>, JsValue> {
-        loop {
-            let object = self
-                .scope
-                .scoped(self.group.next())
-                .await
-                .map_err(group_read_error)?;
-            match object {
-                Some(object) => {
-                    if let Some(object) = TrackDecryption::decrypt(self.decryption.as_ref(), object)
-                    {
-                        return Ok(Some(MoqObject(object)));
-                    }
-                }
-                None => return Ok(None),
-            }
-        }
+        TrackDecryption::next_decrypted(self.decryption.as_ref(), || {
+            self.scope.scoped(self.group.next())
+        })
+        .await
+        .map(|object| object.map(MoqObject))
+        .map_err(group_read_error)
     }
 }
 

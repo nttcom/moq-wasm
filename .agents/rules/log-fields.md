@@ -52,6 +52,7 @@ Use only field names from this table; add new names here before using them:
 | `retry_delay_ms` | Milliseconds before the next retry attempt |
 | `attempt` | 1-based attempt number of a retried request |
 | `http_status` | HTTP response status from a service the process calls |
+| `service` | Service a request was sent to (`ASR`, `embedding`) |
 | `encoding` | RTP encoding name of an RTSP or RTP stream (`H264`, `MPEG4-GENERIC`, …) |
 | `profile_token` / `profile_name` | ONVIF media profile token and name |
 | `soap_operation` / `ptz_command` | ONVIF SOAP operation and received PTZ command |

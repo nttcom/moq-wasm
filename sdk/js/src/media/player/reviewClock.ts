@@ -18,6 +18,11 @@ export class ReviewClock {
   private anchorMicros: number | undefined
   private pausedAtMs: number | undefined
 
+  /// `performance.now()`, frozen at the moment of the pause while paused.
+  get nowMs(): number {
+    return this.pausedAtMs ?? performance.now()
+  }
+
   get paused(): boolean {
     return this.pausedAtMs !== undefined
   }
@@ -63,8 +68,10 @@ export class ReviewClock {
     if (offsetMs === undefined || this.anchorMicros === undefined) {
       return undefined
     }
-    const atMs = this.pausedAtMs ?? performance.now()
-    return Math.max(this.anchorMicros, (atMs - offsetMs) * MICROS_PER_MILLI)
+    if (this.held) {
+      return this.anchorMicros
+    }
+    return Math.max(this.anchorMicros, (this.nowMs - offsetMs) * MICROS_PER_MILLI)
   }
 
   setPaused(paused: boolean): void {
@@ -101,8 +108,7 @@ export class ReviewClock {
     if (!this.holders.delete(follower) || this.holders.size > 0 || this.anchorMicros === undefined) {
       return
     }
-    const lateMs = performance.now() + REVIEW_LEAD_MS - this.dueAt(this.anchorMicros)
-    const shiftedMs = lateMs > 0 && !this.paused ? lateMs : 0
+    const shiftedMs = Math.max(0, this.nowMs + REVIEW_LEAD_MS - this.dueAt(this.anchorMicros))
     this.clock.shift(shiftedMs)
     for (const each of this.followers) {
       each.followStart(shiftedMs)
@@ -139,7 +145,7 @@ export class ReviewClock {
   }
 
   private pastAnchor(): boolean {
-    return this.anchorMicros !== undefined && performance.now() >= this.dueAt(this.anchorMicros)
+    return this.anchorMicros !== undefined && this.nowMs >= this.dueAt(this.anchorMicros)
   }
 
   audioContext(sampleRate: number): AudioContext {

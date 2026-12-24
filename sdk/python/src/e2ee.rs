@@ -3,7 +3,7 @@ use std::sync::Arc;
 use broadcast::{E2eeError, KeyRotationNeeded, NamespaceKeys, TrackDecryption};
 use moqt::{TrackName, TrackNamespace, Version, client};
 use pyo3::{exceptions::PyValueError, prelude::*};
-use secure_objects::{CipherSuite, FullTrackName, KeyError, KeyId, TrackBaseKey};
+use secure_objects::{CipherSuite, KeyError, KeyId, TrackBaseKey};
 use tokio::sync::{Mutex, broadcast::error::RecvError};
 
 use crate::runtime::future_into_py;
@@ -33,19 +33,6 @@ fn base_key(bytes: &[u8]) -> PyResult<TrackBaseKey> {
 
 fn key_error(error: KeyError) -> PyErr {
     PyValueError::new_err(error.to_string())
-}
-
-fn namespace_fields(track: &FullTrackName) -> Vec<String> {
-    track
-        .namespace()
-        .fields()
-        .iter()
-        .map(|field| String::from_utf8_lossy(field).into_owned())
-        .collect()
-}
-
-fn track_name(track: &FullTrackName) -> String {
-    String::from_utf8_lossy(track.track_name().as_bytes()).into_owned()
 }
 
 /// Encryption/decryption key set; raw key bytes stay in Rust memory and are never read back.
@@ -116,8 +103,8 @@ impl KeyRotationWatch {
                     Ok(event) => {
                         return Ok(Some((
                             event.key_id.get(),
-                            namespace_fields(&event.track),
-                            track_name(&event.track),
+                            event.namespace_fields(),
+                            event.track_name(),
                         )));
                     }
                     Err(RecvError::Lagged(_)) => continue,

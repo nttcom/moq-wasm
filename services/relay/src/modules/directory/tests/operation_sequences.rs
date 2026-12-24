@@ -405,14 +405,19 @@ impl Harness {
             .map(|slot| slot.peer)
     }
 
-    fn look_up(&self, track: usize, peer: SessionPeer) -> Option<SubscribeStage> {
+    fn look_up(
+        &self,
+        track: usize,
+        session_id: SessionId,
+        peer: SessionPeer,
+    ) -> Option<SubscribeStage> {
         if self.malformed_tracks.contains(&track) {
             return None;
         }
         Some(
             match self
                 .directory
-                .track_or_begin_creation(&track_key(track), peer)
+                .track_or_begin_creation(&track_key(track), session_id, peer)
             {
                 TrackLookup::Ready(_, reservation) => SubscribeStage::Ready(reservation),
                 TrackLookup::Creating(creation, reservation) => {
@@ -584,11 +589,11 @@ impl Harness {
                 track,
                 forward,
             } => {
-                let Some((_, peer)) = self.idle_session(slot) else {
+                let Some((session_id, peer)) = self.idle_session(slot) else {
                     return Ok(Vec::new());
                 };
                 let request_id = self.request_id();
-                if let Some(stage) = self.look_up(track, peer) {
+                if let Some(stage) = self.look_up(track, session_id, peer) {
                     self.slots[slot].in_flight = Some(PendingSubscribe {
                         track,
                         request_id,
@@ -772,7 +777,7 @@ impl Harness {
                             SubscribeStage::Ready(reservation)
                         } else {
                             drop(reservation);
-                            self.look_up(track, peer)?
+                            self.look_up(track, session_id, peer)?
                         }
                     }
                 }
@@ -803,7 +808,7 @@ impl Harness {
                 if pending.registrations == UPSTREAM_ATTEMPTS {
                     return None;
                 }
-                self.look_up(track, peer)?
+                self.look_up(track, session_id, peer)?
             }
         };
         Some(pending)

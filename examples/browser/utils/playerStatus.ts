@@ -93,7 +93,7 @@ function japaneseLiveStats(stats: LiveStats): string {
   return (
     `${size}${delay}${buffer} · 映像 ${Math.round(stats.receivedKbps.video)} kbps · 音声 ${Math.round(stats.receivedKbps.audio)} kbps` +
     ` · A/V ${formatSyncOffset(stats.syncOffsetMs)} · 音切れ ${stats.audioBreaks} 回` +
-    ` · 補間 ${Math.round(stats.audioConcealedMs)} ms · 映像の欠落 ${stats.videoDroppedFrames} / 遅れ ${stats.videoLateFrames} フレーム` +
+    ` · 補間 ${Math.round(stats.audioConcealedMs)} ms · DRED 復元 ${Math.round(stats.audioRecoveredMs)} ms · 映像の欠落 ${stats.videoDroppedFrames} / 遅れ ${stats.videoLateFrames} フレーム` +
     ` · 間引き ${Math.round(stats.shedMs)} ms` +
     ` · 到着間隔 A ${formatMs(stats.maxArrivalGapMs.audio)} / V ${formatMs(stats.maxArrivalGapMs.video)} ms` +
     ` · 到着遅延 A ${formatMs(stats.arrivalDelayMs.audio)} / V ${formatMs(stats.arrivalDelayMs.video)} ms`
@@ -105,6 +105,7 @@ const LIVE_STATS_DATA: Record<string, (stats: LiveStats) => number | undefined> 
   'data-sync-offset-ms': (stats) => stats.syncOffsetMs,
   'data-buffer-ms': (stats) => stats.bufferMs,
   'data-audio-kbps': (stats) => stats.receivedKbps.audio,
+  'data-audio-recovered-ms': (stats) => stats.audioRecoveredMs,
   'data-arrival-delay-audio-ms': (stats) => stats.arrivalDelayMs.audio,
   'data-arrival-delay-video-ms': (stats) => stats.arrivalDelayMs.video,
   'data-audio-capture-ms': (stats) =>

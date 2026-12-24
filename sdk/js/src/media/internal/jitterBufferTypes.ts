@@ -22,4 +22,5 @@ export type AudioCatalogMessage = {
   channels?: number
   descriptionBase64?: string
   datagram?: boolean
+  dred?: boolean
 }

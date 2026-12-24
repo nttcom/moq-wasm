@@ -24,6 +24,8 @@ export function JoinRoomForm({ onJoin, joinError, connecting }: JoinRoomFormProp
   const [audioDatagram, setAudioDatagram] = useState(false)
   const [skipSilence, setSkipSilence] = useState(true)
   const [passphrase, setPassphrase] = useState('')
+  const [audioDred, setAudioDred] = useState(false)
+  const dred = audioDatagram && audioDred
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault()
@@ -33,7 +35,8 @@ export function JoinRoomForm({ onJoin, joinError, connecting }: JoinRoomFormProp
         userName: userName.trim(),
         relayUrl,
         audioDelivery: audioDatagram ? 'datagram' : 'stream',
-        skipSilence,
+        skipSilence: skipSilence && !dred,
+        dred,
         passphrase
       })
     }
@@ -107,7 +110,10 @@ export function JoinRoomForm({ onJoin, joinError, connecting }: JoinRoomFormProp
           <input
             type="checkbox"
             checked={audioDatagram}
-            onChange={(e: ChangeEvent<HTMLInputElement>) => setAudioDatagram(e.target.checked)}
+            onChange={(e: ChangeEvent<HTMLInputElement>) => {
+              setAudioDatagram(e.target.checked)
+              if (!e.target.checked) setAudioDred(false)
+            }}
             data-testid="join-audio-datagram-checkbox"
           />
         </label>
@@ -117,9 +123,20 @@ export function JoinRoomForm({ onJoin, joinError, connecting }: JoinRoomFormProp
           </span>
           <input
             type="checkbox"
-            checked={skipSilence}
+            checked={skipSilence && !dred}
+            disabled={dred}
             onChange={(e: ChangeEvent<HTMLInputElement>) => setSkipSilence(e.target.checked)}
             data-testid="join-skip-silence-checkbox"
+          />
+        </label>
+        <label className="flex items-center justify-between gap-2 text-sm text-fg">
+          <span>{t('datagram の音声に DRED を付ける（libopus）', 'Add DRED to datagram audio (libopus)')}</span>
+          <input
+            type="checkbox"
+            checked={dred}
+            disabled={!audioDatagram}
+            onChange={(e: ChangeEvent<HTMLInputElement>) => setAudioDred(e.target.checked)}
+            data-testid="join-audio-dred-checkbox"
           />
         </label>
         {joinError && (

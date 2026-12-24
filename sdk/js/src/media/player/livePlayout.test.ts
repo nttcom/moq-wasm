@@ -87,6 +87,103 @@ test('video arriving later than the audio raises the buffer target', () => {
   expect(withVideo.targetBufferMs()).toBeCloseTo(VIDEO_DELAY_MS - AUDIO_DELAY_MS + SCHEDULE_AHEAD_MS)
 })
 
+test('with datagram audio, video arriving later than the audio leaves the buffer target alone', () => {
+  // Arrange
+  const playout = new LivePlayout((frame) => frame.close())
+  playout.setVideoArrivalsPaceBuffer(false)
+
+  // Act
+  streamLive(playout, SETTLE_MS, VIDEO_DELAY_MS)
+
+  // Assert: only the audio arrival spread and the output schedule-ahead shape the target
+  expect(playout.targetBufferMs()).toBeCloseTo(SCHEDULE_AHEAD_MS)
+})
+
+test('with datagram audio, video arrivals are still measured in the arrival delay stat', () => {
+  // Arrange
+  const playout = new LivePlayout((frame) => frame.close())
+  playout.setVideoArrivalsPaceBuffer(false)
+
+  // Act
+  streamLive(playout, SETTLE_MS, VIDEO_DELAY_MS)
+
+  // Assert: the median delay is reported even though video does not shape the target
+  expect(playout.arrivalDelayMs('video')).toBeCloseTo(VIDEO_DELAY_MS)
+  expect(playout.targetBufferMs()).toBeCloseTo(SCHEDULE_AHEAD_MS)
+})
+
+test('with late samples dropped, datagram audio keeps showing video that arrives 150 ms behind it', () => {
+  // Arrange
+  const shown: number[] = []
+  const playout = new LivePlayout((frame) => {
+    shown.push(frame.timestamp)
+    frame.close()
+  })
+  playout.setVideoArrivalsPaceBuffer(false)
+  playout.setLateSamples('drop')
+
+  // Act: long enough for the jitter buffer to settle and shed any opening excess
+  streamLive(playout, SETTLE_MS, AUDIO_DELAY_MS + 150)
+  environment.advanceTo(environment.nowMs + 1_000)
+
+  // Assert: video arrivals pace the buffer so no frame is dropped as late
+  expect(shown).toHaveLength(SETTLE_MS / VIDEO_FRAME_MS)
+  expect(playout.droppedLateVideo).toBe(0)
+})
+
+test('with stream audio, video arriving later than the audio still raises the buffer target', () => {
+  // Arrange
+  const playout = new LivePlayout((frame) => frame.close())
+  playout.setVideoArrivalsPaceBuffer(true)
+
+  // Act
+  streamLive(playout, SETTLE_MS, VIDEO_DELAY_MS)
+
+  // Assert
+  expect(playout.targetBufferMs()).toBeCloseTo(VIDEO_DELAY_MS - AUDIO_DELAY_MS + SCHEDULE_AHEAD_MS)
+})
+
+test('with datagram audio, a late video frame is shown at now without moving the clock', () => {
+  // Arrange: audio is master and the picture arrives far after its due time
+  const shownDelaysMs: number[] = []
+  const playout = new LivePlayout((frame) => {
+    shownDelaysMs.push(environment.nowMs - frame.timestamp / MICROS_PER_MILLI)
+    frame.close()
+  })
+  playout.setVideoArrivalsPaceBuffer(false)
+  streamLive(playout, SETTLE_MS, VIDEO_DELAY_MS)
+  const presentAtMs = environment.nowMs
+  const lateCaptureMicros = (presentAtMs - VIDEO_DELAY_MS) * MICROS_PER_MILLI
+  const dueBeforeMs = playout.dueAt(lateCaptureMicros)
+  const shownBefore = shownDelaysMs.length
+
+  // Act
+  playout.presentVideo(fakeVideoFrame(lateCaptureMicros), presentAtMs)
+  environment.advanceTo(presentAtMs)
+
+  // Assert: it is shown now and the clock stayed where it was
+  expect(shownDelaysMs).toHaveLength(shownBefore + 1)
+  expect(shownDelaysMs.at(-1)).toBeCloseTo(VIDEO_DELAY_MS)
+  expect(playout.dueAt(lateCaptureMicros)).toBeCloseTo(dueBeforeMs!)
+})
+
+test('with datagram audio, video arrivals pace the buffer once no audio plays', () => {
+  // Arrange: audio has gone stale, and two live frames arrive with different delays
+  const playout = new LivePlayout((frame) => frame.close())
+  playout.setVideoArrivalsPaceBuffer(false)
+  streamLive(playout, SETTLE_MS, VIDEO_DELAY_MS)
+  environment.advanceTo(environment.nowMs + 2_000)
+
+  // Act
+  const nowMs = environment.nowMs
+  playout.presentVideo(fakeVideoFrame((nowMs - 300) * MICROS_PER_MILLI), nowMs)
+  playout.presentVideo(fakeVideoFrame((nowMs - 50) * MICROS_PER_MILLI), nowMs)
+  environment.advanceTo(nowMs)
+
+  // Assert
+  expect(playout.targetBufferMs()).toBeCloseTo(250)
+})
+
 test('the arrival delay of each kind is the delay of its own samples', () => {
   // Arrange
   const playout = new LivePlayout((frame) => frame.close())

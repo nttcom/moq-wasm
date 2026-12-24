@@ -130,7 +130,7 @@ impl Bots {
         if let Some(holder) = &holder {
             let current = self
                 .store
-                .read(&holder.id)
+                .read_or_skip(&holder.id)
                 .await
                 .map_err(StartError::Internal)?;
             if current.is_some_and(|record| is_active(&record, now_ms)) {
@@ -250,7 +250,7 @@ impl Bots {
         let Some(holder) = self.store.room_holder(bot_type, namespace_prefix).await? else {
             return Ok(None);
         };
-        let Some(record) = self.store.read(&holder.id).await? else {
+        let Some(record) = self.store.read_or_skip(&holder.id).await? else {
             return Ok(None);
         };
         Ok(Some(self.view(&record, now_ms).await?))
@@ -458,8 +458,11 @@ impl Bots {
         now_ms: u64,
     ) -> Result<Vec<BotRecord>> {
         let mut active = Vec::new();
-        for id in self.store.active_ids(bot_type, app_id).await? {
-            let Some(record) = self.store.read(&id).await? else {
+        for (entry_app_id, id) in self.store.active_entries(bot_type, app_id).await? {
+            let Some(record) = self.store.read_or_skip(&id).await? else {
+                self.store
+                    .remove_active_entry(bot_type, &entry_app_id, &id)
+                    .await?;
                 continue;
             };
             if is_active(&record, now_ms) {
@@ -684,6 +687,41 @@ mod tests {
         // Assert
         assert!(after_finish.is_ok());
         assert!(after_silence.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_room_whose_holder_record_is_unreadable_starts_again_and_lists_as_empty() {
+        // Arrange
+        let test = test_bots();
+        let old = started(&test, "app/a").await;
+        let legacy = json!({
+            "id": old.id,
+            "bot_type": "recorder",
+            "app_id": "app",
+            "namespace_prefix": "app/a",
+            "state": "finished",
+            "created_at_ms": NOW,
+            "updated_at_ms": NOW,
+        });
+        test.store
+            .write_raw(&old.id, &serde_json::to_vec(&legacy).unwrap())
+            .await
+            .unwrap();
+
+        // Act
+        let latest = test.bots.latest("recorder", "app/a", NOW).await;
+        let room = test.bots.room("app/a", NOW).await;
+        let again = test
+            .bots
+            .start("app", "recorder", &launch("app/a"), NOW)
+            .await;
+        let active = test.store.active_ids("recorder", None).await.unwrap();
+
+        // Assert
+        assert!(latest.unwrap().is_none());
+        assert!(room.unwrap().is_empty());
+        assert!(again.is_ok());
+        assert!(!active.contains(&old.id));
     }
 
     #[tokio::test]

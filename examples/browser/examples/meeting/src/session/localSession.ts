@@ -70,11 +70,11 @@ export class LocalSession {
   private readonly subscriptions = new Map<bigint, MoqSubscription | TranscriptSubscription>()
   private nextSubscriptionId = 0n
 
-  constructor({ roomName, userName, relayUrl, audioDelivery, skipSilence, passphrase }: LocalSessionOptions) {
+  constructor({ roomName, userName, relayUrl, audioDelivery, skipSilence, dred, passphrase }: LocalSessionOptions) {
     this.roomName = roomName
     this.relayUrl = relayUrl
     this.localMember = { id: userName, name: userName }
-    this.publisher = new MediaPublisher(this.trackNamespace, { audioDelivery, skipSilence })
+    this.publisher = new MediaPublisher(this.trackNamespace, { audioDelivery, skipSilence, dred })
     this.passphrase = passphrase?.trim() ? passphrase : undefined
   }
 

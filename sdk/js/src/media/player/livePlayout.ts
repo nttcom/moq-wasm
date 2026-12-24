@@ -47,6 +47,7 @@ export class LivePlayout {
   private catchUp: CatchUp = 'skip'
   private holdingOpeningAudioMargin = false
   private lateSamples: LateSamples = 'move-clock'
+  private videoArrivalsPaceBuffer = true
   audioVideoSync: AudioVideoSync = 'synced'
   private videoLeadMs = 0
   private clockShedMs = 0
@@ -80,10 +81,12 @@ export class LivePlayout {
       this.hold({ kind: 'video', frame, captureMicros, arrivedAtMs })
       return
     }
-    this.jitterBuffer.observe('video', captureMicros, arrivedAtMs)
+    const audioActive = this.audioActive()
+    const paces = !audioActive || this.videoArrivalsPaceBuffer || this.lateSamples === 'drop'
+    this.jitterBuffer.observe('video', captureMicros, arrivedAtMs, paces)
     const nowMs = performance.now()
     const leadMs = this.updateVideoLead()
-    const master = !this.audioActive()
+    const master = !audioActive
     const advancedMs = this.advanceVideo(captureMicros)
     if (master) {
       this.shedClock(this.clockCatchUpMs((this.excessMs() ?? 0) - leadMs, advancedMs), captureMicros)
@@ -175,6 +178,13 @@ export class LivePlayout {
     if (restart) {
       this.resetClock()
     }
+  }
+
+  /// Whether video arrivals shape the jitter buffer's target while audio
+  /// plays; off for a datagram audio track, whose target follows audio arrival
+  /// unless late samples are dropped, when video must still be paced.
+  setVideoArrivalsPaceBuffer(pace: boolean): void {
+    this.videoArrivalsPaceBuffer = pace
   }
 
   dueAt(captureMicros: number): number | undefined {

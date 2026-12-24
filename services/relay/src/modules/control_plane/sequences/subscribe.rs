@@ -194,7 +194,10 @@ fn look_up_track(
     if is_latched_malformed(&ctx.cache_store, track_key) {
         return Lookup::Malformed;
     }
-    match ctx.directory.track_or_begin_creation(track_key, requester) {
+    match ctx
+        .directory
+        .track_or_begin_creation(track_key, session_id, requester)
+    {
         TrackLookup::Ready(upstream_track, reservation) => Lookup::Found(UpstreamTrackAccess {
             largest_location: existing_track_largest(&ctx.cache_store, track_key, &upstream_track),
             upstream_track,

@@ -130,6 +130,9 @@ export const CATALOG_TRACK_NAME = "catalog";
 export type CatalogDecryptionError = 'missing-key' | 'wrong-key' | 'not-encrypted';
 
 // @public (undocumented)
+export function catalogText(catalog: BroadcastCatalog): Promise<string>;
+
+// @public (undocumented)
 export type CatalogTrackRole = 'video' | 'audio' | 'mediatimeline';
 
 // @public (undocumented)
@@ -409,6 +412,7 @@ export type LiveStats = {
     syncOffsetMs: number | undefined;
     audioBreaks: number;
     audioConcealedMs: number;
+    audioRecoveredMs: number;
     videoDroppedFrames: number;
     videoLateFrames: number;
     audioDroppedLateSamples: number;
@@ -509,6 +513,7 @@ export type MediaCatalogTrack = {
     framerate?: number;
     stillFrameRepeat?: number;
     datagram?: boolean;
+    dred?: boolean;
     initData?: string;
     depends?: string[];
     lang?: string;
@@ -909,6 +914,7 @@ export type SourceOptions = {
     cmaf?: boolean;
     audioDelivery?: 'stream' | 'datagram';
     skipSilence?: boolean;
+    dred?: boolean;
 };
 
 // @public (undocumented)

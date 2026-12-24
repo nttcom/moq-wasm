@@ -170,7 +170,9 @@ impl MediaBroadcast {
     /// With `audio_datagrams`, the audio travels in datagrams
     /// (draft-ietf-moq-transport-14 §10.3) and the catalog marks it; on a
     /// session that cannot send datagrams the first audio a subscriber takes
-    /// stops the source, and the next push rejects with the cause.
+    /// stops the source, and the next push rejects with the cause. With
+    /// `audio_dred`, the catalog marks the audio as carrying DRED, which the
+    /// caller's encoder adds.
     #[wasm_bindgen(js_name = addSource)]
     #[allow(clippy::too_many_arguments)]
     pub fn add_source(
@@ -183,6 +185,7 @@ impl MediaBroadcast {
         audio: String,
         cmaf: bool,
         audio_datagrams: bool,
+        audio_dred: bool,
         on_keyframe_request: Function,
         on_demand_change: Function,
     ) -> MediaSource {
@@ -200,7 +203,7 @@ impl MediaBroadcast {
             } else {
                 AudioDelivery::Subgroup
             },
-            audio_dred: false,
+            audio_dred,
         };
         self.scope.in_scope(|| {
             let source = broadcast::MediaSource::new(self.broadcast.clone(), config);

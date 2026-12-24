@@ -158,6 +158,40 @@ test('a clock that is running or paused cannot be held', () => {
   expect([running.hold(follower), paused.hold(follower)]).toEqual([false, false])
 })
 
+test('a held clock reports its anchor as the position however long it is held', () => {
+  // Arrange
+  const follower = idleFollower()
+  const clock = new ReviewClock()
+  clock.anchor(CAPTURE_MICROS, false)
+  clock.hold(follower)
+
+  // Act
+  environment.advanceTo(environment.nowMs + 3_000)
+
+  // Assert
+  expect(clock.held).toBe(true)
+  expect(clock.positionMicros()).toBe(CAPTURE_MICROS)
+})
+
+test('a clock paused while held and released during the pause resumes from its anchor', () => {
+  // Arrange
+  const follower = idleFollower()
+  const clock = new ReviewClock()
+  clock.anchor(CAPTURE_MICROS, false)
+  clock.hold(follower)
+  environment.advanceTo(environment.nowMs + 1_000)
+  clock.setPaused(true)
+  environment.advanceTo(environment.nowMs + 2_000)
+
+  // Act: the pause lifts right after the release
+  clock.release(follower)
+  clock.setPaused(false)
+
+  // Assert
+  expect(clock.positionMicros()).toBe(CAPTURE_MICROS)
+  expect(clock.dueAt(CAPTURE_MICROS)).toBe(environment.nowMs + 150)
+})
+
 test('a holder that stops following releases the clock', () => {
   // Arrange
   const follower = idleFollower()

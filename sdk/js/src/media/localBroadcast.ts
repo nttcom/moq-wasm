@@ -260,6 +260,12 @@ class Broadcast implements LocalBroadcast {
       throw new Error('the broadcast is closed')
     }
     checkRenditions(input.renditions)
+    if (input.dred && input.audioDelivery !== 'datagram') {
+      throw new Error("dred takes audioDelivery: 'datagram'")
+    }
+    if (input.dred && input.skipSilence) {
+      throw new Error('dred does not take skipSilence')
+    }
     const trackNames = sourceTrackNames(
       name,
       (input.renditions ?? []).map((rendition) => rendition.name)
@@ -345,6 +351,7 @@ class Broadcast implements LocalBroadcast {
           audioName,
           options.cmaf ?? false,
           options.audioDelivery === 'datagram',
+          options.dred === true,
           onKeyframeRequest,
           onDemandChange
         ),
