@@ -90,8 +90,14 @@ module track {
   // `Reservations`.
   type Reservations = { client: int, relay: int }
 
-  // `Round`: `owes` is `owes_lookup`, `automatic` `automatic_lookups`.
-  type Round = { owes: bool, automatic: int, tried: Set[str] }
+  // `Option<Round>`, `active` when there is one: `owes` is `owes_lookup`,
+  // `sends` `sent`, `asked` the publishers in `asked` (SUBSCRIBE
+  // timeouts are left out). Not in the code: `sent`, the publishers the round's
+  // lookups sent a SUBSCRIBE, and `repeated`, one of them a second time on a
+  // track that had lost no producer.
+  type Round = {
+    active: bool, owes: bool, sends: str -> int, asked: Set[str], sent: Set[str], repeated: bool,
+  }
 
   // `Track`; `live` is false while the directory has no entry for the key.
   type Track = {
@@ -105,7 +111,6 @@ module track {
     pendingClient: int,
     subscribing: Set[str],     // `subscribing`
     lastProducerEnd: bool,     // `last_producer_end.is_some()`
-    awaitsArrival: bool,       // `awaits_arrival`
     clientRound: Round,        // `PublisherSearch::client_round`
     relayRound: Round,         // `PublisherSearch::relay_round`
     reservations: Reservations,
@@ -173,11 +178,15 @@ module track {
 
   var st: State
 
+  pure val noRound: Round =
+    { active: false, owes: false, sends: PUBLISHERS.mapBy(p => 0), asked: Set(), sent: Set(),
+      repeated: false }
+
   pure val noTrack: Track = {
     live: false, gen: -1, producers: Set(), consumers: Set(), pending: 0, pendingClient: 0,
-    subscribing: Set(), lastProducerEnd: false, awaitsArrival: false,
-    clientRound: { owes: false, automatic: 0, tried: Set() },
-    relayRound: { owes: false, automatic: 0, tried: Set() },
+    subscribing: Set(), lastProducerEnd: false,
+    clientRound: noRound,
+    relayRound: noRound,
     reservations: { client: 0, relay: 0 },
   }
 
@@ -309,6 +318,20 @@ module track {
         else sub),
     }
 
+  pure def lookupUnderWay(state: State, relay: bool): bool =
+    state.creators.exists(c => c.gen == state.track.gen and c.relay == relay)
+
+  pure val newRound: Round = { ...noRound, active: true }
+
+  // `PublisherSearch::ask_again`, for a client lookup about to start.
+  pure def askAgain(state: State): Round =
+    val t = state.track
+    val round = t.clientRound
+    val asking = state.tasks.exists(task => task.gen == t.gen)
+    if (t.lastProducerEnd and round.active and not(asking))
+      { ...round, asked: round.asked.filter(p => round.sends.get(p) >= MAX_LOOKUPS) }
+    else round
+
   // `PublisherSearch::start_lookup` on the live track, whose attempt is
   // pending until it dispatched.
   pure def startCreator(state: State, relay: bool): State =
@@ -319,41 +342,30 @@ module track {
         ...t,
         pending: t.pending + 1,
         pendingClient: t.pendingClient + 1,
-        clientRound: if (relay) t.clientRound else { ...t.clientRound, owes: false },
+        clientRound: if (relay) t.clientRound else { ...askAgain(state), owes: false },
         relayRound: if (relay) { ...t.relayRound, owes: false } else t.relayRound,
       },
       creators: state.creators.union(Set({ gen: t.gen, relay: relay, phase: Resolving, found: Set() })),
     }
     if (relay) started else cover(started, t.gen)
 
-  pure def lookupUnderWay(state: State, relay: bool): bool =
-    state.creators.exists(c => c.gen == state.track.gen and c.relay == relay)
-
-  // `PublisherSearch::new_round`.
-  pure def newRound(state: State, relay: bool): Round =
-    val t = state.track
-    val round = if (relay) t.relayRound else t.clientRound
-    {
-      owes: round.owes or not(lookupUnderWay(state, relay)),
-      automatic: 0,
-      tried: state.tasks.filter(task => task.gen == t.gen).map(task => task.pub),
-    }
-
-  pure def mayLookUp(round: Round): bool = round.owes and round.automatic < MAX_LOOKUPS
+  // The round of a SUBSCRIBE that has to wait (`PublisherSearch::arrive`);
+  // `joins` when one of its kind already does.
+  pure def arrivalRound(state: State, relay: bool, joins: bool): Round =
+    val current = if (relay) state.track.relayRound else state.track.clientRound
+    val round = if (joins and current.active) current else newRound
+    { ...round, owes: round.owes or not(lookupUnderWay(state, relay)) }
 
   // The lookup `PublisherSearch::decide` starts, if one is owed.
   pure def lookUpOwed(state: State): State =
     val t = state.track
     val g = t.gen
-    if (t.producers == Set() and clientRemains(t) and not(t.awaitsArrival) and fresh(state) == 0
-        and mayLookUp(t.clientRound))
-      startCreator({ ...state, track: {
-        ...t, clientRound: { ...t.clientRound, automatic: t.clientRound.automatic + 1 } } }, false)
+    if (t.producers == Set() and clientRemains(t) and t.clientRound.owes and fresh(state) == 0)
+      startCreator(state, false)
     else if (t.reservations.relay > 0 and state.clientCreations.keys().contains(g)
         and state.clientCreations.get(g) == Creating and freshClient(state) == 0
-        and mayLookUp(t.relayRound))
-      startCreator({ ...state, track: {
-        ...t, relayRound: { ...t.relayRound, automatic: t.relayRound.automatic + 1 } } }, true)
+        and t.relayRound.owes)
+      startCreator(state, true)
     else state
 
   // `PublisherSearch::decide` on the live track.
@@ -371,8 +383,8 @@ module track {
         else settled
       if (t.lastProducerEnd) endTrack(failed) else { ...failed, track: noTrack }
 
-  // `outlive_last_producer`, then `last_producer_left`, with the wait they
-  // start. `lost`: the producer's publisher was lost.
+  // `last_producer_left`, with the wait it starts. `lost`: the producer's
+  // publisher was lost.
   pure def lastProducerLeft(state: State, lost: bool): State =
     val t = state.track
     val noted = {
@@ -380,11 +392,10 @@ module track {
       track: {
         ...t,
         lastProducerEnd: true,
-        awaitsArrival: not(lost),
-        clientRound: { owes: true, automatic: 0, tried: Set() },
+        clientRound: if (lost) { ...newRound, owes: true } else noRound,
       },
     }
-    val decided = if (fresh(state) > 0) noted else decide(noted)
+    val decided = decide(noted)
     // A track that ends at once keeps `Created`.
     if (not(decided.track.live)) decided
     else { ...decided, creations: decided.creations.set(t.gen, Creating) }
@@ -414,8 +425,22 @@ module track {
     val t = state.track
     { ...state, track: {
         ...t,
-        clientRound: { ...t.clientRound, owes: true },
-        relayRound: if (isRelay(publisher)) t.relayRound else { ...t.relayRound, owes: true },
+        clientRound: { ...t.clientRound, owes: t.clientRound.active },
+        relayRound:
+          if (isRelay(publisher)) t.relayRound
+          else { ...t.relayRound, owes: t.relayRound.active },
+    } }
+
+  // The end of a publisher's attempt: the rounds there are asked it.
+  pure def asked(round: Round, publisher: str): Round =
+    if (round.active) { ...round, asked: round.asked.union(Set(publisher)) } else round
+
+  pure def answered(state: State, publisher: str): State =
+    val t = state.track
+    { ...state, track: {
+        ...t,
+        clientRound: asked(t.clientRound, publisher),
+        relayRound: asked(t.relayRound, publisher),
     } }
 
   // `InMemoryLocalPubSubDirectory::pending_producer_ended`, of an attempt
@@ -426,7 +451,8 @@ module track {
     else
       val pendingClient = if (isRelay(publisher)) t.pendingClient else max0(t.pendingClient - 1)
       val ended = { ...state, track: { ...t, pending: max0(t.pending - 1), pendingClient: pendingClient } }
-      decide(if (publisher == "lookup") ended else oweLookups(ended, publisher))
+      decide(if (publisher == "lookup") ended
+             else oweLookups(answered(ended, publisher), publisher))
 
   // `release_unwanted_producers`: releases the upstream subscriptions the
   // track no longer wants and removes the track when no producer is left,
@@ -464,7 +490,10 @@ module track {
       val g = state.nextGen
       startCreator({
         ...state,
-        track: reserve({ ...noTrack, live: true, gen: g }, x, 1),
+        track: reserve({ ...noTrack, live: true, gen: g,
+          clientRound: if (isRelay(x)) noRound else { ...noRound, active: true },
+          relayRound: if (isRelay(x)) { ...noRound, active: true } else noRound,
+        }, x, 1),
         creations: state.creations.put(g, Creating),
         clientCreations:
           if (isRelay(x)) state.clientCreations.put(g, Creating) else state.clientCreations,
@@ -475,22 +504,21 @@ module track {
     else
       val reserved = { ...state, track: reserve(t, x, 1) }
       if (isRelay(x) and not(hasClientProducer(t)))
-        // `PublisherSearch::await_client_producer`: each wait begins a new
-        // round.
+        val joins = t.reservations.relay > 0 and state.clientCreations.keys().contains(t.gen)
+          and state.clientCreations.get(t.gen) == Creating
         val awaiting = {
           ...reserved,
-          track: { ...reserved.track, relayRound: newRound(state, true) },
+          track: { ...reserved.track, relayRound: arrivalRound(state, true, joins) },
           clientCreations: state.clientCreations.put(t.gen, Creating),
           subs: state.subs.set(x,
             { phase: Waiting, gen: t.gen, attempts: attempts, client: true, covered: false }),
         }
         if (freshClient(state) == 0) startCreator(awaiting, true) else awaiting
       else if (t.producers == Set())
-        // `PublisherSearch::look_up_for_arriving_client`: every attempt here
-        // matches exactly, so all of them count.
+        // Every attempt here matches exactly, so all of them count.
         val awaiting = {
           ...reserved,
-          track: { ...reserved.track, awaitsArrival: false, clientRound: newRound(state, false) },
+          track: { ...reserved.track, clientRound: arrivalRound(state, false, clientRemains(t)) },
           subs: state.subs.set(x, {
             phase: Waiting, gen: t.gen, attempts: attempts, client: false,
             covered: lookupUnderWay(state, false),
@@ -519,8 +547,6 @@ module track {
         ...t,
         pending: t.pending + publishers.size(),
         pendingClient: t.pendingClient + publishers.filter(p => not(isRelay(p))).size(),
-        clientRound: { ...t.clientRound, tried: t.clientRound.tried.union(publishers) },
-        relayRound: { ...t.relayRound, tried: t.relayRound.tried.union(publishers) },
       },
       tasks: state.tasks.union(
         publishers.map(p => { id: state.nextId, gen: g, pub: p, phase: Begin, overdue: false })),
@@ -660,19 +686,31 @@ module track {
     st' = { ...st, creators: st.creators.exclude(Set(c)).union(Set({ ...c, phase: Dispatching, found: found })) },
   }
 
-  // `may_try`, for the round the creator looks up for.
+  // The lookup's round sends `found` a SUBSCRIBE.
+  pure def send(state: State, round: Round, found: Set[str]): Round =
+    { ...round,
+      sends: round.sends.keys().mapBy(p => round.sends.get(p) + (if (found.contains(p)) 1 else 0)),
+      sent: round.sent.union(found),
+      repeated: round.repeated or
+        (not(state.track.lastProducerEnd) and round.sent.intersect(found) != Set()),
+    }
+
+  // `PublisherSearch::ask`, for the round the creator looks up for.
   action dispatch(c: Creator): bool = all {
     c.phase == Dispatching,
     val done = { ...st, creators: st.creators.exclude(Set(c)) }
     val t = st.track
-    val found =
-      if (not(isLive(t, c.gen))) c.found
-      else
-        val round = if (c.relay) t.relayRound else t.clientRound
-        val asksAgain = not(c.relay) and t.lastProducerEnd
-        val skipped = st.tasks.filter(task => task.gen == c.gen).map(task => task.pub)
-        c.found.exclude(if (asksAgain) skipped else skipped.union(round.tried))
-    val spawned = if (found == Set()) done else spawnTasks(done, c.gen, found)
+    val round = if (c.relay) t.relayRound else t.clientRound
+    val live = isLive(t, c.gen)
+    val asking = st.tasks.filter(task => task.gen == c.gen).map(task => task.pub)
+    val found = if (live) c.found.exclude(asking.union(round.asked)) else c.found
+    val sent =
+      if (not(live)) done
+      else { ...done, track: { ...t,
+        clientRound: if (c.relay) t.clientRound else send(st, round, found),
+        relayRound: if (c.relay) send(st, round, found) else t.relayRound,
+      } }
+    val spawned = if (found == Set()) sent else spawnTasks(sent, c.gen, found)
     // The creator stands for a lookup that can bring a client producer.
     st' = pendingProducerEnded(spawned, c.gen, "lookup"),
   }
@@ -1020,7 +1058,13 @@ module track {
       (sub.phase == Waiting and not(sub.client) and st.creations.get(sub.gen) == Failed)
         implies sub.covered)
 
+  // A round's lookups send a publisher one SUBSCRIBE while the track has lost
+  // no producer.
+  val askedOncePerRound: bool =
+    not(st.track.clientRound.repeated or st.track.relayRound.repeated)
+
   val safety: bool = and {
+    askedOncePerRound,
     refusedViewersWereLookedUp,
     subscribedIsConsumer,
     unfedTrackIsCreating,
