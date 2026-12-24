@@ -2,10 +2,12 @@ import type { TrackWriter } from 'moq-wasm'
 import { withNamespaceRoot } from '../../utils/access'
 import { createBroadcast } from 'moq-wasm/media'
 import { pageRoomId } from '../../utils/roomId'
-import { type BoxEdges, boxColor, drawBoxes } from '../../utils/boxOverlay'
-import { latestRecordForPrompt, onEachSubscriber, setUpSystemOneBotPage } from '../../utils/systemOneBot'
+import { boxColor, drawBoxes } from '../../utils/boxOverlay'
+import { onEachSubscriber, setUpSystemOneBotPage } from '../../utils/systemOneBot'
+import { latestRecordForPrompt } from '../../utils/systemOneWire'
 import { element, removeButton, showBotStatus } from '../../utils/page'
 import { startPageTelemetry } from '../../utils/pageTelemetry'
+import { type Answer, parseCameraAnswers } from './answerWire'
 import { t } from '../../utils/i18n'
 
 startPageTelemetry('moq-camera-detection', () => element<HTMLInputElement>('url').value.trim())
@@ -26,8 +28,6 @@ const MAIN_VIDEO = { width: 640, height: 480, bitrate: 500_000, framerate: 30 }
 
 type Question = { type: 'choice'; question: string; choices: string[] } | { type: 'boxes'; target: string }
 type Prompt = { questions: Question[] }
-/// The choice picked (null when outside the choices), or every box found.
-type Answer = string | null | BoxEdges[]
 
 let promptWriter: TrackWriter | undefined
 let promptGroupId: bigint | undefined
@@ -77,9 +77,9 @@ setUpSystemOneBotPage({
     showVerdicts(undefined)
   },
   onTimelineObject: (payload) => {
-    const data = latestRecordForPrompt<{ answers?: unknown }>(payload, promptGroupId)
-    if (Array.isArray(data?.answers) && data.answers.length === appliedPrompt.questions.length) {
-      showVerdicts(data.answers as Answer[])
+    const answers = parseCameraAnswers(latestRecordForPrompt(payload, promptGroupId)?.answers)
+    if (answers && answers.length === appliedPrompt.questions.length) {
+      showVerdicts(answers)
     }
   },
   onReset: () => {

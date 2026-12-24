@@ -1,5 +1,4 @@
 import type { MediaSource } from '../../../../pkg/moqt'
-import type { AudioLevel } from '../loc'
 import { capturePcm } from './pcmCapture'
 import { OPUS_SAMPLE_RATE } from '../opusDred'
 import { EncoderTimeline } from './encoderTimeline'
@@ -9,9 +8,16 @@ import {
   type VideoCodecName,
   videoEncoderConfig
 } from './videoEncoderConfig'
-import { type AudioInput, AudioEncodeStats, type SourcePublicationStats, VideoEncodeStats } from './publishStats'
+import { AudioEncodeStats, type SourcePublicationStats, VideoEncodeStats } from './publishStats'
 import { type LogSession, receiveWorkerLog } from '../../../core/log'
 import { type Rendition, renditionEncoderConfigs } from './rendition'
+import type {
+  AudioEncoderInput,
+  AudioEncoderOutput,
+  AudioPortInput,
+  VideoEncoderInput,
+  VideoEncoderOutput
+} from './encoderMessages'
 
 export { type Rendition, type RenditionSize, checkRenditions } from './rendition'
 
@@ -96,13 +102,6 @@ export type MainVideo = {
 export type VideoEncodingOptions = Pick<SourceOptions, 'encoding' | 'main'>
 
 export type MediaKind = 'video' | 'audio'
-
-type ChunkMessage<Chunk, Metadata> = {
-  type: 'chunk'
-  chunk: Chunk
-  metadata: Metadata | undefined
-  captureTimestampMicros: number | undefined
-}
 
 type Encoder = {
   stop: () => void
@@ -326,18 +325,7 @@ function encodeVideo(
     report(workerError('video', event))
   }
   const configuredCodecs: (string | undefined)[] = []
-  worker.onmessage = (
-    event: MessageEvent<
-      (
-        | ChunkMessage<EncodedVideoChunk, EncodedVideoChunkMetadata>
-        | { type: 'configError'; message: string }
-        | { type: 'encoderError'; message: string }
-        | { type: 'frameDropped' }
-      ) & {
-        rendition: number
-      }
-    >
-  ) => {
+  worker.onmessage = (event: MessageEvent<VideoEncoderOutput>) => {
     if (receiveWorkerLog(event.data, session)) {
       return
     }
@@ -377,19 +365,23 @@ function encodeVideo(
   worker.postMessage({
     type: 'keyframeInterval',
     keyframeIntervalMicros: (options.encoding?.keyframeIntervalSeconds ?? DEFAULT_KEYFRAME_INTERVAL_SECONDS) * 1_000_000
-  })
-  const forceKeyframe = () => worker.postMessage({ type: 'forceKeyframe' })
-  const setWanted = (rendition: number, wanted: boolean) => worker.postMessage({ type: 'wanted', rendition, wanted })
-  worker.postMessage({ type: 'encoderConfig', config })
+  } satisfies VideoEncoderInput)
+  const forceKeyframe = () => worker.postMessage({ type: 'forceKeyframe' } satisfies VideoEncoderInput)
+  const setWanted = (rendition: number, wanted: boolean) =>
+    worker.postMessage({ type: 'wanted', rendition, wanted } satisfies VideoEncoderInput)
+  worker.postMessage({ type: 'encoderConfig', config } satisfies VideoEncoderInput)
   if (options.stillFrameRepeat !== undefined) {
-    worker.postMessage({ type: 'resendStillFrames' })
+    worker.postMessage({ type: 'resendStillFrames' } satisfies VideoEncoderInput)
   }
   if (options.renditions?.length) {
-    worker.postMessage({ type: 'renditionConfigs', configs: renditionEncoderConfigs(options.renditions, config) })
+    worker.postMessage({
+      type: 'renditionConfigs',
+      configs: renditionEncoderConfigs(options.renditions, config)
+    } satisfies VideoEncoderInput)
   }
   if (typeof MediaStreamTrackProcessor === 'function') {
     const videoStream = new MediaStreamTrackProcessor({ track }).readable
-    worker.postMessage({ type: 'videoStream', videoStream }, [videoStream])
+    worker.postMessage({ type: 'videoStream', videoStream } satisfies VideoEncoderInput, [videoStream])
     return {
       stop: () => worker.terminate(),
       forceKeyframe,
@@ -399,11 +391,13 @@ function encodeVideo(
   // Safari reads a track only in a worker. The worker stops the clone it was
   // given, which `terminate` would leave running.
   const clone = track.clone()
-  worker.postMessage({ type: 'videoTrack', track: clone }, [clone as unknown as Transferable])
+  worker.postMessage({ type: 'videoTrack', track: clone } satisfies VideoEncoderInput, [
+    clone as unknown as Transferable
+  ])
   return {
     stop: () => {
       worker.onmessage = null
-      worker.postMessage({ type: 'stop' })
+      worker.postMessage({ type: 'stop' } satisfies VideoEncoderInput)
     },
     forceKeyframe,
     setWanted
@@ -428,14 +422,7 @@ function encodeAudio(
     report(workerError('audio', event))
   }
   let configured = false
-  worker.onmessage = (
-    event: MessageEvent<
-      | (ChunkMessage<EncodedAudioChunk, EncodedAudioChunkMetadata> & { audioLevel?: AudioLevel })
-      | { type: 'input'; input: AudioInput }
-      | { type: 'configError' }
-      | { type: 'encoderError' }
-    >
-  ) => {
+  worker.onmessage = (event: MessageEvent<AudioEncoderOutput>) => {
     if (receiveWorkerLog(event.data, session)) {
       return
     }
@@ -471,12 +458,15 @@ function encodeAudio(
   }
   if (!dred && typeof MediaStreamTrackProcessor === 'function') {
     const audioStream = new MediaStreamTrackProcessor({ track }).readable
-    worker.postMessage({ audioStream, skipSilence }, [audioStream])
+    worker.postMessage({ audioStream, skipSilence } satisfies AudioEncoderInput, [audioStream])
     return { stop: () => worker.terminate() }
   }
   // libopus takes 48 kHz, to which a 48 kHz context resamples any microphone.
   const capture = capturePcm(track, dred ? OPUS_SAMPLE_RATE : undefined)
-  capture.then(({ port }) => worker.postMessage({ audioPort: port, skipSilence }, [port]), report)
+  capture.then(
+    ({ port }) => worker.postMessage({ audioPort: port, skipSilence } satisfies AudioPortInput, [port]),
+    report
+  )
   return {
     stop: () => {
       worker.terminate()

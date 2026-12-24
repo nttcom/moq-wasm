@@ -9,6 +9,7 @@ import { SilenceGate } from './silenceGate'
 import { opusSilenceLike } from '../opusSilence'
 import { workerLog } from '../../../core/log'
 import type { AudioInput } from './publishStats'
+import type { AudioEncoderInput, AudioEncoderOutput } from './encoderMessages'
 
 const TARGET = 'moq-wasm::media::audio_encoder'
 const OPUS_FRAME_MICROS = 20_000
@@ -56,22 +57,22 @@ function silentFrame(frame: EncodedFrame): EncodedFrame {
 }
 
 function sendAudioFrame({ init, ...frame }: EncodedFrame) {
-  self.postMessage({ type: 'chunk', chunk: new EncodedAudioChunk(init), ...frame })
+  self.postMessage({ type: 'chunk', chunk: new EncodedAudioChunk(init), ...frame } satisfies AudioEncoderOutput)
 }
 
 async function initializeAudioEncoder() {
   const init: AudioEncoderInit = {
     output: takeAudioChunk,
-    error: (e: any) => {
+    error: (e) => {
       workerLog('error', TARGET, 'encoder error', { error: e })
-      self.postMessage({ type: 'encoderError' })
+      self.postMessage({ type: 'encoderError' } satisfies AudioEncoderOutput)
     }
   }
 
   const encoder = new AudioEncoder(init)
   const support = await AudioEncoder.isConfigSupported(encoderConfig).catch(() => undefined)
   if (!support?.supported) {
-    self.postMessage({ type: 'configError' })
+    self.postMessage({ type: 'configError' } satisfies AudioEncoderOutput)
     return undefined
   }
   configure(encoder)
@@ -101,7 +102,7 @@ async function startAudioEncode(audioReadableStream: ReadableStream<AudioData>) 
       numberOfChannels: audio.numberOfChannels,
       level: audioLevel.level
     }
-    self.postMessage({ type: 'input', input })
+    self.postMessage({ type: 'input', input } satisfies AudioEncoderOutput)
     encoder.encode(audio)
     audio.close()
   }
@@ -134,10 +135,11 @@ async function encoderFor(audio: AudioData): Promise<AudioEncoder | undefined> {
   return audioEncoder
 }
 
-self.onmessage = async (event) => {
-  if (event.data.skipSilence) {
+self.onmessage = async (event: MessageEvent<AudioEncoderInput>) => {
+  const data = event.data
+  if (data.skipSilence) {
     silenceSkipping = { activity: new InputActivity(), gate: new SilenceGate() }
   }
   // A page without MediaStreamTrackProcessor (Safari) sends the port of `capturePcm` instead.
-  await startAudioEncode(event.data.audioStream ?? pcmFrames(event.data.audioPort))
+  await startAudioEncode('audioStream' in data ? data.audioStream : pcmFrames(data.audioPort))
 }

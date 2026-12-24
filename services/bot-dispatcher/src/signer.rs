@@ -4,7 +4,9 @@ use anyhow::{Context, Result, ensure};
 use app_registry::{RegistryStore, temporary_signing_secret};
 use auth_token::{Claims, sign_token};
 
-const BOT_TOKEN_LIFETIME: Duration = Duration::from_secs(60 * 60);
+/// A token already issued stays valid after a stop until it expires, so the
+/// lifetime bounds how long a stopped bot can still use its token.
+const BOT_TOKEN_LIFETIME: Duration = Duration::from_secs(15 * 60);
 
 pub(crate) struct BotTokenSigner {
     registry: RegistryStore,
@@ -82,7 +84,7 @@ mod tests {
         let payload = decode_unverified_payload(&token).unwrap();
         assert_eq!(payload["subscribe"], "room/a");
         assert_eq!(payload["publish"], "room/a/bots/recorder");
-        assert_eq!(payload["exp"], 3700);
+        assert_eq!(payload["exp"], 1000);
     }
 
     #[tokio::test]
