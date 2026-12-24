@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { stripVTControlCharacters } from 'node:util'
 import type { RecordingFormat, RecordingLayout, RoomRecording } from 'moq-wasm/recording'
 import { liveViewerE2EConfig } from './live-viewer-e2e-arrange'
 import { jsonRequest } from './playwright.helpers'
@@ -140,7 +141,8 @@ async function startRecorderServe() {
     })
   })
   // The jobs inherit the environment; GStreamer's ERROR lines name the element behind a failed composite.
-  const env = { GST_DEBUG: '*:1', ...process.env, RUST_LOG: 'info' }
+  // `recorded` reads a DEBUG line of the MoQ archive.
+  const env = { GST_DEBUG: '*:1', ...process.env, RUST_LOG: 'info,recorder::archive_chunks=debug' }
   const recorder = spawn(
     RECORDER_BINARY,
     [
@@ -164,8 +166,19 @@ async function startRecorderServe() {
       BOT_DISPATCHER_STORE_URL: pathToFileURL(join(dir, 'bot-dispatcher')).href + '/',
       BOT_DISPATCHER_INSECURE_SKIP_AUTH: 'true'
     },
-    stdio: 'inherit'
+    stdio: ['ignore', 'pipe', 'pipe']
   })
+  // The recorder bots are children of the dispatcher and write to its pipes.
+  let dispatcherLog = ''
+  for (const [from, to] of [
+    [dispatcher.stdout, process.stdout],
+    [dispatcher.stderr, process.stderr]
+  ] as const) {
+    from.on('data', (chunk: Buffer) => {
+      dispatcherLog += chunk.toString()
+      to.write(chunk)
+    })
+  }
   const exited = Promise.all(
     [recorder, dispatcher].map((child) => new Promise<number | null>((resolveExit) => child.on('exit', resolveExit)))
   )
@@ -238,6 +251,17 @@ async function startRecorderServe() {
         }
         await sleep(POLL_INTERVAL_MS)
       }
+    },
+    /// Returns once a recorder bot of a `moq` recording has stored a first object of `track` of the participant
+    /// `namespace`, which holds what the track publishes from then on.
+    async recorded(namespace: string, track: string): Promise<void> {
+      const line = `first object of the track recorded track_namespace=${namespace} track_name=${track}\n`
+      await expect
+        .poll(() => stripVTControlCharacters(dispatcherLog).includes(line), {
+          message: `${track} of ${namespace} recorded`,
+          timeout: 30_000
+        })
+        .toBe(true)
     },
     /// The stop request returns before the MP4 files are closed; wait until the recording reports `finished`.
     async stop(recording: RoomRecording): Promise<string[]> {
