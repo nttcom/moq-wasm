@@ -90,13 +90,13 @@ module track {
   // `Reservations`.
   type Reservations = { client: int, relay: int }
 
-  // `Option<Round>`, `active` when there is one: `lost` is `after_loss`,
-  // `owes` `owes_lookup`, `sends` `sent`, `asked` the publishers in
+  // `Option<Round>`, `active` when there is one: `owes` is `owes_lookup`,
+  // `sends` `sent`, `asked` the publishers in
   // `asked` (SUBSCRIBE timeouts are left out). Not in the code: `sent`, the publishers the round's
-  // lookups sent a SUBSCRIBE, and `repeated`, one of them a second time in a
-  // round no loss began.
+  // lookups sent a SUBSCRIBE, and `repeated`, one of them a second time on a
+  // track whose publisher was not lost.
   type Round = {
-    active: bool, lost: bool, owes: bool, sends: str -> int, asked: Set[str], sent: Set[str], repeated: bool,
+    active: bool, owes: bool, sends: str -> int, asked: Set[str], sent: Set[str], repeated: bool,
   }
 
   // `Track`; `live` is false while the directory has no entry for the key.
@@ -111,6 +111,7 @@ module track {
     pendingClient: int,
     subscribing: Set[str],     // `subscribing`
     lastProducerEnd: bool,     // `last_producer_end.is_some()`
+    publisherLost: bool,       // whether it `is_publisher_lost`
     clientRound: Round,        // `PublisherSearch::client_round`
     relayRound: Round,         // `PublisherSearch::relay_round`
     reservations: Reservations,
@@ -179,12 +180,12 @@ module track {
   var st: State
 
   pure val noRound: Round =
-    { active: false, lost: false, owes: false, sends: PUBLISHERS.mapBy(p => 0), asked: Set(), sent: Set(),
+    { active: false, owes: false, sends: PUBLISHERS.mapBy(p => 0), asked: Set(), sent: Set(),
       repeated: false }
 
   pure val noTrack: Track = {
     live: false, gen: -1, producers: Set(), consumers: Set(), pending: 0, pendingClient: 0,
-    subscribing: Set(), lastProducerEnd: false,
+    subscribing: Set(), lastProducerEnd: false, publisherLost: false,
     clientRound: noRound,
     relayRound: noRound,
     reservations: { client: 0, relay: 0 },
@@ -328,7 +329,7 @@ module track {
     val t = state.track
     val round = t.clientRound
     val asking = state.tasks.exists(task => task.gen == t.gen)
-    if (round.lost and not(asking))
+    if (t.publisherLost and round.active and not(asking))
       { ...round, asked: round.asked.filter(p => round.sends.get(p) >= MAX_LOOKUPS) }
     else round
 
@@ -395,7 +396,8 @@ module track {
       track: {
         ...t,
         lastProducerEnd: true,
-        clientRound: if (lost) { ...newRound, lost: true, owes: true } else noRound,
+        publisherLost: lost,
+        clientRound: if (lost) { ...newRound, owes: true } else noRound,
       },
     }
     val decided = decide(noted)
@@ -690,12 +692,12 @@ module track {
   }
 
   // The lookup's round sends `found` a SUBSCRIBE.
-  pure def send(round: Round, found: Set[str]): Round =
+  pure def send(state: State, round: Round, found: Set[str]): Round =
     { ...round,
       sends: round.sends.keys().mapBy(p => round.sends.get(p) + (if (found.contains(p)) 1 else 0)),
       sent: round.sent.union(found),
       repeated: round.repeated or
-        (not(round.lost) and round.sent.intersect(found) != Set()),
+        (not(state.track.publisherLost) and round.sent.intersect(found) != Set()),
     }
 
   // `PublisherSearch::ask`, for the round the creator looks up for.
@@ -710,8 +712,8 @@ module track {
     val sent =
       if (not(live)) done
       else { ...done, track: { ...t,
-        clientRound: if (c.relay) t.clientRound else send(round, found),
-        relayRound: if (c.relay) send(round, found) else t.relayRound,
+        clientRound: if (c.relay) t.clientRound else send(st, round, found),
+        relayRound: if (c.relay) send(st, round, found) else t.relayRound,
       } }
     val spawned = if (found == Set()) sent else spawnTasks(sent, c.gen, found)
     // The creator stands for a lookup that can bring a client producer.
@@ -1061,7 +1063,8 @@ module track {
       (sub.phase == Waiting and not(sub.client) and st.creations.get(sub.gen) == Failed)
         implies sub.covered)
 
-  // The lookups of a round no loss began send a publisher one SUBSCRIBE.
+  // A round's lookups send a publisher one SUBSCRIBE unless the track lost its
+  // publisher.
   val askedOncePerRound: bool =
     not(st.track.clientRound.repeated or st.track.relayRound.repeated)
 

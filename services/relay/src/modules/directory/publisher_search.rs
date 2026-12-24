@@ -70,8 +70,8 @@ pub(crate) enum Decision {
     Ended(PublishDoneReason),
 }
 
-/// Times the lookups of a round begun by the loss of the publisher ask one
-/// publisher.
+/// Times the lookups of a client round on a track whose publisher was lost ask
+/// one publisher.
 const MAX_LOOKUPS: usize = 3;
 
 /// The search of one kind, from the first SUBSCRIBE that waits, or the loss of
@@ -79,9 +79,6 @@ const MAX_LOOKUPS: usize = 3;
 /// waits.
 #[derive(Default)]
 struct Round {
-    /// Begun by the loss of the publisher: its lookups ask again those that
-    /// refused.
-    after_loss: bool,
     owes_lookup: bool,
     /// The times the round's lookups asked each publisher.
     sent: HashMap<PublisherId, usize>,
@@ -321,7 +318,6 @@ impl PublisherSearch {
 
     fn note_last_producer(&mut self, end: PublishDoneReason) {
         self.client_round = end.is_publisher_lost().then(|| Round {
-            after_loss: true,
             owes_lookup: true,
             ..Round::default()
         });
@@ -468,8 +464,8 @@ impl PublisherSearch {
         }
     }
 
-    /// For a client lookup about to start. In a round begun by a loss, one that
-    /// finds no attempt to a publisher left asks everyone again, except those
+    /// For a client lookup about to start. On a track whose publisher was lost,
+    /// one that finds no attempt to a publisher left asks everyone again, except those
     /// that timed out or were asked `MAX_LOOKUPS` times.
     fn ask_again(&mut self) {
         let asking = self
@@ -477,12 +473,11 @@ impl PublisherSearch {
             .values()
             .any(|pending| pending.target.publisher().is_some());
         if !asking
-            && let Some(Round {
-                after_loss: true,
-                sent,
-                asked,
-                ..
-            }) = &mut self.client_round
+            && self
+                .last_producer_end
+                .as_ref()
+                .is_some_and(PublishDoneReason::is_publisher_lost)
+            && let Some(Round { sent, asked, .. }) = &mut self.client_round
         {
             asked.retain(|publisher, timed_out| {
                 *timed_out || sent.get(publisher).is_some_and(|&sent| sent >= MAX_LOOKUPS)
@@ -743,22 +738,18 @@ mod tests {
     }
 
     #[test]
-    fn a_viewer_that_comes_after_the_loss_asks_a_refusing_publisher_once() {
-        // Arrange: the lost publisher's viewers left, and an unanswered attempt
-        // kept the track
+    fn a_viewer_that_comes_after_the_track_ended_asks_a_refusing_publisher_once() {
+        // Arrange: an unanswered attempt keeps the track its publisher ended
         let refusing = PublisherId::Session(1);
         let mut search = PublisherSearch::new(CreationState::Created);
         let waiters = Waiters {
             relay: None,
             ..BOTH_WAIT
         };
-        search.last_producer_left(
-            PublishDoneReason::publisher_session_closed(),
-            Waiters {
-                can_look_up: false,
-                ..waiters
-            },
-        );
+        search.start_for(PublisherId::Session(2), Attempt::EXACT_CLIENT);
+        search.last_producer_left(track_ended(), waiters);
+        let silent = *search.attempts.keys().next().unwrap();
+        search.attempt_overdue(silent, waiters);
 
         // Act: a viewer arrives, and the publisher its lookup asks refuses
         let lookup = search.arrive(SessionPeer::Client, false).1.unwrap();
@@ -774,6 +765,45 @@ mod tests {
         // Assert: the lookup owed now does not ask it again
         assert!(matches!(decision, Decision::LookUp(..)), "{decision:?}");
         assert!(!search.ask(&refusing, SessionPeer::Client));
+    }
+
+    #[test]
+    fn a_viewer_replacing_the_one_of_a_lost_publisher_asks_again_who_refused() {
+        // Arrange: the lookup after the loss asked a publisher, and the only
+        // viewer left
+        let asked = PublisherId::Session(1);
+        let mut search = PublisherSearch::new(CreationState::Created);
+        let waiters = Waiters {
+            relay: None,
+            ..BOTH_WAIT
+        };
+        let Decision::LookUp(_, lookup, _) =
+            search.last_producer_left(PublishDoneReason::publisher_session_closed(), waiters)
+        else {
+            panic!("the viewer is owed a lookup");
+        };
+        assert!(search.ask(&asked, SessionPeer::Client));
+        let refused = search.start_for(asked.clone(), Attempt::EXACT_CLIENT);
+        search.attempt_ended(lookup, None, waiters);
+
+        // Act: another viewer arrives, then the publisher refuses
+        search.arrive(SessionPeer::Client, false);
+        let decision = search.attempt_ended(
+            refused,
+            Some(CreationFailure::publisher_not_found()),
+            waiters,
+        );
+
+        // Assert
+        assert!(matches!(decision, Decision::LookUp(..)), "{decision:?}");
+        assert!(search.ask(&asked, SessionPeer::Client));
+    }
+
+    fn track_ended() -> PublishDoneReason {
+        PublishDoneReason {
+            status_code: moqt::publish::PublishDoneCode::TrackEnded,
+            error_reason: String::new(),
+        }
     }
 
     const PUBLISHERS: u64 = 3;
@@ -846,7 +876,6 @@ mod tests {
         /// a publisher attempt that could serve them.
         covered_every_end: bool,
         sent: HashMap<u64, Sent>,
-        after_loss: bool,
     }
 
     /// The SUBSCRIBEs a round's lookups sent one publisher.
@@ -864,6 +893,7 @@ mod tests {
         ended: Vec<AttemptId>,
         has_producers: bool,
         has_client_producer: bool,
+        publisher_lost: bool,
         viewers: Option<Waiting>,
         relays: Option<Waiting>,
     }
@@ -876,6 +906,7 @@ mod tests {
                 ended: Vec::new(),
                 has_producers: false,
                 has_client_producer: false,
+                publisher_lost: false,
                 viewers: None,
                 relays: None,
             }
@@ -973,11 +1004,10 @@ mod tests {
             let Asked::Lookup(peer) = asked else {
                 return Ok(Decision::Keep);
             };
-            let after_loss = self
-                .round(peer)
-                .as_ref()
-                .is_some_and(|waiting| waiting.after_loss);
-            let most = if after_loss { MAX_LOOKUPS } else { 1 };
+            let most = match peer {
+                SessionPeer::Client if self.publisher_lost => MAX_LOOKUPS,
+                _ => 1,
+            };
             let asks: Vec<_> = (0..PUBLISHERS)
                 .zip(found)
                 .filter(|(publisher, (found, _))| {
@@ -1064,19 +1094,16 @@ mod tests {
                 } if self.has_producers => {
                     self.has_producers = false;
                     self.has_client_producer = false;
+                    self.publisher_lost = publisher_lost;
                     // The viewers of a lost publisher wait from now.
                     self.viewers = (publisher_lost && viewers).then(|| Waiting {
-                        after_loss: true,
                         covered_every_end: true,
                         ..Waiting::default()
                     });
                     let end = if publisher_lost {
                         PublishDoneReason::publisher_session_closed()
                     } else {
-                        PublishDoneReason {
-                            status_code: moqt::publish::PublishDoneCode::TrackEnded,
-                            error_reason: String::new(),
-                        }
+                        track_ended()
                     };
                     let waiters = self.waiters();
                     Some(self.search.last_producer_left(end, waiters))
