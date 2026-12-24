@@ -66,8 +66,8 @@ export class ReviewPlayout implements ClockFollower {
   }
 
   followStart(shiftedMs: number): void {
+    this.video.shift(shiftedMs)
     if (!this.clock.paused) {
-      this.video.shift(shiftedMs)
       this.video.setPaused(false)
       this.audio.setPaused(false)
     }
@@ -182,7 +182,7 @@ export class ReviewPlayout implements ClockFollower {
     if (
       captureMicros === undefined ||
       captureMicros + (audioData.duration ?? 0) <= this.shownFromMicros ||
-      (!this.clock.movedBy(this) && this.clock.dueAt(captureMicros) < performance.now() + this.audio.scheduleAheadMs())
+      (!this.clock.movedBy(this) && this.clock.dueAt(captureMicros) < this.clock.nowMs + this.audio.scheduleAheadMs())
     ) {
       audioData.close()
       return
