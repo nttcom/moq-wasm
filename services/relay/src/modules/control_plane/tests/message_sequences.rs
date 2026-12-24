@@ -721,6 +721,15 @@ impl Harness {
                     "session {session_id} was answered FETCH {request_id}, which it did not send"
                 );
             }
+            Sent::TrackStatusOk { .. }
+            | Sent::TrackStatusError { .. }
+            | Sent::SubscribeNamespaceUpdateOk { .. }
+            | Sent::SubscribeNamespaceUpdateError { .. } => {
+                prop_assert!(
+                    false,
+                    "session {session_id} was answered a request it never sent: {message:?}"
+                );
+            }
             Sent::Close(code) => {
                 prop_assert!(false, "session {session_id} was closed with {code:?}");
             }
