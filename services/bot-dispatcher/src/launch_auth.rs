@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use auth_token::{Access, AuthorizeError, ClaimPolicy, SignedToken, VtsClient};
+use auth_token::{Access, ClaimPolicy, Rejection, SignedToken, VtsClient};
 use http_server::bearer_token;
 use hyper::{HeaderMap, StatusCode};
 
@@ -8,21 +8,6 @@ const LAUNCH_TOKEN_POLICY: ClaimPolicy = ClaimPolicy {
     max_token_ttl: Duration::from_secs(5 * 60),
     clock_leeway: Duration::from_secs(60),
 };
-
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Rejection {
-    pub(crate) status: StatusCode,
-    pub(crate) error: &'static str,
-}
-
-pub(crate) fn rejected(status: StatusCode, error: &'static str) -> Rejection {
-    Rejection { status, error }
-}
-
-fn rejection(error: AuthorizeError) -> Rejection {
-    let (status, error) = error.http_error();
-    rejected(status, error)
-}
 
 pub(crate) enum Launcher {
     /// `--insecure-skip-auth`.
@@ -77,8 +62,7 @@ impl LaunchAuth {
                 namespace_prefix,
                 LAUNCH_TOKEN_POLICY,
             )
-            .await
-            .map_err(rejection)?;
+            .await?;
         Ok(verified.app_id)
     }
 
@@ -86,17 +70,20 @@ impl LaunchAuth {
         let Self::Vts(vts) = self else {
             return Ok(Launcher::Anyone);
         };
-        vts.authenticate(bearer_token(headers), LAUNCH_TOKEN_POLICY)
-            .await
-            .map(|token| Launcher::Token(Box::new(token)))
-            .map_err(rejection)
+        let token = vts
+            .authenticate(bearer_token(headers), LAUNCH_TOKEN_POLICY)
+            .await?;
+        Ok(Launcher::Token(Box::new(token)))
     }
 
     pub(crate) async fn authorize_types(&self, headers: &HeaderMap) -> Result<(), Rejection> {
         if self.authenticate(headers).await?.may_read_types() {
             Ok(())
         } else {
-            Err(rejected(StatusCode::FORBIDDEN, "forbidden"))
+            Err(Rejection {
+                status: StatusCode::FORBIDDEN,
+                error: "forbidden",
+            })
         }
     }
 }

@@ -3,6 +3,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use auth_token::Rejection;
 use http_server::{
     HttpServer, JsonResponse, bearer_token, empty_response, error_response, healthz_response,
     json_response, query_params, read_json,
@@ -14,7 +15,7 @@ use tracing::Instrument;
 
 use crate::{
     bots::{BotError, Bots, Heartbeat, StartError, StartRequest},
-    launch_auth::{LaunchAuth, Rejection, rejected},
+    launch_auth::LaunchAuth,
     store::{BotRecord, BotState},
 };
 
@@ -238,7 +239,10 @@ async fn authorized_prefix(
     query: Option<&str>,
 ) -> Result<(String, String), Rejection> {
     let Some(prefix) = query_params(query).remove("namespace_prefix") else {
-        return Err(rejected(StatusCode::BAD_REQUEST, "invalid_request"));
+        return Err(Rejection {
+            status: StatusCode::BAD_REQUEST,
+            error: "invalid_request",
+        });
     };
     let app_id = state
         .launch_auth
@@ -296,16 +300,19 @@ async fn authorized_record(
         })?;
     match state.bots.record(bot_type, id).await {
         Ok(Some(record)) if launcher.may_manage(&record.namespace_prefix) => Ok(record),
-        Ok(_) => Err(rejected(StatusCode::NOT_FOUND, "not_found")),
+        Ok(_) => Err(Rejection {
+            status: StatusCode::NOT_FOUND,
+            error: "not_found",
+        }),
         Err(error) => {
             tracing::error!(
                 error = format!("{error:#}"),
                 "bot-dispatcher request failed"
             );
-            Err(rejected(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "internal_error",
-            ))
+            Err(Rejection {
+                status: StatusCode::INTERNAL_SERVER_ERROR,
+                error: "internal_error",
+            })
         }
     }
 }

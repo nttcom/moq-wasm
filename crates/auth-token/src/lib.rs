@@ -22,7 +22,7 @@ pub use temporary_app::{TemporaryAppTokenError, temporary_app_id};
 #[cfg(feature = "temporary-apps-client")]
 pub use temporary_apps_client::renew_temporary_app_token;
 #[cfg(feature = "vts-client")]
-pub use vts_client::{AuthorizeError, VtsClient, VtsVerifyError};
+pub use vts_client::{AuthorizeError, Rejection, VtsClient, VtsVerifyError};
 
 /// The `appId` prefix of a temporary app: an app that exists only as the
 /// tokens issued for it, all signed with one shared secret instead of a
