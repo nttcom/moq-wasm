@@ -386,8 +386,8 @@ export class MoqSession {
     )
   }
 
-  /// To publish a MediaStream, use `createBroadcast` from `moq-wasm/media`,
-  /// which feeds this broadcast.
+  /// The broadcast `createBroadcast` of `moq-wasm/media` feeds.
+  /** @internal */
   broadcast(namespace: string[], keys?: KeyRing): Moqt.MediaBroadcast {
     return this.inner.broadcast(namespace, keys?.handle.share())
   }
