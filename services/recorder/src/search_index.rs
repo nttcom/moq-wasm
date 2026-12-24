@@ -14,9 +14,7 @@ use url::Url;
 use crate::{
     IndexArgs, IndexTarget, SearchArgs,
     archive_reader::StoredRecording,
-    retry::{
-        RetryBudget, RetryPolicy, delay_ms, fetch_identity_token, retry_after_seconds, retryable,
-    },
+    retry::{RetryPolicy, fetch_identity_token, send_with_retry},
     room_state::{RecordingFormat, RoomRecord, RoomState},
     store::{RecordingKey, RecordingStore},
     transcript,
@@ -265,88 +263,33 @@ impl Embedder {
         token: Option<&str>,
         policy: RetryPolicy,
     ) -> Result<Vec<Vec<f32>>> {
-        let mut retry = RetryBudget::new(policy);
-        loop {
+        let bytes = send_with_retry(policy, "embedding", url, || async {
             let mut request = self.http.post(url).json(body).timeout(EMBEDDING_TIMEOUT);
             if let Some(token) = token {
                 request = request.bearer_auth(token);
             }
-            let response = match request.send().await {
-                Ok(response) => response,
-                Err(error) => {
-                    if retryable(&error) && wait_to_retry(&mut retry, &error).await {
-                        continue;
-                    }
-                    return Err(error)
-                        .with_context(|| format!("cannot reach the embedding service at {url}"));
-                }
-            };
-            let status = response.status();
-            if status.is_success() {
-                let bytes = match response.bytes().await {
-                    Ok(bytes) => bytes,
-                    Err(error) => {
-                        if wait_to_retry(&mut retry, &error).await {
-                            continue;
-                        }
-                        return Err(error).with_context(|| {
-                            format!("cannot read the embedding response from {url}")
-                        });
-                    }
-                };
-                let body: EmbeddingResponse = serde_json::from_slice(&bytes)
-                    .with_context(|| format!("embedding service answered invalid JSON at {url}"))?;
-                ensure!(
-                    body.data.len() == input_count,
-                    "embedding service returned {} vectors for {} inputs",
-                    body.data.len(),
-                    input_count
-                );
-                let mut vectors = Vec::with_capacity(body.data.len());
-                for item in body.data {
-                    ensure!(
-                        item.embedding.len() == EMBEDDING_DIMENSIONS,
-                        "embedding has {} dimensions, expected {EMBEDDING_DIMENSIONS}",
-                        item.embedding.len()
-                    );
-                    vectors.push(item.embedding);
-                }
-                return Ok(vectors);
-            }
-            let retry_after = retry_after_seconds(&response);
-            let body = response.text().await.unwrap_or_default();
-            if !matches!(
-                status,
-                StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
-            ) {
-                bail!("embedding service answered {status} at {url}: {body}");
-            }
-            let Some((attempt, delay)) = retry.next(retry_after) else {
-                bail!("embedding service answered {status} at {url}: {body}");
-            };
-            tracing::warn!(
-                http_status = status.as_u16(),
-                retry_delay_ms = delay_ms(delay),
-                attempt,
-                "retrying the embedding request"
+            Ok(request)
+        })
+        .await?;
+        let body: EmbeddingResponse = serde_json::from_slice(&bytes)
+            .with_context(|| format!("embedding service answered invalid JSON at {url}"))?;
+        ensure!(
+            body.data.len() == input_count,
+            "embedding service returned {} vectors for {} inputs",
+            body.data.len(),
+            input_count
+        );
+        let mut vectors = Vec::with_capacity(body.data.len());
+        for item in body.data {
+            ensure!(
+                item.embedding.len() == EMBEDDING_DIMENSIONS,
+                "embedding has {} dimensions, expected {EMBEDDING_DIMENSIONS}",
+                item.embedding.len()
             );
-            tokio::time::sleep(delay).await;
+            vectors.push(item.embedding);
         }
+        Ok(vectors)
     }
-}
-
-async fn wait_to_retry(retry: &mut RetryBudget, error: &reqwest::Error) -> bool {
-    let Some((attempt, delay)) = retry.next(None) else {
-        return false;
-    };
-    tracing::warn!(
-        error = %format!("{error:#}"),
-        retry_delay_ms = delay_ms(delay),
-        attempt,
-        "retrying the embedding request"
-    );
-    tokio::time::sleep(delay).await;
-    true
 }
 
 pub(crate) struct SearchIndex {
