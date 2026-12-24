@@ -1,10 +1,10 @@
 //! A relay SUBSCRIBE at a track that only other relays feed, while this relay
 //! has a client publisher of its own.
 
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use moqt::{RequestErrorCode, object::ContentExists};
-use tokio::{sync::Notify, time::Instant};
+use tokio::sync::Notify;
 
 use super::{
     pending_producer_task::{PATIENCE, subscribe_publishers},
@@ -29,7 +29,8 @@ use crate::modules::{
             MockSubscribeHandler, RecordedControlMessages, add_recorded_relay_session,
             detached_session_repository, mock_session_never_answering_subscribe,
             recorded_session_answering_subscribe, recorded_session_answering_subscribe_after,
-            recorded_session_refusing_subscribe, wait_until,
+            recorded_session_refusing_subscribe, recorded_session_refusing_subscribe_after,
+            wait_until,
         },
         ns, within,
     },
@@ -95,6 +96,19 @@ async fn serve(ctx: &RelayContext, session_id: SessionId) -> MockSubscribeHandle
         .begin(ctx, session_id, Box::new(handler.clone()))
         .await;
     finish(ctx, session_id, step).await;
+    handler
+}
+
+/// As `serve`, for waits that outlast the deadline of `within`.
+async fn serve_however_long(ctx: &RelayContext, session_id: SessionId) -> MockSubscribeHandler {
+    let handler = MockSubscribeHandler::default();
+    let mut step = Subscribe
+        .begin(ctx, session_id, Box::new(handler.clone()))
+        .await;
+    while let SubscribeStep::Waiting(pending, wait) = step {
+        let end = wait.run().await;
+        step = Subscribe.resume(ctx, session_id, pending, end).await;
+    }
     handler
 }
 
@@ -329,36 +343,34 @@ fn silent_publisher() -> (Box<dyn Session>, RecordedControlMessages) {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_relay_subscribe_at_a_silent_publisher_is_refused_with_timeout_after_patience() {
-    // Arrange
-    let (publisher, _silent) = silent_publisher();
-    let ctx = relay_fed_track(Some(publisher)).await;
-    let started = Instant::now();
-
-    // Act
-    let handler = serve(&ctx, RELAY_SUBSCRIBER).await;
-
-    // Assert: before the relay that asks would time out
-    assert_eq!(answers(&handler), (0, vec![RequestErrorCode::Timeout]));
-    assert!(started.elapsed() >= PATIENCE);
-    assert!(started.elapsed() < Duration::from_secs(10));
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_second_relay_subscribe_does_not_wait_again_for_a_silent_publisher() {
-    // Arrange
-    let (publisher, silent) = silent_publisher();
+async fn a_relay_subscribe_waits_until_the_silent_publisher_times_out() {
+    // Arrange: moqt gives the SUBSCRIBE up after 10 s
+    let timeout = Arc::new(Notify::new());
+    let (publisher, silent) =
+        recorded_session_refusing_subscribe_after(timeout.clone(), RequestErrorCode::Timeout);
     let ctx = relay_fed_track(Some(publisher)).await;
     let _job = LostTrackLookupJob::run(ctx.clone());
-    serve(&ctx, RELAY_SUBSCRIBER).await;
-    let started = Instant::now();
+    let first = tokio::spawn({
+        let ctx = ctx.clone();
+        async move { serve_however_long(&ctx, RELAY_SUBSCRIBER).await }
+    });
+    tokio::time::sleep(PATIENCE * 2).await;
+    let second = tokio::spawn({
+        let ctx = ctx.clone();
+        async move { serve_however_long(&ctx, OTHER_RELAY_SUBSCRIBER).await }
+    });
+    tokio::time::sleep(PATIENCE * 2).await;
+    let refused_early = first.is_finished() || second.is_finished();
 
     // Act
-    let handler = serve(&ctx, OTHER_RELAY_SUBSCRIBER).await;
+    timeout.notify_one();
 
-    // Assert: the lookups never ask the silent publisher again
-    assert_eq!(answers(&handler), (0, vec![RequestErrorCode::Timeout]));
-    assert!(started.elapsed() < PATIENCE);
+    // Assert: neither was refused early, and the lookups asked nobody twice
+    assert!(!refused_early);
+    for handler in [first, second] {
+        let handler = within(handler).await.unwrap();
+        assert_eq!(answers(&handler), (0, vec![RequestErrorCode::Timeout]));
+    }
     assert_eq!(silent.subscribed_track_names(), ["track"]);
 }
 

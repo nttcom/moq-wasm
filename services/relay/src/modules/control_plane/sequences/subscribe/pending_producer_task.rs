@@ -76,9 +76,9 @@ pub(crate) fn subscribe_initiated(
     }
 }
 
-/// How long anything waits for an upstream SUBSCRIBE before the attempt is
-/// overdue: well below moqt's 10 s response timeout, so that a relay waiting
-/// here is answered before its own request times out.
+/// How long an upstream SUBSCRIBE may be unanswered before publishers not
+/// asked yet are looked up: well below moqt's 10 s response timeout, so that
+/// another publisher can still answer whoever waits.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(2);
 
 pub(crate) const PUBLISH_HANDOFF_TIMEOUT: Duration = Duration::from_secs(10);

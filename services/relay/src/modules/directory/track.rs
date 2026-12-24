@@ -546,6 +546,12 @@ pub(crate) struct TrackState {
 }
 
 impl TrackState {
+    pub(crate) fn has_client_producer(&self) -> bool {
+        self.producers
+            .values()
+            .any(|producer| producer.peer == SessionPeer::Client)
+    }
+
     pub(crate) fn content_exists(&self) -> ContentExists {
         self.largest_location()
             .map_or(ContentExists::False, |location| ContentExists::True {

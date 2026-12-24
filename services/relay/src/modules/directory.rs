@@ -612,9 +612,14 @@ impl InMemoryLocalPubSubDirectory {
         }
     }
 
-    pub(crate) fn may_try(&self, entry: &TrackEntry, publisher: &PublisherId) -> bool {
+    pub(crate) fn may_try(
+        &self,
+        entry: &TrackEntry,
+        publisher: &PublisherId,
+        requester: SessionPeer,
+    ) -> bool {
         self.track_mut(entry)
-            .is_none_or(|track| track.search.may_try(publisher))
+            .is_none_or(|track| track.search.may_try(publisher, requester))
     }
 
     pub(crate) fn begin_upstream_subscribe(
@@ -1111,18 +1116,15 @@ impl InMemoryLocalPubSubDirectory {
         }
         if !track.producers.is_empty() {
             track.report_upstream_forward(&track_key);
-        } else if !(downstream_remains
-            && if had_producers {
-                track
-                    .search
-                    .outlive_last_producer(PublishDoneReason::publisher_session_closed())
-            } else {
-                // Relays alone do not wait for overdue attempts.
-                client_remains || track.search.has_fresh_attempts()
-            })
-        {
+        } else if !downstream_remains {
             self.end_downstream_subscriptions(track, PublishDoneReason::publisher_session_closed());
             entry.remove();
+        } else if had_producers {
+            let end = PublishDoneReason::publisher_session_closed();
+            if !track.search.outlive_last_producer(end.clone()) {
+                let decision = track.last_producer_left(end, self.can_look_up());
+                self.apply(entry, decision);
+            }
         }
         released_upstream_subscriptions
     }
