@@ -5,7 +5,9 @@ use std::{
     time::Duration,
 };
 
-use model_traces::{Trace, Value, action, map, nondet, set, tag, tuple, uint, var};
+use quint_replay::{
+    Trace, Value, action, map, nondet, replay_every_trace, set, tag, tuple, uint, var,
+};
 use tokio::{sync::broadcast, time::Instant};
 
 use super::{
@@ -14,10 +16,7 @@ use super::{
 use crate::modules::{
     data_plane::cache::cached_object::CachedObject,
     domain::object_cursor::ObjectCursor,
-    test_support::{
-        relay_harness::fixtures::cached_object::{stream_key, stream_object},
-        trace_replay::replay_every_trace,
-    },
+    test_support::relay_harness::fixtures::cached_object::{stream_key, stream_object},
 };
 
 const GROUP_ID: u64 = 0;
@@ -365,5 +364,5 @@ async fn replay(trace: &Trace, replayed: &mut BTreeMap<String, usize>) {
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
 fn the_code_follows_every_trace_of_the_model() {
     // Act / Assert
-    replay_every_trace(b"cache eviction model", replay);
+    replay_every_trace(replay);
 }

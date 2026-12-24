@@ -29,7 +29,7 @@ pub fn temporary_app_id(token: &str, now: u64) -> Result<String, TemporaryAppTok
     Ok(app_id.to_string())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "hmac"))]
 mod tests {
     use super::*;
     use crate::{Claims, sign_token};

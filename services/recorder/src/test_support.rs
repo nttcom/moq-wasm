@@ -1289,3 +1289,50 @@ pub(crate) fn search_index(server: &FakeSearchServer) -> crate::search_index::Se
     )
     .unwrap()
 }
+
+#[derive(Default)]
+struct LogFields(HashMap<&'static str, String>);
+
+impl tracing::field::Visit for LogFields {
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        self.0.insert(field.name(), value.to_string());
+    }
+
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        self.0.insert(field.name(), format!("{value:?}"));
+    }
+}
+
+/// The message and `recording_id` of an `ERROR` log.
+type ErrorLog = (String, Option<String>);
+
+/// Every `ERROR` log while the guard lives.
+#[derive(Clone, Default)]
+pub(crate) struct ErrorLogs(Arc<Mutex<Vec<ErrorLog>>>);
+
+impl ErrorLogs {
+    pub(crate) fn capture() -> (Self, tracing::subscriber::DefaultGuard) {
+        use tracing_subscriber::prelude::*;
+
+        let logs = Self::default();
+        let subscriber = tracing_subscriber::registry().with(logs.clone());
+        (logs, tracing::subscriber::set_default(subscriber))
+    }
+
+    pub(crate) fn take(&self) -> Vec<ErrorLog> {
+        std::mem::take(&mut self.0.lock().unwrap())
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for ErrorLogs {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        if *event.metadata().level() == tracing::Level::ERROR {
+            let mut fields = LogFields::default();
+            event.record(&mut fields);
+            self.0.lock().unwrap().push((
+                fields.0.remove("message").unwrap_or_default(),
+                fields.0.remove("recording_id"),
+            ));
+        }
+    }
+}

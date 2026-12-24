@@ -1870,11 +1870,15 @@ mod tests {
         let ctx = downstream_publish_context(table, || Ok(true)).await;
         let cache = ctx.cache_store.get_or_create(&track_key());
         insert_closed_group(&cache, 4, &[0, 1]);
+        let forwarding = ctx
+            .table
+            .begin_forwarded_publish(&track_key(), NAMESPACE_SUBSCRIBER_SESSION)
+            .unwrap();
         DownstreamPublish
             .send(
                 &ctx.relay_context(),
                 NAMESPACE_SUBSCRIBER_SESSION,
-                &track_key(),
+                forwarding,
                 PublishOffer::RemoteRelay { forward: true },
             )
             .await

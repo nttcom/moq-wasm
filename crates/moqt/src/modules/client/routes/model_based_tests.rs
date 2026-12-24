@@ -29,7 +29,7 @@ use crate::{
             },
             version::Version,
         },
-        test_support::{in_memory_connection, model_traces, route_steps::RouteStep},
+        test_support::{in_memory_connection, quint_replay, route_steps::RouteStep},
     },
     namespace::NamespaceInterest,
     publish::{OriginalPublisher, PublishOption, Retention},
@@ -961,12 +961,12 @@ fn parse_next(value: &Value) -> NextResult {
 }
 
 fn model_state(state: &Value) -> ModelState {
-    let s = model_traces::var(state, "s");
+    let s = quint_replay::var(state, "s");
     ModelState {
-        action: model_traces::action(state).to_string(),
-        h: model_traces::nondet(state, "h").map(|value| value.as_str().unwrap().to_string()),
-        consume: model_traces::nondet(state, "consume").and_then(|value| value.as_bool()),
-        serves: model_traces::nondet(state, "serves").and_then(|value| value.as_bool()),
+        action: quint_replay::action(state).to_string(),
+        h: quint_replay::nondet(state, "h").map(|value| value.as_str().unwrap().to_string()),
+        consume: quint_replay::nondet(state, "consume").and_then(|value| value.as_bool()),
+        serves: quint_replay::nondet(state, "serves").and_then(|value| value.as_bool()),
         observed: Observed {
             handlers: parse_strings(&s["handlers"]),
             origin_tracks: s["originTracks"].as_bool().unwrap(),
@@ -989,7 +989,7 @@ fn model_state(state: &Value) -> ModelState {
     }
 }
 
-async fn replay(trace: &model_traces::Trace) {
+async fn replay(trace: &quint_replay::Trace) {
     let states: Vec<ModelState> = trace.states.iter().map(model_state).collect();
     let mut driver = Driver::new().await;
     assert_eq!(
@@ -1023,7 +1023,7 @@ async fn replay(trace: &model_traces::Trace) {
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
 async fn the_code_follows_every_trace_of_the_model() {
     // Arrange
-    let traces = model_traces::traces();
+    let traces = quint_replay::traces();
 
     // Act / Assert
     for trace in &traces {

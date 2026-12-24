@@ -7,8 +7,8 @@ use std::{
     time::Duration,
 };
 
-use model_traces::Trace;
 use moqt::object::{MalformedTrackError, StreamReceiveError, SubgroupPart};
+use quint_replay::{Trace, replay_every_trace};
 use tokio::{
     sync::oneshot::error::TryRecvError,
     task::{self, AbortHandle},
@@ -33,7 +33,6 @@ use crate::modules::{
         drain_steps::DrainStep,
         mock_session::{ReceiverCreation, session_repository_with_upstream_session},
         relay_harness::fixtures::{data_object::make_header, subscription::upstream_subscription},
-        trace_replay::replay_every_trace,
     },
 };
 
@@ -473,5 +472,5 @@ async fn replay(trace: &Trace, replayed: &mut BTreeMap<String, usize>) {
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
 fn the_code_follows_every_trace_of_the_model() {
     // Act / Assert
-    replay_every_trace(b"upstream drain model", replay);
+    replay_every_trace(replay);
 }

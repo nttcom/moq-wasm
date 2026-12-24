@@ -18,10 +18,18 @@ impl DownstreamPublishTask {
         track_key: TrackKey,
         offer: PublishOffer,
     ) -> Self {
+        // Before the spawn, so that the offer counts as soon as the caller
+        // goes on: a draining relay releases a track nobody is offered.
+        let forwarding = ctx
+            .directory
+            .begin_forwarded_publish(&track_key, subscriber_session_id);
         let join_handle = tokio::spawn(
             async move {
+                let Some(forwarding) = forwarding else {
+                    return;
+                };
                 match DownstreamPublish
-                    .send(&ctx, subscriber_session_id, &track_key, offer)
+                    .send(&ctx, subscriber_session_id, forwarding, offer)
                     .await
                 {
                     Ok(()) => tracing::debug!(

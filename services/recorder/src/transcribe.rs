@@ -143,6 +143,7 @@ pub(crate) async fn transcribe_events(
     let speaker = speaker.to_string();
     let transcriptions = ranges.into_iter().map(|range| {
         let offset_ms = samples_to_ms(pcm.start.saturating_add(range.start as u64), SAMPLE_RATE);
+        let piece_ms = samples_to_ms(range.len() as u64, SAMPLE_RATE);
         let pcm = &pcm.samples[range.clone()];
         let speaker = speaker.clone();
         async move {
@@ -152,6 +153,7 @@ pub(crate) async fn transcribe_events(
                 &response.text,
                 &response.words,
                 offset_ms,
+                piece_ms,
             ))
         }
     });
@@ -358,9 +360,24 @@ fn word_cues(words: &[Word], offset_ms: u64) -> Vec<Cue> {
     cues_with_breaks(&chars, &times, &matched, offset_ms, &breaks)
 }
 
-fn piece_cues(text: &str, words: &[Word], offset_ms: u64) -> Vec<Cue> {
+/// Each char's equal share of the piece, for a response without word times.
+fn spread_times(text: &str, piece_ms: u64) -> Vec<CharTime> {
+    let count = text.chars().count() as u64;
+    (0..count)
+        .map(|index| CharTime {
+            start_ms: index * piece_ms / count,
+            end_ms: (index + 1) * piece_ms / count,
+        })
+        .collect()
+}
+
+fn piece_cues(text: &str, words: &[Word], offset_ms: u64, piece_ms: u64) -> Vec<Cue> {
+    if words.is_empty() {
+        let times = spread_times(text, piece_ms);
+        return cues(text, &times, &vec![false; times.len()], offset_ms);
+    }
     let aligned = align_chars(text, words);
-    if !words.is_empty() && !has_enough_coverage(text, &aligned.matched) {
+    if !has_enough_coverage(text, &aligned.matched) {
         word_cues(words, offset_ms)
     } else {
         cues(text, &aligned.times, &aligned.matched, offset_ms)
@@ -387,8 +404,9 @@ fn piece_segments(
     text: &str,
     words: &[Word],
     offset_ms: u64,
+    piece_ms: u64,
 ) -> Vec<TranscriptSegment> {
-    collapse_repeats(piece_cues(text, words, offset_ms))
+    collapse_repeats(piece_cues(text, words, offset_ms, piece_ms))
         .into_iter()
         .map(|cue| TranscriptSegment {
             speaker: speaker.to_string(),
@@ -803,7 +821,7 @@ mod tests {
         let text = "アユーレイ? アユーレイ? アユーレイ? アユーレイ?";
 
         // Act
-        let segments = piece_segments("anon/room/a", text, &words, 1_000);
+        let segments = piece_segments("anon/room/a", text, &words, 1_000, 9_000);
 
         // Assert: segments come from the words, with their start times
         assert_eq!(
@@ -847,7 +865,7 @@ mod tests {
         ];
 
         // Act
-        let segments = piece_segments("anon/room/a", "あ。あ。あ。", &words, 1_000);
+        let segments = piece_segments("anon/room/a", "あ。あ。あ。", &words, 1_000, 9_000);
 
         // Assert: one segment spans the whole run
         assert_eq!(
@@ -883,7 +901,7 @@ mod tests {
         ];
 
         // Act
-        let segments = piece_segments("anon/room/a", "はい。はい。はい。", &words, 0);
+        let segments = piece_segments("anon/room/a", "はい。はい。はい。", &words, 0, 9_000);
 
         // Assert: each reply keeps its own time range
         assert_eq!(
@@ -938,7 +956,7 @@ mod tests {
         ];
 
         // Act
-        let segments = piece_segments("anon/room/a", "はい。議題に移ります。", &words, 0);
+        let segments = piece_segments("anon/room/a", "はい。議題に移ります。", &words, 0, 9_000);
 
         // Assert: the second caption starts at its own first word, not the previous sentence's last
         assert_eq!(segments.len(), 2);
@@ -974,7 +992,7 @@ mod tests {
         let text = "はじめの文はここにあります。ふたつめの文もあります。これは十四文字の欠落です。次。終。";
 
         // Act
-        let segments = piece_segments("anon/room/a", text, &words, 0);
+        let segments = piece_segments("anon/room/a", text, &words, 0, 9_000);
 
         // Assert: the last caption starts at its own word time
         let last = segments.last().unwrap();
@@ -1020,7 +1038,7 @@ mod tests {
         let text = "はじめの文はここにあります。ふたつめの文もあります。さん。よん。ご。テストを。ええ。もっと。テスト。";
 
         // Act
-        let segments = piece_segments("anon/room/a", text, &words, 0);
+        let segments = piece_segments("anon/room/a", text, &words, 0, 9_000);
 
         // Assert: the sentences between the two phrases keep their own times
         let starts: Vec<_> = segments
@@ -1217,7 +1235,7 @@ mod tests {
                 .count();
             prop_assume!(significant > 0);
             let dropped = significant - kept;
-            let actual = piece_cues(&text, &words, offset);
+            let actual = piece_cues(&text, &words, offset, 9_000);
             if dropped * 2 <= significant {
                 let aligned = align_chars(&text, &words);
                 let expected = cues(&text, &aligned.times, &aligned.matched, offset);
@@ -1228,6 +1246,35 @@ mod tests {
                 prop_assert_eq!(actual, expected);
             }
         }
+
+        #[test]
+        fn cues_without_words_stay_in_order_within_their_piece(
+            (text, _, offset) in dropped_text_and_words(),
+            piece_ms in 0u64..=PIECE_SECONDS as u64 * 1_000,
+        ) {
+            let mut last_end = offset;
+            for cue in piece_cues(&text, &[], offset, piece_ms) {
+                prop_assert!(last_end <= cue.start_ms && cue.start_ms <= cue.end_ms);
+                last_end = cue.end_ms;
+            }
+            prop_assert!(last_end <= offset + piece_ms);
+        }
+    }
+
+    #[test]
+    fn text_without_words_is_spread_over_its_piece() {
+        // Arrange: a server that answers text only, for a 9 s piece starting at 1 s
+        let text = "あいう。えおかきく。";
+
+        // Act
+        let segments = piece_segments("anon/room/a", text, &[], 1_000, 9_000);
+
+        // Assert: each cue gets the share of the piece that its characters take of the text
+        let times: Vec<_> = segments
+            .iter()
+            .map(|segment| (segment.start_ms, segment.end_ms))
+            .collect();
+        assert_eq!(times, [(1_000, 4_600), (4_600, 10_000)]);
     }
 
     #[test]

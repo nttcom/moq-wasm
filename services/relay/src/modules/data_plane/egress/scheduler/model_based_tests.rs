@@ -3,8 +3,9 @@ use std::{
     time::Duration,
 };
 
-use model_traces::{Trace, Value, action, boolean, int, map, nondet, set, uint, var};
 use moqt::subscribe::FilterType;
+use quint_replay::{Step, negative_as_none, replay_all};
+use serde::{Deserialize, Deserializer};
 use tokio::task::JoinHandle;
 
 use super::*;
@@ -18,7 +19,6 @@ use crate::modules::{
             location,
         },
         scheduler_steps::{SchedulerSteps, SchedulerWake},
-        trace_replay::replay_every_trace,
     },
 };
 
@@ -47,20 +47,20 @@ fn first_object_id(run: u64) -> u64 {
     u64::try_from(generation(run)).unwrap()
 }
 
-fn optional_location(value: &Value) -> Option<u64> {
-    u64::try_from(int(value)).ok()
-}
-
-#[derive(Debug)]
+#[derive(Debug, Deserialize)]
 struct State {
     /// The newest run of each group, 0 for none.
+    #[serde(rename = "cache", deserialize_with = "per_group")]
     runs: [u64; 2],
+    #[serde(deserialize_with = "negative_as_none")]
     largest: Option<u64>,
     forward: bool,
     start: u64,
+    #[serde(deserialize_with = "negative_as_none")]
     floor: Option<u64>,
     position: u64,
     work: BTreeSet<u64>,
+    #[serde(deserialize_with = "per_group")]
     recorded: [u64; 2],
     observed: BTreeSet<u64>,
 }
@@ -86,46 +86,9 @@ impl State {
     }
 }
 
-struct Step {
-    action: String,
-    k: Option<u64>,
-    f: Option<bool>,
-    at: Option<u64>,
-    r: Option<u64>,
-    state: State,
-}
-
-fn per_group(value: &Value) -> [u64; 2] {
-    let by_group: BTreeMap<u64, u64> = map(value).map(|(k, r)| (uint(k), uint(r))).collect();
-    [by_group[&0], by_group[&1]]
-}
-
-fn runs(value: &Value) -> BTreeSet<u64> {
-    set(value).iter().map(uint).collect()
-}
-
-impl Step {
-    fn new(state: &Value) -> Self {
-        let s = var(state, "s");
-        Self {
-            action: action(state).to_owned(),
-            k: nondet(state, "k").map(uint),
-            f: nondet(state, "f").map(boolean),
-            at: nondet(state, "at").map(uint),
-            r: nondet(state, "r").map(uint),
-            state: State {
-                runs: per_group(&s["cache"]),
-                largest: optional_location(&s["largest"]),
-                forward: boolean(&s["forward"]),
-                start: uint(&s["start"]),
-                floor: optional_location(&s["floor"]),
-                position: uint(&s["position"]),
-                work: runs(&s["work"]),
-                recorded: per_group(&s["recorded"]),
-                observed: runs(&s["observed"]),
-            },
-        }
-    }
+fn per_group<'de, D: Deserializer<'de>>(deserializer: D) -> Result<[u64; 2], D::Error> {
+    let by_group = BTreeMap::<u64, u64>::deserialize(deserializer)?;
+    Ok([by_group[&0], by_group[&1]])
 }
 
 /// A stream that delivers the first object of `run` and resets, so that the
@@ -156,7 +119,9 @@ struct Driver {
     observed: BTreeSet<u64>,
 }
 
-impl Driver {
+impl quint_replay::Driver for Driver {
+    type State = State;
+
     async fn new(init: &State) -> Self {
         let cache = Arc::new(TrackCache::with_subgroup_opened_capacity(1));
         if init.runs[0] != 0 {
@@ -202,51 +167,17 @@ impl Driver {
         }
     }
 
-    async fn step(&mut self, step: &Step) {
+    async fn step(&mut self, _before: &State, step: &Step<State>) {
         match step.action.as_str() {
             "arrive" => {
-                let group_id = step.k.expect("arrive picks k");
+                let group_id: u64 = step.pick("k");
                 arrive(&self.cache, step.state.runs[group_id as usize]);
             }
-            "update" => self.update(
-                step.f.expect("update picks f"),
-                step.at.expect("update picks at"),
-            ),
+            "update" => self.update(step.pick("f"), step.pick("at")),
             "wakeOpened" | "wakeLagged" => self.wake(SchedulerWake::Opened).await,
             "wakeUpdated" => self.wake(SchedulerWake::Updated).await,
-            "send" => self.send(step.r.expect("send picks r")),
+            "send" => self.send(step.pick("r")),
             other => panic!("unknown action {other}"),
-        }
-    }
-
-    /// As `subscribe_update` does for a SUBSCRIBE_UPDATE with an
-    /// AbsoluteStart filter.
-    fn update(&mut self, forward: bool, start: u64) {
-        let requested = self.consumer.delivery_control().requested(
-            PRIORITY,
-            forward,
-            Some(FilterType::AbsoluteStart {
-                location: location_of(start),
-            }),
-            self.cache.largest_location(),
-        );
-        self.consumer.update_delivery(requested, None);
-    }
-
-    async fn wake(&mut self, wake: SchedulerWake) {
-        self.steps.release(wake);
-        settle().await;
-    }
-
-    fn send(&mut self, run: u64) {
-        let key = stream_key(group(run));
-        if let Some(index) = self
-            .unsent
-            .iter()
-            .position(|task| task.key == key && task.generation == generation(run))
-        {
-            self.unsent.remove(index);
-            self.observed.insert(run);
         }
     }
 
@@ -289,29 +220,46 @@ impl Driver {
                 .iter()
                 .map(|run| run.generation)
                 .collect();
-            let expected: Vec<usize> = (run != 0).then(|| generation(run)).into_iter().collect();
+            let expected: Vec<usize> = (run != 0)
+                .then(|| 0..=generation(run))
+                .into_iter()
+                .flatten()
+                .collect();
             assert_eq!(generations, expected, "the runs of group {group_id}");
         }
     }
 }
 
-async fn replay(trace: &Trace, replayed: &mut BTreeMap<String, usize>) {
-    let steps: Vec<Step> = trace.states.iter().map(Step::new).collect();
-    let mut driver = Driver::new(&steps[0].state).await;
-    driver.check(&steps[0].state);
-    for (index, step) in steps.iter().enumerate().skip(1) {
-        eprintln!(
-            "{} step {index}: {} k={:?} f={:?} at={:?} r={:?}",
-            trace.path.display(),
-            step.action,
-            step.k,
-            step.f,
-            step.at,
-            step.r
+impl Driver {
+    /// As `subscribe_update` does for a SUBSCRIBE_UPDATE with an
+    /// AbsoluteStart filter.
+    fn update(&mut self, forward: bool, start: u64) {
+        let requested = self.consumer.delivery_control().requested(
+            PRIORITY,
+            forward,
+            Some(FilterType::AbsoluteStart {
+                location: location_of(start),
+            }),
+            self.cache.largest_location(),
         );
-        driver.step(step).await;
-        driver.check(&step.state);
-        *replayed.entry(step.action.clone()).or_default() += 1;
+        self.consumer.update_delivery(requested, None);
+    }
+
+    async fn wake(&mut self, wake: SchedulerWake) {
+        self.steps.release(wake);
+        settle().await;
+    }
+
+    fn send(&mut self, run: u64) {
+        let key = stream_key(group(run));
+        if let Some(index) = self
+            .unsent
+            .iter()
+            .position(|task| task.key == key && task.generation == generation(run))
+        {
+            self.unsent.remove(index);
+            self.observed.insert(run);
+        }
     }
 }
 
@@ -319,5 +267,5 @@ async fn replay(trace: &Trace, replayed: &mut BTreeMap<String, usize>) {
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
 fn the_code_follows_every_trace_of_the_model() {
     // Act / Assert
-    replay_every_trace(b"egress scheduler model", replay);
+    replay_all::<Driver>();
 }

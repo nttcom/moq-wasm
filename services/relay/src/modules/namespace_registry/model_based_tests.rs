@@ -3,8 +3,8 @@ use std::{
     sync::Arc,
 };
 
-use model_traces::Trace;
 use moqt::namespace::{NamespaceInterest, UnsubscribeNamespaceHandler};
+use quint_replay::{Trace, replay_every_trace};
 use tokio::{
     sync::mpsc,
     task::{self, JoinHandle},
@@ -34,7 +34,7 @@ use crate::modules::{
     test_support::{
         in_memory_route_registry::InMemoryRouteRegistry, mock_session::session_repository,
         namespace_steps::NamespaceStep, ns, ns_path, scripted_session::ScriptedPeer, steps::settle,
-        trace_replay::replay_every_trace, within,
+        within,
     },
 };
 
@@ -1005,5 +1005,5 @@ async fn replay(trace: &Trace, replayed: &mut BTreeMap<String, usize>) {
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
 fn the_code_follows_every_trace_of_the_model() {
     // Act / Assert
-    replay_every_trace(b"namespace announcements model", replay);
+    replay_every_trace(replay);
 }

@@ -9,7 +9,7 @@ use super::{
 };
 use crate::modules::test_support::{
     is_notified,
-    model_traces::{Trace, action, boolean, tag, traces, uint, var},
+    quint_replay::{Trace, action, boolean, tag, traces, uint, var},
 };
 
 const TIME_UNIT: Duration = MIN_GROUP_DURATION.checked_div(2).unwrap();

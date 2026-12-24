@@ -12,6 +12,9 @@
 //! Carol then issues a Joining Fetch (1 group back from the largest at
 //! subscribe, g2) and asserts she receives groups 1 and 2 in full (10 objects).
 //!
+//! On each draft, a FETCH of a track published with datagrams must return the
+//! objects a live subscriber received (`datagram_track.rs`).
+//!
 //! When MOQT_E2E_RELAY_A_URL and MOQT_E2E_RELAY_B_URL are both set, two
 //! additional cross-relay scenarios are run:
 //!
@@ -24,13 +27,15 @@
 //! Run a relay on localhost:4433, then `cargo run -p fetch-e2e` from the repo
 //! root. Any range that resolves to the wrong object set fails an assertion.
 
+mod datagram_track;
+
 use std::env;
 use std::time::Duration;
 
 use anyhow::Context;
 use e2e_client::{connect, receive_fetch, relay_url, subscribe, unique_id};
 use moqt::{
-    Session, TrackName, TrackNamespace,
+    Session, TrackName, TrackNamespace, Version,
     fetch::{FetchDataReceiver, FetchOption},
     object::{ContentExists, Location, StreamDataSenderFactory, Subgroup, TrackData},
     publish::PublishOption,
@@ -903,6 +908,14 @@ async fn main() -> anyhow::Result<()> {
     })
     .await
     .context("local fetch scenarios timed out")??;
+
+    for version in [Version::Draft18, Version::Draft14] {
+        within(
+            "datagram track FETCH",
+            datagram_track::run_datagram_track_fetch(version),
+        )
+        .await?;
+    }
 
     // Cross-relay scenarios run only when two relay URLs are provided.
     let relay_a_url = env::var("MOQT_E2E_RELAY_A_URL").ok();

@@ -14,7 +14,7 @@ use crate::{
             control_plane::control_messages::messages::parameters::location::Location,
             version::Version,
         },
-        test_support::model_traces::{Trace, action, boolean, traces, uint, var},
+        test_support::quint_replay::{Trace, action, boolean, traces, uint, var},
     },
     object::{
         ExtensionHeaders, ForwardingPreference, KeyValuePair, MalformedTrackError, Object,

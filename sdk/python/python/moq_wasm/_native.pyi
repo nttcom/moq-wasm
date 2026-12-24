@@ -234,7 +234,7 @@ class Object:
     def group_id(self) -> int: ...
     @property
     def subgroup_id(self) -> int:
-        """Always `0` for datagram objects."""
+        """`0` for datagram objects, except the Object ID when fetched on draft-14."""
     @property
     def object_id(self) -> int: ...
     @property

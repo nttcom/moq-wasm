@@ -7,7 +7,7 @@ make test               # Rust unit tests
 make browser-e2e-media  # Browser publish/subscribe
 ```
 
-`tests/model-traces` is a dev-only crate that reads the traces of the Quint models replayed by the [model-based tests](../docs/architecture/moqt/models/README.md#model-based-tests) of `moqt` and `relay`.
+`tests/quint-replay` is a dev-only crate that reads and replays the traces of the Quint models for the [model-based tests](../docs/architecture/moqt/models/README.md#model-based-tests) of `moqt`, `relay`, and `robotics`.
 
 ## Relay E2E
 

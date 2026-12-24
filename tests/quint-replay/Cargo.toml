@@ -1,0 +1,15 @@
+[package]
+name = "quint-replay"
+version = "0.1.0"
+edition = "2024"
+description = "Replays Quint traces for the crates' model-based tests; a dev-dependency only"
+
+[dependencies]
+itf = "0.4"
+pretty_assertions = "1.4"
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["rt", "time", "test-util"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros"] }

@@ -83,7 +83,7 @@ impl JobLauncher {
                     .with_context(|| format!("cannot start {}", program.display()))?;
                 tokio::spawn(async move {
                     match child.wait().await {
-                        Ok(status) => tracing::info!(%status, "job exited"),
+                        Ok(status) => tracing::info!(exit_status = %status, "job exited"),
                         Err(error) => tracing::warn!(%error, "cannot wait for the job"),
                     }
                 });

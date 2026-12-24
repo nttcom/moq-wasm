@@ -128,3 +128,10 @@ Use only field names from this table; add new names here before using them:
 | `http.request.method` / `url.path` / `http.response.status_code` | HTTP request method, path, and response status of a request span (OpenTelemetry semantic conventions) |
 | `sdp_port` | RTP port of an SDP media section that is not bridged |
 | `key_id` | Secure Object Key ID (draft-ietf-moq-secure-objects-01 §4.1) |
+| `queued` / `capacity` | Entries waiting in a publish queue, and the number it holds |
+| `dropped_video` / `dropped_audio` | Video and audio samples a full publish queue dropped |
+| `pts_us` / `nearest_source_keyframe_us` | Presentation time of a media sample, and of the source keyframe nearest to it, in microseconds |
+| `pad` | GStreamer pad name |
+| `exit_status` | Exit status of a job process started locally |
+| `service_name` / `resource_attributes` | OpenTelemetry service name and resource attributes of the process |
+| `otlp_protocol` | OTLP export protocol |

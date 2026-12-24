@@ -274,17 +274,26 @@ impl InMemoryLocalPubSubDirectory {
         }
     }
 
+    /// A held SUBSCRIBE (draft-18 §10.2.6) and an unanswered forwarded PUBLISH
+    /// want the track, though neither consumes it yet.
     pub(crate) fn release_unwatched_published_subscriptions(
         &self,
         publisher_session_id: SessionId,
     ) -> Vec<(TrackKey, ReleasedUpstreamSubscription)> {
         let mut released = Vec::new();
         for TrackEntry { track_key, .. } in self.tracks_fed_by(publisher_session_id) {
+            let held_for_publisher = self
+                .rendezvous_waiters
+                .iter()
+                .any(|waiter| waiter.value().track_key == track_key);
+            if held_for_publisher {
+                continue;
+            }
             let Entry::Occupied(mut entry) = self.upstream_tracks.entry(track_key.clone()) else {
                 continue;
             };
             let track = entry.get_mut();
-            if track.downstream_remains() {
+            if track.downstream_remains() || track.has_pending_consumers() {
                 continue;
             }
             let btree_map::Entry::Occupied(producer) = track.producers.entry(publisher_session_id)

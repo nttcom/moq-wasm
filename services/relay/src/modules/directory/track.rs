@@ -749,6 +749,10 @@ impl Track {
         self.pending_consumers.remove(&session_id);
     }
 
+    pub(crate) fn has_pending_consumers(&self) -> bool {
+        !self.pending_consumers.is_empty()
+    }
+
     pub(crate) fn has_pending_consumer(&self, session_id: SessionId) -> bool {
         self.pending_consumers.contains(&session_id)
     }

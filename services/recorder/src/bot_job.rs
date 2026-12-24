@@ -337,7 +337,7 @@ impl RecordingJob {
         let final_state = match &result {
             Ok(()) => RoomState::Finished,
             Err(error) => {
-                tracing::error!(error = format!("{error:#}"), "room recording failed");
+                tracing::error!(recording_id = %id, error = format!("{error:#}"), "room recording failed");
                 RoomState::Failed(format!("{error:#}"))
             }
         };
@@ -372,6 +372,7 @@ impl RecordingJob {
             && let Err(error) = self.write_composite_state(result).await
         {
             tracing::error!(
+                recording_id = self.key.id(),
                 error = format!("{error:#}"),
                 "cannot write the composite state"
             );
@@ -380,6 +381,7 @@ impl RecordingJob {
             && let Err(error) = self.write_transcript_state(transcribe, result).await
         {
             tracing::error!(
+                recording_id = self.key.id(),
                 error = format!("{error:#}"),
                 "cannot write the transcript state"
             );
@@ -450,6 +452,7 @@ impl RecordingJob {
             }
             Err(error) => {
                 tracing::error!(
+                    recording_id = id,
                     error = format!("{error:#}"),
                     "cannot launch the composite job"
                 );
@@ -518,6 +521,7 @@ impl RecordingJob {
                     }
                     Err(error) => {
                         tracing::error!(
+                            recording_id = id,
                             error = format!("{error:#}"),
                             "cannot launch the transcribe job"
                         );
@@ -543,7 +547,7 @@ mod tests {
 
     use super::*;
     use crate::test_support::{
-        FakeBotDispatcherOptions, FakeHeartbeatReply, fake_bot_dispatcher_with,
+        ErrorLogs, FakeBotDispatcherOptions, FakeHeartbeatReply, fake_bot_dispatcher_with,
         namespace_accepting_relay, room_record, room_record_key, scratch_dir,
         unreachable_dispatcher,
     };
@@ -694,6 +698,8 @@ mod tests {
         };
         let before = now_ms();
 
+        let (errors, _guard) = ErrorLogs::capture();
+
         // Act
         let result = job.record().await;
 
@@ -710,6 +716,13 @@ mod tests {
         assert!(matches!(composite, Some(JobState::Skipped(_))));
         assert!(matches!(transcript, Some(JobState::Skipped(_))));
         assert!(result.is_err());
+        assert_eq!(
+            errors.take(),
+            [(
+                "room recording failed".to_string(),
+                Some(room_record_key().id().to_string())
+            )]
+        );
     }
 
     #[test]
@@ -936,6 +949,8 @@ mod tests {
             }),
         );
 
+        let (errors, _guard) = ErrorLogs::capture();
+
         // Act
         let result = job.record().await;
 
@@ -950,6 +965,13 @@ mod tests {
             transcript,
             Some(JobState::Failed(error)) if error.starts_with("cannot launch the transcribe job:")
         ));
+        assert_eq!(
+            errors.take(),
+            [(
+                "cannot launch the transcribe job".to_string(),
+                Some(room_record_key().id().to_string())
+            )]
+        );
     }
 
     #[cfg(unix)]
@@ -979,6 +1001,8 @@ mod tests {
         );
         job.record_state.composite = true;
 
+        let (errors, _guard) = ErrorLogs::capture();
+
         // Act
         let result = job.record().await;
         let args = wait_for_args(&args_file).await;
@@ -994,6 +1018,13 @@ mod tests {
         assert!(matches!(composite, Some(JobState::Failed(_))));
         assert_eq!(transcript, Some(JobState::Waiting));
         assert_eq!(args.first().map(String::as_str), Some("transcribe"));
+        assert_eq!(
+            errors.take(),
+            [(
+                "cannot launch the composite job".to_string(),
+                Some(room_record_key().id().to_string())
+            )]
+        );
     }
 
     #[tokio::test]

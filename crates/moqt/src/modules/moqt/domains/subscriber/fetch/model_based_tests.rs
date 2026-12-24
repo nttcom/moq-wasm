@@ -21,8 +21,8 @@ use crate::{
         },
         test_support::{
             in_memory_connection, location,
-            model_traces::{Trace, action, boolean, int, map, nondet, traces, var},
             pending_fetch_steps::PendingFetchStep,
+            quint_replay::{Trace, action, boolean, int, map, nondet, traces, var},
             settle, within,
         },
     },

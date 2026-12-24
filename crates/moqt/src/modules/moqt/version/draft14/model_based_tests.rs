@@ -48,7 +48,7 @@ use crate::{
         },
         test_support::{
             CapturedTelemetry, SETTLED, capture_warnings, in_memory_transports,
-            model_traces::{Trace, action, boolean, int, map, nondet, set, tag, traces, var},
+            quint_replay::{Trace, action, boolean, int, map, nondet, set, tag, traces, var},
             settle, within,
         },
         transport::{

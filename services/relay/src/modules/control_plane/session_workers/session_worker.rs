@@ -272,7 +272,7 @@ impl SessionWorker {
                     .instrument(self.session_span.clone())
                     .await;
             }
-            SessionEvent::GoAwaySent => {
+            SessionEvent::ReleaseUnwatchedPublishes => {
                 ReleaseUnwatchedPublishes
                     .handle(&self.ctx, session_id)
                     .instrument(self.session_span.clone())
@@ -999,6 +999,138 @@ mod tests {
                 .get_downstream_subscription(2, held.downstream_request_id)
                 .is_none(),
             "the downstream subscription remained after UNSUBSCRIBE"
+        );
+    }
+
+    fn published_track() -> TrackKey {
+        TrackKey::new(ns("ns"), "track")
+    }
+
+    fn publish_kept(workers: &RunningSessionWorkers, publisher: &ScriptedPeer) -> bool {
+        workers
+            .local_pub_sub_directory
+            .has_client_published_track(&published_track())
+            && !publisher
+                .sent()
+                .iter()
+                .any(|sent| matches!(sent, Sent::Unsubscribe { .. }))
+    }
+
+    fn publish_released(
+        workers: &RunningSessionWorkers,
+        publisher: &ScriptedPeer,
+        request_id: u64,
+    ) -> bool {
+        !workers
+            .local_pub_sub_directory
+            .has_client_published_track(&published_track())
+            && publisher.sent()
+                == [
+                    Sent::PublishOk { request_id },
+                    Sent::Unsubscribe { request_id },
+                ]
+    }
+
+    #[tokio::test]
+    async fn a_publish_on_a_draining_relay_with_no_subscriber_is_unsubscribed_after_publish_ok() {
+        // Arrange
+        let workers = RunningSessionWorkers::start();
+        let publisher = workers.connect(1).await;
+        workers.local_pub_sub_directory.begin_draining(0);
+
+        // Act
+        let request_id = publisher.publish(&published_track());
+        settle().await;
+
+        // Assert
+        assert!(
+            publish_released(&workers, &publisher, request_id),
+            "{:?}",
+            publisher.sent()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_publish_on_a_draining_relay_with_a_waiting_subscriber_is_kept() {
+        // Arrange
+        let workers = RunningSessionWorkers::start();
+        let publisher = workers.connect(1).await;
+        let subscriber = workers.connect(2).await;
+        subscriber.subscribe_awaiting(&published_track(), std::time::Duration::from_secs(30));
+        settle().await;
+        workers.local_pub_sub_directory.begin_draining(0);
+
+        // Act
+        publisher.publish(&published_track());
+        settle().await;
+
+        // Assert
+        assert!(publish_kept(&workers, &publisher), "{:?}", publisher.sent());
+    }
+
+    #[tokio::test]
+    async fn a_publish_on_a_relay_that_is_not_draining_is_kept() {
+        // Arrange
+        let workers = RunningSessionWorkers::start();
+        let publisher = workers.connect(1).await;
+
+        // Act
+        publisher.publish(&published_track());
+        settle().await;
+
+        // Assert
+        assert!(publish_kept(&workers, &publisher), "{:?}", publisher.sent());
+    }
+
+    /// A PUBLISH on a draining relay whose forwarded PUBLISH to a namespace
+    /// subscriber is not answered yet.
+    async fn offered_publish_on_a_draining_relay()
+    -> (RunningSessionWorkers, ScriptedPeer, ScriptedPeer, u64, u64) {
+        let workers = RunningSessionWorkers::start();
+        let publisher = workers.connect(1).await;
+        let subscriber = workers.connect(2).await;
+        subscriber.subscribe_namespace("ns", NamespaceInterest::NamespacesAndTracks);
+        settle().await;
+        workers.local_pub_sub_directory.begin_draining(0);
+        let request_id = publisher.publish(&published_track());
+        settle().await;
+        let [offer_request_id] = subscriber.pending_publishes()[..] else {
+            panic!("expected one forwarded PUBLISH");
+        };
+        (workers, publisher, subscriber, request_id, offer_request_id)
+    }
+
+    #[tokio::test]
+    async fn an_offered_publish_on_a_draining_relay_is_kept_once_accepted() {
+        // Arrange
+        let (workers, publisher, subscriber, _, offer_request_id) =
+            offered_publish_on_a_draining_relay().await;
+        assert!(publish_kept(&workers, &publisher), "{:?}", publisher.sent());
+
+        // Act
+        subscriber.answer_publish(offer_request_id, PublishAnswer::Accept);
+        settle().await;
+
+        // Assert
+        assert!(publish_kept(&workers, &publisher), "{:?}", publisher.sent());
+    }
+
+    #[tokio::test]
+    async fn an_offered_publish_on_a_draining_relay_is_released_once_refused() {
+        // Arrange
+        let (workers, publisher, subscriber, request_id, offer_request_id) =
+            offered_publish_on_a_draining_relay().await;
+        assert!(publish_kept(&workers, &publisher), "{:?}", publisher.sent());
+
+        // Act
+        subscriber.answer_publish(offer_request_id, PublishAnswer::Refuse);
+        settle().await;
+
+        // Assert
+        assert!(
+            publish_released(&workers, &publisher, request_id),
+            "{:?}",
+            publisher.sent()
         );
     }
 

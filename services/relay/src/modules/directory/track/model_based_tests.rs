@@ -3,8 +3,8 @@ use std::{
     mem,
 };
 
-use model_traces::Trace;
 use moqt::publish::PublishDoneCode;
+use quint_replay::{Trace, replay_every_trace};
 use tokio::{
     sync::mpsc,
     task::{self, JoinHandle},
@@ -40,7 +40,6 @@ use crate::modules::{
         ns,
         scripted_session::{ScriptedPeer, Sent, SubscribeAnswer},
         steps::settle,
-        trace_replay::replay_every_trace,
         track_steps::TrackStep,
         within,
     },
@@ -854,5 +853,5 @@ async fn replay(trace: &Trace, replayed: &mut BTreeMap<String, usize>) {
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
 fn the_code_follows_every_trace_of_the_model() {
     // Act / Assert
-    replay_every_trace(b"track model", replay);
+    replay_every_trace(replay);
 }

@@ -44,7 +44,8 @@ export type RecordedEvent = {
 /// starts if needed. Either this call or `LivePlayer.start` may begin first.
 /// The catalog stays open for the caller to close: closing the catalog or the
 /// session rejects the wait, and a catalog whose publisher is absent rejects
-/// without waiting for the publisher. Event timeline tracks are not shared:
+/// without waiting for the publisher. A catalog that cannot be decrypted
+/// rejects or waits as in `catalogText`. Event timeline tracks are not shared:
 /// this call subscribes each once.
 export async function readRecordedEvents(catalog: BroadcastCatalog, participant: string): Promise<RecordedEvent[]> {
   const { session, namespace } = catalog

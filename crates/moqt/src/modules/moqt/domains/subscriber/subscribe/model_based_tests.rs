@@ -30,9 +30,9 @@ use crate::{
         test_support::{
             OpenSubgroup, SETTLED, connect_in_memory,
             connection_wrapper::ConnectionWrapper,
-            in_memory_transports,
-            model_traces::{Trace, action, boolean, tag, traces, uint, var},
-            next_event, open_subgroup, send_payload, settle,
+            in_memory_transports, next_event, open_subgroup,
+            quint_replay::{Trace, action, boolean, tag, traces, uint, var},
+            send_payload, settle,
             subscription_steps::SubscriptionStep,
             within,
         },

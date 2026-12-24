@@ -21,9 +21,9 @@ use crate::{
         },
         test_support::{
             in_memory_connection,
-            model_traces::{Trace, action, boolean, map, nondet, set, tag, traces, var},
             namespace_steps::{NamespaceStep, NamespaceSteps},
             next_event,
+            quint_replay::{Trace, action, boolean, map, nondet, set, tag, traces, var},
             scripted_endpoint::ScriptedEndpoint,
             settle, within,
         },

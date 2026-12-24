@@ -13,8 +13,7 @@
 // calls the route registry under the track route's lock, so it is one step.
 // `route` is whether `NamespaceRoutes` holds the route; the registry's
 // heartbeat restores exactly the routes it holds. Relay peers, which own no
-// route, other relays, the cache and the draining flag are left out; the
-// releases that happen only while draining are allowed at any time.
+// route, other relays and the cache are left out.
 //
 // Simulate: npx @informalsystems/quint run --main relay_track_route --invariant safety track_route.qnt
 // Check every run up to N steps (Apalache, Java 21+):
@@ -23,9 +22,8 @@
 // Model-based test: mbt.sh replays traces of the instance marked `// mbt:`
 // on the relay (cascading/namespace_routes/track_route_model_based_tests.rs),
 // whose workers the test stops where each action begins (`TrackRouteStep`).
-// The relay drains from the start. The relay's SUBSCRIBE behind
-// `subscribedPublishDone` and the consumer behind `releaseAll` are added to
-// the track's entry in the same step.
+// The relay's SUBSCRIBE behind `subscribedPublishDone` and the consumer behind
+// `releaseAll` are added to the track's entry in the same step.
 module track_route {
   const CLIENTS: Set[str]
 
@@ -49,6 +47,7 @@ module track_route {
     // released every PUBLISH while the relay drains
     // (`end_downstream_subscription`, then `release_upstream_subscriptions`).
     releaser: Phase,
+    draining: bool,
   }
 
   var s: State
@@ -58,6 +57,7 @@ module track_route {
     route: false,
     phase: CLIENTS.mapBy(_ => Idle),
     releaser: Idle,
+    draining: false,
   }
 
   // `NamespaceRoutes::reconcile`: registers the route while a client
@@ -100,10 +100,19 @@ module track_route {
     s' = { ...s, members: s.members.exclude(Set(c)), phase: setPhase(c, Reverting) },
   }
 
-  // `notify_namespace_subscribers`, then PUBLISH_OK.
+  // `notify_namespace_subscribers`, then PUBLISH_OK. A draining relay then
+  // releases the PUBLISH, as `drainRelease` does.
   action publishOk(c: str): bool = all {
     s.phase.get(c) == Joined,
-    s' = { ...s, phase: setPhase(c, Member) },
+    s' =
+      if (s.draining and s.members.contains(c)) { ...s, members: s.members.exclude(Set(c)), phase: setPhase(c, Leaving) }
+      else { ...s, phase: setPhase(c, Member) },
+  }
+
+  // `begin_draining`.
+  action drain: bool = all {
+    not(s.draining),
+    s' = { ...s, draining: true },
   }
 
   // --- Ends of a PUBLISH ---------------------------------------------------
@@ -137,6 +146,7 @@ module track_route {
   // `ReleaseUnwatchedPublishes` after GOAWAY: drops the client's producer,
   // sends UNSUBSCRIBE, then reconciles.
   action drainRelease(c: str): bool = all {
+    s.draining,
     s.phase.get(c) == Member,
     s.members.contains(c),
     s' = { ...s, members: s.members.exclude(Set(c)), phase: setPhase(c, Leaving) },
@@ -154,6 +164,7 @@ module track_route {
   // --- A subscriber's release while draining -------------------------------
 
   action releaseAll: bool = all {
+    s.draining,
     s.releaser == Idle,
     s.members != Set(),
     s' = { ...s, members: Set(), releaser: Leaving },
@@ -183,13 +194,14 @@ module track_route {
   action step = any {
     nondet c = oneOf(CLIENTS)
     any { publishing(c), ending(c), subscribedPublishDone(c) },
+    drain,
     releaseAll,
     releaserReconcile,
   }
 
-  // `step` for the model-based test: `releaseAll` and `subscribedPublishDone`
-  // are rare, or most random traces lose the PUBLISHes before their clients
-  // end them.
+  // `step` for the model-based test: `drain`, `releaseAll` and
+  // `subscribedPublishDone` are rare, or most random traces lose the PUBLISHes
+  // before their clients end them.
   action traceStep = any {
     nondet c = oneOf(CLIENTS) publishing(c),
     nondet c = oneOf(CLIENTS) publishing(c),
@@ -200,6 +212,7 @@ module track_route {
     any {
       nondet c = oneOf(CLIENTS) any { publishing(c), subscribedPublishDone(c) },
       releaseAll,
+      drain,
     },
   }
 

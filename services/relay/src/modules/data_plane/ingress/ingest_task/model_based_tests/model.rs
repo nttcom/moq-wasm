@@ -1,4 +1,4 @@
-use model_traces::{Value, action, boolean, int, nondet, tag, uint, var};
+use quint_replay::{Value, action, boolean, int, nondet, tag, uint, var};
 
 /// The model's `UNKNOWN`: the Stream Count 2^62-1.
 pub(super) const UNKNOWN: i64 = 3;

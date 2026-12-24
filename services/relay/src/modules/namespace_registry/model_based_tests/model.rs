@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use model_traces::{Value, action, boolean, int, map, nondet, set, tag, var};
+use quint_replay::{Value, action, boolean, int, map, nondet, set, tag, var};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum MoqtState {
