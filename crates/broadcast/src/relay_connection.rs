@@ -2008,6 +2008,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_idle_catalog_is_resent_at_every_second_tick() {
+        // Arrange: the catalog is sent once, after the refresh started
+        let mut relay = FakeRelay::spawn("refresh-idle-catalog");
+        let _broadcast = connected_broadcast(&relay).await;
+        assert_eq!(relay.received_catalogs().await.len(), 1);
+
+        // Act: four 15 s ticks pass
+        tokio::time::pause();
+        tokio::time::sleep(Duration::from_secs(61)).await;
+        tokio::time::resume();
+        let resent = relay.received_catalogs().await;
+
+        // Assert: the second and fourth ticks resend; the first and third follow a send
+        assert_eq!(resent.len(), 2);
+    }
+
+    #[tokio::test]
     async fn removing_the_default_audio_ends_it_without_a_placeholder_while_video_stays() {
         // Arrange
         let mut relay = FakeRelay::spawn("remove-default-audio");
@@ -2421,5 +2438,34 @@ mod tests {
         // Assert
         assert!(announced.is_ok());
         relay.wait_for_request("PUBLISH_NAMESPACE live/a%2Fb").await;
+    }
+
+    #[tokio::test]
+    async fn a_failed_announce_names_the_request_failure_as_its_source() {
+        // Arrange: the relay holds its PUBLISH_NAMESPACE answer
+        let (_answer_namespace, namespace_gate) = oneshot::channel();
+        let mut relay = FakeRelay::spawn_gated("announce-failure", Some(namespace_gate), None);
+        let broadcast = live_cam(&relay).await;
+        let announcing = tokio::spawn({
+            let broadcast = broadcast.clone();
+            async move { broadcast.announce().await }
+        });
+        relay.wait_for_request("PUBLISH_NAMESPACE live/cam").await;
+
+        // Act
+        relay.session().await.close().await;
+        let error = tokio::time::timeout(TEST_TIMEOUT, announcing)
+            .await
+            .expect("the announce ends with the session")
+            .unwrap()
+            .unwrap_err();
+
+        // Assert
+        let source = std::error::Error::source(&error)
+            .and_then(|source| source.downcast_ref::<RequestFailure>());
+        assert!(
+            matches!(source, Some(RequestFailure::SessionClosed(_))),
+            "{error:?}"
+        );
     }
 }
