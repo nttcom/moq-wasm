@@ -446,10 +446,11 @@ impl IncomingRequestTask {
         baseline: &mut Option<SubscribeUpdate>,
         message: Message,
     ) -> FollowUp {
-        if let Message::RequestUpdate(update) = &message
-            && !accept_request_id(scope, update.request_id)
-        {
-            return FollowUp::Done;
+        if let Message::RequestUpdate(update) = &message {
+            if !accept_request_id(scope, update.request_id) {
+                return FollowUp::Done;
+            }
+            scope.channel().mark_delivered(update.request_id);
         }
         match (kind, message) {
             (RequestStreamKind::Subscribe, Message::RequestUpdate(update)) => {

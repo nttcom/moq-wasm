@@ -307,9 +307,13 @@ impl ControlChannel {
         }
         let mut requests = self.requests();
         requests.incoming.insert(request_id, stream);
-        requests.delivered.insert(request_id);
         emit();
         drop(requests);
+        self.mark_delivered(request_id);
+    }
+
+    fn mark_delivered(&self, request_id: RequestId) {
+        self.requests().delivered.insert(request_id);
         self.request_delivered.notify_waiters();
     }
 
@@ -753,16 +757,7 @@ impl ControlChannel {
             }
             Notification::PublishNamespaceDone(done) => {
                 let _namespace_writes = self.namespace_writes.lock().await;
-                let holding =
-                    Self::namespace_subscription_id(&self.requests(), &done.track_namespace)
-                        .map(|(request_id, _)| request_id);
-                if let Some(request_id) = holding
-                    && let Some(held_namespaces) =
-                        Self::held_namespaces(&mut self.requests(), request_id)
-                    && held_namespaces.remove(&done.track_namespace)
-                {
-                    return Ok(());
-                }
+                let held = self.release_held_namespace(&done.track_namespace);
                 let advertised = self.requests().advertised.remove(&done.track_namespace);
                 if let Some(subscription_request_id) = advertised {
                     let stream = self
@@ -780,6 +775,9 @@ impl ControlChannel {
                         .map_err(encode_error)?;
                         stream.sender.send(&message).await?;
                     }
+                    return Ok(());
+                }
+                if held {
                     return Ok(());
                 }
                 let kind = RequestStreamKind::PublishNamespace(done.track_namespace);
@@ -2375,6 +2373,26 @@ mod tests {
         let delivered = tokio::time::timeout(Duration::from_secs(1), next_event(&server)).await;
 
         // Assert: §10.12.2 the FETCH reaches the application to be refused, without the wire wait
+        assert!(
+            matches!(delivered, Ok(SessionEvent::Fetch(_))),
+            "{delivered:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_joining_fetch_naming_a_request_update_is_delivered_without_waiting() {
+        // Arrange: Request ID 2 arrived as a REQUEST_UPDATE
+        let (client, server) = in_memory_draft18_sessions().await;
+        let (sender, _receiver, subscribe) = raw_subscribe(&client, &server).await;
+        subscribe.ok(0, ContentExists::False).await.unwrap();
+        let update = requested_update(&client, &server, &sender).await;
+        let update_request_id = update.request_id();
+
+        // Act
+        let _fetch_sender = raw_joining_fetch(&client, update_request_id).await;
+        let delivered = tokio::time::timeout(Duration::from_secs(1), next_event(&server)).await;
+
+        // Assert: draft-18 §10.1, the ID cannot arrive again
         assert!(
             matches!(delivered, Ok(SessionEvent::Fetch(_))),
             "{delivered:?}"
@@ -5918,38 +5936,79 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_namespace_announced_while_two_subscriptions_wait_goes_to_the_first() {
-        // Arrange: two unanswered subscriptions of the same prefix
-        let (client, server) = in_memory_draft18_sessions().await;
-        let (_first_sender, mut first_receiver, first) =
-            raw_namespace_subscription_requested(&client, &server, false).await;
-        let (_second_sender, _second_receiver, second) =
-            raw_namespace_subscription_requested(&client, &server, false).await;
+    async fn a_namespace_announced_while_two_subscriptions_wait_goes_to_the_accepted_one() {
+        for first_is_accepted in [true, false] {
+            // Arrange: two unanswered subscriptions of the same prefix
+            let (client, server) = in_memory_draft18_sessions().await;
+            let first = raw_namespace_subscription_requested(&client, &server, false).await;
+            let second = raw_namespace_subscription_requested(&client, &server, false).await;
+            let (accepted, refused) = if first_is_accepted {
+                (first, second)
+            } else {
+                (second, first)
+            };
+            let (_accepted_sender, mut receiver, accepted) = accepted;
 
-        // Act: the namespace is announced before the application accepts the
-        // first and refuses the second as overlapping (draft-18 §10.18)
-        let _pending = server
-            .publisher()
-            .begin_publish_subscribed_namespace(TrackNamespace::from(["live", "room"]))
+            // Act: the namespace is announced before the application accepts one
+            // and refuses the other as overlapping (draft-18 §10.18)
+            let _pending = server
+                .publisher()
+                .begin_publish_subscribed_namespace(TrackNamespace::from(["live", "room"]))
+                .await
+                .unwrap();
+            accepted.ok().await.unwrap();
+            refused
+                .2
+                .error(
+                    RequestErrorCode::NamespacePrefixOverlap,
+                    "overlap".to_string(),
+                )
+                .await
+                .unwrap();
+
+            // Assert
+            let answer = within(receiver.receive()).await.unwrap();
+            assert!(
+                matches!(answer, Some(messages::Message::RequestOk(_))),
+                "{answer:?}"
+            );
+            assert_eq!(
+                within(receiver.receive()).await.unwrap(),
+                Some(messages::Message::Namespace(TrackNamespace::from(["room"])))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_namespace_withdrawn_while_two_subscriptions_wait_is_announced_on_neither() {
+        // Arrange
+        let (client, server) = in_memory_draft18_sessions().await;
+        let (_first_sender, mut receiver, first) =
+            raw_namespace_subscription_requested(&client, &server, false).await;
+        let _second = raw_namespace_subscription_requested(&client, &server, false).await;
+        let publisher = server.publisher();
+        for namespace in ["gone", "room"] {
+            let _pending = publisher
+                .begin_publish_subscribed_namespace(TrackNamespace::from(["live", namespace]))
+                .await
+                .unwrap();
+        }
+
+        // Act
+        publisher
+            .publish_namespace_done(TrackNamespace::from(["live", "gone"]))
             .await
             .unwrap();
         first.ok().await.unwrap();
-        second
-            .error(
-                RequestErrorCode::NamespacePrefixOverlap,
-                "overlap".to_string(),
-            )
-            .await
-            .unwrap();
 
         // Assert
-        let answer = within(first_receiver.receive()).await.unwrap();
+        let answer = within(receiver.receive()).await.unwrap();
         assert!(
             matches!(answer, Some(messages::Message::RequestOk(_))),
             "{answer:?}"
         );
         assert_eq!(
-            within(first_receiver.receive()).await.unwrap(),
+            within(receiver.receive()).await.unwrap(),
             Some(messages::Message::Namespace(TrackNamespace::from(["room"])))
         );
     }
