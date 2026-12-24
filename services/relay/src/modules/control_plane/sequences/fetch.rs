@@ -912,8 +912,8 @@ mod tests {
 
         // Assert
         assert_eq!(
-            prepared.map(|prepared| prepared.upstream_publisher_session_id),
-            Ok(OTHER_PUBLISHER)
+            prepared.unwrap().upstream_publisher_session_id,
+            OTHER_PUBLISHER
         );
     }
 
@@ -971,8 +971,8 @@ mod tests {
 
         // Assert
         assert_eq!(
-            prepared.map(|prepared| prepared.upstream_publisher_session_id),
-            Ok(ANSWERING_PUBLISHER)
+            prepared.unwrap().upstream_publisher_session_id,
+            ANSWERING_PUBLISHER
         );
     }
 
