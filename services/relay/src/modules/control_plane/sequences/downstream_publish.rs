@@ -1,6 +1,6 @@
 pub(crate) mod downstream_publish_task;
 
-use anyhow::bail;
+use anyhow::{anyhow, bail};
 use moqt::object::ContentExists;
 use tokio::sync::oneshot;
 
@@ -46,18 +46,19 @@ impl DownstreamPublish {
         forward: bool,
     ) -> anyhow::Result<()> {
         let track_key = forwarding.entry().track_key.clone();
-        let Some(upstream_track) = ctx.directory.track_state(&track_key) else {
-            bail!("upstream track ended before PUBLISH was sent");
+        let sent = match ctx.directory.track_state(&track_key) {
+            Some(upstream_track) => {
+                self.send_to(
+                    ctx,
+                    subscriber_session_id,
+                    forwarding.entry(),
+                    &upstream_track,
+                    forward,
+                )
+                .await
+            }
+            None => Err(anyhow!("upstream track ended before PUBLISH was sent")),
         };
-        let sent = self
-            .send_to(
-                ctx,
-                subscriber_session_id,
-                forwarding.entry(),
-                &upstream_track,
-                forward,
-            )
-            .await;
         // Drop the guard before notifying the worker so in-flight checks see it gone.
         drop(forwarding);
         ctx.forwarder
@@ -189,6 +190,7 @@ mod tests {
 
     use super::*;
 
+    use crate::modules::auth::verified_token::VerifiedToken;
     use crate::modules::domain::track_key::TrackName;
     use crate::modules::test_support::ns;
     use crate::modules::{
@@ -200,7 +202,10 @@ mod tests {
                 downstream_publish_context, producer_with, table_with_upstream, track_key,
                 upstream_carrying,
             },
-            mock_session::{PUBLISH_REQUEST_ID, SentPublish, wait_until},
+            mock_session::{
+                PUBLISH_REQUEST_ID, SentPublish, mock_session_answering_publish,
+                session_repository_with_session_and_mailbox, wait_until,
+            },
             relay_harness::fixtures::{
                 cached_object::insert_closed_group, location,
                 subscription::unknown_track_properties,
@@ -371,6 +376,38 @@ mod tests {
             )]
         );
         assert!(ctx.table.downstream_subscription_states().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_track_gone_before_its_publish_is_sent_still_ends_the_forwarding() {
+        // Arrange
+        let (session, _subscriber) = mock_session_answering_publish(|| Ok(true));
+        let (repository, mut mailbox) = session_repository_with_session_and_mailbox(
+            NAMESPACE_SUBSCRIBER_SESSION,
+            session,
+            VerifiedToken::full_access(),
+        );
+        let table = published_table();
+        let ctx = RelayContext {
+            directory: table.clone(),
+            ..RelayContext::for_test(repository)
+        };
+        let forwarding = table
+            .begin_forwarded_publish(&track_key(), NAMESPACE_SUBSCRIBER_SESSION)
+            .unwrap();
+        table.remove_session(PUBLISHER_SESSION);
+
+        // Act
+        let sent = DownstreamPublish
+            .send(&ctx, NAMESPACE_SUBSCRIBER_SESSION, forwarding, true)
+            .await;
+
+        // Assert: the worker takes up the requests it held for the PUBLISH
+        assert!(sent.is_err());
+        assert!(matches!(
+            mailbox.try_recv(),
+            Ok(SessionEvent::ForwardedPublishEnded)
+        ));
     }
 
     #[tokio::test]
