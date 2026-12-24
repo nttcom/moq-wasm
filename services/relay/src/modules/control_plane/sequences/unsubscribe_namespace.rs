@@ -15,17 +15,23 @@ impl UnsubscribeNamespace {
         session_id: SessionId,
         track_namespace_prefix: &TrackNamespace,
         interest: NamespaceInterest,
+        request_id: Option<u64>,
     ) {
         tracing::info!(
             session_id = %session_id,
             track_namespace_prefix = %track_namespace_prefix,
             ?interest,
+            ?request_id,
             "UNSUBSCRIBE_NAMESPACE received"
         );
 
         let no_clients_remain = {
             let mut state = ctx.namespaces.state();
-            let no_clients_remain = state.unsubscribe(session_id, track_namespace_prefix, interest);
+            let Some(no_clients_remain) =
+                state.unsubscribe(session_id, track_namespace_prefix, interest, request_id)
+            else {
+                return;
+            };
             if interest.includes_namespaces() {
                 state.forget_announced(session_id, track_namespace_prefix, None);
             }
@@ -95,12 +101,11 @@ impl UnsubscribeNamespace {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::{collections::BTreeSet, sync::Arc};
 
     use moqt::SessionEvent;
 
     use super::*;
-    use crate::modules::test_support::ns;
     use crate::modules::{
         auth::{
             test_support::{
@@ -109,11 +114,126 @@ mod tests {
             verified_token::VerifiedToken,
         },
         test_support::{
-            mock_session::{add_recorded_relay_session, session_repository_with_sessions},
+            mock_session::{
+                add_recorded_relay_session, mock_new_session, session_repository,
+                session_repository_with_sessions,
+            },
             relay_clients::{next_event, publish_namespace, subscribe_namespace},
             stub_route_registry::StubRouteRegistry,
         },
     };
+    use crate::modules::{
+        namespace_registry::{
+            announcement::{Announcement, AnnouncementKind, Delivery},
+            namespace_state::NamespaceSubscription,
+        },
+        test_support::{directory_fixtures::client_subscription, ns},
+    };
+
+    #[tokio::test]
+    async fn an_unsubscribe_of_a_refused_subscription_changes_nothing() {
+        // Arrange: the session holds "APP/room" under Request ID 1, with its
+        // announced namespace and relay subscription
+        const SUBSCRIBER: SessionId = 2;
+        const RELAY: SessionId = 4;
+        let (mut repository, _session_added_receiver) = session_repository();
+        let (new_session, _) = mock_new_session(SUBSCRIBER, VerifiedToken::full_access());
+        repository.add(new_session);
+        let repository = Arc::new(tokio::sync::Mutex::new(repository));
+        let recorded = add_recorded_relay_session(&repository, RELAY).await;
+        let route_registry = Arc::new(StubRouteRegistry::with_namespace_routes(&[]));
+        let ctx = RelayContext::for_test_on(repository, route_registry.clone());
+        let prefix = ns("APP/room");
+        let namespace = ns("APP/room/cam1");
+        assert!(ctx.namespaces.state().subscribe(
+            SUBSCRIBER,
+            &prefix,
+            NamespaceSubscription {
+                request_id: 1,
+                ..client_subscription(NamespaceInterest::Namespaces)
+            },
+        ));
+        assert!(
+            ctx.namespaces
+                .state()
+                .publish(1, SessionPeer::Client, 0, &namespace,)
+        );
+        assert_eq!(
+            ctx.namespaces.state().decide(&Announcement {
+                session_id: SUBSCRIBER,
+                track_namespace: namespace.clone(),
+                kind: AnnouncementKind::Published {
+                    subscriber_peer: SessionPeer::Client,
+                },
+            }),
+            Ok(Delivery::SubscribedNamespace)
+        );
+        let _ = ctx
+            .namespaces
+            .state()
+            .relay_subscriptions
+            .insert(RELAY, &namespace);
+        ctx.namespace_routes
+            .reconcile_subscriber(&prefix, &ctx.namespaces)
+            .await
+            .unwrap();
+
+        // Act: Request ID 2 is a refused stream's event for the same prefix
+        UnsubscribeNamespace {}
+            .handle(
+                &ctx,
+                SUBSCRIBER,
+                &prefix,
+                NamespaceInterest::Namespaces,
+                Some(2),
+            )
+            .await;
+
+        // Assert: no subscription, announcement, route or relay subscription changed
+        assert!(
+            ctx.namespaces
+                .state()
+                .subscription(SUBSCRIBER, &prefix, NamespaceInterest::Namespaces)
+                .is_some()
+        );
+        assert_eq!(
+            ctx.namespaces.state().announced(SUBSCRIBER),
+            BTreeSet::from([namespace.clone()])
+        );
+        assert!(recorded.namespace_subscriptions().is_empty());
+        assert_eq!(
+            route_registry.namespace_subscriber_calls(),
+            ["register APP/room"]
+        );
+
+        // Act: the held subscription's own Request ID withdraws it
+        UnsubscribeNamespace {}
+            .handle(
+                &ctx,
+                SUBSCRIBER,
+                &prefix,
+                NamespaceInterest::Namespaces,
+                Some(1),
+            )
+            .await;
+
+        // Assert
+        assert!(
+            ctx.namespaces
+                .state()
+                .subscription(SUBSCRIBER, &prefix, NamespaceInterest::Namespaces)
+                .is_none()
+        );
+        assert!(ctx.namespaces.state().announced(SUBSCRIBER).is_empty());
+        assert_eq!(
+            recorded.namespace_subscriptions(),
+            ["unsubscribe APP/room/cam1"]
+        );
+        assert_eq!(
+            route_registry.namespace_subscriber_calls(),
+            ["register APP/room", "unregister APP/room"]
+        );
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn namespaces_announced_after_unsubscribe_namespace_are_not_forwarded() {

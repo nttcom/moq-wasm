@@ -265,6 +265,7 @@ impl Driver {
                             session_id,
                             &handler.track_namespace_prefix,
                             handler.interest,
+                            handler.request_id,
                         )
                         .await;
                 })

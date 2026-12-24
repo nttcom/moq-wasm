@@ -99,7 +99,9 @@ fn a_session_ends_its_namespace_and_track_subscriptions_apart() {
     }
 
     // Act
-    let no_clients_remain = state.unsubscribe(1, &ns("room"), NamespaceInterest::Tracks);
+    let no_clients_remain = state
+        .unsubscribe(1, &ns("room"), NamespaceInterest::Tracks, None)
+        .unwrap();
 
     // Assert
     assert!(!no_clients_remain);
@@ -234,10 +236,12 @@ fn unsubscribe_reports_when_last_client_leaves() {
     );
 
     // Act
-    let still_has_clients =
-        state.unsubscribe(1, &ns("room"), NamespaceInterest::NamespacesAndTracks);
-    let clients_became_empty =
-        state.unsubscribe(2, &ns("room"), NamespaceInterest::NamespacesAndTracks);
+    let still_has_clients = state
+        .unsubscribe(1, &ns("room"), NamespaceInterest::NamespacesAndTracks, None)
+        .unwrap();
+    let clients_became_empty = state
+        .unsubscribe(2, &ns("room"), NamespaceInterest::NamespacesAndTracks, None)
+        .unwrap();
 
     // Assert
     assert!(!still_has_clients);
@@ -263,8 +267,9 @@ fn unsubscribe_ignores_remaining_relay_subscribers() {
     );
 
     // Act
-    let clients_became_empty =
-        state.unsubscribe(1, &ns("room"), NamespaceInterest::NamespacesAndTracks);
+    let clients_became_empty = state
+        .unsubscribe(1, &ns("room"), NamespaceInterest::NamespacesAndTracks, None)
+        .unwrap();
 
     // Assert
     assert!(clients_became_empty);
@@ -272,6 +277,75 @@ fn unsubscribe_ignores_remaining_relay_subscribers() {
         state.subscribers(&ns("room/member"), NamespaceInterest::NamespacesAndTracks);
     assert!(room_subscribers.contains_key(&2));
     assert!(!room_subscribers.contains_key(&1));
+}
+
+#[test]
+fn a_namespace_subscription_is_moved_and_unsubscribed_only_by_its_request_id() {
+    // Arrange
+    let mut state = NamespaceState::default();
+    subscribe(
+        &mut state,
+        1,
+        &ns("room"),
+        NamespaceSubscription {
+            request_id: 7,
+            ..client_subscription(NamespaceInterest::Namespaces)
+        },
+    );
+
+    // Act: another stream's request ID moves and unsubscribes nothing
+    let moved = state.add_moved_prefix(
+        1,
+        &ns("room"),
+        &ns("lobby"),
+        NamespaceInterest::Namespaces,
+        8,
+    );
+    let unsubscribed = state.unsubscribe(1, &ns("room"), NamespaceInterest::Namespaces, Some(8));
+
+    // Assert: the subscription stays where it was
+    assert_eq!(moved, PrefixMove::NotHeld);
+    assert_eq!(unsubscribed, None);
+    assert_eq!(
+        state
+            .subscription(1, &ns("room"), NamespaceInterest::Namespaces)
+            .map(|subscription| subscription.request_id),
+        Some(7)
+    );
+    assert!(!state.subscriptions.contains_key(&ns("lobby")));
+
+    // Act: its own request ID moves and unsubscribes it
+    let moved = state.add_moved_prefix(
+        1,
+        &ns("room"),
+        &ns("lobby"),
+        NamespaceInterest::Namespaces,
+        7,
+    );
+    let unsubscribed = state.unsubscribe(1, &ns("room"), NamespaceInterest::Namespaces, Some(7));
+
+    // Assert
+    assert!(matches!(
+        moved,
+        PrefixMove::Added(subscription) if subscription.request_id == 7
+    ));
+    assert_eq!(unsubscribed, Some(true));
+    assert!(
+        state
+            .subscription(1, &ns("room"), NamespaceInterest::Namespaces)
+            .is_none()
+    );
+    assert_eq!(
+        state
+            .subscription(1, &ns("lobby"), NamespaceInterest::Namespaces)
+            .map(|subscription| subscription.request_id),
+        Some(7)
+    );
+    assert_eq!(
+        state.unsubscribe(1, &ns("lobby"), NamespaceInterest::Namespaces, Some(7)),
+        Some(true)
+    );
+    assert!(state.subscriptions.is_empty());
 }
 
 #[test]

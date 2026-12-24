@@ -32,27 +32,42 @@ impl ControlChannel {
             .retain(|_, request_id| *request_id != subscription_request_id);
     }
 
+    /// The incoming namespace subscription a NAMESPACE for `namespace` goes
+    /// to: the accepted one over a pending one, as overlapping subscriptions
+    /// are refused (draft-18 §10.18), then the longest matching prefix and the
+    /// largest Request ID. The Request ID is its key in `Requests::incoming`.
+    pub(super) fn namespace_subscription_id(
+        requests: &Requests,
+        namespace: &TrackNamespace,
+    ) -> Option<(RequestId, usize)> {
+        requests
+            .incoming
+            .iter()
+            .filter_map(|(&request_id, stream)| {
+                let prefix = stream.kind.namespace_prefix_of(namespace)?;
+                Some((request_id, stream.accepted, prefix.fields().len()))
+            })
+            .max_by_key(|&(request_id, accepted, fields)| (accepted, fields, request_id))
+            .map(|(request_id, _, fields)| (request_id, fields))
+    }
+
     pub(super) fn namespace_subscription(
         &self,
         namespace: &TrackNamespace,
     ) -> Option<(RequestId, RequestStream, usize)> {
-        self.requests()
-            .incoming
-            .iter()
-            .find_map(|(request_id, stream)| {
-                let prefix = stream.kind.namespace_prefix_of(namespace)?;
-                Some((*request_id, stream.clone(), prefix.fields().len()))
-            })
+        let requests = self.requests();
+        let (request_id, prefix_len) = Self::namespace_subscription_id(&requests, namespace)?;
+        let stream = requests.incoming.get(&request_id)?.clone();
+        Some((request_id, stream, prefix_len))
     }
 
-    pub(super) fn held_namespaces<'a>(
-        requests: &'a mut Requests,
-        namespace: &TrackNamespace,
-    ) -> Option<&'a mut HashSet<TrackNamespace>> {
+    pub(super) fn held_namespaces(
+        requests: &mut Requests,
+        subscription_request_id: RequestId,
+    ) -> Option<&mut HashSet<TrackNamespace>> {
         requests
             .incoming
-            .values_mut()
-            .find(|stream| stream.kind.namespace_prefix_of(namespace).is_some())?
+            .get_mut(&subscription_request_id)?
             .held_namespaces
             .as_mut()
     }
@@ -117,7 +132,9 @@ impl ControlChannel {
         if self.requests().advertised.get(namespace) == Some(&subscription_request_id) {
             return Ok(Some(accepted));
         }
-        if let Some(held_namespaces) = Self::held_namespaces(&mut self.requests(), namespace) {
+        if let Some(held_namespaces) =
+            Self::held_namespaces(&mut self.requests(), subscription_request_id)
+        {
             held_namespaces.insert(namespace.clone());
             return Ok(Some(accepted));
         }

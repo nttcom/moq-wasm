@@ -379,6 +379,7 @@ impl SessionWorker {
                             &handler.track_namespace_prefix,
                         ),
                         handler.interest,
+                        handler.request_id,
                     )
                     .instrument(event_span)
                     .await;

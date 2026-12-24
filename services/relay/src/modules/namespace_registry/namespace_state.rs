@@ -28,6 +28,9 @@ pub(crate) struct NamespaceSubscription {
     pub(crate) interest: NamespaceInterest,
     pub(crate) peer: SessionPeer,
     pub(crate) forward: bool,
+    /// The Request ID of the SUBSCRIBE_NAMESPACE or SUBSCRIBE_TRACKS that made
+    /// the subscription.
+    pub(crate) request_id: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -361,8 +364,11 @@ impl NamespaceState {
         track_namespace_prefix: &TrackNamespace,
         new_track_namespace_prefix: &TrackNamespace,
         interest: NamespaceInterest,
+        request_id: u64,
     ) -> PrefixMove {
-        let Some(subscription) = self.subscription(session_id, track_namespace_prefix, interest)
+        let Some(subscription) = self
+            .subscription(session_id, track_namespace_prefix, interest)
+            .filter(|subscription| subscription.request_id == request_id)
         else {
             return PrefixMove::NotHeld;
         };
@@ -438,21 +444,31 @@ impl NamespaceState {
             .is_some_and(has_client_subscription)
     }
 
+    /// Removes the subscription of `request_id`, or of whichever matches the
+    /// prefix and interest when `request_id` is `None` (draft-14). Returns
+    /// whether no client subscription remains at the prefix, or `None` when
+    /// no matching subscription was held.
     pub(crate) fn unsubscribe(
         &mut self,
         session_id: SessionId,
         track_namespace_prefix: &TrackNamespace,
         interest: NamespaceInterest,
-    ) -> bool {
-        let Some(subscriptions) = self.subscriptions.get_mut(track_namespace_prefix) else {
-            return true;
-        };
-        subscriptions.remove(&(session_id, interest));
+        request_id: Option<u64>,
+    ) -> Option<bool> {
+        let subscriptions = self.subscriptions.get_mut(track_namespace_prefix)?;
+        let key = (session_id, interest);
+        let matches = subscriptions
+            .get(&key)
+            .is_some_and(|subscription| request_id.is_none_or(|id| subscription.request_id == id));
+        if !matches {
+            return None;
+        }
+        subscriptions.remove(&key);
         let no_clients_remain = !has_client_subscription(subscriptions);
         if subscriptions.is_empty() {
             self.subscriptions.remove(track_namespace_prefix);
         }
-        no_clients_remain
+        Some(no_clients_remain)
     }
 
     pub(crate) fn subscribers(

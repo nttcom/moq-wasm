@@ -739,8 +739,12 @@ impl ControlChannel {
             }
             Notification::PublishNamespaceDone(done) => {
                 let _namespace_writes = self.namespace_writes.lock().await;
-                if let Some(held_namespaces) =
-                    Self::held_namespaces(&mut self.requests(), &done.track_namespace)
+                let holding =
+                    Self::namespace_subscription_id(&self.requests(), &done.track_namespace)
+                        .map(|(request_id, _)| request_id);
+                if let Some(request_id) = holding
+                    && let Some(held_namespaces) =
+                        Self::held_namespaces(&mut self.requests(), request_id)
                     && held_namespaces.remove(&done.track_namespace)
                 {
                     return Ok(());
@@ -3135,6 +3139,11 @@ mod tests {
                 .await;
         let (request, handlers) =
             namespace_requests(&client, &server, NamespaceInterest::NamespacesAndTracks, 2).await;
+        let accepted_request_id = handlers
+            .iter()
+            .find(|handler| handler.interest == NamespaceInterest::Namespaces)
+            .unwrap()
+            .request_id();
 
         // Act
         for handler in &handlers {
@@ -3169,6 +3178,7 @@ mod tests {
             withdrawn.track_namespace_prefix,
             TrackNamespace::from(["live"])
         );
+        assert_eq!(withdrawn.request_id, Some(accepted_request_id));
     }
 
     #[tokio::test]
@@ -3183,6 +3193,10 @@ mod tests {
             handler.ok().await.unwrap();
         }
         request.await.unwrap().unwrap();
+        let accepted: Vec<_> = handlers
+            .iter()
+            .map(|handler| (handler.interest, handler.request_id()))
+            .collect();
 
         // Act
         client
@@ -3196,14 +3210,20 @@ mod tests {
             let SessionEvent::UnsubscribeNamespace(handler) = event else {
                 panic!("expected a namespace subscription withdrawn, got {event:?}");
             };
-            withdrawn.push(handler.interest);
+            withdrawn.push((handler.interest, handler.request_id));
         }
 
         // Assert
         assert_eq!(
-            interests(&withdrawn),
+            interests(withdrawn.iter().map(|(interest, _)| interest)),
             interests(&[NamespaceInterest::Namespaces, NamespaceInterest::Tracks])
         );
+        for (interest, request_id) in accepted {
+            assert!(
+                withdrawn.contains(&(interest, Some(request_id))),
+                "{interest:?} withdrew as {withdrawn:?}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -3216,7 +3236,7 @@ mod tests {
             let (request, handlers) = namespace_requests(&client, &server, interest, 1).await;
             handlers[0].ok().await.unwrap();
             request.await.unwrap().unwrap();
-            subscribed.push(handlers[0].interest);
+            subscribed.push((handlers[0].interest, handlers[0].request_id()));
         }
 
         // Act
@@ -3231,13 +3251,20 @@ mod tests {
             let SessionEvent::UnsubscribeNamespace(handler) = event else {
                 panic!("expected a namespace subscription withdrawn, got {event:?}");
             };
-            withdrawn.push(handler.interest);
+            withdrawn.push((handler.interest, handler.request_id));
         }
 
         // Assert: §6.1, each kind is its own request on the same prefix
-        let both = interests(&[NamespaceInterest::Namespaces, NamespaceInterest::Tracks]);
-        assert_eq!(interests(&subscribed), both);
-        assert_eq!(interests(&withdrawn), both);
+        assert_eq!(
+            interests(subscribed.iter().map(|(interest, _)| interest)),
+            interests(&[NamespaceInterest::Namespaces, NamespaceInterest::Tracks])
+        );
+        for (interest, request_id) in subscribed {
+            assert!(
+                withdrawn.contains(&(interest, Some(request_id))),
+                "{interest:?} withdrew as {withdrawn:?}"
+            );
+        }
     }
 
     async fn accepted_subscribe_tracks(
@@ -5698,6 +5725,75 @@ mod tests {
             TrackNamespace::from(["live"])
         );
         assert_eq!(unsubscribed.interest, NamespaceInterest::Tracks);
+        assert!(unsubscribed.request_id.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_namespace_prefix_update_handler_names_its_subscription_request() {
+        // Arrange
+        let (client, server) =
+            spawn_connected_draft18_sessions("draft18-namespace-update-request-id", "moqt").await;
+        let (sender, mut receiver, subscription) =
+            raw_namespace_subscription_requested(&client, &server, false).await;
+        let subscription_request_id = subscription.request_id();
+        subscription.ok().await.unwrap();
+        let ok = within(receiver.receive()).await.unwrap();
+        assert!(
+            matches!(ok, Some(messages::Message::RequestOk(_))),
+            "{ok:?}"
+        );
+
+        // Act
+        let update = requested_namespace_update(&client, &server, &sender, &["live", "room"]).await;
+
+        // Assert
+        assert_eq!(update.request_id(), subscription_request_id);
+        update.ok().await;
+        let answer = within(receiver.receive()).await.unwrap();
+        assert!(
+            matches!(answer, Some(messages::Message::RequestOk(_))),
+            "{answer:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_namespace_announcement_on_a_shared_prefix_goes_to_the_accepted_subscription() {
+        // Arrange: one accepted subscription and a second unanswered one on the same prefix
+        let (client, server) = in_memory_draft18_sessions().await;
+        let subscriber = client.subscriber();
+        let subscribing = tokio::spawn(async move {
+            subscriber
+                .subscribe_namespace(
+                    TrackNamespace::from(["live"]),
+                    NamespaceInterest::Namespaces,
+                )
+                .await
+        });
+        let SessionEvent::SubscribeNameSpace(accepted) = next_event(&server).await else {
+            panic!("expected SUBSCRIBE_NAMESPACE");
+        };
+        accepted.ok().await.unwrap();
+        subscribing.await.unwrap().unwrap();
+        let (_sender, _receiver, pending) =
+            raw_namespace_subscription_requested(&client, &server, false).await;
+
+        // Act: the accepted subscription hears the announcement while the second is unanswered
+        let _pending = server
+            .publisher()
+            .begin_publish_subscribed_namespace(TrackNamespace::from(["live", "room"]))
+            .await
+            .unwrap();
+        let announced = next_event(&client).await;
+
+        // Assert
+        let SessionEvent::PublishNamespace(announced) = announced else {
+            panic!("expected PUBLISH_NAMESPACE, got {announced:?}");
+        };
+        assert_eq!(
+            announced.track_namespace,
+            TrackNamespace::from(["live", "room"])
+        );
+        drop(pending);
     }
 
     #[tokio::test]

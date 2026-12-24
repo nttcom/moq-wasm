@@ -467,7 +467,7 @@ impl IncomingRequestTask {
                     _ => NamespaceInterest::Tracks,
                 };
                 let (handler, answer_receiver) =
-                    SubscribeNamespaceUpdateHandler::new(prefix, &new_prefix, interest);
+                    SubscribeNamespaceUpdateHandler::new(request_id, prefix, &new_prefix, interest);
                 emit(scope, SessionEvent::SubscribeNamespaceUpdate(handler));
                 FollowUp::AnswerNamespaceUpdate(answer_receiver, new_prefix)
             }
@@ -533,12 +533,14 @@ impl IncomingRequestTask {
                 SessionEvent::UnsubscribeNamespace(UnsubscribeNamespaceHandler::new(
                     UnsubscribeNamespace::new(prefix),
                     NamespaceInterest::Namespaces,
+                    Some(request_id),
                 ))
             }
             RequestStreamKind::SubscribeTracks(prefix) => {
                 SessionEvent::UnsubscribeNamespace(UnsubscribeNamespaceHandler::new(
                     UnsubscribeNamespace::new(prefix),
                     NamespaceInterest::Tracks,
+                    Some(request_id),
                 ))
             }
             RequestStreamKind::Publish => SessionEvent::PublishDone(PublishDoneHandler::new(

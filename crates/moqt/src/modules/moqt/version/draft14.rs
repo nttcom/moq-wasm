@@ -1194,6 +1194,7 @@ mod tests {
             unsubscribe.track_namespace_prefix,
             TrackNamespace::from(["room", "a"])
         );
+        assert_eq!(unsubscribe.request_id, None);
     }
 
     #[tokio::test]
