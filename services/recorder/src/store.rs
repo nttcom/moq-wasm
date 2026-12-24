@@ -11,6 +11,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use url::Url;
 
 use crate::{
+    bot_recordings::BotAccess,
     manifest::{MANIFEST_NAME, Manifest},
     room_state::{JobState, RecordingFormat, RoomRecord},
     transcript::{TRANSCRIPT_FILE_NAME, Transcript},
@@ -18,9 +19,10 @@ use crate::{
 
 /// Everything of an app lives under `<app>/`: `state/<id>.json`,
 /// `state/<id>.composite.json`, `state/<id>.transcript.json`,
-/// `rooms/<namespace prefix>/<id>` and the files under `recordings/<id>/`. A
-/// namespace prefix is one path element (its `/` percent-encoded), so the
-/// room `anon/a` and the room `anon/a/b` never nest in a directory store.
+/// `state/<id>.key.json`, `rooms/<namespace prefix>/<id>` and the files under
+/// `recordings/<id>/`. A namespace prefix is one path element (its `/`
+/// percent-encoded), so the room `anon/a` and the room `anon/a/b` never nest
+/// in a directory store.
 #[derive(Clone)]
 pub(crate) struct RecordingStore {
     store: Arc<dyn ObjectStore>,
@@ -28,8 +30,13 @@ pub(crate) struct RecordingStore {
     signer: Option<Arc<dyn Signer>>,
 }
 
+/// Well above a UUID app id and a recording id.
+const MAX_KEY_PART_BYTES: usize = 80;
+
 /// A recording within its app, the first element of its room. Neither part is
-/// empty, so every key built from it stays under `<app>/`.
+/// empty, so every key built from it stays under `<app>/`, and neither is long
+/// enough to fail as a file name. The id holds only ASCII letters, digits and
+/// `-`, so it names no other object of `<app>/state/`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct RecordingKey {
     app: String,
@@ -38,7 +45,13 @@ pub(crate) struct RecordingKey {
 
 impl RecordingKey {
     pub(crate) fn new(app: &str, id: &str) -> Option<Self> {
-        (!app.is_empty() && !id.is_empty()).then(|| Self {
+        let app_fits = !app.is_empty() && app.len() <= MAX_KEY_PART_BYTES;
+        let id_fits = !id.is_empty()
+            && id.len() <= MAX_KEY_PART_BYTES
+            && id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-');
+        (app_fits && id_fits).then(|| Self {
             app: app.to_string(),
             id: id.to_string(),
         })
@@ -151,6 +164,30 @@ impl RecordingStore {
         self.read_job_state(key, "transcript.json").await
     }
 
+    /// Whether the recording's manifest, which the recording job uploads last,
+    /// is in the store.
+    pub(crate) async fn has_manifest(&self, key: &RecordingKey) -> Result<bool> {
+        let path = self.recording_dir(key).join(MANIFEST_NAME);
+        match self.store.head(&path).await {
+            Ok(_) => Ok(true),
+            Err(object_store::Error::NotFound { .. }) => Ok(false),
+            Err(error) => Err(error).with_context(|| format!("cannot read {path}")),
+        }
+    }
+
+    pub(crate) async fn write_bot_access(
+        &self,
+        key: &RecordingKey,
+        access: &BotAccess,
+    ) -> Result<()> {
+        self.put_json(&self.state_key(key, "key.json"), access)
+            .await
+    }
+
+    pub(crate) async fn read_bot_access(&self, key: &RecordingKey) -> Result<Option<BotAccess>> {
+        self.get_json(&self.state_key(key, "key.json")).await
+    }
+
     pub(crate) async fn write_transcript(
         &self,
         key: &RecordingKey,
@@ -199,16 +236,17 @@ impl RecordingStore {
         Ok(())
     }
 
-    /// Undoes `write_state` and `add_to_room` for a recording that never
-    /// joined its room.
+    /// Undoes `write_state`, `write_bot_access` and `add_to_room` for a
+    /// recording that never joined its room.
     pub(crate) async fn remove_recording(&self, record: &RoomRecord) -> Result<()> {
         let key = record_key(record)?;
         let marker = self
             .room_dir(&key.app, &record.namespace_prefix)
             .join(key.id.as_str());
         let state = self.state_key(&key, "json");
+        let access = self.state_key(&key, "key.json");
         // The state first: a listing skips a room marker without one.
-        for path in [state, marker] {
+        for path in [state, access, marker] {
             match self.store.delete(&path).await {
                 Ok(()) | Err(object_store::Error::NotFound { .. }) => {}
                 Err(error) => return Err(error).with_context(|| format!("cannot delete {path}")),
@@ -436,6 +474,7 @@ mod tests {
             layout: Layout::Combined,
             format: RecordingFormat::Mp4,
             composite: false,
+            transcribe: None,
             transcribe_language: "ja".to_string(),
             state: RoomState::Recording,
             members: vec![MemberStatus {

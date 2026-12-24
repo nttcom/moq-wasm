@@ -182,7 +182,7 @@ true
 {{- end -}}
 {{- end -}}
 
-{{/* RECORDER_SEARCH_* env for the recording Jobs; an empty list when search is not configured. */}}
+{{/* RECORDER_SEARCH_* env for the recorder API and the Jobs that index; an empty list when search is not configured. */}}
 {{- define "moq-wasm.recorder.searchEnv" -}}
 {{- if include "moq-wasm.recorder.searchEnabled" . -}}
 - name: RECORDER_SEARCH_QDRANT_URL

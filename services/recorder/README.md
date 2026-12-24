@@ -36,13 +36,15 @@ cargo run -p recorder -- \
 
 ## Recording API (`recorder serve`)
 
-`bot-dispatcher` runs room recordings as `recorder bot` jobs (which report `output.recording_id` in heartbeats once the recording exists), composites as `recorder composite` jobs, and, when the recording options include `"transcribe": "cohere-transcribe-2"`, transcriptions as `recorder transcribe` jobs ([design](../../docs/architecture/bot-dispatcher/architecture.md)). `recorder transcribe --app APP --id ID --store URL --asr-url URL [--asr-model NAME] [--asr-language CODE] [--asr-identity-token]` transcribes a finished MP4 or MoQ room recording into `<store>/<app>/recordings/<id>/transcript.json`. `recorder serve` reads their state from the store (`make recorder-serve` locally):
+`bot-dispatcher` runs room recordings as `recorder bot` jobs ([design](../../docs/architecture/bot-dispatcher/architecture.md)), which report `output.recording_id` in heartbeats once the recording exists. `recorder serve` creates each recording when its bot asks, and when the bot finishes it starts composites as `recorder composite` jobs and, when the recording options include `"transcribe": "cohere-transcribe-2"`, transcriptions as `recorder transcribe` jobs. `recorder transcribe --app APP --id ID --store URL --asr-url URL [--asr-model NAME] [--asr-language CODE] [--asr-identity-token]` transcribes a finished MP4 or MoQ room recording into `<store>/<app>/recordings/<id>/transcript.json`. To run `recorder serve` locally (`make recorder-serve`):
 
 ```bash
 cargo run -p recorder -- serve \
   --relay https://127.0.0.1:4433 --insecure-skip-tls-verify --insecure-skip-auth \
   --store file://$PWD/recordings/store/
 ```
+
+The two `bot-recordings` routes below are served only on `--bot-listen ADDR`, which `recorder bot` points `--recorder-url` at. Keep that address off any public Ingress; a bot on Cloud Run needs a private route to it.
 
 | Route | Response |
 | --- | --- |
@@ -55,6 +57,8 @@ cargo run -p recorder -- serve \
 | `POST /apps/APP/recordings/{id}/publish` | Replays a finished MoQ recording to `<room>/recordings/<id>` while the NDJSON stream stays open (driven by `openRecording` in `moq-wasm/recording`) |
 | `GET /apps/APP/search?q=<text>&limit=<n>` | Natural-language search over recorded transcripts and video frames: `{"results":[{recording_id, room, recorded_at, score, passages:[{kind, speaker?, start_ms, text?, source?, thumbnail?, score}]}]}`; speech and visual hits are grouped by recording and ranked together; `q` at most 1000 characters, `limit` 1–50 (default 10); `503` when search is not configured |
 | `POST /apps/APP/search/warm-up` | `204` once the embedding server answers its health check, so the next search does not wait for a cold start; `503` when it fails or search is not configured |
+| `POST /bot-recordings` | For `recorder bot`, with its relay token as `Authorization: Bearer` and body `{"options": {…}, "namespace_prefix"?: "…"}` (`namespace_prefix` is read only with `--insecure-skip-auth`). `201 {"recording_id","recording_key"}`; `403` unless the token is a recorder bot's (`subscribe` a room, `publish` `<room>/bots/recorder`) |
+| `POST /bot-recordings/APP/{id}/finish` | With `Authorization: Bearer <recording_key>` and body `{"state":"finished"}`, `{"state":"failed","error":"…"}` or `{"state":"cancelled"}`. Writes the final state and tries each follow-up job once; `204` even when one cannot start (its state says `failed`), and for a repeat, which starts nothing; `401` for an unknown recording or a wrong or expired key. Follow-ups are skipped unless the recording finished and uploaded its manifest |
 
 - Records every participant namespace under the prefix from the moment it is published (main source and screen share separately) into `<store>/<app>/recordings/<recording id>/<namespace>/<track>/`, with `manifest.json` and `composite.mp4` in the recording root. The recording's state and room marker are under `<store>/<app>/` too (`state/`, `rooms/`), where `<app>` is the first element of the room.
 - Requires `Authorization: Bearer <JWT>` (verified via VTS): a non-relay token whose `subscribe` claim covers the room. Routes under `/apps/APP/recordings/{id}` answer a missing or invalid token with 401 and a recording outside the token's scope or under another app with 404, whether or not the ID exists. Search authenticates the token and filters results to its `subscribe` prefix (no scope filter with `--insecure-skip-auth`); a token without the claim or a relay token gets empty results. `POST /apps/APP/recordings/{id}/publish` reuses the caller's token (renewed via `--temporary-apps-url` for temporary apps) and therefore also requires relay `publish` permission covering `<room>/recordings/<id>`.
@@ -68,6 +72,13 @@ cargo run -p recorder -- serve \
 | `--insecure-skip-auth` | off | Skip auth (local dev only) |
 | `--temporary-apps-url` (`TEMPORARY_APPS_URL`) | — | Service URL for renewing temporary-app tokens |
 | `--max-replays` | `4` | Max concurrent replays |
+| `--launcher` | `local` | How follow-up jobs run: `local` child processes, `cloud-run` or `kubernetes` |
+| `--composite-job` (`RECORDER_COMPOSITE_JOB`) | — | Cloud Run job or Kubernetes Job manifest file of `recorder composite` (required unless `local`) |
+| `--transcribe-job` (`RECORDER_TRANSCRIBE_JOB`) | — | The same for `recorder transcribe` |
+| `--visual-index-job` (`RECORDER_VISUAL_INDEX_JOB`) | — | The same for `recorder index-visual` |
+| `--asr-url` (`RECORDER_ASR_URL`) | — | Speech recognition service; without it transcription is skipped |
+| `--asr-identity-token` (`RECORDER_ASR_IDENTITY_TOKEN`) | off | Authorize to it with a Google ID token |
+| `--work-dir` | `recordings` | Directory the follow-up jobs download files to |
 | `--store` (`RECORDER_STORE_URL`) | — | `gs://<bucket>/<prefix>` or `file:///<dir>/` |
 | `--relay`, `--insecure-skip-tls-verify` | | Target relay for replays |
 | `--search-qdrant-url` (`RECORDER_SEARCH_QDRANT_URL`) | — | Qdrant URL of the search index (set with `--search-embedding-url`) |
@@ -75,9 +86,11 @@ cargo run -p recorder -- serve \
 | `--search-qdrant-api-key` (`RECORDER_SEARCH_QDRANT_API_KEY`) | — | Qdrant API key |
 | `--search-retention-days` (`RECORDER_SEARCH_RETENTION_DAYS`) | `30` | Delete search points recorded longer ago than this |
 
-For `recorder bot` flags (`--relay`, `--store`, `--output-dir`, `--segment-seconds`, `--max-video-height`, `--launcher`, `--composite-job`, `--transcribe-job`, `--visual-index-job`, `--asr-url`, `--asr-identity-token`, plus `bot-dispatcher` args) and its `--options` JSON keys (`layout`, `composite`, `format`, `transcribe`, `transcribe_language`), see "Composite, `bot-dispatcher` & Token Refresh" in the architecture document.
+Upgrading: run the chart and the image of the same version. `recorder serve` needs `--bot-listen`, and `recorder bot` needs `--recorder-url` pointing at it, over the same `--store`. The job, speech recognition and search settings the bot used to take belong to `recorder serve`.
 
-`recorder index --app APP --store URL (--id ID | --all)` indexes finished recordings into the search index with the same `--search-*` flags. `recorder index-visual --app APP --store URL (--id ID | --all) [--work-dir DIR]` samples and embeds video frames, stores thumbnails under `<app>/recordings/<id>/frames/`, and writes `kind: "visual"` points; it uses the same `--search-*` flags and is launched by `recorder bot` when search is configured and `--visual-index-job` is set.
+For `recorder bot` flags (`--recorder-url`, `--relay`, `--store`, `--output-dir`, `--segment-seconds`, `--max-video-height`, plus `bot-dispatcher` args) and its `--options` JSON keys (`layout`, `composite`, `format`, `transcribe`, `transcribe_language`), see "Composite, `bot-dispatcher` & Token Refresh" in the architecture document.
+
+`recorder index --app APP --store URL (--id ID | --all)` indexes finished recordings into the search index with the same `--search-*` flags. `recorder index-visual --app APP --store URL (--id ID | --all) [--work-dir DIR]` samples and embeds video frames, stores thumbnails under `<app>/recordings/<id>/frames/`, and writes `kind: "visual"` points; it uses the same `--search-*` flags and is launched by `recorder serve` when search is configured (with `cloud-run` or `kubernetes`, `--visual-index-job` must be set too).
 
 ## E2E
 

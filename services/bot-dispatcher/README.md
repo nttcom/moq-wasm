@@ -177,7 +177,7 @@ Bots join with a 15-minute token, renewed while they run, that subscribes to `<r
 {
   "recorder": {
     "launcher": { "kind": "cloud-run", "job": "projects/<p>/locations/<r>/jobs/<job>" },
-    "args": ["bot", "--relay", "https://relay.example.com:4433", "--store", "gs://<bucket>/recordings"],
+    "args": ["bot", "--recorder-url", "https://<recorder serve --bot-listen>", "--relay", "https://relay.example.com:4433", "--store", "gs://<bucket>/recordings"],
     "grace_seconds": 300,
     "max_seconds": 7200,
     "max_running": 4,
@@ -223,14 +223,19 @@ A type whose pages choose among option sets declares them as `choices`, for exam
 
 ## Running locally
 
-With an unauthenticated local relay running, build the recorder (`cargo build -p recorder`) and start `bot-dispatcher`:
+With an unauthenticated local relay running, build the recorder (`cargo build -p recorder`), start `recorder serve`, and in another terminal start `bot-dispatcher`:
+
+```shell
+target/debug/recorder serve --insecure-skip-auth --relay https://127.0.0.1:4433 --insecure-skip-tls-verify \
+  --store file://$PWD/recordings/store/ --bot-listen 127.0.0.1:8097
+```
 
 ```shell
 BOT_DISPATCHER_PUBLIC_URL=http://127.0.0.1:8098 \
 BOT_DISPATCHER_STORE_URL=file://$PWD/recordings/bots/ \
 BOT_DISPATCHER_INSECURE_SKIP_AUTH=true \
 BOT_DISPATCHER_TYPES='{"recorder": {"launcher": {"kind": "local", "program": "target/debug/recorder"},
-  "args": ["bot", "--relay", "https://127.0.0.1:4433", "--insecure-skip-tls-verify", "--store", "file://'$PWD'/recordings/store/"],
+  "args": ["bot", "--recorder-url", "http://127.0.0.1:8097", "--relay", "https://127.0.0.1:4433", "--insecure-skip-tls-verify", "--store", "file://'$PWD'/recordings/store/"],
   "grace_seconds": 300, "max_seconds": 7200, "max_running": 4}}' \
   cargo run -p bot-dispatcher
 

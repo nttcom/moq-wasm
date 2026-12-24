@@ -36,6 +36,10 @@ recorder:
   store: gs://bucket/recordings
   allowedOrigins: ["https://app.example.com"]
   searchEmbeddingUrl: https://embedding.example.com
+  bot:
+    serviceAccount:
+      annotations:
+        iam.gke.io/gcp-service-account: recorder-bot@project.iam.gserviceaccount.com
   transcribe:
     asrUrl: https://asr.example.com
     asrIdentityToken: true

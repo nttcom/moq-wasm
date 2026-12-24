@@ -110,11 +110,20 @@ pub(crate) async fn fetch_identity_token(
     }
 }
 
+/// The statuses of a service too busy to answer now: 429 and 503.
+pub(crate) fn busy(status: StatusCode) -> bool {
+    matches!(
+        status,
+        StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
+    )
+}
+
 /// Sends a request built by `build` and returns its successful body. Retries
-/// retryable connection failures, body read failures, and 429/503 responses
-/// under `policy`.
+/// retryable connection failures, body read failures, and responses whose
+/// status `retried` accepts under `policy`.
 pub(crate) async fn send_with_retry<F, Fut>(
     policy: RetryPolicy,
+    retried: fn(StatusCode) -> bool,
     service: &str,
     url: &str,
     mut build: F,
@@ -151,17 +160,19 @@ where
         }
         let retry_after = retry_after_seconds(&response);
         let body = response.text().await.unwrap_or_default();
-        if !matches!(
-            status,
-            StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
-        ) || !wait_after_status(&mut retry, service, status, retry_after).await
-        {
+        if !retried(status) || !wait_after_status(&mut retry, service, status, retry_after).await {
             bail!("{service} service answered {status} at {url}: {body}");
         }
     }
 }
 
-async fn wait_to_retry(retry: &mut RetryBudget, service: &str, error: &reqwest::Error) -> bool {
+/// Waits before the next attempt after `error`, or returns `false` once the
+/// retry budget is spent.
+pub(crate) async fn wait_to_retry(
+    retry: &mut RetryBudget,
+    service: &str,
+    error: &reqwest::Error,
+) -> bool {
     let Some((attempt, delay)) = retry.next(None) else {
         return false;
     };
