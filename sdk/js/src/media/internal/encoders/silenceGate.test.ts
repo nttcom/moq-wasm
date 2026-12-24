@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { seededRandom } from '../../../testing/seededRandom'
 import { type GatedFrame, SilenceGate } from './silenceGate'
 
 const FRAME_MICROS = 20_000
@@ -68,11 +69,3 @@ test('whatever the microphone hears, all speech is sent in order and the silence
     })
   }
 })
-
-function seededRandom(seed: number): () => number {
-  let state = seed
-  return () => {
-    state = (Math.imul(state, 1664525) + 1013904223) >>> 0
-    return state / 0x1_0000_0000
-  }
-}
