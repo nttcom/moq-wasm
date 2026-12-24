@@ -502,9 +502,9 @@ def files_by_body(functions_by_path):
     return files
 
 
-def shared_bodies(path, other, text):
-    """How many function bodies of any length two files have in common."""
-    first, second = ({body for *_, body in functions(file, text(file), shortest=1)} for file in (path, other))
+def shared_bodies(path, other, text, shortest):
+    """How many function bodies of `shortest` lines or more two files have in common."""
+    first, second = ({body for *_, body in functions(file, text(file), shortest)} for file in (path, other))
     return len(first & second)
 
 
@@ -533,7 +533,9 @@ def added_copies(changed, base, added):
         if copy in allowed or not others or len(files[body]) - allowed_bodies[body] <= len(files_before[body]):
             continue
         other = min(others)
-        if shared_bodies(path, other, read) > shared_bodies(path, other, base_text):
+        # Counting every length too leaves out copies that grow past COPY_LINES together. Counting only long ones too
+        # leaves out an edit of both copies that also adds a short function to both.
+        if all(shared_bodies(path, other, read, n) > shared_bodies(path, other, base_text, n) for n in (1, COPY_LINES)):
             at, original = next((at, original) for at, original, text in now[other] if text == body)
             advice = f"`{name}` is a copy of `{original}` in {other}:{at}"
             yield path, Violation(line, "", f"{advice}: import that one, or move it to a shared module")

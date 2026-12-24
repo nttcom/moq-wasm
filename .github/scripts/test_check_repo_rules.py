@@ -297,13 +297,14 @@ class AgainstBase(unittest.TestCase):
     def test_an_edit_of_both_copies_is_not_reported(self):
         paths = ("crates/a/src/a.rs", "crates/b/src/b.rs")
         run, start = self.COPIED.format("run"), self.COPIED.format("start").replace("step(3)", "step(33)")
-        # The second one is too short to report before the edit.
-        for before in (run, run.replace("        step(0)\n", "")):
+        helper = "fn helper() {\n    step(1)\n}\n"
+        # The second one is too short to report before the edit. The third edit also adds a short function to both.
+        for before, after in ((run, start), (run.replace("        step(0)\n", ""), start), (run, helper + start)):
             for path in paths:
                 self.write(before, path)
             self.commit()
             for path in paths:
-                self.write(start, path)
+                self.write(after, path)
             self.assertEqual(check.added_violations("HEAD"), [])
 
     def test_a_new_copy_between_files_that_share_a_short_function_is_reported(self):
