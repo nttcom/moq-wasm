@@ -123,20 +123,24 @@ impl PublishNamespaceDone {
         track_namespace: &TrackNamespace,
     ) {
         let _serialized = ctx.namespaces.lock_relay_session(session_id).await;
-        if !ctx
+        let Some(subscribed_prefix) = ctx
             .namespaces
             .state()
-            .relay_subscriptions
-            .remove(session_id, track_namespace)
-        {
+            .release_relay_subscription_after_withdrawal(session_id, track_namespace)
+        else {
             return;
-        }
+        };
         if let Err(error) = ctx
             .forwarder
-            .unsubscribe_namespace(session_id, track_namespace.clone())
+            .unsubscribe_namespace(session_id, subscribed_prefix.clone())
             .await
         {
-            tracing::debug!(%error, session_id, %track_namespace, "failed to unsubscribe the withdrawn namespace");
+            tracing::debug!(
+                %error,
+                session_id,
+                track_namespace_prefix = %subscribed_prefix,
+                "failed to unsubscribe the withdrawn namespace"
+            );
         }
     }
 
