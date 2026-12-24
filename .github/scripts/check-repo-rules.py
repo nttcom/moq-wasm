@@ -27,6 +27,7 @@ import tarfile
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from functools import cache
+from itertools import combinations
 from typing import NamedTuple
 
 SOURCES = ("*.rs", "*.ts", "*.tsx", "*.mjs", "*.py")
@@ -73,27 +74,18 @@ def fixed_waits(_path, source):
 
 
 def python_port_probes(_path, source):
-    """Ports that leave the `with` block whose socket held them."""
-    tree = ast.parse(source)
-    functions = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)]
+    """Ports returned out of the `with` block whose socket held them."""
     found = []
-    for block in ast.walk(tree):
+    for block in ast.walk(ast.parse(source)):
         for item in block.items if isinstance(block, ast.With) else ():
             socket = item.optional_vars and ast.unparse(item.optional_vars)
             opened = ast.unparse(item.context_expr).startswith("socket.socket(")
             if not (socket and opened and re.search(rf"\b{socket}\.bind\(\(.*, 0\)\)", ast.unparse(block))):
                 continue
-            around = [function for function in functions if function.lineno <= block.lineno <= function.end_lineno]
-            read_later = {
-                ast.unparse(node)
-                for node in ast.walk(max(around, key=lambda function: function.lineno, default=tree))
-                if isinstance(getattr(node, "ctx", None), ast.Load) and node.lineno > block.end_lineno
-            }
             port = f"{socket}.getsockname()[1]"
             for node in ast.walk(block):
-                if isinstance(node, ast.Return | ast.Assign) and node.value and port in ast.unparse(node.value):
-                    if isinstance(node, ast.Return) or read_later.intersection(map(ast.unparse, node.targets)):
-                        found.append(Violation(node.lineno, port, f"{port} {PORT_ADVICE}"))
+                if isinstance(node, ast.Return) and node.value and port in ast.unparse(node.value):
+                    found.append(Violation(node.lineno, port, f"{port} {PORT_ADVICE}"))
     return found
 
 
@@ -121,6 +113,8 @@ PORT_ADVICE = (
     "pass port 0 to the server and read the bound port back"
 )
 
+# Fields that tell what went wrong, not what it went wrong with.
+ERROR_DETAILS = {"error", "error_code", "error_reason"}
 LOG_FIELDS = ".agents/rules/log-fields.md"
 LOG_CALL = re.compile(r"\b(?:(?:info|warn|error)(?:_span)?!|instrument)\s*\(")
 STRING = re.compile(r'r(?P<hashes>#*)".*?"(?P=hashes)|"(?:\\.|[^"\\])*"', re.S)
@@ -157,23 +151,14 @@ def arguments(source, start):
     return [part for part in [*parts, source[begin:at].strip()] if part]
 
 
-def log_field(part):
-    """The field that an argument of a log call sets, if it sets one."""
-    field = re.match(r"(?:target|parent|name):|[%?]?([\w.]+)", part)
-    return field and field[1]
-
-
-def without_comments(source):
-    return COMMENT.sub(lambda match: match[1] or " " * len(match[0]), source)
-
-
-def log_fields(_path, source):
+def log_fields(path, source):
     """Fields and messages of INFO and above events and spans that break AGENTS.md §7."""
     vocabulary = set()
     for row in read(LOG_FIELDS).splitlines():
         if row.startswith("| `"):
             vocabulary.update(re.findall(r"`([^`]+)`", row.split("|")[1]))
-    source = without_comments(source)
+    masked = mask(source, RUST_LITERAL_OR_COMMENT)
+    source = COMMENT.sub(lambda match: match[1] or " " * len(match[0]), source)
 
     found = []
     for call in LOG_CALL.finditer(source):
@@ -185,6 +170,7 @@ def log_fields(_path, source):
                 continue
             fields = next((part for part in parts if part.startswith("fields(")), None)
             parts = arguments(fields, len("fields(")) if fields else []
+        names, message = set(), ""
         for part in parts:
             if STRING.match(part):
                 # A span's name comes before its fields; an event's message after them.
@@ -192,11 +178,18 @@ def log_fields(_path, source):
                     continue
                 if re.search(r"(?<!\{)\{(?!\{)", part):
                     found.append(Violation(line, f"message {part}", f"{part} holds a value: log it as a field"))
+                message = part
                 break
-            field = log_field(part)
-            if field and field not in vocabulary:
-                advice = f"log field `{field}` is not in {LOG_FIELDS}: use its name for this value, or add a row"
-                found.append(Violation(line, f"field {field}", advice))
+            if re.match(r"(target|parent|name):", part):
+                continue
+            field = re.match(r"[%?]?([\w.]+)", part)
+            if field:
+                names.add(field[1])
+            if field and field[1] not in vocabulary:
+                advice = f"log field `{field[1]}` is not in {LOG_FIELDS}: use its name for this value, or add a row"
+                found.append(Violation(line, f"field {field[1]}", advice))
+        if call[0].startswith("error!") and names <= ERROR_DETAILS and not in_rust_test(path, masked, call.start()):
+            found.append(Violation(line, f"entity {message}", f"ERROR log {message} {ENTITY_ADVICE}"))
     return found
 
 
@@ -369,24 +362,6 @@ def rust_port_probes(path, source):
     return found
 
 
-def unnamed_errors(path, source):
-    """ERROR logs whose only field is the error."""
-    masked = mask(source, RUST_LITERAL_OR_COMMENT)
-    source = without_comments(source)
-    found = []
-    for call in re.finditer(r"\berror!\s*\(", masked):
-        fields, message = set(), ""
-        for part in arguments(source, call.end()):
-            if STRING.match(part):
-                message = part
-                break
-            fields.add(log_field(part))
-        if fields <= {"error", None} and not in_rust_test(path, masked, call.start()):
-            line = source.count("\n", 0, call.start()) + 1
-            found.append(Violation(line, f"entity {message}", f"ERROR log {message} {ENTITY_ADVICE}"))
-    return found
-
-
 JS_LITERAL_OR_COMMENT = re.compile(
     r"(`(?:\\.|[^`\\])*`|'(?:\\.|[^'\\\n])*'|\"(?:\\.|[^\"\\\n])*\")|//[^\n]*|/\*.*?\*/",
     re.S,
@@ -400,6 +375,13 @@ TIMER_PROMISE = re.compile(
     r"\bnew\s+Promise\b[^(]*\(\s*\(?\s*(\w+)\s*(?:,\s*\w+\s*)?\)?\s*=>\s*\{?\s*(?=setTimeout\s*\(\s*\1\s*,)"
 )
 CALLBACK_END = re.compile(r"\s*;?\s*\}?\s*\)")
+RACE = re.compile(r"\bPromise\s*\.\s*race\s*\(")
+# `const sleep = (ms) =>` and `function sleep(ms) { return` in front of a timer promise. Not an exported one: its
+# calls are in other files.
+SLEEP_HELPER = re.compile(
+    r"(?:^|[;\n])[ \t]*(?:async\s+)?(?:function\s+(\w+)|const\s+(\w+)\s*=\s*(?:async\s*)?)\s*"
+    r"\(\s*(\w+)[^()]*\)[^(){};]*(?:=>\s*\{?|\{)\s*(?:return|await)?\s*$"
+)
 JS_LOOP = re.compile(r"(?<![\w$.])(?:while|for|do)\b")
 JS_LOOP_BODY = re.compile(r"\s*(\{)|[^\n]*")
 
@@ -416,25 +398,39 @@ def js_loop_bodies(masked):
         yield start, closing_end(masked, start, "{}") if body[1] else body.end()
 
 
+def js_calls(masked, name):
+    """Start, end, and first argument of each call of `name`."""
+    for call in re.finditer(rf"(?<![\w$.])(?<!function ){name}\s*\(", masked):
+        yield call.start(), closing_end(masked, call.start()), arguments(masked, call.end())[:1]
+
+
 def js_sleeps(source, masked):
     """Start, end, and delay of each `setTimeout` that resolves a promise and does nothing else."""
     for timers in TIMERS_PROMISES.finditer(source):
-        for call in re.finditer(rf"(?<![\w$.]){timers[1] or 'setTimeout'}\s*\(", masked):
-            yield call.start(), closing_end(masked, call.start()), arguments(masked, call.end())[:1]
+        yield from js_calls(masked, timers[1] or "setTimeout")
     for promise in TIMER_PROMISE.finditer(masked):
         # More code in the callback races the timer against something else.
-        if CALLBACK_END.match(masked, closing_end(masked, promise.end())):
-            delay = arguments(masked, masked.index("(", promise.end()) + 1)[1:2]
+        if not CALLBACK_END.match(masked, closing_end(masked, promise.end())):
+            continue
+        delay = arguments(masked, masked.index("(", promise.end()) + 1)[1:2]
+        helper = SLEEP_HELPER.search(masked, max(0, promise.start() - 200), promise.start())
+        if helper and delay == [helper[3]]:
+            yield from js_calls(masked, helper[1] or helper[2])
+        else:
             yield promise.start(), closing_end(masked, promise.start()), delay
 
 
 def browser_fixed_waits(_path, source):
-    """Sleeps a browser test relies on to have been long enough. Skips a delay of 0 and a sleep polling in a loop."""
+    """Sleeps a browser test relies on to have been long enough.
+
+    Skips a delay of 0, a sleep polling in a loop, and the timeout of a `Promise.race`.
+    """
     masked = mask(source, JS_LITERAL_OR_COMMENT)
-    loops = list(js_loop_bodies(masked))
+    exempt = [*js_loop_bodies(masked)]
+    exempt += [(race.start(), closing_end(masked, race.start())) for race in RACE.finditer(masked)]
     waits = [(match.start(), "waitForTimeout") for match in WAIT_FOR_TIMEOUT.finditer(masked)]
     for start, end, delay in js_sleeps(source, masked):
-        if delay not in ([], ["0"]) and not any(begin <= start < stop for begin, stop in loops):
+        if delay not in ([], ["0"]) and not any(begin <= start < stop for begin, stop in exempt):
             waits.append((start, re.sub(r"\s+", " ", source[start:end])))
     return [
         Violation(source.count("\n", 0, start) + 1, key, f"{key} fails under load: {BROWSER_WAIT_ADVICE}")
@@ -452,12 +448,26 @@ SIGNATURE_LINE = re.compile(r"\s*(?:[)\]>{]|\}.*\{$|where\b)")
 COPY_LINES = 7
 
 
-def functions(path, source):
-    """Line, name, and body of each function long enough to share, read from the indentation formatters give it."""
+def parsed(source):
+    try:
+        return ast.parse(source)
+    except SyntaxError:
+        return ast.Module([], [])
+
+
+def shareable_functions(path, source):
+    """Line, name, and body of each function long enough to share, read from the indentation that formatters give it."""
     if GENERATED.search(source, 0, 500):
         return
     lines = source.splitlines()
-    comment = "#" if path.endswith(".py") else "//"
+    if path.endswith(".py"):
+        for node in ast.walk(parsed(source)):
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+                body = [line.strip() for line in lines[node.body[0].lineno - 1 : node.end_lineno]]
+                body = [line for line in body if line and not line.startswith("#")]
+                if len(body) >= COPY_LINES:
+                    yield node.lineno, node.name, "\n".join(body)
+        return
     for start, line in enumerate(lines):
         head = FUNCTION_LINE.match(line)
         if not head:
@@ -469,32 +479,58 @@ def functions(path, source):
                 if not SIGNATURE_LINE.match(lines[index]):
                     break
                 body.clear()
-            elif text and not text.startswith(comment):
+            elif text and not text.startswith("//"):
                 body.append(text)
         if len(body) >= COPY_LINES:
             yield start + 1, head[1] or head[2], "\n".join(body)
 
 
-@cache
-def places_by_body():
-    """Path, line, and name of the working tree's functions, by body."""
+def working_tree_functions():
+    """Shareable functions of each source file of the working tree."""
     paths = git("ls-files", "--cached", "--others", "--exclude-standard", *SOURCES).splitlines()
-    places = defaultdict(list)
     # Reading in parallel: a virus scanner makes the first read of a file slow.
     with ThreadPoolExecutor() as pool:
-        for path, source in zip(paths, pool.map(read, paths)):
-            for line, name, body in functions(path, source):
-                places[body].append((path, line, name))
-    return places
+        return {path: list(shareable_functions(path, source)) for path, source in zip(paths, pool.map(read, paths))}
 
 
-def copied_functions(path, source):
-    """Functions whose body another file has too, under any name."""
-    for line, name, body in functions(path, source):
-        other = next((place for place in places_by_body()[body] if place[0] != path), None)
-        if other:
-            advice = f"`{name}` is a copy of `{other[2]}` in {other[0]}:{other[1]}"
-            yield Violation(line, f"copy {body}", f"{advice}: import that one, or move it to a shared module")
+def copy_counts(functions):
+    """How many files have each body, and how many bodies each two files share."""
+    files = defaultdict(set)
+    for path, found in functions.items():
+        for _, _, body in found:
+            files[body].add(path)
+    pairs = Counter(pair for paths in files.values() for pair in combinations(sorted(paths), 2))
+    return files, pairs
+
+
+def added_copies(changed, base, added):
+    """Functions of `changed` files on added lines whose body another file has too, under any name.
+
+    `base` maps the changed files to their text in the base. Two files that shared as many functions there, and a
+    body that as many files had, are not new: an edit of both copies and a renamed file.
+    """
+    new = {path: list(shareable_functions(path, read(path))) for path in changed}
+    copies = [(path, *function) for path, found in new.items() for function in found if function[0] in added[path]]
+    if not copies:
+        return
+    now = working_tree_functions()
+    files, pairs = copy_counts(now)
+    files_before, pairs_before = copy_counts(
+        now | {path: list(shareable_functions(path, base.get(path, ""))) for path in changed}
+    )
+    allowed = [copy for copy in copies if excepted(read(copy[0]).splitlines(), copy[1])]
+    allowed_bodies = Counter(body for *_, body in allowed)
+    for copy in copies:
+        path, line, name, body = copy
+        others = files[body] - {path}
+        if copy in allowed or not others or len(files[body]) - allowed_bodies[body] <= len(files_before[body]):
+            continue
+        other = min(others)
+        pair = tuple(sorted((path, other)))
+        if pairs[pair] > pairs_before[pair]:
+            at, original = next((at, original) for at, original, text in now[other] if text == body)
+            advice = f"`{name}` is a copy of `{original}` in {other}:{at}"
+            yield path, Violation(line, "", f"{advice}: import that one, or move it to a shared module")
 
 
 RULES = [
@@ -503,10 +539,12 @@ RULES = [
     (lambda path: path.endswith(".rs"), rust_fixed_waits),
     (lambda path: path.endswith(".rs"), rust_port_probes),
     (is_production_rust, log_fields),
-    (is_production_rust, unnamed_errors),
     (is_browser_test, browser_fixed_waits),
-    (lambda path: path.endswith(tuple(glob[1:] for glob in SOURCES)), copied_functions),
 ]
+
+
+def excepted(lines, line):
+    return any(EXCEPTION.search(text) for text in lines[max(0, line - 2) : line])
 
 
 def violations(path, source):
@@ -514,7 +552,7 @@ def violations(path, source):
     for applies, check in RULES:
         if applies(path):
             for violation in check(path, source):
-                if not any(EXCEPTION.search(line) for line in lines[max(0, violation.line - 2) : violation.line]):
+                if not excepted(lines, violation.line):
                     yield violation
 
 
@@ -522,7 +560,7 @@ def read(path):
     try:
         with open(path, encoding="utf-8", errors="replace") as file:
             return file.read()
-    except FileNotFoundError:
+    except OSError:  # Deleted, or a link or submodule that git lists like a file.
         return ""
 
 
@@ -549,18 +587,20 @@ def added_violations(base):
     """Violations on added lines whose key is more frequent in the working tree than in `base`."""
     tracked = git("diff", "--name-only", "--no-renames", base).splitlines()
     untracked = git("ls-files", "--others", "--exclude-standard").splitlines()
-    paths = [path for path in [*tracked, *untracked] if any(applies(path) for applies, _ in RULES)]
+    paths = [path for path in [*tracked, *untracked] if path.endswith(tuple(glob[1:] for glob in SOURCES))]
     in_base = set(git("ls-tree", "-r", "--name-only", base).splitlines())
     sources = base_sources(base, [path for path in paths if path in in_base])
     added = added_lines(base, paths)
+    added.update({path: range(1, len(read(path).splitlines()) + 1) for path in untracked if path in paths})
     before, after, found = Counter(), Counter(), []
     for path in paths:
         before.update(violation.key for violation in violations(path, sources.get(path, "")))
         for violation in violations(path, read(path)):
             after[violation.key] += 1
-            if path in untracked or violation.line in added[path]:
+            if violation.line in added[path]:
                 found.append((path, violation))
-    return [(path, violation) for path, violation in found if after[violation.key] > before[violation.key]]
+    found = [(path, violation) for path, violation in found if after[violation.key] > before[violation.key]]
+    return [*found, *added_copies(paths, sources, added)]
 
 
 def expired_exceptions():

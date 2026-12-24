@@ -77,7 +77,7 @@ class CiRunsEverySuite(unittest.TestCase):
         }
 
         # Assert
-        self.assertEqual(sorted(scripts - run), [], "no workflow runs these: add a step, or a suite to compose_suites in e2e.yml")
+        self.assertEqual(sorted(scripts - run), [], "no workflow runs these: add a step with the line `./tests/<suite>/run.sh`, or a suite to compose_suites in e2e.yml")
 
     def test_every_example_with_tests_is_tested(self):
         # Arrange
@@ -95,7 +95,7 @@ class CiRunsEverySuite(unittest.TestCase):
         }
 
         # Assert
-        self.assertEqual(sorted(projects - tested), [], "no workflow step runs pytest with these as its working-directory")
+        self.assertEqual(sorted(projects - tested), [], "no workflow step has the line `uv run pytest` and one of these as its working-directory")
 
 
 if __name__ == "__main__":

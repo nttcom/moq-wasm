@@ -88,6 +88,9 @@ class BrowserFixedWaits(unittest.TestCase):
             ('import { setTimeout } from "node:timers/promises";\nawait setTimeout(S * 1_000);\n', "setTimeout(S * 1_000)"),
             (f"{TIMERS}do {{\n  poll()\n}} while (busy)\nawait sleep(5_000)\n", "sleep(5_000)"),
             ("await new Promise((done) => setTimeout(done, 33))\n", "new Promise((done) => setTimeout(done, 33))"),
+            ("const pause = (ms: number) => new Promise((r) => setTimeout(r, ms))\nawait pause(5_000)\n", "pause(5_000)"),
+            ("function pause(ms) {\n  return new Promise((r) => setTimeout(r, ms))\n}\nawait pause(5_000)\n", "pause(5_000)"),
+            ("export const pause = (ms) => new Promise((r) => setTimeout(r, ms))\n", "new Promise((r) => setTimeout(r, ms))"),
             ("await new Promise<void>((resolve, reject) => {\n  setTimeout(resolve, WAIT_MS);\n});\n",
              "new Promise<void>((resolve, reject) => { setTimeout(resolve, WAIT_MS); })"),
         ):
@@ -104,6 +107,8 @@ class BrowserFixedWaits(unittest.TestCase):
             "await new Promise((resolve) => setTimeout(resolve, 0))\n",
             "await Promise.race([closed, new Promise((resolve) => setTimeout(() => resolve(false), 3_000))])\n",
             "await Promise.race([closed, new Promise((_, reject) => setTimeout(reject, 3_000))])\n",
+            "await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 3_000)), sleep(5_000)])\n",
+            "const pause = (ms) => new Promise((r) => setTimeout(r, ms))\nwhile (busy()) {\n  await pause(100)\n}\n",
             "await new Promise((resolve) => { setTimeout(resolve, 5_000); child.once('exit', resolve) })\n",
         ):
             self.assertEqual(keys("tests/browser-e2e/a.ts", TIMERS + source), [])
@@ -130,8 +135,6 @@ class PortProbes(unittest.TestCase):
     def test_a_port_whose_socket_is_closed_is_reported(self):
         for path, source, key in (
             (TEST_FILE, self.PYTHON.format("return probe.getsockname()[1]"), "probe.getsockname()[1]"),
-            (TEST_FILE, self.PYTHON.format("port = probe.getsockname()[1]\n    serve(port)"), "probe.getsockname()[1]"),
-            (TEST_FILE, self.PYTHON.format("self.port = probe.getsockname()[1]\n    serve(self.port)"), "probe.getsockname()[1]"),
             ("sdk/rust/src/test_support.rs", f"fn free_port() -> u16 {{\n    {self.RUST}\n}}\n",
              'std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()'),
             ("services/x/src/a.rs", "#[cfg(test)]\nmod tests {\n    fn t() { let p = TcpListener::bind((LOCALHOST, 0)).await?.local_addr()?.port(); }\n}\n",
@@ -141,9 +144,9 @@ class PortProbes(unittest.TestCase):
 
     def test_a_held_socket_a_fixed_port_and_production_code_are_not_reported(self):
         for path, source in (
-            (TEST_FILE, self.PYTHON.format("port = probe.getsockname()[1]\n        connect(port)\n    port = 1\n\n\ndef test():\n    connect(port)")),
+            (TEST_FILE, self.PYTHON.format("port = probe.getsockname()[1]\n        connect(port)")),
             (TEST_FILE, self.PYTHON.format("yield probe.getsockname()[1]")),
-            (TEST_FILE, "with socket.socket() as s:\n    s.bind(('127.0.0.1', port + 1))\n    port = s.getsockname()[1]\nserve(port)\n"),
+            (TEST_FILE, self.PYTHON.replace(", 0)", ", port + 1)").format("return probe.getsockname()[1]")),
             (TEST_FILE, self.PYTHON.format(f"return probe.getsockname()[1]  # rule-exception: {EXCEPTION}")),
             ("sdk/python/python/moq_wasm/a.py", self.PYTHON.format("return probe.getsockname()[1]")),
             ("services/x/tests/a.rs", 'let held = TcpListener::bind("127.0.0.1:0").await?;\nlet port = held.local_addr()?.port();\n'),
@@ -183,6 +186,7 @@ class LogFields(unittest.TestCase):
             ('error!(target: "a", error = format!("{error:#}"), "failed: {{}}", 1);', 'entity "failed: {{}}"'),
             ('tracing::error!("stopped");', 'entity "stopped"'),
             ("tracing::error!(?error);", "entity "),
+            ('error!(error_code, error_reason = %reason, "refused");', 'entity "refused"'),
         ):
             self.assertEqual(keys("services/recorder/src/a.rs", source), [key])
 
@@ -205,7 +209,7 @@ class Functions(unittest.TestCase):
     BODY = "".join(f"        {step}\n" for step in STEPS)
 
     def found(self, path, source):
-        return [(line, name, body.split("\n")) for line, name, body in check.functions(path, source)]
+        return [(line, name, body.split("\n")) for line, name, body in check.shareable_functions(path, source)]
 
     def test_the_signature_and_comments_are_not_part_of_the_body(self):
         for path, source in (
@@ -216,6 +220,10 @@ class Functions(unittest.TestCase):
             ("a.py", f"async def run(\n    a,\n) -> None:\n    # Why.\n{self.BODY}\n\nx = 1\n"),
         ):
             self.assertEqual(self.found(path, source), [(1, "run", self.STEPS)])
+
+    def test_a_python_body_goes_on_after_a_multiline_string(self):
+        source = f'def run():\n{self.BODY}        query = """\nSELECT 1\n"""\n        return query\n'
+        self.assertEqual(self.found("a.py", source), [(1, "run", [*self.STEPS, 'query = """', "SELECT 1", '"""', "return query"])])
 
     def test_short_bodiless_and_generated_functions_are_skipped(self):
         long = f"fn long() {{\n{self.BODY}}}\n"
@@ -235,7 +243,6 @@ class AgainstBase(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.addCleanup(os.chdir, os.getcwd())
         os.chdir(directory.name)
-        check.places_by_body.cache_clear()
         self.git("init", "-q")
         self.write("time.sleep(1)\n")
         self.commit()
@@ -282,6 +289,21 @@ class AgainstBase(unittest.TestCase):
         self.commit()
         self.git("mv", "crates/a/src/a.rs", "crates/a/src/renamed.rs")
         self.write(f"// rule-exception: {EXCEPTION}\n" + self.COPIED.format("run"), "crates/c/src/c.rs")
+        self.assertEqual(check.added_violations("HEAD"), [])
+
+    def test_an_edit_of_both_copies_is_not_reported(self):
+        paths = ("crates/a/src/a.rs", "crates/b/src/b.rs")
+        for path in paths:
+            self.write(self.COPIED.format("run"), path)
+        self.commit()
+        for path in paths:
+            self.write(self.COPIED.format("start").replace("step(3)", "step(33)"), path)
+        self.assertEqual(check.added_violations("HEAD"), [])
+
+    def test_a_link_to_a_directory_is_skipped(self):
+        os.symlink("sdk", "vendor.ts")
+        self.git("add", "vendor.ts")
+        self.write(self.COPIED.format("run"), "crates/a/src/a.rs")
         self.assertEqual(check.added_violations("HEAD"), [])
 
     def test_a_changed_file_that_is_not_text_is_skipped(self):
