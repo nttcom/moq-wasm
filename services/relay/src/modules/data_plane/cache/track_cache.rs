@@ -24,10 +24,15 @@ use crate::modules::{
     data_plane::cache::{
         cached_object::CachedObject,
         disk_cache::{DiskSink, StoredPayload},
+        subgroup_key::SubgroupKey,
     },
     domain::{
-        location_cursor::LocationCursor, object_cursor::ObjectCursor, session_id::SessionId,
-        single_preference::SinglePreference,
+        location_cursor::LocationCursor,
+        object_cursor::ObjectCursor,
+        session_id::SessionId,
+        single_preference::{
+            CONVERTED_DATAGRAM_SUBGROUPS, SinglePreference, converted_datagram_subgroup,
+        },
     },
 };
 
@@ -316,23 +321,58 @@ impl TrackCache {
         self.single_preferences().remove(&session_id);
     }
 
+    /// The Subgroup ID a session that keeps the track on subgroups (draft-14
+    /// §10) gets the object at `at` on, or `None` when it goes without the
+    /// object because a converted datagram and a publisher's stream subgroup
+    /// would share that ID. Whichever an egress reader could see first keeps
+    /// it, so the answer for an object never changes while its group is cached.
+    pub(crate) fn subgroup_id_for_subgroups_only_session(
+        &self,
+        at: moqt::object::Location,
+        forwarding: ForwardingPreference,
+    ) -> Option<u64> {
+        let stream_keeps = |subgroup_id| {
+            self.read()
+                .early_converted_id_subgroups
+                .contains(&SubgroupKey::Stream {
+                    group_id: at.group_id,
+                    subgroup_id,
+                })
+        };
+        match forwarding {
+            ForwardingPreference::Datagram => converted_datagram_subgroup(at.object_id)
+                .filter(|&subgroup_id| !stream_keeps(subgroup_id)),
+            ForwardingPreference::Subgroup { subgroup_id } => {
+                (subgroup_id < CONVERTED_DATAGRAM_SUBGROUPS || stream_keeps(subgroup_id))
+                    .then_some(subgroup_id)
+            }
+        }
+    }
+
     /// The forwarding preference a FETCH from the cache to `session_id`
-    /// gives `object`. A session the track went to in one preference gets
-    /// the object as live delivery gave it. Otherwise, as a draft-14 track
-    /// keeps one preference (§10), while live ingest inserts datagrams an
-    /// inferred copy in the subgroup of its Object ID is a datagram: a
-    /// draft-18 FETCH then marks it (§11.4.4), matching the live datagram
-    /// the subscriber may hold.
+    /// gives `object`, or `None` when live delivery leaves the object out. A
+    /// session the track went to in one preference gets the object as live
+    /// delivery gave it. Otherwise, as a draft-14 track keeps one preference
+    /// (§10), while live ingest inserts datagrams an inferred copy in the
+    /// subgroup of its Object ID is a datagram: a draft-18 FETCH then marks it
+    /// (§11.4.4), matching the live datagram the subscriber may hold.
     pub(crate) fn fetch_forwarding(
         &self,
         object: &CachedObject,
         session_id: SessionId,
-    ) -> ForwardingPreference {
+    ) -> Option<ForwardingPreference> {
         let single_preference = self.single_preferences().get(&session_id).copied();
-        if let Some(forwarding) =
-            single_preference.and_then(|preference| preference.forwarding(&object.object))
-        {
-            return forwarding;
+        match single_preference {
+            Some(SinglePreference::Datagrams) => return Some(ForwardingPreference::Datagram),
+            Some(SinglePreference::Subgroups) => {
+                return self
+                    .subgroup_id_for_subgroups_only_session(
+                        object.object.location,
+                        object.object.forwarding,
+                    )
+                    .map(|subgroup_id| ForwardingPreference::Subgroup { subgroup_id });
+            }
+            None => {}
         }
         let in_subgroup_of_its_object_id = object.object.forwarding
             == ForwardingPreference::Subgroup {
@@ -342,9 +382,9 @@ impl TrackCache {
             && in_subgroup_of_its_object_id
             && self.latest_live_datagram.load(AtomicOrdering::Relaxed)
         {
-            ForwardingPreference::Datagram
+            Some(ForwardingPreference::Datagram)
         } else {
-            object.object.forwarding
+            Some(object.object.forwarding)
         }
     }
 
@@ -411,6 +451,9 @@ impl TrackCache {
                 true
             }
         };
+        if let Some(cached) = ledger.objects.get(&at).cloned() {
+            ledger.record_forwarding(&cached.object);
+        }
         if let Some(seq) = recorded_arrival {
             ledger.record_datagram_arrival(at, seq);
         }
@@ -789,13 +832,14 @@ mod tests {
 
     use bytes::Bytes;
     use moqt::object::ObjectStatus;
+    use proptest::prelude::*;
 
     use super::*;
     use crate::modules::{
         data_plane::cache::{cached_object::CacheStamp, subgroup_key::SubgroupKey},
         test_support::relay_harness::fixtures::{
             cached_object::{
-                datagram_object, fetched_copy_in_subgroup, insert_aborted_group,
+                arriving_object, datagram_object, fetched_copy_in_subgroup, insert_aborted_group,
                 insert_closed_group, next_subgroup_object, open_group, status_object, stream_key,
                 stream_object, stream_object_in_subgroup, stream_object_with_payload,
             },
@@ -918,6 +962,75 @@ mod tests {
     }
 
     #[test]
+    fn a_subgroup_forwarded_while_arriving_keeps_its_converted_subgroup_id() {
+        // Arrange: a payload still arriving is forwarded before the track carries datagrams
+        let cache = TrackCache::new();
+        let subgroup_id = CONVERTED_DATAGRAM_SUBGROUPS + 3;
+        let open = cache.open_subgroup(SubgroupKey::Stream {
+            group_id: 0,
+            subgroup_id,
+        });
+        let mut arriving = arriving_object(0, 0);
+        arriving.forwarding = ForwardingPreference::Subgroup { subgroup_id };
+        let _writer = open.begin_object(arriving, 8);
+
+        // Act
+        let _ = cache.insert_live(datagram_object(0, 3));
+
+        // Assert
+        assert_eq!(
+            cache.subgroup_id_for_subgroups_only_session(
+                location(0, 3),
+                ForwardingPreference::Datagram
+            ),
+            None
+        );
+    }
+
+    proptest! {
+        #[test]
+        fn a_subgroups_only_session_never_gets_a_stream_and_a_datagram_under_one_id(
+            arrivals in prop::collection::vec((any::<bool>(), 0..4u64), 1..16)
+        ) {
+            // Arrange
+            let cache = TrackCache::new();
+            let answer = |(at, forwarding): (moqt::object::Location, ForwardingPreference)| {
+                cache.subgroup_id_for_subgroups_only_session(at, forwarding)
+            };
+            let mut inserted = Vec::new();
+            let mut answered_on_arrival = Vec::new();
+
+            // Act: datagram n and stream subgroup 2^61+n of one group, in any order
+            for (index, &(datagram, n)) in arrivals.iter().enumerate() {
+                let object = if datagram {
+                    datagram_object(0, n)
+                } else {
+                    stream_object_in_subgroup(0, CONVERTED_DATAGRAM_SUBGROUPS + n, 4 + index as u64)
+                };
+                let key = (object.object.location, object.object.forwarding);
+                let _ = cache.insert_live(object);
+                inserted.push(key);
+                answered_on_arrival.push(answer(key));
+            }
+
+            // Assert: no answer changes later, the two kinds share no ID, and a
+            // track without datagrams keeps every stream
+            let answers: Vec<_> = inserted.iter().copied().map(answer).collect();
+            prop_assert_eq!(&answers, &answered_on_arrival);
+            let (datagrams, streams): (Vec<_>, Vec<_>) = inserted
+                .iter()
+                .zip(&answers)
+                .partition(|((_, forwarding), _)| *forwarding == ForwardingPreference::Datagram);
+            for (_, id) in datagrams.iter().filter(|(_, id)| id.is_some()) {
+                prop_assert!(streams.iter().all(|(_, stream_id)| stream_id != id));
+            }
+            if datagrams.is_empty() {
+                prop_assert!(streams.iter().all(|(_, id)| id.is_some()));
+            }
+        }
+    }
+
+    #[test]
     fn a_second_fetched_copy_leaves_the_forwarding_preference_to_infer() {
         // Arrange: live ingest delivers datagrams; a FETCH filled object 5
         let cache = TrackCache::new();
@@ -929,7 +1042,7 @@ mod tests {
         let cached = cache.read().objects[&location(0, 5)].clone();
         assert_eq!(
             cache.fetch_forwarding(&cached, 1),
-            ForwardingPreference::Datagram
+            Some(ForwardingPreference::Datagram)
         );
     }
 

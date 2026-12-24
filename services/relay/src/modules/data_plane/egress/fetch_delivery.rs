@@ -186,7 +186,20 @@ async fn send_cached(
     sender: &dyn FetchSender,
     cached: &CachedObject,
 ) -> Option<moqt::object::Location> {
-    let object = load(request, sender, cached).await?;
+    let Some(forwarding) = request
+        .cache
+        .fetch_forwarding(cached, request.subscriber_session_id)
+    else {
+        let at = cached.object.location;
+        tracing::debug!(
+            group_id = at.group_id,
+            object_id = at.object_id,
+            "fetch object skipped: its Subgroup ID is shared with a converted datagram"
+        );
+        return Some(at);
+    };
+    let mut object = load(request, sender, cached).await?;
+    object.forwarding = forwarding;
     let at = object.location;
     if let Err(error) = sender.send(object).await {
         send_failed(request, sender, &error, at).await;
@@ -209,12 +222,7 @@ async fn load(
     cached: &CachedObject,
 ) -> Option<moqt::object::Object> {
     match cached.load().await {
-        Ok(mut object) => {
-            object.forwarding = request
-                .cache
-                .fetch_forwarding(cached, request.subscriber_session_id);
-            Some(object)
-        }
+        Ok(object) => Some(object),
         Err(error) => {
             tracing::warn!(
                 request_id = request.request_id,

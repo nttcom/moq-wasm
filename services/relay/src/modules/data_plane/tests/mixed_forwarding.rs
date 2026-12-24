@@ -383,3 +383,117 @@ async fn a_later_subscription_of_the_session_keeps_the_preference_its_first_one_
     // Assert: draft-14 §8.1, a FETCH copy the session takes must agree with what both subscriptions sent
     assert_eq!(sent, vec![(2, 0, ForwardingPreference::Datagram)]);
 }
+
+fn send_converted_range_subgroup(upstream: &UpstreamTrack, group_id: u64) {
+    let stream = upstream.open_stream();
+    stream.send(make_header_with(
+        group_id,
+        CONVERTED_DATAGRAM_SUBGROUPS + 3,
+        false,
+    ));
+    stream.send(make_object_in_subgroup(
+        group_id,
+        CONVERTED_DATAGRAM_SUBGROUPS + 3,
+        0,
+    ));
+    stream.fin();
+}
+
+fn on_subgroup(subgroup_id: u64) -> ForwardingPreference {
+    ForwardingPreference::Subgroup { subgroup_id }
+}
+
+#[tokio::test]
+async fn a_stream_subgroup_on_a_converted_subgroup_id_is_skipped_after_the_track_carried_datagrams()
+{
+    // Arrange: datagram (1, 3) went on converted subgroup 2^61+3
+    let harness = RelayHarness::new();
+    let mut egress = harness.start_single_preference_egress().await;
+    let upstream = harness.start_track_ingest();
+    send_group(&upstream, false, 0);
+    let mut live = sent_forwarding(&mut egress, 1).await;
+    upstream.datagram(datagram_object(1, 3).object);
+    live.extend(sent_forwarding(&mut egress, 1).await);
+
+    // Act
+    send_converted_range_subgroup(&upstream, 1);
+    send_group(&upstream, false, 2);
+    live.extend(sent_forwarding(&mut egress, 1).await);
+    assert!(matches!(egress.expect_sent().await, Sent::Closed));
+    egress
+        .assert_nothing_sent_within(NO_PUBLISH_DONE_WINDOW)
+        .await;
+    harness.wait_largest_location(location(2, 0)).await;
+    let fetched = fetched_forwarding(&harness).await;
+
+    // Assert: group 1 has one subgroup 2^61+3 and the subscription goes on
+    assert_eq!(
+        live,
+        vec![
+            (0, 0, on_subgroup(0)),
+            (1, 3, on_subgroup(CONVERTED_DATAGRAM_SUBGROUPS + 3)),
+            (2, 0, on_subgroup(0)),
+        ]
+    );
+    assert_eq!(fetched, live);
+}
+
+#[tokio::test]
+async fn a_datagram_converting_onto_an_already_forwarded_stream_subgroup_is_skipped() {
+    // Arrange: subgroup 2^61+3 of group 1 went out before the track carried datagrams
+    let harness = RelayHarness::new();
+    let mut egress = harness.start_single_preference_egress().await;
+    let upstream = harness.start_track_ingest();
+    send_group(&upstream, false, 0);
+    let mut live = sent_forwarding(&mut egress, 1).await;
+    send_converted_range_subgroup(&upstream, 1);
+    live.extend(sent_forwarding(&mut egress, 1).await);
+
+    // Act
+    upstream.datagram(datagram_object(1, 3).object);
+    upstream.datagram(datagram_object(1, 4).object);
+    live.extend(sent_forwarding(&mut egress, 1).await);
+    assert!(matches!(egress.expect_sent().await, Sent::Closed));
+    egress
+        .assert_nothing_sent_within(NO_PUBLISH_DONE_WINDOW)
+        .await;
+    harness.wait_largest_location(location(1, 4)).await;
+    let fetched = fetched_forwarding(&harness).await;
+
+    // Assert
+    assert_eq!(
+        live,
+        vec![
+            (0, 0, on_subgroup(0)),
+            (1, 0, on_subgroup(CONVERTED_DATAGRAM_SUBGROUPS + 3)),
+            (1, 4, on_subgroup(CONVERTED_DATAGRAM_SUBGROUPS + 4)),
+        ]
+    );
+    assert_eq!(fetched, live);
+}
+
+#[tokio::test]
+async fn a_stream_only_track_keeps_its_subgroup_in_the_converted_range() {
+    // Arrange
+    let harness = RelayHarness::new();
+    let mut egress = harness.start_single_preference_egress().await;
+    let upstream = harness.start_track_ingest();
+
+    // Act
+    send_group(&upstream, false, 0);
+    let mut live = sent_forwarding(&mut egress, 1).await;
+    send_converted_range_subgroup(&upstream, 1);
+    live.extend(sent_forwarding(&mut egress, 1).await);
+    harness.wait_largest_location(location(1, 0)).await;
+    let fetched = fetched_forwarding(&harness).await;
+
+    // Assert
+    assert_eq!(
+        live,
+        vec![
+            (0, 0, on_subgroup(0)),
+            (1, 0, on_subgroup(CONVERTED_DATAGRAM_SUBGROUPS + 3)),
+        ]
+    );
+    assert_eq!(fetched, live);
+}

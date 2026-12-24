@@ -1,5 +1,3 @@
-use moqt::object::{ForwardingPreference, Object};
-
 pub(crate) const CONVERTED_DATAGRAM_SUBGROUPS: u64 = 1 << 61;
 
 pub(crate) fn converted_datagram_subgroup(object_id: u64) -> Option<u64> {
@@ -15,17 +13,4 @@ pub(crate) fn converted_datagram_subgroup(object_id: u64) -> Option<u64> {
 pub(crate) enum SinglePreference {
     Subgroups,
     Datagrams,
-}
-
-impl SinglePreference {
-    pub(crate) fn forwarding(self, object: &Object) -> Option<ForwardingPreference> {
-        match (self, object.forwarding) {
-            (Self::Datagrams, _) => Some(ForwardingPreference::Datagram),
-            (Self::Subgroups, ForwardingPreference::Datagram) => {
-                converted_datagram_subgroup(object.location.object_id)
-                    .map(|subgroup_id| ForwardingPreference::Subgroup { subgroup_id })
-            }
-            (Self::Subgroups, forwarding) => Some(forwarding),
-        }
-    }
 }

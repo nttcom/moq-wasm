@@ -29,7 +29,7 @@ use crate::modules::{
         object_cursor::ObjectCursor,
         publish_done_reason::PublishDoneReason,
         session_id::SessionId,
-        single_preference::{SinglePreference, converted_datagram_subgroup},
+        single_preference::SinglePreference,
         track_key::TrackKey,
     },
     session::{
@@ -435,6 +435,8 @@ struct StreamSendTask {
     preemptible: Option<PreemptibleStream>,
     delivery_stats: Arc<DeliveryStats>,
     unencodable: Unencodable,
+    /// The session then keeps the track on subgroups.
+    keeps_one_preference: bool,
 }
 
 impl GroupSender {
@@ -554,6 +556,7 @@ impl GroupSender {
                         preemptible: None,
                         delivery_stats: self.delivery_stats.clone(),
                         unencodable: self.unencodable.clone(),
+                        keeps_one_preference,
                     };
                     match task.key {
                         SubgroupKey::Stream { group_id, subgroup_id } => {
@@ -713,6 +716,29 @@ impl GroupSender {
             if sender.is_none() {
                 // Every object of a subgroup has this priority (draft-14 §10.4.2).
                 drop(next);
+                if task.keeps_one_preference
+                    && task
+                        .source
+                        .cache
+                        .subgroup_id_for_subgroups_only_session(
+                            moqt::object::Location {
+                                group_id,
+                                object_id,
+                            },
+                            ForwardingPreference::Subgroup { subgroup_id },
+                        )
+                        .is_none()
+                {
+                    let unencodable = &task.unencodable;
+                    tracing::warn!(
+                        session_id = %unencodable.session_id, request_id = unencodable.request_id,
+                        track_namespace = %unencodable.track_key.track_namespace,
+                        track_name = %unencodable.track_key.track_name, group_id, subgroup_id,
+                        "subgroup skipped: its Subgroup ID is reserved for converted datagrams"
+                    );
+                    sent.end_reason = "reserved_subgroup_id";
+                    return sent;
+                }
                 match Self::open_stream(&task, group_id, subgroup_id, publisher_priority, deadline)
                     .await
                 {
@@ -1027,10 +1053,19 @@ impl GroupSender {
         let mut datagrams = ArrivingDatagrams::new(source, object_id);
         while let Some(object) = datagrams.next().await {
             let object_id = object.object.location.object_id;
-            let Some(subgroup_id) = converted_datagram_subgroup(object_id) else {
-                tracing::debug!(
-                    object_id,
-                    "dropping a datagram past the converted subgroups"
+            let Some(subgroup_id) = datagrams
+                .source
+                .cache
+                .subgroup_id_for_subgroups_only_session(
+                    object.object.location,
+                    ForwardingPreference::Datagram,
+                )
+            else {
+                tracing::warn!(
+                    session_id = %unencodable.session_id, request_id = unencodable.request_id,
+                    track_namespace = %unencodable.track_key.track_namespace,
+                    track_name = %unencodable.track_key.track_name, group_id, object_id,
+                    "datagram skipped: no Subgroup ID is free to send it on"
                 );
                 continue;
             };
@@ -1506,6 +1541,7 @@ mod tests {
             preemptible: None,
             delivery_stats: Arc::default(),
             unencodable: group_sender.unencodable.clone(),
+            keeps_one_preference: false,
         }))
         .await;
         (sent.object_count, sent.end_reason)
