@@ -33,7 +33,7 @@ pub async fn renew_temporary_app_token(temporary_apps_url: &str, token: &str) ->
         .context("the temporary-apps service answered without a token")
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "hmac"))]
 mod tests {
     use http_server::testing::StubServer;
     use hyper::StatusCode;

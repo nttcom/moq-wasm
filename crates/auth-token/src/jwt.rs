@@ -81,7 +81,7 @@ fn decode_json_object(segment: &str) -> Option<Map<String, Value>> {
     serde_json::from_slice(&bytes).ok()
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "hmac"))]
 mod tests {
     use serde_json::json;
 
