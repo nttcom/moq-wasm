@@ -212,7 +212,7 @@ async fn a_namespace_no_subscription_covers_is_neither_sent_nor_recorded() {
 }
 
 #[tokio::test]
-async fn a_client_is_not_told_done_for_a_namespace_whose_announcement_timed_out() {
+async fn a_client_that_never_answers_an_announcement_is_told_when_the_namespace_ends() {
     // Arrange: the relay recorded a PUBLISH_NAMESPACE that awaits its response
     let (registry, sessions, recorded) = registry_with_subscriber(SessionPeer::Client);
     let Ok(Delivery::SubscribedNamespace(announcement_id)) =
@@ -227,13 +227,13 @@ async fn a_client_is_not_told_done_for_a_namespace_whose_announcement_timed_out(
         SUBSCRIBER,
         ns(NAMESPACE),
         announcement_id,
-        Box::pin(async { Err(moqt::RequestFailure::Timeout.into()) }),
+        Box::pin(async { Err(moqt::RequestFailure::Timeout) }),
     );
     let_tasks_run().await;
     registry
         .deliver(&sessions, publisher_withdrew_from_client())
         .await;
 
-    // Assert
-    assert!(recorded.publish_namespace_dones().is_empty());
+    // Assert: only a refusal or a cancel goes without a DONE (draft-14 §6.2)
+    assert_eq!(recorded.publish_namespace_dones().len(), 1);
 }

@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use moqt::RequestFailure;
 use tokio::task::JoinHandle;
 use tracing::Instrument;
 
@@ -32,9 +33,18 @@ impl PublishNamespaceResponseTask {
                             ?error,
                             "PUBLISH_NAMESPACE not accepted"
                         );
-                        registry
-                            .publish_namespace_refused(session_id, &track_namespace, announcement)
-                            .await;
+                        if matches!(
+                            error,
+                            RequestFailure::Rejected { .. } | RequestFailure::Redirected { .. }
+                        ) {
+                            registry
+                                .publish_namespace_refused(
+                                    session_id,
+                                    &track_namespace,
+                                    announcement,
+                                )
+                                .await;
+                        }
                     }
                 }
             }
