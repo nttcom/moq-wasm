@@ -1084,4 +1084,180 @@ mod tests {
         relay.wait_for_producer(RELAY_B_SESSION).await;
         assert_eq!(relay.viewer.try_recv(), Err(TryRecvError::Empty));
     }
+
+    /// A viewer whose track the silent relay A is asked for, while the
+    /// publisher moves to relay B and relay A refuses late.
+    async fn refuse_late_after_the_publisher_moved(
+        relay: &Relay,
+        refusal: &Notify,
+        relay_a: &RecordedControlMessages,
+    ) {
+        wait_for_subscribe(relay_a).await;
+        // Relay A is overdue, and the lookup finds nobody else.
+        tokio::time::sleep(PATIENCE + Duration::from_secs(1)).await;
+        relay.move_publisher_from_relay_a_to_b();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        refusal.notify_one();
+    }
+
+    async fn publish_on_relay_a_refusing_late(
+        relay: &Relay,
+    ) -> (Arc<Notify>, RecordedControlMessages) {
+        let refusal = Arc::new(Notify::new());
+        let (session, relay_a) = recorded_session_refusing_subscribe_after(
+            refusal.clone(),
+            RequestErrorCode::TrackDoesNotExist,
+        );
+        relay.publish_on_relay_a(session).await;
+        let (session, _) = recorded_session_answering_subscribe(|| ContentExists::False);
+        relay
+            .connect_relay("relay-b", RELAY_B_SESSION, session)
+            .await;
+        (refusal, relay_a)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_new_viewer_refused_late_is_served_by_the_relay_the_publisher_moved_to() {
+        // Arrange
+        let (ctx, relay) = relay_without_a_track().await;
+        let (refusal, relay_a) = publish_on_relay_a_refusing_late(&relay).await;
+        let (handler, answered) = view(&ctx);
+
+        // Act
+        refuse_late_after_the_publisher_moved(&relay, &refusal, &relay_a).await;
+
+        // Assert
+        assert_eq!(within(answered).await.unwrap(), None);
+        assert_eq!(handler.subscribe_oks.lock().unwrap().len(), 1);
+        assert_eq!(relay_a.subscribed_track_names(), ["track"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_viewer_of_a_lost_publisher_refused_late_is_served_by_the_relay_it_moved_to() {
+        // Arrange
+        let mut relay = Relay::watching(track_key(), SessionPeer::Relay).await;
+        let (refusal, relay_a) = publish_on_relay_a_refusing_late(&relay).await;
+        relay.lose_publisher().await;
+
+        // Act
+        refuse_late_after_the_publisher_moved(&relay, &refusal, &relay_a).await;
+
+        // Assert
+        relay.wait_for_producer(RELAY_B_SESSION).await;
+        assert_eq!(relay.viewer.try_recv(), Err(TryRecvError::Empty));
+    }
+
+    /// A relay consumer alone on a track whose publisher left while another
+    /// client publisher, asked before, has not answered for `PATIENCE`.
+    async fn only_a_relay_left_with_an_overdue_publisher() -> (
+        Relay,
+        oneshot::Receiver<PublishDoneReason>,
+        Arc<Notify>,
+        RecordedControlMessages,
+    ) {
+        let relay = Relay::watching(track_key(), SessionPeer::Client).await;
+        let consumer = subscribe(
+            &relay.ctx,
+            &relay.track_key,
+            RELAY_CONSUMER_SESSION,
+            SessionPeer::Relay,
+        );
+        let (session, _) = recorded_session_answering_subscribe(|| ContentExists::False);
+        relay
+            .connect(RELAY_CONSUMER_SESSION, SessionPeer::Relay, session)
+            .await;
+        let answer = Arc::new(Notify::new());
+        let (session, publisher) = recorded_session_answering_subscribe_after(answer.clone());
+        publish_from_client(&relay, CLIENT_PUBLISHER_SESSION, session).await;
+        let entry = relay.ctx.directory.track_entry(&relay.track_key).unwrap();
+        subscribe_publishers(
+            &relay.ctx,
+            &entry,
+            VIEWER_SESSION,
+            vec![ResolvedPublisher::new(
+                UpstreamPublisher::Session(CLIENT_PUBLISHER_SESSION),
+                PublisherMatch::Exact,
+            )],
+            None,
+        );
+        wait_for_subscribe(&publisher).await;
+        relay
+            .ctx
+            .directory
+            .remove_downstream_subscription(VIEWER_SESSION, SUBSCRIBE_ID);
+        relay.lose_publisher().await;
+        tokio::time::sleep(PATIENCE * 2).await;
+        (relay, consumer, answer, publisher)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_relay_that_comes_back_waits_for_the_overdue_publisher_already_asked() {
+        // Arrange
+        let (relay, mut consumer, answer_gate, publisher) =
+            only_a_relay_left_with_an_overdue_publisher().await;
+        assert_eq!(
+            consumer.try_recv(),
+            Ok(PublishDoneReason::publisher_session_closed())
+        );
+
+        // Act
+        let handler = MockSubscribeHandler::default();
+        let answered = tokio::spawn(answer(
+            relay.ctx.clone(),
+            RELAY_CONSUMER_SESSION,
+            handler.clone(),
+        ));
+        settle().await;
+        answer_gate.notify_one();
+
+        // Assert
+        assert_eq!(within(answered).await.unwrap(), None);
+        assert_eq!(publisher.subscribed_track_names(), ["track"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_nobody_waits_for_is_unsubscribed_and_the_track_goes() {
+        // Arrange
+        let (relay, _consumer, answer_gate, publisher) =
+            only_a_relay_left_with_an_overdue_publisher().await;
+
+        // Act
+        answer_gate.notify_one();
+
+        // Assert
+        relay.wait_for_track_end().await;
+        wait_until(|| !publisher.unsubscribed_request_ids().is_empty())
+            .await
+            .expect("the upstream subscription nobody wants should be unsubscribed");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_producer_that_joins_before_the_lookup_runs_keeps_the_cache() {
+        // Arrange
+        let relay = Relay::watching(track_key(), SessionPeer::Relay).await;
+        let cache = relay.ctx.cache_store.get_or_create(&relay.track_key);
+        insert_closed_group(&cache, 0, &[0]);
+
+        // Act: the producer joins before the job runs
+        relay.ctx.directory.end_upstream_subscription(
+            LOST_PUBLISHER_SESSION,
+            LOST_REQUEST_ID,
+            PublishDoneReason::publisher_session_closed(),
+        );
+        relay.ctx.directory.register_upstream_subscription(
+            relay.track_key.clone(),
+            RELAY_B_SESSION,
+            producer_with(ProducerState {
+                subscription: upstream_subscription(LOST_REQUEST_ID),
+                peer: SessionPeer::Relay,
+                ..active_upstream(SubscriptionInitiator::Subscriber)
+            }),
+        );
+        settle().await;
+        tokio::time::advance(Duration::from_secs(10)).await;
+        cache.evict(Duration::from_secs(3600));
+
+        // Assert
+        assert!(!cache.is_empty());
+    }
 }

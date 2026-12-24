@@ -494,6 +494,77 @@ mod tests {
         assert_eq!(failure.reason, "unauthorized");
     }
 
+    const BOTH_WAIT: Waiters = Waiters {
+        has_producers: false,
+        client: true,
+        relay: true,
+        can_look_up: true,
+    };
+
+    #[test]
+    fn a_track_nobody_has_costs_one_lookup() {
+        // Arrange
+        let mut search = PublisherSearch::new(CreationState::Creating);
+        let lookup = search.look_up_for_arriving_client().unwrap();
+        let waiters = Waiters {
+            relay: false,
+            ..BOTH_WAIT
+        };
+
+        // Act
+        let decision = search.attempt_ended(lookup, None, waiters);
+
+        // Assert
+        assert_eq!(decision, Decision::CreationFailed);
+    }
+
+    #[test]
+    fn every_relay_subscribe_that_waits_begins_a_search() {
+        // Arrange: a silent publisher and one that refused the first relay
+        let [silent, refusing] = [1, 2].map(PublisherId::Session);
+        let mut search = PublisherSearch::new(CreationState::Created);
+        let (_wait, lookup) = search.await_client_producer();
+        let overdue = search.start_for(silent, Attempt::EXACT_CLIENT);
+        let refused = search.start_for(refusing.clone(), Attempt::EXACT_CLIENT);
+        let waiters = Waiters {
+            client: false,
+            ..BOTH_WAIT
+        };
+        search.attempt_ended(lookup.unwrap(), None, waiters);
+        search.attempt_ended(
+            refused,
+            Some(CreationFailure::publisher_not_found()),
+            waiters,
+        );
+        search.attempt_overdue(overdue, waiters);
+
+        // Act: the next relay, after the first one cancelled
+        search.await_client_producer();
+
+        // Assert
+        assert!(search.may_try(&refusing, SessionPeer::Relay));
+    }
+
+    #[test]
+    fn a_clients_lookup_is_followed_by_the_relays_own() {
+        // Arrange: a relay starts to wait while a client's lookup is under way
+        let mut search = PublisherSearch::new(CreationState::Creating);
+        let client_lookup = search.look_up_for_arriving_client().unwrap();
+        search.await_client_producer();
+
+        // Act
+        let decision = search.attempt_ended(client_lookup, None, BOTH_WAIT);
+
+        // Assert: one lookup each, and nobody has the track
+        let Decision::LookUp(SessionPeer::Relay, relay_lookup) = decision else {
+            panic!("the relay should have its lookup, got {decision:?}");
+        };
+        assert_eq!(
+            search.attempt_ended(relay_lookup, None, BOTH_WAIT),
+            Decision::CreationFailed
+        );
+    }
+
     #[derive(Clone, Debug)]
     enum Operation {
         Start(Attempt),
