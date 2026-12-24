@@ -472,7 +472,7 @@ mod tests {
         // Arrange
         let table = Arc::new(InMemoryLocalPubSubDirectory::new());
         let TrackLookup::Started(creation, _reservation) =
-            table.track_or_begin_creation(&track_key(), SessionPeer::Client)
+            table.track_or_begin_creation(&track_key(), SUBSCRIBER_SESSION, SessionPeer::Client)
         else {
             panic!("the first SUBSCRIBE starts the creation");
         };
@@ -495,7 +495,7 @@ mod tests {
         // Arrange: the track ends as the publisher sends SUBSCRIBE_OK
         let table = Arc::new(InMemoryLocalPubSubDirectory::new());
         let TrackLookup::Started(_creation, _reservation) =
-            table.track_or_begin_creation(&track_key(), SessionPeer::Client)
+            table.track_or_begin_creation(&track_key(), SUBSCRIBER_SESSION, SessionPeer::Client)
         else {
             panic!("the first SUBSCRIBE starts the creation");
         };
@@ -540,7 +540,7 @@ mod tests {
         // Arrange: the first SUBSCRIBE waits for its answer
         let table = Arc::new(InMemoryLocalPubSubDirectory::new());
         let TrackLookup::Started(creation, reservation) =
-            table.track_or_begin_creation(&track_key(), SessionPeer::Client)
+            table.track_or_begin_creation(&track_key(), SUBSCRIBER_SESSION, SessionPeer::Client)
         else {
             panic!("the first SUBSCRIBE starts the creation");
         };
@@ -598,7 +598,7 @@ mod tests {
         // Arrange: the new entry's own SUBSCRIBE to the same publisher is in flight too
         let table = Arc::new(InMemoryLocalPubSubDirectory::new());
         let TrackLookup::Started(_old_creation, old_reservation) =
-            table.track_or_begin_creation(&track_key(), SessionPeer::Client)
+            table.track_or_begin_creation(&track_key(), SUBSCRIBER_SESSION, SessionPeer::Client)
         else {
             panic!("the first SUBSCRIBE starts the creation");
         };
@@ -627,7 +627,7 @@ mod tests {
             .expect("the old SUBSCRIBE should be sent");
         table.remove_upstream_track(&track_key());
         let TrackLookup::Started(new_creation, new_reservation) =
-            table.track_or_begin_creation(&track_key(), SessionPeer::Client)
+            table.track_or_begin_creation(&track_key(), SUBSCRIBER_SESSION, SessionPeer::Client)
         else {
             panic!("a SUBSCRIBE after the removal starts a new creation");
         };
@@ -663,7 +663,7 @@ mod tests {
         // Arrange: the old entry is gone while its prefix SUBSCRIBE is in flight
         let table = Arc::new(InMemoryLocalPubSubDirectory::new());
         let TrackLookup::Started(_old_creation, old_reservation) =
-            table.track_or_begin_creation(&track_key(), SessionPeer::Client)
+            table.track_or_begin_creation(&track_key(), SUBSCRIBER_SESSION, SessionPeer::Client)
         else {
             panic!("the first SUBSCRIBE starts the creation");
         };
@@ -689,7 +689,7 @@ mod tests {
             .expect("the old SUBSCRIBE should be sent");
         table.remove_upstream_track(&track_key());
         let TrackLookup::Started(new_creation, new_reservation) =
-            table.track_or_begin_creation(&track_key(), SessionPeer::Client)
+            table.track_or_begin_creation(&track_key(), SUBSCRIBER_SESSION, SessionPeer::Client)
         else {
             panic!("a SUBSCRIBE after the removal starts a new creation");
         };
@@ -758,7 +758,7 @@ mod tests {
         // cleanup found no wait for that PUBLISH to end
         let table = Arc::new(InMemoryLocalPubSubDirectory::new());
         let TrackLookup::Started(creation, reservation) =
-            table.track_or_begin_creation(&track_key(), SessionPeer::Client)
+            table.track_or_begin_creation(&track_key(), SUBSCRIBER_SESSION, SessionPeer::Client)
         else {
             panic!("the first SUBSCRIBE starts the creation");
         };

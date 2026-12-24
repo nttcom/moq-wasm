@@ -246,7 +246,8 @@ pub(crate) struct Track {
     lookups: usize,
     /// The publishers sent a SUBSCRIBE since a producer last joined.
     tried: HashSet<PublisherId>,
-    /// The session of the latest client SUBSCRIBE that waited for a creation.
+    /// The latest client to reserve the track, named in the logs of a retried
+    /// creation; `reservations` says whether a client still waits.
     waiting_client: Option<SessionId>,
     reservations: Reservations,
     pending_consumers: HashSet<SessionId>,
@@ -506,10 +507,6 @@ impl Track {
             })
     }
 
-    pub(crate) fn record_waiting_client(&mut self, session_id: SessionId) {
-        self.waiting_client = Some(session_id);
-    }
-
     pub(crate) fn record_tried(&mut self, publishers: impl IntoIterator<Item = PublisherId>) {
         self.tried.extend(publishers);
     }
@@ -559,9 +556,12 @@ impl Track {
         }
     }
 
-    pub(crate) fn reserve(&mut self, peer: SessionPeer) {
+    pub(crate) fn reserve(&mut self, session_id: SessionId, peer: SessionPeer) {
         match peer {
-            SessionPeer::Client => self.reservations.client += 1,
+            SessionPeer::Client => {
+                self.reservations.client += 1;
+                self.waiting_client = Some(session_id);
+            }
             SessionPeer::Relay => self.reservations.relay += 1,
         }
     }
@@ -838,7 +838,7 @@ mod tests {
         let mut track = Track::new(CreationState::Created, 0);
 
         // Act
-        track.reserve(SessionPeer::Relay);
+        track.reserve(1, SessionPeer::Relay);
 
         // Assert
         assert!(track.wants(SessionPeer::Client));
@@ -851,7 +851,7 @@ mod tests {
         let mut track = Track::new(CreationState::Created, 0);
 
         // Act
-        track.reserve(SessionPeer::Client);
+        track.reserve(1, SessionPeer::Client);
 
         // Assert
         assert!(track.wants(SessionPeer::Client));

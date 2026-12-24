@@ -186,7 +186,10 @@ fn look_up_track(
     if is_latched_malformed(&ctx.cache_store, track_key) {
         return Lookup::Malformed;
     }
-    match ctx.directory.track_or_begin_creation(track_key, requester) {
+    match ctx
+        .directory
+        .track_or_begin_creation(track_key, session_id, requester)
+    {
         TrackLookup::Ready(upstream_track, reservation) => Lookup::Found(UpstreamTrackAccess {
             largest_location: existing_track_largest(&ctx.cache_store, track_key, &upstream_track),
             upstream_track,
@@ -194,10 +197,6 @@ fn look_up_track(
         }),
         TrackLookup::Creating(creation, reservation) => {
             tracing::debug!("another SUBSCRIBE is creating the track; waiting");
-            if requester == SessionPeer::Client {
-                ctx.directory
-                    .record_waiting_client(reservation.entry(), session_id);
-            }
             Lookup::Creating(
                 AwaitedTrack {
                     reservation,
@@ -208,10 +207,6 @@ fn look_up_track(
         }
         TrackLookup::Started(creation, reservation) => {
             let cache_before_subscribe = cached_largest(&ctx.cache_store, track_key);
-            if requester == SessionPeer::Client {
-                ctx.directory
-                    .record_waiting_client(reservation.entry(), session_id);
-            }
             if let Some(new_group_request) = new_group_request {
                 ctx.directory
                     .record_new_group_request(reservation.entry(), new_group_request);

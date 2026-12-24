@@ -429,7 +429,11 @@ mod tests {
             LOST_REQUEST_ID,
             PublishDoneReason::publisher_session_closed(),
         );
-        let lookup = directory.track_or_begin_creation(&relay.track_key, SessionPeer::Client);
+        let lookup = directory.track_or_begin_creation(
+            &relay.track_key,
+            VIEWER_SESSION,
+            SessionPeer::Client,
+        );
         directory.remove_downstream_subscription(VIEWER_SESSION, SUBSCRIBE_ID);
 
         // Assert
@@ -762,7 +766,7 @@ mod tests {
 
         // Act
         let (handler, answered) = view(&ctx);
-        wait_until(|| ctx.directory.has_waiting_client(&track_key()))
+        wait_until(|| ctx.directory.client_remains(&track_key()))
             .await
             .expect("the viewer should join the creation");
         refusal.notify_one();
@@ -794,12 +798,15 @@ mod tests {
         settle().await;
 
         // Act
-        while !answered.is_finished() {
-            for (task, _) in ctx.directory.steps.held() {
-                ctx.directory.steps.release(task);
+        within(async {
+            while !answered.is_finished() {
+                for (task, _) in ctx.directory.steps.held() {
+                    ctx.directory.steps.release(task);
+                }
+                settle().await;
             }
-            settle().await;
-        }
+        })
+        .await;
 
         // Assert
         assert_eq!(answered.await.unwrap(), None);
