@@ -102,6 +102,11 @@ impl SubscriptionEnds {
     }
 
     #[cfg(test)]
+    fn open_len(&self) -> usize {
+        self.lock().open.len()
+    }
+
+    #[cfg(test)]
     pub(crate) fn session_ended(&self) -> bool {
         self.lock().session_ended
     }
@@ -169,6 +174,23 @@ mod tests {
 
         // Assert
         assert!(matches!(end.done().now_or_never(), Some(None)));
+    }
+
+    #[tokio::test]
+    async fn a_subscription_end_is_dropped_with_its_last_holder() {
+        // Arrange
+        let (sender, _receiver) = channel();
+        let ends = sender.subscription_ends();
+        let end = ends.register(0);
+        let done = end.done();
+
+        // Act
+        drop(end);
+        let while_awaited = ends.open_len();
+        drop(done);
+
+        // Assert
+        assert_eq!((while_awaited, ends.open_len()), (1, 0));
     }
 
     #[tokio::test]
