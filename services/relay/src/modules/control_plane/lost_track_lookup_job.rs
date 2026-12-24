@@ -18,22 +18,26 @@ impl LostTrackLookupJob {
         let join_handle = tokio::spawn(async move {
             while let Some(LostTrack {
                 entry,
-                viewer_session_id,
+                waiting_session_id,
+                requester,
                 attempt,
             }) = lost_tracks.recv().await
             {
                 tracing::debug!(
                     track_namespace = %entry.track_key.track_namespace,
                     track_name = %entry.track_key.track_name,
-                    "looking up publishers again for a track without a producer"
+                    "looking up publishers again for a track"
                 );
-                // The next publisher's ingest clears this; without one the
-                // cache is purged even if the viewers leave during the lookup.
-                ctx.cache_store.publisher_left(&entry.track_key);
+                // A lookup for a client is for a track without a producer. The
+                // next publisher's ingest clears this; without one the cache is
+                // purged even if the viewers leave during the lookup.
+                if requester == SessionPeer::Client {
+                    ctx.cache_store.publisher_left(&entry.track_key);
+                }
                 let _task = TrackCreationTask::run(
                     ctx.clone(),
-                    viewer_session_id,
-                    SessionPeer::Client,
+                    waiting_session_id,
+                    requester,
                     entry,
                     attempt,
                     None,
@@ -67,7 +71,7 @@ mod tests {
     use crate::modules::{
         auth::verified_token::VerifiedToken,
         control_plane::{
-            sequences::subscribe::pending_producer_task::subscribe_publishers,
+            sequences::subscribe::pending_producer_task::{PATIENCE, subscribe_publishers},
             upstream_publisher_resolver::{ResolvedPublisher, UpstreamPublisher},
         },
         control_plane::{
@@ -650,7 +654,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_timed_out_creation_is_not_looked_up_again() {
+    async fn a_viewer_whose_publisher_timed_out_is_served_by_another() {
         // Arrange: the publisher moves to relay B as the SUBSCRIBE to A times out
         let (ctx, relay) = relay_without_a_track().await;
         let registry = relay.registry.clone();
@@ -669,8 +673,8 @@ mod tests {
         let failure = within(answered).await.unwrap();
 
         // Assert
-        assert_eq!(failure.unwrap().code, RequestErrorCode::Timeout);
-        assert!(relay_b.subscribed_track_names().is_empty());
+        assert_eq!(failure, None);
+        assert_eq!(relay_b.subscribed_track_names(), ["track"]);
     }
 
     #[tokio::test]
@@ -855,6 +859,7 @@ mod tests {
         // Assert
         assert_eq!(relay.viewer.try_recv(), Err(TryRecvError::Empty));
         relay.wait_for_producer(RELAY_B_SESSION).await;
+        assert_eq!(silent.subscribed_track_names(), ["track"]);
     }
 
     #[tokio::test(start_paused = true)]
@@ -893,5 +898,70 @@ mod tests {
         // Assert
         assert_eq!(within(answered).await.unwrap(), None);
         assert_eq!(handler.subscribe_oks.lock().unwrap().len(), 1);
+        assert_eq!(silent.subscribed_track_names(), ["track"]);
+    }
+
+    /// A client publisher of the namespace that answers once `answer` says so.
+    async fn late_publisher(
+        ctx: &RelayContext,
+        relay: &Relay,
+        answer: Arc<Notify>,
+    ) -> RecordedControlMessages {
+        let (session, recorded) = recorded_session_answering_subscribe_after(answer);
+        relay
+            .connect(CLIENT_PUBLISHER_SESSION, SessionPeer::Client, session)
+            .await;
+        ctx.namespaces
+            .state()
+            .publish(CLIENT_PUBLISHER_SESSION, SessionPeer::Client, 0, &ns("ns"));
+        recorded
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_viewer_is_served_by_a_publisher_that_answers_after_patience() {
+        // Arrange
+        let (ctx, relay) = relay_without_a_track().await;
+        let answer = Arc::new(Notify::new());
+        let publisher = late_publisher(&ctx, &relay, answer.clone()).await;
+        let (handler, answered) = view(&ctx);
+        wait_for_subscribe(&publisher).await;
+
+        // Act
+        tokio::time::sleep(PATIENCE * 2).await;
+        answer.notify_one();
+
+        // Assert
+        assert_eq!(within(answered).await.unwrap(), None);
+        assert_eq!(handler.subscribe_oks.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_late_answer_nobody_needs_is_unsubscribed_and_leaves_no_track() {
+        // Arrange: the viewer gives up after the SUBSCRIBE became overdue
+        let (ctx, relay) = relay_without_a_track().await;
+        let answer = Arc::new(Notify::new());
+        let publisher = late_publisher(&ctx, &relay, answer.clone()).await;
+        let SubscribeStep::Waiting(pending, _wait) = Subscribe
+            .begin(
+                &ctx,
+                VIEWER_SESSION,
+                Box::new(MockSubscribeHandler::default()),
+            )
+            .await
+        else {
+            panic!("the SUBSCRIBE should wait for the track's creation");
+        };
+        wait_for_subscribe(&publisher).await;
+        tokio::time::sleep(PATIENCE * 2).await;
+
+        // Act
+        pending.cancel(&ctx).await;
+        answer.notify_one();
+
+        // Assert
+        assert!(!ctx.directory.has_track(&track_key()));
+        wait_until(|| !publisher.unsubscribed_request_ids().is_empty())
+            .await
+            .expect("the late SUBSCRIBE_OK should be unsubscribed");
     }
 }

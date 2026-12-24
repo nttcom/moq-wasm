@@ -1,16 +1,22 @@
 //! A relay SUBSCRIBE at a track that only other relays feed, while this relay
 //! has a client publisher of its own.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use moqt::{RequestErrorCode, object::ContentExists};
-use tokio::sync::Notify;
+use tokio::{sync::Notify, time::Instant};
 
-use super::{pending_producer_task::subscribe_publishers, *};
+use super::{
+    pending_producer_task::{PATIENCE, subscribe_publishers},
+    *,
+};
 use crate::modules::{
     auth::verified_token::VerifiedToken,
     cascading::route_registry::RelayInfo,
-    control_plane::upstream_publisher_resolver::{ResolvedPublisher, UpstreamPublisher},
+    control_plane::{
+        lost_track_lookup_job::LostTrackLookupJob,
+        upstream_publisher_resolver::{ResolvedPublisher, UpstreamPublisher},
+    },
     directory::track::{ProducerState, SubscriptionInitiator},
     domain::publisher_match::PublisherMatch,
     session::{Session, session_repository::NewSession},
@@ -23,7 +29,7 @@ use crate::modules::{
             MockSubscribeHandler, RecordedControlMessages, add_recorded_relay_session,
             detached_session_repository, mock_session_never_answering_subscribe,
             recorded_session_answering_subscribe, recorded_session_answering_subscribe_after,
-            recorded_session_refusing_subscribe,
+            recorded_session_refusing_subscribe, wait_until,
         },
         ns, within,
     },
@@ -246,8 +252,92 @@ async fn a_lookup_for_a_relay_leaves_the_viewers_lost_publisher_to_be_looked_up_
 
     // Act
     ctx.directory.remove_session(RELAY_PRODUCER);
+    let lost = within(lost_tracks.recv())
+        .await
+        .expect("the client viewer's track is kept for a lookup at other relays");
+    // The lookup, which the relay waits for too, finds nobody.
+    ctx.directory.found_no_publisher(&lost.entry);
+    ctx.directory
+        .pending_producer_ended(&lost.entry, None, lost.attempt);
     finish(&ctx, RELAY_SUBSCRIBER, step).await;
 
-    // Assert: the client viewer's track is kept for a lookup at other relays
-    assert!(within(lost_tracks.recv()).await.is_some());
+    // Assert
+    assert_eq!(lost.requester, SessionPeer::Client);
+    assert_eq!(
+        answers(&handler),
+        (0, vec![RequestErrorCode::TrackDoesNotExist])
+    );
+}
+
+/// A publisher that records its SUBSCRIBEs and leaves them unanswered.
+fn silent_publisher() -> (Box<dyn Session>, RecordedControlMessages) {
+    recorded_session_answering_subscribe_after(Arc::default())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_relay_subscribe_at_a_silent_publisher_is_refused_with_timeout_after_patience() {
+    // Arrange
+    let (publisher, _silent) = silent_publisher();
+    let ctx = relay_fed_track(Some(publisher)).await;
+    let started = Instant::now();
+
+    // Act
+    let handler = serve(&ctx, RELAY_SUBSCRIBER).await;
+
+    // Assert: before the relay that asks would time out
+    assert_eq!(answers(&handler), (0, vec![RequestErrorCode::Timeout]));
+    assert!(started.elapsed() >= PATIENCE);
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_second_relay_subscribe_does_not_wait_again_for_a_silent_publisher() {
+    // Arrange
+    let (publisher, silent) = silent_publisher();
+    let ctx = relay_fed_track(Some(publisher)).await;
+    let _job = LostTrackLookupJob::run(ctx.clone());
+    serve(&ctx, RELAY_SUBSCRIBER).await;
+    let started = Instant::now();
+
+    // Act
+    let handler = serve(&ctx, OTHER_RELAY_SUBSCRIBER).await;
+
+    // Assert: the lookups never ask the silent publisher again
+    assert_eq!(answers(&handler), (0, vec![RequestErrorCode::Timeout]));
+    assert!(started.elapsed() < PATIENCE);
+    assert_eq!(silent.subscribed_track_names(), ["track"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_waiting_relay_is_served_by_a_local_publisher_that_appeared_meanwhile() {
+    // Arrange: the second publisher appears after the silent one was asked
+    let (publisher, silent) = silent_publisher();
+    let ctx = relay_fed_track(Some(publisher)).await;
+    let _job = LostTrackLookupJob::run(ctx.clone());
+    let handler = MockSubscribeHandler::default();
+    let step = Subscribe
+        .begin(&ctx, RELAY_SUBSCRIBER, Box::new(handler.clone()))
+        .await;
+    wait_until(|| !silent.subscribed_track_names().is_empty())
+        .await
+        .expect("the silent publisher should be asked");
+    const SECOND_PUBLISHER: SessionId = 3;
+    let (session, _) = answering_publisher();
+    ctx.forwarder.repository.lock().await.add(NewSession {
+        session_id: SECOND_PUBLISHER,
+        session,
+        session_span: tracing::Span::none(),
+        peer: SessionPeer::Client,
+        verified_token: VerifiedToken::full_access(),
+    });
+    ctx.namespaces
+        .state()
+        .publish(SECOND_PUBLISHER, SessionPeer::Client, 0, &ns("ns"));
+
+    // Act
+    finish(&ctx, RELAY_SUBSCRIBER, step).await;
+
+    // Assert
+    assert_eq!(answers(&handler), (1, vec![]));
+    assert_eq!(silent.subscribed_track_names(), ["track"]);
 }

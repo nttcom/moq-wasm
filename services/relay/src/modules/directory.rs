@@ -17,9 +17,7 @@ use crate::modules::test_support::{steps::Steps, track_steps::TrackStep};
 use crate::modules::{
     data_plane::ingress::ingest_task::UpstreamEnd,
     directory::{
-        publisher_search::{
-            Attempt, AttemptId, CreationFailure, CreationState, PendingProducersOutcome,
-        },
+        publisher_search::{Attempt, AttemptId, CreationFailure, CreationState, Decision},
         track::{
             Consumer, DownstreamSubscription, Producer, PublishWaitId,
             ReleasedUpstreamSubscription, RemovedDownstreamSubscription,
@@ -47,11 +45,14 @@ pub(crate) struct TrackEntry {
     generation: u64,
 }
 
-/// A track kept for a lookup: one that lost its last producer, or one whose
-/// creation failed while a client waits for it.
+/// A track kept for a publisher lookup, before whoever waits for it is refused
+/// or ended.
 pub(crate) struct LostTrack {
     pub(crate) entry: TrackEntry,
-    pub(crate) viewer_session_id: SessionId,
+    /// A subscriber waiting for the lookup.
+    pub(crate) waiting_session_id: SessionId,
+    /// Whom the lookup asks as: a relay's asks local publishers only.
+    pub(crate) requester: SessionPeer,
     /// The lookup's attempt.
     pub(crate) attempt: AttemptId,
 }
@@ -557,11 +558,15 @@ impl InMemoryLocalPubSubDirectory {
             Entry::Occupied(mut entry) => {
                 let track = entry.get_mut();
                 track.reserve(session_id, requester);
-                if track.producers.is_empty() {
-                    TrackLookup::Creating(track.search.creation(), reservation(track))
-                } else if requester == SessionPeer::Relay && !track.has_client_producer() {
+                if requester == SessionPeer::Relay && !track.has_client_producer() {
                     let (creation, lookup) = track.search.await_client_producer();
                     match lookup {
+                        Some(lookup) => TrackLookup::Started(creation, reservation(track), lookup),
+                        None => TrackLookup::Creating(creation, reservation(track)),
+                    }
+                } else if track.producers.is_empty() {
+                    let creation = track.search.creation();
+                    match track.search.look_up_for_arriving_client() {
                         Some(lookup) => TrackLookup::Started(creation, reservation(track), lookup),
                         None => TrackLookup::Creating(creation, reservation(track)),
                     }
@@ -573,7 +578,10 @@ impl InMemoryLocalPubSubDirectory {
                 let mut track = self.new_track(CreationState::Creating);
                 track.reserve(session_id, requester);
                 let lookup = track.search.start(Attempt::EXACT_CLIENT);
-                let creation = track.search.creation();
+                let creation = match requester {
+                    SessionPeer::Client => track.search.creation(),
+                    SessionPeer::Relay => track.search.await_client_producer().0,
+                };
                 let reservation = reservation(&track);
                 entry.insert(track);
                 TrackLookup::Started(creation, reservation, lookup)
@@ -641,41 +649,62 @@ impl InMemoryLocalPubSubDirectory {
         self.end_pending_producer(track, failure, attempt)
     }
 
+    /// The attempt's SUBSCRIBE is unanswered for too long for anyone to wait
+    /// for it. Returns whether the track ended.
+    pub(crate) fn attempt_overdue(&self, entry: &TrackEntry, attempt: AttemptId) -> bool {
+        let Some(mut track) = self.occupied_track(entry) else {
+            return false;
+        };
+        let decision = track.get_mut().attempt_overdue(attempt, self.can_look_up());
+        self.apply(track, decision)
+    }
+
     fn end_pending_producer(
         &self,
         mut track: OccupiedEntry<'_, TrackKey, Track>,
         failure: Option<CreationFailure>,
         attempt: AttemptId,
     ) -> bool {
-        let has_producers = !track.get().producers.is_empty();
-        match track
+        let decision = track
             .get_mut()
-            .search
-            .pending_producer_ended(attempt, failure, has_producers)
-        {
-            PendingProducersOutcome::Kept => {
-                if !track.get().producers.is_empty() {
-                    let track_key = track.key().clone();
-                    self.end_relay_consumers(track.get_mut(), &track_key);
+            .attempt_ended(attempt, failure, self.can_look_up());
+        self.apply(track, decision)
+    }
+
+    fn can_look_up(&self) -> bool {
+        self.lost_tracks
+            .get()
+            .is_some_and(|sender| !sender.is_closed())
+    }
+
+    /// Returns whether it ended a track that had lost its producers.
+    fn apply(&self, mut track: OccupiedEntry<'_, TrackKey, Track>, decision: Decision) -> bool {
+        let track_key = track.key().clone();
+        match decision {
+            Decision::Keep => {
+                self.end_relay_consumers(track.get_mut(), &track_key);
+                false
+            }
+            Decision::LookUp(requester, attempt) => {
+                self.end_relay_consumers(track.get_mut(), &track_key);
+                if let Some(sender) = self.lost_tracks.get()
+                    && let Some(waiting_session_id) = track.get().waiting(requester)
+                {
+                    let _ = sender.send(LostTrack {
+                        entry: Self::entry_of(&track_key, track.get()),
+                        waiting_session_id,
+                        requester,
+                        attempt,
+                    });
                 }
                 false
             }
-            PendingProducersOutcome::CreationFailed => {
-                let track_key = track.key().clone();
-                if self.look_up_publishers_again(track.get_mut(), &track_key, Track::begin_retry) {
-                    return false;
-                }
+            Decision::CreationFailed => {
                 track.get_mut().search.fail_creation();
                 track.remove();
                 false
             }
-            PendingProducersOutcome::Ended(end) => {
-                let track_key = track.key().clone();
-                if self.look_up_publishers_again(track.get_mut(), &track_key, |track| {
-                    track.begin_lookup(&end)
-                }) {
-                    return false;
-                }
+            Decision::Ended(end) => {
                 track.get_mut().search.fail_creation();
                 self.end_downstream_subscriptions(track.get_mut(), end);
                 track.remove();
@@ -944,27 +973,6 @@ impl InMemoryLocalPubSubDirectory {
             .then_some(track_key)
     }
 
-    fn look_up_publishers_again(
-        &self,
-        track: &mut Track,
-        track_key: &TrackKey,
-        begin: impl FnOnce(&mut Track) -> Option<(SessionId, AttemptId)>,
-    ) -> bool {
-        let Some(sender) = self.lost_tracks.get() else {
-            return false;
-        };
-        let Some((viewer_session_id, attempt)) = begin(track) else {
-            return false;
-        };
-        sender
-            .send(LostTrack {
-                entry: Self::entry_of(track_key, track),
-                viewer_session_id,
-                attempt,
-            })
-            .is_ok()
-    }
-
     fn end_publisher_subscription(
         &self,
         track_key: &TrackKey,
@@ -984,13 +992,9 @@ impl InMemoryLocalPubSubDirectory {
         }
         if !track.get().producers.is_empty() {
             self.end_relay_consumers(track.get_mut(), track_key);
-        } else if !track.get_mut().search.outlive_last_producer(end.clone())
-            && !self.look_up_publishers_again(track.get_mut(), track_key, |track| {
-                track.begin_lookup(&end)
-            })
-        {
-            self.end_downstream_subscriptions(track.get_mut(), end);
-            track.remove();
+        } else if !track.get_mut().search.outlive_last_producer(end.clone()) {
+            let decision = track.get_mut().last_producer_left(end, self.can_look_up());
+            self.apply(track, decision);
         }
         true
     }
@@ -1108,10 +1112,14 @@ impl InMemoryLocalPubSubDirectory {
         if !track.producers.is_empty() {
             track.report_upstream_forward(&track_key);
         } else if !(downstream_remains
-            && (!had_producers
-                || track
+            && if had_producers {
+                track
                     .search
-                    .outlive_last_producer(PublishDoneReason::publisher_session_closed())))
+                    .outlive_last_producer(PublishDoneReason::publisher_session_closed())
+            } else {
+                // Relays alone do not wait for overdue attempts.
+                client_remains || track.search.has_fresh_attempts()
+            })
         {
             self.end_downstream_subscriptions(track, PublishDoneReason::publisher_session_closed());
             entry.remove();
@@ -1119,11 +1127,11 @@ impl InMemoryLocalPubSubDirectory {
         released_upstream_subscriptions
     }
 
-    /// Split horizon: ends the relay consumers of a track that has producers
-    /// but no client producer and no pending upstream SUBSCRIBE. Client
-    /// consumers stay.
+    /// Split horizon: ends the relay consumers of a track that no client
+    /// producer feeds and no attempt that is not overdue can. Client consumers
+    /// stay.
     fn end_relay_consumers(&self, track: &mut Track, track_key: &TrackKey) {
-        if track.producers.is_empty() || track.serves_relay_consumers() {
+        if track.serves_relay_consumers() {
             return;
         }
         let relay_keys: Vec<_> = track

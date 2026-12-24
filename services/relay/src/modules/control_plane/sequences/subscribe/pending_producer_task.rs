@@ -76,6 +76,11 @@ pub(crate) fn subscribe_initiated(
     }
 }
 
+/// How long anything waits for an upstream SUBSCRIBE before the attempt is
+/// overdue: well below moqt's 10 s response timeout, so that a relay waiting
+/// here is answered before its own request times out.
+pub(crate) const PATIENCE: Duration = Duration::from_secs(2);
+
 pub(crate) const PUBLISH_HANDOFF_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A refusal as malformed latches the track (draft-18 §2.4.2).
@@ -146,7 +151,11 @@ impl PendingProducerTask {
         #[cfg(test)]
         ctx.directory
             .steps
-            .before(TrackStep::TaskBegin(resolved.publisher.clone()))
+            .before(TrackStep::TaskBegin(
+                resolved.publisher.clone(),
+                entry.clone(),
+                attempt,
+            ))
             .await;
         let Some(publisher_session_id) = ctx
             .upstream_publisher_resolver
@@ -170,6 +179,33 @@ impl PendingProducerTask {
             );
             return Outcome::Ended(None);
         }
+        let answer = Self::answer_or_hand_off(
+            ctx,
+            entry,
+            subscriber_session_id,
+            publisher_session_id,
+            new_group_request,
+        );
+        tokio::pin!(answer);
+        tokio::select! {
+            outcome = &mut answer => outcome,
+            () = tokio::time::sleep(PATIENCE) => {
+                if ctx.directory.attempt_overdue(entry, attempt) {
+                    ctx.cache_store.publisher_left(track_key);
+                }
+                answer.await
+            }
+        }
+    }
+
+    async fn answer_or_hand_off(
+        ctx: &RelayContext,
+        entry: &TrackEntry,
+        subscriber_session_id: SessionId,
+        publisher_session_id: SessionId,
+        new_group_request: Option<u64>,
+    ) -> Outcome {
+        let track_key = &entry.track_key;
         #[cfg(test)]
         ctx.directory.steps.before(TrackStep::TaskAnswer).await;
         let outcome = Self::answer(

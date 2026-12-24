@@ -422,14 +422,8 @@ impl Subscribe {
         track: AwaitedTrack,
     ) -> SubscribeStep {
         let access = match created_track(ctx, track) {
-            // A relay SUBSCRIBE is accepted only on a track a client feeds.
-            Ok(access)
-                if request.requester == SessionPeer::Client
-                    || access.upstream_track.has_client_producer() =>
-            {
-                access
-            }
-            Ok(UpstreamTrackAccess { reservation, .. }) | Err(reservation) => {
+            Ok(access) => access,
+            Err(reservation) => {
                 return self
                     .serve(ctx, session_id, request, Some(reservation))
                     .await;

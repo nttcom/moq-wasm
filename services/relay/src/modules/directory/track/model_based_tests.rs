@@ -30,7 +30,10 @@ use crate::modules::{
         upstream_publisher_resolver::UpstreamPublisher,
     },
     data_plane::ingress::ingest_task::UpstreamEnd,
-    directory::publisher_search::CreationState,
+    directory::{
+        TrackEntry,
+        publisher_search::{AttemptId, CreationState},
+    },
     domain::{publisher_match::PublisherMatch, session_peer::SessionPeer},
     session::{
         Session, handler::publish::PublishHandler, moqt_session_event::MoqtSessionEvent,
@@ -97,6 +100,8 @@ enum SubscribeWork {
 
 struct UpstreamTask {
     task: task::Id,
+    entry: TrackEntry,
+    attempt: AttemptId,
     /// Set once the publisher accepted the SUBSCRIBE. The SUBSCRIBE_OK stays
     /// in flight until `taskAdmit`.
     request_id: Option<u64>,
@@ -232,6 +237,15 @@ impl Driver {
                 self.release(self.tasks[&step.task()].task).await;
             }
             "taskAnswer" => self.answer(&step.task(), step.accepted()).await,
+            // What the task does `PATIENCE` after its SUBSCRIBE began; the
+            // test's clock never gets there by itself.
+            "taskOverdue" => {
+                let task = &self.tasks[&step.task()];
+                self.ctx
+                    .directory
+                    .attempt_overdue(&task.entry, task.attempt);
+                settle().await;
+            }
             "taskAdmit" => {
                 let task = step.task();
                 let request_id = self.tasks[&task].request_id.unwrap();
@@ -591,7 +605,7 @@ impl Driver {
     fn adopt_tasks(&mut self, model_id: u64) {
         let held = self.ctx.directory.steps.held();
         for (task, step) in held {
-            let TrackStep::TaskBegin(publisher) = step else {
+            let TrackStep::TaskBegin(publisher, entry, attempt) = step else {
                 continue;
             };
             if self.tasks.values().any(|known| known.task == task) {
@@ -608,6 +622,8 @@ impl Driver {
                 .unwrap();
             let started = UpstreamTask {
                 task,
+                entry,
+                attempt,
                 request_id: None,
                 publish_crossed: false,
             };
@@ -793,6 +809,7 @@ impl Driver {
             consumers: consumers.collect(),
             pending,
             pending_client,
+            overdue: track.search.overdue_attempts(),
             client_producer: creation_state(track.search.client_producer_state()),
             subscribing: track
                 .subscribing
@@ -854,7 +871,7 @@ impl Subscriber {
 impl UpstreamTask {
     fn phase(&self, peer: &Peer, held: &mut HashMap<task::Id, TrackStep>) -> Option<TaskPhase> {
         match held.remove(&self.task) {
-            Some(TrackStep::TaskBegin(_)) => Some(TaskPhase::Begin),
+            Some(TrackStep::TaskBegin(..)) => Some(TaskPhase::Begin),
             Some(TrackStep::TaskAnswer) => Some(TaskPhase::Subscribing),
             Some(TrackStep::TaskIngest) => Some(TaskPhase::Ingesting),
             Some(TrackStep::TaskCheckGone) => Some(TaskPhase::Joined),
