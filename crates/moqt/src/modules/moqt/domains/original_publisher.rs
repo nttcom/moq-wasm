@@ -19,7 +19,10 @@ use crate::{
         FetchCancelHandler, FetchHandler, FetchParams, JoinPoint, JoiningFetchError, JoiningStart,
         resolve_joining_fetch,
     },
-    modules::{executor, moqt::domains::track_writer::DEFAULT_PRIORITY},
+    modules::{
+        executor,
+        moqt::domains::track_writer::{DEFAULT_PRIORITY, SUBGROUP_ID},
+    },
     object::{
         ContentExists, DatagramDelivery, DatagramSender, ExtensionHeaders, ForwardingPreference,
         Location, Object, ObjectStatus, VariantType,
@@ -53,7 +56,6 @@ use outlet_send_task::{OutletSendTask, Payload};
 /// §9.8). Relays forward this value, and some subscribers (moq-ffi before
 /// 0.4.5) reject a non-zero one.
 const SUBSCRIBE_NEVER_EXPIRES: u64 = 0;
-const FETCH_SUBGROUP_ID: u64 = 0;
 
 type TrackKey = (TrackNamespace, TrackName);
 type SessionKey = u64;
@@ -351,6 +353,13 @@ impl OriginTrack {
         self.cache.insert(
             CachedObject {
                 location: placement.location,
+                forwarding: if self.delivery.datagrams() {
+                    ForwardingPreference::Datagram
+                } else {
+                    ForwardingPreference::Subgroup {
+                        subgroup_id: SUBGROUP_ID,
+                    }
+                },
                 publisher_priority,
                 extension_headers,
                 payload,
@@ -2994,6 +3003,53 @@ mod tests {
                 ]
             );
             assert_eq!(done.stream_count(), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_fetch_returns_the_forwarding_preference_of_the_track() {
+        for version in DRAFTS {
+            for datagrams in [false, true] {
+                // Arrange
+                let peers = origin_with_track("origin-fetch-forwarding", RETENTION, version).await;
+                peers
+                    .origin
+                    .set_delivery(&NAMESPACE, &TRACK, datagrams)
+                    .await
+                    .unwrap();
+                for (boundary, payload) in
+                    [(GroupBoundary::Next, b"a"), (GroupBoundary::Within, b"b")]
+                {
+                    peers
+                        .origin
+                        .write(&NAMESPACE, &TRACK, plain(boundary, payload))
+                        .await
+                        .unwrap();
+                }
+
+                // Act
+                let (_, fetched) = fetch(
+                    &peers,
+                    &TRACK,
+                    location(FIRST_GROUP_ID, 0),
+                    location(FIRST_GROUP_ID + 1, 0),
+                    GroupOrder::Ascending,
+                )
+                .await
+                .unwrap();
+
+                // Assert: draft-18 §11.4.4.1 marks a datagram object; draft-14
+                // §10.4.4 sends its Object ID as the Subgroup ID.
+                let expected = [0, 1].map(|object_id| match (datagrams, version) {
+                    (true, Version::Draft18) => ForwardingPreference::Datagram,
+                    (true, Version::Draft14) => ForwardingPreference::Subgroup {
+                        subgroup_id: object_id,
+                    },
+                    (false, _) => ForwardingPreference::Subgroup { subgroup_id: 0 },
+                });
+                let forwarding: Vec<_> = fetched.iter().map(|object| object.forwarding).collect();
+                assert_eq!(forwarding, expected, "{version:?}, datagrams: {datagrams}");
+            }
         }
     }
 

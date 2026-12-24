@@ -3,12 +3,12 @@ use std::sync::Weak;
 use anyhow::Result;
 use tokio::sync::Mutex;
 
-use super::{FETCH_SUBGROUP_ID, OriginState, RequestKey, object_cache::CachedObject};
+use super::{OriginState, RequestKey, object_cache::CachedObject};
 use crate::{
     Publisher,
     fetch::FetchHandler,
     modules::executor::{self, AbortOnDrop},
-    object::{ForwardingPreference, GroupOrder, Location, Object, ObjectStatus},
+    object::{GroupOrder, Location, Object, ObjectStatus},
 };
 
 pub(super) struct FetchServeTask {
@@ -52,9 +52,7 @@ async fn respond(
         sender
             .send_object(&Object {
                 location: object.location,
-                forwarding: ForwardingPreference::Subgroup {
-                    subgroup_id: FETCH_SUBGROUP_ID,
-                },
+                forwarding: object.forwarding,
                 publisher_priority: object.publisher_priority,
                 status: ObjectStatus::Normal,
                 extension_headers: object.extension_headers,
@@ -83,7 +81,7 @@ mod tests {
     use bytes::Bytes;
 
     use super::*;
-    use crate::object::ExtensionHeaders;
+    use crate::object::{ExtensionHeaders, ForwardingPreference};
 
     fn object(group_id: u64, object_id: u64) -> CachedObject {
         CachedObject {
@@ -91,6 +89,7 @@ mod tests {
                 group_id,
                 object_id,
             },
+            forwarding: ForwardingPreference::Subgroup { subgroup_id: 0 },
             publisher_priority: 128,
             extension_headers: ExtensionHeaders::default(),
             payload: Bytes::new(),

@@ -12,6 +12,7 @@ use crate::{
 };
 
 pub(crate) const DEFAULT_PRIORITY: u8 = 128;
+pub(crate) const SUBGROUP_ID: u64 = 0;
 const NO_GROUP_AFTER_MAX: &str = "no group follows group u64::MAX";
 
 pub struct TrackWriter {
@@ -234,14 +235,14 @@ impl TrackWriter {
                 subscriber_priority: self.subscriber_priority,
                 publisher_priority: self.publisher_priority,
                 group_position: 0,
-                subgroup_id: 0,
+                subgroup_id: SUBGROUP_ID,
             })
             .await?;
         self.opened_streams += 1;
         let sender = stream
             .start(SubgroupStart {
                 group_id,
-                subgroup_id: 0,
+                subgroup_id: SUBGROUP_ID,
                 publisher_priority: self.publisher_priority,
                 ends_group: false,
             })
@@ -425,7 +426,9 @@ impl GroupSender {
                 group_id: self.group_id,
                 object_id: self.next_object_id,
             },
-            forwarding: ForwardingPreference::Subgroup { subgroup_id: 0 },
+            forwarding: ForwardingPreference::Subgroup {
+                subgroup_id: SUBGROUP_ID,
+            },
             publisher_priority: self.publisher_priority,
             status,
             extension_headers,
