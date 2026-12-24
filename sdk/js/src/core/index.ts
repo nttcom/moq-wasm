@@ -5,6 +5,9 @@ export type { TelemetryOptions, TelemetryStatsSample } from './telemetry'
 export { RequestError, RequestErrorCode } from './requestError'
 export {
   type CloseInfo,
+  type LocExtension,
+  type LocHeader,
+  type LocValue,
   type MoqConnectOptions,
   type MoqFetchOptions,
   type MoqVersion,
