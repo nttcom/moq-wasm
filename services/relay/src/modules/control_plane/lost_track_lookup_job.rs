@@ -1094,9 +1094,9 @@ mod tests {
         let (refusal, relay_a) = publish_on_relay_a_refusing_late(&relay).await;
         let (handler, answered) = view(&ctx);
 
-        // Act
+        // Act: the publisher moves once relay A is overdue and the lookup found
+        // nobody else, then relay A refuses
         wait_for_subscribe(&relay_a).await;
-        // Relay A is overdue, and the lookup finds nobody else.
         tokio::time::sleep(PATIENCE + Duration::from_secs(1)).await;
         relay.move_publisher_from_relay_a_to_b();
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -1115,9 +1115,9 @@ mod tests {
         let (refusal, relay_a) = publish_on_relay_a_refusing_late(&relay).await;
         relay.lose_publisher().await;
 
-        // Act
+        // Act: the publisher moves once relay A is overdue and the lookup found
+        // nobody else, then relay A refuses
         wait_for_subscribe(&relay_a).await;
-        // Relay A is overdue, and the lookup finds nobody else.
         tokio::time::sleep(PATIENCE + Duration::from_secs(1)).await;
         relay.move_publisher_from_relay_a_to_b();
         tokio::time::sleep(Duration::from_secs(1)).await;
