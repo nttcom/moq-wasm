@@ -6,7 +6,7 @@ use object_store::{
     path::Path,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 use url::Url;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,7 +36,6 @@ pub(crate) enum StartOutcome {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum BotAuth {
     Key { key_sha256: String },
-    IdToken,
     IdTokenAndKey { key_sha256: String },
 }
 
@@ -54,20 +53,6 @@ pub(crate) struct BotRecord {
     pub(crate) auth: BotAuth,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) output: Option<Map<String, Value>>,
-}
-
-impl BotRecord {
-    fn from_stored(bytes: &[u8]) -> serde_json::Result<Self> {
-        let mut stored: Map<String, Value> = serde_json::from_slice(bytes)?;
-        if stored.get("auth").is_none_or(Value::is_null) {
-            let auth = match stored.remove("key_sha256") {
-                None | Some(Value::Null) => json!({"kind": "id_token"}),
-                Some(key_sha256) => json!({"kind": "key", "key_sha256": key_sha256}),
-            };
-            stored.insert("auth".to_string(), auth);
-        }
-        serde_json::from_value(Value::Object(stored))
-    }
 }
 
 pub(crate) struct RoomHolder {
@@ -104,7 +89,7 @@ impl BotStore {
         let key = self.bot_key(id, "json");
         self.get(&key)
             .await?
-            .map(|bytes| BotRecord::from_stored(&bytes).with_context(|| format!("{key}")))
+            .map(|bytes| serde_json::from_slice(&bytes).with_context(|| format!("{key}")))
             .transpose()
     }
 
@@ -314,40 +299,6 @@ mod tests {
     use crate::test_support::temporary_store;
 
     #[test]
-    fn a_record_stored_without_an_output_or_a_key_still_reads_as_id_token_only() {
-        // Arrange
-        let stored = r#"{"id": "b1", "bot_type": "recorder", "app_id": "app",
-                         "namespace_prefix": "app/a", "state": "running",
-                         "created_at_ms": 1, "updated_at_ms": 2}"#;
-
-        // Act
-        let record = BotRecord::from_stored(stored.as_bytes()).unwrap();
-
-        // Assert
-        assert_eq!(record.output, None);
-        assert_eq!(record.auth, BotAuth::IdToken);
-    }
-
-    #[test]
-    fn a_record_stored_with_a_key_still_reads_as_key_only() {
-        // Arrange
-        let stored = r#"{"id": "b1", "bot_type": "recorder", "app_id": "app",
-                         "namespace_prefix": "app/a", "state": "running",
-                         "created_at_ms": 1, "updated_at_ms": 2, "key_sha256": "ab"}"#;
-
-        // Act
-        let record = BotRecord::from_stored(stored.as_bytes()).unwrap();
-
-        // Assert
-        assert_eq!(
-            record.auth,
-            BotAuth::Key {
-                key_sha256: "ab".to_string()
-            }
-        );
-    }
-
-    #[test]
     fn a_record_with_a_binding_key_round_trips() {
         // Arrange
         let record = BotRecord {
@@ -367,7 +318,7 @@ mod tests {
 
         // Act
         let stored = serde_json::to_vec(&record).unwrap();
-        let read = BotRecord::from_stored(&stored).unwrap();
+        let read: BotRecord = serde_json::from_slice(&stored).unwrap();
 
         // Assert
         assert_eq!(read, record);
@@ -441,7 +392,9 @@ mod tests {
             error: None,
             created_at_ms: 1,
             updated_at_ms: 1,
-            auth: BotAuth::IdToken,
+            auth: BotAuth::Key {
+                key_sha256: "ab".to_string(),
+            },
             output: None,
         };
         let removed = record("3", "recorder", "app");
