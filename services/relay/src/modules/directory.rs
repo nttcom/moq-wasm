@@ -746,21 +746,16 @@ impl InMemoryLocalPubSubDirectory {
         subscriptions
     }
 
-    pub(crate) fn record_new_group_request(&self, entry: &TrackEntry, new_group_request: u64) {
-        if let Some(mut track) = self.track_mut(entry) {
-            track
-                .new_group_requests
-                .record_in_subscribe(new_group_request);
-        }
-    }
-
-    pub(crate) fn new_group_request_subscribe_answered(
+    pub(crate) fn record_new_group_request(
         &self,
         entry: &TrackEntry,
+        new_group_request: u64,
         largest_group: Option<u64>,
     ) {
         if let Some(mut track) = self.track_mut(entry) {
-            track.new_group_requests.subscribe_answered(largest_group);
+            track
+                .new_group_requests
+                .record_subscribe_ok(new_group_request, largest_group);
         }
     }
 

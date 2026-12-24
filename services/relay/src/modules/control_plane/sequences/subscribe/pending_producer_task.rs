@@ -268,10 +268,6 @@ impl UpstreamRequest<'_> {
         } = *self;
         let track_key = &entry.track_key;
         let publisher_peer = session_peer(publisher_session_id, &ctx.forwarder).await;
-        if let Some(new_group_request) = new_group_request {
-            ctx.directory
-                .record_new_group_request(entry, new_group_request);
-        }
         let subscription = match ctx
             .forwarder
             .subscribe(
@@ -317,13 +313,13 @@ impl UpstreamRequest<'_> {
             subscription_expires = subscription.expires().unwrap_or(0),
             "upstream SUBSCRIBE_OK received"
         );
-        if new_group_request.is_some() {
+        if let Some(new_group_request) = new_group_request {
             let largest_group = subscription
                 .content_exists()
                 .largest()
                 .map(|location| location.group_id);
             ctx.directory
-                .new_group_request_subscribe_answered(entry, largest_group);
+                .record_new_group_request(entry, new_group_request, largest_group);
         }
 
         let upstream_request_id = subscription.request_id();
