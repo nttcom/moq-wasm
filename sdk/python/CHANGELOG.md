@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.2.2
+
+- The pipecat transport passes on the silence that a browser microphone with
+  `skipSilence` leaves out, so a voice activity detector still ends the turn.
+  Code that reads audio objects directly must handle the gaps by
+  `timestamp_micros`.
+
+- `TrackWriter.write(..., extension_headers=...)` raises when an even ID carries
+  `bytes`, an odd ID carries an `int`, or an odd ID carries more than 65,535
+  bytes, instead of sending an object other readers cannot decode.
+
+- `KeyRing.on_key_rotation_needed` raises `RuntimeError` when called outside a
+  running event loop, and its watch task no longer keeps the `KeyRing` alive
+  after the ring is dropped.
+
+- Fixed `TrackWriter.next_subscriber()` not resolving for subscriptions the
+  broadcast accepts itself (the catalog, declared tracks, and offered
+  timelines).
+
+- End-to-end encrypted broadcasts:
+  - The catalog is resent immediately when the send key changes, so a joiner
+    holding only the new key sees it without waiting for the refresh interval.
+  - A broadcast can publish its own `catalog` track with the default retention;
+    the track keeps the retention it was registered with.
+  - Objects cached before a track is published again with another priority can
+    be decrypted when a subscriber fetches them.
+  - An object that fails decryption logs one WARN per track, key ID, and failure
+    kind instead of being dropped silently, and the catalog JSON is no longer
+    logged at DEBUG level.
+  - Keyed group readers no longer pass an empty Normal object through as
+    decrypted; a relay can no longer inject forged extension headers this way.
+  - Writing to a track after `end()` no longer makes the track subscribable
+    again, and timeline or chat writes no longer grow a record without limit
+    while a subscriber stays connected.
+  - Encrypting and decrypting objects is faster on ARM64.
+
+- Connections accept 1,000 concurrent unidirectional streams instead of 100
+  (#2849).
+
 ## 0.2.1
 
 - End-to-end encryption (MoQT Secure Objects, AES-128-GCM) on draft-18

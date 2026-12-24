@@ -21,11 +21,11 @@ Async Python SDK for Media over QUIC Transport (MoQT). Connect to a relay over Q
 Requires Python 3.11+ on Linux (x86_64/aarch64, glibc 2.28+), macOS (Apple silicon), or Windows (x64):
 
 ```shell
-python -m pip install "moq-wasm==0.2.1" \
-  --find-links https://github.com/nttcom/moq-wasm/releases/expanded_assets/python-sdk-v0.2.1
+python -m pip install "moq-wasm==0.2.2" \
+  --find-links https://github.com/nttcom/moq-wasm/releases/expanded_assets/python-sdk-v0.2.2
 ```
 
-Replace `"moq-wasm==0.2.1"` with `"moq-wasm[codecs]==0.2.1"` or `"moq-wasm[pipecat]==0.2.1"` to include an extra. To install from a repository checkout instead (requires a Rust toolchain), run `python -m pip install "./sdk/python[pipecat]"`.
+Replace `"moq-wasm==0.2.2"` with `"moq-wasm[codecs]==0.2.2"` or `"moq-wasm[pipecat]==0.2.2"` to include an extra. To install from a repository checkout instead (requires a Rust toolchain), run `python -m pip install "./sdk/python[pipecat]"`.
 
 ## Quickstart: Send and receive a message
 
