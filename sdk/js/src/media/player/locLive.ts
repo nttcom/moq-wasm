@@ -162,6 +162,7 @@ export class LocLive {
       return
     }
     this.audioCodec = track.codec
+    this.playout.setVideoArrivalsPaceBuffer(track.datagram !== true)
     this.audioWorker.postMessage(audioCatalogMessage(track))
   }
 
