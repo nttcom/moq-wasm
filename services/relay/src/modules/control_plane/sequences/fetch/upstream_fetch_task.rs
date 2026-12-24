@@ -5,14 +5,16 @@ use super::{Fetch, FetchTarget, NoUpstreamFetch};
 use crate::modules::{
     control_plane::{
         relay_context::RelayContext,
-        sequences::{malformed_track::MalformedTrackCleanup, record_upstream_relay, session_peer},
+        sequences::{record_upstream_relay, session_peer},
     },
     data_plane::{
         egress::fetch_delivery::{EgressFetchRequest, FetchWait},
         ingress::fetch_ingest::{FetchIngest, FetchIngestStart, FillBudget},
     },
     domain::session_id::SessionId,
-    session::{handler::fetch::FetchHandler, running_fetches::RunningFetch},
+    session::{
+        handler::fetch::FetchHandler, running_fetches::RunningFetch, session_event::SessionEvent,
+    },
 };
 
 pub(super) struct UpstreamFetchStart {
@@ -72,9 +74,16 @@ impl UpstreamFetchTask {
                         .cache_store
                         .get_or_create(&start.target.track_key)
                         .mark_malformed();
-                    MalformedTrackCleanup
-                        .handle(&start.ctx, &start.target.track_key)
-                        .await;
+                    start.ctx.directory.note_publisher_appeared(
+                        &start.target.track_key.track_namespace,
+                        Some(&start.target.track_key.track_name),
+                    );
+                    // The publisher's own worker, so that UNSUBSCRIBE follows
+                    // the PUBLISH_OK of a PUBLISH it still handles.
+                    start.ctx.forwarder.repository.lock().await.send_event(
+                        publisher_session_id,
+                        SessionEvent::MalformedTrackDetected(start.target.track_key),
+                    );
                     let _ = start.handler.error(failure.code(), failure.reason()).await;
                     return;
                 }
@@ -160,6 +169,7 @@ mod tests {
                 mock_session::{
                     FetchAnswer, MockFetchHandler, mock_session_answering_fetch,
                     recorded_session_answering_fetch, session_repository_with_sessions,
+                    session_repository_with_sessions_and_mailboxes,
                 },
                 relay_harness::fixtures::location,
             },
@@ -209,7 +219,7 @@ mod tests {
                 .state()
                 .publish(publisher_session_id, SessionPeer::Client, 0, &ns("ns"));
         }
-        let repository = session_repository_with_sessions(
+        let (repository, mut mailbox_receivers) = session_repository_with_sessions_and_mailboxes(
             vec![
                 (
                     MALFORMED_PUBLISHER,
@@ -223,8 +233,7 @@ mod tests {
                 ),
             ],
             VerifiedToken::full_access(),
-        )
-        .await;
+        );
         let handler = MockFetchHandler::default();
         let answered_errors = handler.errors.clone();
         let track_key = TrackKey::new(ns("ns"), "track");
@@ -243,7 +252,8 @@ mod tests {
         )
         .await;
 
-        // Assert: draft-18 §2.4.2, §12.7; a held SUBSCRIBE of the track wakes
+        // Assert: draft-18 §2.4.2, §12.7; a held SUBSCRIBE of the track wakes,
+        // and the publisher's worker ends the upstream subscriptions
         assert_eq!(
             *answered_errors.lock().unwrap(),
             vec![RequestErrorCode::MalformedTrack]
@@ -258,6 +268,10 @@ mod tests {
                 .await
                 .is_ok()
         );
+        assert!(matches!(
+            mailbox_receivers[0].try_recv(),
+            Ok(SessionEvent::MalformedTrackDetected(reported)) if reported == track_key
+        ));
     }
 
     #[tokio::test(start_paused = true)]
