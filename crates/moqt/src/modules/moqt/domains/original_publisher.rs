@@ -19,7 +19,10 @@ use crate::{
         FetchCancelHandler, FetchHandler, FetchParams, JoinPoint, JoiningFetchError, JoiningStart,
         resolve_joining_fetch,
     },
-    modules::{executor, moqt::domains::track_writer::DEFAULT_PRIORITY},
+    modules::{
+        executor,
+        moqt::domains::track_writer::{DEFAULT_PRIORITY, SUBGROUP_ID},
+    },
     object::{
         ContentExists, DatagramDelivery, DatagramSender, ExtensionHeaders, ForwardingPreference,
         Location, Object, ObjectStatus, VariantType,
@@ -53,7 +56,6 @@ use outlet_send_task::{OutletSendTask, Payload};
 /// §9.8). Relays forward this value, and some subscribers (moq-ffi before
 /// 0.4.5) reject a non-zero one.
 const SUBSCRIBE_NEVER_EXPIRES: u64 = 0;
-const FETCH_SUBGROUP_ID: u64 = 0;
 
 type TrackKey = (TrackNamespace, TrackName);
 type SessionKey = u64;
@@ -355,7 +357,7 @@ impl OriginTrack {
                     ForwardingPreference::Datagram
                 } else {
                     ForwardingPreference::Subgroup {
-                        subgroup_id: FETCH_SUBGROUP_ID,
+                        subgroup_id: SUBGROUP_ID,
                     }
                 },
                 publisher_priority,
@@ -3005,99 +3007,49 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_fetch_of_a_datagram_track_returns_its_forwarding_preference() {
+    async fn a_fetch_returns_the_forwarding_preference_of_the_track() {
         for version in DRAFTS {
-            // Arrange
-            let peers = origin_with_track("origin-fetch-datagrams", RETENTION, version).await;
-            peers
-                .origin
-                .set_delivery(&NAMESPACE, &TRACK, true)
-                .await
-                .unwrap();
-            peers
-                .origin
-                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"a"))
-                .await
-                .unwrap();
-            peers
-                .origin
-                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Within, b"b"))
-                .await
-                .unwrap();
+            for datagrams in [false, true] {
+                // Arrange
+                let peers = origin_with_track("origin-fetch-forwarding", RETENTION, version).await;
+                peers
+                    .origin
+                    .set_delivery(&NAMESPACE, &TRACK, datagrams)
+                    .await
+                    .unwrap();
+                for (boundary, payload) in
+                    [(GroupBoundary::Next, b"a"), (GroupBoundary::Within, b"b")]
+                {
+                    peers
+                        .origin
+                        .write(&NAMESPACE, &TRACK, plain(boundary, payload))
+                        .await
+                        .unwrap();
+                }
 
-            // Act
-            let (_, fetched) = fetch(
-                &peers,
-                &TRACK,
-                location(FIRST_GROUP_ID, 0),
-                location(FIRST_GROUP_ID + 1, 0),
-                GroupOrder::Ascending,
-            )
-            .await
-            .unwrap();
-
-            // Assert
-            let expected = match version {
-                // draft-14 §10.4.4: a FETCH has no forwarding preference; its
-                // datagram copy carries the Object ID as the Subgroup ID.
-                Version::Draft14 => vec![
-                    ForwardingPreference::Subgroup { subgroup_id: 0 },
-                    ForwardingPreference::Subgroup { subgroup_id: 1 },
-                ],
-                // draft-18 §11.4.4.1: bit 0x40 marks the datagram copy.
-                Version::Draft18 => vec![
-                    ForwardingPreference::Datagram,
-                    ForwardingPreference::Datagram,
-                ],
-            };
-            assert_eq!(ids(&fetched), [(FIRST_GROUP_ID, 0), (FIRST_GROUP_ID, 1)]);
-            assert_eq!(
-                fetched
-                    .iter()
-                    .map(|object| object.forwarding)
-                    .collect::<Vec<_>>(),
-                expected,
-                "{version:?}"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn a_fetch_of_a_subgroup_track_returns_subgroup_zero() {
-        for version in DRAFTS {
-            // Arrange
-            let peers = origin_with_track("origin-fetch-subgroups", RETENTION, version).await;
-            peers
-                .origin
-                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"a"))
-                .await
-                .unwrap();
-            peers
-                .origin
-                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Within, b"b"))
+                // Act
+                let (_, fetched) = fetch(
+                    &peers,
+                    &TRACK,
+                    location(FIRST_GROUP_ID, 0),
+                    location(FIRST_GROUP_ID + 1, 0),
+                    GroupOrder::Ascending,
+                )
                 .await
                 .unwrap();
 
-            // Act
-            let (_, fetched) = fetch(
-                &peers,
-                &TRACK,
-                location(FIRST_GROUP_ID, 0),
-                location(FIRST_GROUP_ID + 1, 0),
-                GroupOrder::Ascending,
-            )
-            .await
-            .unwrap();
-
-            // Assert
-            assert_eq!(
-                fetched
-                    .iter()
-                    .map(|object| object.forwarding)
-                    .collect::<Vec<_>>(),
-                vec![ForwardingPreference::Subgroup { subgroup_id: 0 }; 2],
-                "{version:?}"
-            );
+                // Assert: draft-18 §11.4.4.1 marks a datagram object; draft-14
+                // §10.4.4 sends its Object ID as the Subgroup ID.
+                let expected = [0, 1].map(|object_id| match (datagrams, version) {
+                    (true, Version::Draft18) => ForwardingPreference::Datagram,
+                    (true, Version::Draft14) => ForwardingPreference::Subgroup {
+                        subgroup_id: object_id,
+                    },
+                    (false, _) => ForwardingPreference::Subgroup { subgroup_id: 0 },
+                });
+                let forwarding: Vec<_> = fetched.iter().map(|object| object.forwarding).collect();
+                assert_eq!(forwarding, expected, "{version:?}, datagrams: {datagrams}");
+            }
         }
     }
 
