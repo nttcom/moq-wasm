@@ -22,7 +22,7 @@ impl UnsubscribeNamespace {
             session_id = %session_id,
             track_namespace_prefix = %track_namespace_prefix,
             ?interest,
-            ?request_id,
+            request_id,
             "UNSUBSCRIBE_NAMESPACE received"
         );
 
