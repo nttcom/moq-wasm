@@ -3629,6 +3629,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_goaway_forgets_the_publish_namespace_of_a_session_not_following_goaway() {
+        // Arrange
+        let (client, server) =
+            spawn_connected_draft18_sessions("draft18-request-goaway-namespace", "moqt").await;
+        let namespace = TrackNamespace::from(["ns"]);
+        let publisher = client.publisher();
+        let announced_namespace = namespace.clone();
+        let request =
+            tokio::spawn(async move { publisher.publish_namespace(announced_namespace).await });
+        let SessionEvent::PublishNamespace(handler) = next_event(&server).await else {
+            panic!("expected PUBLISH_NAMESPACE");
+        };
+        handler.ok().await.unwrap();
+        request.await.unwrap().unwrap();
+
+        // Act
+        incoming_stream(&server, handler.request_id())
+            .sender
+            .send(&request_go_away(""))
+            .await
+            .unwrap();
+        let event = next_event(&client).await;
+
+        // Assert
+        assert!(
+            matches!(event, SessionEvent::PublishNamespaceCancel(_)),
+            "{event:?}"
+        );
+        assert!(!client.publishes_namespace(&namespace));
+    }
+
+    #[tokio::test]
     async fn a_redirect_with_a_connect_uri_sent_to_the_server_closes_the_session() {
         // Arrange
         let (client, server) =
