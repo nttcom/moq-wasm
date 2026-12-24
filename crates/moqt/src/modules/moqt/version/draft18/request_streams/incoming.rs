@@ -4,7 +4,6 @@ use std::{
     time::Duration,
 };
 
-use futures::FutureExt;
 use tokio::sync::Notify;
 use tracing::Instrument;
 
@@ -12,8 +11,9 @@ use super::{
     accept_request_error, accept_request_go_away, accept_request_id, close_on_violation, emit,
     refused_track, room_for_event,
     updates::{
-        DueUpdate, UpdateAnswers, apply_update, emit_update, namespace_prefix_answer,
-        send_update_answer, subscription_answer, update_baseline,
+        DueUpdate, UpdateAnswers, accepted_update_after, apply_update, emit_update,
+        namespace_prefix_answer_after, send_update_answer, subscription_answer_after,
+        update_baseline,
     },
 };
 use crate::modules::moqt::names::{FullTrackName, TrackNamespace};
@@ -117,8 +117,11 @@ impl IncomingRequestTask {
         else {
             return;
         };
-        let mut kind = stream.kind;
+        let reader_stop = stream.reader_stop.clone();
+        let answer_written = stream.answer_written.subscribe();
+        let mut kind = stream.kind.clone();
         let mut updated_kind = kind.clone();
+        drop(stream);
         drop(context);
         let mut go_away_received = false;
         let mut reading = true;
@@ -134,7 +137,7 @@ impl IncomingRequestTask {
                     }
                 }, if reading => Next::Received(received),
                 stopped = sender.stopped(), if watching_stop => Next::Stopped(stopped),
-                () = stream.reader_stop.notified() => Next::Cancelled,
+                () = reader_stop.notified() => Next::Cancelled,
                 answer = update_answers.next() => Next::UpdateAnswer(answer),
             };
             let Some(context) = Scope::of(&connection) else {
@@ -165,6 +168,7 @@ impl IncomingRequestTask {
                     Self::peer_ended(&context, request_id, kind).await;
                     return;
                 }
+                Next::UpdateAnswer(DueUpdate::Silent) => continue,
                 Next::Stopped(stopped) => {
                     watching_stop = false;
                     if stopped.is_some() {
@@ -207,19 +211,22 @@ impl IncomingRequestTask {
                     ) {
                         FollowUp::Continue => {}
                         FollowUp::AcceptUpdate => {
-                            update_answers.push(Box::pin(std::future::ready(
-                                DueUpdate::Subscription(Some(None)),
-                            )));
+                            update_answers
+                                .push(Box::pin(accepted_update_after(answer_written.clone())));
                         }
                         FollowUp::AnswerUpdate(answer_receiver) => {
-                            update_answers.push(Box::pin(
-                                subscription_answer(answer_receiver).map(DueUpdate::Subscription),
-                            ));
+                            update_answers.push(Box::pin(subscription_answer_after(
+                                answer_written.clone(),
+                                answer_receiver,
+                            )));
                         }
                         FollowUp::AnswerNamespaceUpdate(answer_receiver, prefix) => {
                             updated_kind = updated_kind.with_namespace_prefix(prefix.clone());
-                            update_answers
-                                .push(Box::pin(namespace_prefix_answer(answer_receiver, prefix)));
+                            update_answers.push(Box::pin(namespace_prefix_answer_after(
+                                answer_written.clone(),
+                                answer_receiver,
+                                prefix,
+                            )));
                         }
                         FollowUp::Done => return,
                         FollowUp::Finish => {

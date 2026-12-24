@@ -130,6 +130,9 @@ struct RequestStream {
     blocked_tracks: HashSet<(TrackNamespace, TrackName)>,
     announced: Arc<AnnouncedNamespaces>,
     accepted: bool,
+    /// Whether the request's own answer was written. The channel closes when
+    /// the incoming entry goes without one (refused or cancelled).
+    answer_written: watch::Sender<bool>,
 }
 
 impl RequestStream {
@@ -147,6 +150,7 @@ impl RequestStream {
             blocked_tracks: HashSet::new(),
             announced: Arc::default(),
             accepted: false,
+            answer_written: watch::channel(false).0,
         }
     }
 }
@@ -591,6 +595,7 @@ impl ControlChannel {
             stream.sender.close().await?;
         } else if let Some(open) = self.requests().incoming.get_mut(&request_id) {
             open.accepted = true;
+            open.answer_written.send_replace(true);
         }
         Ok(())
     }
@@ -4456,6 +4461,95 @@ mod tests {
         assert_eq!(late, UpdateAnswer::Failed);
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_request_update_timeout_on_an_unanswered_subscribe_does_not_answer_before_it() {
+        // Arrange: the peer pipelines an update before the SUBSCRIBE is answered
+        let (client, server) = in_memory_draft18_sessions().await;
+        let (sender, mut receiver, subscribe) = raw_subscribe(&client, &server).await;
+        let _update = requested_update(&client, &server, &sender).await;
+
+        // Act: the update's timeout passes while the SUBSCRIBE is pending, then the SUBSCRIBE is refused
+        tokio::time::sleep(
+            crate::modules::moqt::version::CONTROL_MESSAGE_RESPONSE_TIMEOUT
+                + std::time::Duration::from_millis(100),
+        )
+        .await;
+        subscribe
+            .error(RequestErrorCode::Unauthorized, "refused".to_string())
+            .await
+            .unwrap();
+        let first = within(receiver.receive()).await.unwrap();
+        let end = within(receiver.receive()).await.unwrap();
+
+        // Assert: only the SUBSCRIBE's answer goes out; nothing answers its update
+        let Some(messages::Message::RequestError(error)) = first else {
+            panic!("expected REQUEST_ERROR, got {first:?}");
+        };
+        assert_eq!(error.code, RequestErrorCode::Unauthorized);
+        assert_eq!(error.reason, "refused");
+        assert!(end.is_none(), "{end:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_update_timeout_starts_when_the_subscribe_ok_is_written() {
+        // Arrange: the peer sends an update before the SUBSCRIBE is answered
+        let (client, server) = in_memory_draft18_sessions().await;
+        let (sender, mut receiver, subscribe) = raw_subscribe(&client, &server).await;
+        let update = requested_update(&client, &server, &sender).await;
+
+        // Act: more than the timeout passes before SUBSCRIBE_OK is written
+        tokio::time::sleep(
+            crate::modules::moqt::version::CONTROL_MESSAGE_RESPONSE_TIMEOUT
+                + std::time::Duration::from_millis(100),
+        )
+        .await;
+        subscribe.ok(0, ContentExists::False).await.unwrap();
+        let first = within(receiver.receive()).await.unwrap();
+        tokio::time::sleep(
+            crate::modules::moqt::version::CONTROL_MESSAGE_RESPONSE_TIMEOUT
+                + std::time::Duration::from_millis(100),
+        )
+        .await;
+        let second = within(receiver.receive()).await.unwrap();
+
+        // Assert: SUBSCRIBE_OK comes first, then the update times out from the write
+        assert!(
+            matches!(first, Some(messages::Message::SubscribeOk(_))),
+            "{first:?}"
+        );
+        let Some(messages::Message::RequestError(error)) = second else {
+            panic!("expected REQUEST_ERROR, got {second:?}");
+        };
+        assert_eq!(error.code, RequestErrorCode::Timeout);
+        assert_eq!(update.ok(Some(largest(1, 0))), UpdateAnswer::Failed);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_update_answered_before_the_subscribe_ok_is_answered_after_it() {
+        // Arrange: the peer pipelines an update before the SUBSCRIBE is answered
+        let (client, server) = in_memory_draft18_sessions().await;
+        let (sender, mut receiver, subscribe) = raw_subscribe(&client, &server).await;
+        let update = requested_update(&client, &server, &sender).await;
+
+        // Act: the application answers the update while the SUBSCRIBE is still unanswered
+        let told = largest(4, 0);
+        assert_eq!(
+            update.ok(Some(told)),
+            UpdateAnswer::Accepted { largest_told: true }
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        subscribe.ok(0, ContentExists::False).await.unwrap();
+        let first = within(receiver.receive()).await.unwrap();
+        let second = request_ok_largest(&mut receiver).await;
+
+        // Assert: §10.9 the update's answer follows the SUBSCRIBE's answer
+        assert!(
+            matches!(first, Some(messages::Message::SubscribeOk(_))),
+            "{first:?}"
+        );
+        assert_eq!(second, Some(told));
+    }
+
     #[tokio::test]
     async fn a_peer_reset_is_noticed_while_a_request_update_answer_is_pending() {
         // Arrange
@@ -5867,6 +5961,38 @@ mod tests {
             TrackNamespace::from(["live"])
         );
         assert_eq!(late, PrefixUpdateAnswer::Failed);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_namespace_prefix_update_timeout_on_an_unanswered_subscription_does_not_answer_before_it()
+     {
+        // Arrange: the peer sends a prefix update before the namespace subscription is answered
+        let (client, server) = in_memory_draft18_sessions().await;
+        let (sender, mut receiver, subscribe) =
+            raw_namespace_subscription_requested(&client, &server, false).await;
+        let _update =
+            requested_namespace_update(&client, &server, &sender, &["live", "room"]).await;
+
+        // Act: the update's timeout passes while the subscription is pending, then it is refused
+        tokio::time::sleep(
+            crate::modules::moqt::version::CONTROL_MESSAGE_RESPONSE_TIMEOUT
+                + std::time::Duration::from_millis(100),
+        )
+        .await;
+        subscribe
+            .error(RequestErrorCode::Unauthorized, "refused".to_string())
+            .await
+            .unwrap();
+        let first = within(receiver.receive()).await.unwrap();
+        let end = within(receiver.receive()).await.unwrap();
+
+        // Assert: only the subscription's answer goes out; nothing answers its update
+        let Some(messages::Message::RequestError(error)) = first else {
+            panic!("expected REQUEST_ERROR, got {first:?}");
+        };
+        assert_eq!(error.code, RequestErrorCode::Unauthorized);
+        assert_eq!(error.reason, "refused");
+        assert!(end.is_none(), "{end:?}");
     }
 
     #[tokio::test]

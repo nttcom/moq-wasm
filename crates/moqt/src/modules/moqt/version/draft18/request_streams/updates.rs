@@ -1,5 +1,5 @@
 use futures::{StreamExt, stream::FuturesOrdered};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
 use super::emit;
 use crate::modules::moqt::names::TrackNamespace;
@@ -64,26 +64,55 @@ impl<T> UpdateAnswers<T> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum UpdateReply {
+    Answered(Option<Location>),
+    TimedOut,
+}
+
 pub(super) enum DueUpdate {
-    Subscription(Option<Option<Location>>),
+    Subscription(UpdateReply),
     NamespacePrefix {
         prefix: TrackNamespace,
         decision: PrefixUpdateDecision,
         moved_sender: Option<oneshot::Sender<()>>,
     },
+    Silent,
 }
 
-pub(super) async fn subscription_answer(
-    answer_receiver: UpdateAnswerReceiver,
-) -> Option<Option<Location>> {
+/// Request-stream answers go out in request order: an update's answer and
+/// its timeout start only once the request's own answer is written. A closed
+/// gate means the request was refused or cancelled, so the reply is silent.
+async fn wait_answer_written(mut gate: watch::Receiver<bool>) -> bool {
+    matches!(gate.wait_for(|written| *written).await, Ok(_))
+}
+
+pub(super) async fn subscription_answer(answer_receiver: UpdateAnswerReceiver) -> UpdateReply {
     match answer_receiver
         .within(version::CONTROL_MESSAGE_RESPONSE_TIMEOUT)
         .await
     {
-        DueAnswer::Answered(largest) => Some(largest),
-        DueAnswer::Dropped => Some(None),
-        DueAnswer::TimedOut => None,
+        DueAnswer::Answered(largest) => UpdateReply::Answered(largest),
+        DueAnswer::Dropped => UpdateReply::Answered(None),
+        DueAnswer::TimedOut => UpdateReply::TimedOut,
     }
+}
+
+pub(super) async fn subscription_answer_after(
+    gate: watch::Receiver<bool>,
+    answer_receiver: UpdateAnswerReceiver,
+) -> DueUpdate {
+    if !wait_answer_written(gate).await {
+        return DueUpdate::Silent;
+    }
+    DueUpdate::Subscription(subscription_answer(answer_receiver).await)
+}
+
+pub(super) async fn accepted_update_after(gate: watch::Receiver<bool>) -> DueUpdate {
+    if !wait_answer_written(gate).await {
+        return DueUpdate::Silent;
+    }
+    DueUpdate::Subscription(UpdateReply::Answered(None))
 }
 
 pub(super) async fn namespace_prefix_answer(
@@ -120,10 +149,21 @@ pub(super) async fn namespace_prefix_answer(
     }
 }
 
-pub(super) async fn send_update_answer(sender: &StreamSender, answer: Option<Option<Location>>) {
+pub(super) async fn namespace_prefix_answer_after(
+    gate: watch::Receiver<bool>,
+    answer_receiver: NamespaceUpdateAnswerReceiver,
+    prefix: TrackNamespace,
+) -> DueUpdate {
+    if !wait_answer_written(gate).await {
+        return DueUpdate::Silent;
+    }
+    namespace_prefix_answer(answer_receiver, prefix).await
+}
+
+pub(super) async fn send_update_answer(sender: &StreamSender, answer: UpdateReply) {
     let message = match answer {
-        Some(largest) => messages::encode_request_update_ok(largest),
-        None => {
+        UpdateReply::Answered(largest) => messages::encode_request_update_ok(largest),
+        UpdateReply::TimedOut => {
             tracing::warn!("REQUEST_UPDATE not answered in time; answering REQUEST_ERROR");
             messages::encode_request_error(RequestErrorCode::Timeout, "update not answered in time")
         }

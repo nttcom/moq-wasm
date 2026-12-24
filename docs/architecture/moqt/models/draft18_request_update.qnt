@@ -45,6 +45,10 @@
 // `OutgoingRequestTask::read`, `updates.rs` `UpdateAnswers` over
 // `FuturesOrdered`; crates/moqt/src/modules/moqt/control_plane/handler/
 // update_answer.rs `AnswerSlot`, `UpdateAnswerReceiver::within`).
+// On an incoming request, an answer waits until the request's own answer is
+// written (draft18_incoming_request.qnt models that gate and the silent
+// answers of a refused or cancelled request); the replay answers its
+// SUBSCRIBE before the first inbound update.
 // - `inArrive`: the reader pushes the update's answer future.
 // - `inAppAnswer` / `inAppDrop`: `UpdateAnswerSlot::answer` under the slot
 //   lock, or every handler clone dropped.
