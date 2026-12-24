@@ -281,6 +281,7 @@ impl Publisher {
                     track_namespace: track_namespace.clone(),
                     track_name: track_name.clone(),
                     option: option.clone(),
+                    carried: connection.go_away_received(),
                     targets: vec![PublishSubscriptionTarget {
                         connection: Arc::downgrade(&connection),
                         track_alias,

@@ -27,6 +27,7 @@ use crate::{
                 control_messages::messages::{
                     parameters::content_exists::ContentExists, unsubscribe::Unsubscribe,
                 },
+                enums::RequestId,
                 handler::{
                     fetch_cancel_handler::FetchCancelHandler,
                     publish_done_handler::PublishDoneHandler,
@@ -49,7 +50,7 @@ use crate::{
             },
             runtime::tasks::connection_tasks::ConnectionTasks,
             version::{
-                ControlReceiver, Notification, OutgoingRequest,
+                ControlReceiver, Notification, OutgoingRequest, Version,
                 track_subscriptions::SubscriptionRequest,
             },
         },
@@ -218,6 +219,10 @@ struct Migrated {
 struct Move {
     migrated: BoxFuture<anyhow::Result<Migrated>>,
     deadline: watch::Sender<Option<Duration>>,
+    /// PUBLISHes the connection being left unsubscribed from, by their
+    /// Request ID there. Handled once the move ends: by then a new
+    /// connection has taken them, or the application learns they ended.
+    held_unsubscribes: Vec<RequestId>,
 }
 
 impl Move {
@@ -279,6 +284,14 @@ impl Router {
                         self.session.note_served_changed();
                         forward(&self.session, SessionEvent::PublishDone(handler.with_request_id(request_id.get())));
                     }
+                    Some(SessionEvent::Unsubscribe(handler))
+                        if moving.is_some()
+                            && self.holds_unsubscribe(&current.connection, &handler) =>
+                    {
+                        if let Some(moving) = moving.as_mut() {
+                            moving.held_unsubscribes.push(handler.subscribe_id());
+                        }
+                    }
                     Some(event) => forward_from(&self.session, &current.connection, event),
                 },
                 signal = previous_signal(previous.as_mut()) => match signal {
@@ -322,7 +335,10 @@ impl Router {
                     }
                 },
                 migrated = optional(moving.as_mut().map(|moving| &mut moving.migrated)) => {
-                    let read_current = moving.take().is_some_and(|ended| ended.reads_current());
+                    let Some(ended) = moving.take() else {
+                        continue;
+                    };
+                    let read_current = ended.reads_current();
                     match migrated {
                         Ok(migrated) => {
                             if let Some(older) = previous.take() {
@@ -333,6 +349,7 @@ impl Router {
                                 released: migrated.released,
                                 staying: migrated.staying,
                             };
+                            self.unsubscribe_held(&moved_from.live.connection, ended.held_unsubscribes);
                             if moved_from.live.connection.closed_locally() {
                                 current.connection.close(TerminationErrorCode::NoError, "");
                                 self.retire(moved_from).await;
@@ -349,6 +366,7 @@ impl Router {
                         }
                         Err(error) => {
                             tracing::warn!(error = format!("{error:#}"), "migration failed; staying on the current connection");
+                            self.unsubscribe_held(&current.connection, ended.held_unsubscribes);
                             if !read_current {
                                 self.finish(&current, previous.take()).await;
                                 return;
@@ -373,6 +391,28 @@ impl Router {
                 deadline_receiver,
             )),
             deadline,
+            held_unsubscribes: Vec::new(),
+        }
+    }
+
+    /// Draft-14 holds none: a track whose PUBLISH is not carried there stays
+    /// reachable by SUBSCRIBE through its announced namespace.
+    fn holds_unsubscribe(&self, connection: &Connection, handler: &UnsubscribeHandler) -> bool {
+        let wire_request_id = handler.subscribe_id();
+        connection.control.version() == Version::Draft18
+            && connection.control.wrote_request_id(wire_request_id)
+            && self
+                .session
+                .holds_unsubscribe(connection.logical_request_id(wire_request_id))
+    }
+
+    fn unsubscribe_held(&self, connection: &Arc<Connection>, held: Vec<RequestId>) {
+        for wire_request_id in held {
+            unsubscribed(
+                &self.session,
+                connection,
+                UnsubscribeHandler::new(self.session.clone(), wire_request_id),
+            );
         }
     }
 
@@ -7253,6 +7293,48 @@ mod tests {
         accept_namespace(&server_b).await;
         assert!(within(client.moved_past(0)).await);
         assert_no_event(&server_b).await;
+    }
+
+    #[tokio::test]
+    async fn an_accepted_publish_the_move_has_sent_again_outlives_the_old_servers_unsubscribe() {
+        // Arrange
+        let (port_a, accept_a) = spawn_server("migration-accepted-resent-a", Version::Draft18);
+        let (port_b, accept_b) = spawn_server("migration-accepted-resent-b", Version::Draft18);
+        let client = connect(port_a, Version::Draft18).await;
+        let server_a = accept_a.await.unwrap();
+        let (published, accepted_a) = publish(&client, &server_a).await;
+        server_a
+            .go_away(format!("moqt://127.0.0.1:{port_b}"))
+            .await
+            .unwrap();
+        let server_b = accept_b.await.unwrap();
+        accept_namespace(&server_b).await;
+        let SessionEvent::Publish(on_b) = next_event(&server_b).await else {
+            panic!("expected carried PUBLISH");
+        };
+
+        // Act
+        within(server_a.subscriber().unsubscribe(&accepted_a))
+            .await
+            .unwrap();
+        client_reads_from(&client, &server_a).await;
+        let accepted_b = within(on_b.ok(128, FilterType::LargestObject, true))
+            .await
+            .unwrap();
+        on_b.accept_data_receiver().await;
+        assert!(within(client.moved_past(0)).await);
+        let mut writer = TrackWriter::new(client.publisher().create_stream(&published), 0);
+        writer
+            .write_group(Bytes::from_static(b"on b"))
+            .await
+            .unwrap();
+
+        // Assert
+        assert_eq!(
+            next_group_payload(&server_b, &accepted_b).await,
+            Bytes::from_static(b"on b")
+        );
+        assert_no_event(&client).await;
     }
 
     #[tokio::test]
