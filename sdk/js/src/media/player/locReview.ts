@@ -53,6 +53,10 @@ export class LocReview {
     }
     if (decodesVideo) {
       await this.decodeVideo(frames, config, originMicros, isCurrent)
+      if (isCurrent()) {
+        // A decoder that closed before showing a frame has not released it.
+        this.playout.releaseClock()
+      }
     }
     const last = (frames.length > 0 ? frames : audio).at(-1)?.captureMicros
     if (last !== undefined) {

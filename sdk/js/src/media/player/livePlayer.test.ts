@@ -1336,6 +1336,41 @@ function startedVodPlayerIn(environment: FakeMediaEnvironment, session: VodSessi
 
 const TIMELINE_DOCUMENT = timelineObject(100, 101)
 
+test('a CMAF player loading in a PlaybackGroup does not hold the group at its anchor', async () => {
+  // Arrange: a CMAF recording whose media FETCH stays unanswered
+  class UnansweredMediaSession extends VodSession {
+    override fetch(...args: Parameters<VodSession['fetch']>): Promise<MoqFetch> {
+      return args[1] === 'timeline' ? super.fetch(...args) : new Promise(() => {})
+    }
+  }
+  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
+  try {
+    const session = new UnansweredMediaSession()
+    session.fetchObjects = [textObject(1n, TIMELINE_DOCUMENT)]
+    const player = new LivePlayer({ container: new FakePictureContainer() as unknown as HTMLElement })
+    await player.start(session.session, ['room'])
+    await player.setPackaging('cmaf')
+    const cmafVideo = { ...vodTracks(4_000)[0], name: 'video_cmaf', packaging: 'cmaf' }
+    const tracks = [...vodTracks(4_000), cmafVideo, timeline('timeline', ['video', 'audio', 'video_cmaf'])]
+    session.open(CATALOG_TRACK_NAME)[0].deliver(1n, JSON.stringify({ version: 'draft-02', tracks }))
+    await flushEnvironment(environment)
+    const group = new PlaybackGroup()
+    group.add(player)
+    const startMicros = group.state.positionMicros!
+
+    // Act
+    environment.advanceTo(environment.nowMs + 650)
+    await flushEnvironment(environment)
+
+    // Assert: the clock ran 650 ms minus the 150 ms lead without waiting for a frame
+    expect(player.state).toMatchObject({ mode: 'review', packaging: 'cmaf' })
+    expect(group.state.positionMicros).toBe(startMicros + 500 * MICROS_PER_MILLI)
+    void player.dispose()
+  } finally {
+    environment.uninstall()
+  }
+})
+
 test('a VOD media timeline status stays not loaded while its FETCH is pending, then loads and becomes seekable', async () => {
   // Arrange
   const session = new VodSession()

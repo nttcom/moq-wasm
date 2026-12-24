@@ -9,7 +9,7 @@ const CHUNK_MICROS = 20_000
 const CHUNK_COUNT = 100
 const AUDIO_CONFIG: AudioDecoderConfig = { codec: 'opus', sampleRate: 48_000, numberOfChannels: 1 }
 const VIDEO_CONFIG: VideoDecoderConfig = { codec: 'avc1.42001f' }
-const DECODER_GLOBALS = ['AudioDecoder', 'VideoDecoder', 'EncodedAudioChunk'] as const
+const DECODER_GLOBALS = ['AudioDecoder', 'VideoDecoder', 'EncodedAudioChunk', 'EncodedVideoChunk'] as const
 
 let environment: FakeMediaEnvironment
 let decodedAudioMicros: number[]
@@ -122,4 +122,34 @@ test('a window without video reports the position of its sound as it plays', asy
   expect(reported).toEqual([...reported].sort((a, b) => a - b))
   expect(reported.at(-1)).toBeGreaterThan(CAPTURE_MICROS + (CHUNK_COUNT * CHUNK_MICROS) / 2)
   expect(reported.at(-1)).toBeLessThanOrEqual(clock.positionMicros() ?? 0)
+})
+
+test('a window whose video decoder fails before showing a frame lets the clock go', async () => {
+  // Arrange
+  const globals = globalThis as Record<string, unknown>
+  globals.EncodedVideoChunk = class {}
+  globals.VideoDecoder = class {
+    state = 'configured'
+    readonly decodeQueueSize = 0
+    constructor(private readonly init: VideoDecoderInit) {}
+    configure() {}
+    decode() {
+      this.state = 'closed'
+      this.init.error(new DOMException('unsupported', 'EncodingError'))
+    }
+  }
+  const clock = new ReviewClock()
+  clock.anchor(CAPTURE_MICROS, false)
+  const canvas = { getContext: () => null } as unknown as HTMLCanvasElement
+  const review = new LocReview(canvas, { onFrameShown() {}, onSoundPlayed() {}, onLog() {} }, clock)
+  review.playout.start(clock, CAPTURE_MICROS)
+  const heldBefore = clock.held
+
+  // Act
+  void review.play(audioChunks(), [], VIDEO_CONFIG, undefined, CAPTURE_MICROS, () => true)
+  await settled()
+
+  // Assert
+  expect(heldBefore).toBe(true)
+  expect(clock.held).toBe(false)
 })
