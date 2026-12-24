@@ -5,4 +5,4 @@ Next: reproduce on draft-18 by holding `announce` at `NamespaceStep::Record` (`c
 ## Goal
 
 `publishes_namespace` is false once the peer ended the request. `forget_cancelled_namespace` (`crates/moqt/src/modules/moqt/version/draft18/request_streams/outgoing.rs:548`) can run before `announce` records the namespace, which then stays.
-Found by reading. A GOAWAY reaches the same race wherever it forgets the record.
+Found by reading.
