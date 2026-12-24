@@ -9,7 +9,9 @@ use crate::modules::domain::{session_id::SessionId, track_key::TrackNamespace};
 /// subscribes it at its publisher relay to be told when it is withdrawn.
 #[derive(Default)]
 pub(crate) struct RelaySubscriptions {
-    subscribed: BTreeSet<(SessionId, TrackNamespace)>,
+    /// Whether the subscribed namespace itself was withdrawn while the session
+    /// still published one under it.
+    subscribed: BTreeMap<(SessionId, TrackNamespace), bool>,
     superseded: BTreeSet<(SessionId, u64)>,
     replacing: BTreeMap<SessionId, Replacement>,
 }
@@ -28,7 +30,7 @@ impl RelaySubscriptions {
         session_id: SessionId,
         track_namespace: &TrackNamespace,
     ) -> Option<Vec<TrackNamespace>> {
-        let covered = self.subscribed.iter().any(|(subscriber, held)| {
+        let covered = self.subscribed.keys().any(|(subscriber, held)| {
             *subscriber == session_id && track_namespace.starts_with(held)
         });
         if covered {
@@ -36,7 +38,7 @@ impl RelaySubscriptions {
         }
         let replaced: Vec<TrackNamespace> = self
             .subscribed
-            .iter()
+            .keys()
             .filter(|(subscriber, held)| {
                 *subscriber == session_id && held.starts_with(track_namespace)
             })
@@ -46,7 +48,7 @@ impl RelaySubscriptions {
             self.subscribed.remove(&(session_id, held.clone()));
         }
         self.subscribed
-            .insert((session_id, track_namespace.clone()));
+            .insert((session_id, track_namespace.clone()), false);
         if !replaced.is_empty() {
             self.replacing.insert(
                 session_id,
@@ -66,6 +68,23 @@ impl RelaySubscriptions {
     ) -> bool {
         self.subscribed
             .remove(&(session_id, track_namespace.clone()))
+            .is_some()
+    }
+
+    /// Notes that the session withdrew `track_namespace` and returns the
+    /// subscription covering it once its own namespace was withdrawn. Until
+    /// then that announcement may still be on the way.
+    pub(super) fn withdrawn_covering(
+        &mut self,
+        session_id: SessionId,
+        track_namespace: &TrackNamespace,
+    ) -> Option<TrackNamespace> {
+        let ((_, held), withdrawn) =
+            self.subscribed.iter_mut().find(|((subscriber, held), _)| {
+                *subscriber == session_id && track_namespace.starts_with(held)
+            })?;
+        *withdrawn |= held == track_namespace;
+        withdrawn.then(|| held.clone())
     }
 
     pub(crate) fn sessions_under_prefix(
@@ -73,7 +92,7 @@ impl RelaySubscriptions {
         track_namespace_prefix: &TrackNamespace,
     ) -> BTreeSet<SessionId> {
         self.subscribed
-            .iter()
+            .keys()
             .filter(|(_, track_namespace)| track_namespace.starts_with(track_namespace_prefix))
             .map(|(session_id, _)| *session_id)
             .collect()
@@ -87,7 +106,7 @@ impl RelaySubscriptions {
     ) -> Vec<TrackNamespace> {
         let released: Vec<TrackNamespace> = self
             .subscribed
-            .iter()
+            .keys()
             .filter(|(subscriber, track_namespace)| {
                 *subscriber == session_id
                     && track_namespace.starts_with(track_namespace_prefix)
@@ -149,7 +168,7 @@ impl RelaySubscriptions {
 
     pub(super) fn forget_session(&mut self, session_id: SessionId) {
         self.subscribed
-            .retain(|(subscriber, _)| *subscriber != session_id);
+            .retain(|(subscriber, _), _| *subscriber != session_id);
         self.superseded
             .retain(|(subscriber, _)| *subscriber != session_id);
         self.replacing.remove(&session_id);
