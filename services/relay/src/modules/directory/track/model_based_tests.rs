@@ -17,6 +17,7 @@ use self::model::{
 use super::*;
 use crate::modules::{
     control_plane::{
+        lost_track_lookup_job::LostTrackLookupJob,
         relay_context::RelayContext,
         sequences::{
             publish::Publish,
@@ -112,6 +113,8 @@ struct UpstreamTask {
 
 struct Driver {
     ctx: RelayContext,
+    /// Starts the publisher lookups `PublisherSearch::decide` asks for.
+    _lost_track_lookup_job: LostTrackLookupJob,
     route_registry: Arc<InMemoryRouteRegistry>,
     session_added_receiver: mpsc::UnboundedReceiver<SessionAdded>,
     next_session_id: SessionId,
@@ -155,6 +158,7 @@ impl Driver {
         );
         ctx.directory.steps.hold();
         let mut driver = Self {
+            _lost_track_lookup_job: LostTrackLookupJob::run(ctx.clone()),
             ctx,
             route_registry,
             session_added_receiver,
