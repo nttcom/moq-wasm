@@ -5,18 +5,14 @@
 
 import type { MoqConnectOptions } from 'moq-wasm'
 
+import { answerError } from './json'
 import { offeredVersions } from './moqtVersion'
 import { LOCAL_HOSTS, resolveServiceUrl } from './serviceUrl'
+import { type TemporaryToken, parseTemporaryToken, tokenPayload } from './temporaryToken'
 import { t } from './i18n'
 
 export type AccessMode = 'temporary' | 'public'
-
-export type TemporaryToken = {
-  token: string
-  appId: string
-  /// Unix seconds.
-  expiresAt: number
-}
+export type { TemporaryToken } from './temporaryToken'
 
 export type Access =
   | { kind: 'public'; namespaceRoot: string }
@@ -274,11 +270,15 @@ async function callMint(path: string, body: unknown): Promise<TemporaryToken> {
     headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body)
   })
-  const answer = await response.json().catch(() => ({}))
+  const answer: unknown = await response.json().catch(() => ({}))
   if (!response.ok) {
-    throw new Error(answer.error ?? `temporary-apps service answered ${response.status}`)
+    throw new Error(answerError(answer) ?? `temporary-apps service answered ${response.status}`)
   }
-  return answer as TemporaryToken
+  const issued = parseTemporaryToken(answer)
+  if (!issued) {
+    throw new Error('temporary-apps service answered an invalid temporary token')
+  }
+  return issued
 }
 
 /// Keeps the current token in the address bar, so copying it shares the app.
@@ -295,8 +295,8 @@ function fragmentToken(): TemporaryToken | undefined {
 
 function storedToken(): TemporaryToken | undefined {
   try {
-    const parsed = JSON.parse(localStorage.getItem(TOKEN_KEY) ?? 'null')
-    return parsed && typeof parsed.token === 'string' ? (parsed as TemporaryToken) : undefined
+    const parsed: unknown = JSON.parse(localStorage.getItem(TOKEN_KEY) ?? 'null')
+    return parseTemporaryToken(parsed)
   } catch {
     return undefined
   }
@@ -306,25 +306,13 @@ function nowSeconds(): number {
   return Math.floor(Date.now() / 1000)
 }
 
-function payloadOf(token: string): Record<string, unknown> | undefined {
-  const payload = token.split('.')[1]
-  if (!payload) {
-    return undefined
-  }
-  try {
-    return JSON.parse(atob(payload.replace(/-/g, '+').replace(/_/g, '/')))
-  } catch {
-    return undefined
-  }
-}
-
 /// Decoded only to name the namespace root the page requests; the relay verifies the token itself.
 function appIdOf(token: string): string | undefined {
-  const appId = payloadOf(token)?.appId
+  const appId = tokenPayload(token)?.appId
   return typeof appId === 'string' && appId !== '' ? appId : undefined
 }
 
 function expiryOf(token: string): number | undefined {
-  const exp = payloadOf(token)?.exp
+  const exp = tokenPayload(token)?.exp
   return typeof exp === 'number' ? exp : undefined
 }

@@ -3,7 +3,7 @@ import { connectOptions } from './access'
 import { RoomBotButton } from './roomBots'
 import { SystemOneStatusView } from './systemOneStatus'
 import { element, getErrorMessage, setStatus } from './page'
-import { type StatusState, botNamespace, botTypeOf, parseEventTimelineObject } from 'moq-wasm/media'
+import { type StatusState, botNamespace, botTypeOf } from 'moq-wasm/media'
 import { setUpRelayUrlControls } from './relayPicker'
 import { warnUnlessSessionClosed } from './sessionClosed'
 import { t } from './i18n'
@@ -112,12 +112,4 @@ export function onEachSubscriber(writer: TrackWriter, handler: () => Promise<voi
       await handler()
     }
   })().catch((error: unknown) => console.warn('[systemOneBot] subscriber handler failed', error))
-}
-
-/// draft-ietf-moq-msf-02 §8.2: each event timeline object is a JSON array of
-/// records, newest last. The bots name the prompt group a record answers.
-export function latestRecordForPrompt<T>(payload: Uint8Array, promptGroupId: bigint | undefined): T | undefined {
-  const data = parseEventTimelineObject(payload).at(-1)?.data as { prompt?: unknown } | undefined
-  const [groupId] = Array.isArray(data?.prompt) ? data.prompt : []
-  return Number.isInteger(groupId) && BigInt(groupId) === promptGroupId ? (data as T) : undefined
 }
