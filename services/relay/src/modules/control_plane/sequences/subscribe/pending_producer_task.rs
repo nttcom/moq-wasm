@@ -179,13 +179,14 @@ impl PendingProducerTask {
             );
             return Outcome::Ended(None);
         }
-        let answer = Self::answer_or_hand_off(
+        let request = UpstreamRequest {
             ctx,
             entry,
             subscriber_session_id,
             publisher_session_id,
             new_group_request,
-        );
+        };
+        let answer = request.answer_or_hand_off();
         tokio::pin!(answer);
         tokio::select! {
             outcome = &mut answer => outcome,
@@ -197,25 +198,29 @@ impl PendingProducerTask {
             }
         }
     }
+}
 
-    async fn answer_or_hand_off(
-        ctx: &RelayContext,
-        entry: &TrackEntry,
-        subscriber_session_id: SessionId,
-        publisher_session_id: SessionId,
-        new_group_request: Option<u64>,
-    ) -> Outcome {
+/// The upstream SUBSCRIBE of a pending producer to one publisher session.
+struct UpstreamRequest<'a> {
+    ctx: &'a RelayContext,
+    entry: &'a TrackEntry,
+    subscriber_session_id: SessionId,
+    publisher_session_id: SessionId,
+    new_group_request: Option<u64>,
+}
+
+impl UpstreamRequest<'_> {
+    async fn answer_or_hand_off(&self) -> Outcome {
+        let Self {
+            ctx,
+            entry,
+            publisher_session_id,
+            ..
+        } = *self;
         let track_key = &entry.track_key;
         #[cfg(test)]
         ctx.directory.steps.before(TrackStep::TaskAnswer).await;
-        let outcome = Self::answer(
-            ctx,
-            entry,
-            subscriber_session_id,
-            publisher_session_id,
-            new_group_request,
-        )
-        .await;
+        let outcome = self.answer().await;
         if let Outcome::Ended(_) = outcome {
             ctx.directory
                 .end_upstream_subscribe(entry, publisher_session_id);
@@ -253,13 +258,14 @@ impl PendingProducerTask {
         Outcome::HandedToPublish
     }
 
-    async fn answer(
-        ctx: &RelayContext,
-        entry: &TrackEntry,
-        subscriber_session_id: SessionId,
-        publisher_session_id: SessionId,
-        new_group_request: Option<u64>,
-    ) -> Outcome {
+    async fn answer(&self) -> Outcome {
+        let Self {
+            ctx,
+            entry,
+            subscriber_session_id,
+            publisher_session_id,
+            new_group_request,
+        } = *self;
         let track_key = &entry.track_key;
         let publisher_peer = session_peer(publisher_session_id, &ctx.forwarder).await;
         let subscription = match ctx
