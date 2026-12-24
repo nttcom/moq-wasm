@@ -268,6 +268,7 @@ pub(crate) enum FetchAnswer {
     Never,
     Refuse(RequestErrorCode),
     FetchOk,
+    FetchOkAfter(Arc<tokio::sync::Notify>),
     Respond(Vec<moqt::fetch::Fetch>),
     RespondWithPreference(Vec<moqt::fetch::Fetch>),
     Malformed(moqt::object::MalformedTrackError),
@@ -987,6 +988,9 @@ impl Subscriber for MockUpstreamSubscriber {
             .lock()
             .unwrap()
             .push(option.fill_timeout);
+        if let FetchAnswer::FetchOkAfter(answered) = &self.answer_fetch {
+            answered.notified().await;
+        }
         match self.answer_fetch {
             FetchAnswer::Never => std::future::pending().await,
             FetchAnswer::Refuse(code) => Err(moqt::RequestFailure::Rejected {
@@ -995,6 +999,7 @@ impl Subscriber for MockUpstreamSubscriber {
                 reason: "refused".to_string(),
             }),
             FetchAnswer::FetchOk
+            | FetchAnswer::FetchOkAfter(_)
             | FetchAnswer::Respond(_)
             | FetchAnswer::RespondWithPreference(_)
             | FetchAnswer::Malformed(_) => Ok(moqt::fetch::FetchHandle {

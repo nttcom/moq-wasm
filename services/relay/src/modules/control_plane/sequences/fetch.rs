@@ -327,8 +327,6 @@ impl Fetch {
             .await;
         match fetched {
             Ok(handle) => {
-                super::record_upstream_relay(forwarder, publisher_session_id, handle.request_id)
-                    .await;
                 tracing::info!(
                     publisher_session_id,
                     track_namespace = %target.track_key.track_namespace,
@@ -532,8 +530,9 @@ mod tests {
 
     use super::*;
     use crate::modules::auth::test_support::RunningRelay;
-    use crate::modules::control_plane::sequences::downstream_publish::{
-        DownstreamPublish, PublishOffer,
+    use crate::modules::control_plane::sequences::{
+        downstream_publish::{DownstreamPublish, PublishOffer},
+        malformed_track::MalformedTrackCleanup,
     };
     use crate::modules::data_plane::cache::track_cache::OpenSubgroupGuard;
     use crate::modules::directory::track::{DownstreamSubscription, ProducerState};
@@ -745,6 +744,60 @@ mod tests {
         assert_eq!(
             *errors.lock().unwrap(),
             vec![RequestErrorCode::TrackDoesNotExist]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_joining_fetch_of_a_malformed_track_before_publish_done_is_refused_as_malformed() {
+        // Arrange: the track turned malformed, and PUBLISH_DONE was not sent yet
+        let table = Arc::new(InMemoryLocalPubSubDirectory::new());
+        table.register_upstream_subscription(
+            track_key(),
+            PUBLISHER_SESSION,
+            producer(SubscriptionInitiator::Subscriber),
+        );
+        let _signals = register_downstream(
+            &table,
+            2,
+            100,
+            SessionPeer::Client,
+            downstream_subscription(track_key(), Some(location(0, 0))),
+            delivery_control(true),
+        )
+        .unwrap();
+        let cache_store = Arc::new(TrackCacheStore::new());
+        cache_store.get_or_create(&track_key()).mark_malformed();
+        let repository = session_repository_with_sessions(
+            vec![(
+                2,
+                Box::new(MockUpstreamSession::new(RecordedControlMessages::default())),
+            )],
+            VerifiedToken::full_access(),
+        )
+        .await;
+        let ctx = RelayContext {
+            directory: table.clone(),
+            cache_store: cache_store.clone(),
+            ..RelayContext::for_test(repository)
+        };
+        MalformedTrackCleanup.handle(&ctx, &track_key()).await;
+
+        // Act
+        let handler = MockFetchHandler::fetching(relative_joining_fetch_params(100));
+        let errors = handler.errors.clone();
+        Fetch
+            .handle(
+                &ctx,
+                2,
+                Box::new(handler),
+                &Arc::new(RunningFetches::default()),
+            )
+            .await;
+
+        // Assert: draft-18 §2.4.2
+        assert_eq!(
+            *errors.lock().unwrap(),
+            vec![RequestErrorCode::MalformedTrack]
         );
     }
 
