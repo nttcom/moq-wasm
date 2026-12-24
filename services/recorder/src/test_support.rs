@@ -593,8 +593,80 @@ pub(crate) fn recorded_video_archive(start_us: u64) -> StoredArchive<'static> {
     ]
 }
 
+/// A participant of a [`FakePublisher`] whose catalog lists one Opus track.
+pub(crate) struct AudioParticipant {
+    origin: OriginalPublisher,
+    namespace: moqt::TrackNamespace,
+}
+
+impl AudioParticipant {
+    pub(crate) async fn publish(publisher: &FakePublisher, namespace: &str) -> Self {
+        let participant = Self {
+            origin: publisher.origin.clone(),
+            namespace: parse_namespace_path(namespace),
+        };
+        for name in [msf::CATALOG_TRACK_NAME, "audio"] {
+            participant
+                .origin
+                .ensure_track(
+                    &participant.namespace,
+                    &TrackName::from(name),
+                    0,
+                    Retention::NewestOnly,
+                )
+                .await
+                .unwrap();
+        }
+        let mut audio = loc_track("audio", msf::KnownTrackRole::Audio);
+        audio.codec = Some("opus".to_string());
+        audio.sample_rate = Some(48_000);
+        audio.channel_config = Some("2".to_string());
+        participant
+            .write_catalog(msf::Catalog::new(vec![audio], 0).to_json())
+            .await;
+        participant
+    }
+
+    async fn write_catalog(&self, payload: Vec<u8>) {
+        let object = OutgoingObject::plain(GroupBoundary::Next, payload.into());
+        self.origin
+            .write(
+                &self.namespace,
+                &TrackName::from(msf::CATALOG_TRACK_NAME),
+                object,
+            )
+            .await
+            .unwrap();
+    }
+
+    /// Writes a catalog `msf::Catalog::parse` refuses.
+    pub(crate) async fn refuse_catalog(&self) {
+        self.write_catalog(br#"{"version":"draft-03"}"#.to_vec())
+            .await;
+    }
+
+    /// Writes one group per 20 ms frame, once the audio is subscribed.
+    pub(crate) async fn write_audio(&self, groups: u64) {
+        let track = TrackName::from("audio");
+        let mut subscribed = self.origin.subscribed(&self.namespace, &track).await;
+        subscribed.wait_for(|subscribed| *subscribed).await.unwrap();
+        for group in 0..groups {
+            let object = opus_object(group, 0, 1_000_000 + group * 20_000);
+            let object = OutgoingObject {
+                group: GroupBoundary::Next,
+                extension_headers: object.extension_headers,
+                payload: object.payload,
+            };
+            self.origin
+                .write(&self.namespace, &track, object)
+                .await
+                .unwrap();
+        }
+    }
+}
+
 /// A `loc` track of `role` with the fields draft-ietf-moq-msf-02 §5.2.4.1 requires.
-pub(crate) fn loc_track(name: &str, role: msf::KnownTrackRole) -> msf::Track {
+fn loc_track(name: &str, role: msf::KnownTrackRole) -> msf::Track {
     let mut track = msf::Track::new(name, msf::KnownPackaging::Loc, true);
     track.role = Some(role.clone().into());
     track.render_group = Some(1);
@@ -831,6 +903,16 @@ pub(crate) async fn connected_sessions() -> ConnectedSessions {
 
 impl FakePublisher {
     pub(crate) fn spawn() -> Self {
+        Self::serve(None)
+    }
+
+    /// A relay of a room `participant` is in: it announces them to whoever
+    /// subscribes to the room's namespaces.
+    pub(crate) fn spawn_room(participant: &str) -> Self {
+        Self::serve(Some(parse_namespace_path(participant)))
+    }
+
+    fn serve(participant: Option<moqt::TrackNamespace>) -> Self {
         let (endpoint, url) = test_server();
         let origin = OriginalPublisher::default();
         let (served_sender, served) = mpsc::unbounded_channel();
@@ -852,6 +934,23 @@ impl FakePublisher {
                 let unsubscribe = match &event {
                     SessionEvent::Unsubscribe(handler) => Some(handler.subscribe_id()),
                     _ => None,
+                };
+                let event = match (event, &participant) {
+                    (SessionEvent::SubscribeNameSpace(handler), Some(participant)) => {
+                        handler.ok().await.unwrap();
+                        // Its OK only comes after the peer's own requests were answered here.
+                        let publisher = session.publisher();
+                        let participant = participant.clone();
+                        tokio::spawn(async move {
+                            publisher.publish_namespace(participant).await.unwrap();
+                        });
+                        continue;
+                    }
+                    (SessionEvent::PublishNamespace(handler), Some(_)) => {
+                        handler.ok().await.unwrap();
+                        continue;
+                    }
+                    (event, _) => event,
                 };
                 let remaining = serving.handle(event).await;
                 if let Some((request_id, Some(track_name))) = subscribe {

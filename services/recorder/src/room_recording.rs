@@ -537,7 +537,8 @@ fn record_member(
                 };
             }
         };
-        let (camera, screen_share) = if let Some(target) = archive_target {
+        let (mut files, mut screen_share) = (Vec::new(), Vec::new());
+        let (camera_result, share_result) = if let Some(target) = archive_target {
             let mut prefix = target.prefix.clone();
             prefix.extend(namespace.split('/'));
             prefix = prefix.join(format!("{started_at_ms}-{index}"));
@@ -556,14 +557,15 @@ fn record_member(
                 namespace: &namespace,
                 catalog: &catalog,
             };
-            let (camera, screen_share) = tokio::join!(
+            tokio::join!(
                 archive_member(
                     &source,
                     path,
                     &options,
                     camera_chunks,
                     target.clock,
-                    stop.clone()
+                    stop.clone(),
+                    &mut files,
                 ),
                 archive_member(
                     &source,
@@ -571,36 +573,45 @@ fn record_member(
                     &share_options,
                     share_chunks,
                     target.clock,
-                    stop
+                    stop,
+                    &mut screen_share,
                 ),
-            );
-            (camera, screen_share)
+            )
         } else {
             tokio::join!(
-                record_broadcast(&session, &namespace, path, &options, &catalog, stop.clone()),
+                record_broadcast(
+                    &session,
+                    &namespace,
+                    path,
+                    &options,
+                    &catalog,
+                    stop.clone(),
+                    &mut files,
+                ),
                 record_broadcast(
                     &session,
                     &namespace,
                     share_path,
                     &share_options,
                     &catalog,
-                    stop
+                    stop,
+                    &mut screen_share,
                 ),
             )
         };
         let mut record_state = lock(&record_state);
         let member = &mut record_state.members[index];
         member.finished = true;
-        let files = camera.unwrap_or_else(|error| {
+        if let Err(error) = camera_result {
             tracing::warn!(track_namespace = %namespace, error = format!("{error:#}"), "participant recording failed");
             member.error = Some(format!("{error:#}"));
-            Vec::new()
-        });
-        let screen_share = screen_share.unwrap_or_else(|error| {
+        }
+        if let Err(error) = share_result {
             tracing::warn!(track_namespace = %namespace, error = format!("{error:#}"), "screen share recording failed");
-            if is_archive && member.error.is_none() { member.error = Some(format!("screen share: {error:#}")); }
-            Vec::new()
-        });
+            if is_archive && member.error.is_none() {
+                member.error = Some(format!("screen share: {error:#}"));
+            }
+        }
         MemberFiles {
             namespace,
             files,
@@ -616,8 +627,10 @@ async fn archive_member(
     chunks: ChunkWriter,
     clock: RecordingClock,
     mut stop: watch::Receiver<bool>,
-) -> Result<Vec<RecordedFile>> {
-    let keys = record_archive(
+    files: &mut Vec<RecordedFile>,
+) -> Result<()> {
+    let mut keys = Vec::new();
+    let result = record_archive(
         source,
         None,
         options,
@@ -626,9 +639,11 @@ async fn archive_member(
         async move {
             let _ = stop.wait_for(|stop| *stop).await;
         },
+        &mut keys,
     )
-    .await?;
-    Ok(archived_files(&path, keys))
+    .await;
+    files.extend(archived_files(&path, keys));
+    result
 }
 
 fn record_transcript(
@@ -937,6 +952,87 @@ mod tests {
     #[tokio::test]
     async fn an_mp4_members_camera_and_screen_share_keep_one_live_subscription_per_track() {
         assert_one_live_subscription_per_track(false).await;
+    }
+
+    #[tokio::test]
+    async fn a_refused_catalog_leaves_the_media_recorded_so_far_in_the_room_manifest() {
+        // Arrange
+        let namespace = "anon/room/alice";
+        let publisher = crate::test_support::FakePublisher::spawn_room(namespace);
+        let participant =
+            crate::test_support::AudioParticipant::publish(&publisher, namespace).await;
+        let store: Arc<dyn ObjectStore> = Arc::new(object_store::memory::InMemory::new());
+        let dir = crate::test_support::scratch_dir();
+        let config = RoomConfig {
+            relay: publisher.url.clone(),
+            verify_certificate: false,
+            namespace_prefix: "anon/room".to_string(),
+            token: ServiceToken {
+                token: None,
+                renewal: None,
+            },
+            output_dir: dir.clone(),
+            store: Arc::clone(&store),
+            prefix: Path::from("recording"),
+            options: camera_options(),
+            format: RecordingFormat::Mp4,
+            limits: LIMITS,
+            presence: "anon/room/bots/recorder".to_string(),
+        };
+        let record_state = Arc::new(record_state(RoomState::Starting));
+        let dispatcher = crate::test_support::unreachable_dispatcher();
+        let (stop_sender, stop) = watch::channel(false);
+        let publish = async {
+            participant.write_audio(2).await;
+            // The first group reaches the file once the second one arrived.
+            while !std::fs::read_dir(&dir).is_ok_and(|mut files| {
+                files.any(|file| file.unwrap().metadata().is_ok_and(|file| file.len() > 0))
+            }) {
+                tokio::task::yield_now().await;
+            }
+            participant.refuse_catalog().await;
+            while !lock(&record_state).members[0].finished {
+                tokio::task::yield_now().await;
+            }
+            stop_sender.send(true).unwrap();
+        };
+
+        // Act
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(record(config, stop, &record_state, &dispatcher), publish)
+        })
+        .await
+        .expect("the room recording did not end");
+
+        // Assert
+        assert_eq!(result.unwrap(), RoomRecording::Recorded);
+        let error = lock(&record_state).members[0].error.clone().unwrap();
+        assert!(error.starts_with("cannot read the catalog: "), "{error}");
+        let manifest = store
+            .get(&Path::from("recording").join(MANIFEST_NAME))
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        let manifest: crate::manifest::Manifest = serde_json::from_slice(&manifest).unwrap();
+        let [alice] = &manifest.members[..] else {
+            panic!("{manifest:?}");
+        };
+        assert_eq!(alice.namespace, namespace);
+        assert_eq!(alice.files.len(), 1);
+        let file = store
+            .get(&Path::from(alice.files[0].key.as_str()))
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        assert_eq!(
+            crate::test_support::audio_samples(&crate::test_support::demux(&file)).len(),
+            2
+        );
+        tokio::fs::remove_dir_all(dir).await.unwrap();
     }
 
     async fn assert_encrypted_catalog_fails_member(archive: bool) {

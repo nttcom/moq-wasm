@@ -115,8 +115,17 @@ async fn record_until_interrupted(session: &Session, args: &Args) -> Result<()> 
     // while no listener is registered, such as between two `select!` polls.
     let mut interrupt = signal(SignalKind::interrupt())?;
     let (stop_sender, stop) = watch::channel(false);
+    let mut files = Vec::new();
     let result = {
-        let recording = record_broadcast(session, &args.namespace, path, &options, &catalog, stop);
+        let recording = record_broadcast(
+            session,
+            &args.namespace,
+            path,
+            &options,
+            &catalog,
+            stop,
+            &mut files,
+        );
         tokio::pin!(recording);
         tokio::select! {
             result = &mut recording => result,
@@ -131,7 +140,7 @@ async fn record_until_interrupted(session: &Session, args: &Args) -> Result<()> 
         tracing::info!("waiting for the uploads to finish");
         task.finish(None).await;
     }
-    result.map(drop)
+    result
 }
 
 async fn list_tracks(session: &Session, namespace: &str) -> Result<()> {
@@ -144,6 +153,8 @@ async fn list_tracks(session: &Session, namespace: &str) -> Result<()> {
     Ok(())
 }
 
+/// Adds to `files` every file closed, also when the recording fails after it
+/// created them.
 pub(crate) async fn record_broadcast(
     session: &Session,
     namespace: &str,
@@ -151,15 +162,16 @@ pub(crate) async fn record_broadcast(
     options: &BroadcastOptions,
     catalog: &CatalogFeed,
     mut stop: watch::Receiver<bool>,
-) -> Result<Vec<RecordedFile>> {
+    files: &mut Vec<RecordedFile>,
+) -> Result<()> {
     let mut catalog = catalog.reader()?;
     let selection = tokio::select! {
         selection = next_selection(&mut catalog, namespace, choice(options)) => selection?,
-        _ = stop_requested(&mut stop) => return Ok(Vec::new()),
+        _ = stop_requested(&mut stop) => return Ok(()),
     };
     let Some(selection) = selection else {
         tracing::info!(recording_content = ?options.content, "catalog ended before it listed a track to record");
-        return Ok(Vec::new());
+        return Ok(());
     };
     tracing::info!(
         video_track_name = selection.video.as_ref().map(|video| video.name.as_str()),
@@ -230,8 +242,8 @@ pub(crate) async fn record_broadcast(
         Ok(())
     };
 
-    let files = recording.finish().await?;
-    for file in &files {
+    let closed = recording.finish().await?;
+    for file in &closed {
         tracing::info!(
             file_path = %file.path.display(),
             capture_origin_us = file.capture_origin.map(Timestamp::micros),
@@ -239,7 +251,8 @@ pub(crate) async fn record_broadcast(
         );
     }
     tracing::info!("recording finished");
-    live.map(|()| files)
+    files.extend(closed);
+    live
 }
 
 pub(crate) fn choice(options: &BroadcastOptions) -> TrackChoice<'_> {
@@ -544,15 +557,8 @@ pub(crate) fn default_output_path(namespace: &str, now: SystemTime) -> PathBuf {
 mod tests {
     use std::time::Duration;
 
-    use broadcast::parse_namespace_path;
-    use moqt::{
-        TrackName,
-        publish::{GroupBoundary, OutgoingObject, Retention},
-    };
-    use msf::KnownTrackRole;
-
     use super::*;
-    use crate::test_support::{FakePublisher, audio_samples, demux, loc_track, opus_object};
+    use crate::test_support::{AudioParticipant, FakePublisher, audio_samples, demux};
 
     #[test]
     fn default_output_path_names_the_namespace_and_the_unix_time() {
@@ -619,6 +625,7 @@ mod tests {
                 &options,
                 &feed,
                 stop,
+                &mut Vec::new(),
             ),
         )
         .await
@@ -641,30 +648,8 @@ mod tests {
         let dir = crate::test_support::scratch_dir();
         let path = dir.join("out.mp4");
         let namespace = "anon/test";
-        let track_namespace = parse_namespace_path(namespace);
-        let catalog_track = TrackName::from(msf::CATALOG_TRACK_NAME);
-        let audio_track = TrackName::from("audio");
         let publisher = FakePublisher::spawn();
-        let origin = publisher.origin.clone();
-        for name in [&catalog_track, &audio_track] {
-            origin
-                .ensure_track(&track_namespace, name, 0, Retention::NewestOnly)
-                .await
-                .unwrap();
-        }
-        let write = async |name: &TrackName, object: OutgoingObject| {
-            origin.write(&track_namespace, name, object).await.unwrap();
-        };
-        let catalog = |payload: Vec<u8>| OutgoingObject::plain(GroupBoundary::Next, payload.into());
-        let mut audio = loc_track("audio", KnownTrackRole::Audio);
-        audio.codec = Some("opus".to_string());
-        audio.sample_rate = Some(48_000);
-        audio.channel_config = Some("2".to_string());
-        write(
-            &catalog_track,
-            catalog(Catalog::new(vec![audio], 0).to_json()),
-        )
-        .await;
+        let participant = AudioParticipant::publish(&publisher, namespace).await;
         let connection = crate::relay::RelayConnection::connect(&publisher.url, false, None)
             .await
             .unwrap();
@@ -683,17 +668,7 @@ mod tests {
         };
         let (_stop_sender, stop) = watch::channel(false);
         let publish = async {
-            let mut subscribed = origin.subscribed(&track_namespace, &audio_track).await;
-            subscribed.wait_for(|subscribed| *subscribed).await.unwrap();
-            for group in 0..2 {
-                let object = opus_object(group, 0, 1_000_000 + group * 20_000);
-                let object = OutgoingObject {
-                    group: GroupBoundary::Next,
-                    extension_headers: object.extension_headers,
-                    payload: object.payload,
-                };
-                write(&audio_track, object).await;
-            }
+            participant.write_audio(2).await;
             // The first group reaches the file once the second one arrived.
             while tokio::fs::metadata(&path)
                 .await
@@ -702,14 +677,11 @@ mod tests {
             {
                 tokio::task::yield_now().await;
             }
-            write(
-                &catalog_track,
-                catalog(br#"{"version":"draft-03"}"#.to_vec()),
-            )
-            .await;
+            participant.refuse_catalog().await;
         };
 
         // Act
+        let mut files = Vec::new();
         let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
             tokio::join!(
                 record_broadcast(
@@ -718,7 +690,8 @@ mod tests {
                     path.clone(),
                     &options,
                     &feed,
-                    stop
+                    stop,
+                    &mut files,
                 ),
                 publish
             )
@@ -731,6 +704,10 @@ mod tests {
         assert!(
             error.starts_with("cannot read the catalog: ") && error.contains("draft-03"),
             "{error}"
+        );
+        assert_eq!(
+            files.iter().map(|file| &file.path).collect::<Vec<_>>(),
+            [&path]
         );
         let file = tokio::fs::read(&path).await.unwrap();
         assert_eq!(audio_samples(&demux(&file)).len(), 2);
