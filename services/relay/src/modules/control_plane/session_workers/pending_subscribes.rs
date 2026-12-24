@@ -19,23 +19,19 @@ pub(super) enum FollowUp {
 }
 
 impl FollowUp {
-    fn subscribe_request_id(&self) -> Option<u64> {
+    pub(super) fn subscribe_request_id(&self) -> Option<u64> {
         match self {
-            Self::JoiningFetch(handler, _) => joining_request_id(handler.as_ref()),
+            Self::JoiningFetch(handler, _) => match handler.fetch_params() {
+                FetchParams::RelativeJoining {
+                    joining_request_id, ..
+                }
+                | FetchParams::AbsoluteJoining {
+                    joining_request_id, ..
+                } => Some(joining_request_id),
+                FetchParams::Standalone { .. } => None,
+            },
             Self::Update(handler, _) => Some(handler.subscription_request_id()),
         }
-    }
-}
-
-pub(super) fn joining_request_id(handler: &dyn FetchHandler) -> Option<u64> {
-    match handler.fetch_params() {
-        FetchParams::RelativeJoining {
-            joining_request_id, ..
-        }
-        | FetchParams::AbsoluteJoining {
-            joining_request_id, ..
-        } => Some(joining_request_id),
-        FetchParams::Standalone { .. } => None,
     }
 }
 

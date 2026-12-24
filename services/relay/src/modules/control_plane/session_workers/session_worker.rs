@@ -6,7 +6,7 @@ use tokio::sync::mpsc;
 use tracing::{Instrument, Span};
 
 use super::{
-    pending_subscribes::{FollowUp, Pending, PendingSubscribes, joining_request_id},
+    pending_subscribes::{FollowUp, Pending, PendingSubscribes},
     session_cleanup::cleanup_session,
     session_event_span::session_event_span,
 };
@@ -55,26 +55,15 @@ use crate::modules::{
 };
 
 enum SubscriptionRequest {
-    JoiningFetch {
-        handler: Box<dyn FetchHandler>,
-        joining_request_id: u64,
-        span: Span,
-    },
-    Update(Box<dyn SubscribeUpdateHandler>, Span),
-    Unsubscribe {
-        request_id: u64,
-        span: Span,
-    },
+    FollowUp(FollowUp),
+    Unsubscribe { request_id: u64, span: Span },
 }
 
 impl SubscriptionRequest {
-    fn subscription_request_id(&self) -> u64 {
+    fn subscription_request_id(&self) -> Option<u64> {
         match self {
-            Self::JoiningFetch {
-                joining_request_id, ..
-            } => *joining_request_id,
-            Self::Update(handler, _) => handler.subscription_request_id(),
-            Self::Unsubscribe { request_id, .. } => *request_id,
+            Self::FollowUp(follow_up) => follow_up.subscribe_request_id(),
+            Self::Unsubscribe { request_id, .. } => Some(*request_id),
         }
     }
 }
@@ -202,10 +191,14 @@ impl SessionWorker {
 
     async fn handle_follow_ups(&mut self, follow_ups: Vec<FollowUp>) {
         for follow_up in follow_ups {
-            match follow_up {
-                FollowUp::JoiningFetch(handler, span) => self.fetch(handler, span).await,
-                FollowUp::Update(handler, span) => self.subscribe_update(handler, span).await,
-            }
+            self.follow_up(follow_up).await;
+        }
+    }
+
+    async fn follow_up(&mut self, follow_up: FollowUp) {
+        match follow_up {
+            FollowUp::JoiningFetch(handler, span) => self.fetch(handler, span).await,
+            FollowUp::Update(handler, span) => self.subscribe_update(handler, span).await,
         }
     }
 
@@ -213,7 +206,7 @@ impl SessionWorker {
     fn must_hold(&self, request_id: u64) -> bool {
         self.held_subscription_requests
             .iter()
-            .any(|request| request.subscription_request_id() == request_id)
+            .any(|request| request.subscription_request_id() == Some(request_id))
             || (self
                 .ctx
                 .directory
@@ -225,18 +218,23 @@ impl SessionWorker {
                     .has_forwarded_publish_in_flight(self.session_id))
     }
 
+    async fn follow_up_or_hold(&mut self, follow_up: FollowUp) {
+        if let Some(follow_up) = self.pending_subscribes.hold(follow_up) {
+            self.subscription_request(SubscriptionRequest::FollowUp(follow_up))
+                .await;
+        }
+    }
+
     async fn subscription_request(&mut self, request: SubscriptionRequest) {
-        if self.must_hold(request.subscription_request_id()) {
+        if request
+            .subscription_request_id()
+            .is_some_and(|request_id| self.must_hold(request_id))
+        {
             self.held_subscription_requests.push(request);
             return;
         }
         match request {
-            SubscriptionRequest::JoiningFetch { handler, span, .. } => {
-                self.fetch(handler, span).await;
-            }
-            SubscriptionRequest::Update(handler, span) => {
-                self.subscribe_update(handler, span).await;
-            }
+            SubscriptionRequest::FollowUp(follow_up) => self.follow_up(follow_up).await,
             SubscriptionRequest::Unsubscribe { request_id, span } => {
                 Unsubscribe {}
                     .handle(&self.ctx, self.session_id, request_id, None)
@@ -440,25 +438,8 @@ impl SessionWorker {
                 }
             }
             MoqtSessionEvent::Fetch(handler) => {
-                let joining_request_id = joining_request_id(handler.as_ref());
-                match (
-                    self.pending_subscribes
-                        .hold(FollowUp::JoiningFetch(handler, event_span)),
-                    joining_request_id,
-                ) {
-                    (Some(FollowUp::JoiningFetch(handler, span)), Some(joining_request_id)) => {
-                        self.subscription_request(SubscriptionRequest::JoiningFetch {
-                            handler,
-                            joining_request_id,
-                            span,
-                        })
-                        .await;
-                    }
-                    (Some(FollowUp::JoiningFetch(handler, span)), None) => {
-                        self.fetch(handler, span).await;
-                    }
-                    _ => {}
-                }
+                self.follow_up_or_hold(FollowUp::JoiningFetch(handler, event_span))
+                    .await;
             }
             MoqtSessionEvent::TrackStatus(handler) if handler.authorization_tokens().is_empty() => {
                 TrackStatus {}
@@ -472,13 +453,8 @@ impl SessionWorker {
                     .await;
             }
             MoqtSessionEvent::SubscribeUpdate(handler) => {
-                if let Some(FollowUp::Update(handler, span)) = self
-                    .pending_subscribes
-                    .hold(FollowUp::Update(handler, event_span))
-                {
-                    self.subscription_request(SubscriptionRequest::Update(handler, span))
-                        .await;
-                }
+                self.follow_up_or_hold(FollowUp::Update(handler, event_span))
+                    .await;
             }
             MoqtSessionEvent::PublishDone {
                 request_id,
@@ -518,7 +494,7 @@ impl SessionWorker {
                 let cancelled_running = self.running_fetches.cancel(request_id);
                 let held = self.held_subscription_requests.len();
                 self.held_subscription_requests.retain(|request| {
-                    !matches!(request, SubscriptionRequest::JoiningFetch { handler, .. }
+                    !matches!(request, SubscriptionRequest::FollowUp(FollowUp::JoiningFetch(handler, _))
                         if handler.request_id() == request_id)
                 });
                 let cancelled_held = self.pending_subscribes.cancel_joining_fetch(request_id)
