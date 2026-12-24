@@ -3327,6 +3327,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_track_ended_while_a_publish_waits_behind_another_withdraws_both() {
+        for version in DRAFTS {
+            // Arrange
+            let peers = origin_with_track("origin-end-track-queued", RETENTION, version).await;
+            let origin = &peers.origin;
+
+            // Act: the second PUBLISH waits its turn while the first is unanswered
+            let (first, queued, ended) = within(async {
+                tokio::join!(
+                    origin.publish(&peers.client, &NAMESPACE, &TRACK),
+                    origin.publish(&peers.client, &NAMESPACE, &TRACK),
+                    async {
+                        let SessionEvent::Publish(_unanswered) = next_event(&peers.server).await
+                        else {
+                            panic!("expected PUBLISH from the client");
+                        };
+                        origin.end_track(&NAMESPACE, &TRACK).await
+                    }
+                )
+            })
+            .await;
+
+            // Assert
+            assert!(first.is_err(), "{version:?}");
+            assert!(queued.is_err(), "{version:?}");
+            ended.unwrap();
+        }
+    }
+
+    #[tokio::test]
     async fn a_withdrawn_publish_fails_and_the_track_is_published_again() {
         for version in DRAFTS {
             // Arrange: the peer leaves the first PUBLISH unanswered
