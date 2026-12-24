@@ -93,6 +93,32 @@ impl BotStore {
             .transpose()
     }
 
+    /// Reads a record for room and active-index decisions, treating one that
+    /// exists but does not parse as absent.
+    pub(crate) async fn read_or_skip(&self, id: &str) -> Result<Option<BotRecord>> {
+        let key = self.bot_key(id, "json");
+        let Some(bytes) = self.get(&key).await? else {
+            return Ok(None);
+        };
+        match serde_json::from_slice(&bytes) {
+            Ok(record) => Ok(Some(record)),
+            Err(error) => {
+                tracing::warn!(bot_id = id, %error, "unreadable bot record");
+                Ok(None)
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn write_raw(&self, id: &str, bytes: &[u8]) -> Result<()> {
+        let key = self.bot_key(id, "json");
+        self.store
+            .put(&key, PutPayload::from(bytes.to_vec()))
+            .await
+            .with_context(|| format!("cannot write {key}"))?;
+        Ok(())
+    }
+
     pub(crate) async fn request_stop(&self, id: &str) -> Result<()> {
         let key = self.bot_key(id, "stop");
         self.store
