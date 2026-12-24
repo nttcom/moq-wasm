@@ -125,6 +125,16 @@ pub struct Track {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub datagram: bool,
+    /// A field of this project, not of draft-ietf-moq-msf-02 (§5 lets a
+    /// producer add fields): the track's Opus packets carry DRED (Deep
+    /// REDundancy, libopus 1.5), from which a player rebuilds the packets
+    /// lost before one that arrives.
+    #[serde(
+        rename = "io.skyway.research.moqt.dred",
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub dred: bool,
 }
 
 impl Track {
@@ -182,6 +192,7 @@ impl Track {
             max_obj_sap_starting_type: None,
             still_frame_repeat: None,
             datagram: false,
+            dred: false,
         }
     }
 
@@ -189,7 +200,8 @@ impl Track {
     /// (draft-ietf-moq-cmsf-01 §3.5.2) and `altGroup` names the switching set
     /// (§3.2). The sibling does not inherit `initRef`; set its CMAF header
     /// with `set_inline_init_data` (§3.1). Nor does it inherit `datagram`:
-    /// its objects travel on subgroup streams.
+    /// its objects travel on subgroup streams; nor `dred`, which only a LOC
+    /// player reads.
     pub fn cmaf_sibling(&self, name: &str, mime_type: &str, alt_group: Option<u64>) -> Self {
         Self {
             name: name.to_string(),
@@ -197,6 +209,7 @@ impl Track {
             alt_group,
             init_ref: None,
             datagram: false,
+            dred: false,
             mime_type: Some(mime_type.to_string()),
             max_grp_sap_starting_type: Some(1),
             max_obj_sap_starting_type: Some(1),
@@ -447,16 +460,36 @@ mod tests {
     }
 
     #[test]
+    fn dred_takes_a_name_outside_the_draft_and_is_absent_by_default() {
+        // Arrange
+        let plain = Track::new("audio", KnownPackaging::Loc, true);
+        let mut dred = plain.clone();
+        dred.dred = true;
+
+        // Act
+        let plain_json = serde_json::to_string(&plain).unwrap();
+        let dred_json = serde_json::to_string(&dred).unwrap();
+
+        // Assert
+        assert!(!plain_json.contains("dred"));
+        assert!(dred_json.contains("\"io.skyway.research.moqt.dred\":true"));
+        assert_eq!(serde_json::from_str::<Track>(&dred_json).unwrap(), dred);
+        assert_eq!(serde_json::from_str::<Track>(&plain_json).unwrap(), plain);
+    }
+
+    #[test]
     fn a_cmaf_sibling_of_a_datagram_track_travels_on_subgroups() {
         // Arrange
         let mut audio = Track::new("audio", KnownPackaging::Loc, true);
         audio.datagram = true;
+        audio.dred = true;
 
         // Act
         let sibling = audio.cmaf_sibling("audio_cmaf", "audio/mp4", None);
 
         // Assert
         assert!(!sibling.datagram);
+        assert!(!sibling.dred);
     }
 
     #[test]
