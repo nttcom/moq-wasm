@@ -52,8 +52,12 @@ export function getDefaultWebPort() {
   return value;
 }
 
+/// The URL of a relay a runner starts natively, which listens on `RELAY_PORT`.
 export function getDefaultMoqtUrl() {
-  return process.env.MEDIA_E2E_MOQT_URL ?? "https://127.0.0.1:4433";
+  return (
+    process.env.MEDIA_E2E_MOQT_URL ??
+    `https://127.0.0.1:${process.env.RELAY_PORT ?? 4433}`
+  );
 }
 
 export function getDefaultBaseUrl() {

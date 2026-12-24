@@ -152,12 +152,12 @@ test('records participants, screen share, chat and transcript and replays them i
     await sleep(5_000)
     await sendChatMessage(alice.page, 'archive chat message')
     await alice.page.page.evaluate(
-      async ({ roomName }) => {
+      async ({ relay, roomName }) => {
         const moduleUrl = '/moq-wasm/test-pages/recording-publisher.ts'
         const publisher = await import(/* @vite-ignore */ moduleUrl)
-        await publisher.publishTranscript('https://127.0.0.1:4433', ['anon', roomName, 'bots', 'transcriber'])
+        await publisher.publishTranscript(relay, ['anon', roomName, 'bots', 'transcriber'])
       },
-      { roomName }
+      { relay: liveViewerE2EConfig.moqtUrl, roomName }
     )
     await sleep(3_000)
 
