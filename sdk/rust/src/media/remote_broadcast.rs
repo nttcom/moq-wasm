@@ -131,8 +131,10 @@ pub struct Catalogs {
 }
 
 impl Catalogs {
-    /// The next catalog; one from an older group or one that does not parse
-    /// is logged and skipped. `None` once the catalog track ends.
+    /// The next catalog; one from an older group is logged and skipped.
+    /// `None` once the catalog track ends. Fails with the reason on a catalog
+    /// that cannot be read, such as another MSF version or a delta update; a
+    /// later call reads on after it.
     pub async fn next(&mut self) -> anyhow::Result<Option<Catalog>> {
         Ok(self.stream.next().await?.map(Catalog::from_msf))
     }
