@@ -562,8 +562,8 @@ mod tests {
 
     const BOTH_WAIT: Waiters = Waiters {
         has_producers: false,
-        client: Some(1),
-        relay: Some(2),
+        client: Some(SessionId::new(1)),
+        relay: Some(SessionId::new(2)),
         can_look_up: true,
     };
 
@@ -588,7 +588,7 @@ mod tests {
     fn only_the_viewers_own_lookups_use_up_its_three() {
         // Arrange: a publisher sent three SUBSCRIBEs no lookup of the viewer
         // asked for, as on its announcements
-        let publisher = PublisherId::Session(1);
+        let publisher = PublisherId::Session(SessionId::new(1));
         let mut search = PublisherSearch::new(CreationState::Created);
         let waiters = Waiters {
             relay: None,
@@ -612,7 +612,7 @@ mod tests {
     #[test]
     fn every_relay_subscribe_that_waits_begins_a_search() {
         // Arrange: a silent publisher and one that refused the first relay
-        let [silent, refusing] = [1, 2].map(PublisherId::Session);
+        let [silent, refusing] = [1, 2].map(|id| PublisherId::Session(SessionId::new(id)));
         let mut search = PublisherSearch::new(CreationState::Created);
         let (_wait, lookup) = search.arrive(SessionPeer::Relay, false);
         let overdue = search.start_for(silent, Attempt::EXACT_CLIENT);
@@ -717,7 +717,10 @@ mod tests {
             ..BOTH_WAIT
         };
         let lookup = search.arrive(SessionPeer::Relay, false).1.unwrap();
-        let refused = search.start_for(PublisherId::Session(1), Attempt::EXACT_CLIENT);
+        let refused = search.start_for(
+            PublisherId::Session(SessionId::new(1)),
+            Attempt::EXACT_CLIENT,
+        );
         search.attempt_ended(lookup, None, waiters);
         let refusal = CreationFailure {
             code: RequestErrorCode::Unauthorized,
@@ -742,13 +745,16 @@ mod tests {
     #[test]
     fn a_viewer_that_comes_after_the_track_ended_asks_a_refusing_publisher_once() {
         // Arrange: an unanswered attempt keeps the track its publisher ended
-        let refusing = PublisherId::Session(1);
+        let refusing = PublisherId::Session(SessionId::new(1));
         let mut search = PublisherSearch::new(CreationState::Created);
         let waiters = Waiters {
             relay: None,
             ..BOTH_WAIT
         };
-        search.start_for(PublisherId::Session(2), Attempt::EXACT_CLIENT);
+        search.start_for(
+            PublisherId::Session(SessionId::new(2)),
+            Attempt::EXACT_CLIENT,
+        );
         search.last_producer_left(track_ended(), waiters);
         let silent = *search.attempts.keys().next().unwrap();
         search.attempt_overdue(silent, waiters);
@@ -773,7 +779,7 @@ mod tests {
     fn a_viewer_replacing_the_one_of_a_lost_publisher_asks_again_who_refused() {
         // Arrange: the lookup after the loss asked a publisher, and the only
         // viewer left
-        let asked = PublisherId::Session(1);
+        let asked = PublisherId::Session(SessionId::new(1));
         let mut search = PublisherSearch::new(CreationState::Created);
         let waiters = Waiters {
             relay: None,
@@ -917,8 +923,8 @@ mod tests {
         fn waiters(&self) -> Waiters {
             Waiters {
                 has_producers: self.has_producers,
-                client: self.viewers.as_ref().map(|_| 1),
-                relay: self.relays.as_ref().map(|_| 2),
+                client: self.viewers.as_ref().map(|_| SessionId::new(1)),
+                relay: self.relays.as_ref().map(|_| SessionId::new(2)),
                 can_look_up: true,
             }
         }
@@ -1013,13 +1019,16 @@ mod tests {
             let asks: Vec<_> = (0..PUBLISHERS)
                 .zip(found)
                 .filter(|(publisher, (found, _))| {
-                    *found && self.search.ask(&PublisherId::Session(*publisher), peer)
+                    *found
+                        && self
+                            .search
+                            .ask(&PublisherId::Session(SessionId::new(*publisher)), peer)
                 })
                 .collect();
             for (publisher, (_, attempt)) in asks {
                 let id = self
                     .search
-                    .start_for(PublisherId::Session(publisher), *attempt);
+                    .start_for(PublisherId::Session(SessionId::new(publisher)), *attempt);
                 self.live.push((id, Asked::Publisher(attempt.peer)));
                 if let Some(waiting) = self.round(peer) {
                     let sent = waiting.sent.entry(publisher).or_default();
@@ -1040,7 +1049,7 @@ mod tests {
                 Operation::Start(publisher, attempt) => {
                     let id = self
                         .search
-                        .start_for(PublisherId::Session(publisher), attempt);
+                        .start_for(PublisherId::Session(SessionId::new(publisher)), attempt);
                     self.live.push((id, Asked::Publisher(attempt.peer)));
                     None
                 }

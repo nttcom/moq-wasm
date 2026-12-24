@@ -124,10 +124,20 @@ mod tests {
     #[tokio::test]
     async fn ending_a_subscription_hands_its_runner_the_publish_done_and_releases_upstream() {
         // Arrange
-        let mut ctx = setup(SubscriptionInitiator::Subscriber, &[(100, 10)]).await;
+        let mut ctx = setup(
+            SubscriptionInitiator::Subscriber,
+            &[(SessionId::new(100), 10)],
+        )
+        .await;
 
         // Act
-        end_subscription(&ctx, 100, 10, Some(PublishDoneReason::update_failed())).await;
+        end_subscription(
+            &ctx,
+            SessionId::new(100),
+            10,
+            Some(PublishDoneReason::update_failed()),
+        )
+        .await;
 
         // Assert: the runner answers it with PUBLISH_DONE UPDATE_FAILED
         assert_eq!(
@@ -143,10 +153,14 @@ mod tests {
     #[tokio::test]
     async fn last_subscriber_forwards_upstream_unsubscribe_and_stops_ingress() {
         // Arrange
-        let mut ctx = setup(SubscriptionInitiator::Subscriber, &[(100, 10)]).await;
+        let mut ctx = setup(
+            SubscriptionInitiator::Subscriber,
+            &[(SessionId::new(100), 10)],
+        )
+        .await;
 
         // Act
-        run_unsubscribe(&ctx, 100, 10).await;
+        run_unsubscribe(&ctx, SessionId::new(100), 10).await;
 
         // Assert
         assert!(runner_stopped(&mut ctx.runner_stop_receivers[0]));
@@ -163,10 +177,14 @@ mod tests {
     #[tokio::test]
     async fn remaining_subscribers_keep_upstream_subscription() {
         // Arrange
-        let mut ctx = setup(SubscriptionInitiator::Subscriber, &[(100, 10), (101, 11)]).await;
+        let mut ctx = setup(
+            SubscriptionInitiator::Subscriber,
+            &[(SessionId::new(100), 10), (SessionId::new(101), 11)],
+        )
+        .await;
 
         // Act
-        run_unsubscribe(&ctx, 100, 10).await;
+        run_unsubscribe(&ctx, SessionId::new(100), 10).await;
 
         // Assert
         assert!(runner_stopped(&mut ctx.runner_stop_receivers[0]));
@@ -178,10 +196,14 @@ mod tests {
     #[tokio::test]
     async fn publish_origin_keeps_upstream_subscription() {
         // Arrange
-        let mut ctx = setup(SubscriptionInitiator::Publisher, &[(100, 10)]).await;
+        let mut ctx = setup(
+            SubscriptionInitiator::Publisher,
+            &[(SessionId::new(100), 10)],
+        )
+        .await;
 
         // Act
-        run_unsubscribe(&ctx, 100, 10).await;
+        run_unsubscribe(&ctx, SessionId::new(100), 10).await;
 
         // Assert
         assert!(runner_stopped(&mut ctx.runner_stop_receivers[0]));
@@ -192,11 +214,15 @@ mod tests {
     #[tokio::test]
     async fn publish_origin_is_released_by_its_last_subscriber_on_a_draining_relay() {
         // Arrange
-        let ctx = setup(SubscriptionInitiator::Publisher, &[(100, 10)]).await;
+        let ctx = setup(
+            SubscriptionInitiator::Publisher,
+            &[(SessionId::new(100), 10)],
+        )
+        .await;
         ctx.upstream.table.begin_draining(1);
 
         // Act
-        run_unsubscribe(&ctx, 100, 10).await;
+        run_unsubscribe(&ctx, SessionId::new(100), 10).await;
 
         // Assert
         assert_eq!(
@@ -212,7 +238,11 @@ mod tests {
     #[tokio::test]
     async fn the_last_subscriber_of_a_draining_relay_withdraws_the_route_of_the_released_publish() {
         // Arrange
-        let ctx = setup(SubscriptionInitiator::Publisher, &[(100, 10)]).await;
+        let ctx = setup(
+            SubscriptionInitiator::Publisher,
+            &[(SessionId::new(100), 10)],
+        )
+        .await;
         ctx.namespace_routes
             .reconcile_track(&track_key(), &ctx.upstream.table)
             .await
@@ -220,7 +250,7 @@ mod tests {
         ctx.upstream.table.begin_draining(1);
 
         // Act
-        run_unsubscribe(&ctx, 100, 10).await;
+        run_unsubscribe(&ctx, SessionId::new(100), 10).await;
 
         // Assert
         assert!(!ctx.upstream.table.has_client_published_track(&track_key()));
@@ -233,10 +263,14 @@ mod tests {
     #[tokio::test]
     async fn a_released_subscribe_leaves_the_route_registry_alone() {
         // Arrange
-        let ctx = setup(SubscriptionInitiator::Subscriber, &[(100, 10)]).await;
+        let ctx = setup(
+            SubscriptionInitiator::Subscriber,
+            &[(SessionId::new(100), 10)],
+        )
+        .await;
 
         // Act
-        run_unsubscribe(&ctx, 100, 10).await;
+        run_unsubscribe(&ctx, SessionId::new(100), 10).await;
 
         // Assert: the relay registers a route only for a client's PUBLISH
         assert!(
@@ -249,10 +283,14 @@ mod tests {
     #[tokio::test]
     async fn unknown_subscription_stops_no_runner_and_forwards_nothing() {
         // Arrange
-        let mut ctx = setup(SubscriptionInitiator::Subscriber, &[(101, 11)]).await;
+        let mut ctx = setup(
+            SubscriptionInitiator::Subscriber,
+            &[(SessionId::new(101), 11)],
+        )
+        .await;
 
         // Act
-        run_unsubscribe(&ctx, 100, 10).await;
+        run_unsubscribe(&ctx, SessionId::new(100), 10).await;
 
         // Assert
         assert!(!runner_stopped(&mut ctx.runner_stop_receivers[0]));

@@ -668,10 +668,12 @@ mod tests {
             value: VariantType::Even(2),
         }]);
         let mut upstream_track = TrackState::default();
-        upstream_track.producers.insert(1, upstream_carrying(older));
         upstream_track
             .producers
-            .insert(3, upstream_carrying(newer.clone()));
+            .insert(SessionId::new(1), upstream_carrying(older));
+        upstream_track
+            .producers
+            .insert(SessionId::new(3), upstream_carrying(newer.clone()));
 
         // Act
         let track_properties = upstream_track.track_properties();
@@ -686,7 +688,7 @@ mod tests {
         let mut track = Track::new(CreationState::Created, 0);
 
         // Act
-        track.reserve(1, SessionPeer::Relay);
+        track.reserve(SessionId::new(1), SessionPeer::Relay);
 
         // Assert
         assert!(track.wants(SessionPeer::Client));
@@ -699,7 +701,7 @@ mod tests {
         let mut track = Track::new(CreationState::Created, 0);
 
         // Act
-        track.reserve(1, SessionPeer::Client);
+        track.reserve(SessionId::new(1), SessionPeer::Client);
 
         // Assert
         assert!(track.wants(SessionPeer::Client));
@@ -710,7 +712,7 @@ mod tests {
     fn a_track_expires_when_its_newest_publisher_says() {
         // Arrange
         let mut upstream_track = TrackState::default();
-        for (session_id, expires) in [(1, 2_000), (3, 1_000)] {
+        for (session_id, expires) in [(SessionId::new(1), 2_000), (SessionId::new(3), 1_000)] {
             upstream_track.producers.insert(
                 session_id,
                 ProducerState {

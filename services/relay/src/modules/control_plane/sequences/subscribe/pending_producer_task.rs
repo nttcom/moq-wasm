@@ -459,8 +459,8 @@ mod tests {
         },
     };
 
-    const SUBSCRIBER_SESSION: SessionId = 2;
-    const LATE_PUBLISHER_SESSION: SessionId = 3;
+    const SUBSCRIBER_SESSION: SessionId = SessionId::new(2);
+    const LATE_PUBLISHER_SESSION: SessionId = SessionId::new(3);
     const LATE_UPSTREAM_REQUEST_ID: u64 = 1;
 
     fn deps(

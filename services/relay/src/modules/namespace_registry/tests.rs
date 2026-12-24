@@ -22,8 +22,8 @@ use crate::modules::{
 };
 
 const NAMESPACE: &str = "room/alice";
-const SUBSCRIBER: SessionId = 1;
-const PUBLISHER: SessionId = 2;
+const SUBSCRIBER: SessionId = SessionId::new(1);
+const PUBLISHER: SessionId = SessionId::new(2);
 
 type Sessions = Arc<tokio::sync::Mutex<SessionRepository>>;
 

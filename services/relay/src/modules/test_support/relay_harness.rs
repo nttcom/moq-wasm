@@ -58,7 +58,7 @@ use self::{
 };
 
 pub(crate) const OBJECT_COUNT: usize = 50;
-const DOWNSTREAM_SESSION_ID: SessionId = 2;
+const DOWNSTREAM_SESSION_ID: SessionId = SessionId::new(2);
 const RECV_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub(crate) struct RelayHarness {

@@ -47,8 +47,8 @@ pub(crate) const PREFIX_CLIENT: Attempt = Attempt {
     match_kind: PublisherMatch::Prefix,
     peer: SessionPeer::Client,
 };
-pub(crate) const PUBLISHER_SESSION: SessionId = 1;
-pub(crate) const NAMESPACE_SUBSCRIBER_SESSION: SessionId = 2;
+pub(crate) const PUBLISHER_SESSION: SessionId = SessionId::new(1);
+pub(crate) const NAMESPACE_SUBSCRIBER_SESSION: SessionId = SessionId::new(2);
 pub(crate) const UPSTREAM_REQUEST_ID: u64 = 42;
 
 pub(crate) fn namespaces_and_tracks(peer: SessionPeer) -> NamespaceSubscription {
@@ -76,7 +76,10 @@ pub(crate) fn start_attempt(
     entry: &TrackEntry,
     attempt: Attempt,
 ) -> AttemptId {
-    table.start_attempts(entry, [(PublisherId::Session(SessionId::MAX), attempt)])[0]
+    table.start_attempts(
+        entry,
+        [(PublisherId::Session(SessionId::new(u64::MAX)), attempt)],
+    )[0]
 }
 
 pub(crate) fn track_key() -> TrackKey {
@@ -229,7 +232,7 @@ impl UpstreamReleaseContext {
             &self.forwarder,
             &self.cache_store,
             IngestRequest {
-                subscriber_session_id: 2,
+                subscriber_session_id: SessionId::new(2),
                 publisher_session_id: session_id,
                 track_key: track_key(),
                 subscription: state.subscription.clone(),

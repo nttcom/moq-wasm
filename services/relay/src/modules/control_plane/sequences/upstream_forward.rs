@@ -27,7 +27,7 @@ impl UpstreamForward {
             .await
         {
             Ok(()) => tracing::info!(
-                publisher_session_id,
+                publisher_session_id = publisher_session_id.as_u64(),
                 track_namespace = %track_key.track_namespace,
                 track_name = %track_key.track_name,
                 request_id = subscription.request_id(),
@@ -36,7 +36,7 @@ impl UpstreamForward {
             ),
             Err(error) if publisher_left(&error) => tracing::debug!(
                 %error,
-                publisher_session_id,
+                publisher_session_id = publisher_session_id.as_u64(),
                 track_namespace = %track_key.track_namespace,
                 track_name = %track_key.track_name,
                 request_id = subscription.request_id(),
@@ -45,7 +45,7 @@ impl UpstreamForward {
             ),
             Err(error) => tracing::warn!(
                 %error,
-                publisher_session_id,
+                publisher_session_id = publisher_session_id.as_u64(),
                 track_namespace = %track_key.track_namespace,
                 track_name = %track_key.track_name,
                 request_id = subscription.request_id(),

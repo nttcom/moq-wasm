@@ -105,7 +105,7 @@ mod tests {
         },
     };
 
-    const SUBSCRIBER_SESSION_ID: SessionId = 2;
+    const SUBSCRIBER_SESSION_ID: SessionId = SessionId::new(2);
     const DOWNSTREAM_SUBSCRIBE_ID: u64 = 7;
     const TEST_TIMEOUT: Duration = Duration::from_secs(3);
     const PUBLISH_DONE_WINDOW: Duration = Duration::from_millis(100);

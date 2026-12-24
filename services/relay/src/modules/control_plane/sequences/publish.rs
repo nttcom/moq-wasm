@@ -323,7 +323,7 @@ impl Publish {
 
             tracing::debug!(
                 relay_id = %relay.relay_id,
-                session_id = session_id,
+                session_id = session_id.as_u64(),
                 "forwarding PUBLISH to remote relay"
             );
             let _publish_task = DownstreamPublishTask::run(

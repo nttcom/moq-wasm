@@ -175,19 +175,19 @@ mod tests {
         // Arrange
         let store = TrackCacheStore::new();
         let cache = store.get_or_create(&TrackKey::new(ns("ns"), "track"));
-        cache.fix_single_preference(2, SinglePreference::Datagrams);
-        cache.fix_single_preference(3, SinglePreference::Datagrams);
+        cache.fix_single_preference(SessionId::new(2), SinglePreference::Datagrams);
+        cache.fix_single_preference(SessionId::new(3), SinglePreference::Datagrams);
 
         // Act
-        store.forget_downstream_session(2);
+        store.forget_downstream_session(SessionId::new(2));
 
         // Assert: session 2's preference is gone; session 3 keeps its own
         assert_eq!(
-            cache.fix_single_preference(2, SinglePreference::Subgroups),
+            cache.fix_single_preference(SessionId::new(2), SinglePreference::Subgroups),
             SinglePreference::Subgroups
         );
         assert_eq!(
-            cache.fix_single_preference(3, SinglePreference::Subgroups),
+            cache.fix_single_preference(SessionId::new(3), SinglePreference::Subgroups),
             SinglePreference::Datagrams
         );
     }

@@ -62,7 +62,7 @@ impl UpstreamFetchTask {
                     failure,
                 }) => {
                     tracing::warn!(
-                        publisher_session_id,
+                        publisher_session_id = publisher_session_id.as_u64(),
                         track_namespace = %start.target.track_key.track_namespace,
                         track_name = %start.target.track_key.track_name,
                         "upstream FETCH refused the track as malformed; latching it"
@@ -184,7 +184,7 @@ mod tests {
         directory: Arc<InMemoryLocalPubSubDirectory>,
     ) {
         let task = UpstreamFetchTask::run(UpstreamFetchStart {
-            session_id: 2,
+            session_id: SessionId::new(2),
             handler: Box::new(handler),
             target: FetchTarget {
                 track_key: TrackKey::new(ns("ns"), "track"),
@@ -211,8 +211,8 @@ mod tests {
     {
         // Arrange: the newest publisher refuses the FETCH as malformed; an
         // older one would answer it
-        const MALFORMED_PUBLISHER: SessionId = 5;
-        const ANSWERING_PUBLISHER: SessionId = 3;
+        const MALFORMED_PUBLISHER: SessionId = SessionId::new(5);
+        const ANSWERING_PUBLISHER: SessionId = SessionId::new(3);
         let namespaces = Arc::new(NamespaceRegistry::default());
         for publisher_session_id in [ANSWERING_PUBLISHER, MALFORMED_PUBLISHER] {
             namespaces
@@ -239,8 +239,12 @@ mod tests {
         let track_key = TrackKey::new(ns("ns"), "track");
         let cache_store = Arc::new(TrackCacheStore::new());
         let directory = Arc::new(InMemoryLocalPubSubDirectory::new());
-        let held_subscribe =
-            directory.register_rendezvous_waiter(9, 0, track_key.clone(), SessionPeer::Client);
+        let held_subscribe = directory.register_rendezvous_waiter(
+            SessionId::new(9),
+            0,
+            track_key.clone(),
+            SessionPeer::Client,
+        );
 
         // Act
         forward_fetch(
@@ -277,7 +281,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_cancel_while_awaiting_the_upstream_fetch_ok_stops_without_an_answer() {
         // Arrange: the publisher never answers the upstream FETCH
-        const PUBLISHER: SessionId = 5;
+        const PUBLISHER: SessionId = SessionId::new(5);
         let namespaces = Arc::new(NamespaceRegistry::default());
         namespaces
             .state()
@@ -293,7 +297,7 @@ mod tests {
         let errors = handler.errors.clone();
         let running_fetches = Arc::new(RunningFetches::default());
         let task = UpstreamFetchTask::run(UpstreamFetchStart {
-            session_id: 2,
+            session_id: SessionId::new(2),
             handler: Box::new(handler),
             target: FetchTarget {
                 track_key: TrackKey::new(ns("ns"), "track"),
@@ -332,7 +336,7 @@ mod tests {
     async fn a_cancel_right_after_the_upstream_fetch_ok_cancels_the_upstream_fetch() {
         // Arrange: the publisher's FETCH_OK arrives while another task holds
         // the session repository
-        const PUBLISHER: SessionId = 5;
+        const PUBLISHER: SessionId = SessionId::new(5);
         let namespaces = Arc::new(NamespaceRegistry::default());
         namespaces
             .state()
@@ -349,7 +353,7 @@ mod tests {
         let oks = handler.oks.clone();
         let running_fetches = Arc::new(RunningFetches::default());
         let task = UpstreamFetchTask::run(UpstreamFetchStart {
-            session_id: 2,
+            session_id: SessionId::new(2),
             handler: Box::new(handler),
             target: FetchTarget {
                 track_key: TrackKey::new(ns("ns"), "track"),
@@ -395,7 +399,7 @@ mod tests {
     #[tokio::test]
     async fn an_upstream_fetch_is_cancelled_when_its_fetch_ok_cannot_be_sent_downstream() {
         // Arrange: the fetcher's draft cannot carry the track's properties
-        const PUBLISHER: SessionId = 5;
+        const PUBLISHER: SessionId = SessionId::new(5);
         let namespaces = Arc::new(NamespaceRegistry::default());
         namespaces
             .state()

@@ -67,7 +67,7 @@ async fn cleanup_removed_session(
             {
                 tracing::debug!(
                     error = ?err,
-                    publisher_session_id = released.publisher_session_id,
+                    publisher_session_id = released.publisher_session_id.as_u64(),
                     request_id = released.subscription.request_id(),
                     "failed to forward upstream unsubscribe during session cleanup"
                 );

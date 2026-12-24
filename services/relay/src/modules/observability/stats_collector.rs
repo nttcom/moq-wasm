@@ -58,8 +58,10 @@ impl StatsCollector {
         let ingress = self.take_ingress_counters(&upstream_tracks);
         let mut newest_publisher_of: HashMap<&TrackKey, SessionId> = HashMap::new();
         for (publisher_session_id, track_key) in &upstream_tracks {
-            let newest = newest_publisher_of.entry(track_key).or_default();
-            *newest = (*newest).max(*publisher_session_id);
+            newest_publisher_of
+                .entry(track_key)
+                .and_modify(|newest| *newest = (*newest).max(*publisher_session_id))
+                .or_insert(*publisher_session_id);
         }
         let subscription_states = self.sources.directory.downstream_subscription_states();
         let subscriptions = subscription_states
@@ -68,10 +70,7 @@ impl StatsCollector {
                 let newest_received = ingress
                     .get(&state.track_key)
                     .and_then(|counters| counters.last_arrival);
-                let publisher_session_id = newest_publisher_of
-                    .get(&state.track_key)
-                    .copied()
-                    .unwrap_or_default();
+                let publisher_session_id = newest_publisher_of.get(&state.track_key).copied();
                 subscription_stats(state, publisher_session_id, newest_received)
             })
             .collect();
@@ -137,7 +136,7 @@ fn session_stats(session: SessionState, dialed_relay_id: Option<String>) -> Sess
         addresses,
     } = session;
     SessionStats {
-        session_id,
+        session_id: session_id.as_u64(),
         peer: match peer {
             SessionPeer::Client => SnapshotPeer::Client,
             SessionPeer::Relay => SnapshotPeer::Relay,
@@ -171,7 +170,7 @@ fn track_stats(
     TrackStats {
         namespace: slash_joined(&track_key.track_namespace),
         name: lossy_name(&track_key.track_name),
-        publisher_session_id,
+        publisher_session_id: publisher_session_id.as_u64(),
         bytes_received: ingress.map_or(0, |counters| counters.bytes_received),
         max_arrival_gap_since_last_snapshot_us: ingress
             .map_or(0, |counters| micros(counters.max_arrival_gap)),
@@ -193,7 +192,7 @@ fn lossy_name(track_name: &TrackName) -> String {
 
 fn subscription_stats(
     state: DownstreamSubscriptionState,
-    publisher_session_id: SessionId,
+    publisher_session_id: Option<SessionId>,
     newest_received: Option<tokio::time::Instant>,
 ) -> SubscriptionStats {
     let DownstreamSubscriptionState {
@@ -209,8 +208,8 @@ fn subscription_stats(
     SubscriptionStats {
         namespace: slash_joined(&track_key.track_namespace),
         name: lossy_name(&track_key.track_name),
-        publisher_session_id,
-        subscriber_session_id,
+        publisher_session_id: publisher_session_id.map_or(0, SessionId::as_u64),
+        subscriber_session_id: subscriber_session_id.as_u64(),
         request_id,
         bytes_sent: delivery.bytes_sent,
         streams_reset: delivery.streams_reset,
@@ -324,9 +323,9 @@ mod tests {
         // Arrange
         let fixture = Fixture::new();
         for (session_id, peer) in [
-            (1, SessionPeer::Client),
-            (2, SessionPeer::Client),
-            (3, SessionPeer::Relay),
+            (SessionId::new(1), SessionPeer::Client),
+            (SessionId::new(2), SessionPeer::Client),
+            (SessionId::new(3), SessionPeer::Relay),
         ] {
             fixture
                 .add_session(session_id, peer, moqt::TransportStats::default())
@@ -353,10 +352,14 @@ mod tests {
             ..moqt::TransportStats::default()
         };
         fixture
-            .add_session(1, SessionPeer::Client, client_transport)
+            .add_session(SessionId::new(1), SessionPeer::Client, client_transport)
             .await;
         fixture
-            .add_session(2, SessionPeer::Relay, moqt::TransportStats::default())
+            .add_session(
+                SessionId::new(2),
+                SessionPeer::Relay,
+                moqt::TransportStats::default(),
+            )
             .await;
 
         // Act
@@ -381,7 +384,7 @@ mod tests {
     async fn tracks_and_subscriptions_report_their_traffic_and_the_delivery_lag() {
         // Arrange
         let fixture = Fixture::new();
-        let track_key = fixture.publish(1, "app/live", "video");
+        let track_key = fixture.publish(SessionId::new(1), "app/live", "video");
         let cache = fixture
             .cache_store
             .get_or_create(&TrackKey::new(ns("app/live"), "video"));
@@ -393,7 +396,7 @@ mod tests {
         let _ = open.insert(stream_object_with_payload(0, 1, Bytes::from_static(b"56")));
         let signals = register_downstream(
             &fixture.directory,
-            9,
+            SessionId::new(9),
             4,
             SessionPeer::Client,
             downstream_subscription(track_key, None),

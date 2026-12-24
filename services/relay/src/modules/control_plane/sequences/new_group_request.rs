@@ -34,7 +34,7 @@ impl NewGroupRequest {
             table.admit_new_group_request(track_key, new_group_request, largest_group);
         if subscriptions.is_empty() {
             tracing::debug!(
-                subscriber_session_id = session_id,
+                subscriber_session_id = session_id.as_u64(),
                 track_namespace = %track_key.track_namespace,
                 track_name = %track_key.track_name,
                 new_group_request,
@@ -49,8 +49,8 @@ impl NewGroupRequest {
                 .await
             {
                 Ok(true) => tracing::info!(
-                    subscriber_session_id = session_id,
-                    publisher_session_id,
+                    subscriber_session_id = session_id.as_u64(),
+                    publisher_session_id = publisher_session_id.as_u64(),
                     track_namespace = %track_key.track_namespace,
                     track_name = %track_key.track_name,
                     request_id = subscription.request_id(),
@@ -58,12 +58,12 @@ impl NewGroupRequest {
                     "NEW_GROUP_REQUEST forwarded"
                 ),
                 Ok(false) => tracing::debug!(
-                    publisher_session_id,
+                    publisher_session_id = publisher_session_id.as_u64(),
                     "NEW_GROUP_REQUEST not forwarded: the publisher's session cannot carry it"
                 ),
                 Err(error) => tracing::warn!(
                     %error,
-                    publisher_session_id,
+                    publisher_session_id = publisher_session_id.as_u64(),
                     track_namespace = %track_key.track_namespace,
                     track_name = %track_key.track_name,
                     "failed to forward NEW_GROUP_REQUEST"

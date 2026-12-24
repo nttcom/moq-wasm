@@ -11,7 +11,7 @@ use crate::modules::{
         store::TrackCacheStore,
         track_cache::FetchRangeResolution,
     },
-    domain::track_key::TrackKey,
+    domain::{session_id::SessionId, track_key::TrackKey},
     test_support::relay_harness::{
         FetchSent, RelayHarness,
         fixtures::{
@@ -447,7 +447,7 @@ async fn a_publisher_returning_within_the_grace_period_keeps_the_persisted_objec
     track
         .harness
         .cache()
-        .publisher_started(2, TrackProperties::default());
+        .publisher_started(SessionId::new(2), TrackProperties::default());
     tokio::time::pause();
     tokio::time::advance(Duration::from_secs(10)).await;
 
@@ -475,7 +475,7 @@ async fn a_publisher_returning_after_the_grace_period_keeps_what_it_fills_before
     track
         .harness
         .cache()
-        .publisher_started(2, TrackProperties::default());
+        .publisher_started(SessionId::new(2), TrackProperties::default());
     ingest_group(&track.harness, 0, b"catalog").await;
     wait_until_stored(track.harness.cache(), location(0, 0)).await;
 
