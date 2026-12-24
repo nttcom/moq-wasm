@@ -240,7 +240,7 @@ impl Drop for Request {
                 tracing::warn!(
                     ?error,
                     request_id = request.request_id(),
-                    kind = ?request.kind(),
+                    message_type = ?request.kind(),
                     "failed to auto-reject unhandled request"
                 );
             }
@@ -313,7 +313,7 @@ mod tests {
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].field("track_namespace"), Some("a-b"));
         assert_eq!(sent[0].field("error_code"), Some("Unauthorized"));
-        assert_eq!(sent[0].field("reason_phrase"), Some("denied"));
+        assert_eq!(sent[0].field("error_reason"), Some("denied"));
     }
 
     #[tokio::test]

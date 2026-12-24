@@ -63,7 +63,7 @@ impl PendingPublishNamespace {
                     request_id = rejection.request_id,
                     %track_namespace,
                     error_code = ?rejection.code,
-                    reason_phrase = %rejection.reason,
+                    error_reason = %rejection.reason,
                     duration_ms = elapsed_ms(sent_at),
                     "PUBLISH_NAMESPACE_ERROR received"
                 );

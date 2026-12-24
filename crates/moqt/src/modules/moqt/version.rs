@@ -698,28 +698,31 @@ impl RequestSummary {
         match self.kind {
             RequestKind::Subscribe => log_request!(
                 self,
-                info!(?error_code, %reason_phrase, "SUBSCRIBE_ERROR sent")
+                info!(?error_code, error_reason = %reason_phrase, "SUBSCRIBE_ERROR sent")
             ),
             RequestKind::TrackStatus => log_request!(
                 self,
-                info!(?error_code, %reason_phrase, "TRACK_STATUS_ERROR sent")
+                info!(?error_code, error_reason = %reason_phrase, "TRACK_STATUS_ERROR sent")
             ),
             RequestKind::Fetch => {
-                log_request!(self, info!(?error_code, %reason_phrase, "FETCH_ERROR sent"))
+                log_request!(
+                    self,
+                    info!(?error_code, error_reason = %reason_phrase, "FETCH_ERROR sent")
+                )
             }
             RequestKind::Publish => log_request!(
                 self,
-                info!(?error_code, %reason_phrase, "PUBLISH_ERROR sent")
+                info!(?error_code, error_reason = %reason_phrase, "PUBLISH_ERROR sent")
             ),
             RequestKind::PublishNamespace => log_request!(
                 self,
-                info!(?error_code, %reason_phrase, "PUBLISH_NAMESPACE_ERROR sent")
+                info!(?error_code, error_reason = %reason_phrase, "PUBLISH_NAMESPACE_ERROR sent")
             ),
             RequestKind::SubscribeNamespace => tracing::info!(
                 request_id = self.request_id,
                 track_namespace_prefix = self.track_namespace.as_deref(),
                 ?error_code,
-                %reason_phrase,
+                error_reason = %reason_phrase,
                 "SUBSCRIBE_NAMESPACE_ERROR sent"
             ),
         }

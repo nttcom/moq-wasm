@@ -90,7 +90,7 @@ impl FetchCarry {
             )
             .await?;
         let receiver = subscriber.accept_fetch_receiver(&handle).await?;
-        tracing::info!(start = ?self.remainder.start, "FETCH sent again on the new connection");
+        tracing::info!(start_location = ?self.remainder.start, "FETCH sent again on the new connection");
         Ok(Some(receiver))
     }
 }

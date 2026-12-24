@@ -64,8 +64,8 @@ pub fn request_error_code_to_wire(code: RequestErrorCode, kind: RequestKind) -> 
                 );
             } else {
                 tracing::warn!(
-                    ?code,
-                    ?kind,
+                    error_code = ?code,
+                    message_type = ?kind,
                     "error code undefined for request kind; sending INTERNAL_ERROR"
                 );
             }
@@ -98,7 +98,7 @@ pub fn publish_done_code_to_wire(code: PublishDoneCode) -> u64 {
         .map(|(_, value)| *value)
         .unwrap_or_else(|| {
             tracing::warn!(
-                ?code,
+                publish_done_status_code = ?code,
                 "PUBLISH_DONE code undefined in draft-14; sending INTERNAL_ERROR"
             );
             0x0

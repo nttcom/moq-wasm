@@ -65,7 +65,7 @@ impl WebSocketListener {
             .with_context(|| format!("failed to bind TCP port {port} for WebSocket"))?;
         listener.set_nonblocking(true)?;
         let listener = TcpListener::from_std(listener)?;
-        tracing::info!(address = %listener.local_addr()?, "WebSocket server ready");
+        tracing::info!(listen_address = %listener.local_addr()?, "WebSocket server ready");
 
         let (accepted_sender, accepted_receiver) = mpsc::channel(ACCEPT_BACKLOG);
         let accept_task = executor::spawn(

@@ -54,7 +54,7 @@ fn emit(scope: &Scope, event: SessionEvent) {
 
 fn close_on_violation(scope: &Scope, reason: &str) {
     tracing::error!(
-        reason,
+        error_reason = reason,
         "Protocol violation on a draft-18 stream; closing session"
     );
     scope
