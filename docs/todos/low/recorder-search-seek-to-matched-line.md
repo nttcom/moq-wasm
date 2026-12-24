@@ -1,6 +1,6 @@
 # [M] Seek a speech search hit to the line the user wants
 
-Next: decide the approach below, then change `passages` (`services/recorder/src/search_index.rs:62`).
+Next: decide the approach below, then change `passages` (`services/recorder/src/search_index.rs:64`).
 
 ## Goal
 
@@ -9,5 +9,5 @@ One embedding ranks the whole passage, so the search does not know which of its 
 
 ## Plan
 
-Open: (a) return each line's `start_ms` and seek on a line click (new API field, proposed), (b) embed one point per line (changes ranking and index size), or (c) shorten passages.
-Each needs `recorder index --all` to update existing recordings.
+Open: (a) seek on a line click using the `start_ms` the console already loads with the transcript (`useTranscript`; no API or index change), (b) return each line's `start_ms` in the hit, (c) embed one point per line, or (d) shorten passages.
+(b)-(d) need `recorder index --all` to update existing recordings.
