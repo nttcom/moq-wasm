@@ -73,6 +73,7 @@ impl AsrClient {
                 Some(
                     fetch_identity_token(&self.http, &self.url, RetryPolicy::STANDARD)
                         .await
+                        // Flatten so send_with_retry does not retry a token failure as a connect error.
                         .map_err(|error| {
                             anyhow::anyhow!("{error:#}")
                                 .context("cannot get an ID token for the ASR service")
