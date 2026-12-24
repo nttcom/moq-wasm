@@ -495,15 +495,21 @@ impl Fetch {
         // draft-18 §10.12.2 has pending REQUEST_UPDATEs of the subscription
         // applied first: the session worker handles a session's events in
         // order, so every update received before this FETCH already is.
-        let (Some(downstream_sub), Some(delivery_control)) = (
+        let (downstream_sub, forward, active_subscription) = match (
             table.get_downstream_subscription(session_id, joining_request_id),
             table.downstream_delivery_control(session_id, joining_request_id),
-        ) else {
-            return Err(rejected(JoiningFetchError::UnknownSubscription));
+        ) {
+            (Some(downstream_sub), Some(delivery_control)) => {
+                (downstream_sub, delivery_control.forward, true)
+            }
+            _ => match table.ending_subscription(session_id, joining_request_id) {
+                Some(ending) => (ending.subscription, ending.forward, false),
+                None => return Err(rejected(JoiningFetchError::UnknownSubscription)),
+            },
         };
         handler.check_joining(JoinedSubscription {
             filter_type: downstream_sub.filter_type,
-            forward: delivery_control.forward,
+            forward,
         })?;
         let (start_location, end_location) = resolve_joining_fetch(
             joining_start,
@@ -511,7 +517,7 @@ impl Fetch {
         )
         .map_err(rejected)?;
 
-        if table.track_state(&downstream_sub.track_key).is_none() {
+        if active_subscription && table.track_state(&downstream_sub.track_key).is_none() {
             tracing::warn!("Joined subscription has no active upstream subscription");
             return Err(FetchError::TrackNotFound);
         }
@@ -542,7 +548,10 @@ mod tests {
             verified_token::VerifiedToken,
         },
         directory::track::SubscriptionInitiator,
-        domain::{session_peer::SessionPeer, track_key::TrackName},
+        domain::{
+            runner_signals::DownstreamRunnerSignals, session_peer::SessionPeer,
+            track_key::TrackName,
+        },
         test_support::{
             directory_fixtures::{
                 PUBLISHER_SESSION, active_upstream, producer, producer_with, register_downstream,
@@ -561,11 +570,208 @@ mod tests {
                 location,
                 subscription::{unknown_track_properties, upstream_subscription_with},
             },
+            running_session_workers::RunningSessionWorkers,
+            scripted_session::{ScriptedPeer, Sent},
         },
     };
     use moqt::subscribe::{FilterType, SubscribeOption};
 
     const CATALOG: &[u8] = b"catalog";
+
+    async fn settle() {
+        let metrics = tokio::runtime::Handle::current().metrics();
+        for _ in 0..1_000 {
+            tokio::task::yield_now().await;
+            if metrics.worker_local_queue_depth(0) == 0 {
+                return;
+            }
+        }
+        panic!("the relay keeps running without another message");
+    }
+
+    async fn connect(workers: &RunningSessionWorkers, session_id: SessionId) -> ScriptedPeer {
+        let (new_session, peer) = ScriptedPeer::new_session(session_id);
+        workers.repo.lock().await.add(new_session);
+        peer
+    }
+
+    #[test]
+    fn a_joining_fetch_of_an_ended_subscription_before_publish_done_is_not_unknown() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            // Arrange: a subscriber is served by a publisher's PUBLISH
+            let workers = RunningSessionWorkers::start();
+            let publisher = connect(&workers, 1).await;
+            let subscriber = connect(&workers, 2).await;
+            let track = TrackKey::new(ns("app/room"), "video");
+            publisher.publish(&track);
+            settle().await;
+            let subscribe = subscriber.subscribe(&track);
+            settle().await;
+
+            // Act: the publisher leaves as the subscriber sends a Joining FETCH
+            publisher.disconnect();
+            let fetch = subscriber.joining_fetch(subscribe);
+            settle().await;
+
+            // Assert: before PUBLISH_DONE the subscription is still Established
+            let sent = subscriber.sent();
+            let done = sent
+                .iter()
+                .position(|sent| {
+                    *sent
+                        == Sent::PublishDone {
+                            request_id: subscribe,
+                        }
+                })
+                .expect("the subscription ends");
+            let refused_as_unknown = sent.iter().position(|sent| {
+                *sent
+                    == Sent::FetchError {
+                        request_id: fetch,
+                        code: RequestErrorCode::InvalidJoiningRequestId,
+                    }
+            });
+            assert!(
+                refused_as_unknown.is_none_or(|refused| refused > done),
+                "{sent:?}"
+            );
+        });
+    }
+
+    #[test]
+    fn a_joining_fetch_after_publish_done_is_still_unknown() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            // Arrange: a subscriber is served by a publisher that then leaves
+            let workers = RunningSessionWorkers::start();
+            let publisher = connect(&workers, 1).await;
+            let subscriber = connect(&workers, 2).await;
+            let track = TrackKey::new(ns("app/room"), "video");
+            publisher.publish(&track);
+            settle().await;
+            let subscribe = subscriber.subscribe(&track);
+            settle().await;
+            publisher.disconnect();
+            settle().await;
+            assert!(subscriber.sent().contains(&Sent::PublishDone {
+                request_id: subscribe
+            }));
+
+            // Act
+            let fetch = subscriber.joining_fetch(subscribe);
+            settle().await;
+
+            // Assert: once PUBLISH_DONE was sent the subscription is gone
+            assert!(
+                subscriber.sent().contains(&Sent::FetchError {
+                    request_id: fetch,
+                    code: RequestErrorCode::InvalidJoiningRequestId,
+                }),
+                "{:?}",
+                subscriber.sent()
+            );
+        });
+    }
+
+    fn table_with_ended_client_subscription(
+        joining_location: Option<moqt::object::Location>,
+    ) -> (Arc<InMemoryLocalPubSubDirectory>, DownstreamRunnerSignals) {
+        let table = Arc::new(InMemoryLocalPubSubDirectory::new());
+        table.register_upstream_subscription(
+            track_key(),
+            PUBLISHER_SESSION,
+            producer(SubscriptionInitiator::Subscriber),
+        );
+        let signals = register_downstream(
+            &table,
+            2,
+            100,
+            SessionPeer::Client,
+            downstream_subscription(track_key(), joining_location),
+            delivery_control(true),
+        )
+        .unwrap();
+        table.remove_session(PUBLISHER_SESSION);
+        assert!(table.get_downstream_subscription(2, 100).is_none());
+        (table, signals)
+    }
+
+    async fn handle_joining_fetch(
+        table: Arc<InMemoryLocalPubSubDirectory>,
+        cache_store: Arc<TrackCacheStore>,
+        handler: MockFetchHandler,
+    ) {
+        let repository = session_repository_with_sessions(
+            vec![(
+                2,
+                Box::new(MockUpstreamSession::new(RecordedControlMessages::default())),
+            )],
+            VerifiedToken::full_access(),
+        )
+        .await;
+        Fetch
+            .handle(
+                &RelayContext {
+                    directory: table,
+                    cache_store,
+                    ..RelayContext::for_test(repository)
+                },
+                2,
+                Box::new(handler),
+            )
+            .await;
+    }
+
+    #[tokio::test]
+    async fn a_joining_fetch_of_an_ended_subscription_serves_the_cache_it_covers() {
+        // Arrange: the subscription was accepted at (0, 0) and the cache holds it
+        let (table, _signals) = table_with_ended_client_subscription(Some(location(0, 0)));
+        let cache_store = Arc::new(TrackCacheStore::new());
+        insert_closed_group(&cache_store.get_or_create(&track_key()), 0, &[0]);
+        let handler = MockFetchHandler::fetching(relative_joining_fetch_params(100));
+        let oks = handler.oks.clone();
+        let errors = handler.errors.clone();
+
+        // Act
+        handle_joining_fetch(table, cache_store, handler).await;
+
+        // Assert
+        assert_eq!(*oks.lock().unwrap(), vec![location(0, 1)]);
+        assert!(errors.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_joining_fetch_of_an_ended_subscription_without_coverage_is_track_not_found() {
+        // Arrange: the cache does not cover the range and no publisher remains
+        let (table, _signals) = table_with_ended_client_subscription(Some(location(0, 0)));
+        let cache_store = Arc::new(TrackCacheStore::new());
+        insert_closed_group(&cache_store.get_or_create(&track_key()), 1, &[0]);
+        let handler = MockFetchHandler::fetching(relative_joining_fetch_params(100));
+        let oks = handler.oks.clone();
+        let errors = handler.errors.clone();
+
+        // Act
+        handle_joining_fetch(table, cache_store, handler).await;
+        wait_until(|| !errors.lock().unwrap().is_empty())
+            .await
+            .expect("the FETCH should be answered");
+
+        // Assert
+        assert!(oks.lock().unwrap().is_empty());
+        assert_eq!(
+            *errors.lock().unwrap(),
+            vec![RequestErrorCode::TrackDoesNotExist]
+        );
+    }
 
     fn evict_every_object(relay: &RunningRelay) {
         let cache = relay
