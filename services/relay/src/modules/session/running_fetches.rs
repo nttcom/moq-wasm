@@ -1,46 +1,30 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use tokio::sync::watch;
-
-/// Cancellation signal for one downstream FETCH. Dropping the sender in
-/// [`RunningFetches`] cancels every stage of the FETCH.
-#[derive(Clone)]
-pub(crate) struct FetchCancellation {
-    receiver: watch::Receiver<()>,
-}
-
-impl FetchCancellation {
-    pub(crate) fn is_cancelled(&self) -> bool {
-        self.receiver.has_changed().is_err()
-    }
-
-    pub(crate) async fn cancelled(&mut self) {
-        let _ = self.receiver.changed().await;
-    }
-}
+use tokio_util::sync::{CancellationToken, DropGuard};
 
 /// The FETCHes a session worker is running, keyed by downstream Request ID.
 #[derive(Default)]
 pub(crate) struct RunningFetches {
-    entries: Mutex<HashMap<u64, watch::Sender<()>>>,
+    /// Removing an entry cancels its token.
+    entries: Mutex<HashMap<u64, DropGuard>>,
 }
 
 impl RunningFetches {
     /// Registers a FETCH; the entry is removed when the last clone of the
     /// returned guard is dropped or when the FETCH is cancelled.
     pub(crate) fn register(self: &Arc<Self>, request_id: u64) -> RunningFetch {
-        let (sender, receiver) = watch::channel(());
+        let cancellation = CancellationToken::new();
         self.entries
             .lock()
             .expect("running fetches poisoned")
-            .insert(request_id, sender);
+            .insert(request_id, cancellation.clone().drop_guard());
         RunningFetch {
             _guard: Arc::new(RunningFetchGuard {
                 running: self.clone(),
                 request_id,
             }),
-            cancellation: FetchCancellation { receiver },
+            cancellation,
         }
     }
 
@@ -66,11 +50,11 @@ impl RunningFetches {
 #[derive(Clone)]
 pub(crate) struct RunningFetch {
     _guard: Arc<RunningFetchGuard>,
-    cancellation: FetchCancellation,
+    cancellation: CancellationToken,
 }
 
 impl RunningFetch {
-    pub(crate) fn cancellation(&self) -> FetchCancellation {
+    pub(crate) fn cancellation(&self) -> CancellationToken {
         self.cancellation.clone()
     }
 }

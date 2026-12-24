@@ -36,10 +36,7 @@ impl UpstreamFetchTask {
     }
 
     async fn forward(start: UpstreamFetchStart) {
-        let mut cancellation = start.running_fetch.cancellation();
-        if cancellation.is_cancelled() {
-            return;
-        }
+        let cancellation = start.running_fetch.cancellation();
         let requester = session_peer(start.session_id, &start.ctx.forwarder).await;
         let prepared = tokio::select! {
             biased;

@@ -627,8 +627,8 @@ impl RelayHarness {
         };
         let running_fetch = Arc::new(RunningFetches::default()).register(0);
         let join_handle = tokio::spawn(async move {
-            let mut cancellation = running_fetch.cancellation();
-            deliver_fetch(&request, &sender, &mut cancellation).await;
+            let cancellation = running_fetch.cancellation();
+            deliver_fetch(&request, &sender, &cancellation).await;
             drop(running_fetch);
         });
         FetchDeliveryHandle { sent, join_handle }

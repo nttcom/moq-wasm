@@ -23,7 +23,7 @@ use crate::modules::{
     domain::{
         delivery_control::DeliveryControl,
         delivery_stats::DeliveryCounters,
-        ending_subscription::EndingSubscriptionGuard,
+        ending_subscription::{EndingSubscription, EndingSubscriptionGuard},
         publish_done_reason::PublishDoneReason,
         publisher_match::PublisherMatch,
         runner_signals::DownstreamRunnerSignals,
@@ -150,12 +150,12 @@ pub(crate) struct DownstreamSubscriptionState {
     pub(crate) delivery: DeliveryCounters,
 }
 
-/// What a Joining FETCH of an ended downstream subscription still needs until
-/// its PUBLISH_DONE is sent.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct EndingSubscription {
+/// A subscription a Joining FETCH may join: live, or ended and kept until its
+/// PUBLISH_DONE is sent.
+pub(crate) struct JoinableSubscription {
     pub(crate) subscription: DownstreamSubscription,
     pub(crate) forward: bool,
+    pub(crate) ended: bool,
 }
 
 pub(crate) struct InMemoryLocalPubSubDirectory {
@@ -335,14 +335,8 @@ impl InMemoryLocalPubSubDirectory {
             }
         }
 
-        let ending_keys: Vec<_> = self
-            .ending_subscriptions
-            .iter()
-            .filter_map(|entry| (entry.key().0 == session_id).then_some(*entry.key()))
-            .collect();
-        for key in ending_keys {
-            self.ending_subscriptions.remove(&key);
-        }
+        self.ending_subscriptions
+            .retain(|key, _| key.0 != session_id);
 
         for TrackEntry { track_key, .. } in self.tracks_fed_by(session_id) {
             if self.end_publisher_subscription(
@@ -771,6 +765,30 @@ impl InMemoryLocalPubSubDirectory {
             .map(|entry| entry.value().as_ref().clone())
     }
 
+    pub(crate) fn joinable_subscription(
+        &self,
+        downstream_session_id: SessionId,
+        downstream_subscribe_id: u64,
+    ) -> Option<JoinableSubscription> {
+        match (
+            self.get_downstream_subscription(downstream_session_id, downstream_subscribe_id),
+            self.downstream_delivery_control(downstream_session_id, downstream_subscribe_id),
+        ) {
+            (Some(subscription), Some(delivery_control)) => Some(JoinableSubscription {
+                subscription,
+                forward: delivery_control.forward,
+                ended: false,
+            }),
+            _ => self
+                .ending_subscription(downstream_session_id, downstream_subscribe_id)
+                .map(|ending| JoinableSubscription {
+                    subscription: ending.subscription,
+                    forward: ending.forward,
+                    ended: true,
+                }),
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn ending_subscription_count(&self) -> usize {
         self.ending_subscriptions.len()
@@ -782,14 +800,12 @@ impl InMemoryLocalPubSubDirectory {
             forward: consumer.delivery_control().forward,
         });
         self.ending_subscriptions.insert(key, ending.clone());
-        let ending_subscriptions = self.ending_subscriptions.clone();
-        EndingSubscriptionGuard::new(move || {
-            if let Entry::Occupied(occupied) = ending_subscriptions.entry(key)
-                && Arc::ptr_eq(occupied.get(), &ending)
-            {
-                occupied.remove();
-            }
-        })
+        EndingSubscriptionGuard::new(self.ending_subscriptions.clone(), key, ending)
+    }
+
+    fn end_consumer(&self, key: (SessionId, u64), consumer: Consumer, reason: PublishDoneReason) {
+        let guard = self.keep_joinable(key, &consumer);
+        consumer.end(reason, guard);
     }
 
     pub(crate) fn downstream_delivery_control(
@@ -1062,10 +1078,6 @@ impl InMemoryLocalPubSubDirectory {
         self.end_downstream_subscription(downstream_session_id, downstream_subscribe_id, None)
     }
 
-    fn remove_ending_subscription(&self, key: &(SessionId, u64)) {
-        self.ending_subscriptions.remove(key);
-    }
-
     pub(crate) fn end_downstream_subscription(
         &self,
         downstream_session_id: SessionId,
@@ -1073,13 +1085,10 @@ impl InMemoryLocalPubSubDirectory {
         end: Option<PublishDoneReason>,
     ) -> Option<RemovedDownstreamSubscription> {
         let key = (downstream_session_id, downstream_subscribe_id);
-        let Some(track_key) = self.consumer_tracks.get(&key).map(|entry| entry.clone()) else {
-            self.remove_ending_subscription(&key);
-            return None;
-        };
+        self.ending_subscriptions.remove(&key);
+        let track_key = self.consumer_tracks.get(&key).map(|entry| entry.clone())?;
         let Entry::Occupied(mut entry) = self.upstream_tracks.entry(track_key.clone()) else {
             self.consumer_tracks.remove(&key);
-            self.remove_ending_subscription(&key);
             return None;
         };
         let track = entry.get_mut();
@@ -1087,13 +1096,9 @@ impl InMemoryLocalPubSubDirectory {
         // subscriber ended the subscription (draft-14 §5.1).
         let removed_consumer = track.consumers.remove(&key);
         self.consumer_tracks.remove(&key);
-        let Some(removed_consumer) = removed_consumer else {
-            self.remove_ending_subscription(&key);
-            return None;
-        };
+        let removed_consumer = removed_consumer?;
         if let Some(end) = end {
-            let guard = self.keep_joinable(key, &removed_consumer);
-            removed_consumer.end_keeping_joinable(end, guard);
+            self.end_consumer(key, removed_consumer, end);
         }
         let released_upstream_subscriptions = self.release_unwanted_producers(entry);
         Some(RemovedDownstreamSubscription {
@@ -1160,8 +1165,7 @@ impl InMemoryLocalPubSubDirectory {
         for key in relay_keys {
             if let Some(consumer) = track.consumers.remove(&key) {
                 self.consumer_tracks.remove(&key);
-                let guard = self.keep_joinable(key, &consumer);
-                consumer.end_keeping_joinable(PublishDoneReason::publisher_session_closed(), guard);
+                self.end_consumer(key, consumer, PublishDoneReason::publisher_session_closed());
             }
         }
         track.report_upstream_forward(track_key);
@@ -1170,8 +1174,7 @@ impl InMemoryLocalPubSubDirectory {
     fn end_downstream_subscriptions(&self, track: &mut Track, end: PublishDoneReason) {
         for (key, consumer) in track.consumers.drain() {
             self.consumer_tracks.remove(&key);
-            let guard = self.keep_joinable(key, &consumer);
-            consumer.end_keeping_joinable(end.clone(), guard);
+            self.end_consumer(key, consumer, end.clone());
         }
     }
 }

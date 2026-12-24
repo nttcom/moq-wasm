@@ -124,7 +124,8 @@ impl NamespaceRegistry {
                         tracing::debug!(
                             "no namespace subscription of the session covers the namespace"
                         );
-                        self.state().not_covered(session_id, &track_namespace);
+                        self.state()
+                            .forget_cancelled_announcement(session_id, &track_namespace);
                     }
                     Err(error) => tracing::error!(?error, "Failed to send publish namespace"),
                 }

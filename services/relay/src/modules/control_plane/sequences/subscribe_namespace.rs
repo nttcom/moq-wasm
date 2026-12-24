@@ -11,7 +11,7 @@ use crate::modules::{
     domain::{session_id::SessionId, session_peer::SessionPeer, track_key::TrackNamespace},
     namespace_registry::{
         announcement::{Announcement, AnnouncementKind},
-        namespace_state::{NamespaceSubscription, PrefixMove},
+        namespace_state::{NamespaceSubscription, PeerRemoval, PrefixMove},
     },
     session::handler::{
         subscribe_namespace::SubscribeNamespaceHandler,
@@ -188,13 +188,13 @@ impl SubscribeNameSpace {
         } else {
             track_namespace_prefix
         };
-        let no_clients_remain = ctx.namespaces.state().unsubscribe(
+        let removal = ctx.namespaces.state().unsubscribe(
             session_id,
             released_prefix,
             interest,
             Some(subscription.request_id),
         );
-        if no_clients_remain == Some(true) && subscription.peer == SessionPeer::Client {
+        if removal == PeerRemoval::NoClientsRemain && subscription.peer == SessionPeer::Client {
             UnsubscribeNamespace::cleanup_empty_namespace_subscription(ctx, released_prefix).await;
         }
         if failed {

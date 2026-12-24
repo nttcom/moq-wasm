@@ -646,10 +646,7 @@ mod tests {
         subscribe::{FilterType, SubscribeOption},
     };
 
-    use crate::modules::domain::{
-        session_id::SessionId,
-        track_key::{TrackKey, TrackName},
-    };
+    use crate::modules::domain::track_key::{TrackKey, TrackName};
     use crate::modules::test_support::ns;
     use crate::modules::{
         auth::test_support::{
@@ -662,6 +659,7 @@ mod tests {
             },
             running_session_workers::RunningSessionWorkers,
             scripted_session::{PublishAnswer, ScriptedPeer},
+            settle,
             track_steps::TrackStep,
         },
     };
@@ -844,23 +842,6 @@ mod tests {
         );
     }
 
-    async fn settle() {
-        let metrics = tokio::runtime::Handle::current().metrics();
-        for _ in 0..1000 {
-            tokio::task::yield_now().await;
-            if metrics.worker_local_queue_depth(0) == 0 {
-                return;
-            }
-        }
-        panic!("the relay keeps running without another message");
-    }
-
-    async fn connect(workers: &RunningSessionWorkers, session_id: SessionId) -> ScriptedPeer {
-        let (new_session, peer) = ScriptedPeer::new_session(session_id);
-        workers.repo.lock().await.add(new_session);
-        peer
-    }
-
     struct HeldForwardedPublish {
         workers: RunningSessionWorkers,
         publisher: ScriptedPeer,
@@ -872,8 +853,8 @@ mod tests {
 
     async fn held_forwarded_publish() -> HeldForwardedPublish {
         let workers = RunningSessionWorkers::start();
-        let publisher = connect(&workers, 1).await;
-        let subscriber = connect(&workers, 2).await;
+        let publisher = workers.connect(1).await;
+        let subscriber = workers.connect(2).await;
         publisher.publish_namespace("ns");
         settle().await;
         subscriber.subscribe_namespace("ns", NamespaceInterest::NamespacesAndTracks);

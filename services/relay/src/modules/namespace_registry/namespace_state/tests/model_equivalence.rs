@@ -244,7 +244,7 @@ enum Output {
     Bool(bool),
     Withdrawal(Withdrawal),
     PrefixMove(PrefixMove),
-    Unsubscribed(Option<bool>),
+    Unsubscribed(PeerRemoval),
     Decision(Result<Delivery, Skipped>),
     Namespaces(Vec<String>),
     Replaced(Option<Vec<String>>),
@@ -585,13 +585,17 @@ impl Model {
                 let prefix = PREFIXES[*prefix];
                 let key = (prefix.to_string(), *session, *interest);
                 let Some(subscription) = self.subscriptions.get(&key) else {
-                    return Output::Unsubscribed(None);
+                    return Output::Unsubscribed(PeerRemoval::NotRegistered);
                 };
                 if request_id.is_some_and(|id| id != subscription.1) {
-                    return Output::Unsubscribed(None);
+                    return Output::Unsubscribed(PeerRemoval::NotRegistered);
                 }
                 self.subscriptions.remove(&key);
-                Output::Unsubscribed(Some(!self.has_client_subscriber(prefix)))
+                Output::Unsubscribed(if self.has_client_subscriber(prefix) {
+                    PeerRemoval::ClientsRemain
+                } else {
+                    PeerRemoval::NoClientsRemain
+                })
             }
             Operation::Decide {
                 session,
@@ -874,7 +878,7 @@ fn apply(state: &mut NamespaceState, operation: &Operation) -> Output {
             }))
         }
         Operation::NotCovered { session, namespace } => {
-            state.not_covered(*session, &ns(NAMESPACES[*namespace]));
+            state.forget_cancelled_announcement(*session, &ns(NAMESPACES[*namespace]));
             Output::None
         }
         Operation::ForgetAnnounced {

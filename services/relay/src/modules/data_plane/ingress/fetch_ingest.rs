@@ -184,6 +184,21 @@ impl FetchIngest {
         Ok(())
     }
 
+    fn record_known_ranges(
+        cache: &TrackCache,
+        progress: FillProgress,
+        start_eviction_generation: u64,
+        end: Option<LocationCursor>,
+    ) -> bool {
+        if cache.eviction_generation() != start_eviction_generation {
+            return false;
+        }
+        for known in progress.into_known(end) {
+            cache.insert_known_until(known.start, known.end);
+        }
+        true
+    }
+
     async fn run_inner(
         session_repo: Arc<tokio::sync::Mutex<SessionRepository>>,
         start: FetchIngestStart,
@@ -191,7 +206,7 @@ impl FetchIngest {
         let cache = start.egress_start.cache.clone();
         let start_eviction_generation = cache.eviction_generation();
         let mut progress = FillProgress::new(start.egress_start.start_location);
-        let mut cancellation = start.running_fetch.cancellation();
+        let cancellation = start.running_fetch.cancellation();
         let filled = tokio::select! {
             biased;
             _ = cancellation.cancelled() => FillOutcome::Cancelled,
@@ -203,7 +218,6 @@ impl FetchIngest {
                 Err(_) => FillOutcome::TimedOut,
             },
         };
-        let cancelled = matches!(&filled, FillOutcome::Cancelled);
         let end = match filled {
             FillOutcome::Finished(result) => {
                 result?;
@@ -233,32 +247,25 @@ impl FetchIngest {
                     &start.fetch_handle,
                 )
                 .await;
-                None
-            }
-        };
-        if cache.eviction_generation() != start_eviction_generation {
-            if cancelled {
-                tracing::warn!(
-                    request_id = start.egress_start.request_id,
-                    "cancelled fetch fill crossed cache eviction; not marking the arrived ranges known"
-                );
+                if !Self::record_known_ranges(&cache, progress, start_eviction_generation, None) {
+                    tracing::warn!(
+                        request_id = start.egress_start.request_id,
+                        "cancelled fetch fill crossed cache eviction; not marking the arrived ranges known"
+                    );
+                }
                 return Ok(None);
             }
-            tracing::warn!(
-                request_id = start.egress_start.request_id,
-                "fetch fill crossed cache eviction; resetting downstream fetch"
-            );
-            anyhow::bail!("fetch fill crossed cache eviction");
-        }
+        };
         let mut egress_start = start.egress_start;
         if end.is_none() || progress.unknown_seen {
             egress_start.wait = FetchWait::Never;
         }
-        for known in progress.into_known(end) {
-            cache.insert_known_until(known.start, known.end);
-        }
-        if cancelled {
-            return Ok(None);
+        if !Self::record_known_ranges(&cache, progress, start_eviction_generation, end) {
+            tracing::warn!(
+                request_id = egress_start.request_id,
+                "fetch fill crossed cache eviction; resetting downstream fetch"
+            );
+            anyhow::bail!("fetch fill crossed cache eviction");
         }
         Ok(Some(egress_start))
     }

@@ -180,17 +180,11 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 
-    async fn connect(workers: &RunningSessionWorkers, session_id: SessionId) -> ScriptedPeer {
-        let (new_session, peer) = ScriptedPeer::new_session(session_id);
-        workers.repo.lock().await.add(new_session);
-        peer
-    }
-
     async fn subscribe_waiting_for_its_publisher()
     -> (RunningSessionWorkers, ScriptedPeer, ScriptedPeer, u64) {
         let workers = RunningSessionWorkers::start();
-        let publisher = connect(&workers, PUBLISHER).await;
-        let subscriber = connect(&workers, SUBSCRIBER).await;
+        let publisher = workers.connect(PUBLISHER).await;
+        let subscriber = workers.connect(SUBSCRIBER).await;
         publisher.publish_namespace("ns");
         settle().await;
         let subscribe_id = subscriber.subscribe(&track());
@@ -214,9 +208,9 @@ mod tests {
         // worker is held on another route call while the first publisher leaves
         let route_registry = Arc::new(InMemoryRouteRegistry::default());
         let workers = RunningSessionWorkers::start_with_route_registry(route_registry.clone());
-        let first = connect(&workers, PUBLISHER).await;
-        let second = connect(&workers, 3).await;
-        let subscriber = connect(&workers, SUBSCRIBER).await;
+        let first = workers.connect(PUBLISHER).await;
+        let second = workers.connect(3).await;
+        let subscriber = workers.connect(SUBSCRIBER).await;
         first.publish_namespace("ns");
         second.publish_namespace("ns");
         settle().await;
@@ -277,7 +271,7 @@ mod tests {
         let workers = RunningSessionWorkers::start_with_route_registry(Arc::new(
             StubRouteRegistry::new(PublisherLookup::Panics),
         ));
-        let subscriber = connect(&workers, SUBSCRIBER).await;
+        let subscriber = workers.connect(SUBSCRIBER).await;
 
         // Act
         let request_id = if rendezvous {
@@ -371,7 +365,7 @@ mod tests {
         // Arrange: the second subscriber waits for the creation the first started
         let (workers, publisher, creator, creator_subscribe) =
             subscribe_waiting_for_its_publisher().await;
-        let joiner = connect(&workers, 3).await;
+        let joiner = workers.connect(3).await;
         let joiner_subscribe = joiner.subscribe(&track());
         settle().await;
 

@@ -4,6 +4,7 @@ use crate::modules::domain::track_key::TrackNamespace;
 use crate::modules::{
     control_plane::relay_context::RelayContext,
     domain::{session_id::SessionId, session_peer::SessionPeer},
+    namespace_registry::namespace_state::PeerRemoval,
 };
 
 pub(crate) struct UnsubscribeNamespace;
@@ -25,19 +26,19 @@ impl UnsubscribeNamespace {
             "UNSUBSCRIBE_NAMESPACE received"
         );
 
-        let no_clients_remain = {
+        let removal = {
             let mut state = ctx.namespaces.state();
-            let Some(no_clients_remain) =
-                state.unsubscribe(session_id, track_namespace_prefix, interest, request_id)
-            else {
+            let removal =
+                state.unsubscribe(session_id, track_namespace_prefix, interest, request_id);
+            if removal == PeerRemoval::NotRegistered {
                 return;
-            };
+            }
             if interest.includes_namespaces() {
                 state.forget_announced(session_id, track_namespace_prefix, None);
             }
-            no_clients_remain
+            removal
         };
-        if no_clients_remain
+        if removal == PeerRemoval::NoClientsRemain
             && super::session_peer(session_id, &ctx.forwarder).await == SessionPeer::Client
         {
             Self::cleanup_empty_namespace_subscription(ctx, track_namespace_prefix).await;

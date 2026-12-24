@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
 use crate::modules::{
@@ -10,9 +11,7 @@ use crate::modules::{
     },
     domain::session_id::SessionId,
     session::{
-        data_sender::fetch_sender::FetchSender,
-        publisher::Publisher,
-        running_fetches::{FetchCancellation, RunningFetch},
+        data_sender::fetch_sender::FetchSender, publisher::Publisher, running_fetches::RunningFetch,
     },
 };
 use moqt::{
@@ -49,7 +48,7 @@ impl FetchDeliveryTask {
     ) -> Self {
         let join_handle = tokio::spawn(
             async move {
-                let mut cancellation = running_fetch.cancellation();
+                let cancellation = running_fetch.cancellation();
                 if cancellation.is_cancelled() {
                     return;
                 }
@@ -62,7 +61,7 @@ impl FetchDeliveryTask {
                         return;
                     }
                 };
-                deliver_fetch(&request, sender.as_ref(), &mut cancellation).await;
+                deliver_fetch(&request, sender.as_ref(), &cancellation).await;
             }
             .in_current_span(),
         );
@@ -75,7 +74,7 @@ impl FetchDeliveryTask {
 pub(crate) async fn deliver_fetch(
     request: &EgressFetchRequest,
     sender: &dyn FetchSender,
-    cancellation: &mut FetchCancellation,
+    cancellation: &CancellationToken,
 ) {
     tokio::select! {
         biased;
@@ -309,8 +308,8 @@ mod tests {
         let running_fetch = running_fetches.register(3);
         let request = request(cache.clone());
         let task = tokio::spawn(async move {
-            let mut cancellation = running_fetch.cancellation();
-            deliver_fetch(&request, &sender, &mut cancellation).await;
+            let cancellation = running_fetch.cancellation();
+            deliver_fetch(&request, &sender, &cancellation).await;
         });
         let first = within(sent.recv()).await.unwrap();
         assert!(
@@ -345,8 +344,8 @@ mod tests {
         assert!(running_fetches.cancel(3));
 
         // Act
-        let mut cancellation = running_fetch.cancellation();
-        deliver_fetch(&request(cache), &sender, &mut cancellation).await;
+        let cancellation = running_fetch.cancellation();
+        deliver_fetch(&request(cache), &sender, &cancellation).await;
 
         // Assert
         assert!(matches!(

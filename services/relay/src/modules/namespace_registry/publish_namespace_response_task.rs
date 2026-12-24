@@ -1,3 +1,6 @@
+use std::sync::Arc;
+
+use tokio::task::JoinHandle;
 use tracing::Instrument;
 
 use crate::modules::{
@@ -7,12 +10,12 @@ use crate::modules::{
 };
 
 pub(super) struct PublishNamespaceResponseTask {
-    _join_handle: tokio::task::JoinHandle<()>,
+    _join_handle: JoinHandle<()>,
 }
 
 impl PublishNamespaceResponseTask {
     pub(super) fn run(
-        registry: std::sync::Arc<NamespaceRegistry>,
+        registry: Arc<NamespaceRegistry>,
         session_id: SessionId,
         track_namespace: TrackNamespace,
         announcement: AnnouncementId,

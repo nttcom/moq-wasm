@@ -110,17 +110,9 @@ impl Consumer {
         )
     }
 
-    pub(crate) fn end(self, reason: PublishDoneReason) {
-        let _ = self.runner_stop_sender.send(reason);
-    }
-
-    pub(crate) fn end_keeping_joinable(
-        self,
-        reason: PublishDoneReason,
-        guard: EndingSubscriptionGuard,
-    ) {
+    pub(crate) fn end(self, reason: PublishDoneReason, guard: EndingSubscriptionGuard) {
         self.ending_subscription.set(guard);
-        self.end(reason);
+        let _ = self.runner_stop_sender.send(reason);
     }
 
     pub(crate) fn update_delivery(

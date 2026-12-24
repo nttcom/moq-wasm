@@ -27,7 +27,7 @@ use crate::modules::{
         session_peer::SessionPeer,
         track_key::{TrackKey, TrackNamespace},
     },
-    namespace_registry::namespace_state::{NamespaceState, NamespaceSubscription},
+    namespace_registry::namespace_state::{NamespaceState, NamespaceSubscription, PeerRemoval},
     test_support::{
         directory_fixtures::{
             active_upstream, delivery_control, downstream_subscription, producer_with,
@@ -508,13 +508,15 @@ impl Harness {
                     return Ok(Vec::new());
                 }
                 let ((session_id, prefix, interest), peer) = held[pick.index(held.len())];
-                let no_clients_remain = self
-                    .namespaces
-                    .unsubscribe(session_id, &ns(PREFIXES[prefix]), INTERESTS[interest], None)
-                    .unwrap_or(false);
+                let removal = self.namespaces.unsubscribe(
+                    session_id,
+                    &ns(PREFIXES[prefix]),
+                    INTERESTS[interest],
+                    None,
+                );
                 self.namespace_subscriptions
                     .remove(&(session_id, prefix, interest));
-                if peer == SessionPeer::Client && no_clients_remain {
+                if peer == SessionPeer::Client && removal == PeerRemoval::NoClientsRemain {
                     self.namespaces
                         .purge_relay_publications(&ns(PREFIXES[prefix]));
                     let watched_by_client = |namespace: usize| {

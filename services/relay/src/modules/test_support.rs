@@ -41,3 +41,15 @@ pub(crate) async fn within<F: Future>(future: F) -> F::Output {
         .await
         .expect("the awaited future did not finish within the timeout")
 }
+
+/// Runs the relay until its session workers have no queued task left.
+pub(crate) async fn settle() {
+    let metrics = tokio::runtime::Handle::current().metrics();
+    for _ in 0..1_000 {
+        tokio::task::yield_now().await;
+        if metrics.worker_local_queue_depth(0) == 0 {
+            return;
+        }
+    }
+    panic!("the relay keeps running without another message");
+}

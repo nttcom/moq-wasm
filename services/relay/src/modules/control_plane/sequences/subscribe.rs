@@ -1812,26 +1812,9 @@ mod rendezvous_tests {
             relay_clients::{NAMESPACE, TRACK, TrackPublisher},
             running_session_workers::RunningSessionWorkers,
             scripted_session::{ScriptedPeer, Sent, SubscribeAnswer},
-            within,
+            settle, within,
         },
     };
-
-    async fn connect(workers: &RunningSessionWorkers, session_id: u64) -> ScriptedPeer {
-        let (new_session, peer) = ScriptedPeer::new_session(session_id);
-        workers.repo.lock().await.add(new_session);
-        peer
-    }
-
-    async fn settle() {
-        let metrics = tokio::runtime::Handle::current().metrics();
-        for _ in 0..1_000 {
-            tokio::task::yield_now().await;
-            if metrics.worker_local_queue_depth(0) == 0 {
-                return;
-            }
-        }
-        panic!("the relay keeps running without another message");
-    }
 
     fn relay_capping(rendezvous_timeout: Duration) -> RunningRelay {
         spawn_relay_offering_with_rendezvous(
@@ -2085,8 +2068,7 @@ mod rendezvous_tests {
         workers: &RunningSessionWorkers,
         rendezvous_timeout: Duration,
     ) -> (ScriptedPeer, u64, u64) {
-        let (new_session, peer) = ScriptedPeer::new_session(1);
-        workers.repo.lock().await.add(new_session);
+        let peer = workers.connect(1).await;
         let subscribe_id =
             peer.subscribe_awaiting(&TrackKey::new(ns(NAMESPACE), TRACK), rendezvous_timeout);
         let fetch_id = peer.joining_fetch(subscribe_id);
@@ -2150,9 +2132,9 @@ mod rendezvous_tests {
         // Arrange: the relay serves room/video through its upstream SUBSCRIBE,
         // and the publisher withdraws only its PUBLISH_NAMESPACE
         let workers = RunningSessionWorkers::start();
-        let publisher = connect(&workers, 1).await;
-        let first_subscriber = connect(&workers, 2).await;
-        let rendezvous_subscriber = connect(&workers, 3).await;
+        let publisher = workers.connect(1).await;
+        let first_subscriber = workers.connect(2).await;
+        let rendezvous_subscriber = workers.connect(3).await;
         let track_key = TrackKey::new(ns("room"), "video");
         publisher.publish_namespace("room");
         settle().await;
@@ -2185,7 +2167,7 @@ mod rendezvous_tests {
             .cache_store
             .get_or_create(&track_key)
             .mark_malformed();
-        let subscriber = connect(&workers, 1).await;
+        let subscriber = workers.connect(1).await;
 
         // Act
         let request_id = subscriber.subscribe_awaiting(&track_key, Duration::from_secs(5));
@@ -2205,9 +2187,9 @@ mod rendezvous_tests {
     async fn a_producer_joining_the_track_ends_a_rendezvous_hold() {
         // Arrange: the track's creation is in flight and its namespace withdrawn
         let workers = RunningSessionWorkers::start();
-        let publisher = connect(&workers, 1).await;
-        let first_subscriber = connect(&workers, 2).await;
-        let rendezvous_subscriber = connect(&workers, 3).await;
+        let publisher = workers.connect(1).await;
+        let first_subscriber = workers.connect(2).await;
+        let rendezvous_subscriber = workers.connect(3).await;
         let track_key = TrackKey::new(ns("room"), "video");
         publisher.publish_namespace("room");
         settle().await;

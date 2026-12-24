@@ -1,22 +1,40 @@
 use std::sync::{Arc, OnceLock};
 
+use dashmap::{DashMap, Entry};
+
+use crate::modules::{directory::track::DownstreamSubscription, domain::session_id::SessionId};
+
+/// What a Joining FETCH of an ended downstream subscription still needs until
+/// its PUBLISH_DONE is sent.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct EndingSubscription {
+    pub(crate) subscription: DownstreamSubscription,
+    pub(crate) forward: bool,
+}
+
 /// Removes the join state an ended subscription keeps for Joining FETCH.
 pub(crate) struct EndingSubscriptionGuard {
-    cleanup: Option<Box<dyn FnOnce() + Send + Sync>>,
+    map: Arc<DashMap<(SessionId, u64), Arc<EndingSubscription>>>,
+    key: (SessionId, u64),
+    ending: Arc<EndingSubscription>,
 }
 
 impl EndingSubscriptionGuard {
-    pub(crate) fn new(cleanup: impl FnOnce() + Send + Sync + 'static) -> Self {
-        Self {
-            cleanup: Some(Box::new(cleanup)),
-        }
+    pub(crate) fn new(
+        map: Arc<DashMap<(SessionId, u64), Arc<EndingSubscription>>>,
+        key: (SessionId, u64),
+        ending: Arc<EndingSubscription>,
+    ) -> Self {
+        Self { map, key, ending }
     }
 }
 
 impl Drop for EndingSubscriptionGuard {
     fn drop(&mut self) {
-        if let Some(cleanup) = self.cleanup.take() {
-            cleanup();
+        if let Entry::Occupied(occupied) = self.map.entry(self.key)
+            && Arc::ptr_eq(occupied.get(), &self.ending)
+        {
+            occupied.remove();
         }
     }
 }
