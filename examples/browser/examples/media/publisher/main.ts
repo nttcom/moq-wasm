@@ -16,6 +16,11 @@ import { t } from '../../../utils/i18n'
 const form = document.getElementById('form') as HTMLFormElement
 const noiseSuppression = element<HTMLInputElement>('noiseSuppression')
 const audioDatagram = element<HTMLInputElement>('audioDatagram')
+const audioDred = element<HTMLInputElement>('audioDred')
+audioDatagram.addEventListener('change', () => {
+  audioDred.disabled = !audioDatagram.checked
+  audioDred.checked &&= audioDatagram.checked
+})
 startPageTelemetry('media-publisher', () => form.url.value)
 let mediaStream: MediaStream | undefined
 let session: MoqSession | undefined
@@ -101,9 +106,11 @@ async function startPublishing(): Promise<void> {
     ...buildVideoEncoding(mediaStream),
     renditions: [{ name: 'low', label: 'Low', scaleResolutionDownBy: 4, bitrate: 150_000, framerate: 15 }],
     audioProcessor: noiseSuppression.checked ? rnnoise : undefined,
-    audioDelivery: audioDatagram.checked ? 'datagram' : 'stream'
+    audioDelivery: audioDatagram.checked ? 'datagram' : 'stream',
+    dred: audioDred.checked
   })
   audioDatagram.disabled = true
+  audioDred.disabled = true
   setStatusText(
     'publisher-send-status',
     t(`Publish を開始しました: ${namespace.join('/')}`, `Publishing started: ${namespace.join('/')}`)
@@ -176,6 +183,7 @@ async function close(): Promise<void> {
   broadcast = undefined
   camera = undefined
   audioDatagram.disabled = false
+  audioDred.disabled = !audioDatagram.checked
   session?.close()
   session = undefined
   initializeStatuses()
