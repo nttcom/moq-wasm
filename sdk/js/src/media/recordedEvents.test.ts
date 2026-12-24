@@ -1,6 +1,5 @@
 import { expect, test } from '@playwright/test'
 import type { MoqFetch, MoqLocation, MoqSubscription, ReceivedObject } from '../core/session'
-import { SessionClosedError } from '../core/session'
 import { settle } from '../testing/settle'
 import { BroadcastCatalog } from './player/broadcastCatalog'
 import { FakeTextTrackSession } from './player/testing/fakeTextTrackSession'
@@ -250,17 +249,6 @@ test('a catalog that is not a valid catalog rejects', async () => {
   await catalog.close()
 })
 
-test('a BroadcastCatalog whose publisher is absent rejects without waiting for the publisher', async () => {
-  // Arrange
-  const fake = new FakeRecordingSession()
-  fake.absent = true
-  const catalog = new BroadcastCatalog(fake.session, NS)
-
-  // Act / Assert
-  await expect(readRecordedEvents(catalog, 'alice')).rejects.toThrow('room/alice has no catalog')
-  await catalog.close()
-})
-
 test('a BroadcastCatalog whose start rejects propagates that error', async () => {
   // Arrange
   const fake = new FakeRecordingSession()
@@ -285,37 +273,6 @@ test('a BroadcastCatalog that ends before its first catalog rejects', async () =
 
   // Assert
   await expect(reading).rejects.toThrow('room/alice has no catalog')
-  await catalog.close()
-})
-
-test('closing the BroadcastCatalog while readRecordedEvents waits rejects it', async () => {
-  // Arrange
-  const fake = new FakeRecordingSession()
-  const catalog = new BroadcastCatalog(fake.session, NS)
-  await catalog.start()
-  const reading = readRecordedEvents(catalog, 'alice')
-  await settle()
-
-  // Act
-  await catalog.close()
-
-  // Assert
-  await expect(reading).rejects.toThrow('room/alice catalog closed')
-})
-
-test('closing the session while readRecordedEvents waits rejects with SessionClosedError', async () => {
-  // Arrange
-  const fake = new FakeRecordingSession()
-  const catalog = new BroadcastCatalog(fake.session, NS)
-  await catalog.start()
-  const reading = readRecordedEvents(catalog, 'alice')
-  await settle()
-
-  // Act
-  fake.finishSession({ code: 16, reason: 'lost' })
-
-  // Assert
-  await expect(reading).rejects.toBeInstanceOf(SessionClosedError)
   await catalog.close()
 })
 

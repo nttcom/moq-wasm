@@ -224,7 +224,9 @@ export class BroadcastCatalog {
 /// subscription if needed. The caller closes the catalog: closing the catalog
 /// or the session rejects the wait (with `SessionClosedError` for the
 /// session), and a catalog whose publisher is absent rejects without waiting
-/// for the publisher.
+/// for the publisher. A refused SUBSCRIBE rejects with `RequestError`. A
+/// catalog that cannot be decrypted keeps the wait pending;
+/// `BroadcastCatalogListener.onDecryptionError` reports it.
 export async function catalogText(catalog: BroadcastCatalog): Promise<string> {
   const { promise, resolve, reject } = Promise.withResolvers<string>()
   const where = catalog.namespace.join('/')
