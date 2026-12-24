@@ -67,6 +67,10 @@ mod tests {
     use crate::modules::{
         auth::verified_token::VerifiedToken,
         control_plane::{
+            sequences::subscribe::pending_producer_task::subscribe_publishers,
+            upstream_publisher_resolver::{ResolvedPublisher, UpstreamPublisher},
+        },
+        control_plane::{
             sequences::{
                 subscribe::{Subscribe, SubscribeStep, WaitEnd},
                 upstream_publish_done::UpstreamPublishDone,
@@ -79,7 +83,8 @@ mod tests {
             track::{ProducerState, SubscriptionInitiator},
         },
         domain::{
-            publish_done_reason::PublishDoneReason, session_id::SessionId, track_key::TrackKey,
+            publish_done_reason::PublishDoneReason, publisher_match::PublisherMatch,
+            session_id::SessionId, track_key::TrackKey,
         },
         session::{Session, session_repository::NewSession},
         test_support::{
@@ -812,6 +817,81 @@ mod tests {
 
         // Assert
         assert_eq!(answered.await.unwrap(), None);
+        assert_eq!(handler.subscribe_oks.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_viewer_is_served_by_another_relay_while_a_publisher_stays_silent() {
+        // Arrange: a client publisher is asked for a track its upstream relay
+        // feeds, and answers only with moqt's response timeout
+        let mut relay = Relay::watching(track_key(), SessionPeer::Relay).await;
+        let timeout = Arc::new(Notify::new());
+        let (session, silent) =
+            recorded_session_refusing_subscribe_after(timeout.clone(), RequestErrorCode::Timeout);
+        relay
+            .connect(CLIENT_PUBLISHER_SESSION, SessionPeer::Client, session)
+            .await;
+        let entry = relay.ctx.directory.track_entry(&relay.track_key).unwrap();
+        subscribe_publishers(
+            &relay.ctx,
+            &entry,
+            VIEWER_SESSION,
+            vec![ResolvedPublisher::new(
+                UpstreamPublisher::Session(CLIENT_PUBLISHER_SESSION),
+                PublisherMatch::Exact,
+            )],
+            None,
+        );
+        wait_for_subscribe(&silent).await;
+        let (session, _) = recorded_session_answering_subscribe(|| ContentExists::False);
+        relay.publish_on_relay_b(session).await;
+
+        // Act
+        relay.lose_publisher().await;
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        timeout.notify_one();
+        settle().await;
+
+        // Assert
+        assert_eq!(relay.viewer.try_recv(), Err(TryRecvError::Empty));
+        relay.wait_for_producer(RELAY_B_SESSION).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_viewer_joining_a_relays_wait_on_a_silent_publisher_is_served_by_another_relay() {
+        // Arrange: a relay's SUBSCRIBE asks the silent client publisher only,
+        // while relay A has the publisher
+        let (ctx, relay) = relay_without_a_track().await;
+        let timeout = Arc::new(Notify::new());
+        let (session, silent) =
+            recorded_session_refusing_subscribe_after(timeout.clone(), RequestErrorCode::Timeout);
+        relay
+            .connect(CLIENT_PUBLISHER_SESSION, SessionPeer::Client, session)
+            .await;
+        ctx.namespaces
+            .state()
+            .publish(CLIENT_PUBLISHER_SESSION, SessionPeer::Client, 0, &ns("ns"));
+        let (session, _) = recorded_session_answering_subscribe(|| ContentExists::False);
+        relay.publish_on_relay_a(session).await;
+        let SubscribeStep::Waiting(_relay_subscribe, _wait) = Subscribe
+            .begin(
+                &ctx,
+                RELAY_CONSUMER_SESSION,
+                Box::new(MockSubscribeHandler::default()),
+            )
+            .await
+        else {
+            panic!("the relay's SUBSCRIBE should wait for the track's creation");
+        };
+        wait_for_subscribe(&silent).await;
+
+        // Act
+        let (handler, answered) = view(&ctx);
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        timeout.notify_one();
+
+        // Assert
+        assert_eq!(within(answered).await.unwrap(), None);
         assert_eq!(handler.subscribe_oks.lock().unwrap().len(), 1);
     }
 }
