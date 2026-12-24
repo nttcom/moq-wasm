@@ -269,7 +269,7 @@ const session = await MoqSession.connect('https://relay.example.com:443', {
 
 ## End-to-end encryption
 
-Attach a `KeyRing` to a broadcast to encrypt every object (catalog, media, and event timelines) and to a receiver to decrypt one. Tracks published with `MoqSession.publishTrack` are not encrypted. Both require MoQT draft-18. Rotate by adding the new key on every endpoint before switching the publisher's send key. Create the ring after the wasm module has loaded (for example after `MoqSession.connect` or `await init()`):
+Attach a `KeyRing` to a broadcast to encrypt every object (catalog, media, event timelines, and raw tracks published with `broadcast.publishTrack`) and to a receiver to decrypt one. Tracks published with `MoqSession.publishTrack` are not encrypted. Both require MoQT draft-18. Rotate by adding the new key on every endpoint before switching the publisher's send key. Create the ring after the wasm module has loaded (for example after `MoqSession.connect` or `await init()`):
 
 ```js
 import { MoqSession } from 'moq-wasm'
@@ -297,7 +297,18 @@ subscriberKeys.addKey(2n, key2)
 keys.setSendKey(2n)
 ```
 
-`KeyRing` key ids are u64 `bigint`s and keys are 16-byte `Uint8Array`s; `withSendKey` and `addKey` throw on other lengths, `setSendKey` and `removeKey` throw on unknown key ids, and `removeKey` refuses the active send key. `createBroadcast` encrypts catalog, media, and event timelines (written through the broadcast's `publishTrack`); `RemoteBroadcast`, `watchBroadcasts`, `LivePlayer`, and `BroadcastCatalog` take `keys` as an option, and `MoqSession.subscribe*` / `fetch` accept `keys`. Pass the same keys to a shared `BroadcastCatalog` and its `LivePlayer`. Undecryptable objects are dropped without ending the subscription. `BroadcastCatalogListener.onDecryptionError` and `RemoteBroadcastListener.onDecryptionError` report why the catalog could not be decrypted: `'missing-key'` when no keys are given and the catalog carries a Secure Objects Key ID, `'wrong-key'` for an unknown key ID or failed authentication, and `'not-encrypted'` when keys are given but the catalog has no Key ID. Each reason is told once until a catalog object decrypts, arrives in plaintext, or the publisher leaves; `listen` replays unresolved reasons to a listener added later. `LivePlayer` reports it as `catalogError` in `state.catalogStatus`. Decrypted LOC properties (including `VIDEO_CONFIG` and `AUDIO_LEVEL`) are restored before `LivePlayer` decodes video and reports `onAudioLevel` / `playingAudioLevel()`, and `DeliveryObserver` sees decrypted lengths and timestamps. `KeyRing` bytes cross into wasm once and are never readable back.
+`broadcast.publishTrack` publishes a data track of your own, encrypted with the broadcast's keys. The catalog does not list it, so a subscriber takes it by name with the same keys. Keys encrypt the payload and the LOC properties Audio Level and Video Config; the relay can read every other property you pass to `write`, so put secrets in the payload:
+
+```js
+const events = await broadcast.publishTrack('events')
+const subscription = await subscriberSession.subscribe(['anon', 'room'], 'events', { keys: subscriberKeys })
+await events.write(new TextEncoder().encode('hello'), true, undefined) // `true` starts a new group
+for await (const object of subscription) {
+  console.log(new TextDecoder().decode(object.objectPayload))
+}
+```
+
+`KeyRing` key ids are u64 `bigint`s and keys are 16-byte `Uint8Array`s; `withSendKey` and `addKey` throw on other lengths, `setSendKey` and `removeKey` throw on unknown key ids, and `removeKey` refuses the active send key. `createBroadcast` encrypts catalog, media, event timelines, and raw tracks written through `broadcast.publishTrack`; `MoqSession.publishTrack` stays plaintext. `RemoteBroadcast`, `watchBroadcasts`, `LivePlayer`, and `BroadcastCatalog` take `keys` as an option, and `MoqSession.subscribe*` / `fetch` accept `keys`. Pass the same keys to a shared `BroadcastCatalog` and its `LivePlayer`. Undecryptable objects are dropped without ending the subscription. `BroadcastCatalogListener.onDecryptionError` and `RemoteBroadcastListener.onDecryptionError` report why the catalog could not be decrypted: `'missing-key'` when no keys are given and the catalog carries a Secure Objects Key ID, `'wrong-key'` for an unknown key ID or failed authentication, and `'not-encrypted'` when keys are given but the catalog has no Key ID. Each reason is told once until a catalog object decrypts, arrives in plaintext, or the publisher leaves; `listen` replays unresolved reasons to a listener added later. `LivePlayer` reports it as `catalogError` in `state.catalogStatus`. Decrypted LOC properties (including `VIDEO_CONFIG` and `AUDIO_LEVEL`) are restored before `LivePlayer` decodes video and reports `onAudioLevel` / `playingAudioLevel()`, and `DeliveryObserver` sees decrypted lengths and timestamps. `KeyRing` bytes cross into wasm once and are never readable back.
 
 ## Reference & examples
 

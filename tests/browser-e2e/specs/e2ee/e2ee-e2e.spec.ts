@@ -41,6 +41,8 @@ test('an encrypted broadcast decrypts for keyed pages, rotates keys, and stays o
       ns: namespace
     })
     await subscriber.evaluate((ns) => window.e2eeE2E.subscribeChat(ns), namespace)
+    await subscriber.evaluate((ns) => window.e2eeE2E.subscribeRaw(ns), namespace)
+    await publisher.evaluate(() => window.e2eeE2E.sendRaw('before rotation'))
     const snapshot = () => subscriber.evaluate(() => window.e2eeE2E.subscriberSnapshot())
 
     // Assert: media plays from decrypted LOC headers, including audio level
@@ -57,11 +59,13 @@ test('an encrypted broadcast decrypts for keyed pages, rotates keys, and stays o
     await expect.poll(async () => (await snapshot()).audioLevels, { timeout: 30_000 }).toBeGreaterThan(0)
     await expect.poll(async () => (await snapshot()).playingAudioLevel, { timeout: 30_000 }).toBeDefined()
     await expect.poll(async () => (await snapshot()).chatTexts, { timeout: 30_000 }).toContain('before rotation')
+    await expect.poll(async () => (await snapshot()).rawPayloads, { timeout: 30_000 }).toEqual(['before rotation'])
     const before = await snapshot()
     expect(before.videoSize).toBeDefined()
     expect(before.videoObjects).toBeGreaterThan(0)
     expect(before.audioObjects).toBeGreaterThan(0)
     expect(before.chatErrors).toEqual([])
+    expect(before.rawErrors).toEqual([])
 
     // Act: a page with the wrong key and a page without keys see only ciphertext
     await wrongKey.evaluate(({ url, ns }) => window.e2eeE2E.startWrongKey(url, ns), {
@@ -96,15 +100,21 @@ test('an encrypted broadcast decrypts for keyed pages, rotates keys, and stays o
     expect(wire.chatPlain.join('\n')).not.toContain('before rotation')
     expect(wire.audioCount).toBe(1)
     expect(wire.audioProtectedHeaders).toBe(false)
+    expect(wire.rawCount).toBe(1)
+    expect(wire.rawPlain.join('\n')).not.toContain('before rotation')
 
     // Act: both sides add key 2, then the publisher switches its send key
     await publisher.evaluate(() => window.e2eeE2E.prepareKey2())
     await subscriber.evaluate(() => window.e2eeE2E.prepareSubscriberKey2())
     await publisher.evaluate(() => window.e2eeE2E.useKey2())
     await publisher.evaluate(() => window.e2eeE2E.sendChat('after rotation'))
+    await publisher.evaluate(() => window.e2eeE2E.sendRaw('after rotation'))
 
-    // Assert: media, audio level, and chat keep decrypting under key 2
+    // Assert: media, audio level, chat, and the raw track keep decrypting under key 2
     await expect.poll(async () => (await snapshot()).chatTexts, { timeout: 30_000 }).toContain('after rotation')
+    await expect
+      .poll(async () => (await snapshot()).rawPayloads, { timeout: 30_000 })
+      .toEqual(['before rotation', 'after rotation'])
     await expect
       .poll(async () => (await snapshot()).videoObjects, { timeout: 30_000 })
       .toBeGreaterThan(before.videoObjects)
@@ -118,6 +128,10 @@ test('an encrypted broadcast decrypts for keyed pages, rotates keys, and stays o
     expect(after.video).toBe('playing')
     expect(after.audio).toBe('playing')
     expect(after.chatErrors).toEqual([])
+    expect(after.rawErrors).toEqual([])
+    const wireAfter = await keyless.evaluate((ns) => window.e2eeE2E.probeWire(ns), namespace)
+    expect(wireAfter.rawCount).toBe(1)
+    expect(wireAfter.rawPlain.join('\n')).not.toContain('after rotation')
   } finally {
     await context.close()
   }

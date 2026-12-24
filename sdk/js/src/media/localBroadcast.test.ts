@@ -620,6 +620,181 @@ test('a push whose data is not a finite JSON value rejects and a later push stil
   ])
 })
 
+test('publishTrack forwards its options to the native broadcast', async () => {
+  // Arrange
+  const broadcast = await createBroadcast(environment.session, ['room'])
+
+  // Act
+  const writer = await broadcast.publishTrack('events', {
+    retentionMs: 0,
+    publish: true,
+    datagram: true,
+    priority: 7
+  })
+
+  // Assert
+  expect(environment.publishedTracks).toHaveLength(1)
+  expect(environment.publishedTracks[0]).toMatchObject({
+    namespace: ['room'],
+    track: 'events',
+    options: { retentionMs: 0, priority: 7 },
+    publish: true,
+    datagram: true
+  })
+  expect(writer).toBe(environment.publishedTracks[0].writer)
+})
+
+test('publishTrack rejects a priority outside 0 to 255 without publishing', async () => {
+  // Arrange
+  const broadcast = await createBroadcast(environment.session, ['room'])
+
+  // Act / Assert
+  await expect(broadcast.publishTrack('events', { priority: 256 })).rejects.toBeInstanceOf(RangeError)
+  expect(environment.publishedTracks).toEqual([])
+})
+
+test('publishTrack rejects names the broadcast writes itself', async () => {
+  // Arrange
+  const broadcast = await createBroadcast(environment.session, ['room'], {
+    eventTimelines: [{ name: 'reaction', eventType: 'io.example.reaction.v1' }]
+  })
+  await broadcast.addSource('camera', {
+    video: new FakeTrack('video') as unknown as MediaStreamTrack,
+    renditions: [{ name: '360p', label: '360p', bitrate: 100_000, scaleResolutionDownBy: 2 }]
+  })
+
+  // Act / Assert
+  for (const name of [
+    '',
+    'catalog',
+    'chat',
+    'camera_audio',
+    'camera_cmaf',
+    'camera_timeline',
+    'reaction',
+    'camera',
+    'camera_360p'
+  ]) {
+    await expect(broadcast.publishTrack(name)).rejects.toThrow(`a track cannot be named ${JSON.stringify(name)}`)
+  }
+  expect(environment.publishedTracks).toEqual([])
+})
+
+test('publishTrack rejects once the broadcast is closed', async () => {
+  // Arrange
+  const broadcast = await createBroadcast(environment.session, ['room'])
+  await broadcast.close()
+
+  // Act / Assert
+  await expect(broadcast.publishTrack('events')).rejects.toThrow('the broadcast is closed')
+  expect(environment.publishedTracks).toEqual([])
+})
+
+test('publishTrack rejects a track of a source being added, including its audio and renditions', async () => {
+  // Arrange
+  const broadcast = await createBroadcast(environment.session, ['room'])
+  const declaring = Promise.withResolvers<void>()
+  environment.broadcast.declaring = declaring.promise
+  const adding = broadcast.addSource('camera', {
+    video: new FakeTrack('video') as unknown as MediaStreamTrack,
+    renditions: [{ name: '360p', label: '360p', bitrate: 100_000, scaleResolutionDownBy: 2 }]
+  })
+  await environment.broadcast.declareCalled
+
+  // Act / Assert
+  try {
+    for (const name of ['camera', 'camera_360p']) {
+      await expect(broadcast.publishTrack(name)).rejects.toThrow('the broadcast already publishes a track of that name')
+    }
+    await expect(broadcast.publishTrack('camera_audio')).rejects.toThrow('a track cannot be named "camera_audio"')
+  } finally {
+    declaring.resolve()
+    await adding
+  }
+})
+
+test('addSource rejects a source or rendition that collides with a published raw track', async () => {
+  // Arrange
+  const broadcast = await createBroadcast(environment.session, ['room'])
+  await broadcast.publishTrack('camera')
+  await broadcast.publishTrack('screen_360p')
+
+  // Act / Assert
+  await expect(
+    broadcast.addSource('camera', { video: new FakeTrack('video') as unknown as MediaStreamTrack })
+  ).rejects.toThrow('the broadcast already publishes a track of that name')
+  await expect(
+    broadcast.addSource('screen', {
+      video: new FakeTrack('video') as unknown as MediaStreamTrack,
+      renditions: [{ name: '360p', label: '360p', bitrate: 100_000, scaleResolutionDownBy: 2 }]
+    })
+  ).rejects.toThrow('the broadcast already publishes a track of that name')
+  expect(environment.capturedTracks).toEqual([])
+})
+
+test('publishTrack takes a raw name again, also while the first call is pending', async () => {
+  // Arrange
+  const broadcast = await createBroadcast(environment.session, ['room'])
+
+  // Act
+  const [first, second] = await Promise.all([broadcast.publishTrack('events'), broadcast.publishTrack('events')])
+
+  // Assert
+  expect(second).not.toBe(first)
+  expect(environment.publishedTracks.map(({ track }) => track)).toEqual(['events', 'events'])
+})
+
+test('a failed publishTrack can be retried and keeps its name from sources', async () => {
+  // Arrange: the native broadcast keeps a track whose PUBLISH failed
+  const broadcast = await createBroadcast(environment.session, ['room'])
+  const failure = new Error('publish failed')
+  environment.publishTrackFailure = failure
+
+  // Act
+  await expect(broadcast.publishTrack('events')).rejects.toBe(failure)
+  environment.publishTrackFailure = undefined
+  await broadcast.publishTrack('events')
+
+  // Assert
+  expect(environment.publishedTracks.map(({ track }) => track)).toEqual(['events'])
+  await expect(
+    broadcast.addSource('events', { video: new FakeTrack('video') as unknown as MediaStreamTrack })
+  ).rejects.toThrow('the broadcast already publishes a track of that name')
+})
+
+test('publishTrack rejects a track of a source until its removal ends', async () => {
+  // Arrange: the removal of the camera would end a track published under its name
+  const broadcast = await createBroadcast(environment.session, ['room'])
+  await broadcast.addSource('camera', { video: new FakeTrack('video') as unknown as MediaStreamTrack })
+  const removal = Promise.withResolvers<void>()
+  environment.broadcast.sources[0].removal = removal.promise
+  const removing = broadcast.removeSource('camera')
+
+  // Act
+  const during = broadcast.publishTrack('camera')
+
+  // Assert
+  await expect(during).rejects.toThrow('the broadcast already publishes a track of that name')
+  removal.resolve()
+  await removing
+  await broadcast.publishTrack('camera')
+  expect(environment.publishedTracks.map(({ track }) => track)).toEqual(['camera'])
+})
+
+test('publishTrack ends its track when the broadcast closes meanwhile', async () => {
+  // Arrange
+  const broadcast = await createBroadcast(environment.session, ['room'])
+
+  // Act
+  const publishing = broadcast.publishTrack('events')
+  const closing = broadcast.close()
+
+  // Assert
+  await expect(publishing).rejects.toThrow('the broadcast is closed')
+  await closing
+  expect(environment.publishedTracks.map(({ writer }) => writer.ends)).toEqual([1])
+})
+
 test('closing the broadcast waits for a queued push and rejects later pushes', async () => {
   // Arrange
   const broadcast = await createBroadcast(environment.session, ['room'], { offerChat: true })
