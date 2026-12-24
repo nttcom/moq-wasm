@@ -666,13 +666,18 @@ impl EventHandler for RelayEvents {
                 .map(SessionEvent::Subscribe),
             SessionEvent::Unsubscribe(handler) => {
                 let request_id = handler.subscribe_id();
-                let Some((namespace, track_name)) = self.origin.release(&handler).await else {
+                // Another broadcast's subscription is left to that broadcast's handler,
+                // which has the stream record to finish.
+                let Some((namespace, track_name)) = self
+                    .origin
+                    .subscribed_track(&handler)
+                    .await
+                    .filter(|(namespace, _)| *namespace == self.track_namespace)
+                else {
                     return Some(SessionEvent::Unsubscribe(handler));
                 };
-                // The session's first handler releases every broadcast's subscriptions.
-                if namespace == self.track_namespace
-                    && let Some(track_name) = track_name.to_str()
-                {
+                self.origin.release(&handler).await;
+                if let Some(track_name) = track_name.to_str() {
                     self.ledger.finish(track_name);
                 }
                 tracing::info!(request_id, track_namespace = %namespace, %track_name, "UNSUBSCRIBE received; track released");
@@ -1805,6 +1810,53 @@ mod tests {
             streams
                 .iter()
                 .any(|stream| stream.track_name == "video_cmaf" && stream.is_open()),
+            "{streams:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unsubscribe_finishes_the_stream_record_of_the_broadcast_it_names() {
+        // Arrange: two broadcasts on one session, each sending an open group of its CMAF
+        // track, which the relay takes by SUBSCRIBE; the first one's handler sees every
+        // UNSUBSCRIBE before the second one's
+        let mut relay = FakeRelay::spawn("unsubscribe-second-broadcast");
+        let session = relay.connect().await;
+        let first = Broadcast::new(&session, vec!["first".to_string()]);
+        let second = Broadcast::new(&session, vec!["second".to_string()]);
+        let mut subscriptions = Vec::new();
+        for (broadcast, namespace) in [(&first, "first"), (&second, "second")] {
+            broadcast
+                .update_video_catalog(VIDEO_TRACK_NAME, video_track_info())
+                .await
+                .unwrap();
+            subscriptions.push(relay.subscribe(namespace, "video_cmaf").await);
+            broadcast
+                .send_object("video_cmaf", keyframe_object(1))
+                .await
+                .unwrap();
+        }
+        let subscriber = relay.session().await.subscriber();
+
+        // Act: the UNSUBSCRIBE is handled once the TRACK_STATUS sent after it is answered
+        subscriber.unsubscribe(&subscriptions[1]).await.unwrap();
+        tokio::time::timeout(
+            TEST_TIMEOUT,
+            subscriber.track_status(
+                parse_namespace_path("second"),
+                TrackName::from("video_cmaf"),
+                Vec::new(),
+            ),
+        )
+        .await
+        .expect("the TRACK_STATUS must be answered")
+        .unwrap();
+
+        // Assert
+        let streams = second.streams();
+        assert!(
+            streams
+                .iter()
+                .any(|stream| stream.track_name == "video_cmaf" && !stream.is_open()),
             "{streams:?}"
         );
     }
