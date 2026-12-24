@@ -125,17 +125,10 @@ impl Subscription {
         let subscription = self.subscription.arc();
         let decryption = self.decryption.clone();
         self.scope.future_into_py(py, async move {
-            loop {
-                match subscription.next().await? {
-                    Some(object) => {
-                        if let Some(object) = TrackDecryption::decrypt(decryption.as_ref(), object)
-                        {
-                            return Ok(Object::from(object));
-                        }
-                    }
-                    None => return Err(PyStopAsyncIteration::new_err("the track ended")),
-                }
-            }
+            TrackDecryption::next_decrypted(decryption.as_ref(), || subscription.next())
+                .await?
+                .map(Object::from)
+                .ok_or_else(|| PyStopAsyncIteration::new_err("the track ended"))
         })
     }
 
@@ -309,17 +302,11 @@ impl Group {
         let group = self.group.clone();
         let decryption = self.decryption.clone();
         self.scope.future_into_py(py, async move {
-            loop {
-                match group.next().await.map_err(anyhow::Error::from)? {
-                    Some(object) => {
-                        if let Some(object) = TrackDecryption::decrypt(decryption.as_ref(), object)
-                        {
-                            return Ok(Object::from(object));
-                        }
-                    }
-                    None => return Err(PyStopAsyncIteration::new_err("the stream ended")),
-                }
-            }
+            TrackDecryption::next_decrypted(decryption.as_ref(), || group.next())
+                .await
+                .map_err(anyhow::Error::from)?
+                .map(Object::from)
+                .ok_or_else(|| PyStopAsyncIteration::new_err("the stream ended"))
         })
     }
 }

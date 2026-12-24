@@ -508,6 +508,29 @@ impl TrackDecryption {
             None => Some(object),
         }
     }
+
+    /// Reads from `next` until an object decrypts, skipping objects that fail
+    /// decryption (`decryption: None` passes every object through). Returns
+    /// `Ok(None)` once `next` returns `Ok(None)`, and the first error `next`
+    /// returns without reading further.
+    pub async fn next_decrypted<E, Fut>(
+        decryption: Option<&Self>,
+        mut next: impl FnMut() -> Fut,
+    ) -> Result<Option<client::ReceivedObject>, E>
+    where
+        Fut: Future<Output = Result<Option<client::ReceivedObject>, E>>,
+    {
+        loop {
+            match next().await? {
+                Some(object) => {
+                    if let Some(object) = Self::decrypt(decryption, object) {
+                        return Ok(Some(object));
+                    }
+                }
+                None => return Ok(None),
+            }
+        }
+    }
 }
 
 /// Track writer returned by [`crate::Broadcast::publish_track`]; encrypts when
@@ -994,6 +1017,75 @@ mod tests {
             result,
             Err(UnprotectError::AuthenticationFailed { key_id }) if key_id == KeyId::new(1)
         ));
+    }
+
+    #[tokio::test]
+    async fn next_decrypted_skips_objects_that_fail_to_decrypt() {
+        // Arrange
+        let keys = keys_with_send_key(1, 1);
+        let track = full_track_name(NAMESPACE, VIDEO_TRACK_NAME);
+        let decryption = track_decryption(&keys, NAMESPACE, VIDEO_TRACK_NAME);
+        let plaintext =
+            received_object(1, 0, ExtensionHeaders::default(), Bytes::from_static(b"x"));
+        let protected = keys
+            .protect(
+                &track,
+                metadata(1, 1),
+                &PlainObject::plain(Bytes::from_static(b"data")),
+            )
+            .unwrap()
+            .object;
+        let encrypted = received_object(1, 1, protected.extension_headers, protected.payload);
+        let mut objects = [Ok(Some(plaintext)), Ok(Some(encrypted)), Ok(None)].into_iter();
+
+        // Act
+        let object = TrackDecryption::next_decrypted::<(), _>(Some(&decryption), || {
+            std::future::ready(objects.next().unwrap())
+        })
+        .await
+        .unwrap();
+
+        // Assert
+        let object = object.expect("the encrypted object decrypts");
+        assert_eq!(object.object_id, 1);
+        assert_eq!(object.payload, Bytes::from_static(b"data"));
+    }
+
+    #[tokio::test]
+    async fn next_decrypted_passes_objects_through_without_decryption() {
+        // Arrange
+        let plaintext =
+            received_object(1, 0, ExtensionHeaders::default(), Bytes::from_static(b"x"));
+        let mut objects = [Ok(Some(plaintext))].into_iter();
+
+        // Act
+        let object = TrackDecryption::next_decrypted::<(), _>(None, || {
+            std::future::ready(objects.next().unwrap())
+        })
+        .await
+        .unwrap();
+
+        // Assert
+        let object = object.expect("the object passes through");
+        assert_eq!(object.object_id, 0);
+        assert_eq!(object.payload, Bytes::from_static(b"x"));
+    }
+
+    #[tokio::test]
+    async fn next_decrypted_returns_the_reader_error() {
+        // Arrange
+        let keys = keys_with_send_key(1, 1);
+        let decryption = track_decryption(&keys, NAMESPACE, VIDEO_TRACK_NAME);
+        let mut objects = [Err("reset")].into_iter();
+
+        // Act
+        let result = TrackDecryption::next_decrypted(Some(&decryption), || {
+            std::future::ready(objects.next().unwrap())
+        })
+        .await;
+
+        // Assert
+        assert!(matches!(result, Err("reset")));
     }
 
     #[test]
