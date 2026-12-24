@@ -8,7 +8,7 @@ export async function subscribeAddedTrack(
   name: string,
   options: MoqSubscribeGroupStartOptions,
   onObject: ObjectHandler,
-  onEnded: ((done: PublishDone) => void) | undefined
+  onEnded: (done: PublishDone) => void
 ): Promise<() => Promise<void>> {
   const subscription = await sessionOf(context).subscribeCurrentGroup(namespace, name, {
     ...options,
@@ -22,7 +22,7 @@ export async function subscribeAddedTrack(
   })
   void subscription.done.then((done) => {
     if (done && !closed) {
-      onEnded?.(done)
+      onEnded(done)
     }
   })
   return async () => {
