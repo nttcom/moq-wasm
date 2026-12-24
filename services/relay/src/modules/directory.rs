@@ -409,11 +409,9 @@ impl InMemoryLocalPubSubDirectory {
     }
 
     fn publishes_track(&self, session_id: SessionId, track_key: &TrackKey) -> bool {
-        self.upstream_tracks.get(track_key).is_some_and(|track| {
-            track
-                .publishers()
-                .any(|(publisher, _)| publisher == session_id)
-        })
+        self.upstream_tracks
+            .get(track_key)
+            .is_some_and(|track| track.producers.contains_key(&session_id))
     }
 
     pub(crate) fn client_track_publishers(&self, track_key: &TrackKey) -> BTreeSet<SessionId> {
@@ -510,18 +508,19 @@ impl InMemoryLocalPubSubDirectory {
         !self.client_track_publishers(track_key).is_empty()
     }
 
-    /// Whether an existing track's producers serve a SUBSCRIBE by `requester`
-    /// (split horizon: a relay is served only while a client produces the
-    /// track or an upstream SUBSCRIBE is pending). A track kept for a failover
-    /// lookup has no producer and does not count.
+    /// Whether a current producer of the track serves a SUBSCRIBE by
+    /// `requester` (split horizon: a relay is served by a client's only). One
+    /// whose PUBLISH_DONE arrived is finishing and does not count.
     pub(crate) fn has_producer_serving(
         &self,
         track_key: &TrackKey,
         requester: SessionPeer,
     ) -> bool {
         self.upstream_tracks.get(track_key).is_some_and(|track| {
-            !track.producers.is_empty()
-                && (requester == SessionPeer::Client || track.serves_relay_consumers())
+            track.producers.values().any(|producer| {
+                (requester == SessionPeer::Client || producer.state.peer == SessionPeer::Client)
+                    && !producer.ingest.upstream_ended()
+            })
         })
     }
 
@@ -954,7 +953,10 @@ impl InMemoryLocalPubSubDirectory {
     pub(crate) fn remove_upstream_track(&self, track_key: &TrackKey) -> Vec<(SessionId, Producer)> {
         self.upstream_tracks
             .remove(track_key)
-            .map(|(_, track)| track.producers.into_iter().collect())
+            .map(|(_, mut track)| {
+                self.end_downstream_subscriptions(&mut track, PublishDoneReason::malformed_track());
+                track.producers.into_iter().collect()
+            })
             .unwrap_or_default()
     }
 
@@ -1552,7 +1554,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn subscriber_disconnect_after_malformed_cleanup_stops_its_runner() {
+    async fn a_malformed_track_ends_its_subscriptions_with_malformed_track() {
         // Arrange
         let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
         let mut runner_stop_receiver = register_downstream(
@@ -1565,13 +1567,16 @@ mod tests {
         )
         .unwrap()
         .stop_receiver;
-        assert!(!table.remove_upstream_track(&track_key).is_empty());
 
         // Act
-        table.remove_session(2);
+        let released = table.remove_upstream_track(&track_key);
 
-        // Assert
-        assert!(runner_stopped(&mut runner_stop_receiver));
+        // Assert: draft-18 §2.4.2
+        assert_eq!(released.len(), 1);
+        assert_eq!(
+            runner_stop_receiver.try_recv(),
+            Ok(PublishDoneReason::malformed_track())
+        );
         assert!(table.downstream_subscription_states().is_empty());
     }
 

@@ -2195,6 +2195,46 @@ mod rendezvous_tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_rendezvous_subscribe_of_a_track_whose_publisher_ended_waits_for_the_next_one() {
+        // Arrange: PUBLISH_DONE counts a stream that never arrives, so the relay
+        // still keeps the producer for a while
+        let workers = RunningSessionWorkers::start();
+        let publisher = workers.connect(1).await;
+        let first = workers.connect(2).await;
+        let second = workers.connect(3).await;
+        let track = TrackKey::new(ns("ns"), "track");
+        publisher.publish_namespace("ns");
+        settle().await;
+        first.subscribe(&track);
+        settle().await;
+        let [upstream] = publisher.pending_subscribes()[..] else {
+            panic!("expected one SUBSCRIBE");
+        };
+        publisher.answer_subscribe(upstream, SubscribeAnswer::Accept);
+        settle().await;
+
+        publisher.publish_done_counting(upstream, 1);
+        publisher.publish_namespace_done("ns", None);
+        tokio::time::sleep(Duration::from_secs(5)).await;
+
+        // Act
+        let waiting = second.subscribe_awaiting(&track, Duration::from_secs(30));
+        settle().await;
+        tokio::time::sleep(Duration::from_secs(7)).await;
+        let returned = workers.connect(4).await;
+        returned.publish(&track);
+        settle().await;
+
+        // Assert: draft-18 §10.2.6
+        assert_eq!(
+            second.sent(),
+            vec![Sent::SubscribeOk {
+                request_id: waiting
+            }]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_producer_joining_the_track_ends_a_rendezvous_hold() {
         // Arrange: the track's creation is in flight and its namespace withdrawn
         let workers = RunningSessionWorkers::start();
