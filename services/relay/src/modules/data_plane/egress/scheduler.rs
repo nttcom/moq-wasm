@@ -467,6 +467,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_lagged_scheduler_takes_up_every_run_of_a_reopened_subgroup() {
+        // Arrange
+        let cache = Arc::new(TrackCache::with_subgroup_opened_capacity(1));
+        let mut scheduler = start_scheduler(
+            cache.clone(),
+            FilterType::AbsoluteStart {
+                location: location(0, 0),
+            },
+            None,
+        )
+        .await;
+
+        // Act: the subgroup reopens twice before the scheduler reads an event
+        for object_id in 0..3 {
+            let stream = cache.open_subgroup(stream_key(0));
+            stream
+                .insert(stream_object(0, object_id))
+                .expect("the track is well formed");
+        }
+
+        // Assert
+        for (generation, object_id) in [(0, 0), (1, 1), (2, 2)] {
+            let task = tokio::time::timeout(EXIT_TIMEOUT, scheduler.task_receiver.recv())
+                .await
+                .expect("a task should be scheduled")
+                .expect("the scheduler runs");
+            assert_eq!(
+                (task.generation, task.object_id),
+                (generation, ObjectCursor::At(object_id))
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn a_subgroup_only_a_fetch_filled_is_scheduled_when_its_live_stream_opens() {
         // Arrange: a joining FETCH cached the Largest Object before the upstream stream opened
         let cache = Arc::new(TrackCache::new());
