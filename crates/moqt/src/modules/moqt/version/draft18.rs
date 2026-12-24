@@ -2400,6 +2400,42 @@ mod tests {
         );
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_joining_fetch_naming_a_request_update_of_a_publish_is_delivered_without_waiting() {
+        // Arrange: Request ID 0 arrived as a REQUEST_UPDATE of the server's PUBLISH
+        let (client, server) = in_memory_draft18_sessions().await;
+        let publisher = server.publisher();
+        let (published, accepted) = tokio::join!(
+            publisher.publish(
+                TrackNamespace::from(["ns"]),
+                TrackName::from("track"),
+                PublishOption::default(),
+            ),
+            accept_publish(&client),
+        );
+        let _published = published.unwrap();
+        client
+            .subscriber()
+            .send_forward_update(&accepted, false)
+            .await
+            .unwrap();
+        let SessionEvent::SubscribeUpdate(update) = next_event(&server).await else {
+            panic!("expected SubscribeUpdate from client's REQUEST_UPDATE on PUBLISH");
+        };
+        let update_request_id = update.request_id();
+        let _ = update.ok(None);
+
+        // Act
+        let _fetch_sender = raw_joining_fetch(&client, update_request_id).await;
+        let delivered = tokio::time::timeout(Duration::from_secs(1), next_event(&server)).await;
+
+        // Assert: draft-18 §10.1, the ID cannot arrive again
+        assert!(
+            matches!(delivered, Ok(SessionEvent::Fetch(_))),
+            "{delivered:?}"
+        );
+    }
+
     #[tokio::test]
     async fn a_fin_after_a_fetch_does_not_cancel_it() {
         // Arrange
