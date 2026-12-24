@@ -554,38 +554,22 @@ impl InMemoryLocalPubSubDirectory {
             peer: requester,
             released: false,
         };
-        match self.upstream_tracks.entry(track_key.clone()) {
-            Entry::Occupied(mut entry) => {
-                let track = entry.get_mut();
-                track.reserve(session_id, requester);
-                if requester == SessionPeer::Relay && !track.has_client_producer() {
-                    let (creation, lookup) = track.search.await_client_producer();
-                    match lookup {
-                        Some(lookup) => TrackLookup::Started(creation, reservation(track), lookup),
-                        None => TrackLookup::Creating(creation, reservation(track)),
-                    }
-                } else if track.producers.is_empty() {
-                    let creation = track.search.creation();
-                    match track.search.look_up_for_arriving_client() {
-                        Some(lookup) => TrackLookup::Started(creation, reservation(track), lookup),
-                        None => TrackLookup::Creating(creation, reservation(track)),
-                    }
-                } else {
-                    TrackLookup::Ready(track.state(), reservation(track))
-                }
-            }
-            Entry::Vacant(entry) => {
-                let mut track = self.new_track(CreationState::Creating);
-                track.reserve(session_id, requester);
-                let lookup = track.search.start_lookup(requester);
-                let creation = match requester {
-                    SessionPeer::Client => track.search.creation(),
-                    SessionPeer::Relay => track.search.await_client_producer().0,
-                };
-                let reservation = reservation(&track);
-                entry.insert(track);
-                TrackLookup::Started(creation, reservation, lookup)
-            }
+        let mut track = self
+            .upstream_tracks
+            .entry(track_key.clone())
+            .or_insert_with(|| self.new_track(CreationState::Creating));
+        track.reserve(session_id, requester);
+        let reservation = reservation(&track);
+        let served = match requester {
+            SessionPeer::Client => !track.producers.is_empty(),
+            SessionPeer::Relay => track.has_client_producer(),
+        };
+        if served {
+            return TrackLookup::Ready(track.state(), reservation);
+        }
+        match track.search.arrive(requester) {
+            (creation, Some(lookup)) => TrackLookup::Started(creation, reservation, lookup),
+            (creation, None) => TrackLookup::Creating(creation, reservation),
         }
     }
 
@@ -683,11 +667,9 @@ impl InMemoryLocalPubSubDirectory {
                 self.end_relay_consumers(track.get_mut(), &track_key);
                 false
             }
-            Decision::LookUp(requester, attempt) => {
+            Decision::LookUp(requester, attempt, waiting_session_id) => {
                 self.end_relay_consumers(track.get_mut(), &track_key);
-                if let Some(sender) = self.lost_tracks.get()
-                    && let Some(waiting_session_id) = track.get().waiting(requester)
-                {
+                if let Some(sender) = self.lost_tracks.get() {
                     let _ = sender.send(LostTrack {
                         entry: Self::entry_of(&track_key, track.get()),
                         waiting_session_id,
@@ -990,7 +972,7 @@ impl InMemoryLocalPubSubDirectory {
         }
         if !track.get().producers.is_empty() {
             self.end_relay_consumers(track.get_mut(), track_key);
-        } else if !track.get_mut().search.outlive_last_producer(end.clone()) {
+        } else {
             let decision = track.get_mut().last_producer_left(end, self.can_look_up());
             self.apply(track, decision);
         }
@@ -1114,10 +1096,8 @@ impl InMemoryLocalPubSubDirectory {
             entry.remove();
         } else if had_producers {
             let end = PublishDoneReason::publisher_session_closed();
-            if !track.search.outlive_last_producer(end.clone()) {
-                let decision = track.last_producer_left(end, self.can_look_up());
-                self.apply(entry, decision);
-            }
+            let decision = track.last_producer_left(end, self.can_look_up());
+            self.apply(entry, decision);
         }
         released_upstream_subscriptions
     }

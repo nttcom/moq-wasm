@@ -364,8 +364,12 @@ impl Track {
     fn waiters(&self, can_look_up: bool) -> Waiters {
         Waiters {
             has_producers: !self.producers.is_empty(),
-            client: self.client_remains(),
-            relay: self.reservations.relay > 0,
+            client: self
+                .waiting(SessionPeer::Client)
+                .filter(|_| self.client_remains()),
+            relay: self
+                .waiting(SessionPeer::Relay)
+                .filter(|_| self.reservations.relay > 0),
             can_look_up,
         }
     }
@@ -395,7 +399,7 @@ impl Track {
     }
 
     /// The subscriber a lookup for `requester` is named after in the logs.
-    pub(crate) fn waiting(&self, requester: SessionPeer) -> Option<SessionId> {
+    fn waiting(&self, requester: SessionPeer) -> Option<SessionId> {
         match requester {
             SessionPeer::Client => self
                 .consumers

@@ -5,7 +5,7 @@ use tokio::sync::watch;
 
 use crate::modules::domain::{
     publish_done_reason::PublishDoneReason, publisher_id::PublisherId,
-    publisher_match::PublisherMatch, session_peer::SessionPeer,
+    publisher_match::PublisherMatch, session_id::SessionId, session_peer::SessionPeer,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,10 +50,10 @@ pub(crate) enum CreationState {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Waiters {
     pub(crate) has_producers: bool,
-    /// A client SUBSCRIBE under way or a client consumer.
-    pub(crate) client: bool,
-    /// A relay holds a reservation.
-    pub(crate) relay: bool,
+    /// A client with a SUBSCRIBE under way or a consumer.
+    pub(crate) client: Option<SessionId>,
+    /// A relay holding a reservation.
+    pub(crate) relay: Option<SessionId>,
     /// A publisher lookup can be dispatched.
     pub(crate) can_look_up: bool,
 }
@@ -64,8 +64,8 @@ pub(crate) struct Waiters {
 pub(crate) enum Decision {
     Keep,
     /// The track stays, and the caller starts the publisher lookup of the
-    /// attempt, as for this peer.
-    LookUp(SessionPeer, AttemptId),
+    /// attempt, as for this peer, on behalf of this waiting session.
+    LookUp(SessionPeer, AttemptId, SessionId),
     CreationFailed,
     Ended(PublishDoneReason),
 }
@@ -74,18 +74,14 @@ pub(crate) enum Decision {
 /// does not count.
 const MAX_LOOKUPS: usize = 3;
 
-/// What one search for a producer remembers. Clients and relays each have
-/// their own, so that what one asked long ago does not limit the other.
+/// The search a waiting SUBSCRIBE of one kind began.
 #[derive(Default)]
 struct Round {
-    /// Something happened that no lookup of this kind has covered. The end of
-    /// a lookup is not one.
     owes_lookup: bool,
     automatic_lookups: usize,
-    /// The publishers sent a SUBSCRIBE.
-    tried: HashSet<PublisherId>,
-    /// The publishers whose SUBSCRIBE timed out.
-    timed_out: HashSet<PublisherId>,
+    /// The publishers its lookups ask no more, besides those with an attempt
+    /// under way.
+    asked: HashSet<PublisherId>,
 }
 
 /// What an upstream SUBSCRIBE under way can bring the track.
@@ -149,14 +145,10 @@ pub(crate) struct PublisherSearch {
     /// Set by a client lookup since the last producer left. A track without a
     /// producer then waits for prefix matches too.
     looked_up_since_loss: bool,
-    /// The last producer ended for a reason other than a lost publisher, and
-    /// no client SUBSCRIBE has arrived since: no client lookup starts.
-    awaits_arrival: bool,
-    /// Begins anew with each client SUBSCRIBE that waits, and when the track
-    /// loses its last producer.
-    client_round: Round,
-    /// Begins anew with each relay SUBSCRIBE that waits.
-    relay_round: Round,
+    /// `None` until a client SUBSCRIBE waits or a publisher is lost: clients
+    /// are owed no lookup.
+    client_round: Option<Round>,
+    relay_round: Option<Round>,
 }
 
 impl PublisherSearch {
@@ -170,9 +162,8 @@ impl PublisherSearch {
             client_failure: None,
             last_producer_end: None,
             looked_up_since_loss: false,
-            awaits_arrival: false,
-            client_round: Round::default(),
-            relay_round: Round::default(),
+            client_round: None,
+            relay_round: None,
         }
     }
 
@@ -181,6 +172,7 @@ impl PublisherSearch {
         *self.creation.borrow() == CreationState::Creating && self.last_producer_end.is_none()
     }
 
+    #[cfg(test)]
     pub(crate) fn creation(&self) -> watch::Receiver<CreationState> {
         self.creation.subscribe()
     }
@@ -197,15 +189,29 @@ impl PublisherSearch {
         self.fresh().next().is_some()
     }
 
-    fn has_client_attempt(&self) -> bool {
-        self.attempts
-            .values()
-            .any(|pending| pending.attempt.peer == SessionPeer::Client)
+    fn round(&mut self, peer: SessionPeer) -> &mut Option<Round> {
+        match peer {
+            SessionPeer::Client => &mut self.client_round,
+            SessionPeer::Relay => &mut self.relay_round,
+        }
     }
 
-    fn has_fresh_client_attempt(&self) -> bool {
-        self.fresh()
-            .any(|attempt| attempt.peer == SessionPeer::Client)
+    /// Whether `attempt` can serve a waiting `peer`.
+    fn can_serve(&self, attempt: &Attempt, peer: SessionPeer) -> bool {
+        match peer {
+            SessionPeer::Client => self.counts(attempt),
+            SessionPeer::Relay => attempt.peer == SessionPeer::Client,
+        }
+    }
+
+    fn has_attempt_for(&self, peer: SessionPeer) -> bool {
+        self.attempts
+            .values()
+            .any(|pending| self.can_serve(&pending.attempt, peer))
+    }
+
+    fn has_fresh_attempt_for(&self, peer: SessionPeer) -> bool {
+        self.fresh().any(|attempt| self.can_serve(attempt, peer))
     }
 
     /// Whether the track waits for `attempt`: one that lost its producers
@@ -216,41 +222,22 @@ impl PublisherSearch {
             || attempt.match_kind == PublisherMatch::Exact
     }
 
-    fn has_fresh_counted_attempt(&self) -> bool {
-        self.fresh().any(|attempt| self.counts(attempt))
-    }
-
-    fn has_counted_attempt(&self) -> bool {
-        self.attempts
-            .values()
-            .any(|pending| self.counts(&pending.attempt))
-    }
-
-    pub(crate) fn start_lookup(&mut self, requester: SessionPeer) -> AttemptId {
-        match requester {
-            SessionPeer::Client => {
-                self.client_round.owes_lookup = false;
-                self.looked_up_since_loss = true;
-            }
-            SessionPeer::Relay => self.relay_round.owes_lookup = false,
+    fn start_lookup(&mut self, requester: SessionPeer) -> AttemptId {
+        if let Some(round) = self.round(requester) {
+            round.owes_lookup = false;
+        }
+        if requester == SessionPeer::Client {
+            self.looked_up_since_loss = true;
         }
         self.insert(Attempt::EXACT_CLIENT, Target::Lookup(requester))
     }
 
     /// Starts the attempt of a SUBSCRIBE to `publisher`.
     pub(crate) fn start_for(&mut self, publisher: PublisherId, attempt: Attempt) -> AttemptId {
-        self.client_round.tried.insert(publisher.clone());
-        self.relay_round.tried.insert(publisher.clone());
         self.insert(attempt, Target::Publisher(publisher))
     }
 
     fn insert(&mut self, attempt: Attempt, target: Target) -> AttemptId {
-        if attempt.peer == SessionPeer::Client
-            && !self.has_client_attempt()
-            && *self.client_producer.borrow() != CreationState::Creating
-        {
-            self.client_failure = None;
-        }
         let id = AttemptId(self.next_attempt);
         self.next_attempt += 1;
         self.attempts.insert(
@@ -272,64 +259,32 @@ impl PublisherSearch {
         }
     }
 
-    /// Begins the round of a SUBSCRIBE of `peer` that has to wait.
-    fn new_round(&mut self, peer: SessionPeer) {
+    /// For a SUBSCRIBE of `peer` that has to wait. An `AttemptId` means nothing
+    /// fresh can serve it, so the caller must start the lookup it names.
+    pub(crate) fn arrive(
+        &mut self,
+        peer: SessionPeer,
+    ) -> (watch::Receiver<CreationState>, Option<AttemptId>) {
         let looking_up = self.attempts.values().any(
             |pending| matches!(pending.target, Target::Lookup(requester) if requester == peer),
         );
-        // Those still asked are part of this search.
-        let tried = self
-            .attempts
-            .values()
-            .filter_map(|pending| pending.target.publisher().cloned())
-            .collect();
-        let round = match peer {
-            SessionPeer::Client => &mut self.client_round,
-            SessionPeer::Relay => &mut self.relay_round,
-        };
-        *round = Round {
-            // A lookup under way covers this SUBSCRIBE, not what an earlier
-            // one is still owed.
-            owes_lookup: round.owes_lookup || !looking_up,
-            tried,
+        let round = self.round(peer);
+        // A lookup under way covers this SUBSCRIBE, not what an earlier one is
+        // still owed.
+        let owes_lookup = !looking_up || round.as_ref().is_none_or(|round| round.owes_lookup);
+        *round = Some(Round {
+            owes_lookup,
             ..Round::default()
+        });
+        let lookup = (!self.has_fresh_attempt_for(peer)).then(|| self.start_lookup(peer));
+        let wait = match peer {
+            SessionPeer::Client => &self.creation,
+            SessionPeer::Relay => {
+                self.client_producer.send_replace(CreationState::Creating);
+                &self.client_producer
+            }
         };
-    }
-
-    /// For a relay SUBSCRIBE on a track without a client producer. An
-    /// `AttemptId` means no attempt that is not overdue can bring one, so the
-    /// caller must start the publisher lookup it names.
-    pub(crate) fn await_client_producer(
-        &mut self,
-    ) -> (watch::Receiver<CreationState>, Option<AttemptId>) {
-        self.new_round(SessionPeer::Relay);
-        let lookup =
-            (!self.has_fresh_client_attempt()).then(|| self.start_lookup(SessionPeer::Relay));
-        self.client_producer.send_replace(CreationState::Creating);
-        (self.client_producer.subscribe(), lookup)
-    }
-
-    /// For a client SUBSCRIBE on a track without a producer. An `AttemptId`
-    /// means only overdue attempts are left to wait for, so the caller must
-    /// start the publisher lookup it names.
-    pub(crate) fn look_up_for_arriving_client(&mut self) -> Option<AttemptId> {
-        self.awaits_arrival = false;
-        self.new_round(SessionPeer::Client);
-        (!self.has_fresh_counted_attempt()).then(|| self.start_lookup(SessionPeer::Client))
-    }
-
-    /// Whether an attempt keeps the track whose last producer ended with `end`,
-    /// with nothing else to do for it.
-    pub(crate) fn outlive_last_producer(&mut self, end: PublishDoneReason) -> bool {
-        if !self
-            .fresh()
-            .any(|attempt| attempt.match_kind == PublisherMatch::Exact)
-        {
-            return false;
-        }
-        self.note_last_producer(end);
-        self.creation.send_replace(CreationState::Creating);
-        true
+        (wait.subscribe(), lookup)
     }
 
     pub(crate) fn last_producer_left(
@@ -348,40 +303,38 @@ impl PublisherSearch {
     }
 
     fn note_last_producer(&mut self, end: PublishDoneReason) {
-        self.awaits_arrival = !end.is_publisher_lost();
+        self.client_round = end.is_publisher_lost().then(|| Round {
+            owes_lookup: true,
+            ..Round::default()
+        });
         self.looked_up_since_loss = false;
         self.last_producer_end = Some(end);
         self.last_failure = None;
-        self.client_round = Round {
-            owes_lookup: true,
-            ..Round::default()
-        };
     }
 
-    fn may_look_up(&self, round: &Round) -> bool {
-        round.owes_lookup
-            && round.automatic_lookups < MAX_LOOKUPS
+    fn may_look_up(&self, round: &Option<Round>) -> bool {
+        round
+            .as_ref()
+            .is_some_and(|round| round.owes_lookup && round.automatic_lookups < MAX_LOOKUPS)
             && !self
                 .last_failure
                 .as_ref()
                 .is_some_and(|failure| failure.code == RequestErrorCode::MalformedTrack)
     }
 
-    /// Whether a lookup for `requester` asks `publisher`: never one that is
-    /// overdue or timed out in its round. A client's lookup for a track that
-    /// lost its producers asks every other publisher; any other, only those
-    /// not sent a SUBSCRIBE in its round.
+    /// Whether a lookup for `requester` asks `publisher`.
     pub(crate) fn may_try(&self, publisher: &PublisherId, requester: SessionPeer) -> bool {
-        let (round, asks_again) = match requester {
-            SessionPeer::Client => (&self.client_round, self.last_producer_end.is_some()),
-            SessionPeer::Relay => (&self.relay_round, false),
+        let round = match requester {
+            SessionPeer::Client => &self.client_round,
+            SessionPeer::Relay => &self.relay_round,
         };
-        !round.timed_out.contains(publisher)
-            && !self
-                .attempts
-                .values()
-                .any(|pending| pending.overdue && pending.target.publisher() == Some(publisher))
-            && (asks_again || !round.tried.contains(publisher))
+        !self
+            .attempts
+            .values()
+            .any(|pending| pending.target.publisher() == Some(publisher))
+            && round
+                .as_ref()
+                .is_none_or(|round| !round.asked.contains(publisher))
     }
 
     pub(crate) fn fail_creation(&mut self) {
@@ -401,14 +354,21 @@ impl PublisherSearch {
         let Some(ended) = self.attempts.remove(&id) else {
             return Decision::Keep;
         };
-        if let Some(failure) = &failure {
-            if ended.attempt.peer == SessionPeer::Client {
-                self.client_failure = Some(failure.clone());
+        if ended.attempt.peer == SessionPeer::Client && failure.is_some() {
+            self.client_failure = failure.clone();
+        }
+        if let Some(publisher) = ended.target.publisher() {
+            // A client's lookup for a track that lost its producers asks again
+            // a publisher that answered.
+            let asked_once = self.last_producer_end.is_none()
+                || failure
+                    .as_ref()
+                    .is_some_and(|failure| failure.code == RequestErrorCode::Timeout);
+            if asked_once && let Some(round) = &mut self.client_round {
+                round.asked.insert(publisher.clone());
             }
-            if failure.code == RequestErrorCode::Timeout {
-                let publisher = ended.target.publisher().cloned();
-                self.client_round.timed_out.extend(publisher.clone());
-                self.relay_round.timed_out.extend(publisher);
+            if let Some(round) = &mut self.relay_round {
+                round.asked.insert(publisher.clone());
             }
         }
         if !waiters.has_producers && failure.is_some() {
@@ -437,9 +397,13 @@ impl PublisherSearch {
     /// the same reason the loss of the last producer, a relay's whenever one
     /// waits, owes them nothing.
     fn owe_lookups(&mut self, publisher_peer: SessionPeer) {
-        self.client_round.owes_lookup = true;
-        if publisher_peer == SessionPeer::Client {
-            self.relay_round.owes_lookup = true;
+        if let Some(round) = &mut self.client_round {
+            round.owes_lookup = true;
+        }
+        if publisher_peer == SessionPeer::Client
+            && let Some(round) = &mut self.relay_round
+        {
+            round.owes_lookup = true;
         }
     }
 
@@ -448,50 +412,53 @@ impl PublisherSearch {
     /// producer. The track stays while a counted attempt is left, whoever
     /// waits.
     fn decide(&mut self, waiters: Waiters) -> Decision {
-        let mut lookup = None;
-        if waiters.can_look_up {
-            let requester = if !waiters.has_producers
-                && waiters.client
-                && !self.awaits_arrival
-                && !self.has_fresh_counted_attempt()
-                && self.may_look_up(&self.client_round)
-            {
-                Some(SessionPeer::Client)
-            } else if waiters.relay
-                && *self.client_producer.borrow() == CreationState::Creating
-                && !self.has_fresh_client_attempt()
-                && self.may_look_up(&self.relay_round)
-            {
-                Some(SessionPeer::Relay)
-            } else {
-                None
-            };
-            lookup = requester.map(|requester| {
-                match requester {
-                    SessionPeer::Client => self.client_round.automatic_lookups += 1,
-                    SessionPeer::Relay => self.relay_round.automatic_lookups += 1,
+        let lookup = [SessionPeer::Client, SessionPeer::Relay]
+            .into_iter()
+            .find_map(|peer| {
+                let (round, session_id) = match peer {
+                    SessionPeer::Client => (&self.client_round, waiters.client),
+                    SessionPeer::Relay => (&self.relay_round, waiters.relay),
+                };
+                let starts = waiters.can_look_up
+                    && self.waits(peer, waiters)
+                    && !self.has_fresh_attempt_for(peer)
+                    && self.may_look_up(round);
+                starts.then_some((peer, session_id?))
+            })
+            .map(|(peer, session_id)| {
+                if let Some(round) = self.round(peer) {
+                    round.automatic_lookups += 1;
                 }
-                (requester, self.start_lookup(requester))
+                Decision::LookUp(peer, self.start_lookup(peer), session_id)
             });
-        }
-        if !self.has_client_attempt() {
+        if !self.has_attempt_for(SessionPeer::Relay) {
             let failure = self
                 .client_failure
-                .clone()
+                .take()
                 .unwrap_or_else(CreationFailure::publisher_not_found);
             settle(&self.client_producer, CreationState::Failed(failure));
         }
-        if let Some((peer, attempt)) = lookup {
-            return Decision::LookUp(peer, attempt);
+        if let Some(lookup) = lookup {
+            return lookup;
         }
-        let relay_waits =
-            waiters.relay && *self.client_producer.borrow() == CreationState::Creating;
-        if waiters.has_producers || self.has_counted_attempt() || relay_waits {
+        if waiters.has_producers
+            || self.has_attempt_for(SessionPeer::Client)
+            || self.waits(SessionPeer::Relay, waiters)
+        {
             return Decision::Keep;
         }
         match self.last_producer_end.take() {
             Some(end) => Decision::Ended(end),
             None => Decision::CreationFailed,
+        }
+    }
+
+    fn waits(&self, peer: SessionPeer, waiters: Waiters) -> bool {
+        match peer {
+            SessionPeer::Client => !waiters.has_producers && waiters.client.is_some(),
+            SessionPeer::Relay => {
+                waiters.relay.is_some() && *self.client_producer.borrow() == CreationState::Creating
+            }
         }
     }
 
@@ -558,8 +525,8 @@ mod tests {
 
     const BOTH_WAIT: Waiters = Waiters {
         has_producers: false,
-        client: true,
-        relay: true,
+        client: Some(1),
+        relay: Some(2),
         can_look_up: true,
     };
 
@@ -567,9 +534,9 @@ mod tests {
     fn a_track_nobody_has_costs_one_lookup() {
         // Arrange
         let mut search = PublisherSearch::new(CreationState::Creating);
-        let lookup = search.look_up_for_arriving_client().unwrap();
+        let lookup = search.arrive(SessionPeer::Client).1.unwrap();
         let waiters = Waiters {
-            relay: false,
+            relay: None,
             ..BOTH_WAIT
         };
 
@@ -585,11 +552,11 @@ mod tests {
         // Arrange: a silent publisher and one that refused the first relay
         let [silent, refusing] = [1, 2].map(PublisherId::Session);
         let mut search = PublisherSearch::new(CreationState::Created);
-        let (_wait, lookup) = search.await_client_producer();
+        let (_wait, lookup) = search.arrive(SessionPeer::Relay);
         let overdue = search.start_for(silent, Attempt::EXACT_CLIENT);
         let refused = search.start_for(refusing.clone(), Attempt::EXACT_CLIENT);
         let waiters = Waiters {
-            client: false,
+            client: None,
             ..BOTH_WAIT
         };
         search.attempt_ended(lookup.unwrap(), None, waiters);
@@ -601,7 +568,7 @@ mod tests {
         search.attempt_overdue(overdue, waiters);
 
         // Act: the next relay, after the first one cancelled
-        search.await_client_producer();
+        search.arrive(SessionPeer::Relay);
 
         // Assert
         assert!(search.may_try(&refusing, SessionPeer::Relay));
@@ -611,14 +578,14 @@ mod tests {
     fn a_clients_lookup_is_followed_by_the_relays_own() {
         // Arrange: a relay starts to wait while a client's lookup is under way
         let mut search = PublisherSearch::new(CreationState::Creating);
-        let client_lookup = search.look_up_for_arriving_client().unwrap();
-        search.await_client_producer();
+        let client_lookup = search.arrive(SessionPeer::Client).1.unwrap();
+        search.arrive(SessionPeer::Relay);
 
         // Act
         let decision = search.attempt_ended(client_lookup, None, BOTH_WAIT);
 
         // Assert: one lookup each, and nobody has the track
-        let Decision::LookUp(SessionPeer::Relay, relay_lookup) = decision else {
+        let Decision::LookUp(SessionPeer::Relay, relay_lookup, _) = decision else {
             panic!("the relay should have its lookup, got {decision:?}");
         };
         assert_eq!(
@@ -632,21 +599,21 @@ mod tests {
         // Arrange: a viewer and a relay wait, the clients have had a lookup and
         // the relay's own lookup runs
         let mut search = PublisherSearch::new(CreationState::Creating);
-        let client_lookup = search.look_up_for_arriving_client().unwrap();
-        search.await_client_producer();
-        let Decision::LookUp(SessionPeer::Relay, relay_lookup) =
+        let client_lookup = search.arrive(SessionPeer::Client).1.unwrap();
+        search.arrive(SessionPeer::Relay);
+        let Decision::LookUp(SessionPeer::Relay, relay_lookup, _) =
             search.attempt_ended(client_lookup, None, BOTH_WAIT)
         else {
             panic!("the relay should have its lookup");
         };
 
         // Act: the second viewer arrives, and the relay's lookup finds nobody
-        search.look_up_for_arriving_client();
+        search.arrive(SessionPeer::Client);
         let decision = search.attempt_ended(relay_lookup, None, BOTH_WAIT);
 
         // Assert
         assert!(
-            matches!(decision, Decision::LookUp(SessionPeer::Client, _)),
+            matches!(decision, Decision::LookUp(SessionPeer::Client, ..)),
             "the second viewer was not looked up for: {decision:?}"
         );
     }
@@ -749,8 +716,8 @@ mod tests {
                 }
                 let waiters = Waiters {
                     has_producers,
-                    client: waiting.is_some() || other_clients,
-                    relay: waiting_relays.is_some() || other_relays,
+                    client: (waiting.is_some() || other_clients).then_some(1),
+                    relay: (waiting_relays.is_some() || other_relays).then_some(2),
                     can_look_up: true,
                 };
                 let (mut client_lookup_started, mut relay_lookup_started) = (false, false);
@@ -762,13 +729,13 @@ mod tests {
                         None
                     }
                     Operation::AwaitClientProducer if !has_client_producer => {
-                        let lookup = search.await_client_producer().1;
+                        let lookup = search.arrive(SessionPeer::Relay).1;
                         relay_lookup_started = lookup.is_some();
                         live.extend(lookup.map(|id| (id, Asked::Lookup(SessionPeer::Relay))));
                         None
                     }
                     Operation::ArrivingClient if !has_producers => {
-                        let lookup = search.look_up_for_arriving_client();
+                        let lookup = search.arrive(SessionPeer::Client).1;
                         client_lookup_started = lookup.is_some();
                         live.extend(lookup.map(|id| (id, Asked::Lookup(SessionPeer::Client))));
                         None
@@ -831,7 +798,7 @@ mod tests {
                     }
                     _ => None,
                 };
-                if let Some(Decision::LookUp(peer, lookup)) = &decision {
+                if let Some(Decision::LookUp(peer, lookup, _)) = &decision {
                     match peer {
                         SessionPeer::Client => {
                             client_lookups += 1;
@@ -860,7 +827,7 @@ mod tests {
                 prop_assert!(relay_lookups <= MAX_LOOKUPS);
                 prop_assert!(
                     search.client_producer_state() != CreationState::Creating
-                        || search.has_client_attempt(),
+                        || search.has_attempt_for(SessionPeer::Relay),
                     "a relay SUBSCRIBE waits for nothing"
                 );
                 let malformed = search.last_failure.as_ref().is_some_and(|failure| {

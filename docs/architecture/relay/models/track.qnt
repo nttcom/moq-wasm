@@ -670,7 +670,7 @@ module track {
       else
         val round = if (c.relay) t.relayRound else t.clientRound
         val asksAgain = not(c.relay) and t.lastProducerEnd
-        val skipped = overdueTasks(st).map(task => task.pub)
+        val skipped = st.tasks.filter(task => task.gen == c.gen).map(task => task.pub)
         c.found.exclude(if (asksAgain) skipped else skipped.union(round.tried))
     val spawned = if (found == Set()) done else spawnTasks(done, c.gen, found)
     // The creator stands for a lookup that can bring a client producer.
