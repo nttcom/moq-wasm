@@ -17,7 +17,7 @@ use crate::modules::{
         InMemoryLocalPubSubDirectory, ProducerJoin, TrackEntry, TrackLookup, TrackReservation,
         track::{
             CreationFailure, CreationState, ProducerState, RemovedDownstreamSubscription,
-            SubscriptionInitiator,
+            SubscriptionInitiator, TrackState,
         },
     },
     domain::{
@@ -158,6 +158,11 @@ enum SubscribeStage {
     Starting(watch::Receiver<CreationState>, TrackReservation),
     Waiting(watch::Receiver<CreationState>, TrackReservation),
     Ready(TrackReservation),
+}
+
+/// A relay SUBSCRIBE is accepted only on a track a client feeds.
+fn serves(track: &TrackState, peer: SessionPeer) -> bool {
+    peer == SessionPeer::Client || track.has_client_producer()
 }
 
 struct PendingSubscribe {
@@ -315,8 +320,12 @@ impl Harness {
             .iter()
             .filter(|(_, _, match_kind)| *match_kind == PublisherMatch::Exact)
             .count();
+        let client_count = publishers
+            .iter()
+            .filter(|(_, peer, _)| *peer == SessionPeer::Client)
+            .count();
         self.directory
-            .add_pending_producers(entry, publishers.len(), exact_count);
+            .add_pending_producers(entry, publishers.len(), exact_count, client_count);
         for (publisher_session_id, publisher_peer, match_kind) in publishers {
             self.upstream_subscribes.push(UpstreamSubscribe {
                 track: track_of(&entry.track_key),
@@ -759,6 +768,7 @@ impl Harness {
                     reservation.entry(),
                     failure,
                     PublisherMatch::Exact,
+                    SessionPeer::Client,
                 );
                 SubscribeStage::Waiting(creation, reservation)
             }
@@ -771,7 +781,8 @@ impl Harness {
                     }
                     CreationState::Failed(_) => return None,
                     _ => {
-                        if self.directory.entry_state(reservation.entry()).is_some() {
+                        let fed = self.directory.entry_state(reservation.entry());
+                        if fed.is_some_and(|t| serves(&t, peer)) {
                             SubscribeStage::Ready(reservation)
                         } else {
                             drop(reservation);
@@ -821,12 +832,17 @@ impl Harness {
                 &upstream.entry,
                 publisher_session_id,
                 match_kind,
+                upstream.publisher_peer,
             ) {
                 upstream.claimed = true;
             } else {
                 let upstream = self.upstream_subscribes.remove(index);
-                self.directory
-                    .pending_producer_ended(&upstream.entry, None, upstream.match_kind);
+                self.directory.pending_producer_ended(
+                    &upstream.entry,
+                    None,
+                    upstream.match_kind,
+                    upstream.publisher_peer,
+                );
             }
             return;
         }
@@ -861,8 +877,12 @@ impl Harness {
         };
         self.directory
             .end_upstream_subscribe(&upstream.entry, publisher_session_id);
-        self.directory
-            .pending_producer_ended(&upstream.entry, failure, upstream.match_kind);
+        self.directory.pending_producer_ended(
+            &upstream.entry,
+            failure,
+            upstream.match_kind,
+            upstream.publisher_peer,
+        );
     }
 
     fn forward_publish(&mut self, slot: usize, track: usize, blocked: bool) {

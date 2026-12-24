@@ -232,3 +232,22 @@ async fn a_relay_subscribe_does_not_wait_for_a_subscribe_pending_at_another_rela
         (0, vec![RequestErrorCode::TrackDoesNotExist])
     );
 }
+
+#[tokio::test]
+async fn a_lookup_for_a_relay_leaves_the_viewers_lost_publisher_to_be_looked_up_again() {
+    // Arrange: the relay producer is lost while the relay's own publishers are
+    // resolved for another relay, and there are none
+    let ctx = relay_fed_track(None).await;
+    let mut lost_tracks = ctx.directory.lost_tracks();
+    let handler = MockSubscribeHandler::default();
+    let step = Subscribe
+        .begin(&ctx, RELAY_SUBSCRIBER, Box::new(handler.clone()))
+        .await;
+
+    // Act
+    ctx.directory.remove_session(RELAY_PRODUCER);
+    finish(&ctx, RELAY_SUBSCRIBER, step).await;
+
+    // Assert: the client viewer's track is kept for a lookup at other relays
+    assert!(within(lost_tracks.recv()).await.is_some());
+}

@@ -383,11 +383,12 @@ mod tests {
         let (session, _) = recorded_session_answering_subscribe(|| ContentExists::False);
         relay.publish_on_relay_b(session).await;
         let entry = relay.ctx.directory.track_entry(&relay.track_key).unwrap();
-        relay.ctx.directory.add_pending_producers(&entry, 1, 1);
+        relay.ctx.directory.add_pending_producers(&entry, 1, 1, 1);
         relay.ctx.directory.pending_producer_ended(
             &entry,
             Some(moqt::RequestFailure::Timeout.into()),
             PublisherMatch::Exact,
+            SessionPeer::Client,
         );
 
         // Act

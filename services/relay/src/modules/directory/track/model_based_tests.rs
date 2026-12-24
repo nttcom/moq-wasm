@@ -127,8 +127,8 @@ fn relay_id(name: &str) -> String {
     format!("<{name}>")
 }
 
-fn creation_state(track: &Track) -> Creation {
-    match *track.creation.borrow() {
+fn creation_state(creation: &watch::Sender<CreationState>) -> Creation {
+    match *creation.borrow() {
         CreationState::Creating => Creation::Creating,
         CreationState::Created => Creation::Created,
         CreationState::Failed(_) => Creation::Failed,
@@ -268,7 +268,7 @@ impl Driver {
         }
         self.end_drained_subscriptions().await;
         self.settle_workers().await;
-        self.adopt_creator(before.next_generation);
+        self.adopt_creator();
         self.adopt_tasks(before.next_id);
     }
 
@@ -545,15 +545,28 @@ impl Driver {
         }
     }
 
-    fn adopt_creator(&mut self, generation: u64) {
+    /// A creation is for the live entry: a new one, or one whose relay
+    /// SUBSCRIBE looks for a client publisher.
+    fn adopt_creator(&mut self) {
         for (task, step) in self.ctx.directory.steps.held() {
             if !matches!(step, TrackStep::Resolve)
                 || self.creators.values().any(|known| *known == task)
             {
                 continue;
             }
+            let generation = self
+                .ctx
+                .directory
+                .upstream_tracks
+                .get(&track_key())
+                .expect("a creation has an entry")
+                .generation;
+            // An earlier creation of the entry has finished.
             let twin = self.creators.insert(generation, task);
-            assert!(twin.is_none(), "one step started two creations");
+            assert!(
+                twin.is_none_or(|twin| self.ctx.directory.steps.step_of(twin).is_none()),
+                "one step started two creations"
+            );
         }
     }
 
@@ -724,7 +737,7 @@ impl Driver {
         );
         Some(Entry {
             generation: track.generation,
-            creation: creation_state(&track),
+            creation: creation_state(&track.creation),
             producers: track
                 .producers
                 .iter()
@@ -739,6 +752,8 @@ impl Driver {
                 .collect(),
             consumers: consumers.collect(),
             pending: track.pending_producers.total,
+            pending_client: track.pending_producers.client,
+            client_producer: creation_state(&track.client_producer),
             subscribing: track
                 .subscribing
                 .keys()

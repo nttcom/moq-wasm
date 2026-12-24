@@ -346,8 +346,8 @@ impl InMemoryLocalPubSubDirectory {
             let Some(mut track) = self.occupied_track(&entry) else {
                 continue;
             };
-            if let Some(match_kind) = track.get_mut().end_publish_wait(session_id)
-                && self.end_pending_producer(track, None, match_kind)
+            if let Some((match_kind, peer)) = track.get_mut().end_publish_wait(session_id)
+                && self.end_pending_producer(track, None, match_kind, peer)
             {
                 removed.upstream_track_keys.push(entry.track_key);
             }
@@ -543,6 +543,13 @@ impl InMemoryLocalPubSubDirectory {
                 track.reserve(session_id, requester);
                 if track.producers.is_empty() {
                     TrackLookup::Creating(track.creation(), reservation(track))
+                } else if requester == SessionPeer::Relay && !track.has_client_producer() {
+                    let (creation, start_lookup) = track.await_client_producer();
+                    if start_lookup {
+                        TrackLookup::Started(creation, reservation(track))
+                    } else {
+                        TrackLookup::Creating(creation, reservation(track))
+                    }
                 } else {
                     TrackLookup::Ready(track.state(), reservation(track))
                 }
@@ -550,7 +557,7 @@ impl InMemoryLocalPubSubDirectory {
             Entry::Vacant(entry) => {
                 let mut track = self.new_track(CreationState::Creating);
                 track.reserve(session_id, requester);
-                track.add_pending_producers(1, 1);
+                track.add_pending_producers(1, 1, 1);
                 let creation = track.creation();
                 let reservation = reservation(&track);
                 entry.insert(track);
@@ -564,9 +571,10 @@ impl InMemoryLocalPubSubDirectory {
         entry: &TrackEntry,
         count: usize,
         exact_count: usize,
+        client_count: usize,
     ) {
         if let Some(mut track) = self.track_mut(entry) {
-            track.add_pending_producers(count, exact_count);
+            track.add_pending_producers(count, exact_count, client_count);
         }
     }
 
@@ -596,9 +604,10 @@ impl InMemoryLocalPubSubDirectory {
         entry: &TrackEntry,
         publisher_session_id: SessionId,
         match_kind: PublisherMatch,
+        peer: SessionPeer,
     ) -> bool {
         self.track_mut(entry).is_some_and(|mut track| {
-            track.begin_upstream_subscribe(publisher_session_id, match_kind)
+            track.begin_upstream_subscribe(publisher_session_id, match_kind, peer)
         })
     }
 
@@ -617,11 +626,12 @@ impl InMemoryLocalPubSubDirectory {
         entry: &TrackEntry,
         failure: Option<CreationFailure>,
         match_kind: PublisherMatch,
+        peer: SessionPeer,
     ) -> bool {
         let Some(track) = self.occupied_track(entry) else {
             return false;
         };
-        self.end_pending_producer(track, failure, match_kind)
+        self.end_pending_producer(track, failure, match_kind, peer)
     }
 
     fn end_pending_producer(
@@ -629,8 +639,12 @@ impl InMemoryLocalPubSubDirectory {
         mut track: OccupiedEntry<'_, TrackKey, Track>,
         failure: Option<CreationFailure>,
         match_kind: PublisherMatch,
+        peer: SessionPeer,
     ) -> bool {
-        match track.get_mut().pending_producer_ended(failure, match_kind) {
+        match track
+            .get_mut()
+            .pending_producer_ended(failure, match_kind, peer)
+        {
             PendingProducersOutcome::Kept => {
                 if !track.get().producers.is_empty() {
                     let track_key = track.key().clone();
@@ -688,10 +702,10 @@ impl InMemoryLocalPubSubDirectory {
         let Entry::Occupied(mut track) = self.upstream_tracks.entry(track_key.clone()) else {
             return false;
         };
-        let Some(match_kind) = track.get_mut().publish_handled(publisher_session_id) else {
+        let Some((match_kind, peer)) = track.get_mut().publish_handled(publisher_session_id) else {
             return false;
         };
-        self.end_pending_producer(track, None, match_kind)
+        self.end_pending_producer(track, None, match_kind, peer)
     }
 
     pub(crate) fn admit_new_group_request(
@@ -1665,7 +1679,7 @@ mod tests {
         )
         .unwrap()
         .stop_receiver;
-        table.add_pending_producers(&entry, 1, 1);
+        table.add_pending_producers(&entry, 1, 1, 1);
 
         // Act
         table.remove_session(PUBLISHER_SESSION);
@@ -1674,7 +1688,8 @@ mod tests {
             SECOND_PUBLISHER_SESSION,
             producer(SubscriptionInitiator::Subscriber),
         );
-        let ended = table.pending_producer_ended(&entry, None, PublisherMatch::Exact);
+        let ended =
+            table.pending_producer_ended(&entry, None, PublisherMatch::Exact, SessionPeer::Client);
 
         // Assert: the subscriber goes on with the publisher that answered
         assert_eq!(taken, ProducerJoin::Added);
@@ -1697,7 +1712,7 @@ mod tests {
         )
         .unwrap()
         .stop_receiver;
-        table.add_pending_producers(&entry, 1, 0);
+        table.add_pending_producers(&entry, 1, 0, 1);
 
         // Act: the last producer ends its subscription
         let ended = table.end_upstream_subscription(
@@ -1730,7 +1745,7 @@ mod tests {
             delivery_control(true),
         )
         .unwrap();
-        table.add_pending_producers(&entry, 1, 1);
+        table.add_pending_producers(&entry, 1, 1, 1);
         table.remove_session(PUBLISHER_SESSION);
 
         // Act
@@ -1767,7 +1782,7 @@ mod tests {
         )
         .unwrap()
         .stop_receiver;
-        table.add_pending_producers(&entry, 1, 1);
+        table.add_pending_producers(&entry, 1, 1, 1);
         table.remove_session(PUBLISHER_SESSION);
         let kept = runner_stop_receiver.try_recv() == Err(TryRecvError::Empty);
         let TrackLookup::Creating(creation, _reservation) =
@@ -1781,6 +1796,7 @@ mod tests {
             &entry,
             Some(creation_failure("refused")),
             PublisherMatch::Exact,
+            SessionPeer::Client,
         );
 
         // Assert: its subscriber hears the publisher's end and the waiting SUBSCRIBE is refused
@@ -1962,7 +1978,7 @@ mod tests {
         let track_key = TrackKey::new(ns("ns"), "track");
         add_relay_publisher(&table, &track_key);
         let entry = table.track_entry(&track_key).unwrap();
-        table.add_pending_producers(&entry, 1, 0);
+        table.add_pending_producers(&entry, 1, 0, 1);
         register_downstream(
             &table,
             2,
@@ -2098,7 +2114,7 @@ mod tests {
         let (table, track_key, mut client_consumer, mut relay_consumer) =
             track_with_client_and_relay_producers();
         let entry = table.track_entry(&track_key).unwrap();
-        table.add_pending_producers(&entry, 1, 1);
+        table.add_pending_producers(&entry, 1, 1, 1);
         table.end_upstream_subscription(
             PUBLISHER_SESSION,
             UPSTREAM_REQUEST_ID,
@@ -2111,6 +2127,7 @@ mod tests {
             &entry,
             Some(creation_failure("refused")),
             PublisherMatch::Exact,
+            SessionPeer::Client,
         );
 
         // Assert: the relay consumer ends, the client consumer keeps running and the relay producer stays
@@ -2134,7 +2151,7 @@ mod tests {
         let (table, track_key, mut client_consumer, mut relay_consumer) =
             track_with_client_and_relay_producers();
         let entry = table.track_entry(&track_key).unwrap();
-        table.add_pending_producers(&entry, 1, 1);
+        table.add_pending_producers(&entry, 1, 1, 1);
         table.end_upstream_subscription(
             PUBLISHER_SESSION,
             UPSTREAM_REQUEST_ID,
@@ -2150,7 +2167,8 @@ mod tests {
                 ..active_upstream(SubscriptionInitiator::Publisher)
             }),
         );
-        let ended = table.pending_producer_ended(&entry, None, PublisherMatch::Exact);
+        let ended =
+            table.pending_producer_ended(&entry, None, PublisherMatch::Exact, SessionPeer::Client);
 
         // Assert: the relay consumer stays because a client producer feeds the track
         assert_eq!(joined, ProducerJoin::Added);
@@ -2407,7 +2425,7 @@ mod tests {
             TrackLookup::Creating(..)
         ));
         assert!(table.track_state(&track_key()).is_none());
-        table.add_pending_producers(reservation.entry(), 1, 1);
+        table.add_pending_producers(reservation.entry(), 1, 1, 1);
 
         // Act: the first producer completes the creation without a consumer
         let taken = table.add_upstream_subscription_to_track(
@@ -2465,13 +2483,14 @@ mod tests {
         else {
             panic!("the first SUBSCRIBE starts the creation");
         };
-        table.add_pending_producers(reservation.entry(), 1, 1);
+        table.add_pending_producers(reservation.entry(), 1, 1, 1);
 
         // Act
         table.pending_producer_ended(
             reservation.entry(),
             Some(creation_failure("none")),
             PublisherMatch::Exact,
+            SessionPeer::Client,
         );
 
         // Assert
@@ -2488,20 +2507,27 @@ mod tests {
         else {
             panic!("the first SUBSCRIBE starts the creation");
         };
-        table.add_pending_producers(reservation.entry(), 2, 2);
-        table.pending_producer_ended(reservation.entry(), None, PublisherMatch::Exact);
+        table.add_pending_producers(reservation.entry(), 2, 2, 2);
+        table.pending_producer_ended(
+            reservation.entry(),
+            None,
+            PublisherMatch::Exact,
+            SessionPeer::Client,
+        );
 
         // Act
         table.pending_producer_ended(
             reservation.entry(),
             Some(creation_failure("first")),
             PublisherMatch::Exact,
+            SessionPeer::Client,
         );
         let kept_after_first = table.upstream_tracks.contains_key(&track_key());
         table.pending_producer_ended(
             reservation.entry(),
             Some(creation_failure("last")),
             PublisherMatch::Exact,
+            SessionPeer::Client,
         );
 
         // Assert
@@ -2522,7 +2548,7 @@ mod tests {
         else {
             panic!("the first SUBSCRIBE starts the creation");
         };
-        table.add_pending_producers(reservation.entry(), 1, 1);
+        table.add_pending_producers(reservation.entry(), 1, 1, 1);
 
         // Act
         table.register_upstream_subscription(
@@ -2534,6 +2560,7 @@ mod tests {
             reservation.entry(),
             Some(creation_failure("refused")),
             PublisherMatch::Exact,
+            SessionPeer::Client,
         );
 
         // Assert
@@ -2712,11 +2739,20 @@ mod tests {
         // Arrange
         let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
         let entry = table.track_entry(&track_key).unwrap();
-        table.begin_upstream_subscribe(&entry, SECOND_PUBLISHER_SESSION, PublisherMatch::Exact);
+        table.begin_upstream_subscribe(
+            &entry,
+            SECOND_PUBLISHER_SESSION,
+            PublisherMatch::Exact,
+            SessionPeer::Client,
+        );
 
         // Act
-        let second =
-            table.begin_upstream_subscribe(&entry, SECOND_PUBLISHER_SESSION, PublisherMatch::Exact);
+        let second = table.begin_upstream_subscribe(
+            &entry,
+            SECOND_PUBLISHER_SESSION,
+            PublisherMatch::Exact,
+            SessionPeer::Client,
+        );
 
         // Assert
         assert!(!second);
@@ -2727,7 +2763,12 @@ mod tests {
         // Arrange
         let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
         let entry = table.track_entry(&track_key).unwrap();
-        table.begin_upstream_subscribe(&entry, SECOND_PUBLISHER_SESSION, PublisherMatch::Exact);
+        table.begin_upstream_subscribe(
+            &entry,
+            SECOND_PUBLISHER_SESSION,
+            PublisherMatch::Exact,
+            SessionPeer::Client,
+        );
 
         // Act
         let drained = table.drain_upstream_subscription(
@@ -2748,12 +2789,21 @@ mod tests {
         // Arrange
         let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
         let entry = table.track_entry(&track_key).unwrap();
-        table.begin_upstream_subscribe(&entry, SECOND_PUBLISHER_SESSION, PublisherMatch::Exact);
+        table.begin_upstream_subscribe(
+            &entry,
+            SECOND_PUBLISHER_SESSION,
+            PublisherMatch::Exact,
+            SessionPeer::Client,
+        );
         table.end_upstream_subscribe(&entry, SECOND_PUBLISHER_SESSION);
 
         // Act
-        let after_end =
-            table.begin_upstream_subscribe(&entry, SECOND_PUBLISHER_SESSION, PublisherMatch::Exact);
+        let after_end = table.begin_upstream_subscribe(
+            &entry,
+            SECOND_PUBLISHER_SESSION,
+            PublisherMatch::Exact,
+            SessionPeer::Client,
+        );
 
         // Assert
         assert!(after_end);
@@ -2799,12 +2849,13 @@ mod tests {
             panic!("started");
         };
         let entry = reservation.entry().clone();
-        table.add_pending_producers(&entry, 2, 2);
-        table.pending_producer_ended(&entry, None, PublisherMatch::Exact);
+        table.add_pending_producers(&entry, 2, 2, 2);
+        table.pending_producer_ended(&entry, None, PublisherMatch::Exact, SessionPeer::Client);
         table.pending_producer_ended(
             &entry,
             Some(creation_failure("refused long ago")),
             PublisherMatch::Exact,
+            SessionPeer::Client,
         );
         assert_eq!(
             table.add_upstream_subscription_to_track(
@@ -2814,8 +2865,8 @@ mod tests {
             ),
             ProducerJoin::Added
         );
-        table.pending_producer_ended(&entry, None, PublisherMatch::Exact);
-        table.add_pending_producers(&entry, 1, 1);
+        table.pending_producer_ended(&entry, None, PublisherMatch::Exact, SessionPeer::Client);
+        table.add_pending_producers(&entry, 1, 1, 1);
         table.remove_session(PUBLISHER_SESSION);
         let TrackLookup::Creating(creation, _second) =
             table.track_or_begin_creation(&track_key(), SUBSCRIBER_SESSION, SessionPeer::Client)
@@ -2824,7 +2875,7 @@ mod tests {
         };
 
         // Act
-        table.pending_producer_ended(&entry, None, PublisherMatch::Exact);
+        table.pending_producer_ended(&entry, None, PublisherMatch::Exact, SessionPeer::Client);
 
         // Assert
         assert_eq!(
@@ -2849,14 +2900,24 @@ mod tests {
         )
         .unwrap()
         .stop_receiver;
-        table.add_pending_producers(&entry, 1, 0);
-        table.begin_upstream_subscribe(&entry, SECOND_PUBLISHER_SESSION, PublisherMatch::Prefix);
+        table.add_pending_producers(&entry, 1, 0, 1);
+        table.begin_upstream_subscribe(
+            &entry,
+            SECOND_PUBLISHER_SESSION,
+            PublisherMatch::Prefix,
+            SessionPeer::Client,
+        );
         let first = table
             .take_by_publish(&entry, SECOND_PUBLISHER_SESSION)
             .unwrap();
         table.publish_handled(SECOND_PUBLISHER_SESSION, &track_key);
-        table.add_pending_producers(&entry, 1, 1);
-        table.begin_upstream_subscribe(&entry, SECOND_PUBLISHER_SESSION, PublisherMatch::Exact);
+        table.add_pending_producers(&entry, 1, 1, 1);
+        table.begin_upstream_subscribe(
+            &entry,
+            SECOND_PUBLISHER_SESSION,
+            PublisherMatch::Exact,
+            SessionPeer::Client,
+        );
         table.take_by_publish(&entry, SECOND_PUBLISHER_SESSION);
 
         // Act

@@ -29,11 +29,12 @@ impl Drop for Creation<'_> {
             );
             CreationFailure::lookup_failed()
         });
-        if self
-            .ctx
-            .directory
-            .pending_producer_ended(self.entry, failure, PublisherMatch::Exact)
-        {
+        if self.ctx.directory.pending_producer_ended(
+            self.entry,
+            failure,
+            PublisherMatch::Exact,
+            SessionPeer::Client,
+        ) {
             self.ctx.cache_store.publisher_left(&self.entry.track_key);
         }
     }

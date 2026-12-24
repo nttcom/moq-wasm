@@ -42,8 +42,12 @@ pub(crate) fn subscribe_publishers(
         .iter()
         .filter(|publisher| publisher.match_kind == PublisherMatch::Exact)
         .count();
+    let client_count = publishers
+        .iter()
+        .filter(|resolved| resolved.publisher.peer() == SessionPeer::Client)
+        .count();
     ctx.directory
-        .add_pending_producers(entry, publishers.len(), exact_count);
+        .add_pending_producers(entry, publishers.len(), exact_count, client_count);
     ctx.directory.record_tried(
         entry,
         publishers.iter().map(|resolved| resolved.publisher.id()),
@@ -114,10 +118,12 @@ impl PendingProducerTask {
                 let malformed = failure
                     .as_ref()
                     .is_some_and(|failure| failure.code == RequestErrorCode::MalformedTrack);
-                if ctx
-                    .directory
-                    .pending_producer_ended(&entry, failure, match_kind)
-                {
+                if ctx.directory.pending_producer_ended(
+                    &entry,
+                    failure,
+                    match_kind,
+                    publisher.peer(),
+                ) {
                     ctx.cache_store.publisher_left(track_key);
                 }
                 if malformed {
@@ -153,10 +159,12 @@ impl PendingProducerTask {
                 reason: "no upstream publisher could be reached".to_string(),
             }));
         };
-        if !ctx
-            .directory
-            .begin_upstream_subscribe(entry, publisher_session_id, match_kind)
-        {
+        if !ctx.directory.begin_upstream_subscribe(
+            entry,
+            publisher_session_id,
+            match_kind,
+            publisher.peer(),
+        ) {
             tracing::debug!(
                 publisher_session_id = %publisher_session_id,
                 track_namespace = %track_key.track_namespace,
@@ -443,7 +451,7 @@ mod tests {
         let entry = table
             .track_entry(&track_key())
             .expect("a track entry to answer for");
-        table.add_pending_producers(&entry, 1, 1);
+        table.add_pending_producers(&entry, 1, 1, 1);
         let task = PendingProducerTask::run(
             deps(table, repository),
             entry,
@@ -553,7 +561,7 @@ mod tests {
         )
         .await;
         let deps = deps(table.clone(), repository);
-        table.add_pending_producers(reservation.entry(), 2, 2);
+        table.add_pending_producers(reservation.entry(), 2, 2, 2);
         let first = PendingProducerTask::run(
             deps.clone(),
             reservation.entry().clone(),
@@ -613,7 +621,7 @@ mod tests {
             VerifiedToken::full_access(),
         )
         .await;
-        table.add_pending_producers(old_reservation.entry(), 1, 1);
+        table.add_pending_producers(old_reservation.entry(), 1, 1, 1);
         let old = PendingProducerTask::run(
             deps(table.clone(), repository),
             old_reservation.entry().clone(),
@@ -635,7 +643,8 @@ mod tests {
         assert!(table.begin_upstream_subscribe(
             &new_entry,
             LATE_PUBLISHER_SESSION,
-            PublisherMatch::Exact
+            PublisherMatch::Exact,
+            SessionPeer::Client
         ));
 
         // Act
@@ -650,10 +659,11 @@ mod tests {
         assert!(!table.begin_upstream_subscribe(
             &new_entry,
             LATE_PUBLISHER_SESSION,
-            PublisherMatch::Exact
+            PublisherMatch::Exact,
+            SessionPeer::Client
         ));
         // Assert: its creator is its only pending producer, so ending it fails the creation
-        table.pending_producer_ended(&new_entry, None, PublisherMatch::Exact);
+        table.pending_producer_ended(&new_entry, None, PublisherMatch::Exact, SessionPeer::Client);
         assert!(matches!(*new_creation.borrow(), CreationState::Failed(_)));
     }
 
@@ -675,7 +685,7 @@ mod tests {
             VerifiedToken::full_access(),
         )
         .await;
-        table.add_pending_producers(old_reservation.entry(), 1, 0);
+        table.add_pending_producers(old_reservation.entry(), 1, 0, 1);
         let old = PendingProducerTask::run(
             deps(table.clone(), repository),
             old_reservation.entry().clone(),
@@ -717,7 +727,8 @@ mod tests {
         assert!(table.begin_upstream_subscribe(
             &new_entry,
             LATE_PUBLISHER_SESSION,
-            PublisherMatch::Exact
+            PublisherMatch::Exact,
+            SessionPeer::Client
         ));
     }
 
@@ -783,7 +794,12 @@ mod tests {
 
         // Act: the SUBSCRIBE that created the track ends its own pending producer
         answer_through(table.clone(), repository, LATE_PUBLISHER_SESSION).await;
-        table.pending_producer_ended(reservation.entry(), None, PublisherMatch::Exact);
+        table.pending_producer_ended(
+            reservation.entry(),
+            None,
+            PublisherMatch::Exact,
+            SessionPeer::Client,
+        );
 
         // Assert: no PUBLISH is coming, so the creation fails
         assert!(matches!(*creation.borrow(), CreationState::Failed(_)));
@@ -844,7 +860,7 @@ mod tests {
         .await;
         let _ = cell.set(repository.clone());
         let entry = table.track_entry(&track_key()).unwrap();
-        table.add_pending_producers(&entry, 1, 1);
+        table.add_pending_producers(&entry, 1, 1, 1);
 
         // Act
         let task = PendingProducerTask::run(

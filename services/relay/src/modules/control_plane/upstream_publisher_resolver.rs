@@ -27,6 +27,13 @@ impl UpstreamPublisher {
             Self::Relay(relay) => PublisherId::Relay(relay.relay_id.clone()),
         }
     }
+
+    pub(crate) fn peer(&self) -> SessionPeer {
+        match self {
+            Self::Session(_) => SessionPeer::Client,
+            Self::Relay(_) => SessionPeer::Relay,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]

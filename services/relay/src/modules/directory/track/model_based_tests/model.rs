@@ -26,6 +26,9 @@ pub(super) struct Entry {
     pub(super) producers: BTreeSet<(Upstream, Initiator)>,
     pub(super) consumers: BTreeSet<String>,
     pub(super) pending: usize,
+    pub(super) pending_client: usize,
+    /// `Track::client_producer`; `Created` while nothing ever waited on it.
+    pub(super) client_producer: Creation,
     pub(super) subscribing: BTreeSet<String>,
     pub(super) last_producer_end: bool,
     pub(super) client_reservations: usize,
@@ -78,7 +81,6 @@ pub(super) struct Step {
     pub(super) action: String,
     picks: Value,
     pub(super) state: State,
-    pub(super) next_generation: u64,
     pub(super) next_id: u64,
 }
 
@@ -89,7 +91,6 @@ impl Step {
             action: action(state).to_owned(),
             picks: state.clone(),
             state: State::new(model),
-            next_generation: uint(&model["nextGen"]),
             next_id: uint(&model["nextId"]),
         }
     }
@@ -171,18 +172,15 @@ impl Entry {
     fn new(model: &Value) -> Self {
         let track = &model["track"];
         let generation = uint(&track["gen"]);
-        let (_, creation) = map(&model["creations"])
-            .find(|(of, _)| uint(of) == generation)
-            .expect("every entry has a creation");
+        let creation_of = |name: &str| {
+            map(&model[name])
+                .find(|(of, _)| uint(of) == generation)
+                .map(|(_, creation)| creation_state(creation))
+        };
         let reservations = &track["reservations"];
         Self {
             generation,
-            creation: match tag(creation) {
-                "Creating" => Creation::Creating,
-                "Created" => Creation::Created,
-                "Failed" => Creation::Failed,
-                other => panic!("unknown Creation {other}"),
-            },
+            creation: creation_of("creations").expect("every entry has a creation"),
             producers: set(&track["producers"])
                 .iter()
                 .map(|producer| {
@@ -196,11 +194,22 @@ impl Entry {
                 .collect(),
             consumers: strings(&track["consumers"]),
             pending: count(&track["pending"]),
+            pending_client: count(&track["pendingClient"]),
+            client_producer: creation_of("clientCreations").unwrap_or(Creation::Created),
             subscribing: strings(&track["subscribing"]),
             last_producer_end: boolean(&track["lastProducerEnd"]),
             client_reservations: count(&reservations["client"]),
             relay_reservations: count(&reservations["relay"]),
         }
+    }
+}
+
+fn creation_state(creation: &Value) -> Creation {
+    match tag(creation) {
+        "Creating" => Creation::Creating,
+        "Created" => Creation::Created,
+        "Failed" => Creation::Failed,
+        other => panic!("unknown Creation {other}"),
     }
 }
 
