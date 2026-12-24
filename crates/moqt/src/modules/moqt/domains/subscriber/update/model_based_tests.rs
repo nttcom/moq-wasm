@@ -1136,7 +1136,7 @@ fn parse_list(value: &Value) -> Vec<Opt> {
 }
 
 fn model_state(state: &Value) -> ModelState {
-    let s = model_traces_var(state, "s");
+    let s = quint_replay::var(state, "s");
     let slots = s["slots"]["#map"].as_array().unwrap();
     let mut parsed_slots: [Option<Slot>; CALLERS] = std::array::from_fn(|_| None);
     for entry in slots {
@@ -1191,17 +1191,6 @@ fn model_state(state: &Value) -> ModelState {
             subscription_ended: s["subscriptionEnded"].as_bool().unwrap(),
         },
     }
-}
-
-fn model_traces_var<'a>(state: &'a Value, name: &str) -> &'a Value {
-    let suffix = format!("::{name}");
-    state
-        .as_object()
-        .unwrap()
-        .iter()
-        .find(|(key, _)| key.as_str() == name || key.ends_with(&suffix))
-        .map(|(_, value)| value)
-        .unwrap_or_else(|| panic!("no variable {name}"))
 }
 
 fn nondet_value<'a>(state: &'a Value, name: &str) -> Option<&'a Value> {
