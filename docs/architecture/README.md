@@ -76,7 +76,7 @@ Keep models in `docs/architecture/<package>/models/`. `.github/scripts/check-mod
 
 ## tla-ts models
 
-`wasm/models/` models the state machines of `sdk/js` in TypeScript. Its [README](wasm/models/README.md) has the conventions and `check.sh`.
+`wasm/models/` models the state machines of `sdk/js` in TypeScript. Its [README](wasm/models/README.md) has the conventions and `check.sh`, and [state-machines.md](wasm/state-machines.md) lists which machines have a model.
 
 ## Dependency and tooling decisions
 
