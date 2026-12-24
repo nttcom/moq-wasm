@@ -115,9 +115,9 @@ impl Subscription {
 }
 
 /// How the publisher ended a subscription this side receives, shared by its
-/// clones. The session ends it from the moment the subscription is accepted,
-/// so a PUBLISH_DONE read before the caller looks is kept. The default never
-/// belonged to a session and has already ended without PUBLISH_DONE.
+/// clones. The session ends it from the moment the SUBSCRIBE_OK or the PUBLISH
+/// is read, so a PUBLISH_DONE read before the caller looks is kept. The default
+/// never belonged to a session and has already ended without PUBLISH_DONE.
 #[derive(Clone, Debug)]
 pub struct SubscriptionEnd(Arc<EndReceiver>);
 
