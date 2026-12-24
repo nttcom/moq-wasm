@@ -315,13 +315,25 @@ impl ControlChannel {
         self.request_delivered.notify_waiters();
     }
 
-    async fn wait_delivered(&self, request_id: RequestId) {
+    /// Waits for the request a Joining FETCH names to be delivered first,
+    /// when it can still arrive: a peer-parity Request ID smaller than the
+    /// FETCH's own was sent before the FETCH and may be reordered on the wire.
+    /// An ID of this side's parity, or one not smaller than the FETCH's, is
+    /// never waited for.
+    pub(super) async fn wait_joining_request(
+        &self,
+        request_id: RequestId,
+        joining_request_id: RequestId,
+    ) {
+        if joining_request_id % 2 != self.peer_parity || joining_request_id >= request_id {
+            return;
+        }
         let delivered = async {
             loop {
                 let notified = self.request_delivered.notified();
                 tokio::pin!(notified);
                 notified.as_mut().enable();
-                if self.requests().delivered.contains(&request_id) {
+                if self.requests().delivered.contains(&joining_request_id) {
                     return;
                 }
                 notified.await;
@@ -2296,6 +2308,72 @@ mod tests {
         assert!(before_subscribe.is_err(), "{before_subscribe:?}");
         assert!(matches!(first, SessionEvent::Subscribe(_)), "{first:?}");
         assert!(matches!(second, SessionEvent::Fetch(_)), "{second:?}");
+    }
+
+    async fn raw_joining_fetch(session: &crate::Session, joining_request_id: u64) -> StreamSender {
+        let connection = session.context().connection();
+        let request_id = connection.control.take_request_id().await;
+        let (send_stream, _receive_stream) = connection.transport.open_bi().await.unwrap();
+        let sender = StreamSender::new(send_stream);
+        let fetch = messages::encode_fetch(&FetchMessage {
+            request_id,
+            subscriber_priority: 128,
+            group_order: GroupOrder::Ascending,
+            fetch_params: FetchParams::RelativeJoining {
+                joining_request_id,
+                joining_start: 0,
+            },
+            authorization_tokens: vec![],
+            fill_timeout: None,
+            trace_context: None,
+        })
+        .unwrap();
+        sender.send(&fetch).await.unwrap();
+        sender
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_joining_fetch_of_a_publish_started_subscription_is_delivered_without_waiting() {
+        // Arrange: the server starts a PUBLISH to the client, which accepts it
+        let (client, server) = in_memory_draft18_sessions().await;
+        let publisher = server.publisher();
+        let (published, _accepted) = tokio::join!(
+            publisher.publish(
+                TrackNamespace::from(["ns"]),
+                TrackName::from("track"),
+                PublishOption::default(),
+            ),
+            accept_publish(&client),
+        );
+        let publish_request_id = published.unwrap().request_id();
+
+        // Act: the client sends a Joining FETCH naming the PUBLISH's Request ID
+        let _sender = raw_joining_fetch(&client, publish_request_id).await;
+
+        // Assert: §10.12.2 lets a Joining FETCH join a PUBLISH; it is delivered at once
+        let delivered =
+            tokio::time::timeout(std::time::Duration::from_secs(1), next_event(&server)).await;
+        assert!(
+            matches!(delivered, Ok(SessionEvent::Fetch(_))),
+            "{delivered:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_joining_fetch_naming_an_id_that_cannot_be_reordered_in_is_delivered() {
+        // Arrange: the client sends a Joining FETCH naming an ID that was never used and cannot be smaller than the FETCH's own
+        let (client, server) = in_memory_draft18_sessions().await;
+        let _sender = raw_joining_fetch(&client, 98).await;
+
+        // Act
+        let delivered =
+            tokio::time::timeout(std::time::Duration::from_secs(1), next_event(&server)).await;
+
+        // Assert: §10.12.2 the FETCH reaches the application to be refused, without the wire wait
+        assert!(
+            matches!(delivered, Ok(SessionEvent::Fetch(_))),
+            "{delivered:?}"
+        );
     }
 
     #[tokio::test]

@@ -538,29 +538,35 @@ mod tests {
     use crate::modules::test_support::ns;
     use crate::modules::{
         auth::{
-            test_support::{app_token, connect_client, spawn_relay_and_connect_client},
+            test_support::{
+                app_token, connect_client, connect_draft18_client, spawn_draft18_relay,
+                spawn_relay_and_connect_client,
+            },
             verified_token::VerifiedToken,
         },
         directory::track::SubscriptionInitiator,
         domain::{session_peer::SessionPeer, track_key::TrackName},
         test_support::{
             directory_fixtures::{
-                PUBLISHER_SESSION, active_upstream, producer, producer_with, register_downstream,
+                NAMESPACE_SUBSCRIBER_SESSION, PUBLISHER_SESSION, active_upstream,
+                downstream_publish_context, producer, producer_with, register_downstream,
                 table_with_upstream, track_key, upstream_carrying,
             },
             mock_session::{
-                FetchAnswer, MockFetchHandler, MockUpstreamSession, RecordedControlMessages,
-                mock_session_answering_fetch, recorded_session_answering_fetch,
-                session_repository_with_sessions, wait_until,
+                FetchAnswer, MockFetchHandler, MockUpstreamSession, PUBLISH_REQUEST_ID,
+                RecordedControlMessages, mock_session_answering_fetch,
+                recorded_session_answering_fetch, session_repository_with_sessions, wait_until,
             },
             relay_clients::{
-                NAMESPACE, TRACK, TrackPublisher, fetch_current_group, subscribe_track,
+                NAMESPACE, TRACK, TrackPublisher, fetch_current_group, next_event,
+                publish_namespace, subscribe_track,
             },
             relay_harness::fixtures::{
                 cached_object::{insert_closed_group, open_group},
                 location,
                 subscription::{unknown_track_properties, upstream_subscription_with},
             },
+            within,
         },
     };
     use moqt::subscribe::{FilterType, SubscribeOption};
@@ -1676,6 +1682,104 @@ mod tests {
             result,
             Err(FetchError::Joining(JoiningFetchError::StartAfterLargest))
         ));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_joining_fetch_of_a_publish_the_relay_started_is_served_from_the_cache() {
+        // Arrange: a forwarded PUBLISH is registered and its group is cached
+        let table = Arc::new(table_with_upstream(SubscriptionInitiator::Publisher).0);
+        let ctx = downstream_publish_context(table, || Ok(true)).await;
+        let cache = ctx.cache_store.get_or_create(&track_key());
+        insert_closed_group(&cache, 4, &[0, 1]);
+        crate::modules::control_plane::sequences::downstream_publish::DownstreamPublish
+            .send(
+                &ctx.relay_context(),
+                NAMESPACE_SUBSCRIBER_SESSION,
+                &track_key(),
+                true,
+            )
+            .await
+            .unwrap();
+
+        // Act: a Joining FETCH names the PUBLISH's Request ID
+        let (target, source) = Fetch
+            .resolve_target_and_source(
+                NAMESPACE_SUBSCRIBER_SESSION,
+                &MockFetchHandler::fetching(relative_joining_fetch_params(PUBLISH_REQUEST_ID)),
+                &ctx.table,
+                &ctx.cache_store,
+            )
+            .unwrap();
+
+        // Assert: draft-18 §10.12.2, it resolves to the cached group of the relay's PUBLISH
+        let Some(CacheTarget {
+            cache: cached,
+            end_location,
+        }) = source
+        else {
+            panic!("the Joining FETCH should be served from the cache");
+        };
+        assert_eq!(target.start_location, location(4, 0));
+        assert_eq!(end_location, location(4, 2));
+        assert!(Arc::ptr_eq(&cached, &cache));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_fetch_reads_a_track_from_a_publish_the_relay_started() {
+        // Arrange: a draft-18 publisher sends the track and its object; a viewer asks for tracks in the namespace
+        let relay = spawn_draft18_relay(app_token(Some(""), Some("")));
+        let publisher_session = Arc::new(connect_draft18_client(&relay).await);
+        let origin = moqt::publish::OriginalPublisher::default();
+        origin
+            .ensure_track(
+                &ns(NAMESPACE),
+                &TrackName::from(TRACK),
+                0,
+                moqt::publish::Retention::NewestOnly,
+            )
+            .await
+            .unwrap();
+        publish_namespace(&publisher_session, NAMESPACE).await;
+        within(origin.publish(&publisher_session, &ns(NAMESPACE), &TrackName::from(TRACK)))
+            .await
+            .unwrap();
+        let events = tokio::spawn({
+            let (session, origin) = (publisher_session.clone(), origin.clone());
+            async move {
+                while let Ok(event) = session.receive_event().await {
+                    origin.handle(event).await;
+                }
+            }
+        });
+        origin
+            .write_group(
+                &ns(NAMESPACE),
+                &TrackName::from(TRACK),
+                bytes::Bytes::from_static(CATALOG),
+            )
+            .await
+            .unwrap();
+        let viewer = connect_draft18_client(&relay).await;
+        within(
+            viewer
+                .subscriber()
+                .subscribe_namespace(ns(NAMESPACE), moqt::namespace::NamespaceInterest::Tracks),
+        )
+        .await
+        .unwrap();
+        let moqt::SessionEvent::Publish(handler) = next_event(&viewer).await else {
+            panic!("expected PUBLISH from the relay");
+        };
+        let subscription = within(handler.ok(128, FilterType::LargestObject, true))
+            .await
+            .unwrap();
+
+        // Act: the viewer fetches the current group of the relay's PUBLISH
+        let objects = fetch_current_group(&viewer, &subscription).await;
+
+        // Assert: the relay serves the track from its cache
+        assert_eq!(payloads(&objects), vec![CATALOG]);
+        events.abort();
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

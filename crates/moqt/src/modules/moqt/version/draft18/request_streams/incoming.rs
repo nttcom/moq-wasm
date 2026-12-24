@@ -363,7 +363,9 @@ impl IncomingRequestTask {
                     joining_request_id, ..
                 } = fetch.fetch_params
                 {
-                    channel.wait_delivered(joining_request_id).await;
+                    channel
+                        .wait_joining_request(fetch.request_id, joining_request_id)
+                        .await;
                 }
                 (
                     RequestStreamKind::Fetch,
