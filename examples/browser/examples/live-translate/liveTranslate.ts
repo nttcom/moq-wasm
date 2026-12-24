@@ -1,4 +1,5 @@
 import { TOKEN_FRAGMENT, access, bearerToken, renewedTemporaryToken, withNamespaceRoot } from '../../utils/access'
+import { answerError } from '../../utils/json'
 import { LOCAL_HOSTS, type ServiceUrls, resolveServiceUrl } from '../../utils/serviceUrl'
 import { t } from '../../utils/i18n'
 
@@ -58,8 +59,8 @@ export async function requestTranslation(relayUrl: string): Promise<TranslationR
       headers: { Authorization: `Bearer ${await renewedTemporaryToken()}` }
     })
     if (!response.ok) {
-      const answer = await response.json().catch(() => ({}))
-      return refused(answer.error ?? response.status)
+      const answer: unknown = await response.json().catch(() => ({}))
+      return refused(answerError(answer) ?? response.status)
     }
     const events = new EventSource(`${translatorUrl}/events`)
     return { notice: undefined, release: () => events.close() }

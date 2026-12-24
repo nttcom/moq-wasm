@@ -1,11 +1,10 @@
 import type { MoqSession } from 'moq-wasm'
 import { latestObjects } from './latestObjects'
 import { warnUnlessSessionClosed } from './sessionClosed'
+import { type SystemOneState, parseSystemOneStatus } from './systemOneWire'
 import { t } from './i18n'
 
 const STATUS_TRACK = 'status'
-
-type SystemOneState = 'ready' | 'slow' | 'starting'
 
 export class SystemOneStatusView {
   private state: SystemOneState = 'ready'
@@ -18,14 +17,14 @@ export class SystemOneStatusView {
 
   /// The bot writes one status object per group, so the current group holds the latest.
   async follow(session: MoqSession, botNamespace: string[]): Promise<void> {
-    const status = await session.subscribeCurrentGroup(botNamespace, STATUS_TRACK)
-    void status.done.then(() => this.reset())
+    const subscription = await session.subscribeCurrentGroup(botNamespace, STATUS_TRACK)
+    void subscription.done.then(() => this.reset())
     void (async () => {
-      for await (const { objectPayload } of latestObjects(status)) {
-        const { system_one: state, since }: { system_one: SystemOneState; since: number } = JSON.parse(
-          new TextDecoder().decode(objectPayload)
-        )
-        this.show(state, since)
+      for await (const { objectPayload } of latestObjects(subscription)) {
+        const status = parseSystemOneStatus(objectPayload)
+        if (status) {
+          this.show(status.state, status.since)
+        }
       }
     })().catch((error: unknown) => warnUnlessSessionClosed('[systemOneStatus] status read ended', error))
   }

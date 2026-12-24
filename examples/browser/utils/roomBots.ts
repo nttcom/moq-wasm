@@ -4,12 +4,15 @@
 import { temporaryAppToken, temporaryAppsUrl } from './access'
 import { type BotOptionTable, parseBotOptionTable } from './botOptionTable'
 import { icon } from './icon'
+import { answerError, isNonEmptyString, isRecord } from './json'
 import { getErrorMessage } from './page'
 import { t } from './i18n'
 
 export type { BotOptionTable, BotOptionValue } from './botOptionTable'
 
-export type BotState = 'starting' | 'running' | 'stopping' | 'finished' | 'failed'
+const BOT_STATES = ['starting', 'running', 'stopping', 'finished', 'failed'] as const
+
+export type BotState = (typeof BOT_STATES)[number]
 
 export interface RoomBot {
   id: string
@@ -38,12 +41,15 @@ export class BotsError extends Error {
 export async function latestBot(type: string, namespacePrefix: string): Promise<RoomBot | undefined> {
   const query = new URLSearchParams({ namespace_prefix: namespacePrefix })
   const response = await send(`/bots/${type}?${query}`, {})
-  return response.status === 404 ? undefined : answer<RoomBot>(response)
+  if (response.status === 404) {
+    return undefined
+  }
+  return roomBotOf(type, await answer(response))
 }
 
 /// The option sets `bot-dispatcher` offers for `type`; empty if it configures none.
 export async function botChoices(type: string): Promise<BotChoice[]> {
-  const body = await answer<unknown>(await send(`/bot-types/${type}`, {}))
+  const body = await answer(await send(`/bot-types/${type}`, {}))
   const choices = parseBotChoices(body)
   if (choices === undefined) {
     throw new Error(`bot-dispatcher answered invalid choices for ${type}`)
@@ -53,7 +59,7 @@ export async function botChoices(type: string): Promise<BotChoice[]> {
 
 /// The option allow-list `bot-dispatcher` publishes for `type`; empty if it has no table.
 export async function botOptionTable(type: string): Promise<BotOptionTable> {
-  const body = await answer<unknown>(await send(`/bot-types/${type}`, {}))
+  const body = await answer(await send(`/bot-types/${type}`, {}))
   const options = parseBotOptionTable(body)
   if (options === undefined) {
     throw new Error(`bot-dispatcher answered an invalid option table for ${type}`)
@@ -61,44 +67,42 @@ export async function botOptionTable(type: string): Promise<BotOptionTable> {
   return options
 }
 
-function parseBotChoices(body: unknown): BotChoice[] | undefined {
-  if (typeof body !== 'object' || body === null || !('choices' in body)) {
-    return undefined
+function roomBotOf(type: string, body: unknown): RoomBot {
+  const state = isRecord(body) ? BOT_STATES.find((state) => state === body.state) : undefined
+  if (!isRecord(body) || !isNonEmptyString(body.id) || !state) {
+    throw new Error(`bot-dispatcher answered an invalid bot for ${type}`)
   }
-  const { choices } = body as { choices: unknown }
-  if (!Array.isArray(choices)) {
+  return { id: body.id, state }
+}
+
+function parseBotChoices(body: unknown): BotChoice[] | undefined {
+  if (!isRecord(body) || !Array.isArray(body.choices)) {
     return undefined
   }
   const parsed: BotChoice[] = []
-  for (const choice of choices) {
-    if (typeof choice !== 'object' || choice === null) {
-      return undefined
-    }
-    const { id, label, options } = choice as Record<string, unknown>
+  for (const choice of body.choices) {
     if (
-      typeof id !== 'string' ||
-      id.length === 0 ||
-      typeof label !== 'string' ||
-      label.length === 0 ||
-      typeof options !== 'object' ||
-      options === null ||
-      Array.isArray(options)
+      !isRecord(choice) ||
+      !isNonEmptyString(choice.id) ||
+      !isNonEmptyString(choice.label) ||
+      !isRecord(choice.options)
     ) {
       return undefined
     }
-    parsed.push({ id, label, options })
+    parsed.push({ id: choice.id, label: choice.label, options: choice.options })
   }
   return parsed
 }
 
 export async function startBot(type: string, namespacePrefix: string, options: object): Promise<RoomBot> {
-  return answer(
+  const body = await answer(
     await send(`/bots/${type}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ namespace_prefix: namespacePrefix, options })
     })
   )
+  return roomBotOf(type, body)
 }
 
 /// The bot stops at its next heartbeat.
@@ -119,12 +123,12 @@ async function send(path: string, init: RequestInit): Promise<Response> {
   return fetch(`${temporaryAppsUrl()}${path}`, { ...init, headers })
 }
 
-async function answer<T>(response: Response): Promise<T> {
-  const body = await response.json().catch(() => ({}))
+async function answer(response: Response): Promise<unknown> {
+  const body: unknown = await response.json().catch(() => ({}))
   if (!response.ok) {
-    throw new BotsError(body.error ?? `bot-dispatcher answered ${response.status}`, response.status)
+    throw new BotsError(answerError(body) ?? `bot-dispatcher answered ${response.status}`, response.status)
   }
-  return body as T
+  return body
 }
 
 export type BotPresence = 'absent' | 'starting' | 'present'
