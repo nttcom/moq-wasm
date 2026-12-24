@@ -7,7 +7,10 @@ use crate::modules::test_support::ns;
 use crate::modules::{
     auth::verified_token::VerifiedToken,
     domain::session_peer::SessionPeer,
-    namespace_registry::announcement::AnnouncementKind,
+    namespace_registry::{
+        announcement::{AnnouncementKind, Delivery},
+        publish_namespace_response_task::PublishNamespaceResponseTask,
+    },
     session::{Session, session_repository::NewSession},
     test_support::{
         mock_session::{
@@ -206,4 +209,31 @@ async fn a_namespace_no_subscription_covers_is_neither_sent_nor_recorded() {
         peer.sent(),
         vec![Sent::PublishNamespace(NAMESPACE.to_string())]
     );
+}
+
+#[tokio::test]
+async fn a_client_is_not_told_done_for_a_namespace_whose_announcement_timed_out() {
+    // Arrange: the relay recorded a PUBLISH_NAMESPACE that awaits its response
+    let (registry, sessions, recorded) = registry_with_subscriber(SessionPeer::Client);
+    let Ok(Delivery::SubscribedNamespace(announcement_id)) =
+        registry.state().decide(&published_to_client())
+    else {
+        panic!("expected the namespace to be announced");
+    };
+
+    // Act: the response times out, and the publisher then withdraws
+    let _response_task = PublishNamespaceResponseTask::run(
+        registry.clone(),
+        SUBSCRIBER,
+        ns(NAMESPACE),
+        announcement_id,
+        Box::pin(async { Err(moqt::RequestFailure::Timeout.into()) }),
+    );
+    let_tasks_run().await;
+    registry
+        .deliver(&sessions, publisher_withdrew_from_client())
+        .await;
+
+    // Assert
+    assert!(recorded.publish_namespace_dones().is_empty());
 }

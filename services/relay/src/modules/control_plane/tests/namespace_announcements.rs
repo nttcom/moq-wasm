@@ -105,3 +105,33 @@ async fn no_publish_namespace_done_follows_the_subscribers_refusal_of_publish_na
         "the relay sent {event:?} instead of the next PUBLISH_NAMESPACE"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_publish_namespace_done_follows_a_publish_namespace_dropped_unanswered() {
+    // Arrange: a draft-14 watcher drops the relay's PUBLISH_NAMESPACE handler without answering
+    let relay = spawn_relay_with_verifier(app_token(Some(""), Some(""))).await;
+    let watcher = connect_draft14_client(&relay).await;
+    let publisher = connect_draft14_client(&relay).await;
+    subscribe_namespace(&watcher, "APP/room").await;
+    publish_namespace(&publisher, "APP/room/cam1").await;
+    let SessionEvent::PublishNamespace(announced) = next_event(&watcher).await else {
+        panic!("expected PUBLISH_NAMESPACE");
+    };
+    drop(announced);
+
+    // Act: the publisher withdraws the unanswered namespace and announces another one
+    wait_until_announced_is_forgotten(&relay, &ns("APP/room/cam1")).await;
+    publisher
+        .publisher()
+        .publish_namespace_done(ns("APP/room/cam1"))
+        .await
+        .unwrap();
+    publish_namespace(&publisher, "APP/room/cam2").await;
+    let event = next_event(&watcher).await;
+
+    // Assert: the dropped handler refused PUBLISH_NAMESPACE, so no PUBLISH_NAMESPACE_DONE follows
+    assert!(
+        matches!(&event, SessionEvent::PublishNamespace(announced) if announced.track_namespace == ns("APP/room/cam2")),
+        "the relay sent {event:?} instead of the next PUBLISH_NAMESPACE"
+    );
+}
