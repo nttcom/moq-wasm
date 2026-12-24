@@ -10,6 +10,8 @@ on:
       - ".github/actions/setup-wasm-pack/**"
       - ".github/actions/install-playwright-chromium/**"
       - "tests/browser-e2e/**"
+      - "tests/sip-gateway-e2e/**"
+      - "services/sip-gateway/**"
       - "scripts/dev-env.mjs"
       - "scripts/ensure-relay-certs.mjs"
       - "scripts/resolve-local-relay-url.mjs"
@@ -110,6 +112,7 @@ jobs:
       live_translate: ${{ steps.filter.outputs.live_translate }}
       meeting: ${{ steps.filter.outputs.meeting }}
       console: ${{ steps.filter.outputs.console }}
+      sip_gateway: ${{ steps.filter.outputs.sip_gateway }}
       compose_suites: ${{ steps.filter.outputs.compose_suites }}
       cross_version: ${{ steps.filter.outputs.cross_version }}
       relay_image: ${{ steps.relay_image.outputs.image }}
@@ -145,6 +148,7 @@ jobs:
           live_translate=false
           meeting=false
           console=false
+          sip_gateway=false
           compose_suites=()
           cross_version=false
 
@@ -168,6 +172,7 @@ jobs:
                 live_viewer=true
                 live_translate=true
                 meeting=true
+                sip_gateway=true
                 ;;
             esac
 
@@ -228,6 +233,12 @@ jobs:
             case "$path" in
               .github/workflows/relay-image.yml|tests/browser-e2e/run-meeting-e2e.mjs|tests/browser-e2e/specs/meeting/meeting-e2e.spec.ts|tests/browser-e2e/meeting-e2e-arrange.ts|scripts/chrome_linux.sh|docker-compose.yml|examples/browser/examples/meeting/*|crates/transcode/*)
                 meeting=true
+                ;;
+            esac
+
+            case "$path" in
+              .github/actions/install-media-deps/*|.github/actions/install-apt-packages/*|tests/sip-gateway-e2e/*|tests/browser-e2e/specs/phone/*|tests/compose-relays.sh|examples/browser/examples/phone/*|services/sip-gateway/*|crates/google-cloud/*|crates/noise-suppressor/*)
+                sip_gateway=true
                 ;;
             esac
 
@@ -302,6 +313,7 @@ jobs:
           lock_selects "${browser[@]}" ingest-gateway recorder bot-dispatcher && live_viewer=true
           lock_selects "${browser[@]}" temporary-apps live-translate && live_translate=true
           lock_selects "${browser[@]}" console vts auth-token recorder bot-dispatcher && console=true
+          lock_selects "${browser[@]}" sip-gateway sip-gateway-e2e && sip_gateway=true
           for suite in cascading-relay cache-eviction fetch multiple-publishers object-dedup; do
             lock_selects "${compose[@]}" "$suite-e2e" && compose_suites+=("$suite")
           done
@@ -334,6 +346,7 @@ jobs:
             echo "live_translate=$live_translate"
             echo "meeting=$meeting"
             echo "console=$console"
+            echo "sip_gateway=$sip_gateway"
             echo "compose_suites=$(jq -cn '$ARGS.positional | unique' --args "${compose_suites[@]}")"
             echo "cross_version=$cross_version"
             echo "relay=$relay"
@@ -699,6 +712,40 @@ jobs:
         with:
           name: console-e2e-artifacts
           path: tests/browser-e2e/test-results/console
+          if-no-files-found: ignore
+
+  sip_gateway_e2e:
+    needs: changes
+    if: ${{ needs.changes.outputs.sip_gateway == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - *checkout
+      - *setup_node_js
+      - *setup_rust_wasm32
+      - *restore_rust_cache
+      - *install_wasm_pack
+
+      # sip-gateway transcodes call audio with GStreamer.
+      - *install_media_deps
+      - *prepare_browser_e2e
+      - *install_playwright_chromium
+
+      # run.sh writes the service logs under TMPDIR.
+      - name: Run SIP gateway E2E
+        run: |
+          mkdir -p "${RUNNER_TEMP}/sip-gateway-e2e"
+          TMPDIR="${RUNNER_TEMP}/sip-gateway-e2e" ./tests/sip-gateway-e2e/run.sh
+
+      - name: Upload service logs and Playwright artifacts
+        if: failure()
+        # actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a = v7.0.1
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: sip-gateway-e2e-artifacts
+          path: |
+            ${{ runner.temp }}/sip-gateway-e2e/**/*.log
+            tests/browser-e2e/test-results
           if-no-files-found: ignore
 
   bot_example_e2e:
