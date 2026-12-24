@@ -279,6 +279,7 @@ export function RecordingsPage({ app, relayUrl }: { app: ConsoleApp; relayUrl: s
           relayUrl={relayUrl}
           recording={selectedRecording}
           playback={playback?.recordingId === selectedRecording.id ? playback : null}
+          onSeek={(startMs) => setPlayback({ recordingId: selectedRecording.id, startMs })}
           onClose={closeDetail}
         />
       )}
@@ -387,12 +388,14 @@ function RecordingDetail({
   relayUrl,
   recording,
   playback,
+  onSeek,
   onClose
 }: {
   appId: string
   relayUrl: string | null
   recording: Recording
   playback: Playback | null
+  onSeek: (startMs: number) => void
   onClose: () => void
 }) {
   const [playing, setPlaying] = useState<string | null>(null)
@@ -622,6 +625,7 @@ function RecordingDetail({
                 segments={transcript.segments}
                 room={recording.namespace_prefix}
                 highlightedIndex={highlightedIndex}
+                onSeek={isMoq || hasComposite ? onSeek : undefined}
               />
             )}
             {transcriptDone && !transcript && !failure && <p className="mt-2 text-xs text-muted">読み込み中…</p>}
@@ -635,31 +639,58 @@ function RecordingDetail({
 function TranscriptList({
   segments,
   room,
-  highlightedIndex = -1
+  highlightedIndex = -1,
+  onSeek
 }: {
   segments: TranscriptSegment[]
   room: string
   highlightedIndex?: number
+  onSeek?: (startMs: number) => void
 }) {
   const highlightedRef = useRef<HTMLLIElement | null>(null)
+  const clickedIndexRef = useRef(-1)
 
   useEffect(() => {
-    highlightedRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    // A clicked line is already in view; scrolling to it would move the page under the pointer.
+    if (highlightedIndex !== clickedIndexRef.current) {
+      highlightedRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    }
+    clickedIndexRef.current = -1
   }, [highlightedIndex, segments])
 
   return (
     <ol className="mt-2 flex flex-col gap-1 text-[13px]">
-      {segments.map((segment, index) => (
-        <li
-          key={`${segment.start_ms}-${index}`}
-          ref={index === highlightedIndex ? highlightedRef : undefined}
-          className={`flex gap-2${index === highlightedIndex ? ' -mx-2 rounded-md bg-brand-50 px-2' : ''}`}
-        >
-          <span className="shrink-0 font-mono text-xs text-muted tabular-nums">{formatClock(segment.start_ms)}</span>
-          <span className="shrink-0 font-bold text-strong">{speakerName(segment.speaker, room)}</span>
-          <span className="text-body">{segment.text}</span>
-        </li>
-      ))}
+      {segments.map((segment, index) => {
+        const line = (
+          <>
+            <span className="shrink-0 font-mono text-xs text-muted tabular-nums">{formatClock(segment.start_ms)}</span>
+            <span className="shrink-0 font-bold text-strong">{speakerName(segment.speaker, room)}</span>
+            <span className="text-body">{segment.text}</span>
+          </>
+        )
+        return (
+          <li
+            key={`${segment.start_ms}-${index}`}
+            ref={index === highlightedIndex ? highlightedRef : undefined}
+            className={`flex gap-2${index === highlightedIndex ? ' -mx-2 rounded-md bg-brand-50 px-2' : ''}`}
+          >
+            {onSeek ? (
+              <button
+                type="button"
+                onClick={() => {
+                  clickedIndexRef.current = index
+                  onSeek(segment.start_ms)
+                }}
+                className="flex flex-1 gap-2 rounded-md text-left hover:bg-brand-50"
+              >
+                {line}
+              </button>
+            ) : (
+              line
+            )}
+          </li>
+        )
+      })}
     </ol>
   )
 }

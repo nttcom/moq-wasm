@@ -366,6 +366,26 @@ test('a MoQ recording plays in the browser and releases its replay when closed',
   await expect(publisher.getByTestId('publisher-connection-status')).toContainText('切断しました')
   await publisher.close()
 
+  // Arrange: the recording has a transcript with one line 5 s in (no speech service runs here)
+  await page.route(`**/api/apps/${appId}/recordings`, async (route) => {
+    const response = await route.fetch()
+    const answer = (await response.json()) as { recordings: { id: string; transcript: unknown }[] }
+    for (const each of answer.recordings) {
+      if (each.id === recording.id) each.transcript = { state: 'done' }
+    }
+    await route.fulfill({ response, json: answer })
+  })
+  await page.route(`**/api/apps/${appId}/recordings/${recording.id}/transcript`, (route) =>
+    route.fulfill({
+      json: {
+        version: 1,
+        asr: 'e2e',
+        origin_unix_us: 0,
+        segments: [{ speaker: `${room}/e2e`, start_ms: 5000, end_ms: 6000, text: 'transcript line' }]
+      }
+    })
+  )
+
   // Act: open the recording in the console
   await openAppPage(page, '録画')
   await expect(main.getByRole('heading', { name: '録画', level: 1 })).toBeVisible()
@@ -426,6 +446,18 @@ test('a MoQ recording plays in the browser and releases its replay when closed',
     .toBeLessThan(1)
   const seekedTo = Number(await slider.inputValue())
   await expect.poll(async () => Number(await slider.inputValue()), { timeout: 15_000 }).toBeGreaterThan(seekedTo + 0.5)
+  await expect(status).toHaveText('再生中')
+
+  // Act: click the transcript line
+  await detail.getByRole('button', { name: 'transcript line' }).click()
+
+  // Assert: playback goes back from past the slider target to the line's start and goes on
+  await expect.poll(async () => Number(await slider.inputValue()), { timeout: 15_000 }).toBeLessThan(6)
+  const linePosition = Number(await slider.inputValue())
+  expect(linePosition).toBeGreaterThan(2.5)
+  await expect
+    .poll(async () => Number(await slider.inputValue()), { timeout: 15_000 })
+    .toBeGreaterThan(linePosition + 0.5)
   await expect(status).toHaveText('再生中')
 
   // Act: pause
