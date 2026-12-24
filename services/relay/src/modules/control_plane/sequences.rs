@@ -46,6 +46,7 @@ use crate::modules::{
         track_key::TrackKey,
     },
     namespace_registry::announcement::{Announcement, AnnouncementKind},
+    session::running_fetches::RunningFetch,
     session::subscription::{DownstreamSubscription, UpstreamSubscription},
 };
 use tokio::sync::oneshot;
@@ -357,6 +358,7 @@ pub(crate) async fn start_egress(ctx: &RelayContext, request: EgressRequest) -> 
 pub(crate) async fn start_fetch_delivery(
     forwarder: &ControlMessageForwarder,
     request: EgressFetchRequest,
+    running_fetch: RunningFetch,
 ) -> bool {
     let publisher = forwarder
         .repository
@@ -371,7 +373,7 @@ pub(crate) async fn start_fetch_delivery(
         );
         return false;
     };
-    let _delivery = FetchDeliveryTask::run(publisher, request);
+    let _delivery = FetchDeliveryTask::run(publisher, request, running_fetch);
     true
 }
 

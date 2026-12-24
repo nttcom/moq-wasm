@@ -170,13 +170,13 @@ pub(super) fn session_event_span(
             subscriber_priority = handler.subscriber_priority(),
             forward = handler.forward(),
         ),
-        MoqtSessionEvent::FetchCancel(handler) => tracing::info_span!(
+        MoqtSessionEvent::FetchCancel { request_id } => tracing::info_span!(
             parent: None,
             "relay.fetch_cancel",
             session_id = %session_id,
             app_id,
             relay_hostname = relay_hostname(),
-            request_id = handler.request_id(),
+            request_id,
         ),
         MoqtSessionEvent::TrackStatus(handler) => tracing::info_span!(
             parent: None,

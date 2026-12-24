@@ -49,6 +49,7 @@ use crate::modules::{
             track_status::TrackStatusHandler,
         },
         moqt_session_event::MoqtSessionEvent,
+        running_fetches::RunningFetches,
         session_event::SessionEvent,
     },
 };
@@ -73,6 +74,7 @@ pub(super) struct SessionWorker {
     ctx: RelayContext,
     pending_subscribes: PendingSubscribes,
     held_subscription_requests: Vec<SubscriptionRequest>,
+    running_fetches: Arc<RunningFetches>,
 }
 
 impl SessionWorker {
@@ -97,6 +99,7 @@ impl SessionWorker {
             ctx,
             pending_subscribes: PendingSubscribes::default(),
             held_subscription_requests: Vec::new(),
+            running_fetches: Arc::new(RunningFetches::default()),
         };
 
         loop {
@@ -136,12 +139,14 @@ impl SessionWorker {
             }
         }
         worker.cancel_pending_subscribes().await;
+        worker.running_fetches.cancel_all();
 
         session_id
     }
 
     async fn leave(&mut self) {
         self.cancel_pending_subscribes().await;
+        self.running_fetches.cancel_all();
         cleanup_session(self.session_id, &self.ctx).await;
     }
 
@@ -482,9 +487,19 @@ impl SessionWorker {
                     .instrument(event_span)
                     .await;
             }
-            MoqtSessionEvent::FetchCancel(..) => {
+            MoqtSessionEvent::FetchCancel { request_id } => {
+                let cancelled_running = self.running_fetches.cancel(request_id);
+                let cancelled_held = self.pending_subscribes.cancel_joining_fetch(request_id);
                 event_span.in_scope(|| {
-                    tracing::warn!("Relay handling for this event is not implemented");
+                    if cancelled_running || cancelled_held {
+                        tracing::debug!(session_id, request_id, "FETCH cancelled");
+                    } else {
+                        tracing::debug!(
+                            session_id,
+                            request_id,
+                            "FETCH_CANCEL for an unknown or finished FETCH"
+                        );
+                    }
                 });
             }
             MoqtSessionEvent::Disconnected() | MoqtSessionEvent::ProtocolViolation() => {
@@ -505,7 +520,7 @@ impl SessionWorker {
 
     async fn fetch(&self, handler: Box<dyn FetchHandler>, span: Span) {
         Fetch
-            .handle(&self.ctx, self.session_id, handler)
+            .handle(&self.ctx, self.session_id, handler, &self.running_fetches)
             .instrument(span)
             .await;
     }

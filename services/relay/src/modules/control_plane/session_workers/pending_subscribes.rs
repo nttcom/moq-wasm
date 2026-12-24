@@ -96,6 +96,22 @@ impl PendingSubscribes {
             .collect()
     }
 
+    /// Drops a held Joining FETCH `request_id`; returns whether one was
+    /// waiting for its subscription.
+    pub(super) fn cancel_joining_fetch(&mut self, request_id: u64) -> bool {
+        let mut cancelled = false;
+        for pending in self.by_request.values_mut() {
+            pending.follow_ups.retain(|follow_up| match follow_up {
+                FollowUp::JoiningFetch(handler, _) if handler.request_id() == request_id => {
+                    cancelled = true;
+                    false
+                }
+                _ => true,
+            });
+        }
+        cancelled
+    }
+
     pub(super) async fn next_wait_end(
         &mut self,
         session_id: SessionId,
@@ -376,6 +392,29 @@ mod tests {
         assert!(!publisher.sent().contains(&Sent::Unsubscribe {
             request_id: upstream_id
         }));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_fetch_cancel_drops_a_held_joining_fetch_without_an_answer() {
+        // Arrange
+        let (_workers, publisher, subscriber, subscribe_id) =
+            subscribe_waiting_for_its_publisher().await;
+        let fetch_id = subscriber.joining_fetch(subscribe_id);
+        settle().await;
+
+        // Act
+        subscriber.fetch_cancel(fetch_id);
+        settle().await;
+        accept_upstream(&publisher);
+        settle().await;
+
+        // Assert
+        assert_eq!(
+            subscriber.sent(),
+            vec![Sent::SubscribeOk {
+                request_id: subscribe_id
+            }]
+        );
     }
 
     #[tokio::test(start_paused = true)]

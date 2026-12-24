@@ -439,6 +439,10 @@ impl ScriptedPeer {
         request_id
     }
 
+    pub(crate) fn fetch_cancel(&self, request_id: u64) {
+        self.send(MoqtSessionEvent::FetchCancel { request_id });
+    }
+
     pub(crate) fn joining_fetch(&self, joining_request_id: u64) -> u64 {
         let request_id = self.request_id();
         self.send(MoqtSessionEvent::Fetch(Box::new(ScriptedFetch {

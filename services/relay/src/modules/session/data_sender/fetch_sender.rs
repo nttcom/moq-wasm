@@ -8,6 +8,7 @@ pub(crate) trait FetchSender: 'static + Send + Sync {
     ) -> anyhow::Result<UnknownRange>;
     async fn close(&self) -> anyhow::Result<()>;
     async fn reset(&self, error_code: DataStreamResetCode) -> anyhow::Result<()>;
+    async fn cancel(&self) -> anyhow::Result<()>;
 }
 
 #[async_trait::async_trait]
@@ -29,5 +30,9 @@ impl FetchSender for moqt::fetch::FetchDataSender {
 
     async fn reset(&self, error_code: DataStreamResetCode) -> anyhow::Result<()> {
         self.reset(error_code).await
+    }
+
+    async fn cancel(&self) -> anyhow::Result<()> {
+        moqt::fetch::FetchDataSender::cancel(self).await
     }
 }
