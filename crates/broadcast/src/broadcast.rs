@@ -34,9 +34,11 @@ const CMAF_TRACK_SUFFIX: &str = "_cmaf";
 const TIMELINE_TRACK_SUFFIX: &str = "_timeline";
 const CHAT_TRACK_NAME: &str = "chat";
 const CHAT_EVENT_TYPE: &str = "io.skyway.research.moqt.chat.v1";
-/// How long `Broadcast::close` waits for all of its steps, as long as `moqt`
-/// waits for the answer to one request.
-const CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
+/// `Broadcast::close` takes at most 10 s, as long as `moqt` waits for the
+/// answer to one request: this long for its steps,
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(9);
+/// then this long to end the broadcast without what is left of them.
+const ABANDON_TIMEOUT: Duration = Duration::from_secs(1);
 const NOMINAL_FRAMERATE: u32 = 30;
 const AAC_BITRATE_PER_CHANNEL: u64 = 128_000;
 const OPUS_BITRATE_PER_CHANNEL: u64 = 64_000;
@@ -193,12 +195,11 @@ impl Broadcast {
     /// ended, does not stop the others; the first failure is returned. A
     /// later call awaits the first close and returns its failure too.
     ///
-    /// All of this takes 10 s at most. After that `close` returns an error,
-    /// stops answering for its tracks and sends PUBLISH_NAMESPACE_DONE ahead
-    /// of the steps still waiting. Those go on in the background, so media
-    /// still queued is sent if the relay answers while the session is open.
-    /// Until they end, they may end the tracks or withdraw the namespace of
-    /// another broadcast on the same namespace of the session.
+    /// All of this takes 10 s at most. Steps not done after 9 s are dropped,
+    /// with the media not sent by then: `close` withdraws the PUBLISHes still
+    /// unanswered, stops answering for its tracks, sends
+    /// PUBLISH_NAMESPACE_DONE and PUBLISH_DONE as far as the last second
+    /// allows, and returns an error.
     pub fn close(&self) -> impl Future<Output = Result<()>> + use<> {
         let closing = !self.lifecycle.closed.send_replace(true);
         let sources = if closing {
@@ -236,15 +237,19 @@ impl Broadcast {
                 biased;
                 result = &mut ending => result,
                 () = executor::sleep(CLOSE_TIMEOUT) => {
-                    relay.stop_answering();
-                    executor::spawn("broadcast-release", async move {
-                        let (ended, withdrawn) = tokio::join!(ending, relay.withdraw_namespace());
-                        if let Err(error) = ended.and(withdrawn) {
-                            tracing::debug!(%error, "releasing a timed out broadcast failed");
+                    // It may hold the locks `abandon` takes.
+                    drop(ending);
+                    tokio::select! {
+                        biased;
+                        abandoned = relay.abandon() => {
+                            if let Err(error) = abandoned {
+                                tracing::debug!(%error, "ending a timed out broadcast failed");
+                            }
                         }
-                    });
+                        () = executor::sleep(ABANDON_TIMEOUT) => {}
+                    }
                     Err(anyhow!(
-                        "the broadcast did not close within 10 s; the rest goes on in the background"
+                        "the broadcast did not close within 10 s; what was not sent was dropped"
                     ))
                 }
             };

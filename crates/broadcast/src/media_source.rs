@@ -1341,7 +1341,7 @@ mod tests {
             // Assert: the namespace is withdrawn although the tracks are not all ended
             assert!(ended.is_err(), "{version:?}: {ended:?}");
             assert!(
-                (Duration::from_secs(10)..Duration::from_secs(11)).contains(&waited),
+                (Duration::from_secs(9)..Duration::from_millis(10_100)).contains(&waited),
                 "{version:?}: {waited:?}"
             );
             relay.wait_for_request("PUBLISH_NAMESPACE_DONE live").await;
@@ -1349,7 +1349,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn closing_returns_while_the_app_holds_the_publishing_lock_and_later_sends_the_media() {
+    async fn a_close_that_gave_up_drops_queued_media_and_leaves_a_newer_broadcast_alone() {
         for version in [Version::Draft14, Version::Draft18] {
             // Arrange: a `publish_track` the app stops polling holds the session's publishing lock
             let (_answer_publish, publish_gate) = oneshot::channel();
@@ -1376,26 +1376,42 @@ mod tests {
             let mut source = source_on(broadcast.clone(), false);
             source.configure_audio("opus", 48_000, 1, None).unwrap();
             source
-                .push_audio(Bytes::from_static(b"a"), 0, None)
+                .push_audio(Bytes::from_static(b"old"), 0, None)
                 .unwrap();
 
-            // Act
+            // Act: the close gives up, the app starts over, then drops the future holding the lock
             tokio::time::pause();
             let started = tokio::time::Instant::now();
             let ended = tokio::time::timeout(Duration::from_secs(60), broadcast.close()).await;
             let waited = started.elapsed();
             tokio::time::resume();
             let again = broadcast.close().await;
-
-            // Assert: once the app drops its future the queued media is sent and the track ended
-            assert!(matches!(ended, Ok(Err(_))), "{version:?}: {ended:?}");
-            assert!(waited < Duration::from_secs(11), "{version:?}: {waited:?}");
-            assert!(again.is_err(), "{version:?}: {again:?}");
             relay.wait_for_request("PUBLISH_NAMESPACE_DONE live").await;
+            let mut next = source_on(Broadcast::new(&session, vec!["live".to_string()]), false);
+            next.configure_audio("opus", 48_000, 1, None).unwrap();
+            next.push_audio(Bytes::from_static(b"new"), 0, None)
+                .unwrap();
+            relay.wait_for_request("PUBLISH_NAMESPACE live").await;
             drop(publishing);
             let audio = relay.track_objects("audio", 1).await;
-            assert_eq!(audio[0].payload.as_ref(), b"a");
-            relay.wait_for_publish_done("live", &["audio"]).await;
+
+            // Assert: only the newer broadcast's media is sent, and nothing of it is ended
+            assert!(matches!(ended, Ok(Err(_))), "{version:?}: {ended:?}");
+            assert!(
+                waited < Duration::from_millis(10_100),
+                "{version:?}: {waited:?}"
+            );
+            assert!(again.is_err(), "{version:?}: {again:?}");
+            assert_eq!(audio[0].payload.as_ref(), b"new", "{version:?}");
+            // `live/app` is the request the app itself dropped
+            let requests = relay.received_requests();
+            assert!(
+                !requests
+                    .iter()
+                    .any(|request| request.contains("_DONE") && request != "PUBLISH_DONE live/app"),
+                "{version:?}: {requests:?}"
+            );
+            assert!(session.announces(&["live"]), "{version:?}");
         }
     }
 
