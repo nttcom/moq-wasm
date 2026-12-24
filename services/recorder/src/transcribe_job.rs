@@ -57,7 +57,11 @@ pub(crate) async fn run(args: TranscribeArgs) -> Result<()> {
     let state = match &result {
         Ok(state) => state.clone(),
         Err(error) => {
-            tracing::error!(error = format!("{error:#}"), "transcription failed");
+            tracing::error!(
+                recording_id = key.id(),
+                error = format!("{error:#}"),
+                "transcription failed"
+            );
             JobState::Failed(format!("{error:#}"))
         }
     };
@@ -211,8 +215,8 @@ mod tests {
         room_state::{MemberStatus, RoomState},
         search_index::EMBEDDING_DIMENSIONS,
         test_support::{
-            fake_search_server, recorded_audio_archive, room_record, scratch_dir, stored_room_in,
-            write_fixture_fmp4,
+            ErrorLogs, fake_search_server, recorded_audio_archive, room_record, scratch_dir,
+            stored_room_in, write_fixture_fmp4,
         },
     };
 
@@ -498,6 +502,8 @@ mod tests {
         let asr = StubServer::run(StatusCode::INTERNAL_SERVER_ERROR, r#"{"error":"cold"}"#).await;
         args.asr_url = asr.url().to_string();
 
+        let (errors, _guard) = ErrorLogs::capture();
+
         // Act
         let result = run(args).await;
 
@@ -520,6 +526,10 @@ mod tests {
         );
         assert!(!work_left);
         assert!(recording_dir_left);
+        assert_eq!(
+            errors.take(),
+            [("transcription failed".to_string(), Some("1".to_string()))]
+        );
     }
 
     #[tokio::test]
