@@ -1800,10 +1800,27 @@ mod rendezvous_tests {
         test_support::{
             relay_clients::{NAMESPACE, TRACK, TrackPublisher},
             running_session_workers::RunningSessionWorkers,
-            scripted_session::{ScriptedPeer, Sent},
+            scripted_session::{ScriptedPeer, Sent, SubscribeAnswer},
             within,
         },
     };
+
+    async fn connect(workers: &RunningSessionWorkers, session_id: u64) -> ScriptedPeer {
+        let (new_session, peer) = ScriptedPeer::new_session(session_id);
+        workers.repo.lock().await.add(new_session);
+        peer
+    }
+
+    async fn settle() {
+        let metrics = tokio::runtime::Handle::current().metrics();
+        for _ in 0..1_000 {
+            tokio::task::yield_now().await;
+            if metrics.worker_local_queue_depth(0) == 0 {
+                return;
+            }
+        }
+        panic!("the relay keeps running without another message");
+    }
 
     fn relay_capping(rendezvous_timeout: Duration) -> RunningRelay {
         spawn_relay_offering_with_rendezvous(
@@ -2114,6 +2131,93 @@ mod rendezvous_tests {
                 request_id: fetch_id,
                 code: RequestErrorCode::InvalidJoiningRequestId,
             }]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_rendezvous_subscribe_of_a_track_the_relay_serves_is_accepted() {
+        // Arrange: the relay serves room/video through its upstream SUBSCRIBE,
+        // and the publisher withdraws only its PUBLISH_NAMESPACE
+        let workers = RunningSessionWorkers::start();
+        let publisher = connect(&workers, 1).await;
+        let first_subscriber = connect(&workers, 2).await;
+        let rendezvous_subscriber = connect(&workers, 3).await;
+        let track_key = TrackKey::new(ns("room"), "video");
+        publisher.publish_namespace("room");
+        settle().await;
+        first_subscriber.subscribe(&track_key);
+        settle().await;
+        let upstream = publisher.pending_subscribes()[0];
+        publisher.answer_subscribe(upstream, SubscribeAnswer::Accept);
+        settle().await;
+        publisher.publish_namespace_done("room", None);
+        settle().await;
+
+        // Act
+        let request_id =
+            rendezvous_subscriber.subscribe_awaiting(&track_key, Duration::from_secs(5));
+        settle().await;
+
+        // Assert: draft-18 §10.2.6 holds only a track with no current publisher
+        assert_eq!(
+            rendezvous_subscriber.sent(),
+            vec![Sent::SubscribeOk { request_id }]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_rendezvous_subscribe_of_a_latched_malformed_track_is_answered_malformed_track() {
+        // Arrange
+        let workers = RunningSessionWorkers::start();
+        let track_key = TrackKey::new(ns("room"), "video");
+        workers
+            .cache_store
+            .get_or_create(&track_key)
+            .mark_malformed();
+        let subscriber = connect(&workers, 1).await;
+
+        // Act
+        let request_id = subscriber.subscribe_awaiting(&track_key, Duration::from_secs(5));
+        settle().await;
+
+        // Assert: draft-18 §2.4.2, the latch answers without a hold
+        assert_eq!(
+            subscriber.sent(),
+            vec![Sent::SubscribeError {
+                request_id,
+                code: RequestErrorCode::MalformedTrack,
+            }]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_producer_joining_the_track_ends_a_rendezvous_hold() {
+        // Arrange: the track's creation is in flight and its namespace withdrawn
+        let workers = RunningSessionWorkers::start();
+        let publisher = connect(&workers, 1).await;
+        let first_subscriber = connect(&workers, 2).await;
+        let rendezvous_subscriber = connect(&workers, 3).await;
+        let track_key = TrackKey::new(ns("room"), "video");
+        publisher.publish_namespace("room");
+        settle().await;
+        first_subscriber.subscribe(&track_key);
+        settle().await;
+        let upstream = publisher.pending_subscribes()[0];
+        publisher.publish_namespace_done("room", None);
+        settle().await;
+        let request_id =
+            rendezvous_subscriber.subscribe_awaiting(&track_key, Duration::from_secs(5));
+        settle().await;
+        assert_eq!(rendezvous_subscriber.sent(), vec![]);
+
+        // Act: the publisher answers the relay's upstream SUBSCRIBE
+        publisher.answer_subscribe(upstream, SubscribeAnswer::Accept);
+        settle().await;
+
+        // Assert: the new producer serves the held SUBSCRIBE
+        assert_eq!(
+            rendezvous_subscriber.sent(),
+            vec![Sent::SubscribeOk { request_id }]
         );
     }
 }
