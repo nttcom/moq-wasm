@@ -73,11 +73,10 @@ mod tests {
         },
         directory::{
             TrackLookup,
-            track::{CreationFailure, ProducerState, SubscriptionInitiator},
+            track::{CreationFailure, PendingProducer, ProducerState, SubscriptionInitiator},
         },
         domain::{
-            publish_done_reason::PublishDoneReason, publisher_match::PublisherMatch,
-            session_id::SessionId, track_key::TrackKey,
+            publish_done_reason::PublishDoneReason, session_id::SessionId, track_key::TrackKey,
         },
         session::{Session, session_repository::NewSession},
         test_support::{
@@ -383,12 +382,14 @@ mod tests {
         let (session, _) = recorded_session_answering_subscribe(|| ContentExists::False);
         relay.publish_on_relay_b(session).await;
         let entry = relay.ctx.directory.track_entry(&relay.track_key).unwrap();
-        relay.ctx.directory.add_pending_producers(&entry, 1, 1, 1);
+        relay
+            .ctx
+            .directory
+            .add_pending_producers(&entry, [PendingProducer::EXACT_CLIENT]);
         relay.ctx.directory.pending_producer_ended(
             &entry,
             Some(moqt::RequestFailure::Timeout.into()),
-            PublisherMatch::Exact,
-            SessionPeer::Client,
+            PendingProducer::EXACT_CLIENT,
         );
 
         // Act

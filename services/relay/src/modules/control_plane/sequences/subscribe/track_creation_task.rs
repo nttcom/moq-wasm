@@ -6,8 +6,11 @@ use super::pending_producer_task::subscribe_publishers;
 use crate::modules::test_support::track_steps::TrackStep;
 use crate::modules::{
     control_plane::relay_context::RelayContext,
-    directory::{TrackEntry, track::CreationFailure},
-    domain::{publisher_match::PublisherMatch, session_id::SessionId, session_peer::SessionPeer},
+    directory::{
+        TrackEntry,
+        track::{CreationFailure, PendingProducer},
+    },
+    domain::{session_id::SessionId, session_peer::SessionPeer},
 };
 
 pub(crate) struct TrackCreationTask {
@@ -32,8 +35,7 @@ impl Drop for Creation<'_> {
         if self.ctx.directory.pending_producer_ended(
             self.entry,
             failure,
-            PublisherMatch::Exact,
-            SessionPeer::Client,
+            PendingProducer::EXACT_CLIENT,
         ) {
             self.ctx.cache_store.publisher_left(&self.entry.track_key);
         }

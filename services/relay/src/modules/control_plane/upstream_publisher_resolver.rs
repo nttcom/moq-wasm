@@ -10,7 +10,7 @@ use crate::modules::{
         route_registry::{RelayInfo, RelayRouteRegistry},
     },
     control_plane::sequences::connect_relay,
-    directory::InMemoryLocalPubSubDirectory,
+    directory::{InMemoryLocalPubSubDirectory, track::PendingProducer},
     namespace_registry::NamespaceRegistry,
 };
 
@@ -28,7 +28,7 @@ impl UpstreamPublisher {
         }
     }
 
-    pub(crate) fn peer(&self) -> SessionPeer {
+    fn peer(&self) -> SessionPeer {
         match self {
             Self::Session(_) => SessionPeer::Client,
             Self::Relay(_) => SessionPeer::Relay,
@@ -47,6 +47,13 @@ impl ResolvedPublisher {
         Self {
             publisher,
             match_kind,
+        }
+    }
+
+    pub(crate) fn pending(&self) -> PendingProducer {
+        PendingProducer {
+            match_kind: self.match_kind,
+            peer: self.publisher.peer(),
         }
     }
 }
