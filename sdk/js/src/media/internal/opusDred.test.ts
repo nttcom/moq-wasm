@@ -63,6 +63,27 @@ test('packets carry no DRED when the encoder plans for no loss', async () => {
   decoder.close()
 })
 
+test('a packet carries LBRR, and decodeFec returns the frame before it', async () => {
+  // Arrange: one second of voice, and the decoder primed up to the frame before a packet with LBRR
+  const packets = await encoded(OPTIONS, 50)
+  const decoder = new DredDecoder(await opusModule('decoder'), 1)
+  const withLbrr = packets.findIndex((packet, index) => index > 1 && decoder.hasLbrr(packet))
+  expect(withLbrr).toBeGreaterThan(1)
+  for (const packet of packets.slice(0, withLbrr - 1)) {
+    decoder.decode(packet)
+  }
+
+  // Act
+  const hasLbrr = decoder.hasLbrr(packets[withLbrr])
+  const frame = decoder.decodeFec(packets[withLbrr], FRAME)
+
+  // Assert
+  expect(hasLbrr).toBe(true)
+  expect(frame).toHaveLength(FRAME)
+  expect(frame.some((sample) => Math.abs(sample) > 0.01)).toBe(true)
+  decoder.close()
+})
+
 test('a packet decodes to its frame size, and concealment fills a frame of any size', async () => {
   // Arrange
   const [packet] = await encoded(OPTIONS, 1)
