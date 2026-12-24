@@ -511,7 +511,9 @@ impl TrackDecryption {
     }
 
     /// Reads from `next` until an object decrypts, skipping objects that fail
-    /// decryption; returns `None` once `next` returns `None`.
+    /// decryption (`decryption: None` passes every object through). Returns
+    /// `Ok(None)` once `next` returns `Ok(None)`, and the first error `next`
+    /// returns without reading further.
     pub async fn next_decrypted<E, Fut>(
         decryption: Option<&Self>,
         mut next: impl FnMut() -> Fut,
@@ -1048,6 +1050,43 @@ mod tests {
         let object = object.expect("the encrypted object decrypts");
         assert_eq!(object.object_id, 1);
         assert_eq!(object.payload, Bytes::from_static(b"data"));
+    }
+
+    #[tokio::test]
+    async fn next_decrypted_passes_objects_through_without_decryption() {
+        // Arrange
+        let plaintext =
+            received_object(1, 0, ExtensionHeaders::default(), Bytes::from_static(b"x"));
+        let mut objects = [Ok(Some(plaintext))].into_iter();
+
+        // Act
+        let object = TrackDecryption::next_decrypted::<(), _>(None, || {
+            std::future::ready(objects.next().unwrap())
+        })
+        .await
+        .unwrap();
+
+        // Assert
+        let object = object.expect("the object passes through");
+        assert_eq!(object.object_id, 0);
+        assert_eq!(object.payload, Bytes::from_static(b"x"));
+    }
+
+    #[tokio::test]
+    async fn next_decrypted_returns_the_reader_error() {
+        // Arrange
+        let keys = keys_with_send_key(1, 1);
+        let decryption = track_decryption(&keys, NAMESPACE, VIDEO_TRACK_NAME);
+        let mut objects = [Err("reset")].into_iter();
+
+        // Act
+        let result = TrackDecryption::next_decrypted(Some(&decryption), || {
+            std::future::ready(objects.next().unwrap())
+        })
+        .await;
+
+        // Assert
+        assert!(matches!(result, Err("reset")));
     }
 
     #[test]
