@@ -1128,6 +1128,38 @@ mod tests {
         assert_eq!(relay.viewer.try_recv(), Err(TryRecvError::Empty));
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn viewers_arriving_while_a_publisher_is_silent_are_served_once_it_refuses() {
+        // Arrange: relay A is asked and overdue, and the lookup finds nobody else
+        let (ctx, relay) = relay_without_a_track().await;
+        let later_viewers: [SessionId; 2] = [7, 8];
+        for session_id in later_viewers {
+            let (session, _) = recorded_session_answering_subscribe(|| ContentExists::False);
+            relay
+                .connect(session_id, SessionPeer::Client, session)
+                .await;
+        }
+        let (refusal, relay_a) = publish_on_relay_a_refusing_late(&relay).await;
+        let mut viewers = vec![view(&ctx).1];
+        wait_for_subscribe(&relay_a).await;
+        tokio::time::sleep(PATIENCE + Duration::from_secs(1)).await;
+
+        // Act: two more viewers subscribe in turn, the publisher moves to relay
+        // B and relay A refuses
+        for session_id in later_viewers {
+            let handler = MockSubscribeHandler::default();
+            viewers.push(tokio::spawn(answer(ctx.clone(), session_id, handler)));
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        relay.move_publisher_from_relay_a_to_b();
+        refusal.notify_one();
+
+        // Assert
+        for viewer in viewers {
+            assert_eq!(within(viewer).await.unwrap(), None);
+        }
+    }
+
     /// A relay consumer alone on a track whose publisher left while another
     /// client publisher, asked before, has not answered.
     async fn only_a_relay_left_with_a_silent_publisher() -> (
