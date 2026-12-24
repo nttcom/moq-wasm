@@ -203,14 +203,24 @@ impl SessionWorker {
     }
 
     // PUBLISH_OK and the subscriber's next request reach different tasks.
-    fn must_hold(&self, request_id: u64) -> bool {
+    fn must_hold(&self, request: &SubscriptionRequest) -> bool {
+        let Some(request_id) = request.subscription_request_id() else {
+            return false;
+        };
+        if let SubscriptionRequest::FollowUp(FollowUp::JoiningFetch(handler, _)) = request
+            && request_id % 2 == handler.request_id() % 2
+        {
+            // The subscriber's own SUBSCRIBE: a PUBLISH of this relay takes a
+            // Request ID of the other parity (draft-14 §9.1, draft-18 §10.1).
+            return false;
+        }
         self.held_subscription_requests
             .iter()
-            .any(|request| request.subscription_request_id() == Some(request_id))
+            .any(|held| held.subscription_request_id() == Some(request_id))
             || (self
                 .ctx
                 .directory
-                .get_downstream_subscription(self.session_id, request_id)
+                .joinable_subscription(self.session_id, request_id)
                 .is_none()
                 && self
                     .ctx
@@ -226,10 +236,7 @@ impl SessionWorker {
     }
 
     async fn subscription_request(&mut self, request: SubscriptionRequest) {
-        if request
-            .subscription_request_id()
-            .is_some_and(|request_id| self.must_hold(request_id))
-        {
+        if self.must_hold(&request) {
             self.held_subscription_requests.push(request);
             return;
         }
@@ -666,6 +673,7 @@ mod tests {
                 NAMESPACE, TRACK, TrackPublisher, next_event, publish_namespace,
                 subscribe_namespace, subscribe_track,
             },
+            relay_harness::fixtures::cached_object::insert_closed_group,
             running_session_workers::RunningSessionWorkers,
             scripted_session::{PublishAnswer, ScriptedPeer, Sent},
             settle,
@@ -949,6 +957,71 @@ mod tests {
             }),
             "{:?}",
             held.subscriber.sent()
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_joining_fetch_of_an_ending_subscription_does_not_wait_for_another_forwarded_publish()
+    {
+        // Arrange: a subscription of a cached track, and a forwarded PUBLISH of
+        // another track the subscriber has yet to answer
+        let workers = RunningSessionWorkers::start();
+        let publisher_a = workers.connect(1).await;
+        let publisher_b = workers.connect(2).await;
+        let subscriber = workers.connect(3).await;
+        let track_a = TrackKey::new(ns("app/room"), "video");
+        let track_b = TrackKey::new(ns("other"), "audio");
+        insert_closed_group(&workers.cache_store.get_or_create(&track_a), 0, &[0]);
+        publisher_a.publish(&track_a);
+        settle().await;
+        let sub_a = subscriber.subscribe(&track_a);
+        settle().await;
+        subscriber.subscribe_namespace("other", NamespaceInterest::Tracks);
+        settle().await;
+        publisher_b.publish(&track_b);
+        settle().await;
+        let publish_b = subscriber.pending_publishes()[0];
+
+        // Act: the publisher leaves, and the Joining FETCH arrives before PUBLISH_DONE
+        workers.local_pub_sub_directory.remove_session(1);
+        let fetch = subscriber.joining_fetch(sub_a);
+        settle().await;
+        subscriber.answer_publish(publish_b, PublishAnswer::Refuse);
+        settle().await;
+
+        // Assert
+        let sent = subscriber.sent();
+        assert!(
+            sent.contains(&Sent::FetchOk { request_id: fetch }),
+            "{sent:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_joining_fetch_of_a_refused_subscribe_does_not_wait_for_a_forwarded_publish() {
+        // Arrange
+        let workers = RunningSessionWorkers::start();
+        let publisher = workers.connect(1).await;
+        let subscriber = workers.connect(2).await;
+        subscriber.subscribe_namespace("room", NamespaceInterest::Tracks);
+        let refused = subscriber.subscribe(&TrackKey::new(ns("other"), "x"));
+        settle().await;
+        publisher.publish(&TrackKey::new(ns("room"), "video"));
+        settle().await;
+        assert_eq!(subscriber.pending_publishes().len(), 1);
+
+        // Act
+        let fetch = subscriber.joining_fetch(refused);
+        settle().await;
+
+        // Assert
+        assert!(
+            subscriber.sent().contains(&Sent::FetchError {
+                request_id: fetch,
+                code: RequestErrorCode::InvalidJoiningRequestId,
+            }),
+            "{:?}",
+            subscriber.sent()
         );
     }
 
