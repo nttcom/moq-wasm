@@ -15,13 +15,12 @@ use crate::modules::{
     control_plane::sequences::subscribe::UPSTREAM_ATTEMPTS,
     directory::{
         InMemoryLocalPubSubDirectory, ProducerJoin, TrackEntry, TrackLookup, TrackReservation,
-        track::{
-            CreationFailure, CreationState, PendingProducer, ProducerState,
-            RemovedDownstreamSubscription, SubscriptionInitiator, TrackState,
-        },
+        publisher_search::{Attempt, AttemptId, CreationFailure, CreationState},
+        track::{ProducerState, RemovedDownstreamSubscription, SubscriptionInitiator, TrackState},
     },
     domain::{
         publish_done_reason::PublishDoneReason,
+        publisher_id::PublisherId,
         publisher_match::PublisherMatch,
         session_id::SessionId,
         session_peer::SessionPeer,
@@ -155,7 +154,7 @@ fn operation() -> impl Strategy<Value = Operation> {
 }
 
 enum SubscribeStage {
-    Starting(watch::Receiver<CreationState>, TrackReservation),
+    Starting(watch::Receiver<CreationState>, TrackReservation, AttemptId),
     Waiting(watch::Receiver<CreationState>, TrackReservation),
     Ready(TrackReservation),
 }
@@ -185,17 +184,8 @@ struct UpstreamSubscribe {
     entry: TrackEntry,
     publisher_session_id: SessionId,
     publisher_peer: SessionPeer,
-    match_kind: PublisherMatch,
+    attempt: AttemptId,
     claimed: bool,
-}
-
-impl UpstreamSubscribe {
-    fn pending(&self) -> PendingProducer {
-        PendingProducer {
-            match_kind: self.match_kind,
-            peer: self.publisher_peer,
-        }
-    }
 }
 
 struct ModelConsumer {
@@ -325,22 +315,29 @@ impl Harness {
         if publishers.is_empty() {
             return;
         }
-        self.directory.add_pending_producers(
+        let attempts = self.directory.start_attempts(
             entry,
             publishers
                 .iter()
-                .map(|(_, peer, match_kind)| PendingProducer {
-                    match_kind: *match_kind,
-                    peer: *peer,
+                .map(|(publisher_session_id, peer, match_kind)| {
+                    (
+                        PublisherId::Session(*publisher_session_id),
+                        Attempt {
+                            match_kind: *match_kind,
+                            peer: *peer,
+                        },
+                    )
                 }),
         );
-        for (publisher_session_id, publisher_peer, match_kind) in publishers {
+        for ((publisher_session_id, publisher_peer, _), attempt) in
+            publishers.into_iter().zip(attempts)
+        {
             self.upstream_subscribes.push(UpstreamSubscribe {
                 track: track_of(&entry.track_key),
                 entry: entry.clone(),
                 publisher_session_id,
                 publisher_peer,
-                match_kind,
+                attempt,
                 claimed: false,
             });
         }
@@ -440,8 +437,8 @@ impl Harness {
                 TrackLookup::Creating(creation, reservation) => {
                     SubscribeStage::Waiting(creation, reservation)
                 }
-                TrackLookup::Started(creation, reservation) => {
-                    SubscribeStage::Starting(creation, reservation)
+                TrackLookup::Started(creation, reservation, lookup) => {
+                    SubscribeStage::Starting(creation, reservation, lookup)
                 }
             },
         )
@@ -760,7 +757,7 @@ impl Harness {
         let track = pending.track;
         let track_key = track_key(track);
         pending.stage = match pending.stage {
-            SubscribeStage::Starting(creation, reservation) => {
+            SubscribeStage::Starting(creation, reservation, lookup) => {
                 let mut publishers: Vec<_> = self
                     .upstream_publishers(track)
                     .into_iter()
@@ -772,11 +769,8 @@ impl Harness {
                 }
                 let failure = publishers.is_empty().then(creation_failure);
                 self.subscribe_publishers(reservation.entry(), publishers);
-                self.directory.pending_producer_ended(
-                    reservation.entry(),
-                    failure,
-                    PendingProducer::EXACT_CLIENT,
-                );
+                self.directory
+                    .pending_producer_ended(reservation.entry(), failure, lookup);
                 SubscribeStage::Waiting(creation, reservation)
             }
             SubscribeStage::Waiting(creation, reservation) => {
@@ -834,17 +828,16 @@ impl Harness {
         let upstream = &mut self.upstream_subscribes[index];
         let publisher_session_id = upstream.publisher_session_id;
         if !upstream.claimed {
-            let pending = upstream.pending();
             if self.directory.begin_upstream_subscribe(
                 &upstream.entry,
                 publisher_session_id,
-                pending,
+                upstream.attempt,
             ) {
                 upstream.claimed = true;
             } else {
                 let upstream = self.upstream_subscribes.remove(index);
                 self.directory
-                    .pending_producer_ended(&upstream.entry, None, upstream.pending());
+                    .pending_producer_ended(&upstream.entry, None, upstream.attempt);
             }
             return;
         }
@@ -880,7 +873,7 @@ impl Harness {
         self.directory
             .end_upstream_subscribe(&upstream.entry, publisher_session_id);
         self.directory
-            .pending_producer_ended(&upstream.entry, failure, upstream.pending());
+            .pending_producer_ended(&upstream.entry, failure, upstream.attempt);
     }
 
     fn forward_publish(&mut self, slot: usize, track: usize, blocked: bool) {

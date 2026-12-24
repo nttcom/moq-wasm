@@ -5,6 +5,7 @@
 //
 // models: services/relay/src/modules/directory.rs
 // models: services/relay/src/modules/directory/track.rs
+// models: services/relay/src/modules/directory/publisher_search.rs
 // models: services/relay/src/modules/control_plane/lost_track_lookup_job.rs
 // models: services/relay/src/modules/control_plane/sequences/subscribe.rs
 // models: services/relay/src/modules/control_plane/sequences/publish.rs
@@ -80,7 +81,7 @@ module relay_handover {
     pubs: str -> Publisher,
     links: Key -> Link,
     viewers: str -> Viewer,
-    // `Track::lookups`: lookups since a producer last joined the relay's track.
+    // `PublisherSearch::lookups`: lookups since a producer last joined the relay's track.
     lookups: str -> int,
     // Relays asked since the relay's track last had a producer, while its viewer waits.
     tried: str -> Set[str],
@@ -136,7 +137,7 @@ module relay_handover {
   pure def isAsked(s: State, r: str): bool =
     PUBLISHERS.exists(p => HOME.get(p) == r and s.pubs.get(p).feed == Requested)
 
-  // `pending_producers`.
+  // `PublisherSearch::attempts`.
   pure def isPending(s: State, r: str): bool = or {
     isAsked(s, r),
     KEYS.exists(k => k.down == r and Set(Asked, Waits, Accepted, OkDone, Refused).contains(s.links.get(k))),
@@ -228,7 +229,7 @@ module relay_handover {
     val offered = KEYS.exists(k => k.up == r and Set(Offered, Taken).contains(s.links.get(k)))
     if (s.draining.contains(r) and not(offered) and not(downstreamRemains(s, r))) release(s, r) else s
 
-  // `Track::producer_joined`, for a relay that may have taken a producer.
+  // `PublisherSearch::producer_joined`, for a relay that may have taken a producer.
   pure def joined(s: State, r: str): State =
     if (isFed(s, r)) { ...s, lookups: s.lookups.set(r, 0), tried: s.tried.set(r, Set()) } else s
 

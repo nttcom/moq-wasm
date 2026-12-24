@@ -16,16 +16,16 @@ use crate::modules::{
     },
     data_plane::{cache::store::TrackCacheStore, ingress::ingest_task::IngestTask},
     directory::{
-        InMemoryLocalPubSubDirectory,
+        InMemoryLocalPubSubDirectory, TrackEntry,
+        publisher_search::{Attempt, AttemptId},
         track::{
-            DownstreamSubscription, PendingProducer, Producer, ProducerState,
-            SubscriptionInitiator, TrackState,
+            DownstreamSubscription, Producer, ProducerState, SubscriptionInitiator, TrackState,
         },
     },
     domain::{
-        delivery_control::DeliveryControl, publisher_match::PublisherMatch,
-        runner_signals::DownstreamRunnerSignals, session_id::SessionId, session_peer::SessionPeer,
-        track_key::TrackKey,
+        delivery_control::DeliveryControl, publisher_id::PublisherId,
+        publisher_match::PublisherMatch, runner_signals::DownstreamRunnerSignals,
+        session_id::SessionId, session_peer::SessionPeer, track_key::TrackKey,
     },
     namespace_registry::{NamespaceRegistry, namespace_state::NamespaceSubscription},
     session::{
@@ -43,7 +43,7 @@ use crate::modules::{
     },
 };
 
-pub(crate) const PREFIX_CLIENT: PendingProducer = PendingProducer {
+pub(crate) const PREFIX_CLIENT: Attempt = Attempt {
     match_kind: PublisherMatch::Prefix,
     peer: SessionPeer::Client,
 };
@@ -65,6 +65,16 @@ pub(crate) fn client_subscription(interest: NamespaceInterest) -> NamespaceSubsc
         peer: SessionPeer::Client,
         forward: true,
     }
+}
+
+/// Starts the attempt of an upstream SUBSCRIBE to a publisher no test uses, so
+/// no lookup skips a publisher for it.
+pub(crate) fn start_attempt(
+    table: &InMemoryLocalPubSubDirectory,
+    entry: &TrackEntry,
+    attempt: Attempt,
+) -> AttemptId {
+    table.start_attempts(entry, [(PublisherId::Session(SessionId::MAX), attempt)])[0]
 }
 
 pub(crate) fn track_key() -> TrackKey {

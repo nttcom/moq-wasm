@@ -34,7 +34,7 @@ pub(super) struct Entry {
     pub(super) consumers: BTreeSet<String>,
     pub(super) pending: usize,
     pub(super) pending_client: usize,
-    /// `Track::client_producer`; `Created` while nothing ever waited on it.
+    /// `PublisherSearch::client_producer`; `Created` while nothing ever waited on it.
     pub(super) client_producer: Creation,
     pub(super) subscribing: BTreeSet<String>,
     pub(super) last_producer_end: bool,

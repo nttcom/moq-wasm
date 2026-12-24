@@ -1,6 +1,6 @@
 // A model of one track's entry in the relay's directory
-// (services/relay/src/modules/directory/track.rs and directory.rs) and the
-// sequences that change it: control_plane/sequences/subscribe.rs,
+// (services/relay/src/modules/directory/track.rs, publisher_search.rs and
+// directory.rs) and the sequences that change it: control_plane/sequences/subscribe.rs,
 // subscribe/track_creation_task.rs and subscribe/pending_producer_task.rs,
 // publish.rs, publish_namespace.rs (`join_tracks_wanting_publishers` and
 // `join_tracks_wanting_publisher_relays`), unsubscribe.rs,
@@ -89,7 +89,7 @@ module track {
     gen: int,
     producers: Set[Producer],
     consumers: Set[str],
-    pending: int,              // `pending_producers`
+    pending: int,              // `PublisherSearch::attempts`
     // Those of `pending` that can bring a client producer: creators and
     // tasks of client publishers.
     pendingClient: int,
@@ -109,7 +109,7 @@ module track {
     | Subscribed   // answered SUBSCRIBE_OK, not told PUBLISH_DONE
 
   // `client` while `Waiting`: the wait is for a client producer
-  // (`Track::client_producer`), not for the creation.
+  // (`PublisherSearch::client_producer`), not for the creation.
   type Sub = { phase: SubPhase, gen: int, attempts: int, client: bool }
 
   // A `TrackCreationTask`'s progress. It outlives the SUBSCRIBE that started
@@ -133,7 +133,7 @@ module track {
   type State = {
     track: Track,
     creations: int -> Creation,
-    // `Track::client_producer` of each entry, which a relay's SUBSCRIBE waits
+    // `PublisherSearch::client_producer` of each entry, which a relay's SUBSCRIBE waits
     // on while only relays feed the track.
     clientCreations: int -> Creation,
     nextGen: int,
@@ -283,7 +283,7 @@ module track {
     else
       val left = { ...t, producers: t.producers.filter(p => p.pub != publisher) }
       if (left.producers != Set()) endRelayConsumers({ ...state, track: left })
-      // `Track::outlive_last_producer`.
+      // `PublisherSearch::outlive_last_producer`.
       else if (left.pending > 0)
         {
           ...state,
@@ -334,7 +334,7 @@ module track {
     val removed = { ...state, track: left, alive: state.alive.exclude(released.map(upstreamOf)) }
     if (left.producers != Set()) removed
     else if (downstream and not(hadProducers)) removed
-    // `Track::outlive_last_producer`.
+    // `PublisherSearch::outlive_last_producer`.
     else if (downstream and left.pending > 0)
       {
         ...removed,
@@ -364,7 +364,7 @@ module track {
   pure def lookup(state: State, x: str, attempts: int): State =
     val t = state.track
     if (t.live and t.producers != Set() and isRelay(x) and not(hasClientProducer(t)))
-      // `Track::await_client_producer`.
+      // `PublisherSearch::await_client_producer`.
       val start = t.pendingClient == 0
       val awaited = if (start) { ...t, pending: t.pending + 1, pendingClient: 1 } else t
       {
@@ -402,19 +402,17 @@ module track {
     if (sub.attempts + 1 < UPSTREAM_ATTEMPTS) lookup(released, x, sub.attempts + 1)
     else { ...released, subs: released.subs.set(x, idleSub) }
 
-  // `subscribe_publishers`.
+  // `subscribe_publishers`, which starts nothing for an entry that is gone.
   pure def spawnTasks(state: State, g: int, publishers: Set[str]): State =
     val t = state.track
-    {
+    if (not(isLive(t, g))) state
+    else {
       ...state,
-      track:
-        if (isLive(t, g))
-          {
-            ...t,
-            pending: t.pending + publishers.size(),
-            pendingClient: t.pendingClient + publishers.filter(p => not(isRelay(p))).size(),
-          }
-        else t,
+      track: {
+        ...t,
+        pending: t.pending + publishers.size(),
+        pendingClient: t.pendingClient + publishers.filter(p => not(isRelay(p))).size(),
+      },
       tasks: state.tasks.union(publishers.map(p => { id: state.nextId, gen: g, pub: p, phase: Begin })),
       nextId: state.nextId + 1,
     }
