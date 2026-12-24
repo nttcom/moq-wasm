@@ -128,7 +128,7 @@ async fn record_until_interrupted(session: &Session, args: &Args) -> Result<()> 
     };
     if let Some((task, _)) = upload_task {
         tracing::info!("waiting for the uploads to finish");
-        task.finish().await;
+        task.finish(None).await;
     }
     result.map(drop)
 }

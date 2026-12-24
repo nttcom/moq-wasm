@@ -74,6 +74,10 @@ The Rust and Python SDKs share the core API of `moqt::client`: [Python and Rust 
 
 Keep models in `docs/architecture/<package>/models/`. `.github/scripts/check-model-sync.py`, `.github/workflows/models.yml`, and `docs/architecture/moqt/models/mbt.sh` discover them at that depth.
 
+## tla-ts models
+
+`wasm/models/` models the state machines of `sdk/js` in TypeScript. Its [README](wasm/models/README.md) has the conventions and `check.sh`, and [state-machines.md](wasm/state-machines.md) lists which machines have a model.
+
 ## Dependency and tooling decisions
 
 [`decisions/`](decisions/) holds one ADR per external dependency or tool, shared by every package that records a use of it. An ADR that covers several packages lists them under `Usage`. The `Dependencies` section of [coding-style.md](../../.agents/rules/coding-style.md#dependencies) says when to add or update an ADR.
@@ -125,6 +129,7 @@ The `Used by` column lists the packages whose use the ADR records. `cargo tree -
 | `pytest-timeout` | [pytest-timeout.md](decisions/pytest-timeout.md) | `python` |
 | `@microsoft/api-extractor` | [api-extractor.md](decisions/api-extractor.md) | `wasm` |
 | `oxlint`, `oxlint-tsgolint` | [oxlint.md](decisions/oxlint.md) | `wasm` |
+| `tla` (tla-ts) | [tla-ts.md](decisions/tla-ts.md) | `wasm` (models, run by hand) |
 | `typedoc` | [typedoc.md](decisions/typedoc.md) | `wasm` |
 
 ### C libraries and their toolchain

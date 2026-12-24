@@ -23,6 +23,25 @@ async def test_a_subscribe_to_a_missing_track_raises_a_request_error_with_its_co
     await subscriber.close()
 
 
+async def test_a_second_subscribe_of_a_track_raises_a_request_error_with_duplicate_subscription(relay_url):
+    # Arrange: the relay holds one subscription to a track per session (draft-18 §5.1)
+    namespace = [*room(), "alice"]
+    publisher, _ = await publisher_with_track(relay_url, namespace)
+    subscriber = await connect(relay_url)
+    objects = await within(subscriber.subscribe(namespace, TRACK))
+
+    # Act
+    with pytest.raises(moq_wasm.RequestError) as raised:
+        await within(subscriber.subscribe(namespace, TRACK))
+
+    # Assert
+    rejected = raised.value
+    assert (rejected.message_type, rejected.code) == ("SUBSCRIBE", moq_wasm.RequestErrorCode.DUPLICATE_SUBSCRIPTION)
+    assert rejected.reason == "duplicate subscription"
+    assert objects is not None
+    await close_all(subscriber, publisher)
+
+
 async def test_a_fetch_of_a_range_the_track_does_not_have_raises_a_request_error(relay_url):
     # Arrange
     namespace = [*room(), "alice"]

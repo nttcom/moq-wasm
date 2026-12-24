@@ -5,7 +5,6 @@ import re
 import socket
 import subprocess
 import time
-import urllib.request
 import uuid
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
@@ -56,13 +55,6 @@ def wait_until(ready, what: str) -> None:
             return
         time.sleep(0.2)
     raise TimeoutError(f"{what} did not become ready")
-
-
-def vts_answers(port: int) -> bool:
-    try:
-        return urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz", timeout=1).status == 200
-    except OSError:
-        return False
 
 
 def logged(log: Path, text: str) -> bool:
@@ -134,21 +126,9 @@ class Relay:
 @pytest.fixture(scope="session")
 def relay_auth(tmp_path_factory):
     logs = tmp_path_factory.mktemp("relay")
-    vts_port = free_port(socket.SOCK_STREAM)
-    vts = subprocess.Popen(
-        [TARGET / "vts"],
-        cwd=REPO_ROOT,
-        env={
-            **os.environ,
-            "VTS_PORT": str(vts_port),
-            "VTS_APPS_FILE": APPS_FILE,
-            "VTS_TEMPORARY_APP_SECRET": TEMPORARY_APP_SECRET,
-        },
-        stdout=open(logs / "vts.log", "w"),
-        stderr=subprocess.STDOUT,
-    )
+    while (vts := launch_vts(logs, vts_port := free_port(socket.SOCK_STREAM))) is None:
+        pass
     try:
-        wait_until(lambda: vts_answers(vts_port), "VTS")
         apps = json.loads((REPO_ROOT / APPS_FILE).read_text())
         relay_secret = next(app["secret"] for app in apps if app["appId"] == RELAY_APP_ID)
         token = signed_token(RELAY_APP_ID, relay_secret)
@@ -160,39 +140,50 @@ def relay_auth(tmp_path_factory):
         stop(vts)
 
 
-def launch_relay(auth: RelayAuth, relay_id: str, env: dict[str, str] | None, port: int) -> subprocess.Popen | None:
-    log = auth.logs / f"{relay_id}-{port}-{time.monotonic_ns()}.log"
-    process = subprocess.Popen(
-        [TARGET / "relay"],
-        cwd=REPO_ROOT,
-        env={
-            **os.environ,
-            **auth.env,
-            "RELAY_ID": relay_id,
-            "RELAY_PORT": str(port),
-            "RELAY_ADVERTISE_HOST": "127.0.0.1",
-            "RELAY_INNER_CA_FILE": str(REPO_ROOT / "services" / "relay" / "keys" / "cert.pem"),
-            "RELAY_PUBLIC_HOST": f"127.0.0.1:{port}",
-            "OTEL_SDK_DISABLED": "true",
-            **(env or {}),
-        },
-        stdout=open(log, "w"),
-        stderr=subprocess.STDOUT,
-    )
+def launch_server(command: list, env: dict[str, str], log: Path, ready: str) -> subprocess.Popen | None:
+    """Starts a server and waits until it logs `ready`; None when another process took its port
+    between the probe and the bind, so the caller picks another."""
+    process = subprocess.Popen(command, cwd=REPO_ROOT, env=env, stdout=open(log, "w"), stderr=subprocess.STDOUT)
 
     def started() -> bool:
         if process.poll() is not None:
             if logged(log, "Address already in use"):
                 return True
-            raise RuntimeError(f"{relay_id} exited with code {process.returncode}; see {log}")
-        return logged(log, "Relay server started")
+            raise RuntimeError(f"{log.stem} exited with code {process.returncode}; see {log}")
+        return logged(log, ready)
 
     try:
-        wait_until(started, relay_id)
+        wait_until(started, log.stem)
     except BaseException:
         stop(process)
         raise
     return None if process.returncode is not None else process
+
+
+def launch_vts(logs: Path, port: int) -> subprocess.Popen | None:
+    env = {
+        **os.environ,
+        "VTS_PORT": str(port),
+        "VTS_APPS_FILE": APPS_FILE,
+        "VTS_TEMPORARY_APP_SECRET": TEMPORARY_APP_SECRET,
+    }
+    return launch_server([TARGET / "vts"], env, logs / f"vts-{port}.log", "vts listening")
+
+
+def launch_relay(auth: RelayAuth, relay_id: str, env: dict[str, str] | None, port: int) -> subprocess.Popen | None:
+    log = auth.logs / f"{relay_id}-{port}-{time.monotonic_ns()}.log"
+    env = {
+        **os.environ,
+        **auth.env,
+        "RELAY_ID": relay_id,
+        "RELAY_PORT": str(port),
+        "RELAY_ADVERTISE_HOST": "127.0.0.1",
+        "RELAY_INNER_CA_FILE": str(REPO_ROOT / "services" / "relay" / "keys" / "cert.pem"),
+        "RELAY_PUBLIC_HOST": f"127.0.0.1:{port}",
+        "OTEL_SDK_DISABLED": "true",
+        **(env or {}),
+    }
+    return launch_server([TARGET / "relay"], env, log, "Relay server started")
 
 
 @contextmanager
@@ -247,17 +238,19 @@ def redis_image() -> str:
 
 @contextmanager
 def started_redis(logs: Path):
-    port = free_port(socket.SOCK_STREAM)
     name = f"python-binding-redis-{uuid.uuid4().hex[:8]}"
     log = logs / "redis.log"
     process = subprocess.Popen(
-        ["docker", "run", "--rm", "--name", name, "-p", f"127.0.0.1:{port}:6379", redis_image()],
+        ["docker", "run", "--rm", "--name", name, "-p", "127.0.0.1::6379", redis_image()],
         stdout=open(log, "w"),
         stderr=subprocess.STDOUT,
     )
     try:
         wait_until(lambda: logged(log, "Ready to accept connections"), "redis")
-        yield f"redis://127.0.0.1:{port}"
+        address = subprocess.run(
+            ["docker", "port", name, "6379/tcp"], check=True, capture_output=True, text=True
+        ).stdout.strip()
+        yield f"redis://{address}"
     finally:
         subprocess.run(["docker", "rm", "-f", name], capture_output=True)
         process.wait(timeout=30)

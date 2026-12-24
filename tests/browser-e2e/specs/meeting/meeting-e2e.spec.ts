@@ -895,22 +895,35 @@ test('a viewer hears a member who joined with datagram audio', async ({ browser 
 })
 
 /// The room noise of a quiet microphone, about -84 dBov: far below speech, yet costing as much to send.
-async function replaceMicrophoneWithRoomNoise(page: Page): Promise<void> {
-  await page.evaluate(() => {
-    navigator.mediaDevices.getUserMedia = async () => {
-      const context = new AudioContext({ sampleRate: 48_000 })
-      const buffer = context.createBuffer(1, 48_000, 48_000)
-      const samples = buffer.getChannelData(0)
-      for (let i = 0; i < samples.length; i++) {
-        samples[i] = (Math.random() * 2 - 1) * 1e-4
+const ROOM_NOISE_AMPLITUDE = 1e-4
+/// The rumble of a fan next to the microphone, about -28 dBov: white noise through a low-pass of
+/// this smoothing, all of which RNNoise takes out within seconds. Of white noise, or of a rumble
+/// with much more treble, some random buffers keep a good part for half a minute.
+const FAN_NOISE_AMPLITUDE = 0.43
+const FAN_NOISE_SMOOTHING = 0.05
+
+/// `smoothing` of 1 leaves the noise white.
+async function replaceMicrophoneWithNoise(page: Page, amplitude: number, smoothing = 1): Promise<void> {
+  await page.evaluate(
+    ({ amplitude, smoothing }) => {
+      navigator.mediaDevices.getUserMedia = async () => {
+        const context = new AudioContext({ sampleRate: 48_000 })
+        const buffer = context.createBuffer(1, 48_000, 48_000)
+        const samples = buffer.getChannelData(0)
+        let sample = 0
+        for (let i = 0; i < samples.length; i++) {
+          sample += smoothing * ((Math.random() * 2 - 1) * amplitude - sample)
+          samples[i] = sample
+        }
+        const noise = new AudioBufferSourceNode(context, { buffer, loop: true })
+        const destination = context.createMediaStreamDestination()
+        noise.connect(destination)
+        noise.start()
+        return destination.stream
       }
-      const noise = new AudioBufferSourceNode(context, { buffer, loop: true })
-      const destination = context.createMediaStreamDestination()
-      noise.connect(destination)
-      noise.start()
-      return destination.stream
-    }
-  })
+    },
+    { amplitude, smoothing }
+  )
 }
 
 test('a quiet microphone sends next to nothing unless its member turned that off on the join form', async ({
@@ -927,7 +940,7 @@ test('a quiet microphone sends next to nothing unless its member turned that off
     await joinRoom(alice.page, roomName, 'alice', 'a')
     await joinRoom(carol.page, roomName, 'carol', 'a', { skipSilence: false })
     for (const { page } of [alice, carol]) {
-      await replaceMicrophoneWithRoomNoise(page.page)
+      await replaceMicrophoneWithNoise(page.page, ROOM_NOISE_AMPLITUDE)
       await enableMedia(page, { camera: false })
     }
 
@@ -957,6 +970,81 @@ test('a quiet microphone sends next to nothing unless its member turned that off
     expect(Math.max(...aliceKbps), `alice's audio ${aliceKbps.join(', ')} kbps`).toBeLessThanOrEqual(1)
   } finally {
     await Promise.all([alice, carol, bob].map(({ context }) => context.close()))
+  }
+})
+
+// Serialized into the page, so nothing outside its body is in scope.
+function recordPlayedLevels(): void {
+  const page = window as unknown as { playedLevels: number[] }
+  page.playedLevels = []
+  const start = AudioBufferSourceNode.prototype.start
+  AudioBufferSourceNode.prototype.start = function (...args: Parameters<typeof start>) {
+    const samples = this.buffer?.getChannelData(0)
+    if (samples) {
+      page.playedLevels.push(Math.sqrt(samples.reduce((sum, sample) => sum + sample * sample, 0) / samples.length))
+    }
+    start.apply(this, args)
+  }
+}
+
+/// The mean RMS of the last 50 pieces of sound the page scheduled to play, about a second.
+function playedLevel(page: Page): Promise<number> {
+  return page.evaluate(() => {
+    const levels = (window as unknown as { playedLevels: number[] }).playedLevels.slice(-50)
+    return levels.length === 50 ? levels.reduce((sum, level) => sum + level, 0) / levels.length : Number.NaN
+  })
+}
+
+// Serialized into the page, so nothing outside its body is in scope.
+function countProcessorErrors(): void {
+  const page = window as unknown as { processorErrors: number }
+  page.processorErrors = 0
+  window.AudioWorkletNode = class extends AudioWorkletNode {
+    constructor(...args: ConstructorParameters<typeof AudioWorkletNode>) {
+      super(...args)
+      this.addEventListener('processorerror', () => page.processorErrors++)
+    }
+  }
+}
+
+test('the meeting takes the noise of a fan out of the microphone while RNNoise is ticked', async ({ browser }) => {
+  // Arrange: alice's microphone picks up a fan, which she sends even where it is quiet
+  const alice = await arrangeMeetingClient(browser)
+  const bob = await arrangeMeetingClient(browser)
+
+  try {
+    const roomName = `e2e-rnnoise-${Date.now()}`
+    await joinRoom(alice.page, roomName, 'alice', 'a', { skipSilence: false })
+    await alice.page.page.evaluate(countProcessorErrors)
+    await replaceMicrophoneWithNoise(alice.page.page, FAN_NOISE_AMPLITUDE, FAN_NOISE_SMOOTHING)
+    await enableMedia(alice.page, { camera: false })
+    await bob.page.page.evaluate(recordPlayedLevels)
+    await joinRoom(bob.page, roomName, 'bob', 'b')
+    await expectTrackStatus(bob.page.page, 'audio', 'alice', 'subscribed', 60_000)
+    const heard = () => playedLevel(bob.page.page)
+    const rnnoiseCheckbox = alice.page.page.getByTestId('meeting-rnnoise-checkbox')
+
+    // Assert: the meeting starts with RNNoise on, and bob hears next to no fan
+    await expect.poll(heard, { timeout: 30_000 }).toBeLessThan(0.01)
+
+    // Act / Assert: without RNNoise bob hears the fan
+    await alice.page.page.getByTestId('microphone-options-button').click()
+    await alice.page.page.getByRole('menuitem', { name: '設定' }).click()
+    await expect(rnnoiseCheckbox).toBeChecked()
+    await rnnoiseCheckbox.uncheck()
+    await expect.poll(heard, { timeout: 30_000 }).toBeGreaterThan(0.02)
+
+    // Act / Assert: ticking it again takes the fan out
+    await rnnoiseCheckbox.check()
+    await expect.poll(heard, { timeout: 30_000 }).toBeLessThan(0.01)
+
+    // Assert: the silence was not that of a failed worklet
+    expect(
+      await alice.page.page.evaluate(() => (window as unknown as { processorErrors: number }).processorErrors)
+    ).toBe(0)
+  } finally {
+    await alice.context.close()
+    await bob.context.close()
   }
 })
 

@@ -24,6 +24,7 @@ pub(crate) const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
 pub(crate) struct StateSyncTask {
     handle: JoinHandle<()>,
     finish_sender: Option<oneshot::Sender<()>>,
+    recording_id: String,
 }
 
 impl StateSyncTask {
@@ -36,6 +37,7 @@ impl StateSyncTask {
         let mut terminate = signal(SignalKind::terminate())?;
         let mut interrupt = signal(SignalKind::interrupt())?;
         let (finish_sender, mut finish_receiver) = oneshot::channel();
+        let recording_id = lock(&record_state).id.clone();
         let handle = tokio::spawn(async move {
             let mut poll = tokio::time::interval(POLL_INTERVAL);
             poll.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -81,6 +83,7 @@ impl StateSyncTask {
         Ok(Self {
             handle,
             finish_sender: Some(finish_sender),
+            recording_id,
         })
     }
 
@@ -89,7 +92,7 @@ impl StateSyncTask {
             let _ = sender.send(());
         }
         if let Err(error) = (&mut self.handle).await {
-            tracing::error!(%error, "state sync task failed");
+            tracing::error!(recording_id = %self.recording_id, %error, "state sync task failed");
         }
     }
 }
@@ -130,7 +133,9 @@ mod tests {
     use super::*;
     use crate::{
         room_state::MemberStatus,
-        test_support::{room_record, room_record_key, scratch_dir, unreachable_dispatcher},
+        test_support::{
+            ErrorLogs, room_record, room_record_key, scratch_dir, unreachable_dispatcher,
+        },
     };
 
     #[tokio::test]
@@ -179,5 +184,31 @@ mod tests {
             ..lock(&record_state).clone()
         };
         assert_eq!(written, expected);
+    }
+
+    #[tokio::test]
+    async fn a_failed_state_sync_task_logs_the_recording_it_belongs_to() {
+        // Arrange: a task that ends without returning
+        let dir = scratch_dir();
+        let store = RecordingStore::open(&url::Url::from_directory_path(&dir).unwrap()).unwrap();
+        let sync = StateSyncTask::run(
+            store,
+            Arc::new(Mutex::new(room_record(RoomState::Starting))),
+            watch::channel(false).0,
+            unreachable_dispatcher(),
+        )
+        .unwrap();
+        sync.handle.abort();
+        let (errors, _guard) = ErrorLogs::capture();
+
+        // Act
+        sync.finish().await;
+
+        // Assert
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(
+            errors.take(),
+            [("state sync task failed".to_string(), Some("id".to_string()))]
+        );
     }
 }

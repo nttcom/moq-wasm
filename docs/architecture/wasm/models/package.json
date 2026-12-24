@@ -1,0 +1,5 @@
+{
+  "name": "wasm-models",
+  "private": true,
+  "type": "module"
+}

@@ -91,8 +91,9 @@ module origin {
   // `ensure_track`
   action ensureTrack = s' = { ...s, registered: true, ended: false }
 
-  // `end_track`: withdraws a PUBLISH in flight (`withdrawPublish`), waits for
-  // `publishing`, takes every outlet and sends PUBLISH_DONE on the serving
+  // `end_track`: withdraws a PUBLISH in flight (`withdrawPublish`) and any
+  // queued behind it, which are never sent and so have no state here, waits
+  // for `publishing`, takes every outlet and sends PUBLISH_DONE on the serving
   // ones.
   action endTrack = all {
     s.registered,

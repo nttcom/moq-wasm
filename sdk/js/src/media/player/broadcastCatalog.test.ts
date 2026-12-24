@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { BroadcastCatalog, type BroadcastCatalogListener, catalogText } from './broadcastCatalog'
+import { RequestErrorCode } from '../../core/requestError'
 import { SessionClosedError, type PublishDone } from '../../core/session'
 import { FakeTextTrackSession } from './testing/fakeTextTrackSession'
 import { settle } from '../../testing/settle'
@@ -157,6 +158,45 @@ test('a held SUBSCRIBE answered after close and a new start unsubscribes only it
   // Assert: both held SUBSCRIBEs were answered; the new start's stays
   expect(fake.subscriptions).toHaveLength(2)
   expect(fake.open('catalog')).toHaveLength(1)
+})
+
+test('a SUBSCRIBE refused after close and a new start leaves the new start in place', async () => {
+  // Arrange
+  const fake = new FakeTextTrackSession()
+  fake.holdNextSubscribe()
+  const catalog = new BroadcastCatalog(fake.session, ['room', 'alice'])
+  const refused = expect(catalog.start()).rejects.toThrow('refused')
+  await catalog.close()
+  await catalog.start()
+
+  // Act
+  fake.releaseSubscribe(0x1n)
+  await refused
+  await catalog.start()
+
+  // Assert: the last start returned the running one instead of subscribing again
+  expect(fake.open('catalog')).toHaveLength(1)
+})
+
+test('a start after a refused wait for the publisher subscribes again', async () => {
+  // Arrange
+  const fake = new FakeTextTrackSession()
+  fake.absent = true
+  const catalog = new BroadcastCatalog(fake.session, ['room', 'alice'], { onLog: () => {} })
+  fake.refuseNextSubscribe(RequestErrorCode.TrackDoesNotExist)
+  fake.refuseNextSubscribe(0x1n)
+  await catalog.start()
+  await settle()
+  fake.appear()
+
+  // Act
+  const text = catalogText(catalog)
+  await settle()
+
+  // Assert: the absence from before the refusal does not reject the new read
+  const [subscription] = fake.open('catalog')
+  subscription.deliver(1n, 'catalog')
+  expect(await text).toBe('catalog')
 })
 
 test('a PUBLISH_DONE of the catalog reports the publisher absent with it and subscribes again', async () => {

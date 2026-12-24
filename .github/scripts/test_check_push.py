@@ -28,6 +28,19 @@ class PushDirectories(unittest.TestCase):
         self.assertEqual(hook.push_directories("git status && git -C /abs push", "/repo"), ["/abs"])
         self.assertEqual(hook.push_directories("FOO=1 git push", "/repo"), ["/repo"])
 
+    def test_a_push_after_shell_reserved_words_is_found(self):
+        for command in (
+            "if true; then git push; fi",
+            "if false; then :; else git push; fi",
+            "for b in x; do git push; done",
+            "! git push",
+            "{ git push; }",
+            "time git push",
+            "time -p git push",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(hook.push_directories(command, "/repo"), ["/repo"])
+
     def test_non_push_commands_are_ignored(self):
         for command in ("git status", "echo git push", "git log --grep push", "cd sub && git status", "git push origin --delete b"):
             self.assertEqual(hook.push_directories(command, "/repo"), [])
