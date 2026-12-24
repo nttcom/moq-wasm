@@ -177,7 +177,13 @@ fn replay<D: Driver>(traces: &[Trace]) -> BTreeMap<String, usize> {
                     let picks: String = step
                         .picks
                         .iter()
-                        .map(|(name, value)| format!(" {name}={value}"))
+                        .map(|(name, value)| {
+                            let value = value
+                                .get("#bigint")
+                                .and_then(Value::as_str)
+                                .map_or_else(|| value.to_string(), str::to_owned);
+                            format!(" {name}={value}")
+                        })
                         .collect();
                     eprintln!("{path} step {}: {}{picks}", index + 1, step.action);
                     driver.step(before, step).await;
