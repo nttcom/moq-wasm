@@ -961,6 +961,7 @@ mod tests {
     };
     use crate::{
         RequestFailure, Session, SessionEvent, TransportSendError,
+        fetch::FetchOption,
         modules::{
             moqt::{
                 control_plane::{
@@ -1166,6 +1167,54 @@ mod tests {
             panic!("expected FETCH_CANCEL");
         };
         assert_eq!(fetch_cancel.request_id(), REQUEST_ID);
+    }
+
+    #[tokio::test]
+    async fn a_dropped_fetch_is_cancelled_when_its_ok_arrives_late() {
+        // Arrange: the requester gives up on the FETCH before any answer
+        let (client, server) = spawn_connected_native_sessions("dropped-fetch-late-ok").await;
+        let mut subscriber = client.subscriber();
+        let fetch = tokio::spawn(async move {
+            subscriber
+                .fetch(
+                    TrackNamespace::from(["ns"]),
+                    TrackName::from("track"),
+                    Location {
+                        group_id: 0,
+                        object_id: 0,
+                    },
+                    Location {
+                        group_id: 1,
+                        object_id: 0,
+                    },
+                    FetchOption::default(),
+                )
+                .await
+        });
+        let SessionEvent::Fetch(handler) = next_event(&server).await else {
+            panic!("expected FETCH");
+        };
+        let request_id = handler.request_id;
+        fetch.abort();
+        let _ = fetch.await;
+
+        // Act: the publisher answers FETCH_OK late
+        handler
+            .ok(
+                false,
+                Location {
+                    group_id: 1,
+                    object_id: 0,
+                },
+            )
+            .await
+            .unwrap();
+
+        // Assert: draft-14 §9.19, the requester cancels the FETCH it abandoned
+        let SessionEvent::FetchCancel(cancel) = next_event(&server).await else {
+            panic!("expected FETCH_CANCEL");
+        };
+        assert_eq!(cancel.request_id(), request_id);
     }
 
     #[tokio::test]
