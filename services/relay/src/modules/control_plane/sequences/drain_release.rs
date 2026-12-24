@@ -109,6 +109,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_published_track_with_an_unanswered_forwarded_publish_stays() {
+        // Arrange
+        let ctx = upstream_release_context(SubscriptionInitiator::Publisher).await;
+        let _offer = ctx
+            .table
+            .begin_forwarded_publish(&track_key(), 100)
+            .unwrap();
+
+        // Act
+        release(&ctx).await;
+
+        // Assert
+        assert!(ctx.recorded.unsubscribed_request_ids().is_empty());
+        assert!(ctx.recorded.ingests_stopped().is_empty());
+    }
+
+    #[tokio::test]
     async fn a_track_the_relay_subscribed_to_is_left_to_its_subscribers() {
         // Arrange
         let ctx = upstream_release_context(SubscriptionInitiator::Subscriber).await;
