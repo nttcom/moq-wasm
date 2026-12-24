@@ -11,6 +11,8 @@ on:
       - "crates/moqt/src/**"
       - "crates/robotics/**"
       - "services/relay/src/**"
+      # The code of the handwritten tla-ts models, for model-sync.
+      - "sdk/js/src/media/player/broadcastCatalog.ts"
       - "docs/architecture/*/models/**"
       - ".github/scripts/check-model-sync.py"
       - ".github/workflows/models.yml"
