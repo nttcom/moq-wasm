@@ -29,8 +29,11 @@ use crate::{
         moqt::{
             control_plane::{
                 constants::TerminationErrorCode,
-                control_messages::messages::publish_namespace_done::PublishNamespaceDone,
-                enums::RequestId, namespace_interest::NamespaceInterest,
+                control_messages::messages::{
+                    publish_namespace_done::PublishNamespaceDone, unsubscribe::Unsubscribe,
+                },
+                enums::RequestId,
+                namespace_interest::NamespaceInterest,
             },
             data_plane::{
                 object_ledger::ObjectLedger,
@@ -394,6 +397,23 @@ impl SessionContext {
         }
     }
 
+    /// Forgets the one PUBLISH_NAMESPACE whose request stream ended; others
+    /// of the same namespace stay.
+    pub(crate) fn forget_ended_namespace_request(
+        self: &Arc<Self>,
+        from: u64,
+        request_id: LogicalId,
+    ) {
+        lock_ignoring_poison(&self.published_namespaces).remove(&request_id);
+        let session = self.clone();
+        executor::try_spawn("forget an ended PUBLISH_NAMESPACE", async move {
+            session
+                .forget_carried_namespaces(Some(from), |id, _| *id == request_id)
+                .await;
+        });
+    }
+
+    /// PUBLISH_NAMESPACE_CANCEL names a namespace, so every request of it ends.
     pub(crate) fn forget_cancelled_namespace(
         self: &Arc<Self>,
         from: u64,
@@ -428,6 +448,7 @@ impl SessionContext {
                 .collect()
         });
         for (request_id, namespace) in removed {
+            let still_published = self.publishes_namespace(&namespace);
             // `None` once the connection it was sent on is gone: every live
             // connection is newer.
             let sent_on = self
@@ -440,16 +461,23 @@ impl SessionContext {
                 {
                     continue;
                 }
-                let done = PublishNamespaceDone::new(namespace.clone());
-                if let Err(error) = connection
-                    .control
-                    .notify_end(Notification::PublishNamespaceDone(done))
-                    .await
+                // PUBLISH_NAMESPACE_DONE would withdraw the other requests of
+                // the namespace too, so only this one is cancelled (draft-18
+                // §6.2). Draft-14 cannot withdraw a single request.
+                let withdrawal = if !still_published {
+                    Notification::PublishNamespaceDone(PublishNamespaceDone::new(namespace.clone()))
+                } else if connection.control.version() == Version::Draft18
+                    && let Some(request_id) = connection.wire_request_id(request_id)
                 {
+                    Notification::Unsubscribe(Unsubscribe { request_id })
+                } else {
+                    continue;
+                };
+                if let Err(error) = connection.control.notify_end(withdrawal).await {
                     tracing::warn!(
                         %error,
                         track_namespace = %namespace,
-                        "PUBLISH_NAMESPACE_DONE for a forgotten namespace not sent"
+                        "a forgotten PUBLISH_NAMESPACE not withdrawn"
                     );
                 }
             }

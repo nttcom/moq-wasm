@@ -23,13 +23,15 @@
 //   of the namespace, awaits the `carried` read lock and removes the carried
 //   ones; then it sends PUBLISH_NAMESPACE_DONE on every live connection.
 // - An incoming PUBLISH_NAMESPACE_CANCEL (version/draft14/
-//   control_message_receive_task.rs, draft-18 `peer_ended` in
-//   version/draft18/request_streams/outgoing.rs, unless it follows a GOAWAY) raises
-//   `SessionEvent::PublishNamespaceCancel` to the application and
-//   `SessionContext::forget_cancelled_namespace` removes every
-//   `published_namespaces` entry of the namespace, then spawns the carried
-//   removal, which awaits the `carried` read lock and withdraws the namespace
-//   from the other live connections as `forget` does.
+//   control_message_receive_task.rs) or the end of a draft-18 request stream
+//   (`peer_ended` in version/draft18/request_streams/outgoing.rs, unless it
+//   follows a GOAWAY) raises `SessionEvent::PublishNamespaceCancel` to the
+//   application and removes the `published_namespaces` entries
+//   (`forget_cancelled_namespace`: every one of the namespace;
+//   `forget_ended_namespace_request`: the ended request's, the same here with
+//   one request), then spawns the carried removal, which awaits the `carried`
+//   read lock and withdraws the namespace from the other live connections as
+//   `forget` does.
 // - `migrate` (domains/session/migration_task.rs): under the `carried` write
 //   lock, sends PUBLISH_NAMESPACE again on the new connection for every
 //   carried namespace and awaits its answer; then the new connection becomes
