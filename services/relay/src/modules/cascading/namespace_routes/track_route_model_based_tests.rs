@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use moqt::publish::PublishDoneCode;
-use quint_replay::{Trace, Value, action, boolean, map, nondet, set, tag, var};
+use quint_replay::{Trace, Value, action, boolean, map, nondet, replay_every_trace, set, tag, var};
 use tokio::{
     sync::mpsc,
     task::{self, JoinHandle},
@@ -35,7 +35,6 @@ use crate::modules::{
         relay_harness::fixtures::subscription::upstream_subscription,
         scripted_session::{ScriptedPeer, Sent},
         steps::settle,
-        trace_replay::replay_every_trace,
         track_route_steps::TrackRouteStep,
         within,
     },
@@ -540,5 +539,5 @@ async fn replay(trace: &Trace, replayed: &mut BTreeMap<String, usize>) {
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
 fn the_code_follows_every_trace_of_the_model() {
     // Act / Assert
-    replay_every_trace(b"track route model", replay);
+    replay_every_trace(replay);
 }
