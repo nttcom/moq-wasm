@@ -1423,7 +1423,10 @@ mod tests {
             tokio::time::pause();
             tokio::time::advance(Duration::from_secs(4)).await;
             tokio::time::resume();
-            let mut source = source_on(Broadcast::new(&session, vec!["live".to_string()]), false);
+            let broadcast = Broadcast::new(&session, vec!["live".to_string()]);
+            // Announced already, so the source's PUBLISH waits for the lock without a round trip
+            broadcast.announce().await.unwrap();
+            let mut source = source_on(broadcast, false);
             source.configure_audio("opus", 48_000, 1, None).unwrap();
             for index in 0..3u8 {
                 source
@@ -1434,7 +1437,7 @@ mod tests {
             // Act: the other PUBLISH times out 6 s into the close
             tokio::time::pause();
             let (ended, ()) = tokio::join!(source.writer.broadcast().close(), async {
-                tokio::time::advance(Duration::from_millis(6_100)).await;
+                tokio::time::sleep(Duration::from_millis(6_100)).await;
                 tokio::time::resume();
             });
 
