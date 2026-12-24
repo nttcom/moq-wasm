@@ -1,6 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use object_store::{
     ObjectMeta, ObjectStore, ObjectStoreExt, PutPayload,
     gcp::GoogleCloudStorageBuilder,
@@ -218,10 +218,24 @@ impl RecordingStore {
         self.get_json(&self.state_key(key, file)).await
     }
 
+    /// Refused when it names a file outside the recording's own directory.
     pub(crate) async fn read_manifest(&self, key: &RecordingKey) -> Result<Manifest> {
-        self.get_json(&self.recording_dir(key).join(MANIFEST_NAME))
+        let directory = self.recording_dir(key);
+        let manifest: Manifest = self
+            .get_json(&directory.clone().join(MANIFEST_NAME))
             .await?
-            .with_context(|| format!("recording {} has no manifest", key.id))
+            .with_context(|| format!("recording {} has no manifest", key.id))?;
+        for member in &manifest.members {
+            for file in member.files.iter().chain(&member.screen_share) {
+                ensure!(
+                    Path::parse(&file.key).is_ok_and(|named| named.prefix_matches(&directory)),
+                    "the manifest of recording {} names a file outside it: {}",
+                    key.id,
+                    file.key
+                );
+            }
+        }
+        Ok(manifest)
     }
 
     pub(crate) async fn add_to_room(&self, record: &RoomRecord) -> Result<()> {
@@ -466,6 +480,7 @@ mod tests {
         room_state::{MemberStatus, RoomState},
         test_support::scratch_dir,
     };
+    use serde_json::json;
 
     fn record() -> RoomRecord {
         RoomRecord {
@@ -729,6 +744,36 @@ mod tests {
             cover_frame_name(&["5000-a.jpg".to_string()]),
             Some("5000-a.jpg")
         );
+    }
+
+    #[tokio::test]
+    async fn a_manifest_naming_a_file_outside_its_recording_is_refused() {
+        // Arrange
+        let store = RecordingStore::open(&Url::parse("memory:///").unwrap()).unwrap();
+        let own = key("anon", "1");
+        let manifest_of = |file: &str| {
+            let file = json!({ "key": file, "capture_origin_us": 1 });
+            json!({ "members": [{ "namespace": "anon/room/a", "files": [], "screen_share_files": [file] }] })
+        };
+
+        for (file, accepted) in [
+            ("anon/recordings/1/anon/room/a/1.mp4", true),
+            ("anon/recordings/2/a.mp4", false),
+            ("other/recordings/1/a.mp4", false),
+            ("anon/recordings/10/a.mp4", false),
+            ("anon/recordings/1/../2/a.mp4", false),
+        ] {
+            let path = store.recording_dir(&own).join(MANIFEST_NAME);
+            let manifest = manifest_of(file).to_string();
+            let objects = store.object_store();
+            objects.put(&path, manifest.into()).await.unwrap();
+
+            // Act
+            let read = store.read_manifest(&own).await;
+
+            // Assert
+            assert_eq!(read.is_ok(), accepted, "{file}");
+        }
     }
 
     #[tokio::test]

@@ -119,7 +119,7 @@ Each object has one writer, requiring no database or CAS (identical on `file://`
 | `<app>/state/<id>.composite.json` | Composite job (or recording API on skip or launch failure) | Composite job status |
 | `<app>/state/<id>.transcript.json` | Transcribe job (or recording API on waiting, skip or launch failure) | Transcription job status |
 | `<app>/rooms/<prefix>/<id>` | Recording API | Empty marker for per-room listing |
-| `<app>/recordings/<id>/<namespace>/...`, `<app>/recordings/<id>/manifest.json` | Recording job | Uploaded files and manifest (`files`, `screen_share_files`, `capture_origin_us`) |
+| `<app>/recordings/<id>/<namespace>/...`, `<app>/recordings/<id>/manifest.json` | Recording job | Uploaded files and manifest (`files`, `screen_share_files`, `capture_origin_us`). A manifest, `mp4` or `moq`, naming an object outside its recording's directory is refused |
 | `<app>/recordings/<id>/transcript.json` | Transcribe job | `Transcript`: `version`, `asr`, `origin_unix_us`, `segments` sorted by `start_ms` |
 | `<app>/recordings/<id>/frames/<start_ms>-<source-slug>-<source-hash>.jpg` | Visual index job | JPEG thumbnail of one visual search point |
 
