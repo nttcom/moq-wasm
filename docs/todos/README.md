@@ -8,6 +8,7 @@ One file is one TODO, done in one PR, then deleted; git history keeps it.
 - `high/` — wrong behaviour: a bug, a draft MUST violation, a security hole, or something that blocks other work.
 - `medium/` — a suspected bug, or a shape `.agents/rules/coding-style.md` says to fix.
 - `low/` — cleanup, or a design idea no task needs yet.
+- `future/` — cannot start yet: waits for something outside this repository, such as a browser API. `Next:` names what to check; move it to another directory once that arrives.
 
 When unsure, pick the lower one.
 
