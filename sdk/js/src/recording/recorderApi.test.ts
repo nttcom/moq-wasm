@@ -56,4 +56,35 @@ test('a recorder error is rejected as a RecorderError with its error, or the sta
   expect(withoutError).toBeInstanceOf(RecorderError)
   expect((withoutError as RecorderError).status).toBe(503)
   expect((withoutError as RecorderError).message).toBe('recorder answered 503')
+
+  // Arrange
+  globalThis.fetch = async () => Response.json(null, { status: 502 })
+
+  // Act
+  const nullError = await listRecordings(recorder, 'room/alice').catch((error: unknown) => error)
+
+  // Assert
+  expect(nullError).toBeInstanceOf(RecorderError)
+  expect((nullError as RecorderError).status).toBe(502)
+  expect((nullError as RecorderError).message).toBe('recorder answered 502')
 })
+
+for (const [name, response] of [
+  ['not JSON', () => new Response('not json', { status: 200 })],
+  ['an object without recordings', () => Response.json({}, { status: 200 })],
+  ['JSON null', () => Response.json(null, { status: 200 })]
+] as const) {
+  test(`a 200 with ${name} is rejected as a RecorderError with the status`, async () => {
+    // Arrange
+    const recorder = { url: 'https://recorder.example', token: () => undefined }
+    globalThis.fetch = async () => response()
+
+    // Act
+    const refused = await listRecordings(recorder, 'room/alice').catch((error: unknown) => error)
+
+    // Assert
+    expect(refused).toBeInstanceOf(RecorderError)
+    expect((refused as RecorderError).status).toBe(200)
+    expect((refused as RecorderError).message).toBe('recorder answered without a recordings list')
+  })
+}
