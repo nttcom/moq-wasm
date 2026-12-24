@@ -123,24 +123,19 @@ impl PublishNamespaceDone {
         track_namespace: &TrackNamespace,
     ) {
         let _serialized = ctx.namespaces.lock_relay_session(session_id).await;
-        let Some(subscribed_prefix) = ctx
+        if !ctx
             .namespaces
             .state()
             .release_relay_subscription_after_withdrawal(session_id, track_namespace)
-        else {
+        {
             return;
-        };
+        }
         if let Err(error) = ctx
             .forwarder
-            .unsubscribe_namespace(session_id, subscribed_prefix.clone())
+            .unsubscribe_namespace(session_id, track_namespace.clone())
             .await
         {
-            tracing::debug!(
-                %error,
-                session_id,
-                track_namespace_prefix = %subscribed_prefix,
-                "failed to unsubscribe the withdrawn namespace"
-            );
+            tracing::debug!(%error, session_id, %track_namespace, "failed to unsubscribe the withdrawn namespace");
         }
     }
 
@@ -841,41 +836,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn withdrawing_the_last_child_releases_the_relay_subscription_after_its_parent() {
-        // Arrange
-        let (ctx, relay_recorded, _) =
-            relay_session_publishing("APP/room", &["APP/room", "APP/room/cam1"]).await;
-        withdraw_relay_namespace(&ctx, "APP/room").await;
-
-        // Act
-        withdraw_relay_namespace(&ctx, "APP/room/cam1").await;
-
-        // Assert
-        assert_eq!(
-            relay_recorded.namespace_subscriptions(),
-            vec!["unsubscribe APP/room"]
-        );
-        assert!(
-            ctx.namespaces
-                .state()
-                .relay_subscriptions
-                .sessions_under_prefix(&ns("APP/room"))
-                .is_empty()
-        );
-    }
-
-    #[tokio::test]
-    async fn withdrawing_a_child_under_a_wider_relay_subscription_releases_that_subscription() {
-        // Arrange: the relay session subscribes "APP" but publishes only a child of it
+    async fn withdrawing_a_child_keeps_a_wider_relay_subscription() {
+        // Arrange: "APP" was subscribed, and its own announcement is still on the way
         let (ctx, relay_recorded, _) = relay_session_publishing("APP", &["APP/room/cam1"]).await;
 
         // Act
         withdraw_relay_namespace(&ctx, "APP/room/cam1").await;
 
-        // Assert: the held wider prefix is unsubscribed, not the withdrawn child
-        assert_eq!(
-            relay_recorded.namespace_subscriptions(),
-            vec!["unsubscribe APP"]
+        // Assert
+        assert!(relay_recorded.namespace_subscriptions().is_empty());
+        assert!(
+            ctx.namespaces
+                .state()
+                .relay_subscriptions
+                .sessions_under_prefix(&ns("APP"))
+                .contains(&REMOTE_RELAY)
         );
     }
 }

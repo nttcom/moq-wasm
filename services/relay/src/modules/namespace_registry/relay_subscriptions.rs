@@ -68,25 +68,6 @@ impl RelaySubscriptions {
             .remove(&(session_id, track_namespace.clone()))
     }
 
-    pub(crate) fn remove_covering(
-        &mut self,
-        session_id: SessionId,
-        track_namespace: &TrackNamespace,
-        still_wanted: impl Fn(&TrackNamespace) -> bool,
-    ) -> Option<TrackNamespace> {
-        let prefix = self
-            .subscribed
-            .iter()
-            .find(|(subscriber, held)| {
-                *subscriber == session_id
-                    && track_namespace.starts_with(held)
-                    && !still_wanted(held)
-            })
-            .map(|(_, held)| held.clone())?;
-        self.subscribed.remove(&(session_id, prefix.clone()));
-        Some(prefix)
-    }
-
     pub(crate) fn sessions_under_prefix(
         &self,
         track_namespace_prefix: &TrackNamespace,
