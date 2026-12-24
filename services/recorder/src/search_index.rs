@@ -14,7 +14,7 @@ use url::Url;
 use crate::{
     IndexArgs, IndexTarget, SearchArgs,
     archive_reader::StoredRecording,
-    retry::{RetryPolicy, fetch_identity_token, send_with_retry},
+    retry::{RetryPolicy, busy, fetch_identity_token, send_with_retry},
     room_state::{RecordingFormat, RoomRecord, RoomState},
     store::{RecordingKey, RecordingStore},
     transcript,
@@ -263,7 +263,7 @@ impl Embedder {
         token: Option<&str>,
         policy: RetryPolicy,
     ) -> Result<Vec<Vec<f32>>> {
-        let bytes = send_with_retry(policy, "embedding", url, || async {
+        let bytes = send_with_retry(policy, busy, "embedding", url, || async {
             let mut request = self.http.post(url).json(body).timeout(EMBEDDING_TIMEOUT);
             if let Some(token) = token {
                 request = request.bearer_auth(token);
@@ -967,7 +967,7 @@ where
     match (&target.id, target.all) {
         (Some(id), false) => {
             let key =
-                RecordingKey::new(&target.app, id).context("--app and --id must not be empty")?;
+                RecordingKey::new(&target.app, id).context("--app or --id is not a recording's")?;
             let state = match read_indexable_state(&store, &key).await? {
                 IndexableState::Finished(state) => state,
                 IndexableState::Missing => bail!("recording {id} has no state"),

@@ -60,16 +60,7 @@ pub(crate) struct Recordings {
 
 impl Recordings {
     pub(crate) fn new(config: ServeArgs, store: RecordingStore) -> Self {
-        let vts = if config.insecure_skip_auth {
-            None
-        } else {
-            // clap requires `--auth-vts-url` unless `--insecure-skip-auth`.
-            let url = config
-                .auth_vts_url
-                .clone()
-                .expect("--auth-vts-url without --insecure-skip-auth");
-            Some(VtsClient::new(url))
-        };
+        let vts = api_auth::vts_client(&config);
         Self {
             config,
             store,
@@ -90,12 +81,7 @@ impl Recordings {
     }
 
     pub(crate) async fn viewer(&self, headers: &HeaderMap) -> Result<Viewer, AuthorizeError> {
-        let Some(vts) = &self.vts else {
-            return Ok(Viewer::Anyone);
-        };
-        api_auth::authenticate(headers, vts)
-            .await
-            .map(|token| Viewer::Token(Box::new(token)))
+        api_auth::viewer(headers, self.vts.as_ref()).await
     }
 
     pub(crate) async fn namespace(&self, key: &RecordingKey) -> Result<Option<String>> {
@@ -336,6 +322,7 @@ mod tests {
             layout: Layout::Combined,
             format: RecordingFormat::Mp4,
             composite: false,
+            transcribe: None,
             transcribe_language: "ja".to_string(),
             state: RoomState::Finished,
             members: Vec::new(),
@@ -379,6 +366,7 @@ mod tests {
             layout: Layout::Combined,
             format,
             composite: false,
+            transcribe: None,
             transcribe_language: "ja".to_string(),
             state: RoomState::Finished,
             members: Vec::new(),
@@ -469,6 +457,7 @@ mod tests {
                     layout: Layout::Combined,
                     format: RecordingFormat::Mp4,
                     composite: false,
+                    transcribe: None,
                     transcribe_language: "ja".to_string(),
                     state: RoomState::Finished,
                     members: Vec::new(),
@@ -528,6 +517,7 @@ mod tests {
             layout: Layout::Combined,
             format: RecordingFormat::Mp4,
             composite: false,
+            transcribe: None,
             transcribe_language: "ja".to_string(),
             state: RoomState::Finished,
             members: Vec::new(),
@@ -567,6 +557,7 @@ mod tests {
             layout: Layout::PerTrack,
             format: RecordingFormat::Mp4,
             composite: true,
+            transcribe: None,
             transcribe_language: "ja".to_string(),
             state: RoomState::Finished,
             members: vec![MemberStatus {

@@ -8,7 +8,7 @@ use transcode::EventSource;
 
 use crate::{
     composite::{Kind, MemberFiles, events, placed_files},
-    retry::{RetryPolicy, fetch_identity_token, send_with_retry},
+    retry::{RetryPolicy, busy, fetch_identity_token, send_with_retry},
     transcript::TranscriptSegment,
 };
 
@@ -68,7 +68,7 @@ impl AsrClient {
 
     async fn transcribe(&self, pcm: &[i16]) -> Result<AsrResponse> {
         let url = format!("{}/v1/audio/transcriptions", self.url);
-        let bytes = send_with_retry(RetryPolicy::STANDARD, "ASR", &url, || async {
+        let bytes = send_with_retry(RetryPolicy::STANDARD, busy, "ASR", &url, || async {
             let token = if self.identity_token {
                 Some(
                     fetch_identity_token(&self.http, &self.url, RetryPolicy::STANDARD)

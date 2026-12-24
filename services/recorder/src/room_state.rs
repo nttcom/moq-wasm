@@ -179,6 +179,9 @@ pub(crate) struct RoomRecord {
     pub(crate) format: RecordingFormat,
     #[serde(default)]
     pub(crate) composite: bool,
+    /// Speech recognition model the recording is transcribed with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) transcribe: Option<String>,
     #[serde(default = "default_transcribe_language")]
     pub(crate) transcribe_language: String,
     #[serde(flatten)]
@@ -279,6 +282,7 @@ mod tests {
             layout: Layout::PerTrack,
             format: RecordingFormat::Mp4,
             composite: true,
+            transcribe: Some("cohere-transcribe-2".to_string()),
             transcribe_language: "en".to_string(),
             state: RoomState::Failed("relay gone".to_string()),
             members: vec![MemberStatus {
@@ -314,6 +318,7 @@ mod tests {
             layout: Layout::Combined,
             format: RecordingFormat::Moq,
             composite: false,
+            transcribe: None,
             transcribe_language: "ja".to_string(),
             state: RoomState::Recording,
             members: vec![MemberStatus {
@@ -380,6 +385,7 @@ mod tests {
                 layout: Layout::PerTrack,
                 format: RecordingFormat::Mp4,
                 composite: false,
+                transcribe: None,
                 transcribe_language: "ja".to_string(),
                 state: RoomState::Failed(String::new()),
                 members: vec![MemberStatus {

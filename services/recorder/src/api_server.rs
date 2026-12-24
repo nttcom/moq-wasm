@@ -17,6 +17,7 @@ use tracing::Instrument;
 
 use crate::{
     api_auth::SearchScope,
+    bot_recordings::{BotRecordings, BotRejection},
     recordings::{PublishRejection, Recordings, Replay},
     replay_stream::replay_stream,
     search_index::SearchIndex,
@@ -54,7 +55,26 @@ impl ApiServer {
         });
         Self {
             _http: HttpServer::run(listener, move |request, _peer| {
-                handle(request, Arc::clone(&state))
+                let state = Arc::clone(&state);
+                traced(
+                    request,
+                    |request| async move { route(request, &state).await },
+                )
+            }),
+        }
+    }
+
+    /// The routes `recorder bot` calls, on a listener of their own so that no
+    /// Ingress routes to them. No page calls them, so they carry no CORS
+    /// headers.
+    pub(crate) fn run_bot(listener: TcpListener, bots: Arc<BotRecordings>) -> Self {
+        Self {
+            _http: HttpServer::run(listener, move |request, _peer| {
+                let bots = Arc::clone(&bots);
+                traced(
+                    request,
+                    |request| async move { bot_route(request, &bots).await },
+                )
             }),
         }
     }
@@ -62,7 +82,10 @@ impl ApiServer {
 
 type ApiResponse = Response<Either<Full<Bytes>, BoxBody<Bytes, Infallible>>>;
 
-async fn handle(request: Request<Incoming>, state: Arc<ApiState>) -> ApiResponse {
+async fn traced<F: Future<Output = ApiResponse>>(
+    request: Request<Incoming>,
+    route: impl FnOnce(Request<Incoming>) -> F,
+) -> ApiResponse {
     let span = tracing::info_span!(
         "recorder.request",
         "http.request.method" = %request.method(),
@@ -70,7 +93,7 @@ async fn handle(request: Request<Incoming>, state: Arc<ApiState>) -> ApiResponse
         "http.response.status_code" = tracing::field::Empty,
     );
     telemetry_otlp::continue_trace_from(&span, request.headers());
-    let response = route(request, &state).instrument(span.clone()).await;
+    let response = route(request).instrument(span.clone()).await;
     span.record("http.response.status_code", response.status().as_u16());
     response
 }
@@ -176,6 +199,38 @@ async fn route(request: Request<Incoming>, state: &ApiState) -> ApiResponse {
     with_cors(response, origin)
 }
 
+async fn bot_route(request: Request<Incoming>, bots: &Arc<BotRecordings>) -> ApiResponse {
+    let method = request.method().clone();
+    let path = request.uri().path().to_string();
+    let headers = request.headers().clone();
+    let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
+    let result = match (&method, segments.as_slice()) {
+        (&Method::POST, ["bot-recordings"]) => {
+            let body = http_server::read_json(request.into_body()).await;
+            bots.create(&headers, body)
+                .await
+                .map(|created| json_response(StatusCode::CREATED, &json!(created)))
+        }
+        (&Method::POST, ["bot-recordings", app, id, "finish"]) => {
+            let report = http_server::read_json(request.into_body()).await;
+            let key = RecordingKey::new(app, id);
+            bots.finish(key, bearer_token(&headers), report)
+                .await
+                .map(|()| http_server::empty_response(StatusCode::NO_CONTENT).map(Either::Left))
+        }
+        _ => return error_response(StatusCode::NOT_FOUND, "not_found"),
+    };
+    result.unwrap_or_else(|rejection| match rejection {
+        BotRejection::Token(error) => {
+            let (status, message) = error.http_error();
+            error_response(status, message)
+        }
+        BotRejection::Key => error_response(StatusCode::UNAUTHORIZED, "invalid_recording_key"),
+        BotRejection::Invalid(message) => error_response(StatusCode::BAD_REQUEST, &message),
+        BotRejection::Internal(error) => internal_error(&error),
+    })
+}
+
 #[derive(Debug, PartialEq)]
 enum Scope {
     Open,
@@ -207,12 +262,14 @@ fn scope(
         ["apps", app_id, "recordings"] => {
             non_empty(app_id, "app_id is required").map(Scope::Namespace)
         }
-        ["apps", app_id, "recordings", id, ..] => RecordingKey::new(app_id, id)
-            .map(Scope::Recording)
-            .ok_or(Refusal::Status(
+        ["apps", app_id, "recordings", id, ..] => match RecordingKey::new(app_id, id) {
+            Some(key) => Ok(Scope::Recording(key)),
+            None if app_id.is_empty() || id.is_empty() => Err(Refusal::Status(
                 StatusCode::BAD_REQUEST,
                 "app_id and id are required",
             )),
+            None => Err(Refusal::Status(StatusCode::NOT_FOUND, "no such recording")),
+        },
         ["recordings"] if method == Method::GET => non_empty(
             query.get("namespace_prefix").map_or("", String::as_str),
             "namespace_prefix is required",

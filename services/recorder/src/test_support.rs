@@ -4,6 +4,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
+    time::Duration,
 };
 
 use base64::Engine as _;
@@ -35,11 +36,14 @@ use crate::{
     archive_reader::StoredRecording,
     archive_receiver::Event,
     bot_dispatcher_client::BotDispatcherClient,
+    bot_recordings::BotRecordings,
+    follow_ups::FollowUps,
     pipeline::capture_timestamp,
     recording::Layout,
     recordings::Recordings,
     room_state::{RecordingFormat, RoomRecord, RoomState},
     search_index::COLLECTION,
+    serve::RecorderApi,
     store::{RecordingKey, RecordingStore},
     upload_task::{scan_fragmented_mp4, write_progressive},
 };
@@ -163,6 +167,7 @@ pub(crate) fn room_record(state: RoomState) -> RoomRecord {
         layout: Layout::Combined,
         format: RecordingFormat::Mp4,
         composite: false,
+        transcribe: None,
         transcribe_language: "ja".to_string(),
         state,
         members: Vec::new(),
@@ -697,6 +702,94 @@ pub(crate) fn recordings(max_replays: usize) -> Recordings {
     )
 }
 
+/// The recording API of `args` on a directory store. Each follow-up job is a
+/// script writing its arguments to `<job>.args` in `dir`; until `install` puts
+/// a script there, launching it fails.
+pub(crate) struct BotApi {
+    pub(crate) dir: std::path::PathBuf,
+    pub(crate) store: RecordingStore,
+    pub(crate) store_url: url::Url,
+    /// The listener of the routes `recorder bot` calls.
+    pub(crate) url: String,
+    pub(crate) public_url: String,
+    pub(crate) bots: Arc<BotRecordings>,
+    pub(crate) server: Option<RecorderApi>,
+}
+
+/// The origin whose pages the `BotApi` allows.
+pub(crate) const ALLOWED_ORIGIN: &str = "https://page.example";
+
+impl BotApi {
+    pub(crate) async fn run(mut args: ServeArgs) -> Self {
+        let dir = scratch_dir();
+        let store_url = url::Url::from_directory_path(dir.join("store")).unwrap();
+        let store = RecordingStore::open(&store_url).unwrap();
+        args.store = store_url.clone();
+        args.allowed_origins = vec![ALLOWED_ORIGIN.to_string()];
+        let follow_ups = FollowUps::from_args(&args, store.clone())
+            .unwrap()
+            .with_programs(
+                dir.join("composite.sh"),
+                dir.join("transcribe.sh"),
+                dir.join("index-visual.sh"),
+            );
+        let public = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let bot = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let public_url = format!("http://{}", public.local_addr().unwrap());
+        let url = format!("http://{}", bot.local_addr().unwrap());
+        let server = RecorderApi::run(args, store.clone(), None, public, Some((bot, follow_ups)));
+        let bots = Arc::clone(&server.bot.as_ref().unwrap().1);
+        Self {
+            dir,
+            store,
+            store_url,
+            url,
+            public_url,
+            bots,
+            server: Some(server),
+        }
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn install(&self, job: &str) {
+        use std::os::unix::fs::PermissionsExt;
+
+        let script = self.dir.join(format!("{job}.sh"));
+        let args = self.dir.join(format!("{job}.args"));
+        let body = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{args}.tmp\" && mv \"{args}.tmp\" \"{args}\"\n",
+            args = args.display()
+        );
+        std::fs::write(&script, body).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    pub(crate) fn uninstall(&self, job: &str) {
+        std::fs::remove_file(self.dir.join(format!("{job}.sh"))).unwrap();
+    }
+
+    /// The arguments `job` was started with, once it has written them.
+    pub(crate) async fn started(&self, job: &str) -> Vec<String> {
+        let path = self.dir.join(format!("{job}.args"));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Ok(text) = tokio::fs::read_to_string(&path).await {
+                    return text.lines().map(str::to_string).collect();
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{job} was not started"))
+    }
+}
+
+impl Drop for BotApi {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
 pub(crate) fn recordings_with_store(store: RecordingStore) -> Recordings {
     Recordings::new(serve_args(1, None), store)
 }
@@ -712,7 +805,7 @@ pub(crate) async fn authorized_recordings(vts_url: &str) -> Recordings {
     Recordings::new(serve_args(1, Some(vts_url.to_string())), store)
 }
 
-fn serve_args(max_replays: usize, auth_vts_url: Option<String>) -> ServeArgs {
+pub(crate) fn serve_args(max_replays: usize, auth_vts_url: Option<String>) -> ServeArgs {
     ServeArgs {
         listen: "127.0.0.1:0".parse().unwrap(),
         allowed_origins: Vec::new(),
@@ -729,6 +822,14 @@ fn serve_args(max_replays: usize, auth_vts_url: Option<String>) -> ServeArgs {
             search_qdrant_api_key: None,
         },
         search_retention_days: 30,
+        bot_listen: None,
+        launcher: crate::follow_ups::LauncherKind::Local,
+        composite_job: None,
+        transcribe_job: None,
+        visual_index_job: None,
+        asr_url: None,
+        asr_identity_token: false,
+        work_dir: std::path::PathBuf::from("out"),
     }
 }
 
