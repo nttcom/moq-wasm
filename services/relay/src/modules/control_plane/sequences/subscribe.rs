@@ -22,6 +22,8 @@ use crate::modules::{
 
 use moqt::object::{ContentExists, Location};
 
+#[cfg(test)]
+mod own_publisher_tests;
 pub(crate) mod pending_producer_task;
 mod rendezvous;
 pub(crate) mod track_creation_task;
