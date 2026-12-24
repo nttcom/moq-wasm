@@ -8,6 +8,7 @@ Rules:
 - Python tests, Rust test code, and browser E2E tests do not wait for a fixed time.
 - INFO and above logs and spans of crates/, services/, and sdk/ use the names of
   .agents/rules/log-fields.md and keep values out of the message.
+- ERROR logs of production code there carry a field that names what they are about.
 
 A line may break a rule on purpose when it, or the line above, carries a comment
 `rule-exception: <reason>; until YYYY-MM-DD; approved by <name>`.
@@ -20,6 +21,7 @@ import re
 import subprocess
 import sys
 from collections import Counter
+from functools import cache
 from typing import NamedTuple
 
 EXCEPTION = re.compile(r"(?:#|//) rule-exception: \S.*; until (\d{4}-\d\d-\d\d); approved by \S")
@@ -77,6 +79,11 @@ BROWSER_WAIT_ADVICE = (
     "the test's input, such as the seconds to record, needs a `rule-exception` (AGENTS.md §9)"
 )
 
+ENTITY_ADVICE = (
+    "has no field that names what it is about: OTLP logs do not inherit span fields, so add its ID, "
+    "such as `session_id`, `recording_id`, `call_id`, or `url.path`"
+)
+
 LOG_FIELDS = ".agents/rules/log-fields.md"
 LOG_CALL = re.compile(r"\b(?:(?:info|warn|error)(?:_span)?!|instrument)\s*\(")
 STRING = re.compile(r'r(?P<hashes>#*)".*?"(?P=hashes)|"(?:\\.|[^"\\])*"', re.S)
@@ -113,13 +120,23 @@ def arguments(source, start):
     return [part for part in [*parts, source[begin:at].strip()] if part]
 
 
+def log_field(part):
+    """The field that an argument of a log call sets, if it sets one."""
+    field = re.match(r"(?:target|parent|name):|[%?]?([\w.]+)", part)
+    return field and field[1]
+
+
+def without_comments(source):
+    return COMMENT.sub(lambda match: match[1] or " " * len(match[0]), source)
+
+
 def log_fields(_path, source):
     """Fields and messages of INFO and above events and spans that break AGENTS.md §7."""
     vocabulary = set()
     for row in read(LOG_FIELDS).splitlines():
         if row.startswith("| `"):
             vocabulary.update(re.findall(r"`([^`]+)`", row.split("|")[1]))
-    source = COMMENT.sub(lambda match: match[1] or " " * len(match[0]), source)
+    source = without_comments(source)
 
     found = []
     for call in LOG_CALL.finditer(source):
@@ -139,15 +156,14 @@ def log_fields(_path, source):
                 if re.search(r"(?<!\{)\{(?!\{)", part):
                     found.append(Violation(line, f"message {part}", f"{part} holds a value: log it as a field"))
                 break
-            if re.match(r"(target|parent|name):", part):
-                continue
-            field = re.match(r"[%?]?([\w.]+)", part)
-            if field and field[1] not in vocabulary:
-                advice = f"log field `{field[1]}` is not in {LOG_FIELDS}: use its name for this value, or add a row"
-                found.append(Violation(line, f"field {field[1]}", advice))
+            field = log_field(part)
+            if field and field not in vocabulary:
+                advice = f"log field `{field}` is not in {LOG_FIELDS}: use its name for this value, or add a row"
+                found.append(Violation(line, f"field {field}", advice))
     return found
 
 
+@cache
 def mask(source, pattern):
     """Blanks matches while keeping line breaks and character positions."""
 
@@ -172,6 +188,7 @@ def rust_test_file(path):
     return bool(re.search(r"(?:^|[/_])(?:tests|test_support)(?:/|\.rs$)", path))
 
 
+@cache
 def rust_braces(masked):
     pairs, polling, stack, last_boundary = {}, [], [], 0
     for index, character in enumerate(masked):
@@ -191,7 +208,9 @@ def rust_braces(masked):
     return pairs, polling
 
 
-def rust_cfg_test_ranges(masked, brace_pairs):
+@cache
+def rust_cfg_test_ranges(masked):
+    brace_pairs, _ = rust_braces(masked)
     ranges = []
     for attribute in CFG_TEST.finditer(masked):
         declaration = re.match(
@@ -203,6 +222,10 @@ def rust_cfg_test_ranges(masked, brace_pairs):
             if opening in brace_pairs:
                 ranges.append((attribute.start(), brace_pairs[opening]))
     return ranges
+
+
+def in_rust_test(path, masked, position):
+    return rust_test_file(path) or any(start <= position <= end for start, end in rust_cfg_test_ranges(masked))
 
 
 def closing_end(masked, start, brackets="()"):
@@ -271,12 +294,11 @@ def rust_fixed_waits(path, source):
     brace_pairs, polling = rust_braces(masked)
     functions = rust_functions(masked, brace_pairs)
     paused = rust_paused(masked, functions)
-    test_ranges = [(0, len(masked))] if rust_test_file(path) else rust_cfg_test_ranges(masked, brace_pairs)
     found = []
     for call in SLEEP_CALL.finditer(masked):
         if re.search(r"\bfn\s+$", masked[: call.start()]):
             continue
-        if not any(start <= call.start() <= end for start, end in test_ranges):
+        if not in_rust_test(path, masked, call.start()):
             continue
         if any(start < call.start() < end for start, end in polling):
             continue
@@ -290,6 +312,24 @@ def rust_fixed_waits(path, source):
         text = re.sub(r"\s+", " ", source[call.start() : end])
         line = source.count("\n", 0, call.start()) + 1
         found.append(Violation(line, text, f"{text} fails under load: {RUST_WAIT_ADVICE}"))
+    return found
+
+
+def unnamed_errors(path, source):
+    """ERROR logs whose only field is the error."""
+    masked = mask(source, RUST_LITERAL_OR_COMMENT)
+    source = without_comments(source)
+    found = []
+    for call in re.finditer(r"\berror!\s*\(", masked):
+        fields, message = set(), ""
+        for part in arguments(source, call.end()):
+            if STRING.match(part):
+                message = part
+                break
+            fields.add(log_field(part))
+        if fields <= {"error", None} and not in_rust_test(path, masked, call.start()):
+            line = source.count("\n", 0, call.start()) + 1
+            found.append(Violation(line, f"entity {message}", f"ERROR log {message} {ENTITY_ADVICE}"))
     return found
 
 
@@ -352,6 +392,7 @@ RULES = [
     (is_python_test, fixed_waits),
     (lambda path: path.endswith(".rs"), rust_fixed_waits),
     (is_production_rust, log_fields),
+    (is_production_rust, unnamed_errors),
     (is_browser_test, browser_fixed_waits),
 ]
 

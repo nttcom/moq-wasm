@@ -131,7 +131,7 @@ class LogFields(unittest.TestCase):
         for source, key in (
             ('tracing::info!(request_id, %reason, "refused");', "field reason"),
             ('warn!(namespace = %join(a, b), "refused");', "field namespace"),
-            ('tracing::error!("failed: {error}");', 'message "failed: {error}"'),
+            ('tracing::warn!("failed: {error}");', 'message "failed: {error}"'),
             ('info_span!("relay.session", session.id = 1);', "field session.id"),
             ('#[tracing::instrument(skip_all, fields(uid = 1))]', "field uid"),
         ):
@@ -144,6 +144,28 @@ class LogFields(unittest.TestCase):
             '#[tracing::instrument(level = "debug", fields(uid = 1))]',
         ):
             self.assertEqual(keys("crates/moqt/src/a.rs", source), [])
+
+    def test_an_error_log_that_names_nothing_is_reported(self):
+        for source, key in (
+            ('tracing::error!(%error, "upload task failed");', 'entity "upload task failed"'),
+            ('error!(target: "a", error = format!("{error:#}"), "failed: {{}}", 1);', 'entity "failed: {{}}"'),
+            ('tracing::error!("stopped");', 'entity "stopped"'),
+            ("tracing::error!(?error);", "entity "),
+        ):
+            self.assertEqual(keys("services/recorder/src/a.rs", source), [key])
+
+    def test_named_errors_other_levels_and_test_code_are_not_reported(self):
+        unnamed = 'tracing::error!(%error, "failed");'
+        for path, source in (
+            ("services/recorder/src/a.rs", 'tracing::error!(recording_id = %id, %error, "failed");'),
+            ("services/recorder/src/a.rs", 'tracing::warn!(%error, "failed");'),
+            ("services/recorder/src/a.rs", f"// {unnamed}"),
+            ("services/recorder/src/a.rs", f"{unnamed} // rule-exception: {EXCEPTION}"),
+            ("services/recorder/src/a.rs", f"#[cfg(test)]\nmod tests {{\n    fn t() {{ {unnamed} }}\n}}\n"),
+            ("services/recorder/src/test_support.rs", unnamed),
+            ("tests/auth-e2e/src/main.rs", unnamed),
+        ):
+            self.assertEqual(keys(path, source), [])
 
 
 class AgainstBase(unittest.TestCase):
