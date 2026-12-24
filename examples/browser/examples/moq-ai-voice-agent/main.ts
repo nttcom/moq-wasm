@@ -263,7 +263,7 @@ async function resubscribeTranscript(
   try {
     await previous?.close()
     const subscription = await joined.subscribe(BOT_NAMESPACE, TRANSCRIPT_TRACK)
-    void readTranscript(subscription)
+    void readTranscript(joined, subscription)
     return subscription
   } catch (error) {
     warnUnlessSessionClosed('[moq-ai-voice-agent] transcript read ended', error)
@@ -271,10 +271,14 @@ async function resubscribeTranscript(
   }
 }
 
-async function readTranscript(subscription: MoqSubscription): Promise<void> {
+async function readTranscript(joined: MoqSession, subscription: MoqSubscription): Promise<void> {
   try {
     for await (const object of subscription) {
       for (const turn of transcriptTurns(object.objectPayload)) {
+        // `leave` retracts the open interims while the subscription still reads.
+        if (turn.interim && session !== joined) {
+          continue
+        }
         showTurn(turn)
       }
     }
