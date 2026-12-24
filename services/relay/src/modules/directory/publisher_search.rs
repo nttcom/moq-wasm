@@ -310,6 +310,8 @@ fn settle(creation: &watch::Sender<CreationState>, state: CreationState) {
 
 #[cfg(test)]
 mod tests {
+    use proptest::{collection::vec, prelude::*, sample::Index};
+
     use super::*;
 
     #[test]
@@ -333,5 +335,84 @@ mod tests {
         // Assert
         assert_eq!(failure.code, RequestErrorCode::Unauthorized);
         assert_eq!(failure.reason, "unauthorized");
+    }
+
+    #[derive(Clone, Debug)]
+    enum Operation {
+        Start(Attempt),
+        AwaitClientProducer,
+        End(Index, bool),
+        EndAgain(Index),
+        ProducerJoined(SessionPeer),
+        LookUp { lost: bool },
+    }
+
+    fn operation() -> impl Strategy<Value = Operation> {
+        let peer = || prop_oneof![Just(SessionPeer::Client), Just(SessionPeer::Relay)];
+        let match_kind = prop_oneof![Just(PublisherMatch::Exact), Just(PublisherMatch::Prefix)];
+        prop_oneof![
+            (match_kind, peer())
+                .prop_map(|(match_kind, peer)| Operation::Start(Attempt { match_kind, peer })),
+            Just(Operation::AwaitClientProducer),
+            (any::<Index>(), any::<bool>()).prop_map(|(pick, fails)| Operation::End(pick, fails)),
+            any::<Index>().prop_map(Operation::EndAgain),
+            peer().prop_map(Operation::ProducerJoined),
+            any::<bool>().prop_map(|lost| Operation::LookUp { lost }),
+        ]
+    }
+
+    proptest! {
+        #[test]
+        fn a_search_ends_each_attempt_once_and_bounds_its_lookups(
+            operations in vec(operation(), 1..60),
+        ) {
+            // Arrange
+            let mut search = PublisherSearch::new(CreationState::Creating);
+            let (mut live, mut ended) = (Vec::new(), Vec::new());
+            let mut lookups_without_a_producer = 0;
+
+            for operation in operations {
+                // Act
+                match operation {
+                    Operation::Start(attempt) => live.push(search.start(attempt)),
+                    Operation::AwaitClientProducer => live.extend(search.await_client_producer().1),
+                    Operation::End(pick, fails) if !live.is_empty() => {
+                        let id = live.remove(pick.index(live.len()));
+                        let failure = fails.then(CreationFailure::lookup_failed);
+                        search.pending_producer_ended(id, failure, false);
+                        ended.push(id);
+                    }
+                    Operation::EndAgain(pick) if !ended.is_empty() => {
+                        let id = ended[pick.index(ended.len())];
+                        let failure = Some(CreationFailure::lookup_failed());
+                        let outcome = search.pending_producer_ended(id, failure, false);
+                        prop_assert!(matches!(outcome, PendingProducersOutcome::Kept));
+                    }
+                    Operation::End(..) | Operation::EndAgain(_) => {}
+                    Operation::ProducerJoined(peer) => {
+                        search.producer_joined(peer);
+                        lookups_without_a_producer = 0;
+                    }
+                    Operation::LookUp { lost } => {
+                        let lookup = if lost {
+                            search.begin_lookup(&PublishDoneReason::publisher_session_closed())
+                        } else {
+                            search.begin_retry()
+                        };
+                        lookups_without_a_producer += usize::from(lookup.is_some());
+                        live.extend(lookup);
+                    }
+                }
+
+                // Assert
+                prop_assert_eq!(search.attempts().count(), live.len());
+                prop_assert!(lookups_without_a_producer <= MAX_LOOKUPS);
+                prop_assert!(
+                    search.client_producer_state() != CreationState::Creating
+                        || search.has_client_attempt(),
+                    "a relay SUBSCRIBE waits for nothing"
+                );
+            }
+        }
     }
 }

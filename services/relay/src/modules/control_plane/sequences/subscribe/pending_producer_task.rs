@@ -44,6 +44,13 @@ pub(crate) fn subscribe_publishers(
             .iter()
             .map(|resolved| (resolved.publisher.id(), resolved.attempt())),
     );
+    if attempts.is_empty() && !publishers.is_empty() {
+        tracing::debug!(
+            track_namespace = %entry.track_key.track_namespace,
+            track_name = %entry.track_key.track_name,
+            "upstream SUBSCRIBEs skipped: the track is gone"
+        );
+    }
     for (resolved, attempt) in publishers.into_iter().zip(attempts) {
         let _task = PendingProducerTask::run(
             ctx.clone(),
