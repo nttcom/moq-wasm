@@ -90,6 +90,7 @@ class BrowserFixedWaits(unittest.TestCase):
             ("await new Promise((done) => setTimeout(done, 33))\n", "new Promise((done) => setTimeout(done, 33))"),
             ("const pause = (ms: number) => new Promise((r) => setTimeout(r, ms))\nawait pause(5_000)\n", "pause(5_000)"),
             ("function pause(ms) {\n  return new Promise((r) => setTimeout(r, ms))\n}\nawait pause(5_000)\n", "pause(5_000)"),
+            ("const pause = (ms = 5_000) => new Promise((r) => setTimeout(r, ms))\nawait pause()\n", "new Promise((r) => setTimeout(r, ms))"),
             ("export const pause = (ms) => new Promise((r) => setTimeout(r, ms))\n", "new Promise((r) => setTimeout(r, ms))"),
             ("await new Promise<void>((resolve, reject) => {\n  setTimeout(resolve, WAIT_MS);\n});\n",
              "new Promise<void>((resolve, reject) => { setTimeout(resolve, WAIT_MS); })"),
@@ -108,6 +109,7 @@ class BrowserFixedWaits(unittest.TestCase):
             "await Promise.race([closed, new Promise((resolve) => setTimeout(() => resolve(false), 3_000))])\n",
             "await Promise.race([closed, new Promise((_, reject) => setTimeout(reject, 3_000))])\n",
             "await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 3_000)), sleep(5_000)])\n",
+            "await Promise.race<void>([closed, sleep(5_000)])\n",
             "const pause = (ms) => new Promise((r) => setTimeout(r, ms))\nwhile (busy()) {\n  await pause(100)\n}\n",
             "await new Promise((resolve) => { setTimeout(resolve, 5_000); child.once('exit', resolve) })\n",
         ):
@@ -196,6 +198,7 @@ class LogFields(unittest.TestCase):
             ("services/recorder/src/a.rs", 'tracing::error!(recording_id = %id, %error, "failed");'),
             ("services/recorder/src/a.rs", 'tracing::warn!(%error, "failed");'),
             ("services/recorder/src/a.rs", f"// {unnamed}"),
+            ("services/recorder/src/a.rs", f"/* {unnamed} */"),
             ("services/recorder/src/a.rs", f"{unnamed} // rule-exception: {EXCEPTION}"),
             ("services/recorder/src/a.rs", f"#[cfg(test)]\nmod tests {{\n    fn t() {{ {unnamed} }}\n}}\n"),
             ("services/recorder/src/test_support.rs", unnamed),
@@ -209,7 +212,7 @@ class Functions(unittest.TestCase):
     BODY = "".join(f"        {step}\n" for step in STEPS)
 
     def found(self, path, source):
-        return [(line, name, body.split("\n")) for line, name, body in check.shareable_functions(path, source)]
+        return [(line, name, body.split("\n")) for line, name, body in check.functions(path, source)]
 
     def test_the_signature_and_comments_are_not_part_of_the_body(self):
         for path, source in (
@@ -293,12 +296,23 @@ class AgainstBase(unittest.TestCase):
 
     def test_an_edit_of_both_copies_is_not_reported(self):
         paths = ("crates/a/src/a.rs", "crates/b/src/b.rs")
-        for path in paths:
-            self.write(self.COPIED.format("run"), path)
+        run, start = self.COPIED.format("run"), self.COPIED.format("start").replace("step(3)", "step(33)")
+        # The second one is too short to report before the edit.
+        for before in (run, run.replace("        step(0)\n", "")):
+            for path in paths:
+                self.write(before, path)
+            self.commit()
+            for path in paths:
+                self.write(start, path)
+            self.assertEqual(check.added_violations("HEAD"), [])
+
+    def test_a_new_copy_between_files_that_share_a_short_function_is_reported(self):
+        short = "fn short() {\n    step(1)\n}\n"
+        self.write(short + self.COPIED.format("run"), "crates/a/src/a.rs")
+        self.write(short, "crates/b/src/b.rs")
         self.commit()
-        for path in paths:
-            self.write(self.COPIED.format("start").replace("step(3)", "step(33)"), path)
-        self.assertEqual(check.added_violations("HEAD"), [])
+        self.write(short + self.COPIED.format("run"), "crates/b/src/b.rs")
+        self.assertEqual([path for path, _ in check.added_violations("HEAD")], ["crates/b/src/b.rs"])
 
     def test_a_link_to_a_directory_is_skipped(self):
         os.symlink("sdk", "vendor.ts")

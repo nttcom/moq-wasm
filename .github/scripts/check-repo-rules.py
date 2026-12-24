@@ -27,7 +27,6 @@ import tarfile
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from functools import cache
-from itertools import combinations
 from typing import NamedTuple
 
 SOURCES = ("*.rs", "*.ts", "*.tsx", "*.mjs", "*.py")
@@ -162,6 +161,8 @@ def log_fields(path, source):
 
     found = []
     for call in LOG_CALL.finditer(source):
+        if masked[call.start()] == " ":  # In a string or a block comment.
+            continue
         line = source.count("\n", 0, call.start()) + 1
         parts = arguments(source, call.end())
         is_span = not call[0].startswith(("info!", "warn!", "error!"))
@@ -375,12 +376,12 @@ TIMER_PROMISE = re.compile(
     r"\bnew\s+Promise\b[^(]*\(\s*\(?\s*(\w+)\s*(?:,\s*\w+\s*)?\)?\s*=>\s*\{?\s*(?=setTimeout\s*\(\s*\1\s*,)"
 )
 CALLBACK_END = re.compile(r"\s*;?\s*\}?\s*\)")
-RACE = re.compile(r"\bPromise\s*\.\s*race\s*\(")
-# `const sleep = (ms) =>` and `function sleep(ms) { return` in front of a timer promise. Not an exported one: its
-# calls are in other files.
+RACE = re.compile(r"\bPromise\s*\.\s*race\s*(?:<[^()]*>\s*)?\(")
+# `const sleep = (ms) =>` and `function sleep(ms) { return` in front of a timer promise. Not an exported one,
+# whose calls are in other files, or one with a default delay, whose calls do not show it.
 SLEEP_HELPER = re.compile(
     r"(?:^|[;\n])[ \t]*(?:async\s+)?(?:function\s+(\w+)|const\s+(\w+)\s*=\s*(?:async\s*)?)\s*"
-    r"\(\s*(\w+)[^()]*\)[^(){};]*(?:=>\s*\{?|\{)\s*(?:return|await)?\s*$"
+    r"\(\s*(\w+)[^()=]*\)[^(){};]*(?:=>\s*\{?|\{)\s*(?:return|await)?\s*$"
 )
 JS_LOOP = re.compile(r"(?<![\w$.])(?:while|for|do)\b")
 JS_LOOP_BODY = re.compile(r"\s*(\{)|[^\n]*")
@@ -455,8 +456,8 @@ def parsed(source):
         return ast.Module([], [])
 
 
-def shareable_functions(path, source):
-    """Line, name, and body of each function long enough to share, read from the indentation that formatters give it."""
+def functions(path, source, shortest=COPY_LINES):
+    """Line, name, and body of each function of `shortest` lines or more, read from the indentation that formatters give it."""
     if GENERATED.search(source, 0, 500):
         return
     lines = source.splitlines()
@@ -465,7 +466,7 @@ def shareable_functions(path, source):
             if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
                 body = [line.strip() for line in lines[node.body[0].lineno - 1 : node.end_lineno]]
                 body = [line for line in body if line and not line.startswith("#")]
-                if len(body) >= COPY_LINES:
+                if len(body) >= shortest:
                     yield node.lineno, node.name, "\n".join(body)
         return
     for start, line in enumerate(lines):
@@ -481,7 +482,7 @@ def shareable_functions(path, source):
                 body.clear()
             elif text and not text.startswith("//"):
                 body.append(text)
-        if len(body) >= COPY_LINES:
+        if len(body) >= shortest:
             yield start + 1, head[1] or head[2], "\n".join(body)
 
 
@@ -490,17 +491,21 @@ def working_tree_functions():
     paths = git("ls-files", "--cached", "--others", "--exclude-standard", *SOURCES).splitlines()
     # Reading in parallel: a virus scanner makes the first read of a file slow.
     with ThreadPoolExecutor() as pool:
-        return {path: list(shareable_functions(path, source)) for path, source in zip(paths, pool.map(read, paths))}
+        return {path: list(functions(path, source)) for path, source in zip(paths, pool.map(read, paths))}
 
 
-def copy_counts(functions):
-    """How many files have each body, and how many bodies each two files share."""
+def files_by_body(functions_by_path):
     files = defaultdict(set)
-    for path, found in functions.items():
+    for path, found in functions_by_path.items():
         for _, _, body in found:
             files[body].add(path)
-    pairs = Counter(pair for paths in files.values() for pair in combinations(sorted(paths), 2))
-    return files, pairs
+    return files
+
+
+def shared_bodies(path, other, text):
+    """How many function bodies of any length two files have in common."""
+    first, second = ({body for *_, body in functions(file, text(file), shortest=1)} for file in (path, other))
+    return len(first & second)
 
 
 def added_copies(changed, base, added):
@@ -509,15 +514,17 @@ def added_copies(changed, base, added):
     `base` maps the changed files to their text in the base. Two files that shared as many functions there, and a
     body that as many files had, are not new: an edit of both copies and a renamed file.
     """
-    new = {path: list(shareable_functions(path, read(path))) for path in changed}
+
+    def base_text(path):
+        return base.get(path, "") if path in changed else read(path)
+
+    new = {path: list(functions(path, read(path))) for path in changed}
     copies = [(path, *function) for path, found in new.items() for function in found if function[0] in added[path]]
     if not copies:
         return
     now = working_tree_functions()
-    files, pairs = copy_counts(now)
-    files_before, pairs_before = copy_counts(
-        now | {path: list(shareable_functions(path, base.get(path, ""))) for path in changed}
-    )
+    files = files_by_body(now)
+    files_before = files_by_body(now | {path: list(functions(path, base_text(path))) for path in changed})
     allowed = [copy for copy in copies if excepted(read(copy[0]).splitlines(), copy[1])]
     allowed_bodies = Counter(body for *_, body in allowed)
     for copy in copies:
@@ -526,8 +533,7 @@ def added_copies(changed, base, added):
         if copy in allowed or not others or len(files[body]) - allowed_bodies[body] <= len(files_before[body]):
             continue
         other = min(others)
-        pair = tuple(sorted((path, other)))
-        if pairs[pair] > pairs_before[pair]:
+        if shared_bodies(path, other, read) > shared_bodies(path, other, base_text):
             at, original = next((at, original) for at, original, text in now[other] if text == body)
             advice = f"`{name}` is a copy of `{original}` in {other}:{at}"
             yield path, Violation(line, "", f"{advice}: import that one, or move it to a shared module")
