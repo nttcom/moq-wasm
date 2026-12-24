@@ -1175,7 +1175,11 @@ mod tests {
         // Assert: announced once by the wider subscription, and withdrawn with it
         assert_eq!(
             publisher_relay.namespace_subscriptions(),
-            vec!["unsubscribe ns/bob/transcript", "subscribe ns/bob"]
+            vec![
+                "unsubscribe ns/bob/transcript",
+                "subscribe ns/bob",
+                "unsubscribe ns/bob",
+            ]
         );
         assert_eq!(
             ctx.subscriber.publish_namespaces(),

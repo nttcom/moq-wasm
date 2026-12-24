@@ -664,6 +664,25 @@ impl NamespaceState {
         )
     }
 
+    /// Ends the relay subscription covering a namespace the relay session
+    /// withdrew, unless the session still publishes a namespace under it.
+    pub(crate) fn release_relay_subscription_after_withdrawal(
+        &mut self,
+        session_id: SessionId,
+        track_namespace: &TrackNamespace,
+    ) -> Option<TrackNamespace> {
+        let publications = &self.publications;
+        self.relay_subscriptions
+            .remove_covering(session_id, track_namespace, |prefix| {
+                publications.iter().any(|(published, publishers)| {
+                    published.starts_with(prefix)
+                        && publishers
+                            .keys()
+                            .any(|(publisher, _)| *publisher == session_id)
+                })
+            })
+    }
+
     pub(crate) fn supersede_publications_under(
         &mut self,
         session_id: SessionId,
