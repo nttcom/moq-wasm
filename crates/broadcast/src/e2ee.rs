@@ -1,6 +1,5 @@
 use std::{
     collections::HashMap,
-    future::Future,
     hash::Hash,
     sync::{
         Arc, RwLock, RwLockReadGuard, RwLockWriteGuard,
