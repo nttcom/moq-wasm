@@ -97,14 +97,14 @@ class NamespaceWatch(AsyncIterator[NamespaceEvent]):
         Every call returns once the UNSUBSCRIBE_NAMESPACE was sent, even after one was cancelled."""
         if not self._closing.started:
             self._end()
-            self._session._watches.discard(self)
+            self._session._forget_end(self._end)
         await self._closing.run(self._unsubscribe)
 
     async def _unsubscribe(self) -> None:
         if not self._session._done.done():
             await self._events.close()
 
-    def _end(self) -> None:
+    def _end(self, _: BaseException | None = None) -> None:
         self._ended.set()
         if self._next is not None:
             self._next.cancel()
@@ -359,7 +359,6 @@ class Session:
         self._tracks: dict[tuple[tuple[str, ...], str], object] = {}
         self._registrations: dict[tuple[tuple[str, ...], str], _Registration] = {}
         self._owned: set[tuple[str, ...]] = set()
-        self._watches: set[NamespaceWatch] = set()
         self._enders: set[Callable[[BaseException], None]] = set()
         self._held_enders: weakref.WeakKeyDictionary[Any, Callable[[Any, BaseException], None]] = (
             weakref.WeakKeyDictionary()
@@ -507,7 +506,7 @@ class Session:
             lambda events: events.close(),
         )
         watch = NamespaceWatch(self, prefix, native)
-        self._watches.add(watch)
+        self._on_end(watch._end)
         return watch
 
     async def announce(self, namespace: list[str]) -> Announcement:
@@ -829,8 +828,6 @@ class Session:
             self._joined = others
             for task in others:
                 task.cancel()
-            for watch in self._watches:
-                watch._end()
             ended_with = self._ended_with()
             for ender in list(self._enders):
                 ender(ended_with)
