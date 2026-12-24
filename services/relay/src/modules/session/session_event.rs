@@ -6,7 +6,7 @@ pub(crate) enum SessionEvent {
     ProtocolViolationDetected {
         reason: String,
     },
-    GoAwaySent,
+    ReleaseUnwatchedPublishes,
     DownstreamSubscriptionEnded {
         request_id: u64,
     },

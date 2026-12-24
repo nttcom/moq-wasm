@@ -270,71 +270,49 @@ impl InMemoryLocalPubSubDirectory {
         }
     }
 
+    /// A held SUBSCRIBE (draft-18 §10.2.6) and an unanswered forwarded PUBLISH
+    /// want the track, though neither consumes it yet.
     pub(crate) fn release_unwatched_published_subscriptions(
         &self,
         publisher_session_id: SessionId,
     ) -> Vec<(TrackKey, ReleasedUpstreamSubscription)> {
-        self.tracks_fed_by(publisher_session_id)
-            .into_iter()
-            .filter_map(|TrackEntry { track_key, .. }| {
-                let released = self.release_unwatched_publish(&track_key, publisher_session_id)?;
-                Some((track_key, released))
-            })
-            .collect()
-    }
-
-    pub(crate) fn release_unwatched_published_track(
-        &self,
-        track_key: &TrackKey,
-    ) -> Vec<ReleasedUpstreamSubscription> {
-        let publishers: Vec<SessionId> = self
-            .upstream_tracks
-            .get(track_key)
-            .map(|track| track.producers.keys().copied().collect())
-            .unwrap_or_default();
-        publishers
-            .into_iter()
-            .filter_map(|session_id| self.release_unwatched_publish(track_key, session_id))
-            .collect()
-    }
-
-    /// An unanswered forwarded PUBLISH and a SUBSCRIBE held for a publisher
-    /// (draft-18 §10.2.6) still want the track, though neither consumes it yet.
-    fn release_unwatched_publish(
-        &self,
-        track_key: &TrackKey,
-        publisher_session_id: SessionId,
-    ) -> Option<ReleasedUpstreamSubscription> {
-        let awaited = self
-            .rendezvous_waiters
-            .iter()
-            .any(|waiter| waiter.value().track_key == *track_key);
-        if awaited {
-            return None;
+        let mut released = Vec::new();
+        for TrackEntry { track_key, .. } in self.tracks_fed_by(publisher_session_id) {
+            let held_for_publisher = self
+                .rendezvous_waiters
+                .iter()
+                .any(|waiter| waiter.value().track_key == track_key);
+            if held_for_publisher {
+                continue;
+            }
+            let Entry::Occupied(mut entry) = self.upstream_tracks.entry(track_key.clone()) else {
+                continue;
+            };
+            let track = entry.get_mut();
+            if track.downstream_remains() || track.has_pending_consumers() {
+                continue;
+            }
+            let btree_map::Entry::Occupied(producer) = track.producers.entry(publisher_session_id)
+            else {
+                continue;
+            };
+            if producer.get().state.initiator != SubscriptionInitiator::Publisher {
+                continue;
+            }
+            let producer = producer.remove();
+            if track.producers.is_empty() {
+                entry.remove();
+            }
+            released.push((
+                track_key,
+                ReleasedUpstreamSubscription {
+                    publisher_session_id,
+                    subscription: producer.state.subscription,
+                    initiator: SubscriptionInitiator::Publisher,
+                },
+            ));
         }
-        let Entry::Occupied(mut entry) = self.upstream_tracks.entry(track_key.clone()) else {
-            return None;
-        };
-        let track = entry.get_mut();
-        if track.downstream_remains() || track.has_pending_consumers() {
-            return None;
-        }
-        let btree_map::Entry::Occupied(producer) = track.producers.entry(publisher_session_id)
-        else {
-            return None;
-        };
-        if producer.get().state.initiator != SubscriptionInitiator::Publisher {
-            return None;
-        }
-        let producer = producer.remove();
-        if track.producers.is_empty() {
-            entry.remove();
-        }
-        Some(ReleasedUpstreamSubscription {
-            publisher_session_id,
-            subscription: producer.state.subscription,
-            initiator: SubscriptionInitiator::Publisher,
-        })
+        released
     }
 
     #[tracing::instrument(

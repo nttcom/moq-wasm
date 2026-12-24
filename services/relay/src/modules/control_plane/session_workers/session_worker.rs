@@ -254,7 +254,7 @@ impl SessionWorker {
                     .instrument(self.session_span.clone())
                     .await;
             }
-            SessionEvent::GoAwaySent => {
+            SessionEvent::ReleaseUnwatchedPublishes => {
                 ReleaseUnwatchedPublishes
                     .handle(&self.ctx, session_id)
                     .instrument(self.session_span.clone())

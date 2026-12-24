@@ -110,7 +110,7 @@ impl Publish {
             forward,
             "PUBLISH handled"
         );
-        // A PUBLISH read as not draining is followed by `GoAwaySent` in this
+        // A PUBLISH read as not draining is followed by `ReleaseUnwatchedPublishes` in this
         // session's mailbox, which releases it too.
         if ctx.directory.draining_since_ms().is_some() {
             ReleaseUnwatchedPublishes.handle(ctx, session_id).await;

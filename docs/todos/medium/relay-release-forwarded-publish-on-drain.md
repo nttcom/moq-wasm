@@ -1,11 +1,11 @@
 # [S] Release forwarded PUBLISHes when the drain starts
 
-Next: send `SessionEvent::GoAwaySent` to relay sessions too, at `services/relay/src/relay_server/drain.rs:88`.
+Next: send `SessionEvent::ReleaseUnwatchedPublishes` to relay sessions too, at `services/relay/src/relay_server/drain.rs:88`.
 
 ## Goal
 
 A draining relay unsubscribes a track nobody there watches, also when a relay forwarded its `PUBLISH` before the drain.
-Today `GoAwaySent`, which starts `ReleaseUnwatchedPublishes`, goes to client sessions only, so the track keeps feeding the draining relay until the relay exits.
+At the drain start `ReleaseUnwatchedPublishes` goes to client sessions only, so the track keeps feeding the draining relay until the relay exits.
 
 ## Plan
 

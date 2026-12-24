@@ -1,7 +1,4 @@
-use crate::modules::{
-    control_plane::relay_context::RelayContext,
-    domain::{session_id::SessionId, track_key::TrackKey},
-};
+use crate::modules::{control_plane::relay_context::RelayContext, domain::session_id::SessionId};
 
 /// Unsubscribes the tracks a publisher announced with PUBLISH that nobody on
 /// this draining relay subscribes to, so a publisher that also publishes on
@@ -15,15 +12,6 @@ impl ReleaseUnwatchedPublishes {
             .release_unwatched_published_subscriptions(publisher_session_id)
         {
             super::release_upstream_subscriptions(ctx, &track_key, std::slice::from_ref(&released))
-                .await;
-        }
-    }
-
-    /// Only this track: another track of the same publisher may have no
-    /// PUBLISH_OK yet.
-    pub(crate) async fn handle_track(&self, ctx: &RelayContext, track_key: &TrackKey) {
-        for released in ctx.directory.release_unwatched_published_track(track_key) {
-            super::release_upstream_subscriptions(ctx, track_key, std::slice::from_ref(&released))
                 .await;
         }
     }

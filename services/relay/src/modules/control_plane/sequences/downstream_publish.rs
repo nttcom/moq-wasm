@@ -14,8 +14,8 @@ use crate::modules::{
     control_plane::{
         relay_context::RelayContext,
         sequences::{
-            EgressRequest, drain_release::ReleaseUnwatchedPublishes,
-            new_group_request::NewGroupRequest, start_egress, subscribe::existing_track_largest,
+            EgressRequest, new_group_request::NewGroupRequest, start_egress,
+            subscribe::existing_track_largest,
         },
     },
     domain::{
@@ -61,15 +61,19 @@ impl DownstreamPublish {
         };
         // Drop the guard before notifying the worker so in-flight checks see it gone.
         drop(forwarding);
-        ctx.forwarder
-            .repository
-            .lock()
-            .await
-            .send_event(subscriber_session_id, SessionEvent::ForwardedPublishEnded);
-        if ctx.directory.draining_since_ms().is_some() {
-            ReleaseUnwatchedPublishes
-                .handle_track(ctx, &track_key)
-                .await;
+        let repository = ctx.forwarder.repository.lock().await;
+        repository.send_event(subscriber_session_id, SessionEvent::ForwardedPublishEnded);
+        if ctx.directory.draining_since_ms().is_some()
+            && let Some(track) = ctx.directory.track_state(&track_key)
+        {
+            // Each publisher's own worker, so that UNSUBSCRIBE follows the
+            // PUBLISH_OK of a PUBLISH it still handles.
+            for publisher_session_id in track.producers.keys() {
+                repository.send_event(
+                    *publisher_session_id,
+                    SessionEvent::ReleaseUnwatchedPublishes,
+                );
+            }
         }
         sent
     }
