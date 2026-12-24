@@ -329,6 +329,11 @@ impl Bots {
         let record = self
             .authenticated_active(bot_type, id, bearer, binding_key, now_ms)
             .await?;
+        // `settle_start` alone decides for a bot that has not reported yet: refused
+        // here as well, an admitted one would leave without freeing its room.
+        if record.state != BotState::Starting && self.must_stop(&record, now_ms).await? {
+            return Err(BotError::Ended);
+        }
         let Some(signer) = &self.signer else {
             return Ok(None);
         };
@@ -356,13 +361,7 @@ impl Bots {
         let record = self
             .authenticated_active(bot_type, id, bearer, binding_key, now_ms)
             .await?;
-        let max_run_ms = self
-            .types
-            .get(&record.bot_type)
-            .map(|kind| kind.max_run.as_millis() as u64)
-            .unwrap_or_default();
-        let stop =
-            now_ms >= record.created_at_ms + max_run_ms || self.store.stop_requested(id).await?;
+        let stop = self.must_stop(&record, now_ms).await?;
         let updated = BotRecord {
             state: heartbeat.state,
             error: heartbeat.error,
@@ -377,6 +376,16 @@ impl Bots {
             self.store.add_active(&updated).await?;
         }
         Ok(stop)
+    }
+
+    async fn must_stop(&self, record: &BotRecord, now_ms: u64) -> Result<bool> {
+        let max_run_ms = self
+            .types
+            .get(&record.bot_type)
+            .map(|kind| kind.max_run.as_millis() as u64)
+            .unwrap_or_default();
+        Ok(now_ms >= record.created_at_ms + max_run_ms
+            || self.store.stop_requested(&record.id).await?)
     }
 
     async fn authenticated_active(
@@ -1092,6 +1101,88 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_bot_asked_to_stop_gets_no_token() {
+        // Arrange
+        let test = test_bots();
+        let bot = started(&test, "app/a").await;
+        test.bots
+            .heartbeat(
+                "recorder",
+                &bot.id,
+                Some(KEY),
+                None,
+                heartbeat(BotState::Running),
+                NOW,
+            )
+            .await
+            .unwrap();
+        test.bots
+            .token("recorder", &bot.id, Some(KEY), None, NOW)
+            .await
+            .unwrap()
+            .unwrap();
+        let record = test
+            .bots
+            .record("recorder", &bot.id)
+            .await
+            .unwrap()
+            .unwrap();
+        test.bots.stop(&record, NOW).await.unwrap();
+
+        // Act
+        let token = test
+            .bots
+            .token("recorder", &bot.id, Some(KEY), None, NOW)
+            .await;
+
+        // Assert
+        assert!(matches!(token, Err(BotError::Ended)));
+    }
+
+    #[tokio::test]
+    async fn a_bot_at_its_longest_run_gets_no_token() {
+        // Arrange
+        let test = test_bots();
+        let bot = started(&test, "app/b").await;
+        test.bots
+            .heartbeat(
+                "recorder",
+                &bot.id,
+                Some(KEY),
+                None,
+                heartbeat(BotState::Running),
+                NOW,
+            )
+            .await
+            .unwrap();
+
+        // Act
+        let before_max = test
+            .bots
+            .token("recorder", &bot.id, Some(KEY), None, NOW + 59_000)
+            .await;
+        test.bots
+            .heartbeat(
+                "recorder",
+                &bot.id,
+                Some(KEY),
+                None,
+                heartbeat(BotState::Running),
+                NOW + 60_000,
+            )
+            .await
+            .unwrap();
+        let at_max = test
+            .bots
+            .token("recorder", &bot.id, Some(KEY), None, NOW + 60_000)
+            .await;
+
+        // Assert
+        assert!(before_max.unwrap().is_some());
+        assert!(matches!(at_max, Err(BotError::Ended)));
+    }
+
+    #[tokio::test]
     async fn a_starting_bot_that_has_its_token_keeps_the_room_until_it_ends() {
         // Arrange
         let test = test_bots();
@@ -1109,6 +1200,10 @@ mod tests {
             .unwrap()
             .unwrap();
         test.bots.stop(&record, NOW).await.unwrap();
+        let token = test
+            .bots
+            .token("recorder", &bot.id, Some(KEY), None, NOW)
+            .await;
         let while_starting = test
             .bots
             .start("app", "recorder", &launch("app/a"), NOW)
@@ -1142,6 +1237,7 @@ mod tests {
             .await;
 
         // Assert
+        assert!(token.is_ok());
         assert!(matches!(while_starting, Err(StartError::Conflict)));
         assert!(stop);
         assert!(after_finish.is_ok());
