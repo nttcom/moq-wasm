@@ -485,3 +485,22 @@ test('catalogText waits through wrong-key for a catalog it can decrypt', async (
   await expect(reading).resolves.toBe('v1')
   await catalog.close()
 })
+
+test('catalogText waits on wrong-key after an older not-encrypted', async () => {
+  // Arrange
+  const fake = new FakeTextTrackSession()
+  const catalog = new BroadcastCatalog(fake.session, ['room', 'alice'])
+  await catalog.start()
+  const subscription = fake.open('catalog')[0]
+  subscription.outcome('not-encrypted')
+  subscription.outcome('wrong-key')
+
+  // Act
+  const reading = catalogText(catalog)
+  subscription.outcome(undefined)
+  subscription.deliver(1n, 'v1')
+
+  // Assert
+  await expect(reading).resolves.toBe('v1')
+  await catalog.close()
+})

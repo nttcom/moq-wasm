@@ -236,7 +236,8 @@ export async function catalogText(catalog: BroadcastCatalog): Promise<string> {
     onPublisherAbsent: () => reject(new Error(`${where} has no catalog`)),
     onClosed: () => reject(new Error(`${where} catalog closed`)),
     onDecryptionError: (reason) => {
-      if (reason !== 'wrong-key') {
+      // `listen` replays unresolved reasons, so an older one can come with 'wrong-key'.
+      if (!catalog.unresolvedDecryptionErrors().includes('wrong-key')) {
         reject(new Error(`${where} catalog cannot be decrypted: ${reason}`))
       }
     }
