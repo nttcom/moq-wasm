@@ -54,6 +54,7 @@ impl SubscribeNameSpace {
             interest: handler.interest(),
             peer: super::session_peer(session_id, &ctx.forwarder).await,
             forward: handler.forward(),
+            request_id: handler.request_id(),
         };
         tracing::info!(
             session_id = %session_id,
@@ -135,6 +136,7 @@ impl SubscribeNameSpace {
             track_namespace_prefix,
             new_track_namespace_prefix,
             interest,
+            handler.request_id(),
         );
         let subscription = match moved {
             PrefixMove::Added(subscription) => subscription,
@@ -186,11 +188,13 @@ impl SubscribeNameSpace {
         } else {
             track_namespace_prefix
         };
-        let no_clients_remain =
-            ctx.namespaces
-                .state()
-                .unsubscribe(session_id, released_prefix, interest);
-        if no_clients_remain && subscription.peer == SessionPeer::Client {
+        let no_clients_remain = ctx.namespaces.state().unsubscribe(
+            session_id,
+            released_prefix,
+            interest,
+            Some(subscription.request_id),
+        );
+        if no_clients_remain == Some(true) && subscription.peer == SessionPeer::Client {
             UnsubscribeNamespace::cleanup_empty_namespace_subscription(ctx, released_prefix).await;
         }
         if failed {
@@ -255,6 +259,7 @@ impl SubscribeNameSpace {
             session_id,
             track_namespace_prefix,
             subscription.interest,
+            Some(subscription.request_id),
         );
         if let Err(error) = ctx
             .namespace_routes
@@ -568,6 +573,9 @@ mod tests {
     impl SubscribeNamespaceHandler for AnnouncingWhileAnswered {
         fn trace_context(&self) -> Option<&moqt::TraceContext> {
             None
+        }
+        fn request_id(&self) -> u64 {
+            0
         }
         fn track_namespace_prefix(&self) -> &TrackNamespace {
             static TRACK_NAMESPACE_PREFIX: LazyLock<TrackNamespace> = LazyLock::new(|| ns("ns"));
@@ -1779,6 +1787,99 @@ mod tests {
                 .is_some()
         );
         assert!(ctx.subscriber.publishes().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_namespace_prefix_update_keeps_the_subscription_request_id() {
+        // Arrange
+        let ctx = context_with_published_track(SentMessages::default()).await;
+        let route_registry = Arc::new(InMemoryRouteRegistry::default());
+        let held = MockSubscribeNamespaceHandler {
+            interest: NamespaceInterest::Namespaces,
+            ..MockSubscribeNamespaceHandler::new("ns/old").with_request_id(5)
+        };
+        handle_subscribe_namespace(&ctx, route_registry.clone(), &held).await;
+        let update = MockSubscribeNamespaceUpdateHandler::new(
+            "ns/old",
+            "ns/new",
+            NamespaceInterest::Namespaces,
+        )
+        .with_request_id(5);
+
+        // Act
+        let namespace_routes = Arc::new(NamespaceRoutes::new(route_registry.clone()));
+        update_namespace_subscription_with(&ctx, &update, namespace_routes).await;
+
+        // Assert
+        assert_eq!(update.answers(), [None]);
+        assert_eq!(
+            ctx.namespaces
+                .state()
+                .subscription(
+                    NAMESPACE_SUBSCRIBER_SESSION,
+                    &ns("ns/new"),
+                    NamespaceInterest::Namespaces,
+                )
+                .map(|subscription| subscription.request_id),
+            Some(5)
+        );
+        assert!(
+            ctx.namespaces
+                .state()
+                .subscription(
+                    NAMESPACE_SUBSCRIBER_SESSION,
+                    &ns("ns/old"),
+                    NamespaceInterest::Namespaces,
+                )
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn an_update_of_a_namespace_subscription_the_session_does_not_hold_is_refused() {
+        // Arrange: the session holds "ns/old" under Request ID 1, not 2
+        let ctx = context_with_published_track(SentMessages::default()).await;
+        let route_registry = Arc::new(InMemoryRouteRegistry::default());
+        let held = MockSubscribeNamespaceHandler {
+            interest: NamespaceInterest::Namespaces,
+            ..MockSubscribeNamespaceHandler::new("ns/old").with_request_id(1)
+        };
+        handle_subscribe_namespace(&ctx, route_registry.clone(), &held).await;
+        assert!(
+            route_registry
+                .routes()
+                .namespace_subscribers
+                .contains(&ns("ns/old"))
+        );
+        let update = MockSubscribeNamespaceUpdateHandler::new(
+            "ns/old",
+            "ns/new",
+            NamespaceInterest::Namespaces,
+        )
+        .with_request_id(2);
+
+        // Act
+        let namespace_routes = Arc::new(NamespaceRoutes::new(route_registry.clone()));
+        update_namespace_subscription_with(&ctx, &update, namespace_routes).await;
+
+        // Assert: REFUSED on the update's stream; the held subscription stays where it was
+        assert_eq!(update.answers(), [Some(RequestErrorCode::InternalError)]);
+        assert_eq!(
+            route_registry.routes().namespace_subscribers,
+            BTreeSet::from([ns("ns/old")])
+        );
+        assert_eq!(
+            ctx.namespaces
+                .state()
+                .subscription(
+                    NAMESPACE_SUBSCRIBER_SESSION,
+                    &ns("ns/old"),
+                    NamespaceInterest::Namespaces,
+                )
+                .map(|subscription| subscription.request_id),
+            Some(1)
+        );
+        assert!(!ctx.namespaces.state().has_client_subscriber(&ns("ns/new")));
     }
 
     #[tokio::test]

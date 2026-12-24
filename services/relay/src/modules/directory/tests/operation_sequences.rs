@@ -486,6 +486,7 @@ impl Harness {
                     interest: INTERESTS[interest],
                     peer,
                     forward: true,
+                    request_id: 0,
                 };
                 if !self
                     .namespaces
@@ -507,11 +508,10 @@ impl Harness {
                     return Ok(Vec::new());
                 }
                 let ((session_id, prefix, interest), peer) = held[pick.index(held.len())];
-                let no_clients_remain = self.namespaces.unsubscribe(
-                    session_id,
-                    &ns(PREFIXES[prefix]),
-                    INTERESTS[interest],
-                );
+                let no_clients_remain = self
+                    .namespaces
+                    .unsubscribe(session_id, &ns(PREFIXES[prefix]), INTERESTS[interest], None)
+                    .unwrap_or(false);
                 self.namespace_subscriptions
                     .remove(&(session_id, prefix, interest));
                 if peer == SessionPeer::Client && no_clients_remain {
