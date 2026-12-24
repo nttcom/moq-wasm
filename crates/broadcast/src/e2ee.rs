@@ -51,6 +51,23 @@ pub struct KeyRotationNeeded {
     pub track: FullTrackName,
 }
 
+impl KeyRotationNeeded {
+    /// Namespace fields as text; invalid UTF-8 is replaced.
+    pub fn namespace_fields(&self) -> Vec<String> {
+        self.track
+            .namespace()
+            .fields()
+            .iter()
+            .map(|field| String::from_utf8_lossy(field).into_owned())
+            .collect()
+    }
+
+    /// Track name as text; invalid UTF-8 is replaced.
+    pub fn track_name(&self) -> String {
+        String::from_utf8_lossy(self.track.track_name().as_bytes()).into_owned()
+    }
+}
+
 pub fn ensure_draft18(version: Version) -> Result<(), E2eeError> {
     if version == Version::Draft18 {
         Ok(())
@@ -881,6 +898,28 @@ mod tests {
 
         // Assert
         assert!(accepted.is_ok(), "{:?}", accepted.err());
+    }
+
+    #[test]
+    fn key_rotation_names_replace_invalid_utf8() {
+        // Arrange
+        let track = FullTrackName::new(
+            TrackNamespace::from_fields([&b"cam\xff"[..]]),
+            TrackName::from(&b"video\xfe"[..]),
+        )
+        .unwrap();
+        let event = KeyRotationNeeded {
+            key_id: KeyId::new(1),
+            track,
+        };
+
+        // Act
+        let fields = event.namespace_fields();
+        let name = event.track_name();
+
+        // Assert
+        assert_eq!(fields, vec!["cam\u{fffd}"]);
+        assert_eq!(name, "video\u{fffd}");
     }
 
     #[test]
