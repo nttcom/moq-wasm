@@ -19,14 +19,18 @@ test.afterEach(() => {
   environment.uninstall()
 })
 
-function recordingPlayout(clock: ReviewClock): { playout: ReviewPlayout; shown: number[] } {
+function recordingPlayout(clock: ReviewClock): { playout: ReviewPlayout; shown: number[]; shownAtMs: number[] } {
   const shown: number[] = []
+  const shownAtMs: number[] = []
   const playout = new ReviewPlayout(
-    (frame) => shown.push(frame.timestamp),
+    (frame) => {
+      shown.push(frame.timestamp)
+      shownAtMs.push(environment.nowMs)
+    },
     () => {},
     clock
   )
-  return { playout, shown }
+  return { playout, shown, shownAtMs }
 }
 
 function audioFrom(captureMicros: number, chunks: number): ReviewFrame[] {
@@ -36,6 +40,13 @@ function audioFrom(captureMicros: number, chunks: number): ReviewFrame[] {
     captureMicros: captureMicros + index * AUDIO_CHUNK_MICROS,
     data: new Uint8Array(160)
   }))
+}
+
+function audioStartsWithin(fromMs: number, durationMs: number): number {
+  return environment.sourceStarts.filter(({ when }) => {
+    const startMs = when * 1_000
+    return startMs > fromMs - 1 && startMs < fromMs + durationMs - 1
+  }).length
 }
 
 test('on a shared clock, a review shows the frame at the position at once and plays on once every review has released the clock', () => {
@@ -125,6 +136,62 @@ test('a review playing alone moves the clock by as much as its audio is late', (
 
   // Assert
   expect(clock.dueAt(CAPTURE_MICROS)).toBeCloseTo(dueMs + 100)
+})
+
+test('two reviews on a clock paused while loading play the audio they decode and show their frames from the lead after the resume', () => {
+  // Arrange
+  const clock = new ReviewClock()
+  clock.anchor(CAPTURE_MICROS, false)
+  const first = recordingPlayout(clock)
+  const second = recordingPlayout(clock)
+  first.playout.start(clock, CAPTURE_MICROS)
+  second.playout.start(clock, CAPTURE_MICROS)
+  environment.advanceTo(environment.nowMs + 1_000)
+  clock.setPaused(true)
+  environment.advanceTo(environment.nowMs + 1_000)
+
+  // Act: both decode audio and present three frames while paused, then the clock resumes a second later
+  const audio = audioFrom(CAPTURE_MICROS, 10)
+  first.playout.decodeAudio(audio, AUDIO_CONFIG)
+  second.playout.decodeAudio(audio, AUDIO_CONFIG)
+  for (const { playout } of [first, second]) {
+    playout.presentVideo(fakeVideoFrame(CAPTURE_MICROS))
+    playout.presentVideo(fakeVideoFrame(CAPTURE_MICROS + FRAME_MICROS))
+    playout.presentVideo(fakeVideoFrame(CAPTURE_MICROS + 2 * FRAME_MICROS))
+  }
+  environment.advanceTo(environment.nowMs + 1_000)
+  const resumedAtMs = environment.nowMs
+  clock.setPaused(false)
+  environment.advanceTo(resumedAtMs + 2_000)
+
+  // Assert: frames 2 and 3 follow the lead a frame apart; all 20 chunks of both reviews are scheduled
+  expect(first.shown).toEqual([CAPTURE_MICROS, CAPTURE_MICROS + FRAME_MICROS, CAPTURE_MICROS + 2 * FRAME_MICROS])
+  expect(first.shownAtMs.slice(1)).toEqual([resumedAtMs + 150 + 33, resumedAtMs + 150 + 66])
+  expect(second.shown).toEqual(first.shown)
+  expect(second.shownAtMs).toEqual(first.shownAtMs)
+  expect(audioStartsWithin(resumedAtMs + 150, 200)).toBe(20)
+})
+
+test('two reviews on a clock anchored paused play the audio they decode when it resumes', () => {
+  // Arrange: both reviews start on a clock anchored paused, as after a seek while paused
+  const clock = new ReviewClock()
+  clock.anchor(CAPTURE_MICROS, true)
+  const first = recordingPlayout(clock)
+  const second = recordingPlayout(clock)
+  first.playout.start(clock, CAPTURE_MICROS)
+  second.playout.start(clock, CAPTURE_MICROS)
+  environment.advanceTo(environment.nowMs + 1_000)
+
+  // Act
+  const audio = audioFrom(CAPTURE_MICROS, 10)
+  first.playout.decodeAudio(audio, AUDIO_CONFIG)
+  second.playout.decodeAudio(audio, AUDIO_CONFIG)
+  const resumedAtMs = environment.nowMs
+  clock.setPaused(false)
+  environment.advanceTo(resumedAtMs + 2_000)
+
+  // Assert
+  expect(audioStartsWithin(resumedAtMs + 150, 200)).toBe(20)
 })
 
 for (const lateMs of [0, 60]) {

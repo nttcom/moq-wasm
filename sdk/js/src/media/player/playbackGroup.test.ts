@@ -16,6 +16,7 @@ class FakeMember implements GroupMember {
   paused = false
   audioContext: AudioContext | undefined
   failed = false
+  holdsClock = false
 
   constructor(
     public playable: PlayableRange | undefined,
@@ -54,7 +55,15 @@ class FakeMember implements GroupMember {
 
   align(positionMicros: number): void {
     this.calls.push({ kind: 'align', positionMicros })
+    if (this.holdsClock) {
+      this.link?.clock.follow(this)
+      this.link?.clock.hold(this)
+    }
   }
+
+  followPause(): void {}
+
+  followStart(): void {}
 
   hold(positionMicros: number): void {
     this.calls.push({ kind: 'hold', positionMicros })
@@ -125,6 +134,25 @@ test('a VOD player joining starts the group at its start, and a later range hold
   expect(lateJoiner.last?.positionMicros).toBeGreaterThanOrEqual(T0 + SECOND)
   expect(lateJoiner.last?.positionMicros).toBeLessThan(T0 + 1.25 * SECOND)
   expect(group.state.mode).toBe('review')
+})
+
+test('a VOD group whose player holds the clock does not end until it releases the clock and plays out its range', () => {
+  // Arrange
+  const member = new FakeMember(vod(0, 1))
+  member.holdsClock = true
+  const group = groupOf(member)
+  advanceSeconds(1.5)
+
+  // Act: release the clock after holding it past the 1 s range
+  const whileHeld = group.state
+  member.link!.clock.release(member)
+  const onRelease = group.state
+  advanceSeconds(1.5)
+
+  // Assert
+  expect(whileHeld).toMatchObject({ ended: false, paused: false, positionMicros: T0 })
+  expect(onRelease).toMatchObject({ ended: false, paused: false })
+  expect(group.state).toMatchObject({ ended: true, paused: true })
 })
 
 test('a player is held once the position passes the end of its VOD range', () => {
