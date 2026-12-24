@@ -17,6 +17,7 @@ export type FakeTextSubscription = {
   options: MoqSubscribeGroupStartOptions
   closed: boolean
   deliver(groupId: bigint, text: string, objectId?: bigint): void
+  fail(error: Error): void
   end(done: PublishDone | undefined): void
   outcome(reason: CatalogDecryptionError | undefined): void
 }
@@ -34,11 +35,31 @@ export class FakeTextTrackSession {
   readonly absentTracks = new Set<string>()
   absent = false
   holdsForPublisher = false
+  sessionOpen = true
   largest: MoqLocation | undefined
   private held: { accept: () => void; refuse: (error: RequestError) => void }[] = []
+  private readonly refusedSubscribes: bigint[] = []
+  private subscribeHolds = 0
+  private readonly heldSubscribes: ((refusal: bigint | undefined) => void)[] = []
 
   get heldCount(): number {
     return this.held.length
+  }
+
+  get heldSubscribeCount(): number {
+    return this.heldSubscribes.length
+  }
+
+  refuseNextSubscribe(errorCode: bigint): void {
+    this.refusedSubscribes.push(errorCode)
+  }
+
+  holdNextSubscribe(): void {
+    this.subscribeHolds += 1
+  }
+
+  releaseSubscribe(refusal?: bigint): void {
+    this.heldSubscribes.shift()?.(refusal)
   }
 
   appear(): void {
@@ -60,7 +81,7 @@ export class FakeTextTrackSession {
   }
 
   get isOpen(): boolean {
-    return true
+    return this.sessionOpen
   }
 
   async subscribe(
@@ -85,6 +106,17 @@ export class FakeTextTrackSession {
     track: string,
     options: MoqSubscribeGroupStartOptions = {}
   ): Promise<MoqSubscription> {
+    if (this.subscribeHolds > 0) {
+      this.subscribeHolds -= 1
+      const refusal = await new Promise<bigint | undefined>((resolve) => this.heldSubscribes.push(resolve))
+      if (refusal !== undefined) {
+        throw refusedSubscribe(refusal)
+      }
+    }
+    const refused = this.refusedSubscribes.shift()
+    if (refused !== undefined) {
+      throw refusedSubscribe(refused)
+    }
     if ((this.absent || this.absentTracks.has(track)) && this.holdsForPublisher && options.rendezvousTimeoutMs) {
       await new Promise<void>((accept, refuse) => this.held.push({ accept, refuse }))
     }
@@ -97,6 +129,7 @@ export class FakeTextTrackSession {
     const queued: ReceivedObject[] = []
     let wake = () => {}
     let ended = false
+    let readError: Error | undefined
     let endDone = (_done: PublishDone | undefined) => {}
     let outcomeListener: ((reason: CatalogDecryptionError | undefined) => void) | undefined
     const done = new Promise<PublishDone | undefined>((resolve) => {
@@ -109,6 +142,10 @@ export class FakeTextTrackSession {
       closed: false,
       deliver: (groupId, text, objectId = 0n) => {
         queued.push(textObject(groupId, text, objectId))
+        wake()
+      },
+      fail: (error) => {
+        readError = error
         wake()
       },
       end: (published) => {
@@ -126,6 +163,11 @@ export class FakeTextTrackSession {
       done,
       async *[Symbol.asyncIterator]() {
         while (!ended) {
+          if (readError) {
+            const error = readError
+            readError = undefined
+            throw error
+          }
           const object = queued.shift()
           if (object) {
             yield object
@@ -140,6 +182,7 @@ export class FakeTextTrackSession {
       },
       close: async () => {
         subscription.closed = true
+        endDone(undefined)
         wake()
       },
       setDecryptionOutcomeListener: (listener: (reason: CatalogDecryptionError | undefined) => void) => {
@@ -185,6 +228,10 @@ export class FakeTextTrackSession {
   open(track: string): FakeTextSubscription[] {
     return this.subscriptions.filter((subscription) => subscription.track === track && !subscription.closed)
   }
+}
+
+function refusedSubscribe(errorCode: bigint): RequestError {
+  return new RequestError('SUBSCRIBE_ERROR', { errorCode, reasonPhrase: 'refused' })
 }
 
 export function textObject(groupId: bigint, text: string, objectId = 0n): ReceivedObject {
