@@ -112,6 +112,18 @@ await microphone.setAudioProcessor(async (track) => {
 })
 ```
 
+### Silence in calls
+
+For the microphone of a call, we recommend `skipSilence: true`, which sends almost nothing while nobody speaks. It is off by default:
+
+```js
+const microphone = await broadcast.addSource('microphone', { audio: true, skipSilence: true })
+```
+
+- Leave it off for music and the sound of a shared screen, whose quiet passages it cuts.
+- Update every viewer to 0.15.1 or later first; older players can count the silence as audio breaks.
+- The amount of traffic shows the relay and network observers when somebody speaks, even with end-to-end encryption.
+
 ## Watch a broadcast
 
 ### Option A: `LivePlayer`
