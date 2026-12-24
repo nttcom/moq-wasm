@@ -12,6 +12,8 @@ check = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(check)
 
 TEST_FILE = "sdk/python/tests/test_a.py"
+TIMERS = "import { setTimeout as sleep } from 'node:timers/promises'\n"
+EXCEPTION = "slow decoder; until 2999-01-01; approved by someone"
 
 
 def keys(path, source):
@@ -79,6 +81,32 @@ class BrowserFixedWaits(unittest.TestCase):
         for path in ("tests/browser-e2e/specs/a.spec.ts", "tests/browser-e2e/run.mjs"):
             self.assertEqual(keys(path, "await page.waitForTimeout(1_000)\n"), ["waitForTimeout"])
 
+    def test_a_sleep_is_reported_whatever_its_name(self):
+        for source, key in (
+            (f"{TIMERS}await sleep(5_000)\n", "sleep(5_000)"),
+            ('import { setTimeout } from "node:timers/promises";\nawait setTimeout(S * 1_000);\n', "setTimeout(S * 1_000)"),
+            (f"{TIMERS}do {{\n  poll()\n}} while (busy)\nawait sleep(5_000)\n", "sleep(5_000)"),
+            ("await new Promise((done) => setTimeout(done, 33))\n", "new Promise((done) => setTimeout(done, 33))"),
+            ("await new Promise<void>((resolve, reject) => {\n  setTimeout(resolve, WAIT_MS);\n});\n",
+             "new Promise<void>((resolve, reject) => { setTimeout(resolve, WAIT_MS); })"),
+        ):
+            self.assertEqual(keys("tests/browser-e2e/a.ts", source), [key])
+
+    def test_yields_polling_and_timeouts_are_not_reported(self):
+        for source in (
+            "await sleep(0)\nawait sleep(0, undefined, { signal })\n",
+            "while (!(await done())) {\n  await sleep(100)\n}\n",
+            "while (!done) await sleep(100)\n",
+            "for (let i = 0; i < 5; i += 1) {\n  await new Promise((resolve) => setTimeout(resolve, 100))\n}\n",
+            "do {\n  await sleep(100)\n} while (busy)\n",
+            "test.setTimeout(180_000)\nconst timer = setTimeout(() => child.kill(), 5_000)\n",
+            "await new Promise((resolve) => setTimeout(resolve, 0))\n",
+            "await Promise.race([closed, new Promise((resolve) => setTimeout(() => resolve(false), 3_000))])\n",
+            "await Promise.race([closed, new Promise((_, reject) => setTimeout(reject, 3_000))])\n",
+            "await new Promise((resolve) => { setTimeout(resolve, 5_000); child.once('exit', resolve) })\n",
+        ):
+            self.assertEqual(keys("tests/browser-e2e/a.ts", TIMERS + source), [])
+
     def test_comments_strings_and_other_files_are_not_reported(self):
         for path, source in (
             ("tests/browser-e2e/specs/a.spec.ts", "// page.waitForTimeout(1_000)\nconst s = 'waitForTimeout(1)'\n"),
@@ -88,9 +116,10 @@ class BrowserFixedWaits(unittest.TestCase):
             self.assertEqual(keys(path, source), [])
 
     def test_only_a_complete_exception_comment_exempts_a_line(self):
-        line = "await page.waitForTimeout(1_000)  // rule-exception: {}\n"
-        self.assertEqual(keys("tests/browser-e2e/a.ts", line.format("slow decoder; until 2999-01-01; approved by someone")), [])
-        self.assertEqual(keys("tests/browser-e2e/a.ts", line.format("slow decoder")), ["waitForTimeout"])
+        for call, key in (("page.waitForTimeout(1_000)", "waitForTimeout"), ("sleep(1_000)", "sleep(1_000)")):
+            line = f"{TIMERS}await {call}  // rule-exception: "
+            self.assertEqual(keys("tests/browser-e2e/a.ts", f"{line}{EXCEPTION}\n"), [])
+            self.assertEqual(keys("tests/browser-e2e/a.ts", f"{line}slow decoder\n"), [key])
 
 
 class LogFields(unittest.TestCase):

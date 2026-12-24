@@ -4,9 +4,10 @@
 Usage: check-repo-rules.py BASE
 
 Compares the files that differ from BASE, so violations BASE already has are not reported.
-Rules: fixed waits in Python tests, Rust test code, and browser E2E tests; names outside
-.agents/rules/log-fields.md and values inside the message in INFO and above logs and spans of
-crates/, services/, and sdk/.
+Rules:
+- Python tests, Rust test code, and browser E2E tests do not wait for a fixed time.
+- INFO and above logs and spans of crates/, services/, and sdk/ use the names of
+  .agents/rules/log-fields.md and keep values out of the message.
 
 A line may break a rule on purpose when it, or the line above, carries a comment
 `rule-exception: <reason>; until YYYY-MM-DD; approved by <name>`.
@@ -72,7 +73,8 @@ BROWSER_WAIT_ADVICE = (
     "wait for the condition with Playwright `expect.poll(...)` or a helper such as "
     "`expectVideoDecoded` (tests/browser-e2e/live-viewer-e2e-arrange.ts), "
     "`expectCatalogStatus`/`expectVideoPlaying` (tests/browser-e2e/meeting-e2e-arrange.ts), "
-    "or `expectPlayerStatus` (tests/browser-e2e/player-status-e2e-arrange.ts)"
+    "or `expectPlayerStatus` (tests/browser-e2e/player-status-e2e-arrange.ts); a duration that is itself "
+    "the test's input, such as the seconds to record, needs a `rule-exception` (AGENTS.md §9)"
 )
 
 LOG_FIELDS = ".agents/rules/log-fields.md"
@@ -203,12 +205,13 @@ def rust_cfg_test_ranges(masked, brace_pairs):
     return ranges
 
 
-def rust_call_end(masked, start):
+def closing_end(masked, start, brackets="()"):
+    """Index after the bracket that closes the first one opened from `start` on."""
     depth, index = 0, start
     while index < len(masked):
-        if masked[index] == "(":
+        if masked[index] == brackets[0]:
             depth += 1
-        elif masked[index] == ")":
+        elif masked[index] == brackets[1]:
             depth -= 1
             if depth == 0:
                 break
@@ -280,7 +283,7 @@ def rust_fixed_waits(path, source):
         enclosing = [index for index, (start, end) in enumerate(functions) if start <= call.start() <= end]
         if enclosing and min(enclosing, key=lambda i: functions[i][1] - functions[i][0]) in paused:
             continue
-        end = rust_call_end(masked, call.start())
+        end = closing_end(masked, call.start())
         # `_ = sleep(..) => ..` is the timeout arm of a `select!`.
         if re.match(r"\s*=>", masked[end:]):
             continue
@@ -295,19 +298,54 @@ JS_LITERAL_OR_COMMENT = re.compile(
     re.S,
 )
 WAIT_FOR_TIMEOUT = re.compile(r"\bwaitForTimeout\s*\(")
+TIMERS_PROMISES = re.compile(
+    r"""import\s*\{[^}]*\bsetTimeout\b(?:\s+as\s+(\w+))?[^}]*\}\s*from\s*["'](?:node:)?timers/promises["']"""
+)
+# The callback hands its own resolver to the timer.
+TIMER_PROMISE = re.compile(
+    r"\bnew\s+Promise\b[^(]*\(\s*\(?\s*(\w+)\s*(?:,\s*\w+\s*)?\)?\s*=>\s*\{?\s*(?=setTimeout\s*\(\s*\1\s*,)"
+)
+CALLBACK_END = re.compile(r"\s*;?\s*\}?\s*\)")
+JS_LOOP = re.compile(r"(?<![\w$.])(?:while|for|do)\b")
+JS_LOOP_BODY = re.compile(r"\s*(\{)|[^\n]*")
 
 
 def is_browser_test(path):
     return path.startswith("tests/browser-e2e/") and path.endswith((".ts", ".mjs"))
 
 
-def browser_fixed_waits(path, source):
+def js_loop_bodies(masked):
+    """Ranges of loop bodies: a block, or the rest of the line."""
+    for loop in JS_LOOP.finditer(masked):
+        start = loop.end() if loop[0] == "do" else closing_end(masked, loop.end())
+        body = JS_LOOP_BODY.match(masked, start)
+        yield start, closing_end(masked, start, "{}") if body[1] else body.end()
+
+
+def js_sleeps(source, masked):
+    """Start, end, and delay of each `setTimeout` that resolves a promise and does nothing else."""
+    for timers in TIMERS_PROMISES.finditer(source):
+        for call in re.finditer(rf"(?<![\w$.]){timers[1] or 'setTimeout'}\s*\(", masked):
+            yield call.start(), closing_end(masked, call.start()), arguments(masked, call.end())[:1]
+    for promise in TIMER_PROMISE.finditer(masked):
+        # More code in the callback races the timer against something else.
+        if CALLBACK_END.match(masked, closing_end(masked, promise.end())):
+            delay = arguments(masked, masked.index("(", promise.end()) + 1)[1:2]
+            yield promise.start(), closing_end(masked, promise.start()), delay
+
+
+def browser_fixed_waits(_path, source):
+    """Sleeps a browser test relies on to have been long enough. Skips a delay of 0 and a sleep polling in a loop."""
     masked = mask(source, JS_LITERAL_OR_COMMENT)
-    found = []
-    for match in WAIT_FOR_TIMEOUT.finditer(masked):
-        line = source.count("\n", 0, match.start()) + 1
-        found.append(Violation(line, "waitForTimeout", f"waitForTimeout fails under load: {BROWSER_WAIT_ADVICE}"))
-    return found
+    loops = list(js_loop_bodies(masked))
+    waits = [(match.start(), "waitForTimeout") for match in WAIT_FOR_TIMEOUT.finditer(masked)]
+    for start, end, delay in js_sleeps(source, masked):
+        if delay not in ([], ["0"]) and not any(begin <= start < stop for begin, stop in loops):
+            waits.append((start, re.sub(r"\s+", " ", source[start:end])))
+    return [
+        Violation(source.count("\n", 0, start) + 1, key, f"{key} fails under load: {BROWSER_WAIT_ADVICE}")
+        for start, key in waits
+    ]
 
 
 RULES = [
