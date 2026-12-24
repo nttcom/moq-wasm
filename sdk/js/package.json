@@ -32,6 +32,7 @@
   "scripts": {
     "wasm": "rm -f pkg/noise_suppressor.wasm && wasm-pack build --target web --out-name moqt --out-dir=pkg -- --config profile.release.lto=true --config profile.release.codegen-units=1 --config 'profile.release.opt-level=\"s\"' && node scripts/build-noise-suppressor.mjs",
     "wasm:dev": "wasm-pack build --dev --target web --out-name moqt --out-dir=pkg && node scripts/build-noise-suppressor.mjs",
+    "wasm:opus": "bash opus/build.sh",
     "build": "vite build && tsc -p tsconfig.build.json && node scripts/third-party-notices.mjs",
     "lint": "tsc --noEmit",
     "lint:promises": "oxlint --type-aware src",

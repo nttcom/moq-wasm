@@ -1,5 +1,6 @@
 // Appends the licenses of the crates built into moqt_bg.wasm and
-// noise_suppressor.wasm to the Lucide notice in the built site.
+// noise_suppressor.wasm, and of libopus in the opus_dred_*.wasm modules, to
+// the Lucide notice in the built site.
 // Run `npm run wasm` and `vite build` first.
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'

@@ -1,7 +1,8 @@
 // Writes THIRD_PARTY_NOTICES.md with the license of every crate built into
-// moqt_bg.wasm and noise_suppressor.wasm and every npm package Vite bundles
-// into dist, the workers included, and with the notices of `third-party/`, for
-// source adapted from other projects.
+// moqt_bg.wasm and noise_suppressor.wasm, of libopus in the opus_dred_*.wasm
+// modules, and of every npm package Vite bundles into dist, the workers
+// included, and with the notices of `third-party/`, for source adapted from
+// other projects.
 // Run `npm run wasm` first. check-pack.mjs imports the lists to check the
 // packed notices.
 import { execFileSync } from 'node:child_process'
@@ -41,6 +42,14 @@ export function bundledCrates() {
       url: repository ?? `https://crates.io/crates/${name}`,
       dir: dirname(manifest_path)
     }))
+}
+
+// The C library opus/build.sh builds into the committed opus_dred_*.wasm.
+export function bundledLibraries() {
+  const version = readFileSync(join(packageDir, 'opus', 'build.sh'), 'utf8').match(/^OPUS_VERSION=(\S+)$/m)[1]
+  return [
+    { name: 'libopus', version, license: 'BSD-3-Clause', url: 'https://opus-codec.org', dir: join(packageDir, 'opus') }
+  ]
 }
 
 // npm packages whose modules end up in a chunk of the SDK's own Vite build,
@@ -138,9 +147,9 @@ function adaptedSources() {
 
 export function renderNotices(crates, packages = []) {
   const bundles = packages.length > 0 ? ', and dist bundles the following npm packages' : ''
-  return `\`moqt_bg.wasm\` and \`noise_suppressor.wasm\` are built from the following crates${bundles}. A crate or package offered under several licenses is used under the MIT License.
+  return `\`moqt_bg.wasm\` and \`noise_suppressor.wasm\` are built from the following crates, \`opus_dred_encoder.wasm\` and \`opus_dred_decoder.wasm\` from libopus${bundles}. A crate or package offered under several licenses is used under the MIT License.
 
-${[...[...[...crates].sort(byName), ...[...packages].sort(byName)].map(entry), ...adaptedSources()].join('\n\n')}`
+${[...[...[...crates].sort(byName), ...bundledLibraries(), ...[...packages].sort(byName)].map(entry), ...adaptedSources()].join('\n\n')}`
 }
 
 if (process.argv[1] === import.meta.filename) {
