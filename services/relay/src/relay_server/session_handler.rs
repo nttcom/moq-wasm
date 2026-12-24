@@ -136,8 +136,8 @@ fn session_setup_span(
 pub struct SessionHandler {
     join_handle: tokio::task::JoinHandle<()>,
     stop_sender: Option<oneshot::Sender<()>>,
-    #[cfg(test)]
-    pub(crate) local_port: u16,
+    /// The port the endpoint is bound to; the OS picks it when spawned with port 0.
+    pub local_port: u16,
 }
 
 impl SessionHandler {
@@ -151,7 +151,6 @@ impl SessionHandler {
                 config.port
             )
         })?;
-        #[cfg(test)]
         let local_port = endpoint.local_port()?;
         let (stop_sender, mut stop_receiver) = oneshot::channel();
         let join_handle = tokio::spawn(async move {
@@ -207,7 +206,6 @@ impl SessionHandler {
         Ok(Self {
             join_handle,
             stop_sender: Some(stop_sender),
-            #[cfg(test)]
             local_port,
         })
     }
