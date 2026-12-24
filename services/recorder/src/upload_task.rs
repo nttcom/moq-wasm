@@ -66,10 +66,10 @@ impl UploadTask {
         UploadQueue(sender.downgrade())
     }
 
-    pub(crate) async fn finish(mut self) -> Vec<Upload> {
+    pub(crate) async fn finish(mut self, recording_id: Option<&str>) -> Vec<Upload> {
         self.upload_sender = None;
         (&mut self.handle).await.unwrap_or_else(|error| {
-            tracing::error!(%error, "upload task failed");
+            tracing::error!(recording_id, %error, "upload task failed");
             Vec::new()
         })
     }
@@ -301,7 +301,8 @@ mod tests {
 
     use super::*;
     use crate::test_support::{
-        assert_events_equivalent, demux, fixture_fmp4_bytes, scratch_dir, write_fixture_fmp4,
+        ErrorLogs, assert_events_equivalent, demux, fixture_fmp4_bytes, scratch_dir,
+        write_fixture_fmp4,
     };
 
     fn fixture_fmp4() -> &'static [u8] {
@@ -688,7 +689,7 @@ mod tests {
             key: key.clone(),
             format: UploadFormat::FragmentedMp4,
         });
-        let failed = task.finish().await;
+        let failed = task.finish(None).await;
         assert!(failed.is_empty());
         let uploaded = store
             .get(&key)
@@ -809,7 +810,7 @@ mod tests {
             key: next_key.clone(),
             format: UploadFormat::ProgressiveMp4,
         });
-        let failed = task.finish().await;
+        let failed = task.finish(None).await;
 
         // Assert: the failed upload is reported, the next one succeeds
         assert_eq!(
@@ -847,7 +848,7 @@ mod tests {
             key: key.clone(),
             format: UploadFormat::ProgressiveMp4,
         });
-        let failed = task.finish().await;
+        let failed = task.finish(None).await;
 
         // Assert: the file was retried, uploaded, and deleted
         let uploaded = store.get(&key).await.unwrap().bytes().await.unwrap();
@@ -887,7 +888,7 @@ mod tests {
             key: Path::from("recordings/anon/live/2.mp4"),
             format: UploadFormat::ProgressiveMp4,
         });
-        let failed = task.finish().await;
+        let failed = task.finish(None).await;
 
         // Assert: both are reported and the second file was not retried
         let puts = store.puts.load(Ordering::Relaxed);
@@ -918,7 +919,7 @@ mod tests {
             key: key.clone(),
             format: UploadFormat::ProgressiveMp4,
         });
-        let failed = task.finish().await;
+        let failed = task.finish(None).await;
 
         // Assert
         assert!(failed.is_empty());
@@ -946,7 +947,7 @@ mod tests {
             key: key.clone(),
             format: UploadFormat::FragmentedMp4,
         });
-        let failed = task.finish().await;
+        let failed = task.finish(None).await;
 
         // Assert
         assert!(failed.is_empty());
@@ -1191,6 +1192,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_failed_upload_task_logs_the_recording_it_belongs_to() {
+        // Arrange: a task that ends without returning
+        let task = UploadTask::run(Arc::new(InMemory::new()));
+        task.handle.abort();
+        let (errors, _guard) = ErrorLogs::capture();
+
+        // Act
+        let failed = task.finish(Some("1")).await;
+
+        // Assert
+        assert!(failed.is_empty());
+        assert_eq!(
+            errors.take(),
+            [("upload task failed".to_string(), Some("1".to_string()))]
+        );
+    }
+
+    #[tokio::test]
     async fn finish_returns_while_a_queue_is_still_held() {
         // Arrange
         let store = Arc::new(InMemory::new());
@@ -1198,7 +1217,7 @@ mod tests {
         let queue = task.queue();
 
         // Act
-        let finished = tokio::time::timeout(Duration::from_secs(5), task.finish()).await;
+        let finished = tokio::time::timeout(Duration::from_secs(5), task.finish(None)).await;
 
         // Assert
         assert!(finished.unwrap().is_empty());
@@ -1222,7 +1241,7 @@ mod tests {
             key: Path::from("1/anon/live/1700000000000-1.mp4"),
             format: UploadFormat::ProgressiveMp4,
         });
-        let failed = task.finish().await;
+        let failed = task.finish(None).await;
 
         // Assert
         let uploaded = std::fs::read(store_dir.join("1/anon/live/1700000000000-1.mp4")).unwrap();
