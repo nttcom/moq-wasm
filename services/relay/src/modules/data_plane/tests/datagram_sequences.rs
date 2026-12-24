@@ -43,6 +43,8 @@ enum Operation {
     },
     /// A draft-18 FETCH fills a datagram of a group that has begun.
     Fetch(Location),
+    /// The relay evicts its oldest object, but not the newest of a live track.
+    Evict,
     /// The control plane reads the Largest Object for the update it applies next.
     ReadLargest,
     Forward(bool),
@@ -72,6 +74,7 @@ fn operation() -> impl Strategy<Value = Operation> {
     prop_oneof![
         34 => arrival(),
         6 => at().prop_map(Operation::Fetch),
+        3 => Just(Operation::Evict),
         4 => Just(Operation::ReadLargest),
         6 => any::<bool>().prop_map(Operation::Forward),
         4 => at().prop_map(Operation::Start),
@@ -144,6 +147,7 @@ struct Model {
     delivering_when_over: BTreeSet<(u64, u32)>,
     groups: BTreeSet<u64>,
     arrived: BTreeSet<Location>,
+    evicted: BTreeSet<Location>,
     /// Datagrams of a held group, with the run they arrived in.
     held: Vec<(Location, u32)>,
     owed: BTreeSet<Location>,
@@ -173,6 +177,7 @@ impl Model {
             delivering_when_over: BTreeSet::new(),
             groups: before.groups.clone(),
             arrived: before.arrived.clone(),
+            evicted: BTreeSet::new(),
             held: Vec::new(),
             owed: BTreeSet::new(),
             sent: BTreeSet::new(),
@@ -235,6 +240,14 @@ impl Model {
         } else if !self.over && self.in_range(at.group_id) && self.holds(at.group_id) {
             self.held.push((at, run));
         }
+    }
+
+    fn evict(&mut self, cached: &BTreeSet<Location>, cached_groups: &[u64]) {
+        self.evicted
+            .extend(self.arrived.difference(cached).copied());
+        self.held.retain(|(at, _)| cached.contains(at));
+        self.groups
+            .retain(|group_id| cached_groups.contains(group_id));
     }
 
     fn close(&mut self, group_id: u64) {
@@ -392,9 +405,15 @@ async fn settle(egress: &mut EgressRunnerHandle, model: &mut Model) -> Result<()
     model.observe(&sent, egress.publish_done_so_far().is_some())
 }
 
+fn cached(harness: &RelayHarness) -> BTreeSet<Location> {
+    let payloads = harness.cache().cached_payloads();
+    payloads.into_iter().map(|(at, _)| at).collect()
+}
+
 async fn run(sequence: &Sequence) -> Result<(), TestCaseError> {
     // Arrange: datagrams arrive before the subscription, some after its Largest Object was read
     let harness = RelayHarness::new();
+    harness.cache().begin_live_ingest();
     let mut track = Track {
         harness: &harness,
         open: BTreeMap::new(),
@@ -424,6 +443,10 @@ async fn run(sequence: &Sequence) -> Result<(), TestCaseError> {
     for operation in &sequence.operations {
         match *operation {
             Operation::Arrive { at, settled } => {
+                // The relay knows a duplicate only while the first live copy is cached.
+                if model.evicted.contains(&at) {
+                    continue;
+                }
                 track.apply(operation);
                 model.arrive(at);
                 if !settled {
@@ -443,6 +466,11 @@ async fn run(sequence: &Sequence) -> Result<(), TestCaseError> {
                     let fetched = datagram_object(at.group_id, at.object_id);
                     harness.cache().insert(fetched).unwrap();
                 }
+            }
+            Operation::Evict => {
+                settle(&mut egress, &mut model).await?;
+                harness.cache().evict_oldest_payload_for_memory_cap();
+                model.evict(&cached(&harness), &harness.cache().groups_at_or_after(0));
             }
             Operation::ReadLargest => read_largest = Some(harness.cache().largest_location()),
             Operation::EndUpstream => {
