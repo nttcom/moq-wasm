@@ -4,7 +4,7 @@ use crate::modules::{
     control_plane::{
         relay_context::RelayContext,
         sequences::{
-            downstream_publish::downstream_publish_task::DownstreamPublishTask,
+            downstream_publish::{PublishOffer, downstream_publish_task::DownstreamPublishTask},
             unsubscribe_namespace::UnsubscribeNamespace,
         },
     },
@@ -291,7 +291,7 @@ impl SubscribeNameSpace {
                 ctx.clone(),
                 session_id,
                 track_key,
-                subscription.forward,
+                PublishOffer::NamespaceSubscription,
             );
         }
         let mut namespaces = HashSet::new();

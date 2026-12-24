@@ -103,6 +103,24 @@ pub(crate) enum Sent {
     PublishNamespace(String),
     PublishNamespaceDone(String),
     Close(TerminationErrorCode),
+    TrackStatusOk {
+        request_id: u64,
+    },
+    TrackStatusError {
+        request_id: u64,
+        code: RequestErrorCode,
+    },
+    SubscribeNamespaceUpdateOk {
+        prefix: String,
+        new_prefix: String,
+        interest: NamespaceInterest,
+    },
+    SubscribeNamespaceUpdateError {
+        prefix: String,
+        new_prefix: String,
+        interest: NamespaceInterest,
+        code: RequestErrorCode,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -296,6 +314,36 @@ impl ScriptedPeer {
                 interest,
             },
         ));
+    }
+
+    /// A draft-18 REQUEST_UPDATE moving a namespace subscription's prefix
+    /// (draft-18 §10.9.2).
+    pub(crate) fn update_namespace_prefix(
+        &self,
+        prefix: &str,
+        new_prefix: &str,
+        interest: NamespaceInterest,
+    ) {
+        self.send(MoqtSessionEvent::SubscribeNamespaceUpdate(Box::new(
+            ScriptedSubscribeNamespaceUpdate {
+                state: self.state.clone(),
+                prefix: ns(prefix),
+                new_prefix: ns(new_prefix),
+                interest,
+            },
+        )));
+    }
+
+    pub(crate) fn track_status(&self, track_key: &TrackKey) -> u64 {
+        let request_id = self.request_id();
+        self.send(MoqtSessionEvent::TrackStatus(Box::new(
+            ScriptedTrackStatus {
+                state: self.state.clone(),
+                request_id,
+                track_key: track_key.clone(),
+            },
+        )));
+        request_id
     }
 
     pub(crate) fn publish(&self, track_key: &TrackKey) -> u64 {
@@ -1029,5 +1077,104 @@ impl FetchHandler for ScriptedFetch {
             code,
         });
         Ok(())
+    }
+}
+
+struct ScriptedTrackStatus {
+    state: Arc<PeerState>,
+    request_id: u64,
+    track_key: TrackKey,
+}
+
+#[async_trait::async_trait]
+impl crate::modules::session::handler::track_status::TrackStatusHandler for ScriptedTrackStatus {
+    fn request_id(&self) -> u64 {
+        self.request_id
+    }
+
+    fn track_namespace(&self) -> &TrackNamespace {
+        &self.track_key.track_namespace
+    }
+
+    fn track_name(&self) -> &TrackName {
+        &self.track_key.track_name
+    }
+
+    fn authorization_tokens(&self) -> &[moqt::AuthorizationToken] {
+        &[]
+    }
+
+    async fn ok(
+        &self,
+        _expires: u64,
+        _content_exists: ContentExists,
+        _track_properties: TrackProperties,
+    ) -> Result<(), moqt::TransportSendError> {
+        self.state.log(Sent::TrackStatusOk {
+            request_id: self.request_id,
+        });
+        Ok(())
+    }
+
+    async fn error(
+        &self,
+        code: RequestErrorCode,
+        _reason_phrase: String,
+    ) -> Result<(), moqt::TransportSendError> {
+        self.state.log(Sent::TrackStatusError {
+            request_id: self.request_id,
+            code,
+        });
+        Ok(())
+    }
+}
+
+struct ScriptedSubscribeNamespaceUpdate {
+    state: Arc<PeerState>,
+    prefix: TrackNamespace,
+    new_prefix: TrackNamespace,
+    interest: NamespaceInterest,
+}
+
+#[async_trait::async_trait]
+impl crate::modules::session::handler::subscribe_namespace_update::SubscribeNamespaceUpdateHandler
+    for ScriptedSubscribeNamespaceUpdate
+{
+    fn track_namespace_prefix(&self) -> &TrackNamespace {
+        &self.prefix
+    }
+
+    fn new_track_namespace_prefix(&self) -> &TrackNamespace {
+        &self.new_prefix
+    }
+
+    fn interest(&self) -> NamespaceInterest {
+        self.interest
+    }
+
+    async fn ok(&self) -> moqt::namespace::PrefixUpdateAnswer {
+        if self.interest.includes_namespaces() {
+            self.state.forget_namespace_subscription(&self.prefix);
+            self.state
+                .namespace_subscriptions
+                .lock()
+                .unwrap()
+                .push(self.new_prefix.clone());
+        }
+        self.state.log(Sent::SubscribeNamespaceUpdateOk {
+            prefix: ns_path(&self.prefix),
+            new_prefix: ns_path(&self.new_prefix),
+            interest: self.interest,
+        });
+        moqt::namespace::PrefixUpdateAnswer::Accepted
+    }
+
+    async fn error(&self, code: RequestErrorCode, _reason_phrase: String) {
+        self.state.log(Sent::SubscribeNamespaceUpdateError {
+            prefix: ns_path(&self.prefix),
+            new_prefix: ns_path(&self.new_prefix),
+            interest: self.interest,
+            code,
+        });
     }
 }

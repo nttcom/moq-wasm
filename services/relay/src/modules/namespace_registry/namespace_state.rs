@@ -403,6 +403,23 @@ impl NamespaceState {
         })
     }
 
+    /// The session's current subscription that covers `track_namespace` and
+    /// wants tracks (draft-18 §6.1), with its Forward State.
+    pub(crate) fn track_subscription(
+        &self,
+        session_id: SessionId,
+        track_namespace: &TrackNamespace,
+    ) -> Option<NamespaceSubscription> {
+        self.subscriptions
+            .iter()
+            .filter(|(prefix, _)| track_namespace.starts_with(prefix))
+            .flat_map(|(_, subscriptions)| subscriptions.iter())
+            .find(|((subscriber, interest), _)| {
+                *subscriber == session_id && interest.includes_tracks()
+            })
+            .map(|(_, subscription)| *subscription)
+    }
+
     pub(crate) fn subscription(
         &self,
         session_id: SessionId,
