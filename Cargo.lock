@@ -2534,13 +2534,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "model-traces"
-version = "0.1.0"
-dependencies = [
- "serde_json",
-]
-
-[[package]]
 name = "moq-broadcast"
 version = "0.1.0"
 dependencies = [
@@ -2627,10 +2620,10 @@ dependencies = [
  "futures",
  "js-sys",
  "mockall",
- "model-traces",
  "proptest",
  "quinn",
  "quinn-proto",
+ "quint-replay",
  "rcgen",
  "rustls",
  "rustls-native-certs",
@@ -3486,6 +3479,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "quint-replay"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "quote"
 version = "1.0.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3763,11 +3763,11 @@ dependencies = [
  "bytes",
  "dashmap",
  "http-server",
- "model-traces",
  "moqt",
  "opentelemetry",
  "opentelemetry_sdk",
  "proptest",
+ "quint-replay",
  "redis",
  "telemetry",
  "telemetry-otlp",
@@ -3878,10 +3878,10 @@ dependencies = [
  "async-trait",
  "broadcast",
  "bytes",
- "model-traces",
  "moqt",
  "msf",
  "proptest",
+ "quint-replay",
  "secure-objects",
  "serde",
  "serde_json",

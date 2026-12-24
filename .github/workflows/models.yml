@@ -7,7 +7,7 @@ name: Models
 on:
   pull_request:
     paths: &paths
-      - "tests/model-traces/**"
+      - "tests/quint-replay/**"
       - "crates/moqt/src/**"
       - "crates/robotics/**"
       - "services/relay/src/**"

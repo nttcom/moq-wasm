@@ -42,7 +42,7 @@ use crate::{
         },
         test_support::{
             in_memory_transports,
-            model_traces::{Trace, action, boolean, int, nondet, tag, traces, var},
+            quint_replay::{Trace, action, boolean, int, nondet, tag, traces, var},
             settle,
         },
         transport::{

@@ -6,7 +6,7 @@ use tokio::sync::mpsc;
 
 use super::SessionState;
 use crate::modules::{
-    test_support::model_traces::{Trace, action, boolean, int, nondet, set, traces, uint, var},
+    test_support::quint_replay::{Trace, action, boolean, int, nondet, set, traces, uint, var},
     transport::{
         qmux::{
             frame::{ConnectionClose, Frame},

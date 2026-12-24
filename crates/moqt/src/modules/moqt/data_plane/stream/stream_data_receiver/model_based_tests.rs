@@ -34,7 +34,7 @@ use crate::{
             },
             version::{IncomingStream, Version},
         },
-        test_support::model_traces::{Trace, action, boolean, int, nondet, set, traces, uint, var},
+        test_support::quint_replay::{Trace, action, boolean, int, nondet, set, traces, uint, var},
         transport::{
             read_error::ReadError, transport_connection::BoxedReceiveStream,
             transport_receive_stream::TransportReceiveStream,

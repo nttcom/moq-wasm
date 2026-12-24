@@ -15,7 +15,7 @@ use crate::{
         test_support::{
             follow_steps::{FollowSource, FollowStep, FollowSteps, FollowerKind},
             in_memory_draft18_sessions,
-            model_traces::{Trace, action, boolean, nondet, set, tag, traces, var},
+            quint_replay::{Trace, action, boolean, nondet, set, tag, traces, var},
             settle, within,
         },
     },

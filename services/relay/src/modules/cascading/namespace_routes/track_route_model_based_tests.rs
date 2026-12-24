@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use model_traces::{Trace, Value, action, boolean, map, nondet, set, tag, var};
 use moqt::publish::PublishDoneCode;
+use quint_replay::{Trace, Value, action, boolean, map, nondet, set, tag, var};
 use tokio::{
     sync::mpsc,
     task::{self, JoinHandle},

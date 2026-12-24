@@ -14,7 +14,7 @@ use crate::modules::{
     },
     test_support::{
         datagram_object,
-        model_traces::{Trace, action, boolean, map, nondet, tag, traces, uint, var},
+        quint_replay::{Trace, action, boolean, map, nondet, tag, traces, uint, var},
     },
 };
 

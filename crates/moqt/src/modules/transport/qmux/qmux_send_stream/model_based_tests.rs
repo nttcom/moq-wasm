@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::*;
 use crate::modules::{
-    test_support::model_traces::{Trace, action, boolean, int, nondet, traces, uint, var},
+    test_support::quint_replay::{Trace, action, boolean, int, nondet, traces, uint, var},
     transport::{
         qmux::{
             frame::Frame,

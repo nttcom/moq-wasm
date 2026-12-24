@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use serde_json::Value;
 
 use super::*;
-use crate::modules::test_support::model_traces::{
+use crate::modules::test_support::quint_replay::{
     Trace, action, boolean, int, nondet, set, tag, traces, tuple, uint, var,
 };
 

@@ -7,9 +7,9 @@ use crate::{
     RequestErrorCode, Session, SessionEvent, Subscription, TrackEvent, TrackReader,
     fetch::{FetchDataSender, FetchHandler},
     modules::test_support::{
-        NEW_GROUP_AFTER, in_memory_draft18_sessions, largest, location,
-        model_traces::{Trace, action, int, nondet, traces, uint, var},
-        next_event, settle, start_subscribe_group_start,
+        NEW_GROUP_AFTER, in_memory_draft18_sessions, largest, location, next_event,
+        quint_replay::{Trace, action, int, nondet, traces, uint, var},
+        settle, start_subscribe_group_start,
         track_reader_steps::{TrackReaderStep, TrackReaderSteps},
     },
     object::{

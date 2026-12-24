@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use model_traces::{Trace, Value, action, map, nondet, set, tag, tuple, uint, var};
+use quint_replay::{Trace, Value, action, map, nondet, set, tag, tuple, uint, var};
 use tokio::{sync::broadcast, time::Instant};
 
 use super::{

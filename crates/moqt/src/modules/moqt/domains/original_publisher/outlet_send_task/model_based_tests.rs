@@ -27,7 +27,7 @@ use crate::{
             accept_publish,
             connection_wrapper::ConnectionWrapper,
             data_receiver, in_memory_draft18_sessions_wrapping,
-            model_traces::{Trace, action, boolean, nondet, set, tag, traces, tuple, uint, var},
+            quint_replay::{Trace, action, boolean, nondet, set, tag, traces, tuple, uint, var},
             within,
         },
         transport::{

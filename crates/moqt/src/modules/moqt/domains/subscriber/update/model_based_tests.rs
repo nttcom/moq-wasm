@@ -23,7 +23,7 @@ use crate::{
             version::Version,
         },
         test_support::{
-            in_memory_connection, model_traces, next_event, open_subgroup,
+            in_memory_connection, next_event, open_subgroup, quint_replay,
             scripted_endpoint::ScriptedEndpoint,
             send_payload,
             update_steps::{UpdateCarried, UpdateOption, UpdateStep},
@@ -1221,7 +1221,7 @@ fn map_entries<T>(value: &Value, parse: impl Fn(&Value) -> T) -> BTreeMap<String
         .collect()
 }
 
-async fn replay(trace: &model_traces::Trace) {
+async fn replay(trace: &quint_replay::Trace) {
     let states: Vec<ModelState> = trace.states.iter().map(model_state).collect();
     let mut driver = Driver::new().await;
     assert_eq!(driver.observed(), states[0].observed, "the initial state");
@@ -1268,7 +1268,7 @@ async fn replay(trace: &model_traces::Trace) {
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
 async fn the_code_follows_every_trace_of_the_model() {
     // Arrange
-    let traces = model_traces::traces();
+    let traces = quint_replay::traces();
 
     // Act / Assert
     for trace in &traces {
