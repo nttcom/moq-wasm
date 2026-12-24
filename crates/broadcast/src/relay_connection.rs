@@ -320,6 +320,7 @@ pub(crate) struct ConnectedRelay {
     context: Arc<BroadcastContext>,
     handler: HandlerId,
     announcing: Mutex<()>,
+    abandoned: watch::Sender<bool>,
     catalog: Arc<CatalogTrack>,
     _catalog_refresh: CatalogRefreshTask,
 }
@@ -362,6 +363,7 @@ impl ConnectedRelay {
             context,
             handler,
             announcing: Mutex::new(()),
+            abandoned: watch::Sender::new(false),
             _catalog_refresh: catalog_refresh,
             catalog,
         }
@@ -422,6 +424,7 @@ impl ConnectedRelay {
     /// The caller bounds the wait, as PUBLISH_DONE takes that lock, which the
     /// application or another broadcast may hold.
     pub(crate) async fn abandon(&self) -> Result<()> {
+        self.abandoned.send_replace(true);
         let tracks = {
             let mut state = self.context.state.lock().await;
             state.close();
@@ -467,7 +470,23 @@ impl ConnectedRelay {
         }
     }
 
+    /// Drops `step` once the broadcast is abandoned.
+    async fn unless_abandoned<T>(&self, step: impl Future<Output = T>) -> Result<T> {
+        let mut abandoned = self.abandoned.subscribe();
+        tokio::select! {
+            biased;
+            _ = abandoned.wait_for(|abandoned| *abandoned) => bail!("the broadcast was closed"),
+            done = step => Ok(done),
+        }
+    }
+
     pub(crate) async fn announce(&self) -> Result<(), AnnounceError> {
+        self.unless_abandoned(self.announce_namespace())
+            .await
+            .map_err(AnnounceError::Other)?
+    }
+
+    async fn announce_namespace(&self) -> Result<(), AnnounceError> {
         let _announcing = self.announcing.lock().await;
         let announce_needed = {
             let mut guard = self.context.state.lock().await;
@@ -671,6 +690,11 @@ impl ConnectedRelay {
     }
 
     pub(crate) async fn remove_track(&self, track_name: &str) -> Result<()> {
+        self.unless_abandoned(self.end_removed_track(track_name))
+            .await?
+    }
+
+    async fn end_removed_track(&self, track_name: &str) -> Result<()> {
         let dropped = {
             let mut guard = self.context.state.lock().await;
             guard.ensure_open()?;
