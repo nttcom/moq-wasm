@@ -10,6 +10,8 @@ use crate::{
 
 /// How far a translation trails its source audio.
 pub(crate) const GEMINI_DELAY: Duration = Duration::from_millis(3_700);
+/// Time from the start of a sentence to the first piece of its source transcript.
+pub(crate) const TRANSCRIPTION_DELAY: Duration = Duration::from_millis(1_300);
 
 pub(crate) enum TranslationOutput {
     ConnectionStarted,

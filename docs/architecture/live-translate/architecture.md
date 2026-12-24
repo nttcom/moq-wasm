@@ -7,7 +7,7 @@ Living document. Update alongside any change to design intent, module boundaries
 `live-translate` (`examples/rust/live-translate`) is an example built on the public Rust SDK (`moq-wasm`, `sdk/rust`) only: it watches a root namespace on a relay and, for each broadcast `{root}/{id}`, publishes `{root}/{id}/translated` with:
 - **MSF catalog**: References the source video/audio plus translated audio and transcript tracks.
 - **Translated audio**: One Opus track per target language (`audio_en`, `audio_es`, `audio_de`, `audio_ko`, `audio_zh-Hans`).
-- **Transcripts**: `text_<lang>` (Gemini output, stamped like translated audio) and `text_ja` (source speech as transcribed by Gemini, with the spaces it puts between Japanese words removed, stamped with newest source audio time; written by one active language; listed in the catalog only while one runs, and ended when none does), each as JSON `{"text", "final"}`.
+- **Transcripts**: `text_<lang>` (Gemini output, stamped like translated audio) and `text_ja` (source speech as transcribed by Gemini, with the spaces it puts between Japanese words removed, stamped with the estimated time of the source audio it transcribes; written by one active language; listed in the catalog only while one runs, and ended when none does), each as JSON `{"text", "final"}`.
 
 ### Translation Backends & Limits
 - **Gemini Live Translate** (`gemini/platform.rs`): Connects to Gemini Enterprise Agent Platform (`global` Live API over WebSocket with `Authorization: Bearer`) using the metadata server's access token (`gemini/metadata_token.rs`) on Cloud Run, or `gcloud` impersonation (`LIVE_TRANSLATE_GCLOUD_IMPERSONATE`) locally.
@@ -50,8 +50,9 @@ flowchart TB
 ## Timestamps
 LOC capture timestamps record "when this was said" on the broadcaster's clock (the translator never reads its own wall clock). Gemini outputs 250 ms real-time chunks continuously (including silence):
 - **Input cursor**: Capture timestamp of the newest source audio object pushed to the decoder.
-- **Connection anchor**: On initial connect and every reconnect, the first translated frame is stamped `input_cursor - fixed_gemini_delay` (per-language estimate in `target_language.rs`, since Gemini does not identify which input chunk produced an output).
+- **Connection anchor**: On initial connect and every reconnect, the first translated frame is stamped `input_cursor - fixed_gemini_delay` (one estimate for all languages, `GEMINI_DELAY` in `translation_engine.rs`, since Gemini does not identify which input chunk produced an output).
 - **Monotonic stepping**: Every subsequent frame advances by +20 ms even across delivery stalls.
+- **Source transcript**: Every `text_ja` piece is stamped `input_cursor - TRANSCRIPTION_DELAY` (1.3 s; Gemini took 1.0 to 1.6 s from the start of a sentence to its first piece in 10 measurements). It has its own delay because it arrives earlier than the translated audio.
 
 ## Invariants
 
