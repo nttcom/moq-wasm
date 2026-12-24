@@ -9,6 +9,7 @@ Rules:
 - INFO and above logs and spans of crates/, services/, and sdk/ use the names of
   .agents/rules/log-fields.md and keep values out of the message.
 - ERROR logs of production code there carry a field that names what they are about.
+- Python tests and Rust test code do not probe for a free port that a server binds later.
 
 A line may break a rule on purpose when it, or the line above, carries a comment
 `rule-exception: <reason>; until YYYY-MM-DD; approved by <name>`.
@@ -65,6 +66,31 @@ def fixed_waits(_path, source):
     return list(visit(ast.parse(source), False))
 
 
+def python_port_probes(_path, source):
+    """Ports that leave the `with` block whose socket held them."""
+    tree = ast.parse(source)
+    functions = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)]
+    found = []
+    for block in ast.walk(tree):
+        for item in block.items if isinstance(block, ast.With) else ():
+            socket = item.optional_vars and ast.unparse(item.optional_vars)
+            opened = ast.unparse(item.context_expr).startswith("socket.socket(")
+            if not (socket and opened and re.search(rf"\b{socket}\.bind\(\(.*, 0\)\)", ast.unparse(block))):
+                continue
+            around = [function for function in functions if function.lineno <= block.lineno <= function.end_lineno]
+            read_later = {
+                ast.unparse(node)
+                for node in ast.walk(max(around, key=lambda function: function.lineno, default=tree))
+                if isinstance(getattr(node, "ctx", None), ast.Load) and node.lineno > block.end_lineno
+            }
+            port = f"{socket}.getsockname()[1]"
+            for node in ast.walk(block):
+                if isinstance(node, ast.Return | ast.Assign) and node.value and port in ast.unparse(node.value):
+                    if isinstance(node, ast.Return) or read_later.intersection(map(ast.unparse, node.targets)):
+                        found.append(Violation(node.lineno, port, f"{port} {PORT_ADVICE}"))
+    return found
+
+
 WAIT_ADVICE = "await the event itself, or take the `virtual_clock` fixture (sdk/python/tests/conftest.py)"
 RUST_WAIT_ADVICE = (
     "await the event itself, poll in a `while`/`loop`, or run on a paused clock "
@@ -82,6 +108,11 @@ BROWSER_WAIT_ADVICE = (
 ENTITY_ADVICE = (
     "has no field that names what it is about: OTLP logs do not inherit span fields, so add its ID, "
     "such as `session_id`, `recording_id`, `call_id`, or `url.path`"
+)
+
+PORT_ADVICE = (
+    "gives the port up before the server binds it, so another test can take it: "
+    "pass port 0 to the server and read the bound port back"
 )
 
 LOG_FIELDS = ".agents/rules/log-fields.md"
@@ -315,6 +346,23 @@ def rust_fixed_waits(path, source):
     return found
 
 
+UNWRAPPED = r"(?:\s*\.await\b|\s*\?|\s*\.(?:unwrap|expect)\([^()]*\))*"
+PORT_OF_TEMPORARY = re.compile(rf"{UNWRAPPED}\s*\.local_addr\(\){UNWRAPPED}\s*\.port\(\)")
+
+
+def rust_port_probes(path, source):
+    """Ports of a socket that is bound to port 0 and dropped in one expression."""
+    masked = mask(source, RUST_LITERAL_OR_COMMENT)
+    found = []
+    for call in re.finditer(r"[\w:]*\bbind\(", masked):
+        end = closing_end(masked, call.start())
+        port = PORT_OF_TEMPORARY.match(masked, end)
+        if port and re.search(r':0"|,\s*0\s*\)', source[call.end() : end]) and in_rust_test(path, masked, call.start()):
+            text = re.sub(r"\s*\n\s*", "", source[call.start() : port.end()])
+            found.append(Violation(source.count("\n", 0, call.start()) + 1, text, f"{text} {PORT_ADVICE}"))
+    return found
+
+
 def unnamed_errors(path, source):
     """ERROR logs whose only field is the error."""
     masked = mask(source, RUST_LITERAL_OR_COMMENT)
@@ -390,7 +438,9 @@ def browser_fixed_waits(_path, source):
 
 RULES = [
     (is_python_test, fixed_waits),
+    (is_python_test, python_port_probes),
     (lambda path: path.endswith(".rs"), rust_fixed_waits),
+    (lambda path: path.endswith(".rs"), rust_port_probes),
     (is_production_rust, log_fields),
     (is_production_rust, unnamed_errors),
     (is_browser_test, browser_fixed_waits),

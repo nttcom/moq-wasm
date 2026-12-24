@@ -122,6 +122,37 @@ class BrowserFixedWaits(unittest.TestCase):
             self.assertEqual(keys("tests/browser-e2e/a.ts", f"{line}slow decoder\n"), [key])
 
 
+class PortProbes(unittest.TestCase):
+    PYTHON = "def free_port():\n    with socket.socket() as probe:\n        probe.bind(('127.0.0.1', 0))\n        {}\n"
+    RUST = 'std::net::UdpSocket::bind("127.0.0.1:0")\n    .unwrap()\n    .local_addr()\n    .unwrap()\n    .port()'
+
+    def test_a_port_whose_socket_is_closed_is_reported(self):
+        for path, source, key in (
+            (TEST_FILE, self.PYTHON.format("return probe.getsockname()[1]"), "probe.getsockname()[1]"),
+            (TEST_FILE, self.PYTHON.format("port = probe.getsockname()[1]\n    serve(port)"), "probe.getsockname()[1]"),
+            (TEST_FILE, self.PYTHON.format("self.port = probe.getsockname()[1]\n    serve(self.port)"), "probe.getsockname()[1]"),
+            ("sdk/rust/src/test_support.rs", f"fn free_port() -> u16 {{\n    {self.RUST}\n}}\n",
+             'std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()'),
+            ("services/x/src/a.rs", "#[cfg(test)]\nmod tests {\n    fn t() { let p = TcpListener::bind((LOCALHOST, 0)).await?.local_addr()?.port(); }\n}\n",
+             "TcpListener::bind((LOCALHOST, 0)).await?.local_addr()?.port()"),
+        ):
+            self.assertEqual(keys(path, source), [key])
+
+    def test_a_held_socket_a_fixed_port_and_production_code_are_not_reported(self):
+        for path, source in (
+            (TEST_FILE, self.PYTHON.format("port = probe.getsockname()[1]\n        connect(port)\n    port = 1\n\n\ndef test():\n    connect(port)")),
+            (TEST_FILE, self.PYTHON.format("yield probe.getsockname()[1]")),
+            (TEST_FILE, "with socket.socket() as s:\n    s.bind(('127.0.0.1', port + 1))\n    port = s.getsockname()[1]\nserve(port)\n"),
+            (TEST_FILE, self.PYTHON.format(f"return probe.getsockname()[1]  # rule-exception: {EXCEPTION}")),
+            ("sdk/python/python/moq_wasm/a.py", self.PYTHON.format("return probe.getsockname()[1]")),
+            ("services/x/tests/a.rs", 'let held = TcpListener::bind("127.0.0.1:0").await?;\nlet port = held.local_addr()?.port();\n'),
+            ("services/x/tests/a.rs", 'let port = UdpSocket::bind("127.0.0.1:4433")?.local_addr()?.port();\n'),
+            ("services/x/tests/a.rs", f"// rule-exception: {EXCEPTION}\nlet port = {self.RUST};\n"),
+            ("services/x/src/a.rs", f"let port = {self.RUST};\n"),
+        ):
+            self.assertEqual(keys(path, source), [])
+
+
 class LogFields(unittest.TestCase):
     def setUp(self):
         self.addCleanup(os.chdir, os.getcwd())

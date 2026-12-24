@@ -123,6 +123,7 @@ When the user corrects a repeated mistake, fix it, add a row, and enforce it at 
 | Rule | Enforced by |
 | --- | --- |
 | Python, Rust, and browser E2E tests wait for events or run on a paused clock, not for a fixed time | CI `repo-rules` (`.github/scripts/check-repo-rules.py`), new lines only |
+| Tests give a server port 0 and read the bound port back, not probe for a free port first | CI `repo-rules`, new lines only |
 | `INFO` and above logs and spans use `.agents/rules/log-fields.md` names and fixed messages, and `ERROR` logs have a field that names what they are about | CI `repo-rules`, new lines only |
 | A change to the states or transitions of code a Quint or handwritten tla-ts model describes updates the model | CI `model-sync` (`.github/scripts/check-model-sync.py`), a warning: compare the two by hand; CI `model-based-tests` for models with a `// mbt:` line; CI `model-check` holds every instance to its `// expect:` line |
 | GitHub Actions workflow files parse and pass lint | CI `actionlint` |
