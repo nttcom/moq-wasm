@@ -39,7 +39,7 @@ const TRANSCRIPT_STATE_LABELS: Record<JobState['state'], string> = {
   failed: '失敗'
 }
 
-type Playback = { recordingId: string; startMs: number }
+type Playback = { recordingId: string; startMs: number; segmentIndex?: number }
 type SelectedHit = { hit: RecordingHits; startMs: number }
 
 type ColumnCount = 2 | 3 | 4
@@ -279,7 +279,7 @@ export function RecordingsPage({ app, relayUrl }: { app: ConsoleApp; relayUrl: s
           relayUrl={relayUrl}
           recording={selectedRecording}
           playback={playback?.recordingId === selectedRecording.id ? playback : null}
-          onSeek={(startMs) => setPlayback({ recordingId: selectedRecording.id, startMs })}
+          onSeek={(startMs, segmentIndex) => setPlayback({ recordingId: selectedRecording.id, startMs, segmentIndex })}
           onClose={closeDetail}
         />
       )}
@@ -395,7 +395,7 @@ function RecordingDetail({
   relayUrl: string | null
   recording: Recording
   playback: Playback | null
-  onSeek: (startMs: number) => void
+  onSeek: (startMs: number, segmentIndex: number) => void
   onClose: () => void
 }) {
   const [playing, setPlaying] = useState<string | null>(null)
@@ -469,7 +469,8 @@ function RecordingDetail({
     return () => URL.revokeObjectURL(url)
   }, [playingComposite, recording.namespace_prefix, transcript])
 
-  const highlightedIndex = playback && transcript ? passageSegmentIndex(transcript.segments, playback.startMs) : -1
+  const highlightedIndex =
+    playback && transcript ? (playback.segmentIndex ?? passageSegmentIndex(transcript.segments, playback.startMs)) : -1
 
   return (
     <div ref={panelRef} id={`recording-${recording.id}`} tabIndex={-1} className="scroll-mt-7 focus:outline-none">
@@ -645,7 +646,7 @@ function TranscriptList({
   segments: TranscriptSegment[]
   room: string
   highlightedIndex?: number
-  onSeek?: (startMs: number) => void
+  onSeek?: (startMs: number, segmentIndex: number) => void
 }) {
   const highlightedRef = useRef<HTMLLIElement | null>(null)
   const clickedIndexRef = useRef(-1)
@@ -677,11 +678,22 @@ function TranscriptList({
             {onSeek ? (
               <button
                 type="button"
-                onClick={() => {
-                  clickedIndexRef.current = index
-                  onSeek(segment.start_ms)
+                onMouseDown={(event) => {
+                  // A button keeps an earlier selection on click, so drop it: what is selected at the click
+                  // is then this gesture's own. Shift extends a selection and keeps it.
+                  if (!event.shiftKey) {
+                    window.getSelection()?.removeAllRanges()
+                  }
                 }}
-                className="flex flex-1 gap-2 rounded-md text-left hover:bg-brand-50"
+                onClick={(event) => {
+                  // A mouse drag that selected text also ends in a click; a key press (detail 0) never does.
+                  if (event.detail > 0 && window.getSelection()?.toString()) {
+                    return
+                  }
+                  clickedIndexRef.current = index
+                  onSeek(segment.start_ms, index)
+                }}
+                className="flex flex-1 gap-2 rounded-md text-left select-text hover:bg-brand-50"
               >
                 {line}
               </button>
