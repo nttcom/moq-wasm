@@ -1105,13 +1105,13 @@ mod tests {
 
     use crate::{
         AuthorizationToken, AuthorizationTokenSource, CertificateVerification, ClientConfig,
-        Endpoint, NATIVE, RequestErrorCode, Session, SessionEvent, Subscription,
+        Endpoint, NATIVE, RequestErrorCode, RequestFailure, Session, SessionEvent, Subscription,
         TerminationErrorCode, TrackReader, TrackWriter,
         fetch::{Fetch, FetchDataSender, FetchOption, FetchParams},
         modules::{
             moqt::{
                 control_plane::control_messages::messages::subscribe_update::SubscribeUpdate,
-                version::Version,
+                domains::session_creator::SetupRejected, version::Version,
             },
             test_support::{
                 DISCONNECT_TIMEOUT, DRAFTS, HANDSHAKE_TIMEOUT, accept_namespace, accept_publish,
@@ -1119,8 +1119,9 @@ mod tests {
                 datagram_object, in_memory_connection, location, native_client_with_config,
                 next_datagram, next_event, next_subgroup, open_subgroup,
                 scripted_endpoint::ScriptedEndpoint, self_signed_server_config, send_payload,
-                sent_update, spawn_native_server, spawn_native_server_handshake, spawn_server,
-                subscribe_namespace_accepted, subscribed_track_reader, within,
+                sent_update, spawn_native_server, spawn_native_server_handshake,
+                spawn_native_server_handshake_offering, spawn_server, subscribe_namespace_accepted,
+                subscribed_track_reader, within,
             },
         },
         namespace::{NamespaceInterest, SubscribeNamespaceHandler},
@@ -1128,8 +1129,11 @@ mod tests {
             ContentExists, ExtensionHeaders, ForwardingPreference, Location, MalformedTrackError,
             Object, ObjectStatus, StreamDataSenderFactory, StreamReceiveError, TrackData,
         },
-        publish::{OriginalPublisher, PublishDoneCode, PublishOption, Retention},
-        server::ServerConfig,
+        publish::{
+            GroupBoundary, OriginalPublisher, OutgoingObject, PublishDoneCode, PublishHandler,
+            PublishOption, Retention,
+        },
+        server::{Handshake, ServerConfig},
         subscribe::{FilterType, SubscribeHandler, SubscribeOption, SubscribeUpdateHandler},
     };
 
@@ -6869,6 +6873,417 @@ mod tests {
             );
             assert_eq!(client.connection_generation(), 0, "{version:?}");
             drop(pending);
+        }
+    }
+
+    /// Announces "ns", so a move sends PUBLISH_NAMESPACE before the PUBLISHes.
+    async fn client_announces(client: &Session, server: &Session) {
+        let publisher = client.publisher();
+        let (announced, ()) = within(async {
+            tokio::join!(
+                publisher.publish_namespace(TrackNamespace::from(["ns"])),
+                accept_namespace(server)
+            )
+        })
+        .await;
+        announced.unwrap();
+    }
+
+    /// A client whose PUBLISH "late" server A has not answered when its GOAWAY
+    /// makes the client dial server B, which answers no SETUP yet.
+    struct PublishInFlight {
+        client: Session,
+        server_a: Session,
+        held: PublishHandler,
+        publishing: tokio::task::JoinHandle<Result<Subscription, RequestFailure>>,
+        dialing_b: Handshake,
+    }
+
+    async fn publish_in_flight_at_go_away(name: &str, version: Version) -> PublishInFlight {
+        let (port_a, accept_a) = spawn_server(&format!("{name}-a"), version);
+        let (port_b, handshake_b) =
+            spawn_native_server_handshake_offering(&format!("{name}-b"), &[version]);
+        let client = connect(port_a, version).await;
+        let server_a = accept_a.await.unwrap();
+        client_announces(&client, &server_a).await;
+        let publisher = client.publisher();
+        let publishing = tokio::spawn(async move {
+            publisher
+                .publish(
+                    TrackNamespace::from(["ns"]),
+                    "late".into(),
+                    PublishOption::default(),
+                )
+                .await
+        });
+        let SessionEvent::Publish(held) = next_event(&server_a).await else {
+            panic!("expected PUBLISH on the old server");
+        };
+        server_a
+            .go_away(format!("moqt://127.0.0.1:{port_b}"))
+            .await
+            .unwrap();
+        let dialing_b = within(handshake_b).await.unwrap();
+        PublishInFlight {
+            client,
+            server_a,
+            held,
+            publishing,
+            dialing_b,
+        }
+    }
+
+    async fn accept_dial(dialing: Handshake) -> Session {
+        within(dialing.accept(&Span::current())).await.unwrap()
+    }
+
+    /// Accepts the PUBLISH and unsubscribes from it at once, as a draining
+    /// server nobody takes the track from does.
+    async fn accept_and_unsubscribe(server: &Session, publish: &PublishHandler) {
+        let accepted = within(publish.ok(128, FilterType::LargestObject, true))
+            .await
+            .unwrap();
+        within(server.subscriber().unsubscribe(&accepted))
+            .await
+            .unwrap();
+    }
+
+    /// Returns once the client has read what `server` sent before this call,
+    /// failing on any event the application got for it.
+    async fn client_reads_from(client: &Session, server: &Session) {
+        let mut subscriber = server.subscriber();
+        let (_, ()) = tokio::join!(
+            subscriber.subscribe(
+                TrackNamespace::from(["ns"]),
+                "marker".into(),
+                SubscribeOption::default()
+            ),
+            async {
+                let event = next_event(client).await;
+                let SessionEvent::Subscribe(marker) = event else {
+                    panic!("expected only the marker SUBSCRIBE, got {event:?}");
+                };
+                marker
+                    .error(RequestErrorCode::InternalError, String::new())
+                    .await
+                    .unwrap();
+            }
+        );
+    }
+
+    async fn expect_unsubscribed(client: &Session, request_id: u64) {
+        let event = next_event(client).await;
+        let SessionEvent::Unsubscribe(handler) = event else {
+            panic!("expected UNSUBSCRIBE, got {event:?}");
+        };
+        assert_eq!(handler.subscribe_id(), request_id);
+    }
+
+    async fn assert_no_event(session: &Session) {
+        let event = tokio::time::timeout(NO_EVENT_TIMEOUT, session.receive_event()).await;
+        assert!(event.is_err(), "{event:?}");
+    }
+
+    #[tokio::test]
+    async fn a_publish_in_flight_at_go_away_sends_to_the_new_server_after_the_old_one_unsubscribes()
+    {
+        // Arrange
+        let (port_a, accept_a) = spawn_server("migration-late-origin-a", Version::Draft18);
+        let (port_b, accept_b) = spawn_server("migration-late-origin-b", Version::Draft18);
+        let client = Arc::new(connect(port_a, Version::Draft18).await);
+        let server_a = accept_a.await.unwrap();
+        let namespace = TrackNamespace::from(["ns"]);
+        let name = TrackName::from("late");
+        let origin = Arc::new(OriginalPublisher::default());
+        origin
+            .ensure_track(
+                &namespace,
+                &name,
+                0,
+                Retention::For(Duration::from_secs(60)),
+            )
+            .await
+            .unwrap();
+        client_announces(&client, &server_a).await;
+        let app = tokio::spawn({
+            let (client, origin) = (client.clone(), origin.clone());
+            async move {
+                while let Ok(event) = client.receive_event().await {
+                    origin.handle(event).await;
+                }
+            }
+        });
+        let old_server = async {
+            let SessionEvent::Publish(held) = next_event(&server_a).await else {
+                panic!("expected PUBLISH on the old server");
+            };
+            server_a
+                .go_away(format!("moqt://127.0.0.1:{port_b}"))
+                .await
+                .unwrap();
+            accept_and_unsubscribe(&server_a, &held).await;
+        };
+
+        // Act
+        let (published, ()) =
+            within(async { tokio::join!(origin.publish(&client, &namespace, &name), old_server) })
+                .await;
+        published.unwrap();
+        let server_b = accept_b.await.unwrap();
+        accept_namespace(&server_b).await;
+        let accepted_b = accept_publish(&server_b).await;
+        assert!(within(client.moved_past(0)).await);
+        let old_closed = tokio::time::timeout(DISCONNECT_TIMEOUT, server_a.closed()).await;
+        let mut reader = subscribed_track_reader(&server_b, &accepted_b).await;
+        origin
+            .write(
+                &namespace,
+                &name,
+                OutgoingObject::plain(GroupBoundary::Next, Bytes::from_static(b"on b")),
+            )
+            .await
+            .unwrap();
+        let received = next_payload(&mut reader).await;
+        app.abort();
+
+        // Assert
+        assert_eq!(old_closed.expect("A is released").code, Some(0));
+        assert_eq!(received.1, Bytes::from_static(b"on b"));
+    }
+
+    #[tokio::test]
+    async fn an_unsubscribe_before_the_snapshot_keeps_a_publish_in_flight_at_go_away() {
+        // Arrange: the attempt has its new connection and waits to snapshot
+        // the PUBLISHes it carries.
+        let in_flight =
+            publish_in_flight_at_go_away("migration-late-snapshot", Version::Draft18).await;
+        let PublishInFlight {
+            client,
+            server_a,
+            held,
+            publishing,
+            dialing_b,
+        } = in_flight;
+        let steps = &client.context().update_steps;
+        steps.hold_all();
+        let server_b = accept_dial(dialing_b).await;
+        within(async {
+            while steps.held().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+
+        // Act
+        accept_and_unsubscribe(&server_a, &held).await;
+        let published = within(publishing).await.unwrap().unwrap();
+        client_reads_from(&client, &server_a).await;
+        steps.pass();
+        accept_namespace(&server_b).await;
+        let accepted_b = accept_publish(&server_b).await;
+        assert!(within(client.moved_past(0)).await);
+        let mut writer = TrackWriter::new(client.publisher().create_stream(&published), 0);
+        writer
+            .write_group(Bytes::from_static(b"on b"))
+            .await
+            .unwrap();
+
+        // Assert
+        assert_eq!(
+            next_group_payload(&server_b, &accepted_b).await,
+            Bytes::from_static(b"on b")
+        );
+        assert_no_event(&client).await;
+    }
+
+    #[tokio::test]
+    async fn an_unsubscribe_while_the_new_server_holds_the_publish_reaches_only_the_old_server() {
+        // Arrange
+        let PublishInFlight {
+            client,
+            server_a,
+            held,
+            publishing,
+            dialing_b,
+        } = publish_in_flight_at_go_away("migration-late-resent", Version::Draft18).await;
+        let accepted_a = within(held.ok(128, FilterType::LargestObject, true))
+            .await
+            .unwrap();
+        let published = within(publishing).await.unwrap().unwrap();
+        let server_b = accept_dial(dialing_b).await;
+        accept_namespace(&server_b).await;
+        let SessionEvent::Publish(on_b) = next_event(&server_b).await else {
+            panic!("expected carried PUBLISH");
+        };
+
+        // Act
+        within(server_a.subscriber().unsubscribe(&accepted_a))
+            .await
+            .unwrap();
+        client_reads_from(&client, &server_a).await;
+        let accepted_b = within(on_b.ok(128, FilterType::LargestObject, true))
+            .await
+            .unwrap();
+        assert!(within(client.moved_past(0)).await);
+        let old_closed = tokio::time::timeout(DISCONNECT_TIMEOUT, server_a.closed()).await;
+        assert_no_event(&client).await;
+        within(server_b.subscriber().unsubscribe(&accepted_b))
+            .await
+            .unwrap();
+
+        // Assert: only the new server's UNSUBSCRIBE reaches the application
+        assert_eq!(old_closed.expect("A is released").code, Some(0));
+        expect_unsubscribed(&client, published.request_id()).await;
+        assert_no_event(&client).await;
+    }
+
+    #[tokio::test]
+    async fn a_publish_unsubscribed_by_the_old_server_and_refused_by_the_new_one_ends_once() {
+        // Arrange
+        let PublishInFlight {
+            client,
+            server_a,
+            held,
+            publishing,
+            dialing_b,
+        } = publish_in_flight_at_go_away("migration-late-refused", Version::Draft18).await;
+        accept_and_unsubscribe(&server_a, &held).await;
+        let published = within(publishing).await.unwrap().unwrap();
+        client_reads_from(&client, &server_a).await;
+        let server_b = accept_dial(dialing_b).await;
+        accept_namespace(&server_b).await;
+        let SessionEvent::Publish(on_b) = next_event(&server_b).await else {
+            panic!("expected carried PUBLISH");
+        };
+
+        // Act
+        within(on_b.error(RequestErrorCode::InternalError, String::new()))
+            .await
+            .unwrap();
+
+        // Assert: told once, also after the old connection is gone
+        expect_unsubscribed(&client, published.request_id()).await;
+        within(server_a.closed()).await;
+        assert_no_event(&client).await;
+        assert!(
+            !client
+                .context()
+                .has_publish_subscription(LogicalId::new(published.request_id()))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_publish_unsubscribed_by_the_old_server_ends_once_when_the_migration_fails() {
+        // Arrange: both attempts are refused for their token, so the session
+        // stays on the old server.
+        const URL: &str = "moqt://localhost";
+        let endpoint = Arc::new(ScriptedEndpoint::default());
+        let (to_router, connection_events) = session_events::channel();
+        let (connection, control_receiver, server_a) = in_memory_connection(
+            Version::Draft18,
+            |inner| inner,
+            Lineage::first(true),
+            to_router,
+        )
+        .await;
+        let (event_sender, event_receiver) = session_events::channel();
+        let client = Session::new(
+            control_receiver,
+            SessionContext::new(connection, event_sender, true),
+            event_receiver,
+            Some(Follow {
+                reconnect: endpoint.clone(),
+                url: URL.to_string(),
+                connection_events,
+            }),
+            None,
+            Span::current(),
+        );
+        let publisher = client.publisher();
+        let publishing = tokio::spawn(async move {
+            publisher
+                .publish(
+                    TrackNamespace::from(["ns"]),
+                    "late".into(),
+                    PublishOption::default(),
+                )
+                .await
+        });
+        let SessionEvent::Publish(held) = next_event(&server_a).await else {
+            panic!("expected PUBLISH on the old server");
+        };
+        server_a.go_away(URL.to_string()).await.unwrap();
+        let first_attempt = endpoint.attempt().await;
+        accept_and_unsubscribe(&server_a, &held).await;
+        let published = within(publishing).await.unwrap().unwrap();
+        client_reads_from(&client, &server_a).await;
+        let refusal = || SetupRejected {
+            version: Version::Draft18,
+            code: Version::Draft18.termination_code(TerminationErrorCode::Unauthorized),
+            reason: String::new(),
+        };
+
+        // Act
+        assert!(first_attempt.answer.send(Err(refusal().into())).is_ok());
+        endpoint.fail(refusal()).await;
+
+        // Assert
+        expect_unsubscribed(&client, published.request_id()).await;
+        assert_no_event(&client).await;
+    }
+
+    #[tokio::test]
+    async fn a_draft14_publish_in_flight_at_go_away_ends_when_the_old_server_unsubscribes() {
+        // Arrange
+        let PublishInFlight {
+            client,
+            server_a,
+            held,
+            publishing,
+            dialing_b,
+        } = publish_in_flight_at_go_away("migration-late-draft14", Version::Draft14).await;
+
+        // Act
+        accept_and_unsubscribe(&server_a, &held).await;
+        let published = within(publishing).await.unwrap().unwrap();
+
+        // Assert
+        expect_unsubscribed(&client, published.request_id()).await;
+        let server_b = accept_dial(dialing_b).await;
+        accept_namespace(&server_b).await;
+        assert!(within(client.moved_past(0)).await);
+        assert_no_event(&server_b).await;
+    }
+
+    #[tokio::test]
+    async fn a_publish_accepted_before_go_away_and_then_unsubscribed_is_not_carried() {
+        for version in DRAFTS {
+            // Arrange
+            let (port_a, accept_a) = spawn_server("migration-accepted-unsubscribed-a", version);
+            let (port_b, handshake_b) = spawn_native_server_handshake_offering(
+                "migration-accepted-unsubscribed-b",
+                &[version],
+            );
+            let client = connect(port_a, version).await;
+            let server_a = accept_a.await.unwrap();
+            let (published, accepted_a) = publish(&client, &server_a).await;
+            server_a
+                .go_away(format!("moqt://127.0.0.1:{port_b}"))
+                .await
+                .unwrap();
+            let dialing_b = within(handshake_b).await.unwrap();
+
+            // Act
+            within(server_a.subscriber().unsubscribe(&accepted_a))
+                .await
+                .unwrap();
+
+            // Assert
+            expect_unsubscribed(&client, published.request_id()).await;
+            let server_b = accept_dial(dialing_b).await;
+            accept_namespace(&server_b).await;
+            assert!(within(client.moved_past(0)).await, "{version:?}");
+            assert_no_event(&server_b).await;
         }
     }
 }
