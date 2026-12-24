@@ -669,3 +669,77 @@ async fn a_subscribe_sent_before_the_loss_is_not_one_of_the_viewers_three() {
     assert_ne!(relay.viewer.try_recv(), Err(TryRecvError::Empty));
     assert_eq!(publisher.subscribed_track_names().len(), 4);
 }
+
+const LATER_VIEWER_SESSION: SessionId = 7;
+
+/// A watched track whose publisher was sent a NEW_GROUP_REQUEST at
+/// `largest_group`, and a viewer that has not subscribed yet.
+async fn watched_after_a_new_group_request(largest_group: Option<u64>) -> Relay {
+    let relay = Relay::watching(track_key(), SessionPeer::Relay).await;
+    let (session, _) = recorded_session_answering_subscribe(|| ContentExists::False);
+    relay
+        .connect(LATER_VIEWER_SESSION, SessionPeer::Client, session)
+        .await;
+    let mut track = relay
+        .ctx
+        .directory
+        .upstream_tracks
+        .get_mut(&relay.track_key)
+        .unwrap();
+    assert!(track.new_group_requests.admit(0, largest_group));
+    drop(track);
+    relay
+}
+
+async fn view_later_asking_for_a_new_group(relay: &Relay) {
+    let handler = MockSubscribeHandler {
+        new_group_request: Some(0),
+        ..MockSubscribeHandler::default()
+    };
+    let answered = answer(relay.ctx.clone(), LATER_VIEWER_SESSION, handler).await;
+    assert_eq!(answered, None);
+    settle().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_group_request_sent_to_a_lost_publisher_does_not_hold_back_the_next() {
+    // Arrange: relay B took over from the lost publisher
+    let relay = watched_after_a_new_group_request(None).await;
+    let (session, relay_b) = recorded_session_with_dynamic_groups();
+    relay.publish_on_relay_b(session).await;
+    relay.lose_publisher().await;
+    relay.wait_for_producer(RELAY_B_SESSION).await;
+
+    // Act
+    view_later_asking_for_a_new_group(&relay).await;
+
+    // Assert
+    assert_eq!(relay_b.new_group_requests(), [0]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_group_request_a_subscribe_carried_after_a_loss_is_not_sent_again() {
+    // Arrange: the publisher is lost and the only other one is overdue
+    let relay = watched_after_a_new_group_request(Some(5)).await;
+    let (session, _) = recorded_session_answering_subscribe_after(Arc::default());
+    relay
+        .connect(CLIENT_PUBLISHER_SESSION, SessionPeer::Client, session)
+        .await;
+    relay.ctx.namespaces.state().publish(
+        CLIENT_PUBLISHER_SESSION,
+        SessionPeer::Client,
+        0,
+        &ns("ns"),
+    );
+    relay.lose_publisher().await;
+    tokio::time::sleep(PATIENCE * 2).await;
+    let (session, relay_b) = recorded_session_with_dynamic_groups();
+    relay.publish_on_relay_b(session).await;
+
+    // Act: the viewer's lookup asks relay B in a SUBSCRIBE that carries it
+    view_later_asking_for_a_new_group(&relay).await;
+
+    // Assert
+    assert_eq!(relay_b.subscribed_track_names(), ["track"]);
+    assert_eq!(relay_b.new_group_requests(), Vec::<u64>::new());
+}
