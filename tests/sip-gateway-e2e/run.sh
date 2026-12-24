@@ -58,6 +58,10 @@ node scripts/ensure-relay-certs.mjs
 cargo build -p relay -p vts -p sip-gateway -p sip-gateway-e2e
 cargo build -p auth-token --features cli
 
+host_address="$(docker compose -f "$E2E_DIR/compose.yaml" run --rm --no-deps -T --entrypoint getent \
+  trunk ahostsv4 host.docker.internal | awk 'NR == 1 { print $1 }')"
+printf '[gateway-aor]\ntype = aor\ncontact = sip:%s:5062;transport=tls\n' "$host_address" >"$KEYS/gateway-aor.conf"
+
 docker compose -f "$E2E_DIR/compose.yaml" up -d
 wait_for asterisk "docker compose -f '$E2E_DIR/compose.yaml' exec -T trunk asterisk -rx 'pjsip show transports' | grep -q transport-tls"
 
