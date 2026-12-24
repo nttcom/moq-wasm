@@ -5,7 +5,7 @@ use std::{
 
 use moqt::{
     RequestErrorCode, TrackProperties,
-    object::{ContentExists, Location},
+    object::Location,
     subscribe::FilterType,
 };
 use tokio::sync::{oneshot, watch};
@@ -656,13 +656,6 @@ pub(crate) struct TrackState {
 }
 
 impl TrackState {
-    pub(crate) fn content_exists(&self) -> ContentExists {
-        self.largest_location()
-            .map_or(ContentExists::False, |location| ContentExists::True {
-                location,
-            })
-    }
-
     pub(crate) fn largest_location(&self) -> Option<Location> {
         self.producers
             .values()

@@ -164,7 +164,7 @@ Handles both draft-14 `SUBSCRIBE_NAMESPACE` and draft-18 `SUBSCRIBE_NAMESPACE` /
   - Joining FETCH validates in order: known request ID (`INVALID_JOINING_REQUEST_ID`) → draft rule (`FetchHandler::check_joining`: draft-14 LargestObject-only session close vs. draft-18 Forward=0 `INVALID_RANGE`) → non-empty track → valid range.
   - `start > Largest Object` returns `INVALID_RANGE` while live ingest runs.
   - If `resolve_fetch_range` covers the range in cache, replies `FETCH_OK` and spawns `FetchDeliveryTask`. Otherwise spawns `UpstreamFetchTask` (trying live producers newest-first, then resolved publishers), store-and-forwarding through `FetchIngest` bounded by `FillBudget` (`min(FILL_TIMEOUT, MOQT_FETCH_FILL_TIMEOUT_SECS)`). `FILL_TIMEOUT = 0` serves immediately from cache with unknown ranges marked (draft-18) or reset `INTERNAL_ERROR` (draft-14).
-- **TRACK_STATUS sequence**: Answered solely from local `Track` state (newest producer's Expires + resolved Largest Location; `MALFORMED_TRACK` if latched; `NOT_SUPPORTED (0x3)` if unknown—never forwards upstream).
+- **TRACK_STATUS sequence**: Answered solely from local `Track` state (newest producer's Expires + the larger of the cached and upstream Largest Object, draft-18 §10.2.11; `MALFORMED_TRACK` if latched; `NOT_SUPPORTED (0x3)` if unknown—never forwards upstream).
 
 ### GOAWAY sequence
 Client `GOAWAY` is logged only. Relay-peer `GOAWAY` re-runs `UpstreamPublisherResolver` for every track that relay feeds (the draining relay is no longer `active` in Redis) and subscribes alternate publishers via `PendingProducerTask` so downstream subscribers survive the close.
