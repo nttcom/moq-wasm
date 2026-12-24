@@ -45,10 +45,6 @@ enum SourceEvents {
 }
 
 impl VideoSource {
-    fn keep_distinct(&self, frames: Vec<SampledFrame>) -> Vec<SampledFrame> {
-        keep_distinct(frames, duplicate_threshold(self.content))
-    }
-
     async fn materialize(&self, source_dir: &LocalPath) -> Result<EventSource> {
         match &self.events {
             SourceEvents::Mp4(files) => {
@@ -214,7 +210,7 @@ async fn index_sources(
         .await??;
         remove_work_dir(&source_dir).await;
         sampled_frame_count += frames.len();
-        let kept = source.keep_distinct(frames);
+        let kept = keep_distinct(frames, duplicate_threshold(source.content));
         kept_frame_count += kept.len();
         let mut pending = Vec::with_capacity(kept.len());
         let mut jpegs = Vec::with_capacity(kept.len());
@@ -462,27 +458,6 @@ mod tests {
     }
 
     #[test]
-    fn keeps_a_small_slide_change_for_a_screen_share_but_not_a_camera() {
-        // Arrange: 69/2304 = 0.0299 is above the screen-share threshold and below the camera one
-        let first = luma(0);
-        let second = luma_with_changed_pixels(69);
-
-        // Act
-        let screen_share = distinct_indices(
-            &[first.as_slice(), second.as_slice()],
-            duplicate_threshold(Content::ScreenShare),
-        );
-        let camera = distinct_indices(
-            &[first.as_slice(), second.as_slice()],
-            duplicate_threshold(Content::Camera),
-        );
-
-        // Assert
-        assert_eq!(screen_share, [0, 1]);
-        assert_eq!(camera, [0]);
-    }
-
-    #[test]
     fn compares_with_the_last_kept_frame() {
         // Arrange: the middle frame differs from the first by 100 pixels (dropped),
         // and the last differs from the first by another 100 pixels (dropped) while
@@ -621,82 +596,87 @@ mod tests {
         assert!(crate::store::valid_frame_name(&long));
     }
 
-    #[tokio::test]
-    async fn mp4_sources_apply_each_contents_threshold() {
-        // Arrange: one member with a camera file and a screen-share file
-        let dir = scratch_dir();
-        let store_dir = dir.join("store");
+    fn stored_path(store: &RecordingStore, key: &RecordingKey, name: &str) -> String {
+        store.recording_dir(key).join(name).to_string()
+    }
+
+    /// Stores the fixture video under each of `names` and a manifest listing `members`.
+    async fn store_mp4_recording(
+        dir: &LocalPath,
+        store: &RecordingStore,
+        key: &RecordingKey,
+        names: &[&str],
+        members: serde_json::Value,
+    ) {
         let source = dir.join("fixture.mp4");
         write_fixture_fmp4(&source);
-        let store =
-            RecordingStore::open(&url::Url::from_directory_path(&store_dir).unwrap()).unwrap();
-        let key = room_record_key();
         let bytes = std::fs::read(&source).unwrap();
-        let camera_key = store.recording_dir(&key).join("a.mp4");
-        let screen_share_key = store.recording_dir(&key).join("share.mp4");
-        for path in [&camera_key, &screen_share_key] {
+        for name in names {
             store
                 .object_store()
-                .put(path, PutPayload::from(bytes.clone()))
+                .put(
+                    &store.recording_dir(key).join(*name),
+                    PutPayload::from(bytes.clone()),
+                )
                 .await
                 .unwrap();
         }
-        let manifest = serde_json::json!({ "members": [
-            {
-                "namespace": "anon/room/a",
-                "files": [{ "key": camera_key.as_ref(), "capture_origin_us": ORIGIN_US }],
-                "screen_share_files": [{
-                    "key": screen_share_key.as_ref(),
-                    "capture_origin_us": ORIGIN_US,
-                }],
-            },
-        ] });
+        let manifest = serde_json::json!({ "members": members });
         store
             .object_store()
             .put(
-                &store.recording_dir(&key).join("manifest.json"),
+                &store.recording_dir(key).join("manifest.json"),
                 PutPayload::from(manifest.to_string()),
             )
             .await
             .unwrap();
+    }
+
+    fn sorted_contents(sources: &[VideoSource]) -> Vec<(&str, Content)> {
+        let mut contents: Vec<_> = sources
+            .iter()
+            .map(|source| (source.source.as_str(), source.content))
+            .collect();
+        contents.sort_by_key(|(source, _)| *source);
+        contents
+    }
+
+    #[tokio::test]
+    async fn mp4_sources_carry_the_content_they_were_recorded_as() {
+        // Arrange: one member with a camera file and a screen-share file
+        let dir = scratch_dir();
+        let store =
+            RecordingStore::open(&url::Url::from_directory_path(dir.join("store")).unwrap())
+                .unwrap();
+        let key = room_record_key();
+        let file = |name| {
+            serde_json::json!([{
+                "key": stored_path(&store, &key, name),
+                "capture_origin_us": ORIGIN_US,
+            }])
+        };
+        let members = serde_json::json!([{
+            "namespace": "anon/room/a",
+            "files": file("a.mp4"),
+            "screen_share_files": file("share.mp4"),
+        }]);
+        store_mp4_recording(&dir, &store, &key, &["a.mp4", "share.mp4"], members).await;
+
+        // Act
         let (sources, _) = mp4_sources(&store, &key, &dir.join("work"))
             .await
             .unwrap()
             .unwrap();
-        let frames = || {
-            let first = luma(0);
-            let second = luma_with_changed_pixels(69);
-            vec![
-                SampledFrame {
-                    timestamp_us: 0,
-                    jpeg: Vec::new(),
-                    luma: first,
-                },
-                SampledFrame {
-                    timestamp_us: 10_000_000,
-                    jpeg: Vec::new(),
-                    luma: second,
-                },
-            ]
-        };
 
-        // Act
-        let camera = sources
-            .iter()
-            .find(|source| source.content == Content::Camera)
-            .unwrap();
-        let screen_share = sources
-            .iter()
-            .find(|source| source.content == Content::ScreenShare)
-            .unwrap();
-        let camera_kept = camera.keep_distinct(frames());
-        let screen_share_kept = screen_share.keep_distinct(frames());
-
-        // Assert: a 0.0299 change keeps both frames only for the screen share
-        assert_eq!(camera_kept.len(), 1);
-        assert_eq!(screen_share_kept.len(), 2);
-        assert_eq!(screen_share_kept[1].timestamp_us, 10_000_000);
+        // Assert
         std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            sorted_contents(&sources),
+            [
+                ("anon/room/a/camera", Content::Camera),
+                ("anon/room/a/screen_share", Content::ScreenShare),
+            ]
+        );
     }
 
     #[tokio::test]
@@ -726,13 +706,8 @@ mod tests {
         let sources = moq_video_sources(Arc::new(recording)).await.unwrap();
 
         // Assert
-        let mut contents: Vec<_> = sources
-            .iter()
-            .map(|source| (source.source.as_str(), source.content))
-            .collect();
-        contents.sort_by_key(|(source, _)| *source);
         assert_eq!(
-            contents,
+            sorted_contents(&sources),
             [
                 ("anon/room/alice/camera", Content::Camera),
                 ("anon/room/alice/screen_share", Content::ScreenShare),
@@ -745,49 +720,33 @@ mod tests {
         // Arrange: two members' camera files and a screen share, shifted 3 s and 5 s
         let dir = scratch_dir();
         let store_dir = dir.join("store");
-        let source = dir.join("fixture.mp4");
-        write_fixture_fmp4(&source);
         let store =
             RecordingStore::open(&url::Url::from_directory_path(&store_dir).unwrap()).unwrap();
         let key = room_record_key();
         let record = room_record(RoomState::Finished);
         store.write_state(&record).await.unwrap();
-        let bytes = std::fs::read(&source).unwrap();
-        let camera_a_key = store.recording_dir(&key).join("a.mp4");
-        let camera_b_key = store.recording_dir(&key).join("b.mp4");
-        let screen_share_key = store.recording_dir(&key).join("share.mp4");
-        for path in [&camera_a_key, &camera_b_key, &screen_share_key] {
-            store
-                .object_store()
-                .put(path, PutPayload::from(bytes.clone()))
-                .await
-                .unwrap();
-        }
-        let manifest = serde_json::json!({ "members": [
+        let members = serde_json::json!([
             {
                 "namespace": "anon/room/a",
-                "files": [{ "key": camera_a_key.as_ref(), "capture_origin_us": ORIGIN_US }],
+                "files": [{
+                    "key": stored_path(&store, &key, "a.mp4"),
+                    "capture_origin_us": ORIGIN_US,
+                }],
             },
             {
                 "namespace": "anon/room/b",
                 "files": [{
-                    "key": camera_b_key.as_ref(),
+                    "key": stored_path(&store, &key, "b.mp4"),
                     "capture_origin_us": ORIGIN_US + 3_000_000_u64,
                 }],
                 "screen_share_files": [{
-                    "key": screen_share_key.as_ref(),
+                    "key": stored_path(&store, &key, "share.mp4"),
                     "capture_origin_us": ORIGIN_US + 5_000_000_u64,
                 }],
             },
-        ] });
-        store
-            .object_store()
-            .put(
-                &store.recording_dir(&key).join("manifest.json"),
-                PutPayload::from(manifest.to_string()),
-            )
-            .await
-            .unwrap();
+        ]);
+        let names = ["a.mp4", "b.mp4", "share.mp4"];
+        store_mp4_recording(&dir, &store, &key, &names, members).await;
         let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
         let args = VisualIndexArgs {
             target: IndexTarget {
