@@ -36,8 +36,8 @@ impl NewGroupRequestGate {
     }
 
     /// Records what an upstream SUBSCRIBE carried once its SUBSCRIBE_OK told the
-    /// track's Largest Group. A request sent in a REQUEST_UPDATE is newer and
-    /// stays.
+    /// track's Largest Group. A request sent in a REQUEST_UPDATE stays while it
+    /// is outstanding there.
     pub(crate) fn record_subscribe_ok(
         &mut self,
         new_group_request: u64,
@@ -46,7 +46,7 @@ impl NewGroupRequestGate {
         if self
             .last_sent
             .as_ref()
-            .is_some_and(|sent| !sent.in_subscribe)
+            .is_some_and(|sent| !sent.in_subscribe && largest_group <= sent.largest_group)
         {
             return;
         }
@@ -199,17 +199,16 @@ mod tests {
     }
 
     #[test]
-    fn a_late_subscribe_ok_leaves_a_request_sent_since_as_it_is() {
-        // Arrange: the track got to group 8, where another request was sent
+    fn the_request_of_a_subscribe_answered_in_a_later_group_replaces_an_older_one() {
+        // Arrange: a request sent in group 7 was answered by group 8
         let mut gate = NewGroupRequestGate::default();
-        gate.record_subscribe_ok(0, LARGEST_GROUP);
-        gate.admit(0, Some(8));
+        gate.admit(0, LARGEST_GROUP);
 
-        // Act: a second publisher answers the SUBSCRIBE in group 9
-        gate.record_subscribe_ok(0, Some(9));
-        let admitted = gate.admit(0, Some(9));
+        // Act
+        gate.record_subscribe_ok(0, Some(8));
+        let admitted = gate.admit(0, Some(8));
 
-        // Assert: the request sent in group 8 is no longer outstanding
-        assert!(admitted);
+        // Assert
+        assert!(!admitted, "the publisher was asked twice in group 8");
     }
 }
