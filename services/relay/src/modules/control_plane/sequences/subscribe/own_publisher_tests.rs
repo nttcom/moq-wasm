@@ -32,7 +32,9 @@ use crate::modules::{
             recorded_session_refusing_subscribe, recorded_session_refusing_subscribe_after,
             wait_until,
         },
-        ns, within,
+        ns,
+        steps::settle,
+        within,
     },
 };
 
@@ -42,6 +44,16 @@ const RELAY_PRODUCER: SessionId = 7;
 const RELAY_SUBSCRIBER: SessionId = 9;
 const OTHER_RELAY_SUBSCRIBER: SessionId = 10;
 
+async fn add_client_session(ctx: &RelayContext, session_id: SessionId, session: Box<dyn Session>) {
+    ctx.forwarder.repository.lock().await.add(NewSession {
+        session_id,
+        session,
+        session_span: tracing::Span::none(),
+        peer: SessionPeer::Client,
+        verified_token: VerifiedToken::full_access(),
+    });
+}
+
 /// A relay whose client viewer is fed only by another relay, with
 /// `publisher` as a client that announced the namespace and feeds nothing yet.
 async fn relay_fed_track(publisher: Option<Box<dyn Session>>) -> RelayContext {
@@ -49,13 +61,7 @@ async fn relay_fed_track(publisher: Option<Box<dyn Session>>) -> RelayContext {
         detached_session_repository(),
     )));
     if let Some(session) = publisher {
-        ctx.forwarder.repository.lock().await.add(NewSession {
-            session_id: CLIENT_PUBLISHER,
-            session,
-            session_span: tracing::Span::none(),
-            peer: SessionPeer::Client,
-            verified_token: VerifiedToken::full_access(),
-        });
+        add_client_session(&ctx, CLIENT_PUBLISHER, session).await;
         ctx.namespaces
             .state()
             .publish(CLIENT_PUBLISHER, SessionPeer::Client, 0, &ns("ns"));
@@ -162,6 +168,69 @@ async fn a_relay_subscribe_without_a_publisher_of_the_relays_own_is_refused() {
     assert_eq!(
         answers(&handler),
         (0, vec![RequestErrorCode::TrackDoesNotExist])
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_relay_subscribe_unsubscribes_the_client_publisher_that_joined_meanwhile() {
+    // Arrange: a relay PUBLISH feeds the track, no client views it, and a client
+    // publisher is subscribed for the waiting relay only after its lookup failed
+    let ctx = relay_fed_track(None).await;
+    ctx.directory.register_published_subscription(
+        track_key(),
+        RELAY_PRODUCER,
+        producer_with(ProducerState {
+            peer: SessionPeer::Relay,
+            ..active_upstream(SubscriptionInitiator::Publisher)
+        }),
+    );
+    ctx.directory
+        .remove_downstream_subscription(CLIENT_VIEWER, 0);
+    let handler = MockSubscribeHandler::default();
+    let step = Subscribe
+        .begin(&ctx, RELAY_SUBSCRIBER, Box::new(handler.clone()))
+        .await;
+    let SubscribeStep::Waiting(pending, wait) = step else {
+        panic!("the relay SUBSCRIBE did not wait");
+    };
+    let end = within(wait.run()).await;
+    assert!(matches!(end, WaitEnd::Failed(_)));
+    let (publisher, recorded) = answering_publisher();
+    add_client_session(&ctx, CLIENT_PUBLISHER, publisher).await;
+    let entry = ctx.directory.track_entry(&track_key()).unwrap();
+    subscribe_publishers(
+        &ctx,
+        &entry,
+        RELAY_SUBSCRIBER,
+        vec![ResolvedPublisher::new(
+            UpstreamPublisher::Session(CLIENT_PUBLISHER),
+            PublisherMatch::Exact,
+        )],
+        None,
+    );
+    settle().await;
+    assert!(
+        ctx.directory
+            .track_state(&track_key())
+            .unwrap()
+            .has_client_producer()
+    );
+
+    // Act
+    Subscribe.resume(&ctx, RELAY_SUBSCRIBER, pending, end).await;
+    settle().await;
+
+    // Assert
+    assert_eq!(
+        answers(&handler),
+        (0, vec![RequestErrorCode::TrackDoesNotExist])
+    );
+    assert_eq!(recorded.unsubscribed_request_ids().len(), 1);
+    assert!(
+        !ctx.directory
+            .track_state(&track_key())
+            .unwrap()
+            .has_client_producer()
     );
 }
 
@@ -388,13 +457,7 @@ async fn a_waiting_relay_is_served_by_a_local_publisher_that_appeared_meanwhile(
         .expect("the silent publisher should be asked");
     const SECOND_PUBLISHER: SessionId = 3;
     let (session, _) = answering_publisher();
-    ctx.forwarder.repository.lock().await.add(NewSession {
-        session_id: SECOND_PUBLISHER,
-        session,
-        session_span: tracing::Span::none(),
-        peer: SessionPeer::Client,
-        verified_token: VerifiedToken::full_access(),
-    });
+    add_client_session(&ctx, SECOND_PUBLISHER, session).await;
     ctx.namespaces
         .state()
         .publish(SECOND_PUBLISHER, SessionPeer::Client, 0, &ns("ns"));
