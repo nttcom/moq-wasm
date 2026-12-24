@@ -70,8 +70,8 @@ pub(crate) enum Decision {
     Ended(PublishDoneReason),
 }
 
-/// Lookups of a client round on a track that lost its producers that may ask
-/// again the publishers that answered, its first lookup included.
+/// Times the lookups of a client round on a track that lost its producers ask
+/// one publisher.
 const MAX_LOOKUPS: usize = 3;
 
 /// The search of one kind, from the first SUBSCRIBE that waits, or the loss of
@@ -80,11 +80,11 @@ const MAX_LOOKUPS: usize = 3;
 #[derive(Default)]
 struct Round {
     owes_lookup: bool,
-    /// Counted against `MAX_LOOKUPS`.
-    relookups: usize,
+    /// The times the round's lookups asked each publisher.
+    sent: HashMap<PublisherId, usize>,
     /// The publishers whose SUBSCRIBE ended, and whether it timed out. Its
     /// lookups ask none of them, until a client's asks again those that did
-    /// not time out.
+    /// not time out and it asked fewer than `MAX_LOOKUPS` times.
     asked: HashMap<PublisherId, bool>,
 }
 
@@ -270,14 +270,6 @@ impl PublisherSearch {
             .any(|pending| matches!(pending.target, Target::Lookup(requester) if requester == peer))
     }
 
-    fn new_round(&self, peer: SessionPeer) -> Round {
-        Round {
-            // A lookup under way is the round's first.
-            relookups: usize::from(self.looking_up(peer)),
-            ..Round::default()
-        }
-    }
-
     /// For a SUBSCRIBE of `peer` that has to wait; `joins` when one of its kind
     /// already does. An `AttemptId` means nothing fresh can serve it, so the
     /// caller must start the lookup it names.
@@ -287,14 +279,13 @@ impl PublisherSearch {
         joins: bool,
     ) -> (watch::Receiver<CreationState>, Option<AttemptId>) {
         let looking_up = self.looking_up(peer);
-        let new_round = self.new_round(peer);
         let round = self.round(peer);
         if !joins {
             *round = None;
         }
         // A lookup under way covers this SUBSCRIBE, not what an earlier one is
         // still owed.
-        round.get_or_insert(new_round).owes_lookup |= !looking_up;
+        round.get_or_insert_default().owes_lookup |= !looking_up;
         let lookup = (!self.has_fresh_attempt_for(peer)).then(|| self.start_lookup(peer));
         let wait = match peer {
             SessionPeer::Client => &self.creation,
@@ -324,7 +315,7 @@ impl PublisherSearch {
     fn note_last_producer(&mut self, end: PublishDoneReason) {
         self.client_round = end.is_publisher_lost().then(|| Round {
             owes_lookup: true,
-            ..self.new_round(SessionPeer::Client)
+            ..Round::default()
         });
         self.looked_up_since_loss = false;
         self.last_producer_end = Some(end);
@@ -339,19 +330,22 @@ impl PublisherSearch {
                 .is_some_and(|failure| failure.code == RequestErrorCode::MalformedTrack)
     }
 
-    /// Whether a lookup for `requester` asks `publisher`.
-    pub(crate) fn may_try(&self, publisher: &PublisherId, requester: SessionPeer) -> bool {
-        let round = match requester {
-            SessionPeer::Client => &self.client_round,
-            SessionPeer::Relay => &self.relay_round,
-        };
-        !self
+    /// Whether a lookup for `requester` asks `publisher`, which the round then
+    /// counts.
+    pub(crate) fn ask(&mut self, publisher: &PublisherId, requester: SessionPeer) -> bool {
+        let under_way = self
             .attempts
             .values()
-            .any(|pending| pending.target.publisher() == Some(publisher))
-            && round
-                .as_ref()
-                .is_none_or(|round| !round.asked.contains_key(publisher))
+            .any(|pending| pending.target.publisher() == Some(publisher));
+        match self.round(requester) {
+            _ if under_way => false,
+            Some(round) if round.asked.contains_key(publisher) => false,
+            Some(round) => {
+                *round.sent.entry(publisher.clone()).or_default() += 1;
+                true
+            }
+            None => true,
+        }
     }
 
     pub(crate) fn last_producer_end(&self) -> Option<&PublishDoneReason> {
@@ -474,13 +468,12 @@ impl PublisherSearch {
             .values()
             .any(|pending| pending.target.publisher().is_some());
         if self.last_producer_end.is_some()
-            && let Some(round) = &mut self.client_round
-            && (round.relookups == 0 || !asking && round.relookups < MAX_LOOKUPS)
+            && !asking
+            && let Some(Round { sent, asked, .. }) = &mut self.client_round
         {
-            round.relookups += 1;
-            if !asking {
-                round.asked.retain(|_, timed_out| *timed_out);
-            }
+            asked.retain(|publisher, timed_out| {
+                *timed_out || sent.get(publisher).is_some_and(|&sent| sent >= MAX_LOOKUPS)
+            });
         }
     }
 
@@ -582,6 +575,31 @@ mod tests {
     }
 
     #[test]
+    fn only_the_viewers_own_lookups_use_up_its_three() {
+        // Arrange: a publisher sent three SUBSCRIBEs no lookup of the viewer
+        // asked for, as on its announcements
+        let publisher = PublisherId::Session(1);
+        let mut search = PublisherSearch::new(CreationState::Created);
+        let waiters = Waiters {
+            relay: None,
+            ..BOTH_WAIT
+        };
+        let lost =
+            search.last_producer_left(PublishDoneReason::publisher_session_closed(), waiters);
+        let Decision::LookUp(_, lookup, _) = lost else {
+            panic!("the viewer is owed a lookup: {lost:?}");
+        };
+        let sent = [(); 3].map(|()| search.start_for(publisher.clone(), Attempt::EXACT_CLIENT));
+        search.attempt_ended(lookup, None, waiters);
+        for id in sent {
+            search.attempt_ended(id, Some(CreationFailure::publisher_not_found()), waiters);
+        }
+
+        // Act / Assert: the lookup owed now asks it
+        assert!(search.ask(&publisher, SessionPeer::Client));
+    }
+
+    #[test]
     fn every_relay_subscribe_that_waits_begins_a_search() {
         // Arrange: a silent publisher and one that refused the first relay
         let [silent, refusing] = [1, 2].map(PublisherId::Session);
@@ -605,7 +623,7 @@ mod tests {
         search.arrive(SessionPeer::Relay, false);
 
         // Assert
-        assert!(search.may_try(&refusing, SessionPeer::Relay));
+        assert!(search.ask(&refusing, SessionPeer::Relay));
     }
 
     #[test]
@@ -850,7 +868,7 @@ mod tests {
             let asks: Vec<_> = (0..PUBLISHERS)
                 .zip(found)
                 .filter(|(publisher, (found, _))| {
-                    *found && self.search.may_try(&PublisherId::Session(*publisher), peer)
+                    *found && self.search.ask(&PublisherId::Session(*publisher), peer)
                 })
                 .collect();
             for (publisher, (_, attempt)) in asks {

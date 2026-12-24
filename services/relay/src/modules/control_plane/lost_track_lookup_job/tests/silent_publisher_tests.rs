@@ -462,10 +462,11 @@ async fn viewers_that_keep_arriving_do_not_postpone_the_refusal_of_the_first() {
 
 /// Relay A is asked and stays silent; relay B appears, is asked once relay A
 /// is overdue and stays silent too; their SUBSCRIBEs time out at 10 s and 12 s,
-/// and the publisher is on relay C from 10.5 s.
+/// and the publisher is on relay C from 10.5 s. Pauses the clock.
 async fn two_silent_relays_then_one_that_has_the_publisher(
     relay: &Relay,
 ) -> RecordedControlMessages {
+    tokio::time::pause();
     let a_timeout = Arc::new(Notify::new());
     let (session, relay_a) =
         recorded_session_refusing_subscribe_after(a_timeout.clone(), RequestErrorCode::Timeout);
@@ -496,7 +497,7 @@ async fn two_silent_relays_then_one_that_has_the_publisher(
     relay_c
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_new_viewer_behind_two_silent_publishers_is_served_by_the_next() {
     // Arrange
     let (ctx, relay) = relay_without_a_track().await;
@@ -511,7 +512,7 @@ async fn a_new_viewer_behind_two_silent_publishers_is_served_by_the_next() {
     assert_eq!(relay_c.subscribed_track_names(), ["track"]);
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_watched_track_behind_two_silent_publishers_survives() {
     // Arrange
     let mut relay = Relay::watching(track_key(), SessionPeer::Relay).await;
@@ -618,4 +619,53 @@ async fn a_new_group_request_reaches_the_relay_asked_while_another_is_overdue() 
 
     // Assert
     assert_eq!(relay_b.new_group_requests(), [0]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_subscribe_sent_before_the_loss_is_not_one_of_the_viewers_three() {
+    // Arrange: a client publisher was asked, as after GOAWAY, and is overdue
+    let mut relay = Relay::watching(track_key(), SessionPeer::Relay).await;
+    let refusal = Arc::new(Notify::new());
+    let (session, publisher) = recorded_session_refusing_subscribe_after(
+        refusal.clone(),
+        RequestErrorCode::TrackDoesNotExist,
+    );
+    relay
+        .connect(CLIENT_PUBLISHER_SESSION, SessionPeer::Client, session)
+        .await;
+    relay.ctx.namespaces.state().publish(
+        CLIENT_PUBLISHER_SESSION,
+        SessionPeer::Client,
+        0,
+        &ns("ns"),
+    );
+    let entry = relay.ctx.directory.track_entry(&relay.track_key).unwrap();
+    subscribe_publishers(
+        &relay.ctx,
+        &entry,
+        VIEWER_SESSION,
+        vec![ResolvedPublisher::new(
+            UpstreamPublisher::Session(CLIENT_PUBLISHER_SESSION),
+            PublisherMatch::Exact,
+        )],
+        None,
+    );
+    wait_for_subscribe(&publisher).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    // Act: it refuses that SUBSCRIBE and the two next ones
+    relay.lose_publisher().await;
+    for _ in 0..3 {
+        settle().await;
+        refusal.notify_one();
+    }
+    settle().await;
+
+    // Assert: it is asked a third time since the loss, and then given up on
+    assert_eq!(publisher.subscribed_track_names().len(), 4);
+    assert_eq!(relay.viewer.try_recv(), Err(TryRecvError::Empty));
+    refusal.notify_one();
+    settle().await;
+    assert_ne!(relay.viewer.try_recv(), Err(TryRecvError::Empty));
+    assert_eq!(publisher.subscribed_track_names().len(), 4);
 }

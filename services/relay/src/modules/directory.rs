@@ -590,14 +590,14 @@ impl InMemoryLocalPubSubDirectory {
             .collect()
     }
 
-    pub(crate) fn may_try(
+    pub(crate) fn ask(
         &self,
         entry: &TrackEntry,
         publisher: &PublisherId,
         requester: SessionPeer,
     ) -> bool {
         self.track_mut(entry)
-            .is_none_or(|track| track.search.may_try(publisher, requester))
+            .is_none_or(|mut track| track.search.ask(publisher, requester))
     }
 
     pub(crate) fn begin_upstream_subscribe(

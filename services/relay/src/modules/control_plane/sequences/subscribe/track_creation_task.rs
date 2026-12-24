@@ -79,7 +79,7 @@ impl TrackCreationTask {
                 ctx.directory.steps.before(TrackStep::Dispatch).await;
                 publishers.retain(|resolved| {
                     ctx.directory
-                        .may_try(&entry, &resolved.publisher.id(), requester)
+                        .ask(&entry, &resolved.publisher.id(), requester)
                 });
                 subscribe_publishers(&ctx, &entry, session_id, publishers, new_group_request);
             }
