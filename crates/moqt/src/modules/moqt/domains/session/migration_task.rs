@@ -725,16 +725,16 @@ async fn migrate(
                 })?;
             }
         }
-        for namespace in carried.published_namespaces().values() {
+        for (request_id, namespace) in carried.published_namespaces() {
             retry_until(deadline, || async {
-                send_publish_namespace(
+                let pending = send_publish_namespace(
                     &connection,
                     namespace.clone(),
                     OutgoingRequest::PublishNamespace,
                 )
-                .await?
-                .accepted()
-                .await
+                .await?;
+                connection.carry(*request_id, pending.request_id);
+                pending.accepted().await
             })
             .await
             .with_context(|| {
@@ -3443,6 +3443,65 @@ mod tests {
                 "{version:?}: the cancelling connection got {on_b:?}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn ending_one_of_two_carried_announcements_of_a_namespace_keeps_the_other() {
+        // Arrange: draft-14 cancels by namespace, so only draft-18 ends one request
+        let Migration {
+            client,
+            server_a,
+            server_b,
+        } = Migration::connect(
+            "migration-end-one-of-two-namespaces",
+            Hop::within(Version::Draft18),
+        )
+        .await;
+        for _ in 0..2 {
+            let publisher = client.publisher();
+            let announced = tokio::spawn(async move {
+                publisher
+                    .publish_namespace(TrackNamespace::from(["room"]))
+                    .await
+            });
+            let SessionEvent::PublishNamespace(handler) = next_event(&server_a).await else {
+                panic!("expected PUBLISH_NAMESPACE on A");
+            };
+            within(handler.ok()).await.unwrap();
+            within(announced).await.unwrap().unwrap();
+        }
+        let _kept = keep_old_connection_live(&server_a, &client).await;
+        let server_b = server_b.named_by(&server_a).await;
+        for _ in 0..2 {
+            let SessionEvent::PublishNamespace(announced_b) = next_event(&server_b).await else {
+                panic!("expected PUBLISH_NAMESPACE on B");
+            };
+            within(announced_b.ok()).await.unwrap();
+        }
+        within(client.moved_past(0)).await;
+
+        // Act: ends the request stream of one of the two
+        within(server_b.publisher().publish_namespace_cancel(
+            TrackNamespace::from(["room"]),
+            RequestErrorCode::Uninterested,
+            "gone".into(),
+        ))
+        .await
+        .unwrap();
+        let event = next_event(&client).await;
+
+        // Assert
+        assert!(
+            matches!(event, SessionEvent::PublishNamespaceCancel(_)),
+            "{event:?}"
+        );
+        let on_a = tokio::time::timeout(NO_EVENT_TIMEOUT, server_a.receive_event()).await;
+        assert!(on_a.is_err(), "the old connection got {on_a:?}");
+        assert!(client.publishes_namespace(&TrackNamespace::from(["room"])));
+        assert_eq!(
+            client.context().carried_published_namespaces(),
+            [TrackNamespace::from(["room"])]
+        );
     }
 
     #[tokio::test]

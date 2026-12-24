@@ -394,6 +394,23 @@ impl SessionContext {
         }
     }
 
+    /// Forgets the one PUBLISH_NAMESPACE whose request stream ended; others
+    /// of the same namespace stay.
+    pub(crate) fn forget_ended_namespace_request(
+        self: &Arc<Self>,
+        from: u64,
+        request_id: LogicalId,
+    ) {
+        lock_ignoring_poison(&self.published_namespaces).remove(&request_id);
+        let session = self.clone();
+        executor::try_spawn("forget an ended PUBLISH_NAMESPACE", async move {
+            session
+                .forget_carried_namespaces(Some(from), |id, _| *id == request_id)
+                .await;
+        });
+    }
+
+    /// PUBLISH_NAMESPACE_CANCEL names a namespace, so every request of it ends.
     pub(crate) fn forget_cancelled_namespace(
         self: &Arc<Self>,
         from: u64,
@@ -428,6 +445,10 @@ impl SessionContext {
                 .collect()
         });
         for (request_id, namespace) in removed {
+            // PUBLISH_NAMESPACE_DONE would withdraw the other requests of it too.
+            if self.publishes_namespace(&namespace) {
+                continue;
+            }
             // `None` once the connection it was sent on is gone: every live
             // connection is newer.
             let sent_on = self

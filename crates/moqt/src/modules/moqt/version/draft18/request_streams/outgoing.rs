@@ -533,9 +533,10 @@ impl OutgoingRequestTask {
             RequestStreamKind::PublishNamespace(namespace) => {
                 // A session that follows GOAWAY keeps the record for its next connection.
                 if !(going_away && scope.session.follows_go_away()) {
-                    scope
-                        .session
-                        .forget_cancelled_namespace(scope.connection.generation, namespace.clone());
+                    scope.session.forget_ended_namespace_request(
+                        scope.connection.generation,
+                        scope.connection.logical_request_id(request_id),
+                    );
                 }
                 Some(SessionEvent::PublishNamespaceCancel(
                     PublishNamespaceCancelHandler::new(
