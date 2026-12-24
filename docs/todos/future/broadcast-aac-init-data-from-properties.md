@@ -1,6 +1,6 @@
 # [M] Read AAC initialization data carried as track or object properties
 
-Next: decide how `selection::AudioTrack` (`crates/broadcast/src/selection.rs:99`) says that the AAC configuration arrives with the track, then follow it in `audio_config` (`selection.rs:355`).
+Next: check whether a publisher that sends AAC init data as `track-property` or `object-property` must be supported (deferred until then). Then decide how `selection::AudioTrack` (`crates/broadcast/src/selection.rs:99`) says that the AAC configuration arrives with the track, and follow it in `audio_config` (`selection.rs:355`).
 
 ## Goal
 
