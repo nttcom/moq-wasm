@@ -157,6 +157,21 @@ test('a refused publish rejects with the status and the error the recorder sent'
   expect(recorder.answers[0].authorization).toBeNull()
 })
 
+test('a refused publish whose body is JSON null rejects with the status', async () => {
+  // Arrange
+  const recorder = new FakeRecorder()
+  const { opening } = await recorder.start()
+
+  // Act
+  recorder.answers[0].response.resolve(Response.json(null, { status: 502 }))
+  const error = await opening.catch((error: unknown) => error)
+
+  // Assert
+  expect(error).toBeInstanceOf(RecorderError)
+  expect((error as RecorderError).status).toBe(502)
+  expect((error as RecorderError).message).toBe('the recorder answered 502')
+})
+
 test('a description without the renewal period rejects and closes the answer', async () => {
   // Arrange
   const recorder = new FakeRecorder()

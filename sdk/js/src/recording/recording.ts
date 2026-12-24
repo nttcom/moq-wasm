@@ -194,7 +194,7 @@ async function openAnswer(
     const body = await response.json().catch(() => ({}))
     throw new RecorderError(
       response.status,
-      typeof body.error === 'string' ? body.error : `the recorder answered ${response.status}`
+      typeof body?.error === 'string' ? body.error : `the recorder answered ${response.status}`
     )
   }
   const reader = response.body!.getReader()
