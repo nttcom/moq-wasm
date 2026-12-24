@@ -64,6 +64,14 @@ pub(super) fn is_latched_malformed(cache_store: &TrackCacheStore, track_key: &Tr
         .is_some_and(|cache| cache.is_malformed())
 }
 
+/// Whether a SUBSCRIBE can be served now rather than held for a publisher:
+/// the track is latched malformed or already has a producer serving the
+/// requester (draft-18 §10.2.6 holds only a track with no current publisher).
+fn is_served_now(ctx: &RelayContext, track_key: &TrackKey, requester: SessionPeer) -> bool {
+    is_latched_malformed(&ctx.cache_store, track_key)
+        || ctx.directory.has_producer_serving(track_key, requester)
+}
+
 struct UpstreamTrackAccess {
     upstream_track: TrackState,
     largest_location: Option<Location>,
@@ -272,6 +280,9 @@ impl Subscribe {
             return self.serve(ctx, session_id, request, None).await;
         };
         let track_key = request.track_key();
+        if is_served_now(ctx, &track_key, request.requester) {
+            return self.serve(ctx, session_id, request, None).await;
+        }
         let waiter = ctx.directory.register_rendezvous_waiter(
             session_id,
             request.handler.subscribe_id(),

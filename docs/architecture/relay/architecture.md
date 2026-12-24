@@ -122,9 +122,9 @@ The session worker owns each `SUBSCRIBE` from receipt to answer. `Subscribe::beg
 - If a publisher lookup panics during rendezvous, the worker releases the hold and answers with `INTERNAL_ERROR`. During shared track creation, the creator releases its pending producer on unwind so the remaining subscribers receive a failure if no other producer can serve them.
 - A Joining `FETCH` (draft-18 §10.12.2) or an update (`REQUEST_UPDATE` / `SUBSCRIBE_UPDATE`) of a pending `SUBSCRIBE` waits with it. Once the `SUBSCRIBE` is answered or cancelled, the worker handles them in arrival order: against the downstream subscription, or as requests about an unknown one (a FETCH is refused with `INVALID_JOINING_REQUEST_ID`).
 
-0. **Rendezvous hold (draft-18 §10.2.6)**: A `SUBSCRIBE` with `RENDEZVOUS_TIMEOUT > 0` that finds no publisher is held for `min(requested, RELAY_RENDEZVOUS_TIMEOUT_SECS)`.
+0. **Rendezvous hold (draft-18 §10.2.6)**: A `SUBSCRIBE` with `RENDEZVOUS_TIMEOUT > 0` that finds no publisher is held for `min(requested, RELAY_RENDEZVOUS_TIMEOUT_SECS)`. A track latched malformed, or an existing track with a producer serving the requester (split horizon), skips the hold and goes straight to step 1.
    - The worker registers the hold in the directory (`RendezvousWaiter`) and waits for a publisher off the worker.
-   - Only a `PUBLISH_NAMESPACE` of the track's namespace or a prefix of it, or a `PUBLISH` of the track (client or relay), wakes the wait, which re-resolves the publishers.
+   - A `PUBLISH_NAMESPACE` of the track's namespace or a prefix of it, a `PUBLISH` of the track (client or relay), a producer joining the track, or the track becoming malformed wakes the wait, which re-checks the track and re-resolves the publishers.
    - A client's hold marks its namespace watched before the first lookup and keeps it in `watched_namespaces`, so a publisher on another relay is announced here (see [Cascading](#cascading-relays-modulescascading)); one that appeared before is found by the lookup.
    - Publisher found → step 1; deadline → `REQUEST_ERROR(TIMEOUT)`.
    - `RENDEZVOUS_TIMEOUT` of 0 or absent (always on draft-14) skips the hold and answers `DOES_NOT_EXIST` at once. The relay's upstream `SUBSCRIBE` carries no `RENDEZVOUS_TIMEOUT`.
