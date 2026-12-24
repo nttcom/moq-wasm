@@ -102,9 +102,6 @@ pub(crate) struct PublishSubscription {
     pub(crate) track_name: TrackName,
     pub(crate) option: PublishOption,
     pub(crate) targets: Vec<PublishSubscriptionTarget>,
-    /// Sent again on the next connection even if the one being left
-    /// unsubscribes first: it was answered after GOAWAY, or a move took it.
-    pub(crate) carried: bool,
 }
 
 impl PublishSubscription {
@@ -594,9 +591,8 @@ impl SessionContext {
     ) -> Vec<(LogicalId, TrackNamespace, TrackName, PublishOption)> {
         self.publish_subscriptions()
             .active
-            .iter_mut()
+            .iter()
             .map(|(request_id, publish_subscription)| {
-                publish_subscription.carried = true;
                 (
                     *request_id,
                     publish_subscription.track_namespace.clone(),
@@ -605,16 +601,6 @@ impl SessionContext {
                 )
             })
             .collect()
-    }
-
-    /// Whether an UNSUBSCRIBE of `request_id` from a connection being left
-    /// waits for the move to end: the PUBLISH is carried, or not yet
-    /// recorded because its answer is still being read.
-    pub(crate) fn holds_unsubscribe(&self, request_id: LogicalId) -> bool {
-        self.publish_subscriptions()
-            .active
-            .get(&request_id)
-            .is_none_or(|publish_subscription| publish_subscription.carried)
     }
 
     /// Returns whether the publication is still active and took the target;

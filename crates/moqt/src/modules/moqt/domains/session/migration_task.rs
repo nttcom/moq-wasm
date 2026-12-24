@@ -284,14 +284,12 @@ impl Router {
                         self.session.note_served_changed();
                         forward(&self.session, SessionEvent::PublishDone(handler.with_request_id(request_id.get())));
                     }
-                    Some(SessionEvent::Unsubscribe(handler))
-                        if moving.is_some()
-                            && self.holds_unsubscribe(&current.connection, &handler) =>
-                    {
-                        if let Some(moving) = moving.as_mut() {
+                    Some(SessionEvent::Unsubscribe(handler)) => match moving.as_mut() {
+                        Some(moving) if holds_unsubscribe(&current.connection, &handler) => {
                             moving.held_unsubscribes.push(handler.subscribe_id());
                         }
-                    }
+                        _ => unsubscribed(&self.session, &current.connection, handler),
+                    },
                     Some(event) => forward_from(&self.session, &current.connection, event),
                 },
                 signal = previous_signal(previous.as_mut()) => match signal {
@@ -395,19 +393,11 @@ impl Router {
         }
     }
 
-    /// Draft-14 holds none: a track whose PUBLISH is not carried there stays
-    /// reachable by SUBSCRIBE through its announced namespace.
-    fn holds_unsubscribe(&self, connection: &Connection, handler: &UnsubscribeHandler) -> bool {
-        let wire_request_id = handler.subscribe_id();
-        connection.control.version() == Version::Draft18
-            && connection.control.wrote_request_id(wire_request_id)
-            && self
-                .session
-                .holds_unsubscribe(connection.logical_request_id(wire_request_id))
-    }
-
     fn unsubscribe_held(&self, connection: &Arc<Connection>, held: Vec<RequestId>) {
         for wire_request_id in held {
+            // A new handler carries the generation of the connection the move
+            // ended on, so that the application does not send the PUBLISH the
+            // new server refused there once more.
             unsubscribed(
                 &self.session,
                 connection,
@@ -501,6 +491,14 @@ fn forward_from(session: &SessionContext, connection: &Arc<Connection>, event: S
         }
         event => forward(session, event),
     }
+}
+
+/// Whether an UNSUBSCRIBE of this side's PUBLISH waits for the move under way
+/// to end. Draft-14 holds none: the track stays reachable by SUBSCRIBE through
+/// its announced namespace.
+fn holds_unsubscribe(connection: &Connection, handler: &UnsubscribeHandler) -> bool {
+    connection.control.version() == Version::Draft18
+        && connection.control.wrote_request_id(handler.subscribe_id())
 }
 
 fn unsubscribed(
@@ -7338,7 +7336,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_publish_accepted_before_go_away_and_then_unsubscribed_is_not_carried() {
+    async fn only_draft18_carries_a_publish_accepted_before_go_away_and_then_unsubscribed() {
         for version in DRAFTS {
             // Arrange
             let (port_a, accept_a) = spawn_server("migration-accepted-unsubscribed-a", version);
@@ -7359,13 +7357,21 @@ mod tests {
             within(server_a.subscriber().unsubscribe(&accepted_a))
                 .await
                 .unwrap();
-
-            // Assert
-            expect_unsubscribed(&client, published.request_id()).await;
+            if version == Version::Draft14 {
+                expect_unsubscribed(&client, published.request_id()).await;
+            } else {
+                client_reads_from(&client, &server_a).await;
+            }
             let server_b = accept_dial(dialing_b).await;
             accept_namespace(&server_b).await;
+            if version == Version::Draft18 {
+                accept_publish(&server_b).await;
+            }
+
+            // Assert
             assert!(within(client.moved_past(0)).await, "{version:?}");
             assert_no_event(&server_b).await;
+            assert_no_event(&client).await;
         }
     }
 }
