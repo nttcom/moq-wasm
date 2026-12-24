@@ -351,6 +351,13 @@ impl OriginTrack {
         self.cache.insert(
             CachedObject {
                 location: placement.location,
+                forwarding: if self.delivery.datagrams() {
+                    ForwardingPreference::Datagram
+                } else {
+                    ForwardingPreference::Subgroup {
+                        subgroup_id: FETCH_SUBGROUP_ID,
+                    }
+                },
                 publisher_priority,
                 extension_headers,
                 payload,
@@ -2994,6 +3001,103 @@ mod tests {
                 ]
             );
             assert_eq!(done.stream_count(), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_fetch_of_a_datagram_track_returns_its_forwarding_preference() {
+        for version in DRAFTS {
+            // Arrange
+            let peers = origin_with_track("origin-fetch-datagrams", RETENTION, version).await;
+            peers
+                .origin
+                .set_delivery(&NAMESPACE, &TRACK, true)
+                .await
+                .unwrap();
+            peers
+                .origin
+                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"a"))
+                .await
+                .unwrap();
+            peers
+                .origin
+                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Within, b"b"))
+                .await
+                .unwrap();
+
+            // Act
+            let (_, fetched) = fetch(
+                &peers,
+                &TRACK,
+                location(FIRST_GROUP_ID, 0),
+                location(FIRST_GROUP_ID + 1, 0),
+                GroupOrder::Ascending,
+            )
+            .await
+            .unwrap();
+
+            // Assert
+            let expected = match version {
+                // draft-14 §10.4.4: a FETCH has no forwarding preference; its
+                // datagram copy carries the Object ID as the Subgroup ID.
+                Version::Draft14 => vec![
+                    ForwardingPreference::Subgroup { subgroup_id: 0 },
+                    ForwardingPreference::Subgroup { subgroup_id: 1 },
+                ],
+                // draft-18 §11.4.4.1: bit 0x40 marks the datagram copy.
+                Version::Draft18 => vec![
+                    ForwardingPreference::Datagram,
+                    ForwardingPreference::Datagram,
+                ],
+            };
+            assert_eq!(ids(&fetched), [(FIRST_GROUP_ID, 0), (FIRST_GROUP_ID, 1)]);
+            assert_eq!(
+                fetched
+                    .iter()
+                    .map(|object| object.forwarding)
+                    .collect::<Vec<_>>(),
+                expected,
+                "{version:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_fetch_of_a_subgroup_track_returns_subgroup_zero() {
+        for version in DRAFTS {
+            // Arrange
+            let peers = origin_with_track("origin-fetch-subgroups", RETENTION, version).await;
+            peers
+                .origin
+                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"a"))
+                .await
+                .unwrap();
+            peers
+                .origin
+                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Within, b"b"))
+                .await
+                .unwrap();
+
+            // Act
+            let (_, fetched) = fetch(
+                &peers,
+                &TRACK,
+                location(FIRST_GROUP_ID, 0),
+                location(FIRST_GROUP_ID + 1, 0),
+                GroupOrder::Ascending,
+            )
+            .await
+            .unwrap();
+
+            // Assert
+            assert_eq!(
+                fetched
+                    .iter()
+                    .map(|object| object.forwarding)
+                    .collect::<Vec<_>>(),
+                vec![ForwardingPreference::Subgroup { subgroup_id: 0 }; 2],
+                "{version:?}"
+            );
         }
     }
 

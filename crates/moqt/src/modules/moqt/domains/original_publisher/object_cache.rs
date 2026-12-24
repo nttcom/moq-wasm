@@ -4,12 +4,13 @@ use bytes::Bytes;
 
 use crate::{
     modules::moqt::domains::fetch_range::{FetchRangeError, resolve_fetch_range},
-    object::{ExtensionHeaders, Location},
+    object::{ExtensionHeaders, ForwardingPreference, Location},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct CachedObject {
     pub(super) location: Location,
+    pub(super) forwarding: ForwardingPreference,
     pub(super) publisher_priority: u8,
     pub(super) extension_headers: ExtensionHeaders,
     pub(super) payload: Bytes,
@@ -148,6 +149,7 @@ mod tests {
     fn object(group_id: u64, object_id: u64) -> CachedObject {
         CachedObject {
             location: location(group_id, object_id),
+            forwarding: ForwardingPreference::Subgroup { subgroup_id: 0 },
             publisher_priority: 128,
             extension_headers: ExtensionHeaders::default(),
             payload: Bytes::from(format!("g{group_id}o{object_id}")),
