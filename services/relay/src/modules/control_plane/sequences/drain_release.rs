@@ -1,4 +1,7 @@
-use crate::modules::{control_plane::relay_context::RelayContext, domain::session_id::SessionId};
+use crate::modules::{
+    control_plane::relay_context::RelayContext,
+    domain::{session_id::SessionId, track_key::TrackKey},
+};
 
 /// Unsubscribes the tracks a publisher announced with PUBLISH that nobody on
 /// this draining relay subscribes to, so a publisher that also publishes on
@@ -12,6 +15,15 @@ impl ReleaseUnwatchedPublishes {
             .release_unwatched_published_subscriptions(publisher_session_id)
         {
             super::release_upstream_subscriptions(ctx, &track_key, std::slice::from_ref(&released))
+                .await;
+        }
+    }
+
+    /// Only this track: another track of the same publisher may have no
+    /// PUBLISH_OK yet.
+    pub(crate) async fn handle_track(&self, ctx: &RelayContext, track_key: &TrackKey) {
+        for released in ctx.directory.release_unwatched_published_track(track_key) {
+            super::release_upstream_subscriptions(ctx, track_key, std::slice::from_ref(&released))
                 .await;
         }
     }
@@ -99,6 +111,23 @@ mod tests {
             delivery_control(true),
         )
         .unwrap();
+
+        // Act
+        release(&ctx).await;
+
+        // Assert
+        assert!(ctx.recorded.unsubscribed_request_ids().is_empty());
+        assert!(ctx.recorded.ingests_stopped().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_published_track_with_an_unanswered_forwarded_publish_stays() {
+        // Arrange
+        let ctx = upstream_release_context(SubscriptionInitiator::Publisher).await;
+        let _offer = ctx
+            .table
+            .begin_forwarded_publish(&track_key(), 100)
+            .unwrap();
 
         // Act
         release(&ctx).await;

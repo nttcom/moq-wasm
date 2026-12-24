@@ -5,7 +5,7 @@ use moqt::object::ContentExists;
 use tokio::sync::oneshot;
 
 use crate::modules::directory::{
-    TrackEntry,
+    ForwardedPublish, TrackEntry,
     track::{DownstreamSubscription, TrackState},
 };
 #[cfg(test)]
@@ -14,13 +14,13 @@ use crate::modules::{
     control_plane::{
         relay_context::RelayContext,
         sequences::{
-            EgressRequest, new_group_request::NewGroupRequest, start_egress,
-            subscribe::existing_track_largest,
+            EgressRequest, drain_release::ReleaseUnwatchedPublishes,
+            new_group_request::NewGroupRequest, start_egress, subscribe::existing_track_largest,
         },
     },
     domain::{
         delivery_control::DeliveryControl, publish_done_reason::PublishDoneReason,
-        session_id::SessionId, track_key::TrackKey,
+        session_id::SessionId,
     },
     session::session_event::SessionEvent,
 };
@@ -36,23 +36,18 @@ impl DownstreamPublish {
         level = "info",
         name = "relay.sequence.downstream_publish",
         skip_all,
-        fields(subscriber_session_id = %subscriber_session_id, track_namespace = %track_key.track_namespace, track_name = %track_key.track_name)
+        fields(subscriber_session_id = %subscriber_session_id, track_namespace = %forwarding.entry().track_key.track_namespace, track_name = %forwarding.entry().track_key.track_name)
     )]
     pub(crate) async fn send(
         &self,
         ctx: &RelayContext,
         subscriber_session_id: SessionId,
-        track_key: &TrackKey,
+        forwarding: ForwardedPublish,
         forward: bool,
     ) -> anyhow::Result<()> {
-        let Some(upstream_track) = ctx.directory.track_state(track_key) else {
+        let track_key = forwarding.entry().track_key.clone();
+        let Some(upstream_track) = ctx.directory.track_state(&track_key) else {
             bail!("upstream track ended before PUBLISH was sent");
-        };
-        let Some(forwarding) = ctx
-            .directory
-            .begin_forwarded_publish(track_key, subscriber_session_id)
-        else {
-            return Ok(());
         };
         let sent = self
             .send_to(
@@ -70,6 +65,11 @@ impl DownstreamPublish {
             .lock()
             .await
             .send_event(subscriber_session_id, SessionEvent::ForwardedPublishEnded);
+        if ctx.directory.draining_since_ms().is_some() {
+            ReleaseUnwatchedPublishes
+                .handle_track(ctx, &track_key)
+                .await;
+        }
         sent
     }
 
@@ -218,11 +218,17 @@ mod tests {
     }
 
     async fn send_publish(ctx: &DownstreamPublishContext) -> anyhow::Result<()> {
+        let Some(forwarding) = ctx
+            .table
+            .begin_forwarded_publish(&track_key(), NAMESPACE_SUBSCRIBER_SESSION)
+        else {
+            return Ok(());
+        };
         DownstreamPublish
             .send(
                 &ctx.relay_context(),
                 NAMESPACE_SUBSCRIBER_SESSION,
-                &track_key(),
+                forwarding,
                 true,
             )
             .await

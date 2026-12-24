@@ -5,6 +5,7 @@ use crate::modules::{
         relay_context::RelayContext,
         sequences::{
             IngestRequest, downstream_publish::downstream_publish_task::DownstreamPublishTask,
+            drain_release::ReleaseUnwatchedPublishes,
         },
     },
     directory::track::{Producer, ProducerState, SubscriptionInitiator},
@@ -109,6 +110,11 @@ impl Publish {
             forward,
             "PUBLISH handled"
         );
+        // A PUBLISH read as not draining is followed by `GoAwaySent` in this
+        // session's mailbox, which releases it too.
+        if ctx.directory.draining_since_ms().is_some() {
+            ReleaseUnwatchedPublishes.handle(ctx, session_id).await;
+        }
     }
 
     #[tracing::instrument(
