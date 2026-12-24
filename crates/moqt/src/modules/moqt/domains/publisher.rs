@@ -155,15 +155,13 @@ impl Publisher {
     /// still sending records the namespace after this withdrawal.
     pub async fn publish_namespace_done(&self, namespace: TrackNamespace) -> anyhow::Result<()> {
         self.session.withdraw_published_namespace(&namespace).await;
+        let mut sent = Ok(());
         for connection in self.session.live_connections() {
-            connection
-                .control
-                .notify_end(Notification::PublishNamespaceDone(
-                    PublishNamespaceDone::new(namespace.clone()),
-                ))
-                .await?;
+            let done =
+                Notification::PublishNamespaceDone(PublishNamespaceDone::new(namespace.clone()));
+            sent = sent.and(connection.control.notify_end(done).await);
         }
-        Ok(())
+        Ok(sent?)
     }
 
     /// Tells the peer this side no longer serves `namespace` (draft-14
@@ -212,17 +210,16 @@ impl Publisher {
             };
         let mut sent = Ok(());
         for (connection, wire_request_id) in targets {
-            if sent.is_ok() {
-                sent = connection
-                    .control
-                    .notify_end(Notification::PublishDone {
-                        request_id: wire_request_id,
-                        code: status_code,
-                        stream_count,
-                        reason: error_reason.clone(),
-                    })
-                    .await;
-            }
+            let result = connection
+                .control
+                .notify_end(Notification::PublishDone {
+                    request_id: wire_request_id,
+                    code: status_code,
+                    stream_count,
+                    reason: error_reason.clone(),
+                })
+                .await;
+            sent = sent.and(result);
             connection.stop_serving(request_id);
         }
         self.session.note_served_changed();
