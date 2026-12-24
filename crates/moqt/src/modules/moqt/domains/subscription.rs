@@ -10,6 +10,7 @@ use crate::{
     },
     modules::moqt::control_plane::handler::publish_done_handler::PublishDoneHandler,
     modules::moqt::control_plane::options::SubscribeUpdateOption,
+    modules::moqt::domains::session_events::EndRegistration,
     object::GroupOrder,
     subscribe::{FilterType, SubscribeHandler, SubscribeOption},
 };
@@ -118,26 +119,44 @@ impl Subscription {
 /// so a PUBLISH_DONE read before the caller looks is kept. The default never
 /// belonged to a session and has already ended without PUBLISH_DONE.
 #[derive(Clone, Debug)]
-pub struct SubscriptionEnd(watch::Receiver<Option<PublishDoneHandler>>);
+pub struct SubscriptionEnd(Arc<EndReceiver>);
+
+#[derive(Debug)]
+struct EndReceiver {
+    receiver: watch::Receiver<Option<PublishDoneHandler>>,
+    _registration: Option<EndRegistration>,
+}
 
 impl Default for SubscriptionEnd {
     fn default() -> Self {
-        Self(watch::channel(None).1)
+        Self(Arc::new(EndReceiver {
+            receiver: watch::channel(None).1,
+            _registration: None,
+        }))
     }
 }
 
 impl SubscriptionEnd {
-    pub(crate) fn new(receiver: watch::Receiver<Option<PublishDoneHandler>>) -> Self {
-        Self(receiver)
+    pub(crate) fn new(
+        receiver: watch::Receiver<Option<PublishDoneHandler>>,
+        registration: EndRegistration,
+    ) -> Self {
+        Self(Arc::new(EndReceiver {
+            receiver,
+            _registration: Some(registration),
+        }))
     }
 
     pub(crate) fn done(&self) -> impl Future<Output = Option<PublishDoneHandler>> + 'static {
-        let mut end = self.0.clone();
+        let end = self.0.clone();
         async move {
-            match end.wait_for(Option::is_some).await {
+            let mut receiver = end.receiver.clone();
+            let done = match receiver.wait_for(Option::is_some).await {
                 Ok(done) => done.clone(),
                 Err(_) => None,
-            }
+            };
+            drop(end);
+            done
         }
     }
 }

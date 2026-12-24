@@ -1,5 +1,6 @@
 use std::{
     collections::HashMap,
+    fmt,
     sync::{Arc, Mutex, MutexGuard},
 };
 
@@ -75,6 +76,26 @@ struct Ends {
     session_ended: bool,
 }
 
+/// Removes the entry once no `SubscriptionEnd` is left to read it.
+pub(crate) struct EndRegistration {
+    ends: SubscriptionEnds,
+    request_id: u64,
+}
+
+impl fmt::Debug for EndRegistration {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EndRegistration")
+            .field("request_id", &self.request_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for EndRegistration {
+    fn drop(&mut self) {
+        self.ends.forget(self.request_id);
+    }
+}
+
 impl SubscriptionEnds {
     pub(crate) fn register(&self, request_id: u64) -> SubscriptionEnd {
         let (sender, receiver) = watch::channel(None);
@@ -82,7 +103,11 @@ impl SubscriptionEnds {
         if !ends.session_ended {
             ends.open.insert(request_id, sender);
         }
-        SubscriptionEnd::new(receiver)
+        let registration = EndRegistration {
+            ends: self.clone(),
+            request_id,
+        };
+        SubscriptionEnd::new(receiver, registration)
     }
 
     pub(crate) fn forget(&self, request_id: u64) {
