@@ -503,6 +503,13 @@ impl InMemoryLocalPubSubDirectory {
     }
 
     #[cfg(test)]
+    pub(crate) fn client_waits(&self, track_key: &TrackKey) -> bool {
+        self.upstream_tracks
+            .get(track_key)
+            .is_some_and(|track| track.client_remains())
+    }
+
+    #[cfg(test)]
     pub(crate) fn track_entry(&self, track_key: &TrackKey) -> Option<TrackEntry> {
         self.upstream_tracks
             .get(track_key)
