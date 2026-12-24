@@ -91,8 +91,9 @@ impl SubscribeNamespaceUpdateHandler {
 
     /// Accepts the update; returns once REQUEST_OK was sent, so every
     /// namespace announced on the subscription afterwards is relative to the
-    /// new prefix. Returns `PrefixUpdateAnswer::Accepted` after an earlier
-    /// answer of a clone.
+    /// new prefix. Answer the subscription itself first: REQUEST_OK follows
+    /// the subscription's own answer, so this waits for it. Returns
+    /// `PrefixUpdateAnswer::Accepted` after an earlier answer of a clone.
     pub async fn ok(&self) -> PrefixUpdateAnswer {
         match self.answer(Ok(())).await {
             Some(true) | None => PrefixUpdateAnswer::Accepted,
@@ -100,8 +101,8 @@ impl SubscribeNamespaceUpdateHandler {
         }
     }
 
-    /// Refuses the update; returns once REQUEST_ERROR was sent and the
-    /// subscription ended. Does nothing after the first answer of any clone,
+    /// Refuses the update; returns once REQUEST_ERROR was sent, after the
+    /// subscription's own answer as for `ok`, and the subscription ended. Does nothing after the first answer of any clone,
     /// or once the subscription ended.
     pub async fn error(&self, code: RequestErrorCode, reason_phrase: String) {
         self.answer(Err((code, reason_phrase))).await;
