@@ -458,8 +458,11 @@ impl Bots {
         now_ms: u64,
     ) -> Result<Vec<BotRecord>> {
         let mut active = Vec::new();
-        for id in self.store.active_ids(bot_type, app_id).await? {
+        for (entry_app_id, id) in self.store.active_entries(bot_type, app_id).await? {
             let Some(record) = self.store.read_or_skip(&id).await? else {
+                self.store
+                    .remove_active_entry(bot_type, &entry_app_id, &id)
+                    .await?;
                 continue;
             };
             if is_active(&record, now_ms) {
@@ -691,8 +694,6 @@ mod tests {
         // Arrange
         let test = test_bots();
         let old = started(&test, "app/a").await;
-        let record = test.store.read(&old.id).await.unwrap().unwrap();
-        test.store.remove_active(&record).await.unwrap();
         let legacy = json!({
             "id": old.id,
             "bot_type": "recorder",
@@ -714,11 +715,13 @@ mod tests {
             .bots
             .start("app", "recorder", &launch("app/a"), NOW)
             .await;
+        let active = test.store.active_ids("recorder", None).await.unwrap();
 
         // Assert
         assert!(latest.unwrap().is_none());
         assert!(room.unwrap().is_empty());
         assert!(again.is_ok());
+        assert!(!active.contains(&old.id));
     }
 
     #[tokio::test]
