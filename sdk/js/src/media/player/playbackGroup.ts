@@ -79,8 +79,10 @@ export class PlaybackGroup {
 
   /// The player takes the group's pause and position. A VOD player joining a
   /// live group starts the group at the earliest start of the known ranges,
-  /// the same way a VOD player starts once its media timeline arrives. Throws
-  /// when the player is in another group, or was given another
+  /// the same way a VOD player starts once its media timeline arrives. Added
+  /// to an ended group, the player leaves it paused and clears `state.ended`,
+  /// unless the position is past the new player's range too. Throws when the
+  /// player is in another group, or was given another
   /// `LivePlayerOptions.audioContext` than a player in this group.
   add(player: LivePlayer): void {
     if (this.members.has(player)) {
@@ -101,6 +103,7 @@ export class PlaybackGroup {
       return
     }
     this.place(entry)
+    this.clearEnd()
     this.watch()
     this.changed()
   }
@@ -125,10 +128,7 @@ export class PlaybackGroup {
       this.seek(0)
       return
     }
-    const positionMicros = this.clock.positionMicros()
-    if (this.ended && positionMicros !== undefined && positionMicros < endMicros) {
-      this.ended = false
-    }
+    this.clearEnd()
     this.watch()
     this.changed()
   }
@@ -249,10 +249,13 @@ export class PlaybackGroup {
       member.setPaused(paused)
     }
     if (restart) {
-      this.seek(0)
-    } else {
-      this.changed()
+      this.ended = false
+      if (this.ranges().length > 0) {
+        this.seek(0)
+        return
+      }
     }
+    this.changed()
   }
 
   private place(entry: Entry): void {
@@ -315,18 +318,29 @@ export class PlaybackGroup {
     if (this.ended || this.paused || positionMicros === undefined) {
       return
     }
+    if (this.pastEveryRange(positionMicros)) {
+      this.ended = true
+      this.setPaused(true)
+    }
+  }
+
+  private pastEveryRange(positionMicros: number): boolean {
     const ranges = [...this.members.values()]
       .filter(({ member }) => !member.rangeFailed())
       .map(({ member }) => member.range())
     if (this.events) {
       ranges.push({ ...this.events, live: false })
     }
-    const past =
+    return (
       ranges.length > 0 &&
       ranges.every((range) => range !== undefined && !range.live && positionMicros >= range.endMicros)
-    if (past) {
-      this.ended = true
-      this.setPaused(true)
+    )
+  }
+
+  private clearEnd(): void {
+    const positionMicros = this.clock.positionMicros()
+    if (this.ended && positionMicros !== undefined && !this.pastEveryRange(positionMicros)) {
+      this.ended = false
     }
   }
 
