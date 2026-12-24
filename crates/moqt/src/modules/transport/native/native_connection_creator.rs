@@ -129,7 +129,7 @@ impl TransportConnectionCreator for NativeConnectionCreator {
         let (quic, web_socket) = loop {
             let quic = bind_dual_stack(port_num, |address| {
                 let endpoint = quinn::Endpoint::server(server_config.clone(), address)?;
-                tracing::info!(%address, "QUIC and WebTransport server ready");
+                tracing::info!(listen_address = %address, "QUIC and WebTransport server ready");
                 Ok(endpoint)
             })?;
             match WebSocketListener::bind(

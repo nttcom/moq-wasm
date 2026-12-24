@@ -111,7 +111,7 @@ impl Subscriber {
                 tracing::info!(
                     request_id = rejection.request_id,
                     error_code = ?rejection.code,
-                    reason_phrase = %rejection.reason,
+                    error_reason = %rejection.reason,
                     "TRACK_STATUS_ERROR received"
                 );
                 Err(rejection.into())

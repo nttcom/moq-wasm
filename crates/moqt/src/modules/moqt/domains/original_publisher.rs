@@ -1111,7 +1111,7 @@ impl OriginalPublisher {
                     request_id = handler.request_id,
                     track_namespace = %key.0,
                     track_name = %key.1,
-                    objects = objects.len(),
+                    object_count = objects.len(),
                     "FETCH served from the origin cache"
                 );
                 let request_key = (handler.session_context.id, handler.request_id);

@@ -69,7 +69,7 @@ fn boxed_bi(
 impl TransportConnection for WtConnection {
     async fn closed(&self) -> TransportClose {
         let error = self.session.closed().await;
-        tracing::info!(reason = %error, "WebTransport connection closed");
+        tracing::info!(transport_close = %error, "WebTransport connection closed");
         match error {
             web_transport_quinn::SessionError::WebTransportError(
                 web_transport_quinn::WebTransportError::Closed(code, reason),
@@ -86,7 +86,11 @@ impl TransportConnection for WtConnection {
 
     fn close(&self, code: u32, reason: &str) {
         self.session.close(code, reason.as_bytes());
-        tracing::info!(code, reason, "WebTransport connection close requested");
+        tracing::info!(
+            error_code = code,
+            error_reason = reason,
+            "WebTransport connection close requested"
+        );
     }
 
     async fn open_bi(&self) -> anyhow::Result<(BoxedSendStream, BoxedReceiveStream)> {

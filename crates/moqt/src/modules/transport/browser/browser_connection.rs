@@ -97,7 +97,7 @@ impl TransportConnection for BrowserConnection {
                 reason: format!("{error:?}"),
             },
         };
-        tracing::info!(?close, "WebTransport connection closed");
+        tracing::info!(transport_close = ?close, "WebTransport connection closed");
         close
     }
 
@@ -106,7 +106,11 @@ impl TransportConnection for BrowserConnection {
         close_info.set_close_code(code);
         close_info.set_reason(reason);
         self.transport.close_with_close_info(&close_info);
-        tracing::info!(code, reason, "WebTransport connection close requested");
+        tracing::info!(
+            error_code = code,
+            error_reason = reason,
+            "WebTransport connection close requested"
+        );
     }
 
     async fn open_bi(&self) -> anyhow::Result<(BoxedSendStream, BoxedReceiveStream)> {
