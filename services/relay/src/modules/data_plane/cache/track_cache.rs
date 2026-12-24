@@ -286,18 +286,14 @@ impl TrackCache {
     }
 
     pub(crate) fn insert(&self, object: CachedObject) -> Result<(), TrackMalformed> {
-        self.insert_with_knowledge(object, false)
+        self.insert_copy(object, false)
     }
 
     fn insert_live(&self, object: CachedObject) -> Result<(), TrackMalformed> {
         self.ingress_stats.record_live_arrival(object.received_at);
-        let registers_knowledge = matches!(
-            object.object.forwarding,
-            ForwardingPreference::Subgroup { .. }
-        );
         self.latest_live_datagram
             .store(object.is_datagram(), AtomicOrdering::Relaxed);
-        self.insert_with_knowledge(object, registers_knowledge)
+        self.insert_copy(object, true)
     }
 
     fn single_preferences(
@@ -352,11 +348,7 @@ impl TrackCache {
         }
     }
 
-    fn insert_with_knowledge(
-        &self,
-        mut object: CachedObject,
-        registers_knowledge: bool,
-    ) -> Result<(), TrackMalformed> {
+    fn insert_copy(&self, mut object: CachedObject, live: bool) -> Result<(), TrackMalformed> {
         if self.is_malformed() {
             return Err(TrackMalformed);
         }
@@ -368,9 +360,8 @@ impl TrackCache {
         let ledger = &mut *guard;
         let mut to_persist = None;
         let mut notify = false;
-        let allocated_arrival = object
-            .is_datagram()
-            .then(|| ledger.allocate_datagram_arrival());
+        let live_datagram = live && object.is_datagram();
+        let allocated_arrival = live_datagram.then(|| ledger.allocate_datagram_arrival());
         let mut recorded_arrival = None;
         let inserted = match ledger.objects.entry(at) {
             Entry::Occupied(existing) if existing.get().conflicts_with(&object) => {
@@ -379,15 +370,20 @@ impl TrackCache {
                 return Err(TrackMalformed);
             }
             Entry::Occupied(mut existing) => {
-                if existing.get().forwarding_inferred && !object.forwarding_inferred {
-                    // A draft-14 fetched copy arrived first; the live copy
-                    // supplies the forwarding preference, so a FETCH serves
-                    // the object as live delivery did and datagram egress can
-                    // find a datagram. A datagram also supplies the End of
-                    // Group type, which FETCH cannot carry.
-                    let mut upgraded = (**existing.get()).clone();
+                let cached = existing.get();
+                let first_arrival =
+                    allocated_arrival.filter(|_| cached.datagram_arrival_seq.is_none());
+                let supplies_forwarding = cached.forwarding_inferred && !object.forwarding_inferred;
+                if supplies_forwarding || first_arrival.is_some() {
+                    // A fetched copy arrived first. The copy that carries the
+                    // forwarding preference supplies it to a draft-14 one, so
+                    // a FETCH serves the object as live delivery did. A live
+                    // datagram also supplies its place in the arrival order,
+                    // which datagram egress reads, and the End of Group type,
+                    // which FETCH cannot carry.
+                    let mut upgraded = (**cached).clone();
                     upgraded.object.forwarding = object.object.forwarding;
-                    if let Some(seq) = allocated_arrival {
+                    if let Some(seq) = first_arrival {
                         upgraded.datagram_arrival_seq = Some(seq);
                         upgraded.object.ends_group = object.object.ends_group;
                         recorded_arrival = Some(seq);
@@ -418,7 +414,7 @@ impl TrackCache {
         if let Some(seq) = recorded_arrival {
             ledger.record_datagram_arrival(at, seq);
         }
-        if registers_knowledge {
+        if live && !live_datagram {
             ledger.register_live_object(at);
         }
         drop(guard);
@@ -1109,7 +1105,7 @@ mod tests {
         // Arrange
         let cache = TrackCache::new();
         let key = SubgroupKey::Datagram { group_id: 0 };
-        let _ = cache.insert(datagram_object(0, 0));
+        let _ = cache.insert_live(datagram_object(0, 0));
         // Act
         let open = cache.open_subgroup(key);
         let _ = open.insert(datagram_object(0, 1));
@@ -1253,6 +1249,62 @@ mod tests {
         assert_eq!((seq, object.object.location), (2, location(0, 3)));
         assert!(matches!(
             cache.next_datagram_or_wait(key, 0, 3).await,
+            Ok(NextDatagram::Finished)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_live_datagram_is_read_once_when_a_fetched_copy_came_first() {
+        // Arrange: a draft-18 FETCH marks its copy a datagram but cannot carry End of Group
+        let cache = TrackCache::new();
+        let _ = cache.insert(datagram_object(0, 5));
+        let key = SubgroupKey::Datagram { group_id: 0 };
+        let open = cache.open_subgroup(key);
+        let generation = cache.read().latest_run(key).generation;
+        let mut live = datagram_object(0, 5);
+        live.object.ends_group = true;
+        // Act
+        let _ = open.insert(live.clone());
+        let _ = open.insert(live);
+        open.finish();
+        // Assert
+        let NextDatagram::Object { seq, object } = cache
+            .next_datagram_or_wait(key, generation, 0)
+            .await
+            .unwrap()
+        else {
+            panic!("expected the live datagram");
+        };
+        assert_eq!(object.object.location, location(0, 5));
+        assert!(object.object.ends_group);
+        assert!(matches!(
+            cache.next_datagram_or_wait(key, generation, seq + 1).await,
+            Ok(NextDatagram::Finished)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_datagram_fetched_again_after_eviction_is_not_read_again() {
+        // Arrange: the reader has read the live datagram before its eviction
+        let cache = TrackCache::new();
+        let key = SubgroupKey::Datagram { group_id: 0 };
+        let open = cache.open_subgroup(key);
+        let generation = cache.read().latest_run(key).generation;
+        let _ = open.insert(datagram_object(0, 5));
+        let NextDatagram::Object { seq, .. } = cache
+            .next_datagram_or_wait(key, generation, 0)
+            .await
+            .unwrap()
+        else {
+            panic!("expected the live datagram");
+        };
+        assert!(cache.evict_oldest_payload_for_memory_cap().is_some());
+        // Act
+        let _ = cache.insert(datagram_object(0, 5));
+        open.finish();
+        // Assert
+        assert!(matches!(
+            cache.next_datagram_or_wait(key, generation, seq + 1).await,
             Ok(NextDatagram::Finished)
         ));
     }

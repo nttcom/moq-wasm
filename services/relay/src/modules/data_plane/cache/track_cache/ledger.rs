@@ -73,8 +73,8 @@ pub(super) struct Ledger {
     /// the reader's search, so it need not split a range.
     evicted_ranges: BTreeMap<(SubgroupKey, usize), BTreeMap<u64, u64>>,
     reopened_run_first_object_ids: BTreeMap<SubgroupKey, Vec<ObjectCursor>>,
-    /// Datagrams by (group ID, arrival sequence); removals follow objects out
-    /// of the cache so a slow reader never retains their payloads.
+    /// Live datagrams by (group ID, arrival sequence); removals follow objects
+    /// out of the cache so a slow reader never retains their payloads.
     pub(super) datagram_arrivals: BTreeMap<(u64, u64), moqt::object::Location>,
     pub(super) next_datagram_arrival: u64,
     pub(super) datagram_runs: BTreeMap<SubgroupKey, Vec<DatagramRun>>,
