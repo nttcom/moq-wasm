@@ -175,6 +175,10 @@ export class RoomBotButton {
 
   /// Call when the bot's broadcast is announced in the room or withdrawn.
   setBotPresent(present: boolean): void {
+    // The next bot may be one another page started, with other options.
+    if (!present && this.presence === 'present') {
+      this.startedWith = undefined
+    }
     this.presence = present ? 'present' : 'absent'
     this.render()
   }
