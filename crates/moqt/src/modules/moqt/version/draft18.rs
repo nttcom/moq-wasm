@@ -894,6 +894,7 @@ mod tests {
                         subscribe_namespace::SubscribeNamespace, subscribe_ok::SubscribeOk,
                     },
                     enums::{RequestRejection, ResponseMessage},
+                    error_codes::DataStreamResetCode,
                 },
                 domains::{
                     connection::IncomingObjectNotification, session_events::MAX_UNREAD_EVENTS,
@@ -2877,6 +2878,28 @@ mod tests {
             "{elapsed:?}"
         );
         assert_eq!(within(gate.stopped()).await, Some(super::cancelled()));
+    }
+
+    #[tokio::test]
+    async fn a_request_stream_reset_before_its_response_fails_with_the_reset_code() {
+        // Arrange
+        let (client, server) =
+            spawn_connected_draft18_sessions("draft18-reset-before-response", "moqt").await;
+        let (request, handler) =
+            subscribe_requested(&client, &server, SubscribeOption::default()).await;
+
+        // Act
+        incoming_stream(&server, handler.request_id())
+            .sender
+            .reset(super::error_codes::stream_reset_code_to_wire(
+                DataStreamResetCode::GoingAway,
+            ))
+            .await
+            .unwrap();
+        let failure = request.await.unwrap().unwrap_err();
+
+        // Assert
+        assert_eq!(failure.code(), RequestErrorCode::GoingAway, "{failure}");
     }
 
     #[tokio::test]

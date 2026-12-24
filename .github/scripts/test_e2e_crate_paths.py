@@ -36,6 +36,7 @@ EXPECTED_SUITES = frozenset(
         "object-dedup",
         "ptz_tracking",
         "robot_teleop",
+        "sip_gateway",
     }
 )
 

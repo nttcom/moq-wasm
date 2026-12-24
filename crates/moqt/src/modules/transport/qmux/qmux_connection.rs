@@ -165,7 +165,7 @@ impl TransportConnection for QmuxConnection {
                 code: None,
                 reason: "QMux session dropped".into(),
             });
-        tracing::info!(?close, "WebSocket connection closed");
+        tracing::info!(transport_close = ?close, "WebSocket connection closed");
         close
     }
 
@@ -177,7 +177,11 @@ impl TransportConnection for QmuxConnection {
             },
             format!("closed locally: {reason}"),
         );
-        tracing::info!(code, reason, "WebSocket connection close requested");
+        tracing::info!(
+            error_code = code,
+            error_reason = reason,
+            "WebSocket connection close requested"
+        );
     }
 
     async fn open_bi(&self) -> anyhow::Result<(BoxedSendStream, BoxedReceiveStream)> {

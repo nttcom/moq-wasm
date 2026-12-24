@@ -130,6 +130,8 @@ async function main() {
           ...process.env,
           MEDIA_E2E_BASE_URL: baseUrl,
           MEDIA_E2E_MOQT_URL: moqtUrl,
+          // The recorder specs' meeting clients join this relay.
+          MEETING_E2E_RELAY_A_URL: moqtUrl,
           LIVE_VIEWER_E2E_NAMESPACE: namespace,
           DELIVERY_BRIDGE_LOG: bridgeLog,
         },

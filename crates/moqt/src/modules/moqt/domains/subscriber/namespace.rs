@@ -374,7 +374,7 @@ async fn subscribe_namespace_ok(
                 request_id = rejection.request_id,
                 track_namespace_prefix = %namespace,
                 error_code = ?rejection.code,
-                reason_phrase = %rejection.reason,
+                error_reason = %rejection.reason,
                 "SUBSCRIBE_NAMESPACE_ERROR received"
             );
             Err(rejection.into())

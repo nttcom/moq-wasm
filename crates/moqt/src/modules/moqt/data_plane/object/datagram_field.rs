@@ -105,10 +105,16 @@ impl DatagramField {
 #[cfg(test)]
 mod tests {
     use bytes::{Bytes, BytesMut};
+    use proptest::{collection::vec, option, prelude::*, sample::select};
 
     use super::{DatagramField, ObjectDatagramPayload};
-    use crate::modules::moqt::data_plane::object::{
-        extension_headers::ExtensionHeaders, object_status::ObjectStatus,
+    use crate::modules::{
+        moqt::data_plane::object::{
+            extension_headers::ExtensionHeaders, object_status::ObjectStatus,
+        },
+        test_support::{
+            control_message_strategies::varint, object_strategies::draft14_extension_headers,
+        },
     };
 
     const PAYLOAD: &[u8] = &[0xAA, 0xBB];
@@ -207,6 +213,59 @@ mod tests {
             assert_eq!(encoded.to_vec(), expected_bytes, "type {expected_type:#x}");
             assert_eq!(decoded, field, "type {expected_type:#x}");
             assert!(received.is_empty(), "type {expected_type:#x}");
+        }
+    }
+
+    fn fields() -> impl Strategy<Value = DatagramField> {
+        let payload_field = (
+            option::of(varint()),
+            any::<bool>(),
+            vec(any::<u8>(), 0..64)
+                .prop_map(|payload| ObjectDatagramPayload::Payload(payload.into())),
+        );
+        // draft-14 §10.3.1 Table 6: a status has an Object ID and ends no group.
+        let status_field = (
+            varint().prop_map(Some),
+            Just(false),
+            select(vec![
+                ObjectStatus::Normal,
+                ObjectStatus::DoesNotExist,
+                ObjectStatus::EndOfGroup,
+                ObjectStatus::EndOfTrack,
+            ])
+            .prop_map(ObjectDatagramPayload::Status),
+        );
+        // An empty block is sent as no block.
+        let extension_headers = draft14_extension_headers()
+            .prop_map(|headers| (!headers.key_value_pairs.is_empty()).then_some(headers));
+        (
+            prop_oneof![payload_field, status_field],
+            any::<u8>(),
+            extension_headers,
+        )
+            .prop_map(
+                |((object_id, end_of_group, payload), publisher_priority, extension_headers)| {
+                    DatagramField {
+                        object_id,
+                        publisher_priority,
+                        extension_headers,
+                        end_of_group,
+                        payload,
+                    }
+                },
+            )
+    }
+
+    proptest! {
+        #[test]
+        fn any_defined_field_round_trips(field in fields()) {
+            // Act
+            let (message_type, mut encoded) = field.encode().unwrap();
+            let decoded = DatagramField::decode(message_type, &mut encoded).unwrap();
+
+            // Assert
+            prop_assert_eq!(decoded, field);
+            prop_assert!(encoded.is_empty());
         }
     }
 

@@ -115,7 +115,7 @@ impl ControlMessageReceiveTask {
                                     Err(RequestIdViolation { code, reason }) => {
                                         tracing::error!(
                                             request_id,
-                                            %reason,
+                                            error_reason = %reason,
                                             "Protocol violation: invalid Request ID"
                                         );
                                         connection.close_with_error(code, reason);
@@ -227,7 +227,7 @@ impl ControlMessageReceiveTask {
         {
             tracing::error!(
                 request_id,
-                reason,
+                error_reason = reason,
                 "Message for a Request ID that never existed; closing session"
             );
             connection.close_with_error(code, reason);
@@ -395,7 +395,7 @@ impl ControlMessageReceiveTask {
             }
             ReceivedMessage::GoAway(go_away) => {
                 if let Err(reason) = connection.note_go_away_received(&go_away.new_session_uri) {
-                    tracing::error!(%reason, "protocol violation");
+                    tracing::error!(error_reason = %reason, "protocol violation");
                     connection.close_with_error(TerminationErrorCode::ProtocolViolation, reason);
                     return DepacketizeResult::SessionClosed;
                 }
@@ -406,7 +406,7 @@ impl ControlMessageReceiveTask {
                 if let Err(reason) = ControlChannel::of(connection)
                     .raise_peer_request_id_limit(max_request_id.request_id)
                 {
-                    tracing::error!(%reason, "Protocol violation");
+                    tracing::error!(error_reason = %reason, "Protocol violation");
                     connection.close_with_error(TerminationErrorCode::ProtocolViolation, reason);
                     return DepacketizeResult::SessionClosed;
                 }
@@ -445,7 +445,7 @@ impl ControlMessageReceiveTask {
                 DepacketizeResult::SessionClosed
             }
             ReceivedMessage::FatalError(reason) => {
-                tracing::error!(%reason, "Protocol violation: malformed control message payload");
+                tracing::error!(error_reason = %reason, "Protocol violation: malformed control message payload");
                 connection.close_with_error(
                     TerminationErrorCode::ProtocolViolation,
                     "malformed control message payload",

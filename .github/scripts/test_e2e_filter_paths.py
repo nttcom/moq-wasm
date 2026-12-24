@@ -88,10 +88,8 @@ BROWSER_JOBS = {
         "tests/browser-e2e/run-console-e2e.mjs",
         "tests/browser-e2e/specs/console/console-e2e.spec.ts",
     ),
-}
-
-NOT_IN_CI = {
-    "tests/browser-e2e/specs/phone/phone-e2e.spec.ts": "runs only in tests/sip-gateway-e2e/run.sh",
+    # tests/sip-gateway-e2e/run.sh runs the spec.
+    "sip_gateway": ("tests/browser-e2e/specs/phone/phone-e2e.spec.ts",),
 }
 
 # Shared setup step, not a browser E2E job runner.
@@ -193,7 +191,7 @@ class BrowserE2EFilterPaths(unittest.TestCase):
                 with self.subTest(job=job, entry=entry):
                     self.assertTrue((REPO / entry).is_file(), f"{entry} does not exist")
 
-    def test_every_spec_is_run_or_excluded(self):
+    def test_every_spec_is_run(self):
         # Arrange
         listed = {entry for entries in BROWSER_JOBS.values() for entry in entries}
         specs = {
@@ -202,17 +200,7 @@ class BrowserE2EFilterPaths(unittest.TestCase):
         }
 
         # Act / Assert
-        self.assertEqual(sorted(specs - listed - NOT_IN_CI.keys()), [])
-
-    def test_not_in_ci_entries_exist_and_are_not_run(self):
-        # Arrange
-        listed = {entry for entries in BROWSER_JOBS.values() for entry in entries}
-
-        # Act / Assert
-        for entry in NOT_IN_CI:
-            with self.subTest(entry=entry):
-                self.assertTrue((REPO / entry).is_file(), f"{entry} does not exist")
-                self.assertNotIn(entry, listed)
+        self.assertEqual(sorted(specs - listed), [])
 
     def test_matrix_specs_in_table_are_run(self):
         # Arrange: live-viewer specs run only through the live_viewer matrix `specs:` rows

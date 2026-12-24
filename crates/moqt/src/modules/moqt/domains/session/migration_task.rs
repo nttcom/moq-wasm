@@ -264,7 +264,7 @@ impl Router {
                                 return;
                             }
                             None => {
-                                tracing::info!(%close, url = %self.url, "connection lost; reconnecting");
+                                tracing::info!(transport_close = %close, url = %self.url, "connection lost; reconnecting");
                                 moving = Some(self.start_move(&current, Some(RECONNECT_LIMIT)));
                             }
                             Some(following) => {
@@ -790,8 +790,8 @@ async fn migrate(
                     }
                 }
                 Err(error) => tracing::warn!(
-                    namespace = %track_namespace,
-                    track = %track_name,
+                    track_namespace = %track_namespace,
+                    track_name = %track_name,
                     %error,
                     "the new connection did not accept the PUBLISH; the track stays on the previous one"
                 ),
@@ -1012,8 +1012,8 @@ async fn carry_subscription(
         }
         Err(error) => {
             tracing::warn!(
-                namespace = %subscription.track_namespace,
-                track = %subscription.track_name,
+                track_namespace = %subscription.track_namespace,
+                track_name = %subscription.track_name,
                 %error,
                 "the new connection did not accept the subscription; it stays on the previous one"
             );
@@ -1064,7 +1064,7 @@ async fn carry_subscription(
         .await
     {
         tracing::error!(
-            ?code,
+            error_code = ?code,
             "SUBSCRIBE_OK reused an in-use track alias on the new connection"
         );
         return (request_id, Carried::Stays);

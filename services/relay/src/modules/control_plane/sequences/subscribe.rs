@@ -11,7 +11,8 @@ use crate::modules::{
     data_plane::cache::store::TrackCacheStore,
     directory::{
         RendezvousWaiter, TrackEntry, TrackLookup, TrackReservation,
-        track::{CreationFailure, CreationState, TrackState},
+        publisher_search::{CreationFailure, CreationState},
+        track::TrackState,
     },
     domain::{
         delivery_control::DeliveryControl, session_id::SessionId, session_peer::SessionPeer,
@@ -215,7 +216,7 @@ fn look_up_track(
                 creation,
             )
         }
-        TrackLookup::Started(creation, reservation) => {
+        TrackLookup::Started(creation, reservation, lookup) => {
             let cache_before_subscribe = cached_largest(&ctx.cache_store, track_key);
             if let Some(new_group_request) = new_group_request {
                 ctx.directory
@@ -226,6 +227,7 @@ fn look_up_track(
                 session_id,
                 requester,
                 reservation.entry().clone(),
+                lookup,
                 new_group_request,
             );
             Lookup::Creating(

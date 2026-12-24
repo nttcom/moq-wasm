@@ -964,6 +964,7 @@ mod tests {
     use crate::SessionEvent;
     use crate::TrackNamespace;
     use crate::modules::moqt::domains::connection::{IncomingObjectNotification, LogicalId};
+    use crate::modules::moqt::domains::session_context::{PublishDoneInfo, PublishSubscription};
     use crate::modules::{
         moqt::runtime::dispatch::incoming_object::IncomingObject,
         test_support::{
@@ -971,6 +972,8 @@ mod tests {
             register_and_take_data_receiver, spawn_connected_native_sessions, subscription,
         },
     };
+    use crate::publish::PublishOption;
+    use std::sync::Arc;
 
     const REQUEST_ID: u64 = 1;
     const OTHER_REQUEST_ID: u64 = 3;
@@ -1010,6 +1013,39 @@ mod tests {
                 prop_assert_eq!(channel.is_some(), unclaimed.contains(&id));
             }
         });
+    }
+
+    #[tokio::test]
+    async fn clearing_a_cancelled_migration_frees_the_slot_and_forgets_ended_publishes() {
+        // Arrange: a PUBLISH ends while an attempt prepares another connection
+        let (client, _server) =
+            connected_sessions("clear-migrating", super::Version::Draft18).await;
+        let (other, _other_server) =
+            connected_sessions("clear-migrating-other", super::Version::Draft18).await;
+        let context = client.subscriber().session;
+        let attempt = other.subscriber().session.connection();
+        let request_id = LogicalId::new(REQUEST_ID);
+        context.set_migrating(attempt.clone());
+        context.add_publish_subscription(
+            request_id,
+            PublishSubscription {
+                track_namespace: TrackNamespace::from(["ns"]),
+                track_name: "track".into(),
+                option: PublishOption::default(),
+                targets: Vec::new(),
+            },
+        );
+        context.remove_publish_subscription(request_id, PublishDoneInfo::track_ended());
+
+        // Act: a connection that is not in the slot, then the one that is
+        context.clear_migrating(&context.connection());
+        let kept = context.migrating_connection();
+        context.clear_migrating(&attempt);
+
+        // Assert
+        assert!(kept.is_some_and(|kept| Arc::ptr_eq(&kept, &attempt)));
+        assert!(context.migrating_connection().is_none());
+        assert!(context.take_ended_publish(request_id).is_none());
     }
 
     #[tokio::test]

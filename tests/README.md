@@ -54,7 +54,7 @@ Playwright E2E specs, helpers, and config live in `tests/browser-e2e/`, with spe
 | `run-chat-moderation-e2e.mjs`, `run-camera-detection-e2e.mjs`           | Fake System One server + `bot-dispatcher` + `temporary-apps` + Python bot  | On-demand chat moderation and camera detection bots                                   |
 | `run-ptz-tracking-e2e.mjs`                                              | Fake ONVIF camera (`fake-ingest-gateway-pull.py`) + fake System One server | PTZ tracking bot sends `ContinuousMove` then `Stop` for detected boxes                |
 
-`specs/phone/phone-e2e.spec.ts` is not run in CI. It runs only in `tests/sip-gateway-e2e/run.sh`, which starts the local Asterisk SIP trunk container (`tests/sip-gateway-e2e/compose.yaml`), `sip-gateway`, and the app server; CI does not run that suite.
+`specs/phone/phone-e2e.spec.ts` runs only in `tests/sip-gateway-e2e/run.sh`, which starts the local Asterisk SIP trunk container (`tests/sip-gateway-e2e/compose.yaml`), `sip-gateway`, and the app server.
 
 Override default ports with `RELAY_PORT`, `VTS_PORT`, or `MEDIA_E2E_WEB_PORT`.
 
