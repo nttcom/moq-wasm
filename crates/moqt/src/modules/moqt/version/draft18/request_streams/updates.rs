@@ -84,7 +84,7 @@ pub(super) enum DueUpdate {
 /// its timeout start only once the request's own answer is written. A closed
 /// gate means the request was refused or cancelled, so the reply is silent.
 async fn wait_answer_written(mut gate: watch::Receiver<bool>) -> bool {
-    matches!(gate.wait_for(|written| *written).await, Ok(_))
+    gate.wait_for(|written| *written).await.is_ok()
 }
 
 pub(super) async fn subscription_answer(answer_receiver: UpdateAnswerReceiver) -> UpdateReply {
