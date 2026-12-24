@@ -10,6 +10,7 @@ Rules:
   .agents/rules/log-fields.md and keep values out of the message.
 - ERROR logs of production code there carry a field that names what they are about.
 - Python tests and Rust test code do not probe for a free port that a server binds later.
+- A function whose body has 7 lines or more is not a copy of one in another file.
 
 A line may break a rule on purpose when it, or the line above, carries a comment
 `rule-exception: <reason>; until YYYY-MM-DD; approved by <name>`.
@@ -18,13 +19,17 @@ An exception fails the check once its date has passed, wherever it is.
 
 import ast
 import datetime
+import io
 import re
 import subprocess
 import sys
-from collections import Counter
+import tarfile
+from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from functools import cache
 from typing import NamedTuple
 
+SOURCES = ("*.rs", "*.ts", "*.tsx", "*.mjs", "*.py")
 EXCEPTION = re.compile(r"(?:#|//) rule-exception: \S.*; until (\d{4}-\d\d-\d\d); approved by \S")
 
 
@@ -36,7 +41,8 @@ class Violation(NamedTuple):
 
 
 def git(*arguments):
-    return subprocess.run(["git", *arguments], check=True, capture_output=True, text=True).stdout
+    # Not every source file is text: a .ts file can be a video.
+    return subprocess.run(["git", *arguments], check=True, capture_output=True, text=True, errors="replace").stdout
 
 
 def is_python_test(path):
@@ -436,6 +442,61 @@ def browser_fixed_waits(_path, source):
     ]
 
 
+GENERATED = re.compile(r"@generated|do not edit|auto-?generated", re.I)
+FUNCTION_LINE = re.compile(
+    r"\s*(?:(?:pub(?:\([^)]*\))?|export|default|async|const|unsafe)\s+)*"
+    r"(?:(?:fn|function\*?|def)\s+(\w+)|const\s+(\w+)\s*=\s*(?:async\s*)?\((?:.*=>\s*\{)?$)"
+)
+# A line as far left as the function's own that still belongs to its signature.
+SIGNATURE_LINE = re.compile(r"\s*(?:[)\]>{]|\}.*\{$|where\b)")
+COPY_LINES = 7
+
+
+def functions(path, source):
+    """Line, name, and body of each function long enough to share, read from the indentation formatters give it."""
+    if GENERATED.search(source, 0, 500):
+        return
+    lines = source.splitlines()
+    comment = "#" if path.endswith(".py") else "//"
+    for start, line in enumerate(lines):
+        head = FUNCTION_LINE.match(line)
+        if not head:
+            continue
+        indent, body = len(line) - len(line.lstrip()), []
+        for index in range(start + 1, len(lines)):
+            text = lines[index].strip()
+            if text and len(lines[index]) - len(lines[index].lstrip()) <= indent:
+                if not SIGNATURE_LINE.match(lines[index]):
+                    break
+                body.clear()
+            elif text and not text.startswith(comment):
+                body.append(text)
+        if len(body) >= COPY_LINES:
+            yield start + 1, head[1] or head[2], "\n".join(body)
+
+
+@cache
+def places_by_body():
+    """Path, line, and name of the working tree's functions, by body."""
+    paths = git("ls-files", "--cached", "--others", "--exclude-standard", *SOURCES).splitlines()
+    places = defaultdict(list)
+    # Reading in parallel: a virus scanner makes the first read of a file slow.
+    with ThreadPoolExecutor() as pool:
+        for path, source in zip(paths, pool.map(read, paths)):
+            for line, name, body in functions(path, source):
+                places[body].append((path, line, name))
+    return places
+
+
+def copied_functions(path, source):
+    """Functions whose body another file has too, under any name."""
+    for line, name, body in functions(path, source):
+        other = next((place for place in places_by_body()[body] if place[0] != path), None)
+        if other:
+            advice = f"`{name}` is a copy of `{other[2]}` in {other[0]}:{other[1]}"
+            yield Violation(line, f"copy {body}", f"{advice}: import that one, or move it to a shared module")
+
+
 RULES = [
     (is_python_test, fixed_waits),
     (is_python_test, python_port_probes),
@@ -444,6 +505,7 @@ RULES = [
     (is_production_rust, log_fields),
     (is_production_rust, unnamed_errors),
     (is_browser_test, browser_fixed_waits),
+    (lambda path: path.endswith(tuple(glob[1:] for glob in SOURCES)), copied_functions),
 ]
 
 
@@ -458,36 +520,45 @@ def violations(path, source):
 
 def read(path):
     try:
-        with open(path, encoding="utf-8") as file:
+        with open(path, encoding="utf-8", errors="replace") as file:
             return file.read()
     except FileNotFoundError:
         return ""
 
 
-def added_lines(base, path):
-    """Line numbers of `path` that the working tree adds to `base`."""
-    added = set()
-    diff = git("diff", "--unified=0", "--no-renames", base, "--", path)
-    for start, count in re.findall(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@", diff, re.M):
-        added.update(range(int(start), int(start) + int(count or 1)))
+def added_lines(base, paths):
+    """Line numbers that the working tree adds to each of `paths` in `base`."""
+    added = defaultdict(set)
+    diff = git("diff", "--unified=0", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", base, "--", *paths)
+    for match in re.finditer(r"^diff --git a/(.*) b/\1$|^@@ -\S+ \+(\d+)(?:,(\d+))? @@", diff, re.M):
+        path = match[1] or path
+        if match[2]:
+            added[path].update(range(int(match[2]), int(match[2]) + int(match[3] or 1)))
     return added
+
+
+def base_sources(base, paths):
+    if not paths:
+        return {}
+    archive = subprocess.run(["git", "archive", base, "--", *paths], check=True, capture_output=True).stdout
+    with tarfile.open(fileobj=io.BytesIO(archive)) as files:
+        return {file.name: files.extractfile(file).read().decode(errors="replace") for file in files if file.isfile()}
 
 
 def added_violations(base):
     """Violations on added lines whose key is more frequent in the working tree than in `base`."""
     tracked = git("diff", "--name-only", "--no-renames", base).splitlines()
     untracked = git("ls-files", "--others", "--exclude-standard").splitlines()
+    paths = [path for path in [*tracked, *untracked] if any(applies(path) for applies, _ in RULES)]
     in_base = set(git("ls-tree", "-r", "--name-only", base).splitlines())
+    sources = base_sources(base, [path for path in paths if path in in_base])
+    added = added_lines(base, paths)
     before, after, found = Counter(), Counter(), []
-    for path in [*tracked, *untracked]:
-        if not any(applies(path) for applies, _ in RULES):
-            continue
-        if path in in_base:
-            before.update(violation.key for violation in violations(path, git("show", f"{base}:{path}")))
-        added = None if path in untracked else added_lines(base, path)
+    for path in paths:
+        before.update(violation.key for violation in violations(path, sources.get(path, "")))
         for violation in violations(path, read(path)):
             after[violation.key] += 1
-            if added is None or violation.line in added:
+            if path in untracked or violation.line in added[path]:
                 found.append((path, violation))
     return [(path, violation) for path, violation in found if after[violation.key] > before[violation.key]]
 
@@ -495,7 +566,7 @@ def added_violations(base):
 def expired_exceptions():
     today = datetime.date.today().isoformat()
     grep = subprocess.run(
-        ["git", "grep", "-n", "rule-exception: ", "--", "*.py", "*.rs", "*.ts", "*.mjs"], capture_output=True, text=True
+        ["git", "grep", "-n", "rule-exception: ", "--", *SOURCES], capture_output=True, text=True
     )
     for hit in grep.stdout.splitlines():
         match = EXCEPTION.search(hit)
