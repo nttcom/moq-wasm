@@ -1,18 +1,22 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use bytes::Bytes;
-use moqt::{TrackName, client, publish::WriteOutcome};
+use moqt::{TrackName, client, executor, publish::WriteOutcome};
 use msf::CATALOG_TRACK_NAME;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, watch};
 
 use super::BroadcastContext;
 use crate::broadcast::{build_catalog, is_cmaf};
+
+/// How long a PUBLISH waits for its answer once the broadcast is closing.
+const CLOSING_PUBLISH_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(super) struct CatalogTrack {
     pub(super) context: Arc<BroadcastContext>,
     pub(super) client: Arc<client::Session>,
     sending: Mutex<()>,
+    closing: watch::Sender<bool>,
 }
 
 impl CatalogTrack {
@@ -21,7 +25,12 @@ impl CatalogTrack {
             context,
             client,
             sending: Mutex::new(()),
+            closing: watch::Sender::new(false),
         }
+    }
+
+    pub(super) fn start_closing(&self) {
+        self.closing.send_replace(true);
     }
 
     pub(super) async fn send(&self) -> Result<()> {
@@ -97,9 +106,16 @@ impl CatalogTrack {
             .await
             .published_tracks
             .insert(track_name.to_string());
-        Ok(self
-            .client
-            .publish(&self.context.namespace, track_name)
-            .await?)
+        let mut closing = self.closing.subscribe();
+        let unanswered_while_closing = async move {
+            let _ = closing.wait_for(|closing| *closing).await;
+            executor::sleep(CLOSING_PUBLISH_TIMEOUT).await;
+        };
+        tokio::select! {
+            published = self.client.publish(&self.context.namespace, track_name) => Ok(published?),
+            () = unanswered_while_closing => {
+                bail!("PUBLISH of {track_name} not answered while the broadcast closed")
+            }
+        }
     }
 }

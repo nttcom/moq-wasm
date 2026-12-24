@@ -176,7 +176,8 @@ impl Broadcast {
     /// Ends the broadcast. First each live
     /// `MediaSource` on it ends its tracks with PUBLISH_DONE after the media
     /// it queued before, as `MediaSource::remove_track` does, withdrawing a
-    /// PUBLISH still awaiting the relay's answer first; then PUBLISH_DONE
+    /// PUBLISH still awaiting the relay's answer first, and giving up on one
+    /// sent from then on that stays unanswered for 5 s; then PUBLISH_DONE
     /// follows for every other track the broadcast lists, declared, sent
     /// PUBLISH for, or registered with `publish_track`, then for the catalog,
     /// then PUBLISH_NAMESPACE_DONE unless
@@ -190,6 +191,9 @@ impl Broadcast {
     /// later call awaits the first close and returns its failure too.
     pub fn close(&self) -> impl Future<Output = Result<()>> + use<> {
         let closing = !self.lifecycle.closed.send_replace(true);
+        if closing {
+            self.relay.start_closing();
+        }
         let sources = if closing {
             std::mem::take(&mut *self.lifecycle.sources.lock().unwrap())
         } else {

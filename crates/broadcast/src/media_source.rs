@@ -1290,6 +1290,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn closing_returns_when_a_publish_sent_after_it_is_never_answered() {
+        for version in [Version::Draft14, Version::Draft18] {
+            // Arrange: nothing is sent before the close, and the relay holds the audio PUBLISH
+            let (_answer_publish, publish_gate) = oneshot::channel();
+            let relay = FakeRelay::spawn_holding_publish(
+                "media-source-end-never-answered",
+                version,
+                "audio",
+                publish_gate,
+            );
+            let session = relay.connect().await;
+            let mut source = source_on(Broadcast::new(&session, vec!["live".to_string()]), false);
+            source.configure_audio("opus", 48_000, 1, None).unwrap();
+            source
+                .push_audio(Bytes::from_static(b"a"), 0, None)
+                .unwrap();
+
+            // Act
+            tokio::time::pause();
+            let started = tokio::time::Instant::now();
+            let ended =
+                tokio::time::timeout(Duration::from_secs(60), source.writer.broadcast().close())
+                    .await;
+            let waited = started.elapsed();
+            tokio::time::resume();
+
+            // Assert
+            assert!(
+                matches!(ended, Ok(Ok(()))) && waited < Duration::from_secs(8),
+                "{version:?}: {waited:?} {ended:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn closing_ends_a_rendition_whose_task_stopped() {
         // Arrange: dropping the rendition once its frame arrived stops its task between frames,
         // so it takes no end

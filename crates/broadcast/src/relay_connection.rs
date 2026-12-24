@@ -421,6 +421,11 @@ impl ConnectedRelay {
         result
     }
 
+    /// From now on, gives up on a PUBLISH the relay leaves unanswered.
+    pub(crate) fn start_closing(&self) {
+        self.catalog.start_closing();
+    }
+
     pub(crate) async fn withdraw_publishes(&self, track_names: &[String]) {
         for track_name in track_names {
             self.context
