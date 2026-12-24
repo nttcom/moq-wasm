@@ -6,8 +6,7 @@ use broadcast::{
         CatalogStream, DEFAULT_DELIVERY_TIMEOUT, EventTimelineFollower, TrackFollower, TrackStart,
     },
 };
-use moqt::client::{self, GroupStartOptions, ReceivedObject, SubscribeOptions};
-use serde_json::Value;
+use moqt::client::{self, GroupStartOptions, SubscribeOptions};
 
 use super::catalog::Catalog;
 use crate::e2ee::{E2eeError, NamespaceKeys};
@@ -99,12 +98,10 @@ impl RemoteBroadcast {
                 delivery_timeout: options.delivery_timeout,
             },
         );
-        Ok(FollowedTrack {
-            follower: match &self.keys {
-                Some(keys) => follower.with_keys(keys.clone())?,
-                None => follower,
-            },
-        })
+        match &self.keys {
+            Some(keys) => follower.with_keys(keys.clone()),
+            None => Ok(follower),
+        }
     }
 
     /// Subscribe to an MSF event timeline (`draft-ietf-moq-msf-02` §8) from the current group via joining `FETCH`,
@@ -121,12 +118,10 @@ impl RemoteBroadcast {
             options.priority,
             options.delivery_timeout,
         );
-        Ok(RemoteEventTimeline {
-            follower: match &self.keys {
-                Some(keys) => follower.with_keys(keys.clone())?,
-                None => follower,
-            },
-        })
+        match &self.keys {
+            Some(keys) => follower.with_keys(keys.clone()),
+            None => Ok(follower),
+        }
     }
 }
 
@@ -144,30 +139,11 @@ impl Catalogs {
 }
 
 /// A followed track, read with `next`; dropping it unsubscribes.
-pub struct FollowedTrack {
-    follower: TrackFollower,
-}
-
-impl FollowedTrack {
-    /// The next object. It never ends by itself.
-    pub async fn next(&mut self) -> ReceivedObject {
-        self.follower.next().await
-    }
-}
+pub use broadcast::following::TrackFollower as FollowedTrack;
 
 /// The records of an event timeline track, read with `next`; dropping it
 /// unsubscribes.
-pub struct RemoteEventTimeline {
-    follower: EventTimelineFollower,
-}
-
-impl RemoteEventTimeline {
-    /// The next record. An object that is not a JSON array is logged and
-    /// skipped. It never ends by itself.
-    pub async fn next(&mut self) -> Value {
-        self.follower.next().await
-    }
-}
+pub use broadcast::following::EventTimelineFollower as RemoteEventTimeline;
 
 #[cfg(test)]
 mod tests {

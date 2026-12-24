@@ -704,6 +704,32 @@ async def test_a_second_read_of_a_watch_while_one_waits_is_refused_and_the_first
     await session.close()
 
 
+async def test_a_watch_acquired_as_the_session_ended_ends_at_once():
+    # Arrange: the relay holds the answer to SUBSCRIBE_NAMESPACE
+    relay = FakeRelay()
+    session = await open_session(relay)
+    native = relay.sessions[0]
+    started, gate = asyncio.Event(), asyncio.Event()
+    watching = native.watch_namespaces
+
+    async def gated_watch(prefix):
+        started.set()
+        await gate.wait()
+        return await watching(prefix)
+
+    native.watch_namespaces = gated_watch
+    acquiring = asyncio.create_task(session.watch_namespaces(NAMESPACE[:-1]))
+    await within(started.wait())
+
+    # Act: the session ends before the watch is registered
+    await session.close()
+    gate.set()
+    watch = await within(acquiring)
+
+    # Assert
+    assert await within(anext(watch, None)) is None
+
+
 async def test_a_second_read_of_a_subscription_while_one_waits_is_refused_and_the_first_gets_the_object():
     # Arrange
     relay = FakeRelay()
