@@ -47,7 +47,8 @@ pub(crate) struct CachedObject {
     /// From a session that does not compare the status of duplicates
     /// (draft-18 §9.1).
     pub(crate) status_may_change: bool,
-    /// Position in the cache's arrival order; set for datagram objects.
+    /// Position in the cache's arrival order of live datagrams; `None` while
+    /// only a FETCH has delivered the object.
     pub(crate) datagram_arrival_seq: Option<u64>,
 }
 
