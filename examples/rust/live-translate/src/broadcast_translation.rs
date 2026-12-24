@@ -196,6 +196,7 @@ pub(crate) async fn serve(
         languages: HashMap::new(),
         source_text_language: None,
         source_audio: None,
+        source_catalog,
         language_ended_sender,
     };
     tracing::info!(
@@ -213,7 +214,10 @@ pub(crate) async fn serve(
                 serving.start_always_on();
             }
             Some(change) = demand_receiver.recv() => serving.demand_changed(change).await,
-            Some(catalog) = catalog_receiver.recv() => serving.update_catalog(&catalog),
+            Some(catalog) = catalog_receiver.recv() => {
+                serving.source_catalog = catalog;
+                serving.update_catalog();
+            }
             Some(code) = language_ended_receiver.recv() => {
                 serving.end_language(code, "translation unavailable").await;
             }
@@ -295,6 +299,7 @@ struct Serving {
     /// The language writing `text_ja`.
     source_text_language: Option<&'static str>,
     source_audio: Option<SourceAudio>,
+    source_catalog: Catalog,
     /// Languages whose engine gave up report their code here.
     language_ended_sender: mpsc::UnboundedSender<&'static str>,
 }
@@ -361,13 +366,16 @@ impl Serving {
             }
             return;
         }
-        let Some(code) = self
+        self.assign_source_text().await;
+    }
+
+    async fn assign_source_text(&mut self) {
+        let running = self
             .languages
             .iter()
             .find(|(_, slot)| slot.idle_since.is_none())
-            .or_else(|| self.languages.iter().next())
-            .map(|(code, _)| *code)
-        else {
+            .or_else(|| self.languages.iter().next());
+        let Some((&code, slot)) = running else {
             self.translated
                 .end(
                     &self.session,
@@ -377,16 +385,9 @@ impl Serving {
                 .await;
             return;
         };
-        if let Some(previous) = self.source_text_language.replace(code)
-            && previous != code
-            && let Some(slot) = self.languages.get(previous)
-        {
-            slot.translation.set_source_text(None);
-        }
-        if let Some(slot) = self.languages.get(code) {
-            slot.translation
-                .set_source_text(self.translated.writer(TrackKey::SourceText));
-        }
+        slot.translation
+            .set_source_text(self.translated.writer(TrackKey::SourceText));
+        self.source_text_language = Some(code);
     }
 
     /// `pinned` marks an always-on language; a start for a language that
@@ -441,6 +442,7 @@ impl Serving {
                 pinned,
             },
         );
+        self.update_catalog();
         Ok(())
     }
 
@@ -471,11 +473,16 @@ impl Serving {
         }
     }
 
-    /// A source catalog that lists more tracks, such as the video once its
-    /// codec is known, replaces the translated one. The audio track being
-    /// translated stays the one of the first catalog.
-    fn update_catalog(&mut self, source: &Catalog) {
-        let Some(translated) = build_translated_catalog(source, &self.broadcast_namespace) else {
+    /// Rebuilds the translated catalog after the source catalog changed, for
+    /// example once the video's codec is known, or a language started or
+    /// stopped. The audio track being translated stays the one of the first
+    /// catalog.
+    fn update_catalog(&self) {
+        let Some(translated) = build_translated_catalog(
+            &self.source_catalog,
+            &self.broadcast_namespace,
+            !self.languages.is_empty(),
+        ) else {
             return;
         };
         if self.catalog.update(translated.to_bytes()) {
@@ -530,7 +537,7 @@ impl Serving {
     }
 
     /// Drops the language, which stops its Gemini session, and ends its
-    /// tracks, `text_ja` included when this language wrote it.
+    /// tracks. `text_ja` goes on with another running language, if any.
     async fn end_language(&mut self, code: &'static str, reason: &str) {
         let (Some(language), Some(slot)) = (find_by_code(code), self.languages.remove(code)) else {
             return;
@@ -538,12 +545,13 @@ impl Serving {
         let ran_minutes = slot.started_at.elapsed().as_secs() / 60;
         // Stops the language's writes before its tracks end and are published again.
         drop(slot);
-        let mut keys = vec![TrackKey::Audio(language), TrackKey::Text(language)];
+        self.update_catalog();
+        let keys = [TrackKey::Audio(language), TrackKey::Text(language)];
+        self.translated.end(&self.session, &keys, reason).await;
         if self.source_text_language == Some(code) {
             self.source_text_language = None;
-            keys.push(TrackKey::SourceText);
+            self.assign_source_text().await;
         }
-        self.translated.end(&self.session, &keys, reason).await;
         tracing::info!(language = code, reason, ran_minutes, "translation stopped");
         if self.languages.is_empty() {
             self.source_audio = None;
@@ -565,7 +573,7 @@ async fn first_translatable_catalog(
     broadcast_namespace: &str,
 ) -> Result<(Catalog, Catalog)> {
     while let Some(source) = catalog_receiver.recv().await {
-        if let Some(translated) = build_translated_catalog(&source, broadcast_namespace) {
+        if let Some(translated) = build_translated_catalog(&source, broadcast_namespace, false) {
             return Ok((source, translated));
         }
         tracing::debug!(
@@ -620,10 +628,7 @@ mod tests {
         assert_eq!(source.tracks().len(), 2);
         let translated_tracks = translated.tracks();
         assert!(translated_tracks.iter().any(|track| track.name == "video"));
-        assert_eq!(
-            translated_tracks.len(),
-            2 + TARGET_LANGUAGES.len() + 1 + TARGET_LANGUAGES.len()
-        );
+        assert_eq!(translated_tracks.len(), 2 + 2 * TARGET_LANGUAGES.len());
     }
 
     #[test]

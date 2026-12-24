@@ -31,7 +31,7 @@ Each suite directory contains a client crate and a `run.sh` that starts the stac
 | `./tests/object-dedup-e2e/run.sh`        | Republishing a group does not duplicate objects for `FETCH`                                                                                                         |
 | `./tests/cross-version-e2e/run.sh`       | Bidirectional relaying between draft-14 and draft-18 peers (local VTS/relay without Docker; `CROSS_VERSION_E2E_VTS_PORT=8081`, `CROSS_VERSION_E2E_RELAY_PORT=4633`) |
 | `./tests/moqtsink-e2e/run.sh`            | GStreamer `moqtsink` publishes expected tracks                                                                                                                      |
-| `./tests/live-translate-e2e/run.sh`      | `live-translate` catalog languages and source-aligned timestamps                                                                                                    |
+| `./tests/live-translate-e2e/run.sh`      | `live-translate` catalog languages, source-aligned timestamps, and `text_ja` with a viewer on each of two relays                                                    |
 | `./tests/sip-gateway-e2e/run.sh`         | SIP gateway bridges Asterisk (TLS + SDES-SRTP) calls to a MoQT room and the phone example places/answers calls in Chromium                                          |
 
 ## Browser E2E

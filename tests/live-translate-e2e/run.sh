@@ -31,9 +31,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
-start_compose_relays relay-a
+start_compose_relays relay-a relay-b
 RELAY_URL="$(node scripts/resolve-local-relay-url.mjs moqt://127.0.0.1:4433)"
-echo "Using relay URL: $RELAY_URL"
+SECOND_RELAY_URL="$(node scripts/resolve-local-relay-url.mjs moqt://127.0.0.1:4434)"
+echo "Using relay URLs: $RELAY_URL, $SECOND_RELAY_URL"
 
 # --echo returns the source audio after the fixed Gemini delay,
 # which is what the timestamp check expects.
@@ -45,6 +46,10 @@ LIVE_TRANSLATE_PID=$!
 
 echo "== a public broadcast under anon/live-translate"
 MOQT_E2E_RELAY_URL="$RELAY_URL" ./target/debug/live-translate-e2e
+
+echo "== a public broadcast on another relay than the translator's, with a viewer on each"
+MOQT_E2E_RELAY_URL="$RELAY_URL" MOQT_E2E_SECOND_RELAY_URL="$SECOND_RELAY_URL" \
+  ./target/debug/live-translate-e2e
 
 echo "== a broadcast of a temporary app, translated once its token is handed over"
 TEMPORARY_APP_ID="temp-$(openssl rand -hex 16)"

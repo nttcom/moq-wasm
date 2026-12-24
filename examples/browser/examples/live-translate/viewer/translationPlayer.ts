@@ -84,7 +84,7 @@ export class TranslationPlayer {
   private notice: string | undefined
   languages: LanguageOption[] = []
   private transcriptTracks = new Map<string, MediaCatalogTrack>()
-  private captions: { lang: string; added: AddedTextTrack; lane: CaptionLane } | undefined
+  private captions: { lang: string; added: AddedTextTrack; lane: CaptionLane; ended: boolean } | undefined
 
   readonly playbackDelayMs: number
 
@@ -295,10 +295,15 @@ export class TranslationPlayer {
   }
 
   private async readTranscripts(text: string): Promise<void> {
-    for (const track of extractCatalogTracks(parseCatalog(text))) {
+    const tracks = extractCatalogTracks(parseCatalog(text))
+    this.transcriptTracks.clear()
+    for (const track of tracks) {
       if (track.role === 'subtitle' && track.lang) {
         this.transcriptTracks.set(track.lang, track)
       }
+    }
+    if (this.captions && !this.transcriptTracks.has(this.captions.lang)) {
+      this.captions.ended = true
     }
     if (this.view) {
       await this.showCaptions(this.language)
@@ -378,7 +383,8 @@ export class TranslationPlayer {
       `switched audio to ${translation.lang} ${this.lastSwitchSeconds.toFixed(1)} s after selecting it`
     )
     this.callbacks.onStateChange()
-    void this.queue(() => this.showCaptions(translation.lang))
+    // The translation may have ended by the time the queue runs this.
+    void this.queue(() => this.showCaptions(this.language))
   }
 
   private originalVolumeUnderTranslation(): number {
@@ -416,11 +422,12 @@ export class TranslationPlayer {
     return run
   }
 
-  /// Follows the language heard with its transcript; the source's (`text_ja`)
-  /// is served only while some language is being translated, so otherwise
-  /// it ends at once and leaves the picture without captions.
+  /// Follows the language heard with its transcript. The source's (`text_ja`)
+  /// is listed and served only while some language is being translated.
   private async showCaptions(lang: string): Promise<void> {
-    if (this.captions?.lang === lang) {
+    const track = this.transcriptTracks.get(lang)
+    // An ended track stays open until it is listed again: its last texts may still be waiting for their time.
+    if (this.captions?.lang === lang && !(this.captions.ended && track)) {
       return
     }
     const previous = this.captions
@@ -429,7 +436,6 @@ export class TranslationPlayer {
       previous.lane.close()
       await previous.added.close()
     }
-    const track = this.transcriptTracks.get(lang)
     const player = this.player
     if (!track || !player) {
       return
@@ -441,12 +447,21 @@ export class TranslationPlayer {
           if (lateMs <= MAX_LATE_CAPTION_MS) {
             lane.push(text)
           }
-        }
+        },
+        onEnded: () => void this.queue(async () => this.captionsEnded(lane))
       })
-      this.captions = { lang, added, lane }
+      this.captions = { lang, added, lane, ended: false }
     } catch (error) {
       lane.close()
       this.callbacks.onLog('info', `no captions for ${lang}: ${getErrorMessage(error)}`)
+    }
+  }
+
+  /// A translation's transcript ends with its audio, which brings the original
+  /// back; subscribing to it again would start the translation anew.
+  private captionsEnded(lane: CaptionLane): void {
+    if (this.captions?.lane === lane && this.captions.lang === ORIGINAL_LANGUAGE) {
+      this.captions.ended = true
     }
   }
 }

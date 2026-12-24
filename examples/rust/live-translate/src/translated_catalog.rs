@@ -19,9 +19,11 @@ pub(crate) fn source_audio_track(source: &Catalog) -> Option<&Track> {
         .max_by_key(|track| track.bitrate.unwrap_or(0))
 }
 
+/// `translating` lists `text_ja`, which only a running translation writes.
 pub(crate) fn build_translated_catalog(
     source: &Catalog,
     source_namespace: &str,
+    translating: bool,
 ) -> Option<Catalog> {
     let source_audio = source_audio_track(source)?;
     let video = source
@@ -46,7 +48,9 @@ pub(crate) fn build_translated_catalog(
         init_ref: None,
         ..source_audio.clone()
     });
-    let texts = std::iter::once((SOURCE_TEXT_TRACK.to_string(), SOURCE_LANGUAGE))
+    let texts = translating
+        .then(|| (SOURCE_TEXT_TRACK.to_string(), SOURCE_LANGUAGE))
+        .into_iter()
         .chain(
             TARGET_LANGUAGES
                 .iter()
@@ -151,7 +155,7 @@ mod tests {
 
         // Act
         let catalog =
-            build_translated_catalog(&source, SOURCE_NAMESPACE).expect("source has audio");
+            build_translated_catalog(&source, SOURCE_NAMESPACE, true).expect("source has audio");
 
         // Assert
         assert_eq!(
@@ -171,7 +175,7 @@ mod tests {
 
         // Act
         let catalog =
-            build_translated_catalog(&source, SOURCE_NAMESPACE).expect("source has audio");
+            build_translated_catalog(&source, SOURCE_NAMESPACE, true).expect("source has audio");
 
         // Assert
         let english = track(&catalog, "audio_en");
@@ -193,7 +197,7 @@ mod tests {
 
         // Act
         let catalog =
-            build_translated_catalog(&source, SOURCE_NAMESPACE).expect("source has audio");
+            build_translated_catalog(&source, SOURCE_NAMESPACE, true).expect("source has audio");
 
         // Assert: text tracks are subtitles paired with the audio by lang, without audio fields
         let english = track(&catalog, "text_en");
@@ -212,6 +216,30 @@ mod tests {
     }
 
     #[test]
+    fn the_source_transcript_is_listed_only_while_translating() {
+        // Arrange
+        let source = browser_publisher_catalog();
+
+        // Act
+        let [idle, translating] = [false, true].map(|translating| {
+            build_translated_catalog(&source, SOURCE_NAMESPACE, translating)
+                .expect("source has audio")
+        });
+
+        // Assert
+        let names = |catalog: &Catalog| -> Vec<String> {
+            catalog
+                .tracks()
+                .iter()
+                .map(|track| track.name.clone())
+                .collect()
+        };
+        assert!(!names(&idle).contains(&"text_ja".to_string()));
+        assert!(names(&idle).contains(&"text_en".to_string()));
+        assert!(names(&translating).contains(&"text_ja".to_string()));
+    }
+
+    #[test]
     fn catalog_without_opus_audio_has_nothing_to_translate() {
         // Arrange
         let source = Catalog::new(
@@ -224,6 +252,6 @@ mod tests {
         );
 
         // Act / Assert
-        assert!(build_translated_catalog(&source, SOURCE_NAMESPACE).is_none());
+        assert!(build_translated_catalog(&source, SOURCE_NAMESPACE, true).is_none());
     }
 }
