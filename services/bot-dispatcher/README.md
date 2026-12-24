@@ -112,7 +112,7 @@ While a bot's latest heartbeat reports a type-specific JSON object as `output`, 
 | `403` | `forbidden` | `bots` claim missing or doesn't cover the room, or app is a relay |
 | `404` | `not_found` | Unknown bot type or bot ID (including `/bot-types/{type}`); on `/bots/{type}/{id}` also a bot the token may not manage, so a token check failing answers `401` and an out-of-scope bot `404` whether or not the ID exists |
 | `401` | `unauthorized` | `/token` or `/heartbeat` without the bot's key or ID token, or for an unknown bot ID |
-| `410` | `ended` | `/token` or `/heartbeat` for a bot that has ended |
+| `410` | `ended` | `/token` or `/heartbeat` for a bot that has ended; `/token` also once a bot that has reported was asked to stop or reached its longest run (it still reports `finished` to free its room) |
 | `409` | `conflict` | A bot of this type is already active in the room |
 | `503` | `full` | Global `max_running` limit reached for this type |
 | `500` | `internal_error` | Launch or store failure (query `GET /bots/{type}?namespace_prefix=` before retrying; only a launcher error attempts to mark the bot `failed`) |
@@ -152,7 +152,7 @@ Note: a recorder bot's `id` differs from its recording ID. Once the recording ex
 
 ## Room namespace
 
-Bots join with a 1-hour token that subscribes to `<room>` and publishes only under `<room>/bots/<type>`. Pages detect bot arrival/departure via `PUBLISH_NAMESPACE` / `PUBLISH_NAMESPACE_DONE` on that prefix, so avoid naming user participants `bots`.
+Bots join with a 15-minute token, renewed while they run, that subscribes to `<room>` and publishes only under `<room>/bots/<type>`. Pages detect bot arrival/departure via `PUBLISH_NAMESPACE` / `PUBLISH_NAMESPACE_DONE` on that prefix, so avoid naming user participants `bots`.
 
 ## Configuration
 
