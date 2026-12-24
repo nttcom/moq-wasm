@@ -1,0 +1,10 @@
+{
+  "compilerOptions": {
+    "target": "esnext",
+    "module": "preserve",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "lib": ["esnext", "dom"]
+  },
+  "include": ["*.tla.ts"]
+}
