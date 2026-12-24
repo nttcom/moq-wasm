@@ -68,7 +68,7 @@ Read `.agents/rules/coding-style.md` before your first code edit if not already 
 - Wasm / JS SDK: `npm run wasm -w moq-wasm && npm run build -w moq-wasm`
 - Repo rules (§9): `git fetch origin master && .github/scripts/check-repo-rules.py "$(git merge-base origin/master HEAD)"`
 - Before push (§9): `cargo metadata --locked --format-version 1 >/dev/null && cargo fmt --all -- --check`
-- Quint model sync (§9): `.github/scripts/check-model-sync.py "$(git merge-base origin/master HEAD)"`
+- Model sync (§9): `.github/scripts/check-model-sync.py "$(git merge-base origin/master HEAD)"`
 - Console web: `npm ci && npm run wasm -w moq-wasm && npm run build -w moq-wasm && npm --prefix services/console/web run format:check && npm --prefix services/console/web run lint && npm --prefix services/console/web run build`
 - Relay: `cargo run --bin relay`
 - Helm chart: `helm lint --strict deploy/helm/moq-wasm --set image.registry=registry.example/moq-wasm,image.tag=ci && helm lint --strict deploy/helm/moq-wasm --values deploy/helm/moq-wasm/ci/all-values.yaml`, then pipe `helm template` of each into `kubeconform -strict -` as the `helm` job in `.github/workflows/lint.yml` does
@@ -124,7 +124,7 @@ When the user corrects a repeated mistake, fix it, add a row, and enforce it at 
 | --- | --- |
 | Python, Rust, and browser E2E tests wait for events or run on a paused clock, not for a fixed time | CI `repo-rules` (`.github/scripts/check-repo-rules.py`), new lines only; in browser E2E only `waitForTimeout` |
 | `INFO` and above logs and spans use `.agents/rules/log-fields.md` names and fixed messages | CI `repo-rules`, new lines only |
-| A change to the states or transitions of code a Quint model describes updates the model | CI `model-sync` (`.github/scripts/check-model-sync.py`), a warning: compare the two by hand; CI `model-based-tests` for models with a `// mbt:` line; CI `model-check` holds every instance to its `// expect:` line |
+| A change to the states or transitions of code a Quint or handwritten tla-ts model describes updates the model | CI `model-sync` (`.github/scripts/check-model-sync.py`), a warning: compare the two by hand; CI `model-based-tests` for models with a `// mbt:` line; CI `model-check` holds every instance to its `// expect:` line |
 | GitHub Actions workflow files parse and pass lint | CI `actionlint` |
 | `Cargo.lock` matches `Cargo.toml` and formatting is clean before pushing | CI `repo-rules` (`cargo metadata --locked`) and Claude Code hook `.claude/hooks/check-push.py` |
 | Replies to Japanese messages are written in Japanese | Claude Code Stop hook `.claude/hooks/reply-language.py` |
