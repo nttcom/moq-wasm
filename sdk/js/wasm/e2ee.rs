@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use broadcast::{E2eeError, KeyRotationNeeded, NamespaceKeys, TrackDecryption};
 use js_sys::Function;
 use moqt::{TrackName, TrackNamespace, Version, client};
-use secure_objects::{CipherSuite, FullTrackName, KeyError, KeyId, TrackBaseKey};
+use secure_objects::{CipherSuite, KeyError, KeyId, TrackBaseKey};
 use tokio::sync::{Mutex, Notify, broadcast::error::RecvError};
 use wasm_bindgen::prelude::*;
 
@@ -34,19 +34,6 @@ fn base_key(bytes: &[u8]) -> Result<TrackBaseKey, JsValue> {
 
 fn key_error(error: KeyError) -> JsValue {
     js_error(error.to_string())
-}
-
-fn namespace_fields(track: &FullTrackName) -> Vec<String> {
-    track
-        .namespace()
-        .fields()
-        .iter()
-        .map(|field| String::from_utf8_lossy(field).into_owned())
-        .collect()
-}
-
-fn track_name(track: &FullTrackName) -> String {
-    String::from_utf8_lossy(track.track_name().as_bytes()).into_owned()
 }
 
 /// Encryption/decryption key set; raw key bytes stay in wasm memory and are
@@ -126,8 +113,8 @@ impl KeyRotationEvent {
     fn new(event: KeyRotationNeeded) -> Self {
         Self {
             key_id: event.key_id.get(),
-            namespace: namespace_fields(&event.track),
-            track_name: track_name(&event.track),
+            namespace: event.namespace_fields(),
+            track_name: event.track_name(),
         }
     }
 }
