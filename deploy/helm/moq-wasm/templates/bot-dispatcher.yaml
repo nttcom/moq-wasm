@@ -3,20 +3,8 @@
 {{- $name := printf "%s-bot-dispatcher" .Release.Name }}
 {{- $types := dict }}
 {{- if .Values.recorder.enabled }}
-{{- $args := concat (list "bot") (include "moq-wasm.recorder.args" . | fromYamlArray) (list "--output-dir" "/tmp/recordings" "--launcher" "kubernetes" "--composite-job" "/etc/recorder/composite-job.json" "--transcribe-job" "/etc/recorder/transcribe-job.json") }}
-{{- if include "moq-wasm.recorder.visualIndex.enabled" . }}
-{{- $args = concat $args (list "--visual-index-job" "/etc/recorder/visual-index-job.json") }}
-{{- end }}
-{{- if .Values.recorder.transcribe.asrUrl }}
-{{- $args = concat $args (list "--asr-url" .Values.recorder.transcribe.asrUrl) }}
-{{- end }}
-{{- if .Values.recorder.transcribe.asrIdentityToken }}
-{{- $args = concat $args (list "--asr-identity-token") }}
-{{- end }}
-{{- $volumes := concat (list (dict "name" "composite-job" "configMap" (dict "name" (printf "%s-recorder" .Release.Name)))) (include "moq-wasm.recorder.volumes" . | fromYamlArray) }}
-{{- $volumeMounts := concat (list (dict "name" "composite-job" "mountPath" "/etc/recorder" "readOnly" true)) (include "moq-wasm.recorder.volumeMounts" . | fromYamlArray) }}
-{{- $extraEnv := include "moq-wasm.recorder.searchEnv" . | fromYamlArray }}
-{{- $job := include "moq-wasm.job" (dict "root" . "type" "recorder" "image" (include "moq-wasm.image" (dict "root" . "name" "recorder")) "serviceAccountName" (printf "%s-recorder" .Release.Name) "maxSeconds" 7200 "resources" .Values.recorder.bot.resources "volumes" $volumes "volumeMounts" $volumeMounts "securityContext" (include "moq-wasm.recorder.securityContext" . | fromYaml) "extraEnv" $extraEnv) | fromYaml }}
+{{- $args := concat (list "bot" "--recorder-url" (printf "http://%s-recorder:8097" .Release.Name)) (include "moq-wasm.recorder.args" . | fromYamlArray) (list "--output-dir" "/tmp/recordings") }}
+{{- $job := include "moq-wasm.job" (dict "root" . "type" "recorder" "image" (include "moq-wasm.image" (dict "root" . "name" "recorder")) "serviceAccountName" (printf "%s-bot-recorder" .Release.Name) "maxSeconds" 7200 "resources" (.Values.recorder.bot | default dict).resources "volumes" (include "moq-wasm.recorder.volumes" . | fromYamlArray) "volumeMounts" (include "moq-wasm.recorder.volumeMounts" . | fromYamlArray) "securityContext" (include "moq-wasm.recorder.securityContext" . | fromYaml)) | fromYaml }}
 {{- $_ := set $types "recorder" (dict "launcher" (dict "kind" "kubernetes" "job" $job) "args" $args "grace_seconds" 300 "max_seconds" 7200 "max_running" .Values.recorder.maxRunning "options" (dict "layout" (list "combined" "per-track") "composite" (list true false) "format" (list "mp4" "moq") "transcribe" (list "cohere-transcribe-2") "transcribe_language" (list "ja" "en"))) }}
 {{- end }}
 {{- range $type, $bot := .Values.bots.types }}
@@ -54,6 +42,14 @@ rules:
     verbs: ["create"]
 ---
 {{ include "moq-wasm.roleBinding" (dict "root" . "name" "bot-dispatcher") }}
+{{- /* A `bots.types.recorder` replaces the built-in type and gets its account below. */}}
+{{- if and .Values.recorder.enabled (not (hasKey .Values.bots.types "recorder")) }}
+---
+# The recording Job records into the store and calls the recorder API; it has
+# no right in the cluster.
+{{ include "moq-wasm.serviceAccount" (dict "root" . "name" "bot-recorder" "annotations" ((.Values.recorder.bot | default dict).serviceAccount | default dict).annotations) }}
+automountServiceAccountToken: false
+{{- end }}
 {{- range $type, $bot := .Values.bots.types }}
 {{- if not $bot.launcher }}
 ---
