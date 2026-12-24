@@ -21,6 +21,7 @@ cleanup() {
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
   done
+  docker compose -f "$E2E_DIR/compose.yaml" logs --no-color trunk >"$LOGS/trunk.log" 2>&1 || true
   docker compose -f "$E2E_DIR/compose.yaml" down -v --remove-orphans >/dev/null 2>&1 || true
   echo "logs: $LOGS"
 }
