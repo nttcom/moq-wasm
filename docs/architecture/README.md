@@ -89,7 +89,7 @@ The `Used by` column lists the packages whose use the ADR records. `cargo tree -
 | Crate | ADR | Used by |
 | --- | --- | --- |
 | `aes-gcm`, `hkdf`, `sha2`, `zeroize` | [aes-gcm.md](decisions/aes-gcm.md) | `secure-objects` |
-| `aws-lc-rs` | [aws-lc-rs.md](decisions/aws-lc-rs.md) | `moqt`, `auth-token`, `console`, `temporary-apps`, `bot-dispatcher`, `google-cloud`, `recorder` |
+| `aws-lc-rs` | [aws-lc-rs.md](decisions/aws-lc-rs.md) | `moqt`, `auth-token`, `console`, `temporary-apps`, `google-cloud`, `recorder` |
 | `base64` | [base64.md](decisions/base64.md) | `mediapack`, `broadcast`, `auth-token`, `google-cloud`, `moqt` |
 | `clap` | [clap.md](decisions/clap.md) | `auth-token` |
 | `futures` | [futures.md](decisions/futures.md) | `moqt` |

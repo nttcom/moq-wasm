@@ -423,7 +423,6 @@ dependencies = [
  "anyhow",
  "app-registry",
  "auth-token",
- "aws-lc-rs",
  "bytes",
  "google-cloud",
  "http-server",

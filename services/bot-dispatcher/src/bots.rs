@@ -1,8 +1,5 @@
 use anyhow::Result;
-use aws_lc_rs::{
-    constant_time::verify_slices_are_equal,
-    digest::{SHA256, digest},
-};
+use auth_token::{key_digest, key_matches, random_hex};
 use google_cloud::IdTokenVerifier;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -145,8 +142,8 @@ impl Bots {
         {
             return Err(StartError::Full);
         }
-        let id = random_hex();
-        let key = random_hex();
+        let id = random_hex::<16>().map_err(StartError::Internal)?;
+        let key = random_hex::<16>().map_err(StartError::Internal)?;
         let (auth, key_env) = launched_with(kind, &key);
         let record = BotRecord {
             id: id.clone(),
@@ -494,30 +491,12 @@ fn is_active(record: &BotRecord, now_ms: u64) -> bool {
 }
 
 fn launched_with(kind: &BotType, key: &str) -> (BotAuth, &'static str) {
-    let key_sha256 = sha256_hex(key);
+    let key_sha256 = key_digest(key);
     if kind.key_binds_id_token() {
         (BotAuth::IdTokenAndKey { key_sha256 }, BOT_BINDING_KEY_ENV)
     } else {
         (BotAuth::Key { key_sha256 }, BOT_KEY_ENV)
     }
-}
-
-fn key_matches(key_sha256: &str, key: &str) -> bool {
-    verify_slices_are_equal(key_sha256.as_bytes(), sha256_hex(key).as_bytes()).is_ok()
-}
-
-fn random_hex() -> String {
-    let mut bytes = [0u8; 16];
-    aws_lc_rs::rand::fill(&mut bytes).expect("the system random number generator works");
-    hex(&bytes)
-}
-
-pub(crate) fn sha256_hex(value: &str) -> String {
-    hex(digest(&SHA256, value.as_bytes()).as_ref())
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 #[cfg(test)]
@@ -563,7 +542,7 @@ mod tests {
             test,
             room,
             BotAuth::Key {
-                key_sha256: sha256_hex(KEY),
+                key_sha256: key_digest(KEY),
             },
         )
         .await
@@ -574,7 +553,7 @@ mod tests {
             test,
             room,
             BotAuth::IdTokenAndKey {
-                key_sha256: sha256_hex(key),
+                key_sha256: key_digest(key),
             },
         )
         .await
@@ -912,7 +891,7 @@ mod tests {
         .unwrap();
         let key = "launch-key";
         let hash = BotAuth::Key {
-            key_sha256: sha256_hex(key),
+            key_sha256: key_digest(key),
         };
 
         // Act
@@ -927,7 +906,7 @@ mod tests {
         assert_eq!(
             cloud_auth,
             BotAuth::IdTokenAndKey {
-                key_sha256: sha256_hex(key)
+                key_sha256: key_digest(key)
             }
         );
         assert!(!serde_json::to_string(&cloud_auth).unwrap().contains(key));
