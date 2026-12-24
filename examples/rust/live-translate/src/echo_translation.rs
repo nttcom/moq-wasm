@@ -5,7 +5,7 @@ use tokio::{sync::mpsc, task::JoinHandle, time::Instant};
 use crate::{
     broadcast_translation::sleep_until,
     opus_codec::{GEMINI_INPUT_SAMPLE_RATE, GEMINI_OUTPUT_SAMPLE_RATE},
-    translation_engine::TranslationOutput,
+    translation_engine::{Transcript, TranslationOutput},
 };
 
 const INPUT_SAMPLE_RATE: usize = GEMINI_INPUT_SAMPLE_RATE as usize;
@@ -23,6 +23,7 @@ impl EchoTranslation {
     ) -> Self {
         let join_handle = tokio::spawn(async move {
             let mut delayed: VecDeque<(Instant, Vec<i16>)> = VecDeque::new();
+            let mut samples_since_transcript = 0;
             loop {
                 let next_due = delayed.front().map(|(due, _)| *due);
                 tokio::select! {
@@ -31,13 +32,22 @@ impl EchoTranslation {
                         None => return,
                     },
                     _ = sleep_until(next_due) => {
-                        if let Some((_, samples)) = delayed.pop_front()
-                            && translated_sender
-                                .send(TranslationOutput::Audio(samples))
-                                .await
-                                .is_err()
-                        {
-                            return;
+                        let Some((_, samples)) = delayed.pop_front() else {
+                            continue;
+                        };
+                        samples_since_transcript += samples.len();
+                        let mut outputs = vec![TranslationOutput::Audio(samples)];
+                        if samples_since_transcript >= OUTPUT_SAMPLE_RATE {
+                            samples_since_transcript = 0;
+                            outputs.extend([
+                                TranslationOutput::SourceTranscript(transcript("source")),
+                                TranslationOutput::TranslatedTranscript(transcript("translated")),
+                            ]);
+                        }
+                        for output in outputs {
+                            if translated_sender.send(output).await.is_err() {
+                                return;
+                            }
                         }
                     }
                 }
@@ -50,6 +60,13 @@ impl EchoTranslation {
 impl Drop for EchoTranslation {
     fn drop(&mut self) {
         self.join_handle.abort();
+    }
+}
+
+fn transcript(text: &str) -> Transcript {
+    Transcript {
+        text: text.to_string(),
+        finished: true,
     }
 }
 
@@ -94,6 +111,31 @@ mod tests {
         // Assert
         assert_eq!(echoed.len(), 480);
         assert!(started.elapsed() >= Duration::from_secs(3));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_second_of_audio_brings_both_transcripts() {
+        // Arrange
+        let (pcm_sender, pcm_receiver) = mpsc::channel(4);
+        let (translated_sender, mut translated_receiver) = mpsc::channel(4);
+        let _echo = EchoTranslation::run(Duration::from_secs(3), pcm_receiver, translated_sender);
+
+        // Act
+        pcm_sender
+            .send(vec![1; INPUT_SAMPLE_RATE])
+            .await
+            .expect("echo is running");
+        translated_receiver.recv().await.expect("the audio");
+        let source = translated_receiver.recv().await;
+        let translated = translated_receiver.recv().await;
+
+        // Assert
+        assert!(
+            matches!(source, Some(TranslationOutput::SourceTranscript(piece)) if piece.text == "source")
+        );
+        assert!(
+            matches!(translated, Some(TranslationOutput::TranslatedTranscript(piece)) if piece.text == "translated")
+        );
     }
 
     #[tokio::test(start_paused = true)]

@@ -13,7 +13,7 @@ const TRANSLATED_OBJECTS_TO_CHECK: usize = 100;
 const ECHO_DELAY_MICROS: i64 = 3_700_000;
 const DELAY_TOLERANCE_MICROS: i64 = 400_000;
 const FRAME_MICROS: u64 = 20_000;
-const STEP_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const STEP_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(crate) async fn run(
     config: &ClientConfig,
@@ -40,7 +40,7 @@ pub(crate) async fn run(
     Ok(())
 }
 
-async fn read_catalog_with_retry(session: &Session, namespace: &str) -> Result<Catalog> {
+pub(crate) async fn read_catalog_with_retry(session: &Session, namespace: &str) -> Result<Catalog> {
     loop {
         match first_catalog_object(session, namespace).await {
             Ok(object) => {
