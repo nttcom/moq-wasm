@@ -1106,6 +1106,7 @@ pub(crate) struct MockSubscribeHandler {
     pub(crate) trace_context: Option<moqt::TraceContext>,
     pub(crate) cancelled: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) rendezvous_timeout: Option<std::time::Duration>,
+    pub(crate) new_group_request: Option<u64>,
 }
 
 impl Default for MockSubscribeHandler {
@@ -1120,6 +1121,7 @@ impl Default for MockSubscribeHandler {
             trace_context: None,
             cancelled: Arc::default(),
             rendezvous_timeout: None,
+            new_group_request: None,
         }
     }
 }
@@ -1160,7 +1162,7 @@ impl SubscribeHandler for MockSubscribeHandler {
     }
 
     fn new_group_request(&self) -> Option<u64> {
-        None
+        self.new_group_request
     }
 
     fn delivery_timeout_ms(&self) -> Option<u64> {

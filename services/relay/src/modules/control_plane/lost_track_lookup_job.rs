@@ -1160,6 +1160,38 @@ mod tests {
         }
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_new_group_request_no_upstream_subscribe_carried_is_not_outstanding() {
+        // Arrange: the only publisher was asked without one and is overdue
+        const LATER_VIEWER: SessionId = 7;
+        let (ctx, relay) = relay_without_a_track().await;
+        let publisher = late_publisher(&ctx, &relay, Arc::default()).await;
+        let (session, _) = recorded_session_answering_subscribe(|| ContentExists::False);
+        relay
+            .connect(LATER_VIEWER, SessionPeer::Client, session)
+            .await;
+        let (_handler, _answered) = view(&ctx);
+        wait_for_subscribe(&publisher).await;
+        tokio::time::sleep(PATIENCE * 2).await;
+
+        // Act: the next viewer asks for a new group, and its lookup finds nobody
+        // to subscribe to
+        let handler = MockSubscribeHandler {
+            new_group_request: Some(0),
+            ..MockSubscribeHandler::default()
+        };
+        let SubscribeStep::Waiting(_pending, _wait) =
+            Subscribe.begin(&ctx, LATER_VIEWER, Box::new(handler)).await
+        else {
+            panic!("the SUBSCRIBE should wait for the track's creation");
+        };
+        settle().await;
+
+        // Assert: the relay still sends it once a publisher can be asked
+        let mut track = ctx.directory.upstream_tracks.get_mut(&track_key()).unwrap();
+        assert!(track.new_group_requests.admit(0, None));
+    }
+
     /// A relay consumer alone on a track whose publisher left while another
     /// client publisher, asked before, has not answered.
     async fn only_a_relay_left_with_a_silent_publisher() -> (
