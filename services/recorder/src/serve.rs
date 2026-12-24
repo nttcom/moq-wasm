@@ -1,12 +1,18 @@
 use std::{net::SocketAddr, sync::Arc};
 
 use anyhow::{Context, Result};
+use google_cloud::ObjectTokens;
 use tokio::{net::TcpListener, sync::OwnedRwLockWriteGuard};
 
 use crate::{
-    ServeArgs, api_auth, api_server::ApiServer, bot_recordings::BotRecordings,
-    follow_ups::FollowUps, recordings::Recordings, search_index::SearchIndex,
-    search_retention::SearchRetentionTask, store::RecordingStore,
+    ServeArgs, api_auth,
+    api_server::ApiServer,
+    bot_recordings::BotRecordings,
+    follow_ups::FollowUps,
+    recordings::Recordings,
+    search_index::SearchIndex,
+    search_retention::SearchRetentionTask,
+    store::{RecordingStore, gcs_bucket},
 };
 
 pub(crate) async fn serve(args: ServeArgs) -> Result<()> {
@@ -20,7 +26,10 @@ pub(crate) async fn serve(args: ServeArgs) -> Result<()> {
     let mut bot = None;
     if let Some(address) = args.bot_listen {
         let follow_ups = FollowUps::from_args(&args, store.clone())?;
-        bot = Some((bind(address).await?, follow_ups));
+        // Other stores are written by the bot directly.
+        let tokens = gcs_bucket(&args.store)
+            .map(|bucket| ObjectTokens::new(reqwest::Client::new(), bucket.to_string()));
+        bot = Some((bind(address).await?, follow_ups, tokens));
         tracing::info!(listen_address = %address, "recording bot API listening");
     }
     let api = RecorderApi::run(args, store, search, listener, bot);
@@ -52,11 +61,11 @@ impl RecorderApi {
         store: RecordingStore,
         search: Option<Arc<SearchIndex>>,
         listener: TcpListener,
-        bot: Option<(TcpListener, FollowUps)>,
+        bot: Option<(TcpListener, FollowUps, Option<ObjectTokens>)>,
     ) -> Self {
-        let bot = bot.map(|(listener, follow_ups)| {
+        let bot = bot.map(|(listener, follow_ups, tokens)| {
             let vts = api_auth::vts_client(&args);
-            let bots = BotRecordings::new(store.clone(), vts, follow_ups, search.clone());
+            let bots = BotRecordings::new(store.clone(), vts, follow_ups, search.clone(), tokens);
             let bots = Arc::new(bots);
             (ApiServer::run_bot(listener, Arc::clone(&bots)), bots)
         });

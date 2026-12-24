@@ -8,7 +8,7 @@ use hyper::{
     body::{Bytes, Incoming},
     header::{
         ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS, ACCESS_CONTROL_ALLOW_ORIGIN,
-        CONTENT_TYPE, HeaderValue, ORIGIN, VARY,
+        CACHE_CONTROL, CONTENT_TYPE, HeaderValue, ORIGIN, VARY,
     },
 };
 use serde_json::{Value, json};
@@ -18,6 +18,7 @@ use tracing::Instrument;
 use crate::{
     api_auth::SearchScope,
     bot_recordings::{BotRecordings, BotRejection},
+    recording_api::MAX_MEMBERS_BODY_BYTES,
     recordings::{PublishRejection, Recordings, Replay},
     replay_stream::replay_stream,
     search_index::SearchIndex,
@@ -211,10 +212,29 @@ async fn bot_route(request: Request<Incoming>, bots: &Arc<BotRecordings>) -> Api
                 .await
                 .map(|created| json_response(StatusCode::CREATED, &json!(created)))
         }
-        (&Method::POST, ["bot-recordings", app, id, "finish"]) => {
-            let report = http_server::read_json(request.into_body()).await;
+        (&Method::POST, ["bot-recordings", app, id, "state"]) => {
+            let body = http_server::read_json_within(request.into_body(), MAX_MEMBERS_BODY_BYTES);
             let key = RecordingKey::new(app, id);
-            bots.finish(key, bearer_token(&headers), report)
+            bots.write_state(key, bearer_token(&headers), body)
+                .await
+                .map(|()| http_server::empty_response(StatusCode::NO_CONTENT).map(Either::Left))
+        }
+        (&Method::POST, ["bot-recordings", app, id, "storage-token"]) => {
+            let key = RecordingKey::new(app, id);
+            bots.storage_token(key, bearer_token(&headers))
+                .await
+                .map(|token| {
+                    let mut response = json_response(StatusCode::OK, &json!(token));
+                    response
+                        .headers_mut()
+                        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+                    response
+                })
+        }
+        (&Method::POST, ["bot-recordings", app, id, "finish"]) => {
+            let body = http_server::read_json_within(request.into_body(), MAX_MEMBERS_BODY_BYTES);
+            let key = RecordingKey::new(app, id);
+            bots.finish(key, bearer_token(&headers), body)
                 .await
                 .map(|()| http_server::empty_response(StatusCode::NO_CONTENT).map(Either::Left))
         }
@@ -226,6 +246,10 @@ async fn bot_route(request: Request<Incoming>, bots: &Arc<BotRecordings>) -> Api
             error_response(status, message)
         }
         BotRejection::Key => error_response(StatusCode::UNAUTHORIZED, "invalid_recording_key"),
+        BotRejection::Ended => error_response(StatusCode::CONFLICT, "recording_ended"),
+        BotRejection::Unscoped => {
+            error_response(StatusCode::NOT_FOUND, "the store takes no storage token")
+        }
         BotRejection::Invalid(message) => error_response(StatusCode::BAD_REQUEST, &message),
         BotRejection::Internal(error) => internal_error(&error),
     })

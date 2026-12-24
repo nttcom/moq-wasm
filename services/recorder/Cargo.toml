@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 anyhow = { workspace = true }
+async-trait = { workspace = true }
 auth-token = { path = "../../crates/auth-token", features = ["moqt", "temporary-apps-client", "vts-client"] }
 aws-lc-rs = { workspace = true }
 google-cloud = { path = "../../crates/google-cloud" }
@@ -32,7 +33,7 @@ telemetry-otlp = { path = "../../crates/telemetry-otlp" }
 url = { workspace = true }
 
 [dev-dependencies]
-async-trait = { workspace = true }
+google-cloud = { path = "../../crates/google-cloud", features = ["testing"] }
 tokio = { workspace = true, features = ["test-util"] }
 http-server = { path = "../../crates/http-server", features = ["testing"] }
 moqt = { path = "../../crates/moqt", features = ["self-signed-cert"] }

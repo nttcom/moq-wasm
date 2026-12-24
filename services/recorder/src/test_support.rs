@@ -9,6 +9,7 @@ use std::{
 
 use base64::Engine as _;
 use broadcast::parse_namespace_path;
+use google_cloud::ObjectTokens;
 use http_body_util::BodyExt;
 use http_server::{HttpServer, error_response, json_response, read_json};
 use hyper::{Request, StatusCode as HttpStatus, body::Incoming, header::AUTHORIZATION};
@@ -720,7 +721,13 @@ pub(crate) struct BotApi {
 pub(crate) const ALLOWED_ORIGIN: &str = "https://page.example";
 
 impl BotApi {
-    pub(crate) async fn run(mut args: ServeArgs) -> Self {
+    pub(crate) async fn run(args: ServeArgs) -> Self {
+        Self::with_tokens(args, None).await
+    }
+
+    /// The API handing out storage tokens from `tokens`, over a directory
+    /// store.
+    pub(crate) async fn with_tokens(mut args: ServeArgs, tokens: Option<ObjectTokens>) -> Self {
         let dir = scratch_dir();
         let store_url = url::Url::from_directory_path(dir.join("store")).unwrap();
         let store = RecordingStore::open(&store_url).unwrap();
@@ -737,7 +744,8 @@ impl BotApi {
         let bot = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let public_url = format!("http://{}", public.local_addr().unwrap());
         let url = format!("http://{}", bot.local_addr().unwrap());
-        let server = RecorderApi::run(args, store.clone(), None, public, Some((bot, follow_ups)));
+        let bot = Some((bot, follow_ups, tokens));
+        let server = RecorderApi::run(args, store.clone(), None, public, bot);
         let bots = Arc::clone(&server.bot.as_ref().unwrap().1);
         Self {
             dir,

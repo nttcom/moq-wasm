@@ -1,24 +1,29 @@
-//! The recordings `recorder bot` makes: `recorder serve` creates each one, and
-//! ends it and starts its follow-up jobs when the bot finishes it.
+//! The recordings `recorder bot` makes: `recorder serve` creates each one,
+//! writes the state the bot reports, hands it a storage token for that
+//! recording alone, and ends it and starts its follow-up jobs when the bot
+//! finishes it.
 
 use std::{
-    collections::HashSet,
-    sync::{Arc, Mutex, MutexGuard},
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex, MutexGuard, Weak},
     time::Duration,
 };
 
 use auth_token::{
     Access, AuthorizeError, SignedToken, VtsClient, key_digest, key_matches, random_hex,
 };
+use google_cloud::ObjectTokens;
 use hyper::HeaderMap;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{OwnedRwLockWriteGuard, RwLock, oneshot};
+use tokio::sync::{OwnedMutexGuard, OwnedRwLockWriteGuard, RwLock, oneshot};
 use tracing::Instrument;
 
 use crate::{
     api_auth::{self, Viewer},
     follow_ups::FollowUps,
-    recording_api::{CreateRecording, CreatedRecording, FinishReport},
+    recording_api::{
+        CreateRecording, CreatedRecording, FinishReport, FinishRequest, StateReport, StorageToken,
+    },
     recordings::recording_id,
     room_state::{RecordingFormat, RecordingOptions, RoomRecord, RoomState},
     search_index::{SearchIndex, index_if_configured},
@@ -32,7 +37,7 @@ const RECORDING_KEY_LIFETIME: Duration = Duration::from_secs(3 * 60 * 60);
 /// The bot type whose token may create recordings.
 const BOT_TYPE: &str = "recorder";
 
-/// What `recorder serve` keeps of a bot's recording to accept its finish, in
+/// What `recorder serve` keeps of a bot's recording to accept its calls, in
 /// `state/<id>.key.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct BotAccess {
@@ -46,6 +51,10 @@ pub(crate) enum BotRejection {
     Token(AuthorizeError),
     /// An unknown recording, or a wrong or expired recording key.
     Key,
+    /// The recording has ended, so it takes no state and gets no token.
+    Ended,
+    /// The store is not `gs://`, so there is no token to hand out.
+    Unscoped,
     Invalid(String),
     Internal(anyhow::Error),
 }
@@ -61,8 +70,11 @@ pub(crate) struct BotRecordings {
     vts: Option<VtsClient>,
     follow_ups: FollowUps,
     search: Option<Arc<SearchIndex>>,
-    /// Held while a recording is ended, so that only one finish ends it.
-    ending: tokio::sync::Mutex<()>,
+    /// Where the bots' storage tokens come from, for a `gs://` store.
+    tokens: Option<ObjectTokens>,
+    /// A recording's lock is held while its record is read and written back,
+    /// so that only one finish ends it and no state write brings it back.
+    records: Mutex<HashMap<RecordingKey, Weak<tokio::sync::Mutex<()>>>>,
     /// Read by each finish until it has started its jobs.
     running: Arc<RwLock<()>>,
     /// Recordings being indexed for search.
@@ -75,13 +87,15 @@ impl BotRecordings {
         vts: Option<VtsClient>,
         follow_ups: FollowUps,
         search: Option<Arc<SearchIndex>>,
+        tokens: Option<ObjectTokens>,
     ) -> Self {
         Self {
             store,
             vts,
             follow_ups,
             search,
-            ending: tokio::sync::Mutex::default(),
+            tokens,
+            records: Mutex::default(),
             running: Arc::default(),
             indexing: Mutex::default(),
         }
@@ -114,6 +128,11 @@ impl BotRecordings {
         let id = recording_id();
         let key = RecordingKey::in_room(&namespace_prefix, &id)
             .ok_or_else(|| invalid("namespace_prefix names no app"))?;
+        if let Some(tokens) = &self.tokens {
+            tokens
+                .check(self.store.recording_dir(&key).as_ref())
+                .map_err(|error| BotRejection::Invalid(error.to_string()))?;
+        }
         let record = RoomRecord {
             id: id.clone(),
             namespace_prefix,
@@ -137,6 +156,55 @@ impl BotRecordings {
         Ok(CreatedRecording {
             recording_id: id,
             recording_key,
+            record,
+        })
+    }
+
+    /// Writes the state and members the bot reports and the time of the write,
+    /// keeping the rest of the record. `body` is read only for a valid key. The
+    /// write runs on its own task, so that one whose caller gave up still ends
+    /// before a later finish.
+    pub(crate) async fn write_state(
+        self: &Arc<Self>,
+        key: Option<RecordingKey>,
+        recording_key: Option<&str>,
+        body: impl Future<Output = Option<StateReport>>,
+    ) -> Result<(), BotRejection> {
+        let key = self.check_key(key, recording_key).await?;
+        let report = body.await.ok_or_else(invalid_body)?;
+        if !report.state.is_active() {
+            return Err(invalid("state must be starting, recording or stopping"));
+        }
+        let this = Arc::clone(self);
+        let task = async move {
+            let _held = this.lock_record(&key).await;
+            let mut record = this.active_record(&key).await?;
+            record.state = report.state;
+            record.members = report.members;
+            record.updated_at_ms = now_ms();
+            Ok(this.store.write_state(&record).await?)
+        };
+        tokio::spawn(task.in_current_span())
+            .await
+            .map_err(|error| BotRejection::Internal(error.into()))?
+    }
+
+    /// A token for the objects of the recording's own directory, until the
+    /// recording ends. One handed out stays valid until it expires.
+    pub(crate) async fn storage_token(
+        &self,
+        key: Option<RecordingKey>,
+        recording_key: Option<&str>,
+    ) -> Result<StorageToken, BotRejection> {
+        let key = self.check_key(key, recording_key).await?;
+        let tokens = self.tokens.as_ref().ok_or(BotRejection::Unscoped)?;
+        self.active_record(&key).await?;
+        let token = tokens
+            .token(self.store.recording_dir(&key).as_ref())
+            .await?;
+        Ok(StorageToken {
+            access_token: token.value,
+            expires_at_ms: now_ms() + token.expires_in.as_millis() as u64,
         })
     }
 
@@ -148,28 +216,22 @@ impl BotRecordings {
         self: &Arc<Self>,
         key: Option<RecordingKey>,
         recording_key: Option<&str>,
-        report: Option<FinishReport>,
+        body: impl Future<Output = Option<FinishRequest>>,
     ) -> Result<(), BotRejection> {
-        // Checked before anything is locked or spawned for the caller.
-        let key = key.ok_or(BotRejection::Key)?;
-        self.store
-            .read_bot_access(&key)
-            .await?
-            .filter(|access| accepts(access, recording_key, now_ms()))
-            .ok_or(BotRejection::Key)?;
-        let report = report.ok_or_else(invalid_body)?;
+        let key = self.check_key(key, recording_key).await?;
+        let request = body.await.ok_or_else(invalid_body)?;
         let running = Arc::clone(&self.running).read_owned().await;
         let (answer, answered) = oneshot::channel();
         let this = Arc::clone(self);
-        let request = tracing::Span::current();
+        let span = tracing::Span::current();
         tokio::spawn(async move {
             let ended = async {
-                Ok::<_, BotRejection>(match this.end(&key, report).await? {
+                Ok::<_, BotRejection>(match this.end(&key, request).await? {
                     Some(record) => this.follow_ups.launch(&key, &record).await,
                     None => false,
                 })
             }
-            .instrument(request)
+            .instrument(span)
             .await;
             let index = matches!(ended, Ok(true)) && this.search.is_some();
             if index {
@@ -213,14 +275,14 @@ impl BotRecordings {
     async fn end(
         &self,
         key: &RecordingKey,
-        report: FinishReport,
+        request: FinishRequest,
     ) -> Result<Option<RoomRecord>, BotRejection> {
-        let _ending = self.ending.lock().await;
+        let _held = self.lock_record(key).await;
         let mut record = self.store.read_state(key).await?.ok_or(BotRejection::Key)?;
         if !record.state.is_active() {
             return Ok(None);
         }
-        record.state = match report {
+        record.state = match request.report {
             FinishReport::Finished => RoomState::Finished,
             FinishReport::Failed { error } => RoomState::Failed(error),
             FinishReport::Cancelled => {
@@ -228,9 +290,50 @@ impl BotRecordings {
                 return Ok(None);
             }
         };
+        if let Some(members) = request.members {
+            record.members = members;
+        }
         record.updated_at_ms = now_ms();
         self.store.write_state(&record).await?;
         Ok(Some(record))
+    }
+
+    /// The recording `key` names, once `recording_key` proves to be its own.
+    /// Checked before anything is locked or spawned for the caller.
+    async fn check_key(
+        &self,
+        key: Option<RecordingKey>,
+        recording_key: Option<&str>,
+    ) -> Result<RecordingKey, BotRejection> {
+        let key = key.ok_or(BotRejection::Key)?;
+        self.store
+            .read_bot_access(&key)
+            .await?
+            .filter(|access| accepts(access, recording_key, now_ms()))
+            .ok_or(BotRejection::Key)?;
+        Ok(key)
+    }
+
+    async fn lock_record(&self, key: &RecordingKey) -> OwnedMutexGuard<()> {
+        let lock = {
+            let mut records = self
+                .records
+                .lock()
+                .expect("no holder of records panics while holding it");
+            records.retain(|_, lock| lock.strong_count() > 0);
+            let lock = records.get(key).and_then(Weak::upgrade).unwrap_or_default();
+            records.insert(key.clone(), Arc::downgrade(&lock));
+            lock
+        };
+        lock.lock_owned().await
+    }
+
+    async fn active_record(&self, key: &RecordingKey) -> Result<RoomRecord, BotRejection> {
+        let record = self.store.read_state(key).await?.ok_or(BotRejection::Key)?;
+        if !record.state.is_active() {
+            return Err(BotRejection::Ended);
+        }
+        Ok(record)
     }
 }
 

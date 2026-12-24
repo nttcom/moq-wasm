@@ -2,8 +2,8 @@ use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, ensure};
 use object_store::{
-    ObjectMeta, ObjectStore, ObjectStoreExt, PutPayload,
-    gcp::GoogleCloudStorageBuilder,
+    ObjectMeta, ObjectStore, ObjectStoreExt, ObjectStoreScheme, PutPayload,
+    gcp::{GcpCredentialProvider, GoogleCloudStorageBuilder},
     path::Path,
     signer::{Method, Signer},
 };
@@ -82,6 +82,11 @@ pub(crate) struct RecordingFiles {
     pub(crate) cover_frame: Option<String>,
 }
 
+/// The bucket of a `gs://` URL, the only store a token can be narrowed for.
+pub(crate) fn gcs_bucket(url: &Url) -> Option<&str> {
+    url.host_str().filter(|_| url.scheme() == "gs")
+}
+
 pub(crate) async fn get_json<T: DeserializeOwned>(
     store: &dyn ObjectStore,
     key: &Path,
@@ -104,18 +109,41 @@ impl RecordingStore {
     pub(crate) fn open(url: &Url) -> Result<Self> {
         let (store, prefix) = object_store::parse_url_opts(url, std::env::vars())
             .with_context(|| format!("cannot use {url} as the recording store"))?;
-        let signer: Option<Arc<dyn Signer>> = match (url.scheme(), url.host_str()) {
-            ("gs", Some(bucket)) => Some(Arc::new(
+        let signer: Option<Arc<dyn Signer>> = match gcs_bucket(url) {
+            Some(bucket) => Some(Arc::new(
                 GoogleCloudStorageBuilder::from_env()
                     .with_bucket_name(bucket)
                     .build()?,
             )),
-            _ => None,
+            None => None,
         };
         Ok(Self {
             store: Arc::from(store),
             prefix,
             signer,
+        })
+    }
+
+    /// The `gs://` store of `url`, authorized by `credentials` alone and never
+    /// by the account of the workload: `object_store` looks for none of its own
+    /// when given explicit ones. It cannot sign URLs.
+    pub(crate) fn scoped(
+        url: &Url,
+        builder: GoogleCloudStorageBuilder,
+        credentials: GcpCredentialProvider,
+    ) -> Result<Self> {
+        let bucket =
+            gcs_bucket(url).with_context(|| format!("{url} is not a gs:// recording store"))?;
+        let (_, prefix) = ObjectStoreScheme::parse(url)
+            .with_context(|| format!("cannot use {url} as the recording store"))?;
+        let store = builder
+            .with_bucket_name(bucket)
+            .with_credentials(credentials)
+            .build()?;
+        Ok(Self {
+            store: Arc::new(store),
+            prefix,
+            signer: None,
         })
     }
 
@@ -474,6 +502,16 @@ fn record_key(record: &RoomRecord) -> Result<RecordingKey> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
+    use http_server::{HttpServer, empty_response};
+    use hyper::{
+        StatusCode,
+        header::{AUTHORIZATION, ETAG, HeaderValue},
+    };
+    use object_store::{ClientOptions, StaticCredentialProvider, gcp::GcpCredential};
+    use tokio::net::TcpListener;
+
     use super::*;
     use crate::{
         recording::Layout,
@@ -481,6 +519,9 @@ mod tests {
         test_support::scratch_dir,
     };
     use serde_json::json;
+
+    /// The path and `Authorization` of each request.
+    type Requests = Arc<Mutex<Vec<(String, Option<String>)>>>;
 
     fn record() -> RoomRecord {
         RoomRecord {
@@ -774,6 +815,78 @@ mod tests {
             // Assert
             assert_eq!(read.is_ok(), accepted, "{file}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_scoped_store_authorizes_with_the_given_credentials_alone() {
+        // Arrange: a bucket endpoint collecting what each request authorizes with
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let requests: Requests = Arc::default();
+        let seen = Arc::clone(&requests);
+        let _server = HttpServer::run(listener, move |request, _| {
+            let authorization = request
+                .headers()
+                .get(AUTHORIZATION)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_string);
+            let path = request.uri().path().to_string();
+            seen.lock().unwrap().push((path, authorization));
+            let mut response = empty_response(StatusCode::OK);
+            response
+                .headers_mut()
+                .insert(ETAG, HeaderValue::from_static("\"1\""));
+            async move { response }
+        });
+        let builder = GoogleCloudStorageBuilder::new()
+            .with_base_url(&endpoint)
+            .with_client_options(ClientOptions::new().with_allow_http(true));
+        let token = GcpCredential {
+            bearer: "scoped-token".to_string(),
+        };
+        let credentials = Arc::new(StaticCredentialProvider::new(token));
+        let url = Url::parse("gs://bucket").unwrap();
+        let store = RecordingStore::scoped(&url, builder, credentials).unwrap();
+
+        // Act
+        store
+            .object_store()
+            .put(&Path::from("a.mp4"), PutPayload::from_static(b"1"))
+            .await
+            .unwrap();
+
+        // Assert
+        assert_eq!(
+            *requests.lock().unwrap(),
+            [(
+                "/bucket/a%2Emp4".to_string(),
+                Some("Bearer scoped-token".to_string())
+            )]
+        );
+    }
+
+    #[test]
+    fn a_scoped_store_keeps_the_prefix_of_its_url() {
+        // Arrange
+        let credentials = Arc::new(StaticCredentialProvider::new(GcpCredential {
+            bearer: String::new(),
+        }));
+        let gs = Url::parse("gs://bucket/some/prefix").unwrap();
+        let file = Url::parse("file:///tmp/store").unwrap();
+
+        // Act
+        let builder = GoogleCloudStorageBuilder::new;
+        let store = RecordingStore::scoped(&gs, builder(), credentials.clone()).unwrap();
+        let directory = RecordingStore::scoped(&file, builder(), credentials);
+
+        // Assert
+        assert_eq!(
+            store.recording_dir(&key("anon", "1")).as_ref(),
+            "some/prefix/anon/recordings/1"
+        );
+        assert!(directory.is_err());
+        assert_eq!(gcs_bucket(&gs), Some("bucket"));
+        assert_eq!(gcs_bucket(&file), None);
     }
 
     #[tokio::test]

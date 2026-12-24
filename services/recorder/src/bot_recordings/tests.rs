@@ -4,11 +4,17 @@ use hyper::StatusCode;
 use object_store::ObjectStoreExt;
 use serde_json::{Value, json};
 
+use std::future::ready;
+
+use google_cloud::testing::FakeTokenExchange;
+
 use super::*;
 use crate::{
     ServeArgs,
     manifest::MANIFEST_NAME,
+    recording_api::{MAX_MEMBERS_BODY_BYTES, OwnRecording, RecordingApiClient},
     room_state::JobState,
+    room_state::MemberStatus,
     test_support::{
         ALLOWED_ORIGIN, BotApi, ErrorLogs, fake_search_server, recorded_meeting_with_store,
         room_record, room_record_key, search_index, serve_args, transcript_record,
@@ -58,6 +64,29 @@ async fn finish(
 ) -> (StatusCode, Value) {
     let path = format!("bot-recordings/{}/{}/finish", key.app(), key.id());
     post(api, &path, recording_key, report).await
+}
+
+async fn report(
+    api: &BotApi,
+    key: &RecordingKey,
+    recording_key: &str,
+    report: Value,
+) -> (StatusCode, Value) {
+    let path = format!("bot-recordings/{}/{}/state", key.app(), key.id());
+    post(api, &path, Some(recording_key), report).await
+}
+
+async fn storage_token(
+    api: &BotApi,
+    key: &RecordingKey,
+    recording_key: &str,
+) -> (StatusCode, Value) {
+    let path = format!("bot-recordings/{}/{}/storage-token", key.app(), key.id());
+    post(api, &path, Some(recording_key), json!({})).await
+}
+
+fn member(namespace: &str) -> Value {
+    json!({ "namespace": namespace, "started_at_ms": 1, "finished": false, "error": null })
 }
 
 async fn finished(api: &BotApi, key: &RecordingKey, recording_key: &str) -> StatusCode {
@@ -183,7 +212,8 @@ async fn a_created_recording_is_listed_in_its_room_and_stores_only_the_key_diges
 #[tokio::test]
 async fn wrong_expired_and_other_recordings_keys_are_refused_alike() {
     // Arrange
-    let api = BotApi::run(serve_args(1, None)).await;
+    let google = FakeTokenExchange::run().await;
+    let api = BotApi::with_tokens(serve_args(1, None), Some(google.tokens("bucket"))).await;
     let (key, own_key) = create(&api, json!({})).await;
     let (_, other_key) = create(&api, json!({})).await;
     let (expired, expired_key) = create(&api, json!({})).await;
@@ -201,7 +231,7 @@ async fn wrong_expired_and_other_recordings_keys_are_refused_alike() {
     let unknown = RecordingKey::new("anon", "missing").unwrap();
     let another_app = RecordingKey::new("other", key.id()).unwrap();
     // Held to show that a refusal takes no lock.
-    let _ending = api.bots.ending.lock().await;
+    let _held = api.bots.lock_record(&key).await;
     let (errors, _guard) = ErrorLogs::capture();
     let callers = [
         ("no key", &key, None),
@@ -213,22 +243,29 @@ async fn wrong_expired_and_other_recordings_keys_are_refused_alike() {
     ];
 
     for (caller, recording, recording_key) in callers {
-        // Act
-        let report = json!({ "state": "finished" });
-        let answer = finish(&api, recording, recording_key, report);
-        let answer = tokio::time::timeout(Duration::from_secs(5), answer)
-            .await
-            .expect("a refusal waits for no lock");
+        for (route, body) in [
+            ("state", json!({ "state": "recording", "members": [] })),
+            ("storage-token", json!({})),
+            ("finish", json!({ "state": "finished" })),
+        ] {
+            // Act
+            let (app, id) = (recording.app(), recording.id());
+            let path = format!("bot-recordings/{app}/{id}/{route}");
+            let answer = post(&api, &path, recording_key, body);
+            let answer = tokio::time::timeout(Duration::from_secs(5), answer)
+                .await
+                .expect("a refusal waits for no lock");
 
-        // Assert
-        assert_eq!(
-            answer,
-            (
-                StatusCode::UNAUTHORIZED,
-                json!({ "error": "invalid_recording_key" })
-            ),
-            "{caller}"
-        );
+            // Assert
+            assert_eq!(
+                answer,
+                (
+                    StatusCode::UNAUTHORIZED,
+                    json!({ "error": "invalid_recording_key" })
+                ),
+                "{caller}: {route}"
+            );
+        }
     }
     let long = "a".repeat(300);
     let dotted = format!("{}.key", key.id());
@@ -243,6 +280,7 @@ async fn wrong_expired_and_other_recordings_keys_are_refused_alike() {
     let record = api.store.read_state(&key).await.unwrap().unwrap();
     assert_eq!(record.state, RoomState::Starting);
     assert_eq!(errors.take(), []);
+    assert!(google.expressions().is_empty());
 }
 
 #[tokio::test]
@@ -252,7 +290,10 @@ async fn concurrent_finishes_end_a_recording_once() {
     let (key, _) = create(&api, json!({})).await;
 
     // Act
-    let ends = (0..8).map(|_| api.bots.end(&key, FinishReport::Finished));
+    let ends = (0..8).map(|_| {
+        let request = FinishRequest::new(FinishReport::Finished, Vec::new());
+        api.bots.end(&key, request)
+    });
     let ended = futures_util::future::join_all(ends).await;
 
     // Assert: only one of them is left to start the jobs
@@ -268,12 +309,13 @@ async fn a_shutdown_waits_for_a_finish_to_start_its_jobs() {
     api.install("composite");
     let (key, recording_key) = create(&api, json!({ "composite": true })).await;
     let bots = Arc::clone(&api.bots);
-    let ending = bots.ending.lock().await;
+    let held = bots.lock_record(&key).await;
     let finishing = tokio::spawn({
         let bots = Arc::clone(&bots);
         async move {
-            let report = Some(FinishReport::Finished);
-            bots.finish(Some(key), Some(&recording_key), report).await
+            let request = Some(FinishRequest::new(FinishReport::Finished, Vec::new()));
+            bots.finish(Some(key), Some(&recording_key), ready(request))
+                .await
         }
     });
     while bots.running.try_write().is_ok() {
@@ -288,7 +330,7 @@ async fn a_shutdown_waits_for_a_finish_to_start_its_jobs() {
         _ = &mut stopping => false,
         () = tokio::task::yield_now() => true,
     };
-    drop(ending);
+    drop(held);
     let _drained = stopping.await;
 
     // Assert
@@ -457,6 +499,233 @@ async fn jobs_that_have_nothing_to_run_on_are_written_as_skipped() {
 }
 
 #[tokio::test]
+async fn a_state_report_changes_only_the_state_members_and_time() {
+    // Arrange
+    let api = BotApi::run(serve_args(1, None)).await;
+    let (key, recording_key) = create(&api, json!({ "composite": true })).await;
+    let created = api.store.read_state(&key).await.unwrap().unwrap();
+    let body = json!({
+        "state": "recording",
+        "members": [member("anon/room/alice")],
+        "composite": false,
+        "namespace_prefix": "other/room",
+    });
+    let before = now_ms();
+
+    // Act
+    let (status, _) = report(&api, &key, &recording_key, body).await;
+
+    // Assert
+    let record = api.store.read_state(&key).await.unwrap().unwrap();
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!((before..=now_ms()).contains(&record.updated_at_ms));
+    assert_eq!(
+        record,
+        RoomRecord {
+            state: RoomState::Recording,
+            members: vec![serde_json::from_value(member("anon/room/alice")).unwrap()],
+            updated_at_ms: record.updated_at_ms,
+            ..created
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_state_report_of_a_long_member_list_is_accepted() {
+    // Arrange: more members than a 16 KiB body holds
+    let api = BotApi::run(serve_args(1, None)).await;
+    let (key, recording_key) = create(&api, json!({})).await;
+    let members: Vec<Value> = (0..500)
+        .map(|index| member(&format!("anon/room/member-{index}")))
+        .collect();
+    let body = json!({ "state": "stopping", "members": members });
+
+    // Act
+    let (status, _) = report(&api, &key, &recording_key, body).await;
+
+    // Assert
+    let record = api.store.read_state(&key).await.unwrap().unwrap();
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(record.members.len(), 500);
+}
+
+#[tokio::test]
+async fn a_finish_stores_its_members_and_without_them_keeps_the_reported_ones() {
+    let ended_as = json!([member("anon/room/bob")]);
+    for (members, expected) in [
+        (Some(&ended_as), "anon/room/bob"),
+        (None, "anon/room/alice"),
+    ] {
+        // Arrange
+        let api = BotApi::run(serve_args(1, None)).await;
+        let (key, recording_key) = create(&api, json!({})).await;
+        let reported = json!({ "state": "recording", "members": [member("anon/room/alice")] });
+        report(&api, &key, &recording_key, reported).await;
+        let mut body = json!({ "state": "finished" });
+        if let Some(members) = members {
+            body["members"] = members.clone();
+        }
+
+        // Act
+        let (status, _) = finish(&api, &key, Some(&recording_key), body).await;
+
+        // Assert
+        let record = api.store.read_state(&key).await.unwrap().unwrap();
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(record.state, RoomState::Finished);
+        assert_eq!(record.members.len(), 1);
+        assert_eq!(record.members[0].namespace, expected);
+    }
+}
+
+#[tokio::test]
+async fn a_finish_with_more_members_than_a_body_holds_still_ends_the_recording() {
+    // Arrange
+    let api = BotApi::run(serve_args(1, None)).await;
+    let (key, recording_key) = create(&api, json!({})).await;
+    let failed: MemberStatus = serde_json::from_value(member("anon/room/alice")).unwrap();
+    let failed = MemberStatus {
+        error: Some("e".repeat(MAX_MEMBERS_BODY_BYTES)),
+        ..failed
+    };
+    let request = FinishRequest::new(FinishReport::Finished, vec![failed]);
+    let api_client = RecordingApiClient::new(&api.url);
+    let recording = OwnRecording::new(api_client, key.clone(), recording_key);
+
+    // Act
+    let finished = recording.finish(&request).await;
+
+    // Assert
+    assert!(finished.is_ok());
+    let record = api.store.read_state(&key).await.unwrap().unwrap();
+    assert_eq!(record.state, RoomState::Finished);
+}
+
+#[tokio::test]
+async fn the_state_of_one_recording_does_not_wait_for_another() {
+    // Arrange
+    let api = BotApi::run(serve_args(1, None)).await;
+    let (busy, _) = create(&api, json!({})).await;
+    let (key, recording_key) = create(&api, json!({})).await;
+    let _held = api.bots.lock_record(&busy).await;
+    let body = json!({ "state": "recording", "members": [] });
+
+    // Act
+    let report = report(&api, &key, &recording_key, body);
+    let answered = tokio::time::timeout(Duration::from_secs(5), report).await;
+
+    // Assert
+    assert!(matches!(answered, Ok((StatusCode::NO_CONTENT, _))));
+}
+
+#[tokio::test]
+async fn a_state_report_cannot_end_a_recording() {
+    // Arrange
+    let api = BotApi::run(serve_args(1, None)).await;
+    let (key, recording_key) = create(&api, json!({})).await;
+
+    for state in ["finished", "failed", "cancelled"] {
+        // Act
+        let body = json!({ "state": state, "members": [] });
+        let (status, _) = report(&api, &key, &recording_key, body).await;
+
+        // Assert
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{state}");
+    }
+    let record = api.store.read_state(&key).await.unwrap().unwrap();
+    assert_eq!(record.state, RoomState::Starting);
+}
+
+#[tokio::test]
+async fn an_ended_recording_takes_no_state_and_gets_no_token() {
+    // Arrange
+    let google = FakeTokenExchange::run().await;
+    let api = BotApi::with_tokens(serve_args(1, None), Some(google.tokens("bucket"))).await;
+    let (key, recording_key) = create(&api, json!({})).await;
+    let failed = json!({ "state": "failed", "error": "relay gone" });
+    finish(&api, &key, Some(&recording_key), failed).await;
+    let ended = api.store.read_state(&key).await.unwrap().unwrap();
+
+    // Act
+    let body = json!({ "state": "recording", "members": [member("anon/room/alice")] });
+    let state = report(&api, &key, &recording_key, body).await;
+    let token = storage_token(&api, &key, &recording_key).await;
+
+    // Assert
+    let refused = (StatusCode::CONFLICT, json!({ "error": "recording_ended" }));
+    assert_eq!(state, refused);
+    assert_eq!(token, refused);
+    assert_eq!(api.store.read_state(&key).await.unwrap(), Some(ended));
+    assert!(google.expressions().is_empty());
+}
+
+#[tokio::test]
+async fn a_storage_token_is_narrowed_to_the_recordings_directory() {
+    // Arrange
+    let google = FakeTokenExchange::run().await;
+    let api = BotApi::with_tokens(serve_args(1, None), Some(google.tokens("bucket"))).await;
+    let (key, recording_key) = create(&api, json!({})).await;
+    let url = format!("{}/bot-recordings/anon/{}/storage-token", api.url, key.id());
+    let before = now_ms();
+
+    // Act
+    let response = reqwest::Client::new()
+        .post(url)
+        .bearer_auth(&recording_key)
+        .send()
+        .await
+        .unwrap();
+
+    // Assert
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    let token: Value = response.json().await.unwrap();
+    assert_eq!(token["access_token"], "scoped-token");
+    let expires_at_ms = token["expires_at_ms"].as_u64().unwrap();
+    assert!((before + 3_600_000..=now_ms() + 3_600_000).contains(&expires_at_ms));
+    assert_eq!(
+        google.expressions(),
+        [format!(
+            "resource.name.startsWith('projects/_/buckets/bucket/objects/{}/')",
+            api.store.recording_dir(&key)
+        )]
+    );
+}
+
+#[tokio::test]
+async fn a_store_that_is_not_gs_hands_out_no_token() {
+    // Arrange
+    let api = BotApi::run(serve_args(1, None)).await;
+    let (key, recording_key) = create(&api, json!({})).await;
+
+    // Act
+    let (status, _) = storage_token(&api, &key, &recording_key).await;
+
+    // Assert
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_gs_store_refuses_an_app_whose_files_no_token_could_reach() {
+    // Arrange: `object_store` stores the backslash as `%5C`
+    let google = FakeTokenExchange::run().await;
+    let api = BotApi::with_tokens(serve_args(1, None), Some(google.tokens("bucket"))).await;
+
+    for room in ["a+b/room", "a%b/room", r"a\b/room"] {
+        // Act
+        let body = json!({ "options": {}, "namespace_prefix": room });
+        let (status, answer) = post(&api, "bot-recordings", None, body).await;
+
+        // Assert
+        let recordings = api.store.room_recordings(room).await.unwrap();
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{room}");
+        let error = answer["error"].as_str().unwrap();
+        assert!(error.contains("`%` or `+`"), "{error}");
+        assert!(recordings.is_empty(), "{room}");
+    }
+}
+
+#[tokio::test]
 async fn a_finish_answers_while_search_indexing_waits() {
     // Arrange: an ended MoQ recording with captions, and a held embedding request
     let (store, _) =
@@ -478,12 +747,12 @@ async fn a_finish_answers_while_search_indexing_waits() {
     let _release = server.hold_embeddings();
     let follow_ups = FollowUps::from_args(&serve_args(1, None), store.clone()).unwrap();
     let search = Some(Arc::new(search_index(&server)));
-    let bots = Arc::new(BotRecordings::new(store, None, follow_ups, search));
+    let bots = Arc::new(BotRecordings::new(store, None, follow_ups, search, None));
     let within = Duration::from_secs(5);
 
     // Act
-    let report = Some(FinishReport::Finished);
-    let finish = bots.finish(Some(room_record_key()), Some("secret"), report);
+    let request = Some(FinishRequest::new(FinishReport::Finished, Vec::new()));
+    let finish = bots.finish(Some(room_record_key()), Some("secret"), ready(request));
     let finished = tokio::time::timeout(within, finish).await;
 
     // Assert: the indexing is still waiting for its embedding, and holds up
