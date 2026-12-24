@@ -87,8 +87,8 @@ mod tests {
             track::{ProducerState, SubscriptionInitiator},
         },
         domain::{
-            publish_done_reason::PublishDoneReason, publisher_match::PublisherMatch,
-            session_id::SessionId, track_key::TrackKey,
+            publish_done_reason::PublishDoneReason, publisher_id::PublisherId,
+            publisher_match::PublisherMatch, session_id::SessionId, track_key::TrackKey,
         },
         session::{Session, session_repository::NewSession},
         test_support::{
@@ -963,5 +963,125 @@ mod tests {
         wait_until(|| !publisher.unsubscribed_request_ids().is_empty())
             .await
             .expect("the late SUBSCRIBE_OK should be unsubscribed");
+    }
+
+    /// Connects a client publisher of the namespace.
+    async fn publish_from_client(relay: &Relay, session_id: SessionId, session: Box<dyn Session>) {
+        relay
+            .connect(session_id, SessionPeer::Client, session)
+            .await;
+        relay
+            .ctx
+            .namespaces
+            .state()
+            .publish(session_id, SessionPeer::Client, 0, &ns("ns"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_relay_waits_for_a_publisher_that_answers_after_patience() {
+        // Arrange
+        let (ctx, relay) = relay_without_a_track().await;
+        let answer_gate = Arc::new(Notify::new());
+        let publisher = late_publisher(&ctx, &relay, answer_gate.clone()).await;
+        let handler = MockSubscribeHandler::default();
+        let answered = tokio::spawn(answer(ctx.clone(), RELAY_CONSUMER_SESSION, handler.clone()));
+        wait_for_subscribe(&publisher).await;
+
+        // Act
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        answer_gate.notify_one();
+
+        // Assert
+        assert_eq!(within(answered).await.unwrap(), None);
+        assert_eq!(handler.subscribe_oks.lock().unwrap().len(), 1);
+        assert_eq!(publisher.subscribed_track_names(), ["track"]);
+    }
+
+    #[tokio::test]
+    async fn a_publisher_that_refused_one_relay_is_asked_for_the_next() {
+        // Arrange: relay A feeds the track and a local publisher is not ready
+        let relay = Relay::watching(track_key(), SessionPeer::Relay).await;
+        let (session, publisher) =
+            recorded_session_refusing_subscribe(RequestErrorCode::TrackDoesNotExist);
+        publish_from_client(&relay, CLIENT_PUBLISHER_SESSION, session).await;
+        let (session, _) = recorded_session_answering_subscribe(|| ContentExists::False);
+        relay
+            .connect(RELAY_CONSUMER_SESSION, SessionPeer::Relay, session)
+            .await;
+        let subscribe = || {
+            answer(
+                relay.ctx.clone(),
+                RELAY_CONSUMER_SESSION,
+                MockSubscribeHandler::default(),
+            )
+        };
+        within(subscribe()).await;
+        settle().await;
+
+        // Act
+        within(subscribe()).await;
+
+        // Assert: once in each relay's search
+        assert_eq!(publisher.subscribed_track_names(), ["track"; 2]);
+    }
+
+    #[tokio::test]
+    async fn a_relay_that_timed_out_while_another_fed_the_track_is_asked_when_the_publisher_moves()
+    {
+        // Arrange: a SUBSCRIBE to relay B times out while relay A feeds the track
+        let mut relay = Relay::watching(track_key(), SessionPeer::Relay).await;
+        let entry = relay.ctx.directory.track_entry(&relay.track_key).unwrap();
+        let attempt = relay.ctx.directory.start_attempts(
+            &entry,
+            [(
+                PublisherId::Relay("relay-b".to_string()),
+                Attempt::EXACT_CLIENT,
+            )],
+        )[0];
+        relay.ctx.directory.pending_producer_ended(
+            &entry,
+            Some(moqt::RequestFailure::Timeout.into()),
+            attempt,
+        );
+        let (session, _) = recorded_session_answering_subscribe(|| ContentExists::False);
+        relay.publish_on_relay_b(session).await;
+
+        // Act
+        relay.lose_publisher().await;
+
+        // Assert
+        relay.wait_for_producer(RELAY_B_SESSION).await;
+        assert_eq!(relay.viewer.try_recv(), Err(TryRecvError::Empty));
+    }
+
+    #[tokio::test]
+    async fn lookups_for_relays_leave_a_viewer_its_lookups() {
+        // Arrange: three publishers in turn refuse a relay's SUBSCRIBE
+        let mut relay = Relay::watching(track_key(), SessionPeer::Relay).await;
+        let (session, _) = recorded_session_answering_subscribe(|| ContentExists::False);
+        relay
+            .connect(RELAY_CONSUMER_SESSION, SessionPeer::Relay, session)
+            .await;
+        for publisher_session_id in [20, 21, 22] {
+            let session =
+                recorded_session_refusing_subscribe(RequestErrorCode::TrackDoesNotExist).0;
+            publish_from_client(&relay, publisher_session_id, session).await;
+            within(answer(
+                relay.ctx.clone(),
+                RELAY_CONSUMER_SESSION,
+                MockSubscribeHandler::default(),
+            ))
+            .await;
+            settle().await;
+        }
+        let (session, _) = recorded_session_answering_subscribe(|| ContentExists::False);
+        relay.publish_on_relay_b(session).await;
+
+        // Act
+        relay.lose_publisher().await;
+
+        // Assert
+        relay.wait_for_producer(RELAY_B_SESSION).await;
+        assert_eq!(relay.viewer.try_recv(), Err(TryRecvError::Empty));
     }
 }

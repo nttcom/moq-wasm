@@ -239,6 +239,60 @@ async fn a_relay_subscribe_does_not_wait_for_a_subscribe_pending_at_another_rela
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_relay_is_not_accepted_once_the_client_producer_it_waited_for_left() {
+    // Arrange: a SUBSCRIBE to another relay is pending all along
+    const OTHER_RELAY: SessionId = 8;
+    let gate = Arc::new(Notify::new());
+    let (publisher, _) = recorded_session_answering_subscribe_after(gate.clone());
+    let ctx = relay_fed_track(Some(publisher)).await;
+    ctx.forwarder.repository.lock().await.add(NewSession {
+        session_id: OTHER_RELAY,
+        session: mock_session_never_answering_subscribe(),
+        session_span: tracing::Span::none(),
+        peer: SessionPeer::Relay,
+        verified_token: VerifiedToken::full_access(),
+    });
+    ctx.inter_relay_connection_manager
+        .record_dialed("other", OTHER_RELAY);
+    let entry = ctx.directory.track_entry(&track_key()).unwrap();
+    subscribe_publishers(
+        &ctx,
+        &entry,
+        RELAY_SUBSCRIBER,
+        vec![ResolvedPublisher::new(
+            UpstreamPublisher::Relay(RelayInfo {
+                relay_id: "other".to_string(),
+                host: "other".to_string(),
+                port: 0,
+            }),
+            PublisherMatch::Exact,
+        )],
+        None,
+    );
+    let handler = MockSubscribeHandler::default();
+    let SubscribeStep::Waiting(pending, wait) = Subscribe
+        .begin(&ctx, RELAY_SUBSCRIBER, Box::new(handler.clone()))
+        .await
+    else {
+        panic!("the relay's SUBSCRIBE should wait for a client producer");
+    };
+    gate.notify_one();
+    let end = within(wait.run()).await;
+
+    // Act: the client publisher leaves before the SUBSCRIBE resumes
+    ctx.namespaces.state().remove_session(CLIENT_PUBLISHER);
+    ctx.directory.remove_session(CLIENT_PUBLISHER);
+    let step = Subscribe.resume(&ctx, RELAY_SUBSCRIBER, pending, end).await;
+    finish(&ctx, RELAY_SUBSCRIBER, step).await;
+
+    // Assert
+    assert_eq!(
+        answers(&handler),
+        (0, vec![RequestErrorCode::TrackDoesNotExist])
+    );
+}
+
 #[tokio::test]
 async fn a_lookup_for_a_relay_leaves_the_viewers_lost_publisher_to_be_looked_up_again() {
     // Arrange: the relay producer is lost while the relay's own publishers are
