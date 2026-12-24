@@ -3,7 +3,7 @@
 `moqtsink` is a GStreamer element with `video` and `audio` request pads that publishes through `broadcast::BroadcastWriter`. Why it subclasses `gst::Element`: [gstreamer.md](../decisions/gstreamer.md#gst-plugin-moqt). Element behavior: [README](../../../sdk/gstreamer/README.md).
 
 ## Release
-A release is a GitHub Release with one archive per platform, each holding the plugin library and `LICENSE`.
+A release is a GitHub Release with one archive per platform, each holding the plugin library, `LICENSE`, and `THIRD_PARTY_NOTICES.md`.
 
 | Platform | Archive | Built on | Loads into |
 | --- | --- | --- | --- |
@@ -18,4 +18,5 @@ A release is a GitHub Release with one archive per platform, each holding the pl
 
 - **Checks in the build**: Each job extracts its archive into GStreamer's user plugin directory, as the README tells users to, and requires `gst-inspect-1.0 moqtsink` to succeed. Nothing is published.
 - **Linking**: The library links GStreamer and GLib dynamically and everything else (Rust code, aws-lc) statically, so it loads into a GStreamer whose ABI it shares. On macOS that ABI includes the install names of Homebrew's libraries, so `GStreamer.framework` cannot load it.
+- **Notices**: Each job writes `THIRD_PARTY_NOTICES.md` for the crates linked for its target with `sdk/gstreamer/third-party-notices.mjs`, which shares the browser SDK's generator. It fails on a crate whose license text it cannot produce. GStreamer and GLib are not in the archive.
 - **Unsigned**: The macOS library has only the linker's ad-hoc signature. The README installs it with `curl`, which sets no quarantine attribute; a browser download needs `xattr -d com.apple.quarantine`.

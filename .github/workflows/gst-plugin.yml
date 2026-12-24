@@ -6,6 +6,7 @@ on:
     paths:
       - "sdk/gstreamer/**"
       - "!sdk/gstreamer/**.md"
+      - "sdk/js/scripts/third-party-notices.mjs"
       - ".github/workflows/gst-plugin.yml"
   workflow_call:
 
@@ -42,6 +43,7 @@ jobs:
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' sdk/gstreamer/Cargo.toml)
           mkdir package
+          node sdk/gstreamer/third-party-notices.mjs package/THIRD_PARTY_NOTICES.md
           cp target/release/libgstmoqt.dylib LICENSE package/
           tar -czf "gst-plugin-moqt-${version}-macos-arm64.tar.gz" -C package .
       - name: Check GStreamer loads the plugin
@@ -87,6 +89,12 @@ jobs:
         uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
         with:
           toolchain: 1.100.0
+      # The container has no Node.js for the notices script.
+      - name: Setup Node.js
+        # actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 = v7.0.0
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 22.23.4
       - name: Build the plugin
         run: cargo build -p gst-plugin-moqt --release --locked
       - name: Build the archive
@@ -95,6 +103,7 @@ jobs:
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' sdk/gstreamer/Cargo.toml)
           mkdir package
+          node sdk/gstreamer/third-party-notices.mjs package/THIRD_PARTY_NOTICES.md
           cp target/release/libgstmoqt.so LICENSE package/
           tar -czf "gst-plugin-moqt-${version}-linux-${ARCH}.tar.gz" -C package .
       - name: Check GStreamer loads the plugin
@@ -152,6 +161,7 @@ jobs:
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' sdk/gstreamer/Cargo.toml)
           mkdir package
+          node sdk/gstreamer/third-party-notices.mjs package/THIRD_PARTY_NOTICES.md
           cp target/release/gstmoqt.dll LICENSE package/
           (cd package && 7z a -bso0 "../gst-plugin-moqt-${version}-windows-x64.zip" .)
       - name: Check GStreamer loads the plugin

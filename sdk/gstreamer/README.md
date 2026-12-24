@@ -8,7 +8,7 @@ Requires GStreamer 1.20+ with `gst-plugins-base`, `gst-plugins-good`, and `gst-p
 
 ## Install
 
-Each `gst-plugin-moqt` release on the [releases page](https://github.com/nttcom/moq-wasm/releases) has one archive per platform holding the plugin and `LICENSE`. Put the plugin in GStreamer's user plugin directory:
+Each `gst-plugin-moqt` release on the [releases page](https://github.com/nttcom/moq-wasm/releases) has one archive per platform holding the plugin, `LICENSE`, and `THIRD_PARTY_NOTICES.md` (the licenses of the crates linked into the plugin). Put the plugin in GStreamer's user plugin directory:
 
 | Platform | Archive | Built against | Plugin directory |
 | --- | --- | --- | --- |
@@ -22,7 +22,7 @@ On macOS and Linux (set `VERSION` and the archive's platform):
 VERSION=0.1.0 PLATFORM=macos-arm64   # or linux-x86_64, linux-aarch64
 mkdir -p ~/.local/share/gstreamer-1.0/plugins
 curl -fL "https://github.com/nttcom/moq-wasm/releases/download/gst-plugin-moqt-v${VERSION}/gst-plugin-moqt-${VERSION}-${PLATFORM}.tar.gz" \
-  | tar -xz -C ~/.local/share/gstreamer-1.0/plugins --exclude LICENSE
+  | tar -xz -C ~/.local/share/gstreamer-1.0/plugins --exclude LICENSE --exclude THIRD_PARTY_NOTICES.md
 gst-inspect-1.0 moqtsink
 ```
 
