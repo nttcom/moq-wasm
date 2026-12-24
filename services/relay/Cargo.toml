@@ -22,7 +22,7 @@ thiserror = { workspace = true }
 [dev-dependencies]
 auth-token = { path = "../../crates/auth-token", features = ["moqt"] }
 http-server = { path = "../../crates/http-server", features = ["testing"] }
-model-traces = { path = "../../tests/model-traces" }
+quint-replay = { path = "../../tests/quint-replay" }
 moqt = { path = "../../crates/moqt", features = ["test-support"] }
 opentelemetry_sdk = { workspace = true, features = ["testing", "metrics"] }
 tracing-subscriber = { workspace = true, default-features = true }

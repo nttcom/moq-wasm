@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use model_traces::{Trace, Value, boolean, int, map, traces, uint, var};
+use quint_replay::{Trace, Value, boolean, int, map, traces, uint, var};
 
 use super::*;
 

@@ -3,8 +3,8 @@ use std::{
     mem,
 };
 
-use model_traces::Trace;
 use moqt::publish::PublishDoneCode;
+use quint_replay::Trace;
 use tokio::{
     sync::mpsc,
     task::{self, JoinHandle},

@@ -25,7 +25,7 @@ use crate::{
         },
         test_support::{
             in_memory_connection,
-            model_traces::{Trace, action, boolean, map, nondet, tag, traces, uint, var},
+            quint_replay::{Trace, action, boolean, map, nondet, tag, traces, uint, var},
         },
         transport::{
             transport_connection::BoxedSendStream, transport_send_stream::TransportSendError,

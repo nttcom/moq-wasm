@@ -30,9 +30,8 @@ use crate::{
             version::{Notification, Version},
         },
         test_support::{
-            in_memory_connection,
-            model_traces::{Trace, action, boolean, map, nondet, set, tag, traces, uint, var},
-            next_event,
+            in_memory_connection, next_event,
+            quint_replay::{Trace, action, boolean, map, nondet, set, tag, traces, uint, var},
             scripted_endpoint::{Attempt, ScriptedEndpoint},
             settle, within,
         },

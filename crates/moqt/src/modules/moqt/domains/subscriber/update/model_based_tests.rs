@@ -23,7 +23,7 @@ use crate::{
             version::Version,
         },
         test_support::{
-            in_memory_connection, model_traces, next_event, open_subgroup,
+            in_memory_connection, next_event, open_subgroup, quint_replay,
             scripted_endpoint::ScriptedEndpoint,
             send_payload,
             update_steps::{UpdateCarried, UpdateOption, UpdateStep},
@@ -1136,7 +1136,7 @@ fn parse_list(value: &Value) -> Vec<Opt> {
 }
 
 fn model_state(state: &Value) -> ModelState {
-    let s = model_traces_var(state, "s");
+    let s = quint_replay::var(state, "s");
     let slots = s["slots"]["#map"].as_array().unwrap();
     let mut parsed_slots: [Option<Slot>; CALLERS] = std::array::from_fn(|_| None);
     for entry in slots {
@@ -1193,17 +1193,6 @@ fn model_state(state: &Value) -> ModelState {
     }
 }
 
-fn model_traces_var<'a>(state: &'a Value, name: &str) -> &'a Value {
-    let suffix = format!("::{name}");
-    state
-        .as_object()
-        .unwrap()
-        .iter()
-        .find(|(key, _)| key.as_str() == name || key.ends_with(&suffix))
-        .map(|(_, value)| value)
-        .unwrap_or_else(|| panic!("no variable {name}"))
-}
-
 fn nondet_value<'a>(state: &'a Value, name: &str) -> Option<&'a Value> {
     let pick = &state["mbt::nondetPicks"][name];
     (pick["tag"].as_str() == Some("Some")).then(|| &pick["value"])
@@ -1221,7 +1210,7 @@ fn map_entries<T>(value: &Value, parse: impl Fn(&Value) -> T) -> BTreeMap<String
         .collect()
 }
 
-async fn replay(trace: &model_traces::Trace) {
+async fn replay(trace: &quint_replay::Trace) {
     let states: Vec<ModelState> = trace.states.iter().map(model_state).collect();
     let mut driver = Driver::new().await;
     assert_eq!(driver.observed(), states[0].observed, "the initial state");
@@ -1268,7 +1257,7 @@ async fn replay(trace: &model_traces::Trace) {
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
 async fn the_code_follows_every_trace_of_the_model() {
     // Arrange
-    let traces = model_traces::traces();
+    let traces = quint_replay::traces();
 
     // Act / Assert
     for trace in &traces {

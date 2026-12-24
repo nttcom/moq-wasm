@@ -10,9 +10,8 @@ use super::{super::publish_namespace_handler::PublishNamespaceHandler, *};
 use crate::{
     Session, SessionEvent, TrackNamespace,
     modules::test_support::{
-        CapturedTelemetry, capture_telemetry, in_memory_draft18_sessions,
-        model_traces::{Trace, action, boolean, int, map, nondet, tag, traces, var},
-        next_event,
+        CapturedTelemetry, capture_telemetry, in_memory_draft18_sessions, next_event,
+        quint_replay::{Trace, action, boolean, int, map, nondet, tag, traces, var},
     },
 };
 

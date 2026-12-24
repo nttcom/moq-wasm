@@ -13,7 +13,7 @@ use serde_json::Value;
 use super::*;
 use crate::modules::{
     moqt::data_plane::stream::unacknowledged_streams::UnacknowledgedStreams,
-    test_support::model_traces::{
+    test_support::quint_replay::{
         Trace, action, boolean, int, map, nondet, set, traces, uint, var,
     },
 };

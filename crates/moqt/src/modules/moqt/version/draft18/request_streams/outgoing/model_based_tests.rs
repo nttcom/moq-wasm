@@ -42,10 +42,10 @@ use crate::{
         },
         test_support::{
             connection_wrapper::{ConnectionWrapper, SendStreamWrapper},
-            in_memory_draft18_sessions, in_memory_draft18_sessions_wrapping,
-            model_traces::{Trace, action, boolean, map, nondet, tag, traces, uint, var},
-            next_event, notify_datagram, settle, subscribe_namespace_accepted, subscription,
-            within,
+            in_memory_draft18_sessions, in_memory_draft18_sessions_wrapping, next_event,
+            notify_datagram,
+            quint_replay::{Trace, action, boolean, map, nondet, tag, traces, uint, var},
+            settle, subscribe_namespace_accepted, subscription, within,
         },
         transport::{
             read_error::ReadError,

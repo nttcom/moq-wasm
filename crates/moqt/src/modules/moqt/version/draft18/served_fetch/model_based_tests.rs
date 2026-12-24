@@ -34,9 +34,9 @@ use crate::{
         test_support::{
             connect_in_memory,
             connection_wrapper::{ConnectionWrapper, SendStreamWrapper},
-            in_memory_transports,
-            model_traces::{Trace, action, boolean, tag, traces, var},
-            next_event, settle, within,
+            in_memory_transports, next_event,
+            quint_replay::{Trace, action, boolean, tag, traces, var},
+            settle, within,
         },
         transport::{
             transport_connection::{BoxedConnection, BoxedReceiveStream, BoxedSendStream},

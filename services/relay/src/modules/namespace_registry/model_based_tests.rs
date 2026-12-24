@@ -3,8 +3,8 @@ use std::{
     sync::Arc,
 };
 
-use model_traces::Trace;
 use moqt::namespace::{NamespaceInterest, UnsubscribeNamespaceHandler};
+use quint_replay::Trace;
 use tokio::{
     sync::mpsc,
     task::{self, JoinHandle},

@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use model_traces::{Value, action, boolean, map, nondet, set, tag, uint, var};
+use quint_replay::{Value, action, boolean, map, nondet, set, tag, uint, var};
 
 /// `Upstream`: an upstream subscription by its publisher and the model's
 /// request number.

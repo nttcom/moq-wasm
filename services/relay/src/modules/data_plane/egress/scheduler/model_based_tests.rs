@@ -3,8 +3,8 @@ use std::{
     time::Duration,
 };
 
-use model_traces::{Trace, Value, action, boolean, int, map, nondet, set, uint, var};
 use moqt::subscribe::FilterType;
+use quint_replay::{Trace, Value, action, boolean, int, map, nondet, set, uint, var};
 use tokio::task::JoinHandle;
 
 use super::*;

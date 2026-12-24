@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, io::Write};
 
-use model_traces::{Trace, traces};
+use quint_replay::{Trace, traces};
 use tokio::runtime::{Builder, RngSeed};
 
 pub(crate) fn replay_every_trace(

@@ -9,8 +9,9 @@ use super::{
 use crate::{
     RequestErrorCode, RequestFailure, SessionEvent, Subscription,
     modules::test_support::{
-        model_traces::{Trace, action, boolean, map, nondet, set, tag, traces, var},
-        next_event, within,
+        next_event,
+        quint_replay::{Trace, action, boolean, map, nondet, set, tag, traces, var},
+        within,
     },
     publish::PublishHandler,
     subscribe::{FilterType, SubscribeOption},

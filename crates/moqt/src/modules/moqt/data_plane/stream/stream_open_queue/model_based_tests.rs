@@ -13,7 +13,7 @@ use std::{
 use serde_json::Value;
 
 use super::*;
-use crate::modules::test_support::model_traces::{
+use crate::modules::test_support::quint_replay::{
     Trace, action, int, map, nondet, set, tag, traces, uint, var,
 };
 

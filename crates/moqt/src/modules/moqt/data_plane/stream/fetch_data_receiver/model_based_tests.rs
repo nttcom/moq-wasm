@@ -42,7 +42,7 @@ use crate::{
         },
         test_support::{
             HANDSHAKE_TIMEOUT, SETTLED, connect_in_memory, in_memory_transports,
-            model_traces::{Trace, action, boolean, int, nondet, traces, uint, var},
+            quint_replay::{Trace, action, boolean, int, nondet, traces, uint, var},
             settle, within,
         },
         transport::{

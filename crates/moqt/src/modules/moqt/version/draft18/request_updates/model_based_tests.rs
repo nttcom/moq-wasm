@@ -39,9 +39,9 @@ use crate::{
             },
         },
         test_support::{
-            in_memory_draft18_sessions,
-            model_traces::{Trace, action, boolean, map, nondet, tag, traces, uint, var},
-            next_event, raw_draft18_subscribe, settle,
+            in_memory_draft18_sessions, next_event,
+            quint_replay::{Trace, action, boolean, map, nondet, tag, traces, uint, var},
+            raw_draft18_subscribe, settle,
         },
         transport::{
             transport_connection::BoxedReceiveStream,

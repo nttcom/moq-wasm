@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use model_traces::Trace;
 use moqt::namespace::NamespaceInterest;
+use quint_replay::Trace;
 use tokio::{
     sync::mpsc,
     task::{self, JoinHandle},

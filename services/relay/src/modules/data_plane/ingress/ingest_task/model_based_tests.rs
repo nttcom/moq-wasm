@@ -7,8 +7,8 @@ use std::{
     time::Duration,
 };
 
-use model_traces::Trace;
 use moqt::object::{MalformedTrackError, StreamReceiveError, SubgroupPart};
+use quint_replay::Trace;
 use tokio::{
     sync::oneshot::error::TryRecvError,
     task::{self, AbortHandle},
