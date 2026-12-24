@@ -12,8 +12,8 @@ export class FakePictureElement extends EventTarget {
     return Promise.resolve()
   }
 
-  getContext(): null {
-    return null
+  getContext(): { drawImage(): void; clearRect(): void } | null {
+    return { drawImage() {}, clearRect() {} }
   }
 
   requestVideoFrameCallback(callback: () => void): number {

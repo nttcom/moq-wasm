@@ -537,6 +537,104 @@ test('player stats report the frames per second its video presented over the las
   }
 })
 
+test('player stats count the frames drawn onto a canvas', async () => {
+  // Arrange: a live video track presented through a canvas, as without MediaStreamTrackGenerator
+  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
+  try {
+    const session = new FakeTextTrackSession()
+    const player = new LivePlayer({
+      container: new FakePictureContainer() as unknown as HTMLElement,
+      livePicture: 'canvas'
+    })
+    await player.start(session.session, ['room'], {
+      video: [{ name: 'video', label: 'video', role: 'video', isLive: true }]
+    })
+    await flushMicrotasks()
+    const [videoWorker] = workers
+
+    // Act: decode 30 frames per second for two seconds, past the warm-up of the playout clock
+    const startedAt = environment.nowMs
+    for (let index = 0; index <= 60; index += 1) {
+      environment.advanceTo(startedAt + (index * 1_000) / 30)
+      videoWorker.post({
+        type: 'frame',
+        frame: { timestamp: environment.nowMs * MICROS_PER_MILLI, displayWidth: 640, displayHeight: 360, close() {} },
+        groupId: 0n,
+        objectId: BigInt(index),
+        receivedAtUnixMs: environment.nowMs
+      })
+      environment.advanceTo(environment.nowMs)
+    }
+    const fps = player.stats().videoFramesPerSecond
+
+    // Assert
+    expect(fps).toBe(30)
+    await player.dispose()
+  } finally {
+    environment.uninstall()
+  }
+})
+
+test('setDeliveryTimeout subscribes the playing video and audio again with the new timeout', async () => {
+  // Arrange
+  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
+  try {
+    const session = new FakeTextTrackSession()
+    const player = new LivePlayer({ container: new FakePictureContainer() as unknown as HTMLElement })
+    await player.start(session.session, ['room'], {
+      video: [{ name: 'video', label: 'video', role: 'video', isLive: true }],
+      audio: [{ name: 'audio', label: 'audio', role: 'audio', isLive: true }]
+    })
+    await flushMicrotasks()
+    const before = [...session.subscriptions]
+
+    // Act
+    await player.setDeliveryTimeout(500)
+
+    // Assert
+    expect(before.map(({ track, closed }) => [track, closed])).toEqual([
+      ['video', true],
+      ['audio', true]
+    ])
+    expect(
+      session.subscriptions.slice(before.length).map(({ track, options }) => [track, options.deliveryTimeoutMs])
+    ).toEqual([
+      ['video', 500],
+      ['audio', 500]
+    ])
+    await player.dispose()
+  } finally {
+    environment.uninstall()
+  }
+})
+
+test('independent sync holds no decoded frame back in the video decoder', async () => {
+  // Arrange: a minimum buffer the decoder holds frames for
+  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
+  try {
+    const player = new LivePlayer({ container: new FakePictureContainer() as unknown as HTMLElement })
+    const [videoWorker] = workers
+    const holdMs = () =>
+      (videoWorker.messages as { type: string; holdMs?: number }[]).filter(({ type }) => type === 'config').at(-1)
+        ?.holdMs
+    player.setBufferPolicy({ minimumMs: 500, maximumMs: Infinity })
+    const synced = holdMs()!
+
+    // Act
+    player.setAudioVideoSync('independent')
+    const independent = holdMs()
+    player.setAudioVideoSync('synced')
+
+    // Assert
+    expect(synced).toBeGreaterThan(0)
+    expect(independent).toBe(0)
+    expect(holdMs()).toBe(synced)
+    await player.dispose()
+  } finally {
+    environment.uninstall()
+  }
+})
+
 test('a live seek after the replayable window aged out goes live at its edge and is unavailable before it', async () => {
   // Arrange: an audio-only broadcast whose only observed groups aged out of the 60 s window
   const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
