@@ -223,7 +223,8 @@ impl InMemoryLocalPubSubDirectory {
 
     /// Wakes the SUBSCRIBEs held for a track in `track_namespace` or below it
     /// (a PUBLISH_NAMESPACE, draft-18 §9.5), or, when `track_name` is given,
-    /// only for that exact track (a PUBLISH).
+    /// only for that exact track (a PUBLISH, a producer joining it, or it
+    /// becoming malformed).
     pub(crate) fn note_publisher_appeared(
         &self,
         track_namespace: &TrackNamespace,
@@ -489,6 +490,21 @@ impl InMemoryLocalPubSubDirectory {
 
     pub(crate) fn has_client_published_track(&self, track_key: &TrackKey) -> bool {
         !self.client_track_publishers(track_key).is_empty()
+    }
+
+    /// Whether an existing track's producers serve a SUBSCRIBE by `requester`
+    /// (split horizon: a relay is served only while a client produces the
+    /// track or an upstream SUBSCRIBE is pending). A track kept for a failover
+    /// lookup has no producer and does not count.
+    pub(crate) fn has_producer_serving(
+        &self,
+        track_key: &TrackKey,
+        requester: SessionPeer,
+    ) -> bool {
+        self.upstream_tracks.get(track_key).is_some_and(|track| {
+            !track.producers.is_empty()
+                && (requester == SessionPeer::Client || track.serves_relay_consumers())
+        })
     }
 
     pub(crate) fn has_track(&self, track_key: &TrackKey) -> bool {
@@ -819,6 +835,11 @@ impl InMemoryLocalPubSubDirectory {
             return ProducerJoin::NotTaken;
         }
         track.join_subscribed_producer(publisher_session_id, producer);
+        drop(track);
+        self.note_publisher_appeared(
+            &entry.track_key.track_namespace,
+            Some(&entry.track_key.track_name),
+        );
         ProducerJoin::Added
     }
 

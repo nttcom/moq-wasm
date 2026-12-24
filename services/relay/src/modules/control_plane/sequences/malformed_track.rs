@@ -19,6 +19,8 @@ impl MalformedTrackCleanup {
             ..
         } = ctx;
         let released = table.remove_upstream_track(track_key);
+        // draft-18 §2.4.2: a held SUBSCRIBE answers MALFORMED_TRACK at once.
+        table.note_publisher_appeared(&track_key.track_namespace, Some(&track_key.track_name));
         // draft-14 §2.5: the cache latch makes the whole track malformed, so
         // every publisher's subscription is ended, not only the reporting one.
         for (publisher_session_id, producer) in released {
