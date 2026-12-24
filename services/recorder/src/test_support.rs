@@ -594,7 +594,7 @@ pub(crate) fn recorded_video_archive(start_us: u64) -> StoredArchive<'static> {
 }
 
 /// A `loc` track of `role` with the fields draft-ietf-moq-msf-02 §5.2.4.1 requires.
-fn loc_track(name: &str, role: msf::KnownTrackRole) -> msf::Track {
+pub(crate) fn loc_track(name: &str, role: msf::KnownTrackRole) -> msf::Track {
     let mut track = msf::Track::new(name, msf::KnownPackaging::Loc, true);
     track.role = Some(role.clone().into());
     track.render_group = Some(1);

@@ -150,7 +150,7 @@ async fn record_part(
             close = source.session.closed() => anyhow::bail!("relay session closed: {close}"),
             item = catalog.next(), if catalog_open => match item? {
                 Some(event) => {
-                    let document = catalog_document(source.namespace, &event)?;
+                    let document = catalog_document(&event)?;
                     let selection = document
                         .as_ref()
                         .map(|document| selection::select_tracks(document, choice(options)))
@@ -288,23 +288,16 @@ fn replaces(recorded: &Selection, selection: &Selection) -> bool {
     swapped(&recorded.video, &selection.video) || swapped(&recorded.audio, &selection.audio)
 }
 
-fn catalog_document(namespace: &str, event: &Event) -> Result<Option<msf::Catalog>> {
+fn catalog_document(event: &Event) -> Result<Option<msf::Catalog>> {
     let Event::Object(object) = event else {
         return Ok(None);
     };
     if object.status != ObjectStatus::Normal || object.payload.is_empty() {
         return Ok(None);
     }
-    match msf::Catalog::parse(&object.payload) {
-        Ok(catalog) => Ok(Some(catalog)),
-        Err(error @ msf::CatalogParseError::Malformed(_)) => {
-            Err(error).context("catalog is not MSF JSON")
-        }
-        Err(error) => {
-            tracing::warn!(track_namespace = namespace, %error, "catalog ignored");
-            Ok(None)
-        }
-    }
+    msf::Catalog::parse(&object.payload)
+        .map(Some)
+        .context("cannot read the catalog")
 }
 
 pub(crate) async fn record_event_track(
@@ -531,19 +524,20 @@ mod tests {
     use mediapack::loc::VideoCodec;
 
     #[test]
-    fn follows_only_a_catalog_it_can_read() {
+    fn refuses_a_catalog_it_cannot_read() {
         // Arrange
         let catalog = |payload: &str| Event::Object(stored_object(0, 0, payload.to_string()));
         let draft_02 = serde_json::to_string(&Catalog::new(Vec::new(), 0)).unwrap();
 
         // Act
-        let draft_02 = catalog_document("anon/test", &catalog(&draft_02));
-        let draft_03 = catalog_document("anon/test", &catalog(r#"{"version":"draft-03"}"#));
-        let malformed = catalog_document("anon/test", &catalog("not json"));
+        let draft_02 = catalog_document(&catalog(&draft_02));
+        let draft_03 = catalog_document(&catalog(r#"{"version":"draft-03"}"#));
+        let malformed = catalog_document(&catalog("not json"));
 
         // Assert
         assert!(draft_02.unwrap().is_some());
-        assert!(draft_03.unwrap().is_none());
+        let refused = format!("{:#}", draft_03.unwrap_err());
+        assert!(refused.contains("draft-03"), "{refused}");
         assert!(malformed.is_err());
     }
 

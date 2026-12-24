@@ -9,6 +9,7 @@ use broadcast::selection::{
     AudioChoice, Selection, SourceChoice, TrackChoice, VideoChoice, keeps, select_audio,
     select_tracks, select_video,
 };
+use bytes::Bytes;
 use mediapack::Timestamp;
 use moqt::{
     Session, TrackObject,
@@ -215,7 +216,7 @@ pub(crate) async fn record_broadcast(
     } else {
         ControlFlow::Continue(())
     };
-    if cached.is_continue() {
+    let live = if cached.is_continue() {
         record_live(
             session,
             namespace,
@@ -224,8 +225,10 @@ pub(crate) async fn record_broadcast(
             &mut recording,
             &mut stop,
         )
-        .await?;
-    }
+        .await
+    } else {
+        Ok(())
+    };
 
     let files = recording.finish().await?;
     for file in &files {
@@ -236,7 +239,7 @@ pub(crate) async fn record_broadcast(
         );
     }
     tracing::info!("recording finished");
-    Ok(files)
+    live.map(|()| files)
 }
 
 pub(crate) fn choice(options: &BroadcastOptions) -> TrackChoice<'_> {
@@ -298,20 +301,29 @@ struct Subscriptions {
 
 /// The next catalog object a recording follows; status and empty objects are
 /// skipped, as are non-object events.
-async fn next_catalog(catalog: &mut CatalogStream) -> Result<Option<Catalog>> {
+async fn next_catalog_payload(catalog: &mut CatalogStream) -> Result<Option<Bytes>> {
     loop {
         match catalog.next().await? {
             Some(Event::Object(object))
                 if object.status == ObjectStatus::Normal && !object.payload.is_empty() =>
             {
-                return Catalog::parse(&object.payload)
-                    .map(Some)
-                    .context("catalog is not MSF JSON");
+                return Ok(Some(object.payload));
             }
             Some(_) => {}
             None => return Ok(None),
         }
     }
+}
+
+fn read_catalog(payload: &[u8]) -> Result<Catalog> {
+    Catalog::parse(payload).context("cannot read the catalog")
+}
+
+async fn next_catalog(catalog: &mut CatalogStream) -> Result<Option<Catalog>> {
+    next_catalog_payload(catalog)
+        .await?
+        .map(|payload| read_catalog(&payload))
+        .transpose()
 }
 
 /// The tracks `choice` selects from the next catalog that lists any,
@@ -354,8 +366,8 @@ async fn record_live(
                 tracing::warn!(error = %close, "session closed");
                 return Ok(());
             }
-            catalog = next_catalog(&mut tracks.catalog), if catalog_open => match catalog {
-                Ok(Some(catalog)) => follow_catalog(session, namespace, &catalog, tracks, options, recording).await?,
+            payload = next_catalog_payload(&mut tracks.catalog), if catalog_open => match payload {
+                Ok(Some(payload)) => follow_catalog(session, namespace, &read_catalog(&payload)?, tracks, options, recording).await?,
                 Ok(None) => catalog_open = false,
                 Err(error) => tracing::warn!(%error, "catalog read error"),
             },
@@ -532,7 +544,15 @@ pub(crate) fn default_output_path(namespace: &str, now: SystemTime) -> PathBuf {
 mod tests {
     use std::time::Duration;
 
+    use broadcast::parse_namespace_path;
+    use moqt::{
+        TrackName,
+        publish::{GroupBoundary, OutgoingObject, Retention},
+    };
+    use msf::KnownTrackRole;
+
     use super::*;
+    use crate::test_support::{FakePublisher, audio_samples, demux, loc_track, opus_object};
 
     #[test]
     fn default_output_path_names_the_namespace_and_the_unix_time() {
@@ -611,6 +631,109 @@ mod tests {
             crate::archive_receiver::E2EE_RECORDING_UNSUPPORTED
         );
         assert!(!path.exists());
+        connection.close().await;
+        tokio::fs::remove_dir_all(dir).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_refused_catalog_fails_a_running_recording_after_its_file_is_closed() {
+        // Arrange: the recording follows the audio the first catalog lists
+        let dir = crate::test_support::scratch_dir();
+        let path = dir.join("out.mp4");
+        let namespace = "anon/test";
+        let track_namespace = parse_namespace_path(namespace);
+        let catalog_track = TrackName::from(msf::CATALOG_TRACK_NAME);
+        let audio_track = TrackName::from("audio");
+        let publisher = FakePublisher::spawn();
+        let origin = publisher.origin.clone();
+        for name in [&catalog_track, &audio_track] {
+            origin
+                .ensure_track(&track_namespace, name, 0, Retention::NewestOnly)
+                .await
+                .unwrap();
+        }
+        let write = async |name: &TrackName, object: OutgoingObject| {
+            origin.write(&track_namespace, name, object).await.unwrap();
+        };
+        let catalog = |payload: Vec<u8>| OutgoingObject::plain(GroupBoundary::Next, payload.into());
+        let mut audio = loc_track("audio", KnownTrackRole::Audio);
+        audio.codec = Some("opus".to_string());
+        audio.sample_rate = Some(48_000);
+        audio.channel_config = Some("2".to_string());
+        write(
+            &catalog_track,
+            catalog(Catalog::new(vec![audio], 0).to_json()),
+        )
+        .await;
+        let connection = crate::relay::RelayConnection::connect(&publisher.url, false, None)
+            .await
+            .unwrap();
+        let feed = CatalogFeed::subscribe(&connection.session, namespace, CurrentGroup::Optional)
+            .await
+            .unwrap();
+        let options = BroadcastOptions {
+            content: Content::Camera,
+            video_track: None,
+            max_video_height: 720,
+            audio_track: None,
+            layout: crate::recording::Layout::Combined,
+            from_cache: false,
+            segment_length: None,
+            upload: None,
+        };
+        let (_stop_sender, stop) = watch::channel(false);
+        let publish = async {
+            let mut subscribed = origin.subscribed(&track_namespace, &audio_track).await;
+            subscribed.wait_for(|subscribed| *subscribed).await.unwrap();
+            for group in 0..2 {
+                let object = opus_object(group, 0, 1_000_000 + group * 20_000);
+                let object = OutgoingObject {
+                    group: GroupBoundary::Next,
+                    extension_headers: object.extension_headers,
+                    payload: object.payload,
+                };
+                write(&audio_track, object).await;
+            }
+            // The first group reaches the file once the second one arrived.
+            while tokio::fs::metadata(&path)
+                .await
+                .map_or(0, |file| file.len())
+                == 0
+            {
+                tokio::task::yield_now().await;
+            }
+            write(
+                &catalog_track,
+                catalog(br#"{"version":"draft-03"}"#.to_vec()),
+            )
+            .await;
+        };
+
+        // Act
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                record_broadcast(
+                    &connection.session,
+                    namespace,
+                    path.clone(),
+                    &options,
+                    &feed,
+                    stop
+                ),
+                publish
+            )
+        })
+        .await
+        .expect("the refused catalog did not end the recording");
+
+        // Assert
+        let error = format!("{:#}", result.unwrap_err());
+        assert!(
+            error.starts_with("cannot read the catalog: ") && error.contains("draft-03"),
+            "{error}"
+        );
+        let file = tokio::fs::read(&path).await.unwrap();
+        assert_eq!(audio_samples(&demux(&file)).len(), 2);
         connection.close().await;
         tokio::fs::remove_dir_all(dir).await.unwrap();
     }
