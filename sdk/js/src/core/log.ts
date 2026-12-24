@@ -80,7 +80,7 @@ export function workerLog(
   self.postMessage(record)
 }
 
-export function receiveWorkerLog(data: { type?: unknown }, session: LogSession): boolean {
+export function receiveWorkerLog(data: { type?: unknown }, session: LogSession): data is WorkerLogMessage {
   if (data.type !== 'log') {
     return false
   }
