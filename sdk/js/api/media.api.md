@@ -40,6 +40,7 @@ export class AddedTextTrack {
 // @public (undocumented)
 export type AddedTextTrackListener = {
     onText(text: string, lateMs: number): void;
+    onEnded?(done: PublishDone): void;
 };
 
 // @public (undocumented)
