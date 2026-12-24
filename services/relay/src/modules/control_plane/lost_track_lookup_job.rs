@@ -1071,21 +1071,6 @@ mod tests {
         assert_eq!(relay.viewer.try_recv(), Err(TryRecvError::Empty));
     }
 
-    /// A viewer whose track the silent relay A is asked for, while the
-    /// publisher moves to relay B and relay A refuses late.
-    async fn refuse_late_after_the_publisher_moved(
-        relay: &Relay,
-        refusal: &Notify,
-        relay_a: &RecordedControlMessages,
-    ) {
-        wait_for_subscribe(relay_a).await;
-        // Relay A is overdue, and the lookup finds nobody else.
-        tokio::time::sleep(PATIENCE + Duration::from_secs(1)).await;
-        relay.move_publisher_from_relay_a_to_b();
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        refusal.notify_one();
-    }
-
     async fn publish_on_relay_a_refusing_late(
         relay: &Relay,
     ) -> (Arc<Notify>, RecordedControlMessages) {
@@ -1110,7 +1095,12 @@ mod tests {
         let (handler, answered) = view(&ctx);
 
         // Act
-        refuse_late_after_the_publisher_moved(&relay, &refusal, &relay_a).await;
+        wait_for_subscribe(&relay_a).await;
+        // Relay A is overdue, and the lookup finds nobody else.
+        tokio::time::sleep(PATIENCE + Duration::from_secs(1)).await;
+        relay.move_publisher_from_relay_a_to_b();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        refusal.notify_one();
 
         // Assert
         assert_eq!(within(answered).await.unwrap(), None);
@@ -1126,7 +1116,12 @@ mod tests {
         relay.lose_publisher().await;
 
         // Act
-        refuse_late_after_the_publisher_moved(&relay, &refusal, &relay_a).await;
+        wait_for_subscribe(&relay_a).await;
+        // Relay A is overdue, and the lookup finds nobody else.
+        tokio::time::sleep(PATIENCE + Duration::from_secs(1)).await;
+        relay.move_publisher_from_relay_a_to_b();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        refusal.notify_one();
 
         // Assert
         relay.wait_for_producer(RELAY_B_SESSION).await;
@@ -1134,8 +1129,8 @@ mod tests {
     }
 
     /// A relay consumer alone on a track whose publisher left while another
-    /// client publisher, asked before, has not answered for `PATIENCE`.
-    async fn only_a_relay_left_with_an_overdue_publisher() -> (
+    /// client publisher, asked before, has not answered.
+    async fn only_a_relay_left_with_a_silent_publisher() -> (
         Relay,
         oneshot::Receiver<PublishDoneReason>,
         Arc<Notify>,
@@ -1172,7 +1167,6 @@ mod tests {
             .directory
             .remove_downstream_subscription(VIEWER_SESSION, SUBSCRIBE_ID);
         relay.lose_publisher().await;
-        tokio::time::sleep(PATIENCE * 2).await;
         (relay, consumer, answer, publisher)
     }
 
@@ -1180,7 +1174,8 @@ mod tests {
     async fn a_relay_that_comes_back_waits_for_the_overdue_publisher_already_asked() {
         // Arrange
         let (relay, mut consumer, answer_gate, publisher) =
-            only_a_relay_left_with_an_overdue_publisher().await;
+            only_a_relay_left_with_a_silent_publisher().await;
+        tokio::time::sleep(PATIENCE * 2).await;
         assert_eq!(
             consumer.try_recv(),
             Ok(PublishDoneReason::publisher_session_closed())
@@ -1205,7 +1200,8 @@ mod tests {
     async fn an_answer_nobody_waits_for_is_unsubscribed_and_the_track_goes() {
         // Arrange
         let (relay, _consumer, answer_gate, publisher) =
-            only_a_relay_left_with_an_overdue_publisher().await;
+            only_a_relay_left_with_a_silent_publisher().await;
+        tokio::time::sleep(PATIENCE * 2).await;
 
         // Act
         answer_gate.notify_one();
