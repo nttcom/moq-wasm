@@ -45,9 +45,11 @@ module relay_handover {
   const FIX_PUBLISH_OK_REASON: bool
   // Publishers that never answer a SUBSCRIBE.
   const SILENT: Set[str]
-  // A SUBSCRIBE without an answer becomes overdue: nobody waits for it any
-  // more, and publishers are looked up again. false: it is waited for until
-  // the 10 s after which moqt gives it up.
+  // Publishers that may answer only after their SUBSCRIBE is overdue.
+  const SLOW: Set[str]
+  // A SUBSCRIBE without an answer becomes overdue: publishers are looked up
+  // again while it is waited for. false: nobody else is asked before moqt gives
+  // it up after 10 s.
   const PATIENCE: bool
   // The properties `safety` covers.
   const CHECKED: Set[str]
@@ -96,6 +98,8 @@ module relay_handover {
     draining: Set[str],
     // Publishers whose SUBSCRIBE is overdue, and those moqt gave up on.
     overdue: Set[str],
+    // SUBSCRIBEs of a relay at another one that are overdue.
+    overdueLinks: Set[Key],
     gaveUp: Set[str],
     // PUBLISH_NAMESPACE and GOAWAY under way, as (from, to).
     announces: Set[(str, str)],
@@ -120,6 +124,7 @@ module relay_handover {
     publisherLost: RELAYS.mapBy(_ => true),
     draining: Set(),
     overdue: Set(),
+    overdueLinks: Set(),
     gaveUp: Set(),
     announces: Set(),
     goAways: Set(),
@@ -150,10 +155,14 @@ module relay_handover {
 
   pure def isOverdue(s: State, r: str): bool = s.overdue.exists(p => HOME.get(p) == r)
 
+  // `PublisherSearch::client_producer` is `Creating`.
+  pure def mayBringClient(s: State, r: str): bool = isAsked(s, r) or isOverdue(s, r)
+
   // `PublisherSearch::attempts`.
   pure def isPending(s: State, r: str): bool = or {
     isAsked(s, r),
-    KEYS.exists(k => k.down == r and Set(Asked, Waits, Accepted, OkDone, Refused).contains(s.links.get(k))),
+    KEYS.exists(k => k.down == r and Set(Asked, Waits, Accepted, OkDone, Refused).contains(s.links.get(k))
+      and not(s.overdueLinks.contains(k))),
   }
 
   pure def servesRelays(s: State, r: str): bool =
@@ -246,6 +255,8 @@ module relay_handover {
   pure def joined(s: State, r: str): State =
     if (isFed(s, r)) { ...s, lookups: s.lookups.set(r, 0), tried: s.tried.set(r, Set()) } else s
 
+  pure def relayWaits(s: State, r: str): bool = KEYS.exists(k => k.up == r and s.links.get(k) == Waits)
+
   // What follows the end of a producer or a pending producer of relay `r`.
   pure def settle(s: State, r: str): State =
     if (not(isFed(s, r)) and not(isPending(s, r)))
@@ -256,10 +267,11 @@ module relay_handover {
       if (wanted and s.lookups.get(r) < LOOKUPS and again != s)
         { ...again, lookups: s.lookups.set(r, s.lookups.get(r) + 1) }
       // For a relay that waits, publishers of this relay not asked yet.
-      else if (PATIENCE and KEYS.exists(k => k.up == r and s.links.get(k) == Waits) and localPublishers(s, r) != Set())
+      else if (PATIENCE and relayWaits(s, r) and localPublishers(s, r) != Set())
         request(s, localPublishers(s, r))
-      else if (viewerRemains(s, r) and isOverdue(s, r))
-        // A late answer still counts for a viewer, not for a relay.
+      // An overdue answer still counts; one of another relay only for a viewer.
+      else if (isOverdue(s, r) and (viewerRemains(s, r) or relayWaits(s, r))) s
+      else if (viewerRemains(s, r) and s.overdueLinks.exists(k => k.down == r))
         { ...s, links: KEYS.mapBy(k => if (k.up == r and s.links.get(k) == Waits) Refused else s.links.get(k)) }
       else
         val ended = endConsumers(s, r)
@@ -284,19 +296,16 @@ module relay_handover {
   pure def producerEnded(s: State, r: str, lost: bool): State =
     settle({ ...s, publisherLost: s.publisherLost.set(r, lost) }, r)
 
-  pure def setLink(s: State, k: Key, link: Link): State = { ...s, links: s.links.set(k, link) }
+  pure def setLink(s: State, k: Key, link: Link): State =
+    { ...s, links: s.links.set(k, link), overdueLinks: s.overdueLinks.exclude(Set(k)) }
 
   // A relay's SUBSCRIBE at `k.up`, on arrival or once the creation it waited for ended.
   pure def answer(s: State, k: Key): State =
     val local = localPublishers(s, k.up)
-    if (isFed(s, k.up))
-      if (not(SPLIT_HORIZON) or localFeeds(s, k.up) != Set()) setLink(s, k, Accepted)
-      // Not for a SUBSCRIBE pending at a relay: two relays would wait for each other.
-      else if (local != Set() or isAsked(s, k.up)) setLink(request(s, local), k, Waits)
-      else release(setLink(s, k, Refused), k.up)
-    else if (isPending(s, k.up)) setLink(s, k, Waits)
-    else if (local != Set()) setLink(request(s, local), k, Waits)
-    else setLink(s, k, Refused)
+    if (localFeeds(s, k.up) != Set() or (not(SPLIT_HORIZON) and isFed(s, k.up))) setLink(s, k, Accepted)
+    // Not for a SUBSCRIBE pending at a relay: two relays would wait for each other.
+    else if (local != Set() or mayBringClient(s, k.up)) setLink(request(s, local), k, Waits)
+    else release(setLink(s, k, Refused), k.up)
 
   // --- Publishers --------------------------------------------------------
 
@@ -346,12 +355,21 @@ module relay_handover {
     st.pubs.get(p).feed == Requested,
     val r = HOME.get(p)
     val feed = if (downstreamRemains(st, r)) BySubscribe else NoFeed
-    st' = settle(joined(setPub(st, p, { ...st.pubs.get(p), feed: feed }), r), r),
+    st' = settle(joined({
+      ...setPub(st, p, { ...st.pubs.get(p), feed: feed }),
+      overdue: st.overdue.exclude(Set(p)),
+    }, r), r),
   }
 
+  // An announced publisher joins the tracks of its relay within milliseconds,
+  // long before anything is overdue or times out.
+  pure def noJoinUnderWay(s: State, r: str): bool =
+    PUBLISHERS.forall(p => HOME.get(p) == r implies s.pubs.get(p).phase != Announced)
+
   action becomesOverdue(p: str): bool = all {
-    PATIENCE and SILENT.contains(p),
+    PATIENCE and SILENT.union(SLOW).contains(p),
     st.pubs.get(p).feed == Requested and not(st.overdue.contains(p)),
+    noJoinUnderWay(st, HOME.get(p)),
     st' = settle({ ...st, overdue: st.overdue.union(Set(p)) }, HOME.get(p)),
   }
 
@@ -362,20 +380,38 @@ module relay_handover {
   action giveUp(p: str): bool = all {
     SILENT.contains(p),
     st.pubs.get(p).feed == Requested and (PATIENCE implies st.overdue.contains(p)),
+    noJoinUnderWay(st, HOME.get(p)),
     st' = givenUp({
       ...setPub(st, p, { ...st.pubs.get(p), feed: NoFeed }),
       overdue: st.overdue.exclude(Set(p)), gaveUp: st.gaveUp.union(Set(p)),
     }, HOME.get(p)),
   }
 
-  // The SUBSCRIBE of `k.down` is older than the one `k.up` waits for, so it
-  // times out first. With PATIENCE `k.up` answers in time.
-  action linkGivenUp(k: Key): bool = all {
-    not(PATIENCE),
-    st.links.get(k) == Waits,
-    SILENT.exists(p => HOME.get(p) == k.up and st.pubs.get(p).feed == Requested),
+  // Relay `r` cannot answer a relay's SUBSCRIBE before a slow or silent
+  // publisher has.
+  pure def awaitsLateAnswer(s: State, r: str): bool = and {
+    localFeeds(s, r) == Set(),
+    noJoinUnderWay(s, r),
+    SILENT.union(SLOW).exists(p => HOME.get(p) == r and s.pubs.get(p).feed == Requested),
     // Another publisher answers long before.
-    PUBLISHERS.forall(p => (HOME.get(p) == k.up and st.pubs.get(p).feed == Requested) implies SILENT.contains(p)),
+    PUBLISHERS.forall(p => (HOME.get(p) == r and s.pubs.get(p).feed == Requested) implies SILENT.union(SLOW).contains(p)),
+  }
+
+  action linkBecomesOverdue(k: Key): bool = all {
+    PATIENCE,
+    st.links.get(k) == Waits and not(st.overdueLinks.contains(k)),
+    awaitsLateAnswer(st, k.up),
+    st' = settle({ ...st, overdueLinks: st.overdueLinks.union(Set(k)) }, k.down),
+  }
+
+  // The SUBSCRIBE of `k.down` is older than the one `k.up` waits for, so it
+  // times out first.
+  action linkGivenUp(k: Key): bool = all {
+    st.links.get(k) == Waits and (PATIENCE implies st.overdueLinks.contains(k)),
+    awaitsLateAnswer(st, k.up),
+    // Its publisher's SUBSCRIBE at `k.up` is overdue by then.
+    SILENT.exists(p => HOME.get(p) == k.up and st.pubs.get(p).feed == Requested and
+      (PATIENCE implies st.overdue.contains(p))),
     st' = givenUp(setLink(st, k, NoLink), k.down),
   }
 
@@ -422,7 +458,7 @@ module relay_handover {
     val link = st.links.get(k)
     any {
       all { link == Asked, st' = answer(st, k) },
-      all { link == Waits, isFed(st, k.up), st' = answer(st, k) },
+      all { link == Waits, localFeeds(st, k.up) != Set() or not(mayBringClient(st, k.up)), st' = answer(st, k) },
       // PUBLISH_OK of the forwarded PUBLISH registers the consumer.
       all {
         link == Taken,
@@ -477,7 +513,7 @@ module relay_handover {
     any { announce(p), join(p), publish(p), publisherAnswers(p), leave(p), becomesOverdue(p), giveUp(p) },
     all { VIEWERS != Set(), nondet r = oneOf(VIEWERS) any { view(r), viewerServed(r), unview(r) } },
     nondet k = oneOf(KEYS)
-    any { atUp(k), atDown(k), linkGivenUp(k) },
+    any { atUp(k), atDown(k), linkBecomesOverdue(k), linkGivenUp(k) },
     all { st.announces != Set(), nondet a = oneOf(st.announces) announced(a._1, a._2) },
     all { st.goAways != Set(), nondet g = oneOf(st.goAways) goAway(g._1, g._2) },
     all { DRAINABLE != Set(), nondet r = oneOf(DRAINABLE) drain(r) },
@@ -503,7 +539,11 @@ module relay_handover {
     KEYS.forall(k => or {
       Set(NoLink, Active).contains(st.links.get(k)),
       // A client publisher feeding `k.up` lets it answer at once.
-      st.links.get(k) == Waits and isAsked(st, k.up) and localFeeds(st, k.up) == Set(),
+      and {
+        st.links.get(k) == Waits,
+        PATIENCE implies st.overdueLinks.contains(k),
+        awaitsLateAnswer(st, k.up),
+      },
     }),
     PUBLISHERS.forall(p => st.pubs.get(p).phase != Announced and
       (st.pubs.get(p).feed == Requested implies (SILENT.contains(p) and (PATIENCE implies st.overdue.contains(p))))),
@@ -532,7 +572,7 @@ module watched_namespace {
     MODE = Map("old" -> "P", "new" -> "P"), NEXT = Map("old" -> "new"),
     FOLLOWS_GOAWAY = false, WATCHERS = Set("a", "b"), VIEWERS = Set(), DRAINABLE = Set(),
     SPLIT_HORIZON = true, LOOKUPS = 3, FIX_PUBLISH_OK_REASON = true,
-    SILENT = Set(), PATIENCE = true,
+    SILENT = Set(), SLOW = Set(), PATIENCE = true,
     CHECKED = Set("noRelayLoop"),
   ).*
 }
@@ -545,7 +585,7 @@ module watched_namespace_without_split_horizon {
     MODE = Map("old" -> "P", "new" -> "P"), NEXT = Map("old" -> "new"),
     FOLLOWS_GOAWAY = false, WATCHERS = Set("a", "b"), VIEWERS = Set(), DRAINABLE = Set(),
     SPLIT_HORIZON = false, LOOKUPS = 3, FIX_PUBLISH_OK_REASON = true,
-    SILENT = Set(), PATIENCE = true,
+    SILENT = Set(), SLOW = Set(), PATIENCE = true,
     CHECKED = Set("noRelayLoop"),
   ).*
 }
@@ -559,7 +599,7 @@ module move_publish {
     MODE = Map("old" -> "P", "new" -> "P"), NEXT = Map("old" -> "new"),
     FOLLOWS_GOAWAY = false, WATCHERS = Set("a", "b"), VIEWERS = Set("a", "c"), DRAINABLE = Set(),
     SPLIT_HORIZON = true, LOOKUPS = 3, FIX_PUBLISH_OK_REASON = true,
-    SILENT = Set(), PATIENCE = true,
+    SILENT = Set(), SLOW = Set(), PATIENCE = true,
     CHECKED = Set("noRelayLoop", "viewerNotRefused", "viewerNotEnded"),
   ).*
 }
@@ -572,7 +612,7 @@ module move_publish_without_lookups {
     MODE = Map("old" -> "P", "new" -> "P"), NEXT = Map("old" -> "new"),
     FOLLOWS_GOAWAY = false, WATCHERS = Set("a", "b"), VIEWERS = Set("a", "c"), DRAINABLE = Set(),
     SPLIT_HORIZON = true, LOOKUPS = 0, FIX_PUBLISH_OK_REASON = true,
-    SILENT = Set(), PATIENCE = true,
+    SILENT = Set(), SLOW = Set(), PATIENCE = true,
     CHECKED = Set("viewerNotEnded"),
   ).*
 }
@@ -586,7 +626,7 @@ module move_namespace {
     MODE = Map("old" -> "N", "new" -> "N"), NEXT = Map("old" -> "new"),
     FOLLOWS_GOAWAY = false, WATCHERS = Set(), VIEWERS = Set("c"), DRAINABLE = Set(),
     SPLIT_HORIZON = true, LOOKUPS = 3, FIX_PUBLISH_OK_REASON = true,
-    SILENT = Set(), PATIENCE = true,
+    SILENT = Set(), SLOW = Set(), PATIENCE = true,
     CHECKED = Set("noRelayLoop", "viewerNotRefused", "viewerNotEnded"),
   ).*
 }
@@ -600,7 +640,7 @@ module move_namespace_new_viewer {
     MODE = Map("old" -> "N", "new" -> "N"), NEXT = Map("old" -> "new"),
     FOLLOWS_GOAWAY = false, WATCHERS = Set(), VIEWERS = Set("c"), DRAINABLE = Set(),
     SPLIT_HORIZON = true, LOOKUPS = 3, FIX_PUBLISH_OK_REASON = true,
-    SILENT = Set(), PATIENCE = true,
+    SILENT = Set(), SLOW = Set(), PATIENCE = true,
     CHECKED = Set("viewerNotRefused"),
   ).*
 }
@@ -614,7 +654,7 @@ module move_namespace_watched_target {
     MODE = Map("old" -> "N", "new" -> "N"), NEXT = Map("old" -> "new"),
     FOLLOWS_GOAWAY = false, WATCHERS = Set(), VIEWERS = Set("b", "c"), DRAINABLE = Set(),
     SPLIT_HORIZON = true, LOOKUPS = 3, FIX_PUBLISH_OK_REASON = true,
-    SILENT = Set(), PATIENCE = true,
+    SILENT = Set(), SLOW = Set(), PATIENCE = true,
     CHECKED = Set("viewerNotEnded"),
   ).*
 }
@@ -628,7 +668,7 @@ module go_away {
     MODE = Map("old" -> "NP", "new" -> "NP"), NEXT = Map("old" -> "new"),
     FOLLOWS_GOAWAY = true, WATCHERS = Set("a"), VIEWERS = Set("c"), DRAINABLE = Set("a"),
     SPLIT_HORIZON = true, LOOKUPS = 3, FIX_PUBLISH_OK_REASON = true,
-    SILENT = Set(), PATIENCE = true,
+    SILENT = Set(), SLOW = Set(), PATIENCE = true,
     CHECKED = Set("noRelayLoop", "viewerNotRefused", "viewerNotEnded"),
   ).*
 }
@@ -642,7 +682,7 @@ module move_publish_to_namespace {
     MODE = Map("old" -> "P", "new" -> "N"), NEXT = Map("old" -> "new"),
     FOLLOWS_GOAWAY = false, WATCHERS = Set("c"), VIEWERS = Set("c"), DRAINABLE = Set(),
     SPLIT_HORIZON = true, LOOKUPS = 3, FIX_PUBLISH_OK_REASON = true,
-    SILENT = Set(), PATIENCE = true,
+    SILENT = Set(), SLOW = Set(), PATIENCE = true,
     CHECKED = Set("noRelayLoop", "viewerNotRefused", "viewerNotEnded"),
   ).*
 }
@@ -656,7 +696,7 @@ module move_publish_to_namespace_without_fix_publish_ok_reason {
     MODE = Map("old" -> "P", "new" -> "N"), NEXT = Map("old" -> "new"),
     FOLLOWS_GOAWAY = false, WATCHERS = Set("c"), VIEWERS = Set("c"), DRAINABLE = Set(),
     SPLIT_HORIZON = true, LOOKUPS = 3, FIX_PUBLISH_OK_REASON = false,
-    SILENT = Set(), PATIENCE = true,
+    SILENT = Set(), SLOW = Set(), PATIENCE = true,
     CHECKED = Set("viewerNotEnded"),
   ).*
 }
@@ -669,7 +709,7 @@ module go_away_drain {
     MODE = Map("old" -> "NP", "new" -> "NP"), NEXT = Map("old" -> "new"),
     FOLLOWS_GOAWAY = true, WATCHERS = Set("a"), VIEWERS = Set("c"), DRAINABLE = Set("a"),
     SPLIT_HORIZON = true, LOOKUPS = 3, FIX_PUBLISH_OK_REASON = true,
-    SILENT = Set(), PATIENCE = true,
+    SILENT = Set(), SLOW = Set(), PATIENCE = true,
     CHECKED = Set("drainedIsReleased"),
   ).*
 }
@@ -683,7 +723,7 @@ module forwarded_publish {
     MODE = Map("old" -> "P", "new" -> "N"), NEXT = Map("old" -> "new"),
     FOLLOWS_GOAWAY = false, WATCHERS = Set("a"), VIEWERS = Set("c"), DRAINABLE = Set(),
     SPLIT_HORIZON = true, LOOKUPS = 3, FIX_PUBLISH_OK_REASON = true,
-    SILENT = Set(), PATIENCE = true,
+    SILENT = Set(), SLOW = Set(), PATIENCE = true,
     CHECKED = Set("viewerNotRefused"),
   ).*
 }
@@ -697,7 +737,7 @@ module silent_publisher {
     MODE = Map("old" -> "N", "new" -> "N", "mute" -> "N"), NEXT = Map("old" -> "new"),
     FOLLOWS_GOAWAY = false, WATCHERS = Set(), VIEWERS = Set("b", "c"), DRAINABLE = Set(),
     SPLIT_HORIZON = true, LOOKUPS = 3, FIX_PUBLISH_OK_REASON = true,
-    SILENT = Set("mute"), PATIENCE = true,
+    SILENT = Set("mute"), SLOW = Set(), PATIENCE = true,
     CHECKED = Set("noRelayLoop", "viewerNotEnded", "silenceStarvesNoViewer"),
   ).*
 }
@@ -710,7 +750,7 @@ module silent_publisher_beside_viewer {
     MODE = Map("old" -> "N", "new" -> "N", "mute" -> "N"), NEXT = Map("old" -> "new"),
     FOLLOWS_GOAWAY = false, WATCHERS = Set(), VIEWERS = Set("c"), DRAINABLE = Set(),
     SPLIT_HORIZON = true, LOOKUPS = 3, FIX_PUBLISH_OK_REASON = true,
-    SILENT = Set("mute"), PATIENCE = true,
+    SILENT = Set("mute"), SLOW = Set(), PATIENCE = true,
     CHECKED = Set("noRelayLoop", "viewerNotRefused", "viewerNotEnded", "silenceStarvesNoViewer"),
   ).*
 }
@@ -724,7 +764,7 @@ module silent_publisher_beside_viewer_without_patience {
     MODE = Map("old" -> "N", "new" -> "N", "mute" -> "N"), NEXT = Map("old" -> "new"),
     FOLLOWS_GOAWAY = false, WATCHERS = Set(), VIEWERS = Set("c"), DRAINABLE = Set(),
     SPLIT_HORIZON = true, LOOKUPS = 3, FIX_PUBLISH_OK_REASON = true,
-    SILENT = Set("mute"), PATIENCE = false,
+    SILENT = Set("mute"), SLOW = Set(), PATIENCE = false,
     CHECKED = Set("viewerNotEnded"),
   ).*
 }
@@ -739,7 +779,20 @@ module silent_publisher_refused_before_move {
     MODE = Map("old" -> "N", "new" -> "N", "mute" -> "N"), NEXT = Map("old" -> "new"),
     FOLLOWS_GOAWAY = false, WATCHERS = Set(), VIEWERS = Set("c"), DRAINABLE = Set(),
     SPLIT_HORIZON = true, LOOKUPS = 3, FIX_PUBLISH_OK_REASON = true,
-    SILENT = Set("mute"), PATIENCE = true,
+    SILENT = Set("mute"), SLOW = Set(), PATIENCE = true,
     CHECKED = Set("viewerNotRefused"),
+  ).*
+}
+
+// A publisher that answers late is watched from another relay all the same.
+// expect: ok
+module slow_publisher {
+  import relay_handover(
+    RELAYS = Set("a", "b", "c"), HOME = Map("old" -> "b", "new" -> "a"),
+    MODE = Map("old" -> "N", "new" -> "N"), NEXT = Map("old" -> "new"),
+    FOLLOWS_GOAWAY = false, WATCHERS = Set(), VIEWERS = Set("b", "c"), DRAINABLE = Set(),
+    SPLIT_HORIZON = true, LOOKUPS = 3, FIX_PUBLISH_OK_REASON = true,
+    SILENT = Set(), SLOW = Set("old"), PATIENCE = true,
+    CHECKED = Set("noRelayLoop", "viewerNotRefused", "viewerNotEnded"),
   ).*
 }
