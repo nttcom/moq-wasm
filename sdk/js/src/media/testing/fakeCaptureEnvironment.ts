@@ -158,8 +158,8 @@ class FakeMediaBroadcast {
   async publishTrack(
     name: string,
     retentionMs?: number,
-    _publish?: boolean,
-    _datagram?: boolean,
+    publish?: boolean,
+    datagram?: boolean,
     priority?: number
   ): Promise<FakeTrackWriter> {
     if (this.publishTrackFailure) {
@@ -170,6 +170,8 @@ class FakeMediaBroadcast {
       namespace: [...this.namespace],
       track: name,
       options: { priority, retentionMs },
+      publish,
+      datagram,
       writer
     })
     return writer
@@ -191,6 +193,8 @@ export type FakePublishedTrack = {
   namespace: string[]
   track: string
   options: PublishTrackOptions
+  publish?: boolean
+  datagram?: boolean
   writer: FakeTrackWriter
 }
 

@@ -4,6 +4,7 @@ import {
   type KeyRotationNeeded,
   type LocalBroadcast,
   type LocalSource,
+  type TrackWriter,
   RemoteBroadcast,
   createBroadcast,
   parseCatalog,
@@ -21,16 +22,22 @@ let publisherSession: MoqSession | undefined
 let publisherKeys: KeyRing | undefined
 let broadcast: LocalBroadcast | undefined
 let source: LocalSource | undefined
+let rawTrack: TrackWriter | undefined
 
 async function publish(url: string, namespace: string[]): Promise<void> {
   publisherSession = await MoqSession.connect(url, connectOptions())
   publisherKeys = KeyRing.withSendKey(1n, KEY1)
   broadcast = await createBroadcast(publisherSession, namespace, { keys: publisherKeys, offerChat: true })
   source = await broadcast.addSource('camera', { label: 'Camera', video: true, audio: true })
+  rawTrack = await broadcast.publishTrack('events', { priority: 64 })
 }
 
 async function sendChat(text: string): Promise<void> {
   await broadcast!.eventTimeline('chat').send(text)
+}
+
+async function sendRaw(payload: string): Promise<void> {
+  await rawTrack!.write(new TextEncoder().encode(payload), true, undefined)
 }
 
 function prepareKey2(): void {
@@ -73,6 +80,9 @@ let remote: RemoteBroadcast | undefined
 let chatSubscription: MoqSubscription | undefined
 let chatTexts: string[] = []
 let chatErrors: string[] = []
+let rawSubscription: MoqSubscription | undefined
+let rawPayloads: string[] = []
+let rawErrors: string[] = []
 let subscriberAudioLevels = 0
 let lastAudioLevel: { level: number; voiceActivity: boolean } | undefined
 
@@ -115,6 +125,19 @@ async function subscribeChat(namespace: string[]): Promise<void> {
   })()
 }
 
+async function subscribeRaw(namespace: string[]): Promise<void> {
+  rawSubscription = await subscriberSession!.subscribe(namespace, 'events', { keys: subscriberKeys })
+  void (async () => {
+    try {
+      for await (const object of rawSubscription!) {
+        rawPayloads.push(new TextDecoder().decode(object.objectPayload))
+      }
+    } catch (error) {
+      rawErrors.push(error instanceof Error ? error.message : String(error))
+    }
+  })()
+}
+
 function prepareSubscriberKey2(): void {
   subscriberKeys!.addKey(2n, KEY2)
 }
@@ -132,7 +155,9 @@ function subscriberSnapshot() {
     lastAudioLevel,
     playingAudioLevel: view?.playingAudioLevel(),
     chatTexts: [...chatTexts],
-    chatErrors: [...chatErrors]
+    chatErrors: [...chatErrors],
+    rawPayloads: [...rawPayloads],
+    rawErrors: [...rawErrors]
   }
 }
 
@@ -245,6 +270,10 @@ async function probeWire(namespace: string[]) {
     ? audioHeaders.map((extension: { id: number }) => extension.id)
     : []
 
+  const rawSubscription = await session.subscribeCurrentGroup(namespace, 'events')
+  const rawObjects = await nextObjects(rawSubscription, 1, 10_000)
+  const rawPlain = rawObjects.map((object) => new TextDecoder().decode(object.objectPayload))
+
   return {
     catalogCount: catalogObjects.length,
     catalogParsed,
@@ -254,18 +283,22 @@ async function probeWire(namespace: string[]) {
     chatPlain,
     audioCount: audioObjects.length,
     audioHeaderIds,
-    audioProtectedHeaders: audioHeaderIds.includes(AUDIO_LEVEL_ID) || audioHeaderIds.includes(VIDEO_CONFIG_ID)
+    audioProtectedHeaders: audioHeaderIds.includes(AUDIO_LEVEL_ID) || audioHeaderIds.includes(VIDEO_CONFIG_ID),
+    rawCount: rawObjects.length,
+    rawPlain
   }
 }
 
 const api = {
   publish,
   sendChat,
+  sendRaw,
   prepareKey2,
   useKey2,
   validateKeyRing,
   startSubscriber,
   subscribeChat,
+  subscribeRaw,
   prepareSubscriberKey2,
   subscriberSnapshot,
   startWrongKey,

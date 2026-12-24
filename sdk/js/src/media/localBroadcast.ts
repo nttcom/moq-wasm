@@ -1,5 +1,5 @@
-import { checkInteger, type MoqSession } from '../core/session'
-import type { MediaBroadcast } from '../../pkg/moqt'
+import { checkInteger, type MoqSession, type PublishTrackOptions } from '../core/session'
+import type { MediaBroadcast, TrackWriter } from '../../pkg/moqt'
 import { forwardSdkLog, sdkLog } from '../core/log'
 import { registerPublisherStats } from '../core/telemetry'
 import { audioTrackName, rejectedName, sourceTrackNames } from './sourceNames'
@@ -48,8 +48,8 @@ export type EventTimelineOffer = {
 }
 
 export type LocalBroadcastOptions = {
-  /// Encrypts every object of the broadcast (catalog, media, and event
-  /// timelines); requires MoQT draft-18.
+  /// Encrypts every object of the broadcast (catalog, media, event timelines,
+  /// and tracks published with `publishTrack`); requires MoQT draft-18.
   keys?: KeyRing
   /// Lists the `chat` track in the catalog; write it with
   /// `broadcast.eventTimeline('chat')`.
@@ -145,6 +145,16 @@ export interface LocalBroadcast {
   source(name: string): LocalSource | undefined
   /// Ends the source's tracks with PUBLISH_DONE and stops the devices the SDK captured.
   removeSource(name: string): Promise<void>
+  /// Publishes a raw data track `name` in the broadcast's namespace, encrypted
+  /// when the broadcast has `keys` and plaintext otherwise. The catalog does
+  /// not list it; subscribers take it by name with
+  /// `session.subscribe(namespace, name, { keys })`. Rejects for a name the
+  /// broadcast writes itself (empty, `catalog`, `chat`, ending in `_audio`,
+  /// `_cmaf` or `_timeline`, an offered event timeline, or a track of a
+  /// present or pending source), once the broadcast is closed, and with the
+  /// relay's error. Calling it again with a name already published returns a
+  /// new writer on the same track. `close()` ends the track.
+  publishTrack(name: string, options?: PublishTrackOptions): Promise<TrackWriter>
   /// `removeSource` for every source, then ends the catalog with PUBLISH_DONE
   /// and withdraws the namespace with PUBLISH_NAMESPACE_DONE (MSF §11.4). The
   /// session stays open. Rejects with a source's failure once every source
@@ -205,6 +215,7 @@ function reporter(session: MoqSession, onError: ((error: unknown) => void) | und
 class Broadcast implements LocalBroadcast {
   private readonly sources = new Map<string, Source>()
   private readonly pending = new Set<string>()
+  private readonly rawTracks = new Set<string>()
   private readonly timelines = new Map<string, EventTimelineWriter>()
   private readonly startedAtMs = performance.now()
   private closed = false
@@ -248,8 +259,10 @@ class Broadcast implements LocalBroadcast {
       name,
       (input.renditions ?? []).map((rendition) => rendition.name)
     )
-    this.checkName(name, trackNames)
-    this.pending.add(name)
+    this.checkName(name, trackNames, 'source')
+    for (const track of trackNames) {
+      this.pending.add(track)
+    }
     try {
       const tracks = await capture(input)
       try {
@@ -261,6 +274,33 @@ class Broadcast implements LocalBroadcast {
         release(tracks)
         throw error
       }
+    } finally {
+      for (const track of trackNames) {
+        this.pending.delete(track)
+      }
+    }
+  }
+
+  async publishTrack(name: string, options: PublishTrackOptions = {}): Promise<TrackWriter> {
+    if (this.closed) {
+      throw new Error('the broadcast is closed')
+    }
+    checkInteger('publisher priority', options.priority, 0, 0xff)
+    this.checkName(name, [name], 'track')
+    this.pending.add(name)
+    try {
+      const writer = await this.broadcast.publishTrack(
+        name,
+        options.retentionMs,
+        options.publish,
+        options.datagram,
+        options.priority
+      )
+      if (this.closed) {
+        throw new Error('the broadcast is closed')
+      }
+      this.rawTracks.add(name)
+      return writer
     } finally {
       this.pending.delete(name)
     }
@@ -355,18 +395,26 @@ class Broadcast implements LocalBroadcast {
     }
   }
 
-  private checkName(name: string, trackNames: string[]): void {
-    const reason = rejectedName(name, trackNames, this.takenNames())
+  private checkName(name: string, trackNames: string[], kind: 'source' | 'track'): void {
+    const reason = rejectedName(name, trackNames, this.takenNames(kind === 'source'))
     if (reason) {
-      throw new Error(`a source cannot be named ${JSON.stringify(name)}: ${reason}`)
+      throw new Error(`a ${kind} cannot be named ${JSON.stringify(name)}: ${reason}`)
     }
   }
 
-  private takenNames(): Set<string> {
+  private takenNames(includeRawTracks = true): Set<string> {
     const names = new Set<string>(this.pending)
     for (const source of this.sources.values()) {
       for (const track of source.trackNames) {
         names.add(track)
+      }
+    }
+    for (const name of this.offers.keys()) {
+      names.add(name)
+    }
+    if (includeRawTracks) {
+      for (const name of this.rawTracks) {
+        names.add(name)
       }
     }
     return names

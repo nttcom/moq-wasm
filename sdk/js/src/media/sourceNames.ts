@@ -26,7 +26,7 @@ export function rejectedName(name: string, trackNames: string[], taken: Set<stri
     return `it ends in ${DERIVED_SUFFIXES.join(', ')}`
   }
   if (trackNames.some((track) => taken.has(track))) {
-    return 'another source publishes a track of that name'
+    return 'the broadcast already publishes a track of that name'
   }
   return undefined
 }
