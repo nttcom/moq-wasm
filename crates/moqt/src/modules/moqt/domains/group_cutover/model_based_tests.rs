@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use quint_replay::{Step, de, negative_as_none, replay_all};
+use quint_replay::{Step, negative_as_none, replay_all};
 use serde::{Deserialize, Deserializer};
 
 use super::*;
@@ -28,7 +28,7 @@ fn cut<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Err
     #[serde(tag = "tag", content = "value")]
     enum Cutover {
         Waiting,
-        At(#[serde(with = "de::As::<de::Integer>")] u64),
+        At(u64),
     }
     Ok(match Cutover::deserialize(deserializer)? {
         Cutover::Waiting => None,

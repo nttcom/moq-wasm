@@ -10,7 +10,6 @@ use std::{collections::BTreeMap, fmt::Debug, fs, io::Write, path::PathBuf};
 use serde::{Deserialize, Deserializer, de::DeserializeOwned};
 use tokio::runtime::{Builder, RngSeed};
 
-pub use itf::de;
 pub use pretty_assertions::assert_eq;
 pub use serde_json::Value;
 
@@ -128,8 +127,9 @@ pub trait Driver: Sized {
     /// The model's variables, without the `<instance>::` prefix: the value of
     /// the variable when the model has one, else a record of all of them.
     ///
-    /// Sum types arrive as `{tag, value}`. Integers inside a tagged enum need
-    /// `de::As<de::Integer>`, because serde buffers them as strings.
+    /// Sum types arrive as `{tag, value}`: use
+    /// `#[serde(tag = "tag", content = "value")]`. Fields that `State` does
+    /// not have are ignored.
     type State: DeserializeOwned + Debug;
 
     async fn new(init: &Self::State) -> Self;
@@ -141,70 +141,73 @@ pub trait Driver: Sized {
     fn check(&mut self, model: &Self::State);
 }
 
-/// Replays every trace in `MODEL_TRACES`, each on a runtime of its own with a
-/// paused clock and a fixed seed for the order of `select!` branches.
+/// Replays every trace in `MODEL_TRACES` with a [`Driver`] of its own.
 pub fn replay_all<D: Driver>() {
-    let replayed = replay::<D>(&traces());
+    replay_every_trace(replay::<D>);
+}
+
+/// Runs `replay` on every trace in `MODEL_TRACES`, each on a runtime of its own
+/// with a paused clock. The order of `select!` branches differs between traces
+/// and is the same in every run. `replay` counts the steps of each action.
+pub fn replay_every_trace(replay: impl AsyncFn(&Trace, &mut BTreeMap<String, usize>)) {
+    let mut replayed = BTreeMap::new();
+    for (index, trace) in traces().iter().enumerate() {
+        Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
+            .rng_seed(RngSeed::from_bytes(&index.to_le_bytes()))
+            .build()
+            .unwrap()
+            .block_on(replay(trace, &mut replayed));
+    }
     // Not `eprintln!`, which a passing test keeps to itself.
     writeln!(std::io::stderr(), "replayed steps: {replayed:?}").unwrap();
 }
 
-/// Returns the number of replayed steps per action.
-fn replay<D: Driver>(traces: &[Trace]) -> BTreeMap<String, usize> {
-    let mut replayed = BTreeMap::new();
-    for trace in traces {
-        let path = trace.path.display();
-        let steps: Vec<Step<D::State>> = trace
-            .states
+async fn replay<D: Driver>(trace: &Trace, replayed: &mut BTreeMap<String, usize>) {
+    let path = trace.path.display();
+    let steps: Vec<Step<D::State>> = trace
+        .states
+        .iter()
+        .enumerate()
+        .map(|(index, state)| {
+            load(state).unwrap_or_else(|error| panic!("{path} step {index}: {error}"))
+        })
+        .collect();
+    eprintln!("{path} init");
+    let mut driver = D::new(&steps[0].state).await;
+    driver.check(&steps[0].state);
+    for (index, pair) in steps.windows(2).enumerate() {
+        let (before, step) = (&pair[0].state, &pair[1]);
+        let picks: String = step
+            .picks
             .iter()
-            .enumerate()
-            .map(|(index, state)| {
-                load(state).unwrap_or_else(|error| panic!("{path} step {index}: {error}"))
+            .map(|(name, value)| {
+                let value = value
+                    .get("#bigint")
+                    .and_then(Value::as_str)
+                    .map_or_else(|| value.to_string(), str::to_owned);
+                format!(" {name}={value}")
             })
             .collect();
-        Builder::new_current_thread()
-            .enable_all()
-            .start_paused(true)
-            .rng_seed(RngSeed::from_bytes(b"quint-replay"))
-            .build()
-            .unwrap()
-            .block_on(async {
-                eprintln!("{path} init");
-                let mut driver = D::new(&steps[0].state).await;
-                driver.check(&steps[0].state);
-                for (index, pair) in steps.windows(2).enumerate() {
-                    let (before, step) = (&pair[0].state, &pair[1]);
-                    let picks: String = step
-                        .picks
-                        .iter()
-                        .map(|(name, value)| {
-                            let value = value
-                                .get("#bigint")
-                                .and_then(Value::as_str)
-                                .map_or_else(|| value.to_string(), str::to_owned);
-                            format!(" {name}={value}")
-                        })
-                        .collect();
-                    eprintln!("{path} step {}: {}{picks}", index + 1, step.action);
-                    driver.step(before, step).await;
-                    driver.check(&step.state);
-                    *replayed.entry(step.action.clone()).or_default() += 1;
-                }
-            });
+        eprintln!("{path} step {}: {}{picks}", index + 1, step.action);
+        driver.step(before, step).await;
+        driver.check(&step.state);
+        *replayed.entry(step.action.clone()).or_default() += 1;
     }
-    replayed
 }
 
 fn load<S: DeserializeOwned>(state: &Value) -> Result<Step<S>, itf::Error> {
     let record = state.as_object().unwrap();
-    let mut variables: serde_json::Map<String, Value> = record
-        .iter()
-        .filter(|(key, _)| !key.starts_with("mbt::") && !key.starts_with('#'))
-        .map(|(key, value)| {
-            let name = key.rsplit("::").next().unwrap();
-            (name.to_owned(), value.clone())
-        })
-        .collect();
+    let mut variables = serde_json::Map::new();
+    for (key, value) in record {
+        if key.starts_with("mbt::") || key.starts_with('#') {
+            continue;
+        }
+        let name = key.rsplit("::").next().unwrap();
+        let previous = variables.insert(name.to_owned(), value.clone());
+        assert!(previous.is_none(), "two variables are named {name}");
+    }
     let model = if variables.len() == 1 {
         std::mem::take(variables.values_mut().next().unwrap())
     } else {
@@ -236,7 +239,7 @@ mod tests {
     #[serde(tag = "tag", content = "value")]
     enum Cut {
         Waiting,
-        At(#[serde(with = "de::As::<de::Integer>")] u64),
+        At(u64),
     }
 
     #[derive(Debug, Deserialize)]
@@ -299,8 +302,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_single_variable_is_the_state() {
+    #[tokio::test]
+    async fn a_single_variable_is_the_state() {
         // Arrange
         let waiting = json!({ "tag": "Waiting", "value": { "#tup": [] } });
         let at = json!({ "tag": "At", "value": int(4) });
@@ -314,8 +317,10 @@ mod tests {
             ],
         };
 
+        let mut replayed = BTreeMap::new();
+
         // Act
-        let replayed = replay::<SingleDriver>(&[trace]);
+        replay::<SingleDriver>(&trace, &mut replayed).await;
 
         // Assert
         assert_eq!(replayed, BTreeMap::from([("advance".to_owned(), 1)]));

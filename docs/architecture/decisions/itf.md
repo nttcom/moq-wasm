@@ -12,7 +12,7 @@ The model-based tests each parsed the model state field by field from `serde_jso
 
 ## Alternatives
 
-- **Hand-written parsing with `serde_json`:** No new crate, but every test repeats the field mapping, and a field the model adds or renames is easy to miss.
+- **Hand-written parsing with `serde_json`:** No new crate, but every test repeats the field mapping.
 - **`quint-connect` 0.1.2:** Provides a whole replay framework, but its `Driver::step` is synchronous only, one driver is used for all traces, a step cannot see the previous state, and it has no `--invariant` option.
 - **Own `serde::Deserializer` over ITF:** Reimplements what `itf` does.
 
@@ -23,5 +23,5 @@ Use `itf` for the values only. `quint-replay` keeps its own loading of traces an
 ## Consequences
 
 - **Positive:** A test derives `Deserialize` on the state it compares.
-- **Negative:** Integers inside a tagged enum need `itf::de::{As, Integer}`, because `serde` buffers them before `itf` sees the target type.
+- **Negative:** `serde` ignores a model field the test does not declare, so a field added to the model is not compared until the test adds it.
 - **Negative:** It adds `serde_with` and `dashu-int` to the lock.

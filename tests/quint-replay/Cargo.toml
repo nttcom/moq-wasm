@@ -10,3 +10,6 @@ pretty_assertions = "1.4"
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["rt", "time", "test-util"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros"] }
