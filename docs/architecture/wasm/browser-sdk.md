@@ -234,7 +234,7 @@ const remotes = await watchBroadcasts(session, ['room'], {
 | --- | --- |
 | `botNamespace(room, botType)` | `bot-dispatcher` が起動した bot の namespace `[...room, 'bots', botType]` を返す |
 | `botTypeOf(room, namespace)` | `[...room, 'bots', <type>]` なら `<type>`、それ以外は `undefined` |
-| `subscribeTranscript(session, room, onRecords)` | `botNamespace(room, 'transcriber')` の `transcript` track（MSF event timeline）を `subscribeCurrentGroup` で購読し、変化ごとに `TranscriptRecord[]`（`{ startedAtMs, speaker, text, live }`、joining FETCH 履歴は `live: false`、壊れた object/record・有効な `M` のない record・`text` のない chat/transcript はスキップ）を通知。不在時は `RequestError` で reject（`onBotChange`/`botTypeOf` 検知後に呼ぶ）。返り値 `TranscriptSubscription` は `{ done, close() }` |
+| `subscribeTranscript(session, room, onRecords)` | `botNamespace(room, 'transcriber')` の `transcript` track（MSF event timeline）を `subscribeCurrentGroup` で購読し、変化ごとに `TranscriptRecord[]`（`{ startedAtMs, speaker, text, live }`、joining FETCH 履歴は `live: false`、壊れた object/record・有効な `M` のない record・`text` のない chat/transcript はスキップ）を通知。購読中は、SUBSCRIBE が `InternalError`/`Timeout` で拒否されたとき・最終コード（`TRACK_ENDED`/`SUBSCRIPTION_ENDED`/`UNAUTHORIZED`/`MALFORMED_TRACK`）以外の `PUBLISH_DONE` で終わったとき・読み取りが失敗したときは 1 秒後に再購読し、既に通知した記録を引き継ぐ。不在時は `RequestError` で reject（`onBotChange`/`botTypeOf` 検知後に呼ぶ）。返り値 `TranscriptSubscription` は `{ done, close() }` で、`done` は最終 `PUBLISH_DONE`（再購読できない場合は最後の `PUBLISH_DONE`）、セッション終了・`close()`・再購読不可では `undefined` で解決 |
 
 ## 電話をつなぐ `PhoneCall`
 SIP gateway（[`sip-gateway/architecture.md`](../sip-gateway/architecture.md)）とページを1対1で接続する。ページは発呼せず、アプリサーバから受け取った `call_id` / namespace で参加する。
