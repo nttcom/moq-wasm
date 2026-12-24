@@ -2566,6 +2566,7 @@ dependencies = [
  "hyper 1.13.1",
  "hyper-util",
  "moq-wasm",
+ "moqt",
  "reqwest",
  "rustls",
  "rustls-native-certs",
