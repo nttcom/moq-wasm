@@ -779,7 +779,9 @@ impl InMemoryLocalPubSubDirectory {
             forward: consumer.delivery_control().forward,
             ended: true,
         });
+        // In this order a Joining FETCH finds the subscription in one of them.
         self.ending_subscriptions.insert(key, ending.clone());
+        self.consumer_tracks.remove(&key);
         let guard = EndingSubscriptionGuard::new(self.ending_subscriptions.clone(), key, ending);
         consumer.end(reason, guard);
     }
@@ -1070,11 +1072,15 @@ impl InMemoryLocalPubSubDirectory {
         let track = entry.get_mut();
         // Dropping the consumer stops its runner without PUBLISH_DONE: the
         // subscriber ended the subscription (draft-14 §5.1).
-        let removed_consumer = track.consumers.remove(&key);
-        self.consumer_tracks.remove(&key);
-        let removed_consumer = removed_consumer?;
-        if let Some(end) = end {
-            self.end_consumer(key, removed_consumer, end);
+        match (track.consumers.remove(&key), end) {
+            (Some(consumer), Some(end)) => self.end_consumer(key, consumer, end),
+            (Some(_), None) => {
+                self.consumer_tracks.remove(&key);
+            }
+            (None, _) => {
+                self.consumer_tracks.remove(&key);
+                return None;
+            }
         }
         let released_upstream_subscriptions = self.release_unwanted_producers(entry);
         Some(RemovedDownstreamSubscription {
@@ -1140,7 +1146,6 @@ impl InMemoryLocalPubSubDirectory {
             .collect();
         for key in relay_keys {
             if let Some(consumer) = track.consumers.remove(&key) {
-                self.consumer_tracks.remove(&key);
                 self.end_consumer(key, consumer, PublishDoneReason::publisher_session_closed());
             }
         }
@@ -1149,7 +1154,6 @@ impl InMemoryLocalPubSubDirectory {
 
     fn end_downstream_subscriptions(&self, track: &mut Track, end: PublishDoneReason) {
         for (key, consumer) in track.consumers.drain() {
-            self.consumer_tracks.remove(&key);
             self.end_consumer(key, consumer, end.clone());
         }
     }
