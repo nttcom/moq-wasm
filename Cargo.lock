@@ -4022,6 +4022,7 @@ dependencies = [
  "proptest",
  "quint-replay",
  "redis",
+ "serde",
  "telemetry",
  "telemetry-otlp",
  "thiserror 2.0.21",

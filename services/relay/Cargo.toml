@@ -29,3 +29,4 @@ tracing-subscriber = { workspace = true, default-features = true }
 telemetry-otlp = { path = "../../crates/telemetry-otlp", features = ["testing"] }
 tokio = { workspace = true, features = ["test-util"] }
 proptest = { workspace = true, features = ["std"] }
+serde = { workspace = true, features = ["derive"] }
