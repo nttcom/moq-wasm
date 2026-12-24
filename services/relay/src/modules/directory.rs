@@ -581,21 +581,19 @@ impl InMemoryLocalPubSubDirectory {
         }
     }
 
-    /// Starts an attempt for each publisher about to be sent a SUBSCRIBE. For
-    /// an entry that is gone, the ids name no attempt.
+    /// Starts an attempt for each publisher about to be sent a SUBSCRIBE; none
+    /// for an entry that is gone.
     pub(crate) fn start_attempts(
         &self,
         entry: &TrackEntry,
         publishers: impl IntoIterator<Item = (PublisherId, Attempt)>,
     ) -> Vec<AttemptId> {
-        let mut track = self.track_mut(entry);
+        let Some(mut track) = self.track_mut(entry) else {
+            return Vec::new();
+        };
         publishers
             .into_iter()
-            .map(|(publisher, attempt)| {
-                track.as_mut().map_or(AttemptId::NONE, |track| {
-                    track.search.start_for(publisher, attempt)
-                })
-            })
+            .map(|(publisher, attempt)| track.search.start_for(publisher, attempt))
             .collect()
     }
 
@@ -2722,11 +2720,11 @@ mod tests {
         // Arrange
         let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
         let entry = table.track_entry(&track_key).unwrap();
-        table.begin_upstream_subscribe(&entry, SECOND_PUBLISHER_SESSION, AttemptId::NONE);
+        let attempt = start_attempt(&table, &entry, Attempt::EXACT_CLIENT);
+        table.begin_upstream_subscribe(&entry, SECOND_PUBLISHER_SESSION, attempt);
 
         // Act
-        let second =
-            table.begin_upstream_subscribe(&entry, SECOND_PUBLISHER_SESSION, AttemptId::NONE);
+        let second = table.begin_upstream_subscribe(&entry, SECOND_PUBLISHER_SESSION, attempt);
 
         // Assert
         assert!(!second);
@@ -2737,7 +2735,8 @@ mod tests {
         // Arrange
         let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
         let entry = table.track_entry(&track_key).unwrap();
-        table.begin_upstream_subscribe(&entry, SECOND_PUBLISHER_SESSION, AttemptId::NONE);
+        let attempt = start_attempt(&table, &entry, Attempt::EXACT_CLIENT);
+        table.begin_upstream_subscribe(&entry, SECOND_PUBLISHER_SESSION, attempt);
 
         // Act
         let drained = table.drain_upstream_subscription(
@@ -2758,12 +2757,12 @@ mod tests {
         // Arrange
         let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
         let entry = table.track_entry(&track_key).unwrap();
-        table.begin_upstream_subscribe(&entry, SECOND_PUBLISHER_SESSION, AttemptId::NONE);
+        let attempt = start_attempt(&table, &entry, Attempt::EXACT_CLIENT);
+        table.begin_upstream_subscribe(&entry, SECOND_PUBLISHER_SESSION, attempt);
         table.end_upstream_subscribe(&entry, SECOND_PUBLISHER_SESSION);
 
         // Act
-        let after_end =
-            table.begin_upstream_subscribe(&entry, SECOND_PUBLISHER_SESSION, AttemptId::NONE);
+        let after_end = table.begin_upstream_subscribe(&entry, SECOND_PUBLISHER_SESSION, attempt);
 
         // Assert
         assert!(after_end);

@@ -392,19 +392,17 @@ module track {
     if (sub.attempts + 1 < UPSTREAM_ATTEMPTS) lookup(released, x, sub.attempts + 1)
     else { ...released, subs: released.subs.set(x, idleSub) }
 
-  // `subscribe_publishers`.
+  // `subscribe_publishers`, which starts nothing for an entry that is gone.
   pure def spawnTasks(state: State, g: int, publishers: Set[str]): State =
     val t = state.track
-    {
+    if (not(isLive(t, g))) state
+    else {
       ...state,
-      track:
-        if (isLive(t, g))
-          {
-            ...t,
-            pending: t.pending + publishers.size(),
-            pendingClient: t.pendingClient + publishers.filter(p => not(isRelay(p))).size(),
-          }
-        else t,
+      track: {
+        ...t,
+        pending: t.pending + publishers.size(),
+        pendingClient: t.pendingClient + publishers.filter(p => not(isRelay(p))).size(),
+      },
       tasks: state.tasks.union(publishers.map(p => { id: state.nextId, gen: g, pub: p, phase: Begin })),
       nextId: state.nextId + 1,
     }
