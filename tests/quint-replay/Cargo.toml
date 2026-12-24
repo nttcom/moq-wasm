@@ -2,7 +2,7 @@
 name = "quint-replay"
 version = "0.1.0"
 edition = "2024"
-description = "Reads the Quint traces that the crates' model-based tests replay; a dev-dependency only"
+description = "Replays Quint traces for the crates' model-based tests; a dev-dependency only"
 
 [dependencies]
 itf = "0.4"

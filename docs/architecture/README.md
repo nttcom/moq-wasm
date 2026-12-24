@@ -93,9 +93,11 @@ The `Used by` column lists the packages whose use the ADR records. `cargo tree -
 | `http` | [http.md](decisions/http.md) | `telemetry-otlp` |
 | `http-body-util` | [http-body-util.md](decisions/http-body-util.md) | `console`, `observability`, `recorder`, `http-server` |
 | `hyper`, `hyper-util` | [hyper.md](decisions/hyper.md) | `vts`, `observability`, `recorder`, `console`, `temporary-apps`, `http-server`, `bot-dispatcher` |
+| `itf` | [itf.md](decisions/itf.md) | `quint-replay` |
 | `nnnoiseless` | [nnnoiseless.md](decisions/nnnoiseless.md) | `noise-suppressor` |
 | `object_store` | [object_store.md](decisions/object_store.md) | `recorder`, `bot-dispatcher`, `app-registry` |
 | `opentelemetry` and its OTLP crates | [opentelemetry.md](decisions/opentelemetry.md) | `telemetry-otlp` |
+| `pretty_assertions` | [pretty_assertions.md](decisions/pretty_assertions.md) | `quint-replay` |
 | `proptest` | [proptest.md](decisions/proptest.md) | `moqt`, `mediapack`, `broadcast`, `relay`, `recorder`, `ingest-gateway`, `transcode` |
 | `pyo3`, `pyo3-build-config`, `maturin` | [pyo3.md](decisions/pyo3.md) | `python` |
 | `pyo3-async-runtimes` | [pyo3-async-runtimes.md](decisions/pyo3-async-runtimes.md) | `python` |

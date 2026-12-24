@@ -34,6 +34,6 @@ docs/architecture/moqt/models/mbt.sh ../../relay/models/track.qnt
 SEED=1 TRACES=100 docs/architecture/moqt/models/mbt.sh
 ```
 
-A test reads the traces with the dev-only crate `quint-replay` and replays them with a driver of its own.
+A new test implements `quint_replay::Driver` (dev-only crate `tests/quint-replay`) and calls `quint_replay::replay_all`, which reads the traces, deserializes each state, and replays them. Older tests read the traces with the same crate and have a replay loop of their own.
 
 A test drives the code at the granularity of the model's actions (for `new_group_requests.qnt`, `NewGroupRequests` and `ObjectNumbering`, with `now` passed in and the tokio clock paused). If a model action is the part of a task between two `.await`s, the driver must run the task one such part at a time: for `track.qnt`, the relay's sequences stop at each `TrackStep` (`services/relay/src/modules/test_support/track_steps.rs`) until the driver releases them.
