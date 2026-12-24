@@ -1,7 +1,7 @@
 use tokio::task::JoinHandle;
 use tracing::Instrument;
 
-use super::DownstreamPublish;
+use super::{DownstreamPublish, PublishOffer};
 use crate::modules::{
     control_plane::relay_context::RelayContext,
     domain::{session_id::SessionId, track_key::TrackKey},
@@ -16,12 +16,12 @@ impl DownstreamPublishTask {
         ctx: RelayContext,
         subscriber_session_id: SessionId,
         track_key: TrackKey,
-        forward: bool,
+        offer: PublishOffer,
     ) -> Self {
         let join_handle = tokio::spawn(
             async move {
                 match DownstreamPublish
-                    .send(&ctx, subscriber_session_id, &track_key, forward)
+                    .send(&ctx, subscriber_session_id, &track_key, offer)
                     .await
                 {
                     Ok(()) => tracing::debug!(
