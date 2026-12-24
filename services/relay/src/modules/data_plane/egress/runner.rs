@@ -7,7 +7,7 @@ use crate::modules::{
     data_plane::{PUBLISH_DONE_GRACE_PERIOD, cache::track_cache::TrackCache},
     domain::{
         delivery_control::DeliveryControl, delivery_stats::DeliveryStats,
-        ending_subscription::EndingSubscriptionSlot, publish_done_reason::PublishDoneReason,
+        ending_subscription::EndingSubscriptionGuard, publish_done_reason::PublishDoneReason,
         runner_signals::DownstreamRunnerSignals, session_id::SessionId, track_key::TrackKey,
     },
     session::{publisher::Publisher, subscription::DownstreamSubscription},
@@ -59,7 +59,7 @@ impl DeliveryEnd {
 pub(crate) struct EgressRunner {
     stop_receiver: oneshot::Receiver<PublishDoneReason>,
     delivery: Delivery,
-    ending_subscription: EndingSubscriptionSlot,
+    ending_subscription: oneshot::Receiver<EndingSubscriptionGuard>,
 }
 
 struct Delivery {

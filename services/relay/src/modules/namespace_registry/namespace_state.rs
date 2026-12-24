@@ -606,7 +606,7 @@ impl NamespaceState {
         {
             return Err(Skipped::AlreadyAnnounced);
         }
-        let announcement = AnnouncementId::new(self.next_announcement);
+        let announcement = AnnouncementId(self.next_announcement);
         self.next_announcement += 1;
         self.announced
             .entry(session_id)
@@ -628,7 +628,14 @@ impl NamespaceState {
         Ok(Delivery::PublishNamespaceDone)
     }
 
-    fn forget_one(&mut self, session_id: SessionId, track_namespace: &TrackNamespace) -> bool {
+    /// Forgets an announcement that gets no further PUBLISH_NAMESPACE_DONE:
+    /// withdrawn, refused or cancelled (draft-14 §6.2), or covered by no
+    /// subscription. Returns whether it was recorded.
+    pub(crate) fn forget_one(
+        &mut self,
+        session_id: SessionId,
+        track_namespace: &TrackNamespace,
+    ) -> bool {
         let Some(announced) = self.announced.get_mut(&session_id) else {
             return false;
         };
@@ -655,16 +662,6 @@ impl NamespaceState {
         if is_current {
             self.forget_one(session_id, track_namespace);
         }
-    }
-
-    /// Forgets an announcement that gets no PUBLISH_NAMESPACE_DONE: draft-14
-    /// §6.2 after PUBLISH_NAMESPACE_CANCEL, or one no subscription covers.
-    pub(crate) fn forget_cancelled_announcement(
-        &mut self,
-        session_id: SessionId,
-        track_namespace: &TrackNamespace,
-    ) {
-        self.forget_one(session_id, track_namespace);
     }
 
     pub(crate) fn forget_announced(

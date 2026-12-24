@@ -11,7 +11,7 @@ use crate::modules::{
     domain::{
         delivery_control::DeliveryControl,
         delivery_stats::{DeliveryCounters, DeliveryStats},
-        ending_subscription::{EndingSubscriptionGuard, EndingSubscriptionSlot},
+        ending_subscription::EndingSubscriptionGuard,
         new_group_request_gate::NewGroupRequestGate,
         publish_done_reason::PublishDoneReason,
         publisher_match::PublisherMatch,
@@ -79,7 +79,7 @@ pub(crate) struct Consumer {
     runner_stop_sender: oneshot::Sender<PublishDoneReason>,
     delivery_control_sender: watch::Sender<DeliveryControl>,
     delivery_stats: Arc<DeliveryStats>,
-    ending_subscription: EndingSubscriptionSlot,
+    ending_subscription_sender: oneshot::Sender<EndingSubscriptionGuard>,
 }
 
 impl Consumer {
@@ -91,7 +91,7 @@ impl Consumer {
         let (runner_stop_sender, stop_receiver) = oneshot::channel();
         let (delivery_control_sender, delivery_control_receiver) = watch::channel(delivery_control);
         let delivery_stats = Arc::new(DeliveryStats::default());
-        let ending_subscription = EndingSubscriptionSlot::default();
+        let (ending_subscription_sender, ending_subscription) = oneshot::channel();
         (
             Self {
                 subscription,
@@ -99,7 +99,7 @@ impl Consumer {
                 runner_stop_sender,
                 delivery_control_sender,
                 delivery_stats: delivery_stats.clone(),
-                ending_subscription: ending_subscription.clone(),
+                ending_subscription_sender,
             },
             DownstreamRunnerSignals {
                 stop_receiver,
@@ -111,7 +111,7 @@ impl Consumer {
     }
 
     pub(crate) fn end(self, reason: PublishDoneReason, guard: EndingSubscriptionGuard) {
-        self.ending_subscription.set(guard);
+        let _ = self.ending_subscription_sender.send(guard);
         let _ = self.runner_stop_sender.send(reason);
     }
 

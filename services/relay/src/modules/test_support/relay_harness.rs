@@ -532,7 +532,7 @@ impl RelayHarness {
                 stop_receiver,
                 delivery_control_receiver,
                 delivery_stats: delivery_stats.clone(),
-                ending_subscription: Default::default(),
+                ending_subscription: oneshot::channel().1,
             },
         );
         let join_handle = tokio::spawn(async move {

@@ -429,7 +429,7 @@ impl Model {
         {
             return Err(Skipped::AlreadyAnnounced);
         }
-        let announcement = AnnouncementId::new(self.next_announcement);
+        let announcement = AnnouncementId(self.next_announcement);
         self.next_announcement += 1;
         Ok(announcement)
     }
@@ -878,7 +878,7 @@ fn apply(state: &mut NamespaceState, operation: &Operation) -> Output {
             }))
         }
         Operation::NotCovered { session, namespace } => {
-            state.forget_cancelled_announcement(*session, &ns(NAMESPACES[*namespace]));
+            state.forget_one(*session, &ns(NAMESPACES[*namespace]));
             Output::None
         }
         Operation::ForgetAnnounced {

@@ -23,7 +23,7 @@ use crate::modules::{
     domain::{
         delivery_control::DeliveryControl,
         delivery_stats::DeliveryCounters,
-        ending_subscription::{EndingSubscription, EndingSubscriptionGuard},
+        ending_subscription::{EndingSubscriptionGuard, JoinableSubscription},
         publish_done_reason::PublishDoneReason,
         publisher_match::PublisherMatch,
         runner_signals::DownstreamRunnerSignals,
@@ -150,19 +150,11 @@ pub(crate) struct DownstreamSubscriptionState {
     pub(crate) delivery: DeliveryCounters,
 }
 
-/// A subscription a Joining FETCH may join: live, or ended and kept until its
-/// PUBLISH_DONE is sent.
-pub(crate) struct JoinableSubscription {
-    pub(crate) subscription: DownstreamSubscription,
-    pub(crate) forward: bool,
-    pub(crate) ended: bool,
-}
-
 pub(crate) struct InMemoryLocalPubSubDirectory {
     pub(crate) upstream_tracks: DashMap<TrackKey, Track>,
     next_track_generation: AtomicU64,
     consumer_tracks: DashMap<(SessionId, u64), TrackKey>,
-    ending_subscriptions: Arc<DashMap<(SessionId, u64), Arc<EndingSubscription>>>,
+    ending_subscriptions: Arc<DashMap<(SessionId, u64), Arc<JoinableSubscription>>>,
     rendezvous_waiters: DashMap<(SessionId, u64), RendezvousWaiterEntry>,
     draining_since_ms: OnceLock<u64>,
     lost_tracks: OnceLock<mpsc::UnboundedSender<LostTrack>>,
@@ -755,16 +747,6 @@ impl InMemoryLocalPubSubDirectory {
         })
     }
 
-    pub(crate) fn ending_subscription(
-        &self,
-        downstream_session_id: SessionId,
-        downstream_subscribe_id: u64,
-    ) -> Option<EndingSubscription> {
-        self.ending_subscriptions
-            .get(&(downstream_session_id, downstream_subscribe_id))
-            .map(|entry| entry.value().as_ref().clone())
-    }
-
     pub(crate) fn joinable_subscription(
         &self,
         downstream_session_id: SessionId,
@@ -780,12 +762,9 @@ impl InMemoryLocalPubSubDirectory {
                 ended: false,
             }),
             _ => self
-                .ending_subscription(downstream_session_id, downstream_subscribe_id)
-                .map(|ending| JoinableSubscription {
-                    subscription: ending.subscription,
-                    forward: ending.forward,
-                    ended: true,
-                }),
+                .ending_subscriptions
+                .get(&(downstream_session_id, downstream_subscribe_id))
+                .map(|ending| ending.value().as_ref().clone()),
         }
     }
 
@@ -794,17 +773,14 @@ impl InMemoryLocalPubSubDirectory {
         self.ending_subscriptions.len()
     }
 
-    fn keep_joinable(&self, key: (SessionId, u64), consumer: &Consumer) -> EndingSubscriptionGuard {
-        let ending = Arc::new(EndingSubscription {
+    fn end_consumer(&self, key: (SessionId, u64), consumer: Consumer, reason: PublishDoneReason) {
+        let ending = Arc::new(JoinableSubscription {
             subscription: consumer.subscription.clone(),
             forward: consumer.delivery_control().forward,
+            ended: true,
         });
         self.ending_subscriptions.insert(key, ending.clone());
-        EndingSubscriptionGuard::new(self.ending_subscriptions.clone(), key, ending)
-    }
-
-    fn end_consumer(&self, key: (SessionId, u64), consumer: Consumer, reason: PublishDoneReason) {
-        let guard = self.keep_joinable(key, &consumer);
+        let guard = EndingSubscriptionGuard::new(self.ending_subscriptions.clone(), key, ending);
         consumer.end(reason, guard);
     }
 
@@ -1086,7 +1062,7 @@ impl InMemoryLocalPubSubDirectory {
     ) -> Option<RemovedDownstreamSubscription> {
         let key = (downstream_session_id, downstream_subscribe_id);
         self.ending_subscriptions.remove(&key);
-        let track_key = self.consumer_tracks.get(&key).map(|entry| entry.clone())?;
+        let track_key = self.consumer_tracks.get(&key)?.clone();
         let Entry::Occupied(mut entry) = self.upstream_tracks.entry(track_key.clone()) else {
             self.consumer_tracks.remove(&key);
             return None;
@@ -2952,10 +2928,11 @@ mod tests {
         assert!(table.downstream_delivery_control(2, 100).is_none());
         assert!(table.downstream_subscription_states().is_empty());
         assert_eq!(
-            table.ending_subscription(2, 100),
-            Some(EndingSubscription {
+            table.joinable_subscription(2, 100),
+            Some(JoinableSubscription {
                 subscription: downstream_subscription(track_key, Some(largest)),
                 forward: false,
+                ended: true,
             })
         );
 
@@ -2963,7 +2940,7 @@ mod tests {
         drop(signals);
 
         // Assert
-        assert!(table.ending_subscription(2, 100).is_none());
+        assert!(table.joinable_subscription(2, 100).is_none());
         assert_eq!(table.ending_subscription_count(), 0);
     }
 
@@ -2981,14 +2958,14 @@ mod tests {
         )
         .unwrap();
         table.remove_session(PUBLISHER_SESSION);
-        assert!(table.ending_subscription(2, 100).is_some());
+        assert!(table.joinable_subscription(2, 100).is_some());
 
         // Act
         let removed = table.remove_downstream_subscription(2, 100);
 
         // Assert
         assert!(removed.is_none());
-        assert!(table.ending_subscription(2, 100).is_none());
+        assert!(table.joinable_subscription(2, 100).is_none());
         drop(signals);
     }
 
@@ -3006,13 +2983,13 @@ mod tests {
         )
         .unwrap();
         table.remove_session(PUBLISHER_SESSION);
-        assert!(table.ending_subscription(2, 100).is_some());
+        assert!(table.joinable_subscription(2, 100).is_some());
 
         // Act
         table.remove_session(2);
 
         // Assert: nothing is left after both sessions leave
-        assert!(table.ending_subscription(2, 100).is_none());
+        assert!(table.joinable_subscription(2, 100).is_none());
         assert_eq!(table.ending_subscription_count(), 0);
         drop(signals);
     }
@@ -3046,15 +3023,15 @@ mod tests {
         )
         .unwrap();
         table.remove_session(PUBLISHER_SESSION);
-        assert!(table.ending_subscription(2, 100).is_some());
+        assert!(table.joinable_subscription(2, 100).is_some());
 
         // Act
         drop(old_signals);
 
         // Assert: the reused request ID keeps its own join state
-        assert!(table.ending_subscription(2, 100).is_some());
+        assert!(table.joinable_subscription(2, 100).is_some());
         drop(new_signals);
-        assert!(table.ending_subscription(2, 100).is_none());
+        assert!(table.joinable_subscription(2, 100).is_none());
     }
 
     fn published_track_with_one_subscriber(

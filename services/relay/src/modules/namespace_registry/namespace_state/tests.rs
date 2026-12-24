@@ -789,7 +789,7 @@ fn a_cancelled_announcement_is_forgotten_and_announced_again_when_published() {
     let withdrawal = namespace_withdrawal_from_client(1, "room/alice");
 
     // Act: the subscriber cancels the forwarded PUBLISH_NAMESPACE
-    state.forget_cancelled_announcement(2, &ns("room/alice"));
+    state.forget_one(2, &ns("room/alice"));
 
     // Assert: draft-14 §6.2, no PUBLISH_NAMESPACE_DONE follows and a later
     // publication is announced again
