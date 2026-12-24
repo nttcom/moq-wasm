@@ -9,6 +9,13 @@ const TARGET = 'moq-wasm::core::session'
 
 const callerClosedSessions = new WeakSet<MoqSession>()
 
+export type LocValue = { varint: number } | { bytes: Uint8Array }
+
+export type LocExtension = { id: number; value: LocValue }
+
+/// An object's LOC properties (draft-ietf-moq-loc-04 §2.3); empty when it has none.
+export type LocHeader = LocExtension[]
+
 /// An object as the player reads it, copied out of the wasm memory.
 export type ReceivedObject = {
   readonly groupId: bigint
@@ -18,7 +25,7 @@ export type ReceivedObject = {
   readonly objectStatus: number | undefined
   readonly objectPayload: Uint8Array
   readonly objectPayloadLength: number
-  readonly locHeader: any
+  readonly locHeader: LocHeader
 }
 
 export type MoqLocation = { readonly groupId: bigint; readonly objectId: bigint }
