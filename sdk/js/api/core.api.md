@@ -129,8 +129,6 @@ export class MoqSession {
     // (undocumented)
     announce(namespace: string[]): Promise<Moqt.Announcement>;
     // (undocumented)
-    broadcast(namespace: string[], keys?: KeyRing): Moqt.MediaBroadcast;
-    // (undocumented)
     close(): void;
     // (undocumented)
     readonly closed: Promise<CloseInfo>;
