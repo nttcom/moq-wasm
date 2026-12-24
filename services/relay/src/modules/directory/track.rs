@@ -399,6 +399,8 @@ impl Track {
         end: PublishDoneReason,
         can_look_up: bool,
     ) -> Decision {
+        // What the publishers that left were asked is outstanding nowhere.
+        self.new_group_requests = NewGroupRequestGate::default();
         let waiters = self.waiters(can_look_up);
         self.search.last_producer_left(end, waiters)
     }
