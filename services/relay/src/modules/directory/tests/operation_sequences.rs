@@ -16,8 +16,8 @@ use crate::modules::{
     directory::{
         InMemoryLocalPubSubDirectory, ProducerJoin, TrackEntry, TrackLookup, TrackReservation,
         track::{
-            CreationFailure, CreationState, ProducerState, RemovedDownstreamSubscription,
-            SubscriptionInitiator,
+            CreationFailure, CreationState, PendingProducer, ProducerState,
+            RemovedDownstreamSubscription, SubscriptionInitiator, TrackState,
         },
     },
     domain::{
@@ -160,6 +160,11 @@ enum SubscribeStage {
     Ready(TrackReservation),
 }
 
+/// A relay SUBSCRIBE is accepted only on a track a client feeds.
+fn serves(track: &TrackState, peer: SessionPeer) -> bool {
+    peer == SessionPeer::Client || track.has_client_producer()
+}
+
 struct PendingSubscribe {
     track: usize,
     request_id: u64,
@@ -182,6 +187,15 @@ struct UpstreamSubscribe {
     publisher_peer: SessionPeer,
     match_kind: PublisherMatch,
     claimed: bool,
+}
+
+impl UpstreamSubscribe {
+    fn pending(&self) -> PendingProducer {
+        PendingProducer {
+            match_kind: self.match_kind,
+            peer: self.publisher_peer,
+        }
+    }
 }
 
 struct ModelConsumer {
@@ -311,12 +325,15 @@ impl Harness {
         if publishers.is_empty() {
             return;
         }
-        let exact_count = publishers
-            .iter()
-            .filter(|(_, _, match_kind)| *match_kind == PublisherMatch::Exact)
-            .count();
-        self.directory
-            .add_pending_producers(entry, publishers.len(), exact_count);
+        self.directory.add_pending_producers(
+            entry,
+            publishers
+                .iter()
+                .map(|(_, peer, match_kind)| PendingProducer {
+                    match_kind: *match_kind,
+                    peer: *peer,
+                }),
+        );
         for (publisher_session_id, publisher_peer, match_kind) in publishers {
             self.upstream_subscribes.push(UpstreamSubscribe {
                 track: track_of(&entry.track_key),
@@ -760,7 +777,7 @@ impl Harness {
                 self.directory.pending_producer_ended(
                     reservation.entry(),
                     failure,
-                    PublisherMatch::Exact,
+                    PendingProducer::EXACT_CLIENT,
                 );
                 SubscribeStage::Waiting(creation, reservation)
             }
@@ -773,7 +790,8 @@ impl Harness {
                     }
                     CreationState::Failed(_) => return None,
                     _ => {
-                        if self.directory.entry_state(reservation.entry()).is_some() {
+                        let fed = self.directory.entry_state(reservation.entry());
+                        if fed.is_some_and(|t| serves(&t, peer)) {
                             SubscribeStage::Ready(reservation)
                         } else {
                             drop(reservation);
@@ -818,17 +836,17 @@ impl Harness {
         let upstream = &mut self.upstream_subscribes[index];
         let publisher_session_id = upstream.publisher_session_id;
         if !upstream.claimed {
-            let match_kind = upstream.match_kind;
+            let pending = upstream.pending();
             if self.directory.begin_upstream_subscribe(
                 &upstream.entry,
                 publisher_session_id,
-                match_kind,
+                pending,
             ) {
                 upstream.claimed = true;
             } else {
                 let upstream = self.upstream_subscribes.remove(index);
                 self.directory
-                    .pending_producer_ended(&upstream.entry, None, upstream.match_kind);
+                    .pending_producer_ended(&upstream.entry, None, upstream.pending());
             }
             return;
         }
@@ -864,7 +882,7 @@ impl Harness {
         self.directory
             .end_upstream_subscribe(&upstream.entry, publisher_session_id);
         self.directory
-            .pending_producer_ended(&upstream.entry, failure, upstream.match_kind);
+            .pending_producer_ended(&upstream.entry, failure, upstream.pending());
     }
 
     fn forward_publish(&mut self, slot: usize, track: usize, blocked: bool) {

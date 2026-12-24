@@ -205,32 +205,67 @@ enum UpstreamSubscribe {
         /// may be for its other tracks.
         ended: HashMap<u64, UpstreamEnd>,
         publish_handled: bool,
-        match_kind: PublisherMatch,
+        pending: PendingProducer,
     },
     /// The publisher's PUBLISH of the track took the SUBSCRIBE's place
     /// (draft-18 §5.1), and the relay has yet to handle that PUBLISH.
     TakenByPublish {
         wait: PublishWaitId,
-        match_kind: PublisherMatch,
+        pending: PendingProducer,
     },
+}
+
+/// What an upstream SUBSCRIBE under way can bring the track.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PendingProducer {
+    pub(crate) match_kind: PublisherMatch,
+    pub(crate) peer: SessionPeer,
+}
+
+impl PendingProducer {
+    /// Also a publisher lookup not yet dispatched, which may find one.
+    pub(crate) const EXACT_CLIENT: Self = Self {
+        match_kind: PublisherMatch::Exact,
+        peer: SessionPeer::Client,
+    };
 }
 
 #[derive(Default)]
 struct PendingProducers {
     total: usize,
     exact: usize,
+    /// Those that can still bring a client producer: upstream SUBSCRIBEs to
+    /// client sessions and publisher lookups not yet dispatched.
+    client: usize,
+    /// The last failure of one of those, for a relay SUBSCRIBE that waits for
+    /// a client producer.
+    client_failure: Option<CreationFailure>,
 }
 
 impl PendingProducers {
-    fn add(&mut self, count: usize, exact_count: usize) {
-        self.total += count;
-        self.exact += exact_count;
+    fn add(&mut self, pending: PendingProducer) {
+        self.total += 1;
+        if pending.match_kind == PublisherMatch::Exact {
+            self.exact += 1;
+        }
+        if pending.peer == SessionPeer::Client {
+            if self.client == 0 {
+                self.client_failure = None;
+            }
+            self.client += 1;
+        }
     }
 
-    fn end(&mut self, match_kind: PublisherMatch) {
+    fn end(&mut self, pending: PendingProducer, failure: Option<&CreationFailure>) {
         self.total = self.total.saturating_sub(1);
-        if match_kind == PublisherMatch::Exact {
+        if pending.match_kind == PublisherMatch::Exact {
             self.exact = self.exact.saturating_sub(1);
+        }
+        if pending.peer == SessionPeer::Client {
+            self.client = self.client.saturating_sub(1);
+            if failure.is_some() {
+                self.client_failure = failure.cloned();
+            }
         }
     }
 }
@@ -239,6 +274,9 @@ pub(crate) struct Track {
     pub(crate) producers: BTreeMap<SessionId, Producer>,
     pub(crate) consumers: HashMap<(SessionId, u64), Consumer>,
     creation: watch::Sender<CreationState>,
+    /// What a relay SUBSCRIBE waits for on a track that only relays feed.
+    /// `Created` also while none waits.
+    client_producer: watch::Sender<CreationState>,
     pending_producers: PendingProducers,
     subscribing: HashMap<SessionId, UpstreamSubscribe>,
     next_publish_wait: u64,
@@ -263,6 +301,7 @@ impl Track {
             producers: BTreeMap::new(),
             consumers: HashMap::new(),
             creation: watch::channel(state).0,
+            client_producer: watch::channel(CreationState::Created).0,
             pending_producers: PendingProducers::default(),
             subscribing: HashMap::new(),
             next_publish_wait: 0,
@@ -293,32 +332,53 @@ impl Track {
     ) -> (bool, Option<Producer>) {
         let forward = self.upstream_forward(&producer.state);
         producer.state.forward = forward;
+        let peer = producer.state.peer;
         let replaced = self.producers.insert(publisher_session_id, producer);
-        self.producer_joined();
+        self.producer_joined(peer);
         (forward, replaced)
     }
 
-    pub(crate) fn producer_joined(&mut self) {
+    pub(crate) fn producer_joined(&mut self, peer: SessionPeer) {
         self.lookups = 0;
         self.tried.clear();
         self.last_failure = None;
-        self.creation.send_if_modified(|state| {
-            let was_creating = *state == CreationState::Creating;
-            if was_creating {
-                *state = CreationState::Created;
-            }
-            was_creating
-        });
+        settle(&self.creation, CreationState::Created);
+        if peer == SessionPeer::Client {
+            settle(&self.client_producer, CreationState::Created);
+        }
     }
 
-    pub(crate) fn add_pending_producers(&mut self, count: usize, exact_count: usize) {
-        self.pending_producers.add(count, exact_count);
+    pub(crate) fn has_client_producer(&self) -> bool {
+        self.producers
+            .values()
+            .any(|producer| producer.state.peer == SessionPeer::Client)
+    }
+
+    /// For a relay SUBSCRIBE on a track without a client producer. `true`:
+    /// no pending producer can bring one, so the caller must start a publisher
+    /// lookup, which is counted here as a pending producer.
+    pub(crate) fn await_client_producer(&mut self) -> (watch::Receiver<CreationState>, bool) {
+        let start_lookup = self.pending_producers.client == 0;
+        if start_lookup {
+            self.pending_producers.add(PendingProducer::EXACT_CLIENT);
+        }
+        self.client_producer.send_replace(CreationState::Creating);
+        (self.client_producer.subscribe(), start_lookup)
+    }
+
+    pub(crate) fn add_pending_producers(
+        &mut self,
+        pending: impl IntoIterator<Item = PendingProducer>,
+    ) {
+        for pending in pending {
+            self.pending_producers.add(pending);
+        }
     }
 
     pub(crate) fn begin_upstream_subscribe(
         &mut self,
         publisher_session_id: SessionId,
-        match_kind: PublisherMatch,
+        pending: PendingProducer,
     ) -> bool {
         if self.producers.contains_key(&publisher_session_id)
             || self.subscribing.contains_key(&publisher_session_id)
@@ -330,7 +390,7 @@ impl Track {
             UpstreamSubscribe::Unanswered {
                 ended: HashMap::new(),
                 publish_handled: false,
-                match_kind,
+                pending,
             },
         );
         true
@@ -363,8 +423,9 @@ impl Track {
         {
             producer.held_end = ended.remove(&producer.state.subscription.request_id());
         }
+        let peer = producer.state.peer;
         self.producers.insert(publisher_session_id, producer);
-        self.producer_joined();
+        self.producer_joined(peer);
         self.pass_held_ends();
     }
 
@@ -389,15 +450,15 @@ impl Track {
         match self.subscribing.get(&publisher_session_id) {
             Some(UpstreamSubscribe::Unanswered {
                 publish_handled: false,
-                match_kind,
+                pending,
                 ..
             }) => {
-                let match_kind = *match_kind;
+                let pending = *pending;
                 let wait = PublishWaitId(self.next_publish_wait);
                 self.next_publish_wait += 1;
                 self.subscribing.insert(
                     publisher_session_id,
-                    UpstreamSubscribe::TakenByPublish { wait, match_kind },
+                    UpstreamSubscribe::TakenByPublish { wait, pending },
                 );
                 Some(wait)
             }
@@ -411,7 +472,7 @@ impl Track {
     pub(crate) fn publish_handled(
         &mut self,
         publisher_session_id: SessionId,
-    ) -> Option<PublisherMatch> {
+    ) -> Option<PendingProducer> {
         if let Some(UpstreamSubscribe::Unanswered {
             publish_handled, ..
         }) = self.subscribing.get_mut(&publisher_session_id)
@@ -425,15 +486,15 @@ impl Track {
     pub(crate) fn end_publish_wait(
         &mut self,
         publisher_session_id: SessionId,
-    ) -> Option<PublisherMatch> {
-        let Some(UpstreamSubscribe::TakenByPublish { match_kind, .. }) =
+    ) -> Option<PendingProducer> {
+        let Some(UpstreamSubscribe::TakenByPublish { pending, .. }) =
             self.subscribing.get(&publisher_session_id)
         else {
             return None;
         };
-        let match_kind = *match_kind;
+        let pending = *pending;
         self.subscribing.remove(&publisher_session_id);
-        Some(match_kind)
+        Some(pending)
     }
 
     pub(crate) fn give_up_publish_wait(
@@ -480,7 +541,7 @@ impl Track {
             return None;
         }
         self.lookups += 1;
-        self.pending_producers.add(1, 1);
+        self.pending_producers.add(PendingProducer::EXACT_CLIENT);
         self.last_producer_end = Some(end.clone());
         self.last_failure = None;
         self.creation.send_replace(CreationState::Creating);
@@ -495,7 +556,7 @@ impl Track {
         }
         let waiting_client = self.waiting_client?;
         self.lookups += 1;
-        self.pending_producers.add(1, 1);
+        self.pending_producers.add(PendingProducer::EXACT_CLIENT);
         Some(waiting_client)
     }
 
@@ -537,9 +598,17 @@ impl Track {
     pub(crate) fn pending_producer_ended(
         &mut self,
         failure: Option<CreationFailure>,
-        match_kind: PublisherMatch,
+        pending: PendingProducer,
     ) -> PendingProducersOutcome {
-        self.pending_producers.end(match_kind);
+        self.pending_producers.end(pending, failure.as_ref());
+        if self.pending_producers.client == 0 {
+            let failure = self
+                .pending_producers
+                .client_failure
+                .clone()
+                .unwrap_or_else(CreationFailure::publisher_not_found);
+            settle(&self.client_producer, CreationState::Failed(failure));
+        }
         if !self.producers.is_empty() {
             return PendingProducersOutcome::Kept;
         }
@@ -603,10 +672,7 @@ impl Track {
     /// Whether a relay consumer may be served: a client producer feeds the
     /// track or an upstream SUBSCRIBE is still pending (split horizon).
     pub(crate) fn serves_relay_consumers(&self) -> bool {
-        self.producers
-            .values()
-            .any(|producer| producer.state.peer == SessionPeer::Client)
-            || self.pending_producers.total > 0
+        self.has_client_producer() || self.pending_producers.total > 0
     }
 
     pub(crate) fn downstream_remains(&self) -> bool {
@@ -688,12 +754,29 @@ impl Track {
     }
 }
 
+/// Ends the wait on `creation`, if one is on.
+fn settle(creation: &watch::Sender<CreationState>, state: CreationState) {
+    creation.send_if_modified(|current| {
+        let creating = *current == CreationState::Creating;
+        if creating {
+            *current = state;
+        }
+        creating
+    });
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct TrackState {
     pub(crate) producers: BTreeMap<SessionId, ProducerState>,
 }
 
 impl TrackState {
+    pub(crate) fn has_client_producer(&self) -> bool {
+        self.producers
+            .values()
+            .any(|producer| producer.peer == SessionPeer::Client)
+    }
+
     pub(crate) fn largest_location(&self) -> Option<Location> {
         self.producers
             .values()

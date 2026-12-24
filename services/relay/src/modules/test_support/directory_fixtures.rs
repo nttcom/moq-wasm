@@ -18,12 +18,14 @@ use crate::modules::{
     directory::{
         InMemoryLocalPubSubDirectory,
         track::{
-            DownstreamSubscription, Producer, ProducerState, SubscriptionInitiator, TrackState,
+            DownstreamSubscription, PendingProducer, Producer, ProducerState,
+            SubscriptionInitiator, TrackState,
         },
     },
     domain::{
-        delivery_control::DeliveryControl, runner_signals::DownstreamRunnerSignals,
-        session_id::SessionId, session_peer::SessionPeer, track_key::TrackKey,
+        delivery_control::DeliveryControl, publisher_match::PublisherMatch,
+        runner_signals::DownstreamRunnerSignals, session_id::SessionId, session_peer::SessionPeer,
+        track_key::TrackKey,
     },
     namespace_registry::{NamespaceRegistry, namespace_state::NamespaceSubscription},
     session::{
@@ -41,6 +43,10 @@ use crate::modules::{
     },
 };
 
+pub(crate) const PREFIX_CLIENT: PendingProducer = PendingProducer {
+    match_kind: PublisherMatch::Prefix,
+    peer: SessionPeer::Client,
+};
 pub(crate) const PUBLISHER_SESSION: SessionId = 1;
 pub(crate) const NAMESPACE_SUBSCRIBER_SESSION: SessionId = 2;
 pub(crate) const UPSTREAM_REQUEST_ID: u64 = 42;
