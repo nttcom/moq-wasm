@@ -1,6 +1,8 @@
-use std::time::Duration;
+use std::{future::Future, time::Duration};
 
-use anyhow::Result;
+use anyhow::{Context, Result, bail};
+use bytes::Bytes;
+use reqwest::StatusCode;
 
 const RETRY_INITIAL_DELAY: Duration = Duration::from_secs(2);
 const RETRY_MAX_DELAY: Duration = Duration::from_secs(60);
@@ -106,6 +108,95 @@ pub(crate) async fn fetch_identity_token(
             }
         }
     }
+}
+
+/// Sends a request built by `send` and returns its successful body. Retries
+/// retryable connection failures, body read failures, and 429/503 responses
+/// under `policy`.
+pub(crate) async fn send_with_retry<F, Fut>(
+    policy: RetryPolicy,
+    service: &str,
+    url: &str,
+    mut send: F,
+) -> Result<Bytes>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<reqwest::Response>>,
+{
+    let mut retry = RetryBudget::new(policy);
+    loop {
+        let response = match send().await {
+            Ok(response) => response,
+            Err(error) => {
+                if error
+                    .downcast_ref::<reqwest::Error>()
+                    .is_some_and(retryable)
+                    && wait_to_retry(&mut retry, service, &error).await
+                {
+                    continue;
+                }
+                return Err(error);
+            }
+        };
+        let status = response.status();
+        if status.is_success() {
+            return match response.bytes().await {
+                Ok(bytes) => Ok(bytes),
+                Err(error) => {
+                    let error = anyhow::Error::from(error);
+                    if wait_to_retry(&mut retry, service, &error).await {
+                        continue;
+                    }
+                    Err(error)
+                        .with_context(|| format!("cannot read the {service} response from {url}"))
+                }
+            };
+        }
+        let retry_after = retry_after_seconds(&response);
+        let body = response.text().await.unwrap_or_default();
+        if !matches!(
+            status,
+            StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
+        ) || !wait_after_status(&mut retry, service, status, retry_after).await
+        {
+            bail!("{service} service answered {status} at {url}: {body}");
+        }
+    }
+}
+
+async fn wait_to_retry(retry: &mut RetryBudget, service: &str, error: &anyhow::Error) -> bool {
+    let Some((attempt, delay)) = retry.next(None) else {
+        return false;
+    };
+    tracing::warn!(
+        service,
+        error = %format!("{error:#}"),
+        retry_delay_ms = delay_ms(delay),
+        attempt,
+        "retrying request"
+    );
+    tokio::time::sleep(delay).await;
+    true
+}
+
+async fn wait_after_status(
+    retry: &mut RetryBudget,
+    service: &str,
+    status: StatusCode,
+    retry_after: Option<u64>,
+) -> bool {
+    let Some((attempt, delay)) = retry.next(retry_after) else {
+        return false;
+    };
+    tracing::warn!(
+        service,
+        http_status = status.as_u16(),
+        retry_delay_ms = delay_ms(delay),
+        attempt,
+        "retrying request"
+    );
+    tokio::time::sleep(delay).await;
+    true
 }
 
 pub(crate) fn retry_after_seconds(response: &reqwest::Response) -> Option<u64> {
