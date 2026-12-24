@@ -307,7 +307,7 @@ impl MoqtSink {
                 .announce()
                 .await
                 .context("publish the namespace")?;
-            tracing::info!(namespace = %broadcast.namespace().join("/"), "moqtsink connected");
+            tracing::info!(track_namespace = %broadcast.namespace().join("/"), "moqtsink connected");
             anyhow::Ok(BroadcastWriter::run(broadcast, SourceTracks::default()))
         })?;
         *self.started.lock().expect("started lock") = Some(Started {
