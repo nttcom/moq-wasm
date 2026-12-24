@@ -82,6 +82,8 @@ module relay_handover {
     viewers: str -> Viewer,
     // `Track::lookups`: lookups since a producer last joined the relay's track.
     lookups: str -> int,
+    // Relays asked since the relay's track last had a producer, while its viewer waits.
+    tried: str -> Set[str],
     // `is_publisher_lost` of the end of the relay's latest producer to go.
     publisherLost: str -> bool,
     draining: Set[str],
@@ -106,6 +108,7 @@ module relay_handover {
     links: KEYS.mapBy(_ => NoLink),
     viewers: VIEWERS.mapBy(_ => Idle),
     lookups: RELAYS.mapBy(_ => 0),
+    tried: RELAYS.mapBy(_ => Set()),
     publisherLost: RELAYS.mapBy(_ => true),
     draining: Set(),
     announces: Set(),
@@ -170,15 +173,22 @@ module relay_handover {
   pure def localPublishers(s: State, r: str): Set[str] =
     PUBLISHERS.filter(p => HOME.get(p) == r and announces(s, p) and s.pubs.get(p).feed == NoFeed)
 
-  pure def requestRelays(s: State, r: str): State =
-    { ...s, links: KEYS.mapBy(k =>
-        val routed = not(s.draining.contains(k.up)) and PUBLISHERS.exists(p => HOME.get(p) == k.up and hasRoute(s, p))
-        if (k.kind == Sub and k.down == r and s.links.get(k) == NoLink and routed) Asked else s.links.get(k)) }
+  pure def requestRelays(s: State, r: str, skip: Set[str]): State =
+    val asked = KEYS.filter(k => and {
+      k.kind == Sub, k.down == r, s.links.get(k) == NoLink,
+      not(skip.contains(k.up)), not(s.draining.contains(k.up)),
+      PUBLISHERS.exists(p => HOME.get(p) == k.up and hasRoute(s, p)),
+    })
+    val waiting = VIEWERS.contains(r) and s.viewers.get(r) == Waiting
+    {
+      ...s,
+      links: KEYS.mapBy(k => if (asked.contains(k)) Asked else s.links.get(k)),
+      tried: if (waiting) s.tried.set(r, s.tried.get(r).union(asked.map(k => k.up))) else s.tried,
+    }
 
   // `UpstreamPublisherResolver::resolve`, then `subscribe_publishers`.
-  pure def lookUp(s: State, r: str, forClient: bool): State =
-    val local = request(s, localPublishers(s, r))
-    if (forClient) requestRelays(local, r) else local
+  pure def lookUp(s: State, r: str, skip: Set[str]): State =
+    requestRelays(request(s, localPublishers(s, r)), r, skip)
 
   pure def endConsumers(s: State, r: str): State =
     { ...s, links: KEYS.mapBy(k =>
@@ -214,15 +224,16 @@ module relay_handover {
 
   // `Track::producer_joined`, for a relay that may have taken a producer.
   pure def joined(s: State, r: str): State =
-    if (isFed(s, r)) { ...s, lookups: s.lookups.set(r, 0) } else s
+    if (isFed(s, r)) { ...s, lookups: s.lookups.set(r, 0), tried: s.tried.set(r, Set()) } else s
 
   // What follows the end of a producer or a pending producer of relay `r`.
   pure def settle(s: State, r: str): State =
     if (not(isFed(s, r)) and not(isPending(s, r)))
-      val again = lookUp(s, r, true)
-      // `Track::begin_lookup` needs a client consumer; a viewer still waiting is not one.
       val served = VIEWERS.contains(r) and s.viewers.get(r) == Served
-      if (served and s.publisherLost.get(r) and s.lookups.get(r) < LOOKUPS and again != s)
+      // A viewer that still waits is refused once every relay found has refused.
+      val again = lookUp(s, r, if (served) Set() else s.tried.get(r))
+      val wanted = if (served) s.publisherLost.get(r) else viewerRemains(s, r)
+      if (wanted and s.lookups.get(r) < LOOKUPS and again != s)
         { ...again, lookups: s.lookups.set(r, s.lookups.get(r) + 1) }
       else
         val ended = endConsumers(s, r)
@@ -232,6 +243,7 @@ module relay_handover {
           {
             ...ended,
             viewers: s.viewers.set(r, Lost),
+            tried: s.tried.set(r, Set()),
             wronglyRefused: s.wronglyRefused or (available and not(served)),
             wronglyEnded: s.wronglyEnded or (available and served),
           }
@@ -324,7 +336,7 @@ module relay_handover {
     st' =
       if (isFed(st, r)) { ...st, viewers: st.viewers.set(r, Served) }
       else if (isPending(st, r)) waiting
-      else settle(lookUp(waiting, r, true), r),
+      else settle(lookUp(waiting, r, Set()), r),
   }
 
   // The creation the viewer waited for ended with a producer.
@@ -375,7 +387,7 @@ module relay_handover {
   action announced(from: str, dest: str): bool = all {
     st.announces.contains((from, dest)),
     val taken = { ...st, announces: st.announces.exclude(Set((from, dest))) }
-    st' = if (viewerRemains(st, dest)) requestRelays(taken, dest) else taken,
+    st' = if (viewerRemains(st, dest)) requestRelays(taken, dest, Set()) else taken,
   }
 
   // --- Drain -------------------------------------------------------------
@@ -392,7 +404,7 @@ module relay_handover {
   action goAway(from: str, dest: str): bool = all {
     st.goAways.contains((from, dest)),
     val taken = { ...st, goAways: st.goAways.exclude(Set((from, dest))) }
-    st' = if (relayFeeds(st, dest).exists(k => k.up == from)) lookUp(taken, dest, true) else taken,
+    st' = if (relayFeeds(st, dest).exists(k => k.up == from)) lookUp(taken, dest, Set()) else taken,
   }
 
   action step = any {
@@ -492,10 +504,9 @@ module move_namespace {
   ).*
 }
 
-// Known gap: a viewer whose first SUBSCRIBE reaches the relay the publisher
-// just left is refused. Only a track that already serves a client is looked up
-// again.
-// expect: violation
+// The first SUBSCRIBE of a viewer reaches the relay the publisher just left.
+// The viewer is not refused.
+// expect: ok
 module move_namespace_new_viewer {
   import relay_handover(
     RELAYS = Set("a", "b", "c"), HOME = Map("old" -> "a", "new" -> "b"),
