@@ -24,6 +24,7 @@ use crate::modules::{
         delivery_control::DeliveryControl,
         delivery_stats::DeliveryCounters,
         publish_done_reason::PublishDoneReason,
+        publisher_id::PublisherId,
         publisher_match::PublisherMatch,
         runner_signals::DownstreamRunnerSignals,
         session_id::SessionId,
@@ -41,7 +42,9 @@ pub(crate) struct TrackEntry {
     generation: u64,
 }
 
-/// A track kept for a lookup, with a pending producer that stands for it.
+/// A track kept for a lookup, with a pending producer that stands for it: one
+/// that lost its last producer, or one whose creation failed while a client
+/// waits for it.
 pub(crate) struct LostTrack {
     pub(crate) entry: TrackEntry,
     pub(crate) viewer_session_id: SessionId,
@@ -175,7 +178,7 @@ impl InMemoryLocalPubSubDirectory {
     }
 
     /// The tracks to look publishers up for again. Without a receiver a track
-    /// ends with its last producer.
+    /// ends with its last producer, and a failed creation is not retried.
     pub(crate) fn lost_tracks(&self) -> mpsc::UnboundedReceiver<LostTrack> {
         let (sender, receiver) = mpsc::unbounded_channel();
         let _ = self.lost_tracks.set(sender);
@@ -503,6 +506,13 @@ impl InMemoryLocalPubSubDirectory {
     }
 
     #[cfg(test)]
+    pub(crate) fn client_remains(&self, track_key: &TrackKey) -> bool {
+        self.upstream_tracks
+            .get(track_key)
+            .is_some_and(|track| track.client_remains())
+    }
+
+    #[cfg(test)]
     pub(crate) fn track_entry(&self, track_key: &TrackKey) -> Option<TrackEntry> {
         self.upstream_tracks
             .get(track_key)
@@ -518,6 +528,7 @@ impl InMemoryLocalPubSubDirectory {
     pub(crate) fn track_or_begin_creation(
         self: &Arc<Self>,
         track_key: &TrackKey,
+        session_id: SessionId,
         requester: SessionPeer,
     ) -> TrackLookup {
         let reservation = |track: &Track| TrackReservation {
@@ -529,7 +540,7 @@ impl InMemoryLocalPubSubDirectory {
         match self.upstream_tracks.entry(track_key.clone()) {
             Entry::Occupied(mut entry) => {
                 let track = entry.get_mut();
-                track.reserve(requester);
+                track.reserve(session_id, requester);
                 if track.producers.is_empty() {
                     TrackLookup::Creating(track.creation(), reservation(track))
                 } else {
@@ -538,7 +549,7 @@ impl InMemoryLocalPubSubDirectory {
             }
             Entry::Vacant(entry) => {
                 let mut track = self.new_track(CreationState::Creating);
-                track.reserve(requester);
+                track.reserve(session_id, requester);
                 track.add_pending_producers(1, 1);
                 let creation = track.creation();
                 let reservation = reservation(&track);
@@ -563,6 +574,21 @@ impl InMemoryLocalPubSubDirectory {
         if let Some(mut track) = self.track_mut(entry) {
             track.found_no_publisher();
         }
+    }
+
+    pub(crate) fn record_tried(
+        &self,
+        entry: &TrackEntry,
+        publishers: impl IntoIterator<Item = PublisherId>,
+    ) {
+        if let Some(mut track) = self.track_mut(entry) {
+            track.record_tried(publishers);
+        }
+    }
+
+    pub(crate) fn may_try(&self, entry: &TrackEntry, publisher: &PublisherId) -> bool {
+        self.track_mut(entry)
+            .is_none_or(|track| track.may_try(publisher))
     }
 
     pub(crate) fn begin_upstream_subscribe(
@@ -613,13 +639,19 @@ impl InMemoryLocalPubSubDirectory {
                 false
             }
             PendingProducersOutcome::CreationFailed => {
+                let track_key = track.key().clone();
+                if self.look_up_publishers_again(track.get_mut(), &track_key, Track::begin_retry) {
+                    return false;
+                }
                 track.get_mut().fail_creation();
                 track.remove();
                 false
             }
             PendingProducersOutcome::Ended(end) => {
                 let track_key = track.key().clone();
-                if self.look_up_publishers_again(track.get_mut(), &track_key, &end) {
+                if self.look_up_publishers_again(track.get_mut(), &track_key, |track| {
+                    track.begin_lookup(&end)
+                }) {
                     return false;
                 }
                 track.get_mut().fail_creation();
@@ -894,12 +926,12 @@ impl InMemoryLocalPubSubDirectory {
         &self,
         track: &mut Track,
         track_key: &TrackKey,
-        end: &PublishDoneReason,
+        begin: impl FnOnce(&mut Track) -> Option<SessionId>,
     ) -> bool {
         let Some(sender) = self.lost_tracks.get() else {
             return false;
         };
-        let Some(viewer_session_id) = track.begin_lookup(end) else {
+        let Some(viewer_session_id) = begin(track) else {
             return false;
         };
         sender
@@ -930,7 +962,9 @@ impl InMemoryLocalPubSubDirectory {
         if !track.get().producers.is_empty() {
             self.end_relay_consumers(track.get_mut(), track_key);
         } else if !track.get_mut().outlive_last_producer(end.clone())
-            && !self.look_up_publishers_again(track.get_mut(), track_key, &end)
+            && !self.look_up_publishers_again(track.get_mut(), track_key, |track| {
+                track.begin_lookup(&end)
+            })
         {
             self.end_downstream_subscriptions(track.get_mut(), end);
             track.remove();
@@ -1597,6 +1631,7 @@ mod tests {
             .collect()
     }
 
+    const SUBSCRIBER_SESSION: SessionId = 2;
     const SECOND_PUBLISHER_SESSION: SessionId = 3;
     const SECOND_UPSTREAM_REQUEST_ID: u64 = 44;
 
@@ -1700,7 +1735,7 @@ mod tests {
 
         // Act
         let TrackLookup::Creating(creation, _reservation) =
-            table.track_or_begin_creation(&track_key, SessionPeer::Client)
+            table.track_or_begin_creation(&track_key, SUBSCRIBER_SESSION, SessionPeer::Client)
         else {
             panic!("a track without a producer is being created");
         };
@@ -1736,7 +1771,7 @@ mod tests {
         table.remove_session(PUBLISHER_SESSION);
         let kept = runner_stop_receiver.try_recv() == Err(TryRecvError::Empty);
         let TrackLookup::Creating(creation, _reservation) =
-            table.track_or_begin_creation(&track_key, SessionPeer::Client)
+            table.track_or_begin_creation(&track_key, SUBSCRIBER_SESSION, SessionPeer::Client)
         else {
             panic!("a track without a producer is being created");
         };
@@ -2363,12 +2398,12 @@ mod tests {
         // Arrange
         let table = Arc::new(InMemoryLocalPubSubDirectory::new());
         let TrackLookup::Started(creation, reservation) =
-            table.track_or_begin_creation(&track_key(), SessionPeer::Client)
+            table.track_or_begin_creation(&track_key(), SUBSCRIBER_SESSION, SessionPeer::Client)
         else {
             panic!("the first SUBSCRIBE starts the creation");
         };
         assert!(matches!(
-            table.track_or_begin_creation(&track_key(), SessionPeer::Client),
+            table.track_or_begin_creation(&track_key(), SUBSCRIBER_SESSION, SessionPeer::Client),
             TrackLookup::Creating(..)
         ));
         assert!(table.track_state(&track_key()).is_none());
@@ -2385,7 +2420,7 @@ mod tests {
         assert_eq!(taken, ProducerJoin::Added);
         assert_eq!(*creation.borrow(), CreationState::Created);
         assert!(matches!(
-            table.track_or_begin_creation(&track_key(), SessionPeer::Client),
+            table.track_or_begin_creation(&track_key(), SUBSCRIBER_SESSION, SessionPeer::Client),
             TrackLookup::Ready(..)
         ));
     }
@@ -2401,7 +2436,7 @@ mod tests {
             producer(SubscriptionInitiator::Subscriber),
         );
         let TrackLookup::Ready(_, reservation) =
-            table.track_or_begin_creation(&track_key(), SessionPeer::Client)
+            table.track_or_begin_creation(&track_key(), SUBSCRIBER_SESSION, SessionPeer::Client)
         else {
             panic!("a fed track is ready");
         };
@@ -2426,7 +2461,7 @@ mod tests {
         // Arrange: a PUBLISH_NAMESPACE subscribes its publisher while the creator resolves
         let table = Arc::new(InMemoryLocalPubSubDirectory::new());
         let TrackLookup::Started(creation, reservation) =
-            table.track_or_begin_creation(&track_key(), SessionPeer::Client)
+            table.track_or_begin_creation(&track_key(), SUBSCRIBER_SESSION, SessionPeer::Client)
         else {
             panic!("the first SUBSCRIBE starts the creation");
         };
@@ -2449,7 +2484,7 @@ mod tests {
         // Arrange
         let table = Arc::new(InMemoryLocalPubSubDirectory::new());
         let TrackLookup::Started(creation, reservation) =
-            table.track_or_begin_creation(&track_key(), SessionPeer::Client)
+            table.track_or_begin_creation(&track_key(), SUBSCRIBER_SESSION, SessionPeer::Client)
         else {
             panic!("the first SUBSCRIBE starts the creation");
         };
@@ -2483,7 +2518,7 @@ mod tests {
         // Arrange
         let table = Arc::new(InMemoryLocalPubSubDirectory::new());
         let TrackLookup::Started(creation, reservation) =
-            table.track_or_begin_creation(&track_key(), SessionPeer::Client)
+            table.track_or_begin_creation(&track_key(), SUBSCRIBER_SESSION, SessionPeer::Client)
         else {
             panic!("the first SUBSCRIBE starts the creation");
         };
@@ -2512,7 +2547,7 @@ mod tests {
         let (table, _) = table_with_upstream(SubscriptionInitiator::Subscriber);
         let table = Arc::new(table);
         let TrackLookup::Ready(_, reservation) =
-            table.track_or_begin_creation(&track_key(), SessionPeer::Client)
+            table.track_or_begin_creation(&track_key(), SUBSCRIBER_SESSION, SessionPeer::Client)
         else {
             panic!("a fed track is ready");
         };
@@ -2533,13 +2568,13 @@ mod tests {
         let (table, track_key) = table_with_upstream(SubscriptionInitiator::Publisher);
         let table = Arc::new(table);
         let TrackLookup::Ready(_, found) =
-            table.track_or_begin_creation(&track_key, SessionPeer::Client)
+            table.track_or_begin_creation(&track_key, SUBSCRIBER_SESSION, SessionPeer::Client)
         else {
             panic!("a fed track is ready");
         };
         table.remove_session(PUBLISHER_SESSION);
         let TrackLookup::Started(_, recreating) =
-            table.track_or_begin_creation(&track_key, SessionPeer::Relay)
+            table.track_or_begin_creation(&track_key, SUBSCRIBER_SESSION, SessionPeer::Relay)
         else {
             panic!("the track was removed, so the relay starts it again");
         };
@@ -2583,7 +2618,7 @@ mod tests {
             producer(SubscriptionInitiator::Subscriber),
         );
         let TrackLookup::Ready(_, found_again) =
-            table.track_or_begin_creation(&track_key(), SessionPeer::Client)
+            table.track_or_begin_creation(&track_key(), SUBSCRIBER_SESSION, SessionPeer::Client)
         else {
             panic!("the track created again is ready");
         };
@@ -2759,7 +2794,7 @@ mod tests {
         // Arrange
         let table = Arc::new(InMemoryLocalPubSubDirectory::new());
         let TrackLookup::Started(_creation, reservation) =
-            table.track_or_begin_creation(&track_key(), SessionPeer::Client)
+            table.track_or_begin_creation(&track_key(), SUBSCRIBER_SESSION, SessionPeer::Client)
         else {
             panic!("started");
         };
@@ -2783,7 +2818,7 @@ mod tests {
         table.add_pending_producers(&entry, 1, 1);
         table.remove_session(PUBLISHER_SESSION);
         let TrackLookup::Creating(creation, _second) =
-            table.track_or_begin_creation(&track_key(), SessionPeer::Client)
+            table.track_or_begin_creation(&track_key(), SUBSCRIBER_SESSION, SessionPeer::Client)
         else {
             panic!("creating");
         };

@@ -17,6 +17,7 @@ use crate::modules::{
         delivery_stats::{DeliveryCounters, DeliveryStats},
         new_group_request_gate::NewGroupRequestGate,
         publish_done_reason::PublishDoneReason,
+        publisher_id::PublisherId,
         publisher_match::PublisherMatch,
         runner_signals::DownstreamRunnerSignals,
         session_id::SessionId,
@@ -243,6 +244,11 @@ pub(crate) struct Track {
     last_producer_end: Option<PublishDoneReason>,
     /// Lookups started since a producer last joined.
     lookups: usize,
+    /// The publishers sent a SUBSCRIBE since a producer last joined.
+    tried: HashSet<PublisherId>,
+    /// The latest client to reserve the track, named in the logs of a retried
+    /// creation; `reservations` says whether a client still waits.
+    waiting_client: Option<SessionId>,
     reservations: Reservations,
     pending_consumers: HashSet<SessionId>,
     pub(crate) new_group_requests: NewGroupRequestGate,
@@ -261,6 +267,8 @@ impl Track {
             last_failure: None,
             last_producer_end: None,
             lookups: 0,
+            tried: HashSet::new(),
+            waiting_client: None,
             reservations: Reservations::default(),
             pending_consumers: HashSet::new(),
             new_group_requests: NewGroupRequestGate::default(),
@@ -290,6 +298,7 @@ impl Track {
 
     pub(crate) fn producer_joined(&mut self) {
         self.lookups = 0;
+        self.tried.clear();
         self.last_failure = None;
         self.creation.send_if_modified(|state| {
             let was_creating = *state == CreationState::Creating;
@@ -465,15 +474,7 @@ impl Track {
             .iter()
             .find(|(_, consumer)| consumer.peer == SessionPeer::Client)
             .map(|((session_id, _), _)| *session_id)?;
-        if !end.is_publisher_lost()
-            || self.lookups == MAX_LOOKUPS
-            || self.last_failure.as_ref().is_some_and(|failure| {
-                matches!(
-                    failure.code,
-                    RequestErrorCode::Timeout | RequestErrorCode::MalformedTrack
-                )
-            })
-        {
+        if !end.is_publisher_lost() || !self.may_look_up() {
             return None;
         }
         self.lookups += 1;
@@ -482,6 +483,38 @@ impl Track {
         self.last_failure = None;
         self.creation.send_replace(CreationState::Creating);
         Some(viewer_session_id)
+    }
+
+    /// Keeps a failed creation a client waits for, with one pending producer
+    /// that stands for the lookup the caller starts for the returned client.
+    pub(crate) fn begin_retry(&mut self) -> Option<SessionId> {
+        if self.reservations.client == 0 || !self.may_look_up() {
+            return None;
+        }
+        let waiting_client = self.waiting_client?;
+        self.lookups += 1;
+        self.pending_producers.add(1, 1);
+        Some(waiting_client)
+    }
+
+    fn may_look_up(&self) -> bool {
+        self.lookups < MAX_LOOKUPS
+            && !self.last_failure.as_ref().is_some_and(|failure| {
+                matches!(
+                    failure.code,
+                    RequestErrorCode::Timeout | RequestErrorCode::MalformedTrack
+                )
+            })
+    }
+
+    pub(crate) fn record_tried(&mut self, publishers: impl IntoIterator<Item = PublisherId>) {
+        self.tried.extend(publishers);
+    }
+
+    /// The lookup that retries a failed creation does not ask a publisher
+    /// twice; one for a track that lost its producers asks every publisher.
+    pub(crate) fn may_try(&self, publisher: &PublisherId) -> bool {
+        self.lookups == 0 || self.last_producer_end.is_some() || !self.tried.contains(publisher)
     }
 
     /// Looking again at once would find nobody either.
@@ -523,9 +556,12 @@ impl Track {
         }
     }
 
-    pub(crate) fn reserve(&mut self, peer: SessionPeer) {
+    pub(crate) fn reserve(&mut self, session_id: SessionId, peer: SessionPeer) {
         match peer {
-            SessionPeer::Client => self.reservations.client += 1,
+            SessionPeer::Client => {
+                self.reservations.client += 1;
+                self.waiting_client = Some(session_id);
+            }
             SessionPeer::Relay => self.reservations.relay += 1,
         }
     }
@@ -802,7 +838,7 @@ mod tests {
         let mut track = Track::new(CreationState::Created, 0);
 
         // Act
-        track.reserve(SessionPeer::Relay);
+        track.reserve(1, SessionPeer::Relay);
 
         // Assert
         assert!(track.wants(SessionPeer::Client));
@@ -815,7 +851,7 @@ mod tests {
         let mut track = Track::new(CreationState::Created, 0);
 
         // Act
-        track.reserve(SessionPeer::Client);
+        track.reserve(1, SessionPeer::Client);
 
         // Assert
         assert!(track.wants(SessionPeer::Client));

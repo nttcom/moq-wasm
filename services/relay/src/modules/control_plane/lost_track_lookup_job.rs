@@ -24,7 +24,7 @@ impl LostTrackLookupJob {
                 tracing::debug!(
                     track_namespace = %entry.track_key.track_namespace,
                     track_name = %entry.track_key.track_name,
-                    "looking up publishers for a track that lost its last producer"
+                    "looking up publishers again for a track without a producer"
                 );
                 // The next publisher's ingest clears this; without one the
                 // cache is purged even if the viewers leave during the lookup.
@@ -53,21 +53,27 @@ mod tests {
     use std::{sync::Arc, time::Duration};
 
     use moqt::{RequestErrorCode, object::ContentExists, publish::PublishDoneCode};
-    use tokio::sync::{
-        Notify,
-        oneshot::{self, error::TryRecvError},
+    use tokio::{
+        sync::{
+            Notify,
+            oneshot::{self, error::TryRecvError},
+        },
+        task::JoinHandle,
     };
 
     use super::*;
     use crate::modules::{
         auth::verified_token::VerifiedToken,
         control_plane::{
-            sequences::upstream_publish_done::UpstreamPublishDone,
+            sequences::{
+                subscribe::{Subscribe, SubscribeStep, WaitEnd},
+                upstream_publish_done::UpstreamPublishDone,
+            },
             session_workers::session_cleanup::cleanup_session,
         },
         directory::{
             TrackLookup,
-            track::{ProducerState, SubscriptionInitiator},
+            track::{CreationFailure, ProducerState, SubscriptionInitiator},
         },
         domain::{
             publish_done_reason::PublishDoneReason, publisher_match::PublisherMatch,
@@ -81,15 +87,16 @@ mod tests {
             },
             in_memory_route_registry::InMemoryRouteRegistry,
             mock_session::{
-                RecordedControlMessages, detached_session_repository,
-                recorded_session_answering_subscribe, recorded_session_answering_subscribe_after,
-                recorded_session_refusing_subscribe, recorded_session_refusing_subscribe_after,
-                wait_until,
+                MockSubscribeHandler, RecordedControlMessages, detached_session_repository,
+                mock_session_failing_subscribe, recorded_session_answering_subscribe,
+                recorded_session_answering_subscribe_after, recorded_session_refusing_subscribe,
+                recorded_session_refusing_subscribe_after, wait_until,
             },
             ns,
             relay_harness::fixtures::{
                 cached_object::insert_closed_group, subscription::upstream_subscription,
             },
+            steps::settle,
             within,
         },
     };
@@ -102,6 +109,7 @@ mod tests {
     const CLIENT_PUBLISHER_SESSION: SessionId = 4;
     const RELAY_B_SESSION: SessionId = 12;
     const RELAY_C_SESSION: SessionId = 13;
+    const RELAY_A_SESSION: SessionId = 11;
 
     fn track_key() -> TrackKey {
         TrackKey::new(ns("ns"), "track")
@@ -421,7 +429,11 @@ mod tests {
             LOST_REQUEST_ID,
             PublishDoneReason::publisher_session_closed(),
         );
-        let lookup = directory.track_or_begin_creation(&relay.track_key, SessionPeer::Client);
+        let lookup = directory.track_or_begin_creation(
+            &relay.track_key,
+            VIEWER_SESSION,
+            SessionPeer::Client,
+        );
         directory.remove_downstream_subscription(VIEWER_SESSION, SUBSCRIBE_ID);
 
         // Assert
@@ -505,5 +517,299 @@ mod tests {
         relay.wait_for_producer(CLIENT_PUBLISHER_SESSION).await;
         assert_eq!(relay_consumer.try_recv(), Err(TryRecvError::Empty));
         assert_eq!(relay.viewer.try_recv(), Err(TryRecvError::Empty));
+    }
+
+    /// A client viewer and a relay subscriber are connected to a relay that
+    /// has no track yet.
+    async fn relay_without_a_track() -> (RelayContext, Relay) {
+        let registry = Arc::new(InMemoryRouteRegistry::default());
+        let ctx = RelayContext::for_test_on(
+            Arc::new(tokio::sync::Mutex::new(detached_session_repository())),
+            registry.clone(),
+        );
+        let relay = Relay {
+            _job: LostTrackLookupJob::run(ctx.clone()),
+            ctx: ctx.clone(),
+            registry,
+            track_key: track_key(),
+            viewer: oneshot::channel().1,
+        };
+        for (session_id, peer) in [
+            (VIEWER_SESSION, SessionPeer::Client),
+            (RELAY_CONSUMER_SESSION, SessionPeer::Relay),
+        ] {
+            let (session, _) = recorded_session_answering_subscribe(|| ContentExists::False);
+            relay.connect(session_id, peer, session).await;
+        }
+        (ctx, relay)
+    }
+
+    impl Relay {
+        async fn publish_on_relay_a(&self, session: Box<dyn Session>) {
+            self.connect_relay("relay-a", RELAY_A_SESSION, session)
+                .await;
+            self.registry
+                .add_namespace_publisher_relay(&ns("ns"), "relay-a");
+        }
+
+        fn move_publisher_from_relay_a_to_b(&self) {
+            move_publisher_from_relay_a_to_b(&self.registry);
+        }
+    }
+
+    fn move_publisher_from_relay_a_to_b(registry: &InMemoryRouteRegistry) {
+        registry.remove_namespace_publisher_relay(&ns("ns"), "relay-a");
+        registry.add_namespace_publisher_relay(&ns("ns"), "relay-b");
+    }
+
+    /// Serves one SUBSCRIBE to its answer and returns why it was refused.
+    async fn answer(
+        ctx: RelayContext,
+        session_id: SessionId,
+        handler: MockSubscribeHandler,
+    ) -> Option<CreationFailure> {
+        let mut failure = None;
+        let mut step = Subscribe.begin(&ctx, session_id, Box::new(handler)).await;
+        while let SubscribeStep::Waiting(pending, wait) = step {
+            let end = wait.run().await;
+            if let WaitEnd::Failed(failed) = &end {
+                failure = Some(failed.clone());
+            }
+            step = Subscribe.resume(&ctx, session_id, pending, end).await;
+        }
+        failure
+    }
+
+    fn view(ctx: &RelayContext) -> (MockSubscribeHandler, JoinHandle<Option<CreationFailure>>) {
+        let handler = MockSubscribeHandler::default();
+        let answered = tokio::spawn(answer(ctx.clone(), VIEWER_SESSION, handler.clone()));
+        (handler, answered)
+    }
+
+    fn refused(code: RequestErrorCode) -> Option<CreationFailure> {
+        Some(CreationFailure {
+            code,
+            reason: "refused".to_string(),
+        })
+    }
+
+    #[tokio::test]
+    async fn a_new_viewer_refused_by_the_relay_the_publisher_left_is_served_by_the_next_one() {
+        // Arrange: the publisher moves to relay B while relay A is asked
+        let (ctx, relay) = relay_without_a_track().await;
+        let refusal = Arc::new(Notify::new());
+        let (session, relay_a) = recorded_session_refusing_subscribe_after(
+            refusal.clone(),
+            RequestErrorCode::TrackDoesNotExist,
+        );
+        relay.publish_on_relay_a(session).await;
+        let (session, _) = recorded_session_answering_subscribe(|| ContentExists::False);
+        relay
+            .connect_relay("relay-b", RELAY_B_SESSION, session)
+            .await;
+
+        // Act
+        let (handler, answered) = view(&ctx);
+        wait_for_subscribe(&relay_a).await;
+        relay.move_publisher_from_relay_a_to_b();
+        refusal.notify_one();
+
+        // Assert
+        assert_eq!(within(answered).await.unwrap(), None);
+        assert_eq!(handler.subscribe_oks.lock().unwrap().len(), 1);
+        assert_eq!(relay_a.subscribed_track_names(), ["track"]);
+    }
+
+    #[tokio::test]
+    async fn a_new_viewer_gets_the_refusal_of_the_only_publisher_after_one_subscribe() {
+        // Arrange
+        let (ctx, relay) = relay_without_a_track().await;
+        let (session, relay_a) =
+            recorded_session_refusing_subscribe(RequestErrorCode::Unauthorized);
+        relay.publish_on_relay_a(session).await;
+
+        // Act
+        let (handler, answered) = view(&ctx);
+        let failure = within(answered).await.unwrap();
+
+        // Assert
+        assert_eq!(failure, refused(RequestErrorCode::Unauthorized));
+        assert_eq!(
+            *handler.subscribe_errors.lock().unwrap(),
+            [RequestErrorCode::Unauthorized]
+        );
+        assert_eq!(relay_a.subscribed_track_names(), ["track"]);
+        assert!(!ctx.directory.has_track(&track_key()));
+    }
+
+    #[tokio::test]
+    async fn a_timed_out_creation_is_not_looked_up_again() {
+        // Arrange: the publisher moves to relay B as the SUBSCRIBE to A times out
+        let (ctx, relay) = relay_without_a_track().await;
+        let registry = relay.registry.clone();
+        let session = mock_session_failing_subscribe(move || {
+            move_publisher_from_relay_a_to_b(&registry);
+            moqt::RequestFailure::Timeout
+        });
+        relay.publish_on_relay_a(session).await;
+        let (session, relay_b) = recorded_session_answering_subscribe(|| ContentExists::False);
+        relay
+            .connect_relay("relay-b", RELAY_B_SESSION, session)
+            .await;
+
+        // Act
+        let (_handler, answered) = view(&ctx);
+        let failure = within(answered).await.unwrap();
+
+        // Assert
+        assert_eq!(failure.unwrap().code, RequestErrorCode::Timeout);
+        assert!(relay_b.subscribed_track_names().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_malformed_creation_is_not_looked_up_again() {
+        // Arrange: the publisher moves to relay B while relay A is asked
+        let (ctx, relay) = relay_without_a_track().await;
+        let refusal = Arc::new(Notify::new());
+        let (session, relay_a) = recorded_session_refusing_subscribe_after(
+            refusal.clone(),
+            RequestErrorCode::MalformedTrack,
+        );
+        relay.publish_on_relay_a(session).await;
+        let (session, relay_b) = recorded_session_answering_subscribe(|| ContentExists::False);
+        relay
+            .connect_relay("relay-b", RELAY_B_SESSION, session)
+            .await;
+
+        // Act
+        let (_handler, answered) = view(&ctx);
+        wait_for_subscribe(&relay_a).await;
+        relay.move_publisher_from_relay_a_to_b();
+        refusal.notify_one();
+        let failure = within(answered).await.unwrap();
+
+        // Assert
+        assert_eq!(failure, refused(RequestErrorCode::MalformedTrack));
+        assert!(relay_b.subscribed_track_names().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_viewer_leaving_during_the_new_lookup_leaves_no_track() {
+        // Arrange: relay B never answers
+        let (ctx, relay) = relay_without_a_track().await;
+        let refusal = Arc::new(Notify::new());
+        let (session, relay_a) = recorded_session_refusing_subscribe_after(
+            refusal.clone(),
+            RequestErrorCode::TrackDoesNotExist,
+        );
+        relay.publish_on_relay_a(session).await;
+        let answer = Arc::new(Notify::new());
+        let (session, relay_b) = recorded_session_answering_subscribe_after(answer.clone());
+        relay
+            .connect_relay("relay-b", RELAY_B_SESSION, session)
+            .await;
+        let SubscribeStep::Waiting(pending, _wait) = Subscribe
+            .begin(
+                &ctx,
+                VIEWER_SESSION,
+                Box::new(MockSubscribeHandler::default()),
+            )
+            .await
+        else {
+            panic!("the SUBSCRIBE should wait for the track's creation");
+        };
+        wait_for_subscribe(&relay_a).await;
+        relay.move_publisher_from_relay_a_to_b();
+        refusal.notify_one();
+        wait_for_subscribe(&relay_b).await;
+
+        // Act
+        pending.cancel(&ctx).await;
+        answer.notify_one();
+
+        // Assert
+        assert!(!ctx.directory.has_track(&track_key()));
+        wait_until(|| !relay_b.unsubscribed_request_ids().is_empty())
+            .await
+            .expect("the upstream subscription nobody wants should be unsubscribed");
+    }
+
+    #[tokio::test]
+    async fn a_client_waiting_on_a_relays_creation_is_served_by_another_relay() {
+        // Arrange: a relay's SUBSCRIBE asks the local publisher only, which
+        // moves to relay B while it is asked
+        let (ctx, relay) = relay_without_a_track().await;
+        let refusal = Arc::new(Notify::new());
+        let (session, local) = recorded_session_refusing_subscribe_after(
+            refusal.clone(),
+            RequestErrorCode::TrackDoesNotExist,
+        );
+        relay
+            .connect(CLIENT_PUBLISHER_SESSION, SessionPeer::Client, session)
+            .await;
+        ctx.namespaces
+            .state()
+            .publish(CLIENT_PUBLISHER_SESSION, SessionPeer::Client, 0, &ns("ns"));
+        let (session, _) = recorded_session_answering_subscribe(|| ContentExists::False);
+        relay.publish_on_relay_b(session).await;
+        let SubscribeStep::Waiting(_relay_subscribe, _wait) = Subscribe
+            .begin(
+                &ctx,
+                RELAY_CONSUMER_SESSION,
+                Box::new(MockSubscribeHandler::default()),
+            )
+            .await
+        else {
+            panic!("the relay's SUBSCRIBE should wait for the track's creation");
+        };
+        wait_for_subscribe(&local).await;
+
+        // Act
+        let (handler, answered) = view(&ctx);
+        wait_until(|| ctx.directory.client_remains(&track_key()))
+            .await
+            .expect("the viewer should join the creation");
+        refusal.notify_one();
+
+        // Assert
+        assert_eq!(within(answered).await.unwrap(), None);
+        assert_eq!(handler.subscribe_oks.lock().unwrap().len(), 1);
+        assert_eq!(local.subscribed_track_names(), ["track"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_relays_lookup_that_found_nobody_does_not_stop_the_waiting_clients() {
+        // Arrange: the client joins the relay's creation before it resolves
+        let (ctx, relay) = relay_without_a_track().await;
+        let (session, _) = recorded_session_answering_subscribe(|| ContentExists::False);
+        relay.publish_on_relay_b(session).await;
+        ctx.directory.steps.hold();
+        let SubscribeStep::Waiting(_relay_subscribe, _wait) = Subscribe
+            .begin(
+                &ctx,
+                RELAY_CONSUMER_SESSION,
+                Box::new(MockSubscribeHandler::default()),
+            )
+            .await
+        else {
+            panic!("the relay's SUBSCRIBE should wait for the track's creation");
+        };
+        let (handler, answered) = view(&ctx);
+        settle().await;
+
+        // Act
+        within(async {
+            while !answered.is_finished() {
+                for (task, _) in ctx.directory.steps.held() {
+                    ctx.directory.steps.release(task);
+                }
+                settle().await;
+            }
+        })
+        .await;
+
+        // Assert
+        assert_eq!(answered.await.unwrap(), None);
+        assert_eq!(handler.subscribe_oks.lock().unwrap().len(), 1);
     }
 }
