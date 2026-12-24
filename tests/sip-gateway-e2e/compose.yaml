@@ -1,7 +1,7 @@
 # The local trunk the E2E test calls through (run.sh writes keys/).
 services:
   trunk:
-    image: andrius/asterisk:22-cert
+    image: andrius/asterisk:22-cert@sha256:cf650bd85f39424c4afc6196e24683ee969ee4763fc235111d6f6d9203f4cc8e
     volumes:
       - ./asterisk/pjsip.conf:/etc/asterisk/pjsip.conf:ro
       - ./asterisk/extensions.conf:/etc/asterisk/extensions.conf:ro
