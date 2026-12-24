@@ -88,12 +88,9 @@ export class BroadcastCatalog {
   /// Resolves once the catalog is subscribed or, when nobody publishes the
   /// namespace yet, once it has started waiting for the publisher; rejects
   /// when the relay refuses the SUBSCRIBE otherwise. A later call returns the
-  /// first call's promise until `close`.
+  /// first call's promise until `close`, or subscribes again after a refusal.
   start(): Promise<void> {
-    this.starting ??= this.run().catch((error: unknown) => {
-      this.starting = undefined
-      throw error
-    })
+    this.starting ??= this.run()
     return this.starting
   }
 
@@ -150,6 +147,10 @@ export class BroadcastCatalog {
     } catch (error) {
       const absence = publisherAbsence(error)
       if (!absence) {
+        if (generation === this.generation) {
+          this.starting = undefined
+          this.latest = undefined
+        }
         throw error
       }
       if (generation === this.generation && this.latest?.kind !== 'absent') {
