@@ -6,7 +6,7 @@ use tokio::sync::mpsc;
 use tracing::{Instrument, Span};
 
 use super::{
-    pending_subscribes::{FollowUp, Pending, PendingSubscribes},
+    pending_subscribes::{FollowUp, Pending, PendingSubscribes, joining_request_id},
     session_cleanup::cleanup_session,
     session_event_span::session_event_span,
 };
@@ -55,13 +55,24 @@ use crate::modules::{
 };
 
 enum SubscriptionRequest {
+    JoiningFetch {
+        handler: Box<dyn FetchHandler>,
+        joining_request_id: u64,
+        span: Span,
+    },
     Update(Box<dyn SubscribeUpdateHandler>, Span),
-    Unsubscribe { request_id: u64, span: Span },
+    Unsubscribe {
+        request_id: u64,
+        span: Span,
+    },
 }
 
 impl SubscriptionRequest {
     fn subscription_request_id(&self) -> u64 {
         match self {
+            Self::JoiningFetch {
+                joining_request_id, ..
+            } => *joining_request_id,
             Self::Update(handler, _) => handler.subscription_request_id(),
             Self::Unsubscribe { request_id, .. } => *request_id,
         }
@@ -220,6 +231,9 @@ impl SessionWorker {
             return;
         }
         match request {
+            SubscriptionRequest::JoiningFetch { handler, span, .. } => {
+                self.fetch(handler, span).await;
+            }
             SubscriptionRequest::Update(handler, span) => {
                 self.subscribe_update(handler, span).await;
             }
@@ -426,11 +440,24 @@ impl SessionWorker {
                 }
             }
             MoqtSessionEvent::Fetch(handler) => {
-                if let Some(FollowUp::JoiningFetch(handler, span)) = self
-                    .pending_subscribes
-                    .hold(FollowUp::JoiningFetch(handler, event_span))
-                {
-                    self.fetch(handler, span).await;
+                let joining_request_id = joining_request_id(handler.as_ref());
+                match (
+                    self.pending_subscribes
+                        .hold(FollowUp::JoiningFetch(handler, event_span)),
+                    joining_request_id,
+                ) {
+                    (Some(FollowUp::JoiningFetch(handler, span)), Some(joining_request_id)) => {
+                        self.subscription_request(SubscriptionRequest::JoiningFetch {
+                            handler,
+                            joining_request_id,
+                            span,
+                        })
+                        .await;
+                    }
+                    (Some(FollowUp::JoiningFetch(handler, span)), None) => {
+                        self.fetch(handler, span).await;
+                    }
+                    _ => {}
                 }
             }
             MoqtSessionEvent::TrackStatus(handler) if handler.authorization_tokens().is_empty() => {
@@ -489,7 +516,13 @@ impl SessionWorker {
             }
             MoqtSessionEvent::FetchCancel { request_id } => {
                 let cancelled_running = self.running_fetches.cancel(request_id);
-                let cancelled_held = self.pending_subscribes.cancel_joining_fetch(request_id);
+                let held = self.held_subscription_requests.len();
+                self.held_subscription_requests.retain(|request| {
+                    !matches!(request, SubscriptionRequest::JoiningFetch { handler, .. }
+                        if handler.request_id() == request_id)
+                });
+                let cancelled_held = self.pending_subscribes.cancel_joining_fetch(request_id)
+                    || self.held_subscription_requests.len() < held;
                 event_span.in_scope(|| {
                     if cancelled_running || cancelled_held {
                         tracing::debug!(session_id, request_id, "FETCH cancelled");
@@ -639,7 +672,7 @@ fn published_track(event: &MoqtSessionEvent) -> Option<TrackKey> {
 #[cfg(test)]
 mod tests {
     use moqt::{
-        Session, SessionEvent, Subscription,
+        RequestErrorCode, Session, SessionEvent, Subscription,
         namespace::NamespaceInterest,
         object::Location,
         publish::PublishDoneCode,
@@ -658,7 +691,7 @@ mod tests {
                 subscribe_namespace, subscribe_track,
             },
             running_session_workers::RunningSessionWorkers,
-            scripted_session::{PublishAnswer, ScriptedPeer},
+            scripted_session::{PublishAnswer, ScriptedPeer, Sent},
             settle,
             track_steps::TrackStep,
         },
@@ -911,6 +944,61 @@ mod tests {
                 .contains(&(held.publish_request_id, true)),
             "publisher was not told Forward State 1: {:?}",
             held.publisher.forward_updates()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_joining_fetch_arriving_after_publish_ok_finds_the_subscription() {
+        // Arrange
+        let held = held_forwarded_publish().await;
+
+        // Act
+        let fetch = held.subscriber.joining_fetch(held.downstream_request_id);
+        settle().await;
+        let answered_early = held.subscriber.sent().iter().any(
+            |sent| matches!(sent, Sent::FetchError { request_id, .. } if *request_id == fetch),
+        );
+        held.workers
+            .local_pub_sub_directory
+            .steps
+            .release(held.held_task);
+        settle().await;
+
+        // Assert: draft-18 §10.12.2, the relay's PUBLISH is known once it is registered
+        assert!(!answered_early, "{:?}", held.subscriber.sent());
+        assert!(
+            !held.subscriber.sent().contains(&Sent::FetchError {
+                request_id: fetch,
+                code: RequestErrorCode::InvalidJoiningRequestId,
+            }),
+            "{:?}",
+            held.subscriber.sent()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_fetch_cancel_drops_a_joining_fetch_held_for_a_forwarded_publish() {
+        // Arrange
+        let held = held_forwarded_publish().await;
+        let fetch = held.subscriber.joining_fetch(held.downstream_request_id);
+        settle().await;
+
+        // Act
+        held.subscriber.fetch_cancel(fetch);
+        settle().await;
+        held.workers
+            .local_pub_sub_directory
+            .steps
+            .release(held.held_task);
+        settle().await;
+
+        // Assert
+        assert!(
+            !held.subscriber.sent().iter().any(|sent| {
+                matches!(sent, Sent::FetchError { request_id, .. } if *request_id == fetch)
+            }),
+            "{:?}",
+            held.subscriber.sent()
         );
     }
 
