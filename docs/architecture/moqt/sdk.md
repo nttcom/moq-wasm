@@ -31,7 +31,7 @@ Rust readers that need low-level subscription options can take a `moqt::Subscrib
 | `token` の関数指定時に `TokenKeeper` でセッション内更新（`exp` 前に再呼び出し、`TRACK_STATUS` で更新） | `refresh_token=`（`_token.py` の keeper が `refresh_token` を呼ぶ） | `keep_token_fresh(RefreshToken, TokenClaimsReader)` → `TokenKeeper` / `refresh_token(token, TokenClaimsReader)` |
 | `closed` → `CloseInfo` | `closed()`（失敗時は例外） | `closed` → `TransportClose` |
 | `close()` | `close()` | `close`（`NO_ERROR` で閉じ `Endpoint::wait_idle` まで待機） |
-| `broadcast(ns)` → `MediaBroadcast` | `moq_wasm.media.create_broadcast` | `moq_wasm::media::create_broadcast` |
+| `createBroadcast(session, ns)` → `LocalBroadcast` | `moq_wasm.media.create_broadcast` | `moq_wasm::media::create_broadcast` |
 
 ### 購読・FETCH・状態確認
 
