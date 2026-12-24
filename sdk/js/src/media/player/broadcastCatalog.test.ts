@@ -450,3 +450,38 @@ test('catalogText rejects with SessionClosedError when the session closes while 
   await expect(reading).rejects.toBeInstanceOf(SessionClosedError)
   await catalog.close()
 })
+
+for (const reason of ['missing-key', 'not-encrypted'] as const) {
+  test(`catalogText rejects on the decryption error ${reason}`, async () => {
+    // Arrange
+    const fake = new FakeTextTrackSession()
+    const catalog = new BroadcastCatalog(fake.session, ['room', 'alice'])
+    const reading = catalogText(catalog)
+    await settle()
+
+    // Act
+    fake.open('catalog')[0].outcome(reason)
+
+    // Assert
+    await expect(reading).rejects.toThrow(`room/alice catalog cannot be decrypted: ${reason}`)
+    await catalog.close()
+  })
+}
+
+test('catalogText waits through wrong-key for a catalog it can decrypt', async () => {
+  // Arrange
+  const fake = new FakeTextTrackSession()
+  const catalog = new BroadcastCatalog(fake.session, ['room', 'alice'])
+  const reading = catalogText(catalog)
+  await settle()
+  const subscription = fake.open('catalog')[0]
+
+  // Act
+  subscription.outcome('wrong-key')
+  subscription.outcome(undefined)
+  subscription.deliver(1n, 'v1')
+
+  // Assert
+  await expect(reading).resolves.toBe('v1')
+  await catalog.close()
+})

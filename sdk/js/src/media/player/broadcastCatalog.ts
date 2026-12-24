@@ -224,16 +224,22 @@ export class BroadcastCatalog {
 /// subscription if needed. The caller closes the catalog: closing the catalog
 /// or the session rejects the wait (with `SessionClosedError` for the
 /// session), and a catalog whose publisher is absent rejects without waiting
-/// for the publisher. A refused SUBSCRIBE rejects with `RequestError`. A
-/// catalog that cannot be decrypted keeps the wait pending;
-/// `BroadcastCatalogListener.onDecryptionError` reports it.
+/// for the publisher. A refused SUBSCRIBE rejects with `RequestError`. The
+/// decryption errors `'missing-key'` and `'not-encrypted'` reject; on
+/// `'wrong-key'` it keeps waiting, because a key added to the `KeyRing` can
+/// decrypt the next catalog object.
 export async function catalogText(catalog: BroadcastCatalog): Promise<string> {
   const { promise, resolve, reject } = Promise.withResolvers<string>()
   const where = catalog.namespace.join('/')
   const unlisten = catalog.listen({
     onCatalog: resolve,
     onPublisherAbsent: () => reject(new Error(`${where} has no catalog`)),
-    onClosed: () => reject(new Error(`${where} catalog closed`))
+    onClosed: () => reject(new Error(`${where} catalog closed`)),
+    onDecryptionError: (reason) => {
+      if (reason !== 'wrong-key') {
+        reject(new Error(`${where} catalog cannot be decrypted: ${reason}`))
+      }
+    }
   })
   void catalog.session.closed.then((info) => reject(new SessionClosedError(info)))
   try {
