@@ -12,6 +12,9 @@
 //! Carol then issues a Joining Fetch (1 group back from the largest at
 //! subscribe, g2) and asserts she receives groups 1 and 2 in full (10 objects).
 //!
+//! On each draft, a FETCH of a track published with datagrams must return the
+//! objects a live subscriber received (`datagram_track.rs`).
+//!
 //! When MOQT_E2E_RELAY_A_URL and MOQT_E2E_RELAY_B_URL are both set, two
 //! additional cross-relay scenarios are run:
 //!
@@ -24,18 +27,17 @@
 //! Run a relay on localhost:4433, then `cargo run -p fetch-e2e` from the repo
 //! root. Any range that resolves to the wrong object set fails an assertion.
 
+mod datagram_track;
+
 use std::env;
 use std::time::Duration;
 
 use anyhow::Context;
 use e2e_client::{connect, receive_fetch, relay_url, subscribe, unique_id};
 use moqt::{
-    CertificateVerification, ClientConfig, Session, TrackName, TrackNamespace, Version,
-    client::{self, PublishTrackOptions, SubscribeOptions},
+    Session, TrackName, TrackNamespace, Version,
     fetch::{FetchDataReceiver, FetchOption},
-    object::{
-        ContentExists, ExtensionHeaders, Location, StreamDataSenderFactory, Subgroup, TrackData,
-    },
+    object::{ContentExists, Location, StreamDataSenderFactory, Subgroup, TrackData},
     publish::PublishOption,
 };
 
@@ -875,143 +877,6 @@ async fn run_cross_relay_live_joining_fetch(
     Ok(())
 }
 
-/// Connects a high-level client that drives its own event loop, offering only
-/// `version` so the relay picks it.
-async fn connect_client(version: Version) -> anyhow::Result<client::Session> {
-    Ok(client::Session::connect(
-        &relay_url(),
-        &ClientConfig {
-            certificate_verification: CertificateVerification::Disabled,
-            versions: vec![version],
-            ..ClientConfig::default()
-        },
-    )
-    .await?)
-}
-
-/// The relay caches datagram objects but no FETCH coverage for them, so a
-/// FETCH of a datagram track goes upstream to the publisher. The fetched copy
-/// must carry the same forwarding preference as the live datagram (on
-/// draft-14, its Subgroup ID is its Object ID).
-async fn run_datagram_track_fetch(version: Version) -> anyhow::Result<()> {
-    tracing::info!(?version, "[datagram-fetch] start");
-    let namespace = unique_namespace("datagram-fetch");
-    let namespace_parts: Vec<&str> = namespace.split('/').collect();
-    let track_name = "cursor";
-
-    // Arrange: announce a datagram track and subscribe one session.
-    let publisher = connect_client(version).await?;
-    let writer = publisher
-        .publish_track(
-            &namespace_parts,
-            track_name,
-            PublishTrackOptions {
-                datagram: true,
-                ..PublishTrackOptions::default()
-            },
-        )
-        .await?;
-    let _announcement = publisher.announce(&namespace_parts).await?;
-    let subscriber = connect_client(version).await?;
-    let subscription = subscriber
-        .subscribe(&namespace_parts, track_name, SubscribeOptions::default())
-        .await?;
-    let woken = within("the publisher waits for the subscriber", async {
-        Ok::<_, anyhow::Error>(writer.next_subscriber().await)
-    })
-    .await?;
-    anyhow::ensure!(woken, "the publisher never saw the subscription");
-
-    // Act: send two objects (Object ID 1 catches a wrong Subgroup ID on draft-14).
-    let group_id = writer
-        .write(b"a".as_slice().into(), true, ExtensionHeaders::default())
-        .await?
-        .context("no subscriber took the first object")?;
-    writer
-        .write(b"b".as_slice().into(), false, ExtensionHeaders::default())
-        .await?
-        .context("no subscriber took the second object")?;
-    let first = within("the first object", subscription.next())
-        .await?
-        .context("the subscription ended before the first object")?;
-    let second = within("the second object", subscription.next())
-        .await?
-        .context("the subscription ended before the second object")?;
-    assert_eq!(
-        (first.group_id, first.object_id, first.payload.to_vec()),
-        (group_id, 0, b"a".to_vec())
-    );
-    assert_eq!(
-        (second.group_id, second.object_id, second.payload.to_vec()),
-        (group_id, 1, b"b".to_vec())
-    );
-
-    // Act: FETCH the objects from another session.
-    let fetcher = connect_client(version).await?;
-    let fetch = within("the datagram FETCH", async {
-        Ok::<_, anyhow::Error>(
-            fetcher
-                .fetch(
-                    &namespace_parts,
-                    track_name,
-                    Location {
-                        group_id,
-                        object_id: 0,
-                    },
-                    Location {
-                        group_id,
-                        object_id: 2,
-                    },
-                )
-                .await?,
-        )
-    })
-    .await?;
-    let mut fetched = Vec::new();
-    loop {
-        let next = within("a fetched object", async {
-            fetch.next().await.map_err(anyhow::Error::from)
-        })
-        .await?;
-        let Some(object) = next else { break };
-        fetched.push((object.group_id, object.object_id, object.payload.to_vec()));
-    }
-    assert_eq!(
-        fetched,
-        vec![(group_id, 0, b"a".to_vec()), (group_id, 1, b"b".to_vec()),],
-        "the FETCH must return the track's objects"
-    );
-
-    // Assert: a session that subscribes later receives the next object.
-    let later = connect_client(version).await?;
-    let later_subscription = within("the second subscriber's SUBSCRIBE", async {
-        Ok::<_, anyhow::Error>(
-            later
-                .subscribe(&namespace_parts, track_name, SubscribeOptions::default())
-                .await?,
-        )
-    })
-    .await?;
-    let new_group_id = writer
-        .write(b"c".as_slice().into(), true, ExtensionHeaders::default())
-        .await?
-        .context("no subscriber took the new object")?;
-    let received = within("the new object", later_subscription.next())
-        .await?
-        .context("the second subscription ended before the new object")?;
-    assert_eq!(
-        (
-            received.group_id,
-            received.object_id,
-            received.payload.to_vec()
-        ),
-        (new_group_id, 0, b"c".to_vec())
-    );
-
-    tracing::info!(?version, "[datagram-fetch] OK");
-    Ok(())
-}
-
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
@@ -1045,7 +910,11 @@ async fn main() -> anyhow::Result<()> {
     .context("local fetch scenarios timed out")??;
 
     for version in [Version::Draft18, Version::Draft14] {
-        within("datagram track FETCH", run_datagram_track_fetch(version)).await?;
+        within(
+            "datagram track FETCH",
+            datagram_track::run_datagram_track_fetch(version),
+        )
+        .await?;
     }
 
     // Cross-relay scenarios run only when two relay URLs are provided.
