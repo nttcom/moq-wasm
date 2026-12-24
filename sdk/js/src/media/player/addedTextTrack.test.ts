@@ -81,3 +81,27 @@ test('an onText that throws is reported and the later texts are still delivered'
   expect(reported).toEqual([error, error])
   expect(delivered).toEqual([10, 20])
 })
+
+test('the end of the track is told at once, and the texts received before it still wait for their time', async () => {
+  // Arrange
+  const startMs = environment.nowMs
+  const session = new FakeSession(undefined, [receivedObject(1n, 0n, (startMs + 50) * MICROS_PER_MILLI)])
+  const playout = { dueAt: (captureMicros: number) => captureMicros / MICROS_PER_MILLI }
+  const events: string[] = []
+  await AddedTextTrack.open(
+    session.context(),
+    playout,
+    'text_ja',
+    { onText: () => events.push('text'), onEnded: ({ reason }) => events.push(`ended: ${reason}`) },
+    () => {}
+  )
+  await session.drained
+
+  // Act
+  session.publishDone('text_ja', { code: 'TRACK_ENDED', reason: 'no viewers' })
+  await Promise.resolve()
+  environment.advanceTo(startMs + 100)
+
+  // Assert
+  expect(events).toEqual(['ended: no viewers', 'text'])
+})

@@ -135,6 +135,33 @@ test('a language chosen as soon as its button can be pressed stays chosen', asyn
   }
 })
 
+test('a viewer of the original gets Japanese captions whenever someone has it translated', async ({ browser }) => {
+  // Arrange: the viewer of the original joins while nothing is translated
+  const context = await browser.newContext()
+  const viewerHref = await startStreamer(context)
+  const original = await watch(context, viewerHref)
+  const translated = await watch(context, viewerHref)
+  const captions = original.getByTestId('viewer-captions')
+  await expect(languageButton(translated, 'en')).toBeEnabled({ timeout: 30_000 })
+  await expect(captions).toBeHidden()
+
+  try {
+    // Act / Assert: a translation starts
+    await listenTo(translated, 'en')
+    await expect(captions).toHaveText('source', { timeout: 20_000 })
+
+    // Act / Assert: the last translation stops
+    await languageButton(translated, 'ja').click()
+    await expect(captions).toBeHidden({ timeout: 30_000 })
+
+    // Act / Assert: a translation starts again
+    await listenTo(translated, 'en')
+    await expect(captions).toHaveText('source', { timeout: 20_000 })
+  } finally {
+    await context.close()
+  }
+})
+
 test('a viewer who joins after the translation started hears the original audio', async ({ browser }) => {
   // Arrange
   const context = await browser.newContext()

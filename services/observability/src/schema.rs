@@ -13,9 +13,6 @@ pub const SESSION_STATS: &str = "session_stats";
 pub const TRACK_STATS: &str = "track_stats";
 pub const SUBSCRIPTION_STATS: &str = "subscription_stats";
 
-/// Tables that older builds created and this one no longer uses.
-const DROPPED_TABLES: &[&str] = &["process_stats"];
-
 const OTEL_LOGS: &str = "otel.otel_logs";
 const OTEL_LOGS_POLL_INTERVAL: Duration = Duration::from_secs(5);
 
@@ -183,12 +180,6 @@ pub fn statements(database: &str) -> Vec<String> {
                 "DROP VIEW IF EXISTS {database}.{view}",
                 view = view_name(table.name)
             )
-        }))
-        .chain(DROPPED_TABLES.iter().flat_map(|table| {
-            [
-                format!("DROP VIEW IF EXISTS {database}.{}", view_name(table)),
-                format!("DROP TABLE IF EXISTS {database}.{table}"),
-            ]
         }))
         .chain(
             TABLES
@@ -451,21 +442,6 @@ mod tests {
              FROM (SELECT LogAttributes['snapshot'] AS snapshot FROM otel.otel_logs \
              WHERE EventName = 'relay.stats.snapshot')"
         );
-    }
-
-    #[test]
-    fn a_dropped_table_loses_its_view_before_the_table_itself() {
-        // Act
-        let statements = statements("obs");
-
-        // Assert
-        let position = |wanted: &str| statements.iter().position(|statement| statement == wanted);
-        let view = position("DROP VIEW IF EXISTS obs.process_stats_from_otel").unwrap();
-        let table = position("DROP TABLE IF EXISTS obs.process_stats").unwrap();
-        assert!(view < table);
-        assert!(!statements.iter().any(|statement| {
-            statement.starts_with("CREATE TABLE IF NOT EXISTS obs.process_stats ")
-        }));
     }
 
     #[test]
