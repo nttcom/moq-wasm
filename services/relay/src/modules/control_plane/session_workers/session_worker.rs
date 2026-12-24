@@ -28,6 +28,7 @@ use crate::modules::{
             new_group_request::NewGroupRequest,
             publish::Publish,
             publish_namespace::PublishNamespace,
+            publish_namespace_cancel::PublishNamespaceCancel,
             publish_namespace_done::PublishNamespaceDone,
             subscribe::{Subscribe, SubscribeStep, WaitEnd},
             subscribe_namespace::SubscribeNameSpace,
@@ -475,7 +476,13 @@ impl SessionWorker {
                     tracing::info!(session_id, "upstream peer sends no PUBLISH for the track");
                 });
             }
-            MoqtSessionEvent::PublishNamespaceCancel(..) | MoqtSessionEvent::FetchCancel(..) => {
+            MoqtSessionEvent::PublishNamespaceCancel(handler) => {
+                PublishNamespaceCancel {}
+                    .handle(ctx, session_id, &handler)
+                    .instrument(event_span)
+                    .await;
+            }
+            MoqtSessionEvent::FetchCancel(..) => {
                 event_span.in_scope(|| {
                     tracing::warn!("Relay handling for this event is not implemented");
                 });
@@ -679,9 +686,10 @@ mod tests {
         let announcer = connect_client(&relay).await;
         subscribe_namespace(&watcher, "APP/room").await;
         publish_namespace(&announcer, "APP/room/x").await;
-        let SessionEvent::PublishNamespace(_) = next_event(&watcher).await else {
+        let SessionEvent::PublishNamespace(announced) = next_event(&watcher).await else {
             panic!("expected PUBLISH_NAMESPACE");
         };
+        announced.ok().await.unwrap();
 
         // Act
         announcer
@@ -703,9 +711,10 @@ mod tests {
         let announcer = connect_client(&relay).await;
         publish_namespace(&announcer, "APP/room/x").await;
         subscribe_namespace(&watcher, "APP/room").await;
-        let SessionEvent::PublishNamespace(_) = next_event(&watcher).await else {
+        let SessionEvent::PublishNamespace(announced) = next_event(&watcher).await else {
             panic!("expected PUBLISH_NAMESPACE");
         };
+        announced.ok().await.unwrap();
         (relay, watcher, announcer)
     }
 
@@ -729,10 +738,11 @@ mod tests {
             matches!(&withdrawn, SessionEvent::PublishNamespaceDone(done) if done.track_namespace == ns("APP/room/x")),
             "{withdrawn:?}"
         );
-        assert!(
-            matches!(&published_again, SessionEvent::PublishNamespace(_)),
-            "{published_again:?}"
-        );
+        let SessionEvent::PublishNamespace(announced) = published_again else {
+            panic!("expected PUBLISH_NAMESPACE");
+        };
+        assert_eq!(announced.track_namespace, ns("APP/room/x"));
+        announced.ok().await.unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

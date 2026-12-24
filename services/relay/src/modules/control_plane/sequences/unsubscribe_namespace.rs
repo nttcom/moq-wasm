@@ -158,7 +158,7 @@ mod tests {
                 .state()
                 .publish(1, SessionPeer::Client, 0, &namespace,)
         );
-        assert_eq!(
+        assert!(matches!(
             ctx.namespaces.state().decide(&Announcement {
                 session_id: SUBSCRIBER,
                 track_namespace: namespace.clone(),
@@ -166,8 +166,8 @@ mod tests {
                     subscriber_peer: SessionPeer::Client,
                 },
             }),
-            Ok(Delivery::SubscribedNamespace)
-        );
+            Ok(Delivery::SubscribedNamespace(_))
+        ));
         let _ = ctx
             .namespaces
             .state()
@@ -258,6 +258,7 @@ mod tests {
             panic!("expected PUBLISH_NAMESPACE, got {event:?}");
         };
         assert_eq!(announced.track_namespace, ns("APP/lobby/z"));
+        announced.ok().await.unwrap();
     }
 
     #[tokio::test]

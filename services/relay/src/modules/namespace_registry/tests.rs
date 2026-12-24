@@ -189,7 +189,7 @@ async fn a_namespace_no_subscription_covers_is_neither_sent_nor_recorded() {
     let (mut repository, _session_added_receiver) = session_repository();
     repository.add(new_session);
     let sessions = tokio::sync::Mutex::new(repository);
-    let registry = NamespaceRegistry::default();
+    let registry = Arc::new(NamespaceRegistry::default());
     registry
         .state()
         .publish(PUBLISHER, SessionPeer::Client, 0, &ns(NAMESPACE));

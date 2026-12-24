@@ -16,8 +16,9 @@
 // its request on draft-18, all of the session's publications of the
 // namespace on draft-14) and disconnect; a publication is keyed by (session,
 // Request ID), here by (publisher, slot). Client subscribers hold at most one
-// SUBSCRIBE_NAMESPACE of namespaces, update its prefix and
-// UNSUBSCRIBE_NAMESPACE. Each session handles its requests one at a time,
+// SUBSCRIBE_NAMESPACE of namespaces, update its prefix,
+// UNSUBSCRIBE_NAMESPACE, refuse a forwarded PUBLISH_NAMESPACE or cancel one
+// accepted. Each session handles its requests one at a time,
 // and the sessions run concurrently. Each action is one step between two
 // awaits: a directory operation, or the decision, record and send of one
 // announcement or withdrawal on a subscriber's session, which
@@ -45,7 +46,9 @@
 // The test stops the relay's sequences at each reconcile, at each
 // announcement or withdrawal (`NamespaceStep::Deliver`) and before each
 // withdrawal reads its subscribers (`NamespaceStep::Withdraw`). moqt's
-// client cannot update a prefix, so `traceStep` leaves updates out.
+// client cannot update a prefix, and the model-based test's subscribers do not
+// refuse or cancel, so `traceStep` leaves updates, refusals and cancellations
+// out.
 module namespace_announcements {
   const PUBLISHERS: Set[str]
   const SUBSCRIBERS: Set[str]
@@ -111,6 +114,9 @@ module namespace_announcements {
     subs: Set[Subscription],
     // `NamespaceState::announced`.
     rec: str -> Set[str],
+    // Namespaces the subscriber refused or cancelled; a new announcement
+    // clears them.
+    declined: str -> Set[str],
     // The routes of namespaces and prefixes the relay holds.
     pubRoutes: Set[str],
     subRoutes: Set[str],
@@ -137,6 +143,7 @@ module namespace_announcements {
     pubs: Set(),
     subs: Set(),
     rec: SUBSCRIBERS.mapBy(_ => Set()),
+    declined: SUBSCRIBERS.mapBy(_ => Set()),
     pubRoutes: Set(),
     subRoutes: Set(),
     moqt: SUBSCRIBERS.mapBy(_ => noMoqtSub),
@@ -215,12 +222,13 @@ module namespace_announcements {
     match kind {
       | Announcement =>
         val flagged = { ...st, duplicate: st.duplicate or toldTo(st, x).union(m.held).contains(n) }
+        val cleared = { ...flagged, declined: st.declined.set(x, st.declined.get(x).exclude(Set(n))) }
         if (not(covered))
-          { ...flagged, stray: st.stray.set(x, st.stray.get(x).union(Set(n))), strayAnnounced: true }
+          { ...cleared, stray: st.stray.set(x, st.stray.get(x).union(Set(n))), strayAnnounced: true }
         else if (m.state == MHeld)
-          { ...flagged, moqt: st.moqt.set(x, { ...m, held: m.held.union(Set(n)) }) }
+          { ...cleared, moqt: st.moqt.set(x, { ...m, held: m.held.union(Set(n)) }) }
         else
-          { ...flagged, moqt: st.moqt.set(x, { ...m, told: m.told.union(Set(n)) }) }
+          { ...cleared, moqt: st.moqt.set(x, { ...m, told: m.told.union(Set(n)) }) }
       | Withdrawal =>
         if (m.state == MHeld and m.held.contains(n))
           { ...st, moqt: st.moqt.set(x, { ...m, held: m.held.exclude(Set(n)) }) }
@@ -229,6 +237,17 @@ module namespace_announcements {
         else if (st.stray.get(x).contains(n))
           { ...st, stray: st.stray.set(x, st.stray.get(x).exclude(Set(n))) }
         else { ...st, untoldDone: st.untoldDone or covered }
+    }
+
+  // draft-14 §6.2: the subscriber refuses a forwarded PUBLISH_NAMESPACE or
+  // cancels one it accepted; the relay forgets the record and sends no DONE.
+  pure def decline(st: State, x: str, n: str): State =
+    val m = st.moqt.get(x)
+    { ...st,
+      rec: st.rec.set(x, st.rec.get(x).exclude(Set(n))),
+      moqt: st.moqt.set(x, { ...m, told: m.told.exclude(Set(n)), held: m.held.exclude(Set(n)) }),
+      stray: st.stray.set(x, st.stray.get(x).exclude(Set(n))),
+      declined: st.declined.set(x, st.declined.get(x).union(Set(n))),
     }
 
   // --- Publishers -------------------------------------------------------
@@ -526,6 +545,28 @@ module namespace_announcements {
     },
   }
 
+  // The subscriber refuses a forwarded PUBLISH_NAMESPACE with
+  // PUBLISH_NAMESPACE_ERROR (draft-14 §9.25).
+  action refuseNamespace(x: str): bool = all {
+    nondet n = oneOf(NAMESPACES)
+    val accepted = toldTo(s, x).contains(n) and s.rec.get(x).contains(n)
+    all {
+      accepted,
+      s' = decline(s, x, n),
+    },
+  }
+
+  // The subscriber cancels an accepted PUBLISH_NAMESPACE with
+  // PUBLISH_NAMESPACE_CANCEL (draft-14 §6.2, §9.27).
+  action cancelNamespace(x: str): bool = all {
+    nondet n = oneOf(NAMESPACES)
+    val accepted = toldTo(s, x).contains(n)
+    all {
+      accepted,
+      s' = decline(s, x, n),
+    },
+  }
+
   action step = any {
     nondet p = oneOf(PUBLISHERS)
     any {
@@ -538,7 +579,7 @@ module namespace_announcements {
       updatePrefix(x), updateRouted(x), updateRouteFailed(x), updateRefused(x),
       updateReleased(x), updateForgot(x),
       unsubscribeNamespace(x), unsubscribeReleased(x),
-      offerRecord(x),
+      offerRecord(x), refuseNamespace(x), cancelNamespace(x),
     },
   }
 
@@ -566,13 +607,16 @@ module namespace_announcements {
   }
 
   // With nothing in flight, a subscriber has been told, net, exactly the
-  // published namespaces under its prefix, and nothing once it has no
-  // subscription. The publisher's own session is told of its namespace too
-  // (`notify_local_subscribers`).
+  // published namespaces under its prefix less the ones it refused or
+  // cancelled, and nothing once it has no subscription. The publisher's own
+  // session is told of its namespace too (`notify_local_subscribers`).
   val quiescentToldMatchesDirectory: bool =
     quiescent implies SUBSCRIBERS.forall(x =>
       val m = s.moqt.get(x)
-      toldTo(s, x) == (if (m.state == MActive) publishedUnder(s, m.prefix) else Set()))
+      val wanted = if (m.state == MActive)
+        publishedUnder(s, m.prefix).exclude(s.declined.get(x))
+      else Set()
+      toldTo(s, x) == wanted)
 
   // With nothing in flight, the relay's record of a session is what the
   // session was told: a namespace recorded but not told is never announced,
