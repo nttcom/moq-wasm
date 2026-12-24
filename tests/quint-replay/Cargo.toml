@@ -5,4 +5,8 @@ edition = "2024"
 description = "Reads the Quint traces that the crates' model-based tests replay; a dev-dependency only"
 
 [dependencies]
+itf = "0.4"
+pretty_assertions = "1.4"
+serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
+tokio = { workspace = true, features = ["rt", "time", "test-util"] }
