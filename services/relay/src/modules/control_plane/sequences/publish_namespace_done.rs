@@ -177,7 +177,7 @@ impl PublishNamespaceDone {
 
 #[cfg(test)]
 mod tests {
-    use std::{sync::Arc, time::Duration};
+    use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
     use moqt::{
         SessionEvent, Version,
@@ -739,5 +739,137 @@ mod tests {
 
         // Assert: draft-18 §6.1 sends NAMESPACE_DONE for SUBSCRIBE_NAMESPACE only
         assert!(recorded.publish_namespace_dones().is_empty());
+    }
+
+    async fn relay_session_publishing(
+        held_prefix: &str,
+        publications: &[&str],
+    ) -> (
+        RelayContext,
+        RecordedControlMessages,
+        RecordedControlMessages,
+    ) {
+        let (subscriber_session, subscriber_recorded) =
+            recorded_session_answering_subscribe(|| moqt::object::ContentExists::False);
+        let repository = session_repository_with_sessions(
+            vec![(NAMESPACE_SUBSCRIBER, subscriber_session)],
+            VerifiedToken::full_access(),
+        )
+        .await;
+        let recorded = add_recorded_relay_session(&repository, REMOTE_RELAY).await;
+        let ctx = RelayContext::for_test(repository);
+        {
+            let mut state = ctx.namespaces.state();
+            state
+                .relay_subscriptions
+                .insert(REMOTE_RELAY, &ns(held_prefix));
+            for track_namespace in publications {
+                state.publish(REMOTE_RELAY, SessionPeer::Relay, 0, &ns(track_namespace));
+            }
+            assert!(state.subscribe(
+                NAMESPACE_SUBSCRIBER,
+                &ns("APP"),
+                namespaces_and_tracks(SessionPeer::Client),
+            ));
+        }
+        for track_namespace in publications {
+            ctx.namespaces
+                .deliver(
+                    &ctx.forwarder.repository,
+                    Announcement {
+                        session_id: NAMESPACE_SUBSCRIBER,
+                        track_namespace: ns(track_namespace),
+                        kind: AnnouncementKind::Published {
+                            subscriber_peer: SessionPeer::Client,
+                        },
+                    },
+                )
+                .await;
+        }
+        (ctx, recorded, subscriber_recorded)
+    }
+
+    async fn withdraw_relay_namespace(ctx: &RelayContext, track_namespace: &str) {
+        PublishNamespaceDone
+            .handle(
+                ctx,
+                REMOTE_RELAY,
+                &PublishNamespaceDoneHandler {
+                    track_namespace: ns(track_namespace),
+                    request_id: None,
+                },
+            )
+            .await;
+    }
+
+    #[tokio::test]
+    async fn withdrawing_a_parent_namespace_keeps_the_relay_subscription_and_child_announcement() {
+        // Arrange
+        let (ctx, relay_recorded, subscriber_recorded) =
+            relay_session_publishing("APP/room", &["APP/room", "APP/room/cam1"]).await;
+
+        // Act
+        withdraw_relay_namespace(&ctx, "APP/room").await;
+
+        // Assert: the published child keeps the subscription and its announcement
+        assert!(relay_recorded.namespace_subscriptions().is_empty());
+        assert!(
+            ctx.namespaces
+                .state()
+                .relay_subscriptions
+                .sessions_under_prefix(&ns("APP/room"))
+                .contains(&REMOTE_RELAY)
+        );
+        assert_eq!(
+            ctx.namespaces.state().announced(NAMESPACE_SUBSCRIBER),
+            BTreeSet::from([ns("APP/room/cam1")])
+        );
+        assert_eq!(
+            subscriber_recorded.namespace_announcements(),
+            vec![
+                "publish APP/room".to_string(),
+                "publish APP/room/cam1".to_string(),
+                "done APP/room".to_string(),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn withdrawing_the_last_child_releases_the_relay_subscription_after_its_parent() {
+        // Arrange
+        let (ctx, relay_recorded, _) =
+            relay_session_publishing("APP/room", &["APP/room", "APP/room/cam1"]).await;
+        withdraw_relay_namespace(&ctx, "APP/room").await;
+
+        // Act
+        withdraw_relay_namespace(&ctx, "APP/room/cam1").await;
+
+        // Assert
+        assert_eq!(
+            relay_recorded.namespace_subscriptions(),
+            vec!["unsubscribe APP/room"]
+        );
+        assert!(
+            ctx.namespaces
+                .state()
+                .relay_subscriptions
+                .sessions_under_prefix(&ns("APP/room"))
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn withdrawing_a_child_under_a_wider_relay_subscription_releases_that_subscription() {
+        // Arrange: the relay session subscribes "APP" but publishes only a child of it
+        let (ctx, relay_recorded, _) = relay_session_publishing("APP", &["APP/room/cam1"]).await;
+
+        // Act
+        withdraw_relay_namespace(&ctx, "APP/room/cam1").await;
+
+        // Assert: the held wider prefix is unsubscribed, not the withdrawn child
+        assert_eq!(
+            relay_recorded.namespace_subscriptions(),
+            vec!["unsubscribe APP"]
+        );
     }
 }
