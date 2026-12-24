@@ -1820,12 +1820,14 @@ mod rendezvous_tests {
             spawn_relay_offering_with_rendezvous,
         },
         cascading::route_registry::NoopRelayRouteRegistry,
-        domain::track_key::TrackKey,
+        domain::{session_peer::SessionPeer, track_key::TrackKey},
         test_support::{
             relay_clients::{NAMESPACE, TRACK, TrackPublisher},
             running_session_workers::RunningSessionWorkers,
             scripted_session::{ScriptedPeer, Sent, SubscribeAnswer},
-            settle, within,
+            settle,
+            track_steps::TrackStep,
+            within,
         },
     };
 
@@ -2234,6 +2236,50 @@ mod rendezvous_tests {
                 request_id: waiting
             }]
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_producer_whose_publish_done_waits_for_its_subscribers_ends_no_rendezvous_hold() {
+        // Arrange: PUBLISH_DONE overtakes the producer's registration, and the
+        // track keeps it until the first subscriber is registered
+        let workers = RunningSessionWorkers::start();
+        let publisher = workers.connect(1).await;
+        let first = workers.connect(2).await;
+        let track = TrackKey::new(ns("ns"), "track");
+        publisher.publish_namespace("ns");
+        settle().await;
+        first.subscribe(&track);
+        settle().await;
+        let [upstream] = publisher.pending_subscribes()[..] else {
+            panic!("expected one SUBSCRIBE");
+        };
+
+        workers.local_pub_sub_directory.steps.hold();
+        publisher.answer_subscribe(upstream, SubscribeAnswer::Accept);
+        settle().await;
+        let ingest_task = workers
+            .local_pub_sub_directory
+            .steps
+            .held()
+            .into_iter()
+            .find_map(|(id, step)| matches!(step, TrackStep::TaskIngest).then_some(id))
+            .expect("PendingProducerTask should pause at TaskIngest");
+
+        publisher.publish_done(upstream);
+        publisher.publish_namespace_done("ns", None);
+        settle().await;
+
+        workers.local_pub_sub_directory.steps.release(ingest_task);
+        settle().await;
+
+        // Act
+        let served = workers
+            .local_pub_sub_directory
+            .has_producer_serving(&track, SessionPeer::Client);
+
+        // Assert: draft-18 §10.2.6 asks for a current publisher
+        assert!(workers.local_pub_sub_directory.has_track(&track));
+        assert!(!served);
     }
 
     #[tokio::test(start_paused = true)]

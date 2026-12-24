@@ -416,9 +416,11 @@ impl InMemoryLocalPubSubDirectory {
     }
 
     fn publishes_track(&self, session_id: SessionId, track_key: &TrackKey) -> bool {
-        self.upstream_tracks
-            .get(track_key)
-            .is_some_and(|track| track.producers.contains_key(&session_id))
+        self.upstream_tracks.get(track_key).is_some_and(|track| {
+            track
+                .publishers()
+                .any(|(publisher, _)| publisher == session_id)
+        })
     }
 
     pub(crate) fn client_track_publishers(&self, track_key: &TrackKey) -> BTreeSet<SessionId> {
@@ -526,7 +528,7 @@ impl InMemoryLocalPubSubDirectory {
         self.upstream_tracks.get(track_key).is_some_and(|track| {
             track.producers.values().any(|producer| {
                 (requester == SessionPeer::Client || producer.state.peer == SessionPeer::Client)
-                    && !producer.ingest.upstream_ended()
+                    && !producer.upstream_ended()
             })
         })
     }

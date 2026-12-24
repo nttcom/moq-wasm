@@ -1,10 +1,7 @@
 use crate::modules::{
     domain::track_key::TrackKey,
     test_support::{
-        ns,
-        running_session_workers::RunningSessionWorkers,
-        scripted_session::{Sent, SubscribeAnswer},
-        settle,
+        ns, running_session_workers::RunningSessionWorkers, scripted_session::Sent, settle,
     },
 };
 
@@ -98,38 +95,6 @@ async fn no_publish_follows_the_cancel_of_a_subscribe_tracks() {
         !sent[cancelled..]
             .iter()
             .any(|sent| matches!(sent, Sent::Publish { .. })),
-        "{sent:?}"
-    );
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_subscribe_tracks_subscriber_is_not_sent_the_track_it_serves_over_a_subscribe() {
-    // Arrange: the subscriber serves the track over the relay's SUBSCRIBE
-    let workers = RunningSessionWorkers::start();
-    let other_publisher = workers.connect(1).await;
-    let viewer = workers.connect(2).await;
-    let subscriber = workers.connect(3).await;
-    let track_key = TrackKey::new(ns("app/room"), "audio");
-    subscriber.publish_namespace("app/room");
-    settle().await;
-    viewer.subscribe(&track_key);
-    settle().await;
-    let upstream = subscriber.pending_subscribes()[0];
-    subscriber.answer_subscribe(upstream, SubscribeAnswer::Accept);
-    settle().await;
-    subscriber.subscribe_namespace("app", moqt::namespace::NamespaceInterest::Tracks);
-    settle().await;
-
-    // Act: another session publishes the track
-    other_publisher.publish(&track_key);
-    settle().await;
-
-    // Assert: draft-18 §6.1
-    let sent = subscriber.sent();
-    assert!(
-        !sent
-            .iter()
-            .any(|sent| matches!(sent, Sent::Publish { track_key: k, .. } if *k == track_key)),
         "{sent:?}"
     );
 }

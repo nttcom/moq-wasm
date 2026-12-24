@@ -59,6 +59,11 @@ impl Producer {
         }
     }
 
+    /// Whether PUBLISH_DONE of the subscription arrived.
+    pub(crate) fn upstream_ended(&self) -> bool {
+        self.held_end.is_some() || self.ingest.upstream_ended()
+    }
+
     fn pass_held_end(&mut self) {
         let Some(end) = self.held_end.take() else {
             return;
