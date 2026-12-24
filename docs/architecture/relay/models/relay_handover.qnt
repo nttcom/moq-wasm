@@ -93,8 +93,6 @@ module relay_handover {
     // A viewer was told SUBSCRIBE_ERROR, or PUBLISH_DONE, while an active relay had a publisher.
     wronglyRefused: bool,
     wronglyEnded: bool,
-    // A relay's SUBSCRIBE was refused though a client publisher of this relay could serve it.
-    wronglyDenied: bool,
   }
 
   var st: State
@@ -115,7 +113,6 @@ module relay_handover {
     goAways: Set(),
     wronglyRefused: false,
     wronglyEnded: false,
-    wronglyDenied: false,
   }
 
   // --- What a relay sees -------------------------------------------------
@@ -135,9 +132,13 @@ module relay_handover {
 
   pure def isFed(s: State, r: str): bool = localFeeds(s, r) != Set() or relayFeeds(s, r) != Set()
 
+  // A SUBSCRIBE to a client publisher is pending.
+  pure def isAsked(s: State, r: str): bool =
+    PUBLISHERS.exists(p => HOME.get(p) == r and s.pubs.get(p).feed == Requested)
+
   // `pending_producers`.
   pure def isPending(s: State, r: str): bool = or {
-    PUBLISHERS.exists(p => HOME.get(p) == r and s.pubs.get(p).feed == Requested),
+    isAsked(s, r),
     KEYS.exists(k => k.down == r and Set(Asked, Waits, Accepted, OkDone, Refused).contains(s.links.get(k))),
   }
 
@@ -263,8 +264,10 @@ module relay_handover {
   pure def answer(s: State, k: Key): State =
     val local = localPublishers(s, k.up)
     if (isFed(s, k.up))
-      if (servesRelays(s, k.up)) setLink(s, k, Accepted)
-      else { ...release(setLink(s, k, Refused), k.up), wronglyDenied: s.wronglyDenied or local != Set() }
+      if (not(SPLIT_HORIZON) or localFeeds(s, k.up) != Set()) setLink(s, k, Accepted)
+      // Not for a SUBSCRIBE pending at a relay: two relays would wait for each other.
+      else if (local != Set() or isAsked(s, k.up)) setLink(request(s, local), k, Waits)
+      else release(setLink(s, k, Refused), k.up)
     else if (isPending(s, k.up)) setLink(s, k, Waits)
     else if (local != Set()) setLink(request(s, local), k, Waits)
     else setLink(s, k, Refused)
@@ -424,7 +427,6 @@ module relay_handover {
   val noRelayLoop: bool =
     (quiescent and RELAYS.forall(r => localFeeds(st, r) == Set())) implies KEYS.forall(k => st.links.get(k) == NoLink)
 
-  val relayNotDenied: bool = not(st.wronglyDenied)
   val viewerNotRefused: bool = not(st.wronglyRefused)
   val viewerNotEnded: bool = not(st.wronglyEnded)
 
@@ -434,7 +436,6 @@ module relay_handover {
 
   val safety: bool = and {
     CHECKED.contains("noRelayLoop") implies noRelayLoop,
-    CHECKED.contains("relayNotDenied") implies relayNotDenied,
     CHECKED.contains("viewerNotRefused") implies viewerNotRefused,
     CHECKED.contains("viewerNotEnded") implies viewerNotEnded,
     CHECKED.contains("drainedIsReleased") implies drainedIsReleased,
@@ -475,7 +476,7 @@ module move_publish {
     MODE = Map("old" -> "P", "new" -> "P"), NEXT = Map("old" -> "new"),
     FOLLOWS_GOAWAY = false, WATCHERS = Set("a", "b"), VIEWERS = Set("a", "c"), DRAINABLE = Set(),
     SPLIT_HORIZON = true, LOOKUPS = 3, FIX_PUBLISH_OK_REASON = true,
-    CHECKED = Set("noRelayLoop", "relayNotDenied", "viewerNotEnded"),
+    CHECKED = Set("noRelayLoop", "viewerNotRefused", "viewerNotEnded"),
   ).*
 }
 
@@ -500,7 +501,7 @@ module move_namespace {
     MODE = Map("old" -> "N", "new" -> "N"), NEXT = Map("old" -> "new"),
     FOLLOWS_GOAWAY = false, WATCHERS = Set(), VIEWERS = Set("c"), DRAINABLE = Set(),
     SPLIT_HORIZON = true, LOOKUPS = 3, FIX_PUBLISH_OK_REASON = true,
-    CHECKED = Set("noRelayLoop", "relayNotDenied", "viewerNotEnded"),
+    CHECKED = Set("noRelayLoop", "viewerNotRefused", "viewerNotEnded"),
   ).*
 }
 
@@ -517,10 +518,9 @@ module move_namespace_new_viewer {
   ).*
 }
 
-// Known gap: with a viewer on b fed by a, the lookups of c can all reach b
-// before b joins the publisher to its track. b refuses each of them, and c ends
-// its viewer.
-// expect: violation
+// The publisher moves to b, whose viewer is fed by a, and the lookups of c reach
+// b before b joins the publisher to its track.
+// expect: ok
 module move_namespace_watched_target {
   import relay_handover(
     RELAYS = Set("a", "b", "c"), HOME = Map("old" -> "a", "new" -> "b"),
@@ -540,7 +540,7 @@ module go_away {
     MODE = Map("old" -> "NP", "new" -> "NP"), NEXT = Map("old" -> "new"),
     FOLLOWS_GOAWAY = true, WATCHERS = Set("a"), VIEWERS = Set("c"), DRAINABLE = Set("a"),
     SPLIT_HORIZON = true, LOOKUPS = 3, FIX_PUBLISH_OK_REASON = true,
-    CHECKED = Set("noRelayLoop", "relayNotDenied", "viewerNotEnded"),
+    CHECKED = Set("noRelayLoop", "viewerNotRefused", "viewerNotEnded"),
   ).*
 }
 
@@ -571,15 +571,15 @@ module go_away_drain {
   ).*
 }
 
-// Known gap: relay a has the track only from a PUBLISH that b forwarded, so it
-// refuses the SUBSCRIBE of c without asking its own publisher.
-// expect: violation
+// Relay a has the track only from a PUBLISH that b forwarded, and asks its own
+// publisher when the SUBSCRIBE of c arrives.
+// expect: ok
 module forwarded_publish {
   import relay_handover(
     RELAYS = Set("a", "b", "c"), HOME = Map("old" -> "b", "new" -> "a"),
     MODE = Map("old" -> "P", "new" -> "N"), NEXT = Map("old" -> "new"),
     FOLLOWS_GOAWAY = false, WATCHERS = Set("a"), VIEWERS = Set("c"), DRAINABLE = Set(),
     SPLIT_HORIZON = true, LOOKUPS = 3, FIX_PUBLISH_OK_REASON = true,
-    CHECKED = Set("relayNotDenied"),
+    CHECKED = Set("viewerNotRefused"),
   ).*
 }
