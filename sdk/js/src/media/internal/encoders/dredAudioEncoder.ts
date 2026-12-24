@@ -6,6 +6,7 @@ import { MonoFrames } from './monoFrames'
 import type { PcmBatch } from './pcmCapture'
 import type { AudioInput } from './publishStats'
 import { workerLog } from '../../../core/log'
+import type { AudioEncoderOutput, AudioPortInput } from './encoderMessages'
 
 const TARGET = 'moq-wasm::media::dred_audio_encoder'
 
@@ -35,7 +36,7 @@ export async function encodeDredAudioPort(
   let frameLevel: AudioLevel | undefined
   const fail = (message: string, fields: Record<string, unknown>): void => {
     workerLog('error', TARGET, message, fields)
-    self.postMessage({ type: 'configError' })
+    self.postMessage({ type: 'configError' } satisfies AudioEncoderOutput)
     audioPort.onmessage = null
     audioPort.close()
     encoder?.close()
@@ -57,7 +58,7 @@ export async function encodeDredAudioPort(
       numberOfChannels: batch.numberOfChannels,
       level: level.level
     }
-    self.postMessage({ type: 'input', input })
+    self.postMessage({ type: 'input', input } satisfies AudioEncoderOutput)
     const arrivedMicros = now()
     if (frames.atFrameStart) {
       frameCaptureMicros = arrivedMicros
@@ -76,7 +77,7 @@ export async function encodeDredAudioPort(
         metadata: configured ? undefined : { decoderConfig: DECODER_CONFIG },
         captureTimestampMicros: frameCaptureMicros,
         audioLevel: frameLevel
-      })
+      } satisfies AudioEncoderOutput)
       configured = true
       frameCaptureMicros = frames.atFrameStart ? undefined : arrivedMicros
       frameLevel = frames.atFrameStart ? undefined : level
@@ -91,6 +92,6 @@ export async function encodeDredAudioPort(
   workerLog('info', TARGET, 'encoder initialized', { config: ENCODER_OPTIONS })
 }
 
-self.onmessage = ({ data }: MessageEvent<{ audioPort: MessagePort }>) => {
+self.onmessage = ({ data }: MessageEvent<AudioPortInput>) => {
   void encodeDredAudioPort(data.audioPort)
 }

@@ -3,6 +3,7 @@ import { readLocHeader } from '../internal/loc'
 import type { AudioPlayout } from './audioPlayout'
 import type { LivePlayout } from './livePlayout'
 import type { SubgroupObjectWithLoc } from '../internal/jitterBufferTypes'
+import type { AudioDecoderOutput } from '../internal/decoders/decoderMessages'
 import { audioCatalogMessage, objectMessage } from './locLive'
 
 export class AudioLane {
@@ -23,13 +24,9 @@ export class AudioLane {
     this.audio = playout.openAudioInput()
     this.audio.setVolume(0)
     this.worker.postMessage(audioCatalogMessage(track))
-    this.worker.onmessage = (event) => {
+    this.worker.onmessage = (event: MessageEvent<AudioDecoderOutput>) => {
       if (event.data.type === 'audioData') {
-        this.schedule(
-          event.data.audioData as AudioData,
-          event.data.captureTimestampMicros as number | undefined,
-          event.data.silent as boolean
-        )
+        this.schedule(event.data.audioData, event.data.captureTimestampMicros, event.data.silent)
       }
     }
   }
