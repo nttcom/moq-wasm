@@ -6,7 +6,7 @@ use tracing::{Instrument, Span};
 
 use crate::modules::{
     control_plane::sequences::subscribe::{PendingSubscribe, SubscribeWait, WaitEnd},
-    directory::track::CreationFailure,
+    directory::publisher_search::CreationFailure,
     domain::session_id::SessionId,
     session::handler::{fetch::FetchHandler, subscribe_update::SubscribeUpdateHandler},
 };

@@ -29,6 +29,8 @@ use crate::modules::{
         upstream_publisher_resolver::UpstreamPublisher,
     },
     data_plane::ingress::ingest_task::UpstreamEnd,
+    directory::publisher_search::CreationState,
+    domain::{publisher_match::PublisherMatch, session_peer::SessionPeer},
     session::{
         Session, handler::publish::PublishHandler, moqt_session_event::MoqtSessionEvent,
         session_repository::SessionAdded,
@@ -126,8 +128,8 @@ fn relay_id(name: &str) -> String {
     format!("<{name}>")
 }
 
-fn creation_state(creation: &watch::Sender<CreationState>) -> Creation {
-    match *creation.borrow() {
+fn creation_state(creation: CreationState) -> Creation {
+    match creation {
         CreationState::Creating => Creation::Creating,
         CreationState::Created => Creation::Created,
         CreationState::Failed(_) => Creation::Failed,
@@ -730,13 +732,24 @@ impl Driver {
             };
             self.subscribers.iter().find(of).unwrap().0.clone()
         });
+        let pending = track.search.attempts().count();
+        let exact = track
+            .search
+            .attempts()
+            .filter(|attempt| attempt.match_kind == PublisherMatch::Exact)
+            .count();
         assert_eq!(
-            track.pending_producers.total, track.pending_producers.exact,
+            pending, exact,
             "every publisher matches the exact namespace"
         );
+        let pending_client = track
+            .search
+            .attempts()
+            .filter(|attempt| attempt.peer == SessionPeer::Client)
+            .count();
         Some(Entry {
             generation: track.generation,
-            creation: creation_state(&track.creation),
+            creation: creation_state(track.search.creation_state()),
             producers: track
                 .producers
                 .iter()
@@ -750,15 +763,15 @@ impl Driver {
                 })
                 .collect(),
             consumers: consumers.collect(),
-            pending: track.pending_producers.total,
-            pending_client: track.pending_producers.client,
-            client_producer: creation_state(&track.client_producer),
+            pending,
+            pending_client,
+            client_producer: creation_state(track.search.client_producer_state()),
             subscribing: track
                 .subscribing
                 .keys()
                 .map(|session_id| self.publisher_of(*session_id))
                 .collect(),
-            last_producer_end: track.last_producer_end.is_some(),
+            last_producer_end: track.search.lost_a_producer(),
             client_reservations: track.reservations.client,
             relay_reservations: track.reservations.relay,
         })

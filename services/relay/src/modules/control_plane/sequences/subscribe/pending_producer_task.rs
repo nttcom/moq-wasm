@@ -19,7 +19,8 @@ use crate::modules::{
     },
     directory::{
         InMemoryLocalPubSubDirectory, ProducerJoin, TrackEntry,
-        track::{CreationFailure, Producer, ProducerState, SubscriptionInitiator},
+        publisher_search::{AttemptId, CreationFailure},
+        track::{Producer, ProducerState, SubscriptionInitiator},
     },
     domain::{
         publish_done_reason::PublishDoneReason, session_id::SessionId, session_peer::SessionPeer,
@@ -37,18 +38,19 @@ pub(crate) fn subscribe_publishers(
     publishers: Vec<ResolvedPublisher>,
     new_group_request: Option<u64>,
 ) {
-    ctx.directory
-        .add_pending_producers(entry, publishers.iter().map(ResolvedPublisher::pending));
-    ctx.directory.record_tried(
+    let attempts = ctx.directory.start_attempts(
         entry,
-        publishers.iter().map(|resolved| resolved.publisher.id()),
+        publishers
+            .iter()
+            .map(|resolved| (resolved.publisher.id(), resolved.attempt())),
     );
-    for resolved in publishers {
+    for (resolved, attempt) in publishers.into_iter().zip(attempts) {
         let _task = PendingProducerTask::run(
             ctx.clone(),
             entry.clone(),
             subscriber_session_id,
             resolved,
+            attempt,
             new_group_request,
         );
     }
@@ -87,6 +89,7 @@ impl PendingProducerTask {
         entry: TrackEntry,
         subscriber_session_id: SessionId,
         resolved: ResolvedPublisher,
+        attempt: AttemptId,
         new_group_request: Option<u64>,
     ) -> Self {
         let join_handle = tokio::spawn(
@@ -97,6 +100,7 @@ impl PendingProducerTask {
                     &entry,
                     subscriber_session_id,
                     &resolved,
+                    attempt,
                     new_group_request,
                 )
                 .await
@@ -108,7 +112,7 @@ impl PendingProducerTask {
                     .is_some_and(|failure| failure.code == RequestErrorCode::MalformedTrack);
                 if ctx
                     .directory
-                    .pending_producer_ended(&entry, failure, resolved.pending())
+                    .pending_producer_ended(&entry, failure, attempt)
                 {
                     ctx.cache_store.publisher_left(track_key);
                 }
@@ -128,6 +132,7 @@ impl PendingProducerTask {
         entry: &TrackEntry,
         subscriber_session_id: SessionId,
         resolved: &ResolvedPublisher,
+        attempt: AttemptId,
         new_group_request: Option<u64>,
     ) -> Outcome {
         let track_key = &entry.track_key;
@@ -148,7 +153,7 @@ impl PendingProducerTask {
         };
         if !ctx
             .directory
-            .begin_upstream_subscribe(entry, publisher_session_id, resolved.pending())
+            .begin_upstream_subscribe(entry, publisher_session_id, attempt)
         {
             tracing::debug!(
                 publisher_session_id = %publisher_session_id,
@@ -386,14 +391,14 @@ mod tests {
         control_plane::upstream_publisher_resolver::UpstreamPublisher,
         directory::{
             TrackLookup,
-            track::{CreationState, PendingProducer},
+            publisher_search::{Attempt, CreationState},
         },
         domain::publisher_match::PublisherMatch,
         session::{Session, session_repository::SessionRepository},
         test_support::{
             directory_fixtures::{
                 PREFIX_CLIENT, PUBLISHER_SESSION, UPSTREAM_REQUEST_ID, delivery_control,
-                register_downstream, table_with_upstream, track_key,
+                register_downstream, start_attempt, table_with_upstream, track_key,
             },
             mock_session::{
                 RecordedControlMessages, mock_session_answering_subscribe,
@@ -441,7 +446,7 @@ mod tests {
         let entry = table
             .track_entry(&track_key())
             .expect("a track entry to answer for");
-        table.add_pending_producers(&entry, [PendingProducer::EXACT_CLIENT]);
+        let attempt = start_attempt(&table, &entry, Attempt::EXACT_CLIENT);
         let task = PendingProducerTask::run(
             deps(table, repository),
             entry,
@@ -450,6 +455,7 @@ mod tests {
                 UpstreamPublisher::Session(publisher_session_id),
                 PublisherMatch::Exact,
             ),
+            attempt,
             None,
         );
         tokio::time::timeout(Duration::from_secs(1), task._join_handle)
@@ -471,7 +477,7 @@ mod tests {
     async fn the_first_answer_creates_the_track() {
         // Arrange
         let table = Arc::new(InMemoryLocalPubSubDirectory::new());
-        let TrackLookup::Started(creation, _reservation) =
+        let TrackLookup::Started(creation, _reservation, _) =
             table.track_or_begin_creation(&track_key(), SUBSCRIBER_SESSION, SessionPeer::Client)
         else {
             panic!("the first SUBSCRIBE starts the creation");
@@ -494,7 +500,7 @@ mod tests {
     async fn a_publisher_answering_after_the_track_ended_is_unsubscribed() {
         // Arrange: the track ends as the publisher sends SUBSCRIBE_OK
         let table = Arc::new(InMemoryLocalPubSubDirectory::new());
-        let TrackLookup::Started(_creation, _reservation) =
+        let TrackLookup::Started(_creation, _reservation, _) =
             table.track_or_begin_creation(&track_key(), SUBSCRIBER_SESSION, SessionPeer::Client)
         else {
             panic!("the first SUBSCRIBE starts the creation");
@@ -539,7 +545,7 @@ mod tests {
     async fn a_publisher_with_a_subscribe_in_flight_is_not_subscribed_again() {
         // Arrange: the first SUBSCRIBE waits for its answer
         let table = Arc::new(InMemoryLocalPubSubDirectory::new());
-        let TrackLookup::Started(creation, reservation) =
+        let TrackLookup::Started(creation, reservation, _) =
             table.track_or_begin_creation(&track_key(), SUBSCRIBER_SESSION, SessionPeer::Client)
         else {
             panic!("the first SUBSCRIBE starts the creation");
@@ -553,7 +559,8 @@ mod tests {
         )
         .await;
         let deps = deps(table.clone(), repository);
-        table.add_pending_producers(reservation.entry(), [PendingProducer::EXACT_CLIENT; 2]);
+        let [first_attempt, second_attempt] =
+            [(); 2].map(|()| start_attempt(&table, reservation.entry(), Attempt::EXACT_CLIENT));
         let first = PendingProducerTask::run(
             deps.clone(),
             reservation.entry().clone(),
@@ -562,6 +569,7 @@ mod tests {
                 UpstreamPublisher::Session(LATE_PUBLISHER_SESSION),
                 PublisherMatch::Exact,
             ),
+            first_attempt,
             None,
         );
         wait_until(|| recorded.subscribed_track_names().len() == 1)
@@ -577,6 +585,7 @@ mod tests {
                 UpstreamPublisher::Session(LATE_PUBLISHER_SESSION),
                 PublisherMatch::Exact,
             ),
+            second_attempt,
             None,
         );
         tokio::time::timeout(Duration::from_secs(1), second._join_handle)
@@ -601,7 +610,7 @@ mod tests {
     async fn a_subscribe_answered_after_its_track_was_created_again_leaves_the_new_track_alone() {
         // Arrange: the new entry's own SUBSCRIBE to the same publisher is in flight too
         let table = Arc::new(InMemoryLocalPubSubDirectory::new());
-        let TrackLookup::Started(_old_creation, old_reservation) =
+        let TrackLookup::Started(_old_creation, old_reservation, _) =
             table.track_or_begin_creation(&track_key(), SUBSCRIBER_SESSION, SessionPeer::Client)
         else {
             panic!("the first SUBSCRIBE starts the creation");
@@ -617,7 +626,7 @@ mod tests {
             VerifiedToken::full_access(),
         )
         .await;
-        table.add_pending_producers(old_reservation.entry(), [PendingProducer::EXACT_CLIENT]);
+        let old_attempt = start_attempt(&table, old_reservation.entry(), Attempt::EXACT_CLIENT);
         let old = PendingProducerTask::run(
             deps(table.clone(), repository),
             old_reservation.entry().clone(),
@@ -626,23 +635,20 @@ mod tests {
                 UpstreamPublisher::Session(LATE_PUBLISHER_SESSION),
                 PublisherMatch::Exact,
             ),
+            old_attempt,
             None,
         );
         wait_until(|| recorded.subscribed_track_names().len() == 1)
             .await
             .expect("the old SUBSCRIBE should be sent");
         table.remove_upstream_track(&track_key());
-        let TrackLookup::Started(new_creation, new_reservation) =
+        let TrackLookup::Started(new_creation, new_reservation, new_lookup) =
             table.track_or_begin_creation(&track_key(), SUBSCRIBER_SESSION, SessionPeer::Client)
         else {
             panic!("a SUBSCRIBE after the removal starts a new creation");
         };
         let new_entry = new_reservation.entry().clone();
-        assert!(table.begin_upstream_subscribe(
-            &new_entry,
-            LATE_PUBLISHER_SESSION,
-            PendingProducer::EXACT_CLIENT
-        ));
+        assert!(table.begin_upstream_subscribe(&new_entry, LATE_PUBLISHER_SESSION, new_lookup));
 
         // Act
         gate.notify_one();
@@ -653,13 +659,9 @@ mod tests {
 
         // Assert: the new entry keeps its claim on the publisher
         assert_eq!(*new_creation.borrow(), CreationState::Creating);
-        assert!(!table.begin_upstream_subscribe(
-            &new_entry,
-            LATE_PUBLISHER_SESSION,
-            PendingProducer::EXACT_CLIENT
-        ));
+        assert!(!table.begin_upstream_subscribe(&new_entry, LATE_PUBLISHER_SESSION, new_lookup));
         // Assert: its creator is its only pending producer, so ending it fails the creation
-        table.pending_producer_ended(&new_entry, None, PendingProducer::EXACT_CLIENT);
+        table.pending_producer_ended(&new_entry, None, new_lookup);
         assert!(matches!(*new_creation.borrow(), CreationState::Failed(_)));
     }
 
@@ -668,7 +670,7 @@ mod tests {
      {
         // Arrange: the old entry is gone while its prefix SUBSCRIBE is in flight
         let table = Arc::new(InMemoryLocalPubSubDirectory::new());
-        let TrackLookup::Started(_old_creation, old_reservation) =
+        let TrackLookup::Started(_old_creation, old_reservation, _) =
             table.track_or_begin_creation(&track_key(), SUBSCRIBER_SESSION, SessionPeer::Client)
         else {
             panic!("the first SUBSCRIBE starts the creation");
@@ -681,7 +683,7 @@ mod tests {
             VerifiedToken::full_access(),
         )
         .await;
-        table.add_pending_producers(old_reservation.entry(), [PREFIX_CLIENT]);
+        let old_attempt = start_attempt(&table, old_reservation.entry(), PREFIX_CLIENT);
         let old = PendingProducerTask::run(
             deps(table.clone(), repository),
             old_reservation.entry().clone(),
@@ -690,13 +692,14 @@ mod tests {
                 UpstreamPublisher::Session(LATE_PUBLISHER_SESSION),
                 PublisherMatch::Prefix,
             ),
+            old_attempt,
             None,
         );
         wait_until(|| recorded.subscribed_track_names().len() == 1)
             .await
             .expect("the old SUBSCRIBE should be sent");
         table.remove_upstream_track(&track_key());
-        let TrackLookup::Started(new_creation, new_reservation) =
+        let TrackLookup::Started(new_creation, new_reservation, new_lookup) =
             table.track_or_begin_creation(&track_key(), SUBSCRIBER_SESSION, SessionPeer::Client)
         else {
             panic!("a SUBSCRIBE after the removal starts a new creation");
@@ -722,11 +725,7 @@ mod tests {
             LATE_UPSTREAM_REQUEST_ID
         ));
         assert_eq!(*new_creation.borrow(), CreationState::Creating);
-        assert!(table.begin_upstream_subscribe(
-            &new_entry,
-            LATE_PUBLISHER_SESSION,
-            PendingProducer::EXACT_CLIENT
-        ));
+        assert!(table.begin_upstream_subscribe(&new_entry, LATE_PUBLISHER_SESSION, new_lookup));
     }
 
     #[tokio::test]
@@ -765,7 +764,7 @@ mod tests {
         // SUBSCRIBE for its PUBLISH of the track (draft-18 §5.1), so its
         // cleanup found no wait for that PUBLISH to end
         let table = Arc::new(InMemoryLocalPubSubDirectory::new());
-        let TrackLookup::Started(creation, reservation) =
+        let TrackLookup::Started(creation, reservation, lookup) =
             table.track_or_begin_creation(&track_key(), SUBSCRIBER_SESSION, SessionPeer::Client)
         else {
             panic!("the first SUBSCRIBE starts the creation");
@@ -791,7 +790,7 @@ mod tests {
 
         // Act: the SUBSCRIBE that created the track ends its own pending producer
         answer_through(table.clone(), repository, LATE_PUBLISHER_SESSION).await;
-        table.pending_producer_ended(reservation.entry(), None, PendingProducer::EXACT_CLIENT);
+        table.pending_producer_ended(reservation.entry(), None, lookup);
 
         // Assert: no PUBLISH is coming, so the creation fails
         assert!(matches!(*creation.borrow(), CreationState::Failed(_)));
@@ -852,7 +851,7 @@ mod tests {
         .await;
         let _ = cell.set(repository.clone());
         let entry = table.track_entry(&track_key()).unwrap();
-        table.add_pending_producers(&entry, [PendingProducer::EXACT_CLIENT]);
+        let attempt = start_attempt(&table, &entry, Attempt::EXACT_CLIENT);
 
         // Act
         let task = PendingProducerTask::run(
@@ -863,6 +862,7 @@ mod tests {
                 UpstreamPublisher::Session(LATE_PUBLISHER_SESSION),
                 PublisherMatch::Exact,
             ),
+            attempt,
             None,
         );
         tokio::time::timeout(Duration::from_secs(1), task._join_handle)

@@ -19,6 +19,7 @@ impl LostTrackLookupJob {
             while let Some(LostTrack {
                 entry,
                 viewer_session_id,
+                attempt,
             }) = lost_tracks.recv().await
             {
                 tracing::debug!(
@@ -34,6 +35,7 @@ impl LostTrackLookupJob {
                     viewer_session_id,
                     SessionPeer::Client,
                     entry,
+                    attempt,
                     None,
                 );
             }
@@ -73,7 +75,8 @@ mod tests {
         },
         directory::{
             TrackLookup,
-            track::{CreationFailure, PendingProducer, ProducerState, SubscriptionInitiator},
+            publisher_search::{Attempt, CreationFailure},
+            track::{ProducerState, SubscriptionInitiator},
         },
         domain::{
             publish_done_reason::PublishDoneReason, session_id::SessionId, track_key::TrackKey,
@@ -82,7 +85,7 @@ mod tests {
         test_support::{
             directory_fixtures::{
                 active_upstream, delivery_control, downstream_subscription, producer_with,
-                register_downstream,
+                register_downstream, start_attempt,
             },
             in_memory_route_registry::InMemoryRouteRegistry,
             mock_session::{
@@ -382,14 +385,11 @@ mod tests {
         let (session, _) = recorded_session_answering_subscribe(|| ContentExists::False);
         relay.publish_on_relay_b(session).await;
         let entry = relay.ctx.directory.track_entry(&relay.track_key).unwrap();
-        relay
-            .ctx
-            .directory
-            .add_pending_producers(&entry, [PendingProducer::EXACT_CLIENT]);
+        let attempt = start_attempt(&relay.ctx.directory, &entry, Attempt::EXACT_CLIENT);
         relay.ctx.directory.pending_producer_ended(
             &entry,
             Some(moqt::RequestFailure::Timeout.into()),
-            PendingProducer::EXACT_CLIENT,
+            attempt,
         );
 
         // Act

@@ -4,7 +4,7 @@ use std::{
 };
 
 use moqt::{
-    RequestErrorCode, TrackProperties,
+    TrackProperties,
     object::{ContentExists, Location},
     subscribe::FilterType,
 };
@@ -12,13 +12,12 @@ use tokio::sync::{oneshot, watch};
 
 use crate::modules::{
     data_plane::ingress::ingest_task::{IngestTask, UpstreamEnd},
+    directory::publisher_search::{AttemptId, CreationState, PublisherSearch},
     domain::{
         delivery_control::DeliveryControl,
         delivery_stats::{DeliveryCounters, DeliveryStats},
         new_group_request_gate::NewGroupRequestGate,
         publish_done_reason::PublishDoneReason,
-        publisher_id::PublisherId,
-        publisher_match::PublisherMatch,
         runner_signals::DownstreamRunnerSignals,
         session_id::SessionId,
         session_peer::SessionPeer,
@@ -140,58 +139,11 @@ impl Consumer {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct CreationFailure {
-    pub(crate) code: RequestErrorCode,
-    pub(crate) reason: String,
-}
-
-impl CreationFailure {
-    pub(crate) fn lookup_failed() -> Self {
-        Self {
-            code: RequestErrorCode::InternalError,
-            reason: "Publisher lookup failed.".to_string(),
-        }
-    }
-
-    pub(crate) fn publisher_not_found() -> Self {
-        Self {
-            code: RequestErrorCode::TrackDoesNotExist,
-            reason: "Designated namespace and track name do not exist.".to_string(),
-        }
-    }
-}
-
-impl From<moqt::RequestFailure> for CreationFailure {
-    fn from(failure: moqt::RequestFailure) -> Self {
-        Self {
-            code: failure.code(),
-            reason: failure.reason(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum CreationState {
-    Creating,
-    Created,
-    Failed(CreationFailure),
-}
-
 #[derive(Default)]
 struct Reservations {
     client: usize,
     relay: usize,
 }
-
-pub(crate) enum PendingProducersOutcome {
-    Kept,
-    CreationFailed,
-    Ended(PublishDoneReason),
-}
-
-/// Publisher lookups in a row that bring no producer before a track ends.
-const MAX_LOOKUPS: usize = 3;
 
 /// Identifies one wait for a PUBLISH, so a task gives up only its own wait.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -203,87 +155,22 @@ enum UpstreamSubscribe {
         /// may be for its other tracks.
         ended: HashMap<u64, UpstreamEnd>,
         publish_handled: bool,
-        pending: PendingProducer,
+        attempt: AttemptId,
     },
     /// The publisher's PUBLISH of the track took the SUBSCRIBE's place
     /// (draft-18 §5.1), and the relay has yet to handle that PUBLISH.
     TakenByPublish {
         wait: PublishWaitId,
-        pending: PendingProducer,
+        attempt: AttemptId,
     },
-}
-
-/// What an upstream SUBSCRIBE under way can bring the track.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct PendingProducer {
-    pub(crate) match_kind: PublisherMatch,
-    pub(crate) peer: SessionPeer,
-}
-
-impl PendingProducer {
-    /// Also a publisher lookup not yet dispatched, which may find one.
-    pub(crate) const EXACT_CLIENT: Self = Self {
-        match_kind: PublisherMatch::Exact,
-        peer: SessionPeer::Client,
-    };
-}
-
-#[derive(Default)]
-struct PendingProducers {
-    total: usize,
-    exact: usize,
-    /// Those that can still bring a client producer: upstream SUBSCRIBEs to
-    /// client sessions and publisher lookups not yet dispatched.
-    client: usize,
-    /// The last failure of one of those, for a relay SUBSCRIBE that waits for
-    /// a client producer.
-    client_failure: Option<CreationFailure>,
-}
-
-impl PendingProducers {
-    fn add(&mut self, pending: PendingProducer) {
-        self.total += 1;
-        if pending.match_kind == PublisherMatch::Exact {
-            self.exact += 1;
-        }
-        if pending.peer == SessionPeer::Client {
-            if self.client == 0 {
-                self.client_failure = None;
-            }
-            self.client += 1;
-        }
-    }
-
-    fn end(&mut self, pending: PendingProducer, failure: Option<&CreationFailure>) {
-        self.total = self.total.saturating_sub(1);
-        if pending.match_kind == PublisherMatch::Exact {
-            self.exact = self.exact.saturating_sub(1);
-        }
-        if pending.peer == SessionPeer::Client {
-            self.client = self.client.saturating_sub(1);
-            if failure.is_some() {
-                self.client_failure = failure.cloned();
-            }
-        }
-    }
 }
 
 pub(crate) struct Track {
     pub(crate) producers: BTreeMap<SessionId, Producer>,
     pub(crate) consumers: HashMap<(SessionId, u64), Consumer>,
-    creation: watch::Sender<CreationState>,
-    /// What a relay SUBSCRIBE waits for on a track that only relays feed.
-    /// `Created` also while none waits.
-    client_producer: watch::Sender<CreationState>,
-    pending_producers: PendingProducers,
+    pub(crate) search: PublisherSearch,
     subscribing: HashMap<SessionId, UpstreamSubscribe>,
     next_publish_wait: u64,
-    last_failure: Option<CreationFailure>,
-    last_producer_end: Option<PublishDoneReason>,
-    /// Lookups started since a producer last joined.
-    lookups: usize,
-    /// The publishers sent a SUBSCRIBE since a producer last joined.
-    tried: HashSet<PublisherId>,
     /// The latest client to reserve the track, named in the logs of a retried
     /// creation; `reservations` says whether a client still waits.
     waiting_client: Option<SessionId>,
@@ -298,29 +185,15 @@ impl Track {
         Self {
             producers: BTreeMap::new(),
             consumers: HashMap::new(),
-            creation: watch::channel(state).0,
-            client_producer: watch::channel(CreationState::Created).0,
-            pending_producers: PendingProducers::default(),
+            search: PublisherSearch::new(state),
             subscribing: HashMap::new(),
             next_publish_wait: 0,
-            last_failure: None,
-            last_producer_end: None,
-            lookups: 0,
-            tried: HashSet::new(),
             waiting_client: None,
             reservations: Reservations::default(),
             pending_consumers: HashSet::new(),
             new_group_requests: NewGroupRequestGate::default(),
             generation,
         }
-    }
-
-    pub(crate) fn is_creating(&self) -> bool {
-        *self.creation.borrow() == CreationState::Creating
-    }
-
-    pub(crate) fn creation(&self) -> watch::Receiver<CreationState> {
-        self.creation.subscribe()
     }
 
     pub(crate) fn insert_producer(
@@ -332,18 +205,8 @@ impl Track {
         producer.state.forward = forward;
         let peer = producer.state.peer;
         let replaced = self.producers.insert(publisher_session_id, producer);
-        self.producer_joined(peer);
+        self.search.producer_joined(peer);
         (forward, replaced)
-    }
-
-    pub(crate) fn producer_joined(&mut self, peer: SessionPeer) {
-        self.lookups = 0;
-        self.tried.clear();
-        self.last_failure = None;
-        settle(&self.creation, CreationState::Created);
-        if peer == SessionPeer::Client {
-            settle(&self.client_producer, CreationState::Created);
-        }
     }
 
     pub(crate) fn has_client_producer(&self) -> bool {
@@ -352,31 +215,10 @@ impl Track {
             .any(|producer| producer.state.peer == SessionPeer::Client)
     }
 
-    /// For a relay SUBSCRIBE on a track without a client producer. `true`:
-    /// no pending producer can bring one, so the caller must start a publisher
-    /// lookup, which is counted here as a pending producer.
-    pub(crate) fn await_client_producer(&mut self) -> (watch::Receiver<CreationState>, bool) {
-        let start_lookup = self.pending_producers.client == 0;
-        if start_lookup {
-            self.pending_producers.add(PendingProducer::EXACT_CLIENT);
-        }
-        self.client_producer.send_replace(CreationState::Creating);
-        (self.client_producer.subscribe(), start_lookup)
-    }
-
-    pub(crate) fn add_pending_producers(
-        &mut self,
-        pending: impl IntoIterator<Item = PendingProducer>,
-    ) {
-        for pending in pending {
-            self.pending_producers.add(pending);
-        }
-    }
-
     pub(crate) fn begin_upstream_subscribe(
         &mut self,
         publisher_session_id: SessionId,
-        pending: PendingProducer,
+        attempt: AttemptId,
     ) -> bool {
         if self.producers.contains_key(&publisher_session_id)
             || self.subscribing.contains_key(&publisher_session_id)
@@ -388,7 +230,7 @@ impl Track {
             UpstreamSubscribe::Unanswered {
                 ended: HashMap::new(),
                 publish_handled: false,
-                pending,
+                attempt,
             },
         );
         true
@@ -423,7 +265,7 @@ impl Track {
         }
         let peer = producer.state.peer;
         self.producers.insert(publisher_session_id, producer);
-        self.producer_joined(peer);
+        self.search.producer_joined(peer);
         self.pass_held_ends();
     }
 
@@ -448,15 +290,15 @@ impl Track {
         match self.subscribing.get(&publisher_session_id) {
             Some(UpstreamSubscribe::Unanswered {
                 publish_handled: false,
-                pending,
+                attempt,
                 ..
             }) => {
-                let pending = *pending;
+                let attempt = *attempt;
                 let wait = PublishWaitId(self.next_publish_wait);
                 self.next_publish_wait += 1;
                 self.subscribing.insert(
                     publisher_session_id,
-                    UpstreamSubscribe::TakenByPublish { wait, pending },
+                    UpstreamSubscribe::TakenByPublish { wait, attempt },
                 );
                 Some(wait)
             }
@@ -467,10 +309,7 @@ impl Track {
         }
     }
 
-    pub(crate) fn publish_handled(
-        &mut self,
-        publisher_session_id: SessionId,
-    ) -> Option<PendingProducer> {
+    pub(crate) fn publish_handled(&mut self, publisher_session_id: SessionId) -> Option<AttemptId> {
         if let Some(UpstreamSubscribe::Unanswered {
             publish_handled, ..
         }) = self.subscribing.get_mut(&publisher_session_id)
@@ -484,15 +323,15 @@ impl Track {
     pub(crate) fn end_publish_wait(
         &mut self,
         publisher_session_id: SessionId,
-    ) -> Option<PendingProducer> {
-        let Some(UpstreamSubscribe::TakenByPublish { pending, .. }) =
+    ) -> Option<AttemptId> {
+        let Some(UpstreamSubscribe::TakenByPublish { attempt, .. }) =
             self.subscribing.get(&publisher_session_id)
         else {
             return None;
         };
-        let pending = *pending;
+        let attempt = *attempt;
         self.subscribing.remove(&publisher_session_id);
-        Some(pending)
+        Some(attempt)
     }
 
     pub(crate) fn give_up_publish_wait(
@@ -517,112 +356,30 @@ impl Track {
         )
     }
 
-    pub(crate) fn outlive_last_producer(&mut self, end: PublishDoneReason) -> bool {
-        if self.pending_producers.exact == 0 {
-            return false;
-        }
-        self.last_producer_end = Some(end);
-        self.last_failure = None;
-        self.creation.send_replace(CreationState::Creating);
-        true
-    }
-
-    /// Keeps a watched track whose publisher was lost, with one pending producer
-    /// that stands for the lookup the caller starts for the returned viewer.
-    pub(crate) fn begin_lookup(&mut self, end: &PublishDoneReason) -> Option<SessionId> {
+    /// Keeps a watched track whose publisher was lost. Returns the viewer and
+    /// the attempt of the lookup the caller starts for it.
+    pub(crate) fn begin_lookup(
+        &mut self,
+        end: &PublishDoneReason,
+    ) -> Option<(SessionId, AttemptId)> {
         let viewer_session_id = self
             .consumers
             .iter()
             .find(|(_, consumer)| consumer.peer == SessionPeer::Client)
             .map(|((session_id, _), _)| *session_id)?;
-        if !end.is_publisher_lost() || !self.may_look_up() {
-            return None;
-        }
-        self.lookups += 1;
-        self.pending_producers.add(PendingProducer::EXACT_CLIENT);
-        self.last_producer_end = Some(end.clone());
-        self.last_failure = None;
-        self.creation.send_replace(CreationState::Creating);
-        Some(viewer_session_id)
+        let lookup = self.search.begin_lookup(end)?;
+        Some((viewer_session_id, lookup))
     }
 
-    /// Keeps a failed creation a client waits for, with one pending producer
-    /// that stands for the lookup the caller starts for the returned client.
-    pub(crate) fn begin_retry(&mut self) -> Option<SessionId> {
-        if self.reservations.client == 0 || !self.may_look_up() {
+    /// Keeps a failed creation a client waits for. Returns that client and the
+    /// attempt of the lookup the caller starts for it.
+    pub(crate) fn begin_retry(&mut self) -> Option<(SessionId, AttemptId)> {
+        if self.reservations.client == 0 {
             return None;
         }
         let waiting_client = self.waiting_client?;
-        self.lookups += 1;
-        self.pending_producers.add(PendingProducer::EXACT_CLIENT);
-        Some(waiting_client)
-    }
-
-    fn may_look_up(&self) -> bool {
-        self.lookups < MAX_LOOKUPS
-            && !self.last_failure.as_ref().is_some_and(|failure| {
-                matches!(
-                    failure.code,
-                    RequestErrorCode::Timeout | RequestErrorCode::MalformedTrack
-                )
-            })
-    }
-
-    pub(crate) fn record_tried(&mut self, publishers: impl IntoIterator<Item = PublisherId>) {
-        self.tried.extend(publishers);
-    }
-
-    /// The lookup that retries a failed creation does not ask a publisher
-    /// twice; one for a track that lost its producers asks every publisher.
-    pub(crate) fn may_try(&self, publisher: &PublisherId) -> bool {
-        self.lookups == 0 || self.last_producer_end.is_some() || !self.tried.contains(publisher)
-    }
-
-    /// Looking again at once would find nobody either.
-    pub(crate) fn found_no_publisher(&mut self) {
-        if self.producers.is_empty() {
-            self.lookups = MAX_LOOKUPS;
-        }
-    }
-
-    pub(crate) fn fail_creation(&mut self) {
-        let failure = self
-            .last_failure
-            .take()
-            .unwrap_or_else(CreationFailure::publisher_not_found);
-        let _ = self.creation.send(CreationState::Failed(failure));
-    }
-
-    pub(crate) fn pending_producer_ended(
-        &mut self,
-        failure: Option<CreationFailure>,
-        pending: PendingProducer,
-    ) -> PendingProducersOutcome {
-        self.pending_producers.end(pending, failure.as_ref());
-        if self.pending_producers.client == 0 {
-            let failure = self
-                .pending_producers
-                .client_failure
-                .clone()
-                .unwrap_or_else(CreationFailure::publisher_not_found);
-            settle(&self.client_producer, CreationState::Failed(failure));
-        }
-        if !self.producers.is_empty() {
-            return PendingProducersOutcome::Kept;
-        }
-        if failure.is_some() {
-            self.last_failure = failure;
-        }
-        let waits_for_every_producer = self.last_producer_end.is_none() || self.lookups > 0;
-        if self.pending_producers.exact > 0
-            || (waits_for_every_producer && self.pending_producers.total > 0)
-        {
-            return PendingProducersOutcome::Kept;
-        }
-        match self.last_producer_end.take() {
-            Some(end) => PendingProducersOutcome::Ended(end),
-            None => PendingProducersOutcome::CreationFailed,
-        }
+        let lookup = self.search.begin_retry()?;
+        Some((waiting_client, lookup))
     }
 
     pub(crate) fn reserve(&mut self, session_id: SessionId, peer: SessionPeer) {
@@ -670,7 +427,7 @@ impl Track {
     /// Whether a relay consumer may be served: a client producer feeds the
     /// track or an upstream SUBSCRIBE is still pending (split horizon).
     pub(crate) fn serves_relay_consumers(&self) -> bool {
-        self.has_client_producer() || self.pending_producers.total > 0
+        self.has_client_producer() || self.search.has_attempts()
     }
 
     pub(crate) fn downstream_remains(&self) -> bool {
@@ -693,9 +450,8 @@ impl Track {
         publisher_session_id: SessionId,
         publisher_peer: SessionPeer,
     ) -> bool {
-        let is_first_creation = self.is_creating() && self.last_producer_end.is_none();
         !self.producers.contains_key(&publisher_session_id)
-            && ((is_first_creation && publisher_peer == SessionPeer::Client)
+            && ((self.search.is_first_creation() && publisher_peer == SessionPeer::Client)
                 || self.wants(publisher_peer))
     }
 
@@ -754,17 +510,6 @@ impl Track {
     pub(crate) fn has_pending_consumer(&self, session_id: SessionId) -> bool {
         self.pending_consumers.contains(&session_id)
     }
-}
-
-/// Ends the wait on `creation`, if one is on.
-fn settle(creation: &watch::Sender<CreationState>, state: CreationState) {
-    creation.send_if_modified(|current| {
-        let creating = *current == CreationState::Creating;
-        if creating {
-            *current = state;
-        }
-        creating
-    });
 }
 
 #[derive(Clone, Debug, Default)]
@@ -894,29 +639,6 @@ mod tests {
 
         // Assert: draft-18 §2.5 forbids merging sets
         assert_eq!(track_properties, newer);
-    }
-
-    #[test]
-    fn an_upstream_timeout_fails_the_creation_with_timeout() {
-        // Act
-        let failure = CreationFailure::from(moqt::RequestFailure::Timeout);
-
-        // Assert
-        assert_eq!(failure.code, RequestErrorCode::Timeout);
-    }
-
-    #[test]
-    fn an_upstream_subscribe_error_is_relayed_verbatim() {
-        // Act
-        let failure = CreationFailure::from(moqt::RequestFailure::Rejected {
-            request_id: 7,
-            code: RequestErrorCode::Unauthorized,
-            reason: "unauthorized".to_string(),
-        });
-
-        // Assert
-        assert_eq!(failure.code, RequestErrorCode::Unauthorized);
-        assert_eq!(failure.reason, "unauthorized");
     }
 
     #[test]
