@@ -22,6 +22,8 @@ use crate::modules::{
 
 use moqt::object::{ContentExists, Location};
 
+#[cfg(test)]
+mod own_publisher_tests;
 pub(crate) mod pending_producer_task;
 mod rendezvous;
 pub(crate) mod track_creation_task;
@@ -418,8 +420,14 @@ impl Subscribe {
         track: AwaitedTrack,
     ) -> SubscribeStep {
         let access = match created_track(ctx, track) {
-            Ok(access) => access,
-            Err(reservation) => {
+            // A relay SUBSCRIBE is accepted only on a track a client feeds.
+            Ok(access)
+                if request.requester == SessionPeer::Client
+                    || access.upstream_track.has_client_producer() =>
+            {
+                access
+            }
+            Ok(UpstreamTrackAccess { reservation, .. }) | Err(reservation) => {
                 return self
                     .serve(ctx, session_id, request, Some(reservation))
                     .await;
