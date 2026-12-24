@@ -494,17 +494,13 @@ impl TrackDecryption {
         })
     }
 
-    pub fn unprotect(&self, object: client::ReceivedObject) -> Option<client::ReceivedObject> {
-        self.try_unprotect(object).ok()
-    }
-
     /// Passes `object` through without a decryptor; `None` when decryption fails.
     pub fn decrypt(
         decryption: Option<&Self>,
         object: client::ReceivedObject,
     ) -> Option<client::ReceivedObject> {
         match decryption {
-            Some(decryption) => decryption.unprotect(object),
+            Some(decryption) => decryption.try_unprotect(object).ok(),
             None => Some(object),
         }
     }
@@ -960,7 +956,7 @@ mod tests {
         };
 
         // Act
-        let received = decryption.unprotect(status_object.clone());
+        let received = decryption.try_unprotect(status_object.clone()).ok();
 
         // Assert
         assert_eq!(received, Some(status_object));
@@ -1101,7 +1097,7 @@ mod tests {
 
         // Assert
         assert!(matches!(missing, Err(UnprotectError::MissingKeyId)));
-        assert_eq!(decryption.unprotect(plaintext), None);
+        assert_eq!(TrackDecryption::decrypt(Some(&decryption), plaintext), None);
 
         // Arrange
         let producer = keys_with_send_key(1, 1);
