@@ -1582,10 +1582,9 @@ mod tests {
         peers: &Peers,
         handler: &crate::publish::PublishHandler,
     ) -> crate::publish::PublishDoneHandler {
-        handler
-            .ok(128, FilterType::LargestObject, true)
-            .await
-            .unwrap();
+        // draft-18 fails this write once the server has read the withdrawn
+        // PUBLISH's reset and closed its half; PUBLISH_DONE arrives either way.
+        let _ = handler.ok(128, FilterType::LargestObject, true).await;
         let SessionEvent::PublishDone(done) = next_event(&peers.server).await else {
             panic!("expected PUBLISH_DONE");
         };

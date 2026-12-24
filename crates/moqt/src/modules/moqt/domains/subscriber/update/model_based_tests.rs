@@ -25,7 +25,7 @@ use crate::{
         test_support::{
             in_memory_connection, next_event, open_subgroup, quint_replay,
             scripted_endpoint::ScriptedEndpoint,
-            send_payload,
+            send_payload, settle,
             update_steps::{UpdateCarried, UpdateOption, UpdateStep},
             within,
         },
@@ -715,10 +715,10 @@ impl Driver {
         match &after.observed.slots[caller] {
             Slot::Waiting(patch) => {
                 assert_eq!(*patch, request, "the parked caller keeps its patch");
-                for _ in 0..10 {
-                    tokio::task::yield_now().await;
-                    self.pump_servers();
-                }
+                // The paused clock advances only once every task is idle, so
+                // the call has run as far as it can.
+                settle().await;
+                self.pump_servers();
                 assert!(
                     self.step_of(id).is_none(),
                     "the parked call waits at last_update"
