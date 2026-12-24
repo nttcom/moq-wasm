@@ -214,6 +214,7 @@ mod tests {
             test_support::{
                 DISCONNECT_TIMEOUT, DRAFTS, HANDSHAKE_TIMEOUT, NEW_GROUP_AFTER,
                 SUBSCRIBER_PRIORITY, capture_telemetry, connected_sessions, data_receiver,
+                deferred_send::{DeferredSendKind, in_memory_draft18_sessions_deferring},
                 first_subgroup_stream, in_memory_draft18_sessions, largest, location, next_event,
                 next_subgroup, notify_datagram, object_with_extensions, open_subgroup,
                 read_fetch_objects, read_subgroup_objects, receive_disconnected,
@@ -399,6 +400,48 @@ mod tests {
         let _handle = request.await.unwrap().unwrap();
         // Assert
         assert!(!holds_ledger(&client));
+    }
+
+    #[tokio::test]
+    async fn unsubscribe_reaches_the_other_connection_after_one_send_fails() {
+        // Arrange: a client on two connections, as while it follows a GOAWAY
+        let (client, server) = in_memory_draft18_sessions().await;
+        let (next, next_server, gate) =
+            in_memory_draft18_sessions_deferring(DeferredSendKind::FailedReset).await;
+        let mut subscribers = [client.subscriber(), next.subscriber()];
+        let mut accepted = Vec::new();
+        for (subscriber, server) in subscribers.iter_mut().zip([&server, &next_server]) {
+            let (subscription, ()) = within(async {
+                tokio::join!(
+                    subscriber.subscribe(
+                        TrackNamespace::from(["ns"]),
+                        TrackName::from(TRACK),
+                        SubscribeOption::default()
+                    ),
+                    async {
+                        let SessionEvent::Subscribe(handler) = next_event(server).await else {
+                            panic!("expected SUBSCRIBE");
+                        };
+                        handler.ok(0, ContentExists::False).await.unwrap();
+                    }
+                )
+            })
+            .await;
+            accepted.push(subscription.unwrap());
+        }
+        client.context().move_to(next.context().connection());
+        gate.open();
+
+        // Act
+        let unsubscribed = client.subscriber().unsubscribe(&accepted[0]).await;
+        let event = next_event(&server).await;
+
+        // Assert
+        assert!(unsubscribed.is_err());
+        assert!(
+            matches!(event, SessionEvent::Unsubscribe(_)),
+            "expected UNSUBSCRIBE, got {event:?}"
+        );
     }
 
     #[tokio::test]
