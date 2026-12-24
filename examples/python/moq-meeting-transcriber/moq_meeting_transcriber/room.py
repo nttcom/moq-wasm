@@ -3,6 +3,7 @@ import time
 from collections.abc import Awaitable, Callable
 from functools import partial
 
+import aiohttp
 import moq_wasm
 from loguru import logger
 from moq_wasm import TrackWriter
@@ -51,8 +52,8 @@ class Room:
         while True:
             try:
                 session = await self._connect()
-            except RuntimeError as error:
-                logger.warning(f"room {self._key}: cannot connect to the relay: {error}")
+            except (RuntimeError, aiohttp.ClientConnectionError, TimeoutError) as error:
+                logger.warning(f"room {self._key}: cannot connect to the relay: {error!r}")
                 await asyncio.sleep(RECONNECT_DELAY_SECONDS)
                 continue
             logger.info(f"room {self._key}: connected to the relay")

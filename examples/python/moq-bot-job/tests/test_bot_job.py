@@ -210,6 +210,21 @@ async def test_a_bot_asked_to_stop_leaves_its_room_and_reports_finished(open_dis
     assert service.heartbeats()[-1] == ("finished", None)
 
 
+async def test_a_bot_refused_a_token_reports_finished(open_dispatcher):
+    # Arrange
+    service = FakeBotDispatcher()
+    job, dispatcher, _ = await open_dispatcher(service)
+
+    async def run_room(job: BotJob, dispatcher: BotDispatcher) -> None:
+        raise bot_job.BotEnded("ended")
+
+    # Act
+    await run_bot_job(job, dispatcher, run_room)
+
+    # Assert
+    assert service.heartbeats()[-1] == ("finished", None)
+
+
 async def test_a_heartbeat_answered_by_an_error_page_does_not_end_the_bot(open_dispatcher):
     # Arrange
     service = FakeBotDispatcher(

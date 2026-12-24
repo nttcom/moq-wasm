@@ -168,8 +168,8 @@ async def run_bot_job(job: BotJob, dispatcher: BotDispatcher, run_room: RunRoom)
         asyncio.current_task().uncancel()
         logger.info("bot stopped by a signal")
     except BotEnded as error:
+        # The service also refuses a token to a bot asked to stop, whose room waits for this report.
         logger.info(f"bot ended by the bot service: {error}")
-        return
     except Exception as error:
         await _report(dispatcher, BotState.FAILED, repr(error))
         raise
