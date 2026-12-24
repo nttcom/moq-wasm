@@ -38,8 +38,8 @@ module relay_handover {
   const DRAINABLE: Set[str]
   // `Track::serves_relay_consumers`: a track fed only by relays serves no relay.
   const SPLIT_HORIZON: bool
-  // `MAX_LOOKUPS`: how often a relay that lost a track's publisher asks everyone, those that refused
-  // included, before it ends the track. 0: no `LostTrackLookupJob`.
+  // `MAX_LOOKUPS`: how often a relay that lost a track's publisher asks the same one before it ends
+  // the track; here, how often it asks everyone. 0: no `LostTrackLookupJob`.
   const LOOKUPS: int
   // A PUBLISH_OK for a track the relay no longer serves is answered with the
   // reason `publisher_session_closed`, which starts a lookup.
