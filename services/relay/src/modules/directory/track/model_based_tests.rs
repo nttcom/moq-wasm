@@ -11,7 +11,8 @@ use tokio::{
 };
 
 use self::model::{
-    Creation, CreatorPhase, Entry, Initiator, State, Step, SubscribePhase, TaskPhase, Upstream,
+    Creation, CreatorPhase, Entry, Initiator, ProducerEnd, State, Step, SubscribePhase, TaskPhase,
+    Upstream,
 };
 use super::*;
 use crate::modules::{
@@ -73,6 +74,9 @@ struct Publisher {
     /// The Request IDs of the subscriptions it accepted or the relay accepted
     /// from it, until its PUBLISH_DONE.
     accepted: BTreeSet<u64>,
+    /// The `UpstreamSubscriptionDrained` events its worker has yet to handle,
+    /// by Request ID.
+    drained: BTreeMap<u64, PublishDoneReason>,
 }
 
 struct Subscriber {
@@ -168,6 +172,7 @@ impl Driver {
                 announcement: None,
                 cleanup: None,
                 accepted: BTreeSet::new(),
+                drained: BTreeMap::new(),
             };
             driver.publishers.insert(name.clone(), publisher);
         }
@@ -247,6 +252,7 @@ impl Driver {
                     .await;
             }
             "publishDone" => self.publish_done(&step.ended()).await,
+            "endDrained" => self.end_drained(&step.publisher()).await,
             "disconnect" => {
                 let publisher = self.publishers.get_mut(&step.publisher()).unwrap();
                 let (ctx, session_id) = (self.ctx.clone(), publisher.peer.session_id);
@@ -265,7 +271,7 @@ impl Driver {
             }
             other => panic!("unknown action {other}"),
         }
-        self.end_drained_subscriptions().await;
+        self.receive_drained();
         self.settle_workers().await;
         self.adopt_creator();
         self.adopt_tasks(before.next_id);
@@ -514,16 +520,27 @@ impl Driver {
         settle().await;
     }
 
-    async fn end_drained_subscriptions(&mut self) {
+    async fn end_drained(&mut self, name: &str) {
+        let publisher = self.publishers.get_mut(name).unwrap();
+        for (request_id, reason) in mem::take(&mut publisher.drained) {
+            UpstreamPublishDone
+                .finish(&self.ctx, publisher.peer.session_id, request_id, reason)
+                .await;
+        }
+        settle().await;
+    }
+
+    fn receive_drained(&mut self) {
         for publisher in self.publishers.values_mut() {
             while let Ok(event) = publisher.peer.mailbox_receiver.try_recv() {
                 let SessionEvent::UpstreamSubscriptionDrained { request_id, reason } = event else {
                     panic!("a publisher's worker was told something the model leaves out");
                 };
-                UpstreamPublishDone
-                    .finish(&self.ctx, publisher.peer.session_id, request_id, reason)
-                    .await;
-                settle().await;
+                publisher.drained.insert(request_id, reason);
+            }
+            // The worker exits before its session is cleaned up.
+            if publisher.cleanup.is_some() {
+                publisher.drained.clear();
             }
         }
     }
@@ -746,7 +763,18 @@ impl Driver {
                         SubscriptionInitiator::Subscriber => Initiator::Subscriber,
                         SubscriptionInitiator::Publisher => Initiator::Publisher,
                     };
-                    (self.upstream(*session_id, request_id), initiator)
+                    let upstream = self.upstream(*session_id, request_id);
+                    let end = if producer.held_end.is_some() {
+                        ProducerEnd::Held
+                    } else if self.publishers[&upstream.0]
+                        .drained
+                        .contains_key(&request_id)
+                    {
+                        ProducerEnd::Draining
+                    } else {
+                        ProducerEnd::NoEnd
+                    };
+                    (upstream, initiator, end)
                 })
                 .collect(),
             consumers: consumers.collect(),

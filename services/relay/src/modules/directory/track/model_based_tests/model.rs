@@ -19,11 +19,18 @@ pub(super) enum Initiator {
     Publisher,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum ProducerEnd {
+    NoEnd,
+    Held,
+    Draining,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Entry {
     pub(super) generation: u64,
     pub(super) creation: Creation,
-    pub(super) producers: BTreeSet<(Upstream, Initiator)>,
+    pub(super) producers: BTreeSet<(Upstream, Initiator, ProducerEnd)>,
     pub(super) consumers: BTreeSet<String>,
     pub(super) pending: usize,
     pub(super) pending_client: usize,
@@ -189,7 +196,13 @@ impl Entry {
                         "ByPublisher" => Initiator::Publisher,
                         other => panic!("unknown Initiator {other}"),
                     };
-                    (upstream(producer), initiator)
+                    let end = match tag(&producer["end"]) {
+                        "NoEnd" => ProducerEnd::NoEnd,
+                        "Held" => ProducerEnd::Held,
+                        "Draining" => ProducerEnd::Draining,
+                        other => panic!("unknown ProducerEnd {other}"),
+                    };
+                    (upstream(producer), initiator, end)
                 })
                 .collect(),
             consumers: strings(&track["consumers"]),

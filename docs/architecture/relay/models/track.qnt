@@ -30,9 +30,11 @@
 // at any time, as its clients come and go.
 //
 // FETCH, SUBSCRIBE_UPDATE, the Forward State, the cache, the track route in
-// the route registry, malformed tracks, the drain and the lookup that follows
-// a lost publisher or a failed creation (`LostTrackLookupJob`; here the track
-// ends or the creation fails without it) are left out. So is the
+// the route registry, malformed tracks, the draining of the relay
+// (`begin_draining`), the streams a PUBLISH_DONE counts (upstream_drain.qnt)
+// and the lookup that follows a lost publisher or a failed creation
+// (`LostTrackLookupJob`; here the track ends or the creation fails without
+// it) are left out. So is the
 // rule of a publisher's connection that its PUBLISH and the relay's SUBSCRIBE
 // of one track never both hold it (draft-18 §5.1, moqt `TrackSubscriptions`).
 // The model lets them meet in any order, so it covers every order moqt
@@ -70,8 +72,13 @@ module track {
   // An upstream subscription: the publisher and the relay's Request ID.
   type Upstream = { pub: str, request: int }
 
-  // `held` is `Producer::held_end.is_some()`.
-  type Producer = { pub: str, request: int, initiator: Initiator, held: bool }
+  // The PUBLISH_DONE of a producer's subscription.
+  type ProducerEnd =
+    | NoEnd
+    | Held      // `Producer::held_end`
+    | Draining  // drained; the publisher's worker ends the producer next
+
+  type Producer = { pub: str, request: int, initiator: Initiator, end: ProducerEnd }
 
   // `Reservations`.
   type Reservations = { client: int, relay: int }
@@ -285,13 +292,16 @@ module track {
         }
       else endTrack({ ...state, track: left })
 
-  // `Track::pass_held_ends`, then the drain it starts, which ends each producer
-  // (`UpstreamPublishDone::finish`).
+  // `Track::pass_held_ends`: each held end drains. A publisher that left has
+  // no worker to end its producer; `cleanUp` does.
   pure def passHeldEnds(state: State): State =
     val t = state.track
     if (not(t.live) or t.reservations.client + t.reservations.relay > 0) state
-    else t.producers.filter(p => p.held).map(p => p.pub)
-      .fold(state, (s, p) => endPublisherSubscription(s, p))
+    else
+      val passed = t.producers.map(p =>
+        if (p.end != Held) p
+        else { ...p, end: if (state.connected.contains(p.pub)) Draining else NoEnd })
+      { ...state, track: { ...t, producers: passed } }
 
   // `InMemoryLocalPubSubDirectory::pending_producer_ended`.
   pure def pendingProducerEnded(state: State, g: int, publisher: str): State =
@@ -610,8 +620,8 @@ module track {
     st' =
       if (not(st.connected.contains(t.pub))) finish(st, t, true)
       else if (isLive(st.track, t.gen) and takes(st, t.pub))
-        val held = not(st.alive.contains({ pub: t.pub, request: t.id }))
-        val producer = { pub: t.pub, request: t.id, initiator: BySubscriber, held: held }
+        val end = if (st.alive.contains({ pub: t.pub, request: t.id })) NoEnd else Held
+        val producer = { pub: t.pub, request: t.id, initiator: BySubscriber, end: end }
         val added = { ...st, track: { ...st.track, producers: st.track.producers.union(Set(producer)) } }
         withTask(passHeldEnds(clientJoined(markCreated(added), t.pub)), t, Joined)
       else finish(unsubscribeUpstream(st, t), t, true),
@@ -673,7 +683,7 @@ module track {
   action publish(p: str): bool = all {
     st.connected.contains(p),
     not(st.publishing.contains(p)),
-    not(st.track.producers.exists(pr => pr.pub == p and pr.initiator == ByPublisher)),
+    not(st.track.producers.exists(pr => pr.pub == p and pr.initiator == ByPublisher and pr.end != Draining)),
     st' = { ...st, publishing: st.publishing.union(Set(p)) },
   }
 
@@ -688,7 +698,7 @@ module track {
       else
         val t = if (done.track.live) done.track else { ...noTrack, live: true, gen: done.nextGen }
         val replaced = t.producers.filter(pr => pr.pub == p)
-        val producer = { pub: p, request: done.nextId, initiator: ByPublisher, held: false }
+        val producer = { pub: p, request: done.nextId, initiator: ByPublisher, end: NoEnd }
         val registered = {
           ...done,
           track: { ...t, producers: t.producers.exclude(replaced).union(Set(producer)) },
@@ -701,23 +711,28 @@ module track {
   }
 
   // The publisher sends PUBLISH_DONE for one of its subscriptions; the relay
-  // ends it (`UpstreamPublishDone`, `end_upstream_subscription`).
+  // drains the producer it feeds (`drain_upstream_subscription`).
   action publishDone(p: str): bool = all {
     st.connected.contains(p),
     val own = st.alive.filter(u => u.pub == p)
     all {
       own != Set(),
       nondet u = oneOf(own)
-      val sent = { ...st, alive: st.alive.exclude(Set(u)) }
-      st' =
-        if (st.track.live and st.track.producers.exists(pr => upstreamOf(pr) == u))
-          endPublisherSubscription(sent, p)
-        else sent,
+      val producers = st.track.producers.map(pr => if (upstreamOf(pr) == u) { ...pr, end: Draining } else pr)
+      st' = { ...st, alive: st.alive.exclude(Set(u)), track: { ...st.track, producers: producers } },
     },
   }
 
+  // The publisher's worker handles `UpstreamSubscriptionDrained`
+  // (`UpstreamPublishDone::finish`, `end_upstream_subscription`). The event of
+  // a producer released or replaced meanwhile ends nothing and is left out.
+  action endDrained(p: str): bool = all {
+    st.track.producers.exists(pr => pr.pub == p and pr.end == Draining),
+    st' = endPublisherSubscription(st, p),
+  }
+
   // `cleanup_session`: the session leaves the repository, ending every
-  // subscription it served ...
+  // subscription it served; its worker has exited and ends no producer ...
   action disconnect(p: str): bool = all {
     st.connected.contains(p),
     st' = {
@@ -725,6 +740,11 @@ module track {
       connected: st.connected.exclude(Set(p)),
       cleaningUp: st.cleaningUp.union(Set(p)),
       alive: st.alive.filter(u => u.pub != p),
+      track: {
+        ...st.track,
+        producers: st.track.producers.map(pr =>
+          if (pr.pub == p and pr.end == Draining) { ...pr, end: NoEnd } else pr),
+      },
     },
   }
 
@@ -739,7 +759,7 @@ module track {
     nondet x = oneOf(SUBSCRIBERS)
     any { subscribe(x), wait(x), resume(x), register(x), accept(x) },
     nondet p = oneOf(PUBLISHERS)
-    any { announce(p), join(p), publish(p), publishRegister(p), cleanUp(p) },
+    any { announce(p), join(p), publish(p), publishRegister(p), endDrained(p), cleanUp(p) },
     all {
       st.creators != Set(),
       nondet c = oneOf(st.creators)
@@ -785,6 +805,7 @@ module track {
     st.joining == Set(),
     st.publishing == Set(),
     st.cleaningUp == Set(),
+    st.track.producers.forall(p => p.end != Draining),
     SUBSCRIBERS.forall(x => Set(Idle, Subscribed).contains(st.subs.get(x).phase)),
   }
 
@@ -819,15 +840,15 @@ module track {
       st.creators.exists(c => c.gen == st.track.gen),
     }
 
-  // Every producer reads a subscription its publisher still serves, holds its
-  // end, or belongs to a publisher whose `remove_session` is next.
+  // Every producer reads a subscription its publisher still serves, holds or
+  // drains its end, or belongs to a publisher whose `remove_session` is next.
   val producersAreServed: bool =
     st.track.producers.forall(p =>
-      st.alive.contains(upstreamOf(p)) or p.held or st.cleaningUp.contains(p.pub))
+      st.alive.contains(upstreamOf(p)) or p.end != NoEnd or st.cleaningUp.contains(p.pub))
 
   // Releasing the last reservation passes every held end on.
   val heldEndsArePassed: bool =
-    st.track.producers.exists(p => p.held) implies
+    st.track.producers.exists(p => p.end == Held) implies
       st.track.reservations.client + st.track.reservations.relay > 0
 
   // With nothing in flight, every subscription a publisher serves feeds the
