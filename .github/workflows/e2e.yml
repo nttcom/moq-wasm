@@ -104,10 +104,8 @@ jobs:
       media: ${{ steps.filter.outputs.media }}
       message: ${{ steps.filter.outputs.message }}
       robot_teleop: ${{ steps.filter.outputs.robot_teleop }}
-      chat_moderation: ${{ steps.filter.outputs.chat_moderation }}
       meeting_transcription: ${{ steps.filter.outputs.meeting_transcription }}
-      camera_detection: ${{ steps.filter.outputs.camera_detection }}
-      ptz_tracking: ${{ steps.filter.outputs.ptz_tracking }}
+      bot_examples: ${{ steps.filter.outputs.bot_examples }}
       live_viewer: ${{ steps.filter.outputs.live_viewer }}
       live_translate: ${{ steps.filter.outputs.live_translate }}
       meeting: ${{ steps.filter.outputs.meeting }}
@@ -315,14 +313,23 @@ jobs:
           relay=false
           [[ "$meeting" == "true" || ${#compose_suites[@]} -gt 0 ]] && relay=true
 
+          bot_examples=()
+          if [[ "$chat_moderation" == "true" ]]; then
+            bot_examples+=('{"example":"chat_moderation","unit_test":"Run moderator unit tests","unit_test_dir":"examples/python/moq-chat-moderation","e2e":"Run chat moderation E2E","runner":"tests/browser-e2e/run-chat-moderation-e2e.mjs","extra_unit_tests":true}')
+          fi
+          if [[ "$camera_detection" == "true" ]]; then
+            bot_examples+=('{"example":"camera_detection","unit_test":"Run camera detection unit tests","unit_test_dir":"examples/python/moq-camera-detection","e2e":"Run camera detection E2E","runner":"tests/browser-e2e/run-camera-detection-e2e.mjs","extra_unit_tests":false}')
+          fi
+          if [[ "$ptz_tracking" == "true" ]]; then
+            bot_examples+=('{"example":"ptz_tracking","unit_test":"Run PTZ tracking unit tests","unit_test_dir":"examples/python/moq-ptz-tracking","e2e":"Run PTZ tracking E2E","runner":"tests/browser-e2e/run-ptz-tracking-e2e.mjs","extra_unit_tests":false}')
+          fi
+
           {
             echo "media=$media"
             echo "message=$message"
             echo "robot_teleop=$robot_teleop"
-            echo "chat_moderation=$chat_moderation"
             echo "meeting_transcription=$meeting_transcription"
-            echo "camera_detection=$camera_detection"
-            echo "ptz_tracking=$ptz_tracking"
+            echo "bot_examples=$(jq -cn '$ARGS.positional' --jsonargs "${bot_examples[@]}")"
             echo "live_viewer=$live_viewer"
             echo "live_translate=$live_translate"
             echo "meeting=$meeting"
@@ -691,9 +698,14 @@ jobs:
           path: tests/browser-e2e/test-results/console
           if-no-files-found: ignore
 
-  chat_moderation_e2e:
+  bot_example_e2e:
+    name: bot_example_e2e (${{ matrix.example }})
     needs: changes
-    if: ${{ needs.changes.outputs.chat_moderation == 'true' }}
+    if: ${{ needs.changes.outputs.bot_examples != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.changes.outputs.bot_examples) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -712,25 +724,36 @@ jobs:
           checksum: 2b428396f12572d4429cf210ca234dd599a33b3af0958a4d5ed569d63e3f344f
           save-cache: ${{ github.ref == 'refs/heads/master' }}
 
-      - name: Run moderator unit tests
-        working-directory: examples/python/moq-chat-moderation
+      - name: ${{ matrix.unit_test }}
+        working-directory: ${{ matrix.unit_test_dir }}
         run: uv run pytest
 
       - name: Run room server unit tests
+        if: ${{ matrix.extra_unit_tests }}
         working-directory: examples/python/moq-bot-job
         run: uv run pytest
 
       - name: Run System One bot package unit tests
+        if: ${{ matrix.extra_unit_tests }}
         working-directory: examples/python/moq-system-one-bot
         run: uv run pytest
 
       - *prepare_browser_e2e
       - *install_playwright_chromium
 
-      - name: Run chat moderation E2E
-        run: node tests/browser-e2e/run-chat-moderation-e2e.mjs
+      - name: ${{ matrix.e2e }}
+        run: node ${{ matrix.runner }}
 
-      - *upload_playwright_artifacts
+      - name: Upload Playwright artifacts
+        if: failure()
+        # actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a = v7.0.1
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: ${{ matrix.example }}_e2e-artifacts
+          path: |
+            tests/browser-e2e/test-results
+            tests/browser-e2e/playwright-report
+          if-no-files-found: ignore
 
   meeting_transcription_e2e:
     needs: changes
@@ -757,56 +780,6 @@ jobs:
 
       - name: Run meeting transcription E2E
         run: node tests/browser-e2e/run-meeting-transcription-e2e.mjs
-
-      - *upload_playwright_artifacts
-
-  camera_detection_e2e:
-    needs: changes
-    if: ${{ needs.changes.outputs.camera_detection == 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - *checkout
-      - *setup_node_js
-      - *setup_rust_wasm32
-      - *restore_rust_cache
-      - *install_wasm_pack
-      - *setup_uv
-
-      - name: Run camera detection unit tests
-        working-directory: examples/python/moq-camera-detection
-        run: uv run pytest
-
-      - *prepare_browser_e2e
-      - *install_playwright_chromium
-
-      - name: Run camera detection E2E
-        run: node tests/browser-e2e/run-camera-detection-e2e.mjs
-
-      - *upload_playwright_artifacts
-
-  ptz_tracking_e2e:
-    needs: changes
-    if: ${{ needs.changes.outputs.ptz_tracking == 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - *checkout
-      - *setup_node_js
-      - *setup_rust_wasm32
-      - *restore_rust_cache
-      - *install_wasm_pack
-      - *setup_uv
-
-      - name: Run PTZ tracking unit tests
-        working-directory: examples/python/moq-ptz-tracking
-        run: uv run pytest
-
-      - *prepare_browser_e2e
-      - *install_playwright_chromium
-
-      - name: Run PTZ tracking E2E
-        run: node tests/browser-e2e/run-ptz-tracking-e2e.mjs
 
       - *upload_playwright_artifacts
 
