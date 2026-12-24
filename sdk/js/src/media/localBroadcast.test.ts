@@ -732,41 +732,67 @@ test('addSource rejects a source or rendition that collides with a published raw
   expect(environment.capturedTracks).toEqual([])
 })
 
-test('a failed publishTrack releases its name', async () => {
+test('publishTrack takes a raw name again, also while the first call is pending', async () => {
   // Arrange
   const broadcast = await createBroadcast(environment.session, ['room'])
-  const failure = new Error('publish failed')
-  environment.publishTrackFailure = failure
 
   // Act
-  await expect(broadcast.publishTrack('events')).rejects.toBe(failure)
-  environment.publishTrackFailure = undefined
-  const source = await broadcast.addSource('events', {
-    video: new FakeTrack('video') as unknown as MediaStreamTrack
-  })
-
-  // Assert
-  expect(source.name).toBe('events')
-})
-
-test('publishTrack allows publishing a raw name again and a failed repeat keeps it reserved', async () => {
-  // Arrange
-  const broadcast = await createBroadcast(environment.session, ['room'])
-  const first = await broadcast.publishTrack('events')
-  const second = await broadcast.publishTrack('events')
-  const failure = new Error('publish failed')
-  environment.publishTrackFailure = failure
-
-  // Act
-  await expect(broadcast.publishTrack('events')).rejects.toBe(failure)
-  environment.publishTrackFailure = undefined
+  const [first, second] = await Promise.all([broadcast.publishTrack('events'), broadcast.publishTrack('events')])
 
   // Assert
   expect(second).not.toBe(first)
   expect(environment.publishedTracks.map(({ track }) => track)).toEqual(['events', 'events'])
+})
+
+test('a failed publishTrack can be retried and keeps its name from sources', async () => {
+  // Arrange: the native broadcast keeps a track whose PUBLISH failed
+  const broadcast = await createBroadcast(environment.session, ['room'])
+  const failure = new Error('publish failed')
+  environment.publishTrackFailure = failure
+
+  // Act
+  await expect(broadcast.publishTrack('events')).rejects.toBe(failure)
+  environment.publishTrackFailure = undefined
+  await broadcast.publishTrack('events')
+
+  // Assert
+  expect(environment.publishedTracks.map(({ track }) => track)).toEqual(['events'])
   await expect(
     broadcast.addSource('events', { video: new FakeTrack('video') as unknown as MediaStreamTrack })
   ).rejects.toThrow('the broadcast already publishes a track of that name')
+})
+
+test('publishTrack rejects a track of a source until its removal ends', async () => {
+  // Arrange: the removal of the camera would end a track published under its name
+  const broadcast = await createBroadcast(environment.session, ['room'])
+  await broadcast.addSource('camera', { video: new FakeTrack('video') as unknown as MediaStreamTrack })
+  const removal = Promise.withResolvers<void>()
+  environment.broadcast.sources[0].removal = removal.promise
+  const removing = broadcast.removeSource('camera')
+
+  // Act
+  const during = broadcast.publishTrack('camera')
+
+  // Assert
+  await expect(during).rejects.toThrow('the broadcast already publishes a track of that name')
+  removal.resolve()
+  await removing
+  await broadcast.publishTrack('camera')
+  expect(environment.publishedTracks.map(({ track }) => track)).toEqual(['camera'])
+})
+
+test('publishTrack ends its track when the broadcast closes meanwhile', async () => {
+  // Arrange
+  const broadcast = await createBroadcast(environment.session, ['room'])
+
+  // Act
+  const publishing = broadcast.publishTrack('events')
+  const closing = broadcast.close()
+
+  // Assert
+  await expect(publishing).rejects.toThrow('the broadcast is closed')
+  await closing
+  expect(environment.publishedTracks.map(({ writer }) => writer.ends)).toEqual([1])
 })
 
 test('closing the broadcast waits for a queued push and rejects later pushes', async () => {

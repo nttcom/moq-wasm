@@ -182,6 +182,11 @@ export type FakeTrackWrite = { payload: string; newGroup: boolean }
 
 export class FakeTrackWriter {
   readonly writes: FakeTrackWrite[] = []
+  ends = 0
+
+  async end(): Promise<void> {
+    this.ends += 1
+  }
 
   async write(payload: Uint8Array, newGroup: boolean, _locHeader: unknown): Promise<undefined> {
     this.writes.push({ payload: new TextDecoder().decode(payload), newGroup })

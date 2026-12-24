@@ -138,22 +138,26 @@ export interface LocalBroadcast {
   readonly namespace: string[]
   /// Publishes the source `name` in the tracks `name`, `name_audio` and
   /// `name_<rendition>`. Rejects for a name the broadcast cannot take (empty,
-  /// `catalog`, `chat`, ending in `_audio`, `_cmaf` or `_timeline`, or equal
-  /// to a track of another source), once the broadcast is closed, and with
-  /// the capture's error.
+  /// `catalog`, `chat`, ending in `_audio`, `_cmaf` or `_timeline`, or with a
+  /// track equal to one of another source, an offered event timeline or a
+  /// `publishTrack` name), once the broadcast is closed, and with the
+  /// capture's error.
   addSource(name: string, input?: SourceInput): Promise<LocalSource>
   source(name: string): LocalSource | undefined
   /// Ends the source's tracks with PUBLISH_DONE and stops the devices the SDK captured.
   removeSource(name: string): Promise<void>
-  /// Publishes a raw data track `name` in the broadcast's namespace, encrypted
-  /// when the broadcast has `keys` and plaintext otherwise. The catalog does
-  /// not list it; subscribers take it by name with
-  /// `session.subscribe(namespace, name, { keys })`. Rejects for a name the
+  /// Publishes a raw data track `name` in the broadcast's namespace. The
+  /// catalog does not list it; subscribers take it by name with
+  /// `session.subscribe(namespace, name, { keys })`. With the broadcast's
+  /// `keys`, the payload and the LOC properties Audio Level and Video Config
+  /// are encrypted; every other property given to `write` stays readable by
+  /// the relay, so put secrets in the payload. Rejects for a name the
   /// broadcast writes itself (empty, `catalog`, `chat`, ending in `_audio`,
-  /// `_cmaf` or `_timeline`, an offered event timeline, or a track of a
-  /// present or pending source), once the broadcast is closed, and with the
-  /// relay's error. Calling it again with a name already published returns a
-  /// new writer on the same track. `close()` ends the track.
+  /// `_cmaf` or `_timeline`, an offered event timeline, or a track of a source
+  /// until its removal ends), once the broadcast is closed, and with the
+  /// relay's error. Calling it again with the same name returns a new writer
+  /// on the same track. The name stays unavailable to `addSource` until the
+  /// broadcast closes, also after a failure or the writer's `end()`.
   publishTrack(name: string, options?: PublishTrackOptions): Promise<TrackWriter>
   /// `removeSource` for every source, then ends the catalog with PUBLISH_DONE
   /// and withdraws the namespace with PUBLISH_NAMESPACE_DONE (MSF §11.4). The
@@ -215,6 +219,7 @@ function reporter(session: MoqSession, onError: ((error: unknown) => void) | und
 class Broadcast implements LocalBroadcast {
   private readonly sources = new Map<string, Source>()
   private readonly pending = new Set<string>()
+  private readonly closing = new Set<Source>()
   private readonly rawTracks = new Set<string>()
   private readonly timelines = new Map<string, EventTimelineWriter>()
   private readonly startedAtMs = performance.now()
@@ -259,7 +264,7 @@ class Broadcast implements LocalBroadcast {
       name,
       (input.renditions ?? []).map((rendition) => rendition.name)
     )
-    this.checkName(name, trackNames, 'source')
+    this.checkName('source', name, trackNames, new Set([...this.ownTrackNames(), ...this.rawTracks]))
     for (const track of trackNames) {
       this.pending.add(track)
     }
@@ -286,24 +291,21 @@ class Broadcast implements LocalBroadcast {
       throw new Error('the broadcast is closed')
     }
     checkInteger('publisher priority', options.priority, 0, 0xff)
-    this.checkName(name, [name], 'track')
-    this.pending.add(name)
-    try {
-      const writer = await this.broadcast.publishTrack(
-        name,
-        options.retentionMs,
-        options.publish,
-        options.datagram,
-        options.priority
-      )
-      if (this.closed) {
-        throw new Error('the broadcast is closed')
-      }
-      this.rawTracks.add(name)
-      return writer
-    } finally {
-      this.pending.delete(name)
+    this.checkName('track', name, [name], this.ownTrackNames([...this.closing]))
+    // Kept after a failure: the native broadcast keeps the track it registered.
+    this.rawTracks.add(name)
+    const writer = await this.broadcast.publishTrack(
+      name,
+      options.retentionMs,
+      options.publish,
+      options.datagram,
+      options.priority
+    )
+    if (this.closed) {
+      await writer.end()
+      throw new Error('the broadcast is closed')
     }
+    return writer
   }
 
   private async publish(
@@ -369,8 +371,16 @@ class Broadcast implements LocalBroadcast {
 
   async removeSource(name: string): Promise<void> {
     const source = this.sources.get(name)
+    if (!source) {
+      return
+    }
     this.sources.delete(name)
-    await source?.close()
+    this.closing.add(source)
+    try {
+      await source.close()
+    } finally {
+      this.closing.delete(source)
+    }
   }
 
   async close(): Promise<void> {
@@ -395,29 +405,17 @@ class Broadcast implements LocalBroadcast {
     }
   }
 
-  private checkName(name: string, trackNames: string[], kind: 'source' | 'track'): void {
-    const reason = rejectedName(name, trackNames, this.takenNames(kind === 'source'))
+  private checkName(kind: 'source' | 'track', name: string, trackNames: string[], taken: Set<string>): void {
+    const reason = rejectedName(name, trackNames, taken)
     if (reason) {
       throw new Error(`a ${kind} cannot be named ${JSON.stringify(name)}: ${reason}`)
     }
   }
 
-  private takenNames(includeRawTracks = true): Set<string> {
-    const names = new Set<string>(this.pending)
-    for (const source of this.sources.values()) {
-      for (const track of source.trackNames) {
-        names.add(track)
-      }
-    }
-    for (const name of this.offers.keys()) {
-      names.add(name)
-    }
-    if (includeRawTracks) {
-      for (const name of this.rawTracks) {
-        names.add(name)
-      }
-    }
-    return names
+  /// The tracks the broadcast writes itself, and those of `others`.
+  private ownTrackNames(others: Source[] = []): Set<string> {
+    const sources = [...this.sources.values(), ...others]
+    return new Set([...this.pending, ...this.offers.keys(), ...sources.flatMap((source) => source.trackNames)])
   }
 }
 

@@ -297,7 +297,7 @@ subscriberKeys.addKey(2n, key2)
 keys.setSendKey(2n)
 ```
 
-`broadcast.publishTrack` publishes a data track of your own, encrypted with the broadcast's keys. The catalog does not list it, so a subscriber takes it by name with the same keys:
+`broadcast.publishTrack` publishes a data track of your own, encrypted with the broadcast's keys. The catalog does not list it, so a subscriber takes it by name with the same keys. Keys encrypt the payload and the LOC properties Audio Level and Video Config; the relay can read every other property you pass to `write`, so put secrets in the payload:
 
 ```js
 const events = await broadcast.publishTrack('events')
