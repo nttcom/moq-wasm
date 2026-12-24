@@ -158,6 +158,7 @@ mod tests {
                 stop_receiver: runner_stop_receiver,
                 delivery_control_receiver: watch::channel(control).1,
                 delivery_stats: Arc::default(),
+                ending_subscription: Default::default(),
             },
             subscribe_ok_receiver,
         });
