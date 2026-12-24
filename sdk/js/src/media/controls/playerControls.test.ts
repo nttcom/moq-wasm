@@ -28,6 +28,8 @@ class FakeElement {
   max = '0'
   hidden = false
   textContent = ''
+  title = ''
+  readonly attributes = new Map<string, string>()
   private readonly listeners = new Map<string, Listener[]>()
 
   addEventListener(type: string, listener: Listener): void {
@@ -42,16 +44,33 @@ class FakeElement {
     }
   }
 
-  setAttribute(): void {}
+  setAttribute(name: string, value: string): void {
+    this.attributes.set(name, value)
+  }
 }
 
 class FakeContainer {
   readonly classList = new FakeClassList()
   private readonly parts = new Map<string, FakeElement>()
+  private readonly listeners = new Map<string, () => void>()
+
+  /// `lang` is the nearest `lang` attribute at or above the container.
+  constructor(private readonly lang?: string) {}
 
   append(_nodes: unknown): void {}
 
-  addEventListener(): void {}
+  addEventListener(type: string, listener: () => void): void {
+    this.listeners.set(type, listener)
+  }
+
+  dispatch(type: string): void {
+    this.listeners.get(type)?.()
+  }
+
+  closest(_selector: '[lang]'): { getAttribute: () => string } | null {
+    const lang = this.lang
+    return lang === undefined ? null : { getAttribute: () => lang }
+  }
 
   querySelector<T>(selector: string): T | null {
     const match = /^\[data-part="(.+)"\]$/.exec(selector)
@@ -133,11 +152,24 @@ class FakeLivePlayer {
 }
 
 let uninstallDocument = () => {}
+let templateMarkup = ''
+let documentLang = ''
 
 test.beforeEach(() => {
   const original = Object.getOwnPropertyDescriptor(globalThis, 'document')
   const fakeDocument = {
-    createElement: () => ({ content: { childNodes: [] as unknown[] }, innerHTML: '' }),
+    createElement: () => ({
+      content: { childNodes: [] as unknown[] },
+      set innerHTML(markup: string) {
+        templateMarkup = markup
+      }
+    }),
+    documentElement: {
+      get lang() {
+        return documentLang
+      }
+    },
+    fullscreenElement: null as unknown,
     addEventListener: () => {}
   }
   Object.defineProperty(globalThis, 'document', { value: fakeDocument, configurable: true, writable: true })
@@ -152,6 +184,54 @@ test.beforeEach(() => {
 
 test.afterEach(() => {
   uninstallDocument()
+  documentLang = ''
+})
+
+for (const { container, document: page, fullscreen, volume } of [
+  { container: undefined, document: 'ja', fullscreen: '全画面', volume: '音量' },
+  { container: 'JA-JP', document: 'en', fullscreen: '全画面', volume: '音量' },
+  { container: 'fr', document: 'ja', fullscreen: 'Fullscreen', volume: 'Volume' },
+  { container: '', document: 'ja', fullscreen: 'Fullscreen', volume: 'Volume' },
+  { container: undefined, document: '', fullscreen: 'Fullscreen', volume: 'Volume' }
+]) {
+  test(`titles and labels follow lang ${JSON.stringify(container)} in a ${JSON.stringify(page)} document`, () => {
+    // Arrange
+    documentLang = page
+
+    // Act
+    const controls = new PlayerControls(
+      new FakeContainer(container) as unknown as HTMLElement,
+      new FakeLivePlayer(false) as unknown as LivePlayer,
+      () => {}
+    )
+
+    // Assert: titles and ARIA labels are in the same language
+    expect(templateMarkup).toContain(`aria-label="${fullscreen}" title="${fullscreen}"`)
+    expect(templateMarkup).toContain(`title="${volume}"`)
+    expect(templateMarkup).toContain(`aria-label="${volume}"`)
+    controls.dispose()
+  })
+}
+
+test('the fullscreen button keeps the page language when fullscreen toggles', () => {
+  // Arrange
+  documentLang = 'ja'
+  const container = new FakeContainer()
+  const controls = new PlayerControls(
+    container as unknown as HTMLElement,
+    new FakeLivePlayer(false) as unknown as LivePlayer,
+    () => {}
+  )
+
+  // Act: enter fullscreen
+  Object.assign(document, { fullscreenElement: container })
+  container.dispatch('fullscreenchange')
+
+  // Assert
+  const button = container.part('fullscreen')
+  expect(button.title).toBe('全画面を終了')
+  expect(button.attributes.get('aria-label')).toBe('全画面を終了')
+  controls.dispose()
 })
 
 test('a seekbar drag to the right end goes live and keeps the pause while the LIVE button resumes', () => {
