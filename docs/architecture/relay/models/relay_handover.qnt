@@ -38,7 +38,8 @@ module relay_handover {
   const DRAINABLE: Set[str]
   // `Track::serves_relay_consumers`: a track fed only by relays serves no relay.
   const SPLIT_HORIZON: bool
-  // `MAX_LOOKUPS`: lookups in a row before a relay ends a watched track. 0: no `LostTrackLookupJob`.
+  // `MAX_LOOKUPS`: how often a relay that lost a track's publisher asks everyone, those that refused
+  // included, before it ends the track. 0: no `LostTrackLookupJob`.
   const LOOKUPS: int
   // A PUBLISH_OK for a track the relay no longer serves is answered with the
   // reason `publisher_session_closed`, which starts a lookup.
@@ -89,9 +90,9 @@ module relay_handover {
     pubs: str -> Publisher,
     links: Key -> Link,
     viewers: str -> Viewer,
-    // `PublisherSearch::lookups`: lookups since a producer last joined the relay's track.
+    // Lookups that asked everyone since a producer last joined the relay's track.
     lookups: str -> int,
-    // Relays asked since the relay's track last had a producer, while its viewer waits.
+    // Relays asked for the relay's viewer since its track last had a producer.
     tried: str -> Set[str],
     // `is_publisher_lost` of the end of the relay's latest producer to go.
     publisherLost: str -> bool,
@@ -203,11 +204,10 @@ module relay_handover {
       not(skip.contains(k.up)), not(s.draining.contains(k.up)),
       PUBLISHERS.exists(p => HOME.get(p) == k.up and hasRoute(s, p)),
     })
-    val waiting = VIEWERS.contains(r) and s.viewers.get(r) == Waiting
     {
       ...s,
       links: KEYS.mapBy(k => if (asked.contains(k)) Asked else s.links.get(k)),
-      tried: if (waiting) s.tried.set(r, s.tried.get(r).union(asked.map(k => k.up))) else s.tried,
+      tried: if (viewerRemains(s, r)) s.tried.set(r, s.tried.get(r).union(asked.map(k => k.up))) else s.tried,
     }
 
   // `UpstreamPublisherResolver::resolve`, then `subscribe_publishers`.
@@ -261,11 +261,20 @@ module relay_handover {
   pure def settle(s: State, r: str): State =
     if (not(isFed(s, r)) and not(isPending(s, r)))
       val served = VIEWERS.contains(r) and s.viewers.get(r) == Served
-      // A viewer that still waits is refused once every relay found has refused.
-      val again = lookUp(s, r, if (served) Set() else s.tried.get(r))
+      // Only a track that lost its publisher asks those that refused again, and
+      // only once no answer is awaited; any other lookup asks who is new.
+      val asksEveryone = and {
+        served,
+        not(isOverdue(s, r)),
+        not(s.overdueLinks.exists(k => k.down == r)),
+        s.lookups.get(r) < LOOKUPS,
+      }
+      val again = lookUp(s, r, if (asksEveryone) Set() else s.tried.get(r))
       val wanted = if (served) s.publisherLost.get(r) else viewerRemains(s, r)
-      if (wanted and s.lookups.get(r) < LOOKUPS and again != s)
-        { ...again, lookups: s.lookups.set(r, s.lookups.get(r) + 1) }
+      // Without PATIENCE no lookup follows a timeout (`givenUp`).
+      val mayLookUp = LOOKUPS > 0 and (PATIENCE or s.lookups.get(r) < LOOKUPS)
+      if (wanted and mayLookUp and again != s)
+        if (asksEveryone) { ...again, lookups: s.lookups.set(r, s.lookups.get(r) + 1) } else again
       // For a relay that waits, publishers of this relay not asked yet.
       else if (PATIENCE and relayWaits(s, r) and localPublishers(s, r) != Set())
         request(s, localPublishers(s, r))
