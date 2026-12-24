@@ -1,8 +1,8 @@
 import asyncio
 import json
 import os
+import re
 import signal
-import socket
 import sys
 from pathlib import Path
 
@@ -14,10 +14,11 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 SECRET = "super-secret-binding-key"
 
 
-def free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
+async def bound_port(process: asyncio.subprocess.Process) -> int:
+    while line := await process.stderr.readline():
+        if found := re.fullmatch(rb"listening on port (\d+)\n", line):
+            return int(found[1])
+    raise RuntimeError("server ended before it listened")
 
 
 def write_body(marker: Path, args: tuple[str, ...] = ("--room", "app/room")) -> dict:
@@ -78,10 +79,9 @@ async def server_factory():
     started: list[tuple[asyncio.subprocess.Process, aiohttp.ClientSession]] = []
 
     async def start(extra_env: dict[str, str] | None = None, wait: bool = True) -> ServerProcess:
-        port = free_port()
         env = {
             **os.environ,
-            "PORT": str(port),
+            "PORT": "0",
             KEEPALIVE_SECONDS_ENV: "0.05",
             **(extra_env or {}),
         }
@@ -93,11 +93,11 @@ async def server_factory():
             cwd=PROJECT_ROOT,
             env=env,
             stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE,
         )
         session = aiohttp.ClientSession()
         started.append((process, session))
-        url = f"http://127.0.0.1:{port}"
+        url = f"http://127.0.0.1:{await asyncio.wait_for(bound_port(process), 5)}"
         server = ServerProcess(process, session, url)
         if wait:
             await asyncio.wait_for(wait_ready(session, url, process), 5)
