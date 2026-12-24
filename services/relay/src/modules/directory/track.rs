@@ -374,6 +374,11 @@ impl Track {
         }
     }
 
+    /// Whether a SUBSCRIBE or consumer of `peer` already waits for the track.
+    pub(crate) fn awaits(&self, peer: SessionPeer) -> bool {
+        self.search.waits(peer, self.waiters(false))
+    }
+
     pub(crate) fn attempt_ended(
         &mut self,
         attempt: AttemptId,

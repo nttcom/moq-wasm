@@ -558,6 +558,7 @@ impl InMemoryLocalPubSubDirectory {
             .upstream_tracks
             .entry(track_key.clone())
             .or_insert_with(|| self.new_track(CreationState::Creating));
+        let joins = track.awaits(requester);
         track.reserve(session_id, requester);
         let reservation = reservation(&track);
         let served = match requester {
@@ -567,7 +568,7 @@ impl InMemoryLocalPubSubDirectory {
         if served {
             return TrackLookup::Ready(track.state(), reservation);
         }
-        match track.search.arrive(requester) {
+        match track.search.arrive(requester, joins) {
             (creation, Some(lookup)) => TrackLookup::Started(creation, reservation, lookup),
             (creation, None) => TrackLookup::Creating(creation, reservation),
         }
@@ -1109,6 +1110,12 @@ impl InMemoryLocalPubSubDirectory {
         if track.serves_relay_consumers() {
             return;
         }
+        let end = track
+            .search
+            .last_producer_end()
+            .filter(|_| track.producers.is_empty())
+            .cloned()
+            .unwrap_or_else(PublishDoneReason::publisher_session_closed);
         let relay_keys: Vec<_> = track
             .consumers
             .iter()
@@ -1118,7 +1125,7 @@ impl InMemoryLocalPubSubDirectory {
         for key in relay_keys {
             if let Some(consumer) = track.consumers.remove(&key) {
                 self.consumer_tracks.remove(&key);
-                consumer.end(PublishDoneReason::publisher_session_closed());
+                consumer.end(end.clone());
             }
         }
         track.report_upstream_forward(track_key);
