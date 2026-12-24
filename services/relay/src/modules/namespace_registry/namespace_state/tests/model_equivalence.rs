@@ -230,6 +230,7 @@ struct Model {
     publications: BTreeSet<(String, SessionId, u64)>,
     subscriptions: BTreeMap<(String, SessionId, usize), bool>,
     announced: BTreeSet<(SessionId, String)>,
+    next_announcement: u64,
     relay_subscribed: BTreeSet<(SessionId, String)>,
     superseded: BTreeSet<(SessionId, u64)>,
     replacing: BTreeMap<SessionId, (Vec<String>, Vec<String>)>,
@@ -390,8 +391,7 @@ impl Model {
         session: SessionId,
         track_namespace: &str,
         wanted: bool,
-        delivery: Delivery,
-    ) -> Result<Delivery, Skipped> {
+    ) -> Result<AnnouncementId, Skipped> {
         if !wanted {
             return Err(Skipped::NotWanted);
         }
@@ -401,7 +401,9 @@ impl Model {
         {
             return Err(Skipped::AlreadyAnnounced);
         }
-        Ok(delivery)
+        let announcement = AnnouncementId::new(self.next_announcement);
+        self.next_announcement += 1;
+        Ok(announcement)
     }
 
     fn decide(
@@ -414,26 +416,19 @@ impl Model {
         match kind {
             Kind::Published => {
                 let wanted = self.announces_to(subscriber, track_namespace);
-                self.announce(
-                    session,
-                    track_namespace,
-                    wanted,
-                    Delivery::SubscribedNamespace,
-                )
+                let announcement = self.announce(session, track_namespace, wanted)?;
+                Ok(Delivery::SubscribedNamespace(announcement))
             }
             Kind::StillPublishedBy(publisher) => {
                 let wanted = self
                     .publishers(track_namespace)
                     .any(|(held, _)| held == publisher);
-                self.announce(
-                    session,
-                    track_namespace,
-                    wanted,
-                    Delivery::SubscribedNamespace,
-                )
+                let announcement = self.announce(session, track_namespace, wanted)?;
+                Ok(Delivery::SubscribedNamespace(announcement))
             }
             Kind::ToRelay => {
-                self.announce(session, track_namespace, true, Delivery::PublishNamespace)
+                let announcement = self.announce(session, track_namespace, true)?;
+                Ok(Delivery::PublishNamespace(announcement))
             }
             Kind::PublisherWithdrew(publisher) => {
                 let others: Vec<SessionPeer> = self
@@ -894,7 +889,7 @@ fn check(state: &NamespaceState, model: &Model) -> Result<(), TestCaseError> {
         .iter()
         .flat_map(|(session, namespaces)| {
             namespaces
-                .iter()
+                .keys()
                 .map(|namespace| (*session, ns_path(namespace)))
         })
         .collect();

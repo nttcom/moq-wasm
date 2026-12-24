@@ -138,6 +138,7 @@ mod tests {
             panic!("expected PUBLISH_NAMESPACE, got {event:?}");
         };
         assert_eq!(announced.track_namespace, ns("APP/lobby/z"));
+        announced.ok().await.unwrap();
     }
 
     #[tokio::test]

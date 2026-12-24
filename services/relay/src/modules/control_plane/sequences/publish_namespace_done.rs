@@ -690,6 +690,7 @@ mod tests {
                 panic!("{version:?}: expected PUBLISH_NAMESPACE, got {announcement:?}");
             };
             assert_eq!(announced.track_namespace, ns("APP/room/camera"));
+            announced.ok().await.unwrap();
         }
     }
 

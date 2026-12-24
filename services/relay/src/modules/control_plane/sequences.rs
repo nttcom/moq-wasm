@@ -7,6 +7,7 @@ pub(crate) mod malformed_track;
 pub(crate) mod new_group_request;
 pub(crate) mod publish;
 pub(crate) mod publish_namespace;
+pub(crate) mod publish_namespace_cancel;
 pub(crate) mod publish_namespace_done;
 pub(crate) mod subscribe;
 pub(crate) mod subscribe_namespace;

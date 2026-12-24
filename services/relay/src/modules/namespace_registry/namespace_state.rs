@@ -9,7 +9,7 @@ use crate::modules::{
         track_key::{TrackNamespace, TrackNamespacePrefix},
     },
     namespace_registry::{
-        announcement::{Announcement, AnnouncementKind, Delivery, Skipped},
+        announcement::{Announcement, AnnouncementId, AnnouncementKind, Delivery, Skipped},
         relay_subscriptions::RelaySubscriptions,
         routes::{NamespaceRoute, RouteChange},
     },
@@ -63,7 +63,8 @@ pub(crate) struct RemovedNamespaces {
 pub(crate) struct NamespaceState {
     publications: BTreeMap<TrackNamespace, NamespacePublishers>,
     subscriptions: BTreeMap<TrackNamespacePrefix, PrefixSubscriptions>,
-    announced: HashMap<SessionId, BTreeSet<TrackNamespace>>,
+    announced: HashMap<SessionId, BTreeMap<TrackNamespace, AnnouncementId>>,
+    next_announcement: u64,
     pub(crate) relay_subscriptions: RelaySubscriptions,
     held_routes: HashSet<NamespaceRoute>,
 }
@@ -205,14 +206,17 @@ impl NamespaceState {
 
     #[cfg(test)]
     pub(crate) fn announced(&self, session_id: SessionId) -> BTreeSet<TrackNamespace> {
-        self.announced.get(&session_id).cloned().unwrap_or_default()
+        self.announced
+            .get(&session_id)
+            .map(|announced| announced.keys().cloned().collect())
+            .unwrap_or_default()
     }
 
     #[cfg(test)]
     pub(crate) fn any_session_announced(&self, track_namespace: &TrackNamespace) -> bool {
         self.announced
             .values()
-            .any(|announced| announced.contains(track_namespace))
+            .any(|announced| announced.contains_key(track_namespace))
     }
 
     pub(crate) fn has_client_publisher(&self, track_namespace: &TrackNamespace) -> bool {
@@ -508,17 +512,17 @@ impl NamespaceState {
         match *kind {
             AnnouncementKind::Published { subscriber_peer } => {
                 self.require(self.announces_to(subscriber_peer, track_namespace))?;
-                self.record_announced(*session_id, track_namespace)?;
-                Ok(Delivery::SubscribedNamespace)
+                let announcement = self.record_announced(*session_id, track_namespace)?;
+                Ok(Delivery::SubscribedNamespace(announcement))
             }
             AnnouncementKind::StillPublishedBy { publisher } => {
                 self.require(self.session_publishes(track_namespace, publisher))?;
-                self.record_announced(*session_id, track_namespace)?;
-                Ok(Delivery::SubscribedNamespace)
+                let announcement = self.record_announced(*session_id, track_namespace)?;
+                Ok(Delivery::SubscribedNamespace(announcement))
             }
             AnnouncementKind::ToRelay => {
-                self.record_announced(*session_id, track_namespace)?;
-                Ok(Delivery::PublishNamespace)
+                let announcement = self.record_announced(*session_id, track_namespace)?;
+                Ok(Delivery::PublishNamespace(announcement))
             }
             AnnouncementKind::PublisherWithdrew {
                 subscriber_peer,
@@ -556,17 +560,21 @@ impl NamespaceState {
         &mut self,
         session_id: SessionId,
         track_namespace: &TrackNamespace,
-    ) -> Result<(), Skipped> {
-        let newly = self
+    ) -> Result<AnnouncementId, Skipped> {
+        if self
             .announced
+            .get(&session_id)
+            .is_some_and(|announced| announced.contains_key(track_namespace))
+        {
+            return Err(Skipped::AlreadyAnnounced);
+        }
+        let announcement = AnnouncementId::new(self.next_announcement);
+        self.next_announcement += 1;
+        self.announced
             .entry(session_id)
             .or_default()
-            .insert(track_namespace.clone());
-        if newly {
-            Ok(())
-        } else {
-            Err(Skipped::AlreadyAnnounced)
-        }
+            .insert(track_namespace.clone(), announcement);
+        Ok(announcement)
     }
 
     fn record_withdrawn(
@@ -586,11 +594,40 @@ impl NamespaceState {
         let Some(announced) = self.announced.get_mut(&session_id) else {
             return false;
         };
-        let removed = announced.remove(track_namespace);
+        let removed = announced.remove(track_namespace).is_some();
         if announced.is_empty() {
             self.announced.remove(&session_id);
         }
         removed
+    }
+
+    /// Forgets the record of `announcement` unless a newer announcement of the
+    /// namespace replaced it (draft-14 §6.2).
+    pub(crate) fn forget_announcement(
+        &mut self,
+        session_id: SessionId,
+        track_namespace: &TrackNamespace,
+        announcement: AnnouncementId,
+    ) {
+        let is_current = self
+            .announced
+            .get(&session_id)
+            .and_then(|announced| announced.get(track_namespace))
+            == Some(&announcement);
+        if is_current {
+            self.forget_one(session_id, track_namespace);
+        }
+    }
+
+    /// draft-14 §6.2: after PUBLISH_NAMESPACE_CANCEL the publisher sends no
+    /// PUBLISH_NAMESPACE_DONE; the namespace is announced again when published
+    /// anew.
+    pub(crate) fn forget_cancelled_announcement(
+        &mut self,
+        session_id: SessionId,
+        track_namespace: &TrackNamespace,
+    ) {
+        self.forget_one(session_id, track_namespace);
     }
 
     pub(crate) fn not_covered(&mut self, session_id: SessionId, track_namespace: &TrackNamespace) {
@@ -606,7 +643,7 @@ impl NamespaceState {
         let Some(announced) = self.announced.get_mut(&session_id) else {
             return;
         };
-        announced.retain(|track_namespace| {
+        announced.retain(|track_namespace, _| {
             !track_namespace.starts_with(track_namespace_prefix)
                 || kept_prefix.is_some_and(|kept| track_namespace.starts_with(kept))
         });
