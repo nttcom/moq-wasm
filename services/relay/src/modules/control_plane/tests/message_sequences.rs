@@ -1265,7 +1265,7 @@ fn a_namespace_announced_while_its_route_fails_to_register_is_withdrawn() {
 }
 
 #[test]
-fn a_subscribe_whose_publisher_ends_the_upstream_subscription_as_it_accepts_is_refused() {
+fn a_subscribe_whose_publisher_ends_the_upstream_subscription_as_it_accepts_is_told_both() {
     runtime().block_on(async {
         // Arrange
         let relay = Relay::start();
@@ -1285,11 +1285,49 @@ fn a_subscribe_whose_publisher_ends_the_upstream_subscription_as_it_accepts_is_r
         // Assert
         assert_eq!(
             subscriber.sent(),
-            vec![Sent::SubscribeError {
-                request_id,
-                code: RequestErrorCode::TrackDoesNotExist,
-            }]
+            vec![
+                Sent::SubscribeOk { request_id },
+                Sent::PublishDone { request_id },
+            ]
         );
+    });
+}
+
+#[test]
+fn a_publish_done_overtaking_the_subscribe_ok_does_not_wait_for_a_prefix_publisher() {
+    runtime().block_on(async {
+        // Arrange: the prefix publisher never answers its SUBSCRIBE
+        let relay = Relay::start();
+        let publisher = relay.connect(1).await;
+        let subscribers = [relay.connect(2).await, relay.connect_relay(3).await];
+        let ancestor = relay.connect(4).await;
+        publisher.publish_namespace("room/translated");
+        ancestor.publish_namespace("room");
+        settle().await.unwrap();
+        let track_key = TrackKey::new(ns("room/translated"), "text");
+        let request_ids = subscribers
+            .iter()
+            .map(|subscriber| subscriber.subscribe(&track_key))
+            .collect::<Vec<_>>();
+        settle().await.unwrap();
+        let upstream_subscribe = publisher.pending_subscribes()[0];
+        assert_eq!(ancestor.pending_subscribes().len(), 1);
+
+        // Act
+        publisher.publish_done(upstream_subscribe);
+        publisher.answer_subscribe(upstream_subscribe, SubscribeAnswer::Accept);
+        settle().await.unwrap();
+
+        // Assert
+        for (subscriber, request_id) in subscribers.iter().zip(request_ids) {
+            assert_eq!(
+                subscriber.sent(),
+                vec![
+                    Sent::SubscribeOk { request_id },
+                    Sent::PublishDone { request_id },
+                ]
+            );
+        }
     });
 }
 

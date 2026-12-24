@@ -57,7 +57,6 @@ pub(crate) enum TrackLookup {
 pub(crate) enum ProducerJoin {
     Added,
     NotTaken,
-    Ended,
 }
 
 pub(crate) struct ForwardedPublish {
@@ -816,17 +815,10 @@ impl InMemoryLocalPubSubDirectory {
         let Some(mut track) = self.track_mut(entry) else {
             return ProducerJoin::NotTaken;
         };
-        if track.upstream_subscription_has_ended(
-            publisher_session_id,
-            producer.state.subscription.request_id(),
-        ) {
-            return ProducerJoin::Ended;
-        }
         if !track.takes(publisher_session_id, producer.state.peer) {
             return ProducerJoin::NotTaken;
         }
-        track.producers.insert(publisher_session_id, producer);
-        track.producer_joined();
+        track.join_subscribed_producer(publisher_session_id, producer);
         ProducerJoin::Added
     }
 
@@ -854,20 +846,25 @@ impl InMemoryLocalPubSubDirectory {
             .unwrap_or_default()
     }
 
+    /// Hands the end to the subscription's producer, or keeps it for the one yet
+    /// to join; `Err` returns it when the caller must end the subscription.
     pub(crate) fn drain_upstream_subscription(
         &self,
         publisher_session_id: SessionId,
         upstream_request_id: u64,
         end: UpstreamEnd,
     ) -> Result<(), UpstreamEnd> {
+        let mut kept = false;
         for mut track in self.upstream_tracks.iter_mut() {
             if let Some(producer) = track.producers.get_mut(&publisher_session_id)
                 && producer.state.subscription.request_id() == upstream_request_id
             {
                 return producer.ingest.end_upstream(end);
             }
+            kept |=
+                track.upstream_subscription_ended(publisher_session_id, upstream_request_id, &end);
         }
-        Err(end)
+        if kept { Ok(()) } else { Err(end) }
     }
 
     pub(crate) fn end_upstream_subscription(
@@ -888,13 +885,7 @@ impl InMemoryLocalPubSubDirectory {
                         producer.state.subscription.request_id() == upstream_request_id
                     })
             })
-            .map(|entry| entry.key().clone());
-        let Some(track_key) = track_key else {
-            for mut track in self.upstream_tracks.iter_mut() {
-                track.upstream_subscription_ended(publisher_session_id, upstream_request_id);
-            }
-            return None;
-        };
+            .map(|entry| entry.key().clone())?;
         self.end_publisher_subscription(&track_key, publisher_session_id, end)
             .then_some(track_key)
     }
@@ -2694,6 +2685,27 @@ mod tests {
 
         // Assert
         assert!(!second);
+    }
+
+    #[tokio::test]
+    async fn a_publish_done_before_the_producer_joins_leaves_its_sender_nothing_to_end() {
+        // Arrange
+        let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
+        let entry = table.track_entry(&track_key).unwrap();
+        table.begin_upstream_subscribe(&entry, SECOND_PUBLISHER_SESSION, PublisherMatch::Exact);
+
+        // Act
+        let drained = table.drain_upstream_subscription(
+            SECOND_PUBLISHER_SESSION,
+            SECOND_UPSTREAM_REQUEST_ID,
+            UpstreamEnd {
+                reason: PublishDoneReason::publisher_session_closed(),
+                stream_count: 0,
+            },
+        );
+
+        // Assert: a producer joining from here on ends through its ingest only
+        assert!(drained.is_ok());
     }
 
     #[tokio::test]
