@@ -1,6 +1,6 @@
 # `wasm` tla-ts models
 
-Models of state machines in the browser SDK (`sdk/js/src`), checked with [tla-ts](../../decisions/tla-ts.md). Run them after changing the state logic of the code they load; CI does not.
+Models of the state machines listed in [`../state-machines.md`](../state-machines.md), from the browser SDK (`sdk/js/src`), checked with [tla-ts](../../decisions/tla-ts.md). Run them after changing the state logic of the code they load; CI does not.
 
 | Model | Checks |
 | --- | --- |
