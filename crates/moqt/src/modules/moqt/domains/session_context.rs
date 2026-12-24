@@ -29,8 +29,11 @@ use crate::{
         moqt::{
             control_plane::{
                 constants::TerminationErrorCode,
-                control_messages::messages::publish_namespace_done::PublishNamespaceDone,
-                enums::RequestId, namespace_interest::NamespaceInterest,
+                control_messages::messages::{
+                    publish_namespace_done::PublishNamespaceDone, unsubscribe::Unsubscribe,
+                },
+                enums::RequestId,
+                namespace_interest::NamespaceInterest,
             },
             data_plane::{
                 object_ledger::ObjectLedger,
@@ -445,10 +448,7 @@ impl SessionContext {
                 .collect()
         });
         for (request_id, namespace) in removed {
-            // PUBLISH_NAMESPACE_DONE would withdraw the other requests of it too.
-            if self.publishes_namespace(&namespace) {
-                continue;
-            }
+            let still_published = self.publishes_namespace(&namespace);
             // `None` once the connection it was sent on is gone: every live
             // connection is newer.
             let sent_on = self
@@ -461,16 +461,23 @@ impl SessionContext {
                 {
                     continue;
                 }
-                let done = PublishNamespaceDone::new(namespace.clone());
-                if let Err(error) = connection
-                    .control
-                    .notify_end(Notification::PublishNamespaceDone(done))
-                    .await
+                // PUBLISH_NAMESPACE_DONE would withdraw the other requests of
+                // the namespace too, so only this one is cancelled (draft-18
+                // §6.2). Draft-14 cannot withdraw a single request.
+                let withdrawal = if !still_published {
+                    Notification::PublishNamespaceDone(PublishNamespaceDone::new(namespace.clone()))
+                } else if connection.control.version() == Version::Draft18
+                    && let Some(request_id) = connection.wire_request_id(request_id)
                 {
+                    Notification::Unsubscribe(Unsubscribe { request_id })
+                } else {
+                    continue;
+                };
+                if let Err(error) = connection.control.notify_end(withdrawal).await {
                     tracing::warn!(
                         %error,
                         track_namespace = %namespace,
-                        "PUBLISH_NAMESPACE_DONE for a forgotten namespace not sent"
+                        "a forgotten PUBLISH_NAMESPACE not withdrawn"
                     );
                 }
             }
