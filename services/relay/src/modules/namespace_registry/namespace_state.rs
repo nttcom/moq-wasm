@@ -208,6 +208,13 @@ impl NamespaceState {
         self.announced.get(&session_id).cloned().unwrap_or_default()
     }
 
+    #[cfg(test)]
+    pub(crate) fn any_session_announced(&self, track_namespace: &TrackNamespace) -> bool {
+        self.announced
+            .values()
+            .any(|announced| announced.contains(track_namespace))
+    }
+
     pub(crate) fn has_client_publisher(&self, track_namespace: &TrackNamespace) -> bool {
         self.publications
             .get(track_namespace)
