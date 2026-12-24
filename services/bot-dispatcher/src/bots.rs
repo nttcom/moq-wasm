@@ -393,7 +393,6 @@ impl Bots {
             .ok_or(BotError::Unauthorized)?;
         let authentic = match &record.auth {
             BotAuth::Key { key_sha256 } => bearer.is_some_and(|key| key_matches(key_sha256, key)),
-            BotAuth::IdToken => self.verify_id_token(bearer, id, now_ms).await,
             BotAuth::IdTokenAndKey { key_sha256 } => {
                 binding_key.is_some_and(|key| key_matches(key_sha256, key))
                     && self.verify_id_token(bearer, id, now_ms).await
@@ -845,26 +844,6 @@ mod tests {
         assert!(matches!(key_as_bearer, Err(BotError::Unauthorized)));
         assert!(matches!(key_without_bearer, Err(BotError::Unauthorized)));
         assert!(matches!(key_as_both, Err(BotError::Unauthorized)));
-    }
-
-    #[tokio::test]
-    async fn a_record_without_a_key_still_accepts_its_id_token() {
-        // Arrange
-        let id_tokens = TestIdTokens::new().await;
-        let token = id_tokens.token();
-        let test = test_bots_with_id_tokens(Some(id_tokens.verifier()));
-        let bot = started_with_auth(&test, "app/a", BotAuth::IdToken).await;
-
-        // Act
-        let with_token = test
-            .bots
-            .token("recorder", &bot.id, Some(&token), None, NOW)
-            .await;
-        let without_token = test.bots.token("recorder", &bot.id, None, None, NOW).await;
-
-        // Assert
-        assert!(with_token.unwrap().is_some());
-        assert!(matches!(without_token, Err(BotError::Unauthorized)));
     }
 
     #[test]
