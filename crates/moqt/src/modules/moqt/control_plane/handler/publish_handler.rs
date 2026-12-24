@@ -111,16 +111,14 @@ impl PublishHandler {
             delivery_timeout: self.delivery_timeout,
             new_group_request,
         };
-        let ends = self.session_context.event_sender.subscription_ends();
-        let end = ends.register(self.request_id);
-        if let Err(error) = self
-            .guard
+        let end = self
+            .session_context
+            .event_sender
+            .subscription_ends()
+            .register(self.request_id);
+        self.guard
             .accept(OutgoingResponse::PublishOk(publish_ok))
-            .await
-        {
-            ends.forget(self.request_id);
-            return Err(error);
-        }
+            .await?;
         if self.session_context.follows_go_away() {
             self.guard
                 .connection()
