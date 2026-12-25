@@ -209,6 +209,8 @@ spec:
               value: http://{{ $collector }}:4318/v1/traces
             - name: AUTH_VTS_URL
               value: {{ include "moq-wasm.vtsUrl" . }}
+            - name: OBSERVABILITY_TRUSTED_PROXY_HOPS
+              value: {{ .Values.observability.trustedProxyHops | quote }}
           ports:
             - name: http
               containerPort: 8095
