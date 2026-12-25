@@ -790,7 +790,10 @@ mod tests {
                 publish_namespace, subscribe_track,
             },
             relay_harness::fixtures::{
-                cached_object::{insert_aborted_group, insert_closed_group, open_group},
+                cached_object::{
+                    insert_aborted_group, insert_closed_group, open_group, status_object,
+                    stream_key, stream_object,
+                },
                 location,
                 subscription::{unknown_track_properties, upstream_subscription_with},
             },
@@ -1334,6 +1337,65 @@ mod tests {
 
         // Assert
         assert_eq!(*errors.lock().unwrap(), vec![RequestErrorCode::Timeout]);
+    }
+
+    #[tokio::test]
+    async fn a_zero_fill_timeout_serves_a_gap_that_a_marker_can_report() {
+        // Arrange: draft-18; group 1 is missing, and group 1 of the second
+        // track begins with a status object, which the response does not carry
+        let mut handled = Vec::new();
+        for status_in_group_1 in [false, true] {
+            let cache_store = Arc::new(TrackCacheStore::new());
+            let cache = cache_store.get_or_create(&TrackKey::new(ns("ns"), "track"));
+            insert_closed_group(&cache, 0, &[0]);
+            if status_in_group_1 {
+                let group = cache.open_subgroup(stream_key(1));
+                let _ = group.insert(status_object(
+                    1,
+                    0,
+                    moqt::object::ObjectStatus::DoesNotExist,
+                ));
+                let _ = group.insert(stream_object(1, 2));
+                group.finish();
+            } else {
+                insert_closed_group(&cache, 2, &[0]);
+            }
+            let handler = MockFetchHandler {
+                fill_timeout: Some(Duration::ZERO),
+                marks_unknown_ranges: true,
+                ..MockFetchHandler::fetching(standalone_fetch_params(
+                    location(0, 0),
+                    location(2, 3),
+                ))
+            };
+
+            // Act
+            handled.push(handle_fetch(handler, cache_store, FetchAnswer::Never).await);
+        }
+
+        // Assert
+        assert_eq!(handled[0].oks, vec![location(2, 1)]);
+        assert_eq!(handled[1].oks, vec![location(1, 3)]);
+    }
+
+    #[test]
+    fn the_known_end_covers_what_the_joined_subscription_was_told() {
+        // Arrange: the cache forgot what the subscription was told
+        let target = FetchTarget {
+            track_key: TrackKey::new(ns("ns"), "track"),
+            start_location: location(0, 0),
+            end_location: location(1, 0),
+            context: FetchContext {
+                told: Some(location(0, 5)),
+                may_be_behind: false,
+            },
+        };
+
+        // Act
+        let known_end = target.known_end(&TrackCacheStore::new());
+
+        // Assert
+        assert_eq!(known_end, Some(LocationCursor::after(location(0, 5))));
     }
 
     #[tokio::test]

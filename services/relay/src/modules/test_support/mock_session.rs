@@ -275,6 +275,8 @@ pub(crate) enum FetchAnswer {
     Never,
     Refuse(RequestErrorCode),
     FetchOk,
+    /// FETCH_OK with this End Location instead of the requested one.
+    FetchOkEnding(moqt::object::Location),
     FetchOkAfter(Arc<tokio::sync::Notify>),
     Respond(Vec<moqt::fetch::Fetch>),
     RespondWithPreference(Vec<moqt::fetch::Fetch>),
@@ -1021,6 +1023,10 @@ impl Subscriber for MockUpstreamSubscriber {
         if let FetchAnswer::FetchOkAfter(answered) = &self.answer_fetch {
             answered.notified().await;
         }
+        let end_location = match self.answer_fetch {
+            FetchAnswer::FetchOkEnding(ending) => ending,
+            _ => end_location,
+        };
         match self.answer_fetch {
             FetchAnswer::Never => std::future::pending().await,
             FetchAnswer::Refuse(code) => Err(moqt::RequestFailure::Rejected {
@@ -1029,6 +1035,7 @@ impl Subscriber for MockUpstreamSubscriber {
                 reason: "refused".to_string(),
             }),
             FetchAnswer::FetchOk
+            | FetchAnswer::FetchOkEnding(_)
             | FetchAnswer::FetchOkAfter(_)
             | FetchAnswer::Respond(_)
             | FetchAnswer::RespondWithPreference(_)

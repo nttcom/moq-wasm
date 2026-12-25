@@ -1384,6 +1384,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_flowing_publisher_split_horizon_hides_does_not_spare_the_wait() {
+        // Arrange: a relay sends the track, and a client publisher is paused
+        let table = paused_publisher_of_peer(SessionPeer::Client);
+        table.take_upstream_forward_update(&track_key(), PUBLISHER_SESSION);
+        table.register_upstream_subscription(
+            track_key(),
+            PUBLISHER_SESSION + 1,
+            producer_with(ProducerState {
+                peer: SessionPeer::Relay,
+                ..active_upstream(SubscriptionInitiator::Subscriber)
+            }),
+        );
+
+        // Act: another relay subscribes, which the first one does not serve
+        let demand = table.demand_resume(&track_key(), SessionPeer::Relay);
+
+        // Assert
+        assert!(demand.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_largest_object_of_an_ended_upstream_subscription_is_not_recorded() {
+        // Arrange
+        let table = InMemoryLocalPubSubDirectory::new();
+        let cache = TrackCacheStore::new().get_or_create(&track_key());
+        table.register_upstream_subscription(
+            track_key(),
+            PUBLISHER_SESSION,
+            producer_caching(
+                active_upstream(SubscriptionInitiator::Publisher),
+                cache.clone(),
+            ),
+        );
+
+        // Act
+        table.note_largest(
+            &track_key(),
+            PUBLISHER_SESSION,
+            UPSTREAM_REQUEST_ID + 2,
+            location(0, 9),
+        );
+
+        // Assert
+        assert_eq!(cache.largest_known(), None);
+    }
+
+    #[tokio::test]
     async fn a_relay_subscriber_does_not_resume_a_relay_publisher() {
         // Arrange
         let table = paused_publisher_of_peer(SessionPeer::Relay);

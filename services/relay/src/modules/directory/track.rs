@@ -809,6 +809,9 @@ pub(crate) struct RemovedSessionSubscriptions {
 }
 
 #[cfg(test)]
+mod forwarding_properties;
+
+#[cfg(test)]
 mod model_based_tests;
 
 #[cfg(test)]

@@ -109,13 +109,18 @@ async fn a_largest_object_answered_after_the_wait_is_still_recorded() {
 
 #[tokio::test(start_paused = true)]
 async fn a_stalled_update_write_holds_a_subscribe_for_one_second_at_most() {
+    // Arrange
     let relay = RunningSessionWorkers::start();
     let publisher = paused_publisher(&relay).await;
     publisher.stall_update_writes();
     let viewer = relay.connect(2).await;
     let request_id = viewer.subscribe(&track_key());
+
+    // Act
     tokio::time::sleep(RESUME_ANSWER_WAIT + MOMENT).await;
     settle().await;
+
+    // Assert: the update was started and never finished
     assert_eq!(publisher.forward_updates().len(), 1);
     assert!(
         is_accepted(&viewer, request_id),
@@ -125,6 +130,7 @@ async fn a_stalled_update_write_holds_a_subscribe_for_one_second_at_most() {
 
 #[tokio::test(start_paused = true)]
 async fn a_largest_object_answered_after_the_publisher_left_is_not_recorded() {
+    // Arrange: the publisher ends its track while the update is unanswered
     let relay = RunningSessionWorkers::start();
     let publisher = relay.connect(1).await;
     publisher.hold_update_answers();
@@ -143,8 +149,12 @@ async fn a_largest_object_answered_after_the_publisher_left_is_not_recorded() {
             .track_state(&track_key())
             .is_none_or(|track| track.producers.is_empty())
     );
+
+    // Act
     publisher.answer_updates(location(0, 9));
     settle().await;
+
+    // Assert
     let largest = relay
         .cache_store
         .get(&track_key())
@@ -239,4 +249,62 @@ async fn a_resumed_publisher_stays_resumed_until_the_subscriber_is_registered() 
         .map(|(_, forward)| forward)
         .collect();
     assert_eq!(forward, [true]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_subscribe_waits_for_every_resuming_publisher() {
+    // Arrange
+    let relay = RunningSessionWorkers::start();
+    let first = paused_publisher(&relay).await;
+    let second = relay.connect(3).await;
+    second.hold_update_answers();
+    second.publish_on_demand(&track_key());
+    settle().await;
+    let viewer = relay.connect(2).await;
+    let request_id = viewer.subscribe(&track_key());
+    settle().await;
+
+    // Act
+    first.answer_updates(location(0, 9));
+    settle().await;
+    let accepted_after_one = is_accepted(&viewer, request_id);
+    second.answer_updates(location(0, 9));
+    settle().await;
+
+    // Assert
+    assert!(!accepted_after_one);
+    assert!(is_accepted(&viewer, request_id));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_update_write_ends_the_wait_at_once() {
+    // Arrange
+    let relay = RunningSessionWorkers::start();
+    let publisher = paused_publisher(&relay).await;
+    publisher.fail_update_writes();
+    let viewer = relay.connect(2).await;
+
+    // Act
+    let request_id = viewer.subscribe(&track_key());
+    settle().await;
+
+    // Assert: without any time passing
+    assert!(is_accepted(&viewer, request_id));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_error_answer_to_the_update_ends_the_wait_at_once() {
+    // Arrange
+    let relay = RunningSessionWorkers::start();
+    let publisher = paused_publisher(&relay).await;
+    let viewer = relay.connect(2).await;
+    let request_id = viewer.subscribe(&track_key());
+    settle().await;
+
+    // Act
+    publisher.refuse_updates();
+    settle().await;
+
+    // Assert: without any time passing
+    assert!(is_accepted(&viewer, request_id));
 }

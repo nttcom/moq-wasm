@@ -156,6 +156,7 @@ struct PeerState {
     forward_updates: Mutex<Vec<(u64, bool)>>,
     holds_update_answers: AtomicBool,
     stalls_update_writes: AtomicBool,
+    fails_update_writes: AtomicBool,
     held_update_answers: Mutex<Vec<oneshot::Sender<Option<moqt::object::Location>>>>,
     /// The relay's requests take the odd Request IDs and the peer's the even
     /// ones, as a server's and a client's do.
@@ -222,6 +223,7 @@ impl ScriptedPeer {
             forward_updates: Mutex::default(),
             holds_update_answers: AtomicBool::new(false),
             stalls_update_writes: AtomicBool::new(false),
+            fails_update_writes: AtomicBool::new(false),
             held_update_answers: Mutex::default(),
             next_relay_request_id: AtomicU64::new(1),
             namespace_subscriptions: Mutex::default(),
@@ -289,6 +291,18 @@ impl ScriptedPeer {
         self.state
             .stalls_update_writes
             .store(true, Ordering::Relaxed);
+    }
+
+    /// Fails every later write of a Forward State update.
+    pub(crate) fn fail_update_writes(&self) {
+        self.state
+            .fails_update_writes
+            .store(true, Ordering::Relaxed);
+    }
+
+    /// Answers the held updates with an error.
+    pub(crate) fn refuse_updates(&self) {
+        self.state.held_update_answers.lock().unwrap().clear();
     }
 
     /// Answers the held updates with `largest` as LARGEST_OBJECT.
@@ -743,6 +757,9 @@ impl Subscriber for Arc<PeerState> {
             .lock()
             .unwrap()
             .push((subscription.request_id(), forward));
+        if self.fails_update_writes.load(Ordering::Relaxed) {
+            anyhow::bail!("the update cannot be written");
+        }
         if self.stalls_update_writes.load(Ordering::Relaxed) {
             std::future::pending::<()>().await;
         }

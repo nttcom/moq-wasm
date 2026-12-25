@@ -1,4 +1,4 @@
-//! FETCH past what the cache knows of a track no publisher sends.
+//! FETCH the cache cannot serve before the publishers were asked.
 
 use std::sync::Arc;
 
@@ -7,18 +7,22 @@ use moqt::RequestErrorCode;
 use crate::modules::{
     auth::verified_token::VerifiedToken,
     control_plane::{relay_context::RelayContext, sequences::fetch::Fetch},
-    data_plane::cache::store::TrackCacheStore,
+    data_plane::cache::{store::TrackCacheStore, subgroup_key::SubgroupKey},
+    directory::{InMemoryLocalPubSubDirectory, track::SubscriptionInitiator},
     domain::{session_id::SessionId, session_peer::SessionPeer},
     namespace_registry::NamespaceRegistry,
     session::running_fetches::RunningFetches,
     test_support::{
-        directory_fixtures::{standalone_fetch_params, track_key},
+        directory_fixtures::{standalone_fetch_params, table_with_upstream, track_key},
         mock_session::{
             FetchAnswer, MockFetchHandler, MockUpstreamSession, RecordedControlMessages,
             mock_session_answering_fetch, session_repository_with_sessions, wait_until,
         },
         ns,
-        relay_harness::fixtures::{cached_object::insert_closed_group, location},
+        relay_harness::fixtures::{
+            cached_object::{insert_closed_group, open_group},
+            location,
+        },
     },
 };
 
@@ -26,6 +30,20 @@ use crate::modules::{
 /// no publisher sends the track and the publishers answer `answer`.
 async fn fetch_past_the_cache(
     answer: Option<FetchAnswer>,
+) -> (Vec<moqt::object::Location>, Vec<RequestErrorCode>) {
+    let cache_store = Arc::new(TrackCacheStore::new());
+    insert_closed_group(&cache_store.get_or_create(&track_key()), 0, &[0]);
+    let directory = Arc::new(InMemoryLocalPubSubDirectory::new());
+    fetch(cache_store, directory, answer, location(1, 0)).await
+}
+
+/// The FETCH_OK End Locations and error codes of a standalone FETCH from
+/// `(0, 0)` to `end`.
+async fn fetch(
+    cache_store: Arc<TrackCacheStore>,
+    directory: Arc<InMemoryLocalPubSubDirectory>,
+    answer: Option<FetchAnswer>,
+    end: moqt::object::Location,
 ) -> (Vec<moqt::object::Location>, Vec<RequestErrorCode>) {
     const SUBSCRIBER: SessionId = 2;
     const PUBLISHER: SessionId = 5;
@@ -41,16 +59,14 @@ async fn fetch_past_the_cache(
         sessions.push((PUBLISHER, mock_session_answering_fetch(answer)));
     }
     let repository = session_repository_with_sessions(sessions, VerifiedToken::full_access()).await;
-    let cache_store = Arc::new(TrackCacheStore::new());
-    insert_closed_group(&cache_store.get_or_create(&track_key()), 0, &[0]);
-    let handler =
-        MockFetchHandler::fetching(standalone_fetch_params(location(0, 0), location(1, 0)));
+    let handler = MockFetchHandler::fetching(standalone_fetch_params(location(0, 0), end));
     let oks = handler.oks.clone();
     let errors = handler.errors.clone();
 
     Fetch
         .handle(
             &RelayContext {
+                directory,
                 cache_store,
                 namespaces,
                 ..RelayContext::for_test(repository)
@@ -81,15 +97,74 @@ async fn a_fetch_past_the_cache_of_a_gone_publisher_serves_what_the_cache_holds(
 
 #[tokio::test]
 async fn a_fetch_past_the_cache_the_publisher_has_nothing_of_serves_what_the_cache_holds() {
-    // Arrange / Act
-    let (oks, errors) = fetch_past_the_cache(Some(FetchAnswer::Refuse(
+    for code in [
         RequestErrorCode::TrackDoesNotExist,
-    )))
-    .await;
+        RequestErrorCode::NoObjects,
+        RequestErrorCode::InvalidRange,
+        RequestErrorCode::NotSupported,
+    ] {
+        // Arrange / Act
+        let (oks, errors) = fetch_past_the_cache(Some(FetchAnswer::Refuse(code))).await;
+
+        // Assert
+        assert_eq!(oks, vec![location(0, 1)], "{code:?}");
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_fetch_past_the_cache_the_publisher_answers_short_serves_what_the_cache_holds() {
+    // Arrange: its FETCH_OK ends before the second object the cache holds
+    let cache_store = Arc::new(TrackCacheStore::new());
+    insert_closed_group(&cache_store.get_or_create(&track_key()), 0, &[0, 1]);
+    let answer = FetchAnswer::FetchOkEnding(location(0, 1));
+
+    // Act
+    let directory = Arc::new(InMemoryLocalPubSubDirectory::new());
+    let (oks, errors) = fetch(cache_store, directory, Some(answer), location(1, 0)).await;
 
     // Assert
-    assert_eq!(oks, vec![location(0, 1)]);
+    assert_eq!(oks, vec![location(0, 2)]);
     assert!(errors.is_empty(), "{errors:?}");
+}
+
+/// A FETCH of `[(0, 0), (0, 3))` of a track its publisher sends, when
+/// subgroup 0 of the open group holds objects 0 and 2, object 1 is still to
+/// come on subgroup 1, and the publisher refuses with `code`.
+async fn fetch_around_an_arriving_subgroup(
+    code: RequestErrorCode,
+) -> (Vec<moqt::object::Location>, Vec<RequestErrorCode>) {
+    let cache_store = Arc::new(TrackCacheStore::new());
+    let cache = cache_store.get_or_create(&track_key());
+    cache.begin_live_ingest();
+    let _first = open_group(&cache, 0, &[0, 2]);
+    let _second = cache.open_subgroup(SubgroupKey::Stream {
+        group_id: 0,
+        subgroup_id: 1,
+    });
+    let (table, _) = table_with_upstream(SubscriptionInitiator::Subscriber);
+    fetch(
+        cache_store,
+        Arc::new(table),
+        Some(FetchAnswer::Refuse(code)),
+        location(0, 3),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_refused_fetch_waits_for_an_object_still_to_come_on_another_subgroup() {
+    for code in [
+        RequestErrorCode::NotSupported,
+        RequestErrorCode::InternalError,
+    ] {
+        // Arrange / Act
+        let (oks, errors) = fetch_around_an_arriving_subgroup(code).await;
+
+        // Assert
+        assert_eq!(oks, vec![location(0, 3)], "{code:?}");
+        assert!(errors.is_empty(), "{errors:?}");
+    }
 }
 
 #[tokio::test]
