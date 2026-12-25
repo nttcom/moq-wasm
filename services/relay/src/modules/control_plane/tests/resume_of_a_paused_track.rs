@@ -1,10 +1,11 @@
 //! How long a SUBSCRIBE of a track whose on-demand publisher is paused waits
 //! for the publisher's REQUEST_OK (draft-18 §10.2.11).
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use crate::modules::test_support::{
     directory_fixtures::track_key,
+    in_memory_route_registry::InMemoryRouteRegistry,
     relay_harness::fixtures::location,
     running_session_workers::RunningSessionWorkers,
     scripted_session::{ScriptedPeer, Sent},
@@ -167,4 +168,26 @@ async fn a_flowing_publisher_spares_a_subscribe_the_wait_for_a_paused_one() {
 
     // Assert
     assert!(is_accepted(&viewer, request_id));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_busy_publisher_session_worker_holds_a_subscribe_for_one_second_at_most() {
+    // Arrange: the worker is stuck registering another namespace
+    let registry = Arc::new(InMemoryRouteRegistry::default());
+    let relay = RunningSessionWorkers::start_with_route_registry(registry.clone());
+    let publisher = paused_publisher(&relay).await;
+    let held = registry.hold_next_route_call();
+    publisher.publish_namespace("other");
+    settle().await;
+    let viewer = relay.connect(2).await;
+
+    // Act
+    let request_id = viewer.subscribe(&track_key());
+    tokio::time::sleep(RESUME_ANSWER_WAIT + MOMENT).await;
+    settle().await;
+
+    // Assert: the update is not even written yet
+    assert!(publisher.forward_updates().is_empty());
+    assert!(is_accepted(&viewer, request_id));
+    held.notify_one();
 }

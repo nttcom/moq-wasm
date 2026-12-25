@@ -890,6 +890,7 @@ mod model_based_tests;
 
 #[cfg(test)]
 mod tests {
+    mod arriving_object;
     mod eviction_sequences;
 
     use bytes::Bytes;
