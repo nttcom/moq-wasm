@@ -213,7 +213,7 @@ const remotes = await watchBroadcasts(session, ['room'], {
 ### 受ける側: `watchBroadcasts` / `RemoteBroadcast`
 - **`watchBroadcasts(session, prefix, { filter?, onBotChange?, onAdd, onRemove })`**: ハンドラを引数で受け取り取りこぼしを防止（例外は `reportError` で報告し監視は継続）。自 session の `createBroadcast` namespace は自動除外。`filter` は公開時のみ呼ばれ、withdraw 時は片付け（失敗時も）後に `onRemove`、再公開時は `onRemove` → `filter` 通過時のみ `onAdd`。`close()` は全 `RemoteBroadcast` を破棄（`onRemove`/`onBotChange` 呼ばず）。
 - **`onBotChange(botType, present)`**: `botTypeOf(prefix, ns)` に一致する bot namespace の公開/撤回を通知（重複 `SUBSCRIBE_NAMESPACE` による `NAMESPACE_PREFIX_OVERLAP` を避けるため同一 watch から送出）。再生要否は `filter` と独立（自 session の bot は通知のみで再生しない）。
-- **`RemoteBroadcast` / view**: `listen`（登録時に既存 source を再送）、`sources`、`catalog`、`dispose`。view は `name`, `label`, `element`, `state` (`{ video, audio, videoSize? }`), `setVolume`, `stats`, `playingAudioLevel`, `setVideoEnabled`, `player`。`onSourceRemove` は source が `sources` から外れ element がページから外れた時点で同期的に呼び（player の破棄は裏で続く）、同名 source が戻る場合も `onSourceAdd` より先に届く。
+- **`RemoteBroadcast` / view**: `listen`（登録時に既存 source を再送）、`sources`、`catalog`、`dispose`。view は `name`, `label`, `element`, `state` (`{ video, audio, videoSize? }`), `setVolume`, `stats`, `playingAudioLevel`, `setVideoEnabled`, `player`。`onSourceRemove` は source が `sources` から外れ element がページから外れた時点で同期的に呼び（player の破棄は裏で続く）、同名 source が戻る場合も `onSourceAdd` より先に届く。`parseCatalog` が拒否した catalog は無視して source を保ち、listener の `onCatalogError(error)` で通知する。後付けの listener には、読める catalog が適用されるか publisher が退出するまで最後の拒否を再送する（`LivePlayer` は `state.catalogStatus` の `catalogError`、`catalogText` を使う読み出しは `parseCatalog` の例外で知らせる）。
 - **`view.element`**: `--moq-object-fit`（既定 `contain`）、`data-source`/`data-video`/`data-audio` 属性。`IntersectionObserver` で画面外の映像購読を自動停止（opt-out 可、手動 `setVideoEnabled(false)` は上書きしない）。同一タスク内の DOM 移動では再生停止しない。
 - **音声出力・後始末**: ページが user gesture で resume した単一 `AudioContext` を `audioContext` option で渡す（`setSinkId` や close もページ管理）。`pagehide` 自動 close は不要（Chrome が WebTransport を自動で閉じる）。meeting は `createBroadcast` + `watchBroadcasts`（`filter` と `onBotChange`）に加え、`subscribeTranscript` を使用する。
 
@@ -310,7 +310,7 @@ await call.hangUp()
 - **対応コーデック**: 映像 H.264 (`avc1.640028` 既定)・H.265（Hardware のみ、`hardwareAcceleration: 'no-preference'`）・VP8・VP9・AV1、音声 Opus（既定）・AAC（再生）。`encoding.codec` は短縮名または WebCodecs 文字列。
 - **マルチコーデック `altGroup`**: 同一 `altGroup` に異コーデックの rendition を混在可能。player は `VideoDecoder.isConfigSupported` で再生可能 track を絞り同解像度は最低 bitrate を採用（切替時は先頭 keyframe で再 `configure`、level 差のみなら維持）。送信不可の rendition は `onError` 報告し除外。
 - **対応ブラウザ**: Chrome、Edge、Safari。
-- **UI**: `PlayerControls` の class 名と CSS 変数は公開範囲（DOM 構造は非公開）。
+- **UI**: `PlayerControls` の class 名と CSS 変数は公開範囲（DOM 構造は非公開）。`title` と `aria-label` の言語は切り替えの option を持たず、ページの `lang` に従う（`ja` で始まれば日本語、それ以外は英語）。
 - **ページのコールバックの例外**: `moq-wasm/media` はページの関数（listener、`on*`、`filter`）を1つずつ `callPage`（`media/internal/callPage.ts`）経由で呼び、例外は `reportError` で報告して、SDK の状態と他 listener への通知はコールバックが返ったときと同じに進める。
 
 ## 配布

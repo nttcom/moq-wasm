@@ -78,6 +78,10 @@ struct AnonymousRootSubscribeNamespaceUpdate {
 
 #[async_trait]
 impl SubscribeNamespaceUpdateHandler for AnonymousRootSubscribeNamespaceUpdate {
+    fn request_id(&self) -> u64 {
+        self.inner.request_id()
+    }
+
     fn track_namespace_prefix(&self) -> &TrackNamespace {
         &self.track_namespace_prefix
     }
@@ -108,6 +112,10 @@ struct AnonymousRootSubscribeNamespace {
 impl SubscribeNamespaceHandler for AnonymousRootSubscribeNamespace {
     fn trace_context(&self) -> Option<&moqt::TraceContext> {
         self.inner.trace_context()
+    }
+
+    fn request_id(&self) -> u64 {
+        self.inner.request_id()
     }
 
     fn track_namespace_prefix(&self) -> &TrackNamespace {

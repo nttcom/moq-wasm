@@ -26,4 +26,5 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true, features = ["env-filter", "fmt"] }
 
 [dev-dependencies]
+moqt = { path = "../../../crates/moqt", features = ["self-signed-cert"] }
 tokio = { workspace = true, features = ["full", "test-util"] }

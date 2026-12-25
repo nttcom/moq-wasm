@@ -12,7 +12,7 @@ use moqt::{
     subscribe::{FilterType, SubscribeOption},
 };
 use msf::{CATALOG_TRACK_NAME, Catalog};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use super::{TEST_TIMEOUT, self_signed_server_config, utf8_name, utf8_path};
 use crate::{
@@ -48,6 +48,8 @@ impl FakeRelay {
         Self::spawn_with(name, Version::Draft18, None, None, None)
     }
 
+    /// Holds the first PUBLISH of `track_name` until `publish_gate`. `*`
+    /// answers no PUBLISH at all.
     pub(crate) fn spawn_holding_publish(
         name: &str,
         version: Version,
@@ -73,6 +75,8 @@ impl FakeRelay {
         )
     }
 
+    /// `namespace_gate` holds the answer to every PUBLISH_NAMESPACE until it
+    /// opens.
     pub(crate) fn spawn_gated(
         name: &str,
         namespace_gate: Option<oneshot::Receiver<()>>,
@@ -102,10 +106,18 @@ impl FakeRelay {
         let (track_data_sender, track_data) = mpsc::unbounded_channel();
         let catalog_namespaces = Arc::new(Mutex::new(Vec::new()));
         let seen_catalog_namespaces = catalog_namespaces.clone();
+        let namespace_gate = namespace_gate.map(|gate| {
+            let (open, opened) = watch::channel(false);
+            tokio::spawn(async move {
+                let _ = gate.await;
+                open.send_replace(true);
+            });
+            opened
+        });
         tokio::spawn(async move {
-            let (mut namespace_gate, mut catalog_gate, mut first_publish) =
-                (namespace_gate, catalog_gate, first_publish);
+            let (mut catalog_gate, mut first_publish) = (catalog_gate, first_publish);
             let mut published_tracks = HashMap::new();
+            let mut unanswered = Vec::new();
             let handshake = endpoint.accept().await.unwrap().await.unwrap();
             let session = Arc::new(handshake.accept(&tracing::Span::current()).await.unwrap());
             let _ = session_sender.send(session.clone());
@@ -116,10 +128,10 @@ impl FakeRelay {
                             "PUBLISH_NAMESPACE {}",
                             utf8_path(&handler.track_namespace)
                         ));
-                        let gate = namespace_gate.take();
+                        let gate = namespace_gate.clone();
                         tokio::spawn(async move {
-                            if let Some(gate) = gate {
-                                let _ = gate.await;
+                            if let Some(mut gate) = gate {
+                                let _ = gate.wait_for(|open| *open).await;
                             }
                             handler.ok().await.unwrap();
                         });
@@ -130,6 +142,10 @@ impl FakeRelay {
                             utf8_path(&handler.track_namespace),
                             utf8_name(&handler.track_name)
                         ));
+                        if matches!(first_publish, Some(("*", _))) {
+                            unanswered.push(handler);
+                            continue;
+                        }
                         if let Some((track_name, _)) = &first_publish
                             && handler.track_name == *track_name
                             && let Some((_, first)) = first_publish.take()

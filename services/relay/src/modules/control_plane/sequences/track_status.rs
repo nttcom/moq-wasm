@@ -2,7 +2,7 @@ use moqt::RequestErrorCode;
 use moqt::object::ContentExists;
 
 use crate::modules::{
-    control_plane::sequences::subscribe::{cached_largest, is_latched_malformed},
+    control_plane::sequences::subscribe::{existing_track_largest, is_latched_malformed},
     data_plane::cache::store::TrackCacheStore,
     directory::InMemoryLocalPubSubDirectory,
     domain::track_key::TrackKey,
@@ -35,10 +35,11 @@ impl TrackStatus {
                     .await
             }
             Some(upstream_track) => {
-                let content_exists = match cached_largest(cache_store, &track_key) {
-                    Some(location) => ContentExists::True { location },
-                    None => upstream_track.content_exists(),
-                };
+                let content_exists =
+                    existing_track_largest(cache_store, &track_key, &upstream_track)
+                        .map_or(ContentExists::False, |location| ContentExists::True {
+                            location,
+                        });
                 tracing::debug!(?content_exists, "answering TRACK_STATUS");
                 handler
                     .ok(
@@ -72,14 +73,17 @@ mod tests {
 
     use super::*;
     use crate::modules::{
-        directory::track::SubscriptionInitiator,
+        directory::track::{ProducerState, SubscriptionInitiator},
         domain::track_key::{TrackKey, TrackName, TrackNamespace},
         test_support::{
-            directory_fixtures::{producer_with, table_with_upstream, upstream_carrying},
+            directory_fixtures::{
+                active_upstream, producer_with, table_with_upstream, upstream_carrying,
+            },
             ns,
             relay_harness::fixtures::{
-                cached_object::insert_closed_group, location,
-                subscription::unknown_track_properties,
+                cached_object::insert_closed_group,
+                location,
+                subscription::{unknown_track_properties, upstream_subscription_with},
             },
         },
     };
@@ -163,6 +167,44 @@ mod tests {
         TrackStatus.handle(&table, &cache_store, &handler).await;
 
         // Assert
+        assert_eq!(
+            handler.responses(),
+            vec![Response::Ok {
+                expires: 0,
+                content_exists: ContentExists::True {
+                    location: location(5, 0)
+                },
+                track_properties: moqt::TrackProperties::default(),
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn subscribed_track_reports_the_larger_upstream_largest_location() {
+        // Arrange: the cache holds (0, 1) while the live publisher announced (5, 0)
+        let table = InMemoryLocalPubSubDirectory::new();
+        let track_key = TrackKey::new(ns("ns"), "track");
+        table.register_upstream_subscription(
+            track_key.clone(),
+            1,
+            producer_with(ProducerState {
+                subscription: upstream_subscription_with(1, |subscription| {
+                    subscription.content_exists = ContentExists::True {
+                        location: location(5, 0),
+                    };
+                }),
+                ..active_upstream(SubscriptionInitiator::Subscriber)
+            }),
+        );
+        let cache_store = TrackCacheStore::new();
+        let cache = cache_store.get_or_create(&track_key);
+        insert_closed_group(&cache, 0, &[1]);
+        let handler = MockTrackStatusHandler::default();
+
+        // Act
+        TrackStatus.handle(&table, &cache_store, &handler).await;
+
+        // Assert: draft-18 §10.2.11 MUST report the largest of the two
         assert_eq!(
             handler.responses(),
             vec![Response::Ok {

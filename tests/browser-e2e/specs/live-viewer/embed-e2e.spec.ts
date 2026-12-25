@@ -24,6 +24,11 @@ test('<moq-player> plays the ingested stream, shows controls on its attribute, p
     await expectVideoDecoded(player.getByTestId('live-player-video'))
     await expect(seekbar).toHaveCount(1)
 
+    // Assert: titles and labels follow the page's `lang="ja"`
+    const fullscreenButton = player.getByTestId('live-player-fullscreen-button')
+    await expect(fullscreenButton).toHaveAttribute('title', '全画面')
+    await expect(fullscreenButton).toHaveAttribute('aria-label', '全画面')
+
     // Act
     await player.evaluate((element) => element.removeAttribute('controls'))
 

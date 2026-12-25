@@ -102,7 +102,7 @@ The `Used by` column lists the packages whose use the ADR records. `cargo tree -
 | `object_store` | [object_store.md](decisions/object_store.md) | `recorder`, `bot-dispatcher`, `app-registry` |
 | `opentelemetry` and its OTLP crates | [opentelemetry.md](decisions/opentelemetry.md) | `telemetry-otlp` |
 | `pretty_assertions` | [pretty_assertions.md](decisions/pretty_assertions.md) | `quint-replay` |
-| `proptest` | [proptest.md](decisions/proptest.md) | `moqt`, `mediapack`, `broadcast`, `relay`, `recorder`, `ingest-gateway`, `transcode` |
+| `proptest` | [proptest.md](decisions/proptest.md) | `moqt`, `mediapack`, `broadcast`, `relay`, `recorder`, `ingest-gateway`, `transcode`, `google-cloud` |
 | `pyo3`, `pyo3-build-config`, `maturin` | [pyo3.md](decisions/pyo3.md) | `python` |
 | `pyo3-async-runtimes` | [pyo3-async-runtimes.md](decisions/pyo3-async-runtimes.md) | `python` |
 | `reqwest` | [reqwest.md](decisions/reqwest.md) | `auth-token`, `observability`, `recorder`, `google-cloud`, `console`, `moq-wasm`, `bot-dispatcher`, `temporary-apps` |

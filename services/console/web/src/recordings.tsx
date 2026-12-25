@@ -39,7 +39,7 @@ const TRANSCRIPT_STATE_LABELS: Record<JobState['state'], string> = {
   failed: '失敗'
 }
 
-type Playback = { recordingId: string; startMs: number }
+type Playback = { recordingId: string; startMs: number; segmentIndex?: number }
 type SelectedHit = { hit: RecordingHits; startMs: number }
 
 type ColumnCount = 2 | 3 | 4
@@ -279,6 +279,7 @@ export function RecordingsPage({ app, relayUrl }: { app: ConsoleApp; relayUrl: s
           relayUrl={relayUrl}
           recording={selectedRecording}
           playback={playback?.recordingId === selectedRecording.id ? playback : null}
+          onSeek={(startMs, segmentIndex) => setPlayback({ recordingId: selectedRecording.id, startMs, segmentIndex })}
           onClose={closeDetail}
         />
       )}
@@ -387,12 +388,14 @@ function RecordingDetail({
   relayUrl,
   recording,
   playback,
+  onSeek,
   onClose
 }: {
   appId: string
   relayUrl: string | null
   recording: Recording
   playback: Playback | null
+  onSeek: (startMs: number, segmentIndex: number) => void
   onClose: () => void
 }) {
   const [playing, setPlaying] = useState<string | null>(null)
@@ -466,7 +469,8 @@ function RecordingDetail({
     return () => URL.revokeObjectURL(url)
   }, [playingComposite, recording.namespace_prefix, transcript])
 
-  const highlightedIndex = playback && transcript ? passageSegmentIndex(transcript.segments, playback.startMs) : -1
+  const highlightedIndex =
+    playback && transcript ? (playback.segmentIndex ?? passageSegmentIndex(transcript.segments, playback.startMs)) : -1
 
   return (
     <div ref={panelRef} id={`recording-${recording.id}`} tabIndex={-1} className="scroll-mt-7 focus:outline-none">
@@ -622,6 +626,7 @@ function RecordingDetail({
                 segments={transcript.segments}
                 room={recording.namespace_prefix}
                 highlightedIndex={highlightedIndex}
+                onSeek={isMoq || hasComposite ? onSeek : undefined}
               />
             )}
             {transcriptDone && !transcript && !failure && <p className="mt-2 text-xs text-muted">読み込み中…</p>}
@@ -635,31 +640,69 @@ function RecordingDetail({
 function TranscriptList({
   segments,
   room,
-  highlightedIndex = -1
+  highlightedIndex = -1,
+  onSeek
 }: {
   segments: TranscriptSegment[]
   room: string
   highlightedIndex?: number
+  onSeek?: (startMs: number, segmentIndex: number) => void
 }) {
   const highlightedRef = useRef<HTMLLIElement | null>(null)
+  const clickedIndexRef = useRef(-1)
 
   useEffect(() => {
-    highlightedRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    // A clicked line is already in view; scrolling to it would move the page under the pointer.
+    if (highlightedIndex !== clickedIndexRef.current) {
+      highlightedRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    }
+    clickedIndexRef.current = -1
   }, [highlightedIndex, segments])
 
   return (
     <ol className="mt-2 flex flex-col gap-1 text-[13px]">
-      {segments.map((segment, index) => (
-        <li
-          key={`${segment.start_ms}-${index}`}
-          ref={index === highlightedIndex ? highlightedRef : undefined}
-          className={`flex gap-2${index === highlightedIndex ? ' -mx-2 rounded-md bg-brand-50 px-2' : ''}`}
-        >
-          <span className="shrink-0 font-mono text-xs text-muted tabular-nums">{formatClock(segment.start_ms)}</span>
-          <span className="shrink-0 font-bold text-strong">{speakerName(segment.speaker, room)}</span>
-          <span className="text-body">{segment.text}</span>
-        </li>
-      ))}
+      {segments.map((segment, index) => {
+        const line = (
+          <>
+            <span className="shrink-0 font-mono text-xs text-muted tabular-nums">{formatClock(segment.start_ms)}</span>
+            <span className="shrink-0 font-bold text-strong">{speakerName(segment.speaker, room)}</span>
+            <span className="text-body">{segment.text}</span>
+          </>
+        )
+        return (
+          <li
+            key={`${segment.start_ms}-${index}`}
+            ref={index === highlightedIndex ? highlightedRef : undefined}
+            className={`flex gap-2${index === highlightedIndex ? ' -mx-2 rounded-md bg-brand-50 px-2' : ''}`}
+          >
+            {onSeek ? (
+              <button
+                type="button"
+                onMouseDown={(event) => {
+                  // A button keeps an earlier selection on click, so drop it: what is selected at the click
+                  // is then this gesture's own. Shift extends a selection and keeps it.
+                  if (!event.shiftKey) {
+                    window.getSelection()?.removeAllRanges()
+                  }
+                }}
+                onClick={(event) => {
+                  // A mouse drag that selected text also ends in a click; a key press (detail 0) never does.
+                  if (event.detail > 0 && window.getSelection()?.toString()) {
+                    return
+                  }
+                  clickedIndexRef.current = index
+                  onSeek(segment.start_ms, index)
+                }}
+                className="flex flex-1 gap-2 rounded-md text-left select-text hover:bg-brand-50"
+              >
+                {line}
+              </button>
+            ) : (
+              line
+            )}
+          </li>
+        )
+      })}
     </ol>
   )
 }

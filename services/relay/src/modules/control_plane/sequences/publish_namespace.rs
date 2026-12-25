@@ -344,6 +344,7 @@ mod tests {
             panic!("expected the namespace to be forwarded");
         };
         assert_eq!(announced.track_namespace, TrackNamespace::from(namespace));
+        announced.ok().await.unwrap();
     }
 
     #[tokio::test]
@@ -399,6 +400,7 @@ mod tests {
             panic!("expected the namespace under the prefix to be forwarded");
         };
         assert_eq!(announced.track_namespace, namespace);
+        announced.ok().await.unwrap();
         let (_subscription, mut reader) = subscribed.unwrap();
         let object = within(reader.next_object()).await.unwrap().unwrap();
         assert_eq!(&object.payload[..], b"object");

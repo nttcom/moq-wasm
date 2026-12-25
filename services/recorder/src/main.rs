@@ -24,6 +24,7 @@ mod replay_stream;
 mod retry;
 mod room_recording;
 mod room_state;
+mod scoped_credentials;
 mod search_index;
 mod search_retention;
 mod serve;
@@ -130,8 +131,8 @@ pub(crate) struct Args {
     pub(crate) insecure_skip_tls_verify: bool,
 }
 
-/// Serve an HTTP API that lists and replays room recordings, and creates and
-/// finishes those of `recorder bot`
+/// Serve an HTTP API that lists and replays room recordings, and creates,
+/// keeps the state of and finishes those of `recorder bot`
 #[derive(Parser, Debug)]
 #[command(name = "recorder serve", bin_name = "recorder serve", version)]
 pub(crate) struct ServeArgs {
@@ -257,7 +258,8 @@ pub(crate) struct BotArgs {
     pub(crate) bot_dispatcher_url: String,
 
     /// URL of the `--bot-listen` address of `recorder serve`, which creates
-    /// the recording and starts its follow-up jobs once it ends
+    /// the recording, writes its state, hands out its storage token and starts
+    /// its follow-up jobs once it ends
     #[arg(long)]
     pub(crate) recorder_url: String,
 
@@ -278,8 +280,10 @@ pub(crate) struct BotArgs {
     #[arg(long, value_name = "JSON")]
     pub(crate) options: Option<String>,
 
-    /// Object store holding the recordings and their state, e.g.
-    /// gs://bucket/prefix or file:///directory
+    /// Object store the files are uploaded to, the one `recorder serve` uses,
+    /// e.g. gs://bucket/prefix or file:///directory. A gs:// store is written
+    /// with the token `recorder serve` hands out, never with this process's own
+    /// account
     #[arg(long, env = "RECORDER_STORE_URL", value_name = "URL")]
     pub(crate) store: url::Url,
 

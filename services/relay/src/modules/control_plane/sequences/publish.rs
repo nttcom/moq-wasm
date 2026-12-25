@@ -4,7 +4,8 @@ use crate::modules::{
     control_plane::{
         relay_context::RelayContext,
         sequences::{
-            IngestRequest, downstream_publish::downstream_publish_task::DownstreamPublishTask,
+            IngestRequest,
+            downstream_publish::{PublishOffer, downstream_publish_task::DownstreamPublishTask},
             drain_release::ReleaseUnwatchedPublishes,
         },
     },
@@ -234,7 +235,7 @@ impl Publish {
                 ctx.clone(),
                 subscriber_session_id,
                 track_key.clone(),
-                subscription.forward,
+                PublishOffer::NamespaceSubscription,
             );
         }
     }
@@ -329,7 +330,9 @@ impl Publish {
                 ctx.clone(),
                 session_id,
                 track_key.clone(),
-                published_forward,
+                PublishOffer::RemoteRelay {
+                    forward: published_forward,
+                },
             );
         }
     }

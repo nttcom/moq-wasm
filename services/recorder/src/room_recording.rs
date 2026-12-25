@@ -22,7 +22,10 @@ use crate::{
     bot_dispatcher_client::{BotDispatcherClient, BotState},
     composite::MemberFiles,
     manifest::{MANIFEST_NAME, manifest},
-    recorder::{BroadcastOptions, Content, UploadTarget, default_output_path, record_broadcast},
+    recorder::{
+        BroadcastOptions, Content, RefusedCatalog, UploadTarget, default_output_path,
+        record_broadcast,
+    },
     recording::RecordedFile,
     recording_clock::RecordingClock,
     relay::{RelayConnection, ServiceToken},
@@ -54,6 +57,13 @@ struct ArchiveTarget {
     store: Arc<dyn ObjectStore>,
     prefix: Path,
     clock: RecordingClock,
+}
+
+struct MemberRecording {
+    files: MemberFiles,
+    /// The error that ended the recording early; an archive with one gets no
+    /// room manifest.
+    failure: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,24 +139,12 @@ pub(crate) async fn record(
         .into_iter()
         .map(|upload| upload.path)
         .collect();
-    let members = result?;
+    let (members, failures) = result?;
     if config.format == RecordingFormat::Mp4 {
         report_failed_uploads(record_state, &members, &failed_paths);
     }
-    if config.format == RecordingFormat::Moq {
-        let errors: Vec<String> = lock(record_state)
-            .members
-            .iter()
-            .filter_map(|member| {
-                member
-                    .error
-                    .as_ref()
-                    .map(|error| format!("{}: {error}", member.namespace))
-            })
-            .collect();
-        if !errors.is_empty() {
-            anyhow::bail!("archive recording failed: {}", errors.join("; "));
-        }
+    if config.format == RecordingFormat::Moq && !failures.is_empty() {
+        anyhow::bail!("archive recording failed: {}", failures.join("; "));
     }
     let key = config.prefix.clone().join(MANIFEST_NAME);
     let manifest = match config.format {
@@ -177,7 +175,7 @@ async fn follow_members(
     archive_target: Option<Arc<ArchiveTarget>>,
     mut stop: watch::Receiver<bool>,
     record_state: &Arc<Mutex<RoomRecord>>,
-) -> Result<Vec<MemberFiles>> {
+) -> Result<(Vec<MemberFiles>, Vec<String>)> {
     let namespace_prefix = config.namespace_prefix.as_str();
     let output_dir = config.output_dir.as_path();
     session
@@ -197,8 +195,9 @@ async fn follow_members(
         "room recording started"
     );
     let (member_stop_sender, member_stop) = watch::channel(false);
-    let mut members: JoinSet<MemberFiles> = JoinSet::new();
+    let mut members: JoinSet<MemberRecording> = JoinSet::new();
     let mut recorded_files = Vec::new();
+    let mut failures = Vec::new();
     let mut recorded: HashSet<String> = HashSet::new();
     let mut event_sources: HashSet<String> = HashSet::new();
     let mut auto_stop = AutoStop::new(Instant::now(), config.limits);
@@ -233,10 +232,11 @@ async fn follow_members(
             }
             Some(finished) = members.join_next(), if !members.is_empty() => {
                 match member_finished(finished, archive_target.is_some(), &recording_id) {
-                    Ok(Some(files)) => {
-                        recorded.remove(&files.namespace);
-                        event_sources.remove(&files.namespace);
-                        recorded_files.push(files);
+                    Ok(Some(member)) => {
+                        recorded.remove(&member.files.namespace);
+                        event_sources.remove(&member.files.namespace);
+                        failures.extend(failure_message(&member));
+                        recorded_files.push(member.files);
                     }
                     Ok(None) => {}
                     Err(error) => {
@@ -317,23 +317,32 @@ async fn follow_members(
     let _ = member_stop_sender.send(true);
     while let Some(result) = members.join_next().await {
         match member_finished(result, archive_target.is_some(), &recording_id) {
-            Ok(files) => recorded_files.extend(files),
+            Ok(Some(member)) => {
+                failures.extend(failure_message(&member));
+                recorded_files.push(member.files);
+            }
+            Ok(None) => {}
             Err(error) => failure = Some(error),
         }
     }
     if let Some(error) = failure {
         return Err(error);
     }
-    Ok(by_member(recorded_files))
+    Ok((by_member(recorded_files), failures))
+}
+
+fn failure_message(member: &MemberRecording) -> Option<String> {
+    let failure = member.failure.as_ref()?;
+    Some(format!("{}: {failure}", member.files.namespace))
 }
 
 fn member_finished(
-    result: Result<MemberFiles, JoinError>,
+    result: Result<MemberRecording, JoinError>,
     archive: bool,
     recording_id: &str,
-) -> Result<Option<MemberFiles>> {
+) -> Result<Option<MemberRecording>> {
     match result {
-        Ok(files) => Ok(Some(files)),
+        Ok(member) => Ok(Some(member)),
         Err(error) if archive => Err(error.into()),
         Err(error) => {
             tracing::error!(recording_id, %error, "participant recording task failed");
@@ -497,7 +506,7 @@ fn record_member(
     archive_target: Option<Arc<ArchiveTarget>>,
     stop: watch::Receiver<bool>,
     record_state: Arc<Mutex<RoomRecord>>,
-) -> impl Future<Output = MemberFiles> + use<> {
+) -> impl Future<Output = MemberRecording> + use<> {
     let now = SystemTime::now();
     let started_at_ms = now
         .duration_since(UNIX_EPOCH)
@@ -509,9 +518,13 @@ fn record_member(
         &format!("{namespace}/screenshare"),
         now,
     ));
+    let options = BroadcastOptions {
+        refused_catalog: pause_member(Arc::clone(&record_state), index, namespace.clone()),
+        ..BroadcastOptions::clone(&options)
+    };
     let share_options = BroadcastOptions {
         content: Content::ScreenShare,
-        ..BroadcastOptions::clone(&options)
+        ..options.clone()
     };
     async move {
         let is_archive = archive_target.is_some();
@@ -529,15 +542,19 @@ fn record_member(
                 let mut record_state = lock(&record_state);
                 let member = &mut record_state.members[index];
                 member.finished = true;
-                member.error = Some(message);
-                return MemberFiles {
-                    namespace,
-                    files: Vec::new(),
-                    screen_share: Vec::new(),
+                member.error = Some(message.clone());
+                return MemberRecording {
+                    files: MemberFiles {
+                        namespace,
+                        files: Vec::new(),
+                        screen_share: Vec::new(),
+                    },
+                    failure: Some(message),
                 };
             }
         };
-        let (camera, screen_share) = if let Some(target) = archive_target {
+        let (mut files, mut screen_share) = (Vec::new(), Vec::new());
+        let (camera_result, share_result) = if let Some(target) = archive_target {
             let mut prefix = target.prefix.clone();
             prefix.extend(namespace.split('/'));
             prefix = prefix.join(format!("{started_at_ms}-{index}"));
@@ -556,14 +573,15 @@ fn record_member(
                 namespace: &namespace,
                 catalog: &catalog,
             };
-            let (camera, screen_share) = tokio::join!(
+            tokio::join!(
                 archive_member(
                     &source,
                     path,
                     &options,
                     camera_chunks,
                     target.clock,
-                    stop.clone()
+                    stop.clone(),
+                    &mut files,
                 ),
                 archive_member(
                     &source,
@@ -571,42 +589,75 @@ fn record_member(
                     &share_options,
                     share_chunks,
                     target.clock,
-                    stop
+                    stop,
+                    &mut screen_share,
                 ),
-            );
-            (camera, screen_share)
+            )
         } else {
             tokio::join!(
-                record_broadcast(&session, &namespace, path, &options, &catalog, stop.clone()),
+                record_broadcast(
+                    &session,
+                    &namespace,
+                    path,
+                    &options,
+                    &catalog,
+                    stop.clone(),
+                    &mut files,
+                ),
                 record_broadcast(
                     &session,
                     &namespace,
                     share_path,
                     &share_options,
                     &catalog,
-                    stop
+                    stop,
+                    &mut screen_share,
                 ),
             )
         };
+        let camera_failure = camera_result.err().map(|error| {
+            tracing::warn!(track_namespace = %namespace, error = format!("{error:#}"), "participant recording failed");
+            format!("{error:#}")
+        });
+        let share_failure = share_result.err().map(|error| {
+            tracing::warn!(track_namespace = %namespace, error = format!("{error:#}"), "screen share recording failed");
+            format!("screen share: {error:#}")
+        });
+        // An MP4 recording of the camera stands without its screen share.
+        let failure = camera_failure.or(share_failure.filter(|_| is_archive));
         let mut record_state = lock(&record_state);
         let member = &mut record_state.members[index];
         member.finished = true;
-        let files = camera.unwrap_or_else(|error| {
-            tracing::warn!(track_namespace = %namespace, error = format!("{error:#}"), "participant recording failed");
-            member.error = Some(format!("{error:#}"));
-            Vec::new()
-        });
-        let screen_share = screen_share.unwrap_or_else(|error| {
-            tracing::warn!(track_namespace = %namespace, error = format!("{error:#}"), "screen share recording failed");
-            if is_archive && member.error.is_none() { member.error = Some(format!("screen share: {error:#}")); }
-            Vec::new()
-        });
-        MemberFiles {
-            namespace,
-            files,
-            screen_share,
+        if let Some(failure) = &failure {
+            member.error = Some(failure.clone());
+        }
+        MemberRecording {
+            files: MemberFiles {
+                namespace,
+                files,
+                screen_share,
+            },
+            failure,
         }
     }
+}
+
+/// Keeps a participant's recording waiting through a refused catalog, with the
+/// reason as their error.
+fn pause_member(
+    record_state: Arc<Mutex<RoomRecord>>,
+    index: usize,
+    namespace: String,
+) -> RefusedCatalog {
+    RefusedCatalog::Pause(Arc::new(move |error: String| {
+        let mut record_state = lock(&record_state);
+        let member = &mut record_state.members[index];
+        // The camera and the screen share both report the same catalog.
+        if member.error.as_ref() != Some(&error) {
+            tracing::warn!(track_namespace = %namespace, %error, "participant recording paused");
+            member.error = Some(error);
+        }
+    }))
 }
 
 async fn archive_member(
@@ -616,8 +667,10 @@ async fn archive_member(
     chunks: ChunkWriter,
     clock: RecordingClock,
     mut stop: watch::Receiver<bool>,
-) -> Result<Vec<RecordedFile>> {
-    let keys = record_archive(
+    files: &mut Vec<RecordedFile>,
+) -> Result<()> {
+    let mut keys = Vec::new();
+    let result = record_archive(
         source,
         None,
         options,
@@ -626,9 +679,11 @@ async fn archive_member(
         async move {
             let _ = stop.wait_for(|stop| *stop).await;
         },
+        &mut keys,
     )
-    .await?;
-    Ok(archived_files(&path, keys))
+    .await;
+    files.extend(archived_files(&path, keys));
+    result
 }
 
 fn record_transcript(
@@ -638,7 +693,7 @@ fn record_transcript(
     target: Arc<ArchiveTarget>,
     mut stop: watch::Receiver<bool>,
     record_state: Arc<Mutex<RoomRecord>>,
-) -> impl Future<Output = MemberFiles> + use<> {
+) -> impl Future<Output = MemberRecording> + use<> {
     let now = now_ms();
     let index = add_member(&record_state, &namespace, now);
     let path = output_dir.join(format!("transcript-{now}-{index}.jsonl"));
@@ -662,19 +717,20 @@ fn record_transcript(
             },
         )
         .await;
+        let (files, failure) = match result {
+            Ok(key) => (archived_files(&path, key), None),
+            Err(error) => (Vec::new(), Some(format!("transcript: {error:#}"))),
+        };
         let mut member = lock(&record_state);
         member.members[index].finished = true;
-        let files = match result {
-            Ok(key) => archived_files(&path, key),
-            Err(error) => {
-                member.members[index].error = Some(format!("transcript: {error:#}"));
-                Vec::new()
-            }
-        };
-        MemberFiles {
-            namespace,
-            files,
-            screen_share: Vec::new(),
+        member.members[index].error = failure.clone();
+        MemberRecording {
+            files: MemberFiles {
+                namespace,
+                files,
+                screen_share: Vec::new(),
+            },
+            failure,
         }
     }
 }
@@ -818,7 +874,7 @@ mod tests {
         }
     }
 
-    async fn panicked_member() -> Result<MemberFiles, JoinError> {
+    async fn panicked_member() -> Result<MemberRecording, JoinError> {
         tokio::spawn(async { panic!("participant task panicked") }).await
     }
 
@@ -832,6 +888,7 @@ mod tests {
             from_cache: false,
             segment_length: None,
             upload: None,
+            refused_catalog: RefusedCatalog::Fail,
         }
     }
 
@@ -939,6 +996,191 @@ mod tests {
         assert_one_live_subscription_per_track(false).await;
     }
 
+    const ALICE: &str = "anon/room/alice";
+    const BOB: &str = "anon/room/bob";
+
+    fn room_config(
+        publisher: &crate::test_support::FakePublisher,
+        dir: &std::path::Path,
+        store: &Arc<dyn ObjectStore>,
+        format: RecordingFormat,
+    ) -> RoomConfig {
+        RoomConfig {
+            relay: publisher.url.clone(),
+            verify_certificate: false,
+            namespace_prefix: "anon/room".to_string(),
+            token: ServiceToken {
+                token: None,
+                renewal: None,
+            },
+            output_dir: dir.to_path_buf(),
+            store: Arc::clone(store),
+            prefix: Path::from("recording"),
+            options: camera_options(),
+            format,
+            limits: LIMITS,
+            presence: "anon/room/bots/recorder".to_string(),
+        }
+    }
+
+    fn member_status(record_state: &Mutex<RoomRecord>, namespace: &str) -> Option<MemberStatus> {
+        let record_state = lock(record_state);
+        let members = &record_state.members;
+        members
+            .iter()
+            .find(|member| member.namespace == namespace)
+            .cloned()
+    }
+
+    async fn paused_member(record_state: &Mutex<RoomRecord>, namespace: &str) -> MemberStatus {
+        loop {
+            if let Some(member) = member_status(record_state, namespace)
+                && member.error.is_some()
+            {
+                return member;
+            }
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// The length of the file in `dir` starting with `prefix`, once it is over `length`.
+    async fn grown_past(dir: &std::path::Path, prefix: &str, length: u64) -> u64 {
+        loop {
+            let grown = std::fs::read_dir(dir).ok().and_then(|files| {
+                files
+                    .map(Result::unwrap)
+                    .filter(|file| file.file_name().to_string_lossy().starts_with(prefix))
+                    .map(|file| file.metadata().unwrap().len())
+                    .find(|found| *found > length)
+            });
+            if let Some(grown) = grown {
+                return grown;
+            }
+            tokio::task::yield_now().await;
+        }
+    }
+
+    async fn stored(store: &Arc<dyn ObjectStore>, key: &str) -> bytes::Bytes {
+        let object = store.get(&Path::from(key)).await.unwrap();
+        object.bytes().await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_refused_catalog_pauses_only_that_participant_until_a_readable_one() {
+        // Arrange: alice's first catalog is already refused
+        let publisher = crate::test_support::FakePublisher::spawn_room(&[ALICE, BOB]);
+        let alice = crate::test_support::AudioParticipant::publish(&publisher, ALICE).await;
+        alice.refuse_catalog().await;
+        let bob = crate::test_support::AudioParticipant::publish(&publisher, BOB).await;
+        let store: Arc<dyn ObjectStore> = Arc::new(object_store::memory::InMemory::new());
+        let dir = crate::test_support::scratch_dir();
+        let config = room_config(&publisher, &dir, &store, RecordingFormat::Mp4);
+        let record_state = Arc::new(record_state(RoomState::Starting));
+        let dispatcher = crate::test_support::unreachable_dispatcher();
+        let (stop_sender, stop) = watch::channel(false);
+        let publish = async {
+            bob.write_audio(0..2).await;
+            grown_past(&dir, "anon_room_bob-", 0).await;
+            let paused = paused_member(&record_state, ALICE).await;
+            alice.publish_catalog().await;
+            alice.write_audio(0..2).await;
+            let first = grown_past(&dir, "anon_room_alice-", 0).await;
+            alice.refuse_catalog().await;
+            alice.audio_released().await;
+            alice.publish_catalog().await;
+            alice.write_audio(2..3).await;
+            let second = grown_past(&dir, "anon_room_alice-", first).await;
+            alice.write_audio(3..4).await;
+            grown_past(&dir, "anon_room_alice-", second).await;
+            stop_sender.send(true).unwrap();
+            paused
+        };
+
+        // Act
+        let (result, paused) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(record(config, stop, &record_state, &dispatcher), publish)
+        })
+        .await
+        .expect("the room recording did not end");
+
+        // Assert: a paused participant keeps the room from counting as empty
+        assert!(!paused.finished);
+        assert_eq!(result.unwrap(), RoomRecording::Recorded);
+        let error = member_status(&record_state, ALICE).unwrap().error.unwrap();
+        assert!(error.starts_with("cannot read the catalog: "), "{error}");
+        assert_eq!(member_status(&record_state, BOB).unwrap().error, None);
+        let manifest = stored(&store, &format!("recording/{MANIFEST_NAME}")).await;
+        let manifest: crate::manifest::Manifest = serde_json::from_slice(&manifest).unwrap();
+        for (namespace, samples) in [(ALICE, 4), (BOB, 2)] {
+            let member = manifest
+                .members
+                .iter()
+                .find(|member| member.namespace == namespace)
+                .unwrap();
+            assert_eq!(member.files.len(), 1, "{namespace}");
+            let file = stored(&store, &member.files[0].key).await;
+            let events = crate::test_support::demux(&file);
+            assert_eq!(
+                crate::test_support::audio_samples(&events).len(),
+                samples,
+                "{namespace}"
+            );
+        }
+        tokio::fs::remove_dir_all(dir).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_refused_catalog_does_not_fail_a_moq_room() {
+        // Arrange
+        let publisher = crate::test_support::FakePublisher::spawn_room(&[ALICE, BOB]);
+        let alice = crate::test_support::AudioParticipant::publish(&publisher, ALICE).await;
+        let bob = crate::test_support::AudioParticipant::publish(&publisher, BOB).await;
+        let store: Arc<dyn ObjectStore> = Arc::new(object_store::memory::InMemory::new());
+        let dir = crate::test_support::scratch_dir();
+        let config = room_config(&publisher, &dir, &store, RecordingFormat::Moq);
+        let record_state = Arc::new(record_state(RoomState::Starting));
+        let dispatcher = crate::test_support::unreachable_dispatcher();
+        let (stop_sender, stop) = watch::channel(false);
+        let publish = async {
+            alice.write_audio(0..2).await;
+            bob.write_audio(0..2).await;
+            alice.refuse_catalog().await;
+            let paused = paused_member(&record_state, ALICE).await;
+            // Alice leaves without ever publishing a readable catalog again.
+            alice.end_catalog().await;
+            while !member_status(&record_state, ALICE).unwrap().finished {
+                tokio::task::yield_now().await;
+            }
+            stop_sender.send(true).unwrap();
+            paused
+        };
+
+        // Act
+        let (result, paused) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(record(config, stop, &record_state, &dispatcher), publish)
+        })
+        .await
+        .expect("the room recording did not end");
+
+        // Assert
+        assert!(!paused.finished);
+        assert_eq!(result.unwrap(), RoomRecording::Recorded);
+        let error = member_status(&record_state, ALICE).unwrap().error.unwrap();
+        assert!(error.starts_with("cannot read the catalog: "), "{error}");
+        assert_eq!(member_status(&record_state, BOB).unwrap().error, None);
+        let manifest = stored(&store, &format!("recording/{MANIFEST_NAME}")).await;
+        let manifest: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
+        let members = manifest["members"].as_array().unwrap();
+        assert_eq!(members.len(), 2, "{manifest}");
+        for member in members {
+            let [camera] = member["camera"].as_array().unwrap().as_slice() else {
+                panic!("{manifest}");
+            };
+            stored(&store, camera.as_str().unwrap()).await;
+        }
+        tokio::fs::remove_dir_all(dir).await.unwrap();
+    }
+
     async fn assert_encrypted_catalog_fails_member(archive: bool) {
         // Arrange
         let namespace = "anon/room/alice";
@@ -967,13 +1209,13 @@ mod tests {
         );
 
         // Act
-        let files = tokio::time::timeout(Duration::from_secs(5), recording)
+        let member = tokio::time::timeout(Duration::from_secs(5), recording)
             .await
             .expect("the encrypted catalog did not fail the member");
 
         // Assert
-        assert!(files.files.is_empty());
-        assert!(files.screen_share.is_empty());
+        assert!(member.files.files.is_empty());
+        assert!(member.files.screen_share.is_empty());
         let members = lock(&record_state).members.clone();
         assert_eq!(
             members[0].error.as_deref(),
@@ -1077,7 +1319,7 @@ mod tests {
         let members = lock(&record_state).members.clone();
         let started_at_ms = members[1].started_at_ms;
         assert_eq!(
-            recorded.files,
+            recorded.files.files,
             [RecordedFile {
                 path: PathBuf::from(format!("out/transcript-{started_at_ms}-1.jsonl")),
                 key: Some(Path::from(format!(

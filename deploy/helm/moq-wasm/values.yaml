@@ -149,8 +149,9 @@ recorder:
       memory: 128Mi
   # One Job per recorded room. Files wait on the Pod's disk until they are uploaded.
   bot:
-    # The recording Job's own account, `<release>-bot-recorder`: it needs to
-    # write `store`, and no right in the cluster.
+    # The recording Job's own account, `<release>-bot-recorder`, with no right
+    # in the cluster. With a `gs://` store it needs no role on the bucket: the
+    # recorder API hands it a token for the recording it makes.
     serviceAccount:
       annotations: {}
     resources:

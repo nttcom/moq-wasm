@@ -366,6 +366,29 @@ test('a MoQ recording plays in the browser and releases its replay when closed',
   await expect(publisher.getByTestId('publisher-connection-status')).toContainText('切断しました')
   await publisher.close()
 
+  // Arrange: the recording has a transcript with two speakers' lines both 5 s in (no speech service runs here)
+  await page.route(`**/api/apps/${appId}/recordings`, async (route) => {
+    const response = await route.fetch()
+    const answer = (await response.json()) as { recordings: { id: string; transcript: unknown }[] }
+    for (const each of answer.recordings) {
+      if (each.id === recording.id) each.transcript = { state: 'done' }
+    }
+    await route.fulfill({ response, json: answer })
+  })
+  await page.route(`**/api/apps/${appId}/recordings/${recording.id}/transcript`, (route) =>
+    route.fulfill({
+      json: {
+        version: 1,
+        asr: 'e2e',
+        origin_unix_us: 0,
+        segments: [
+          { speaker: `${room}/e2e`, start_ms: 5000, end_ms: 6000, text: 'first speaker line' },
+          { speaker: `${room}/other`, start_ms: 5000, end_ms: 6000, text: 'second speaker line' }
+        ]
+      }
+    })
+  )
+
   // Act: open the recording in the console
   await openAppPage(page, '録画')
   await expect(main.getByRole('heading', { name: '録画', level: 1 })).toBeVisible()
@@ -426,6 +449,38 @@ test('a MoQ recording plays in the browser and releases its replay when closed',
     .toBeLessThan(1)
   const seekedTo = Number(await slider.inputValue())
   await expect.poll(async () => Number(await slider.inputValue()), { timeout: 15_000 }).toBeGreaterThan(seekedTo + 0.5)
+  await expect(status).toHaveText('再生中')
+
+  // Act: drag across the first line's text
+  const firstLine = detail.getByRole('listitem').filter({ hasText: 'first speaker line' })
+  const secondLine = detail.getByRole('listitem').filter({ hasText: 'second speaker line' })
+  const firstText = firstLine.getByText('first speaker line')
+  await firstText.scrollIntoViewIfNeeded()
+  const textBox = await firstText.boundingBox()
+  if (!textBox) throw new Error('the transcript line has no box')
+  await page.mouse.move(textBox.x + 1, textBox.y + textBox.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(textBox.x + textBox.width - 1, textBox.y + textBox.height / 2, { steps: 5 })
+  await page.mouse.up()
+
+  // Assert: the text is selected and the drag did not seek, which would highlight the line
+  expect(await page.evaluate(() => window.getSelection()?.toString())).toContain('speaker')
+  await expect(firstLine).not.toHaveClass(/bg-brand-50/)
+
+  // Act: click the first of the two lines, with that text still selected
+  await firstLine.getByRole('button').click()
+
+  // Assert: the clicked line is highlighted, not the other one that starts at the same time
+  await expect(firstLine).toHaveClass(/bg-brand-50/)
+  await expect(secondLine).not.toHaveClass(/bg-brand-50/)
+
+  // Assert: playback goes back from past the slider target to the line's start and goes on
+  await expect.poll(async () => Number(await slider.inputValue()), { timeout: 15_000 }).toBeLessThan(6)
+  const linePosition = Number(await slider.inputValue())
+  expect(linePosition).toBeGreaterThan(2.5)
+  await expect
+    .poll(async () => Number(await slider.inputValue()), { timeout: 15_000 })
+    .toBeGreaterThan(linePosition + 0.5)
   await expect(status).toHaveText('再生中')
 
   // Act: pause

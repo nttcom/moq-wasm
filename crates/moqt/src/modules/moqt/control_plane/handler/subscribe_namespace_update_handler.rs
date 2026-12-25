@@ -45,6 +45,7 @@ pub enum PrefixUpdateAnswer {
 /// later one waits for this one.
 #[derive(Clone, Debug)]
 pub struct SubscribeNamespaceUpdateHandler {
+    request_id: u64,
     track_namespace_prefix: TrackNamespace,
     new_track_namespace_prefix: TrackNamespace,
     interest: NamespaceInterest,
@@ -53,18 +54,26 @@ pub struct SubscribeNamespaceUpdateHandler {
 
 impl SubscribeNamespaceUpdateHandler {
     pub(crate) fn new(
+        request_id: u64,
         track_namespace_prefix: &TrackNamespace,
         new_track_namespace_prefix: &TrackNamespace,
         interest: NamespaceInterest,
     ) -> (Self, NamespaceUpdateAnswerReceiver) {
         let (answer_slot, answer_receiver) = UpdateAnswerSlot::new();
         let handler = Self {
+            request_id,
             track_namespace_prefix: track_namespace_prefix.clone(),
             new_track_namespace_prefix: new_track_namespace_prefix.clone(),
             interest,
             answer_slot,
         };
         (handler, answer_receiver)
+    }
+
+    /// The Request ID of the SUBSCRIBE_NAMESPACE or SUBSCRIBE_TRACKS stream
+    /// whose prefix this update moves.
+    pub fn request_id(&self) -> u64 {
+        self.request_id
     }
 
     /// The prefix the subscription has until the update is accepted.
@@ -82,8 +91,9 @@ impl SubscribeNamespaceUpdateHandler {
 
     /// Accepts the update; returns once REQUEST_OK was sent, so every
     /// namespace announced on the subscription afterwards is relative to the
-    /// new prefix. Returns `PrefixUpdateAnswer::Accepted` after an earlier
-    /// answer of a clone.
+    /// new prefix. Answer the subscription itself first: REQUEST_OK follows
+    /// the subscription's own answer, so this waits for it. Returns
+    /// `PrefixUpdateAnswer::Accepted` after an earlier answer of a clone.
     pub async fn ok(&self) -> PrefixUpdateAnswer {
         match self.answer(Ok(())).await {
             Some(true) | None => PrefixUpdateAnswer::Accepted,
@@ -91,8 +101,8 @@ impl SubscribeNamespaceUpdateHandler {
         }
     }
 
-    /// Refuses the update; returns once REQUEST_ERROR was sent and the
-    /// subscription ended. Does nothing after the first answer of any clone,
+    /// Refuses the update; returns once REQUEST_ERROR was sent, after the
+    /// subscription's own answer as for `ok`, and the subscription ended. Does nothing after the first answer of any clone,
     /// or once the subscription ended.
     pub async fn error(&self, code: RequestErrorCode, reason_phrase: String) {
         self.answer(Err((code, reason_phrase))).await;

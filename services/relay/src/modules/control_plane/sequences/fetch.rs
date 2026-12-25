@@ -25,7 +25,7 @@ use crate::modules::{
     },
     directory::InMemoryLocalPubSubDirectory,
     domain::{session_id::SessionId, session_peer::SessionPeer, track_key::TrackKey},
-    session::handler::fetch::FetchHandler,
+    session::{handler::fetch::FetchHandler, running_fetches::RunningFetches},
 };
 
 pub(crate) struct Fetch;
@@ -46,10 +46,15 @@ struct PreparedUpstreamFetch {
     upstream_publisher_session_id: SessionId,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 enum NoUpstreamFetch {
     Refused,
-    MalformedTrack(SessionId),
+    /// draft-18 §2.4.2: the track is malformed whoever else publishes it, so
+    /// no other publisher is tried. The FETCH is not answered yet.
+    MalformedTrack {
+        publisher_session_id: SessionId,
+        failure: moqt::RequestFailure,
+    },
 }
 
 #[derive(Debug)]
@@ -112,6 +117,7 @@ impl Fetch {
         ctx: &RelayContext,
         session_id: SessionId,
         handler: Box<dyn FetchHandler>,
+        running_fetches: &Arc<RunningFetches>,
     ) {
         let RelayContext {
             directory: table,
@@ -183,18 +189,21 @@ impl Fetch {
                     group_order: handler.group_order(),
                     wait: fill_budget.delivery_wait(handler.marks_unknown_ranges()),
                 };
-                super::start_fetch_delivery(forwarder, fetch_request).await;
+                let running_fetch = running_fetches.register(request_id);
+                super::start_fetch_delivery(forwarder, fetch_request, running_fetch).await;
             }
             None => {
                 // Joining Fetches forward as Standalone: the target is already
                 // resolved to the absolute range whose end is the equivalent
                 // Standalone Fetch encoding (§9.16.2.1, largest + 1).
+                let running_fetch = running_fetches.register(request_id);
                 let _upstream_fetch = UpstreamFetchTask::run(UpstreamFetchStart {
                     session_id,
                     handler,
                     target,
                     ctx: ctx.clone(),
                     fill_budget,
+                    running_fetch,
                 });
             }
         }
@@ -221,9 +230,10 @@ impl Fetch {
             match Self::fetch_from(forwarder, publisher_session_id, target).await {
                 Ok(prepared) => return Ok(prepared),
                 Err(failure) if refused_as_malformed(&failure) => {
-                    return Err(
-                        Self::malformed_refusal(handler, publisher_session_id, &failure).await,
-                    );
+                    return Err(NoUpstreamFetch::MalformedTrack {
+                        publisher_session_id,
+                        failure,
+                    });
                 }
                 Err(failure) => last_error = Some(failure),
             }
@@ -245,9 +255,10 @@ impl Fetch {
             match Self::fetch_from(forwarder, publisher_session_id, target).await {
                 Ok(prepared) => return Ok(prepared),
                 Err(failure) if refused_as_malformed(&failure) => {
-                    return Err(
-                        Self::malformed_refusal(handler, publisher_session_id, &failure).await,
-                    );
+                    return Err(NoUpstreamFetch::MalformedTrack {
+                        publisher_session_id,
+                        failure,
+                    });
                 }
                 Err(failure) => last_error = Some(failure),
             }
@@ -269,17 +280,6 @@ impl Fetch {
         };
         let _ = handler.error(error_code, reason).await;
         Err(NoUpstreamFetch::Refused)
-    }
-
-    /// draft-18 §2.4.2: the track is malformed whoever else publishes it, so
-    /// no other publisher is tried.
-    async fn malformed_refusal(
-        handler: &dyn FetchHandler,
-        publisher_session_id: SessionId,
-        failure: &moqt::RequestFailure,
-    ) -> NoUpstreamFetch {
-        let _ = handler.error(failure.code(), failure.reason()).await;
-        NoUpstreamFetch::MalformedTrack(publisher_session_id)
     }
 
     fn subscribed_publishers(
@@ -323,8 +323,6 @@ impl Fetch {
             .await;
         match fetched {
             Ok(handle) => {
-                super::record_upstream_relay(forwarder, publisher_session_id, handle.request_id)
-                    .await;
                 tracing::info!(
                     publisher_session_id,
                     track_namespace = %target.track_key.track_namespace,
@@ -495,15 +493,13 @@ impl Fetch {
         // draft-18 §10.12.2 has pending REQUEST_UPDATEs of the subscription
         // applied first: the session worker handles a session's events in
         // order, so every update received before this FETCH already is.
-        let (Some(downstream_sub), Some(delivery_control)) = (
-            table.get_downstream_subscription(session_id, joining_request_id),
-            table.downstream_delivery_control(session_id, joining_request_id),
-        ) else {
-            return Err(rejected(JoiningFetchError::UnknownSubscription));
-        };
+        let joinable = table
+            .joinable_subscription(session_id, joining_request_id)
+            .ok_or_else(|| rejected(JoiningFetchError::UnknownSubscription))?;
+        let downstream_sub = joinable.subscription;
         handler.check_joining(JoinedSubscription {
             filter_type: downstream_sub.filter_type,
-            forward: delivery_control.forward,
+            forward: joinable.forward,
         })?;
         let (start_location, end_location) = resolve_joining_fetch(
             joining_start,
@@ -511,7 +507,7 @@ impl Fetch {
         )
         .map_err(rejected)?;
 
-        if table.track_state(&downstream_sub.track_key).is_none() {
+        if !joinable.ended && table.track_state(&downstream_sub.track_key).is_none() {
             tracing::warn!("Joined subscription has no active upstream subscription");
             return Err(FetchError::TrackNotFound);
         }
@@ -530,6 +526,10 @@ mod tests {
 
     use super::*;
     use crate::modules::auth::test_support::RunningRelay;
+    use crate::modules::control_plane::sequences::{
+        downstream_publish::{DownstreamPublish, PublishOffer},
+        malformed_track::MalformedTrackCleanup,
+    };
     use crate::modules::data_plane::cache::track_cache::OpenSubgroupGuard;
     use crate::modules::directory::track::{DownstreamSubscription, ProducerState};
     use crate::modules::namespace_registry::NamespaceRegistry;
@@ -538,34 +538,264 @@ mod tests {
     use crate::modules::test_support::ns;
     use crate::modules::{
         auth::{
-            test_support::{app_token, connect_client, spawn_relay_and_connect_client},
+            test_support::{
+                app_token, connect_client, connect_draft18_client, spawn_draft18_relay,
+                spawn_relay_and_connect_client,
+            },
             verified_token::VerifiedToken,
         },
         directory::track::SubscriptionInitiator,
-        domain::{session_peer::SessionPeer, track_key::TrackName},
+        domain::{
+            runner_signals::DownstreamRunnerSignals, session_peer::SessionPeer,
+            track_key::TrackName,
+        },
         test_support::{
             directory_fixtures::{
-                PUBLISHER_SESSION, active_upstream, producer, producer_with, register_downstream,
+                NAMESPACE_SUBSCRIBER_SESSION, PUBLISHER_SESSION, active_upstream,
+                downstream_publish_context, producer, producer_with, register_downstream,
                 table_with_upstream, track_key, upstream_carrying,
             },
             mock_session::{
-                FetchAnswer, MockFetchHandler, MockUpstreamSession, RecordedControlMessages,
-                mock_session_answering_fetch, recorded_session_answering_fetch,
-                session_repository_with_sessions, wait_until,
+                FetchAnswer, MockFetchHandler, MockUpstreamSession, PUBLISH_REQUEST_ID,
+                RecordedControlMessages, mock_session_answering_fetch,
+                recorded_session_answering_fetch, session_repository_with_sessions, wait_until,
             },
             relay_clients::{
-                NAMESPACE, TRACK, TrackPublisher, fetch_current_group, subscribe_track,
+                NAMESPACE, TRACK, TrackPublisher, fetch_current_group, next_event,
+                publish_namespace, subscribe_track,
             },
             relay_harness::fixtures::{
                 cached_object::{insert_closed_group, open_group},
                 location,
                 subscription::{unknown_track_properties, upstream_subscription_with},
             },
+            running_session_workers::RunningSessionWorkers,
+            scripted_session::Sent,
+            settle, within,
         },
     };
     use moqt::subscribe::{FilterType, SubscribeOption};
 
     const CATALOG: &[u8] = b"catalog";
+
+    #[tokio::test(start_paused = true)]
+    async fn a_joining_fetch_of_an_ended_subscription_before_publish_done_is_not_unknown() {
+        // Arrange: a subscriber is served by a publisher's PUBLISH
+        let workers = RunningSessionWorkers::start();
+        let publisher = workers.connect(1).await;
+        let subscriber = workers.connect(2).await;
+        let track = TrackKey::new(ns("app/room"), "video");
+        publisher.publish(&track);
+        settle().await;
+        let subscribe = subscriber.subscribe(&track);
+        settle().await;
+
+        // Act: the publisher leaves as the subscriber sends a Joining FETCH
+        publisher.disconnect();
+        let fetch = subscriber.joining_fetch(subscribe);
+        settle().await;
+
+        // Assert: before PUBLISH_DONE the subscription is still Established
+        let sent = subscriber.sent();
+        let done = sent
+            .iter()
+            .position(|sent| {
+                *sent
+                    == Sent::PublishDone {
+                        request_id: subscribe,
+                    }
+            })
+            .expect("the subscription ends");
+        let refused_as_unknown = sent.iter().position(|sent| {
+            *sent
+                == Sent::FetchError {
+                    request_id: fetch,
+                    code: RequestErrorCode::InvalidJoiningRequestId,
+                }
+        });
+        assert!(
+            refused_as_unknown.is_none_or(|refused| refused > done),
+            "{sent:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_joining_fetch_after_publish_done_is_still_unknown() {
+        // Arrange: a subscriber is served by a publisher that then leaves
+        let workers = RunningSessionWorkers::start();
+        let publisher = workers.connect(1).await;
+        let subscriber = workers.connect(2).await;
+        let track = TrackKey::new(ns("app/room"), "video");
+        publisher.publish(&track);
+        settle().await;
+        let subscribe = subscriber.subscribe(&track);
+        settle().await;
+        publisher.disconnect();
+        settle().await;
+        assert!(subscriber.sent().contains(&Sent::PublishDone {
+            request_id: subscribe
+        }));
+
+        // Act
+        let fetch = subscriber.joining_fetch(subscribe);
+        settle().await;
+
+        // Assert: once PUBLISH_DONE was sent the subscription is gone
+        assert!(
+            subscriber.sent().contains(&Sent::FetchError {
+                request_id: fetch,
+                code: RequestErrorCode::InvalidJoiningRequestId,
+            }),
+            "{:?}",
+            subscriber.sent()
+        );
+    }
+
+    fn table_with_ended_client_subscription(
+        joining_location: Option<moqt::object::Location>,
+    ) -> (Arc<InMemoryLocalPubSubDirectory>, DownstreamRunnerSignals) {
+        let table = Arc::new(InMemoryLocalPubSubDirectory::new());
+        table.register_upstream_subscription(
+            track_key(),
+            PUBLISHER_SESSION,
+            producer(SubscriptionInitiator::Subscriber),
+        );
+        let signals = register_downstream(
+            &table,
+            2,
+            100,
+            SessionPeer::Client,
+            downstream_subscription(track_key(), joining_location),
+            delivery_control(true),
+        )
+        .unwrap();
+        table.remove_session(PUBLISHER_SESSION);
+        assert!(table.get_downstream_subscription(2, 100).is_none());
+        (table, signals)
+    }
+
+    async fn handle_joining_fetch(
+        table: Arc<InMemoryLocalPubSubDirectory>,
+        cache_store: Arc<TrackCacheStore>,
+        handler: MockFetchHandler,
+    ) {
+        let repository = session_repository_with_sessions(
+            vec![(
+                2,
+                Box::new(MockUpstreamSession::new(RecordedControlMessages::default())),
+            )],
+            VerifiedToken::full_access(),
+        )
+        .await;
+        Fetch
+            .handle(
+                &RelayContext {
+                    directory: table,
+                    cache_store,
+                    ..RelayContext::for_test(repository)
+                },
+                2,
+                Box::new(handler),
+                &Arc::new(RunningFetches::default()),
+            )
+            .await;
+    }
+
+    #[tokio::test]
+    async fn a_joining_fetch_of_an_ended_subscription_serves_the_cache_it_covers() {
+        // Arrange: the subscription was accepted at (0, 0) and the cache holds it
+        let (table, _signals) = table_with_ended_client_subscription(Some(location(0, 0)));
+        let cache_store = Arc::new(TrackCacheStore::new());
+        insert_closed_group(&cache_store.get_or_create(&track_key()), 0, &[0]);
+        let handler = MockFetchHandler::fetching(relative_joining_fetch_params(100));
+        let oks = handler.oks.clone();
+        let errors = handler.errors.clone();
+
+        // Act
+        handle_joining_fetch(table, cache_store, handler).await;
+
+        // Assert
+        assert_eq!(*oks.lock().unwrap(), vec![location(0, 1)]);
+        assert!(errors.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_joining_fetch_of_an_ended_subscription_without_coverage_is_track_not_found() {
+        // Arrange: the cache does not cover the range and no publisher remains
+        let (table, _signals) = table_with_ended_client_subscription(Some(location(0, 0)));
+        let cache_store = Arc::new(TrackCacheStore::new());
+        insert_closed_group(&cache_store.get_or_create(&track_key()), 1, &[0]);
+        let handler = MockFetchHandler::fetching(relative_joining_fetch_params(100));
+        let oks = handler.oks.clone();
+        let errors = handler.errors.clone();
+
+        // Act
+        handle_joining_fetch(table, cache_store, handler).await;
+        wait_until(|| !errors.lock().unwrap().is_empty())
+            .await
+            .expect("the FETCH should be answered");
+
+        // Assert
+        assert!(oks.lock().unwrap().is_empty());
+        assert_eq!(
+            *errors.lock().unwrap(),
+            vec![RequestErrorCode::TrackDoesNotExist]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_joining_fetch_of_a_malformed_track_before_publish_done_is_refused_as_malformed() {
+        // Arrange: the track turned malformed, and PUBLISH_DONE was not sent yet
+        let table = Arc::new(InMemoryLocalPubSubDirectory::new());
+        table.register_upstream_subscription(
+            track_key(),
+            PUBLISHER_SESSION,
+            producer(SubscriptionInitiator::Subscriber),
+        );
+        let _signals = register_downstream(
+            &table,
+            2,
+            100,
+            SessionPeer::Client,
+            downstream_subscription(track_key(), Some(location(0, 0))),
+            delivery_control(true),
+        )
+        .unwrap();
+        let cache_store = Arc::new(TrackCacheStore::new());
+        cache_store.get_or_create(&track_key()).mark_malformed();
+        let repository = session_repository_with_sessions(
+            vec![(
+                2,
+                Box::new(MockUpstreamSession::new(RecordedControlMessages::default())),
+            )],
+            VerifiedToken::full_access(),
+        )
+        .await;
+        let ctx = RelayContext {
+            directory: table.clone(),
+            cache_store: cache_store.clone(),
+            ..RelayContext::for_test(repository)
+        };
+        MalformedTrackCleanup.handle(&ctx, &track_key()).await;
+
+        // Act
+        let handler = MockFetchHandler::fetching(relative_joining_fetch_params(100));
+        let errors = handler.errors.clone();
+        Fetch
+            .handle(
+                &ctx,
+                2,
+                Box::new(handler),
+                &Arc::new(RunningFetches::default()),
+            )
+            .await;
+
+        // Assert: draft-18 §2.4.2
+        assert_eq!(
+            *errors.lock().unwrap(),
+            vec![RequestErrorCode::MalformedTrack]
+        );
+    }
 
     fn evict_every_object(relay: &RunningRelay) {
         let cache = relay
@@ -682,8 +912,8 @@ mod tests {
 
         // Assert
         assert_eq!(
-            prepared.map(|prepared| prepared.upstream_publisher_session_id),
-            Ok(OTHER_PUBLISHER)
+            prepared.unwrap().upstream_publisher_session_id,
+            OTHER_PUBLISHER
         );
     }
 
@@ -741,8 +971,8 @@ mod tests {
 
         // Assert
         assert_eq!(
-            prepared.map(|prepared| prepared.upstream_publisher_session_id),
-            Ok(ANSWERING_PUBLISHER)
+            prepared.unwrap().upstream_publisher_session_id,
+            ANSWERING_PUBLISHER
         );
     }
 
@@ -790,6 +1020,7 @@ mod tests {
         )
         .await;
         let oks = handler.oks.clone();
+        let running_fetches = Arc::new(RunningFetches::default());
         Fetch
             .handle(
                 &RelayContext {
@@ -800,6 +1031,7 @@ mod tests {
                 },
                 SUBSCRIBER,
                 Box::new(handler),
+                &running_fetches,
             )
             .await;
         let delivered = wait_until(|| !subscriber_recorded.fetch_senders_opened().is_empty())
@@ -1215,6 +1447,7 @@ mod tests {
             session_repository_with_sessions(vec![], VerifiedToken::full_access()).await;
         let handler =
             MockFetchHandler::fetching(standalone_fetch_params(location(1, 2), location(1, 4)));
+        let running_fetches = Arc::new(RunningFetches::default());
         Fetch
             .handle(
                 &RelayContext {
@@ -1224,6 +1457,7 @@ mod tests {
                 },
                 2,
                 Box::new(handler.clone()),
+                &running_fetches,
             )
             .await;
         handler.fetch_oks.lock().unwrap().clone()
@@ -1676,6 +1910,108 @@ mod tests {
             result,
             Err(FetchError::Joining(JoiningFetchError::StartAfterLargest))
         ));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_joining_fetch_of_a_publish_the_relay_started_is_served_from_the_cache() {
+        // Arrange: a forwarded PUBLISH is registered and its group is cached
+        let table = Arc::new(table_with_upstream(SubscriptionInitiator::Publisher).0);
+        let ctx = downstream_publish_context(table, || Ok(true)).await;
+        let cache = ctx.cache_store.get_or_create(&track_key());
+        insert_closed_group(&cache, 4, &[0, 1]);
+        let forwarding = ctx
+            .table
+            .begin_forwarded_publish(&track_key(), NAMESPACE_SUBSCRIBER_SESSION)
+            .unwrap();
+        DownstreamPublish
+            .send(
+                &ctx.relay_context(),
+                NAMESPACE_SUBSCRIBER_SESSION,
+                forwarding,
+                PublishOffer::RemoteRelay { forward: true },
+            )
+            .await
+            .unwrap();
+
+        // Act: a Joining FETCH names the PUBLISH's Request ID
+        let (target, source) = Fetch
+            .resolve_target_and_source(
+                NAMESPACE_SUBSCRIBER_SESSION,
+                &MockFetchHandler::fetching(relative_joining_fetch_params(PUBLISH_REQUEST_ID)),
+                &ctx.table,
+                &ctx.cache_store,
+            )
+            .unwrap();
+
+        // Assert: draft-18 §10.12.2, it resolves to the cached group of the relay's PUBLISH
+        let Some(CacheTarget {
+            cache: cached,
+            end_location,
+        }) = source
+        else {
+            panic!("the Joining FETCH should be served from the cache");
+        };
+        assert_eq!(target.start_location, location(4, 0));
+        assert_eq!(end_location, location(4, 2));
+        assert!(Arc::ptr_eq(&cached, &cache));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_fetch_reads_a_track_from_a_publish_the_relay_started() {
+        // Arrange: a draft-18 publisher sends the track and its object; a viewer asks for tracks in the namespace
+        let relay = spawn_draft18_relay(app_token(Some(""), Some("")));
+        let publisher_session = Arc::new(connect_draft18_client(&relay).await);
+        let origin = moqt::publish::OriginalPublisher::default();
+        origin
+            .ensure_track(
+                &ns(NAMESPACE),
+                &TrackName::from(TRACK),
+                0,
+                moqt::publish::Retention::NewestOnly,
+            )
+            .await
+            .unwrap();
+        publish_namespace(&publisher_session, NAMESPACE).await;
+        within(origin.publish(&publisher_session, &ns(NAMESPACE), &TrackName::from(TRACK)))
+            .await
+            .unwrap();
+        let events = tokio::spawn({
+            let (session, origin) = (publisher_session.clone(), origin.clone());
+            async move {
+                while let Ok(event) = session.receive_event().await {
+                    origin.handle(event).await;
+                }
+            }
+        });
+        origin
+            .write_group(
+                &ns(NAMESPACE),
+                &TrackName::from(TRACK),
+                bytes::Bytes::from_static(CATALOG),
+            )
+            .await
+            .unwrap();
+        let viewer = connect_draft18_client(&relay).await;
+        within(
+            viewer
+                .subscriber()
+                .subscribe_namespace(ns(NAMESPACE), moqt::namespace::NamespaceInterest::Tracks),
+        )
+        .await
+        .unwrap();
+        let moqt::SessionEvent::Publish(handler) = next_event(&viewer).await else {
+            panic!("expected PUBLISH from the relay");
+        };
+        let subscription = within(handler.ok(128, FilterType::LargestObject, true))
+            .await
+            .unwrap();
+
+        // Act: the viewer fetches the current group of the relay's PUBLISH
+        let objects = fetch_current_group(&viewer, &subscription).await;
+
+        // Assert: the relay serves the track from its cache
+        assert_eq!(payloads(&objects), vec![CATALOG]);
+        events.abort();
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -469,3 +469,49 @@ async fn a_waiting_relay_is_served_by_a_local_publisher_that_appeared_meanwhile(
     assert_eq!(answers(&handler), (1, vec![]));
     assert_eq!(silent.subscribed_track_names(), ["track"]);
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_relays_rendezvous_subscribe_is_held_while_only_another_relay_is_asked() {
+    // Arrange: track is fed only by RELAY_PRODUCER, and an upstream SUBSCRIBE to OTHER_RELAY
+    // is pending (no client producer exists)
+    const OTHER_RELAY: SessionId = 8;
+    let ctx = relay_fed_track(None).await;
+    ctx.forwarder.repository.lock().await.add(NewSession {
+        session_id: OTHER_RELAY,
+        session: mock_session_never_answering_subscribe(),
+        session_span: tracing::Span::none(),
+        peer: SessionPeer::Relay,
+        verified_token: VerifiedToken::full_access(),
+    });
+    ctx.inter_relay_connection_manager
+        .record_dialed("other", OTHER_RELAY);
+    let entry = ctx.directory.track_entry(&track_key()).unwrap();
+    subscribe_publishers(
+        &ctx,
+        &entry,
+        RELAY_SUBSCRIBER,
+        vec![ResolvedPublisher::new(
+            UpstreamPublisher::Relay(RelayInfo {
+                relay_id: "other".to_string(),
+                host: "other".to_string(),
+                port: 0,
+            }),
+            PublisherMatch::Exact,
+        )],
+        None,
+    );
+
+    // Act
+    let handler = MockSubscribeHandler {
+        rendezvous_timeout: Some(Duration::from_secs(5)),
+        ..MockSubscribeHandler::default()
+    };
+    let step = Subscribe
+        .begin(&ctx, RELAY_SUBSCRIBER, Box::new(handler.clone()))
+        .await;
+    let outcome =
+        tokio::time::timeout(Duration::from_secs(1), finish(&ctx, RELAY_SUBSCRIBER, step)).await;
+
+    // Assert
+    assert!(outcome.is_err(), "{:?}", answers(&handler));
+}

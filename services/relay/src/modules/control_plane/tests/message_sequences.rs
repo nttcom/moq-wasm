@@ -78,12 +78,6 @@ impl Relay {
         }
     }
 
-    async fn connect(&self, session_id: SessionId) -> ScriptedPeer {
-        let (new_session, peer) = ScriptedPeer::new_session(session_id);
-        self.workers.repo.lock().await.add(new_session);
-        peer
-    }
-
     async fn connect_relay(&self, session_id: SessionId) -> ScriptedPeer {
         let (mut new_session, peer) = ScriptedPeer::new_session(session_id);
         new_session.peer = SessionPeer::Relay;
@@ -331,7 +325,10 @@ impl Harness {
         let mut slots = Vec::new();
         for slot in 0..SLOTS {
             let session_id = slot as SessionId + 1;
-            slots.push(Slot::new(session_id, relay.connect(session_id).await));
+            slots.push(Slot::new(
+                session_id,
+                relay.workers.connect(session_id).await,
+            ));
         }
         Self {
             relay,
@@ -721,6 +718,15 @@ impl Harness {
                     "session {session_id} was answered FETCH {request_id}, which it did not send"
                 );
             }
+            Sent::TrackStatusOk { .. }
+            | Sent::TrackStatusError { .. }
+            | Sent::SubscribeNamespaceUpdateOk { .. }
+            | Sent::SubscribeNamespaceUpdateError { .. } => {
+                prop_assert!(
+                    false,
+                    "session {session_id} was answered a request it never sent: {message:?}"
+                );
+            }
             Sent::Close(code) => {
                 prop_assert!(false, "session {session_id} was closed with {code:?}");
             }
@@ -863,7 +869,7 @@ impl Harness {
         );
         let session_id = self.next_session_id;
         self.next_session_id += 1;
-        self.slots[slot] = Slot::new(session_id, self.relay.connect(session_id).await);
+        self.slots[slot] = Slot::new(session_id, self.relay.workers.connect(session_id).await);
         Ok(())
     }
 
@@ -974,10 +980,10 @@ fn a_subscribe_of_a_track_whose_last_publisher_left_waits_for_the_publisher_stil
         // Arrange: the relay asks a second publisher for a track it serves,
         // whose first publisher then ends it
         let relay = Relay::start();
-        let first_publisher = relay.connect(1).await;
-        let second_publisher = relay.connect(2).await;
-        let subscriber = relay.connect(3).await;
-        let late_subscriber = relay.connect(4).await;
+        let first_publisher = relay.workers.connect(1).await;
+        let second_publisher = relay.workers.connect(2).await;
+        let subscriber = relay.workers.connect(3).await;
+        let late_subscriber = relay.workers.connect(4).await;
         let track_key = TrackKey::new(ns("room"), "video");
         let publish = first_publisher.publish(&track_key);
         settle().await.unwrap();
@@ -1012,8 +1018,8 @@ fn a_subscriber_is_answered_once_a_publisher_of_the_namespace_accepts_the_subscr
     runtime().block_on(async {
         // Arrange
         let relay = Relay::start();
-        let publisher = relay.connect(1).await;
-        let subscriber = relay.connect(2).await;
+        let publisher = relay.workers.connect(1).await;
+        let subscriber = relay.workers.connect(2).await;
         publisher.publish_namespace("room");
         settle().await.unwrap();
         let request_id = subscriber.subscribe(&TrackKey::new(ns("room"), "video"));
@@ -1039,8 +1045,8 @@ fn a_track_with_only_a_prefix_publisher_waits_for_that_publisher_to_answer() {
     runtime().block_on(async {
         // Arrange: only a publisher of the parent namespace matches the track
         let relay = Relay::start();
-        let parent_publisher = relay.connect(1).await;
-        let subscriber = relay.connect(2).await;
+        let parent_publisher = relay.workers.connect(1).await;
+        let subscriber = relay.workers.connect(2).await;
         parent_publisher.publish_namespace("room");
         settle().await.unwrap();
 
@@ -1063,9 +1069,9 @@ fn a_subscriber_hears_publish_done_without_waiting_for_a_silent_prefix_publisher
     runtime().block_on(async {
         // Arrange: the exact publisher feeds the track while the prefix publisher never answers
         let relay = Relay::start();
-        let parent_publisher = relay.connect(1).await;
-        let exact_publisher = relay.connect(2).await;
-        let subscriber = relay.connect(3).await;
+        let parent_publisher = relay.workers.connect(1).await;
+        let exact_publisher = relay.workers.connect(2).await;
+        let subscriber = relay.workers.connect(3).await;
         let track = TrackKey::new(ns("room/member"), "video");
         parent_publisher.publish_namespace("room");
         exact_publisher.publish_namespace("room/member");
@@ -1100,8 +1106,8 @@ fn a_namespace_published_again_while_its_route_is_withdrawn_keeps_its_route() {
     runtime().block_on(async {
         // Arrange: the first publisher's withdrawal of the route is in flight
         let relay = Relay::start();
-        let first_publisher = relay.connect(1).await;
-        let second_publisher = relay.connect(2).await;
+        let first_publisher = relay.workers.connect(1).await;
+        let second_publisher = relay.workers.connect(2).await;
         first_publisher.publish_namespace("room");
         settle().await.unwrap();
         let withdrawal = relay.route_registry.hold_next_route_call();
@@ -1134,7 +1140,7 @@ fn a_publish_namespace_whose_route_is_not_registered_is_refused_and_withdrawn() 
     runtime().block_on(async {
         // Arrange
         let relay = Relay::start();
-        let publisher = relay.connect(1).await;
+        let publisher = relay.workers.connect(1).await;
         relay.route_registry.fail_next_namespace_registration();
 
         // Act
@@ -1162,8 +1168,8 @@ fn a_prefix_subscribed_while_its_last_subscriber_is_cleaned_up_is_accepted() {
     runtime().block_on(async {
         // Arrange: the withdrawal of the route of the disconnected subscriber is in flight
         let relay = Relay::start();
-        let leaving_subscriber = relay.connect(1).await;
-        let subscriber = relay.connect(2).await;
+        let leaving_subscriber = relay.workers.connect(1).await;
+        let subscriber = relay.workers.connect(2).await;
         leaving_subscriber.subscribe_namespace("room", NamespaceInterest::Namespaces);
         settle().await.unwrap();
         let withdrawal = relay.route_registry.hold_next_route_call();
@@ -1196,8 +1202,8 @@ fn a_prefix_subscriber_joining_a_failed_registration_registers_the_route() {
     runtime().block_on(async {
         // Arrange: the first subscriber's registration of the route is in flight and fails
         let relay = Relay::start();
-        let first_subscriber = relay.connect(1).await;
-        let second_subscriber = relay.connect(2).await;
+        let first_subscriber = relay.workers.connect(1).await;
+        let second_subscriber = relay.workers.connect(2).await;
         let registration = relay.route_registry.hold_next_route_call();
         relay.route_registry.fail_next_namespace_registration();
         first_subscriber.subscribe_namespace("room", NamespaceInterest::Namespaces);
@@ -1236,8 +1242,8 @@ fn a_namespace_announced_while_its_route_fails_to_register_is_withdrawn() {
     runtime().block_on(async {
         // Arrange: a namespace subscriber is told of the namespace while its route is registering
         let relay = Relay::start();
-        let publisher = relay.connect(1).await;
-        let subscriber = relay.connect(2).await;
+        let publisher = relay.workers.connect(1).await;
+        let subscriber = relay.workers.connect(2).await;
         let registration = relay.route_registry.hold_next_route_call();
         publisher.publish_namespace("room");
         settle().await.unwrap();
@@ -1269,8 +1275,8 @@ fn a_subscribe_whose_publisher_ends_the_upstream_subscription_as_it_accepts_is_t
     runtime().block_on(async {
         // Arrange
         let relay = Relay::start();
-        let publisher = relay.connect(1).await;
-        let subscriber = relay.connect(2).await;
+        let publisher = relay.workers.connect(1).await;
+        let subscriber = relay.workers.connect(2).await;
         publisher.publish_namespace("room");
         settle().await.unwrap();
         let request_id = subscriber.subscribe(&TrackKey::new(ns("room"), "video"));
@@ -1298,9 +1304,9 @@ fn a_publish_done_overtaking_the_subscribe_ok_does_not_wait_for_a_prefix_publish
     runtime().block_on(async {
         // Arrange: the prefix publisher never answers its SUBSCRIBE
         let relay = Relay::start();
-        let publisher = relay.connect(1).await;
-        let subscribers = [relay.connect(2).await, relay.connect_relay(3).await];
-        let ancestor = relay.connect(4).await;
+        let publisher = relay.workers.connect(1).await;
+        let subscribers = [relay.workers.connect(2).await, relay.connect_relay(3).await];
+        let ancestor = relay.workers.connect(4).await;
         publisher.publish_namespace("room/translated");
         ancestor.publish_namespace("room");
         settle().await.unwrap();
@@ -1360,8 +1366,8 @@ fn a_publish_taking_the_track_from_the_relay_s_subscribe_serves_the_subscriber_w
             runtime().block_on(async {
                 // Arrange
                 let relay = Relay::start();
-                let publisher = relay.connect(1).await;
-                let subscriber = relay.connect(2).await;
+                let publisher = relay.workers.connect(1).await;
+                let subscriber = relay.workers.connect(2).await;
                 let (request_id, upstream_subscribe) =
                     subscribe_through_publisher(&publisher, &subscriber).await;
 
@@ -1401,8 +1407,8 @@ fn a_subscriber_served_by_the_publish_that_took_the_relay_s_subscribe_is_told_wh
     runtime().block_on(async {
         // Arrange: the PUBLISH that took the place of the withdrawn SUBSCRIBE serves the subscriber
         let relay = Relay::start();
-        let publisher = relay.connect(1).await;
-        let subscriber = relay.connect(2).await;
+        let publisher = relay.workers.connect(1).await;
+        let subscriber = relay.workers.connect(2).await;
         let (request_id, upstream_subscribe) =
             subscribe_through_publisher(&publisher, &subscriber).await;
         publisher.answer_subscribe(upstream_subscribe, SubscribeAnswer::Withdrawn);
@@ -1432,8 +1438,8 @@ fn a_subscriber_is_refused_once_the_publish_that_took_the_relay_s_subscribe_is_r
             runtime().block_on(async {
                 // Arrange: the publisher may no longer publish
                 let relay = Relay::start();
-                let publisher = relay.connect(1).await;
-                let subscriber = relay.connect(2).await;
+                let publisher = relay.workers.connect(1).await;
+                let subscriber = relay.workers.connect(2).await;
                 let (request_id, upstream_subscribe) =
                     subscribe_through_publisher(&publisher, &subscriber).await;
                 relay.workers.repo.lock().await.replace_verified_token(
@@ -1495,8 +1501,8 @@ fn a_subscriber_is_refused_once_the_publisher_whose_publish_took_the_relay_s_sub
         runtime().block_on(async {
             // Arrange: the SUBSCRIBE ended for the publisher's PUBLISH of the track
             let relay = Relay::start();
-            let publisher = relay.connect(1).await;
-            let subscriber = relay.connect(2).await;
+            let publisher = relay.workers.connect(1).await;
+            let subscriber = relay.workers.connect(2).await;
             let (request_id, upstream_subscribe) =
                 subscribe_through_publisher(&publisher, &subscriber).await;
             publisher.answer_subscribe(upstream_subscribe, answer);
@@ -1524,8 +1530,8 @@ fn a_subscriber_waiting_for_a_publish_that_never_follows_its_duplicate_refusal_h
     runtime().block_on(async {
         // Arrange: the publisher refuses the SUBSCRIBE as a duplicate, as it does while its PUBLISH of the track is Pending
         let relay = Relay::start();
-        let publisher = relay.connect(1).await;
-        let subscriber = relay.connect(2).await;
+        let publisher = relay.workers.connect(1).await;
+        let subscriber = relay.workers.connect(2).await;
         let (request_id, upstream_subscribe) =
             subscribe_through_publisher(&publisher, &subscriber).await;
         publisher.answer_subscribe(upstream_subscribe, SubscribeAnswer::RefusedAsDuplicate);
@@ -1555,8 +1561,8 @@ fn a_publish_sent_while_the_relay_reads_the_streams_of_its_ended_subscribe_serve
     runtime().block_on(async {
         // Arrange: the publisher ends the relay's SUBSCRIBE with PUBLISH_DONE counting a stream the relay has yet to read
         let relay = Relay::start();
-        let publisher = relay.connect(1).await;
-        let subscriber = relay.connect(2).await;
+        let publisher = relay.workers.connect(1).await;
+        let subscriber = relay.workers.connect(2).await;
         let (request_id, upstream_subscribe) =
             subscribe_through_publisher(&publisher, &subscriber).await;
         publisher.answer_subscribe(upstream_subscribe, SubscribeAnswer::Accept);
@@ -1593,10 +1599,10 @@ fn an_unsubscribe_leaves_the_other_subscribers_waiting_for_the_publisher_still_a
     runtime().block_on(async {
         // Arrange: the track's only publisher sends PUBLISH_DONE while the relay's SUBSCRIBE to a second publisher is unanswered
         let relay = Relay::start();
-        let first_publisher = relay.connect(1).await;
-        let second_publisher = relay.connect(2).await;
-        let leaving_subscriber = relay.connect(3).await;
-        let staying_subscriber = relay.connect(4).await;
+        let first_publisher = relay.workers.connect(1).await;
+        let second_publisher = relay.workers.connect(2).await;
+        let leaving_subscriber = relay.workers.connect(3).await;
+        let staying_subscriber = relay.workers.connect(4).await;
         let track_key = TrackKey::new(ns("room"), "video");
         let publish = first_publisher.publish(&track_key);
         settle().await.unwrap();
@@ -1636,8 +1642,8 @@ fn a_track_published_while_its_last_publisher_withdraws_the_route_keeps_its_rout
     runtime().block_on(async {
         // Arrange: the first publisher's withdrawal of the route is in flight
         let relay = Relay::start();
-        let first_publisher = relay.connect(1).await;
-        let second_publisher = relay.connect(2).await;
+        let first_publisher = relay.workers.connect(1).await;
+        let second_publisher = relay.workers.connect(2).await;
         let track_key = TrackKey::new(ns("room"), "video");
         let publish = first_publisher.publish(&track_key);
         settle().await.unwrap();
@@ -1674,7 +1680,7 @@ fn a_relay_subscriber_left_alone_does_not_keep_a_relay_publishers_upstream_alive
         // only another remote relay publishes; the client leaves before the
         // relay answers the relay's SUBSCRIBE
         let relay = Relay::start();
-        let client = relay.connect(1).await;
+        let client = relay.workers.connect(1).await;
         let relay_subscriber = relay.connect_relay(2).await;
         let relay_publisher = relay.connect_relay(3).await;
         let track_key = TrackKey::new(ns("room"), "video");
@@ -1724,8 +1730,8 @@ fn a_namespace_subscriber_refused_and_subscribing_again_is_told_of_the_namespace
     runtime().block_on(async {
         // Arrange: a namespace is announced while the subscription's route registers, then fails
         let relay = Relay::start();
-        let publisher = relay.connect(1).await;
-        let subscriber = relay.connect(2).await;
+        let publisher = relay.workers.connect(1).await;
+        let subscriber = relay.workers.connect(2).await;
         let registration = relay.route_registry.hold_next_route_call();
         subscriber.subscribe_namespace("room", NamespaceInterest::Namespaces);
         settle().await.unwrap();

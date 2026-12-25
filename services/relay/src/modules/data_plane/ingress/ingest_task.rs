@@ -89,6 +89,10 @@ impl IngestTask {
         }
     }
 
+    pub(crate) fn upstream_ended(&self) -> bool {
+        self.end_sender.is_none()
+    }
+
     pub(crate) fn notify_publisher(&self, event: SessionEvent) {
         let _ = self.publisher_mailbox_sender.send(event);
     }
