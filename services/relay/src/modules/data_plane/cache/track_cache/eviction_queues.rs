@@ -5,7 +5,14 @@ use tokio::time::Instant;
 use crate::modules::data_plane::cache::{cached_object::CachedObject, disk_cache::StoredPayload};
 
 /// Orders memory cap candidates across tracks: the smallest is evicted first.
-pub(crate) type MemoryCapKey = (bool, Instant);
+pub(crate) type MemoryCapKey = (MemoryCapClass, Instant);
+
+/// Every object of an earlier class is evicted before one of a later class.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum MemoryCapClass {
+    InMemory,
+    DiskOnly,
+}
 
 #[derive(Default)]
 pub(super) struct EvictionQueues {
@@ -50,11 +57,11 @@ impl EvictionQueues {
         let in_memory = self
             .in_memory
             .iter()
-            .map(|&(at_time, at)| ((false, at_time), at));
+            .map(|&(at_time, at)| ((MemoryCapClass::InMemory, at_time), at));
         let disk_only = self
             .disk_only
             .iter()
-            .map(|&(at_time, at)| ((true, at_time), at));
+            .map(|&(at_time, at)| ((MemoryCapClass::DiskOnly, at_time), at));
         in_memory.chain(disk_only)
     }
 

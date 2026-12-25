@@ -150,7 +150,7 @@ impl Eviction {
     fn remove_status_objects_of_emptied_groups(
         &mut self,
         ledger: &mut Ledger,
-        newest_of_live_track: Option<moqt::object::Location>,
+        kept_newest: Option<moqt::object::Location>,
     ) {
         let mut group_ids: Vec<u64> = self.removed.iter().map(|at| at.group_id).collect();
         group_ids.sort_unstable();
@@ -165,7 +165,7 @@ impl Eviction {
                 .map(|object| (object.received_at, object.object.location))
                 .collect();
             for (received_at, at) in status_objects {
-                if Some(at) == newest_of_live_track {
+                if Some(at) == kept_newest {
                     ledger.eviction_queues.return_arrival((received_at, at));
                 } else {
                     self.remove(ledger, at);
@@ -547,10 +547,10 @@ impl TrackCache {
         &self,
         ledger: &mut Ledger,
         mut eviction: Eviction,
-        newest_of_live_track: Option<moqt::object::Location>,
+        kept_newest: Option<moqt::object::Location>,
         purge_disk: bool,
     ) -> u64 {
-        eviction.remove_status_objects_of_emptied_groups(ledger, newest_of_live_track);
+        eviction.remove_status_objects_of_emptied_groups(ledger, kept_newest);
         self.payload_bytes.fetch_sub(
             eviction.removed_payload_bytes + eviction.swapped_payload_bytes,
             AtomicOrdering::Relaxed,
