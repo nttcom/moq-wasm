@@ -1930,18 +1930,19 @@ mod tests {
         proptest! {
             #[test]
             fn subgroup_objects_read_back_however_the_stream_is_chunked(
+                revision in prop_oneof![Just(Revision::Draft18), Just(Revision::Draft23)],
                 (start, objects) in object_strategies::draft18_subgroup(),
                 cuts in cuts(),
             ) {
                 // Arrange
-                let mut encoder = SubgroupEncoder::new(Version::Draft18, 9);
+                let mut encoder = SubgroupEncoder::new(revision.version(), 9);
                 let mut stream = encoder.header(start).unwrap();
                 for object in &objects {
                     stream.extend_from_slice(&encoder.object(object).unwrap());
                 }
 
                 // Act
-                let frames = decode_in_chunks(StreamDecoder::new(Revision::Draft18), &stream, &cuts);
+                let frames = decode_in_chunks(StreamDecoder::new(revision), &stream, &cuts);
 
                 // Assert
                 prop_assert_eq!(subgroup_objects(frames), (Some(start), objects));
@@ -1949,22 +1950,23 @@ mod tests {
 
             #[test]
             fn fetch_objects_read_back_however_the_stream_is_chunked(
+                revision in prop_oneof![Just(Revision::Draft18), Just(Revision::Draft23)],
                 (group_order, objects) in object_strategies::draft18_fetch(),
                 cuts in cuts(),
             ) {
                 // Arrange
-                let mut encoder = FetchEncoder::new(Revision::Draft18);
+                let mut encoder = FetchEncoder::new(revision);
                 let mut stream = encode_fetch_header(6);
                 for object in &objects {
                     stream.extend_from_slice(&encoder.object(object).unwrap().unwrap());
                 }
 
                 // Act
-                let mut frames = decode_in_chunks(StreamDecoder::new(Revision::Draft18), &stream, &cuts).into_iter();
+                let mut frames = decode_in_chunks(StreamDecoder::new(revision), &stream, &cuts).into_iter();
 
                 // Assert
                 prop_assert_eq!(frames.next(), Some(StreamFrame::FetchHeader { request_id: 6 }));
-                let mut state = FetchState::new(Revision::Draft18);
+                let mut state = FetchState::new(revision);
                 state.group_order = group_order;
                 let decoded: Vec<Object> = frames
                     .map(|frame| match frame {
@@ -1975,7 +1977,7 @@ mod tests {
                         other => panic!("unexpected {other:?}"),
                     })
                     .collect();
-                prop_assert_eq!(decoded, objects);
+                prop_assert_eq!(decoded, objects, "{:?}", revision);
             }
         }
     }

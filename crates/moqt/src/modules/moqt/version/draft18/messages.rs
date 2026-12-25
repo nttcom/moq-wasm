@@ -2521,6 +2521,8 @@ mod tests {
     }
 
     mod properties {
+        use crate::modules::moqt::control_plane::control_messages::messages::fetch::FetchParams;
+        use crate::modules::moqt::control_plane::error_codes::PublishDoneCode;
         use crate::modules::moqt::version::draft18::Revision;
         use bytes::BytesMut;
         use proptest::prelude::*;
@@ -2543,12 +2545,16 @@ mod tests {
         };
         use crate::modules::test_support::object_strategies::vi64;
 
-        fn decode(mut framed: BytesMut) -> Result<Message, DecodeError> {
-            let (message_type, payload) = take_message(Revision::Draft18, &mut framed)?;
+        fn revision() -> impl Strategy<Value = Revision> {
+            prop_oneof![Just(Revision::Draft18), Just(Revision::Draft23)]
+        }
+
+        fn decode(revision: Revision, mut framed: BytesMut) -> Result<Message, DecodeError> {
+            let (message_type, payload) = take_message(revision, &mut framed)?;
             if !framed.is_empty() {
                 return Err(DecodeError::protocol_violation("bytes after the message"));
             }
-            decode_message(Revision::Draft18, message_type, payload)
+            decode_message(revision, message_type, payload)
         }
 
         /// §2.4.1 and the 8,192 bytes `get_uri` reads: a Redirect beyond them
@@ -2567,42 +2573,42 @@ mod tests {
 
         proptest! {
             #[test]
-            fn a_subscribe_decodes_to_itself_unless_it_cannot_be_sent(subscribe in draft18_subscribe()) {
+            fn a_subscribe_decodes_to_itself_unless_it_cannot_be_sent(revision in revision(), subscribe in draft18_subscribe()) {
                 // Arrange
                 let unsendable = ends_before_start(&subscribe.filter_type);
 
                 // Act
-                let encoded = encode_subscribe(Revision::Draft18, &subscribe);
+                let encoded = encode_subscribe(revision, &subscribe);
 
                 // Assert
                 prop_assert_eq!(encoded.is_err(), unsendable);
                 if let Ok(framed) = encoded {
-                    prop_assert_eq!(decode(framed), Ok(Message::Subscribe(subscribe)));
+                    prop_assert_eq!(decode(revision, framed), Ok(Message::Subscribe(subscribe)));
                 }
             }
 
             #[test]
-            fn a_subscribe_namespace_decodes_to_itself(
+            fn a_subscribe_namespace_decodes_to_itself(revision in revision(),
                 message in draft18_subscribe_namespace(),
             ) {
                 // Act
-                let decoded = decode(encode_subscribe_namespace(Revision::Draft18, &message).unwrap());
+                let decoded = decode(revision, encode_subscribe_namespace(revision, &message).unwrap());
 
                 // Assert
                 prop_assert_eq!(decoded, Ok(Message::SubscribeNamespace(message)));
             }
 
             #[test]
-            fn a_publish_decodes_to_itself(publish in draft18_publish()) {
+            fn a_publish_decodes_to_itself(revision in revision(), publish in draft18_publish()) {
                 // Act
-                let decoded = decode(encode_publish(Revision::Draft18, &publish).unwrap());
+                let decoded = decode(revision, encode_publish(revision, &publish).unwrap());
 
                 // Assert
                 prop_assert_eq!(decoded, Ok(Message::Publish { publish }));
             }
 
             #[test]
-            fn a_fetch_decodes_to_itself_with_the_publishers_order_read_as_ascending(
+            fn a_fetch_decodes_to_itself_with_the_publishers_order_read_as_ascending(revision in revision(),
                 fetch in draft18_fetch(),
             ) {
                 // Arrange: §10.2.8, an omitted GROUP_ORDER in FETCH is Ascending, and draft-18 has no value for the publisher's order
@@ -2611,28 +2617,40 @@ mod tests {
                     expected.group_order = GroupOrder::Ascending;
                 }
 
+                // draft-23 has no Joining FETCH, and no range that ends in a
+                // group before the one it starts in.
+                let unsendable = revision == Revision::Draft23
+                    && !matches!(
+                        fetch.fetch_params,
+                        FetchParams::Standalone { start_location, end_location, .. }
+                            if end_location.group_id >= start_location.group_id
+                    );
+
                 // Act
-                let decoded = decode(encode_fetch(Revision::Draft18, &fetch).unwrap());
+                let encoded = encode_fetch(revision, &fetch);
 
                 // Assert
-                prop_assert_eq!(decoded, Ok(Message::Fetch(expected)));
+                prop_assert_eq!(encoded.is_err(), unsendable);
+                if let Ok(framed) = encoded {
+                    prop_assert_eq!(decode(revision, framed), Ok(Message::Fetch(expected)));
+                }
             }
 
             #[test]
-            fn a_redirect_decodes_to_itself_unless_it_exceeds_the_limits(
+            fn a_redirect_decodes_to_itself_unless_it_exceeds_the_limits(revision in revision(),
                 redirect in redirect(),
             ) {
                 // Arrange
                 let unsendable = exceeds_limits(&redirect);
 
                 // Act
-                let encoded = encode_redirect(Revision::Draft18, &redirect, "");
+                let encoded = encode_redirect(revision, &redirect, "");
 
                 // Assert
                 prop_assert_eq!(encoded.is_err(), unsendable);
                 if let Ok(framed) = encoded {
                     prop_assert_eq!(
-                        decode(framed),
+                        decode(revision, framed),
                         Ok(Message::RequestError(RequestErrorMessage {
                             code: RequestErrorCode::Redirect,
                             reason: String::new(),
@@ -2643,19 +2661,26 @@ mod tests {
             }
 
             #[test]
-            fn a_publish_done_decodes_to_itself_with_its_reason_cut_to_1024_bytes(
+            fn a_publish_done_decodes_to_itself_with_its_reason_cut_to_1024_bytes(revision in revision(),
                 code in publish_done_code(),
                 stream_count in vi64(),
                 reason in reason_phrase(),
             ) {
                 // Act
-                let decoded = decode(encode_publish_done(Revision::Draft18, code, stream_count, &reason).unwrap());
+                let decoded = decode(revision, encode_publish_done(revision, code, stream_count, &reason).unwrap());
 
                 // Assert: §1.4.4, the longest prefix within 1,024 bytes that ends on a character
                 let Ok(Message::PublishDone(done)) = decoded else {
                     return Err(TestCaseError::fail(format!("decoded {decoded:?}")));
                 };
-                prop_assert_eq!(done.code, code);
+                // draft-23 has no SUBSCRIPTION_ENDED.
+                let expected_code = match code {
+                    PublishDoneCode::SubscriptionEnded if revision == Revision::Draft23 => {
+                        PublishDoneCode::TrackEnded
+                    }
+                    code => code,
+                };
+                prop_assert_eq!(done.code, expected_code);
                 prop_assert_eq!(done.stream_count, stream_count);
                 prop_assert!(reason.starts_with(&done.reason));
                 let limit = MAX_REASON_PHRASE_LENGTH as usize;
