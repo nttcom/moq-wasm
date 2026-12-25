@@ -15,6 +15,8 @@ COPY --from=uv /uv /usr/local/bin/uv
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
 RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
 RUN pip uninstall -y setuptools
+# The bots decode what strangers send, so every final stage runs as this user.
+RUN useradd --system --uid 65532 --no-create-home nonroot
 
 # The bots keep their repository depth so the lock's ../../sdk/python path resolves; the /app
 # symlink keeps /app as the path the services run.
@@ -65,6 +67,9 @@ RUN uv sync --frozen --no-dev --package moq-ai-voice-agent --inexact --no-instal
 # The Cloud Run service runs one bot per held HTTP request. The GKE Job passes its own args,
 # which override this CMD.
 ENV PATH="/app/.venv/bin:$PATH"
+# The user has no home; libraries write their caches under $HOME.
+ENV HOME=/tmp
+USER nonroot:nonroot
 CMD ["python", "-m", "moq_bot_job.serve", "moq_ai_voice_agent.bot"]
 
 FROM rust:1.100.0-slim-trixie@sha256:6f14b2b4b278ec0d50aa1d69541c304ce0f95e0f6268487aa9924af1c2e9aebe AS bot-dispatcher
@@ -75,12 +80,17 @@ RUN cargo build --locked --release -p bot-dispatcher
 # `demo`: the bots with the bot service, which launches them as local processes (compose.demo.yml).
 FROM bots AS demo
 COPY --from=bot-dispatcher /workspace/target/release/bot-dispatcher /usr/local/bin/
+ENV HOME=/tmp
+USER nonroot:nonroot
 CMD ["/usr/local/bin/bot-dispatcher"]
 
 FROM bots
 
-# Bake the transcriber's CPU models into the image so a new room does not wait for a download.
-ENV HF_HOME=/opt/huggingface
+# Bake the transcriber's CPU models into the image so a new room does not wait for a download. The
+# bot's user owns them: huggingface_hub writes to its cache when a model's repository has changed.
+ENV HF_HOME=/opt/huggingface HOME=/tmp
+RUN install --directory --owner nonroot --group nonroot "$HF_HOME"
+USER nonroot:nonroot
 RUN .venv/bin/python -c \
     "from faster_whisper import download_model; from moq_meeting_transcriber.bot import DEFAULT_MODEL; download_model(DEFAULT_MODEL)" \
     && .venv/bin/python -c \
