@@ -73,7 +73,8 @@ pub(crate) struct TrackSubscriptions {
     tracks: HashMap<RequestId, (Role, FullTrackName)>,
     /// Tracks a migration is about to send a request for on this connection,
     /// by the logical id of that request; an incoming request of the same role
-    /// is refused meanwhile.
+    /// is refused meanwhile, except a draft-23 SUBSCRIBE crossing a PUBLISH
+    /// already sent.
     reserved: HashMap<RequestId, (Role, FullTrackName)>,
     released: Arc<Notify>,
     /// draft-23 §3.1 lets a SUBSCRIBE and a PUBLISH of a track coexist.
@@ -142,7 +143,15 @@ impl TrackSubscriptions {
             SubscriptionRequest::Publish => Role::Subscriber,
         };
         let key = (role, track);
-        if self.reserved.values().any(|reserved| *reserved == key) {
+        // Of a draft-23 crossing the SUBSCRIBE survives, so the peer declines
+        // our PUBLISH: refusing its SUBSCRIBE too would leave neither.
+        let survives_crossing = self.concurrent
+            && request == SubscriptionRequest::Subscribe
+            && self
+                .holders
+                .get(&key)
+                .is_some_and(|holders| holders.has(SubscriptionRequest::Publish));
+        if !survives_crossing && self.reserved.values().any(|reserved| *reserved == key) {
             return Admission::Duplicate;
         }
         let admission = match self.holders.get(&key) {
@@ -315,6 +324,30 @@ mod tests {
         assert_eq!(while_pending, Admission::Replaces(vec![0, 2]));
         assert!(!pending.subscribe_answered(0, true));
         assert_eq!(once_answered, Admission::Duplicate);
+    }
+
+    #[test]
+    fn a_draft23_reservation_admits_a_subscribe_only_once_the_publish_is_sent() {
+        // Arrange: this side is about to PUBLISH `a`
+        let mut subscriptions = TrackSubscriptions::concurrent();
+        subscriptions.reserve(0, SubscriptionRequest::Publish, track("a"));
+        let subscribe = |subscriptions: &mut TrackSubscriptions, request_id| {
+            subscriptions.received(
+                SubscriptionRequest::Subscribe,
+                request_id,
+                track("a"),
+                SameKind::Deferred,
+            )
+        };
+
+        // Act
+        let unsent = subscribe(&mut subscriptions, 1);
+        subscriptions.sent(SubscriptionRequest::Publish, 0, track("a"));
+        let sent = subscribe(&mut subscriptions, 3);
+
+        // Assert: draft-23 §3.1
+        assert_eq!(unsent, Admission::Duplicate);
+        assert_eq!(sent, Admission::Admitted);
     }
 
     #[test]
