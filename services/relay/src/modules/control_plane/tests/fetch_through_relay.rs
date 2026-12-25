@@ -5,6 +5,7 @@
 use std::{sync::Arc, time::Duration};
 
 use moqt::{
+    fetch::FetchOption,
     publish::{GroupBoundary, OriginalPublisher, OutgoingObject, Retention},
     subscribe::SubscribeOption,
 };
@@ -307,6 +308,62 @@ async fn publisher_holding(relay: &RunningRelay, payloads: &[&'static str]) -> T
 
 const KEEP: Retention = Retention::For(Duration::from_secs(3600));
 
+async fn a_joining_fetch_reaches_the_publisher_that_is_ahead(
+    connect: impl AsyncFn(&RunningRelay) -> moqt::Session,
+) {
+    // Arrange: the newer publisher holds only a prefix of what the older one does
+    let relay = spawn_relay_for_both_drafts();
+    let _ahead = publisher_holding(&relay, &WHOLE_GROUP).await;
+    let _behind = publisher_holding(&relay, &WHOLE_GROUP[..2]).await;
+    let first = connect(&relay).await;
+    let _first_subscription = subscribe_track(&first, SubscribeOption::default()).await;
+    producers(&relay, 2).await;
+    let viewer = Viewer::join(&relay, &connect).await;
+
+    // Act
+    let objects = viewer.current_group().await;
+
+    // Assert
+    assert_eq!(objects, WHOLE_GROUP);
+}
+
+async fn a_joining_fetch_of_objects_only_a_gone_publisher_had_is_an_error(
+    connect: impl AsyncFn(&RunningRelay) -> moqt::Session,
+) {
+    // Arrange: a viewer is told (0, 3), which only the publisher that then
+    // leaves holds
+    let relay = spawn_relay_for_both_drafts();
+    let behind = publisher_holding(&relay, &[]).await;
+    let mut first = Viewer::join(&relay, &connect).await;
+    write_object(&behind, GroupBoundary::Next, "group-a").await;
+    first.receive("group-a").await;
+    write_object(&behind, GroupBoundary::Within, "group-b").await;
+    first.receive("group-b").await;
+    let ahead = publisher_holding(&relay, &WHOLE_GROUP).await;
+    producers(&relay, 2).await;
+    let viewer = Viewer::join(&relay, &connect).await;
+    assert_eq!(
+        viewer.subscription.content_exists().largest(),
+        Some(location(0, 3))
+    );
+    drop(ahead);
+    producers(&relay, 1).await;
+    let mut subscriber = viewer.session.subscriber();
+
+    // Act
+    let fetched =
+        within(subscriber.fetch_relative_joining(&viewer.subscription, 0, FetchOption::default()))
+            .await;
+
+    // Assert: draft-14 §9.16.3; no success that ends before an object the
+    // relay knows to exist
+    assert!(
+        fetched.is_err(),
+        "answered {:?}",
+        fetched.ok().map(|handle| handle.end_location)
+    );
+}
+
 async fn a_joining_fetch_reads_an_object_evicted_from_the_middle_of_the_open_group(
     connect: impl AsyncFn(&RunningRelay) -> moqt::Session,
 ) {
@@ -460,6 +517,12 @@ macro_rules! on_both_drafts {
 }
 
 on_both_drafts! {
+    a_joining_fetch_reaches_the_publisher_that_is_ahead:
+        draft14_joining_fetch_reaches_the_publisher_that_is_ahead,
+        draft18_joining_fetch_reaches_the_publisher_that_is_ahead;
+    a_joining_fetch_of_objects_only_a_gone_publisher_had_is_an_error:
+        draft14_joining_fetch_of_objects_only_a_gone_publisher_had_is_an_error,
+        draft18_joining_fetch_of_objects_only_a_gone_publisher_had_is_an_error;
     a_joining_fetch_reads_an_object_evicted_from_the_middle_of_the_open_group:
         draft14_joining_fetch_reads_an_object_evicted_from_the_middle_of_the_open_group,
         draft18_joining_fetch_reads_an_object_evicted_from_the_middle_of_the_open_group;

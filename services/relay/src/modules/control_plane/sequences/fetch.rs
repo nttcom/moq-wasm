@@ -21,10 +21,13 @@ use crate::modules::{
             track_cache::{FetchRangeResolution, ReportedLargest, TrackCache},
         },
         egress::fetch_delivery::EgressFetchRequest,
-        ingress::fetch_ingest::FillBudget,
+        ingress::fetch_ingest::{FetchIngest, FillBudget},
     },
     directory::InMemoryLocalPubSubDirectory,
-    domain::{session_id::SessionId, session_peer::SessionPeer, track_key::TrackKey},
+    domain::{
+        location_cursor::LocationCursor, session_id::SessionId, session_peer::SessionPeer,
+        track_key::TrackKey,
+    },
     session::{
         handler::fetch::FetchHandler,
         running_fetches::{RunningFetch, RunningFetches},
@@ -52,6 +55,20 @@ struct FetchTarget {
     start_location: moqt::object::Location,
     end_location: moqt::object::Location,
     reported_largest: ReportedLargest,
+}
+
+impl FetchTarget {
+    /// The end of the part of the range the relay knows to hold objects, or
+    /// `None` when it knows of no object at or past the start.
+    fn known_end(&self, cache_store: &TrackCacheStore) -> Option<LocationCursor> {
+        let largest = cache_store
+            .get(&self.track_key)
+            .and_then(|cache| cache.largest_known())
+            .max(self.reported_largest.largest)?;
+        let known_end =
+            LocationCursor::after(largest).min(LocationCursor::fetch_end(self.end_location));
+        (LocationCursor::At(self.start_location) < known_end).then_some(known_end)
+    }
 }
 
 /// A FETCH answered from the cache.
@@ -113,9 +130,12 @@ enum NoUpstreamFetch {
     /// No publisher answered FETCH_OK: `failure` is the last one's answer,
     /// `None` when there was none to ask. `nothing_to_give` when every answer
     /// says so (see `has_nothing_to_give`).
+    /// `cut_short` when a FETCH_OK ended before an object the relay knows to
+    /// exist.
     Refused {
         failure: Option<moqt::RequestFailure>,
         nothing_to_give: bool,
+        cut_short: bool,
     },
     /// draft-18 §2.4.2: the track is malformed whoever else publishes it, so
     /// no other publisher is tried. The FETCH is not answered yet.
@@ -287,9 +307,22 @@ impl Fetch {
         let mut tried = Vec::new();
         let mut last_error = None;
         let mut nothing_to_give = true;
+        let mut cut_short = false;
+        let known_end = target.known_end(&ctx.cache_store);
+        // draft-14 §9.16.3: the response must not end before an object known
+        // to exist, so the next publisher is asked.
+        let falls_short = |prepared: &PreparedUpstreamFetch| {
+            known_end.is_some_and(|known_end| {
+                LocationCursor::fetch_end(prepared.handle.end_location) < known_end
+            })
+        };
         for publisher_session_id in Self::subscribed_publishers(table, requester, target) {
             tried.push(publisher_session_id);
             match Self::fetch_from(forwarder, publisher_session_id, target).await {
+                Ok(prepared) if falls_short(&prepared) => {
+                    cut_short = true;
+                    Self::cancel(forwarder, &prepared).await;
+                }
                 Ok(prepared) => return Ok(prepared),
                 Err(failure) if refused_as_malformed(&failure) => {
                     return Err(NoUpstreamFetch::MalformedTrack {
@@ -318,6 +351,10 @@ impl Fetch {
             }
             tried.push(publisher_session_id);
             match Self::fetch_from(forwarder, publisher_session_id, target).await {
+                Ok(prepared) if falls_short(&prepared) => {
+                    cut_short = true;
+                    Self::cancel(forwarder, &prepared).await;
+                }
                 Ok(prepared) => return Ok(prepared),
                 Err(failure) if refused_as_malformed(&failure) => {
                     return Err(NoUpstreamFetch::MalformedTrack {
@@ -332,7 +369,7 @@ impl Fetch {
             }
         }
 
-        if last_error.is_none() {
+        if last_error.is_none() && !cut_short {
             tracing::warn!(
                 track_namespace = %target.track_key.track_namespace,
                 track_name = %target.track_key.track_name,
@@ -342,6 +379,7 @@ impl Fetch {
         Err(NoUpstreamFetch::Refused {
             failure: last_error,
             nothing_to_give,
+            cut_short,
         })
     }
 
@@ -364,6 +402,20 @@ impl Fetch {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    async fn cancel(forwarder: &ControlMessageForwarder, prepared: &PreparedUpstreamFetch) {
+        tracing::debug!(
+            publisher_session_id = prepared.upstream_publisher_session_id,
+            end_location = ?prepared.handle.end_location,
+            "upstream FETCH_OK ends before an object the relay knows of"
+        );
+        FetchIngest::cancel_upstream_fetch(
+            forwarder.repository.clone(),
+            prepared.upstream_publisher_session_id,
+            &prepared.handle,
+        )
+        .await;
     }
 
     async fn fetch_from(

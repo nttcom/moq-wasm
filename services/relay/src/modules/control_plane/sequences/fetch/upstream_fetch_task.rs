@@ -91,6 +91,7 @@ impl UpstreamFetchTask {
                 Err(NoUpstreamFetch::Refused {
                     failure,
                     nothing_to_give,
+                    cut_short,
                 }) => {
                     match start.fallback {
                         Some(source) if nothing_to_give => {
@@ -103,6 +104,15 @@ impl UpstreamFetchTask {
                                 running_fetch: start.running_fetch,
                             };
                             cached.serve(&start.ctx, start.handler.as_ref()).await;
+                        }
+                        _ if cut_short => {
+                            let _ = start
+                                .handler
+                                .error(
+                                    RequestErrorCode::InternalError,
+                                    "No publisher has the whole range".to_string(),
+                                )
+                                .await;
                         }
                         _ => {
                             let (code, reason) = failure.map_or_else(
