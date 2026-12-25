@@ -12,7 +12,9 @@ use incoming::IncomingRequestTask;
 use super::{
     ControlChannel, RequestStreamKind, Scope,
     message_stream::{MessageDecoder, MessageReceiver},
-    messages::{self, Message, RequestErrorMessage, has_mandatory_track_property},
+    messages::{
+        self, Message, RequestErrorMessage, RequestOkMessage, has_mandatory_track_property,
+    },
 };
 use crate::{
     SessionEvent,
@@ -122,6 +124,23 @@ fn accept_request_go_away(scope: &Scope, received_before: bool, new_session_uri:
             false
         }
     }
+}
+
+/// §10.5: only TRACK_STATUS_OK carries Track Properties; `request` is `None`
+/// for a REQUEST_UPDATE_OK. `false` after closing the session on any other
+/// REQUEST_OK that carries one.
+fn accept_request_ok(
+    scope: &Scope,
+    request: Option<&RequestStreamKind>,
+    ok: &RequestOkMessage,
+) -> bool {
+    if request == Some(&RequestStreamKind::TrackStatus)
+        || ok.track_properties.iter().next().is_none()
+    {
+        return true;
+    }
+    close_on_violation(scope, "Track Properties in a REQUEST_OK");
+    false
 }
 
 /// §10.6.1: a Redirect a server receives names no Connect URI, and one
