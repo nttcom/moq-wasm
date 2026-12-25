@@ -158,40 +158,58 @@ fn accept_request_go_away(scope: &Scope, received_before: bool, new_session_uri:
     }
 }
 
-/// draft-23 §9.3: the parameters and Track Properties of a REQUEST_OK depend
-/// on the request it answers; `request` is `None` for a REQUEST_UPDATE_OK.
-/// `false` after closing the session on one that does not belong.
+/// §10.2.1: whether the REQUEST_OK answering `request` takes `parameter`;
+/// `request` is `None` for a REQUEST_UPDATE_OK. The decoder has already
+/// refused what no REQUEST_OK takes.
+fn request_ok_takes(request: Option<&RequestStreamKind>, parameter: &Parameter) -> bool {
+    match request {
+        // §10.14: TRACK_STATUS_OK holds what SUBSCRIBE_OK would.
+        None | Some(RequestStreamKind::TrackStatus) => {
+            matches!(
+                parameter,
+                Parameter::Expires(_) | Parameter::LargestObject(_)
+            )
+        }
+        Some(RequestStreamKind::Publish) => !matches!(parameter, Parameter::LargestObject(_)),
+        Some(_) => false,
+    }
+}
+
+/// draft-18 §10.5, draft-23 §9.3: the parameters and Track Properties of a
+/// REQUEST_OK depend on the request it answers; `request` is `None` for a
+/// REQUEST_UPDATE_OK. `false` after closing the session on one that does not
+/// belong.
 fn accept_request_ok(
     scope: &Scope,
     request: Option<&RequestStreamKind>,
     ok: &RequestOkMessage,
 ) -> bool {
-    if scope.revision() == Revision::Draft18 {
-        return true;
-    }
-    let (largest_object, track_properties) = match request {
-        Some(RequestStreamKind::Fetch | RequestStreamKind::TrackStatus) => (true, true),
-        None => (true, false),
-        Some(_) => (false, false),
+    let draft23 = scope.revision() == Revision::Draft23;
+    let takes_properties = matches!(request, Some(RequestStreamKind::TrackStatus))
+        || (draft23 && matches!(request, Some(RequestStreamKind::Fetch)));
+    let takes = |parameter: &Parameter| {
+        if !draft23 {
+            return request_ok_takes(request, parameter);
+        }
+        !matches!(parameter, Parameter::LargestObject(_))
+            || matches!(
+                request,
+                None | Some(RequestStreamKind::Fetch | RequestStreamKind::TrackStatus)
+            )
     };
-    let violation = if !track_properties && ok.track_properties.iter().next().is_some() {
-        Some((CloseCode::InvalidField, "Track Properties in a REQUEST_OK"))
-    } else {
-        ok.parameters
-            .iter()
-            .any(|parameter| !largest_object && matches!(parameter, Parameter::LargestObject(_)))
-            .then_some((
+    let (close_code, violation) =
+        if !takes_properties && ok.track_properties.iter().next().is_some() {
+            (CloseCode::InvalidField, "Track Properties in a REQUEST_OK")
+        } else if !ok.parameters.iter().all(takes) {
+            (
                 CloseCode::InvalidParameter,
                 "message parameter not allowed in this REQUEST_OK",
-            ))
-    };
-    match violation {
-        Some((close_code, reason)) => {
-            close_on_violation(scope, close_code, reason);
-            false
-        }
-        None => true,
-    }
+            )
+        } else {
+            return true;
+        };
+    close_on_violation(scope, close_code, violation);
+    false
 }
 
 /// §10.6.1: a Redirect a server receives names no Connect URI, and one

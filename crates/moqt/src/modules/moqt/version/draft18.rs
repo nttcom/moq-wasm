@@ -5747,6 +5747,150 @@ mod tests {
         messages::frame(Revision::Draft18, messages::REQUEST_UPDATE, &payload).unwrap()
     }
 
+    fn raw_draft18_request_ok(
+        parameters: &[parameters::Parameter],
+        track_properties: &[KeyValuePair],
+    ) -> BytesMut {
+        let mut payload = BytesMut::new();
+        parameters::put_parameters(Revision::Draft18, &mut payload, parameters).unwrap();
+        codec::put_key_value_pairs(&mut payload, track_properties).unwrap();
+        messages::frame(Revision::Draft18, messages::REQUEST_OK, &payload).unwrap()
+    }
+
+    /// Writes `request_ok` raw where `answering` names it, and returns the code
+    /// the endpoint that reads it closes the session with, `None` while the
+    /// session is still open after `wait`.
+    async fn close_code_over_request_ok(
+        answering: &str,
+        request_ok: &BytesMut,
+        wait: Duration,
+    ) -> Option<Option<u32>> {
+        let (client, server) =
+            spawn_connected_draft18_sessions("draft18-request-ok-scope", "moqt").await;
+        if answering == "REQUEST_UPDATE_OK on a PUBLISH" {
+            let (sender, _receiver, _accepted) = accepted_raw_publish(&client, &server).await;
+            sender.send(request_ok).await.unwrap();
+            return close_code(&client, wait).await;
+        }
+        if answering == "REQUEST_UPDATE_OK" {
+            let subscription = subscribed(&client, &server, SubscribeOption::default()).await;
+            let stream = incoming_stream(&server, subscription.request_id());
+            stream.sender.send(request_ok).await.unwrap();
+            return close_code(&server, wait).await;
+        }
+        let publisher = client.publisher();
+        let subscriber = client.subscriber();
+        let request = answering.to_string();
+        let requesting = tokio::spawn(async move {
+            match request.as_str() {
+                "PUBLISH_OK" => drop(
+                    publisher
+                        .publish(["ns"].into(), "track".into(), PublishOption::default())
+                        .await,
+                ),
+                "PUBLISH_NAMESPACE_OK" => drop(publisher.publish_namespace(["ns"].into()).await),
+                "SUBSCRIBE_NAMESPACE_OK" => drop(
+                    subscriber
+                        .subscribe_namespace(["ns"].into(), NamespaceInterest::Namespaces)
+                        .await,
+                ),
+                "TRACK_STATUS_OK" => drop(
+                    subscriber
+                        .track_status(["ns"].into(), "track".into(), vec![])
+                        .await,
+                ),
+                request => panic!("unknown request {request}"),
+            }
+        });
+        let event = next_event(&server).await;
+        let request_id = match &event {
+            SessionEvent::Publish(handler) => handler.request_id,
+            SessionEvent::PublishNamespace(handler) => handler.request_id(),
+            SessionEvent::SubscribeNameSpace(handler) => handler.request_id(),
+            SessionEvent::TrackStatus(handler) => handler.request_id(),
+            event => panic!("{answering}: {event:?}"),
+        };
+        let stream = incoming_stream(&server, request_id);
+        stream.sender.send(request_ok).await.unwrap();
+        let code = close_code(&server, wait).await;
+        if code.is_some() {
+            within(requesting).await.unwrap();
+        }
+        code
+    }
+
+    #[tokio::test]
+    async fn track_properties_in_a_request_ok_close_the_session() {
+        // Arrange
+        let properties = [KeyValuePair {
+            key: 0x30,
+            value: VariantType::Even(1),
+        }];
+        let request_ok = raw_draft18_request_ok(&[], &properties);
+        for answering in [
+            "PUBLISH_OK",
+            "PUBLISH_NAMESPACE_OK",
+            "SUBSCRIBE_NAMESPACE_OK",
+            "REQUEST_UPDATE_OK",
+            "REQUEST_UPDATE_OK on a PUBLISH",
+        ] {
+            // Act
+            let code = close_code_over_request_ok(answering, &request_ok, DISCONNECT_TIMEOUT).await;
+
+            // Assert: §10.5 PROTOCOL_VIOLATION
+            assert_eq!(code, Some(Some(0x3)), "{answering}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_parameter_its_request_ok_does_not_take_closes_the_session() {
+        // Arrange
+        let largest = parameters::Parameter::LargestObject(location(1, 0));
+        let forward = parameters::Parameter::Forward(true);
+        let priority = parameters::Parameter::SubscriberPriority(1);
+        let expires = parameters::Parameter::Expires(1_000);
+        for (answering, parameter) in [
+            ("PUBLISH_OK", &largest),
+            ("PUBLISH_NAMESPACE_OK", &expires),
+            ("SUBSCRIBE_NAMESPACE_OK", &largest),
+            ("TRACK_STATUS_OK", &forward),
+            ("REQUEST_UPDATE_OK", &priority),
+            ("REQUEST_UPDATE_OK on a PUBLISH", &forward),
+        ] {
+            let request_ok = raw_draft18_request_ok(std::slice::from_ref(parameter), &[]);
+
+            // Act
+            let code = close_code_over_request_ok(answering, &request_ok, DISCONNECT_TIMEOUT).await;
+
+            // Assert: §10.2.1 PROTOCOL_VIOLATION
+            assert_eq!(code, Some(Some(0x3)), "{answering} with {parameter:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_parameter_its_request_ok_takes_keeps_the_session_open() {
+        // Arrange
+        let largest = parameters::Parameter::LargestObject(location(1, 0));
+        let expires = parameters::Parameter::Expires(1_000);
+        for (answering, parameter) in [
+            ("PUBLISH_OK", &expires),
+            ("TRACK_STATUS_OK", &expires),
+            ("TRACK_STATUS_OK", &largest),
+            ("REQUEST_UPDATE_OK", &expires),
+            ("REQUEST_UPDATE_OK on a PUBLISH", &largest),
+        ] {
+            let request_ok = raw_draft18_request_ok(std::slice::from_ref(parameter), &[]);
+
+            // Act
+            let code =
+                close_code_over_request_ok(answering, &request_ok, Duration::from_millis(100))
+                    .await;
+
+            // Assert
+            assert_eq!(code, None, "{answering} with {parameter:?}");
+        }
+    }
+
     #[tokio::test]
     async fn a_request_update_keeps_what_it_does_not_change() {
         // Arrange
