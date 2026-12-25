@@ -210,23 +210,36 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_draft23_fin_inside_an_object_leaves_the_receiving_session_open() {
-        // Arrange
-        let (track, mut receiver, mut stream, header) =
-            raw_subgroup_stream("uni-object-truncated").await;
-        // ID Delta 0, no properties, 1 byte of a 2-byte Payload
-        let bytes = [&header[..], &[0, 0, 2, b'x']].concat();
+    async fn a_draft23_object_that_breaks_no_must_leaves_the_receiving_session_open() {
+        let mut over_limit = BytesMut::from(&[0, 0][..]);
+        codec::put_vi64(&mut over_limit, 16 * 1024 * 1024 + 1);
+        for (case, object, finished) in [
+            // ID Delta 0, no properties, 1 byte of a 2-byte Payload
+            ("a FIN inside the Object", vec![0, 0, 2, b'x'], true),
+            (
+                "a Payload Length over the local limit",
+                over_limit.to_vec(),
+                false,
+            ),
+        ] {
+            // Arrange
+            let (track, mut receiver, mut stream, header) =
+                raw_subgroup_stream("uni-object-no-violation").await;
+            let bytes = [&header[..], &object].concat();
 
-        // Act
-        stream.send(&BytesMut::from(&bytes[..])).await.unwrap();
-        stream.close().unwrap();
-        let failed = within(fails(&mut receiver)).await;
+            // Act
+            stream.send(&BytesMut::from(&bytes[..])).await.unwrap();
+            if finished {
+                stream.close().unwrap();
+            }
+            let failed = within(fails(&mut receiver)).await;
 
-        // Assert: §11.3 only says SHOULD
-        assert!(failed);
-        // `track.server` is the subscribing side here
-        let subscriber = track.server.subscriber();
-        assert!(!subscriber.session.connection().closed_locally());
+            // Assert: §11.3 only says SHOULD for the FIN
+            assert!(failed, "{case}");
+            // `track.server` is the subscribing side here
+            let subscriber = track.server.subscriber();
+            assert!(!subscriber.session.connection().closed_locally(), "{case}");
+        }
     }
 
     #[tokio::test]

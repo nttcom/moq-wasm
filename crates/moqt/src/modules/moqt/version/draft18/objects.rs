@@ -675,6 +675,7 @@ impl DataStream {
         let frame = self.frames.receive().await;
         if let Err(StreamReceiveError::Decode(reason)) = &frame {
             match self.frames.close_code() {
+                _ if self.frames.over_local_limit() => {}
                 // §11.3 only says SHOULD for a FIN inside an Object
                 Some(CloseCode::TruncatedObject) => {}
                 close_code => self.close_session(close_code, reason),

@@ -32,6 +32,7 @@ pub enum StreamReceiveError {
 pub struct StreamReceiver<const U: usize, D: Decoder> {
     framed_read: FramedRead<Reader, D>,
     close_code: Option<CloseCode>,
+    over_local_limit: bool,
 }
 
 impl<const U: usize, D: Decoder<Error = std::io::Error>> StreamReceiver<U, D> {
@@ -41,12 +42,19 @@ impl<const U: usize, D: Decoder<Error = std::io::Error>> StreamReceiver<U, D> {
         Self {
             framed_read,
             close_code: None,
+            over_local_limit: false,
         }
     }
 
     /// The draft-23 session close code of the last decode failure.
     pub(crate) fn close_code(&self) -> Option<CloseCode> {
         self.close_code
+    }
+
+    /// The last decode failure was a length over this implementation's own
+    /// limit, which breaks no rule of the draft.
+    pub(crate) fn over_local_limit(&self) -> bool {
+        self.over_local_limit
     }
 
     pub(crate) fn stop(&mut self, error_code: u64) {
@@ -60,10 +68,12 @@ impl<const U: usize, D: Decoder<Error = std::io::Error>> StreamReceiver<U, D> {
             Some(Err(error)) => match transport_error(&error) {
                 Some(read_error) => Err(StreamReceiveError::Closed(read_error.clone())),
                 None => {
-                    self.close_code = error
+                    let decode_error = error
                         .get_ref()
-                        .and_then(|inner| inner.downcast_ref::<DecodeError>())
-                        .and_then(DecodeError::close_code);
+                        .and_then(|inner| inner.downcast_ref::<DecodeError>());
+                    self.close_code = decode_error.and_then(DecodeError::close_code);
+                    self.over_local_limit =
+                        matches!(decode_error, Some(DecodeError::LengthOverLimit(_)));
                     Err(StreamReceiveError::Decode(error.to_string()))
                 }
             },
