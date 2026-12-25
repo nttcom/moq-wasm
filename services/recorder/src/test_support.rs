@@ -1549,7 +1549,7 @@ impl ErrorLogs {
 
         let logs = Self::default();
         let subscriber = tracing_subscriber::registry().with(logs.clone());
-        (logs, tracing::subscriber::set_default(subscriber))
+        (logs, telemetry_otlp::testing::set_default(subscriber))
     }
 
     pub(crate) fn take(&self) -> Vec<ErrorLog> {

@@ -38,4 +38,5 @@ tokio = { workspace = true, features = ["test-util"] }
 http-server = { path = "../../crates/http-server", features = ["testing"] }
 moqt = { path = "../../crates/moqt", features = ["self-signed-cert"] }
 proptest = { workspace = true, features = ["std"] }
+telemetry-otlp = { path = "../../crates/telemetry-otlp", features = ["testing"] }
 tracing-subscriber = { workspace = true, features = ["registry", "std"] }
