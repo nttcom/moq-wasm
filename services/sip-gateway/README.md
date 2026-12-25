@@ -2,6 +2,8 @@
 
 Places and answers telephone calls over a SIP trunk (SIP/TLS + SDES-SRTP G.711) and bridges each call's audio bidirectionally to a MoQT room as an Opus MSF broadcast (`<room>/phone/<call_id>`). Design: [architecture.md](../../docs/architecture/sip-gateway/architecture.md).
 
+**Experimental**: this repository has no container image or Helm template for it, so you build and run the binary yourself, and its API may change without a migration path.
+
 ## Run
 
 Run against a local Asterisk test trunk, relay, VTS, and the browser Phone example:
