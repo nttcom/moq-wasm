@@ -21,6 +21,14 @@ struct FileUrl {
     url: String,
 }
 
+/// The recorder's codes for something that does not exist.
+const MISSING_CODES: [&str; 4] = ["no_recording", "no_file", "no_transcript", "no_frame"];
+
+#[derive(Deserialize)]
+struct ErrorAnswer {
+    error: String,
+}
+
 #[derive(Deserialize)]
 struct RecordingRoom {
     namespace_prefix: String,
@@ -69,7 +77,7 @@ impl RecorderClient {
             .await?;
         match response.status() {
             StatusCode::OK => Ok(response.bytes().await?),
-            status => anyhow::bail!("the recorder answered {status}"),
+            status => Err(refused(status, &error_code(response).await)),
         }
     }
 
@@ -79,20 +87,17 @@ impl RecorderClient {
         app_id: &str,
         id: &str,
         name: &str,
-    ) -> anyhow::Result<Option<Url>> {
+    ) -> anyhow::Result<Result<Url, &'static str>> {
         let mut url = self.url(&["apps", app_id, "recordings", id, "file"]);
         url.query_pairs_mut().append_pair("name", name);
-        let response = self.get(url, token).await?;
-        match response.status() {
-            StatusCode::OK => {
-                let answer: FileUrl = response.json().await?;
-                Ok(Some(
-                    Url::parse(&answer.url).context("the recorder answered no URL")?,
-                ))
-            }
-            StatusCode::NOT_FOUND | StatusCode::FORBIDDEN => Ok(None),
-            status => anyhow::bail!("the recorder answered {status}"),
-        }
+        let response = match found(self.get(url, token).await?).await? {
+            Ok(response) => response,
+            Err(missing) => return Ok(Err(missing)),
+        };
+        let answer: FileUrl = response.json().await?;
+        Ok(Ok(
+            Url::parse(&answer.url).context("the recorder answered no URL")?
+        ))
     }
 
     pub(crate) async fn transcript(
@@ -100,8 +105,8 @@ impl RecorderClient {
         token: &str,
         app_id: &str,
         id: &str,
-    ) -> anyhow::Result<Option<Bytes>> {
-        self.optional_bytes(
+    ) -> anyhow::Result<Result<Bytes, &'static str>> {
+        self.bytes_found(
             self.url(&["apps", app_id, "recordings", id, "transcript"]),
             token,
         )
@@ -114,20 +119,22 @@ impl RecorderClient {
         app_id: &str,
         id: &str,
         name: &str,
-    ) -> anyhow::Result<Option<Bytes>> {
-        self.optional_bytes(
+    ) -> anyhow::Result<Result<Bytes, &'static str>> {
+        self.bytes_found(
             self.url(&["apps", app_id, "recordings", id, "frames", name]),
             token,
         )
         .await
     }
 
-    async fn optional_bytes(&self, url: Url, token: &str) -> anyhow::Result<Option<Bytes>> {
-        let response = self.get(url, token).await?;
-        match response.status() {
-            StatusCode::OK => Ok(Some(response.bytes().await?)),
-            StatusCode::NOT_FOUND => Ok(None),
-            status => anyhow::bail!("the recorder answered {status}"),
+    async fn bytes_found(
+        &self,
+        url: Url,
+        token: &str,
+    ) -> anyhow::Result<Result<Bytes, &'static str>> {
+        match found(self.get(url, token).await?).await? {
+            Ok(response) => Ok(Ok(response.bytes().await?)),
+            Err(missing) => Ok(Err(missing)),
         }
     }
 
@@ -142,11 +149,14 @@ impl RecorderClient {
         let response = self
             .send(self.http.get(url).timeout(self.search_timeout), token)
             .await?;
-        match response.status() {
-            StatusCode::OK => Ok(SearchAnswer::Results(response.bytes().await?)),
-            StatusCode::BAD_REQUEST => Ok(SearchAnswer::InvalidQuery),
-            StatusCode::SERVICE_UNAVAILABLE => Ok(SearchAnswer::Unavailable),
-            status => anyhow::bail!("the recorder answered {status}"),
+        let status = response.status();
+        if status == StatusCode::OK {
+            return Ok(SearchAnswer::Results(response.bytes().await?));
+        }
+        match error_code(response).await.as_str() {
+            "invalid_query" => Ok(SearchAnswer::InvalidQuery),
+            "search_unavailable" => Ok(SearchAnswer::Unavailable),
+            code => Err(refused(status, code)),
         }
     }
 
@@ -157,7 +167,7 @@ impl RecorderClient {
             .await?;
         match response.status() {
             StatusCode::NO_CONTENT => Ok(()),
-            status => anyhow::bail!("the recorder answered {status}"),
+            status => Err(refused(status, &error_code(response).await)),
         }
     }
 
@@ -171,12 +181,11 @@ impl RecorderClient {
         let response = self
             .get(self.url(&["apps", app_id, "recordings", id]), token)
             .await?;
-        match response.status() {
-            StatusCode::OK => Ok(Some(
+        match found(response).await? {
+            Ok(response) => Ok(Some(
                 response.json::<RecordingRoom>().await?.namespace_prefix,
             )),
-            StatusCode::NOT_FOUND => Ok(None),
-            status => anyhow::bail!("the recorder answered {status}"),
+            Err(_) => Ok(None),
         }
     }
 
@@ -193,12 +202,15 @@ impl RecorderClient {
         let response = tokio::time::timeout(REPLAY_HEADERS_TIMEOUT, self.send(request, token))
             .await
             .context("the recorder did not answer in time")??;
-        match response.status() {
-            StatusCode::OK => Ok(PublishAnswer::Stream(response)),
-            StatusCode::NOT_FOUND => Ok(PublishAnswer::NotFound),
-            StatusCode::CONFLICT => Ok(PublishAnswer::NotReplayable),
-            StatusCode::SERVICE_UNAVAILABLE => Ok(PublishAnswer::Busy),
-            status => anyhow::bail!("the recorder answered {status}"),
+        let status = response.status();
+        if status == StatusCode::OK {
+            return Ok(PublishAnswer::Stream(response));
+        }
+        match error_code(response).await.as_str() {
+            "no_recording" => Ok(PublishAnswer::NotFound),
+            "recording_not_finished" | "recording_not_moq" => Ok(PublishAnswer::NotReplayable),
+            "replay_busy" => Ok(PublishAnswer::Busy),
+            code => Err(refused(status, code)),
         }
     }
 
@@ -227,6 +239,35 @@ impl RecorderClient {
             .extend(segments);
         url
     }
+}
+
+/// The answer, or the code that says what does not exist.
+async fn found(
+    response: reqwest::Response,
+) -> anyhow::Result<Result<reqwest::Response, &'static str>> {
+    let status = response.status();
+    if status == StatusCode::OK {
+        return Ok(Ok(response));
+    }
+    let code = error_code(response).await;
+    match MISSING_CODES.into_iter().find(|missing| *missing == code) {
+        Some(missing) => Ok(Err(missing)),
+        None => Err(refused(status, &code)),
+    }
+}
+
+/// The `error` of a refusal, empty when the body has none. Only this tells what
+/// is wrong: one status covers several causes, and a proxy sends them too.
+async fn error_code(response: reqwest::Response) -> String {
+    response
+        .json::<ErrorAnswer>()
+        .await
+        .map(|answer| answer.error)
+        .unwrap_or_default()
+}
+
+fn refused(status: StatusCode, code: &str) -> anyhow::Error {
+    anyhow::anyhow!("the recorder answered {status} {code:?}")
 }
 
 #[cfg(test)]
