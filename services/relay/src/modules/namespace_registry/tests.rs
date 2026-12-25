@@ -191,7 +191,7 @@ async fn a_namespace_no_subscription_covers_is_neither_sent_nor_recorded() {
     let (new_session, peer) = ScriptedPeer::new_session(SUBSCRIBER);
     let (mut repository, _session_added_receiver) = session_repository();
     repository.add(new_session);
-    let sessions = tokio::sync::Mutex::new(repository);
+    let sessions = Arc::new(tokio::sync::Mutex::new(repository));
     let registry = Arc::new(NamespaceRegistry::default());
     registry
         .state()
@@ -236,4 +236,32 @@ async fn a_client_that_never_answers_an_announcement_is_told_when_the_namespace_
 
     // Assert: only a refusal or a cancel goes without a DONE (draft-14 §6.2)
     assert_eq!(recorded.publish_namespace_dones().len(), 1);
+}
+
+#[tokio::test]
+async fn queued_announcements_and_withdrawals_reach_the_subscriber_in_order() {
+    // Arrange: the subscriber takes nothing yet
+    let delay = Arc::new(tokio::sync::Semaphore::new(0));
+    let (session, recorded) = recorded_session_delaying_publish_namespace(delay.clone());
+    let (registry, sessions) = registry_with_session(SessionPeer::Client, session);
+
+    // Act
+    for _ in 0..2 {
+        registry.enqueue(&sessions, published_to_client()).await;
+        registry
+            .enqueue(&sessions, publisher_withdrew_from_client())
+            .await;
+    }
+    delay.add_permits(2);
+    registry
+        .deliver(&sessions, publisher_withdrew_from_client())
+        .await;
+
+    // Assert
+    let publish = format!("publish {NAMESPACE}");
+    let done = format!("done {NAMESPACE}");
+    assert_eq!(
+        recorded.namespace_announcements(),
+        [publish.clone(), done.clone(), publish, done]
+    );
 }

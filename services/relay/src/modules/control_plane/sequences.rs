@@ -46,11 +46,14 @@ use crate::modules::{
         track_key::TrackKey,
     },
     namespace_registry::announcement::{Announcement, AnnouncementKind},
-    session::running_fetches::RunningFetch,
-    session::subscription::{DownstreamSubscription, UpstreamSubscription},
+    session::{
+        running_fetches::RunningFetch,
+        session_closed::session_left,
+        subscription::{DownstreamSubscription, UpstreamSubscription},
+    },
 };
 use tokio::sync::oneshot;
-use tracing::Span;
+use tracing::{Instrument, Span};
 
 /// `tracing` ignores a field the current span did not declare.
 pub(crate) async fn record_upstream_relay(
@@ -206,29 +209,42 @@ pub(crate) async fn withdraw_released_track_route(
     }
 }
 
+/// Queues the UNSUBSCRIBE behind what is already waiting for the publisher.
 pub(crate) async fn release_upstream(
     forwarder: &ControlMessageForwarder,
     publisher_session_id: SessionId,
     subscription: &UpstreamSubscription,
 ) {
-    let upstream_request_id = subscription.request_id();
-    if let Err(err) = forwarder
-        .unsubscribe(publisher_session_id, subscription)
-        .await
-    {
-        tracing::warn!(
-            error = ?err,
-            publisher_session_id = %publisher_session_id,
-            request_id = %upstream_request_id,
-            "failed to forward upstream unsubscribe"
-        );
-    } else {
-        tracing::debug!(
-            publisher_session_id = %publisher_session_id,
-            request_id = %upstream_request_id,
-            "forwarded upstream UNSUBSCRIBE"
-        );
-    }
+    let subscription = subscription.clone();
+    let sender = forwarder.clone();
+    let send = async move {
+        let upstream_request_id = subscription.request_id();
+        match sender
+            .unsubscribe(publisher_session_id, &subscription)
+            .await
+        {
+            Ok(()) => tracing::debug!(
+                publisher_session_id = %publisher_session_id,
+                request_id = %upstream_request_id,
+                "forwarded upstream UNSUBSCRIBE"
+            ),
+            Err(error) if session_left(&error) => tracing::debug!(
+                ?error,
+                publisher_session_id = %publisher_session_id,
+                request_id = %upstream_request_id,
+                "publisher left before the upstream UNSUBSCRIBE"
+            ),
+            Err(error) => tracing::warn!(
+                ?error,
+                publisher_session_id = %publisher_session_id,
+                request_id = %upstream_request_id,
+                "failed to forward upstream unsubscribe"
+            ),
+        }
+    };
+    forwarder
+        .queue(publisher_session_id, send.in_current_span())
+        .await;
 }
 
 pub(crate) async fn register_published_subscription(
@@ -424,6 +440,7 @@ mod tests {
                 published(),
             )
             .await;
+            ctx.forwarder.queues.flushed_all().await;
 
             // Assert
             assert!(forward, "{initiator:?}");

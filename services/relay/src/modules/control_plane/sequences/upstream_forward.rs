@@ -1,10 +1,10 @@
-use moqt::TransportSendError;
+use tracing::Instrument;
 
 use crate::modules::{
     control_plane::control_message_forwarder::ControlMessageForwarder,
     directory::InMemoryLocalPubSubDirectory,
     domain::{session_id::SessionId, track_key::TrackKey},
-    session::session_closed::is_session_closed,
+    session::session_closed::session_left,
 };
 
 pub(crate) struct UpstreamForward;
@@ -22,42 +22,45 @@ impl UpstreamForward {
         else {
             return;
         };
-        match forwarder
-            .update_forward(publisher_session_id, &subscription, forward)
-            .await
-        {
-            Ok(()) => tracing::info!(
-                publisher_session_id,
-                track_namespace = %track_key.track_namespace,
-                track_name = %track_key.track_name,
-                request_id = subscription.request_id(),
-                forward,
-                "upstream Forward State updated"
-            ),
-            Err(error) if publisher_left(&error) => tracing::debug!(
-                %error,
-                publisher_session_id,
-                track_namespace = %track_key.track_namespace,
-                track_name = %track_key.track_name,
-                request_id = subscription.request_id(),
-                forward,
-                "publisher left before its upstream Forward State was updated"
-            ),
-            Err(error) => tracing::warn!(
-                %error,
-                publisher_session_id,
-                track_namespace = %track_key.track_namespace,
-                track_name = %track_key.track_name,
-                request_id = subscription.request_id(),
-                forward,
-                "failed to update the upstream Forward State"
-            ),
-        }
+        let sender = forwarder.clone();
+        let track_key = track_key.clone();
+        let send = async move {
+            match sender
+                .update_forward(publisher_session_id, &subscription, forward)
+                .await
+            {
+                Ok(()) => tracing::info!(
+                    publisher_session_id,
+                    track_namespace = %track_key.track_namespace,
+                    track_name = %track_key.track_name,
+                    request_id = subscription.request_id(),
+                    forward,
+                    "upstream Forward State updated"
+                ),
+                Err(error) if session_left(&error) => tracing::debug!(
+                    %error,
+                    publisher_session_id,
+                    track_namespace = %track_key.track_namespace,
+                    track_name = %track_key.track_name,
+                    request_id = subscription.request_id(),
+                    forward,
+                    "publisher left before its upstream Forward State was updated"
+                ),
+                Err(error) => tracing::warn!(
+                    %error,
+                    publisher_session_id,
+                    track_namespace = %track_key.track_namespace,
+                    track_name = %track_key.track_name,
+                    request_id = subscription.request_id(),
+                    forward,
+                    "failed to update the upstream Forward State"
+                ),
+            }
+        };
+        forwarder
+            .queue(publisher_session_id, send.in_current_span())
+            .await;
     }
-}
-
-fn publisher_left(error: &anyhow::Error) -> bool {
-    TransportSendError::in_chain(error).is_some_and(is_session_closed)
 }
 
 #[cfg(test)]
@@ -308,22 +311,5 @@ mod tests {
         // Assert
         assert!(published_forward);
         assert!(!updated);
-    }
-
-    #[test]
-    fn only_a_closed_publisher_session_counts_as_the_publisher_leaving() {
-        // Arrange
-        let closed = anyhow::Error::new(moqt::TransportSendError::SessionError {
-            reason: "webtransport error: closed".to_string(),
-        });
-        let other = anyhow::anyhow!("session not found");
-        let unencodable = anyhow::Error::new(moqt::TransportSendError::Unencodable {
-            source: anyhow::anyhow!("value of 2^62 or more"),
-        });
-
-        // Act / Assert
-        assert!(super::publisher_left(&closed));
-        assert!(!super::publisher_left(&other));
-        assert!(!super::publisher_left(&unencodable));
     }
 }

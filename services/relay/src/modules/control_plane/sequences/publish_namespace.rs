@@ -161,7 +161,7 @@ impl PublishNamespace {
             .announcements_of(track_namespace, publisher_peer);
         for announcement in announcements {
             ctx.namespaces
-                .deliver(&ctx.forwarder.repository, announcement)
+                .enqueue(&ctx.forwarder.repository, announcement)
                 .await;
         }
     }
@@ -193,8 +193,14 @@ impl PublishNamespace {
         ctx.namespaces
             .state()
             .unpublish(session_id, Some(handler.request_id()), track_namespace);
-        PublishNamespaceDone::notify_local_subscribers(ctx, session_id, true, track_namespace)
-            .await;
+        PublishNamespaceDone::notify_local_subscribers(
+            ctx,
+            session_id,
+            true,
+            track_namespace,
+            None,
+        )
+        .await;
         PublishNamespaceDone::withdraw_namespace_publication(ctx, track_namespace).await;
         if handler
             .error(

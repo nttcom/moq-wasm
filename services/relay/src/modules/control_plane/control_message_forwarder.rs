@@ -7,6 +7,7 @@ use moqt::{
 };
 
 use crate::modules::domain::track_key::{TrackName, TrackNamespace};
+use crate::modules::session::session_queues::SessionQueues;
 use crate::modules::{
     domain::{publish_done_reason::PublishDoneReason, session_id::SessionId},
     session::{
@@ -20,9 +21,21 @@ use crate::modules::{
 #[derive(Clone)]
 pub(crate) struct ControlMessageForwarder {
     pub(crate) repository: Arc<tokio::sync::Mutex<SessionRepository>>,
+    /// What is sent to a session on behalf of another one goes through here,
+    /// so no session's worker waits for it.
+    pub(crate) queues: SessionQueues,
 }
 
 impl ControlMessageForwarder {
+    /// Queues `send` behind what is already waiting for the session.
+    pub(crate) async fn queue(
+        &self,
+        session_id: SessionId,
+        send: impl Future<Output = ()> + Send + 'static,
+    ) {
+        self.queues.push(&self.repository, session_id, send).await;
+    }
+
     async fn publisher(&self, session_id: SessionId) -> Result<Box<dyn Publisher>, RequestFailure> {
         let publisher = self.repository.lock().await.publisher(session_id);
         publisher.ok_or(RequestFailure::SessionClosed(None))

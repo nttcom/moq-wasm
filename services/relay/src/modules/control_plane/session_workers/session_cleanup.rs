@@ -4,7 +4,7 @@ use crate::modules::{
     control_plane::{
         relay_context::RelayContext,
         sequences::{
-            has_track_publisher, publish_namespace_done::PublishNamespaceDone,
+            has_track_publisher, publish_namespace_done::PublishNamespaceDone, release_upstream,
             unsubscribe_namespace::UnsubscribeNamespace, withdraw_released_track_route,
         },
     },
@@ -33,6 +33,8 @@ pub(crate) async fn cleanup_session(session_id: SessionId, ctx: &RelayContext) {
         repository.remove(session_id);
         was_client
     };
+    ctx.namespaces.drop_announcements(session_id);
+    ctx.forwarder.queues.drop_session(session_id);
     #[cfg(test)]
     ctx.directory.steps.before(TrackStep::CleanUp).await;
     let removed_namespaces = ctx.namespaces.state().remove_session(session_id);
@@ -60,17 +62,13 @@ async fn cleanup_removed_session(
         )
         .await;
         for released in removed_downstream.released_upstream_subscriptions {
-            if released.publisher_session_id != removed_session_id
-                && let Err(err) = forwarder
-                    .unsubscribe(released.publisher_session_id, &released.subscription)
-                    .await
-            {
-                tracing::debug!(
-                    error = ?err,
-                    publisher_session_id = released.publisher_session_id,
-                    request_id = released.subscription.request_id(),
-                    "failed to forward upstream unsubscribe during session cleanup"
-                );
+            if released.publisher_session_id != removed_session_id {
+                release_upstream(
+                    forwarder,
+                    released.publisher_session_id,
+                    &released.subscription,
+                )
+                .await;
             }
         }
     }
@@ -100,6 +98,7 @@ async fn cleanup_removed_session(
             removed_session_id,
             was_client,
             &track_namespace,
+            None,
         )
         .await;
         if was_client {

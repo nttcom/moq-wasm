@@ -119,6 +119,7 @@ mod tests {
                 end,
             )
             .await;
+        ctx.upstream.forwarder.queues.flushed_all().await;
     }
 
     #[tokio::test]

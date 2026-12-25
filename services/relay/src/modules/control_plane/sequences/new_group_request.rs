@@ -1,3 +1,5 @@
+use tracing::Instrument;
+
 use super::subscribe::existing_track_largest;
 use crate::modules::{
     control_plane::relay_context::RelayContext,
@@ -44,31 +46,38 @@ impl NewGroupRequest {
             return;
         }
         for (publisher_session_id, subscription) in subscriptions {
-            match forwarder
-                .new_group_request(publisher_session_id, &subscription, new_group_request)
-                .await
-            {
-                Ok(true) => tracing::info!(
-                    subscriber_session_id = session_id,
-                    publisher_session_id,
-                    track_namespace = %track_key.track_namespace,
-                    track_name = %track_key.track_name,
-                    request_id = subscription.request_id(),
-                    new_group_request,
-                    "NEW_GROUP_REQUEST forwarded"
-                ),
-                Ok(false) => tracing::debug!(
-                    publisher_session_id,
-                    "NEW_GROUP_REQUEST not forwarded: the publisher's session cannot carry it"
-                ),
-                Err(error) => tracing::warn!(
-                    %error,
-                    publisher_session_id,
-                    track_namespace = %track_key.track_namespace,
-                    track_name = %track_key.track_name,
-                    "failed to forward NEW_GROUP_REQUEST"
-                ),
-            }
+            let sender = forwarder.clone();
+            let track_key = track_key.clone();
+            let send = async move {
+                match sender
+                    .new_group_request(publisher_session_id, &subscription, new_group_request)
+                    .await
+                {
+                    Ok(true) => tracing::info!(
+                        subscriber_session_id = session_id,
+                        publisher_session_id,
+                        track_namespace = %track_key.track_namespace,
+                        track_name = %track_key.track_name,
+                        request_id = subscription.request_id(),
+                        new_group_request,
+                        "NEW_GROUP_REQUEST forwarded"
+                    ),
+                    Ok(false) => tracing::debug!(
+                        publisher_session_id,
+                        "NEW_GROUP_REQUEST not forwarded: the publisher's session cannot carry it"
+                    ),
+                    Err(error) => tracing::warn!(
+                        %error,
+                        publisher_session_id,
+                        track_namespace = %track_key.track_namespace,
+                        track_name = %track_key.track_name,
+                        "failed to forward NEW_GROUP_REQUEST"
+                    ),
+                }
+            };
+            forwarder
+                .queue(publisher_session_id, send.in_current_span())
+                .await;
         }
     }
 }

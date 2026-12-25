@@ -1132,6 +1132,7 @@ impl UpstreamFetchReceiver for PendingFetchReceiver {
 
 #[derive(Clone)]
 pub(crate) struct MockSubscribeHandler {
+    pub(crate) track_namespace: TrackNamespace,
     pub(crate) forward: bool,
     pub(crate) understands_track_properties: bool,
     pub(crate) subscribe_ok_unencodable: bool,
@@ -1147,6 +1148,7 @@ pub(crate) struct MockSubscribeHandler {
 impl Default for MockSubscribeHandler {
     fn default() -> Self {
         Self {
+            track_namespace: ns("ns"),
             forward: true,
             understands_track_properties: true,
             subscribe_ok_unencodable: false,
@@ -1171,8 +1173,7 @@ impl SubscribeHandler for MockSubscribeHandler {
     }
 
     fn track_namespace(&self) -> &TrackNamespace {
-        static TRACK_NAMESPACE: LazyLock<TrackNamespace> = LazyLock::new(|| ns("ns"));
-        &TRACK_NAMESPACE
+        &self.track_namespace
     }
 
     fn track_name(&self) -> &TrackName {

@@ -20,18 +20,17 @@
 // UNSUBSCRIBE_NAMESPACE, refuse a forwarded PUBLISH_NAMESPACE or cancel one
 // accepted. Each session handles its requests one at a time,
 // and the sessions run concurrently. Each action is one step between two
-// awaits: a directory operation, or the decision, record and send of one
-// announcement or withdrawal on a subscriber's session, which
-// `NamespaceRegistry::deliver` makes on the session's announcement turn.
-// A loop visits subscribers in session-id order and namespaces in
-// `TrackNamespace` order (`ORDER`).
+// awaits: a directory operation, which also queues the announcements and
+// withdrawals it causes, or the decision, record and send of the one at the
+// head of a subscriber's queue (`NamespaceRegistry::enqueue`), which one task
+// per session makes in order. Only the SUBSCRIBE_NAMESPACE that offers the
+// published namespaces waits for them, one at a time.
+// A loop visits namespaces in `TrackNamespace` order (`ORDER`).
 // The namespace routes (namespace.qnt models them in full) appear as the
 // routes the relay holds (`NamespaceState::held_routes`), which a reconcile
 // registers or withdraws to match the directory. Only the registration a
 // PUBLISH_NAMESPACE, SUBSCRIBE_NAMESPACE or update makes for itself may
-// fail; the reconciles after a withdrawal never do. A PUBLISH_NAMESPACE
-// holds its route's turn from its reconcile until its announcements end, so
-// another reconcile of the route waits for it. Publishers and
+// fail; the reconciles after a withdrawal never do. Publishers and
 // subscribers are separate sessions: the relay tells a session of its own
 // namespace like any other (`notify_local_subscribers`), so no subscriber is
 // left out. Relay sessions, other relays, SUBSCRIBE_TRACKS and PUBLISH, a
@@ -43,9 +42,9 @@
 // (`traceStep`) on the relay (namespace_registry/model_based_tests.rs).
 // Subscribers are draft-18 moqt sessions over in-memory links whose client
 // half the test drives and listens to; publishers are scripted sessions.
-// The test stops the relay's sequences at each reconcile, at each
-// announcement or withdrawal (`NamespaceStep::Deliver`) and before each
-// withdrawal reads its subscribers (`NamespaceStep::Withdraw`). moqt's
+// The test stops the relay's sequences at each reconcile, its delivery tasks
+// before each announcement or withdrawal (`NamespaceStep::Deliver`) and each
+// withdrawal before it reads its subscribers (`NamespaceStep::Withdraw`). moqt's
 // client cannot update a prefix, and the model-based test's subscribers do not
 // refuse or cancel, so `traceStep` leaves updates, refusals and cancellations
 // out.
@@ -79,22 +78,25 @@ module namespace_announcements {
   type PubPhase =
     | PIdle
     | PRouting        // PUBLISH_NAMESPACE in the directory; reconcile next
-    | PNotifying      // `notify_to_subscribers`
-    | PFailNotifying  // reconcile failed: `notify_local_subscribers`
     | PUnregistered   // PUBLISH_NAMESPACE_DONE left the directory
-    | PWithdrawing    // `notify_local_subscribers`
-    | PReannouncing   // a late DONE: the session still publishes it
     | PLeaving        // `cleanup_session`: namespaces left to withdraw
-    | PLeaveNotifying // `notify_local_subscribers` of one of them
 
-  // `todo` holds the subscribers the loop has yet to tell, `withdrawn`
-  // `withdrawn_from`, `reconciles` whether a PUBLISH_NAMESPACE_DONE left no
-  // publication of the namespace (`PeerRemoval::NoClientsRemain`). While
-  // `PLeaving`, `ns` is the namespace withdrawn last.
-  type PubTask = {
-    phase: PubPhase, ns: str, slot: int,
-    todo: Set[str], withdrawn: Set[str], leaving: Set[str], reconciles: bool,
-  }
+  // `reconciles` is whether a PUBLISH_NAMESPACE_DONE left no publication of
+  // the namespace (`PeerRemoval::NoClientsRemain`). While `PLeaving`, `ns` is
+  // the namespace withdrawn last.
+  type PubTask = { phase: PubPhase, ns: str, slot: int, leaving: Set[str], reconciles: bool }
+
+  // What decides, when its turn comes, whether a queued entry is sent.
+  type Check =
+    | CPublished   // an announcement: somebody publishes the namespace
+    | CWithdrawn   // a withdrawal: nobody but `pub` publishes it
+    | CStillBy     // the announcement after a late DONE: `pub` publishes it
+
+  // `pub` is "" once its session ended: it publishes nothing, and a session
+  // connecting under the same name is another one. `followUp`: a `CStillBy`
+  // announcement goes right after this withdrawal if it is sent. `offered`:
+  // the SUBSCRIBE_NAMESPACE waits for this entry.
+  type Entry = { ns: str, check: Check, pub: str, followUp: bool, offered: bool }
 
   type SubPhase =
     | SIdle
@@ -107,6 +109,7 @@ module namespace_announcements {
     | UForgetting   // `NamespaceState::forget_announced` next
     | UnReleasing   // UNSUBSCRIBE_NAMESPACE: leaves the directory next
 
+  // While `SOffering`, `todo` holds the namespaces not queued yet.
   type SubTask = { phase: SubPhase, prefix: str, target: str, todo: Set[str] }
 
   type State = {
@@ -124,6 +127,8 @@ module namespace_announcements {
     // NAMESPACEs no subscription of the session covered, which moqt sends as
     // a PUBLISH_NAMESPACE request of its own.
     stray: str -> Set[str],
+    // `NamespaceRegistry`'s announcements waiting for each session.
+    queue: str -> List[Entry],
     pubTasks: str -> PubTask,
     subTasks: str -> SubTask,
     duplicate: bool,
@@ -133,9 +138,7 @@ module namespace_announcements {
 
   var s: State
 
-  pure val idlePub: PubTask = {
-    phase: PIdle, ns: "", slot: -1, todo: Set(), withdrawn: Set(), leaving: Set(), reconciles: false,
-  }
+  pure val idlePub: PubTask = { phase: PIdle, ns: "", slot: -1, leaving: Set(), reconciles: false }
   pure val idleSub: SubTask = { phase: SIdle, prefix: "", target: "", todo: Set() }
   pure val noMoqtSub: MoqtSub = { state: MNone, prefix: "", held: Set(), told: Set() }
 
@@ -148,6 +151,7 @@ module namespace_announcements {
     subRoutes: Set(),
     moqt: SUBSCRIBERS.mapBy(_ => noMoqtSub),
     stray: SUBSCRIBERS.mapBy(_ => Set()),
+    queue: SUBSCRIBERS.mapBy(_ => []),
     pubTasks: PUBLISHERS.mapBy(_ => idlePub),
     subTasks: SUBSCRIBERS.mapBy(_ => idleSub),
     duplicate: false,
@@ -185,11 +189,7 @@ module namespace_announcements {
     if (left.subs.exists(sb => sb.prefix == f)) left
     else { ...left, subRoutes: left.subRoutes.exclude(Set(f)) }
 
-  // No other PUBLISH_NAMESPACE of the namespace holds its route's turn.
-  pure def turnFree(st: State, p: str, n: str): bool =
-    PUBLISHERS.forall(q => q == p or st.pubTasks.get(q).phase != PNotifying or st.pubTasks.get(q).ns != n)
-
-  // --- NamespaceRegistry::deliver --------------------------------------
+  // --- One announcement or withdrawal ----------------------------------
 
   // The record of `publish_namespace` / `publish_namespace_done`: the send
   // follows when `sent`. moqt's `begin_publish_subscribed_namespace` sends
@@ -240,7 +240,8 @@ module namespace_announcements {
     }
 
   // draft-14 §6.2: the subscriber refuses a forwarded PUBLISH_NAMESPACE or
-  // cancels one it accepted; the relay forgets the record and sends no DONE.
+  // cancels one it accepted; the relay, once it gets there in the session's
+  // queue, forgets the record and sends no DONE.
   pure def decline(st: State, x: str, n: str): State =
     val m = st.moqt.get(x)
     { ...st,
@@ -250,28 +251,56 @@ module namespace_announcements {
       declined: st.declined.set(x, st.declined.get(x).union(Set(n))),
     }
 
+  // --- Queues -----------------------------------------------------------
+
+  pure def entry(n: str, check: Check, p: str, followUp: bool): Entry =
+    { ns: n, check: check, pub: p, followUp: followUp, offered: false }
+
+  // `e` queued for every subscriber of its namespace.
+  pure def enqueue(st: State, e: Entry): State =
+    val wanting = subscribersOf(st, e.ns)
+    { ...st, queue: st.queue.keys().mapBy(x =>
+        if (wanting.contains(x)) st.queue.get(x).append(e) else st.queue.get(x)) }
+
+  pure def setSub(st: State, x: str, t: SubTask): State = { ...st, subTasks: st.subTasks.set(x, t) }
+
+  // `forward_matching_publications` queues the next namespace and waits for
+  // it, or ends.
+  pure def offerNext(st: State, x: str): State =
+    val t = st.subTasks.get(x)
+    if (t.todo == Set()) setSub(st, x, idleSub)
+    else
+      val n = first(t.todo)
+      val queued = st.queue.get(x).append({ ...entry(n, CPublished, "", false), offered: true })
+      setSub({ ...st, queue: st.queue.set(x, queued) }, x, { ...t, todo: t.todo.exclude(Set(n)) })
+
+  // The delivery task of one session: the decision, `record` and the send of
+  // the entry at the head of its queue. An announcement goes out while the
+  // namespace is published, a late DONE's one while the session still
+  // publishes it, and a withdrawal while no other session publishes it.
+  action send(x: str): bool = all {
+    s.queue.get(x).length() > 0,
+    val e = s.queue.get(x).head()
+    val rest = s.queue.get(x).tail()
+    val kind = if (e.check == CWithdrawn) Withdrawal else Announcement
+    val wanted = match e.check {
+      | CPublished => published(s, e.ns)
+      | CWithdrawn => not(s.pubs.exists(q => q.ns == e.ns and q.pub != e.pub))
+      | CStillBy => s.pubs.exists(q => q.pub == e.pub and q.ns == e.ns)
+    }
+    val r = if (wanted) record(s, x, e.ns, kind) else { st: s, sent: false }
+    val sent = if (r.sent) deliver(r.st, x, e.ns, kind) else r.st
+    val after =
+      if (r.sent and e.followUp)
+        List(entry(e.ns, CStillBy, e.pub, false)).concat(rest)
+      else rest
+    val popped = { ...sent, queue: sent.queue.set(x, after) }
+    s' = if (e.offered) offerNext(popped, x) else popped,
+  }
+
   // --- Publishers -------------------------------------------------------
 
-  pure val loopPhases = Set(PNotifying, PFailNotifying, PWithdrawing, PReannouncing, PLeaveNotifying)
-
   pure def setPub(st: State, p: str, t: PubTask): State = { ...st, pubTasks: st.pubTasks.set(p, t) }
-
-  // The step that ends a loop also runs what follows it up to the next await:
-  // after a withdrawal, `withdraw_namespace_publication` reconciles the
-  // route. When another PUBLISH_NAMESPACE holds the turn, that reconcile
-  // waits and then finds the route held for it, as here.
-  pure def advancePub(st: State, p: str): State =
-    val t = st.pubTasks.get(p)
-    if (loopPhases.contains(t.phase) and t.todo == Set())
-      if (t.phase == PWithdrawing and t.withdrawn != Set())
-        setPub(st, p, { ...t, phase: PReannouncing, todo: t.withdrawn })
-      else if (t.phase == PLeaveNotifying)
-        val reconciled = reconcilePub(st, t.ns)
-        if (t.leaving == Set()) setPub(reconciled, p, idlePub)
-        else setPub(reconciled, p, { ...t, phase: PLeaving })
-      else if (t.phase == PFailNotifying or t.reconciles) setPub(reconcilePub(st, t.ns), p, idlePub)
-      else setPub(st, p, idlePub)
-    else st
 
   action announce(p: str): bool = all {
     s.pubTasks.get(p).phase == PIdle,
@@ -284,28 +313,27 @@ module namespace_announcements {
     },
   }
 
-  // The route registered, PUBLISH_NAMESPACE_OK, then `notify_to_subscribers`
-  // reads the subscribers.
+  // The route registered, PUBLISH_NAMESPACE_OK, then `notify_to_subscribers`.
   action publishRouted(p: str): bool = all {
     val t = s.pubTasks.get(p)
     all {
       t.phase == PRouting,
-      turnFree(s, p, t.ns),
       val routed = { ...s, pubRoutes: s.pubRoutes.union(Set(t.ns)) }
-      s' = advancePub(setPub(routed, p, { ...t, phase: PNotifying, todo: subscribersOf(s, t.ns) }), p),
+      s' = setPub(enqueue(routed, entry(t.ns, CPublished, p, false)), p, idlePub),
     },
   }
 
-  // Only a registration fails, so the route must not be held yet.
+  // Only a registration fails, so the route must not be held yet. The
+  // rollback withdraws the namespace and reconciles its route.
   action publishRouteFailed(p: str): bool = all {
     val t = s.pubTasks.get(p)
     val mine = { pub: p, ns: t.ns, slot: t.slot }
     all {
       t.phase == PRouting,
-      turnFree(s, p, t.ns),
       not(s.pubRoutes.contains(t.ns)),
       val left = { ...s, pubs: s.pubs.exclude(Set(mine)) }
-      s' = advancePub(setPub(left, p, { ...t, phase: PFailNotifying, todo: subscribersOf(left, t.ns) }), p),
+      val withdrawn = enqueue(left, entry(t.ns, CWithdrawn, p, false))
+      s' = setPub(reconcilePub(withdrawn, t.ns), p, idlePub),
     },
   }
 
@@ -324,13 +352,15 @@ module namespace_announcements {
     },
   }
 
-  // `notify_local_subscribers` reads every subscriber; `pubTell` skips those
-  // another session still publishes the namespace for.
+  // `notify_local_subscribers` queues the withdrawal for every subscriber,
+  // then `withdraw_namespace_publication` reconciles the route. `send` skips
+  // those another session still publishes the namespace for.
   action withdrawalRead(p: str): bool = all {
     val t = s.pubTasks.get(p)
     all {
       t.phase == PUnregistered,
-      s' = advancePub(setPub(s, p, { ...t, phase: PWithdrawing, todo: subscribersOf(s, t.ns) }), p),
+      val queued = enqueue(s, entry(t.ns, CWithdrawn, p, true))
+      s' = setPub(if (t.reconciles) reconcilePub(queued, t.ns) else queued, p, idlePub),
     },
   }
 
@@ -343,56 +373,26 @@ module namespace_announcements {
     val leaving = own.map(q => q.ns).filter(n => not(left.exists(q => q.ns == n)))
     all {
       own != Set(),
-      s' = setPub({ ...s, pubs: left }, p,
+      val gone = { ...s, pubs: left, queue: s.queue.keys().mapBy(x =>
+        s.queue.get(x).foldl([], (q, e) => q.append(if (e.pub == p) { ...e, pub: "" } else e))) }
+      s' = setPub(gone, p,
         if (leaving == Set()) idlePub else { ...idlePub, phase: PLeaving, leaving: leaving }),
     },
   }
 
-  // The reconcile of the namespace withdrawn last waits for the turn of its
-  // route.
   action leaveNext(p: str): bool = all {
     val t = s.pubTasks.get(p)
     all {
       t.phase == PLeaving,
-      turnFree(s, p, t.ns),
       val n = first(t.leaving)
-      val task = { ...t, phase: PLeaveNotifying, ns: n, leaving: t.leaving.exclude(Set(n)), todo: subscribersOf(s, n) }
-      s' = advancePub(setPub(s, p, task), p),
-    },
-  }
-
-  // One subscriber of the loop: the decision, `record` and the send. An
-  // announcement goes out while the namespace is published, a late DONE's
-  // one while the session still publishes it, and a withdrawal while no
-  // other session publishes it.
-  action pubTell(p: str): bool = all {
-    val t = s.pubTasks.get(p)
-    all {
-      loopPhases.contains(t.phase),
-      t.todo != Set(),
-      val x = first(t.todo)
-      val kind = if (Set(PNotifying, PReannouncing).contains(t.phase)) Announcement else Withdrawal
-      val wanted =
-        if (t.phase == PNotifying) published(s, t.ns)
-        else if (t.phase == PReannouncing) s.pubs.exists(q => q.pub == p and q.ns == t.ns)
-        else not(s.pubs.exists(q => q.ns == t.ns and q.pub != p))
-      val r = if (wanted) record(s, x, t.ns, kind) else { st: s, sent: false }
-      val task = {
-        ...t,
-        todo: t.todo.exclude(Set(x)),
-        withdrawn: if (kind == Withdrawal and r.sent) t.withdrawn.union(Set(x)) else t.withdrawn,
-      }
-      s' = advancePub(setPub(if (r.sent) deliver(r.st, x, t.ns, kind) else r.st, p, task), p),
+      val leaving = t.leaving.exclude(Set(n))
+      val queued = reconcilePub(enqueue(s, entry(n, CWithdrawn, "", false)), n)
+      s' = setPub(queued, p,
+        if (leaving == Set()) idlePub else { ...t, ns: n, leaving: leaving }),
     },
   }
 
   // --- Subscribers ------------------------------------------------------
-
-  pure def setSub(st: State, x: str, t: SubTask): State = { ...st, subTasks: st.subTasks.set(x, t) }
-
-  pure def advanceSub(st: State, x: str): State =
-    val t = st.subTasks.get(x)
-    if (t.phase == SOffering and t.todo == Set()) setSub(st, x, idleSub) else st
 
   action subscribeNamespace(x: str): bool = all {
     s.subTasks.get(x).phase == SIdle,
@@ -417,7 +417,7 @@ module namespace_announcements {
         subRoutes: s.subRoutes.union(Set(t.prefix)),
         moqt: s.moqt.set(x, { ...m, state: MActive, held: Set(), told: m.held }),
       }
-      s' = advanceSub(setSub(answered, x, { ...t, phase: SOffering, todo: publishedUnder(s, t.prefix) }), x),
+      s' = offerNext(setSub(answered, x, { ...t, phase: SOffering, todo: publishedUnder(s, t.prefix) }), x),
     },
   }
 
@@ -505,7 +505,7 @@ module namespace_announcements {
       t.phase == UForgetting,
       val kept = s.rec.get(x).filter(n => not(under(n, t.prefix)) or under(n, t.target))
       val offered = publishedUnder(s, t.target).filter(n => not(under(n, t.prefix)))
-      s' = advanceSub(setSub({ ...s, rec: s.rec.set(x, kept) }, x,
+      s' = offerNext(setSub({ ...s, rec: s.rec.set(x, kept) }, x,
         { ...t, phase: SOffering, prefix: t.target, target: "", todo: offered }), x),
     },
   }
@@ -528,20 +528,6 @@ module namespace_announcements {
       t.phase == UnReleasing,
       val released = releaseSub(s, x, t.prefix)
       s' = setSub({ ...released, rec: s.rec.set(x, s.rec.get(x).filter(n => not(under(n, t.prefix)))) }, x, idleSub),
-    },
-  }
-
-  // `forward_matching_publications`: one PUBLISH_NAMESPACE, sent while
-  // `announces_namespace_to` holds.
-  action offerRecord(x: str): bool = all {
-    val t = s.subTasks.get(x)
-    all {
-      t.phase == SOffering,
-      t.todo != Set(),
-      val n = first(t.todo)
-      val rest = { ...t, todo: t.todo.exclude(Set(n)) }
-      val r = if (published(s, n)) record(s, x, n, Announcement) else { st: s, sent: false }
-      s' = advanceSub(setSub(if (r.sent) deliver(r.st, x, n, Announcement) else r.st, x, rest), x),
     },
   }
 
@@ -571,7 +557,7 @@ module namespace_announcements {
     nondet p = oneOf(PUBLISHERS)
     any {
       announce(p), publishRouted(p), publishRouteFailed(p), publishNamespaceDone(p),
-      withdrawalRead(p), disconnect(p), leaveNext(p), pubTell(p),
+      withdrawalRead(p), disconnect(p), leaveNext(p),
     },
     nondet x = oneOf(SUBSCRIBERS)
     any {
@@ -579,7 +565,7 @@ module namespace_announcements {
       updatePrefix(x), updateRouted(x), updateRouteFailed(x), updateRefused(x),
       updateReleased(x), updateForgot(x),
       unsubscribeNamespace(x), unsubscribeReleased(x),
-      offerRecord(x), refuseNamespace(x), cancelNamespace(x),
+      send(x), refuseNamespace(x), cancelNamespace(x),
     },
   }
 
@@ -588,22 +574,22 @@ module namespace_announcements {
     nondet p = oneOf(PUBLISHERS)
     any {
       announce(p), publishRouted(p), publishRouteFailed(p), publishNamespaceDone(p),
-      withdrawalRead(p), disconnect(p), leaveNext(p), pubTell(p),
+      withdrawalRead(p), disconnect(p), leaveNext(p),
     },
     nondet x = oneOf(SUBSCRIBERS)
     any {
       subscribeNamespace(x), subscribeRouted(x), subscribeRouteFailed(x), subscribeRefused(x),
       unsubscribeNamespace(x), unsubscribeReleased(x),
-      offerRecord(x),
+      send(x),
     },
   }
 
   // --- Properties -------------------------------------------------------
 
-  // Every request is answered and every loop has ended.
+  // Every request is answered and nothing waits to be sent.
   val quiescent: bool = and {
     PUBLISHERS.forall(p => s.pubTasks.get(p).phase == PIdle),
-    SUBSCRIBERS.forall(x => s.subTasks.get(x).phase == SIdle),
+    SUBSCRIBERS.forall(x => s.subTasks.get(x).phase == SIdle and s.queue.get(x).length() == 0),
   }
 
   // With nothing in flight, a subscriber has been told, net, exactly the
