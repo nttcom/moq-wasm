@@ -16,7 +16,7 @@ use crate::modules::{
                 },
             },
         },
-        data_plane::object::{MAX_WIRE_DECLARED_LENGTH, declared_length},
+        data_plane::object::declared_length,
         names::{TrackName, TrackNamespace},
     },
 };
@@ -33,7 +33,7 @@ pub(crate) enum DecodeError {
     /// Not a `Violation`: draft-18 §11.2.1.1 only says SHOULD close.
     #[error("unknown object status {0}")]
     UnknownObjectStatus(u64),
-    #[error("declared length {0} exceeds {MAX_WIRE_DECLARED_LENGTH}")]
+    #[error("declared length {0} is over the limit")]
     LengthOverLimit(u64),
 }
 

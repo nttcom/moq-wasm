@@ -89,7 +89,8 @@ impl Unencodable {
         let (track_namespace, track_name) =
             (&self.track_key.track_namespace, &self.track_key.track_name);
         match field {
-            UnencodableObject::ExtensionHeaders { .. } => {
+            UnencodableObject::ExtensionHeaders { .. }
+            | UnencodableObject::ExtensionHeadersLength { .. } => {
                 tracing::warn!(
                     session_id = %self.session_id, request_id = self.request_id,
                     %track_namespace, %track_name, group_id, object_id, error = %field,

@@ -6,7 +6,7 @@ use tokio_util::codec::Decoder;
 use super::{
     codec::{
         DecodeError, get_declared_length, get_key_value_pairs, get_length_prefixed, get_u8,
-        get_vi64, put_key_value_pairs, put_vi64,
+        get_vi64, put_key_value_pairs, put_vi64, take,
     },
     messages::DEFAULT_PUBLISHER_PRIORITY,
 };
@@ -18,6 +18,7 @@ use crate::modules::moqt::{
     data_plane::{
         codec::payload_splitter::{PayloadSplit, PayloadSplitter},
         object::{
+            MAX_EXTENSIONS_LENGTH,
             canonical_object::{ForwardingPreference, Object, SubgroupStart},
             extension_headers::ExtensionHeaders,
             object_status::ObjectStatus,
@@ -41,7 +42,11 @@ const PADDING_STREAM: u64 = 0x132B_3E28;
 const PADDING_DATAGRAM: u64 = 0x132B_3E29;
 
 fn get_properties(buf: &mut impl Buf) -> Result<ExtensionHeaders, DecodeError> {
-    let mut bytes = get_length_prefixed(buf)?;
+    let len = get_vi64(buf)?;
+    if len > MAX_EXTENSIONS_LENGTH {
+        return Err(DecodeError::LengthOverLimit(len));
+    }
+    let mut bytes = take(buf, len as usize)?;
     let pairs = get_key_value_pairs(&mut bytes).map_err(|error| match error {
         DecodeError::NeedMoreData => {
             DecodeError::protocol_violation("object properties overrun their length")
@@ -56,6 +61,7 @@ fn put_properties(buf: &mut BytesMut, properties: &ExtensionHeaders) -> anyhow::
     pairs.sort_by_key(|pair| pair.key);
     let mut encoded = BytesMut::new();
     put_key_value_pairs(&mut encoded, &pairs)?;
+    UnencodableObject::check_extension_headers_length(encoded.len())?;
     put_vi64(buf, encoded.len() as u64);
     buf.put_slice(&encoded);
     Ok(())
@@ -1067,7 +1073,7 @@ mod tests {
             },
         },
         data_plane::object::{
-            MAX_WIRE_DECLARED_LENGTH,
+            MAX_EXTENSIONS_LENGTH, MAX_WIRE_DECLARED_LENGTH,
             canonical_object::{ForwardingPreference, Object, SubgroupStart},
             extension_headers::ExtensionHeaders,
             object_status::ObjectStatus,
@@ -1421,6 +1427,40 @@ mod tests {
             // Assert
             assert!(result.is_err(), "{name}: {result:?}");
         }
+    }
+
+    #[test]
+    fn a_property_block_above_the_limit_ends_the_stream() {
+        // Arrange: subgroup header and Object ID delta; no property bytes follow
+        let mut buf = BytesMut::from(&[0x11, 1, 2, 128, 0][..]);
+        put_vi64(&mut buf, MAX_EXTENSIONS_LENGTH + 1);
+        let mut decoder = StreamDecoder::default();
+        decoder.decode(&mut buf).unwrap();
+
+        // Act
+        let result = decoder.decode(&mut buf);
+
+        // Assert
+        assert!(result.is_err(), "{result:?}");
+    }
+
+    #[test]
+    fn an_object_with_a_property_block_above_the_limit_is_not_encoded() {
+        // Arrange: two values of the longest length, together above the block limit
+        let mut sent = object(3, 0, subgroup(0), b"a");
+        for _ in 0..2 {
+            sent.extension_headers
+                .push_immutable_extension(Bytes::from(vec![0; u16::MAX as usize]));
+        }
+
+        // Act
+        let refused = SubgroupEncoder::new(Version::Draft18, 9).object(&sent);
+
+        // Assert
+        assert!(matches!(
+            UnencodableObject::in_chain(&refused.unwrap_err()),
+            Some(UnencodableObject::ExtensionHeadersLength { .. })
+        ));
     }
 
     #[test]
