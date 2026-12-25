@@ -219,7 +219,7 @@ fn served_parameters(parameters: Vec<Parameter>) -> Result<Result<Served, Refusa
     }))
 }
 
-fn subscription_filter(filter: LocationFilter) -> Result<FilterType, Refusal> {
+pub(super) fn subscription_filter(filter: LocationFilter) -> Result<FilterType, Refusal> {
     Ok(match filter {
         LocationFilter::None => UNFILTERED,
         LocationFilter::RelativeStart(0) => FilterType::NextGroupStart,
@@ -311,9 +311,7 @@ pub(super) fn decode_payload(message_type: u64, buf: &mut Bytes) -> Result<Messa
         }
         // The subscription parameters of a PUBLISH other than PAUSED are
         // informative.
-        PUBLISH => Message::Publish {
-            publish: decode_publish(REVISION, buf, PUBLISH_PARAMETERS)?,
-        },
+        PUBLISH => decode_publish(REVISION, buf, PUBLISH_PARAMETERS)?,
         PUBLISH_DONE => Message::PublishDone(PublishDoneMessage {
             code: publish_done_code_from_wire(REVISION, get_vi64(buf)?),
             stream_count: get_vi64(buf)?,
@@ -995,7 +993,7 @@ mod tests {
 
         // Act
         let ok = encode_empty_request_ok(Revision::Draft23).unwrap();
-        let encoded = encode_publish_ok_update(6, &publish_ok, true)
+        let encoded = encode_publish_ok_update(6, &publish_ok, true, Default::default())
             .unwrap()
             .expect("an update");
 

@@ -339,13 +339,13 @@ impl IncomingRequestTask {
             Message::Subscribe(subscribe, _) => {
                 Some((SubscriptionRequest::Subscribe, subscribe.full_track_name()))
             }
-            Message::Publish { publish } => {
+            Message::Publish { publish, .. } => {
                 Some((SubscriptionRequest::Publish, publish.full_track_name()))
             }
             _ => None,
         };
         let mut default_publisher_priority = messages::DEFAULT_PUBLISHER_PRIORITY;
-        if let Message::Publish { publish } = &message {
+        if let Message::Publish { publish, .. } = &message {
             if let Some(rejection) = refused_track(request_id, &publish.track_properties) {
                 let property = messages::mandatory_track_property(&publish.track_properties)
                     .filter(|_| rejection.code == RequestErrorCode::UnsupportedExtension);
@@ -397,7 +397,10 @@ impl IncomingRequestTask {
         }
         let terms = match &message {
             Message::Fetch(fetch) => RequestTerms::of_fetch(fetch),
-            Message::Publish { publish } => RequestTerms::of_publish(publish),
+            Message::Publish { publish, settings } => RequestTerms {
+                publish_settings: **settings,
+                ..RequestTerms::of_publish(publish)
+            },
             _ => RequestTerms::default(),
         };
         let mut subscribed = None;
@@ -468,7 +471,7 @@ impl IncomingRequestTask {
                     )),
                 )
             }
-            Message::Publish { publish } => (
+            Message::Publish { publish, .. } => (
                 RequestStreamKind::Publish,
                 SessionEvent::Publish(PublishHandler::new(
                     scope.session.clone(),

@@ -17,7 +17,7 @@ use super::{
     },
     parameters::{
         AUTHORIZATION_TOKEN, EXPIRES, FILL_TIMEOUT, FORWARD, GROUP_ORDER, LARGEST_OBJECT,
-        NEW_GROUP_REQUEST, OBJECT_DELIVERY_TIMEOUT, Parameter, RENDEZVOUS_TIMEOUT,
+        LocationFilter, NEW_GROUP_REQUEST, OBJECT_DELIVERY_TIMEOUT, Parameter, RENDEZVOUS_TIMEOUT,
         SUBGROUP_DELIVERY_TIMEOUT, SUBSCRIBER_PRIORITY, SUBSCRIPTION_FILTER, TRACE_CONTEXT,
         TRACK_NAMESPACE_PREFIX, decode_token, encode_token, get_parameters, put_parameters,
     },
@@ -271,6 +271,7 @@ pub(crate) enum Message {
     RequestUpdate(RequestUpdateMessage),
     Publish {
         publish: Publish,
+        settings: Box<PublishSettings>,
     },
     PublishDone(PublishDoneMessage),
     Fetch(Fetch),
@@ -354,9 +355,7 @@ fn decode_payload(message_type: u64, buf: &mut Bytes) -> Result<Message, DecodeE
             range_filters: RangeFilterUpdate::default(),
             fill: None,
         }),
-        PUBLISH => Message::Publish {
-            publish: decode_publish(revision, buf, PUBLISH_PARAMETERS)?,
-        },
+        PUBLISH => decode_publish(revision, buf, PUBLISH_PARAMETERS)?,
         PUBLISH_DONE => Message::PublishDone(PublishDoneMessage {
             code: publish_done_code_from_wire(revision, get_vi64(buf)?),
             stream_count: get_vi64(buf)?,
@@ -848,11 +847,20 @@ fn largest_object(content_exists: &ContentExists) -> Option<Parameter> {
     }
 }
 
+/// The settings a draft-23 PUBLISH starts its subscription with (§9.8),
+/// besides PAUSED; `None` for what it leaves out.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct PublishSettings {
+    pub(crate) subscriber_priority: Option<u8>,
+    pub(crate) location_filter: Option<LocationFilter>,
+    pub(crate) delivery_timeout: Option<u64>,
+}
+
 fn decode_publish(
     revision: Revision,
     buf: &mut Bytes,
     allowed: &[u64],
-) -> Result<Publish, DecodeError> {
+) -> Result<Message, DecodeError> {
     let request_id = get_vi64(buf)?;
     let (track_namespace_tuple, track_name) = get_full_track_name(buf)?;
     let track_alias = get_vi64(buf)?;
@@ -865,16 +873,30 @@ fn decode_publish(
             _ => None,
         })
         .unwrap_or(true);
-    Ok(Publish {
-        request_id,
-        track_namespace_tuple,
-        track_name,
-        track_alias,
-        content_exists: content_exists(&parameters),
-        forward,
-        trace_context: trace_context(&parameters),
-        authorization_tokens: tokens(parameters),
-        track_properties: properties,
+    let mut settings = PublishSettings::default();
+    for parameter in &parameters {
+        match parameter {
+            Parameter::SubscriberPriority(priority) => {
+                settings.subscriber_priority = Some(*priority);
+            }
+            Parameter::LocationFilter(filter) => settings.location_filter = Some(*filter),
+            Parameter::ObjectDeliveryTimeout(timeout) => settings.delivery_timeout = Some(*timeout),
+            _ => {}
+        }
+    }
+    Ok(Message::Publish {
+        publish: Publish {
+            request_id,
+            track_namespace_tuple,
+            track_name,
+            track_alias,
+            content_exists: content_exists(&parameters),
+            forward,
+            trace_context: trace_context(&parameters),
+            authorization_tokens: tokens(parameters),
+            track_properties: properties,
+        },
+        settings: Box::new(settings),
     })
 }
 
@@ -1187,28 +1209,38 @@ pub(crate) fn encode_publish_ok(
 }
 
 /// The draft-23 REQUEST_UPDATE that follows a PUBLISH_OK, `None` when the
-/// PUBLISH_OK asks for nothing but the defaults and the published forward
-/// state.
+/// PUBLISH_OK asks for nothing but what the PUBLISH carried, or the default
+/// for what the PUBLISH left out.
 pub(crate) fn encode_publish_ok_update(
     request_id: u64,
     publish_ok: &PublishOk,
     published_forward: bool,
+    published: PublishSettings,
 ) -> anyhow::Result<Option<BytesMut>> {
     let mut parameters = Vec::new();
     if publish_ok.forward != published_forward {
         parameters.push(Parameter::Forward(publish_ok.forward));
     }
-    if publish_ok.subscriber_priority != DEFAULT_SUBSCRIBER_PRIORITY {
+    let published_priority = published
+        .subscriber_priority
+        .unwrap_or(DEFAULT_SUBSCRIBER_PRIORITY);
+    if publish_ok.subscriber_priority != published_priority {
         parameters.push(Parameter::SubscriberPriority(
             publish_ok.subscriber_priority,
         ));
     }
-    if publish_ok.filter_type != UNFILTERED {
+    // A published filter a subscription cannot express matches nothing.
+    let published_filter = match published.location_filter {
+        Some(filter) => draft23::subscription_filter(filter).ok(),
+        None => Some(UNFILTERED),
+    };
+    if Some(publish_ok.filter_type) != published_filter {
         parameters.push(Parameter::SubscriptionFilter(publish_ok.filter_type));
     }
     parameters.extend(
         publish_ok
             .delivery_timeout
+            .filter(|timeout| Some(*timeout) != published.delivery_timeout)
             .map(Parameter::ObjectDeliveryTimeout),
     );
     parameters.extend(publish_ok.new_group_request.map(Parameter::NewGroupRequest));
@@ -2671,7 +2703,13 @@ mod tests {
                 let decoded = decode(revision, encode_publish(revision, &publish).unwrap());
 
                 // Assert
-                prop_assert_eq!(decoded, Ok(Message::Publish { publish }));
+                prop_assert_eq!(
+                    decoded,
+                    Ok(Message::Publish {
+                        publish,
+                        settings: Default::default()
+                    })
+                );
             }
 
             #[test]

@@ -57,17 +57,20 @@ impl ControlChannel {
         &self,
         publish_ok: &PublishOk,
     ) -> Result<(), TransportSendError> {
-        let published_forward = self
+        let (published_forward, published) = self
             .requests()
             .incoming
             .get(&publish_ok.request_id)
-            .is_none_or(|stream| stream.terms.publish_forward);
+            .map_or((true, Default::default()), |stream| {
+                (stream.terms.publish_forward, stream.terms.publish_settings)
+            });
         let credit = self.admit_update(publish_ok.request_id).await?;
         let reservation = self.reserve_request_id().await;
         let update = messages::encode_publish_ok_update(
             reservation.request_id(),
             publish_ok,
             published_forward,
+            published,
         )
         .map_err(encode_error)?;
         match update {

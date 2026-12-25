@@ -55,6 +55,7 @@ use crate::{
 use crate::modules::test_support::task_steps::TaskSteps;
 use announced_namespaces::AnnouncedNamespaces;
 use message_stream::{MessageDecoder, MessageReceiver};
+use messages::PublishSettings;
 
 use crate::modules::moqt::control_plane::control_messages::messages::{
     fetch::{Fetch, FetchParams},
@@ -163,6 +164,7 @@ impl RequestStreamKind {
 struct RequestTerms {
     fetch_end: Option<Location>,
     publish_forward: bool,
+    publish_settings: PublishSettings,
 }
 
 impl RequestTerms {
@@ -2356,6 +2358,57 @@ mod tests {
             trace_context: None,
             new_group_request: None,
         }
+    }
+
+    #[tokio::test]
+    async fn a_draft23_publish_ok_updates_only_what_differs_from_the_publish() {
+        // Arrange: a PUBLISH with a priority, a filter and a delivery timeout
+        let (client, server) = draft23_sessions("draft23-publish-ok-update").await;
+        let (_sender, mut receiver) = raw_draft23_request(&client, |request_id| {
+            let mut payload = BytesMut::new();
+            codec::put_vi64(&mut payload, request_id);
+            codec::put_full_track_name(
+                &mut payload,
+                &TrackNamespace::from(["ns"]),
+                &TrackName::from("track"),
+            )?;
+            codec::put_vi64(&mut payload, 4);
+            parameters::put_parameters(
+                Revision::Draft23,
+                &mut payload,
+                &[
+                    parameters::Parameter::ObjectDeliveryTimeout(500),
+                    parameters::Parameter::SubscriberPriority(7),
+                    parameters::Parameter::LocationFilter(parameters::LocationFilter::NextObject),
+                ],
+            )?;
+            messages::frame(Revision::Draft23, messages::PUBLISH, &payload)
+        })
+        .await;
+        let SessionEvent::Publish(handler) = next_event(&server).await else {
+            panic!("expected PUBLISH");
+        };
+
+        // Act: accept with the published filter and the default priority
+        handler
+            .ok(128, FilterType::LargestObject, true)
+            .await
+            .unwrap();
+        let accepted = within(receiver.receive()).await;
+        let update = within(receiver.receive()).await;
+
+        // Assert: §9.8; only the priority differs from what the PUBLISH carried
+        assert!(
+            matches!(accepted, Ok(Some(messages::Message::RequestOk(_)))),
+            "{accepted:?}"
+        );
+        let Ok(Some(messages::Message::RequestUpdate(update))) = update else {
+            panic!("expected REQUEST_UPDATE, got {update:?}");
+        };
+        assert_eq!(
+            update.parameters,
+            vec![parameters::Parameter::SubscriberPriority(128)]
+        );
     }
 
     #[derive(Debug, Clone, Copy)]
