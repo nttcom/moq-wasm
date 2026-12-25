@@ -4,7 +4,7 @@
 Living document. Update alongside any change to design intent, module boundaries, runtime flow, or invariants.
 
 ## Scope
-Shared HTTP/1 server primitives used by every HTTP service (`console`, `vts`, `temporary-apps`, `observability`, `live-translate`, `recorder`, `bot-dispatcher`, `sip-gateway`). Services own routing and state; this crate handles connection acceptance, request parsing, and response helpers.
+Shared HTTP/1 server primitives used by every HTTP service (`console`, `vts`, `temporary-apps`, `observability`, `recorder`, `bot-dispatcher`, `sip-gateway`). Services own routing and state; this crate handles connection acceptance, request parsing, and response helpers.
 
 ## API
 
@@ -33,7 +33,7 @@ Shared HTTP/1 server primitives used by every HTTP service (`console`, `vts`, `t
 | `healthz_response()` | `200 {"status":"ok"}`. |
 | `error_response(status, error)` | `{"error": error}` as JSON. |
 | `empty_response(status)` | Empty body with no extra headers. |
-| `allow_any_origin(response, methods, headers)` | Adds `Access-Control-Allow-Origin: *` plus allowed methods/headers (used by `temporary-apps`, `live-translate`, `observability`). |
+| `allow_any_origin(response, methods, headers)` | Adds `Access-Control-Allow-Origin: *` plus allowed methods/headers (used by `temporary-apps`, `observability`). |
 
 ## Runtime Flow
 
@@ -52,7 +52,7 @@ sequenceDiagram
 
 - **Error logging**: A failed `accept` logs at `WARN` (`accept failed`) and is retried after 100 ms, because an accept that finds no free file descriptor fails again at once. `ConnectionAborted` and `ConnectionReset` concern one connection only and are retried without the wait. Connection errors log at `DEBUG` with the peer address.
 - **Infallible handlers**: `handler` always returns a response so each service controls error statuses.
-- **Service-owned body types**: Services choose their body type (`Full<Bytes>` for JSON, boxed body for SSE in `live-translate`, `Either` for streamed replay in `recorder`). Services using non-`Full<Bytes>` bodies map the JSON helpers.
+- **Service-owned body types**: Services choose their body type (`Full<Bytes>` for JSON, `Either` for streamed replay in `recorder` and `console`). Services using non-`Full<Bytes>` bodies map the JSON helpers.
 - **Drain on shutdown**: `drain` aborts the accept loop, then signals every connection through a `watch` channel. A connection finishes its current request, answers it, and closes; an idle one closes at once. `drain` returns when every connection task has dropped its receiver.
 - **Drain limit**: A connection still busy after 8 s is dropped with its handler and logged at `WARN` (`request cut by the shutdown`), so no handler runs after `drain` returns. This also cuts long streamed responses. The limit is 8 s because Cloud Run kills the process 10 s after `SIGTERM` and telemetry still has to flush. Work that must outlive its request runs on a task of its own, which the service waits for after the drain (`recorder`).
 - **Drop stops accept only**: Dropping `HttpServer` aborts the accept loop and leaves open connections serving until they close or the runtime ends. `hyper_util::server::graceful` is not used because dropping its `GracefulShutdown` also shuts the connections down.
