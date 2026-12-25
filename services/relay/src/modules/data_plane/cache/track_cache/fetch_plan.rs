@@ -11,12 +11,12 @@ use super::{TrackCache, location};
 
 #[derive(Debug, Clone)]
 pub(crate) enum PlannedFetch {
-    Object(Arc<CachedObject>),
+    /// Only the position, so that a FETCH whose reader stalls does not keep
+    /// objects the cache has evicted; see [`TrackCache::planned_object`].
+    Object(moqt::object::Location),
     /// The positions after the previous step through `last` are not known,
     /// so their objects may exist (draft-18 §11.4.4.2).
-    Unknown {
-        last: moqt::object::Location,
-    },
+    Unknown { last: moqt::object::Location },
 }
 
 impl TrackCache {
@@ -60,7 +60,7 @@ impl TrackCache {
                         last: region.last_before(at),
                     });
                 }
-                plan.push(PlannedFetch::Object(object.clone()));
+                plan.push(PlannedFetch::Object(at));
                 prev = Some(at);
                 expired_in_gap = false;
             }
@@ -71,6 +71,15 @@ impl TrackCache {
             });
         }
         plan
+    }
+
+    /// The object of a planned step, unless it was evicted or expired since.
+    pub(crate) fn planned_object(&self, at: moqt::object::Location) -> Option<Arc<CachedObject>> {
+        self.read()
+            .objects
+            .get(&at)
+            .filter(|object| !object.is_expired(Instant::now()))
+            .cloned()
     }
 }
 

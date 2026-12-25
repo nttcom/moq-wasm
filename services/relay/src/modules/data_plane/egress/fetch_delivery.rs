@@ -152,11 +152,21 @@ async fn deliver_reporting_unknown(
         })
     };
     for step in plan.into_iter().skip_while(|step| match step {
-        PlannedFetch::Object(object) => delivered(object.object.location),
+        PlannedFetch::Object(at) => delivered(*at),
         PlannedFetch::Unknown { last } => delivered(*last),
     }) {
         match step {
-            PlannedFetch::Object(object) => {
+            PlannedFetch::Object(at) => {
+                let Some(object) = request.cache.planned_object(at) else {
+                    tracing::warn!(
+                        request_id = request.request_id,
+                        group_id = at.group_id,
+                        object_id = at.object_id,
+                        "planned object left the cache; resetting fetch stream"
+                    );
+                    reset(sender, DataStreamResetCode::InternalError).await;
+                    return;
+                };
                 if send_cached(request, sender, &object).await.is_none() {
                     return;
                 }
@@ -282,14 +292,22 @@ async fn finish(request: &EgressFetchRequest, sender: &dyn FetchSender) {
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        sync::{Mutex, Weak},
+        time::Duration,
+    };
+
+    use tokio::sync::{Semaphore, mpsc};
+
     use super::*;
     use crate::modules::{
+        data_plane::cache::cached_object::CacheStamp,
         session::running_fetches::RunningFetches,
         test_support::{
             relay_harness::{
                 FetchSent, MockFetchSender, UnknownRangeDraft,
                 fixtures::{
-                    cached_object::{insert_closed_group, open_group},
+                    cached_object::{insert_closed_group, open_group, stream_object},
                     location,
                 },
             },
@@ -365,5 +383,136 @@ mod tests {
             Ok(FetchSent::Reset(DataStreamResetCode::Cancelled))
         ));
         assert!(sent.try_recv().is_err(), "an object was sent after cancel");
+    }
+
+    /// A subscriber that grants no credit until the test adds a permit.
+    struct StalledSender {
+        sending: mpsc::UnboundedSender<()>,
+        credit: Arc<Semaphore>,
+        resets: Arc<Mutex<Vec<DataStreamResetCode>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl FetchSender for StalledSender {
+        async fn send(&self, _object: moqt::object::Object) -> anyhow::Result<()> {
+            self.sending.send(())?;
+            self.credit.acquire().await?.forget();
+            Ok(())
+        }
+
+        async fn report_unknown_range(
+            &self,
+            _last: moqt::object::Location,
+        ) -> anyhow::Result<UnknownRange> {
+            Ok(UnknownRange::Marked)
+        }
+
+        async fn close(&self) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn reset(&self, error_code: DataStreamResetCode) -> anyhow::Result<()> {
+            self.resets.lock().unwrap().push(error_code);
+            Ok(())
+        }
+
+        async fn cancel(&self) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    struct StalledFetch {
+        sending: mpsc::UnboundedReceiver<()>,
+        credit: Arc<Semaphore>,
+        resets: Arc<Mutex<Vec<DataStreamResetCode>>>,
+        delivery: JoinHandle<()>,
+    }
+
+    /// Starts a FILL_TIMEOUT 0 fetch of group 0 and waits until it is stuck
+    /// sending {0,0}.
+    async fn stalled_fetch(cache: &Arc<TrackCache>) -> StalledFetch {
+        let (sending_sender, mut sending) = mpsc::unbounded_channel();
+        let credit = Arc::new(Semaphore::new(0));
+        let resets = Arc::new(Mutex::new(Vec::new()));
+        let sender = StalledSender {
+            sending: sending_sender,
+            credit: credit.clone(),
+            resets: resets.clone(),
+        };
+        let request = EgressFetchRequest {
+            end_location: location(0, 0),
+            wait: FetchWait::Never,
+            ..request(cache.clone())
+        };
+        let delivery = tokio::spawn(async move {
+            deliver_fetch(&request, &sender, &CancellationToken::new()).await;
+        });
+        sending.recv().await.expect("the first object is sent");
+        StalledFetch {
+            sending,
+            credit,
+            resets,
+            delivery,
+        }
+    }
+
+    async fn second_object(cache: &TrackCache) -> Weak<CachedObject> {
+        let mut cursor = FetchCursor::new(
+            cache,
+            location(0, 0),
+            location(0, 0),
+            moqt::object::GroupOrder::Ascending,
+        );
+        cursor.next().await.unwrap().expect("{0,0} is cached");
+        Arc::downgrade(&cursor.next().await.unwrap().expect("{0,1} is cached"))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_fetch_does_not_keep_evicted_objects_and_resets_on_reaching_one() {
+        // Arrange
+        let cache = Arc::new(TrackCache::new());
+        insert_closed_group(&cache, 0, &[0, 1]);
+        let later = second_object(&cache).await;
+        let mut fetch = stalled_fetch(&cache).await;
+
+        // Act
+        tokio::time::advance(Duration::from_millis(1)).await;
+        cache.evict(Duration::ZERO);
+
+        // Assert
+        assert!(later.upgrade().is_none());
+        fetch.credit.add_permits(1);
+        fetch.delivery.await.unwrap();
+        assert!(fetch.sending.try_recv().is_err());
+        assert_eq!(
+            *fetch.resets.lock().unwrap(),
+            [DataStreamResetCode::InternalError]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_object_expiring_while_a_fetch_is_stalled_is_not_sent() {
+        // Arrange
+        let cache = Arc::new(TrackCache::new());
+        let expiring = CacheStamp {
+            max_cache_duration: Some(Duration::from_millis(10)),
+            ..CacheStamp::default()
+        };
+        cache.insert(stream_object(0, 0)).unwrap();
+        cache.insert(expiring.apply(stream_object(0, 1))).unwrap();
+        cache.insert_fetch_known_range(location(0, 0), location(0, 2));
+        let mut fetch = stalled_fetch(&cache).await;
+
+        // Act
+        tokio::time::advance(Duration::from_millis(20)).await;
+        fetch.credit.add_permits(2);
+        fetch.delivery.await.unwrap();
+
+        // Assert: draft-14 §9.2.1.3
+        assert!(fetch.sending.try_recv().is_err());
+        assert_eq!(
+            *fetch.resets.lock().unwrap(),
+            [DataStreamResetCode::InternalError]
+        );
     }
 }
