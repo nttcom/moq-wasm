@@ -28,6 +28,7 @@ mod update_answer;
 use crate::modules::moqt::control_plane::control_messages::messages::parameters::range_filter::{
     FilterKind, RangeFilterUpdate, RangeFilters,
 };
+use crate::modules::moqt::control_plane::options::SubscribeTracksOption;
 pub(crate) use update_answer::UpdateAnswer;
 
 /// What one REQUEST_UPDATE holds before it takes its Request ID; `None` on
@@ -566,7 +567,7 @@ pub(crate) enum OutgoingRequest {
     PublishNamespace(PublishNamespace),
     SubscribedNamespace(PublishNamespace),
     SubscribeNamespace(SubscribeNamespace),
-    SubscribeTracks(SubscribeNamespace),
+    SubscribeTracks(SubscribeNamespace, SubscribeTracksOption),
 }
 
 impl OutgoingRequest {
@@ -583,7 +584,7 @@ impl OutgoingRequest {
             | Self::PublishNamespace(_)
             | Self::SubscribedNamespace(_)
             | Self::SubscribeNamespace(_)
-            | Self::SubscribeTracks(_) => None,
+            | Self::SubscribeTracks(..) => None,
         }
     }
 }
@@ -652,7 +653,7 @@ impl RequestSummary {
                 None,
             ),
             OutgoingRequest::SubscribeNamespace(subscribe_namespace)
-            | OutgoingRequest::SubscribeTracks(subscribe_namespace) => Self::new(
+            | OutgoingRequest::SubscribeTracks(subscribe_namespace, _) => Self::new(
                 RequestKind::SubscribeNamespace,
                 subscribe_namespace.request_id,
                 Some(&subscribe_namespace.track_namespace_prefix),
@@ -1061,6 +1062,10 @@ impl ControlChannel {
                 self.check_range_filters(&subscribe.range_filters)?
             }
             OutgoingRequest::Fetch(fetch) => self.check_range_filters(&fetch.range_filters)?,
+            // The one request that takes a Track Property filter.
+            OutgoingRequest::SubscribeTracks(_, option) if !option.range_filters.is_empty() => {
+                self.check_filter_ranges(option.range_filters.range_count())?
+            }
             _ => {}
         }
         let sent = RequestSummary::of(&request);

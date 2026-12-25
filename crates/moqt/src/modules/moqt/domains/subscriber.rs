@@ -2606,11 +2606,13 @@ mod tests {
         within(rejected).await.unwrap().unwrap_err();
 
         // Assert
-        let carried = session
-            .read_carried()
-            .await
-            .unwrap()
-            .update(|carried| carried.namespaces.values().cloned().collect::<Vec<_>>());
+        let carried = session.read_carried().await.unwrap().update(|carried| {
+            carried
+                .namespaces
+                .values()
+                .map(|(namespace, interest, _)| (namespace.clone(), *interest))
+                .collect::<Vec<_>>()
+        });
         assert_eq!(
             carried,
             [(

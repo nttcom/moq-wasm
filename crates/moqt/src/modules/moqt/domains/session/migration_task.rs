@@ -5,6 +5,7 @@ use std::{
     time::Duration,
 };
 
+use crate::modules::moqt::control_plane::options::SubscribeTracksOption;
 use anyhow::Context;
 use futures::{
     FutureExt,
@@ -705,17 +706,25 @@ async fn migrate(
             .await;
         let carried = migrating.get_mut().expect("carried requests poisoned");
         let moved_from = session.connection();
-        let mut namespace_interests: BTreeMap<&TrackNamespace, NamespaceInterest> = BTreeMap::new();
-        for (namespace, interest) in carried.namespaces.values() {
+        let mut namespace_interests: BTreeMap<
+            &TrackNamespace,
+            (NamespaceInterest, &SubscribeTracksOption),
+        > = BTreeMap::new();
+        for (namespace, interest, option) in carried.namespaces.values() {
             namespace_interests
                 .entry(namespace)
-                .and_modify(|carried| *carried = carried.with(*interest))
-                .or_insert(*interest);
+                .and_modify(|(carried, carried_option)| {
+                    *carried = carried.with(*interest);
+                    if interest.includes_tracks() {
+                        *carried_option = option;
+                    }
+                })
+                .or_insert((*interest, option));
         }
-        for (namespace, interest) in namespace_interests {
+        for (namespace, (interest, option)) in namespace_interests {
             for request in connection.control.namespace_requests(interest) {
                 retry_until(deadline, || {
-                    send_subscribe_namespace(&connection, namespace.clone(), request)
+                    send_subscribe_namespace(&connection, namespace.clone(), request, option)
                 })
                 .await
                 .with_context(|| {
@@ -1139,6 +1148,7 @@ mod tests {
         reason = "a filter may hold one range"
     )]
 
+    use crate::namespace::SubscribeTracksOption;
     use crate::TrackName;
     use crate::modules::moqt::control_plane::control_messages::messages::parameters::range_filter::{
         FilterTarget, RangeFilter, RangeFilterChange, RangeFilterUpdate, RangeFilters,
@@ -2168,6 +2178,44 @@ mod tests {
             DRAFT14_TO_DRAFT18,
         )
         .await;
+    }
+
+    #[tokio::test]
+    async fn go_away_sends_subscribe_tracks_again_with_its_option() {
+        // Arrange
+        let (port_a, accept_a) = spawn_server("session-migration-tracks-a", Version::Draft18);
+        let (port_b, accept_b) = spawn_server("session-migration-tracks-b", Version::Draft18);
+        let client = connect(port_a, Version::Draft18).await;
+        let server_a = accept_a.await.unwrap();
+        let subscriber = client.subscriber();
+        let option = SubscribeTracksOption {
+            forward: false,
+            ..SubscribeTracksOption::default()
+        };
+        let (subscribed, ()) = tokio::join!(
+            subscriber.subscribe_tracks(TrackNamespace::from(["room"]), option),
+            async {
+                let SessionEvent::SubscribeNameSpace(handler) = next_event(&server_a).await else {
+                    panic!("expected SUBSCRIBE_TRACKS");
+                };
+                handler.ok().await.unwrap();
+            }
+        );
+        subscribed.unwrap();
+
+        // Act
+        server_a
+            .go_away(format!("moqt://127.0.0.1:{port_b}"))
+            .await
+            .unwrap();
+        let server_b = accept_b.await.unwrap();
+        let event = next_event(&server_b).await;
+
+        // Assert
+        let SessionEvent::SubscribeNameSpace(handler) = event else {
+            panic!("expected SUBSCRIBE_TRACKS on the new connection, got {event:?}");
+        };
+        assert!(!handler.forward);
     }
 
     #[tokio::test]

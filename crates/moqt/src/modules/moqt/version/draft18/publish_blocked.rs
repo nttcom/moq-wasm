@@ -3,6 +3,7 @@ use std::sync::Arc;
 use bytes::BytesMut;
 
 use super::{ControlChannel, RequestStreamKind, messages};
+use crate::modules::moqt::control_plane::options::SubscribeTracksOption;
 use crate::modules::moqt::names::{TrackName, TrackNamespace};
 use crate::{
     RequestFailure,
@@ -14,6 +15,13 @@ use crate::{
         transport::transport_connection::{BoxedReceiveStream, BoxedSendStream},
     },
 };
+
+pub(super) struct CoveringSubscribeTracks {
+    pub(super) request_id: RequestId,
+    sender: Arc<StreamSender>,
+    prefix_len: usize,
+    pub(super) option: SubscribeTracksOption,
+}
 
 impl ControlChannel {
     pub(super) async fn open_publish_stream(
@@ -69,26 +77,40 @@ impl ControlChannel {
         track_namespace: &TrackNamespace,
         track_name: &TrackName,
     ) -> Option<anyhow::Result<(RequestId, Arc<StreamSender>, BytesMut)>> {
-        let (request_id, sender, prefix_len) = self
-            .requests()
+        let covering = self.covering_subscribe_tracks(track_namespace)?;
+        Some(
+            messages::encode_publish_blocked(
+                self.revision,
+                &track_namespace.fields_from(covering.prefix_len),
+                track_name,
+            )
+            .map(|message| (covering.request_id, covering.sender, message)),
+        )
+    }
+
+    /// The peer's accepted SUBSCRIBE_TRACKS with the longest prefix of
+    /// `track_namespace`, which a PUBLISH of a track there answers.
+    pub(super) fn covering_subscribe_tracks(
+        &self,
+        track_namespace: &TrackNamespace,
+    ) -> Option<CoveringSubscribeTracks> {
+        self.requests()
             .incoming
             .iter()
             .filter_map(|(request_id, stream)| match &stream.kind {
                 RequestStreamKind::SubscribeTracks(prefix)
                     if stream.accepted && track_namespace.starts_with(prefix) =>
                 {
-                    Some((*request_id, stream.sender.clone(), prefix.fields().len()))
+                    Some((*request_id, stream, prefix.fields().len()))
                 }
                 _ => None,
             })
-            .max_by_key(|(_, _, prefix_len)| *prefix_len)?;
-        Some(
-            messages::encode_publish_blocked(
-                self.revision,
-                &track_namespace.fields_from(prefix_len),
-                track_name,
-            )
-            .map(|message| (request_id, sender, message)),
-        )
+            .max_by_key(|(_, _, prefix_len)| *prefix_len)
+            .map(|(request_id, stream, prefix_len)| CoveringSubscribeTracks {
+                request_id,
+                sender: stream.sender.clone(),
+                prefix_len,
+                option: stream.tracks.clone(),
+            })
     }
 }

@@ -211,7 +211,7 @@ The relay filters each downstream subscription and `FETCH` on its own, so one vi
 - **Subgroup streams**: the next passing object stays on the same stream, and a subgroup with none opens no stream. A stream that omitted an object ends with `RESET_STREAM` `CANCELLED` instead of a FIN (§11.3.2): the omission is deliberate, so it is neither an error nor counted as loss. The reset waits `FILTERED_RESET_LINGER` (1 s) after the last object, since it discards data still unsent. Preemption ends the wait early.
 - **Status objects** are filtered like any other: a viewer whose filters drop End of Group or End of Track sees the stream reset, then the next group or `PUBLISH_DONE`. Relay bookkeeping reads the cache, not what was sent.
 - **Draft-14 publishers**: their Immutable Properties are in the draft-14 encoding, which `cached_object::passes_filters` decodes for matching.
-- **`SUBSCRIBE_TRACKS`**: `TRACK_PROPERTY_FILTER` picks which tracks get a `PUBLISH`, and the object filters start those subscriptions. The `PUBLISH` itself does not repeat them (§3.6.2).
+- **`SUBSCRIBE_TRACKS`**: `TRACK_PROPERTY_FILTER` picks which tracks get a `PUBLISH`, and the object filters start those subscriptions. The `PUBLISH` itself does not repeat them (§9.8 takes none). `moqt` adds `SUBSCRIBE_TRACKS_ID` and the other parameters to the `PUBLISH` and counts the filters against `MAX_FILTER_RANGES`.
 
 ## Relaying across versions
 With `RELAY_MOQT_VERSIONS=draft-14,draft-18`, peers of both drafts share tracks transparently:

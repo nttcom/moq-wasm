@@ -1,5 +1,6 @@
 //! The control messages whose bytes or allowed parameters draft-23 changes.
 
+use crate::modules::moqt::control_plane::options::SubscribeTracksOption;
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 
 use super::{
@@ -182,6 +183,24 @@ fn in_force(update: RangeFilterUpdate) -> RangeFilters {
     filters
 }
 
+fn tracks_option(parameters: &[Parameter], range_filters: RangeFilters) -> SubscribeTracksOption {
+    let mut option = SubscribeTracksOption {
+        range_filters,
+        ..SubscribeTracksOption::default()
+    };
+    for parameter in parameters {
+        match parameter {
+            Parameter::Forward(forward) => option.forward = *forward,
+            Parameter::SubscriberPriority(priority) => option.subscriber_priority = Some(*priority),
+            Parameter::GroupOrder(order) => option.group_order = *order,
+            Parameter::SubscriptionFilter(filter) => option.filter_type = Some(*filter),
+            Parameter::ObjectDeliveryTimeout(timeout) => option.delivery_timeout = Some(*timeout),
+            _ => {}
+        }
+    }
+    option
+}
+
 /// The parameters of one message as the runtime reads them.
 struct Served {
     parameters: Vec<Parameter>,
@@ -333,8 +352,7 @@ pub(super) fn decode_payload(message_type: u64, buf: &mut Bytes) -> Result<Messa
                     range_filters,
                     ..
                 }) => Message::SubscribeTracks {
-                    range_filters: in_force(range_filters),
-                    forward: !parameters.contains(&Parameter::Forward(false)),
+                    option: Box::new(tracks_option(&parameters, in_force(range_filters))),
                     request: SubscribeNamespace {
                         request_id,
                         track_namespace_prefix,
@@ -783,12 +801,15 @@ mod tests {
         let decoded = decode(&bytes);
 
         // Assert
-        let Message::SubscribeTracks { range_filters, .. } = decoded else {
+        let Message::SubscribeTracks { option, .. } = decoded else {
             panic!("decoded {decoded:?}");
         };
         let expected =
             RangeFilter::new(0, FilterTarget::TrackProperty(0x06), vec![1..=u64::MAX]).unwrap();
-        assert_eq!(range_filters, RangeFilters::new(vec![expected]).unwrap());
+        assert_eq!(
+            option.range_filters,
+            RangeFilters::new(vec![expected]).unwrap()
+        );
     }
 
     #[test]
