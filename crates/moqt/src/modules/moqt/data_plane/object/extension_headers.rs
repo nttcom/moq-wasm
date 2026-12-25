@@ -39,6 +39,26 @@ impl ExtensionHeaders {
     /// arrived, and with `Fatal` when the length exceeds 128 KiB
     /// (`MAX_EXTENSIONS_LENGTH`) or a Key-Value-Pair ends after the block.
     pub fn decode(cursor: &mut impl Buf) -> Result<Self, DecodeError> {
+        let byte_length = Self::block_length(cursor)?;
+        let mut block = cursor.copy_to_bytes(byte_length);
+        let mut key_value_pairs = Vec::new();
+        while block.has_remaining() {
+            let kv_pair = KeyValuePair::decode(&mut block)
+                .map_err(|error| DecodeError::Fatal(format!("extension header: {error:#}")))?;
+            key_value_pairs.push(kv_pair);
+        }
+        Ok(Self { key_value_pairs })
+    }
+
+    /// Advances past a block without parsing it, failing as `decode` does on
+    /// its length.
+    pub(crate) fn skip(cursor: &mut impl Buf) -> Result<(), DecodeError> {
+        let byte_length = Self::block_length(cursor)?;
+        cursor.advance(byte_length);
+        Ok(())
+    }
+
+    fn block_length(cursor: &mut impl Buf) -> Result<usize, DecodeError> {
         let byte_length = cursor.try_get_varint()?;
         if byte_length > MAX_EXTENSIONS_LENGTH {
             return Err(DecodeError::Fatal(format!(
@@ -49,14 +69,7 @@ impl ExtensionHeaders {
         if cursor.remaining() < byte_length {
             return Err(DecodeError::NeedMoreData);
         }
-        let mut block = cursor.copy_to_bytes(byte_length);
-        let mut key_value_pairs = Vec::new();
-        while block.has_remaining() {
-            let kv_pair = KeyValuePair::decode(&mut block)
-                .map_err(|error| DecodeError::Fatal(format!("extension header: {error:#}")))?;
-            key_value_pairs.push(kv_pair);
-        }
-        Ok(Self { key_value_pairs })
+        Ok(byte_length)
     }
 
     /// The draft-14 Extension Headers Length and Key-Value-Pairs. Fails with
