@@ -38,7 +38,8 @@ pub enum Fetch {
 #[derive(Debug)]
 pub struct FetchDataReceiver {
     pub request_id: u64,
-    reader: FetchReader,
+    /// Boxed to keep the enums holding this receiver small.
+    reader: Box<FetchReader>,
     arrival_generation: u64,
     /// Set for a FETCH a session that follows GOAWAY can send again.
     carry: Option<FetchCarry>,
@@ -103,7 +104,7 @@ impl FetchDataReceiver {
     pub(crate) fn new(request_id: u64, reader: FetchReader) -> Self {
         Self {
             request_id,
-            reader,
+            reader: Box::new(reader),
             arrival_generation: 0,
             carry: None,
             request_end: None,

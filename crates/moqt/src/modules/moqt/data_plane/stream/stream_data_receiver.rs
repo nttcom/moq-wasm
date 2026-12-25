@@ -49,7 +49,8 @@ pub enum SubgroupPart {
 #[derive(Debug)]
 pub struct StreamDataReceiver {
     pub track_alias: u64,
-    reader: SubgroupReader,
+    /// Boxed to keep the enums holding this receiver small.
+    reader: Box<SubgroupReader>,
     header_returned: bool,
     first_part: Option<Box<SubgroupPart>>,
     open: Option<OpenSubgroup>,
@@ -70,7 +71,7 @@ impl StreamDataReceiver {
     pub(crate) fn new(track_alias: u64, reader: SubgroupReader) -> Self {
         Self {
             track_alias,
-            reader,
+            reader: Box::new(reader),
             header_returned: false,
             first_part: None,
             open: None,
