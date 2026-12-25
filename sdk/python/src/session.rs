@@ -24,6 +24,7 @@ use crate::{
     location::Location,
     media_broadcast::{MediaBroadcast, publish_track_options},
     namespace_watch::NamespaceWatch,
+    range_filter::parse_range_filters,
     scope::SessionScope,
     subscription::Subscription,
     track_writer::TrackWriter,
@@ -93,6 +94,7 @@ fn group_start_options(
     delivery_timeout: Option<f64>,
     rendezvous_timeout: Option<f64>,
     group_order: &str,
+    range_filters: &[Bound<'_, PyAny>],
 ) -> PyResult<GroupStartOptions> {
     let defaults = GroupStartOptions::default();
     Ok(GroupStartOptions {
@@ -108,7 +110,7 @@ fn group_start_options(
                 )));
             }
         },
-        range_filters: Default::default(),
+        range_filters: parse_range_filters(range_filters)?,
     })
 }
 
@@ -143,7 +145,7 @@ impl Session {
     #[pyo3(signature = (
         namespace, name, *, filter = "largest_object", forward = true, priority = None,
         delivery_timeout = None, rendezvous_timeout = None, group_order = "ascending",
-        keys = None
+        keys = None, range_filters = Vec::new()
     ))]
     fn subscribe<'py>(
         &self,
@@ -157,9 +159,15 @@ impl Session {
         rendezvous_timeout: Option<f64>,
         group_order: &str,
         keys: Option<PyRef<'_, e2ee::KeyRing>>,
+        range_filters: Vec<Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let delivery =
-            group_start_options(priority, delivery_timeout, rendezvous_timeout, group_order)?;
+        let delivery = group_start_options(
+            priority,
+            delivery_timeout,
+            rendezvous_timeout,
+            group_order,
+            &range_filters,
+        )?;
         let decryption = e2ee::decryption(keys.as_deref(), &self.session, &namespace, &name)?;
         let options = SubscribeOptions {
             filter: filter_type(filter)?,
@@ -168,7 +176,7 @@ impl Session {
             delivery_timeout: delivery.delivery_timeout,
             rendezvous_timeout: delivery.rendezvous_timeout,
             group_order: delivery.group_order,
-            range_filters: Default::default(),
+            range_filters: delivery.range_filters,
         };
         let session = self.session.clone();
         let scope = self.scope;
@@ -183,7 +191,8 @@ impl Session {
 
     #[pyo3(signature = (
         namespace, name, new_group_after, *, priority = None, delivery_timeout = None,
-        rendezvous_timeout = None, group_order = "ascending", keys = None
+        rendezvous_timeout = None, group_order = "ascending", keys = None,
+        range_filters = Vec::new()
     ))]
     #[allow(clippy::too_many_arguments)]
     fn subscribe_group_start<'py>(
@@ -197,9 +206,15 @@ impl Session {
         rendezvous_timeout: Option<f64>,
         group_order: &str,
         keys: Option<PyRef<'_, e2ee::KeyRing>>,
+        range_filters: Vec<Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let options =
-            group_start_options(priority, delivery_timeout, rendezvous_timeout, group_order)?;
+        let options = group_start_options(
+            priority,
+            delivery_timeout,
+            rendezvous_timeout,
+            group_order,
+            &range_filters,
+        )?;
         let decryption = e2ee::decryption(keys.as_deref(), &self.session, &namespace, &name)?;
         let session = self.session.clone();
         let scope = self.scope;
@@ -212,7 +227,8 @@ impl Session {
         })
     }
 
-    #[pyo3(signature = (namespace, name, start, end, *, keys = None))]
+    #[pyo3(signature = (namespace, name, start, end, *, keys = None, range_filters = Vec::new()))]
+    #[allow(clippy::too_many_arguments)]
     fn fetch<'py>(
         &self,
         py: Python<'py>,
@@ -221,13 +237,15 @@ impl Session {
         start: Location,
         end: Location,
         keys: Option<PyRef<'_, e2ee::KeyRing>>,
+        range_filters: Vec<Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let decryption = e2ee::decryption(keys.as_deref(), &self.session, &namespace, &name)?;
+        let range_filters = parse_range_filters(&range_filters)?;
         let session = self.session.clone();
         let scope = self.scope;
         self.scope.future_into_py(py, async move {
             let fetch = session
-                .fetch(&namespace, &name, start.into(), end.into())
+                .fetch_filtered(&namespace, &name, start.into(), end.into(), range_filters)
                 .await
                 .map_err(|error| match error {
                     FetchError::Request(error) => request_error(error),
@@ -255,7 +273,7 @@ impl Session {
 
     #[pyo3(signature = (
         namespace, name, *, priority = None, delivery_timeout = None, rendezvous_timeout = None,
-        group_order = "ascending", keys = None
+        group_order = "ascending", keys = None, range_filters = Vec::new()
     ))]
     #[allow(clippy::too_many_arguments)]
     fn subscribe_current_group<'py>(
@@ -268,9 +286,15 @@ impl Session {
         rendezvous_timeout: Option<f64>,
         group_order: &str,
         keys: Option<PyRef<'_, e2ee::KeyRing>>,
+        range_filters: Vec<Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let options =
-            group_start_options(priority, delivery_timeout, rendezvous_timeout, group_order)?;
+        let options = group_start_options(
+            priority,
+            delivery_timeout,
+            rendezvous_timeout,
+            group_order,
+            &range_filters,
+        )?;
         let decryption = e2ee::decryption(keys.as_deref(), &self.session, &namespace, &name)?;
         let session = self.session.clone();
         let scope = self.scope;

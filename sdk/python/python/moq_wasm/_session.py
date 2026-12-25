@@ -3,7 +3,7 @@ import functools
 import logging
 import weakref
 from collections import deque
-from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Generator, Hashable
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Generator, Hashable, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, TypeVar
 
@@ -12,6 +12,7 @@ from moq_wasm._e2ee import KeyRing, key_handle
 from moq_wasm._ended import Ended, copied
 from moq_wasm._errors import SessionEnded
 from moq_wasm._once import Once, retrieve, wait_through_cancellation
+from moq_wasm._range_filter import RangeFilter
 from moq_wasm._subscription import Fetch, Subscription
 from moq_wasm._token import RefreshToken, TokenKeeper, read_claims
 from moq_wasm._wait import wait
@@ -383,11 +384,13 @@ class Session:
         rendezvous_timeout: float | None = None,
         group_order: Literal["ascending", "descending"] = "ascending",
         keys: KeyRing | None = None,
+        range_filters: Sequence[RangeFilter] = (),
     ) -> Subscription:
         """SUBSCRIBE (`_native.Session.subscribe`): by default only the objects published after
         it. Cancelled before it returns, it unsubscribes once the relay answered."""
         namespace = list(namespace)
         native_keys = key_handle(keys)
+        range_filters = list(range_filters)
         return await self._subscription(
             namespace,
             name,
@@ -401,6 +404,7 @@ class Session:
                 rendezvous_timeout=rendezvous_timeout,
                 group_order=group_order,
                 keys=native_keys,
+                range_filters=range_filters,
             ),
         )
 
@@ -415,11 +419,13 @@ class Session:
         rendezvous_timeout: float | None = None,
         group_order: Literal["ascending", "descending"] = "ascending",
         keys: KeyRing | None = None,
+        range_filters: Sequence[RangeFilter] = (),
     ) -> Subscription:
         """Subscribes from the first object of a group (`_native.Session.subscribe_group_start`);
         cancelled as `subscribe`. It is read by object only."""
         namespace = list(namespace)
         native_keys = key_handle(keys)
+        range_filters = list(range_filters)
         return await self._subscription(
             namespace,
             name,
@@ -432,6 +438,7 @@ class Session:
                 rendezvous_timeout=rendezvous_timeout,
                 group_order=group_order,
                 keys=native_keys,
+                range_filters=range_filters,
             ),
         )
 
@@ -443,10 +450,14 @@ class Session:
         end: _native.Location,
         *,
         keys: KeyRing | None = None,
+        range_filters: Sequence[RangeFilter] = (),
     ) -> Fetch:
         """A Standalone FETCH (`_native.Session.fetch`)."""
         native_keys = key_handle(keys)
-        return Fetch(await self._connected().fetch(namespace, name, start, end, keys=native_keys), self)
+        fetch = await self._connected().fetch(
+            namespace, name, start, end, keys=native_keys, range_filters=list(range_filters)
+        )
+        return Fetch(fetch, self)
 
     async def track_status(self, namespace: list[str], name: str) -> _native.Location | None:
         """TRACK_STATUS (`_native.Session.track_status`)."""
@@ -462,12 +473,14 @@ class Session:
         rendezvous_timeout: float | None = None,
         group_order: Literal["ascending", "descending"] = "ascending",
         keys: KeyRing | None = None,
+        range_filters: Sequence[RangeFilter] = (),
     ) -> Subscription:
         """The objects of the group the relay holds come first (a joining FETCH), then the live
         ones (`_native.Session.subscribe_current_group`); cancelled as `subscribe`. It is read by
         object only."""
         namespace = list(namespace)
         native_keys = key_handle(keys)
+        range_filters = list(range_filters)
         return await self._subscription(
             namespace,
             name,
@@ -479,6 +492,7 @@ class Session:
                 rendezvous_timeout=rendezvous_timeout,
                 group_order=group_order,
                 keys=native_keys,
+                range_filters=range_filters,
             ),
         )
 
