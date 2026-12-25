@@ -7,8 +7,8 @@ use tracing::Instrument;
 use super::{
     super::{RequestTerms, Revision, codec::CloseCode},
     CloseUpdates, TOO_MANY_FILTER_RANGES, accept_request_error, accept_request_go_away,
-    accept_request_id, accept_request_ok, close_on_violation, emit, receive_unless_cancelled,
-    refuse_update, refused_track, room_for_event,
+    accept_request_id, accept_request_ok, close_on_bad_message, close_on_violation, emit,
+    receive_unless_cancelled, refuse_update, refused_track, room_for_event,
     updates::{
         DueUpdate, UpdateAnswers, apply_range_filters, apply_update, due_refusal, emit_update,
         send_update_answer, subscription_answer, update_baseline,
@@ -230,7 +230,7 @@ impl OutgoingRequestTask {
                 return;
             }
             FirstMessage::Malformed(reason) => {
-                close_on_violation(&context, receiver.close_code(), &reason);
+                close_on_bad_message(&context, &receiver, &reason);
                 return;
             }
         };
@@ -558,7 +558,7 @@ impl OutgoingRequestTask {
                     StreamReceiveError::Decode(reason)
                     | StreamReceiveError::ProtocolViolation(reason),
                 ) => {
-                    close_on_violation(&context, receiver.close_code(), &reason);
+                    close_on_bad_message(&context, &receiver, &reason);
                     return;
                 }
                 Err(StreamReceiveError::MalformedTrack(_)) => {

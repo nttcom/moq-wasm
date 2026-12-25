@@ -12,8 +12,9 @@ use super::{
     messages::DEFAULT_PUBLISHER_PRIORITY,
 };
 use crate::modules::moqt::{
-    control_plane::control_messages::messages::parameters::{
-        group_order::GroupOrder, location::Location,
+    control_plane::{
+        constants::TerminationErrorCode,
+        control_messages::messages::parameters::{group_order::GroupOrder, location::Location},
     },
     data_plane::{
         codec::payload_splitter::{PayloadSplit, PayloadSplitter},
@@ -68,11 +69,22 @@ fn status_from_code(code: u64) -> Result<ObjectStatus, DecodeError> {
         0x0 => Ok(ObjectStatus::Normal),
         0x3 => Ok(ObjectStatus::EndOfGroup),
         0x4 => Ok(ObjectStatus::EndOfTrack),
-        _ => Err(DecodeError::violation(
-            CloseCode::InvalidObjectStatus,
-            "unknown object status",
-        )),
+        _ => Err(DecodeError::UnknownObjectStatus(code)),
     }
+}
+
+/// Any status but Normal, known or not, allows no properties (§11.2.1.2).
+fn status_with_properties(
+    code: u64,
+    properties: &ExtensionHeaders,
+) -> Result<ObjectStatus, DecodeError> {
+    if code != 0x0 && !properties.key_value_pairs.is_empty() {
+        return Err(DecodeError::violation(
+            CloseCode::InvalidObjectStatus,
+            "properties on an object that is not Normal",
+        ));
+    }
+    status_from_code(code)
 }
 
 fn status_code(status: ObjectStatus) -> Result<u64, UnencodableObject> {
@@ -457,15 +469,10 @@ impl SubgroupState {
         self.prev_object_id = Some(object_id);
         let subgroup_id = *self.header.subgroup_id.get_or_insert(object_id);
         let status = match field.status {
-            Some(code) => status_from_code(code)?,
+            Some(code) => status_with_properties(code, &field.properties)?,
             None => ObjectStatus::Normal,
         };
-        if status != ObjectStatus::Normal && !field.properties.key_value_pairs.is_empty() {
-            return Err(DecodeError::violation(
-                CloseCode::InvalidObjectStatus,
-                "properties on an object that is not Normal",
-            ));
-        }
+
         Ok(Object {
             location: Location {
                 group_id: self.header.group_id,
@@ -669,36 +676,74 @@ impl FetchState {
 
 type UniStreamReceiver = StreamReceiver<{ 64 * 1024 }, StreamDecoder>;
 
-/// A data stream and the session it came on, which a broken rule closes.
+/// A data stream and the session it came on, which a broken MUST closes.
 #[derive(Debug)]
 struct DataStream {
     frames: UniStreamReceiver,
     connection: Weak<Connection>,
+    revision: Revision,
+    /// The one of the two its header names, for the log.
+    track_alias: Option<u64>,
+    request_id: Option<u64>,
 }
 
 impl DataStream {
     async fn receive(&mut self) -> Result<Option<StreamFrame>, StreamReceiveError> {
         let frame = self.frames.receive().await;
         if let Err(StreamReceiveError::Decode(reason)) = &frame {
-            match self.frames.close_code() {
-                _ if self.frames.over_local_limit() => {}
+            let close_code = self.frames.close_code();
+            match (self.revision, self.frames.violation_code()) {
+                (Revision::Draft18, Some(code)) => self.close_session(code, close_code, reason),
+                (Revision::Draft18, None) => {}
                 // §11.3 only says SHOULD for a FIN inside an Object
-                Some(CloseCode::TruncatedObject) => {}
-                close_code => self.close_session(close_code, reason),
+                (Revision::Draft23, _)
+                    if self.frames.over_local_limit()
+                        || close_code == Some(CloseCode::TruncatedObject) => {}
+                (Revision::Draft23, code) => self.close_session(
+                    code.unwrap_or(TerminationErrorCode::ProtocolViolation),
+                    close_code,
+                    reason,
+                ),
             }
         }
         frame
     }
 
+    /// A rule broken by an Object that decoded. An unknown Object Status is
+    /// only a SHOULD on draft-18 (§11.2.1.1).
     fn violation(&self, error: DecodeError) -> StreamReceiveError {
         let reason = error.to_string();
-        self.close_session(error.close_code(), &reason);
+        match (&error, self.revision) {
+            (DecodeError::Violation { code, .. }, _) => {
+                self.close_session(*code, error.close_code(), &reason)
+            }
+            (_, Revision::Draft23) => self.close_session(
+                TerminationErrorCode::ProtocolViolation,
+                error.close_code(),
+                &reason,
+            ),
+            _ => {}
+        }
         StreamReceiveError::ProtocolViolation(reason)
     }
 
-    fn close_session(&self, close_code: Option<CloseCode>, reason: &str) {
+    /// The rules are those of draft-18 §1.4.3, §11.2.1.2, §11.4.2 and §11.4.4,
+    /// and draft-23 §8.3 and §11. A FIN inside an Object and a length over the
+    /// local limit close nothing.
+    fn close_session(
+        &self,
+        code: TerminationErrorCode,
+        close_code: Option<CloseCode>,
+        reason: &str,
+    ) {
         if let Some(connection) = self.connection.upgrade() {
-            connection.close_for_violation(close_code, reason);
+            tracing::error!(
+                track_alias = self.track_alias,
+                request_id = self.request_id,
+                error_reason = reason,
+                "Protocol violation on a data stream; closing session"
+            );
+            connection.close_for_violation(close_code, code, reason);
         }
     }
 }
@@ -710,7 +755,13 @@ pub(crate) async fn accept_uni_stream(
 ) -> Result<Option<IncomingStream>, StreamReceiveError> {
     let mut frames = UniStreamReceiver::new(stream, StreamDecoder::new(revision));
     let header = frames.receive().await?;
-    let stream = DataStream { frames, connection };
+    let stream = DataStream {
+        frames,
+        connection,
+        revision,
+        track_alias: None,
+        request_id: None,
+    };
     match header {
         None | Some(StreamFrame::Padding) => Ok(None),
         Some(StreamFrame::SubgroupHeader(header)) => {
@@ -718,7 +769,10 @@ pub(crate) async fn accept_uni_stream(
                 header.track_alias,
                 version::SubgroupReader::Draft18(SubgroupReader {
                     revision,
-                    stream,
+                    stream: DataStream {
+                        track_alias: Some(header.track_alias),
+                        ..stream
+                    },
                     state: SubgroupState::new(header),
                     streaming_payload_len: 0,
                 }),
@@ -728,7 +782,10 @@ pub(crate) async fn accept_uni_stream(
             Ok(Some(IncomingStream::Fetch(FetchDataReceiver::new(
                 request_id,
                 version::FetchReader::Draft18(FetchReader {
-                    stream,
+                    stream: DataStream {
+                        request_id: Some(request_id),
+                        ..stream
+                    },
                     state: FetchState::new(revision),
                 }),
             ))))
@@ -1026,13 +1083,7 @@ fn get_datagram(
         ExtensionHeaders::default()
     };
     let (status, payload) = if datagram_type & DATAGRAM_STATUS != 0 {
-        let status = status_from_code(get_vi64(data)?)?;
-        if status != ObjectStatus::Normal && !properties.key_value_pairs.is_empty() {
-            return Err(DecodeError::violation(
-                CloseCode::InvalidObjectStatus,
-                "properties on an object that is not Normal",
-            ));
-        }
+        let status = status_with_properties(get_vi64(data)?, &properties)?;
         (status, Bytes::new())
     } else {
         (ObjectStatus::Normal, data.copy_to_bytes(data.remaining()))

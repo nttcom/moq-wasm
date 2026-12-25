@@ -353,7 +353,7 @@ impl Version {
     }
 
     /// A draft-18 or draft-23 stream closes `connection` when it breaks a
-    /// rule, here or while its Objects are read.
+    /// MUST, here or while its Objects are read.
     pub(crate) async fn accept_uni_stream(
         self,
         stream: BoxedReceiveStream,

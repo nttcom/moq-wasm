@@ -69,13 +69,36 @@ fn emit(scope: &Scope, event: SessionEvent) {
 }
 
 fn close_on_violation(scope: &Scope, close_code: impl Into<Option<CloseCode>>, reason: &str) {
+    close_on_violation_with(
+        scope,
+        TerminationErrorCode::ProtocolViolation,
+        close_code.into(),
+        reason,
+    );
+}
+
+/// Closes over a message that did not decode, with the code its decoder
+/// names, as KEY_VALUE_FORMATTING_ERROR for a Token (draft-18 §10.2.2).
+fn close_on_bad_message(scope: &Scope, receiver: &MessageReceiver, reason: &str) {
+    let code = receiver
+        .violation_code()
+        .unwrap_or(TerminationErrorCode::ProtocolViolation);
+    close_on_violation_with(scope, code, receiver.close_code(), reason);
+}
+
+fn close_on_violation_with(
+    scope: &Scope,
+    code: TerminationErrorCode,
+    close_code: Option<CloseCode>,
+    reason: &str,
+) {
     tracing::error!(
         error_reason = reason,
         "Protocol violation on a control or request stream; closing session"
     );
     scope
         .connection
-        .close_for_violation(close_code.into(), reason);
+        .close_for_violation(close_code, code, reason);
 }
 
 fn accept_request_id(scope: &Scope, request_id: RequestId) -> bool {
@@ -338,7 +361,7 @@ async fn read_control_stream(mut control_stream: MessageReceiver, connection: We
             Err(
                 StreamReceiveError::Decode(reason) | StreamReceiveError::ProtocolViolation(reason),
             ) => {
-                close_on_violation(&scope, control_stream.close_code(), &reason);
+                close_on_bad_message(&scope, &control_stream, &reason);
                 return;
             }
             Err(StreamReceiveError::MalformedTrack(_)) => {

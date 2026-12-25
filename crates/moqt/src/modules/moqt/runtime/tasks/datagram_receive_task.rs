@@ -1,3 +1,4 @@
+use crate::modules::moqt::control_plane::constants::TerminationErrorCode;
 use crate::modules::moqt::version::draft18::codec::DecodeError;
 use std::{ops::ControlFlow, sync::Arc};
 
@@ -56,6 +57,7 @@ impl DatagramReceiveTask {
                     error
                         .downcast_ref::<DecodeError>()
                         .and_then(DecodeError::close_code),
+                    TerminationErrorCode::ProtocolViolation,
                     "malformed object datagram",
                 );
                 return ControlFlow::Break(());

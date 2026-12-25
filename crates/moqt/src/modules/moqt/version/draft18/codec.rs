@@ -54,6 +54,9 @@ pub(crate) enum DecodeError {
         /// more specific than `code`.
         close_code: Option<CloseCode>,
     },
+    /// Not a `Violation`: draft-18 §11.2.1.1 only says SHOULD close.
+    #[error("unknown object status {0}")]
+    UnknownObjectStatus(u64),
     #[error("declared length {0} exceeds {MAX_WIRE_DECLARED_LENGTH}")]
     LengthOverLimit(u64),
 }
@@ -86,6 +89,7 @@ impl DecodeError {
                 ..
             } => Some(CloseCode::MalformedKeyValue),
             Self::LengthOverLimit(_) => Some(CloseCode::FieldLengthExceeded),
+            Self::UnknownObjectStatus(_) => Some(CloseCode::InvalidObjectStatus),
             Self::Violation { .. } | Self::NeedMoreData => None,
         }
     }

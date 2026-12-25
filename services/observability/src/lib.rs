@@ -12,5 +12,6 @@ pub mod series;
 pub mod snapshot_history;
 #[cfg(test)]
 mod test_support;
+mod token_bucket;
 pub mod usage;
 mod viewer;

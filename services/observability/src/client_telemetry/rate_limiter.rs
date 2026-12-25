@@ -2,6 +2,8 @@ use std::{collections::HashMap, net::IpAddr, time::Duration};
 
 use tokio::time::Instant;
 
+use crate::token_bucket::TokenBucket;
+
 const BURST: f64 = 10.0;
 const REFILL_PER_SECOND: f64 = 1.0;
 const PRUNE_INTERVAL: Duration = Duration::from_secs(60);
@@ -11,21 +13,8 @@ pub(super) struct RateLimiter {
 }
 
 struct State {
-    buckets: HashMap<IpAddr, Bucket>,
+    buckets: HashMap<IpAddr, TokenBucket>,
     last_prune: Instant,
-}
-
-struct Bucket {
-    tokens: f64,
-    refilled_at: Instant,
-}
-
-impl Bucket {
-    fn refill(&mut self, now: Instant) {
-        let elapsed = now.duration_since(self.refilled_at).as_secs_f64();
-        self.tokens = (self.tokens + elapsed * REFILL_PER_SECOND).min(BURST);
-        self.refilled_at = now;
-    }
 }
 
 impl RateLimiter {
@@ -45,22 +34,14 @@ impl RateLimiter {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if now.duration_since(state.last_prune) >= PRUNE_INTERVAL {
-            state.buckets.retain(|_, bucket| {
-                bucket.refill(now);
-                bucket.tokens < BURST
-            });
+            state.buckets.retain(|_, bucket| !bucket.is_full());
             state.last_prune = now;
         }
-        let bucket = state.buckets.entry(address).or_insert(Bucket {
-            tokens: BURST,
-            refilled_at: now,
-        });
-        bucket.refill(now);
-        if bucket.tokens < 1.0 {
-            return false;
-        }
-        bucket.tokens -= 1.0;
-        true
+        state
+            .buckets
+            .entry(address)
+            .or_insert_with(|| TokenBucket::new(BURST, REFILL_PER_SECOND))
+            .try_take()
     }
 }
 

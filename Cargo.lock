@@ -3108,6 +3108,7 @@ dependencies = [
  "http-body-util",
  "http-server",
  "hyper 1.13.1",
+ "proptest",
  "reqwest",
  "serde",
  "serde_json",

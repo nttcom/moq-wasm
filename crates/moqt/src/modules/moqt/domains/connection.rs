@@ -657,14 +657,19 @@ impl Connection {
 
     /// Closes for a protocol violation: with `close_code` on a draft-23
     /// session that has one, else with PROTOCOL_VIOLATION.
-    pub(crate) fn close_for_violation(&self, close_code: Option<CloseCode>, reason: &str) {
+    pub(crate) fn close_for_violation(
+        &self,
+        close_code: Option<CloseCode>,
+        code: TerminationErrorCode,
+        reason: &str,
+    ) {
         match close_code {
             Some(close_code) if self.control.version() == Version::Draft23 => {
                 self.emit_protocol_violation();
                 self.closed_locally.store(true, Ordering::SeqCst);
                 self.transport.close(close_code as u32, reason);
             }
-            _ => self.close_with_error(TerminationErrorCode::ProtocolViolation, reason),
+            _ => self.close_with_error(code, reason),
         }
     }
 
