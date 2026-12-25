@@ -30,6 +30,9 @@ pub(crate) enum DecodeError {
         code: TerminationErrorCode,
         reason: &'static str,
     },
+    /// Not a `Violation`: draft-18 §11.2.1.1 only says SHOULD close.
+    #[error("unknown object status {0}")]
+    UnknownObjectStatus(u64),
     #[error("declared length {0} exceeds {MAX_WIRE_DECLARED_LENGTH}")]
     LengthOverLimit(u64),
 }
@@ -45,7 +48,7 @@ impl DecodeError {
 
 impl From<DecodeError> for std::io::Error {
     fn from(error: DecodeError) -> Self {
-        std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string())
+        std::io::Error::new(std::io::ErrorKind::InvalidData, error)
     }
 }
 

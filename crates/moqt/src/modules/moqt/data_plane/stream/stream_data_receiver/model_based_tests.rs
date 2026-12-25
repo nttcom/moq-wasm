@@ -9,7 +9,7 @@ use std::{
     collections::{BTreeSet, VecDeque},
     future::Future,
     pin::{Pin, pin},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
     task::{Context, Poll, Waker},
 };
 
@@ -367,7 +367,7 @@ impl Driver {
         let stream: BoxedReceiveStream = Box::new(MockReceiveStream {
             state: self.state.clone(),
         });
-        let incoming = wait(Version::Draft14.accept_uni_stream(stream))
+        let incoming = wait(Version::Draft14.accept_uni_stream(stream, Weak::new()))
             .unwrap()
             .expect("a subgroup stream header");
         let IncomingStream::Subgroup(mut receiver) = incoming else {

@@ -20,4 +20,5 @@ telemetry-otlp = { path = "../../crates/telemetry-otlp" }
 
 [dev-dependencies]
 http-server = { path = "../../crates/http-server", features = ["testing"] }
+proptest = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["test-util"] }

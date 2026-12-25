@@ -1,4 +1,8 @@
-use std::{collections::HashMap, net::IpAddr, sync::Arc};
+use std::{
+    collections::HashMap,
+    net::IpAddr,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use anyhow::Context;
 use http_server::{
@@ -24,6 +28,7 @@ use crate::{
     schema::RETENTION_DAYS,
     series::{self, SeriesQuery, SeriesTarget},
     snapshot_history::{RELAY_SILENCE, latest_snapshots, snapshots_at},
+    token_bucket::TokenBucket,
     usage::{UsageQuery, usage},
     viewer::{viewer_app, viewer_demos},
 };
@@ -31,6 +36,11 @@ use crate::{
 const DEFAULT_POINTS: u64 = 90;
 const MAX_POINTS: u64 = 300;
 const MAX_SPAN_MS: u64 = RETENTION_DAYS as u64 * 86_400_000;
+// One budget for the statistics reads of all clients together: they cost egress and ClickHouse
+// load, and anyone may send them as `anon`. The burst covers the observability page, which reads one
+// series per track of the selected client at once.
+const READ_BURST: f64 = 100.0;
+const READS_PER_SECOND: f64 = 10.0;
 
 pub struct ApiState {
     pub clickhouse: ClickHouse,
@@ -44,16 +54,31 @@ pub struct ApiServer {
 
 impl ApiServer {
     pub fn run(listener: TcpListener, state: ApiState) -> Self {
+        let read_budget = TokenBucket::new(READ_BURST, READS_PER_SECOND);
+        Self::run_with_read_budget(listener, state, read_budget)
+    }
+
+    pub(crate) fn run_with_read_budget(
+        listener: TcpListener,
+        state: ApiState,
+        read_budget: TokenBucket,
+    ) -> Self {
         let state = Arc::new(state);
+        let read_budget = Arc::new(Mutex::new(read_budget));
         Self {
             http: HttpServer::run(listener, move |request, peer| {
-                handle(request, peer.ip(), state.clone())
+                handle(request, peer.ip(), state.clone(), read_budget.clone())
             }),
         }
     }
 }
 
-async fn handle(request: Request<Incoming>, peer: IpAddr, state: Arc<ApiState>) -> JsonResponse {
+async fn handle(
+    request: Request<Incoming>,
+    peer: IpAddr,
+    state: Arc<ApiState>,
+    read_budget: Arc<Mutex<TokenBucket>>,
+) -> JsonResponse {
     let span = tracing::info_span!(
         "observability.request",
         "http.request.method" = %request.method(),
@@ -61,42 +86,62 @@ async fn handle(request: Request<Incoming>, peer: IpAddr, state: Arc<ApiState>) 
         "http.response.status_code" = tracing::field::Empty,
     );
     telemetry_otlp::continue_trace_from(&span, request.headers());
-    let response = route(request, peer, &state).instrument(span.clone()).await;
+    let response = route(request, peer, &state, &read_budget)
+        .instrument(span.clone())
+        .await;
     span.record("http.response.status_code", response.status().as_u16());
     allow_any_origin(response, "GET, POST", "authorization")
 }
 
-async fn route(request: Request<Incoming>, peer: IpAddr, state: &ApiState) -> JsonResponse {
-    match (request.method(), request.uri().path()) {
+async fn route(
+    request: Request<Incoming>,
+    peer: IpAddr,
+    state: &ApiState,
+    read_budget: &Mutex<TokenBucket>,
+) -> JsonResponse {
+    let scope = match (request.method(), request.uri().path()) {
         (&Method::POST, "/api/client-telemetry") => {
             return client_telemetry(request, peer, state).await;
         }
         (&Method::OPTIONS, _) => return preflight(),
         (&Method::GET, "/healthz") => return healthz_response(),
-        (&Method::GET, "/api/snapshots" | "/api/series" | "/api/namespaces" | "/api/usage") => {}
+        (&Method::GET, "/api/snapshots" | "/api/series" | "/api/namespaces" | "/api/usage") => {
+            viewer_app(request.headers(), state.verifier.as_deref())
+                .await
+                .map(AppScope::App)
+        }
         (&Method::GET, "/api/demo-usage") => {
-            if let Err(refusal) = viewer_demos(request.headers(), state.verifier.as_deref()).await {
-                let (status, code) = refusal.response();
-                return error_response(status, code);
-            }
-            let params = query_params(request.uri().query());
-            return request_result(app_usage(state, &params, AppScope::Demos).await);
+            viewer_demos(request.headers(), state.verifier.as_deref())
+                .await
+                .map(|()| AppScope::Demos)
         }
         _ => return error_response(StatusCode::NOT_FOUND, "not_found"),
-    }
-    let app_id = match viewer_app(request.headers(), state.verifier.as_deref()).await {
-        Ok(app_id) => app_id,
+    };
+    let scope = match scope {
+        Ok(scope) => scope,
         Err(refusal) => {
             let (status, code) = refusal.response();
             return error_response(status, code);
         }
     };
+    // Taken only after authorization, so refused tokens cannot use up everyone's reads.
+    // A refusal is not logged, so that a flood does not grow the logs.
+    if !read_budget
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .try_take()
+    {
+        return error_response(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+    }
     let params = query_params(request.uri().query());
-    let response = match request.uri().path() {
-        "/api/snapshots" => snapshots(state, &params, &app_id).await,
-        "/api/series" => series(state, &params, app_id).await,
-        "/api/usage" => app_usage(state, &params, AppScope::App(app_id)).await,
-        _ => namespaces(state, &params, app_id).await,
+    let response = match scope {
+        AppScope::Demos => app_usage(state, &params, AppScope::Demos).await,
+        AppScope::App(app_id) => match request.uri().path() {
+            "/api/snapshots" => snapshots(state, &params, &app_id).await,
+            "/api/series" => series(state, &params, app_id).await,
+            "/api/usage" => app_usage(state, &params, AppScope::App(app_id)).await,
+            _ => namespaces(state, &params, app_id).await,
+        },
     };
     request_result(response)
 }
@@ -295,7 +340,8 @@ mod tests {
     use crate::{
         app_verifier::AppVerifier,
         series::{SeriesQuery, SeriesTarget},
-        test_support::{api_server, vts_answer, vts_relay_answer},
+        test_support::{api_server, api_server_with_read_budget, vts_answer, vts_relay_answer},
+        token_bucket::TokenBucket,
     };
 
     async fn get(url: &str, token: Option<&str>) -> StatusCode {
@@ -386,6 +432,59 @@ mod tests {
 
         // Assert: authorization passed and the unreachable ClickHouse failed the query
         assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn all_stats_reads_share_one_budget_and_past_it_are_rate_limited() {
+        // Arrange: a budget of 2 reads that never refills
+        let (url, _api) =
+            api_server_with_read_budget(TokenBucket::new(2.0, 0.0), |clickhouse| ApiState {
+                clickhouse,
+                verifier: None,
+                client_telemetry: None,
+            })
+            .await;
+
+        // Act / Assert: an admitted read fails on the unreachable ClickHouse
+        for path in ["/api/snapshots", "/api/usage"] {
+            assert_eq!(
+                get(&format!("{url}{path}"), None).await,
+                StatusCode::BAD_REQUEST
+            );
+        }
+        let refused = reqwest::get(format!("{url}/api/namespaces")).await.unwrap();
+        assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(refused.headers()["access-control-allow-origin"], "*");
+        assert_eq!(refused.text().await.unwrap(), r#"{"error":"rate_limited"}"#);
+        assert_eq!(get(&format!("{url}/healthz"), None).await, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn unauthorized_reads_leave_the_read_budget_untouched() {
+        // Arrange: a budget of 1 read that never refills
+        let (url, _api) =
+            api_server_with_read_budget(TokenBucket::new(1.0, 0.0), |clickhouse| ApiState {
+                clickhouse,
+                verifier: None,
+                client_telemetry: None,
+            })
+            .await;
+
+        // Act / Assert
+        for _ in 0..2 {
+            assert_eq!(
+                get(&format!("{url}/api/demo-usage"), None).await,
+                StatusCode::UNAUTHORIZED
+            );
+        }
+        assert_eq!(
+            get(&format!("{url}/api/snapshots"), None).await,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            get(&format!("{url}/api/snapshots"), None).await,
+            StatusCode::TOO_MANY_REQUESTS
+        );
     }
 
     #[tokio::test]

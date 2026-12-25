@@ -138,6 +138,14 @@ impl DownstreamPublish {
                 tracing::debug!("PUBLISH_BLOCKED went to the subscriber instead of the PUBLISH");
                 return Ok(());
             }
+            // The subscriber's SUBSCRIBE of the track crossed this PUBLISH and
+            // delivers it.
+            Err(moqt::RequestFailure::DuplicateSubscription) => {
+                tracing::debug!(
+                    "the subscriber's SUBSCRIBE of the track takes the PUBLISH's place"
+                );
+                return Ok(());
+            }
             Err(error @ moqt::RequestFailure::Rejected { .. }) => {
                 tracing::debug!(%error, "forwarded PUBLISH rejected");
                 return Ok(());
@@ -296,6 +304,21 @@ mod tests {
         let publishes = ctx.subscriber.publishes();
         assert_eq!(publishes.len(), 1);
         assert_eq!(publishes[0].track_properties, track_properties);
+    }
+
+    #[tokio::test]
+    async fn a_publish_crossing_the_subscribers_subscribe_is_no_failure() {
+        // Arrange
+        let ctx = downstream_publish_context(published_table(), || {
+            Err(moqt::RequestFailure::DuplicateSubscription)
+        })
+        .await;
+
+        // Act
+        let sent = send_publish(&ctx).await;
+
+        // Assert
+        sent.unwrap();
     }
 
     #[tokio::test]
