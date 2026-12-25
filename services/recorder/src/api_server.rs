@@ -4,7 +4,7 @@ use auth_token::AuthorizeError;
 use http_body_util::{Either, Full, combinators::BoxBody};
 use http_server::{HttpServer, bearer_token, query_params};
 use hyper::{
-    HeaderMap, Method, Request, Response, StatusCode,
+    HeaderMap, Method, Request, Response, StatusCode, Uri,
     body::{Bytes, Incoming},
     header::{
         ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS, ACCESS_CONTROL_ALLOW_ORIGIN,
@@ -100,82 +100,155 @@ async fn traced<F: Future<Output = ApiResponse>>(
 }
 
 async fn route(request: Request<Incoming>, state: &ApiState) -> ApiResponse {
-    let origin = allowed_origin(request.headers(), &state.allowed_origins);
-    let method = request.method().clone();
-    let path = request.uri().path().to_string();
-    let query = query_params(request.uri().query());
-    let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
-    let foreign_page = request.headers().contains_key(ORIGIN) && origin.is_none();
-    let headers = request.headers().clone();
-    let scope = match authorized_scope(&method, &segments, &query, &headers, state).await {
-        Ok(scope) => scope,
-        Err(Refusal::Status(status, error)) => {
-            return with_cors(error_response(status, error), origin);
+    let (parts, _body) = request.into_parts();
+    let headers = &parts.headers;
+    let origin = allowed_origin(headers, &state.allowed_origins);
+    let foreign_post =
+        parts.method == Method::POST && headers.contains_key(ORIGIN) && origin.is_none();
+    let response = async {
+        let route = authorize(parse(&parts.method, &parts.uri)?, headers, state).await?;
+        if foreign_post {
+            return Err(Refusal::Status(StatusCode::FORBIDDEN, "forbidden"));
         }
-        Err(Refusal::Internal(error)) => return with_cors(internal_error(&error), origin),
-    };
-    let response = match (&method, segments.as_slice(), &scope) {
-        (&Method::POST, _, _) if foreign_page => error_response(StatusCode::FORBIDDEN, "forbidden"),
-        (&Method::OPTIONS, _, _) => {
-            http_server::empty_response(StatusCode::NO_CONTENT).map(Either::Left)
+        respond(route, bearer_token(headers), state).await
+    }
+    .await
+    .unwrap_or_else(|refusal| match refusal {
+        Refusal::Status(status, error) => error_response(status, error),
+        Refusal::Internal(error) => internal_error(&error),
+    });
+    with_cors(response, origin)
+}
+
+/// `Scope` is `()` as parsed. Only `authorize` makes a `Route<SearchScope>`,
+/// the one `respond` takes, and it must rebuild every variant to do so: a new
+/// route does not compile until it says there who may call it. Every
+/// `RecordingRoute` is open to whoever may view the recording.
+#[derive(Debug, PartialEq)]
+enum Route<Scope> {
+    Preflight,
+    Health,
+    RoomRecordings(String),
+    AppRecordings(String),
+    Recording(RecordingKey, RecordingRoute),
+    Search(String, Scope, HashMap<String, String>),
+    WarmUpSearch(String, Scope),
+}
+
+#[derive(Debug, PartialEq)]
+enum RecordingRoute {
+    State,
+    File(Option<String>),
+    Transcript,
+    Frame(String),
+    Publish,
+}
+
+fn parse(method: &Method, uri: &Uri) -> Result<Route<()>, Refusal> {
+    let mut query = query_params(uri.query());
+    let segments: Vec<&str> = uri.path().trim_matches('/').split('/').collect();
+    Ok(match (method, segments.as_slice()) {
+        (&Method::OPTIONS, _) => Route::Preflight,
+        (&Method::GET, ["healthz"]) => Route::Health,
+        (&Method::GET, ["recordings"]) => {
+            let namespace = query.get("namespace_prefix").map_or("", String::as_str);
+            Route::RoomRecordings(non_empty(namespace)?)
         }
-        (&Method::GET, ["healthz"], _) => http_server::healthz_response().map(Either::Left),
-        (&Method::GET, ["recordings"], _) => match state
-            .recordings
-            .list(query.get("namespace_prefix").map_or("", String::as_str))
-            .await
-        {
-            Ok(recordings) => json_response(StatusCode::OK, &recordings),
-            Err(error) => internal_error(&error),
+        (&Method::GET, ["apps", app, "recordings"]) => Route::AppRecordings(non_empty(app)?),
+        (_, ["apps", app, "recordings", id, rest @ ..]) => {
+            let route = match (method, rest) {
+                (&Method::GET, []) => RecordingRoute::State,
+                (&Method::GET, ["file"]) => RecordingRoute::File(query.remove("name")),
+                (&Method::GET, ["transcript"]) => RecordingRoute::Transcript,
+                (&Method::GET, ["frames", name]) => RecordingRoute::Frame(name.to_string()),
+                (&Method::POST, ["publish"]) => RecordingRoute::Publish,
+                _ => return Err(not_found()),
+            };
+            let key = RecordingKey::new(&non_empty(app)?, &non_empty(id)?)
+                .ok_or(Refusal::Status(StatusCode::NOT_FOUND, "no_recording"))?;
+            Route::Recording(key, route)
+        }
+        (&Method::GET, ["apps", app, "search"]) => Route::Search(non_empty(app)?, (), query),
+        (&Method::POST, ["apps", app, "search", "warm-up"]) => {
+            Route::WarmUpSearch(non_empty(app)?, ())
+        }
+        _ => return Err(not_found()),
+    })
+}
+
+/// Checks the token before the lookup and answers an out-of-scope recording
+/// like a missing one (404), so no caller can probe for IDs.
+async fn authorize(
+    route: Route<()>,
+    headers: &HeaderMap,
+    state: &ApiState,
+) -> Result<Route<SearchScope>, Refusal> {
+    let recordings = &state.recordings;
+    Ok(match route {
+        Route::Preflight => Route::Preflight,
+        Route::Health => Route::Health,
+        Route::RoomRecordings(namespace) => {
+            recordings.authorize(headers, &namespace).await?;
+            Route::RoomRecordings(namespace)
+        }
+        Route::AppRecordings(app) => {
+            recordings.authorize(headers, &app).await?;
+            Route::AppRecordings(app)
+        }
+        Route::Recording(key, route) => {
+            let viewer = recordings.viewer(headers).await?;
+            match recordings.namespace(&key).await? {
+                Some(namespace) if viewer.may_view(&namespace) => Route::Recording(key, route),
+                _ => return Err(Refusal::Status(StatusCode::NOT_FOUND, "no_recording")),
+            }
+        }
+        Route::Search(app, (), query) => {
+            let viewer = recordings.viewer(headers).await?;
+            Route::Search(app, viewer.search_scope(), query)
+        }
+        Route::WarmUpSearch(app, ()) => {
+            let viewer = recordings.viewer(headers).await?;
+            Route::WarmUpSearch(app, viewer.search_scope())
+        }
+    })
+}
+
+async fn respond(
+    route: Route<SearchScope>,
+    bearer: Option<&str>,
+    state: &ApiState,
+) -> Result<ApiResponse, Refusal> {
+    let recordings = &state.recordings;
+    Ok(match route {
+        Route::Preflight => http_server::empty_response(StatusCode::NO_CONTENT).map(Either::Left),
+        Route::Health => http_server::healthz_response().map(Either::Left),
+        Route::RoomRecordings(namespace) => {
+            json_response(StatusCode::OK, &recordings.list(&namespace).await?)
+        }
+        Route::AppRecordings(app) => {
+            json_response(StatusCode::OK, &recordings.app_recordings(&app).await?)
+        }
+        Route::Recording(key, RecordingRoute::State) => {
+            found(recordings.get(&key).await?, "no_recording")
+        }
+        Route::Recording(key, RecordingRoute::File(name)) => match name {
+            None => error_response(StatusCode::BAD_REQUEST, "no_name"),
+            Some(name) => found(recordings.file_url(&key, &name).await?, "no_file"),
         },
-        (&Method::GET, ["apps", app_id, "recordings"], _) => {
-            match state.recordings.app_recordings(app_id).await {
-                Ok(recordings) => json_response(StatusCode::OK, &recordings),
-                Err(error) => internal_error(&error),
+        Route::Recording(key, RecordingRoute::Transcript) => {
+            found(recordings.transcript(&key).await?, "no_transcript")
+        }
+        Route::Recording(_, RecordingRoute::Frame(name)) if !store::valid_frame_name(&name) => {
+            error_response(StatusCode::BAD_REQUEST, "invalid_frame_name")
+        }
+        Route::Recording(key, RecordingRoute::Frame(name)) => {
+            match recordings.frame(&key, &name).await? {
+                Some(jpeg) => jpeg_response(jpeg),
+                None => error_response(StatusCode::NOT_FOUND, "no_frame"),
             }
         }
-        (&Method::GET, ["apps", _, "recordings", _, "file"], Scope::Recording(key)) => {
-            match query.get("name") {
-                None => error_response(StatusCode::BAD_REQUEST, "no_name"),
-                Some(name) => match state.recordings.file_url(key, name).await {
-                    Ok(Some(url)) => json_response(StatusCode::OK, &url),
-                    Ok(None) => error_response(StatusCode::NOT_FOUND, "no_file"),
-                    Err(error) => internal_error(&error),
-                },
-            }
-        }
-        (&Method::GET, ["apps", _, "recordings", _], Scope::Recording(key)) => {
-            match state.recordings.get(key).await {
-                Ok(recording) => found(recording),
-                Err(error) => internal_error(&error),
-            }
-        }
-        (&Method::GET, ["apps", _, "recordings", _, "transcript"], Scope::Recording(key)) => {
-            match state.recordings.transcript(key).await {
-                Ok(Some(transcript)) => json_response(StatusCode::OK, &transcript),
-                Ok(None) => error_response(StatusCode::NOT_FOUND, "no_transcript"),
-                Err(error) => internal_error(&error),
-            }
-        }
-        (&Method::GET, ["apps", _, "recordings", _, "frames", name], Scope::Recording(key)) => {
-            if !store::valid_frame_name(name) {
-                error_response(StatusCode::BAD_REQUEST, "invalid_frame_name")
-            } else {
-                match state.recordings.frame(key, name).await {
-                    Ok(Some(jpeg)) => jpeg_response(jpeg),
-                    Ok(None) => error_response(StatusCode::NOT_FOUND, "no_frame"),
-                    Err(error) => internal_error(&error),
-                }
-            }
-        }
-        (&Method::GET, ["apps", _, "search"], Scope::Search { app, scope }) => {
-            search(state, app, scope, &query).await
-        }
-        (&Method::POST, ["apps", _, "search", "warm-up"], Scope::Search { app, scope }) => {
-            warm_up_search(state, app, scope).await
-        }
-        (&Method::POST, ["apps", _, "recordings", _, "publish"], Scope::Recording(key)) => {
-            match state.recordings.publish(key, bearer_token(&headers)).await {
+        Route::Recording(key, RecordingRoute::Publish) => {
+            match recordings.publish(&key, bearer).await {
                 Ok(Some(replay)) => replay_response(replay),
                 Ok(None) => error_response(StatusCode::NOT_FOUND, "no_recording"),
                 Err(PublishRejection::NotReady) => {
@@ -187,12 +260,12 @@ async fn route(request: Request<Incoming>, state: &ApiState) -> ApiResponse {
                 Err(PublishRejection::Capacity) => {
                     error_response(StatusCode::SERVICE_UNAVAILABLE, "replay_busy")
                 }
-                Err(PublishRejection::Internal(error)) => internal_error(&error),
+                Err(PublishRejection::Internal(error)) => return Err(error.into()),
             }
         }
-        _ => error_response(StatusCode::NOT_FOUND, "not_found"),
-    };
-    with_cors(response, origin)
+        Route::Search(app, scope, query) => search(state, &app, &scope, &query).await?,
+        Route::WarmUpSearch(app, scope) => warm_up_search(state, &app, &scope).await,
+    })
 }
 
 async fn bot_route(request: Request<Incoming>, bots: &Arc<BotRecordings>) -> ApiResponse {
@@ -248,82 +321,6 @@ async fn bot_route(request: Request<Incoming>, bots: &Arc<BotRecordings>) -> Api
     })
 }
 
-#[derive(Debug, PartialEq)]
-enum Scope {
-    Open,
-    Namespace(String),
-    Recording(RecordingKey),
-    Search { app: String, scope: SearchScope },
-}
-
-async fn authorized_scope(
-    method: &Method,
-    segments: &[&str],
-    query: &HashMap<String, String>,
-    headers: &HeaderMap,
-    state: &ApiState,
-) -> Result<Scope, Refusal> {
-    if method == Method::OPTIONS {
-        return Ok(Scope::Open);
-    }
-    let scope = scope(method, segments, query)?;
-    authorize(scope, headers, state).await
-}
-
-fn scope(
-    method: &Method,
-    segments: &[&str],
-    query: &HashMap<String, String>,
-) -> Result<Scope, Refusal> {
-    match segments {
-        ["apps", app_id, "recordings"] => non_empty(app_id).map(Scope::Namespace),
-        ["apps", app_id, "recordings", id, ..] => match RecordingKey::new(app_id, id) {
-            Some(key) => Ok(Scope::Recording(key)),
-            None if app_id.is_empty() || id.is_empty() => {
-                Err(Refusal::Status(StatusCode::BAD_REQUEST, "invalid_request"))
-            }
-            None => Err(Refusal::Status(StatusCode::NOT_FOUND, "no_recording")),
-        },
-        ["recordings"] if method == Method::GET => {
-            non_empty(query.get("namespace_prefix").map_or("", String::as_str))
-                .map(Scope::Namespace)
-        }
-        ["apps", app_id, "search"] | ["apps", app_id, "search", "warm-up"] => non_empty(app_id)
-            .map(|app| Scope::Search {
-                app,
-                scope: SearchScope::Nothing,
-            }),
-        _ => Ok(Scope::Open),
-    }
-}
-
-/// Checks the token before the lookup and answers an out-of-scope recording
-/// like a missing one (404), so no caller can probe for IDs.
-async fn authorize(scope: Scope, headers: &HeaderMap, state: &ApiState) -> Result<Scope, Refusal> {
-    match scope {
-        Scope::Open => Ok(Scope::Open),
-        Scope::Namespace(namespace) => {
-            state.recordings.authorize(headers, &namespace).await?;
-            Ok(Scope::Namespace(namespace))
-        }
-        Scope::Recording(key) => {
-            let viewer = state.recordings.viewer(headers).await?;
-            match state.recordings.namespace(&key).await {
-                Ok(Some(namespace)) if viewer.may_view(&namespace) => Ok(Scope::Recording(key)),
-                Ok(_) => Err(Refusal::Status(StatusCode::NOT_FOUND, "no_recording")),
-                Err(error) => Err(Refusal::Internal(error)),
-            }
-        }
-        Scope::Search { app, .. } => {
-            let viewer = state.recordings.viewer(headers).await?;
-            Ok(Scope::Search {
-                app,
-                scope: viewer.search_scope(),
-            })
-        }
-    }
-}
-
 enum Refusal {
     Status(StatusCode, &'static str),
     Internal(anyhow::Error),
@@ -334,6 +331,16 @@ impl From<AuthorizeError> for Refusal {
         let (status, error) = error.http_error();
         Self::Status(status, error)
     }
+}
+
+impl From<anyhow::Error> for Refusal {
+    fn from(error: anyhow::Error) -> Self {
+        Self::Internal(error)
+    }
+}
+
+fn not_found() -> Refusal {
+    Refusal::Status(StatusCode::NOT_FOUND, "not_found")
 }
 
 fn non_empty(namespace: &str) -> Result<String, Refusal> {
@@ -349,36 +356,33 @@ async fn search(
     app: &str,
     scope: &SearchScope,
     query: &HashMap<String, String>,
-) -> ApiResponse {
+) -> Result<ApiResponse, Refusal> {
     let q = query.get("q").map(|q| q.trim()).unwrap_or("");
     if q.is_empty() || q.chars().count() > MAX_SEARCH_QUERY_CHARS {
-        return error_response(StatusCode::BAD_REQUEST, "invalid_query");
+        return Err(Refusal::Status(StatusCode::BAD_REQUEST, "invalid_query"));
     }
     let limit = match query.get("limit") {
         None => DEFAULT_SEARCH_LIMIT,
         Some(value) => match value.parse::<usize>() {
             Ok(limit) if (1..=MAX_SEARCH_LIMIT).contains(&limit) => limit,
             _ => {
-                return error_response(StatusCode::BAD_REQUEST, "invalid_limit");
+                return Err(Refusal::Status(StatusCode::BAD_REQUEST, "invalid_limit"));
             }
         },
     };
     let Some(index) = &state.search else {
-        return error_response(StatusCode::SERVICE_UNAVAILABLE, "search_unavailable");
+        return Err(Refusal::Status(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "search_unavailable",
+        ));
     };
     let hits = match scope {
         SearchScope::Nothing => Vec::new(),
-        SearchScope::Everything => match index.search(app, None, q, limit).await {
-            Ok(hits) => hits,
-            Err(error) => return internal_error(&error),
-        },
-        SearchScope::Prefix(prefix) => match index.search(app, Some(prefix), q, limit).await {
-            Ok(hits) => hits,
-            Err(error) => return internal_error(&error),
-        },
+        SearchScope::Everything => index.search(app, None, q, limit).await?,
+        SearchScope::Prefix(prefix) => index.search(app, Some(prefix), q, limit).await?,
     };
     tracing::info!(app_id = %app, result_count = hits.len(), "recording search served");
-    json_response(StatusCode::OK, &json!({ "results": hits }))
+    Ok(json_response(StatusCode::OK, &json!({ "results": hits })))
 }
 
 async fn warm_up_search(state: &ApiState, app: &str, scope: &SearchScope) -> ApiResponse {
@@ -432,10 +436,10 @@ fn with_cors(mut response: ApiResponse, origin: Option<HeaderValue>) -> ApiRespo
     response
 }
 
-fn found(value: Option<Value>) -> ApiResponse {
+fn found(value: Option<Value>, missing: &'static str) -> ApiResponse {
     match value {
         Some(value) => json_response(StatusCode::OK, &value),
-        None => error_response(StatusCode::NOT_FOUND, "no_recording"),
+        None => error_response(StatusCode::NOT_FOUND, missing),
     }
 }
 
@@ -483,63 +487,79 @@ mod tests {
     #[test]
     fn a_route_naming_an_empty_app_or_room_is_refused_before_authorization() {
         // Arrange
-        let no_query = HashMap::new();
-        let empty_prefix = HashMap::from([("namespace_prefix".to_string(), String::new())]);
-        let scope =
-            |segments: &'static [&'static str], query| match scope(&Method::GET, segments, query) {
-                Ok(scope) => Ok(scope),
-                Err(Refusal::Status(status, error)) => {
-                    assert_eq!(status, StatusCode::BAD_REQUEST);
-                    Err(error)
-                }
-                Err(Refusal::Internal(error)) => panic!("{error:#}"),
-            };
+        let parse = |method, uri: &'static str| match parse(&method, &Uri::from_static(uri)) {
+            Ok(route) => Ok(route),
+            Err(Refusal::Status(status, error)) => Err((status.as_u16(), error)),
+            Err(Refusal::Internal(error)) => panic!("{error:#}"),
+        };
 
         // Act / Assert
+        for (method, uri) in [
+            (Method::GET, "/apps//recordings"),
+            (Method::GET, "/recordings?namespace_prefix="),
+            (Method::GET, "/recordings"),
+            (Method::GET, "/apps//recordings/id"),
+            (Method::GET, "/apps/app/recordings//file"),
+            (Method::GET, "/apps//search"),
+            (Method::POST, "/apps//search/warm-up"),
+        ] {
+            assert_eq!(parse(method, uri), Err((400, "invalid_request")), "{uri}");
+        }
         assert_eq!(
-            scope(&["apps", "", "recordings"], &no_query),
-            Err("invalid_request")
+            parse(Method::GET, "/apps/app/recordings/a.b"),
+            Err((404, "no_recording"))
         );
         assert_eq!(
-            scope(&["recordings"], &empty_prefix),
-            Err("invalid_request")
-        );
-        assert_eq!(scope(&["recordings"], &no_query), Err("invalid_request"));
-        assert_eq!(
-            scope(&["apps", "", "recordings", "id"], &no_query),
-            Err("invalid_request")
+            parse(Method::GET, "/apps/app/recordings"),
+            Ok(Route::AppRecordings("app".to_string()))
         );
         assert_eq!(
-            scope(&["apps", "app", "recordings", "", "file"], &no_query),
-            Err("invalid_request")
+            parse(Method::POST, "/apps/app/search/warm-up"),
+            Ok(Route::WarmUpSearch("app".to_string(), ()))
         );
-        assert_eq!(
-            scope(&["apps", "app", "recordings"], &no_query),
-            Ok(Scope::Namespace("app".to_string()))
-        );
-        assert_eq!(
-            scope(&["apps", "", "search"], &no_query),
-            Err("invalid_request")
-        );
-        assert_eq!(
-            scope(&["apps", "app", "search"], &no_query),
-            Ok(Scope::Search {
-                app: "app".to_string(),
-                scope: SearchScope::Nothing,
-            })
-        );
-        assert_eq!(
-            scope(&["apps", "", "search", "warm-up"], &no_query),
-            Err("invalid_request")
-        );
-        assert_eq!(
-            scope(&["apps", "app", "search", "warm-up"], &no_query),
-            Ok(Scope::Search {
-                app: "app".to_string(),
-                scope: SearchScope::Nothing,
-            })
-        );
-        assert_eq!(scope(&["healthz"], &no_query), Ok(Scope::Open));
+    }
+
+    #[tokio::test]
+    async fn every_route_but_the_health_check_and_preflight_needs_a_token() {
+        // Arrange
+        let vts = StubServer::run(StatusCode::OK, "{}").await;
+        let api = ApiClient::run(vts.url(), None).await;
+
+        for (method, route) in [
+            (Method::GET, "recordings?namespace_prefix=anon/room"),
+            (Method::GET, "apps/anon/recordings"),
+            (Method::GET, "apps/anon/recordings/id"),
+            (Method::GET, "apps/anon/recordings/id/file?name=a.mp4"),
+            (Method::GET, "apps/anon/recordings/id/transcript"),
+            (Method::GET, "apps/anon/recordings/id/frames/1000-a.jpg"),
+            (Method::POST, "apps/anon/recordings/id/publish"),
+            (Method::GET, "apps/anon/search?q=hello"),
+            (Method::POST, "apps/anon/search/warm-up"),
+        ] {
+            // Act
+            let (status, body) = api.send(&method, route).await;
+            let preflight = api.send(&Method::OPTIONS, route).await;
+
+            // Assert
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {route}");
+            assert_eq!(body, r#"{"error":"unauthorized"}"#, "{method} {route}");
+            assert_eq!(preflight.0, StatusCode::NO_CONTENT, "OPTIONS {route}");
+        }
+        // Act / Assert: the health check is open
+        let health = api.send(&Method::GET, "healthz").await;
+        assert_eq!(health.0, StatusCode::OK);
+        // Act / Assert: what is no route says so without asking for a token
+        for (method, route) in [
+            (Method::GET, "apps/anon/unknown"),
+            (Method::POST, "apps/anon/recordings"),
+            (Method::GET, "apps/anon/recordings/id/unknown"),
+            (Method::DELETE, "apps//recordings/id"),
+            (Method::POST, "apps/anon/search"),
+        ] {
+            let (status, body) = api.send(&method, route).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{method} {route}");
+            assert_eq!(body, r#"{"error":"not_found"}"#, "{method} {route}");
+        }
     }
 
     #[tokio::test]
@@ -1046,6 +1066,29 @@ mod tests {
         // Assert
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body, r#"{"results":[]}"#);
+        assert!(fake.requests.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_post_from_a_page_of_another_origin_is_refused_before_it_acts() {
+        // Arrange
+        let fake = fake_search_server(768).await;
+        let api =
+            ApiClient::with_recordings(recordings(1), None, Some(Arc::new(search_index(&fake))))
+                .await;
+
+        // Act
+        let response = api
+            .http
+            .post(format!("{}/apps/anon/search/warm-up", api.base_url))
+            .header("Origin", "http://evil.example")
+            .send()
+            .await
+            .unwrap();
+
+        // Assert
+        assert_eq!(response.status().as_u16(), 403);
+        assert_eq!(response.text().await.unwrap(), r#"{"error":"forbidden"}"#);
         assert!(fake.requests.lock().unwrap().is_empty());
     }
 
