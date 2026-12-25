@@ -186,7 +186,8 @@ pub(crate) struct ServeArgs {
     pub(crate) max_replays: usize,
 
     /// Recordings of one app that may be replayed at once; half of
-    /// `--max-replays`, rounded up, when not set
+    /// `--max-replays`, rounded up, when not set; all temporary apps count as
+    /// one app
     #[arg(long)]
     pub(crate) max_replays_per_app: Option<usize>,
 

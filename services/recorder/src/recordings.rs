@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::Result;
-use auth_token::{AuthorizeError, TEMPORARY_APP_ID_PREFIX, VtsClient};
+use auth_token::{AuthorizeError, TEMPORARY_APP_ID_PREFIX, VtsClient, limited_app};
 use futures_util::{StreamExt, TryStreamExt, future, stream};
 use hyper::HeaderMap;
 use serde::Serialize;
@@ -124,7 +124,9 @@ impl Recordings {
                 let mut replays = self.replays.lock().await;
                 replays.retain(|_, cell| cell.get().is_none_or(ReplayTask::is_active));
                 if !replays.contains_key(key) {
-                    let of_app = replays.keys().filter(|other| other.app() == key.app());
+                    let of_app = replays
+                        .keys()
+                        .filter(|other| limited_app(other.app()) == limited_app(key.app()));
                     if replays.len() >= self.replay_config.max_replays
                         || of_app.count() >= self.replay_config.max_replays_per_app
                     {
@@ -373,6 +375,24 @@ mod tests {
         let refused = recordings.publish(&same_app, None).await;
         let _joined = recordings.publish(&playing, None).await.unwrap().unwrap();
         let other = recordings.publish(&other_app, None).await;
+
+        // Assert
+        assert!(matches!(refused, Err(PublishRejection::Capacity)));
+        assert!(matches!(other, Ok(Some(_))));
+    }
+
+    #[tokio::test]
+    async fn temporary_apps_cannot_take_every_replay_slot_together() {
+        // Arrange: 2 slots, so 1 for all temporary apps
+        let recordings = replaying_recordings(None).await;
+        let playing = finished_recording(&recordings, "temp-1", "1").await;
+        let other_temporary = finished_recording(&recordings, "temp-2", "2").await;
+        let registered = finished_recording(&recordings, "app", "3").await;
+        let _first = recordings.publish(&playing, None).await.unwrap().unwrap();
+
+        // Act
+        let refused = recordings.publish(&other_temporary, None).await;
+        let other = recordings.publish(&registered, None).await;
 
         // Assert
         assert!(matches!(refused, Err(PublishRejection::Capacity)));
