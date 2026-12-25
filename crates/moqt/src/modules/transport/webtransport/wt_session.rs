@@ -9,12 +9,8 @@ pub(crate) async fn connect_session(
     target: &ConnectTarget,
     protocols: &ApplicationProtocols,
 ) -> anyhow::Result<web_transport_quinn::Session> {
-    let request = ConnectRequest::new(target.url.clone()).with_protocols(
-        protocols
-            .web_transport
-            .iter()
-            .map(|protocol| protocol.to_string()),
-    );
+    let request = ConnectRequest::new(target.url.clone())
+        .with_protocols(protocols.0.iter().map(|protocol| protocol.to_string()));
     Ok(web_transport_quinn::Session::connect(connection, request).await?)
 }
 

@@ -909,13 +909,11 @@ async fn main() -> anyhow::Result<()> {
     .await
     .context("local fetch scenarios timed out")??;
 
-    for version in [Version::Draft18, Version::Draft14] {
-        within(
-            "datagram track FETCH",
-            datagram_track::run_datagram_track_fetch(version),
-        )
-        .await?;
-    }
+    within(
+        "datagram track FETCH",
+        datagram_track::run_datagram_track_fetch(Version::Draft18),
+    )
+    .await?;
 
     // Cross-relay scenarios run only when two relay URLs are provided.
     let relay_a_url = env::var("MOQT_E2E_RELAY_A_URL").ok();

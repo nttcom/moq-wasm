@@ -31,7 +31,7 @@ pub struct BroadcastBuilder {
 }
 
 impl BroadcastBuilder {
-    /// Encrypts every object of this broadcast; requires MoQT draft-18.
+    /// Encrypts every object of this broadcast.
     /// Call before `publish_track` and `event_timeline`; returns
     /// `E2eeError::TracksRegistered` once a track is registered.
     pub fn with_keys(self, keys: NamespaceKeys) -> Result<Self, E2eeError> {
@@ -43,7 +43,7 @@ impl BroadcastBuilder {
                 self.broadcast.session(),
                 self.broadcast.namespace().to_vec(),
                 keys,
-            )?,
+            ),
             tracks_registered: self.tracks_registered,
         })
     }

@@ -11,7 +11,6 @@ pub(crate) trait SubscribeUpdateHandler: 'static + Send + Sync {
     fn forward(&self) -> bool;
     fn filter(&self) -> Option<FilterType>;
     fn new_group_request(&self) -> Option<u64>;
-    fn may_widen(&self) -> bool;
     fn range_filter_update(&self) -> &RangeFilterUpdate;
     fn ok(&self, largest: Option<Location>) -> UpdateAnswer;
     /// The fill the accepted update asks for.
@@ -41,10 +40,6 @@ impl SubscribeUpdateHandler for moqt::subscribe::SubscribeUpdateHandler {
 
     fn new_group_request(&self) -> Option<u64> {
         self.new_group_request()
-    }
-
-    fn may_widen(&self) -> bool {
-        self.may_widen()
     }
 
     fn range_filter_update(&self) -> &RangeFilterUpdate {

@@ -84,9 +84,7 @@ mod tests {
         fn put_string_ok() {
             let mut bytes = BytesMut::new();
             bytes.put_string("abcd").unwrap();
-            let mut bytes = std::io::Cursor::new(&bytes[..]);
-            let result = bytes.try_get_string().unwrap();
-            assert_eq!(result, "abcd");
+            assert_eq!(&bytes[..], b"\x04abcd");
         }
     }
 

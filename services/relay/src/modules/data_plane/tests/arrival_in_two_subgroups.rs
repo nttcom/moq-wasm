@@ -28,7 +28,7 @@ fn a_whole_copy_in_another_subgroup_leaves_the_worker_free() {
         // Arrange: a viewer that takes only object 0, and object 1 arriving
         // on subgroup 0
         let harness = RelayHarness::new();
-        let mut egress = harness.start_draft18_egress().await;
+        let mut egress = harness.start_egress(None).await;
         let only = 0..=0;
         let filter = RangeFilter::new(0, FilterTarget::ObjectId, vec![only]).unwrap();
         egress.set_range_filters(RangeFilters::new(vec![filter]).unwrap());

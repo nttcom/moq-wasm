@@ -1,32 +1,27 @@
 use crate::modules::transport::qmux::subprotocol;
 
+/// The application protocols an endpoint offers or accepts, most preferred
+/// first: each names a raw QUIC ALPN, a WebTransport subprotocol and the
+/// MoQT half of a WebSocket one.
 #[derive(Clone, Debug)]
-pub(crate) struct ApplicationProtocols {
-    // wasm32 has no raw QUIC transport.
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    pub(crate) quic_alpns: Vec<&'static str>,
-    pub(crate) web_transport: Vec<&'static str>,
-}
+pub(crate) struct ApplicationProtocols(pub(crate) Vec<&'static str>);
 
 impl ApplicationProtocols {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn quic_alpn_list(&self) -> Vec<Vec<u8>> {
-        self.quic_alpns
-            .iter()
-            .map(|alpn| alpn.as_bytes().to_vec())
-            .collect()
+        self.0.iter().map(|alpn| alpn.as_bytes().to_vec()).collect()
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn select_web_transport(&self, offered: &[String]) -> Option<&'static str> {
-        self.web_transport
+        self.0
             .iter()
             .copied()
             .find(|protocol| offered.iter().any(|offered| offered == protocol))
     }
 
     pub(crate) fn web_socket_subprotocols(&self) -> Vec<String> {
-        self.quic_alpns
+        self.0
             .iter()
             .map(|alpn| subprotocol::subprotocol_for(Some(alpn)))
             .chain(std::iter::once(subprotocol::subprotocol_for(None)))
@@ -71,10 +66,7 @@ mod tests {
     use super::ApplicationProtocols;
 
     fn protocols() -> ApplicationProtocols {
-        ApplicationProtocols {
-            quic_alpns: Vec::new(),
-            web_transport: vec!["moqt-b", "moqt-a"],
-        }
+        ApplicationProtocols(vec!["moqt-b", "moqt-a"])
     }
 
     #[test]
@@ -89,19 +81,16 @@ mod tests {
     #[test]
     fn web_socket_subprotocols_pair_qmux_with_each_alpn_and_prefer_the_alpn_form() {
         // Arrange
-        let protocols = ApplicationProtocols {
-            quic_alpns: vec!["moq-00"],
-            web_transport: vec![],
-        };
+        let protocols = ApplicationProtocols(vec!["moqt-a"]);
 
         // Act
         let offered = protocols.web_socket_subprotocols();
-        let selected = protocols.select_web_socket(&["qmux-02".into(), "qmux-02.moq-00".into()]);
-        let none = protocols.select_web_socket(&["qmux-01.moq-00".into()]);
+        let selected = protocols.select_web_socket(&["qmux-02".into(), "qmux-02.moqt-a".into()]);
+        let none = protocols.select_web_socket(&["qmux-01.moqt-a".into()]);
 
         // Assert
-        assert_eq!(offered, ["qmux-02.moq-00", "qmux-02"]);
-        assert_eq!(selected.as_deref(), Some("qmux-02.moq-00"));
+        assert_eq!(offered, ["qmux-02.moqt-a", "qmux-02"]);
+        assert_eq!(selected.as_deref(), Some("qmux-02.moqt-a"));
         assert_eq!(none, None);
     }
 

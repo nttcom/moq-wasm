@@ -7,9 +7,7 @@ use crate::{
         executor::BoxFuture,
         moqt::{
             domains::session_creator::SessionCreator,
-            version::{
-                DEFAULT_VERSIONS, Version, application_protocols, server_application_protocols,
-            },
+            version::{DEFAULT_VERSIONS, Version, application_protocols},
         },
         transport::{
             DEFAULT_MAX_CONCURRENT_BIDI_STREAMS, accept_error::AcceptError,
@@ -235,7 +233,7 @@ impl<T: TransportProtocol> Endpoint<T> {
             &server_config.key_path,
             server_config.port,
             server_config.keep_alive_interval_sec,
-            server_application_protocols(&server_config.versions)?,
+            application_protocols(&server_config.versions)?,
             server_config.max_concurrent_bidi_streams,
         )?;
         let session_creator = SessionCreator::new(
@@ -434,14 +432,14 @@ mod tests {
     #[tokio::test]
     async fn a_server_accepting_both_drafts_speaks_the_one_each_client_offers() {
         // Arrange
-        let both = [Version::Draft14, Version::Draft18];
+        let both = [Version::Draft18, Version::Draft23];
 
         // Act
-        let draft14 = session_version(&both, &[Version::Draft14], quic_url).await;
+        let draft23 = session_version(&both, &[Version::Draft23], quic_url).await;
         let draft18 = session_version(&both, &[Version::Draft18], quic_url).await;
 
         // Assert
-        assert_eq!(draft14, Version::Draft14);
+        assert_eq!(draft23, Version::Draft23);
         assert_eq!(draft18, Version::Draft18);
     }
 
@@ -449,8 +447,8 @@ mod tests {
     async fn the_server_preference_decides_when_the_client_offers_both() {
         // Act
         let version = session_version(
-            &[Version::Draft18, Version::Draft14],
-            &[Version::Draft14, Version::Draft18],
+            &[Version::Draft18, Version::Draft23],
+            &[Version::Draft18, Version::Draft23],
             quic_url,
         )
         .await;
@@ -462,49 +460,20 @@ mod tests {
     #[tokio::test]
     async fn the_server_preference_decides_over_web_transport_when_the_client_offers_both() {
         // Arrange
-        let both = [Version::Draft14, Version::Draft18];
+        let both = [Version::Draft18, Version::Draft23];
 
         // Act
-        let draft14_first = session_version(&both, &both, web_transport_url).await;
-        let draft18_first = session_version(
-            &[Version::Draft18, Version::Draft14],
+        let draft18_first = session_version(&both, &both, web_transport_url).await;
+        let draft23_first = session_version(
+            &[Version::Draft23, Version::Draft18],
             &both,
             web_transport_url,
         )
         .await;
 
         // Assert
-        assert_eq!(draft14_first, Version::Draft14);
         assert_eq!(draft18_first, Version::Draft18);
-    }
-
-    #[tokio::test]
-    async fn a_draft18_only_server_refuses_a_web_transport_session_without_a_subprotocol() {
-        // Arrange: a WebTransport client offering draft-14 asks for no subprotocol
-        let server = Endpoint::<NATIVE>::create_server(&ServerConfig {
-            versions: vec![Version::Draft18],
-            ..self_signed_server_config("draft18-only-web-transport")
-        })
-        .unwrap();
-        let port = server.local_port().unwrap();
-        let accept = tokio::spawn(async move { server.accept().await.unwrap().await.map(|_| ()) });
-        let client = Endpoint::<NATIVE>::create_client(&ClientConfig {
-            versions: vec![Version::Draft14],
-            ..insecure_client_config()
-        })
-        .unwrap();
-
-        // Act
-        let url = format!("https://127.0.0.1:{port}/moq");
-        let connecting = tokio::spawn(async move {
-            let _session = client.connect(&url).await?.await;
-            anyhow::Ok(())
-        });
-        let accepted = within(accept).await.unwrap();
-        connecting.abort();
-
-        // Assert
-        assert!(accepted.is_err());
+        assert_eq!(draft23_first, Version::Draft23);
     }
 
     #[test]

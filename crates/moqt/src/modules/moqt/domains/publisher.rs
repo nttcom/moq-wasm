@@ -164,21 +164,14 @@ impl Publisher {
         Ok(sent?)
     }
 
-    /// Tells the peer this side no longer serves `namespace` (draft-14
-    /// §9.27). Fire-and-forget: the draft defines no response.
-    pub async fn publish_namespace_cancel(
-        &self,
-        namespace: TrackNamespace,
-        code: RequestErrorCode,
-        error_reason: String,
-    ) -> anyhow::Result<()> {
+    /// Tells the peer this side no longer serves `namespace` by cancelling the
+    /// peer's PUBLISH_NAMESPACE request stream (draft-18 §10.15).
+    pub async fn publish_namespace_cancel(&self, namespace: TrackNamespace) -> anyhow::Result<()> {
         self.session
             .connection()
             .control
             .notify(Notification::PublishNamespaceCancel {
                 namespace: namespace.clone(),
-                code,
-                reason: error_reason,
             })
             .await?;
         Ok(())
@@ -301,19 +294,6 @@ impl Publisher {
         ))
     }
 
-    /// Whether one track this session sends may carry objects on subgroup
-    /// streams and in datagrams alike: draft-18 §11 allows it, draft-14
-    /// §10 gives every track a single forwarding preference. A sender that
-    /// relays a mixed track to a session that answers `false` delivers it in
-    /// one preference.
-    pub fn mixes_forwarding_preferences(&self) -> bool {
-        self.session
-            .connection()
-            .control
-            .version()
-            .mixes_forwarding_preferences()
-    }
-
     pub fn create_stream(&self, subscription: &Subscription) -> StreamDataSenderFactory {
         StreamDataSenderFactory::new(self.send_targets(subscription))
     }
@@ -389,13 +369,6 @@ pub(crate) async fn send_publish(
     track_name: &TrackName,
     option: &PublishOption,
 ) -> Result<(PublishOk, u64), RequestFailure> {
-    if !connection
-        .control
-        .version()
-        .understands(&option.track_properties)
-    {
-        return Err(RequestFailure::TrackNotUnderstood);
-    }
     let track_alias = connection.allocate_track_alias();
     let reservation = connection.reserve_request_id().await?;
     let request_id = reservation.request_id();
@@ -459,7 +432,6 @@ mod tests {
     use futures::FutureExt;
     use tokio::task::JoinHandle;
 
-    use crate::object::{KeyValuePair, VariantType};
     use crate::{
         RequestErrorCode, RequestFailure, Session, SessionEvent, Subscription, Version,
         fetch::FetchOption,
@@ -478,13 +450,12 @@ mod tests {
                 connected_sessions_following_go_away, data_receiver,
                 deferred_send::{DeferredSendKind, in_memory_draft18_sessions_deferring},
                 first_subgroup_stream, in_memory_draft18_sessions, live_filter, location,
-                mandatory_track_properties, next_event, next_subgroup, object_with_extensions,
-                published_track_between, read_subgroup_objects, send_subgroup_object,
-                send_without_waiting, spawn_connected_draft18_sessions,
+                next_event, next_subgroup, object_with_extensions, published_track_between,
+                read_subgroup_objects, send_subgroup_object, send_without_waiting,
                 spawn_connected_draft18_sessions_following_go_away,
                 spawn_connected_native_sessions, spawn_connected_native_sessions_following_go_away,
                 stream_open_gate::in_memory_draft18_sessions_gating_open_uni,
-                wait_for_control_delivery, within,
+                wait_for_closed_spans, wait_for_control_delivery, within,
             },
         },
         object::{ContentExists, Location, Object, StreamPriority},
@@ -537,66 +508,6 @@ mod tests {
             assert_eq!(subscribe_ok_track_alias, handler.track_alias + 1);
             request.abort();
         }
-    }
-
-    #[tokio::test]
-    async fn only_a_draft18_session_mixes_forwarding_preferences() {
-        // Arrange
-        let (draft14, _draft14_server) =
-            spawn_connected_native_sessions("publisher-mixes-14").await;
-        let (draft18, _draft18_server) =
-            spawn_connected_draft18_sessions("publisher-mixes-18", "moqt").await;
-
-        // Act / Assert
-        assert!(!draft14.publisher().mixes_forwarding_preferences());
-        assert!(draft18.publisher().mixes_forwarding_preferences());
-    }
-
-    #[tokio::test]
-    async fn a_draft14_publish_with_a_mandatory_track_property_is_not_sent() {
-        // Arrange
-        let (client, server) = spawn_connected_native_sessions("publisher-mandatory").await;
-        let option = PublishOption {
-            track_properties: mandatory_track_properties(),
-            ..PublishOption::default()
-        };
-
-        // Act
-        let published = within(client.publisher().publish(
-            TrackNamespace::from(["ns"]),
-            TrackName::from("track"),
-            option,
-        ))
-        .await;
-
-        // Assert: draft-18 §2.5.1, a draft-14 peer understands no such property
-        assert!(matches!(published, Err(RequestFailure::TrackNotUnderstood)));
-        let event = tokio::time::timeout(Duration::from_millis(200), server.receive_event()).await;
-        assert!(event.is_err(), "no PUBLISH may reach the peer: {event:?}");
-    }
-
-    #[tokio::test]
-    async fn a_draft14_publish_with_a_greased_mandatory_track_property_is_not_sent() {
-        // Arrange
-        let (client, _server) = spawn_connected_native_sessions("publisher-greased").await;
-        let option = PublishOption {
-            track_properties: crate::TrackProperties::from_pairs(vec![KeyValuePair {
-                key: 0x401D,
-                value: VariantType::Odd(Bytes::from_static(b"grease")),
-            }]),
-            ..PublishOption::default()
-        };
-
-        // Act
-        let published = within(client.publisher().publish(
-            TrackNamespace::from(["ns"]),
-            TrackName::from("track"),
-            option,
-        ))
-        .await;
-
-        // Assert: only draft-23 §3.7 exempts grease values
-        assert!(matches!(published, Err(RequestFailure::TrackNotUnderstood)));
     }
 
     #[tokio::test]
@@ -848,11 +759,7 @@ mod tests {
             // Act
             server
                 .publisher()
-                .publish_namespace_cancel(
-                    TrackNamespace::from(["live", "room"]),
-                    RequestErrorCode::Uninterested,
-                    "gone".into(),
-                )
+                .publish_namespace_cancel(TrackNamespace::from(["live", "room"]))
                 .await
                 .unwrap();
             let event = next_event(&client).await;
@@ -888,11 +795,7 @@ mod tests {
         // Act
         server
             .publisher()
-            .publish_namespace_cancel(
-                TrackNamespace::from(["a"]),
-                RequestErrorCode::Uninterested,
-                "gone".into(),
-            )
+            .publish_namespace_cancel(TrackNamespace::from(["a"]))
             .await
             .unwrap();
         next_event(&client).await;
@@ -1006,15 +909,11 @@ mod tests {
                 .unwrap();
             let event = next_event(&server).await;
 
-            // Assert: draft-14's PUBLISH_NAMESPACE_DONE carries only the namespace
+            // Assert
             let SessionEvent::PublishNamespaceDone(done) = event else {
                 panic!("expected PUBLISH_NAMESPACE_DONE, got {event:?}");
             };
-            let expected = match version {
-                Version::Draft14 => None,
-                Version::Draft18 | Version::Draft23 => Some(handler.request_id()),
-            };
-            assert_eq!(done.request_id, expected);
+            assert_eq!(done.request_id, Some(handler.request_id()));
         }
     }
 
@@ -1040,7 +939,9 @@ mod tests {
 
         // Assert
         let logged = telemetry.events("PUBLISH_NAMESPACE_OK received");
-        let spans = telemetry.closed_spans("moqt.publisher.publish_namespace");
+        client.close().await;
+        server.close().await;
+        let spans = wait_for_closed_spans(&telemetry, "moqt.publisher.publish_namespace").await;
         assert_eq!(logged.len(), 1);
         assert_eq!(spans.len(), 1);
         assert!(spans[0].field("request_id").is_some());
@@ -1077,34 +978,6 @@ mod tests {
             matches!(announced, Err(RequestFailure::Withdrawn)),
             "{announced:?}"
         );
-    }
-
-    #[tokio::test]
-    async fn publish_namespace_cancel_reaches_the_peer_with_its_code_and_reason() {
-        // Arrange
-        let (client, server) = spawn_connected_native_sessions("publisher-namespace-cancel").await;
-
-        // Act
-        client
-            .publisher()
-            .publish_namespace_cancel(
-                TrackNamespace::from(["live", "room"]),
-                RequestErrorCode::Uninterested,
-                "moved".to_string(),
-            )
-            .await
-            .unwrap();
-
-        // Assert
-        let SessionEvent::PublishNamespaceCancel(cancel) = next_event(&server).await else {
-            panic!("expected PUBLISH_NAMESPACE_CANCEL from the client");
-        };
-        assert_eq!(
-            cancel.track_namespace(),
-            &TrackNamespace::from(["live", "room"])
-        );
-        assert_eq!(cancel.error_code(), RequestErrorCode::Uninterested);
-        assert_eq!(cancel.error_reason(), "moved");
     }
 
     async fn pending_publish(
@@ -1410,7 +1283,7 @@ mod tests {
             // A draft-23 PUBLISH_OK carries neither: the publisher learns them
             // from the update that follows.
             let (priorities, second_filter) = match version {
-                Version::Draft14 | Version::Draft18 => ((241, 17), FilterType::NextGroupStart),
+                Version::Draft18 => ((241, 17), FilterType::NextGroupStart),
                 Version::Draft23 => ((128, 128), live_filter(version)),
             };
             assert_eq!(
@@ -1437,7 +1310,9 @@ mod tests {
 
         // Assert
         let logged = telemetry.events("PUBLISH_OK received");
-        let spans = telemetry.closed_spans("moqt.publisher.publish");
+        client.close().await;
+        server.close().await;
+        let spans = wait_for_closed_spans(&telemetry, "moqt.publisher.publish").await;
         assert_eq!(logged.len(), 1);
         assert_eq!(spans.len(), 1);
         assert!(spans[0].field("request_id").is_some());
@@ -1450,7 +1325,10 @@ mod tests {
         subscription: &Subscription,
     ) -> bool {
         let connection = client.context().connection();
-        let held = connection.control.hold_draft14_send_stream().await;
+        let request_stream = connection
+            .control
+            .request_stream_sender(subscription.request_id());
+        let held = request_stream.lock().await;
         let publisher = client.publisher();
         let mut done = Box::pin(publisher.publish_done(
             subscription,
@@ -1469,7 +1347,7 @@ mod tests {
     async fn a_served_subscribe_holds_its_connection_until_publish_done_is_written() {
         // Arrange
         let (client, server) =
-            connected_sessions_following_go_away("publish-done-served", Version::Draft14).await;
+            connected_sessions_following_go_away("publish-done-served", Version::Draft18).await;
         let mut subscriber = server.subscriber();
         let (_, served) = tokio::join!(
             subscriber.subscribe(
@@ -1498,7 +1376,7 @@ mod tests {
     async fn a_publish_subscription_holds_its_connection_until_publish_done_is_written() {
         // Arrange
         let (client, server) =
-            connected_sessions_following_go_away("publish-done-published", Version::Draft14).await;
+            connected_sessions_following_go_away("publish-done-published", Version::Draft18).await;
         let (published, _) = within(active_publish(&client, &server, "track")).await;
 
         // Act

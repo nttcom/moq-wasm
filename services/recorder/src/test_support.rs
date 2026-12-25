@@ -49,7 +49,7 @@ use crate::{
     upload_task::{scan_fragmented_mp4, write_progressive},
 };
 
-const TEST_VERSIONS: &[moqt::Version] = &[moqt::Version::Draft14];
+const TEST_VERSIONS: &[moqt::Version] = &[moqt::Version::Draft18];
 
 const FIXTURE_TS: &[u8] = include_bytes!("../../../crates/mediapack/fixtures/testsrc.ts");
 const CAPTURE_ORIGIN: Timestamp = Timestamp::from_micros(1_700_000_000_000_000);

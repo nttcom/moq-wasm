@@ -1,18 +1,13 @@
-//! E2E for a relay that accepts draft-14 and draft-18 peers on one port
-//! (`RELAY_MOQT_VERSIONS=draft-14,draft-18`) and relays tracks between them.
+//! E2E for a relay that accepts draft-18 and draft-23 peers on one port
+//! (`RELAY_MOQT_VERSIONS=draft-23,draft-18`) and relays tracks between them.
 //!
-//!   1. A draft-14 publisher's track reaches a draft-18 subscriber, live and
+//!   1. A draft-18 publisher's track reaches a draft-23 subscriber, live and
 //!      through a FETCH the relay answers from its cache; then the reverse.
 //!   2. A draft-18 track that mixes subgroup streams and datagrams (§11)
-//!      reaches a draft-14 subscriber in one forwarding preference, the one
-//!      its first object came with: after a stream, each datagram object
-//!      arrives alone on a subgroup stream in the range the relay reserves
-//!      for them; after a datagram, stream objects arrive as datagrams. A
-//!      draft-18 subscriber gets the track mixed, as published.
+//!      reaches draft-18 and draft-23 subscribers mixed, as published.
 //!   3. A draft-18 publisher answers SUBSCRIBE with a Mandatory Track
 //!      Property (draft-18 §2.5.1). The relay understands none, so it
-//!      refuses the track: a draft-18 subscriber gets UNSUPPORTED_EXTENSION
-//!      and a draft-14 subscriber NOT_SUPPORTED, the closest draft-14 code.
+//!      refuses the track with UNSUPPORTED_EXTENSION on both drafts.
 //!   4. A draft-18 FETCH with FILL_TIMEOUT (draft-18 §10.2.5) of a range
 //!      the relay caches only part of, from a publisher that answers an
 //!      upstream FETCH but sends no object: with 0 the relay serves the
@@ -43,9 +38,6 @@ use moqt::{
 const TRACK_NAME: &str = "data";
 const OBJECTS_PER_GROUP: u64 = 2;
 const RECEIVE_TIMEOUT: Duration = Duration::from_secs(5);
-/// The relay sends the datagram of Object ID `n` to a draft-14 subscriber
-/// whose track began on a stream on subgroup `CONVERTED_DATAGRAM_SUBGROUPS + n`.
-const CONVERTED_DATAGRAM_SUBGROUPS: u64 = 1 << 61;
 /// Lets the relay finish answering a SUBSCRIBE before the publisher sends.
 const SETTLE: Duration = Duration::from_millis(300);
 
@@ -234,9 +226,7 @@ async fn relays_live_and_fetched_objects(
     Ok(())
 }
 
-async fn relays_a_mixed_track_in_one_preference_to_draft14(
-    datagram_first: bool,
-) -> anyhow::Result<()> {
+async fn relays_a_mixed_track_as_published(datagram_first: bool) -> anyhow::Result<()> {
     // Arrange
     let namespace = unique_namespace(if datagram_first {
         "mixed-datagram-first"
@@ -244,9 +234,9 @@ async fn relays_a_mixed_track_in_one_preference_to_draft14(
         "mixed-stream-first"
     });
     let served = ServedTrack::start(Version::Draft18, &namespace).await?;
-    let draft14 = connect(Version::Draft14).await?;
+    let draft23 = connect(Version::Draft23).await?;
     let draft18 = connect(Version::Draft18).await?;
-    let mut draft14_reader = subscribe(&draft14, &namespace).await?;
+    let mut draft23_reader = subscribe(&draft23, &namespace).await?;
     let mut draft18_reader = subscribe(&draft18, &namespace).await?;
     tokio::time::sleep(SETTLE).await;
     let send_group = |datagram: bool, group_id: u64| {
@@ -262,48 +252,35 @@ async fn relays_a_mixed_track_in_one_preference_to_draft14(
 
     // Act: the first group reaches both subscribers before the other kind
     send_group(datagram_first, 0).await?;
-    let mut draft14_received = receive(&mut draft14_reader, OBJECTS_PER_GROUP).await?;
+    let mut draft23_received = receive(&mut draft23_reader, OBJECTS_PER_GROUP).await?;
     let mut draft18_received = receive(&mut draft18_reader, OBJECTS_PER_GROUP).await?;
     send_group(!datagram_first, 1).await?;
     send_group(datagram_first, 2).await?;
-    draft14_received.extend(receive(&mut draft14_reader, 2 * OBJECTS_PER_GROUP).await?);
+    draft23_received.extend(receive(&mut draft23_reader, 2 * OBJECTS_PER_GROUP).await?);
     draft18_received.extend(receive(&mut draft18_reader, 2 * OBJECTS_PER_GROUP).await?);
 
     // Assert
-    let as_published = |group_id: u64, _object_id: u64| {
-        let datagram = (group_id == 1) != datagram_first;
-        if datagram {
-            ForwardingPreference::Datagram
-        } else {
-            subgroup(0)
-        }
-    };
-    let as_first =
-        |group_id: u64, object_id: u64| match (datagram_first, as_published(group_id, object_id)) {
-            (true, _) => ForwardingPreference::Datagram,
-            (false, ForwardingPreference::Datagram) => {
-                subgroup(CONVERTED_DATAGRAM_SUBGROUPS + object_id)
-            }
-            (false, forwarding) => forwarding,
-        };
-    let expected = |forwarding: &dyn Fn(u64, u64) -> ForwardingPreference| {
-        (0..3)
-            .flat_map(|group_id| (0..OBJECTS_PER_GROUP).map(move |object_id| (group_id, object_id)))
-            .map(|(group_id, object_id)| (group_id, object_id, forwarding(group_id, object_id)))
-            .collect::<Vec<_>>()
-    };
+    let expected: Vec<_> = (0..3)
+        .flat_map(|group_id| (0..OBJECTS_PER_GROUP).map(move |object_id| (group_id, object_id)))
+        .map(|(group_id, object_id)| {
+            let datagram = (group_id == 1) != datagram_first;
+            let forwarding = if datagram {
+                ForwardingPreference::Datagram
+            } else {
+                subgroup(0)
+            };
+            (group_id, object_id, forwarding)
+        })
+        .collect();
     ensure!(
-        draft14_received == expected(&as_first),
-        "draft-14 subscriber: {draft14_received:?}"
+        draft23_received == expected,
+        "draft-23 subscriber: {draft23_received:?}"
     );
     ensure!(
-        draft18_received == expected(&as_published),
+        draft18_received == expected,
         "draft-18 subscriber: {draft18_received:?}"
     );
-    tracing::info!(
-        datagram_first,
-        "OK: mixed track kept to one preference for draft-14"
-    );
+    tracing::info!(datagram_first, "OK: mixed track relayed as published");
     Ok(())
 }
 
@@ -352,7 +329,7 @@ async fn refuses_a_track_with_a_mandatory_track_property() -> anyhow::Result<()>
         refusals = async {
             anyhow::Ok((
                 subscribe_with(Version::Draft18).await?,
-                subscribe_with(Version::Draft14).await?,
+                subscribe_with(Version::Draft23).await?,
             ))
         } => refusals?,
     };
@@ -371,8 +348,8 @@ async fn refuses_a_track_with_a_mandatory_track_property() -> anyhow::Result<()>
         refusals.0
     );
     ensure!(
-        refused_with(&refusals.1) == Some(RequestErrorCode::NotSupported),
-        "draft-14 subscriber: {:?}",
+        refused_with(&refusals.1) == Some(RequestErrorCode::UnsupportedExtension),
+        "draft-23 subscriber: {:?}",
         refusals.1
     );
     tracing::info!("OK: a track with a Mandatory Track Property is refused");
@@ -536,10 +513,10 @@ async fn main() -> anyhow::Result<()> {
         .try_init()
         .ok();
 
-    relays_live_and_fetched_objects(Version::Draft14, Version::Draft18).await?;
-    relays_live_and_fetched_objects(Version::Draft18, Version::Draft14).await?;
-    relays_a_mixed_track_in_one_preference_to_draft14(false).await?;
-    relays_a_mixed_track_in_one_preference_to_draft14(true).await?;
+    relays_live_and_fetched_objects(Version::Draft23, Version::Draft18).await?;
+    relays_live_and_fetched_objects(Version::Draft18, Version::Draft23).await?;
+    relays_a_mixed_track_as_published(false).await?;
+    relays_a_mixed_track_as_published(true).await?;
     refuses_a_track_with_a_mandatory_track_property().await?;
     a_zero_fill_timeout_serves_the_cache_without_waiting().await?;
     a_fill_timeout_bounds_the_upstream_wait().await?;

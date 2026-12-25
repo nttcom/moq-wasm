@@ -57,18 +57,16 @@ impl TrackStatusHandler {
     }
 
     /// The fields and Track Properties are those of the SUBSCRIBE_OK the
-    /// track's publisher would send, with Track Alias 0 (draft-14 §9.21,
-    /// draft-18 §10.14).
+    /// track's publisher would send, with Track Alias 0 (draft-18 §10.14).
     pub async fn ok(
         &self,
-        expires: u64,
         content_exists: ContentExists,
         track_properties: TrackProperties,
     ) -> Result<(), TransportSendError> {
         let track_status_ok = SubscribeOk {
             request_id: self.guard.request_id(),
             track_alias: 0,
-            expires,
+            expires: 0,
             group_order: delivered_group_order(self.group_order, &track_properties),
             content_exists,
             track_properties,
@@ -179,7 +177,7 @@ mod tests {
         // Act
         exchange
             .handler
-            .ok(0, ContentExists::False, TrackProperties::default())
+            .ok(ContentExists::False, TrackProperties::default())
             .await
             .unwrap();
 
@@ -190,7 +188,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ok_reports_the_largest_location_and_expires() {
+    async fn ok_reports_the_largest_location() {
         // Arrange
         let exchange = track_status_exchange("track-status-largest").await;
         let content_exists = ContentExists::True {
@@ -203,14 +201,13 @@ mod tests {
         // Act
         exchange
             .handler
-            .ok(30, content_exists, TrackProperties::default())
+            .ok(content_exists, TrackProperties::default())
             .await
             .unwrap();
 
         // Assert
         let track_status_ok = exchange.request.await.unwrap().unwrap();
         assert_eq!(track_status_ok.content_exists, content_exists);
-        assert_eq!(track_status_ok.expires, 30);
     }
 
     #[tokio::test]
@@ -315,37 +312,12 @@ mod tests {
         // Act
         exchange
             .handler
-            .ok(0, ContentExists::False, track_properties())
+            .ok(ContentExists::False, track_properties())
             .await
             .unwrap();
 
         // Assert: draft-18 §10.14, the Track Properties of a SUBSCRIBE_OK
         let track_status_ok = exchange.request.await.unwrap().unwrap();
         assert_eq!(track_status_ok.track_properties, track_properties());
-    }
-
-    #[tokio::test]
-    async fn a_draft14_ok_carries_the_parameters_of_a_subscribe_ok() {
-        // Arrange
-        let exchange = track_status_exchange("track-status-draft14-properties").await;
-
-        // Act
-        exchange
-            .handler
-            .ok(0, ContentExists::False, track_properties())
-            .await
-            .unwrap();
-
-        // Assert: draft-14 §9.21, the fields and parameters of a
-        // SUBSCRIBE_OK; draft-14 has no other Track Properties
-        let track_status_ok = exchange.request.await.unwrap().unwrap();
-        assert_eq!(
-            track_status_ok.track_properties.max_cache_duration(),
-            Some(500)
-        );
-        assert_eq!(
-            track_status_ok.track_properties.delivery_timeout(),
-            Some(200)
-        );
     }
 }

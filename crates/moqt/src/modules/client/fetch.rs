@@ -65,31 +65,9 @@ pub enum FetchReadError {
 mod tests {
     use super::{Fetch, FetchReadError};
     use crate::{
-        modules::test_support::{fetched_draft18_stream, fetched_stream, within},
+        modules::test_support::{fetched_draft18_stream, within},
         object::DataStreamResetCode,
     };
-
-    #[tokio::test]
-    async fn a_draft14_fetch_the_publisher_resets_fails_with_the_reset_code() {
-        // Arrange
-        let stream = fetched_stream("client-fetch-draft14-reset").await;
-        let fetch = Fetch::new(stream.receiver);
-
-        // Act
-        within(stream.sender.reset(DataStreamResetCode::MalformedTrack))
-            .await
-            .unwrap();
-        let result = within(fetch.next()).await;
-
-        // Assert
-        assert!(
-            matches!(
-                result,
-                Err(FetchReadError::Reset(DataStreamResetCode::MalformedTrack))
-            ),
-            "{result:?}"
-        );
-    }
 
     #[tokio::test]
     async fn a_draft18_fetch_the_publisher_resets_fails_with_the_reset_code() {

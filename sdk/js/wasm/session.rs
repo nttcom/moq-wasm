@@ -196,7 +196,7 @@ impl Session {
         keys: Option<KeyRing>,
         range_filters: JsValue,
     ) -> Result<Subscription, JsValue> {
-        let decryption = e2ee::decryption(keys.as_ref(), &self.session, &namespace, &track)?;
+        let decryption = e2ee::decryption(keys.as_ref(), &namespace, &track)?;
         self.scope
             .scoped(async {
                 let delivery = group_start_options(
@@ -242,7 +242,7 @@ impl Session {
         keys: Option<KeyRing>,
         range_filters: JsValue,
     ) -> Result<Subscription, JsValue> {
-        let decryption = e2ee::decryption(keys.as_ref(), &self.session, &namespace, &track)?;
+        let decryption = e2ee::decryption(keys.as_ref(), &namespace, &track)?;
         self.scope
             .scoped(async {
                 let options = group_start_options(
@@ -284,7 +284,7 @@ impl Session {
         keys: Option<KeyRing>,
         range_filters: JsValue,
     ) -> Result<Subscription, JsValue> {
-        let decryption = e2ee::decryption(keys.as_ref(), &self.session, &namespace, &track)?;
+        let decryption = e2ee::decryption(keys.as_ref(), &namespace, &track)?;
         self.scope
             .scoped(async {
                 let options = group_start_options(
@@ -319,7 +319,7 @@ impl Session {
         keys: Option<KeyRing>,
         range_filters: JsValue,
     ) -> Result<FetchStream, JsValue> {
-        let decryption = e2ee::decryption(keys.as_ref(), &self.session, &namespace, &track)?;
+        let decryption = e2ee::decryption(keys.as_ref(), &namespace, &track)?;
         self.scope
             .scoped(async {
                 let fetch = self

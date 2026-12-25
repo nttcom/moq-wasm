@@ -9,7 +9,7 @@ use crate::modules::moqt::{
     control_plane::control_messages::messages::parameters::location::Location,
     data_plane::{object::canonical_object::Object, stream::stream_sender::StreamSender},
     domains::{connection::Connection, session_context::SessionContext},
-    version::{FetchEncoder, ResponseOwner, Version},
+    version::{FetchEncoder, ResponseOwner, Version, draft18},
 };
 use crate::modules::transport::{
     transport_connection::BoxedSendStream, transport_send_stream::TransportSendError,
@@ -82,7 +82,7 @@ impl FetchDataSender {
             anyhow::bail!("FETCH {request_id} is no longer open");
         }
         stream_sender
-            .send(&version.encode_fetch_header(request_id)?)
+            .send(&draft18::objects::encode_fetch_header(request_id))
             .await?;
         Ok(Self {
             version,
@@ -204,22 +204,16 @@ impl FetchDataSender {
         response_ended(&self.connection, &self.session, self.request_id, self.owner).await
     }
 
-    /// Ends the response when the requester cancelled the FETCH. draft-14
-    /// §10.4.3 resets the open response with `CANCELLED`; draft-18 §5.2
-    /// (and draft-23) already reset it when the requester stopped the request stream
-    /// (`STOP_SENDING`), so the stream is not reset twice.
+    /// Ends the response when the requester cancelled the FETCH. draft-18 §5.2
+    /// (and draft-23) already reset it when the requester stopped the request
+    /// stream (`STOP_SENDING`), so the stream is not reset twice.
     pub async fn cancel(&self) -> anyhow::Result<()> {
         if self.ended.load(Ordering::Relaxed) {
             return Ok(());
         }
-        match self.version {
-            Version::Draft14 => self.reset(DataStreamResetCode::Cancelled).await,
-            Version::Draft18 | Version::Draft23 => {
-                self.ended.store(true, Ordering::Relaxed);
-                self.stop_serving();
-                Ok(())
-            }
-        }
+        self.ended.store(true, Ordering::Relaxed);
+        self.stop_serving();
+        Ok(())
     }
 }
 
@@ -308,10 +302,9 @@ mod tests {
                     object_status::ObjectStatus,
                 },
                 domains::connection::LogicalId,
-                version::Version,
             },
             test_support::{
-                next_event, spawn_connected_draft18_sessions, spawn_connected_native_sessions,
+                DRAFTS, connected_sessions, next_event, spawn_connected_draft18_sessions,
             },
             transport::transport_send_stream::MockTransportSendStream,
         },
@@ -375,16 +368,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_fetch_sender_dropped_unended_resets_with_internal_error() {
-        for (version, (client, server)) in [
-            (
-                Version::Draft14,
-                spawn_connected_native_sessions("fetch-sender-dropped-14").await,
-            ),
-            (
-                Version::Draft18,
-                spawn_connected_draft18_sessions("fetch-sender-dropped-18", "moqt").await,
-            ),
-        ] {
+        for (version, name) in DRAFTS
+            .into_iter()
+            .zip(["fetch-sender-dropped-18", "fetch-sender-dropped-23"])
+        {
+            let (client, server) = connected_sessions(name, version).await;
             // Arrange
             assert_eq!(
                 server.publisher().session.connection().control.version(),
@@ -397,26 +385,9 @@ mod tests {
             drop(sender);
             let reset = tokio::time::timeout(Duration::from_secs(3), reset_receiver.recv()).await;
 
-            // Assert: INTERNAL_ERROR (0x0) in draft-14 §10.4.3 and draft-18 §3.3.3
+            // Assert: draft-18 §3.3.3 INTERNAL_ERROR (0x0)
             assert_eq!(reset, Ok(Some(0x0)), "{version:?}");
         }
-    }
-
-    #[tokio::test]
-    async fn cancelling_a_fetch_sender_resets_the_response_with_cancelled() {
-        // Arrange
-        let (client, server) = spawn_connected_native_sessions("fetch-sender-cancel-14").await;
-        let (stream, mut reset_receiver) = recording_stream();
-        let (_handler, sender) = answering_fetch(&client, &server, stream).await;
-
-        // Act
-        sender.cancel().await.unwrap();
-        drop(sender);
-        tokio::task::yield_now().await;
-
-        // Assert: draft-14 §10.4.3 CANCELLED (0x1), once
-        assert_eq!(reset_receiver.try_recv(), Ok(0x1));
-        assert!(reset_receiver.try_recv().is_err(), "reset once");
     }
 
     #[tokio::test]
@@ -449,59 +420,43 @@ mod tests {
 
     #[tokio::test]
     async fn an_unknown_range_the_draft_cannot_express_resets_with_unknown_object_status() {
-        // Arrange: draft-14 has no End of Unknown Range; on draft-18 the range
-        // ends in the group of the object sent before it
-        for (version, (client, server), wire_code) in [
-            (
-                Version::Draft14,
-                spawn_connected_native_sessions("fetch-sender-unknown-14").await,
-                0x0,
-            ),
-            (
-                Version::Draft18,
-                spawn_connected_draft18_sessions("fetch-sender-unknown-18", "moqt").await,
-                0x6,
-            ),
-        ] {
-            let (stream, mut reset_receiver) = recording_stream();
-            let (_handler, sender) = answering_fetch(&client, &server, stream).await;
-            sender
-                .send_object(&Object {
-                    location: Location {
-                        group_id: 1,
-                        object_id: 0,
-                    },
-                    forwarding: ForwardingPreference::Subgroup { subgroup_id: 0 },
-                    publisher_priority: 128,
-                    status: ObjectStatus::Normal,
-                    extension_headers: Default::default(),
-                    payload: Bytes::from_static(b"o"),
-                    ends_group: false,
-                })
-                .await
-                .unwrap();
+        // Arrange: the range ends in the group of the object sent before it
+        let (client, server) =
+            spawn_connected_draft18_sessions("fetch-sender-unknown", "moqt").await;
+        let (stream, mut reset_receiver) = recording_stream();
+        let (_handler, sender) = answering_fetch(&client, &server, stream).await;
+        sender
+            .send_object(&Object {
+                location: Location {
+                    group_id: 1,
+                    object_id: 0,
+                },
+                forwarding: ForwardingPreference::Subgroup { subgroup_id: 0 },
+                publisher_priority: 128,
+                status: ObjectStatus::Normal,
+                extension_headers: Default::default(),
+                payload: Bytes::from_static(b"o"),
+                ends_group: false,
+            })
+            .await
+            .unwrap();
 
-            // Act
-            let reported = sender
-                .report_gap(&[(
-                    Location {
-                        group_id: 1,
-                        object_id: 4,
-                    },
-                    RangeStatus::Unknown,
-                )])
-                .await;
+        // Act
+        let reported = sender
+            .report_gap(&[(
+                Location {
+                    group_id: 1,
+                    object_id: 4,
+                },
+                RangeStatus::Unknown,
+            )])
+            .await;
 
-            // Assert: draft-18 §10.12, §3.3.3 UNKNOWN_OBJECT_STATUS (0x6);
-            // draft-14 §10.4.3 defines no such code and gets INTERNAL_ERROR (0x0)
-            assert_eq!(reported.unwrap(), UnknownRange::Reset, "{version:?}");
-            assert_eq!(reset_receiver.try_recv(), Ok(wire_code), "{version:?}");
-            drop(sender);
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            assert!(
-                reset_receiver.try_recv().is_err(),
-                "reset once: {version:?}"
-            );
-        }
+        // Assert: draft-18 §10.12, §3.3.3 UNKNOWN_OBJECT_STATUS (0x6)
+        assert_eq!(reported.unwrap(), UnknownRange::Reset);
+        assert_eq!(reset_receiver.try_recv(), Ok(0x6));
+        drop(sender);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(reset_receiver.try_recv().is_err(), "reset once");
     }
 }

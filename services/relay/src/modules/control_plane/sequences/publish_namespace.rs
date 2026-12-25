@@ -229,8 +229,8 @@ mod tests {
     use crate::modules::{
         auth::{
             test_support::{
-                app_token, connect_client, connect_draft14_client, connect_draft18_client,
-                spawn_relay_offering, spawn_relay_with_verifier,
+                app_token, connect_client, connect_draft18_client, spawn_relay_offering,
+                spawn_relay_with_verifier,
             },
             verified_token::VerifiedToken,
         },
@@ -349,13 +349,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_namespace_and_a_track_name_outside_utf8_are_routed_by_their_bytes() {
-        // Arrange: a draft-14 publisher serves the track to a draft-18 subscriber
+        // Arrange: a publisher serves the track to a subscriber
         let relay = spawn_relay_offering(
             app_token(Some(""), Some("")),
             Arc::new(NoopRelayRouteRegistry),
-            &[moqt::Version::Draft14, moqt::Version::Draft18],
+            &[moqt::Version::Draft18],
         );
-        let publisher = connect_draft14_client(&relay).await;
+        let publisher = connect_draft18_client(&relay).await;
         let subscriber = connect_draft18_client(&relay).await;
         let namespace = TrackNamespace::from_fields([&b"APP"[..], b"\xff", b"\xc3\x28"]);
         let one_byte_apart = TrackNamespace::from_fields([&b"APP"[..], b"\xfe", b"\xc3\x28"]);

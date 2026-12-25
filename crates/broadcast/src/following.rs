@@ -69,11 +69,10 @@ impl TrackFollower {
         }
     }
 
-    /// Requires MoQT draft-18 and a track name accepted by Secure Objects.
+    /// Requires a track name accepted by Secure Objects.
     pub fn with_keys(mut self, keys: NamespaceKeys) -> Result<Self, E2eeError> {
         self.decryption = TrackDecryption::for_track(
             Some(&keys),
-            self.client.version(),
             TrackNamespace::from(self.namespace.as_slice()),
             TrackName::from(self.track_name.as_str()),
         )?;
@@ -160,8 +159,8 @@ impl CatalogStream {
     /// Subscribes to the broadcast's catalog track from its current group,
     /// skipping catalogs from groups older than `newest_group` (the newest
     /// group an earlier stream yielded) and from groups older than the newest
-    /// one yielded here. With `keys`, decrypts with them; requires MoQT
-    /// draft-18 and a namespace accepted by Secure Objects.
+    /// one yielded here. With `keys`, decrypts with them; requires a
+    /// namespace accepted by Secure Objects.
     pub async fn open(
         client: &client::Session,
         namespace: &[String],
@@ -170,7 +169,6 @@ impl CatalogStream {
     ) -> Result<Self, E2eeError> {
         let decryption = TrackDecryption::for_track(
             keys.as_ref(),
-            client.version(),
             TrackNamespace::from(namespace),
             TrackName::from(msf::CATALOG_TRACK_NAME),
         )?;
@@ -262,7 +260,7 @@ impl EventTimelineFollower {
         }
     }
 
-    /// Requires MoQT draft-18 and a track name accepted by Secure Objects.
+    /// Requires a track name accepted by Secure Objects.
     pub fn with_keys(mut self, keys: NamespaceKeys) -> Result<Self, E2eeError> {
         self.follower = self.follower.with_keys(keys)?;
         Ok(self)

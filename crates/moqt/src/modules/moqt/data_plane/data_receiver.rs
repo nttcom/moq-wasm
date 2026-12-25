@@ -3,14 +3,11 @@ use std::sync::Arc;
 use crate::modules::moqt::domains::subscription::LastSubscribeUpdate;
 use crate::modules::moqt::{
     data_plane::{
-        immutable_properties,
-        malformed_track_error::MalformedTrackError,
-        object::canonical_object::Object,
-        object_ledger::{CopySource, ObjectLedger},
+        immutable_properties, malformed_track_error::MalformedTrackError,
+        object::canonical_object::Object, object_ledger::ObjectLedger,
         stream::stream_data_receiver::StreamDataReceiver,
     },
     runtime::dispatch::incoming_object::{IncomingObject, IncomingObjectReceiver},
-    version::Version,
 };
 
 #[derive(Debug)]
@@ -23,8 +20,6 @@ pub enum TrackData {
 pub struct DataReceiver {
     pub track_alias: u64,
     receiver: IncomingObjectReceiver,
-    version: Version,
-    first_is_datagram: Option<bool>,
     ledger: Arc<ObjectLedger>,
     subscription: Option<LastSubscribeUpdate>,
 }
@@ -33,14 +28,11 @@ impl DataReceiver {
     pub(crate) fn new(
         track_alias: u64,
         receiver: IncomingObjectReceiver,
-        version: Version,
         ledger: Arc<ObjectLedger>,
     ) -> Self {
         Self {
             track_alias,
             receiver,
-            version,
-            first_is_datagram: None,
             ledger,
             subscription: None,
         }
@@ -50,28 +42,15 @@ impl DataReceiver {
         self.subscription = Some(subscription);
     }
 
-    /// Whether a duplicate object whose status differs from an earlier copy
-    /// makes the track malformed on this session: draft-14 §8.1 compares the
-    /// status, draft-18 §9.1 does not.
-    pub fn compares_duplicate_status(&self) -> bool {
-        self.version.compares_duplicate_status()
-    }
-
     /// Waits for the next subgroup stream or datagram; `None` once the
-    /// subscription has ended. Fails when a draft-14 track mixes the two
-    /// (§2.5) or a datagram conflicts with an earlier copy of its object. A
-    /// subgroup stream's objects are checked as they are read from it.
+    /// subscription has ended. Fails when a datagram conflicts with an earlier
+    /// copy of its object. A subgroup stream's objects are checked as they are
+    /// read from it.
     pub async fn next(&mut self) -> Result<Option<TrackData>, MalformedTrackError> {
         let Some(incoming) = self.receiver.recv().await else {
             return Ok(None);
         };
         let version = incoming.version();
-        let is_datagram = matches!(incoming, IncomingObject::Datagram(_));
-        if !version.mixes_forwarding_preferences()
-            && *self.first_is_datagram.get_or_insert(is_datagram) != is_datagram
-        {
-            return Err(MalformedTrackError::MixedForwardingPreference);
-        }
         Ok(Some(match incoming {
             IncomingObject::Subgroup(mut receiver) => {
                 receiver.check_with(self.ledger.clone());
@@ -82,8 +61,7 @@ impl DataReceiver {
             }
             IncomingObject::Datagram(datagram) => {
                 immutable_properties::check(version, &datagram.object)?;
-                self.ledger
-                    .check(&datagram.object, CopySource::Subscription(version))?;
+                self.ledger.check(&datagram.object)?;
                 TrackData::Datagram(datagram.object)
             }
         }))
@@ -95,15 +73,12 @@ mod tests {
     use crate::object::StreamPriority;
     use crate::{
         Version,
-        modules::moqt::data_plane::object::subgroup::SubgroupId,
         modules::test_support::{
-            PublishedTrack, data_receiver, datagram_object, next_datagram, next_subgroup,
-            object_with_extensions, open_raw_subgroup, published_track, published_track_over,
-            within,
+            PublishedTrack, data_receiver, datagram_object, next_datagram, object_with_extensions,
+            published_track, published_track_over, within,
         },
         object::{
-            DataReceiver, ForwardingPreference, MalformedTrackError, ObjectStatus,
-            SubgroupObjectSender, SubgroupStart,
+            DataReceiver, ForwardingPreference, ObjectStatus, SubgroupObjectSender, SubgroupStart,
         },
     };
 
@@ -185,20 +160,18 @@ mod tests {
         let mut object = object_with_extensions();
         object.forwarding = ForwardingPreference::Datagram;
         object.payload = Default::default();
-        let mut absent = object.clone();
-        absent.location.object_id += 1;
-        absent.status = ObjectStatus::DoesNotExist;
-        absent.extension_headers = Default::default();
         let mut next_normal = object.clone();
-        next_normal.location.object_id += 2;
+        next_normal.location.object_id += 1;
         let mut end_of_group = next_normal.clone();
         end_of_group.location.object_id += 1;
         end_of_group.status = ObjectStatus::EndOfGroup;
-        let mut end_of_track = object.clone();
+        // draft-18 §11.2.1.1: only a Normal object has properties.
+        end_of_group.extension_headers = Default::default();
+        let mut end_of_track = end_of_group.clone();
         end_of_track.location.group_id += 1;
         end_of_track.location.object_id = 0;
         end_of_track.status = ObjectStatus::EndOfTrack;
-        let expected = [object, absent, next_normal, end_of_group, end_of_track];
+        let expected = [object, next_normal, end_of_group, end_of_track];
         let mut receiver = data_receiver(&track.server, &track.accepted).await;
 
         // Act
@@ -216,64 +189,6 @@ mod tests {
 
         // Assert
         assert_eq!(received, expected);
-    }
-
-    #[tokio::test]
-    async fn a_draft14_subgroup_stream_after_a_datagram_is_a_malformed_track() {
-        // Arrange
-        let track = published_track("data-receiver-datagram-then-stream").await;
-        let publisher = track.client.publisher();
-        let mut receiver = data_receiver(&track.server, &track.accepted).await;
-        publisher
-            .create_datagram(&track.published)
-            .send_object(&datagram_object())
-            .await
-            .unwrap();
-        next_datagram(&mut receiver).await;
-        let _subgroup = open_raw_subgroup(
-            &publisher.create_stream(&track.published),
-            0,
-            SubgroupId::None,
-        )
-        .await;
-
-        // Act
-        let result = within(receiver.next()).await;
-
-        // Assert
-        assert_eq!(
-            result.unwrap_err(),
-            MalformedTrackError::MixedForwardingPreference
-        );
-    }
-
-    #[tokio::test]
-    async fn a_draft14_datagram_after_a_subgroup_stream_is_a_malformed_track() {
-        // Arrange
-        let track = published_track("data-receiver-stream-then-datagram").await;
-        let publisher = track.client.publisher();
-        let mut receiver = data_receiver(&track.server, &track.accepted).await;
-        let _subgroup = open_raw_subgroup(
-            &publisher.create_stream(&track.published),
-            0,
-            SubgroupId::None,
-        )
-        .await;
-        next_subgroup(&mut receiver).await;
-        publisher
-            .create_datagram(&track.published)
-            .send_object(&datagram_object())
-            .await
-            .unwrap();
-
-        // Act
-        let result = within(receiver.next()).await;
-
-        // Assert
-        assert_eq!(
-            result.unwrap_err(),
-            MalformedTrackError::MixedForwardingPreference
-        );
     }
 
     #[tokio::test]
@@ -318,27 +233,5 @@ mod tests {
 
         // Assert: true marks a datagram; the subscription goes on after the mix
         assert_eq!([first, second, third], [(false, 0), (true, 1), (false, 2)]);
-    }
-
-    #[tokio::test]
-    async fn a_draft14_subscription_compares_the_status_of_duplicates() {
-        // Arrange
-        let track = published_track("data-receiver-draft14-duplicate-status").await;
-        // Act
-        let receiver = data_receiver(&track.server, &track.accepted).await;
-        // Assert: draft-14 §8.1
-        assert!(receiver.compares_duplicate_status());
-    }
-
-    #[tokio::test]
-    async fn a_draft18_subscription_does_not_compare_the_status_of_duplicates() {
-        // Arrange
-        let track =
-            published_track_over("data-receiver-draft18-duplicate-status", Version::Draft18).await;
-        // Act
-        let receiver = data_receiver(&track.server, &track.accepted).await;
-        // Assert: draft-18 §9.1 compares only the forwarding preference,
-        // subgroup, priority and payload
-        assert!(!receiver.compares_duplicate_status());
     }
 }

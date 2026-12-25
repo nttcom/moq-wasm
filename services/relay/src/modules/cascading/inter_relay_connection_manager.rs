@@ -298,10 +298,7 @@ mod tests {
             DEFAULT_RENDEZVOUS_TIMEOUT,
         );
         let inner = other.server.spawn_inner_transport::<moqt::QUIC>(0).unwrap();
-        let manager = manager_offering(
-            other.cert_path.clone(),
-            &[moqt::Version::Draft18, moqt::Version::Draft14],
-        );
+        let manager = manager_offering(other.cert_path.clone(), &[moqt::Version::Draft18]);
 
         // Act
         let dialed = tokio::time::timeout(

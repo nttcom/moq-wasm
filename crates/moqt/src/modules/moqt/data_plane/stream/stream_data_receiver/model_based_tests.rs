@@ -22,17 +22,16 @@ use crate::{
     modules::{
         moqt::{
             data_plane::{
-                object::{
-                    canonical_object::ForwardingPreference,
-                    subgroup::{
-                        SubgroupHeader, SubgroupHeaderType, SubgroupId, SubgroupObject,
-                        SubgroupObjectField, SubgroupObjectHead,
-                    },
-                },
-                object_ledger::CopySource,
+                object::canonical_object::ForwardingPreference,
                 stream::open_subgroups::OpenSubgroups,
             },
-            version::{IncomingStream, Version},
+            version::{
+                IncomingStream, Version,
+                draft18::{
+                    Revision,
+                    objects::{SubgroupEncoder, SubgroupId, SubgroupObject},
+                },
+            },
         },
         test_support::quint_replay::{Trace, action, boolean, int, nondet, set, traces, uint, var},
         transport::{
@@ -242,7 +241,6 @@ struct Driver {
     fixed: bool,
     parts: bool,
     has_ledger: bool,
-    message_type: Option<SubgroupHeaderType>,
     subgroup_id: Option<u64>,
     decoder_prev: Option<u64>,
     cur_id: Option<u64>,
@@ -267,7 +265,6 @@ impl Driver {
             fixed: false,
             parts: false,
             has_ledger: false,
-            message_type: None,
             subgroup_id: None,
             decoder_prev: None,
             cur_id: None,
@@ -349,25 +346,19 @@ impl Driver {
     }
 
     fn start(&mut self, fixed: bool, parts: bool, has_ledger: bool) {
-        let header = SubgroupHeader::new(
-            TRACK_ALIAS,
-            GROUP_ID,
-            if fixed {
-                SubgroupId::None
-            } else {
-                SubgroupId::FirstObjectIdDelta
-            },
-            PRIORITY,
-            true,
-            false,
-        );
-        let message_type = header.message_type;
-        let bytes = header.encode().unwrap().to_vec();
+        let subgroup_id = if fixed {
+            SubgroupId::None
+        } else {
+            SubgroupId::FirstObjectIdDelta
+        };
+        let bytes = SubgroupEncoder::new(Revision::Draft18, TRACK_ALIAS)
+            .raw_header(GROUP_ID, subgroup_id, PRIORITY)
+            .to_vec();
         self.push_bytes(bytes);
         let stream: BoxedReceiveStream = Box::new(MockReceiveStream {
             state: self.state.clone(),
         });
-        let incoming = wait(Version::Draft14.accept_uni_stream(stream, Weak::new()))
+        let incoming = wait(Version::Draft18.accept_uni_stream(stream, Weak::new()))
             .unwrap()
             .expect("a subgroup stream header");
         let IncomingStream::Subgroup(mut receiver) = incoming else {
@@ -389,7 +380,6 @@ impl Driver {
         self.fixed = fixed;
         self.parts = parts;
         self.has_ledger = has_ledger;
-        self.message_type = Some(message_type);
         self.subgroup_id = fixed.then_some(0);
         self.decoder_prev = None;
         self.cur_id = None;
@@ -427,9 +417,7 @@ impl Driver {
                 payload: Bytes::from_static(b"different"),
                 ends_group: false,
             };
-            ledger
-                .check(&object, CopySource::Subscription(Version::Draft14))
-                .unwrap();
+            ledger.check(&object).unwrap();
         }
         inner.ledger = Some(ledger);
     }
@@ -453,28 +441,20 @@ impl Driver {
     }
 
     fn push_object_bytes(&self, id: u64, len: u64, start_frame: bool, imm_bad: bool) {
-        let message_type = self.message_type.expect("the stream header");
         let delta = self.delta(id);
         let headers = Self::extension_headers(imm_bad);
+        let len = usize::try_from(len).unwrap();
         let bytes = if start_frame {
-            SubgroupObjectHead::payload(delta, headers, usize::try_from(len).unwrap())
-                .encode(message_type)
-                .unwrap()
-                .to_vec()
+            SubgroupEncoder::raw_object_head(delta, &headers, len)
         } else {
             let object = if len == 0 {
                 SubgroupObject::Status(ObjectStatus::Normal as u64)
             } else {
-                SubgroupObject::Payload(Bytes::from(vec![0u8; usize::try_from(len).unwrap()]))
+                SubgroupObject::Payload(Bytes::from(vec![0u8; len]))
             };
-            SubgroupObjectField {
-                object_id_delta: delta,
-                extension_headers: headers,
-                subgroup_object: object,
-            }
-            .encode(message_type)
-            .to_vec()
-        };
+            SubgroupEncoder::raw_object(delta, &headers, &object)
+        }
+        .to_vec();
         self.push_bytes(bytes);
     }
 

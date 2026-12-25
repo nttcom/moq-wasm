@@ -506,6 +506,17 @@ async fn accept_setup(
     transport_conn: &BoxedConnection,
     accepted: &[Version],
 ) -> anyhow::Result<version::ServerHandshake> {
+    if let Err(error) = version::negotiated_version(transport_conn, accepted) {
+        // A WebTransport session that selected no subprotocol ends here; the
+        // close code tells the peer why.
+        close_setup(
+            transport_conn,
+            Version::Draft18.termination_code(TerminationErrorCode::VersionNegotiationFailed),
+            &error.to_string(),
+        )
+        .await;
+        return Err(error);
+    }
     if let Ok(setup) = executor::timeout(
         CLIENT_SETUP_TIMEOUT,
         version::accept(transport_conn, accepted),
@@ -549,21 +560,22 @@ mod tests {
         TerminationErrorCode,
         modules::{
             moqt::{
-                control_plane::{
-                    constants::MOQ_TRANSPORT_VERSION,
-                    control_messages::messages::parameters::authorization_token::AuthorizationToken,
-                },
+                control_plane::control_messages::messages::parameters::authorization_token::AuthorizationToken,
                 version::application_protocols,
             },
             test_support::{
                 Captured, DRAFTS, HANDSHAKE_TIMEOUT, TEST_VERSIONS, WEB_SOCKET_ONLY,
-                capture_telemetry, client_with_config, connect_sessions_from, connected_sessions,
-                insecure_client_config, native_client, native_client_with_config,
-                self_signed_server_config, slow_udp_path, spawn_connected_native_sessions,
-                spawn_native_server, spawn_native_server_handshake,
-                spawn_native_server_handshake_offering, spawn_server, udp_blocked_server, within,
+                capture_telemetry, client_with_config, connect_sessions_from, connect_transports,
+                connected_sessions, insecure_client_config, native_client,
+                native_client_with_config, self_signed_server_config, slow_udp_path,
+                spawn_connected_native_sessions, spawn_native_server,
+                spawn_native_server_handshake, spawn_native_server_handshake_offering,
+                spawn_server, udp_blocked_server, within,
             },
-            transport::client_crypto::{client_crypto, client_endpoint, quic_client_config},
+            transport::{
+                application_protocol::ApplicationProtocols,
+                client_crypto::{client_crypto, client_endpoint, quic_client_config},
+            },
         },
     };
 
@@ -1179,7 +1191,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_connect_span_records_when_the_transport_opened_and_client_setup_was_sent() {
+    async fn the_connect_span_records_when_the_transport_opened() {
         // Arrange
         let (telemetry, _guard) = capture_telemetry();
 
@@ -1192,36 +1204,6 @@ mod tests {
         assert_eq!(connected.len(), 1);
         assert_eq!(connected[0].span(), Some("moqt.session.connect"));
         assert_eq!(connected[0].field("transport"), Some("QUIC"));
-        let client_setup = telemetry.events("CLIENT_SETUP sent");
-        assert_eq!(client_setup[0].span(), Some("moqt.session.connect"));
-    }
-
-    #[tokio::test]
-    async fn each_side_logs_the_setup_it_sends_and_receives() {
-        // Arrange
-        let (telemetry, _guard) = capture_telemetry();
-        let version = MOQ_TRANSPORT_VERSION.to_string();
-
-        // Act
-        let (_client, _server) =
-            spawn_connected_native_sessions("session-creator-setup-logs").await;
-
-        // Assert
-        for (message, field) in [
-            ("CLIENT_SETUP sent", "supported_versions"),
-            ("CLIENT_SETUP received", "supported_versions"),
-            ("SERVER_SETUP sent", "selected_version"),
-            ("SERVER_SETUP received", "selected_version"),
-        ] {
-            let logged = telemetry.events(message);
-            assert_eq!(logged.len(), 1, "{message}");
-            assert!(
-                logged[0]
-                    .field(field)
-                    .is_some_and(|value| value.contains(&version)),
-                "{message}"
-            );
-        }
     }
 
     #[tokio::test]
@@ -1305,7 +1287,7 @@ mod tests {
         let accepting = tokio::spawn(async move { server.accept().await.unwrap().await.err() });
         let silent = within(silent_quic_peer(
             port,
-            application_protocols(TEST_VERSIONS).unwrap().quic_alpns[0],
+            application_protocols(TEST_VERSIONS).unwrap().0[0],
         ))
         .await;
 
@@ -1327,6 +1309,33 @@ mod tests {
             panic!("expected an application close, got {closed:?}");
         };
         assert_eq!(close.error_code, quinn::VarInt::from_u32(0x11));
+    }
+
+    #[tokio::test]
+    async fn a_web_transport_session_without_a_subprotocol_is_closed() {
+        // Arrange: the client asks for no subprotocol
+        let (client, server) = connect_transports(
+            "accept-no-subprotocol",
+            "https",
+            "/moq",
+            application_protocols(TEST_VERSIONS).unwrap(),
+            ApplicationProtocols(vec![]),
+        )
+        .await;
+
+        // Act
+        let (accepted, closed) = within(async {
+            tokio::join!(super::accept_setup(&server, TEST_VERSIONS), client.closed())
+        })
+        .await;
+
+        // Assert: the peer sees VERSION_NEGOTIATION_FAILED (0x15)
+        let error = accepted.err().expect("a session without a version");
+        assert!(
+            format!("{error:#}").contains("no MoQT version negotiated"),
+            "{error:#}"
+        );
+        assert_eq!(closed.code, Some(0x15), "{closed}");
     }
 
     #[tokio::test]

@@ -17,11 +17,10 @@ pub enum FetchRangeError {
 /// is the location it wrote before it. A draft-18 marker after the first item
 /// always names a later group (§11.4.4.2), so a range ending in the group of
 /// `prior` has none; draft-23 also names a later Object of that group
-/// (§11.4.2.1). draft-14 has no marker.
+/// (§11.4.2.1).
 pub fn can_mark_unknown_range(version: Version, prior: Option<Location>, last: Location) -> bool {
     let later_group = |prior: Location| prior.group_id != last.group_id;
     match version {
-        Version::Draft14 => false,
         Version::Draft18 => prior.is_none_or(later_group),
         Version::Draft23 => {
             prior.is_none_or(|prior| later_group(prior) || prior.object_id < last.object_id)

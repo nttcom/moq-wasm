@@ -122,23 +122,10 @@ async fn an_object_with_malformed_immutable_properties_terminates_the_subscripti
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_draft14_duplicate_that_changes_only_its_status_latches_the_track() {
-    // Arrange
-    let harness = RelayHarness::new();
-    let upstream = harness.start_track_ingest();
-
-    // Act
-    send_a_status_only_duplicate(&upstream);
-
-    // Assert: draft-14 §8.1, a move between Normal and End of Group is malformed
-    harness.wait_track_malformed().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_draft18_duplicate_that_changes_only_its_status_does_not_latch_the_track() {
     // Arrange
     let harness = RelayHarness::new();
-    let upstream = harness.start_draft18_track_ingest();
+    let upstream = harness.start_track_ingest();
 
     // Act
     send_a_status_only_duplicate(&upstream);

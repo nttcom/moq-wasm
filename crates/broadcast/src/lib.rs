@@ -24,7 +24,6 @@ pub use broadcast::{
 pub(crate) use catalog_reader::CatalogReader;
 pub use e2ee::{
     BroadcastTrackWriter, E2eeError, KeyRotationNeeded, NamespaceKeys, TrackDecryption,
-    ensure_draft18,
 };
 pub use media_source::{
     DemandChanges, MediaRendition, MediaSource, MediaSourceConfig, MediaSourceError, TrackKind,

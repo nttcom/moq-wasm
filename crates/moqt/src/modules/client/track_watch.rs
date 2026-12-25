@@ -402,10 +402,14 @@ mod tests {
         let session = ClientSession::new(client);
         let (watch, ()) = within(async {
             tokio::join!(session.watch_tracks(ROOM), async {
-                let SessionEvent::SubscribeNameSpace(handler) = next_event(&server).await else {
-                    panic!("expected SUBSCRIBE_NAMESPACE");
-                };
-                handler.ok().await.unwrap();
+                // SUBSCRIBE_NAMESPACE and SUBSCRIBE_TRACKS, one request each.
+                for _ in 0..2 {
+                    let SessionEvent::SubscribeNameSpace(handler) = next_event(&server).await
+                    else {
+                        panic!("expected SUBSCRIBE_NAMESPACE");
+                    };
+                    handler.ok().await.unwrap();
+                }
             })
         })
         .await;

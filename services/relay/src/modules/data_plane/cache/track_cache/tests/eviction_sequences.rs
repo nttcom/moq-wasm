@@ -116,7 +116,6 @@ impl<'a> Harness<'a> {
         let object = CacheStamp {
             max_cache_duration,
             persist: false,
-            status_may_change: false,
         }
         .apply(stream_object(at.group_id, at.object_id));
         let model = ModelObject {

@@ -18,7 +18,7 @@ use crate::{
             request_failure::record_outcome,
             session_context::CarriedRequests,
         },
-        version::{OutgoingRequest, PendingResponse, RequestIdReservation, Version},
+        version::{OutgoingRequest, PendingResponse, RequestIdReservation},
     },
 };
 
@@ -240,32 +240,6 @@ impl Subscriber {
         .map(drop)
     }
 
-    /// Withdraws the abandoned SUBSCRIBE_NAMESPACE `request_id` that the peer
-    /// accepted late on `connection`, unless a carried record still keeps
-    /// that wire subscription: draft-14 withdraws by prefix alone.
-    pub(crate) async fn withdraw_late_subscribe_namespace(
-        &self,
-        connection: &Arc<Connection>,
-        request_id: RequestId,
-        namespace: &TrackNamespace,
-    ) -> anyhow::Result<()> {
-        let logical_id = connection.logical_request_id(request_id);
-        self.forget_and_withdraw(namespace, |carried, _| {
-            let carried = carried.map(|carried| {
-                carried.namespaces.remove(&logical_id);
-                &*carried
-            });
-            namespace_withdrawals(
-                vec![connection.clone()],
-                namespace,
-                NamespaceInterest::NamespacesAndTracks,
-                carried,
-            )
-        })
-        .await
-        .map(drop)
-    }
-
     /// Removes namespace records with `forget`, which returns the live
     /// connections and wire interests to withdraw `namespace` from, and
     /// writes those UNSUBSCRIBE_NAMESPACEs before any SUBSCRIBE_NAMESPACE
@@ -333,9 +307,8 @@ fn namespace_withdrawals(
     let mut withdrawals = Vec::new();
     for connection in live {
         for wire_interest in connection.control.namespace_requests(interest) {
-            let kept = carried.is_some_and(|carried| {
-                keeps_wire_subscription(&connection, namespace, wire_interest, carried)
-            });
+            let kept = carried
+                .is_some_and(|carried| keeps_wire_subscription(namespace, wire_interest, carried));
             if !kept {
                 withdrawals.push((connection.clone(), wire_interest));
             }
@@ -345,7 +318,6 @@ fn namespace_withdrawals(
 }
 
 fn keeps_wire_subscription(
-    connection: &Connection,
     namespace: &TrackNamespace,
     wire_interest: NamespaceInterest,
     carried: &CarriedRequests,
@@ -355,15 +327,8 @@ fn keeps_wire_subscription(
         .values()
         .any(|(carried_namespace, carried_interest, _)| {
             carried_namespace == namespace
-                && match connection.control.version() {
-                    Version::Draft14 => true,
-                    Version::Draft18 | Version::Draft23 => {
-                        (wire_interest.includes_namespaces()
-                            && carried_interest.includes_namespaces())
-                            || (wire_interest.includes_tracks()
-                                && carried_interest.includes_tracks())
-                    }
-                }
+                && ((wire_interest.includes_namespaces() && carried_interest.includes_namespaces())
+                    || (wire_interest.includes_tracks() && carried_interest.includes_tracks()))
         })
 }
 

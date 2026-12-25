@@ -233,7 +233,7 @@ impl Driver {
     async fn new() -> Self {
         let (event_sender, event_receiver) = session_events::channel();
         let (connection, control_receiver, peer) = in_memory_connection(
-            Version::Draft14,
+            Version::Draft18,
             |source| source,
             Lineage::first(false),
             event_sender.clone(),
@@ -419,14 +419,7 @@ impl Driver {
                 ]);
                 let peer = self.peer.clone();
                 let handle = tokio::spawn(async move {
-                    let _ = peer
-                        .publisher()
-                        .publish_namespace_cancel(
-                            namespace,
-                            RequestErrorCode::Uninterested,
-                            String::new(),
-                        )
-                        .await;
+                    let _ = peer.publisher().publish_namespace_cancel(namespace).await;
                 });
                 self.tasks.push(handle.abort_handle());
             }

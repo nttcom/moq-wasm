@@ -8,7 +8,7 @@ use crate::{
         data_plane::{
             immutable_properties,
             object::canonical_object::Object,
-            object_ledger::{CopySource, ObjectLedger},
+            object_ledger::ObjectLedger,
             stream::{fetch_data_sender::RangeStatus, stream_receiver::StreamReceiveError},
         },
         domains::{fetch_handle::FetchRemainder, session_context::SessionContext},
@@ -116,8 +116,8 @@ impl FetchDataReceiver {
         self.ledger = Some(ledger);
     }
 
-    pub(crate) fn arrived_on(&mut self, generation: u64, request_end: Option<FetchRequestEnd>) {
-        self.request_end = request_end;
+    pub(crate) fn arrived_on(&mut self, generation: u64, request_end: FetchRequestEnd) {
+        self.request_end = Some(request_end);
         self.arrival_generation = generation;
     }
 
@@ -155,20 +155,6 @@ impl FetchDataReceiver {
             .stop(version.data_stream_reset_code(DataStreamResetCode::Cancelled));
     }
 
-    /// Whether the objects carry their forwarding preference: draft-18 marks
-    /// a datagram object (§11.4.4), while draft-14 sends it in the subgroup
-    /// of its Object ID (§10.4.4).
-    pub fn carries_forwarding_preference(&self) -> bool {
-        self.reader.version().fetch_carries_forwarding_preference()
-    }
-
-    /// Whether a duplicate object whose status differs from an earlier copy
-    /// makes the track malformed on this session: draft-14 §8.1 compares the
-    /// status, draft-18 §9.1 does not.
-    pub fn compares_duplicate_status(&self) -> bool {
-        self.reader.version().compares_duplicate_status()
-    }
-
     /// The next object or range of the response. An object that repeats one
     /// the session received before with other properties fails with
     /// `StreamReceiveError::MalformedTrack` and is not returned; a stream
@@ -184,7 +170,7 @@ impl FetchDataReceiver {
                             .map_err(StreamReceiveError::MalformedTrack)?;
                         if let Some(ledger) = &self.ledger {
                             ledger
-                                .check(object, CopySource::Fetch(version))
+                                .check(object)
                                 .map_err(StreamReceiveError::MalformedTrack)?;
                         }
                     }
@@ -254,11 +240,11 @@ mod tests {
         modules::{
             moqt::control_plane::error_codes::DataStreamResetCode,
             test_support::{
-                HANDSHAKE_TIMEOUT, fetched_draft18_stream, fetched_stream, location,
-                object_with_extensions, read_fetch_objects, within,
+                HANDSHAKE_TIMEOUT, fetched_stream, location, object_with_extensions,
+                read_fetch_objects, within,
             },
         },
-        object::{ExtensionHeaders, Object, ObjectStatus, ReadError, StreamReceiveError},
+        object::{Object, ObjectStatus, ReadError, StreamReceiveError},
     };
 
     #[tokio::test]
@@ -268,13 +254,6 @@ mod tests {
         let expected = [
             object_with_extensions(),
             Object {
-                location: location(16_384, 16_386),
-                status: ObjectStatus::DoesNotExist,
-                extension_headers: ExtensionHeaders::default(),
-                payload: Bytes::new(),
-                ..object_with_extensions()
-            },
-            Object {
                 location: location(16_384, 16_387),
                 payload: Bytes::new(),
                 ..object_with_extensions()
@@ -282,12 +261,14 @@ mod tests {
             Object {
                 location: location(16_384, 16_388),
                 status: ObjectStatus::EndOfGroup,
+                extension_headers: Default::default(),
                 payload: Bytes::new(),
                 ..object_with_extensions()
             },
             Object {
                 location: location(16_385, 0),
                 status: ObjectStatus::EndOfTrack,
+                extension_headers: Default::default(),
                 payload: Bytes::new(),
                 ..object_with_extensions()
             },
@@ -302,10 +283,11 @@ mod tests {
         })
         .await;
 
-        // Assert
+        // Assert: a FETCH response has no Object Status (draft-18 §11.4.4), so
+        // only the Normal objects arrive
         assert_eq!(
             within(read_fetch_objects(&mut stream.receiver)).await,
-            expected
+            expected[..2]
         );
     }
 
@@ -334,22 +316,5 @@ mod tests {
             matches!(result, Err(StreamReceiveError::Closed(ReadError::Reset(0)))),
             "{result:?}"
         );
-    }
-
-    #[tokio::test]
-    async fn a_draft14_fetch_compares_the_status_of_duplicates() {
-        // Act
-        let stream = fetched_stream("fetch-draft14-duplicate-status").await;
-        // Assert: draft-14 §8.1
-        assert!(stream.receiver.compares_duplicate_status());
-    }
-
-    #[tokio::test]
-    async fn a_draft18_fetch_does_not_compare_the_status_of_duplicates() {
-        // Act
-        let stream = fetched_draft18_stream("fetch-draft18-duplicate-status").await;
-        // Assert: draft-18 §9.1 compares only the forwarding preference,
-        // subgroup, priority and payload
-        assert!(!stream.receiver.compares_duplicate_status());
     }
 }

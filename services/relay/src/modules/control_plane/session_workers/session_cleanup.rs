@@ -37,7 +37,6 @@ pub(crate) async fn cleanup_session(session_id: SessionId, ctx: &RelayContext) {
     ctx.directory.steps.before(TrackStep::CleanUp).await;
     let removed_namespaces = ctx.namespaces.state().remove_session(session_id);
     let removed = ctx.directory.remove_session(session_id);
-    ctx.cache_store.forget_downstream_session(session_id);
     cleanup_removed_session(session_id, was_client, removed, removed_namespaces, ctx).await;
 }
 
@@ -131,7 +130,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_client_is_told_when_the_relay_publishing_its_namespace_disconnects() {
-        for version in [Version::Draft14, Version::Draft18, Version::Draft23] {
+        for version in [Version::Draft18, Version::Draft23] {
             // Arrange
             let relay = relay_server_offering(
                 relay_token(),

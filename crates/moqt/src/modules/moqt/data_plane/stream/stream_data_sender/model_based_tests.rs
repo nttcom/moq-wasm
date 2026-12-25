@@ -230,7 +230,7 @@ impl Driver {
                 let fail = Arc::new(Mutex::new(StreamFail::default()));
                 fails.push(fail.clone());
                 WireStream::new(
-                    Version::Draft14,
+                    Version::Draft18,
                     1,
                     Box::new(MockSendStream {
                         id,

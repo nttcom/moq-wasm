@@ -256,11 +256,11 @@ async fn an_object_the_fill_covers_is_not_sent_live_as_well() {
 async fn an_object_still_arriving_as_the_filters_are_loosened_is_delivered() {
     // Arrange: object 1 is arriving and was left out
     let harness = RelayHarness::new();
-    let mut egress = harness.start_draft18_egress().await;
+    let mut egress = harness.start_egress(None).await;
     egress.set_range_filters(object_ids(&[0]));
     let open = open_group(harness.cache(), 0, &[0]);
     let object = stream_object(0, 1);
-    let arriving = open.begin_object(object.object.clone(), object.object.payload.len(), false);
+    let arriving = open.begin_object(object.object.clone(), object.object.payload.len());
     let mut objects = vec![
         egress.expect_sent_object().await,
         egress.expect_sent_object().await,

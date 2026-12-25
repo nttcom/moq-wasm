@@ -24,7 +24,6 @@ use crate::modules::moqt::control_plane::{
                 },
             },
             publish::Publish,
-            publish_done::PublishDone,
             publish_namespace::PublishNamespace,
             subscribe::Subscribe,
             subscribe_namespace::SubscribeNamespace,
@@ -38,10 +37,6 @@ use crate::modules::moqt::names::{TrackName, TrackNamespace};
 use crate::modules::test_support::object_strategies::vi64;
 
 type Integer = fn() -> BoxedStrategy<u64>;
-
-fn draft14_integer() -> BoxedStrategy<u64> {
-    varint().boxed()
-}
 
 fn draft18_integer() -> BoxedStrategy<u64> {
     vi64().boxed()
@@ -85,10 +80,6 @@ fn name_bytes(len: RangeInclusive<usize>) -> impl Strategy<Value = Vec<u8>> {
     vec(name_byte(), len)
 }
 
-fn track_namespace() -> impl Strategy<Value = TrackNamespace> {
-    vec(name_bytes(0..=16), 1..=32).prop_map(TrackNamespace::from)
-}
-
 fn track_name() -> impl Strategy<Value = TrackName> {
     name_bytes(0..=16).prop_map(TrackName::from)
 }
@@ -105,20 +96,6 @@ fn group_order() -> impl Strategy<Value = GroupOrder> {
         Just(GroupOrder::Publisher),
         Just(GroupOrder::Ascending),
         Just(GroupOrder::Descending),
-    ]
-}
-
-fn filter_type() -> impl Strategy<Value = FilterType> {
-    prop_oneof![
-        Just(FilterType::LargestObject),
-        Just(FilterType::NextGroupStart),
-        location(draft14_integer).prop_map(|location| FilterType::AbsoluteStart { location }),
-        (location(draft14_integer), varint()).prop_map(|(location, end_group)| {
-            FilterType::AbsoluteRange {
-                location,
-                end_group,
-            }
-        }),
     ]
 }
 
@@ -151,10 +128,6 @@ fn authorization_token(integer: Integer) -> impl Strategy<Value = AuthorizationT
     ]
 }
 
-pub(crate) fn draft14_authorization_token() -> impl Strategy<Value = AuthorizationToken> {
-    authorization_token(draft14_integer)
-}
-
 pub(crate) fn draft18_authorization_token() -> impl Strategy<Value = AuthorizationToken> {
     authorization_token(draft18_integer)
 }
@@ -170,90 +143,6 @@ fn trace_context() -> impl Strategy<Value = Option<TraceContext>> {
                 TraceContext::parse(traceparent.as_bytes())
             }),
     )
-}
-
-prop_compose! {
-    pub(crate) fn subscribe()(
-        request_id in varint(),
-        track_namespace in track_namespace(),
-        track_name in track_name(),
-        subscriber_priority in any::<u8>(),
-        group_order in group_order(),
-        forward in any::<bool>(),
-        filter_type in filter_type(),
-        authorization_tokens in authorization_tokens(draft14_integer),
-        delivery_timeout in option::of(varint()),
-        trace_context in trace_context(),
-    ) -> Subscribe {
-        Subscribe {
-            request_id,
-            track_namespace,
-            track_name,
-            subscriber_priority,
-            group_order,
-            forward,
-            filter_type,
-            authorization_tokens,
-            delivery_timeout,
-            rendezvous_timeout: None,
-            new_group_request: None,
-            trace_context,
-range_filters: Default::default(),
-        }
-    }
-}
-
-prop_compose! {
-    pub(crate) fn subscribe_update()(
-        request_id in varint(),
-        subscription_request_id in varint(),
-        start_location in location(draft14_integer),
-        end_group in varint(),
-        subscriber_priority in any::<u8>(),
-        forward in any::<bool>(),
-        authorization_tokens in authorization_tokens(draft14_integer),
-        delivery_timeout in option::of(varint()),
-    ) -> SubscribeUpdate {
-        SubscribeUpdate {
-            request_id,
-            subscription_request_id,
-            start_location,
-            end_group,
-            subscriber_priority,
-            forward,
-            authorization_tokens,
-            delivery_timeout,
-            new_group_request: None,
-range_filters: Default::default(),
-        }
-    }
-}
-
-prop_compose! {
-    pub(crate) fn subscribe_namespace()(
-        request_id in varint(),
-        track_namespace_prefix in track_namespace(),
-        authorization_token in authorization_tokens(draft14_integer),
-        trace_context in trace_context(),
-    ) -> SubscribeNamespace {
-        SubscribeNamespace {
-            request_id,
-            track_namespace_prefix,
-            authorization_token,
-            trace_context,
-        }
-    }
-}
-
-prop_compose! {
-    pub(crate) fn publish_done()(
-        request_id in varint(),
-        status_code in varint(),
-        stream_count in varint(),
-        error_reason in vec(any::<char>(), 0..=256).prop_map(String::from_iter),
-    ) -> PublishDone {
-        PublishDone::new(request_id, status_code, stream_count, error_reason)
-    }
 }
 
 fn draft18_track_namespace() -> impl Strategy<Value = TrackNamespace> {

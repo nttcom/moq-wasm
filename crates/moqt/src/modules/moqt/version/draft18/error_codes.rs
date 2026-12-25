@@ -188,7 +188,7 @@ mod tests {
     }
 
     #[test]
-    fn draft14_request_codes_fold_into_draft18_ones() {
+    fn codes_without_a_draft18_value_fold_into_ones_that_have_one() {
         // Act
         let sent = [
             RequestErrorCode::NamespacePrefixUnknown,

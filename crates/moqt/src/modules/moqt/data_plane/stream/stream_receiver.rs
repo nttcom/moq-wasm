@@ -5,14 +5,9 @@ use tokio_util::codec::{Decoder, FramedRead};
 
 use crate::modules::moqt::{
     control_plane::constants::TerminationErrorCode,
-    data_plane::{
-        codec::{tokio_reader::Reader, uni_stream_decoder::UniStreamDecoder},
-        malformed_track_error::MalformedTrackError,
-    },
+    data_plane::{codec::tokio_reader::Reader, malformed_track_error::MalformedTrackError},
     version::draft18::codec::{CloseCode, DecodeError},
 };
-
-pub(crate) type UniStreamReceiver = StreamReceiver<{ 64 * 1024 }, UniStreamDecoder>;
 
 #[derive(Debug, Error, Clone)]
 #[non_exhaustive]
@@ -22,7 +17,7 @@ pub enum StreamReceiveError {
     #[error("failed to decode stream data: {0}")]
     Decode(String),
     /// The stream decoded but violates the protocol, e.g. an unknown Object
-    /// Status (draft-14 §10.2.1.1). The caller should close the session.
+    /// Status (draft-18 §11.2.1.1). The caller should close the session.
     #[error("protocol violation: {0}")]
     ProtocolViolation(String),
     /// An object of the stream makes its track malformed; the object is not
@@ -104,23 +99,23 @@ fn transport_error(error: &std::io::Error) -> Option<&ReadError> {
 mod tests {
     use std::task::Poll;
 
-    use super::{StreamReceiveError, UniStreamReceiver};
-    use crate::{
-        modules::moqt::data_plane::object::subgroup::{SubgroupHeader, SubgroupId},
-        modules::{
-            moqt::data_plane::codec::uni_stream_decoder::UniStreamDecoder,
-            transport::{
-                read_error::ReadError, transport_receive_stream::MockTransportReceiveStream,
-            },
-        },
+    use super::{StreamReceiveError, StreamReceiver};
+    use crate::modules::{
+        moqt::version::draft18::{Revision, objects::StreamDecoder},
+        transport::{read_error::ReadError, transport_receive_stream::MockTransportReceiveStream},
     };
+
+    type UniStreamReceiver = StreamReceiver<{ 64 * 1024 }, StreamDecoder>;
 
     fn receiver_reading(result: Result<&'static [u8], ReadError>) -> UniStreamReceiver {
         let mut receive_stream = MockTransportReceiveStream::new();
         receive_stream
             .expect_poll_read()
             .returning(move |_, buf| Poll::Ready(result.clone().map(|bytes| buf.put_slice(bytes))));
-        UniStreamReceiver::new(Box::new(receive_stream), UniStreamDecoder::new())
+        UniStreamReceiver::new(
+            Box::new(receive_stream),
+            StreamDecoder::new(Revision::Draft18),
+        )
     }
 
     #[tokio::test]
@@ -167,13 +162,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_stream_ending_inside_an_object_is_reported_as_decode_error() {
-        // Arrange: a subgroup header, then an object's id delta and a payload
-        // length of 8 with no payload, then FIN
-        let mut bytes = SubgroupHeader::new(1, 0, SubgroupId::None, 0, false, false)
-            .encode()
-            .unwrap()
-            .to_vec();
-        bytes.extend_from_slice(&[0x00, 0x08]);
+        // Arrange: a SUBGROUP_HEADER (type 0x10, Track Alias 1, Group 0, priority
+        // 0), then an object's id delta and a payload length of 8 with no
+        // payload, then FIN
+        let bytes = vec![0x10, 0x01, 0x00, 0x00, 0x00, 0x08];
         let mut chunks = vec![bytes].into_iter();
         let mut receive_stream = MockTransportReceiveStream::new();
         receive_stream.expect_poll_read().returning(move |_, buf| {
@@ -182,8 +174,10 @@ mod tests {
             }
             Poll::Ready(Ok(()))
         });
-        let mut receiver =
-            UniStreamReceiver::new(Box::new(receive_stream), UniStreamDecoder::new());
+        let mut receiver = UniStreamReceiver::new(
+            Box::new(receive_stream),
+            StreamDecoder::new(Revision::Draft18),
+        );
         receiver
             .receive()
             .await

@@ -55,7 +55,6 @@ impl BroadcastReader {
         choice: TrackChoice<'_>,
         keys: Option<NamespaceKeys>,
     ) -> Result<Self> {
-        let version = subscriber.version();
         let mut catalog =
             CatalogReader::open_with_subscriber(subscriber, namespace, keys.clone()).await?;
         let tracks = catalog.next_selection(choice).await;
@@ -105,7 +104,6 @@ impl BroadcastReader {
             let reader = subscriber.track_reader(&subscription);
             let decryption = TrackDecryption::for_track(
                 keys.as_ref(),
-                version,
                 track_namespace.clone(),
                 TrackName::from(name.as_str()),
             )?;

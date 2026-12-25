@@ -2556,7 +2556,7 @@ mod tests {
     #[tokio::test]
     async fn a_new_group_request_for_an_encoded_video_reaches_its_source() {
         // Arrange
-        let mut relay = FakeRelay::spawn_draft18("new-group-request");
+        let mut relay = FakeRelay::spawn("new-group-request");
         let broadcast = live_cam(&relay).await;
         let requested = Arc::new(Notify::new());
         broadcast
