@@ -5,19 +5,25 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow};
+use object_store::gcp::GoogleCloudStorageBuilder;
 use serde_json::Value;
 use tokio::{sync::watch, time::Instant};
+use url::Url;
 
 use crate::{
     BotArgs, RoomArgs,
     bot_dispatcher_client::{BotDispatcherClient, BotState, BotToken},
     recorder::{BroadcastOptions, Content},
-    recording_api::{CreateRecording, FinishReport, RecordingApiClient},
+    recording_api::{
+        CreateRecording, FIRST_TOKEN_RETRY, FinishReport, FinishRequest, OwnRecording,
+        RecordingApiClient,
+    },
     relay::ServiceToken,
     room_recording::{RecordingLimits, RoomConfig, RoomRecording, lock, record},
-    room_state::{RoomRecord, RoomState},
-    state_sync_task::{HEARTBEAT_INTERVAL, StateSyncTask, now_ms},
-    store::{RecordingKey, RecordingStore},
+    room_state::RoomRecord,
+    scoped_credentials::ScopedCredentials,
+    state_sync_task::{HEARTBEAT_INTERVAL, StateSyncTask},
+    store::{RecordingKey, RecordingStore, gcs_bucket},
     token_renewal::TokenRenewal,
 };
 
@@ -50,9 +56,8 @@ async fn run_with_dispatcher(args: BotArgs, dispatcher: Arc<BotDispatcherClient>
 
 struct RecordingJob {
     store: RecordingStore,
-    recording_api: RecordingApiClient,
+    recording: Arc<OwnRecording>,
     key: RecordingKey,
-    recording_key: String,
     record_state: RoomRecord,
     room: RoomArgs,
     limits: RecordingLimits,
@@ -86,7 +91,6 @@ async fn prepare(
         }
         BotToken::Issued(token) => token,
     };
-    let store = RecordingStore::open(&args.store)?;
     let recording_api = RecordingApiClient::new(&args.recorder_url);
     let request = CreateRecording {
         options,
@@ -98,25 +102,27 @@ async fn prepare(
         .context("cannot create the recording")?;
     let key = RecordingKey::in_room(&args.namespace_prefix, &created.recording_id)
         .context("--namespace-prefix names no app")?;
-    let record_state = match store.read_state(&key).await {
-        Ok(Some(record_state)) => record_state,
-        read => {
+    let recording = Arc::new(OwnRecording::new(
+        recording_api,
+        key.clone(),
+        created.recording_key,
+    ));
+    let store = match open_store(&args.store, &key, &recording).await {
+        Ok(store) => store,
+        Err(error) => {
             // Nothing was recorded, so the recording is not left `starting`.
-            let cancel = FinishReport::Cancelled;
-            if let Err(error) = recording_api
-                .finish(&key, &created.recording_key, &cancel)
-                .await
-            {
+            let cancel = FinishRequest::new(FinishReport::Cancelled, Vec::new());
+            if let Err(error) = recording.finish(&cancel).await {
                 tracing::error!(
                     error = format!("{error:#}"),
                     recording_id = %created.recording_id,
                     "cannot delete the cancelled recording"
                 );
             }
-            read.context("cannot read the new recording")?;
-            anyhow::bail!("the recording API's --store is not this bot's");
+            return Err(error);
         }
     };
+    let record_state = created.record;
     dispatcher.set_recording_id(&created.recording_id);
     tracing::info!(
         bot_id = %args.bot_id,
@@ -126,9 +132,8 @@ async fn prepare(
     );
     Ok(Some(RecordingJob {
         store,
-        recording_api,
+        recording,
         key,
-        recording_key: created.recording_key,
         record_state,
         room: args.room,
         limits: RecordingLimits {
@@ -147,6 +152,32 @@ async fn prepare(
     }))
 }
 
+/// The store the files are uploaded to. A `gs://` one is written with a token
+/// for this recording alone; any other one must be the recording API's.
+async fn open_store(
+    url: &Url,
+    key: &RecordingKey,
+    recording: &Arc<OwnRecording>,
+) -> Result<RecordingStore> {
+    if gcs_bucket(url).is_none() {
+        let store = RecordingStore::open(url)?;
+        store
+            .read_state(key)
+            .await
+            .context("cannot read the new recording")?
+            .context("the recording API's --store is not this bot's")?;
+        return Ok(store);
+    }
+    // Fails here rather than at the first upload when no token can be had.
+    let first = recording
+        .storage_token(FIRST_TOKEN_RETRY)
+        .await
+        .context("cannot get a storage token")?;
+    let credentials = ScopedCredentials::run(Arc::clone(recording), first);
+    let builder = GoogleCloudStorageBuilder::from_env();
+    RecordingStore::scoped(url, builder, Arc::new(credentials))
+}
+
 impl RecordingJob {
     async fn record(self) -> Result<()> {
         let RoomRecord {
@@ -159,7 +190,7 @@ impl RecordingJob {
         let record_state = Arc::new(Mutex::new(self.record_state.clone()));
         let (stop_sender, stop) = watch::channel(false);
         let sync = StateSyncTask::run(
-            self.store.clone(),
+            Arc::clone(&self.recording),
             Arc::clone(&record_state),
             stop_sender,
             Arc::clone(&self.dispatcher),
@@ -190,7 +221,8 @@ impl RecordingJob {
         sync.finish().await;
         let (result, report) = match recording {
             Ok(RoomRecording::StoppedBeforeJoining) => {
-                if let Err(error) = self.finish(&FinishReport::Cancelled).await {
+                let cancel = FinishRequest::new(FinishReport::Cancelled, Vec::new());
+                if let Err(error) = self.finish(&cancel).await {
                     tracing::error!(
                         error = format!("{error:#}"),
                         recording_id = %id,
@@ -218,23 +250,11 @@ impl RecordingJob {
                 (Err(error), FinishReport::failed(&message))
             }
         };
-        // The members as they ended, for the recording API to finish. A write
-        // that fails leaves those of the last state sync.
-        let ended = {
-            let mut record_state = lock(&record_state);
-            record_state.state = RoomState::Stopping;
-            record_state.updated_at_ms = now_ms();
-            record_state.clone()
-        };
-        if let Err(error) = self.store.write_state(&ended).await {
-            tracing::warn!(
-                error = format!("{error:#}"),
-                "cannot write the recording state"
-            );
-        }
+        let members = lock(&record_state).members.clone();
+        let request = FinishRequest::new(report, members);
         // Before the last heartbeat, which lets bot-dispatcher free the room.
-        let finished = self.finish(&report).await;
-        let (state, error) = match (&finished, report) {
+        let finished = self.finish(&request).await;
+        let (state, error) = match (&finished, request.report) {
             (Err(error), _) => (
                 BotState::Failed,
                 Some(format!("cannot finish the recording: {error:#}")),
@@ -254,10 +274,8 @@ impl RecordingJob {
 
     /// Finishes the recording through the recording API, telling
     /// bot-dispatcher meanwhile that the bot is still alive.
-    async fn finish(&self, report: &FinishReport) -> Result<()> {
-        let finish = self
-            .recording_api
-            .finish(&self.key, &self.recording_key, report);
+    async fn finish(&self, request: &FinishRequest) -> Result<()> {
+        let finish = self.recording.finish(request);
         tokio::pin!(finish);
         let mut heartbeat = tokio::time::interval_at(
             Instant::now() + self.heartbeat_interval,
@@ -286,10 +304,16 @@ mod tests {
     use tokio::net::TcpListener;
     use url::Url;
 
+    use google_cloud::testing::FakeTokenExchange;
+
     use super::*;
-    use crate::test_support::{
-        BotApi, ErrorLogs, FakeBotDispatcher, FakeBotDispatcherOptions, FakeHeartbeatReply,
-        fake_bot_dispatcher_with, namespace_accepting_relay, serve_args,
+    use crate::{
+        room_state::RoomState,
+        state_sync_task::now_ms,
+        test_support::{
+            BotApi, ErrorLogs, FakeBotDispatcher, FakeBotDispatcherOptions, FakeHeartbeatReply,
+            fake_bot_dispatcher_with, namespace_accepting_relay, serve_args,
+        },
     };
 
     fn bot_args(recorder_url: &str, store: &Url, output_dir: PathBuf, relay: &str) -> BotArgs {
@@ -338,6 +362,14 @@ mod tests {
             renewal: None,
         };
         job
+    }
+
+    fn recording_at(url: &str, key: &RecordingKey) -> Arc<OwnRecording> {
+        Arc::new(OwnRecording::new(
+            RecordingApiClient::new(url),
+            key.clone(),
+            "key".to_string(),
+        ))
     }
 
     fn last_heartbeat(dispatcher: &FakeBotDispatcher) -> Value {
@@ -477,7 +509,7 @@ mod tests {
         let relay = namespace_accepting_relay().await;
         let args = bot_args(&api.url, &api.store_url, api.dir.join("out"), &relay.url);
         let mut job = prepared(args, &dispatcher).await;
-        job.recording_api = RecordingApiClient::new(refusing.url());
+        job.recording = recording_at(refusing.url(), &job.key);
 
         // Act
         let result = job.record().await;
@@ -489,6 +521,50 @@ mod tests {
         let error = last["error"].as_str().unwrap();
         assert!(
             error.starts_with("cannot finish the recording: recorder service answered 401"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_gs_store_opens_with_the_token_of_the_recording() {
+        // Arrange
+        let google = FakeTokenExchange::run().await;
+        let api = BotApi::with_tokens(serve_args(1, None), Some(google.tokens("bucket"))).await;
+        let dispatcher = dispatcher(vec![false]).await;
+        let store = Url::parse("gs://bucket/prefix").unwrap();
+        let args = bot_args(&api.url, &store, api.dir.join("out"), "moqt://127.0.0.1:1");
+
+        // Act
+        let job = prepared(args, &dispatcher).await;
+
+        // Assert
+        assert_eq!(
+            job.store.recording_dir(&job.key).as_ref(),
+            format!("prefix/anon/recordings/{}", job.key.id())
+        );
+        assert_eq!(google.expressions().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_gs_store_is_not_written_without_a_token_from_the_api() {
+        // Arrange: an API whose own store takes no storage token
+        let api = BotApi::run(serve_args(1, None)).await;
+        let dispatcher = dispatcher(vec![false]).await;
+        let store = Url::parse("gs://bucket/prefix").unwrap();
+        let args = bot_args(&api.url, &store, api.dir.join("out"), "moqt://127.0.0.1:1");
+
+        // Act
+        let result = run_with_dispatcher(args, Arc::clone(&dispatcher.client)).await;
+
+        // Assert: the bot does not fall back to an account of its own
+        let room = api.store.room_recordings("anon/room").await.unwrap();
+        let last = last_heartbeat(&dispatcher);
+        let error = last["error"].as_str().unwrap();
+        assert!(result.is_err());
+        assert!(room.is_empty());
+        assert_eq!(last["state"], "failed");
+        assert!(
+            error.starts_with("cannot get a storage token: recorder service answered 404"),
             "{error}"
         );
     }
@@ -567,12 +643,11 @@ mod tests {
                 empty_response(StatusCode::NO_CONTENT)
             }
         });
-        job.recording_api = RecordingApiClient::new(&url);
+        job.recording = recording_at(&url, &job.key);
+        let request = FinishRequest::new(FinishReport::Finished, Vec::new());
 
         // Act
-        let finished =
-            tokio::time::timeout(Duration::from_secs(10), job.finish(&FinishReport::Finished))
-                .await;
+        let finished = tokio::time::timeout(Duration::from_secs(10), job.finish(&request)).await;
 
         // Assert
         assert!(matches!(finished, Ok(Ok(()))));

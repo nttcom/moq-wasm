@@ -4,7 +4,7 @@ use reqwest::Client;
 use serde::Deserialize;
 use tokio::sync::Mutex;
 
-const METADATA_TOKEN_URL: &str =
+pub(crate) const METADATA_TOKEN_URL: &str =
     "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token";
 const METADATA_IDENTITY_URL: &str =
     "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity";
@@ -17,12 +17,21 @@ const METADATA_TIMEOUT: Duration = Duration::from_secs(5);
 /// metadata server.
 pub struct MetadataToken {
     http: Client,
-    cached: Mutex<Option<AccessToken>>,
+    url: String,
+    refresh_before_expiry: Duration,
+    cached: Mutex<Option<CachedToken>>,
 }
 
-struct AccessToken {
+struct CachedToken {
     value: String,
-    refresh_at: Instant,
+    expires_at: Instant,
+}
+
+/// An OAuth access token and how long it is still valid. It has no `Debug`, so
+/// that it cannot be logged by accident.
+pub struct AccessToken {
+    pub value: String,
+    pub expires_in: Duration,
 }
 
 #[derive(Deserialize)]
@@ -33,22 +42,37 @@ struct TokenResponse {
 
 impl MetadataToken {
     pub fn new(http: Client) -> Self {
+        Self::refreshing(http, METADATA_TOKEN_URL.to_string(), REFRESH_BEFORE_EXPIRY)
+    }
+
+    /// Reads `url` and keeps a token until `refresh_before_expiry` of its end.
+    pub(crate) fn refreshing(http: Client, url: String, refresh_before_expiry: Duration) -> Self {
         Self {
             http,
+            url,
+            refresh_before_expiry,
             cached: Mutex::new(None),
         }
     }
 
     pub async fn bearer_token(&self) -> anyhow::Result<String> {
+        Ok(self.access_token().await?.value)
+    }
+
+    pub(crate) async fn access_token(&self) -> anyhow::Result<AccessToken> {
         let mut cached = self.cached.lock().await;
-        if let Some(token) = cached.as_ref()
-            && Instant::now() < token.refresh_at
-        {
-            return Ok(token.value.clone());
+        if let Some(token) = cached.as_ref() {
+            let expires_in = token.expires_at.saturating_duration_since(Instant::now());
+            if expires_in > self.refresh_before_expiry {
+                return Ok(AccessToken {
+                    value: token.value.clone(),
+                    expires_in,
+                });
+            }
         }
         let response: TokenResponse = self
             .http
-            .get(METADATA_TOKEN_URL)
+            .get(&self.url)
             .timeout(METADATA_TIMEOUT)
             .header("Metadata-Flavor", "Google")
             .send()
@@ -56,14 +80,15 @@ impl MetadataToken {
             .error_for_status()?
             .json()
             .await?;
-        let token = AccessToken {
+        let expires_in = Duration::from_secs(response.expires_in);
+        *cached = Some(CachedToken {
+            value: response.access_token.clone(),
+            expires_at: Instant::now() + expires_in,
+        });
+        Ok(AccessToken {
             value: response.access_token,
-            refresh_at: Instant::now()
-                + Duration::from_secs(response.expires_in).saturating_sub(REFRESH_BEFORE_EXPIRY),
-        };
-        let value = token.value.clone();
-        *cached = Some(token);
-        Ok(value)
+            expires_in,
+        })
     }
 }
 

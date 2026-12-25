@@ -64,18 +64,18 @@ Builds an `ObjectStore` via `object_store::parse_url_opts` + env credentials ([o
 
 ## Recording API
 
-`recorder serve` (`api_server::ApiServer` on `http_server::HttpServer`; [hyper.md](../decisions/hyper.md)) is the recording API: it owns each recording and its follow-up jobs, and lists and replays recordings, sharing state through `--store` (`gs://` or `file://`). `bot-dispatcher` starts and stops room recordings (`recorder bot`), which create and finish their recording through the API. The API then launches composites (`recorder composite`) and, when the recording options ask for it, transcriptions (`recorder transcribe`) of a finished MP4 or MoQ room recording. The bot holds no job-creation right and no search or speech recognition setting.
+`recorder serve` (`api_server::ApiServer` on `http_server::HttpServer`; [hyper.md](../decisions/hyper.md)) is the recording API: it owns each recording, its state and its follow-up jobs, and lists and replays recordings, sharing state through `--store` (`gs://` or `file://`). `bot-dispatcher` starts and stops room recordings (`recorder bot`), which create and finish their recording through the API. The API then launches composites (`recorder composite`) and, when the recording options ask for it, transcriptions (`recorder transcribe`) of a finished MP4 or MoQ room recording. The bot holds no job-creation right and no search or speech recognition setting.
 
 ```mermaid
 flowchart LR
   dispatcher["bot-dispatcher"] -->|launch| record["recorder bot job"]
   record -->|token, heartbeat| dispatcher
-  record -->|create, finish| api["recorder serve"]
+  record -->|create, state, storage token, finish| api["recorder serve"]
   api -->|launch| composite["recorder composite job"]
   api -->|launch| transcribe["recorder transcribe job"]
   meeting["Meeting / Console"] -->|GET, publish| api
   api -->|state| store[("Object Store")]
-  record -->|running state, files, manifest| store
+  record -->|files, manifest| store
   composite <-->|files, composite state| store
   transcribe <-->|files, transcript state| store
   record -->|SUBSCRIBE_NAMESPACE| relay["MoQT Relay"]
@@ -83,7 +83,7 @@ flowchart LR
 
 ### Bot recordings (`bot_recordings::BotRecordings`)
 
-The two routes are server to server. `recorder serve` serves them only on `--bot-listen`, a listener of their own that no public Ingress routes to, with no CORS headers; without the flag they do not exist. A recorder bot must reach that port: the Helm chart publishes it on the `recorder` Service (`8097`), and a bot on Cloud Run needs a private route of its own.
+These routes are server to server. `recorder serve` serves them only on `--bot-listen`, a listener of their own that no public Ingress routes to, with no CORS headers; without the flag they do not exist. A recorder bot must reach that port: the Helm chart publishes it on the `recorder` Service (`8097`), and a bot on Cloud Run needs a private route of its own.
 
 ```mermaid
 sequenceDiagram
@@ -93,8 +93,16 @@ sequenceDiagram
   participant J as follow-up jobs
   B->>A: POST /bot-recordings (bot's relay token)
   A->>S: RoomRecord starting, key digest, room marker
-  A-->>B: 201 recording_id, recording_key
-  B->>S: media, running state, manifest
+  A-->>B: 201 recording_id, recording_key, record
+  opt gs:// store
+    B->>A: POST /bot-recordings/{app}/{id}/storage-token (recording key)
+    A-->>B: token for <app>/recordings/<id>/
+  end
+  loop while recording
+    B->>A: POST /bot-recordings/{app}/{id}/state (recording key)
+    A->>S: RoomRecord state, members
+  end
+  B->>S: media, manifest
   B->>A: POST /bot-recordings/{app}/{id}/finish (recording key)
   A->>S: final state
   A->>J: composite, transcribe, visual index
@@ -102,24 +110,26 @@ sequenceDiagram
   A-->>B: 204
 ```
 
-- **Create**: the token is verified through the VTS. Only a recorder bot's token is accepted: `subscribe` is a room and `publish` is exactly `<room>/bots/recorder`, as `bot-dispatcher` signs it; any other is `403`. App and room come from the verified claims. Under `--insecure-skip-auth` they come from the body's `namespace_prefix`. The body's `options` are the bot's `--options`, validated here.
-- **Recording key**: 32 random bytes authorizing the finish of that one recording for 3 hours (a 2 h run and an hour to finish). Only its SHA-256 is stored, in `state/<id>.key.json` (`auth_token::key_digest`). The relay token cannot do this: it lives 15 minutes and may not renew once the bot is stopped. An unknown recording, a malformed app or id, and a wrong or expired key answer the same `401`, before anything is locked or spawned.
-- **Finish**: the body is `{"state":"finished"}`, `{"state":"failed","error":"…"}` or `{"state":"cancelled"}` (nothing was recorded: the recording is deleted). The first finish decides the final state and starts the follow-ups, on its own task, so a disconnected caller cannot leave them unstarted. A repeat answers `204` and does nothing (a repeated `cancelled` answers `401`, as the key is deleted with the recording).
+- **Create**: the token is verified through the VTS. Only a recorder bot's token is accepted: `subscribe` is a room and `publish` is exactly `<room>/bots/recorder`, as `bot-dispatcher` signs it; any other is `403`. App and room come from the verified claims. Under `--insecure-skip-auth` they come from the body's `namespace_prefix`. The body's `options` are the bot's `--options`, validated here. The answer carries the new `RoomRecord`, which the bot reports on. With a `gs://` store, an app or store prefix that would put `%` or `+` into the recording's directory is `400`: no storage token can be limited to such a directory. Names below it may hold them.
+- **Recording key**: 32 random bytes authorizing the calls on that one recording for 3 hours (a 2 h run and an hour to finish). Only its SHA-256 is stored, in `state/<id>.key.json` (`auth_token::key_digest`). The relay token cannot do this: it lives 15 minutes and may not renew once the bot is stopped. An unknown recording, a malformed app or id, and a wrong or expired key answer the same `401`, before anything is locked or spawned.
+- **State**: the body is `{"state":"starting"|"recording"|"stopping","members":[…]}`, up to 1 MiB. The API checks the key before it reads the body or takes a lock. It replaces the state and members, sets `updated_at_ms` and keeps the rest of the record. It reads and writes the record under that recording's lock, as finish does, and answers `409` once the recording has ended, so a late report cannot bring it back. The write runs on its own task, so one whose caller gave up still ends before a later finish. The lock is in the process: the API runs as one replica.
+- **Storage token** (`gs://` stores; others answer `404`): the API exchanges its own access token at the Security Token Service for one limited by a Credential Access Boundary to `roles/storage.objectUser` on the object names starting with `<store prefix>/<app>/recordings/<id>/` (`google_cloud::ObjectTokens`). That creates, overwrites and uploads in parts, and also reads and deletes those objects; it cannot list, and reaches neither `state/` nor `rooms/`. Refused once the recording has ended, but a token handed out stays valid until it expires, about an hour at most.
+- **Finish**: the body is `{"state":"finished"}`, `{"state":"failed","error":"…"}` or `{"state":"cancelled"}` (nothing was recorded: the recording is deleted), with optional `members`, up to 1 MiB, stored with the final state in place of those last reported. The first finish decides the final state and starts the follow-ups, on its own task, so a disconnected caller cannot leave them unstarted. A repeat answers `204` and does nothing (a repeated `cancelled` answers `401`, as the key is deleted with the recording).
 - **Follow-ups**: they run only on a `finished` recording whose manifest, the recording job's last upload, is in the store; otherwise their states say `skipped`. Each is tried once. One that cannot be launched is written as `failed` in its state (the visual index only logs) and the finish still answers `204`, so a job problem neither fails the recording nor holds the room. The answer does not wait for search indexing.
 - **Shutdown**: `recorder serve` stops accepting, then waits for the finishes under way to start their jobs (the chart gives the Pod 60 s). Indexing still running is cut off and logged. A crash between writing the final state and launching leaves the follow-ups unstarted.
-- **Bot side**: the bot retries `create` for up to a minute only while the connection does not reach the API, and deletes the recording with a `cancelled` finish if it then fails before recording. It calls finish after its uploads (an error text cut to 4 KiB), retrying connection errors, timeouts, `429` and `5xx` for up to 4 minutes within its Pod's 300 s grace period, and heartbeating meanwhile. If it still fails, the bot reports `failed` with the reason. Its final heartbeat follows the finish, so the room is not freed before the recording is settled.
+- **Bot side**: the bot retries `create` for up to a minute only while the connection does not reach the API, and deletes the recording with a `cancelled` finish if it then fails before recording. It reports its state to the API on a change and every 30 s; a failed report is logged and tried again at the next 5 s poll, so a recording outlives a restart of the API. With a `gs://` store it writes media with the storage token alone (`scoped_credentials::ScopedCredentials`), never with its Pod's account, and fetches one before joining the room, retrying connection errors, timeouts, `429` and `5xx` for up to 2 minutes; other answers fail at once. A task of its own keeps a token on hand, also while nothing is uploaded: it refreshes it 5 minutes before it expires, or halfway through a lifetime under 10 minutes, and every 10 s after a failure. Uploads share that token; without a usable one they wait, together, up to 10 minutes for the next, so a recording that uploads only at its end gets through an outage of the API that long. With other stores the bot writes directly, after checking that the recording's state is in its `--store`. After its uploads it calls finish with its members (left out when the body would pass 1 MiB; an error text cut to 4 KiB), retrying connection errors, timeouts, `429` and `5xx` for up to 4 minutes within its Pod's 300 s grace period, and heartbeating meanwhile. If it still fails, the bot reports `failed` with the reason. Its final heartbeat follows the finish, so the room is not freed before the recording is settled.
 
 ### Single-Writer Store Layout (`store::RecordingStore`)
 Each object has one writer, requiring no database or CAS (identical on `file://` and `gs://`; `bot-dispatcher` enforces 1 recording per room). A recording is addressed by `RecordingKey` (app, id), where the app is the first element of its room, and everything of an app lives under `<app>/`. `RecordingKey` refuses an empty app or id, and `object_store` percent-encodes `.`, `..`, `/` and `%` in a path segment, so no key leaves its app. Namespace prefixes are percent-encoded into one path segment so `anon/a` and `anon/a/b` never nest:
 
 | Object | Writer | Holds |
 | --- | --- | --- |
-| `<app>/state/<id>.json` | Recording API at create and finish, recording job between them | `RoomRecord` (id, prefix, layout, format `mp4`/`moq`, composite flag, `transcribe` model, `transcribe_language`, state, members, `updated_at_ms`) |
+| `<app>/state/<id>.json` | Recording API, from what the bot reports while it records | `RoomRecord` (id, prefix, layout, format `mp4`/`moq`, composite flag, `transcribe` model, `transcribe_language`, state, members, `updated_at_ms`) |
 | `<app>/state/<id>.key.json` | Recording API | `BotAccess`: recording key digest, expiry. No listing reads `state/` |
 | `<app>/state/<id>.composite.json` | Composite job (or recording API on skip or launch failure) | Composite job status |
 | `<app>/state/<id>.transcript.json` | Transcribe job (or recording API on waiting, skip or launch failure) | Transcription job status |
 | `<app>/rooms/<prefix>/<id>` | Recording API | Empty marker for per-room listing |
-| `<app>/recordings/<id>/<namespace>/...`, `<app>/recordings/<id>/manifest.json` | Recording job | Uploaded files and manifest (`files`, `screen_share_files`, `capture_origin_us`) |
+| `<app>/recordings/<id>/<namespace>/...`, `<app>/recordings/<id>/manifest.json` | Recording job | Uploaded files and manifest (`files`, `screen_share_files`, `capture_origin_us`). A manifest, `mp4` or `moq`, naming an object outside its recording's directory is refused |
 | `<app>/recordings/<id>/transcript.json` | Transcribe job | `Transcript`: `version`, `asr`, `origin_unix_us`, `segments` sorted by `start_ms` |
 | `<app>/recordings/<id>/frames/<start_ms>-<source-slug>-<source-hash>.jpg` | Visual index job | JPEG thumbnail of one visual search point |
 

@@ -257,7 +257,7 @@ mod tests {
             "namespace": "anon/room/a",
             "files": [{ "key": camera.as_ref(), "capture_origin_us": ORIGIN_US }],
             "screen_share_files": [{
-                "key": "anon/recordings/1/share.mp4",
+                "key": store.recording_dir(&recording).join("share.mp4").as_ref(),
                 "capture_origin_us": EARLIER_ORIGIN_US,
             }],
         }] });
@@ -406,7 +406,7 @@ mod tests {
                     "capture_origin_us": ORIGIN_US,
                 }],
                 "screen_share_files": [{
-                    "key": "anon/recordings/1/share.mp4",
+                    "key": store.recording_dir(&key).join("share.mp4").as_ref(),
                     "capture_origin_us": EARLIER_ORIGIN_US,
                 }],
             },

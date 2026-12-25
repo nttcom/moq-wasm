@@ -219,7 +219,17 @@ where
     B: Body,
     B::Error: Into<Box<dyn Error + Send + Sync>>,
 {
-    let bytes = Limited::new(body, MAX_JSON_BODY_BYTES)
+    read_json_within(body, MAX_JSON_BODY_BYTES).await
+}
+
+/// `read_json` for a route whose body may be up to `max_bytes` long.
+pub async fn read_json_within<T, B>(body: B, max_bytes: usize) -> Option<T>
+where
+    T: DeserializeOwned,
+    B: Body,
+    B::Error: Into<Box<dyn Error + Send + Sync>>,
+{
+    let bytes = Limited::new(body, max_bytes)
         .collect()
         .await
         .ok()?

@@ -13,9 +13,9 @@ use tokio::{
 
 use crate::{
     bot_dispatcher_client::{BotDispatcherClient, BotState},
+    recording_api::{OwnRecording, StateReport},
     room_recording::{lock, stopping},
     room_state::{RoomRecord, RoomState},
-    store::RecordingStore,
 };
 
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
@@ -29,7 +29,7 @@ pub(crate) struct StateSyncTask {
 
 impl StateSyncTask {
     pub(crate) fn run(
-        store: RecordingStore,
+        recording: Arc<OwnRecording>,
         record_state: Arc<Mutex<RoomRecord>>,
         stop_sender: watch::Sender<bool>,
         dispatcher: Arc<BotDispatcherClient>,
@@ -41,7 +41,7 @@ impl StateSyncTask {
         let handle = tokio::spawn(async move {
             let mut poll = tokio::time::interval(POLL_INTERVAL);
             poll.set_missed_tick_behavior(MissedTickBehavior::Delay);
-            let mut written: Option<(RoomRecord, Instant)> = None;
+            let mut written: Option<(StateReport, Instant)> = None;
             loop {
                 tokio::select! {
                     _ = &mut finish_receiver => break,
@@ -60,18 +60,14 @@ impl StateSyncTask {
                         )
                     }
                 }
-                let current = lock(&record_state).clone();
+                let current = StateReport::from(&*lock(&record_state));
                 let due = written.as_ref().is_none_or(|(last, at)| {
-                    !same_progress(last, &current) || at.elapsed() >= HEARTBEAT_INTERVAL
+                    *last != current || at.elapsed() >= HEARTBEAT_INTERVAL
                 });
                 if !due {
                     continue;
                 }
-                let current = RoomRecord {
-                    updated_at_ms: now_ms(),
-                    ..current
-                };
-                match store.write_state(&current).await {
+                match recording.write_state(&current).await {
                     Ok(()) => written = Some((current, Instant::now())),
                     Err(error) => tracing::warn!(
                         error = format!("{error:#}"),
@@ -116,10 +112,6 @@ pub(crate) fn bot_state(state: &RoomState) -> BotState {
     }
 }
 
-fn same_progress(a: &RoomRecord, b: &RoomRecord) -> bool {
-    a.state == b.state && a.members == b.members
-}
-
 fn request_stop(record_state: &Mutex<RoomRecord>, stop_sender: &watch::Sender<bool>, by: &str) {
     if !*stop_sender.borrow() {
         tracing::info!(stop_reason = by, "stopping the room recording");
@@ -130,19 +122,40 @@ fn request_stop(record_state: &Mutex<RoomRecord>, stop_sender: &watch::Sender<bo
 
 #[cfg(test)]
 mod tests {
+    use http_server::{HttpServer, empty_response, read_json};
+    use hyper::StatusCode;
+    use serde_json::{Value, json};
+    use tokio::{net::TcpListener, sync::mpsc};
+
     use super::*;
     use crate::{
+        recording_api::RecordingApiClient,
         room_state::MemberStatus,
-        test_support::{
-            ErrorLogs, room_record, room_record_key, scratch_dir, unreachable_dispatcher,
-        },
+        test_support::{ErrorLogs, room_record, room_record_key, unreachable_dispatcher},
     };
 
+    fn recording(url: &str) -> Arc<OwnRecording> {
+        Arc::new(OwnRecording::new(
+            RecordingApiClient::new(url),
+            room_record_key(),
+            "key".to_string(),
+        ))
+    }
+
     #[tokio::test]
-    async fn the_written_state_is_the_shared_record_with_the_time_of_the_write() {
-        // Arrange
-        let dir = scratch_dir();
-        let store = RecordingStore::open(&url::Url::from_directory_path(&dir).unwrap()).unwrap();
+    async fn the_reported_state_is_the_shared_record() {
+        // Arrange: a recording API handing over the bodies it takes
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (body_sender, mut body_receiver) = mpsc::unbounded_channel::<Value>();
+        let _server = HttpServer::run(listener, move |request, _| {
+            let body_sender = body_sender.clone();
+            async move {
+                let body = read_json(request.into_body()).await.unwrap_or_default();
+                let _ = body_sender.send(body);
+                empty_response(StatusCode::NO_CONTENT)
+            }
+        });
         let record_state = Arc::new(Mutex::new(room_record(RoomState::Starting)));
         {
             let mut record_state = lock(&record_state);
@@ -154,45 +167,35 @@ mod tests {
                 error: None,
             });
         }
-        let before = now_ms();
 
         // Act
         let sync = StateSyncTask::run(
-            store.clone(),
+            recording(&url),
             Arc::clone(&record_state),
             watch::channel(false).0,
             unreachable_dispatcher(),
         )
         .unwrap();
-        let written = tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if let Ok(Some(written)) = store.read_state(&room_record_key()).await {
-                    break written;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
+        let written = body_receiver.recv().await.unwrap();
         sync.finish().await;
 
         // Assert
-        std::fs::remove_dir_all(dir).unwrap();
-        assert!((before..=now_ms()).contains(&written.updated_at_ms));
-        let expected = RoomRecord {
-            updated_at_ms: written.updated_at_ms,
-            ..lock(&record_state).clone()
-        };
-        assert_eq!(written, expected);
+        assert_eq!(
+            written,
+            json!({ "state": "recording", "error": null, "members": [{
+                "namespace": "anon/room/alice",
+                "started_at_ms": 1,
+                "finished": false,
+                "error": null,
+            }] })
+        );
     }
 
     #[tokio::test]
     async fn a_failed_state_sync_task_logs_the_recording_it_belongs_to() {
         // Arrange: a task that ends without returning
-        let dir = scratch_dir();
-        let store = RecordingStore::open(&url::Url::from_directory_path(&dir).unwrap()).unwrap();
         let sync = StateSyncTask::run(
-            store,
+            recording("http://127.0.0.1:1"),
             Arc::new(Mutex::new(room_record(RoomState::Starting))),
             watch::channel(false).0,
             unreachable_dispatcher(),
@@ -205,7 +208,6 @@ mod tests {
         sync.finish().await;
 
         // Assert
-        std::fs::remove_dir_all(dir).unwrap();
         assert_eq!(
             errors.take(),
             [("state sync task failed".to_string(), Some("id".to_string()))]

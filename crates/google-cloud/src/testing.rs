@@ -1,3 +1,5 @@
+use std::sync::{Arc, Mutex};
+
 use aws_lc_rs::{
     rand::SystemRandom,
     rsa::KeySize,
@@ -6,9 +8,115 @@ use aws_lc_rs::{
     },
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use reqwest::Url;
+use http_body_util::BodyExt;
+use http_server::{HttpServer, json_response};
+use hyper::{StatusCode, header::CONTENT_TYPE};
+use reqwest::{Client, Url};
 use serde_json::{Value, json};
 use tokio::{net::TcpListener, task::JoinHandle};
+
+use crate::ObjectTokens;
+
+/// What the token exchange of a [`FakeTokenExchange`] was sent.
+#[derive(Clone)]
+pub struct Exchange {
+    pub path: String,
+    pub content_type: String,
+    pub fields: Vec<(String, String)>,
+}
+
+/// A metadata server handing out `source-token`, and a token exchange.
+pub struct FakeTokenExchange {
+    url: String,
+    exchanges: Arc<Mutex<Vec<Exchange>>>,
+    source_reads: Arc<Mutex<usize>>,
+    _server: HttpServer,
+}
+
+impl FakeTokenExchange {
+    /// Both tokens live an hour; the narrowed one is `scoped-token`.
+    pub async fn run() -> Self {
+        let answer = json!({ "access_token": "scoped-token", "expires_in": 3600 });
+        Self::answering(3600, StatusCode::OK.as_u16(), answer).await
+    }
+
+    /// `source-token` lives `source_expires_in` seconds, and the exchange
+    /// answers `status` with `answer`.
+    pub async fn answering(source_expires_in: u64, status: u16, answer: Value) -> Self {
+        let status = StatusCode::from_u16(status).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let exchanges: Arc<Mutex<Vec<Exchange>>> = Arc::default();
+        let source_reads = Arc::new(Mutex::new(0));
+        let seen = Arc::clone(&exchanges);
+        let reads = Arc::clone(&source_reads);
+        let server = HttpServer::run(listener, move |request, _| {
+            let seen = Arc::clone(&seen);
+            let reads = Arc::clone(&reads);
+            let answer = answer.clone();
+            async move {
+                if request.uri().path() == "/metadata" {
+                    *reads.lock().unwrap() += 1;
+                    let token =
+                        json!({ "access_token": "source-token", "expires_in": source_expires_in });
+                    return json_response(StatusCode::OK, &token);
+                }
+                let path = request.uri().path().to_string();
+                let content_type = request.headers()[CONTENT_TYPE].to_str().unwrap().into();
+                let body = request.into_body().collect().await.unwrap().to_bytes();
+                let form = format!("http://form/?{}", String::from_utf8_lossy(&body));
+                let fields = Url::parse(&form)
+                    .unwrap()
+                    .query_pairs()
+                    .into_owned()
+                    .collect();
+                seen.lock().unwrap().push(Exchange {
+                    path,
+                    content_type,
+                    fields,
+                });
+                json_response(status, &answer)
+            }
+        });
+        Self {
+            url,
+            exchanges,
+            source_reads,
+            _server: server,
+        }
+    }
+
+    /// Tokens for the objects of `bucket`, taken from this fake.
+    pub fn tokens(&self, bucket: &str) -> ObjectTokens {
+        ObjectTokens::new(Client::new(), bucket.to_string()).with_urls(
+            format!("{}/metadata", self.url),
+            format!("{}/v1/token", self.url),
+        )
+    }
+
+    pub fn exchanges(&self) -> Vec<Exchange> {
+        self.exchanges.lock().unwrap().clone()
+    }
+
+    pub fn source_reads(&self) -> usize {
+        *self.source_reads.lock().unwrap()
+    }
+
+    /// The condition each exchange narrowed its token with.
+    pub fn expressions(&self) -> Vec<String> {
+        self.exchanges()
+            .iter()
+            .flat_map(|exchange| &exchange.fields)
+            .filter(|(name, _)| name == "options")
+            .map(|(_, options)| {
+                let options: Value = serde_json::from_str(options).unwrap();
+                let rule = &options["accessBoundary"]["accessBoundaryRules"][0];
+                let expression = &rule["availabilityCondition"]["expression"];
+                expression.as_str().unwrap().to_string()
+            })
+            .collect()
+    }
+}
 
 /// Accepts connections and never answers on them.
 pub struct SilentServer {

@@ -1,20 +1,25 @@
 //! The calls `recorder bot` makes to `recorder serve`, which owns a recording
 //! and its follow-up jobs.
 
-use std::time::Duration;
+use std::{future::ready, time::Duration};
 
 use anyhow::{Context, Result, bail};
-use reqwest::StatusCode;
+use bytes::Bytes;
+use reqwest::{RequestBuilder, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
     retry::{RetryBudget, RetryPolicy, send_with_retry, wait_to_retry},
+    room_state::{MemberStatus, RoomRecord, RoomState},
     store::RecordingKey,
 };
 
 /// Above the 10 s each of the three job launches of one finish may take.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
+/// A state write or a token fetch is tried again later, so it must not hold up
+/// what waits for it: the next heartbeat, or an upload.
+const SHORT_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// Leaves a minute of the bot Pod's 300 s grace period for its uploads.
 const FINISH_DEADLINE: Duration = Duration::from_secs(4 * 60);
 const FINISH_RETRY: RetryPolicy = RetryPolicy {
@@ -26,8 +31,18 @@ const CREATE_RETRY: RetryPolicy = RetryPolicy {
     max_elapsed: Duration::from_secs(60),
     ..FINISH_RETRY
 };
+/// For the first storage token, before anything is recorded: longer than a
+/// restart of the API, and within the 5 minutes `bot-dispatcher` gives a
+/// starting bot.
+pub(crate) const FIRST_TOKEN_RETRY: RetryPolicy = RetryPolicy {
+    max_elapsed: Duration::from_secs(2 * 60),
+    ..FINISH_RETRY
+};
 /// An error text this long still fits the API's request body.
 const MAX_ERROR_BYTES: usize = 4 * 1024;
+/// A state report or a finish lists every member of a recording, which a long
+/// meeting makes longer than other request bodies.
+pub(crate) const MAX_MEMBERS_BODY_BYTES: usize = 1024 * 1024;
 
 /// `POST /bot-recordings`, with the bot's relay token.
 #[derive(Debug, Serialize, Deserialize)]
@@ -46,9 +61,64 @@ pub(crate) struct CreatedRecording {
     pub(crate) recording_id: String,
     /// Authorizes the finish of this recording only.
     pub(crate) recording_key: String,
+    /// The record as created, for the bot to report on: it may not be able to
+    /// read the store's.
+    pub(crate) record: RoomRecord,
+}
+
+/// `POST /bot-recordings/{app}/{id}/state`, with the recording key.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct StateReport {
+    /// `starting`, `recording` or `stopping`: a recording ends by `finish`.
+    #[serde(flatten)]
+    pub(crate) state: RoomState,
+    pub(crate) members: Vec<MemberStatus>,
+}
+
+impl From<&RoomRecord> for StateReport {
+    fn from(record: &RoomRecord) -> Self {
+        Self {
+            state: record.state.clone(),
+            members: record.members.clone(),
+        }
+    }
+}
+
+/// The answer of `POST /bot-recordings/{app}/{id}/storage-token`. It has no
+/// `Debug`, so that the token cannot be logged by accident.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct StorageToken {
+    pub(crate) access_token: String,
+    /// Unix milliseconds.
+    pub(crate) expires_at_ms: u64,
 }
 
 /// `POST /bot-recordings/{app}/{id}/finish`, with the recording key.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct FinishRequest {
+    #[serde(flatten)]
+    pub(crate) report: FinishReport,
+    /// The members as the recording ended. Without them the API keeps those
+    /// last reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) members: Option<Vec<MemberStatus>>,
+}
+
+impl FinishRequest {
+    /// Leaves out `members` too many for the API's body: a finish must not be
+    /// refused for its size.
+    pub(crate) fn new(report: FinishReport, members: Vec<MemberStatus>) -> Self {
+        let mut request = Self {
+            report,
+            members: Some(members),
+        };
+        if serde_json::to_vec(&request).is_ok_and(|body| body.len() > MAX_MEMBERS_BODY_BYTES) {
+            request.members = None;
+        }
+        request
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "lowercase")]
 pub(crate) enum FinishReport {
@@ -136,7 +206,7 @@ impl RecordingApiClient {
         &self,
         key: &RecordingKey,
         recording_key: &str,
-        report: &FinishReport,
+        request: &FinishRequest,
     ) -> Result<()> {
         let url = format!(
             "{}/bot-recordings/{}/{}/finish",
@@ -145,7 +215,7 @@ impl RecordingApiClient {
             key.id()
         );
         let sent = send_with_retry(self.finish_retry, busy_or_failing, "recorder", &url, || {
-            std::future::ready(Ok(self.post(&url).bearer_auth(recording_key).json(report)))
+            std::future::ready(Ok(self.post(&url).bearer_auth(recording_key).json(request)))
         });
         tokio::time::timeout(FINISH_DEADLINE, sent)
             .await
@@ -158,6 +228,66 @@ impl RecordingApiClient {
             .post(url)
             .timeout(REQUEST_TIMEOUT)
             .headers(telemetry_otlp::current_trace_headers())
+    }
+}
+
+/// The calls on one recording, authorized by its recording key.
+pub(crate) struct OwnRecording {
+    api: RecordingApiClient,
+    key: RecordingKey,
+    recording_key: String,
+}
+
+impl OwnRecording {
+    pub(crate) fn new(api: RecordingApiClient, key: RecordingKey, recording_key: String) -> Self {
+        Self {
+            api,
+            key,
+            recording_key,
+        }
+    }
+
+    /// Not retried: the caller reports the state again later.
+    pub(crate) async fn write_state(&self, report: &StateReport) -> Result<()> {
+        self.send("state", RetryPolicy::NONE, |post| post.json(report))
+            .await?;
+        Ok(())
+    }
+
+    /// A token that reads and writes the objects of this recording in a `gs://`
+    /// store. The caller's `retry` says how long it can do without one.
+    pub(crate) async fn storage_token(&self, retry: RetryPolicy) -> Result<StorageToken> {
+        let body = self.send("storage-token", retry, |post| post).await?;
+        serde_json::from_slice(&body).context("the recording API answered an invalid storage token")
+    }
+
+    pub(crate) async fn finish(&self, request: &FinishRequest) -> Result<()> {
+        self.api
+            .finish(&self.key, &self.recording_key, request)
+            .await
+    }
+
+    async fn send(
+        &self,
+        action: &str,
+        retry: RetryPolicy,
+        with_body: impl Fn(RequestBuilder) -> RequestBuilder,
+    ) -> Result<Bytes> {
+        let url = format!(
+            "{}/bot-recordings/{}/{}/{action}",
+            self.api.url,
+            self.key.app(),
+            self.key.id()
+        );
+        send_with_retry(retry, busy_or_failing, "recorder", &url, || {
+            let post = self
+                .api
+                .post(&url)
+                .timeout(SHORT_REQUEST_TIMEOUT)
+                .bearer_auth(&self.recording_key);
+            ready(Ok(with_body(post)))
+        })
+        .await
     }
 }
 
@@ -203,12 +333,9 @@ mod tests {
     }
 
     async fn finish(url: &str) -> Result<()> {
+        let request = FinishRequest::new(FinishReport::Finished, Vec::new());
         RecordingApiClient::with_retry(url, FAST)
-            .finish(
-                &RecordingKey::new("anon", "id").unwrap(),
-                "key",
-                &FinishReport::Finished,
-            )
+            .finish(&RecordingKey::new("anon", "id").unwrap(), "key", &request)
             .await
     }
 
@@ -244,6 +371,30 @@ mod tests {
             "{error}"
         );
         assert_eq!(*calls.lock().unwrap(), 5);
+    }
+
+    #[tokio::test]
+    async fn a_storage_token_fetch_is_retried_through_an_api_restart_but_not_once_refused() {
+        // Arrange
+        let (url, calls, _server) = answering(vec![
+            StatusCode::SERVICE_UNAVAILABLE,
+            StatusCode::BAD_GATEWAY,
+            StatusCode::CONFLICT,
+        ])
+        .await;
+        let key = RecordingKey::new("anon", "id").unwrap();
+        let recording = OwnRecording::new(RecordingApiClient::new(&url), key, "key".to_string());
+
+        // Act
+        let token = recording.storage_token(FAST).await;
+
+        // Assert
+        let error = format!("{:#}", token.err().unwrap());
+        assert!(
+            error.starts_with("recorder service answered 409"),
+            "{error}"
+        );
+        assert_eq!(*calls.lock().unwrap(), 3);
     }
 
     #[tokio::test]
