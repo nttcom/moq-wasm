@@ -52,11 +52,16 @@ impl PartialObject {
         }
     }
 
+    /// An aborted object's pieces are given back at once: a sender blocked by
+    /// its subscriber may keep this object for long.
     pub(crate) fn end(&self, end: PartialEnd) {
         self.progress_sender.send_if_modified(|progress| {
             let unset = progress.end.is_none();
             if unset {
                 progress.end = Some(end);
+                if end == PartialEnd::Aborted {
+                    progress.pieces = Vec::new();
+                }
             }
             unset
         });

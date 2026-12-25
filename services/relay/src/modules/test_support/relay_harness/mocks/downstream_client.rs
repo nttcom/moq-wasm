@@ -84,7 +84,9 @@ fn refuse_location_as_draft14(group_id: u64, object_id: u64) -> anyhow::Result<(
 }
 
 struct WriteGate {
-    at: moqt::object::Location,
+    /// The object whose write is gated; `None` gates the start and the payload
+    /// pieces of arriving objects.
+    at: Option<moqt::object::Location>,
     entered: tokio::sync::Semaphore,
     released: tokio::sync::Semaphore,
 }
@@ -124,8 +126,13 @@ impl DataSender for MockDataSender {
             std::future::pending::<()>().await
         }
         if let Some(gate) = &self.write_gate
-            && let SubgroupPart::Object(written) = &object
-            && written.location == gate.at
+            && match &object {
+                SubgroupPart::Object(written) => gate.at == Some(written.location),
+                SubgroupPart::ObjectStart { .. } | SubgroupPart::Payload { .. } => {
+                    gate.at.is_none()
+                }
+                SubgroupPart::Header(_) => false,
+            }
         {
             gate.entered.add_permits(1);
             gate.released
@@ -308,10 +315,15 @@ impl MockPublisher {
         }
     }
 
-    pub(crate) fn gating_write_at(
-        mut self,
-        at: moqt::object::Location,
-    ) -> (Self, WriteGateController) {
+    pub(crate) fn gating_write_at(self, at: moqt::object::Location) -> (Self, WriteGateController) {
+        self.gating(Some(at))
+    }
+
+    pub(crate) fn gating_arriving_writes(self) -> (Self, WriteGateController) {
+        self.gating(None)
+    }
+
+    fn gating(mut self, at: Option<moqt::object::Location>) -> (Self, WriteGateController) {
         let gate = Arc::new(WriteGate {
             at,
             entered: tokio::sync::Semaphore::new(0),

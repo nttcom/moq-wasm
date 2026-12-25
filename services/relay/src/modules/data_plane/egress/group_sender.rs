@@ -1348,27 +1348,29 @@ async fn forward_partial(
     let mut progress_receiver = partial.subscribe();
     let (mut sent_pieces, mut sent_bytes) = (0, 0);
     loop {
-        let (pieces, end) = {
+        // One piece at a time, so a blocked send holds no other: the pieces of
+        // an aborted object are given back.
+        let piece = {
             let progress = progress_receiver
                 .wait_for(|progress| progress.pieces.len() > sent_pieces || progress.end.is_some())
                 .await
                 .map_err(|_| ObjectSendFailure::UpstreamAborted)?;
-            (progress.pieces[sent_pieces..].to_vec(), progress.end)
+            if progress.end == Some(PartialEnd::Aborted) {
+                return Err(ObjectSendFailure::UpstreamAborted);
+            }
+            progress.pieces.get(sent_pieces).cloned()
         };
-        for data in pieces {
-            sent_pieces += 1;
-            sent_bytes += data.len();
-            let last = sent_bytes == partial.payload_len;
-            sender
-                .send_object(SubgroupPart::Payload { data, last })
-                .await
-                .map_err(ObjectSendFailure::SendFailed)?;
-        }
-        match end {
-            None => {}
-            Some(PartialEnd::Complete) => return Ok(()),
-            Some(PartialEnd::Aborted) => return Err(ObjectSendFailure::UpstreamAborted),
-        }
+        // None left, so the object completed.
+        let Some(data) = piece else {
+            return Ok(());
+        };
+        sent_pieces += 1;
+        sent_bytes += data.len();
+        let last = sent_bytes == partial.payload_len;
+        sender
+            .send_object(SubgroupPart::Payload { data, last })
+            .await
+            .map_err(ObjectSendFailure::SendFailed)?;
     }
 }
 

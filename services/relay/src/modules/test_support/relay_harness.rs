@@ -46,7 +46,7 @@ mod mocks;
 
 pub(crate) use self::mocks::downstream_client::{
     DRAFT14_VARINT_LIMIT, FetchSent, MockFetchSender, MockPublisher, MockPublisherObservers, Sent,
-    SubscriberDraft, UnknownRangeDraft,
+    SubscriberDraft, UnknownRangeDraft, WriteGateController,
 };
 pub(crate) use self::mocks::upstream_client::{
     FailingUpstream, UpstreamSubgroupStream, UpstreamTrack,
@@ -473,6 +473,23 @@ impl RelayHarness {
             None,
         )
         .await
+    }
+
+    /// Each write of an arriving object's start or payload piece waits for the
+    /// returned gate.
+    pub(crate) async fn start_egress_gating_arriving_writes(
+        &self,
+    ) -> (EgressRunnerHandle, WriteGateController) {
+        let (publisher, observers) = MockPublisher::channel();
+        let (publisher, gate) = publisher.gating_arriving_writes();
+        let egress = self
+            .start_egress_to(
+                (publisher, observers),
+                moqt::subscribe::FilterType::LargestObject,
+                None,
+            )
+            .await;
+        (egress, gate)
     }
 
     pub(crate) async fn start_single_preference_egress(&self) -> EgressRunnerHandle {
