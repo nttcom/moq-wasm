@@ -1,6 +1,9 @@
 use tracing::Span;
 
-use crate::modules::transport::{max_ledger_objects, transport_connection::BoxedConnection};
+use crate::modules::{
+    executor,
+    transport::{max_ledger_objects, transport_connection::BoxedConnection},
+};
 
 #[cfg(test)]
 use crate::modules::moqt::control_plane::control_messages::messages::client_setup::ClientSetup;
@@ -11,9 +14,10 @@ use crate::{
         domains::{
             connection::{Connection, Lineage},
             session_context::SessionContext,
+            session_creator::close_setup,
             session_events,
         },
-        version::ServerHandshake,
+        version::{CONTROL_MESSAGE_RESPONSE_TIMEOUT, ServerHandshake},
     },
 };
 
@@ -44,15 +48,27 @@ impl Handshake {
 
     /// Sends SERVER_SETUP in the current span and starts the session's tasks
     /// under `session_span`, so the current span can close once SERVER_SETUP
-    /// is sent.
+    /// is sent. Fails when the client does not let it be sent in time.
     pub async fn accept(self, session_span: &Span) -> anyhow::Result<Session> {
-        let (control, control_receiver) = self
-            .setup
-            .accept(
+        let version = self.setup.version();
+        let accepting = self.setup.accept(
+            &self.transport_connection,
+            u64::from(self.max_open_peer_requests),
+        );
+        let accepted = executor::timeout(CONTROL_MESSAGE_RESPONSE_TIMEOUT, accepting).await;
+        let Ok(accepted) = accepted else {
+            close_setup(
                 &self.transport_connection,
-                u64::from(self.max_open_peer_requests),
+                version,
+                TerminationErrorCode::ControlMessageTimeout,
+                "SERVER_SETUP timed out",
             )
-            .await?;
+            .await;
+            anyhow::bail!(
+                "the client did not let SERVER_SETUP be sent within {CONTROL_MESSAGE_RESPONSE_TIMEOUT:?}"
+            );
+        };
+        let (control, control_receiver) = accepted?;
         let (event_sender, event_receiver) = session_events::channel();
         let context = SessionContext::new(
             Connection::new(
@@ -91,13 +107,64 @@ impl Handshake {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use tokio::sync::watch;
+
+    use super::Handshake;
     use crate::{
-        TerminationErrorCode,
+        DEFAULT_MAX_CONCURRENT_BIDI_STREAMS, TerminationErrorCode,
         modules::{
-            moqt::control_plane::constants::MOQ_TRANSPORT_VERSION,
-            test_support::{native_client, spawn_native_server_handshake, within},
+            in_memory_sessions::in_memory_transports,
+            moqt::{control_plane::constants::MOQ_TRANSPORT_VERSION, version},
+            test_support::{
+                DRAFTS, native_client, spawn_native_server_handshake,
+                stalled_writes::stalling_writes, within,
+            },
+            transport::connect_target::ConnectTarget,
         },
     };
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_that_lets_no_server_setup_be_sent_is_closed_after_the_deadline() {
+        for version in DRAFTS {
+            // Arrange
+            let (client, server) = in_memory_transports(version, |source| source).await;
+            let stalled = watch::Sender::new(true);
+            let server = stalling_writes(server, &stalled);
+            let setup = async {
+                let setup = version::accept(&server, &[version]).await;
+                setup.unwrap()
+            };
+            let target = ConnectTarget::parse("moqt://localhost").unwrap();
+            let versions = [version];
+            let connecting = version::connect(&client, &versions, None, &target);
+            tokio::pin!(connecting);
+            let setup = tokio::select! {
+                setup = setup => setup,
+                _ = &mut connecting => panic!("connected without SERVER_SETUP"),
+            };
+            let handshake = Handshake {
+                transport_connection: server,
+                setup,
+                max_open_peer_requests: DEFAULT_MAX_CONCURRENT_BIDI_STREAMS,
+            };
+
+            // Act
+            let span = tracing::Span::none();
+            let (accepted, connected) = tokio::time::timeout(Duration::from_secs(60), async {
+                tokio::join!(handshake.accept(&span), connecting)
+            })
+            .await
+            .expect("the server still waits to send SERVER_SETUP");
+
+            // Assert: the client sees CONTROL_MESSAGE_TIMEOUT (0x11)
+            let error = accepted.err().expect("accepted without SERVER_SETUP");
+            assert!(error.to_string().contains("SERVER_SETUP"), "{error:#}");
+            assert!(connected.is_err());
+            assert_eq!(client.closed().await.code, Some(0x11));
+        }
+    }
 
     #[tokio::test]
     async fn client_setup_is_exposed_before_server_setup() {

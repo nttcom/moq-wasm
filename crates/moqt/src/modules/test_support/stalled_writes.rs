@@ -23,14 +23,20 @@ pub(crate) async fn in_memory_sessions_stalling_writes(
 ) -> (Session, Session, watch::Sender<bool>) {
     init_test_tracing();
     let stalled = watch::Sender::new(false);
-    let stalling = |inner| -> BoxedConnection {
-        Box::new(StallingConnection {
-            inner,
-            stalled: stalled.subscribe(),
-        })
-    };
-    let (client, server) = within(in_memory_sessions_wrapping(version, stalling, stalling)).await;
+    let wrap = |inner| stalling_writes(inner, &stalled);
+    let (client, server) = within(in_memory_sessions_wrapping(version, wrap, wrap)).await;
     (client, server, stalled)
+}
+
+/// `inner` with every stream write waiting while `stalled` is true.
+pub(crate) fn stalling_writes(
+    inner: BoxedConnection,
+    stalled: &watch::Sender<bool>,
+) -> BoxedConnection {
+    Box::new(StallingConnection {
+        inner,
+        stalled: stalled.subscribe(),
+    })
 }
 
 #[derive(Debug)]
