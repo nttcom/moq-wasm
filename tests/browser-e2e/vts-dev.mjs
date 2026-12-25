@@ -75,5 +75,4 @@ export function nativeRelayEnv() {
   };
 }
 
-// Over WebTransport the relay ignores a draft listed after draft-14.
-export const LOCAL_RELAY_MOQT_VERSIONS = "draft-18,draft-23,draft-14";
+export const LOCAL_RELAY_MOQT_VERSIONS = "draft-18,draft-23";

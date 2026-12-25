@@ -41,14 +41,6 @@
             ></a
           >
         </nav>
-        <div class="segmented version-switch" role="group" aria-label="MoQT draft">
-          <button type="button" data-moqt-version="draft-14" data-testid="version-draft-14">
-            <span class="draft-prefix">draft-</span>14
-          </button>
-          <button type="button" data-moqt-version="draft-18" data-testid="version-draft-18">
-            <span class="draft-prefix">draft-</span>18
-          </button>
-        </div>
         <div class="home-controls">
           <span class="tip" id="access-description" tabindex="0" role="img"
             ><svg class="icon" aria-hidden="true"><use href="/icons.svg#icon-info" /></svg
@@ -769,10 +761,9 @@
     </main>
     <script type="module" src="./utils/preserveQueryLinks.js"></script>
     <script type="module" src="./utils/accessSwitch.ts"></script>
-    <script type="module" src="./utils/versionSwitch.ts"></script>
     <script type="module">
       import { createLangSwitch } from './utils/langSwitch.ts'
-      document.querySelector('.version-switch').before(createLangSwitch())
+      document.querySelector('.home-controls').before(createLangSwitch())
     </script>
     <script type="module" src="./utils/exampleFilter.ts"></script>
   </body>
