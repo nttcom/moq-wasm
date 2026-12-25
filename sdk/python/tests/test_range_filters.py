@@ -24,11 +24,12 @@ async def test_a_filtered_group_ends_without_an_error_and_an_update_replaces_the
     subscription = await viewer.subscribe(namespace, TRACK, range_filters=KEYFRAMES)
     groups = subscription.groups()
 
-    # Act: the relay leaves d0 out, so it resets group 0's stream when the group ends
+    # Act: k1 waits for group 0 to arrive, since two streams can arrive in either order
     await track.write(b"k0", new_group=True)
     await track.write(b"d0")
+    group = await within(anext(groups))
     await track.write(b"k1", new_group=True)
-    first = [item.payload async for item in await within(anext(groups))]
+    first = [item.payload async for item in group]
 
     # Assert
     assert first == [b"k0"]
