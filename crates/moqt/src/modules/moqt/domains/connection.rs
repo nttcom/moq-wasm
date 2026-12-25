@@ -339,6 +339,22 @@ impl ObjectSinks {
         }
     }
 
+    /// Starts every period again, for a test that skips time its model does
+    /// not have.
+    #[cfg(test)]
+    pub(crate) fn restart_periods(&mut self, now: Duration) {
+        for sink in self.sinks.values_mut() {
+            if let ObjectSink::Buffer { created_at, .. } | ObjectSink::Cancelled { created_at } =
+                sink
+            {
+                *created_at = now;
+            }
+        }
+        for (created_at, _) in &mut self.expiries {
+            *created_at = now;
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn sink_state(&self, track_alias: u64) -> SinkState {
         match self.sinks.get(&track_alias) {

@@ -17,6 +17,7 @@ use crate::{
     RequestFailure, Session, SessionEvent, Subscription,
     client::Subscription as ClientSubscription,
     modules::{
+        executor,
         moqt::{
             control_plane::control_messages::control_message_type::ControlMessageType,
             domains::{
@@ -486,6 +487,10 @@ impl Driver {
             "expiryFires" => {
                 if !self.held().contains(&SubscriptionStep::End) {
                     tokio::time::sleep(PUBLISH_DONE_GRACE_PERIOD).await;
+                    let connection = self.client.context().connection();
+                    let mut sinks = connection.object_sinks.lock().await;
+                    sinks.restart_periods(executor::now());
+                    drop(sinks);
                     self.settle().await;
                 }
                 self.release(|step| *step == SubscriptionStep::End);
