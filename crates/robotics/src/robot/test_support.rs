@@ -14,6 +14,7 @@ use moqt::{
     subscribe::FilterType,
 };
 use serde::{Serialize, de::DeserializeOwned};
+use serde_json::Map;
 use tokio::{
     sync::{Mutex, mpsc},
     task::JoinHandle,
@@ -131,6 +132,19 @@ async fn connected_sessions(name: &str) -> (Arc<client::Session>, Arc<client::Se
         Arc::new(client::Session::new(robot)),
         Arc::new(client::Session::new(peer)),
     )
+}
+
+/// Publishes `state` streams, which the peer must not read, until the peer's
+/// unidirectional stream credit is used up and a publish blocks.
+pub(super) async fn exhaust_stream_credit(robot: &Robot) {
+    within(async {
+        let blocked_after = Duration::from_millis(200);
+        while tokio::time::timeout(blocked_after, robot.publish_state(Map::new()))
+            .await
+            .is_ok()
+        {}
+    })
+    .await
 }
 
 pub(super) fn elements(path: &str) -> Vec<String> {

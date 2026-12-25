@@ -1,4 +1,5 @@
 mod driver_track_task;
+mod record_task;
 mod robot_task;
 #[cfg(test)]
 mod test_support;
@@ -121,8 +122,12 @@ impl Robot {
 
     /// Opens an episode with `task` as its instruction and returns its id:
     /// a new `episode` group starts with the record, and with
-    /// `policy_enabled` the policy drives whenever no operator does. Fails
-    /// while an episode is open and once the relay session has ended.
+    /// `policy_enabled` the policy drives whenever no operator does.
+    ///
+    /// `Ok` means the record is queued, not that the relay has it: a send that
+    /// fails later is only logged. Fails, opening no episode, while one is
+    /// open, once the relay session has ended, and when too many episode
+    /// records wait for the relay.
     pub async fn start_episode(&self, task: String, policy_enabled: bool) -> Result<u64> {
         self.request(|reply_sender| Request::StartEpisode {
             task,
@@ -132,8 +137,12 @@ impl Robot {
         .await
     }
 
-    /// Ends the open episode with an `end` record in its group. Fails when
-    /// no episode is open and once the relay session has ended.
+    /// Ends the open episode with an `end` record in its group.
+    ///
+    /// `Ok` means the record is queued, as for `start_episode`. Fails when no
+    /// episode is open, once the relay session has ended, and when too many
+    /// episode records wait for the relay: the episode has ended then too,
+    /// without its `end` record.
     pub async fn end_episode(&self, success: bool) -> Result<()> {
         self.request(|reply_sender| Request::EndEpisode {
             success,
@@ -171,12 +180,14 @@ mod tests {
     use super::*;
     use crate::record::{Control, ControlReason, Episode, decode_object};
     use test_support::{
-        KeyedTestDriver, TestDriver, TestRobot, TestRoom, next_record, test_keys, within,
+        KeyedTestDriver, TestDriver, TestRobot, TestRoom, exhaust_stream_credit, next_record,
+        test_keys, within,
     };
 
     const ROOM: &str = "anon/lab";
     const ALICE: &str = "anon/lab/operators/alice";
     const BOB: &str = "anon/lab/operators/bob";
+    const POLICY: &str = "anon/lab/bots/policy";
 
     const NEVER_STALE: ArbiterConfig = ArbiterConfig {
         max_action_age_ms: 300,
@@ -464,5 +475,70 @@ mod tests {
             Command::Hold(HoldReason::Session)
         );
         assert_eq!(within(robot.robot.next_command()).await, None);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_robot_holds_while_the_relay_grants_no_stream_for_its_records() {
+        // Arrange: the policy drives, then the relay's stream credit runs out
+        let config = ArbiterConfig {
+            max_action_age_ms: 300,
+            hold_timeout_ms: 2_000,
+        };
+        let mut room = TestRoom::spawn("no-credit", ROOM).await;
+        let mut robot = TestRobot::run(&mut room, config).await;
+        let mut policy = TestDriver::join(&room, POLICY).await;
+        let mut alice = TestDriver::join(&room, ALICE).await;
+        let _control = room.robot_track(TrackKind::Control).await;
+        let _state = room.robot_track(TrackKind::State).await;
+        robot
+            .robot
+            .start_episode("put the cup on the tray".to_string(), true)
+            .await
+            .unwrap();
+        drive_until_applied(&mut robot, &mut policy).await;
+        exhaust_stream_credit(&robot.robot).await;
+
+        // Act: the operator takes over and sends nothing more
+        alice.send_fresh_action(vec![1.0]).await;
+
+        // Assert
+        loop {
+            let command = robot.next_command().await;
+            if matches!(&command, Command::Apply { driver, .. } if driver == "operators/alice") {
+                break;
+            }
+        }
+        assert_eq!(robot.next_command().await, Command::Hold(HoldReason::Stale));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn episode_calls_report_the_record_dropped_when_too_many_wait_for_the_relay() {
+        // Arrange
+        let mut room = TestRoom::spawn("episode-queue", ROOM).await;
+        let robot = TestRobot::run(&mut room, NEVER_STALE).await;
+        let _episodes = room.robot_track(TrackKind::Episode).await;
+        let _state = room.robot_track(TrackKind::State).await;
+        exhaust_stream_credit(&robot.robot).await;
+
+        // Act
+        let error = within(async {
+            loop {
+                if let Err(error) = robot.robot.start_episode("pick".to_string(), false).await {
+                    return error;
+                }
+                if let Err(error) = robot.robot.end_episode(true).await {
+                    return error;
+                }
+            }
+        })
+        .await;
+        let ended_again = within(robot.robot.end_episode(true)).await;
+
+        // Assert: no episode stays open behind a dropped end record
+        assert!(
+            format!("{error:#}").contains("wait for the relay"),
+            "{error:#}"
+        );
+        assert_eq!(ended_again.unwrap_err().to_string(), "no episode is open");
     }
 }

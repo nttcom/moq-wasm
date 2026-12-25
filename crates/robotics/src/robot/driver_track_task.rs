@@ -1,5 +1,8 @@
 use broadcast::TrackDecryption;
-use moqt::{TrackNamespace, client::Subscription};
+use moqt::{
+    TrackNamespace,
+    client::{GroupStartOptions, PublishRequest},
+};
 use tokio::{sync::mpsc, task::JoinHandle};
 
 use crate::{
@@ -14,13 +17,17 @@ pub(super) struct DriverRecord {
 }
 
 pub(super) struct DriverTrack {
-    pub(super) subscription: Subscription,
+    pub(super) request: PublishRequest,
+    pub(super) options: GroupStartOptions,
     pub(super) namespace: TrackNamespace,
     pub(super) sender: String,
     pub(super) decryption: Option<TrackDecryption>,
     pub(super) record_sender: mpsc::UnboundedSender<DriverRecord>,
 }
 
+/// Accepts a driver's PUBLISH and reads its records: the PUBLISH_OK waits on the
+/// relay, so the robot's loop does not send it.
+///
 /// Each record is a group on its own stream, so groups may arrive out of order.
 pub(super) struct DriverTrackTask {
     handle: JoinHandle<()>,
@@ -42,12 +49,20 @@ impl Drop for DriverTrackTask {
 
 impl DriverTrack {
     async fn read(self) {
-        let done = self.subscription.done();
+        let subscription = match self.request.accept_current_group(self.options).await {
+            Ok(subscription) => subscription,
+            Err(error) => {
+                tracing::warn!(%error, track_namespace = %self.namespace, track_name = TrackKind::Action.name(), "driver track not accepted");
+                return;
+            }
+        };
+        tracing::debug!(track_namespace = %self.namespace, track_name = TrackKind::Action.name(), "driver track read");
+        let done = subscription.done();
         tokio::pin!(done);
         let mut last_read = None;
         loop {
             let object = tokio::select! {
-                object = self.subscription.next() => object,
+                object = subscription.next() => object,
                 _ = &mut done => return,
             };
             let object = match object {
@@ -66,7 +81,7 @@ impl DriverTrack {
                 continue;
             }
             last_read = Some(location);
-            for action in self.decode(&object.payload) {
+            for action in decode(&self.namespace, &object.payload) {
                 let record = DriverRecord {
                     sender: self.sender.clone(),
                     action,
@@ -77,14 +92,14 @@ impl DriverTrack {
             }
         }
     }
+}
 
-    fn decode(&self, payload: &[u8]) -> Vec<Action> {
-        match decode_object::<Action>(payload) {
-            Ok(records) => records.into_iter().map(|record| record.data).collect(),
-            Err(error) => {
-                tracing::warn!(%error, track_namespace = %self.namespace, track_name = TrackKind::Action.name(), "malformed driver record dropped");
-                Vec::new()
-            }
+fn decode(namespace: &TrackNamespace, payload: &[u8]) -> Vec<Action> {
+    match decode_object::<Action>(payload) {
+        Ok(records) => records.into_iter().map(|record| record.data).collect(),
+        Err(error) => {
+            tracing::warn!(%error, track_namespace = %namespace, track_name = TrackKind::Action.name(), "malformed driver record dropped");
+            Vec::new()
         }
     }
 }

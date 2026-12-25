@@ -77,14 +77,16 @@ pub(crate) async fn write_record<D: Serialize>(
     group: GroupBoundary,
     data: D,
 ) -> Result<()> {
-    let payload = encode_object(&Record { t: now_ms(), data })?;
     broadcast
-        .send_object(
-            kind.name(),
-            OutgoingObject::plain(group, Bytes::from(payload)),
-        )
+        .send_object(kind.name(), record_object(group, data)?)
         .await?;
     Ok(())
+}
+
+/// The object of a record of `data`, its `T` now.
+pub(crate) fn record_object<D: Serialize>(group: GroupBoundary, data: D) -> Result<OutgoingObject> {
+    let payload = encode_object(&Record { t: now_ms(), data })?;
+    Ok(OutgoingObject::plain(group, Bytes::from(payload)))
 }
 
 pub(crate) fn now_ms() -> u64 {

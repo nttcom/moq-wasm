@@ -1,0 +1,80 @@
+use anyhow::{Result, anyhow};
+use broadcast::Broadcast;
+use moqt::{TrackNamespace, publish::OutgoingObject};
+use tokio::{
+    sync::{mpsc, watch},
+    task::JoinHandle,
+};
+
+use crate::tracks::TrackKind;
+
+const EPISODE_QUEUE: usize = 64;
+
+/// Sends the robot's `control` and `episode` records, so that the robot's loop
+/// never waits on the relay. Of the `control` records that wait, only the
+/// newest is sent: it alone says who drives.
+///
+/// The task is not aborted on drop: it still sends the records that wait, and
+/// ends once they are sent or the session has ended.
+pub(super) struct RecordTask {
+    control_sender: watch::Sender<Option<OutgoingObject>>,
+    episode_sender: mpsc::Sender<(u64, OutgoingObject)>,
+    _handle: JoinHandle<()>,
+}
+
+impl RecordTask {
+    pub(super) fn run(broadcast: Broadcast) -> Self {
+        let (control_sender, control_receiver) = watch::channel(None);
+        let (episode_sender, episode_receiver) = mpsc::channel(EPISODE_QUEUE);
+        let handle = tokio::spawn(async move {
+            tokio::join!(
+                send_controls(&broadcast, control_receiver),
+                send_episodes(&broadcast, episode_receiver)
+            );
+        });
+        Self {
+            control_sender,
+            episode_sender,
+            _handle: handle,
+        }
+    }
+
+    pub(super) fn control(&self, object: OutgoingObject) {
+        self.control_sender.send_replace(Some(object));
+    }
+
+    /// Fails, dropping the record, when `EPISODE_QUEUE` records already wait.
+    pub(super) fn episode(&self, id: u64, object: OutgoingObject) -> Result<()> {
+        self.episode_sender.try_send((id, object)).map_err(|_| {
+            anyhow!("{EPISODE_QUEUE} episode records wait for the relay; this one was dropped")
+        })
+    }
+}
+
+async fn send_controls(
+    broadcast: &Broadcast,
+    mut receiver: watch::Receiver<Option<OutgoingObject>>,
+) {
+    while receiver.changed().await.is_ok() {
+        let Some(object) = receiver.borrow_and_update().clone() else {
+            continue;
+        };
+        if let Err(error) = broadcast
+            .send_object(TrackKind::Control.name(), object)
+            .await
+        {
+            tracing::warn!(%error, track_namespace = %TrackNamespace::from(broadcast.namespace()), "control record not sent");
+        }
+    }
+}
+
+async fn send_episodes(broadcast: &Broadcast, mut receiver: mpsc::Receiver<(u64, OutgoingObject)>) {
+    while let Some((id, object)) = receiver.recv().await {
+        if let Err(error) = broadcast
+            .send_object(TrackKind::Episode.name(), object)
+            .await
+        {
+            tracing::warn!(%error, track_namespace = %TrackNamespace::from(broadcast.namespace()), episode_id = id, "episode record not sent");
+        }
+    }
+}
