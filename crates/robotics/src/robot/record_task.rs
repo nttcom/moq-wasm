@@ -1,14 +1,20 @@
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use broadcast::Broadcast;
 use moqt::{TrackNamespace, publish::OutgoingObject};
 use tokio::{
-    sync::{mpsc, watch},
+    sync::{mpsc, oneshot, watch},
     task::JoinHandle,
 };
 
 use crate::tracks::TrackKind;
 
 const MAX_WAITING_RECORDS: usize = 64;
+
+struct EpisodeRecord {
+    id: u64,
+    object: OutgoingObject,
+    written_sender: oneshot::Sender<Result<()>>,
+}
 
 /// Sends the robot's records, so that neither the robot's loop nor the
 /// application's waits on the relay. Of the `control` records that wait, only
@@ -18,7 +24,7 @@ const MAX_WAITING_RECORDS: usize = 64;
 /// ends once they are sent or the session has ended.
 pub(super) struct RecordTask {
     control_sender: watch::Sender<Option<OutgoingObject>>,
-    episode_sender: mpsc::Sender<(u64, OutgoingObject)>,
+    episode_sender: mpsc::Sender<EpisodeRecord>,
     state_sender: mpsc::Sender<OutgoingObject>,
     _handle: JoinHandle<()>,
 }
@@ -47,13 +53,25 @@ impl RecordTask {
         self.control_sender.send_replace(Some(object));
     }
 
-    /// Fails, dropping the record, when `MAX_WAITING_RECORDS` already wait.
-    pub(super) fn episode(&self, id: u64, object: OutgoingObject) -> Result<()> {
-        self.episode_sender.try_send((id, object)).map_err(|_| {
+    /// Queues the record; the receiver gets the result of its write. Fails,
+    /// dropping the record, when `MAX_WAITING_RECORDS` already wait.
+    pub(super) fn episode(
+        &self,
+        id: u64,
+        object: OutgoingObject,
+    ) -> Result<oneshot::Receiver<Result<()>>> {
+        let (written_sender, written_receiver) = oneshot::channel();
+        let record = EpisodeRecord {
+            id,
+            object,
+            written_sender,
+        };
+        self.episode_sender.try_send(record).map_err(|_| {
             anyhow!(
                 "{MAX_WAITING_RECORDS} episode records wait for the relay; this one was dropped"
             )
-        })
+        })?;
+        Ok(written_receiver)
     }
 
     pub(super) fn state_sender(&self) -> mpsc::Sender<OutgoingObject> {
@@ -78,14 +96,20 @@ async fn send_controls(
     }
 }
 
-async fn send_episodes(broadcast: &Broadcast, mut receiver: mpsc::Receiver<(u64, OutgoingObject)>) {
-    while let Some((id, object)) = receiver.recv().await {
-        if let Err(error) = broadcast
-            .send_object(TrackKind::Episode.name(), object)
-            .await
-        {
+async fn send_episodes(broadcast: &Broadcast, mut receiver: mpsc::Receiver<EpisodeRecord>) {
+    while let Some(record) = receiver.recv().await {
+        let id = record.id;
+        let written = broadcast
+            .send_object(TrackKind::Episode.name(), record.object)
+            .await;
+        if let Err(error) = &written {
             tracing::warn!(%error, track_namespace = %TrackNamespace::from(broadcast.namespace()), episode_id = id, "episode record not sent");
         }
+        let written = written
+            .map(drop)
+            .with_context(|| format!("episode {id}: record not sent"));
+        // Nothing waits for the write of a `start` record.
+        let _ = record.written_sender.send(written);
     }
 }
 

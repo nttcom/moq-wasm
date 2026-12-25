@@ -149,18 +149,27 @@ impl Robot {
         .await
     }
 
-    /// Ends the open episode with an `end` record in its group.
+    /// Ends the open episode with an `end` record in its group, and waits
+    /// until that record is written.
     ///
-    /// `Ok` means the record is queued, as for `start_episode`. Fails when no
-    /// episode is open, once the relay session has ended, and when too many
-    /// episode records wait for the relay: the episode has ended then too,
-    /// without its `end` record.
+    /// The wait is on the relay: a caller that also reads `next_command` reads
+    /// none during it, though the robot's loop keeps queuing them. The episode
+    /// ends before the write, so it has ended even when this fails or is
+    /// dropped. `Ok` does not mean the relay has the record: `Session::close`
+    /// discards what is not yet acknowledged of a group still open.
+    ///
+    /// Fails when no episode is open, once the relay session has ended, when
+    /// too many episode records wait for the relay, and when the write fails.
     pub async fn end_episode(&self, success: bool) -> Result<()> {
-        self.request(|reply_sender| Request::EndEpisode {
-            success,
-            reply_sender,
-        })
-        .await
+        let written = self
+            .request(|reply_sender| Request::EndEpisode {
+                success,
+                reply_sender,
+            })
+            .await?;
+        written
+            .await
+            .context("the robot's relay session has ended")?
     }
 
     /// The next command, in order; `None` once the relay session has ended
@@ -185,7 +194,11 @@ impl Robot {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
+    use std::{
+        future::ready,
+        pin::pin,
+        time::{Duration, Instant},
+    };
 
     use serde_json::json;
 
@@ -540,6 +553,45 @@ mod tests {
         .await;
     }
 
+    /// The output of `future` if it is ready now.
+    async fn polled_once<T>(future: impl Future<Output = T>) -> Option<T> {
+        tokio::select! {
+            biased;
+            output = future => Some(output),
+            () = ready(()) => None,
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn ending_an_episode_waits_until_its_record_is_written() {
+        // Arrange: the relay grants no stream for the records
+        let mut room = TestRoom::spawn("episode-end", ROOM).await;
+        let robot = TestRobot::run(&mut room, NEVER_STALE).await;
+        let _episodes = room.robot_track(TrackKind::Episode).await;
+        let _state = room.robot_track(TrackKind::State).await;
+        exhaust_stream_credit(&robot.robot).await;
+        robot
+            .robot
+            .start_episode("pick".to_string(), false)
+            .await
+            .unwrap();
+
+        // Act: the robot's loop takes the calls in order, so it has taken the end once the next start is answered
+        let mut end = pin!(robot.robot.end_episode(true));
+        let sent = polled_once(&mut end).await;
+        assert!(sent.is_none(), "returned before the write: {sent:?}");
+        within(robot.robot.start_episode("place".to_string(), false))
+            .await
+            .unwrap();
+        let early = polled_once(&mut end).await;
+        robot.session.close().await;
+
+        // Assert
+        assert!(early.is_none(), "returned before the write: {early:?}");
+        let error = format!("{:#}", within(end).await.unwrap_err());
+        assert!(error.contains("record not sent"), "{error}");
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn episode_calls_report_the_record_dropped_when_too_many_wait_for_the_relay() {
         // Arrange
@@ -549,14 +601,19 @@ mod tests {
         let _state = room.robot_track(TrackKind::State).await;
         exhaust_stream_credit(&robot.robot).await;
 
-        // Act
-        let error = within(async {
-            loop {
-                if let Err(error) = robot.robot.start_episode("pick".to_string(), false).await {
-                    return error;
+        // Act: an `end` that is queued waits for its write, so it is left waiting
+        let (mut start_error, mut end_error, mut last_end) = (None, None, None);
+        within(async {
+            while start_error.is_none() || end_error.is_none() {
+                match robot.robot.start_episode("pick".to_string(), false).await {
+                    Ok(_) => last_end = Some(Box::pin(robot.robot.end_episode(true))),
+                    Err(error) => start_error = Some(error),
                 }
-                if let Err(error) = robot.robot.end_episode(true).await {
-                    return error;
+                if let Some(end) = &mut last_end
+                    && let Some(answer) = polled_once(end).await
+                {
+                    end_error = answer.err();
+                    last_end = None;
                 }
             }
         })
@@ -564,10 +621,10 @@ mod tests {
         let ended_again = within(robot.robot.end_episode(true)).await;
 
         // Assert: no episode stays open behind a dropped end record
-        assert!(
-            format!("{error:#}").contains("wait for the relay"),
-            "{error:#}"
-        );
+        for error in [start_error, end_error] {
+            let error = format!("{:#}", error.unwrap());
+            assert!(error.contains("wait for the relay"), "{error}");
+        }
         assert_eq!(ended_again.unwrap_err().to_string(), "no episode is open");
     }
 }

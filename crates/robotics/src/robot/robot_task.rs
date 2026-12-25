@@ -39,7 +39,9 @@ pub(super) enum Request {
     },
     EndEpisode {
         success: bool,
-        reply_sender: oneshot::Sender<Result<()>>,
+        /// Answered with the receiver of the `end` record's write, so that the
+        /// loop does not wait for it.
+        reply_sender: oneshot::Sender<Result<oneshot::Receiver<Result<()>>>>,
     },
 }
 
@@ -248,7 +250,7 @@ impl RobotLoop {
         Ok(id)
     }
 
-    fn end_episode(&mut self, success: bool) -> Result<()> {
+    fn end_episode(&mut self, success: bool) -> Result<oneshot::Receiver<Result<()>>> {
         let Some(id) = self.episode else {
             bail!("no episode is open");
         };
