@@ -1,27 +1,27 @@
-use std::{collections::VecDeque, time::Duration};
+use std::{collections::VecDeque, sync::Arc};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use rml_rtmp::sessions::{ServerSession, ServerSessionConfig, ServerSessionResult};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::{TcpListener, TcpStream},
-    time::timeout,
+    sync::Semaphore,
+    time::{Instant, timeout, timeout_at},
 };
 use tokio_rustls::TlsAcceptor;
 
 use super::{
     chunk_guard::ChunkGuard,
     handshake::perform_handshake,
-    session::{RtmpState, handle_event},
+    session::{IDLE_TIMEOUT, PUBLISH_TIMEOUT, RtmpState, handle_event},
 };
 use crate::listen::ingest_publisher::IngestOptions;
-
-const IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub async fn run_rtmp_listener(
     addr: String,
     tls: Option<TlsAcceptor>,
     options: IngestOptions,
+    connections: Arc<Semaphore>,
 ) -> Result<()> {
     let listener = TcpListener::bind(&addr)
         .await
@@ -30,7 +30,15 @@ pub async fn run_rtmp_listener(
         Some(_) => tracing::info!(listen_address = %addr, "RTMPS listener started"),
         None => tracing::info!(listen_address = %addr, "RTMP listener started"),
     }
+    serve(listener, tls, options, connections).await
+}
 
+async fn serve(
+    listener: TcpListener,
+    tls: Option<TlsAcceptor>,
+    options: IngestOptions,
+    connections: Arc<Semaphore>,
+) -> Result<()> {
     loop {
         let (socket, peer) = match listener.accept().await {
             Ok(accepted) => accepted,
@@ -40,9 +48,14 @@ pub async fn run_rtmp_listener(
             }
         };
         let label = peer.to_string();
+        let Ok(permit) = connections.clone().try_acquire_owned() else {
+            tracing::warn!(remote_address = %label, "RTMP connection refused: too many connections");
+            continue;
+        };
         let tls = tls.clone();
         let options = options.clone();
         tokio::spawn(async move {
+            let _permit = permit;
             let result = match tls {
                 Some(acceptor) => handle_tls_connection(&acceptor, socket, &label, &options).await,
                 None => handle_connection(socket, &label, &options, false).await,
@@ -60,6 +73,7 @@ async fn handle_tls_connection(
     label: &str,
     options: &IngestOptions,
 ) -> Result<()> {
+    let publish_by = Instant::now() + PUBLISH_TIMEOUT;
     let handshake = async {
         // A TCP health check closes without sending a byte.
         if socket.peek(&mut [0u8; 1]).await? == 0 {
@@ -72,24 +86,36 @@ async fn handle_tls_connection(
             .context("TLS handshake failed")?;
         anyhow::Ok(Some(stream))
     };
-    let Some(socket) = timeout(IDLE_TIMEOUT, handshake)
+    let Some(socket) = timeout_at(publish_by, handshake)
         .await
         .context("TLS handshake timed out")??
     else {
         return Ok(());
     };
-    handle_connection(socket, label, options, true).await
+    handle_session(socket, label, options, true, publish_by).await
 }
 
 async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin>(
-    mut socket: S,
+    socket: S,
     label: &str,
     options: &IngestOptions,
     tls: bool,
 ) -> Result<()> {
+    let publish_by = Instant::now() + PUBLISH_TIMEOUT;
+    handle_session(socket, label, options, tls, publish_by).await
+}
+
+/// `publish_by` counts from the accept, so it covers the TLS handshake too.
+async fn handle_session<S: AsyncRead + AsyncWrite + Unpin>(
+    mut socket: S,
+    label: &str,
+    options: &IngestOptions,
+    tls: bool,
+    publish_by: Instant,
+) -> Result<()> {
     tracing::debug!(remote_address = %label, "RTMP handshake started");
     let mut buf = [0u8; 4096];
-    let Some(leftover) = timeout(IDLE_TIMEOUT, perform_handshake(&mut socket, label))
+    let Some(leftover) = timeout_at(publish_by, perform_handshake(&mut socket, label))
         .await
         .context("RTMP handshake timed out")??
     else {
@@ -100,6 +126,7 @@ async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin>(
     let (mut session, initial_results) =
         ServerSession::new(ServerSessionConfig::new()).context("create RTMP session")?;
     let mut state = RtmpState::new(options, label.to_string(), tls);
+    state.publish_by = publish_by;
 
     let mut guard = ChunkGuard::new();
 
@@ -112,9 +139,18 @@ async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin>(
 
     tracing::info!(remote_address = %label, "RTMP session ready");
     while !state.closing {
-        let read = timeout(IDLE_TIMEOUT, socket.read(&mut buf))
+        if state.streams.is_empty() && Instant::now() >= state.publish_by {
+            bail!("RTMP client published nothing within the publish timeout");
+        }
+        let read = timeout_at(state.io_deadline(), socket.read(&mut buf))
             .await
-            .context("RTMP client sent nothing within the idle timeout")??;
+            .with_context(|| {
+                if state.streams.is_empty() {
+                    "RTMP client published nothing within the publish timeout"
+                } else {
+                    "RTMP client sent nothing within the idle timeout"
+                }
+            })??;
         if read == 0 {
             tracing::info!(remote_address = %label, "RTMP client closed");
             break;
@@ -142,10 +178,12 @@ async fn handle_results<S: AsyncWrite + Unpin>(
 
     while let Some(result) = queue.pop_front() {
         match result {
-            ServerSessionResult::OutboundResponse(packet) => socket
-                .write_all(&packet.bytes)
-                .await
-                .context("send RTMP packet")?,
+            ServerSessionResult::OutboundResponse(packet) => {
+                timeout_at(state.io_deadline(), socket.write_all(&packet.bytes))
+                    .await
+                    .context("RTMP client did not read in time")?
+                    .context("send RTMP packet")?
+            }
             ServerSessionResult::RaisedEvent(event) if !state.closing => {
                 handle_event(session, &mut queue, event, state).await?;
             }
@@ -155,14 +193,17 @@ async fn handle_results<S: AsyncWrite + Unpin>(
             }
         }
     }
-    socket.flush().await.context("send RTMP packet")?;
+    timeout_at(state.io_deadline(), socket.flush())
+        .await
+        .context("RTMP client did not read in time")?
+        .context("send RTMP packet")?;
 
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{path::Path, sync::Arc};
+    use std::{path::Path, sync::Arc, time::Duration};
 
     use auth_token::{decode_unverified_claims, verify_signature};
     use bytes::Bytes;
@@ -860,5 +901,95 @@ mod tests {
         // Assert
         let error = format!("{:#}", result.unwrap_err());
         assert!(error.contains("incomplete"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_connection_over_the_limit_is_closed_until_one_ends() {
+        // Arrange
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let connections = Arc::new(Semaphore::new(1));
+        tokio::spawn(serve(listener, None, options(), connections.clone()));
+        let mut first = TcpStream::connect(address).await.unwrap();
+        complete_client_handshake(&mut first).await;
+
+        // Act
+        let mut second = TcpStream::connect(address).await.unwrap();
+        timeout(TEST_TIMEOUT, read_until_closed(&mut second))
+            .await
+            .expect("the second connection is closed");
+        first.shutdown().await.unwrap();
+        read_until_closed(&mut first).await;
+        let ended = timeout(TEST_TIMEOUT, connections.acquire()).await;
+        drop(ended.expect("the first connection ends").unwrap());
+        let mut third = TcpStream::connect(address).await.unwrap();
+
+        // Assert
+        timeout(TEST_TIMEOUT, complete_client_handshake(&mut third))
+            .await
+            .expect("the third connection is served");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_peer_that_trickles_bytes_without_publishing_is_closed() {
+        // Arrange
+        let (mut client, server) = tokio::io::duplex(64 * 1024);
+        let _client = tokio::spawn(async move {
+            complete_client_handshake(&mut client).await;
+            // The first bytes of a chunk header, one at a time
+            let mut byte = 0x03;
+            while client.write_all(&[byte]).await.is_ok() {
+                byte = 0;
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        });
+        let started = Instant::now();
+
+        // Act
+        let result = timeout(
+            IDLE_TIMEOUT * 3,
+            handle_connection(server, "test", &options(), false),
+        )
+        .await
+        .expect("the trickling client is still connected");
+
+        // Assert
+        let error = format!("{:#}", result.unwrap_err());
+        assert!(error.contains("published nothing"), "{error}");
+        assert_eq!(started.elapsed().as_secs(), IDLE_TIMEOUT.as_secs());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_publisher_stays_until_ten_seconds_after_it_unpublishes() {
+        // Arrange
+        let (mut client, server) = tokio::io::duplex(64 * 1024);
+        let connection =
+            tokio::spawn(async move { handle_connection(server, "test", &options(), false).await });
+        let mut session = publish(&mut client, "anon/live", "stream")
+            .await
+            .expect("the publish is accepted");
+
+        // Act
+        for _ in 0..6 {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            let packet = audio_packet(&mut session, AAC_SEQUENCE_HEADER);
+            client.write_all(&packet).await.unwrap();
+        }
+        let stayed = !connection.is_finished();
+        for result in session.stop_publishing().unwrap() {
+            if let ClientSessionResult::OutboundResponse(packet) = result {
+                client.write_all(&packet.bytes).await.unwrap();
+            }
+        }
+        let unpublished = Instant::now();
+        let result = timeout(IDLE_TIMEOUT * 3, connection)
+            .await
+            .expect("the unpublished client is still connected")
+            .unwrap();
+
+        // Assert
+        assert!(stayed, "the publisher was cut off");
+        assert!(result.is_err());
+        assert_eq!(unpublished.elapsed().as_secs(), IDLE_TIMEOUT.as_secs());
     }
 }

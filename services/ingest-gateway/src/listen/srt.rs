@@ -3,6 +3,7 @@ mod relay_refusals;
 use std::{
     io,
     pin::pin,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -17,7 +18,7 @@ use srt_tokio::{
     access::{RejectReason, ServerRejectReason},
     options::{ByteCount, KeySize},
 };
-use tokio::{task, time::timeout};
+use tokio::{sync::Semaphore, task, time::timeout};
 
 use self::relay_refusals::RelayRefusals;
 use crate::{
@@ -43,22 +44,35 @@ const RELAY_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// as one whose conclusion has no HSREQ extension.
 const ACCEPT_TIMEOUT: Duration = Duration::from_secs(10);
 
-pub async fn run_srt_listener(addr: String, options: IngestOptions) -> Result<()> {
+pub async fn run_srt_listener(
+    addr: String,
+    options: IngestOptions,
+    connections: Arc<Semaphore>,
+) -> Result<()> {
     let (_listener, incoming) = SrtListener::builder()
         .set(|options| options.connect.udp_recv_buffer_size = UDP_RECEIVE_BUFFER)
         .bind(addr.as_str())
         .await
         .with_context(|| format!("bind SRT listener on {addr}"))?;
     tracing::info!(listen_address = %addr, "SRT listener started");
-    serve(incoming, options).await
+    serve(incoming, options, connections).await
 }
 
 /// Fails once srt-tokio's listener task ends, so that the process exits
 /// instead of staying up without SRT.
-async fn serve(mut incoming: SrtIncoming, options: IngestOptions) -> Result<()> {
+async fn serve(
+    mut incoming: SrtIncoming,
+    options: IngestOptions,
+    connections: Arc<Semaphore>,
+) -> Result<()> {
     let refusals = RelayRefusals::default();
     while let Some(request) = incoming.incoming().next().await {
-        task::spawn(handle_request(request, options.clone(), refusals.clone()));
+        task::spawn(handle_request(
+            request,
+            options.clone(),
+            refusals.clone(),
+            connections.clone(),
+        ));
     }
     bail!("the SRT listener stopped accepting callers")
 }
@@ -67,6 +81,7 @@ async fn handle_request(
     request: ConnectionRequest,
     options: IngestOptions,
     refusals: RelayRefusals,
+    connections: Arc<Semaphore>,
 ) {
     let stream_id = request
         .stream_id()
@@ -75,6 +90,11 @@ async fn handle_request(
     let stream = StreamRequest::parse(Some(&stream_id));
     let remote = request.remote();
     let stream_key_id = stream.credential.stream_key_id().map(str::to_owned);
+    let Ok(_permit) = connections.try_acquire_owned() else {
+        tracing::warn!(remote_address = %remote, "SRT publisher refused: too many connections");
+        reject(request, ServerRejectReason::Overload).await;
+        return;
+    };
     if refusals.holds(&stream_id) {
         tracing::debug!(remote_address = %remote, stream_key_id, "SRT publisher rejected: the relay refused its stream ID moments ago");
         reject(request, ServerRejectReason::Unauthorized).await;
@@ -262,7 +282,7 @@ mod tests {
     use std::{net::SocketAddr, time::Duration};
 
     use auth_token::{decode_unverified_claims, verify_signature};
-    use futures::stream;
+    use futures::{SinkExt, stream};
     use moqt::{RequestErrorCode, TerminationErrorCode};
     use srt_protocol::{
         options::{PacketCount, PacketSize},
@@ -287,6 +307,10 @@ mod tests {
     const UNKEYED_STREAM_ID: &str = "#!::r=anon/x,m=publish";
 
     async fn listen(options: IngestOptions) -> SocketAddr {
+        listen_limited(options, Arc::new(Semaphore::new(Semaphore::MAX_PERMITS))).await
+    }
+
+    async fn listen_limited(options: IngestOptions, connections: Arc<Semaphore>) -> SocketAddr {
         let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let address = socket.local_addr().unwrap();
         let (listener, incoming) = SrtListener::builder()
@@ -296,7 +320,7 @@ mod tests {
             .unwrap();
         tokio::spawn(async move {
             let _listener = listener;
-            let _ = serve(incoming, options).await;
+            let _ = serve(incoming, options, connections).await;
         });
         address
     }
@@ -395,7 +419,12 @@ mod tests {
         tokio::time::pause();
         let handled = timeout(
             ACCEPT_TIMEOUT * 2,
-            handle_request(request, test_options(None), RelayRefusals::default()),
+            handle_request(
+                request,
+                test_options(None),
+                RelayRefusals::default(),
+                Arc::new(Semaphore::new(1)),
+            ),
         )
         .await;
 
@@ -798,7 +827,11 @@ mod tests {
         listener.close().await;
 
         // Act
-        let result = timeout(TEST_TIMEOUT, serve(incoming, test_options(None))).await;
+        let result = timeout(
+            TEST_TIMEOUT,
+            serve(incoming, test_options(None), Arc::new(Semaphore::new(1))),
+        )
+        .await;
 
         // Assert
         assert!(result.expect("serve returns").is_err());
@@ -845,5 +878,27 @@ mod tests {
         // Assert
         assert!(result.is_err());
         assert!(started.elapsed() >= RELAY_CONNECT_TIMEOUT);
+    }
+
+    #[tokio::test]
+    async fn a_caller_over_the_limit_is_rejected_until_one_ends() {
+        // Arrange
+        let (logs, _capture) = CapturedLogs::start();
+        let connections = Arc::new(Semaphore::new(1));
+        let address = listen_limited(test_options(None), connections.clone()).await;
+        let mut first = call(address, UNKEYED_STREAM_ID, None).await.unwrap();
+
+        // Act
+        let second = call(address, UNKEYED_STREAM_ID, None).await;
+        first.close().await.unwrap();
+        let ended = timeout(TEST_TIMEOUT, connections.acquire()).await;
+        drop(ended.expect("the first caller ends").unwrap());
+        let third = call(address, UNKEYED_STREAM_ID, None).await;
+
+        // Assert
+        assert!(second.is_err(), "the second caller was accepted");
+        assert!(third.is_ok(), "{:?}", third.err());
+        let output = logs.text();
+        assert!(output.contains("too many connections"), "{output}");
     }
 }

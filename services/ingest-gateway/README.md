@@ -28,6 +28,8 @@ Each input is enabled only when its flag is passed (at least one required); `mak
 | SRT | `--srt-addr` | Stream ID (`anon/live/test` or `#!::r=anon/live/test,m=publish`); default `anon/srt/live` |
 | RTP | `--rtp-sdp` (`make ingest-gateway-rtp`) | `--rtp-namespace` (CLI default `anon/rtp/live`; `make ingest-gateway-rtp` passes `anon/live/test`) |
 
+`--max-connections` (default 256, at least 1) is how many connections RTMP and RTMPS serve at once together, and SRT on its own. Past it, RTMP and RTMPS close the new connection and SRT rejects the caller as overloaded. An RTMP or RTMPS connection is closed 10 s after it connects unless it is publishing.
+
 Publishers without a token can only use `anon/**`. A stream publishes under another root, such as a temporary app's, by carrying a token that replaces `--auth-token`:
 
 | Input | Token | Example |

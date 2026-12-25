@@ -1,4 +1,7 @@
-use std::collections::{HashMap, VecDeque};
+use std::{
+    collections::{HashMap, VecDeque},
+    time::Duration,
+};
 
 use anyhow::Result;
 use app_registry::{STREAM_KEY_ID_PREFIX, is_stream_key_id};
@@ -9,6 +12,7 @@ use mediapack::{
     flv::{self, Tag, TagType},
 };
 use rml_rtmp::sessions::{ServerSession, ServerSessionEvent, ServerSessionResult};
+use tokio::time::Instant;
 
 use crate::listen::{
     credential::{Admission, Credential, KeySecret, Refusal},
@@ -16,6 +20,11 @@ use crate::listen::{
     namespace::split_namespace,
 };
 use crate::relay_target::PublishError;
+
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(10);
+/// A connection with no accepted publish is closed this long after it was
+/// accepted, or after its last stream was unpublished, however much it sends.
+pub const PUBLISH_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Default)]
 pub struct RtmpCounters {
@@ -31,6 +40,9 @@ pub struct RtmpState {
     /// Set by a refused credential or a stopped publish: the connection ends
     /// once the responses queued so far are sent.
     pub closing: bool,
+    /// When the connection ends unless it publishes; not consulted while it
+    /// does.
+    pub publish_by: Instant,
     /// Keyed by `stream_path`.
     pub streams: HashMap<String, RtmpStream>,
 }
@@ -49,7 +61,17 @@ impl RtmpState {
             options: options.clone(),
             tls,
             closing: false,
+            publish_by: Instant::now() + PUBLISH_TIMEOUT,
             streams: HashMap::new(),
+        }
+    }
+
+    /// When a read from or a write to the peer is given up.
+    pub fn io_deadline(&self) -> Instant {
+        if self.streams.is_empty() {
+            self.publish_by
+        } else {
+            Instant::now() + IDLE_TIMEOUT
         }
     }
 
@@ -183,6 +205,7 @@ pub async fn handle_event(
         } => {
             if let Some(stream) = state.streams.remove(&stream_path(&app_name, &stream_key)) {
                 tracing::info!(remote_address = %state.label, track_namespace = %stream.namespace_path, "RTMP publish finished");
+                state.publish_by = Instant::now() + PUBLISH_TIMEOUT;
             }
         }
         ServerSessionEvent::StreamMetadataChanged {
