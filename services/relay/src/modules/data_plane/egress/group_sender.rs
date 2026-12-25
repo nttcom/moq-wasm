@@ -54,11 +54,6 @@ const MAX_CONCURRENT_SEND_TASKS: usize = 256;
 ///   open streams returns their credit to the session's other subscriptions.
 /// - with a DELIVERY TIMEOUT, only the group drops.
 const STREAM_CREDIT_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long after its last object the stream of a subgroup with filtered
-/// objects stays open. Such a stream ends with a reset, which discards what the
-/// subscriber has not received yet, and only a FIN is acknowledged. A subgroup
-/// that ends later than this after its last passing object is not held up.
-const FILTERED_RESET_LINGER: Duration = Duration::from_secs(1);
 
 type SharedStreamSenderFactory = Arc<dyn StreamSenderFactory>;
 
@@ -628,10 +623,6 @@ impl GroupSender {
         let mut sender: Option<Box<dyn DataSender>> = None;
         let mut stream_priority: Option<moqt::object::StreamPriority> = None;
         let mut last_deadline: Option<Instant> = None;
-        // Whether a filter left out an object of the subgroup, and when the
-        // last object went out.
-        let mut filtered = false;
-        let mut last_sent_at: Option<Instant> = None;
         loop {
             let next = task.source.next(sent.unsent, stream_priority).await;
             let filtered_out = match &next {
@@ -646,7 +637,6 @@ impl GroupSender {
                 _ => None,
             };
             if let Some(object_id) = filtered_out {
-                filtered = true;
                 sent.unsent = ObjectCursor::after(object_id);
                 continue;
             }
@@ -672,14 +662,9 @@ impl GroupSender {
                     continue;
                 }
                 SubgroupNext::Cache(NextObject::Finished) => {
-                    // draft-23 §11.3.2: a FIN claims every object was delivered.
-                    if filtered {
-                        if let Some(sender) = sender {
-                            sent.end_reason = "filtered";
-                            Self::reset_filtered(sender, &mut task, last_sent_at).await;
-                        }
-                        return sent;
-                    }
+                    // A FIN also when Range Filters left objects out, though draft-23
+                    // §11.3.2 asks for a reset: without RESET_STREAM_AT a reset
+                    // discards the objects that did pass and are still in flight.
                     if let Some(mut sender) = sender {
                         if let Err(error) = sender.close().await {
                             tracing::warn!(?error, "failed to close egress stream sender");
@@ -817,7 +802,6 @@ impl GroupSender {
                     task.delivery_stats
                         .record_object_sent(payload_len, received_at);
                     sent.object_count += 1;
-                    last_sent_at = Some(Instant::now());
                 }
                 Some(Err(ObjectSendFailure::SendFailed(error))) => {
                     if let Some(end_reason) =
@@ -851,25 +835,6 @@ impl GroupSender {
             }
             last_deadline = deadline;
             sent.unsent = ObjectCursor::after(object_id);
-        }
-    }
-
-    /// Ends a stream that left objects out. CANCELLED, not an error code:
-    /// the subscriber asked for the omission and nothing was lost, so the
-    /// reset is not counted either.
-    async fn reset_filtered(
-        mut sender: Box<dyn DataSender>,
-        task: &mut StreamSendTask,
-        last_sent_at: Option<Instant>,
-    ) {
-        if let Some(last_sent_at) = last_sent_at {
-            tokio::select! {
-                () = tokio::time::sleep_until(last_sent_at + FILTERED_RESET_LINGER) => {}
-                () = preempted(task.preemptible.as_mut()) => {}
-            }
-        }
-        if let Err(error) = sender.reset(DataStreamResetCode::Cancelled).await {
-            tracing::debug!(?error, "failed to reset a filtered egress stream");
         }
     }
 

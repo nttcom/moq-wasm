@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use bytes::Bytes;
 use moqt::{
-    object::{DataStreamResetCode, Object, ObjectStatus, SubgroupPart},
+    object::{Object, ObjectStatus, SubgroupPart},
     subscribe::{FilterKind, FilterTarget, RangeFilter, RangeFilterUpdate, RangeFilters},
 };
 use proptest::prelude::*;
@@ -50,7 +50,7 @@ async fn filtered_egress(
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_subgroup_with_a_filtered_object_is_reset_when_it_ends_not_before() {
+async fn a_subgroup_with_a_filtered_object_ends_with_a_fin_when_it_ends_not_before() {
     // Arrange
     let harness = RelayHarness::new();
     let mut egress = filtered_egress(&harness, object_ids(0..=0)).await;
@@ -64,14 +64,11 @@ async fn a_subgroup_with_a_filtered_object_is_reset_when_it_ends_not_before() {
     // Act
     open.finish();
 
-    // Assert: the omission is not counted as a loss
+    // Assert: a FIN at once, so that nothing in flight is discarded
     assert!(matches!(header, SubgroupPart::Header(start) if !start.ends_group));
     assert_eq!(downstream_object_ids(&[first]), vec![0]);
     let end = egress.expect_sent().await;
-    assert!(
-        matches!(end, Sent::Reset(DataStreamResetCode::Cancelled)),
-        "got {end:?}"
-    );
+    assert!(matches!(end, Sent::Closed), "got {end:?}");
     assert_eq!(egress.delivery_counters().streams_reset, 0);
 }
 
@@ -94,7 +91,7 @@ async fn the_next_passing_object_stays_on_the_stream() {
     // Assert
     let (objects, end) = receive_objects_until_end(&mut egress).await;
     assert_eq!(downstream_object_ids(&objects), vec![0, 2]);
-    assert!(matches!(end, Sent::Reset(_)), "got {end:?}");
+    assert!(matches!(end, Sent::Closed), "got {end:?}");
 }
 
 #[tokio::test(start_paused = true)]
@@ -127,7 +124,7 @@ async fn a_subgroup_every_object_of_which_passes_ends_with_a_fin() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_filtered_end_of_group_marker_resets_the_stream_instead_of_finishing_it() {
+async fn a_stream_without_its_filtered_end_of_group_marker_still_finishes() {
     // Arrange
     let harness = RelayHarness::new();
     let mut egress = filtered_egress(&harness, object_ids(0..=0)).await;
@@ -140,7 +137,7 @@ async fn a_filtered_end_of_group_marker_resets_the_stream_instead_of_finishing_i
     // Assert
     let (objects, end) = receive_objects_until_end(&mut egress).await;
     assert_eq!(downstream_object_ids(&objects), vec![0]);
-    assert!(matches!(end, Sent::Reset(_)), "got {end:?}");
+    assert!(matches!(end, Sent::Closed), "got {end:?}");
 }
 
 #[tokio::test(start_paused = true)]
@@ -166,7 +163,7 @@ async fn an_update_changes_the_filters_for_the_objects_not_yet_sent() {
     let (more, end) = receive_objects_until_end(&mut egress).await;
     objects.extend(more);
     assert_eq!(downstream_object_ids(&objects), vec![0, 2]);
-    assert!(matches!(end, Sent::Reset(_)), "got {end:?}");
+    assert!(matches!(end, Sent::Closed), "got {end:?}");
 }
 
 #[test]
@@ -246,7 +243,7 @@ async fn a_filtered_arriving_object_is_not_forwarded() {
     // Assert
     let (objects, end) = receive_objects_until_end(&mut egress).await;
     assert_eq!(downstream_object_ids(&objects), vec![1]);
-    assert!(matches!(end, Sent::Reset(_)), "got {end:?}");
+    assert!(matches!(end, Sent::Closed), "got {end:?}");
 }
 
 #[tokio::test]
@@ -347,24 +344,21 @@ async fn run_steps(steps: Vec<Step>) -> (Received, Received) {
     let mut filters = RangeFilters::default();
     let (mut received, mut expected) = (Received::default(), Received::default());
     let (mut group_id, mut object_id) = (0, 0);
-    // Per subgroup of the open group: its guard, whether an object passed and
-    // whether one did not.
+    // Per subgroup of the open group: its guard and whether an object passed.
     let mut open = std::collections::BTreeMap::new();
     for step in steps.into_iter().chain([Step::EndGroup]) {
         match step {
             Step::Insert { subgroup_id } => {
-                let (guard, passed, omitted) = open.entry(subgroup_id).or_insert_with(|| {
+                let (guard, passed) = open.entry(subgroup_id).or_insert_with(|| {
                     let guard = harness
                         .cache()
                         .open_subgroup(subgroup_key(group_id, subgroup_id));
-                    (guard, false, false)
+                    (guard, false)
                 });
                 let object = stream_object_in_subgroup(group_id, subgroup_id, object_id);
                 if object.passes(&filters) {
                     *passed = true;
                     expected.objects.insert((group_id, object_id));
-                } else {
-                    *omitted = true;
                 }
                 let _ = guard.insert(object);
                 object_id += 1;
@@ -374,18 +368,17 @@ async fn run_steps(steps: Vec<Step>) -> (Received, Received) {
                 egress.set_range_filters(filters.clone());
             }
             Step::EndGroup => {
-                for (_, (guard, passed, omitted)) in std::mem::take(&mut open) {
+                for (_, (guard, passed)) in std::mem::take(&mut open) {
                     guard.finish();
                     expected.streams += usize::from(passed);
-                    expected.finished += usize::from(passed && !omitted);
-                    expected.reset += usize::from(passed && omitted);
+                    expected.finished += usize::from(passed);
                 }
                 group_id += 1;
                 object_id = 0;
             }
         }
-        // Past the linger of a filtered stream: paused time moves only once
-        // every task is idle, so egress has done all it will.
+        // Paused time moves only once every task is idle, so egress has done
+        // all it will.
         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
         received.drain(&mut egress);
     }
@@ -660,8 +653,8 @@ mod real_sessions {
             got,
             vec![
                 (whole_groups(0..2), 4, 0),
-                (both_groups(&[0]), 0, 2),
-                (both_groups(&[0, 2, 4]), 0, 4),
+                (both_groups(&[0]), 2, 0),
+                (both_groups(&[0, 2, 4]), 4, 0),
                 (both_groups(&[0, 1, 2]), 2, 0),
             ]
         );
