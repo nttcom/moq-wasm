@@ -381,7 +381,12 @@ impl Fetch {
         let upstream_largest = table
             .track_state(&target.track_key)
             .and_then(|track| track.largest_location());
-        let source = self.resolve_fetch_source(&target, cache_store, upstream_largest)?;
+        // draft-23 §3.2.1, draft-18 §10.12.3 answer a range that holds no
+        // object with an empty response; draft-14 has NO_OBJECTS for it. Both
+        // arrived with draft-18, as unknown ranges did.
+        let answers_empty_range = handler.marks_unknown_ranges();
+        let source =
+            self.resolve_fetch_source(&target, cache_store, upstream_largest, answers_empty_range)?;
         Ok((target, source))
     }
 
@@ -430,6 +435,7 @@ impl Fetch {
         target: &FetchTarget,
         cache_store: &TrackCacheStore,
         upstream_largest: Option<moqt::object::Location>,
+        answers_empty_range: bool,
     ) -> Result<Option<CacheTarget>, FetchError> {
         let start_location = target.start_location;
         let end_location = target.end_location;
@@ -448,6 +454,9 @@ impl Fetch {
                 end_location,
             }),
             FetchRangeResolution::InvalidRange => return Err(FetchError::InvalidRange),
+            FetchRangeResolution::NoObjects if answers_empty_range => {
+                Self::serve_at_hand(target, cache_store)
+            }
             FetchRangeResolution::NoObjects => return Err(FetchError::NoObjects),
             FetchRangeResolution::NotCovered => {
                 tracing::debug!(
@@ -1185,6 +1194,34 @@ mod tests {
 
         // Assert
         assert!(matches!(result, Err(FetchError::NoObjects)));
+    }
+
+    #[test]
+    fn a_draft18_fetch_of_a_covered_empty_range_is_served_from_cache() {
+        // Arrange
+        let cache_store = Arc::new(TrackCacheStore::new());
+        let cache = cache_store.get_or_create(&TrackKey::new(ns("ns"), "track"));
+        let _open_g0 = open_group(&cache, 0, &[0]);
+        insert_closed_group(&cache, 1, &[]);
+        let _open_g2 = open_group(&cache, 2, &[0]);
+        let handler = MockFetchHandler {
+            marks_unknown_ranges: true,
+            ..MockFetchHandler::fetching(standalone_fetch_params(location(1, 0), location(1, 0)))
+        };
+
+        // Act
+        let result = Fetch.resolve_target_and_source(
+            2,
+            &handler,
+            &InMemoryLocalPubSubDirectory::new(),
+            &cache_store,
+        );
+
+        // Assert: draft-18 §10.12.3, FETCH_OK and an empty response
+        assert!(matches!(
+            result,
+            Ok((_, Some(CacheTarget { end_location, .. }))) if end_location == location(1, 0)
+        ));
     }
 
     #[test]

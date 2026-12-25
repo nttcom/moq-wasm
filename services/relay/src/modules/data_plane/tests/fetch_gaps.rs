@@ -5,18 +5,23 @@ use std::sync::Arc;
 use bytes::Bytes;
 use moqt::{
     SessionEvent, Version,
-    object::Location,
+    fetch::{Fetch, FetchOption},
+    object::{ForwardingPreference, Location, Object, ObjectStatus},
     publish::{GroupBoundary, OriginalPublisher, OutgoingObject, Retention},
     test_support::{RawDataStream, RawPeer, RawRequestStream},
 };
 
 use crate::modules::{
-    auth::test_support::{RunningRelay, app_token, connect_draft23_client, spawn_relay_offering},
+    auth::test_support::{
+        RunningRelay, app_token, connect_draft18_client, connect_draft23_client,
+        spawn_relay_offering,
+    },
     cascading::route_registry::NoopRelayRouteRegistry,
     domain::track_key::TrackName,
     test_support::{
         ns,
         relay_clients::{NAMESPACE, TRACK, TrackPublisher, next_event, publish_namespace},
+        within,
     },
 };
 
@@ -110,4 +115,82 @@ async fn a_fill_timeout_that_runs_out_reports_the_rest_as_timed_out() {
 
     // Assert: draft-23 §3.2.3, one Timed-Out gap through {0, 0}
     assert_eq!(response, [&TIMED_OUT_RANGE[..], &[0, 0]].concat());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fetch_of_a_range_known_to_hold_no_object_gets_an_empty_response() {
+    // Arrange: a FETCH of groups 0 to 2 showed the relay that group 1 is empty
+    let relay = relay();
+    let publisher = connect_draft23_client(&relay).await;
+    publish_namespace(&publisher, NAMESPACE).await;
+    let peer = RawPeer::connect(relay.port, Version::Draft23, Some("jwt")).await;
+    // LOCATION_FILTER Range from {0, 0} to the end of group 2
+    let mut first = peer
+        .request(
+            FETCH,
+            &[&[0], TRACK_FIELDS, &[1, 0x21, 0x03, 0, 0, 2]].concat(),
+        )
+        .await;
+    let SessionEvent::Fetch(upstream) = next_event(&publisher).await else {
+        panic!("expected FETCH");
+    };
+    upstream
+        .ok(
+            false,
+            Location {
+                group_id: 2,
+                object_id: 0,
+            },
+        )
+        .await
+        .unwrap();
+    let sender = publisher
+        .publisher()
+        .create_fetch_stream(upstream.request_id)
+        .await
+        .unwrap();
+    for group_id in [0, 2] {
+        let object = Object {
+            location: Location {
+                group_id,
+                object_id: 0,
+            },
+            forwarding: ForwardingPreference::Subgroup { subgroup_id: 0 },
+            publisher_priority: 128,
+            status: ObjectStatus::Normal,
+            extension_headers: Default::default(),
+            payload: Bytes::from_static(b"o"),
+            ends_group: false,
+        };
+        sender.send_object(&object).await.unwrap();
+    }
+    sender.close().await.unwrap();
+    assert_eq!(first.response().await.0, REQUEST_OK);
+    fetch_response(&peer, 0).await;
+
+    // Act: group 1 alone, on draft-23 and on draft-18
+    let _second = fetch(&peer, 2, &[1, 0x21, 0x03, 1, 0, 0]).await;
+    let draft23_response = fetch_response(&peer, 2).await;
+    let viewer = connect_draft18_client(&relay).await;
+    let mut subscriber = viewer.subscriber();
+    let group_1 = Location {
+        group_id: 1,
+        object_id: 0,
+    };
+    let handle = within(subscriber.fetch(
+        ns(NAMESPACE),
+        TrackName::from(TRACK),
+        group_1,
+        group_1,
+        FetchOption::default(),
+    ))
+    .await
+    .expect("draft-18 FETCH_OK");
+    let mut receiver = within(subscriber.accept_fetch_receiver(&handle))
+        .await
+        .unwrap();
+
+    // Assert: draft-23 §3.2.1, draft-18 §10.12.3, FETCH_HEADER then FIN
+    assert_eq!(draft23_response, Vec::<u8>::new());
+    assert_eq!(within(receiver.receive()).await.unwrap(), Fetch::End);
 }
