@@ -483,16 +483,18 @@ async fn publish_done_waits_for_a_fill_admitted_and_not_yet_opened() {
 }
 
 #[tokio::test]
-async fn a_fill_never_opened_does_not_hold_publish_done_for_ever() {
+async fn a_fill_never_opened_is_opened_reset_and_counted_before_publish_done() {
     // Arrange
-    let (_peer, mut request, session, handler) = subscribed("fill-never-opened").await;
+    let (peer, mut request, session, handler) = subscribed("fill-never-opened").await;
 
     // Act
     ended_before_its_fill_opens(&session, handler).await;
+    let mut fill = peer.accept_data_stream().await;
 
-    // Assert
+    // Assert: §3.4.1, the failed fill has its stream; a reset may overtake the header
+    assert_eq!(fill.read_to_end().await, Err(CANCELLED));
     assert_eq!(request.response().await.0, SUBSCRIBE_OK);
-    assert_eq!(stream_count(&mut request).await, 0);
+    assert_eq!(stream_count(&mut request).await, 1);
 }
 
 #[tokio::test]

@@ -31,7 +31,7 @@ use crate::modules::moqt::{
         enums::RequestId,
         error_codes::{PublishDoneCode, RequestErrorCode},
     },
-    data_plane::stream::stream_sender::StreamSender,
+    data_plane::{stream::stream_sender::StreamSender, stream_priority::FETCH_TRANSPORT_PRIORITY},
     domains::{connection::Connection, fetch_range},
     runtime::tasks::publish_done_expiry_task::PUBLISH_DONE_GRACE_PERIOD,
 };
@@ -205,6 +205,8 @@ pub(super) struct ServedFill {
     response: Option<Arc<StreamSender>>,
     /// Set once the application can no longer take the fill.
     abandoned: Arc<AtomicBool>,
+    /// Set once the application was given the fill: its range is not empty.
+    handed_out: Arc<AtomicBool>,
 }
 
 /// What a `PendingFill` holds of its fill's place. Dropped with its last clone
@@ -213,7 +215,7 @@ pub(super) struct ServedFill {
 #[derive(Debug)]
 pub(super) struct FillClaim {
     abandoned: Arc<AtomicBool>,
-    handed_out: AtomicBool,
+    handed_out: Arc<AtomicBool>,
     fills_ended: Arc<Notify>,
 }
 
@@ -335,23 +337,71 @@ impl ControlChannel {
         Ok(Some(binding.connection.clone()))
     }
 
-    /// Resets and frees the fills of `subscription_id` that have written
-    /// nothing since `before` was taken.
+    /// Resets and frees the fills of `before` that have written nothing since
+    /// it was taken. One the application holds and has not opened gets its
+    /// stream here, as a failed fill has one (§3.4.1).
     async fn reset_stalled_fills(&self, before: &HashMap<RequestId, u64>) {
         let mut stalled = Vec::new();
+        let mut unopened = Vec::new();
         {
             let mut requests = self.requests();
             requests.fills.retain(|request_id, fill| {
                 let stalls = before.get(request_id) == Some(&fill.written());
                 if stalls {
                     tracing::debug!(request_id, "a fill made no progress; ending it");
-                    stalled.extend(mem::take(&mut fill.response));
+                    match mem::take(&mut fill.response) {
+                        Some(response) => stalled.push(response),
+                        None if fill.handed_out.load(Ordering::Acquire) => {
+                            unopened.push((*request_id, fill.subscription_id));
+                        }
+                        None => {}
+                    }
                 }
                 !stalls
             });
             requests.fills_ended.notify_waiters();
         }
         Self::reset_fills(stalled).await;
+        for (request_id, subscription_id) in unopened {
+            if let Err(error) = self.open_reset_fill(request_id, subscription_id).await {
+                tracing::debug!(request_id, %error, "could not open a fill fetch stream to reset it");
+            }
+        }
+    }
+
+    /// Opens the fill fetch stream of `request_id`, counts it for PUBLISH_DONE
+    /// and resets it after its FETCH_HEADER.
+    async fn open_reset_fill(
+        &self,
+        request_id: RequestId,
+        subscription_id: RequestId,
+    ) -> anyhow::Result<()> {
+        let connection = self
+            .binding
+            .get()
+            .and_then(|binding| binding.connection.upgrade())
+            .ok_or_else(|| anyhow::anyhow!("the connection is gone"))?;
+        // Waits for stream credit no longer than for a fill's progress.
+        let stream = executor::timeout(
+            FILL_STALL_GRACE,
+            connection.open_uni(FETCH_TRANSPORT_PRIORITY),
+        )
+        .await
+        .map_err(|()| anyhow::anyhow!("no stream credit"))??;
+        if let Some(stream) = self.requests().stream_mut(subscription_id) {
+            stream.fill_streams += 1;
+        }
+        let response = StreamSender::new(stream);
+        response
+            .send(
+                &connection
+                    .control
+                    .version()
+                    .encode_fetch_header(request_id)?,
+            )
+            .await?;
+        response.reset(cancelled()).await?;
+        Ok(())
     }
 
     /// Takes the PUBLISH_DONE of `request_id` for its failed REQUEST_UPDATE.
@@ -463,17 +513,19 @@ impl Requests {
             return None;
         }
         let abandoned = Arc::new(AtomicBool::new(false));
+        let handed_out = Arc::new(AtomicBool::new(false));
         self.fills.insert(
             request_id,
             ServedFill {
                 subscription_id,
                 response: None,
                 abandoned: abandoned.clone(),
+                handed_out: handed_out.clone(),
             },
         );
         Some(Arc::new(FillClaim {
             abandoned,
-            handed_out: AtomicBool::new(false),
+            handed_out,
             fills_ended: self.fills_ended.clone(),
         }))
     }
