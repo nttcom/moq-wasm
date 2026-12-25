@@ -889,9 +889,10 @@ mod tests {
             moqt::{
                 control_plane::{
                     control_messages::messages::{
-                        fetch::Fetch as FetchMessage, parameters::group_order::GroupOrder,
-                        publish_namespace::PublishNamespace, subscribe::Subscribe,
-                        subscribe_namespace::SubscribeNamespace, subscribe_ok::SubscribeOk,
+                        fetch::Fetch as FetchMessage, fetch_cancel::FetchCancel,
+                        parameters::group_order::GroupOrder, publish_namespace::PublishNamespace,
+                        subscribe::Subscribe, subscribe_namespace::SubscribeNamespace,
+                        subscribe_ok::SubscribeOk,
                     },
                     enums::{RequestRejection, ResponseMessage},
                     error_codes::DataStreamResetCode,
@@ -901,8 +902,10 @@ mod tests {
                 },
             },
             moqt::{
-                data_plane::stream::stream_sender::StreamSender,
-                version::{CONTROL_MESSAGE_RESPONSE_TIMEOUT, Version},
+                data_plane::stream::{
+                    stream_receiver::StreamReceiveError, stream_sender::StreamSender,
+                },
+                version::{CONTROL_MESSAGE_RESPONSE_TIMEOUT, Notification, Version},
             },
             test_support::{
                 DISCONNECT_TIMEOUT, HANDSHAKE_TIMEOUT, StallingSendStream, accept_namespace,
@@ -918,7 +921,7 @@ mod tests {
                 subscribe_requested, subscribed_track_reader, subscription,
                 unread_events_at_the_limit, use_up_bidi_streams, within,
             },
-            transport::transport_send_stream::TransportSendError,
+            transport::{read_error::ReadError, transport_send_stream::TransportSendError},
         },
         namespace::{
             NamespaceInterest, PrefixUpdateAnswer, PublishNamespaceHandler,
@@ -2255,6 +2258,59 @@ mod tests {
             // Assert: §5.2
             assert!(closed.is_err(), "{scheme}: {closed:?}");
             assert_fetch_cancelled_with_reset_request_stream(scheme, event, request_reply);
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_fetch_resets_a_response_blocked_on_flow_control() {
+        for scheme in SCHEMES {
+            // Arrange: a response beyond the window of a requester that reads none of it
+            let (client, server) = spawn_connected_draft18_sessions(
+                &format!("draft18-fetch-cancel-blocked-{scheme}"),
+                scheme,
+            )
+            .await;
+            let (_subscriber, mut receiver, _handler, sender) =
+                fetch_with_open_response(&client, &server).await;
+            let object = Object {
+                location: location(0, 0),
+                forwarding: ForwardingPreference::Subgroup { subgroup_id: 0 },
+                publisher_priority: 128,
+                status: ObjectStatus::Normal,
+                extension_headers: Default::default(),
+                payload: Bytes::from(vec![0; 16 << 20]),
+                ends_group: false,
+            };
+            let sending = sender.send_object(&object);
+            tokio::pin!(sending);
+            assert!(futures::poll!(&mut sending).is_pending(), "{scheme}");
+            let connection = client.publisher().session.connection();
+            let requester = ControlChannel::of(&connection);
+            let request_id = receiver.request_id;
+
+            // Act: only the request stream is stopped
+            let (sent, event, cancelled) = within(async {
+                tokio::join!(
+                    sending,
+                    server.receive_event(),
+                    requester.notify(Notification::FetchCancel(FetchCancel::new(request_id))),
+                )
+            })
+            .await;
+
+            // Assert: draft-18 §5.2 resets the data stream with CANCELLED (0x1)
+            cancelled.unwrap();
+            assert!(sent.is_err(), "{scheme}: {sent:?}");
+            let event = event.unwrap();
+            assert!(
+                matches!(event, SessionEvent::FetchCancel(_)),
+                "{scheme}: {event:?}"
+            );
+            let read = within(receiver.receive()).await;
+            assert!(
+                matches!(read, Err(StreamReceiveError::Closed(ReadError::Reset(0x1)))),
+                "{scheme}: {read:?}"
+            );
         }
     }
 
