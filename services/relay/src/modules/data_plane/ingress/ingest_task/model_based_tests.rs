@@ -22,8 +22,9 @@ use crate::modules::{
         sequences::{register_published_subscription, upstream_publish_done::UpstreamPublishDone},
         session_workers::session_cleanup::cleanup_session,
     },
+    data_plane::cache::unfinished_bytes::UnfinishedBytes,
     directory::track::{Producer, ProducerState, SubscriptionInitiator},
-    domain::delivery_stats::UNKNOWN_STREAM_COUNT,
+    domain::{delivery_stats::UNKNOWN_STREAM_COUNT, session_peer::SessionPeer},
     session::data_receiver::{
         receiver::{DataReceiver, UpstreamData},
         stream_receiver::StreamReceiver,
@@ -155,6 +156,7 @@ impl Driver {
             publisher_mailbox_sender: mailbox_sender.clone(),
             stamp: CacheStamp::default(),
             publisher_session_span: Span::none(),
+            unfinished: Arc::new(UnfinishedBytes::new(PUBLISHER_SESSION, SessionPeer::Client)),
         };
         let join_handle = tokio::spawn(IngestTask::ingest(
             start,

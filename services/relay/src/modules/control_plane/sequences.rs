@@ -305,6 +305,14 @@ pub(crate) async fn start_ingest(
         persist,
         status_may_change: false,
     };
+    let unfinished = cache_store.unfinished_bytes_of(
+        publisher_session_id,
+        if persist {
+            SessionPeer::Client
+        } else {
+            SessionPeer::Relay
+        },
+    );
     Some(IngestTask::run(
         IngestStart {
             cache: cache_store.get_or_create(&track_key),
@@ -316,6 +324,7 @@ pub(crate) async fn start_ingest(
             publisher_mailbox_sender,
             stamp,
             publisher_session_span,
+            unfinished,
         },
         &Span::current(),
     ))

@@ -1,4 +1,9 @@
-use std::{cmp::Reverse, collections::BinaryHeap, sync::Arc, time::Duration};
+use std::{
+    cmp::Reverse,
+    collections::BinaryHeap,
+    sync::{Arc, Weak},
+    time::Duration,
+};
 
 use dashmap::DashMap;
 
@@ -6,14 +11,17 @@ use crate::modules::{
     data_plane::cache::{
         disk_cache::{DiskCache, DiskSink},
         track_cache::TrackCache,
+        unfinished_bytes::UnfinishedBytes,
     },
-    domain::{session_id::SessionId, track_key::TrackKey},
+    domain::{session_id::SessionId, session_peer::SessionPeer, track_key::TrackKey},
 };
 
 pub(crate) struct TrackCacheStore {
     caches: DashMap<TrackKey, Arc<TrackCache>>,
     disk: Option<DiskCache>,
     memory_cache_bytes: u64,
+    /// The publisher sessions with an ingest, which holds the strong reference.
+    unfinished: DashMap<SessionId, Weak<UnfinishedBytes>>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -39,7 +47,33 @@ impl TrackCacheStore {
             caches: DashMap::new(),
             disk,
             memory_cache_bytes,
+            unfinished: DashMap::new(),
         }
+    }
+
+    /// The count that every ingest from the publisher session shares.
+    pub(crate) fn unfinished_bytes_of(
+        &self,
+        publisher_session_id: SessionId,
+        peer: SessionPeer,
+    ) -> Arc<UnfinishedBytes> {
+        let mut entry = self.unfinished.entry(publisher_session_id).or_default();
+        entry.upgrade().unwrap_or_else(|| {
+            let unfinished = Arc::new(UnfinishedBytes::new(publisher_session_id, peer));
+            *entry = Arc::downgrade(&unfinished);
+            unfinished
+        })
+    }
+
+    fn unfinished_bytes(&self) -> u64 {
+        let mut total = 0;
+        self.unfinished.retain(|_, session| {
+            session
+                .upgrade()
+                .inspect(|session| total += session.held())
+                .is_some()
+        });
+        total
     }
 
     pub(crate) fn get(&self, track_key: &TrackKey) -> Option<Arc<TrackCache>> {
@@ -115,7 +149,9 @@ impl TrackCacheStore {
     }
 
     fn evict_memory_over_cap(&self, entries: &[(TrackKey, Arc<TrackCache>)]) {
-        let mut total: u64 = entries.iter().map(|(_, track)| track.memory_bytes()).sum();
+        // Unfinished objects cannot be evicted; complete ones make room for them.
+        let cached: u64 = entries.iter().map(|(_, track)| track.memory_bytes()).sum();
+        let mut total = cached + self.unfinished_bytes();
         if total <= self.memory_cache_bytes {
             return;
         }
@@ -219,6 +255,29 @@ mod tests {
         tokio::time::advance(Duration::from_secs(31)).await;
         store.evict(ttl);
         assert!(store.get(&key).is_none());
+    }
+
+    #[test]
+    fn unfinished_objects_push_complete_ones_out_of_a_full_cache() {
+        // Arrange: two complete objects that just fit
+        let key = TrackKey::new(ns("ns"), "track");
+        let object_bytes = OBJECT_OVERHEAD_BYTES + b"payload".len() as u64;
+        let store = TrackCacheStore::with_disk(None, 2 * object_bytes);
+        let cache = store.get_or_create(&key);
+        insert_closed_group(&cache, 0, &[0]);
+        insert_closed_group(&cache, 1, &[0]);
+        store.evict(Duration::from_secs(60));
+        let before = cache.memory_bytes();
+        let publisher = store.unfinished_bytes_of(1, SessionPeer::Client);
+        let mut arriving = publisher.object();
+
+        // Act
+        assert!(arriving.add(1));
+        store.evict(Duration::from_secs(60));
+
+        // Assert
+        assert_eq!(before, 2 * object_bytes);
+        assert_eq!(cache.memory_bytes(), object_bytes);
     }
 
     #[test]

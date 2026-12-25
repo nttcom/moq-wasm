@@ -8,6 +8,7 @@ use tracing::Span;
 
 use crate::modules::test_support::ns;
 use crate::modules::{
+    data_plane::cache::unfinished_bytes::UnfinishedBytes,
     data_plane::{
         cache::{
             cached_object::CacheStamp,
@@ -24,6 +25,7 @@ use crate::modules::{
             track_reader::{TrackReadExit, read_track},
         },
     },
+    domain::session_peer::SessionPeer,
     domain::{
         delivery_control::DeliveryControl,
         delivery_stats::{DeliveryCounters, DeliveryStats},
@@ -282,10 +284,20 @@ impl RelayHarness {
                 publisher_mailbox_sender,
                 stop_receiver,
                 stamp,
+                unfinished: Arc::new(UnfinishedBytes::new(1, SessionPeer::Client)),
             },
             publisher_mailbox_receiver,
             stop_sender,
         }
+    }
+
+    /// Lets the publisher hold `limit` bytes of unfinished objects.
+    pub(crate) fn limit_unfinished_bytes(&mut self, limit: u64) {
+        self.ingest.unfinished = Arc::new(UnfinishedBytes::with_limit(1, limit));
+    }
+
+    pub(crate) fn unfinished_bytes(&self) -> u64 {
+        self.ingest.unfinished.held()
     }
 
     pub(crate) fn track_key(&self) -> &TrackKey {

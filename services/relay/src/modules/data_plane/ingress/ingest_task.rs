@@ -11,7 +11,9 @@ use crate::logging::{link_span, relay_hostname};
 use crate::modules::{
     data_plane::{
         PUBLISH_DONE_GRACE_PERIOD,
-        cache::{cached_object::CacheStamp, track_cache::TrackCache},
+        cache::{
+            cached_object::CacheStamp, track_cache::TrackCache, unfinished_bytes::UnfinishedBytes,
+        },
         ingress::track_reader::{TrackReadExit, read_track},
     },
     domain::{publish_done_reason::PublishDoneReason, session_id::SessionId, track_key::TrackKey},
@@ -27,6 +29,7 @@ pub(crate) struct TrackIngest {
     pub(crate) publisher_mailbox_sender: mpsc::UnboundedSender<SessionEvent>,
     pub(crate) stop_receiver: watch::Receiver<bool>,
     pub(crate) stamp: CacheStamp,
+    pub(crate) unfinished: Arc<UnfinishedBytes>,
 }
 
 pub(crate) struct IngestStart {
@@ -39,6 +42,7 @@ pub(crate) struct IngestStart {
     pub(crate) publisher_mailbox_sender: mpsc::UnboundedSender<SessionEvent>,
     pub(crate) stamp: CacheStamp,
     pub(crate) publisher_session_span: Span,
+    pub(crate) unfinished: Arc<UnfinishedBytes>,
 }
 
 #[derive(Clone, Debug)]
@@ -112,7 +116,7 @@ impl IngestTask {
             publisher_mailbox_sender,
             stamp,
             publisher_session_span,
-            ..
+            unfinished,
         } = start;
         let _serving = ServingPublisher::start(
             &cache,
@@ -172,6 +176,7 @@ impl IngestTask {
             publisher_mailbox_sender: publisher_mailbox_sender.clone(),
             stop_receiver,
             stamp,
+            unfinished,
         };
         let track_span = tracing::info_span!(
             parent: &publisher_session_span,
@@ -247,6 +252,7 @@ mod tests {
     use super::*;
     use crate::modules::test_support::ns;
     use crate::modules::{
+        domain::session_peer::SessionPeer,
         session::{Session, data_receiver::stream_receiver::StreamReceiver},
         test_support::{
             closed_spans::ClosedSpans,
@@ -261,6 +267,10 @@ mod tests {
 
     const FIRST_PUBLISHER: SessionId = 1;
     const SECOND_PUBLISHER: SessionId = 2;
+
+    fn unfinished_bytes() -> Arc<UnfinishedBytes> {
+        Arc::new(UnfinishedBytes::new(FIRST_PUBLISHER, SessionPeer::Client))
+    }
 
     struct UpstreamPublisher {
         recorded: RecordedControlMessages,
@@ -303,6 +313,7 @@ mod tests {
                 publisher_mailbox_sender,
                 stamp: CacheStamp::default(),
                 publisher_session_span: Span::none(),
+                unfinished: unfinished_bytes(),
             },
             request_span,
         );
@@ -328,6 +339,7 @@ mod tests {
             publisher_mailbox_sender,
             stamp: CacheStamp::default(),
             publisher_session_span: Span::none(),
+            unfinished: unfinished_bytes(),
         }
     }
 
