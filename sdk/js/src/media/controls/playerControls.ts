@@ -4,7 +4,7 @@ import type { LivePlayer, LivePlayerState, LivePlayerStats, Packaging } from '..
 import { type CatchUp, DEFAULT_BUFFER_POLICY } from '../player/livePlayout'
 import { formatElapsed } from '../player/mediaTimeline'
 import type { PlayerLogLevel } from '../player/trackContext'
-import { CONTROLS_MARKUP } from './controlsMarkup'
+import { type ControlTexts, controlTexts, controlsMarkup } from './controlsMarkup'
 import { getErrorMessage } from '../internal/status'
 import { callPage } from '../internal/callPage'
 import type { MediaCatalogTrack } from '../catalog'
@@ -16,11 +16,15 @@ const POINTER_IDLE_MS = 2_500
 
 /// The arrow keys skip wherever the focus is, so a page holds one of these.
 /// What `onLog` throws is reported with `reportError`.
+/// Titles and ARIA labels are Japanese when the nearest `lang` attribute of the
+/// container, its own or an ancestor's (else the document's), starts with `ja`,
+/// and English otherwise. It is read once, at construction.
 export class PlayerControls {
   readonly seekbar: HTMLInputElement
   private seeking = false
   private pointerIdleTimer: ReturnType<typeof setTimeout> | undefined
   private readonly markup: ChildNode[]
+  private readonly text: ControlTexts
   private readonly listeners = new AbortController()
 
   private readonly onLog: (level: PlayerLogLevel, message: string) => void
@@ -36,7 +40,8 @@ export class PlayerControls {
     }
     container.classList.add('viewer-stage')
     const template = document.createElement('template')
-    template.innerHTML = CONTROLS_MARKUP
+    this.text = controlTexts(container.closest('[lang]')?.getAttribute('lang') ?? document.documentElement.lang)
+    template.innerHTML = controlsMarkup(this.text)
     this.markup = Array.from(template.content.childNodes)
     container.append(template.content)
     this.seekbar = this.part<HTMLInputElement>('seekbar')
@@ -203,7 +208,7 @@ export class PlayerControls {
       return
     }
     button.textContent = paused ? '▶' : '❚❚'
-    button.setAttribute('aria-label', paused ? 'Play' : 'Pause')
+    button.setAttribute('aria-label', paused ? this.text.play : this.text.pause)
     button.setAttribute('aria-pressed', String(paused))
   }
 
@@ -230,8 +235,9 @@ export class PlayerControls {
   private renderFullscreen(): void {
     const fullscreen = document.fullscreenElement === this.container
     const button = this.part('fullscreen')
-    button.setAttribute('aria-label', fullscreen ? 'Exit fullscreen' : 'Fullscreen')
-    button.title = fullscreen ? '全画面を終了' : '全画面'
+    const label = fullscreen ? this.text.exitFullscreen : this.text.fullscreen
+    button.setAttribute('aria-label', label)
+    button.title = label
     this.markPointerActive()
   }
 
