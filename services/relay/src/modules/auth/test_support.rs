@@ -219,7 +219,14 @@ fn relay_server_authenticating(
 }
 
 pub(crate) fn client_endpoint(authorization_token: Option<String>) -> Endpoint<QUIC> {
-    client_endpoint_offering(authorization_token, moqt::DEFAULT_VERSIONS)
+    client_endpoint_offering(
+        authorization_token,
+        &[
+            moqt::Version::Draft18,
+            moqt::Version::Draft14,
+            moqt::Version::Draft23,
+        ],
+    )
 }
 
 fn client_endpoint_offering(
