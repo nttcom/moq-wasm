@@ -2,14 +2,18 @@ mod otlp_export;
 mod rate_limiter;
 mod report;
 
-use std::{net::IpAddr, sync::Arc};
+use std::{
+    net::IpAddr,
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use auth_token::{ANONYMOUS_APP_ID, VtsVerifyError};
 use http_body_util::{BodyExt, LengthLimitError, Limited};
 use hyper::{HeaderMap, StatusCode, body::Incoming};
 
 use rate_limiter::RateLimiter;
-use report::parse_report;
+use report::{bound_record_times, parse_report};
 use telemetry::client_report::ClientReport;
 
 use crate::{app_verifier::AppVerifier, config::OtlpEndpoints, otlp};
@@ -90,7 +94,8 @@ impl ClientTelemetry {
             }
             Err(error) => return Err(Rejection::Invalid(anyhow::anyhow!(error))),
         };
-        let report = parse_report(&body).map_err(Rejection::Invalid)?;
+        let mut report = parse_report(&body).map_err(Rejection::Invalid)?;
+        bound_record_times(&mut report, unix_now_ms());
         let app_id = self.app_id(report.token.as_deref()).await?;
         self.export(&report, &app_id).await
     }
@@ -146,9 +151,19 @@ impl ClientTelemetry {
     }
 }
 
+fn unix_now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("the system clock is after the Unix epoch")
+        .as_millis() as u64
+}
+
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::{
+        sync::Arc,
+        time::{SystemTime, UNIX_EPOCH},
+    };
 
     use http_server::testing::StubServer;
     use hyper::StatusCode;
@@ -284,6 +299,73 @@ mod tests {
         // Assert
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         assert!(collector.requests().is_empty());
+    }
+
+    fn times(value: &Value, times: &mut Vec<u64>) {
+        match value {
+            Value::Object(fields) => {
+                for (name, value) in fields {
+                    if name.ends_with("TimeUnixNano") || name == "timeUnixNano" {
+                        times.push(value.as_str().unwrap().parse::<u64>().unwrap() / 1_000_000);
+                    } else {
+                        self::times(value, times);
+                    }
+                }
+            }
+            Value::Array(values) => values.iter().for_each(|value| self::times(value, times)),
+            _ => {}
+        }
+    }
+
+    #[tokio::test]
+    async fn record_times_over_a_day_off_the_server_s_clock_are_forwarded_as_the_receive_time() {
+        // Arrange: 100 logs each on a day of its own, and records dated 1970 and 2100
+        const DAY_MS: u64 = 86_400_000;
+        const IN_2100_MS: u64 = 4_102_444_800_000;
+        let collector = collector().await;
+        let observability = observability(&collector, None).await;
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let logs: Vec<Value> = (2..=101)
+            .map(|days| json!({ "timeMs": now_ms - days * DAY_MS, "level": "warn", "target": "moqt", "message": "m" }))
+            .collect();
+        let body = json!({
+            "clientId": "c1",
+            "page": "p",
+            "logs": logs,
+            "stats": [{ "timeMs": IN_2100_MS, "values": { "bufferMs": 100 } }],
+            "publisherStats": [{ "timeMs": 1, "audio": { "encodedKbps": 64 } }],
+            "spans": [{
+                "traceId": "0123456789abcdef0123456789abcdef",
+                "spanId": "0123456789abcdef",
+                "name": "s",
+                "startTimeMs": 1,
+                "endTimeMs": IN_2100_MS,
+            }],
+        });
+
+        // Act
+        let status = post(&observability, body.to_string()).await;
+
+        // Assert
+        assert_eq!(status, StatusCode::ACCEPTED);
+        let mut forwarded_times = Vec::new();
+        for (_, body) in forwarded(&collector) {
+            times(&serde_json::from_str(&body).unwrap(), &mut forwarded_times);
+        }
+        assert_eq!(forwarded_times.len(), 104);
+        let off: Vec<u64> = forwarded_times
+            .into_iter()
+            .filter(|time_ms| time_ms.abs_diff(now_ms) > DAY_MS)
+            .collect();
+        assert!(
+            off.is_empty(),
+            "{} times are off: {:?}",
+            off.len(),
+            &off[..off.len().min(3)]
+        );
     }
 
     #[tokio::test]
