@@ -21,6 +21,7 @@ pub(crate) async fn serve(
     ctx: &RelayContext,
     session_id: SessionId,
     track_key: &TrackKey,
+    subscription_request_id: u64,
     fill: Fill,
     running_fetches: &Arc<RunningFetches>,
 ) {
@@ -34,6 +35,7 @@ pub(crate) async fn serve(
     };
     let handler = FillFetch {
         track_key: track_key.clone(),
+        subscription_request_id,
         fill,
         group_order,
         session_id,
@@ -48,6 +50,7 @@ pub(crate) async fn serve(
 /// and refused by resetting that stream.
 struct FillFetch {
     track_key: TrackKey,
+    subscription_request_id: u64,
     fill: Fill,
     group_order: GroupOrder,
     session_id: SessionId,
@@ -78,6 +81,10 @@ impl FetchHandler for FillFetch {
 
     fn request_id(&self) -> u64 {
         self.fill.request_id
+    }
+
+    fn fill_of(&self) -> Option<u64> {
+        Some(self.subscription_request_id)
     }
 
     fn group_order(&self) -> GroupOrder {
@@ -157,10 +164,11 @@ mod tests {
     use bytes::Bytes;
     use moqt::{
         SessionEvent, Version,
-        object::Location,
+        object::{ContentExists, Location},
         publish::{GroupBoundary, OriginalPublisher, OutgoingObject, Retention},
         test_support::{RawPeer, RawRequestStream},
     };
+    use tokio::sync::mpsc;
 
     use crate::modules::{
         auth::test_support::{
@@ -375,5 +383,124 @@ mod tests {
         // Assert: draft-23 §3.2, one parameter, LARGEST_OBJECT (0x09) {0, 0}
         assert_eq!(response, REQUEST_OK);
         assert_eq!(payload[..4], [1, 0x09, 0, 0]);
+    }
+
+    struct HoldingPublisher {
+        fetches: mpsc::UnboundedReceiver<u64>,
+        cancels: mpsc::UnboundedReceiver<u64>,
+    }
+
+    /// Accepts every SUBSCRIBE with Largest Object {0, 3} and answers no FETCH.
+    async fn holding_publisher(relay: &RunningRelay) -> HoldingPublisher {
+        let publisher = connect_draft23_client(relay).await;
+        publish_namespace(&publisher, NAMESPACE).await;
+        let (fetch_sender, fetches) = mpsc::unbounded_channel();
+        let (cancel_sender, cancels) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            let mut held_fetches = Vec::new();
+            let mut held_subscribes = Vec::new();
+            while let Ok(event) = publisher.receive_event().await {
+                match event {
+                    SessionEvent::Subscribe(handler) => {
+                        let location = Location {
+                            group_id: 0,
+                            object_id: 3,
+                        };
+                        handler
+                            .ok(0, ContentExists::True { location })
+                            .await
+                            .unwrap();
+                        held_subscribes.push(handler);
+                    }
+                    SessionEvent::Fetch(handler) => {
+                        let _ = fetch_sender.send(handler.request_id);
+                        held_fetches.push(handler);
+                    }
+                    SessionEvent::FetchCancel(handler) => {
+                        let _ = cancel_sender.send(handler.request_id());
+                    }
+                    _ => {}
+                }
+            }
+        });
+        HoldingPublisher { fetches, cancels }
+    }
+
+    /// A viewer whose relay holds one publisher that answers no FETCH.
+    async fn viewer_of_a_holding_publisher() -> (RunningRelay, HoldingPublisher, RawPeer) {
+        let relay = spawn_relay_offering(
+            app_token(Some(""), Some("")),
+            Arc::new(NoopRelayRouteRegistry),
+            &[Version::Draft23],
+        );
+        let publisher = holding_publisher(&relay).await;
+        let peer = RawPeer::connect(relay.port, Version::Draft23, Some("jwt")).await;
+        (relay, publisher, peer)
+    }
+
+    async fn next(receiver: &mut mpsc::UnboundedReceiver<u64>) -> u64 {
+        tokio::time::timeout(Duration::from_secs(5), receiver.recv())
+            .await
+            .expect("the publisher should hear from the relay")
+            .expect("the publisher session should stay open")
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_subscribe_cancels_the_upstream_fetch_of_its_fill() {
+        // Arrange
+        let (_relay, mut publisher, peer) = viewer_of_a_holding_publisher().await;
+        let mut subscription = subscribe(&peer, FILL_CURRENT_GROUP).await;
+        let upstream = next(&mut publisher.fetches).await;
+
+        // Act
+        subscription.cancel().await;
+
+        // Assert
+        assert_eq!(next(&mut publisher.cancels).await, upstream);
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_subscribe_cancels_the_upstream_fetches_of_its_update_fills() {
+        // Arrange: REQUEST_UPDATEs with Request IDs 2 and 4
+        let (_relay, mut publisher, peer) = viewer_of_a_holding_publisher().await;
+        let mut subscription = subscribe(&peer, NO_PARAMETERS).await;
+        let mut upstream = Vec::new();
+        for request_id in [2, 4] {
+            subscription
+                .send(
+                    REQUEST_UPDATE,
+                    &[&[request_id], FILL_CURRENT_GROUP].concat(),
+                )
+                .await;
+            assert_eq!(subscription.response().await.0, REQUEST_OK);
+            upstream.push(next(&mut publisher.fetches).await);
+        }
+
+        // Act
+        subscription.cancel().await;
+
+        // Assert
+        let mut cancelled = vec![
+            next(&mut publisher.cancels).await,
+            next(&mut publisher.cancels).await,
+        ];
+        cancelled.sort_unstable();
+        upstream.sort_unstable();
+        assert_eq!(cancelled, upstream);
+    }
+
+    #[tokio::test]
+    async fn a_leaving_session_cancels_the_upstream_fetch_of_its_fill() {
+        // Arrange
+        let (_relay, mut publisher, peer) = viewer_of_a_holding_publisher().await;
+        let subscription = subscribe(&peer, FILL_CURRENT_GROUP).await;
+        let upstream = next(&mut publisher.fetches).await;
+
+        // Act
+        drop(subscription);
+        drop(peer);
+
+        // Assert
+        assert_eq!(next(&mut publisher.cancels).await, upstream);
     }
 }

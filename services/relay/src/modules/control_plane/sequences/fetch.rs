@@ -118,11 +118,10 @@ impl CachedFetch {
         }
         // An object that arrived after the range was resolved is not in the
         // response.
-        let largest_object = [self.known_largest, cache.largest_known()]
-            .into_iter()
-            .flatten()
-            .filter(|largest| holds(end_location, *largest))
-            .max();
+        let largest_object = self
+            .known_largest
+            .or_else(|| cache.largest_known())
+            .filter(|largest| holds(end_location, *largest));
         if let Err(e) = handler
             .ok(false, end_location, largest_object, track_properties)
             .await
@@ -365,7 +364,7 @@ impl Fetch {
             source => source,
         };
 
-        let running_fetch = running_fetches.register(request_id);
+        let running_fetch = running_fetches.register_fill(request_id, handler.fill_of());
         match source {
             FetchSource::Cache(source) => {
                 let cached = CachedFetch {
@@ -1934,6 +1933,39 @@ mod tests {
             // Assert: draft-23 §3.2
             assert_eq!(*largest_objects.lock().unwrap(), vec![largest], "{end:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_known_largest_past_the_end_is_not_replaced_by_a_smaller_cached_one() {
+        // Arrange: the track was at {5, 0} as the FETCH arrived, and the cache holds {0, 1}
+        let cache_store = Arc::new(TrackCacheStore::new());
+        let track_key = TrackKey::new(ns("ns"), "track");
+        let cache = cache_store.get_or_create(&track_key);
+        insert_closed_group(&cache, 0, &[0, 1]);
+        let handler =
+            MockFetchHandler::fetching(standalone_fetch_params(location(0, 0), location(0, 2)));
+        let largest_objects = handler.largest_objects.clone();
+        let ctx = RelayContext::for_test(
+            session_repository_with_sessions(Vec::new(), VerifiedToken::full_access()).await,
+        );
+        let cached = CachedFetch {
+            session_id: 2,
+            track_key,
+            start_location: location(0, 0),
+            source: CacheTarget {
+                cache,
+                end_location: location(0, 2),
+            },
+            known_largest: Some(location(5, 0)),
+            fill_budget: FillBudget::new(None, std::time::Duration::from_secs(1)),
+            running_fetch: Arc::new(RunningFetches::default()).register(0),
+        };
+
+        // Act
+        cached.serve(&ctx, &handler).await;
+
+        // Assert: draft-23 §3.2
+        assert_eq!(*largest_objects.lock().unwrap(), vec![None]);
     }
 
     #[tokio::test]
