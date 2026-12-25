@@ -38,11 +38,11 @@ impl PublishNamespaceDone {
         ) {
             Withdrawal::Withdrawn(removal) => removal,
             Withdrawal::Ignored => {
-                tracing::debug!(session_id, request_id, %track_namespace, "withdrawal of a replaced namespace subscription ignored");
+                tracing::debug!(session_id = session_id.as_u64(), request_id, %track_namespace, "withdrawal of a replaced namespace subscription ignored");
                 return;
             }
             Withdrawal::Deferred => {
-                tracing::debug!(session_id, request_id, %track_namespace, "withdrawal under a namespace subscription being replaced deferred");
+                tracing::debug!(session_id = session_id.as_u64(), request_id, %track_namespace, "withdrawal under a namespace subscription being replaced deferred");
                 return;
             }
             Withdrawal::NotPublished => {
@@ -135,7 +135,7 @@ impl PublishNamespaceDone {
             .unsubscribe_namespace(session_id, subscribed.clone())
             .await
         {
-            tracing::debug!(%error, session_id, track_namespace = %subscribed, "failed to unsubscribe the withdrawn namespace");
+            tracing::debug!(%error, session_id = session_id.as_u64(), track_namespace = %subscribed, "failed to unsubscribe the withdrawn namespace");
         }
     }
 
@@ -209,10 +209,10 @@ mod tests {
     };
 
     const NAMESPACE: &str = "room/alice";
-    const LEAVING_PUBLISHER: SessionId = 1;
-    const REMAINING_PUBLISHER: SessionId = 2;
-    const NAMESPACE_SUBSCRIBER: SessionId = 3;
-    const FORMER_PUBLISHER: SessionId = 5;
+    const LEAVING_PUBLISHER: SessionId = SessionId::new(1);
+    const REMAINING_PUBLISHER: SessionId = SessionId::new(2);
+    const NAMESPACE_SUBSCRIBER: SessionId = SessionId::new(3);
+    const FORMER_PUBLISHER: SessionId = SessionId::new(5);
     const EARLIER_REQUEST: u64 = 0;
     const LATER_REQUEST: u64 = 2;
 
@@ -480,7 +480,7 @@ mod tests {
     #[tokio::test]
     async fn a_namespace_its_publisher_relay_withdraws_ends_the_subscription_there() {
         // Arrange
-        const PUBLISHER_RELAY: SessionId = 4;
+        const PUBLISHER_RELAY: SessionId = SessionId::new(4);
         let repository =
             session_repository_with_sessions(Vec::new(), VerifiedToken::full_access()).await;
         let recorded = add_recorded_relay_session(&repository, PUBLISHER_RELAY).await;
@@ -512,7 +512,7 @@ mod tests {
         );
     }
 
-    const REMOTE_RELAY: SessionId = 4;
+    const REMOTE_RELAY: SessionId = SessionId::new(4);
 
     async fn relay_announcing_to_a_remote_relay() -> (
         RelayContext,

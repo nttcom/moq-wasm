@@ -128,7 +128,7 @@ impl PendingSubscribes {
                     else {
                         continue;
                     };
-                    tracing::error!(session_id, request_id, %error, "SUBSCRIBE wait panicked");
+                    tracing::error!(session_id = session_id.as_u64(), request_id, %error, "SUBSCRIBE wait panicked");
                     (
                         request_id,
                         WaitEnd::Failed(CreationFailure::lookup_failed()),
@@ -167,8 +167,8 @@ mod tests {
         },
     };
 
-    const PUBLISHER: SessionId = 1;
-    const SUBSCRIBER: SessionId = 2;
+    const PUBLISHER: SessionId = SessionId::new(1);
+    const SUBSCRIBER: SessionId = SessionId::new(2);
 
     fn track() -> TrackKey {
         TrackKey::new(ns("ns"), "track")
@@ -209,7 +209,7 @@ mod tests {
         let route_registry = Arc::new(InMemoryRouteRegistry::default());
         let workers = RunningSessionWorkers::start_with_route_registry(route_registry.clone());
         let first = workers.connect(PUBLISHER).await;
-        let second = workers.connect(3).await;
+        let second = workers.connect(SessionId::new(3)).await;
         let subscriber = workers.connect(SUBSCRIBER).await;
         first.publish_namespace("ns");
         second.publish_namespace("ns");
@@ -365,7 +365,7 @@ mod tests {
         // Arrange: the second subscriber waits for the creation the first started
         let (workers, publisher, creator, creator_subscribe) =
             subscribe_waiting_for_its_publisher().await;
-        let joiner = workers.connect(3).await;
+        let joiner = workers.connect(SessionId::new(3)).await;
         let joiner_subscribe = joiner.subscribe(&track());
         settle().await;
 

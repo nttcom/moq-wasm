@@ -224,7 +224,7 @@ mod tests {
 
     use super::session_event_span;
     use crate::modules::{
-        session::moqt_session_event::MoqtSessionEvent,
+        domain::session_id::SessionId, session::moqt_session_event::MoqtSessionEvent,
         test_support::mock_session::MockSubscribeHandler,
     };
 
@@ -244,7 +244,7 @@ mod tests {
         }));
 
         // Act
-        let span = session_event_span(1, &Span::none(), None, &event);
+        let span = session_event_span(SessionId::new(1), &Span::none(), None, &event);
 
         // Assert
         let trace_id = span.context().span().span_context().trace_id();

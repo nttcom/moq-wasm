@@ -82,8 +82,8 @@ mod tests {
         },
     };
 
-    const DEPARTING_RELAY: SessionId = 9;
-    const OTHER_PUBLISHER: SessionId = 3;
+    const DEPARTING_RELAY: SessionId = SessionId::new(9);
+    const OTHER_PUBLISHER: SessionId = SessionId::new(3);
 
     async fn context(departing_peer: SessionPeer) -> (RelayContext, RecordedControlMessages) {
         let mut repository = detached_session_repository();

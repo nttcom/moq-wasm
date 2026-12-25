@@ -126,7 +126,7 @@ impl SessionWorker {
                     Err(error) => {
                         worker.session_span.in_scope(|| {
                             tracing::warn!(
-                                session_id,
+                                session_id = session_id.as_u64(),
                                 %error,
                                 "session event stream ended without a close; cleaning up"
                             );
@@ -430,7 +430,11 @@ impl SessionWorker {
                         ..
                     }) => {
                         event_span.in_scope(|| {
-                            tracing::debug!(session_id, request_id, "pending SUBSCRIBE cancelled");
+                            tracing::debug!(
+                                session_id = session_id.as_u64(),
+                                request_id,
+                                "pending SUBSCRIBE cancelled"
+                            );
                         });
                         subscribe.cancel(&self.ctx).instrument(event_span).await;
                         self.handle_follow_ups(follow_ups).await;
@@ -488,7 +492,10 @@ impl SessionWorker {
                 // §6.1: a downstream SUBSCRIBE for the track still reaches it
                 // through an upstream SUBSCRIBE.
                 event_span.in_scope(|| {
-                    tracing::info!(session_id, "upstream peer sends no PUBLISH for the track");
+                    tracing::info!(
+                        session_id = session_id.as_u64(),
+                        "upstream peer sends no PUBLISH for the track"
+                    );
                 });
             }
             MoqtSessionEvent::PublishNamespaceCancel(handler) => {
@@ -508,10 +515,14 @@ impl SessionWorker {
                     || self.held_subscription_requests.len() < held;
                 event_span.in_scope(|| {
                     if cancelled_running || cancelled_held {
-                        tracing::debug!(session_id, request_id, "FETCH cancelled");
+                        tracing::debug!(
+                            session_id = session_id.as_u64(),
+                            request_id,
+                            "FETCH cancelled"
+                        );
                     } else {
                         tracing::debug!(
-                            session_id,
+                            session_id = session_id.as_u64(),
                             request_id,
                             "FETCH_CANCEL for an unknown or finished FETCH"
                         );
@@ -521,9 +532,12 @@ impl SessionWorker {
             MoqtSessionEvent::Disconnected() | MoqtSessionEvent::ProtocolViolation() => {
                 event_span.in_scope(|| {
                     if matches!(event, MoqtSessionEvent::Disconnected()) {
-                        tracing::info!(session_id, "session disconnected");
+                        tracing::info!(session_id = session_id.as_u64(), "session disconnected");
                     } else {
-                        tracing::info!(session_id, "session closed for a protocol violation");
+                        tracing::info!(
+                            session_id = session_id.as_u64(),
+                            "session closed for a protocol violation"
+                        );
                     }
                 });
                 self.leave().instrument(event_span).await;
@@ -662,6 +676,7 @@ mod tests {
         subscribe::{FilterType, SubscribeOption},
     };
 
+    use crate::modules::domain::session_id::SessionId;
     use crate::modules::domain::track_key::{TrackKey, TrackName};
     use crate::modules::test_support::ns;
     use crate::modules::{
@@ -870,8 +885,8 @@ mod tests {
 
     async fn held_forwarded_publish() -> HeldForwardedPublish {
         let workers = RunningSessionWorkers::start();
-        let publisher = workers.connect(1).await;
-        let subscriber = workers.connect(2).await;
+        let publisher = workers.connect(SessionId::new(1)).await;
+        let subscriber = workers.connect(SessionId::new(2)).await;
         publisher.publish_namespace("ns");
         settle().await;
         subscriber.subscribe_namespace("ns", NamespaceInterest::NamespacesAndTracks);
@@ -966,9 +981,9 @@ mod tests {
         // Arrange: a subscription of a cached track, and a forwarded PUBLISH of
         // another track the subscriber has yet to answer
         let workers = RunningSessionWorkers::start();
-        let publisher_a = workers.connect(1).await;
-        let publisher_b = workers.connect(2).await;
-        let subscriber = workers.connect(3).await;
+        let publisher_a = workers.connect(SessionId::new(1)).await;
+        let publisher_b = workers.connect(SessionId::new(2)).await;
+        let subscriber = workers.connect(SessionId::new(3)).await;
         let track_a = TrackKey::new(ns("app/room"), "video");
         let track_b = TrackKey::new(ns("other"), "audio");
         insert_closed_group(&workers.cache_store.get_or_create(&track_a), 0, &[0]);
@@ -983,7 +998,9 @@ mod tests {
         let publish_b = subscriber.pending_publishes()[0];
 
         // Act: the publisher leaves, and the Joining FETCH arrives before PUBLISH_DONE
-        workers.local_pub_sub_directory.remove_session(1);
+        workers
+            .local_pub_sub_directory
+            .remove_session(SessionId::new(1));
         let fetch = subscriber.joining_fetch(sub_a);
         settle().await;
         subscriber.answer_publish(publish_b, PublishAnswer::Refuse);
@@ -1001,8 +1018,8 @@ mod tests {
     async fn a_joining_fetch_of_a_refused_subscribe_does_not_wait_for_a_forwarded_publish() {
         // Arrange
         let workers = RunningSessionWorkers::start();
-        let publisher = workers.connect(1).await;
-        let subscriber = workers.connect(2).await;
+        let publisher = workers.connect(SessionId::new(1)).await;
+        let subscriber = workers.connect(SessionId::new(2)).await;
         subscriber.subscribe_namespace("room", NamespaceInterest::Tracks);
         let refused = subscriber.subscribe(&TrackKey::new(ns("other"), "x"));
         settle().await;
@@ -1069,7 +1086,7 @@ mod tests {
         assert!(
             held.workers
                 .local_pub_sub_directory
-                .get_downstream_subscription(2, held.downstream_request_id)
+                .get_downstream_subscription(SessionId::new(2), held.downstream_request_id)
                 .is_none(),
             "the downstream subscription remained after UNSUBSCRIBE"
         );
@@ -1108,7 +1125,7 @@ mod tests {
     async fn a_publish_on_a_draining_relay_with_no_subscriber_is_unsubscribed_after_publish_ok() {
         // Arrange
         let workers = RunningSessionWorkers::start();
-        let publisher = workers.connect(1).await;
+        let publisher = workers.connect(SessionId::new(1)).await;
         workers.local_pub_sub_directory.begin_draining(0);
 
         // Act
@@ -1127,8 +1144,8 @@ mod tests {
     async fn a_publish_on_a_draining_relay_with_a_waiting_subscriber_is_kept() {
         // Arrange
         let workers = RunningSessionWorkers::start();
-        let publisher = workers.connect(1).await;
-        let subscriber = workers.connect(2).await;
+        let publisher = workers.connect(SessionId::new(1)).await;
+        let subscriber = workers.connect(SessionId::new(2)).await;
         subscriber.subscribe_awaiting(&published_track(), std::time::Duration::from_secs(30));
         settle().await;
         workers.local_pub_sub_directory.begin_draining(0);
@@ -1145,7 +1162,7 @@ mod tests {
     async fn a_publish_on_a_relay_that_is_not_draining_is_kept() {
         // Arrange
         let workers = RunningSessionWorkers::start();
-        let publisher = workers.connect(1).await;
+        let publisher = workers.connect(SessionId::new(1)).await;
 
         // Act
         publisher.publish(&published_track());
@@ -1160,8 +1177,8 @@ mod tests {
     async fn offered_publish_on_a_draining_relay()
     -> (RunningSessionWorkers, ScriptedPeer, ScriptedPeer, u64, u64) {
         let workers = RunningSessionWorkers::start();
-        let publisher = workers.connect(1).await;
-        let subscriber = workers.connect(2).await;
+        let publisher = workers.connect(SessionId::new(1)).await;
+        let subscriber = workers.connect(SessionId::new(2)).await;
         subscriber.subscribe_namespace("ns", NamespaceInterest::NamespacesAndTracks);
         settle().await;
         workers.local_pub_sub_directory.begin_draining(0);

@@ -217,7 +217,7 @@ struct Harness {
     directory: Arc<InMemoryLocalPubSubDirectory>,
     namespaces: NamespaceState,
     slots: Vec<Slot>,
-    next_session_id: SessionId,
+    next_session_id: u64,
     next_request_id: u64,
     publish_namespaces: BTreeMap<(SessionId, usize), SessionPeer>,
     namespace_subscriptions: BTreeMap<(SessionId, usize, usize), SessionPeer>,
@@ -237,13 +237,13 @@ impl Harness {
                 .iter()
                 .enumerate()
                 .map(|(index, peer)| Slot {
-                    session_id: index as SessionId + 1,
+                    session_id: SessionId::new(index as u64 + 1),
                     peer: *peer,
                     in_flight: None,
                     publishing: false,
                 })
                 .collect(),
-            next_session_id: SLOT_PEERS.len() as SessionId + 1,
+            next_session_id: SLOT_PEERS.len() as u64 + 1,
             next_request_id: 1,
             publish_namespaces: BTreeMap::new(),
             namespace_subscriptions: BTreeMap::new(),
@@ -703,7 +703,7 @@ impl Harness {
                 self.namespace_subscriptions
                     .retain(|(subscriber, _, _), _| *subscriber != session_id);
                 self.check_session_forgotten(session_id)?;
-                self.slots[slot].session_id = self.next_session_id;
+                self.slots[slot].session_id = SessionId::new(self.next_session_id);
                 self.next_session_id += 1;
                 return Ok(vec![SilentEnd::Subscriber(session_id)]);
             }
@@ -1245,7 +1245,7 @@ async fn a_refused_relay_subscribe_releases_the_client_publisher_that_joined_mea
         harness.answer_upstream(0, true);
         harness.check(&[]).unwrap();
     }
-    assert!(harness.producers.contains_key(&(1, 2)));
+    assert!(harness.producers.contains_key(&(1, SessionId::new(2))));
 
     // Act
     let silent_ends = harness.apply(&Operation::Advance { slot: 2 }).unwrap();
@@ -1254,6 +1254,6 @@ async fn a_refused_relay_subscribe_releases_the_client_publisher_that_joined_mea
     harness.check(&silent_ends).unwrap();
     assert_eq!(
         harness.producers.keys().copied().collect::<Vec<_>>(),
-        vec![(1, 3)]
+        vec![(1, SessionId::new(3))]
     );
 }

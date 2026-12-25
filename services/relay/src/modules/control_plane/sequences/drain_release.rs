@@ -92,7 +92,7 @@ mod tests {
         let ctx = upstream_release_context(SubscriptionInitiator::Publisher).await;
         let _registered = register_downstream(
             &ctx.table,
-            100,
+            SessionId::new(100),
             10,
             SessionPeer::Client,
             downstream_subscription(track_key(), None),
@@ -114,7 +114,7 @@ mod tests {
         let ctx = upstream_release_context(SubscriptionInitiator::Publisher).await;
         let _offer = ctx
             .table
-            .begin_forwarded_publish(&track_key(), 100)
+            .begin_forwarded_publish(&track_key(), SessionId::new(100))
             .unwrap();
 
         // Act

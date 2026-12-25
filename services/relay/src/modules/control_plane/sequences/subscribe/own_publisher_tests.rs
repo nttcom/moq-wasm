@@ -38,11 +38,11 @@ use crate::modules::{
     },
 };
 
-const CLIENT_PUBLISHER: SessionId = 1;
-const CLIENT_VIEWER: SessionId = 2;
-const RELAY_PRODUCER: SessionId = 7;
-const RELAY_SUBSCRIBER: SessionId = 9;
-const OTHER_RELAY_SUBSCRIBER: SessionId = 10;
+const CLIENT_PUBLISHER: SessionId = SessionId::new(1);
+const CLIENT_VIEWER: SessionId = SessionId::new(2);
+const RELAY_PRODUCER: SessionId = SessionId::new(7);
+const RELAY_SUBSCRIBER: SessionId = SessionId::new(9);
+const OTHER_RELAY_SUBSCRIBER: SessionId = SessionId::new(10);
 
 async fn add_client_session(ctx: &RelayContext, session_id: SessionId, session: Box<dyn Session>) {
     ctx.forwarder.repository.lock().await.add(NewSession {
@@ -285,7 +285,7 @@ async fn a_relay_subscribe_outlives_the_relay_producer_leaving_during_its_wait()
 #[tokio::test]
 async fn a_relay_subscribe_does_not_wait_for_a_subscribe_pending_at_another_relay() {
     // Arrange: the relay's SUBSCRIBE to another relay is never answered
-    const OTHER_RELAY: SessionId = 8;
+    const OTHER_RELAY: SessionId = SessionId::new(8);
     let ctx = relay_fed_track(None).await;
     ctx.forwarder.repository.lock().await.add(NewSession {
         session_id: OTHER_RELAY,
@@ -325,7 +325,7 @@ async fn a_relay_subscribe_does_not_wait_for_a_subscribe_pending_at_another_rela
 #[tokio::test(start_paused = true)]
 async fn a_relay_is_not_accepted_once_the_client_producer_it_waited_for_left() {
     // Arrange: a SUBSCRIBE to another relay is pending all along
-    const OTHER_RELAY: SessionId = 8;
+    const OTHER_RELAY: SessionId = SessionId::new(8);
     let gate = Arc::new(Notify::new());
     let (publisher, _) = recorded_session_answering_subscribe_after(gate.clone());
     let ctx = relay_fed_track(Some(publisher)).await;
@@ -455,7 +455,7 @@ async fn a_waiting_relay_is_served_by_a_local_publisher_that_appeared_meanwhile(
     wait_until(|| !silent.subscribed_track_names().is_empty())
         .await
         .expect("the silent publisher should be asked");
-    const SECOND_PUBLISHER: SessionId = 3;
+    const SECOND_PUBLISHER: SessionId = SessionId::new(3);
     let (session, _) = answering_publisher();
     add_client_session(&ctx, SECOND_PUBLISHER, session).await;
     ctx.namespaces
@@ -474,7 +474,7 @@ async fn a_waiting_relay_is_served_by_a_local_publisher_that_appeared_meanwhile(
 async fn a_relays_rendezvous_subscribe_is_held_while_only_another_relay_is_asked() {
     // Arrange: track is fed only by RELAY_PRODUCER, and an upstream SUBSCRIBE to OTHER_RELAY
     // is pending (no client producer exists)
-    const OTHER_RELAY: SessionId = 8;
+    const OTHER_RELAY: SessionId = SessionId::new(8);
     let ctx = relay_fed_track(None).await;
     ctx.forwarder.repository.lock().await.add(NewSession {
         session_id: OTHER_RELAY,

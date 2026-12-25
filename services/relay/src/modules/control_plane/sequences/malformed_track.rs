@@ -103,7 +103,7 @@ mod tests {
     #[tokio::test]
     async fn detection_ends_the_upstream_subscription_of_every_publisher() {
         // Arrange
-        const OTHER_PUBLISHER_SESSION: SessionId = 3;
+        const OTHER_PUBLISHER_SESSION: SessionId = SessionId::new(3);
         const OTHER_UPSTREAM_REQUEST_ID: u64 = 43;
         let ctx = upstream_release_context(SubscriptionInitiator::Subscriber).await;
         let other = ctx

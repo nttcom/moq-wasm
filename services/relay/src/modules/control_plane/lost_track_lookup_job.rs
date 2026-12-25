@@ -118,15 +118,15 @@ mod tests {
         },
     };
 
-    const VIEWER_SESSION: SessionId = 2;
+    const VIEWER_SESSION: SessionId = SessionId::new(2);
     const SUBSCRIBE_ID: u64 = 100;
-    const RELAY_CONSUMER_SESSION: SessionId = 6;
-    const LOST_PUBLISHER_SESSION: SessionId = 3;
+    const RELAY_CONSUMER_SESSION: SessionId = SessionId::new(6);
+    const LOST_PUBLISHER_SESSION: SessionId = SessionId::new(3);
     const LOST_REQUEST_ID: u64 = 42;
-    const CLIENT_PUBLISHER_SESSION: SessionId = 4;
-    const RELAY_B_SESSION: SessionId = 12;
-    const RELAY_C_SESSION: SessionId = 13;
-    const RELAY_A_SESSION: SessionId = 11;
+    const CLIENT_PUBLISHER_SESSION: SessionId = SessionId::new(4);
+    const RELAY_B_SESSION: SessionId = SessionId::new(12);
+    const RELAY_C_SESSION: SessionId = SessionId::new(13);
+    const RELAY_A_SESSION: SessionId = SessionId::new(11);
 
     fn track_key() -> TrackKey {
         TrackKey::new(ns("ns"), "track")
@@ -890,7 +890,7 @@ mod tests {
         relay
             .connect(RELAY_CONSUMER_SESSION, SessionPeer::Relay, session)
             .await;
-        for publisher_session_id in [20, 21, 22] {
+        for publisher_session_id in [20, 21, 22].map(SessionId::new) {
             let session =
                 recorded_session_refusing_subscribe(RequestErrorCode::TrackDoesNotExist).0;
             publish_from_client(&relay, publisher_session_id, session).await;

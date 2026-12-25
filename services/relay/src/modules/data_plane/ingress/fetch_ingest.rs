@@ -430,8 +430,8 @@ mod tests {
     #[tokio::test]
     async fn malformed_track_cancels_upstream_fetch_while_awaiting_data() {
         // Arrange: the track is latched malformed by conflicting duplicate objects.
-        const UPSTREAM_SESSION: SessionId = 1;
-        const UNREGISTERED_SESSION: SessionId = 2;
+        const UPSTREAM_SESSION: SessionId = SessionId::new(1);
+        const UNREGISTERED_SESSION: SessionId = SessionId::new(2);
         const UPSTREAM_FETCH_REQUEST_ID: u64 = 7;
         let (session_repo, recorded, mut publisher_mailbox_receiver) =
             session_repository_with_upstream_session_and_mailbox(UPSTREAM_SESSION);
@@ -543,7 +543,7 @@ mod tests {
         assert!(cache.is_malformed());
     }
 
-    const UPSTREAM_SESSION: SessionId = 1;
+    const UPSTREAM_SESSION: SessionId = SessionId::new(1);
 
     struct Ingested {
         cache: Arc<TrackCache>,
@@ -602,7 +602,7 @@ mod tests {
                 remainder: None,
             },
             egress_start: EgressFetchRequest {
-                subscriber_session_id: 2,
+                subscriber_session_id: SessionId::new(2),
                 request_id: 3,
                 cache: cache.clone(),
                 start_location: location(0, 0),
@@ -760,7 +760,7 @@ mod tests {
                 remainder: None,
             },
             egress_start: EgressFetchRequest {
-                subscriber_session_id: 2,
+                subscriber_session_id: SessionId::new(2),
                 request_id: 3,
                 cache: cache.clone(),
                 start_location: location(0, 0),
@@ -805,7 +805,7 @@ mod tests {
             MockUpstreamSession, session_repository_with_sessions,
         };
         // Arrange: object {0,0} arrives, then the upstream stalls
-        const SUBSCRIBER: SessionId = 2;
+        const SUBSCRIBER: SessionId = SessionId::new(2);
         let (publisher, recorded) =
             recorded_session_answering_fetch(FetchAnswer::Respond(vec![fetched(0)]));
         let subscriber_recorded = RecordedControlMessages::default();

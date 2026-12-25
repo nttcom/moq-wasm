@@ -76,7 +76,7 @@ mod tests {
         },
     };
 
-    const DOWNSTREAM_SESSION: SessionId = 2;
+    const DOWNSTREAM_SESSION: SessionId = SessionId::new(2);
     const DOWNSTREAM_SUBSCRIBE_ID: u64 = 100;
 
     async fn receive_publish_done(

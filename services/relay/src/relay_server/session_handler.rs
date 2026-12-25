@@ -31,7 +31,7 @@ impl SessionIntake {
             Err(error) => {
                 tracing::warn!(
                     %error,
-                    session_id,
+                    session_id = session_id.as_u64(),
                     session_peer = self.accepted_peer.kind(),
                     relay_hostname = relay_hostname(),
                     "failed to establish session"
@@ -83,7 +83,7 @@ impl SessionIntake {
             Err(error) => {
                 tracing::warn!(
                     %error,
-                    session_id,
+                    session_id = session_id.as_u64(),
                     session_peer = self.accepted_peer.kind(),
                     app_id = verified_token.app_id.as_str(),
                     relay_hostname = relay_hostname(),
@@ -95,7 +95,7 @@ impl SessionIntake {
         let session_add_span = tracing::debug_span!(
             parent: &session_span,
             "relay.session_repository.add",
-            session_id = session_id
+            session_id = session_id.as_u64()
         );
         async {
             tracing::debug!("session accepted");
@@ -121,7 +121,7 @@ fn session_setup_span(
     let span = tracing::info_span!(
         parent: None,
         "relay.session.setup",
-        session_id = session_id,
+        session_id = session_id.as_u64(),
         session_peer = peer.kind(),
         relay_hostname = relay_hostname(),
         app_id = tracing::field::Empty,
@@ -182,7 +182,7 @@ impl SessionHandler {
                 let session_span = tracing::info_span!(
                     parent: None,
                     "relay.session",
-                    session_id = session_id,
+                    session_id = session_id.as_u64(),
                     session_peer = session_peer,
                     relay_hostname = %relay_hostname,
                     app_id = tracing::field::Empty,
@@ -256,7 +256,7 @@ mod tests {
             },
             verified_token::VerifiedToken,
         },
-        domain::session_peer::SessionPeer,
+        domain::{session_id::SessionId, session_peer::SessionPeer},
         test_support::{closed_spans::ClosedSpans, event_spans::EventSpans},
     };
 
@@ -274,7 +274,7 @@ mod tests {
 
         // Act
         let span = session_setup_span(
-            1,
+            SessionId::new(1),
             SessionPeer::Client,
             &Span::none(),
             trace_context.as_ref(),

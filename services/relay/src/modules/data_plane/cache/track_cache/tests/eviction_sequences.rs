@@ -16,7 +16,7 @@ use crate::modules::{
             CacheOccupancy, GroupRunsToken, NextObject, PUBLISHER_GONE_GRACE, TrackCache, location,
         },
     },
-    domain::object_cursor::ObjectCursor,
+    domain::{object_cursor::ObjectCursor, session_id::SessionId},
     test_support::relay_harness::fixtures::cached_object::{stream_key, stream_object},
 };
 
@@ -159,7 +159,8 @@ impl<'a> Harness<'a> {
                 self.publisher_left_at = Some(Instant::now());
             }
             Operation::PublisherStarted => {
-                self.cache.publisher_started(1, TrackProperties::default());
+                self.cache
+                    .publisher_started(SessionId::new(1), TrackProperties::default());
                 self.publisher_left_at = None;
             }
             Operation::Advance(duration) => self.runtime.block_on(tokio::time::advance(duration)),

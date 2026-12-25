@@ -191,8 +191,8 @@ mod tests {
     use super::*;
     use crate::modules::test_support::ns;
 
-    const RELAY_A: SessionId = 1;
-    const RELAY_B: SessionId = 2;
+    const RELAY_A: SessionId = SessionId::new(1);
+    const RELAY_B: SessionId = SessionId::new(2);
 
     #[test]
     fn a_namespace_is_subscribed_once_per_session() {

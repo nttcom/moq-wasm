@@ -27,14 +27,18 @@ fn handle_worker_exit(
     match result {
         Ok((task_id, session_id)) => {
             worker_sessions.remove(&task_id);
-            tracing::debug!(session_id, "session worker exited");
+            tracing::debug!(session_id = session_id.as_u64(), "session worker exited");
         }
         Err(error) => {
             let Some(session_id) = worker_sessions.remove(&error.id()) else {
                 tracing::error!(?error, "session cleanup task failed");
                 return;
             };
-            tracing::error!(session_id, ?error, "session worker panicked");
+            tracing::error!(
+                session_id = session_id.as_u64(),
+                ?error,
+                "session worker panicked"
+            );
             if error.is_panic() {
                 workers.spawn(abandon_session(session_id, ctx.clone()));
             }
@@ -258,7 +262,7 @@ mod tests {
         let workers = RunningSessionWorkers::start();
         let paused = workers
             .register_namespace_subscription(
-                2,
+                SessionId::new(2),
                 "ns",
                 NamespaceSubscription {
                     forward: false,
@@ -266,8 +270,10 @@ mod tests {
                 },
             )
             .await;
-        let draft14 = workers.register_namespace_subscriber(3, "ns").await;
-        let publisher = workers.register_session(1).await;
+        let draft14 = workers
+            .register_namespace_subscriber(SessionId::new(3), "ns")
+            .await;
+        let publisher = workers.register_session(SessionId::new(1)).await;
 
         // Act
         publisher.send_event(publish("ns", "track"));
@@ -285,8 +291,10 @@ mod tests {
         let workers = RunningSessionWorkers::start_with_route_registry(Arc::new(
             StubRouteRegistry::with_namespace_subscribers(vec!["relay-2"]),
         ));
-        let remote_relay = workers.register_remote_relay("relay-2", 2).await;
-        let publisher = workers.register_session(1).await;
+        let remote_relay = workers
+            .register_remote_relay("relay-2", SessionId::new(2))
+            .await;
+        let publisher = workers.register_session(SessionId::new(1)).await;
 
         // Act
         publisher.send_event(MoqtSessionEvent::Publish(Box::new(
@@ -312,17 +320,21 @@ mod tests {
         let workers = RunningSessionWorkers::start();
         let publisher = workers
             .register_namespace_subscription(
-                1,
+                SessionId::new(1),
                 "ns",
                 client_subscription(NamespaceInterest::Tracks),
             )
             .await;
-        let other = workers.register_namespace_subscriber(2, "ns").await;
+        let other = workers
+            .register_namespace_subscriber(SessionId::new(2), "ns")
+            .await;
 
         // Act
         publisher.send_event(publish("ns", "track"));
         wait_for_publishes(&other, 1).await.unwrap();
-        workers.wait_until_handled(1, &publisher).await;
+        workers
+            .wait_until_handled(SessionId::new(1), &publisher)
+            .await;
 
         // Assert: draft-18 §6.1 leaves out the tracks published by the subscriber
         assert!(publisher.publishes().is_empty());
@@ -332,7 +344,9 @@ mod tests {
     async fn publish_is_echoed_to_a_publisher_whose_subscription_echoes_its_tracks() {
         // Arrange
         let workers = RunningSessionWorkers::start();
-        let publisher = workers.register_namespace_subscriber(1, "ns").await;
+        let publisher = workers
+            .register_namespace_subscriber(SessionId::new(1), "ns")
+            .await;
 
         // Act
         publisher.send_event(publish("ns", "track"));
@@ -349,25 +363,27 @@ mod tests {
         let workers = RunningSessionWorkers::start();
         let namespaces = workers
             .register_namespace_subscription(
-                2,
+                SessionId::new(2),
                 "ns",
                 client_subscription(NamespaceInterest::Namespaces),
             )
             .await;
         let tracks = workers
             .register_namespace_subscription(
-                3,
+                SessionId::new(3),
                 "ns",
                 client_subscription(NamespaceInterest::Tracks),
             )
             .await;
-        let publisher = workers.register_session(1).await;
+        let publisher = workers.register_session(SessionId::new(1)).await;
 
         // Act
         publisher.send_event(publish_namespace("ns/a"));
         publisher.send_event(publish("ns", "track"));
         let published = wait_for_publishes(&tracks, 1).await.unwrap();
-        workers.wait_until_handled(1, &publisher).await;
+        workers
+            .wait_until_handled(SessionId::new(1), &publisher)
+            .await;
 
         // Assert: draft-18 §6.1 answers SUBSCRIBE_NAMESPACE with namespaces and SUBSCRIBE_TRACKS with PUBLISH
         assert_eq!(namespaces.publish_namespaces(), ["ns/a"]);
@@ -392,7 +408,7 @@ mod tests {
     async fn a_disconnected_session_leaves_the_repository_with_its_worker() {
         // Arrange
         let workers = RunningSessionWorkers::start();
-        let session = workers.register_session(5).await;
+        let session = workers.register_session(SessionId::new(5)).await;
         workers.wait_for_live_workers(1).await;
 
         // Act
@@ -400,14 +416,21 @@ mod tests {
         workers.wait_for_live_workers(0).await;
 
         // Assert
-        assert!(workers.repo.lock().await.mailbox(5).is_none());
+        assert!(
+            workers
+                .repo
+                .lock()
+                .await
+                .mailbox(SessionId::new(5))
+                .is_none()
+        );
     }
 
     #[tokio::test]
     async fn a_failing_event_stream_cleans_the_session_up() {
         // Arrange
         let workers = RunningSessionWorkers::start();
-        let session = workers.register_session(5).await;
+        let session = workers.register_session(SessionId::new(5)).await;
         workers.wait_for_live_workers(1).await;
 
         // Act
@@ -415,7 +438,14 @@ mod tests {
         workers.wait_for_live_workers(0).await;
 
         // Assert
-        assert!(workers.repo.lock().await.mailbox(5).is_none());
+        assert!(
+            workers
+                .repo
+                .lock()
+                .await
+                .mailbox(SessionId::new(5))
+                .is_none()
+        );
     }
 
     struct PanickingPublishNamespaceHandler;
@@ -451,7 +481,7 @@ mod tests {
     async fn a_session_whose_worker_panics_is_closed_and_cleaned_up() {
         // Arrange
         let workers = RunningSessionWorkers::start();
-        let recorded = workers.register_publisher(1, "ns").await;
+        let recorded = workers.register_publisher(SessionId::new(1), "ns").await;
         workers.wait_for_live_workers(1).await;
 
         // Act
@@ -461,7 +491,7 @@ mod tests {
 
         // Assert
         workers
-            .session_leaves(1)
+            .session_leaves(SessionId::new(1))
             .await
             .expect("the panicked session should be cleaned up");
         assert!(!workers.namespaces.state().has_publishers(&ns("ns")));
@@ -478,8 +508,8 @@ mod tests {
     async fn an_unanswered_upstream_fetch_does_not_hold_later_events_of_the_session() {
         // Arrange
         let workers = RunningSessionWorkers::start();
-        workers.register_publisher(1, "ns").await;
-        let subscriber = workers.register_session(2).await;
+        workers.register_publisher(SessionId::new(1), "ns").await;
+        let subscriber = workers.register_session(SessionId::new(2)).await;
         workers.wait_for_live_workers(2).await;
         subscriber.send_event(MoqtSessionEvent::Fetch(Box::new(
             MockFetchHandler::default(),
@@ -489,7 +519,7 @@ mod tests {
         subscriber.send_event(MoqtSessionEvent::Disconnected());
 
         // Assert
-        workers.session_leaves(2).await.expect(
+        workers.session_leaves(SessionId::new(2)).await.expect(
             "the event after the FETCH should be handled while the upstream FETCH is pending",
         );
     }
@@ -500,7 +530,7 @@ mod tests {
         let workers = RunningSessionWorkers::start();
         let (session, upstream) = recorded_session_answering_fetch(FetchAnswer::FetchOk);
         workers.repo.lock().await.add(NewSession {
-            session_id: 1,
+            session_id: SessionId::new(1),
             session,
             session_span: tracing::Span::none(),
             peer: SessionPeer::Client,
@@ -509,8 +539,8 @@ mod tests {
         workers
             .namespaces
             .state()
-            .publish(1, SessionPeer::Client, 0, &ns("ns"));
-        let subscriber = workers.register_session(2).await;
+            .publish(SessionId::new(1), SessionPeer::Client, 0, &ns("ns"));
+        let subscriber = workers.register_session(SessionId::new(2)).await;
         subscriber.send_event(MoqtSessionEvent::Fetch(Box::new(
             MockFetchHandler::default(),
         )));
@@ -546,7 +576,7 @@ mod tests {
         let workers = RunningSessionWorkers::start();
         let (session, upstream) = recorded_session_answering_fetch(FetchAnswer::FetchOk);
         workers.repo.lock().await.add(NewSession {
-            session_id: 1,
+            session_id: SessionId::new(1),
             session,
             session_span: tracing::Span::none(),
             peer: SessionPeer::Client,
@@ -555,8 +585,8 @@ mod tests {
         workers
             .namespaces
             .state()
-            .publish(1, SessionPeer::Client, 0, &ns("ns"));
-        let subscriber = workers.register_session(2).await;
+            .publish(SessionId::new(1), SessionPeer::Client, 0, &ns("ns"));
+        let subscriber = workers.register_session(SessionId::new(2)).await;
         subscriber.send_event(MoqtSessionEvent::Fetch(Box::new(
             MockFetchHandler::default(),
         )));
@@ -585,7 +615,7 @@ mod tests {
             vec![0]
         );
         workers
-            .session_leaves(2)
+            .session_leaves(SessionId::new(2))
             .await
             .expect("the session should leave");
     }
@@ -596,7 +626,7 @@ mod tests {
         let workers = RunningSessionWorkers::start();
         let (session, upstream) = recorded_session_answering_fetch(FetchAnswer::FetchOk);
         workers.repo.lock().await.add(NewSession {
-            session_id: 1,
+            session_id: SessionId::new(1),
             session,
             session_span: tracing::Span::none(),
             peer: SessionPeer::Client,
@@ -605,8 +635,8 @@ mod tests {
         workers
             .namespaces
             .state()
-            .publish(1, SessionPeer::Client, 0, &ns("ns"));
-        let subscriber = workers.register_session(2).await;
+            .publish(SessionId::new(1), SessionPeer::Client, 0, &ns("ns"));
+        let subscriber = workers.register_session(SessionId::new(2)).await;
         let is_cancelled = || {
             let cancelled = upstream.fetch_cancelled_request_ids.lock().unwrap();
             !cancelled.is_empty()
@@ -629,8 +659,10 @@ mod tests {
     async fn an_unanswered_forwarded_publish_does_not_hold_later_events_of_the_publisher() {
         // Arrange
         let workers = RunningSessionWorkers::start();
-        workers.register_namespace_subscriber(2, "ns").await;
-        let publisher = workers.register_session(1).await;
+        workers
+            .register_namespace_subscriber(SessionId::new(2), "ns")
+            .await;
+        let publisher = workers.register_session(SessionId::new(1)).await;
         workers.wait_for_live_workers(2).await;
         publisher.send_event(MoqtSessionEvent::Publish(Box::new(
             MockPublishHandler::new("ns", "track", 0),
@@ -640,7 +672,7 @@ mod tests {
         publisher.send_event(MoqtSessionEvent::Disconnected());
 
         // Assert
-        workers.session_leaves(1).await.expect(
+        workers.session_leaves(SessionId::new(1)).await.expect(
             "the event after the PUBLISH should be handled while the forwarded PUBLISH is unanswered",
         );
     }
@@ -649,8 +681,10 @@ mod tests {
     async fn an_unanswered_publish_namespace_does_not_hold_later_events_of_the_publisher() {
         // Arrange
         let workers = RunningSessionWorkers::start();
-        workers.register_namespace_subscriber(2, "ns").await;
-        let publisher = workers.register_session(1).await;
+        workers
+            .register_namespace_subscriber(SessionId::new(2), "ns")
+            .await;
+        let publisher = workers.register_session(SessionId::new(1)).await;
         workers.wait_for_live_workers(2).await;
         publisher.send_event(publish_namespace("ns/a"));
 
@@ -658,7 +692,7 @@ mod tests {
         publisher.send_event(MoqtSessionEvent::Disconnected());
 
         // Assert
-        workers.session_leaves(1).await.expect(
+        workers.session_leaves(SessionId::new(1)).await.expect(
             "the event after PUBLISH_NAMESPACE should be handled while the subscriber has not answered",
         );
     }
@@ -667,9 +701,13 @@ mod tests {
     async fn publish_namespace_reaches_every_namespace_subscriber_while_none_answers() {
         // Arrange
         let workers = RunningSessionWorkers::start();
-        let first_subscriber = workers.register_namespace_subscriber(2, "ns").await;
-        let second_subscriber = workers.register_namespace_subscriber(3, "ns").await;
-        let publisher = workers.register_session(1).await;
+        let first_subscriber = workers
+            .register_namespace_subscriber(SessionId::new(2), "ns")
+            .await;
+        let second_subscriber = workers
+            .register_namespace_subscriber(SessionId::new(3), "ns")
+            .await;
+        let publisher = workers.register_session(SessionId::new(1)).await;
 
         // Act
         publisher.send_event(publish_namespace("ns/a"));
@@ -687,7 +725,9 @@ mod tests {
     async fn publish_namespace_is_echoed_to_its_publisher_subscribed_to_the_prefix() {
         // Arrange
         let workers = RunningSessionWorkers::start();
-        let publisher = workers.register_namespace_subscriber(1, "anon").await;
+        let publisher = workers
+            .register_namespace_subscriber(SessionId::new(1), "anon")
+            .await;
 
         // Act
         publisher.send_event(publish_namespace("anon/x/y"));

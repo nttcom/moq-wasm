@@ -52,7 +52,7 @@ mod tests {
         },
     };
 
-    const SUBSCRIBER_SESSION: SessionId = 2;
+    const SUBSCRIBER_SESSION: SessionId = SessionId::new(2);
     const REQUEST_ID: u64 = 100;
 
     fn track_key() -> TrackKey {

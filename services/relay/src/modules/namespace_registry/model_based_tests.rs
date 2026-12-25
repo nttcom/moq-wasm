@@ -150,7 +150,7 @@ struct Driver {
     ctx: RelayContext,
     route_registry: Arc<InMemoryRouteRegistry>,
     _session_added_receiver: mpsc::UnboundedReceiver<SessionAdded>,
-    next_session_id: SessionId,
+    next_session_id: u64,
     publishers: BTreeMap<String, Publisher>,
     subscribers: BTreeMap<String, Subscriber>,
     /// Tasks past the model's last step of them: each has ended, or waits for
@@ -196,7 +196,7 @@ impl Driver {
     }
 
     fn take_session_id(&mut self) -> SessionId {
-        let session_id = self.next_session_id;
+        let session_id = SessionId::new(self.next_session_id);
         self.next_session_id += 1;
         session_id
     }

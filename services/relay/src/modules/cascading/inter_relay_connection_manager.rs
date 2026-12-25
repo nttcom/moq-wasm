@@ -104,7 +104,7 @@ impl InterRelayConnectionManager {
             parent: None,
             "relay.inter_relay.session",
             peer_relay_id = %relay.relay_id,
-            session_id = session_id,
+            session_id = session_id.as_u64(),
             session_peer = "relay",
             relay_hostname = %relay_hostname,
             peer_relay_host = %relay.host,
@@ -146,7 +146,7 @@ impl InterRelayConnectionManager {
             peer_relay_id = %relay.relay_id,
             peer_relay_host = %relay.host,
             peer_relay_port = relay.port,
-            session_id = session_id,
+            session_id = session_id.as_u64(),
             "inter-relay QUIC session established"
         );
         Ok(session_id)

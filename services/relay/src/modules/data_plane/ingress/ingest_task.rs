@@ -63,8 +63,8 @@ impl IngestTask {
         let span = tracing::info_span!(
             parent: None,
             "relay.upstream.ingress",
-            subscriber_session_id = start.subscriber_session_id,
-            publisher_session_id = start.publisher_session_id,
+            subscriber_session_id = start.subscriber_session_id.as_u64(),
+            publisher_session_id = start.publisher_session_id.as_u64(),
             track_alias = start.subscription.track_alias(),
             track_namespace = %start.track_key.track_namespace,
             track_name = %start.track_key.track_name,
@@ -157,7 +157,7 @@ impl IngestTask {
         let receiver = match receiver {
             Ok(receiver) => receiver,
             Err(error) => {
-                tracing::warn!(%error, track_namespace = %track_key.track_namespace, track_name = %track_key.track_name, publisher_session_id, "failed to start upstream ingress");
+                tracing::warn!(%error, track_namespace = %track_key.track_namespace, track_name = %track_key.track_name, publisher_session_id = publisher_session_id.as_u64(), "failed to start upstream ingress");
                 drained(ending.map(|(end, _)| end).or_else(|| {
                     end_receiver.close();
                     end_receiver.try_recv().ok()
@@ -165,7 +165,7 @@ impl IngestTask {
                 return;
             }
         };
-        tracing::info!(track_namespace = %track_key.track_namespace, track_name = %track_key.track_name, publisher_session_id, "track ingress started");
+        tracing::info!(track_namespace = %track_key.track_namespace, track_name = %track_key.track_name, publisher_session_id = publisher_session_id.as_u64(), "track ingress started");
         let ingest = TrackIngest {
             track_key: track_key.clone(),
             cache: cache.clone(),
@@ -176,8 +176,8 @@ impl IngestTask {
         let track_span = tracing::info_span!(
             parent: &publisher_session_span,
             "relay.dataplane.ingress.track",
-            subscriber_session_id,
-            publisher_session_id,
+            subscriber_session_id = subscriber_session_id.as_u64(),
+            publisher_session_id = publisher_session_id.as_u64(),
             track_alias = subscription.track_alias(),
             track_namespace = %track_key.track_namespace,
             track_name = %track_key.track_name,
@@ -186,7 +186,7 @@ impl IngestTask {
         let exit = read_track(ingest, receiver, track_span.clone(), end_receiver, ending)
             .instrument(track_span)
             .await;
-        tracing::info!(track_namespace = %track_key.track_namespace, track_name = %track_key.track_name, publisher_session_id, relay_hostname = relay_hostname(), "track ingress stopped");
+        tracing::info!(track_namespace = %track_key.track_namespace, track_name = %track_key.track_name, publisher_session_id = publisher_session_id.as_u64(), relay_hostname = relay_hostname(), "track ingress stopped");
         if let TrackReadExit::Finished(end) = exit {
             drained(end);
         }
@@ -259,8 +259,8 @@ mod tests {
         },
     };
 
-    const FIRST_PUBLISHER: SessionId = 1;
-    const SECOND_PUBLISHER: SessionId = 2;
+    const FIRST_PUBLISHER: SessionId = SessionId::new(1);
+    const SECOND_PUBLISHER: SessionId = SessionId::new(2);
 
     struct UpstreamPublisher {
         recorded: RecordedControlMessages,
@@ -295,10 +295,10 @@ mod tests {
         let ingest = IngestTask::run(
             IngestStart {
                 track_key: TrackKey::new(ns("ns"), "track"),
-                subscriber_session_id: 3,
+                subscriber_session_id: SessionId::new(3),
                 publisher_session_id,
                 subscriber: session.as_subscriber(),
-                subscription: upstream_subscription(publisher_session_id),
+                subscription: upstream_subscription(publisher_session_id.as_u64()),
                 cache: cache.clone(),
                 publisher_mailbox_sender,
                 stamp: CacheStamp::default(),
@@ -306,7 +306,9 @@ mod tests {
             },
             request_span,
         );
-        recorded.wait_ingest_started(publisher_session_id).await;
+        recorded
+            .wait_ingest_started(publisher_session_id.as_u64())
+            .await;
         UpstreamPublisher {
             recorded,
             stream_sender,
@@ -320,10 +322,10 @@ mod tests {
     ) -> IngestStart {
         IngestStart {
             track_key: TrackKey::new(ns("ns"), "track"),
-            subscriber_session_id: 3,
+            subscriber_session_id: SessionId::new(3),
             publisher_session_id: FIRST_PUBLISHER,
             subscriber: MockUpstreamSession::new(recorded).as_subscriber(),
-            subscription: upstream_subscription(FIRST_PUBLISHER),
+            subscription: upstream_subscription(FIRST_PUBLISHER.as_u64()),
             cache: Arc::new(TrackCache::new()),
             publisher_mailbox_sender,
             stamp: CacheStamp::default(),
@@ -420,9 +422,9 @@ mod tests {
         assert!(matches!(
             mailbox.try_recv(),
             Ok(SessionEvent::UpstreamSubscriptionDrained {
-                request_id: FIRST_PUBLISHER,
+                request_id,
                 ..
-            })
+            }) if request_id == FIRST_PUBLISHER.as_u64()
         ));
         assert!(mailbox.is_empty());
     }
@@ -484,7 +486,9 @@ mod tests {
         second_stream.object(0);
 
         // Assert
-        first_recorded.wait_ingest_stopped(FIRST_PUBLISHER).await;
+        first_recorded
+            .wait_ingest_stopped(FIRST_PUBLISHER.as_u64())
+            .await;
         wait_largest_location(&cache, location(1, 0)).await;
     }
 }

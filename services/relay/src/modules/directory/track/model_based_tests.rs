@@ -117,7 +117,7 @@ struct Driver {
     _lost_track_lookup_job: LostTrackLookupJob,
     route_registry: Arc<InMemoryRouteRegistry>,
     session_added_receiver: mpsc::UnboundedReceiver<SessionAdded>,
-    next_session_id: SessionId,
+    next_session_id: u64,
     publishers: BTreeMap<String, Publisher>,
     subscribers: BTreeMap<String, Subscriber>,
     creators: BTreeMap<u64, task::Id>,
@@ -194,7 +194,7 @@ impl Driver {
     }
 
     async fn connect(&mut self, name: &str) -> Peer {
-        let session_id = self.next_session_id;
+        let session_id = SessionId::new(self.next_session_id);
         self.next_session_id += 1;
         let (mut new_session, scripted) = ScriptedPeer::new_session(session_id);
         new_session.peer = session_peer(name);

@@ -855,16 +855,16 @@ mod tests {
     fn the_served_track_properties_are_the_newest_live_publishers() {
         // Arrange
         let cache = TrackCache::new();
-        cache.publisher_started(1, unknown_track_properties(1));
-        cache.publisher_started(2, unknown_track_properties(2));
+        cache.publisher_started(SessionId::new(1), unknown_track_properties(1));
+        cache.publisher_started(SessionId::new(2), unknown_track_properties(2));
 
         // Act
         let while_both_publish = cache.track_properties();
-        cache.publisher_started(1, unknown_track_properties(3));
+        cache.publisher_started(SessionId::new(1), unknown_track_properties(3));
         let after_the_older_sent_again = cache.track_properties();
-        cache.publisher_stopped(2);
+        cache.publisher_stopped(SessionId::new(2));
         let after_the_newest_left = cache.track_properties();
-        cache.publisher_stopped(1);
+        cache.publisher_stopped(SessionId::new(1));
         let after_every_publisher_left = cache.track_properties();
 
         // Assert: the set SUBSCRIBE_OK carries at each point, then the last
@@ -1070,7 +1070,7 @@ mod tests {
         // Assert: no live copy reached it, so a FETCH still serves it as a datagram
         let cached = cache.read().objects[&location(0, 5)].clone();
         assert_eq!(
-            cache.fetch_forwarding(&cached, 1),
+            cache.fetch_forwarding(&cached, SessionId::new(1)),
             Some(ForwardingPreference::Datagram)
         );
     }

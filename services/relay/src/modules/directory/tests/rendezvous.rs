@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use crate::modules::{
     directory::{InMemoryLocalPubSubDirectory, RendezvousWaiter},
-    domain::{session_peer::SessionPeer, track_key::TrackKey},
+    domain::{session_id::SessionId, session_peer::SessionPeer, track_key::TrackKey},
 };
 
 async fn woken(waiter: &RendezvousWaiter) -> bool {
@@ -15,7 +15,7 @@ async fn woken(waiter: &RendezvousWaiter) -> bool {
     }
 }
 
-fn hold(table: &Arc<InMemoryLocalPubSubDirectory>, session_id: u64) -> RendezvousWaiter {
+fn hold(table: &Arc<InMemoryLocalPubSubDirectory>, session_id: SessionId) -> RendezvousWaiter {
     table.register_rendezvous_waiter(
         session_id,
         10,
@@ -28,7 +28,7 @@ fn hold(table: &Arc<InMemoryLocalPubSubDirectory>, session_id: u64) -> Rendezvou
 async fn a_dropped_waiter_is_no_longer_watched() {
     // Arrange
     let table = Arc::new(InMemoryLocalPubSubDirectory::new());
-    let waiter = hold(&table, 1);
+    let waiter = hold(&table, SessionId::new(1));
 
     // Act
     drop(waiter);
@@ -41,7 +41,7 @@ async fn a_dropped_waiter_is_no_longer_watched() {
 async fn a_publish_namespace_of_the_track_namespace_wakes_its_waiter() {
     // Arrange
     let table = Arc::new(InMemoryLocalPubSubDirectory::new());
-    let waiter = hold(&table, 1);
+    let waiter = hold(&table, SessionId::new(1));
 
     // Act
     table.note_publisher_appeared(&ns("ns"), None);
@@ -55,7 +55,7 @@ async fn a_publish_namespace_of_a_prefix_of_the_track_namespace_wakes_its_waiter
     // Arrange
     let table = Arc::new(InMemoryLocalPubSubDirectory::new());
     let waiter = table.register_rendezvous_waiter(
-        1,
+        SessionId::new(1),
         10,
         TrackKey::new(ns("room/member"), "track"),
         SessionPeer::Client,
@@ -72,7 +72,7 @@ async fn a_publish_namespace_of_a_prefix_of_the_track_namespace_wakes_its_waiter
 async fn a_publish_namespace_of_another_namespace_leaves_the_waiter_asleep() {
     // Arrange
     let table = Arc::new(InMemoryLocalPubSubDirectory::new());
-    let waiter = hold(&table, 1);
+    let waiter = hold(&table, SessionId::new(1));
 
     // Act
     table.note_publisher_appeared(&ns("other"), None);
@@ -87,9 +87,9 @@ async fn a_client_waiter_makes_its_namespace_watched() {
     let table = Arc::new(InMemoryLocalPubSubDirectory::new());
 
     // Act
-    let _waiter = hold(&table, 1);
+    let _waiter = hold(&table, SessionId::new(1));
     let _relay_waiter = table.register_rendezvous_waiter(
-        2,
+        SessionId::new(2),
         10,
         TrackKey::new(ns("relay-ns"), "track"),
         SessionPeer::Relay,

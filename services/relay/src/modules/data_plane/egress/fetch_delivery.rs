@@ -299,7 +299,7 @@ mod tests {
 
     fn request(cache: Arc<TrackCache>) -> EgressFetchRequest {
         EgressFetchRequest {
-            subscriber_session_id: 2,
+            subscriber_session_id: SessionId::new(2),
             request_id: 3,
             cache,
             start_location: location(0, 0),

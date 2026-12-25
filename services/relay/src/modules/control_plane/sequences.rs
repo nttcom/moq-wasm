@@ -275,7 +275,7 @@ pub(crate) async fn start_ingest(
             .subscriber(publisher_session_id)
             .zip(repository.mailbox(publisher_session_id))
         else {
-            tracing::warn!(track_namespace = %track_key.track_namespace, track_name = %track_key.track_name, publisher_session_id, "publisher session not found; ingest not started");
+            tracing::warn!(track_namespace = %track_key.track_namespace, track_name = %track_key.track_name, publisher_session_id = publisher_session_id.as_u64(), "publisher session not found; ingest not started");
             return None;
         };
         (
@@ -330,7 +330,7 @@ pub(crate) async fn start_egress(ctx: &RelayContext, request: EgressRequest) -> 
         (publisher, subscriber_mailbox_sender)
     else {
         tracing::error!(
-            subscriber_session_id = request.subscriber_session_id,
+            subscriber_session_id = request.subscriber_session_id.as_u64(),
             request_id = request.request_id,
             "subscriber session not found; egress not started"
         );
@@ -367,7 +367,7 @@ pub(crate) async fn start_fetch_delivery(
         .publisher(request.subscriber_session_id);
     let Some(publisher) = publisher else {
         tracing::error!(
-            subscriber_session_id = request.subscriber_session_id,
+            subscriber_session_id = request.subscriber_session_id.as_u64(),
             request_id = request.request_id,
             "subscriber session not found; fetch not delivered"
         );
@@ -446,7 +446,7 @@ mod tests {
         let ctx = upstream_release_context(SubscriptionInitiator::Publisher).await;
         register_downstream(
             &ctx.table,
-            100,
+            SessionId::new(100),
             10,
             SessionPeer::Client,
             downstream_subscription(track_key(), None),
@@ -469,7 +469,9 @@ mod tests {
                 wait_until(|| ctx.recorded.unsubscribed_request_ids() == [UPSTREAM_REQUEST_ID])
                     .await
                     .unwrap();
-                ctx.table.remove_downstream_subscription(100, 10).unwrap();
+                ctx.table
+                    .remove_downstream_subscription(SessionId::new(100), 10)
+                    .unwrap();
                 unsubscribe_gate.notify_one();
             },
         );
@@ -491,7 +493,7 @@ mod tests {
         };
         ctx.namespaces
             .state()
-            .publish(2, SessionPeer::Client, 0, &ns("ns"));
+            .publish(SessionId::new(2), SessionPeer::Client, 0, &ns("ns"));
 
         // Act
         ctx.directory.remove_session(PUBLISHER_SESSION);

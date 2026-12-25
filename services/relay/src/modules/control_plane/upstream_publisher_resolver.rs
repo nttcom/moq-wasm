@@ -215,9 +215,9 @@ mod tests {
         let namespaces = NamespaceRegistry::default();
         {
             let mut state = namespaces.state();
-            state.publish(3, SessionPeer::Client, 0, &ns("ns"));
-            state.publish(5, SessionPeer::Client, 0, &ns("ns"));
-            state.publish(7, SessionPeer::Relay, 0, &ns("ns"));
+            state.publish(SessionId::new(3), SessionPeer::Client, 0, &ns("ns"));
+            state.publish(SessionId::new(5), SessionPeer::Client, 0, &ns("ns"));
+            state.publish(SessionId::new(7), SessionPeer::Relay, 0, &ns("ns"));
         }
         namespaces
     }
@@ -250,7 +250,7 @@ mod tests {
             .await;
 
         // Assert
-        assert_eq!(session_ids(&resolved), vec![5, 3]);
+        assert_eq!(session_ids(&resolved), [5, 3].map(SessionId::new));
     }
 
     #[tokio::test]
@@ -271,7 +271,7 @@ mod tests {
             .await;
 
         // Assert
-        assert_eq!(session_ids(&resolved), vec![5, 3]);
+        assert_eq!(session_ids(&resolved), [5, 3].map(SessionId::new));
     }
 
     #[tokio::test]
@@ -382,7 +382,7 @@ mod tests {
             .await;
 
         // Assert
-        assert_eq!(session_ids(&resolved), vec![5, 3]);
+        assert_eq!(session_ids(&resolved), [5, 3].map(SessionId::new));
     }
 
     #[tokio::test]
@@ -390,7 +390,7 @@ mod tests {
         // Arrange
         let table = InMemoryLocalPubSubDirectory::new();
         let namespaces = NamespaceRegistry::default();
-        for session_id in [1, 2] {
+        for session_id in [1, 2].map(SessionId::new) {
             namespaces
                 .state()
                 .publish(session_id, SessionPeer::Client, 0, &ns("room/member"));
@@ -413,7 +413,7 @@ mod tests {
             .await;
 
         // Assert
-        assert_eq!(session_ids(&resolved), vec![2, 1]);
+        assert_eq!(session_ids(&resolved), [2, 1].map(SessionId::new));
     }
 
     #[tokio::test]
@@ -423,8 +423,13 @@ mod tests {
         let namespaces = NamespaceRegistry::default();
         {
             let mut state = namespaces.state();
-            state.publish(3, SessionPeer::Client, 0, &ns("room"));
-            state.publish(5, SessionPeer::Client, 0, &ns("room/member"));
+            state.publish(SessionId::new(3), SessionPeer::Client, 0, &ns("room"));
+            state.publish(
+                SessionId::new(5),
+                SessionPeer::Client,
+                0,
+                &ns("room/member"),
+            );
         }
         let resolver = make_resolver(PublisherLookup::NotFound);
 
@@ -439,7 +444,7 @@ mod tests {
             .await;
 
         // Assert: draft-18 §9.5, draft-14 §8.4; both receive the SUBSCRIBE, only the exact match holds the track
-        assert_eq!(session_ids(&resolved), vec![5, 3]);
+        assert_eq!(session_ids(&resolved), [5, 3].map(SessionId::new));
         assert_eq!(
             resolved
                 .iter()

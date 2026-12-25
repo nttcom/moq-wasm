@@ -38,7 +38,7 @@ use crate::modules::{
 
 mod model;
 
-const SUBSCRIBER_SESSION: SessionId = 2;
+const SUBSCRIBER_SESSION: SessionId = SessionId::new(2);
 const REPLACEMENT_REQUEST_ID: u64 = UPSTREAM_REQUEST_ID + 2;
 
 #[derive(Default)]

@@ -20,7 +20,12 @@ const INTERESTS: [NamespaceInterest; 3] = [
     NamespaceInterest::Tracks,
     NamespaceInterest::NamespacesAndTracks,
 ];
-const SESSIONS: [SessionId; 4] = [1, 2, 3, 4];
+const SESSIONS: [SessionId; 4] = [
+    SessionId::new(1),
+    SessionId::new(2),
+    SessionId::new(3),
+    SessionId::new(4),
+];
 const ROUTES: usize = NAMESPACES.len() + PREFIXES.len();
 const REQUEST_IDS: u64 = 3;
 
@@ -39,7 +44,7 @@ fn namespace_route(route: usize) -> NamespaceRoute {
 }
 
 fn peer_of(session_id: SessionId) -> SessionPeer {
-    if session_id <= 2 {
+    if session_id <= SessionId::new(2) {
         SessionPeer::Client
     } else {
         SessionPeer::Relay
