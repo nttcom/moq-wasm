@@ -3,8 +3,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use hyper::{Method, StatusCode, body::Bytes};
+use reqwest::Url;
 use serde_json::Value;
 
 use crate::rate_limit::RateLimit;
@@ -40,14 +41,23 @@ impl BotProxy {
     pub(crate) async fn forward(
         &self,
         method: Method,
-        path_and_query: &str,
+        segments: &[&str],
+        query: Option<&str>,
         launch_token: &str,
         body: Option<Value>,
     ) -> Result<(StatusCode, Bytes)> {
-        let url = format!("{}{path_and_query}", self.bot_dispatcher_url);
+        // Built from segments: parsing the request's raw path would read `\` as
+        // `/` and resolve `..`.
+        let mut url = Url::parse(&self.bot_dispatcher_url)
+            .with_context(|| format!("not a URL: {}", self.bot_dispatcher_url))?;
+        url.path_segments_mut()
+            .map_err(|()| anyhow!("not an HTTP URL: {}", self.bot_dispatcher_url))?
+            .pop_if_empty()
+            .extend(segments);
+        url.set_query(query);
         let mut request = self
             .client
-            .request(method, &url)
+            .request(method, url.clone())
             .timeout(REQUEST_TIMEOUT)
             .headers(telemetry_otlp::current_trace_headers())
             .bearer_auth(launch_token);

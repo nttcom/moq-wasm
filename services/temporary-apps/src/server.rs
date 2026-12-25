@@ -144,7 +144,11 @@ async fn bots(state: &ServerState, head: &Parts, peer: SocketAddr, body: Incomin
         | (&Method::GET, ["bot-types", bot_type]) => (*bot_type, false),
         _ => return error_response(StatusCode::NOT_FOUND, "not_found"),
     };
-    if !proxy.allows(bot_type) {
+    // Forwarding drops `.` and `..` segments, which would reach another route.
+    let changes_route = segments
+        .iter()
+        .any(|segment| matches!(*segment, "" | "." | ".."));
+    if !proxy.allows(bot_type) || changes_route {
         return error_response(StatusCode::NOT_FOUND, "not_found");
     }
     let page_token = bearer_token(&head.headers);
@@ -187,12 +191,14 @@ async fn bots(state: &ServerState, head: &Parts, peer: SocketAddr, body: Incomin
         Ok(token) => token,
         Err(error) => return internal_error(&error),
     };
-    let path_and_query = head
-        .uri
-        .path_and_query()
-        .map_or(head.uri.path(), |path| path.as_str());
     match proxy
-        .forward(head.method.clone(), path_and_query, &launch_token, body)
+        .forward(
+            head.method.clone(),
+            &segments,
+            head.uri.query(),
+            &launch_token,
+            body,
+        )
         .await
     {
         Ok((status, body)) => {
@@ -224,6 +230,10 @@ mod tests {
     use auth_token::{sign_token, verify_signature};
     use http_server::{bearer_token, testing::StubServer};
     use hyper::header::{ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_ORIGIN};
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpStream,
+    };
 
     use super::*;
 
@@ -705,5 +715,59 @@ mod tests {
             json!({ "error": "invalid_request" })
         );
         assert!(bots.requests().is_empty());
+    }
+
+    // By hand: reqwest would resolve the dots before sending them.
+    async fn raw_get(server: &TestServer, path: &str, token: &str) -> String {
+        let address = server.base_url.trim_start_matches("http://");
+        let mut stream = TcpStream::connect(address).await.unwrap();
+        let request = format!(
+            "GET {path} HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+        );
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).await.unwrap();
+        answer
+    }
+
+    #[tokio::test]
+    async fn a_path_cannot_leave_the_route_it_was_matched_as() {
+        // Arrange
+        let bots = fake_bots().await;
+        let server = start_server(10, recorder_proxy(bots.url(), 10)).await;
+        let (token, _) = page_token();
+
+        // Act
+        let mut answers = Vec::new();
+        for path in [
+            r"/bots/recorder/..\..\bot-types\hidden",
+            r"/bots/recorder/%2e%2e\%2e%2e\bot-types\hidden",
+            "/bots/recorder/%2E.",
+            "/bots/recorder?namespace_prefix=temp-1%2Froom",
+            "/bots/recorder/..",
+            "/bots/recorder/.",
+            "/bots/recorder/",
+        ] {
+            answers.push((path, raw_get(&server, path, &token).await));
+        }
+
+        // Assert: backslashes stay inside one segment; dot and empty segments are no route
+        let uris: Vec<String> = bots
+            .requests()
+            .iter()
+            .map(|call| call.uri.to_string())
+            .collect();
+        assert_eq!(
+            uris,
+            [
+                "/bots/recorder/..%5C..%5Cbot-types%5Chidden",
+                "/bots/recorder/%252e%252e%5C%252e%252e%5Cbot-types%5Chidden",
+                "/bots/recorder/%252E.",
+                "/bots/recorder?namespace_prefix=temp-1%2Froom",
+            ]
+        );
+        for (path, answer) in &answers[4..] {
+            assert!(answer.starts_with("HTTP/1.1 404 "), "{path}: {answer}");
+        }
     }
 }
