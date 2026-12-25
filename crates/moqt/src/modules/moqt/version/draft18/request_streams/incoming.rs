@@ -10,7 +10,8 @@ use tracing::Instrument;
 use super::{
     super::{RequestTerms, Revision, codec::CloseCode},
     CloseUpdates, TOO_MANY_FILTER_RANGES, accept_request_error, accept_request_go_away,
-    accept_request_id, close_on_violation, emit, refuse_update, refused_track, room_for_event,
+    accept_request_id, accept_request_ok, close_on_violation, emit, refuse_update, refused_track,
+    room_for_event,
     updates::{
         DueUpdate, UpdateAnswers, apply_range_filters, apply_update, emit_update,
         namespace_prefix_answer, send_update_answer, subscription_answer, update_baseline,
@@ -681,7 +682,10 @@ impl IncomingRequestTask {
                 FollowUp::Done
             }
             (_, Message::RequestUpdate(_)) => FollowUp::AcceptUpdate,
-            (RequestStreamKind::Publish, Message::RequestOk(_)) => {
+            (RequestStreamKind::Publish, Message::RequestOk(ok)) => {
+                if !accept_request_ok(scope, None, &ok) {
+                    return FollowUp::Done;
+                }
                 scope.channel().answer_update(request_id, Ok(()));
                 FollowUp::Continue
             }

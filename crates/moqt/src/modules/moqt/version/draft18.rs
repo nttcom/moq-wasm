@@ -2464,6 +2464,70 @@ mod tests {
         subscribed(&client, &server, SubscribeOption::default()).await;
     }
 
+    fn raw_request_ok(
+        parameters: &[parameters::Parameter],
+        track_properties: &[KeyValuePair],
+    ) -> BytesMut {
+        let mut payload = BytesMut::new();
+        parameters::put_parameters(Revision::Draft23, &mut payload, parameters).unwrap();
+        codec::put_key_value_pairs(&mut payload, track_properties).unwrap();
+        messages::frame(Revision::Draft23, messages::REQUEST_OK, &payload).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_draft23_request_ok_holding_what_its_request_does_not_take_closes_the_session() {
+        let largest = [parameters::Parameter::LargestObject(location(1, 0))];
+        let properties = [KeyValuePair {
+            key: 0x30,
+            value: VariantType::Even(1),
+        }];
+        let cases: [(_, &[_], &[_], u32); 2] = [
+            ("PUBLISH_OK", &[], &properties, 0x301),
+            ("PUBLISH_NAMESPACE_OK", &largest, &[], 0x305),
+        ];
+        for (request, parameters, track_properties, code) in cases {
+            // Arrange
+            let (client, server) = draft23_sessions("draft23-request-ok-scope").await;
+            let publisher = client.publisher();
+            let requesting = tokio::spawn(async move {
+                match request {
+                    "PUBLISH_OK" => publisher
+                        .publish(
+                            TrackNamespace::from(["ns"]),
+                            "track".into(),
+                            PublishOption::default(),
+                        )
+                        .await
+                        .map(drop),
+                    _ => publisher
+                        .publish_namespace(TrackNamespace::from(["ns"]))
+                        .await
+                        .map(drop),
+                }
+            });
+            let request_id = match next_event(&server).await {
+                SessionEvent::Publish(handler) => handler.request_id,
+                SessionEvent::PublishNamespace(handler) => handler.request_id(),
+                event => panic!("{request}: {event:?}"),
+            };
+
+            // Act
+            incoming_stream(&server, request_id)
+                .sender
+                .send(&raw_request_ok(parameters, track_properties))
+                .await
+                .unwrap();
+
+            // Assert: §9.3
+            assert_eq!(
+                close_code(&server, DISCONNECT_TIMEOUT).await,
+                Some(Some(code)),
+                "{request}"
+            );
+            assert!(within(requesting).await.unwrap().is_err(), "{request}");
+        }
+    }
+
     #[derive(Debug, Clone, Copy)]
     enum RawRequest {
         Subscribe,

@@ -13,7 +13,10 @@ use super::{
     ControlChannel, RequestStreamKind, Revision, Scope,
     codec::CloseCode,
     message_stream::{MessageDecoder, MessageReceiver},
-    messages::{self, Message, RequestErrorMessage, has_mandatory_track_property},
+    messages::{
+        self, Message, RequestErrorMessage, RequestOkMessage, has_mandatory_track_property,
+    },
+    parameters::Parameter,
 };
 use crate::{
     SessionEvent,
@@ -129,6 +132,42 @@ fn accept_request_go_away(scope: &Scope, received_before: bool, new_session_uri:
             close_on_violation(scope, close_code, reason);
             false
         }
+    }
+}
+
+/// draft-23 §9.3: the parameters and Track Properties of a REQUEST_OK depend
+/// on the request it answers; `request` is `None` for a REQUEST_UPDATE_OK.
+/// `false` after closing the session on one that does not belong.
+fn accept_request_ok(
+    scope: &Scope,
+    request: Option<&RequestStreamKind>,
+    ok: &RequestOkMessage,
+) -> bool {
+    if scope.revision() == Revision::Draft18 {
+        return true;
+    }
+    let (largest_object, track_properties) = match request {
+        Some(RequestStreamKind::Fetch | RequestStreamKind::TrackStatus) => (true, true),
+        None => (true, false),
+        Some(_) => (false, false),
+    };
+    let violation = if !track_properties && ok.track_properties.iter().next().is_some() {
+        Some((CloseCode::InvalidField, "Track Properties in a REQUEST_OK"))
+    } else {
+        ok.parameters
+            .iter()
+            .any(|parameter| !largest_object && matches!(parameter, Parameter::LargestObject(_)))
+            .then_some((
+                CloseCode::InvalidParameter,
+                "message parameter not allowed in this REQUEST_OK",
+            ))
+    };
+    match violation {
+        Some((close_code, reason)) => {
+            close_on_violation(scope, close_code, reason);
+            false
+        }
+        None => true,
     }
 }
 
