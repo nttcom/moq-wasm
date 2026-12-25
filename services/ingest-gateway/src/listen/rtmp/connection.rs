@@ -1,7 +1,7 @@
 use std::{collections::VecDeque, sync::Arc};
 
 use anyhow::{Context, Result, bail};
-use rml_rtmp::sessions::{ServerSession, ServerSessionConfig, ServerSessionResult};
+use rml_rtmp::sessions::ServerSessionResult;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -11,7 +11,7 @@ use tokio::{
 use tokio_rustls::TlsAcceptor;
 
 use super::{
-    chunk_guard::ChunkGuard,
+    chunk_guard::GuardedSession,
     handshake::perform_handshake,
     session::{IDLE_TIMEOUT, PUBLISH_TIMEOUT, RtmpState, handle_event},
 };
@@ -123,17 +123,13 @@ async fn handle_session<S: AsyncRead + AsyncWrite + Unpin>(
         return Ok(());
     };
 
-    let (mut session, initial_results) =
-        ServerSession::new(ServerSessionConfig::new()).context("create RTMP session")?;
+    let (mut session, initial_results) = GuardedSession::new()?;
     let mut state = RtmpState::new(options, label.to_string(), tls);
     state.publish_by = publish_by;
 
-    let mut guard = ChunkGuard::new();
-
     handle_results(&mut session, &mut socket, initial_results, &mut state).await?;
     if !leftover.is_empty() {
-        guard.check(&leftover, !state.streams.is_empty())?;
-        let results = session.handle_input(&leftover)?;
+        let results = session.handle_input(&leftover, !state.streams.is_empty())?;
         handle_results(&mut session, &mut socket, results, &mut state).await?;
     }
 
@@ -156,8 +152,7 @@ async fn handle_session<S: AsyncRead + AsyncWrite + Unpin>(
             break;
         }
 
-        guard.check(&buf[..read], !state.streams.is_empty())?;
-        let results = session.handle_input(&buf[..read])?;
+        let results = session.handle_input(&buf[..read], !state.streams.is_empty())?;
         handle_results(&mut session, &mut socket, results, &mut state).await?;
     }
     if state.closing {
@@ -169,7 +164,7 @@ async fn handle_session<S: AsyncRead + AsyncWrite + Unpin>(
 }
 
 async fn handle_results<S: AsyncWrite + Unpin>(
-    session: &mut ServerSession,
+    session: &mut GuardedSession,
     socket: &mut S,
     results: Vec<ServerSessionResult>,
     state: &mut RtmpState,

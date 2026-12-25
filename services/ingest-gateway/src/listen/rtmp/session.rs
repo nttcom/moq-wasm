@@ -11,9 +11,10 @@ use mediapack::{
     MediaEvent, Timestamp, VideoConfig,
     flv::{self, Tag, TagType},
 };
-use rml_rtmp::sessions::{ServerSession, ServerSessionEvent, ServerSessionResult};
+use rml_rtmp::sessions::{ServerSessionEvent, ServerSessionResult};
 use tokio::time::Instant;
 
+use super::chunk_guard::GuardedSession;
 use crate::listen::{
     credential::{Admission, Credential, KeySecret, Refusal},
     ingest_publisher::{IngestOptions, IngestPublisher},
@@ -147,7 +148,7 @@ impl RtmpState {
 }
 
 pub async fn handle_event(
-    session: &mut ServerSession,
+    session: &mut GuardedSession,
     queue: &mut VecDeque<ServerSessionResult>,
     event: ServerSessionEvent,
     state: &mut RtmpState,
@@ -311,7 +312,7 @@ impl StreamRequest {
 #[cfg(test)]
 mod tests {
     use auth_token::sign_token;
-    use rml_rtmp::{rml_amf0::Amf0Value, sessions::ServerSessionConfig};
+    use rml_rtmp::rml_amf0::Amf0Value;
 
     use super::*;
     use crate::{
@@ -332,7 +333,7 @@ mod tests {
     async fn an_unhandleable_amf0_command_does_not_log_the_stream_key() {
         // Arrange
         let (logs, _capture) = CapturedLogs::start();
-        let (mut session, _) = ServerSession::new(ServerSessionConfig::new()).unwrap();
+        let (mut session, _) = GuardedSession::new().unwrap();
         let mut queue = VecDeque::new();
         let mut state = RtmpState::new(&test_options(None), "test".to_string(), false);
         let stream_key = "temp-a/live/secret-stream-key";

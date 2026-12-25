@@ -5,6 +5,9 @@
 use std::collections::HashMap;
 
 use anyhow::{Context, Result, bail, ensure};
+use rml_rtmp::sessions::{
+    ServerSession, ServerSessionConfig, ServerSessionError, ServerSessionResult,
+};
 
 const INITIAL_CHUNK_SIZE: usize = 128;
 /// The limit for every message but the audio and video of a publish. `connect`,
@@ -43,9 +46,53 @@ struct Message {
     new_chunk_size: [u8; 4],
 }
 
+/// A `ServerSession` whose input passes the limits first. The session itself is
+/// private, so no input can reach it unchecked.
+pub(super) struct GuardedSession {
+    guard: ChunkGuard,
+    session: ServerSession,
+}
+
+impl GuardedSession {
+    /// The session and the packets to send before the first input.
+    pub(super) fn new() -> Result<(Self, Vec<ServerSessionResult>)> {
+        let (session, results) =
+            ServerSession::new(ServerSessionConfig::new()).context("create RTMP session")?;
+        let guard = ChunkGuard::new();
+        Ok((Self { guard, session }, results))
+    }
+
+    /// Checks `bytes`, the next ones the peer sent, then parses them. The
+    /// connection must end on an error.
+    pub(super) fn handle_input(
+        &mut self,
+        bytes: &[u8],
+        publishing: bool,
+    ) -> Result<Vec<ServerSessionResult>> {
+        self.guard.check(bytes, publishing)?;
+        Ok(self.session.handle_input(bytes)?)
+    }
+
+    pub(super) fn accept_request(
+        &mut self,
+        request_id: u32,
+    ) -> Result<Vec<ServerSessionResult>, ServerSessionError> {
+        self.session.accept_request(request_id)
+    }
+
+    pub(super) fn reject_request(
+        &mut self,
+        request_id: u32,
+        code: &str,
+        description: &str,
+    ) -> Result<Vec<ServerSessionResult>, ServerSessionError> {
+        self.session.reject_request(request_id, code, description)
+    }
+}
+
 /// Follows the chunk stream as `rml_rtmp`'s `ChunkDeserializer` reads it,
 /// keeping headers and counts but no payload.
-pub(super) struct ChunkGuard {
+struct ChunkGuard {
     chunk_size: usize,
     /// The bytes of a chunk header that is not complete yet.
     header: Vec<u8>,
@@ -58,7 +105,7 @@ pub(super) struct ChunkGuard {
 }
 
 impl ChunkGuard {
-    pub(super) fn new() -> Self {
+    fn new() -> Self {
         Self {
             chunk_size: INITIAL_CHUNK_SIZE,
             header: Vec::with_capacity(MAX_HEADER_LENGTH),
@@ -77,7 +124,7 @@ impl ChunkGuard {
     /// (`ChunkDeserializer` has one payload buffer for all chunk streams), on
     /// an over-long or possibly over-nested message, and on an unusable chunk
     /// size. The connection must end then.
-    pub(super) fn check(&mut self, mut bytes: &[u8], publishing: bool) -> Result<()> {
+    fn check(&mut self, mut bytes: &[u8], publishing: bool) -> Result<()> {
         while let Some((&byte, rest)) = bytes.split_first() {
             if self.chunk_remaining == 0 {
                 bytes = rest;
