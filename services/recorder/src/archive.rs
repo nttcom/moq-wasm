@@ -21,7 +21,7 @@ use crate::{
     archive_chunks::ChunkWriter,
     archive_receiver::{ArchiveTrack, CatalogFeed, CurrentGroup, Event},
     file_writer::suffixed_path,
-    recorder::{BroadcastOptions, Content, choice, default_output_path},
+    recorder::{BroadcastOptions, Content, RefusedCatalog, choice, default_output_path},
     recording_clock::RecordingClock,
 };
 
@@ -68,6 +68,7 @@ async fn record_until(
         from_cache: false,
         segment_length: None,
         upload: None,
+        refused_catalog: RefusedCatalog::Fail,
     };
     let catalog = CatalogFeed::subscribe(session, &args.namespace, CurrentGroup::Required).await?;
     let source = ArchiveSource {
@@ -164,8 +165,15 @@ async fn record_part(
                     let document = match catalog_document(&event) {
                         Ok(document) => document,
                         Err(error) => {
-                            end = PartEnd::Refused(error);
-                            break;
+                            if let Err(error) = options.refused_catalog.handle(error) {
+                                end = PartEnd::Refused(error);
+                                break;
+                            }
+                            // As for a catalog that lists no media: the next one adds it again.
+                            for track in video.take().into_iter().chain(audio.take()) {
+                                track.close().await;
+                            }
+                            continue;
                         }
                     };
                     let selection = document
@@ -589,12 +597,13 @@ mod tests {
             from_cache: false,
             segment_length: None,
             upload: None,
+            refused_catalog: RefusedCatalog::Fail,
         };
         let store: Arc<dyn ObjectStore> = Arc::new(object_store::memory::InMemory::new());
         let chunks = ChunkWriter::new(Arc::clone(&store), "archive".into(), namespace.to_string());
         let mut keys = Vec::new();
         let publish = async {
-            participant.write_audio(2).await;
+            participant.write_audio(0..2).await;
             while tokio::fs::read_to_string(&path)
                 .await
                 .map_or(0, |archive| archive.matches(r#""track":"audio""#).count())
@@ -638,6 +647,98 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_paused_archive_goes_on_in_the_same_part_at_a_readable_catalog() {
+        // Arrange: the first catalog is already refused
+        let dir = scratch_dir();
+        let path = dir.join("archive.jsonl");
+        let namespace = "anon/test";
+        let publisher = FakePublisher::spawn();
+        let participant = AudioParticipant::publish(&publisher, namespace).await;
+        participant.refuse_catalog().await;
+        let connection = crate::relay::RelayConnection::connect(&publisher.url, false, None)
+            .await
+            .unwrap();
+        let feed = CatalogFeed::subscribe(&connection.session, namespace, CurrentGroup::Required)
+            .await
+            .unwrap();
+        let source = ArchiveSource {
+            session: &connection.session,
+            namespace,
+            catalog: &feed,
+        };
+        let (refused_sender, mut refused) = tokio::sync::mpsc::unbounded_channel();
+        let options = BroadcastOptions {
+            content: Content::Camera,
+            video_track: None,
+            max_video_height: 720,
+            audio_track: None,
+            layout: crate::recording::Layout::Combined,
+            from_cache: false,
+            segment_length: None,
+            upload: None,
+            refused_catalog: RefusedCatalog::Pause(Arc::new(move |error| {
+                let _ = refused_sender.send(error);
+            })),
+        };
+        let store: Arc<dyn ObjectStore> = Arc::new(object_store::memory::InMemory::new());
+        let chunks = ChunkWriter::new(Arc::clone(&store), "archive".into(), namespace.to_string());
+        let audio_groups = || async {
+            let archive = tokio::fs::read_to_string(&path).await.unwrap_or_default();
+            archive
+                .lines()
+                .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                .filter(|line| line["track"] == "audio" && line["status"] == 0)
+                .map(|line| line["group"].as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        };
+        let (stop_sender, stop) = tokio::sync::oneshot::channel::<()>();
+        let publish = async {
+            refused.recv().await.unwrap();
+            participant.publish_catalog().await;
+            participant.write_audio(0..2).await;
+            while audio_groups().await.len() < 2 {
+                tokio::task::yield_now().await;
+            }
+            participant.refuse_catalog().await;
+            participant.audio_released().await;
+            participant.publish_catalog().await;
+            participant.write_audio(2..4).await;
+            while audio_groups().await.len() < 4 {
+                tokio::task::yield_now().await;
+            }
+            stop_sender.send(()).unwrap();
+        };
+        let mut keys = Vec::new();
+
+        // Act
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                record_broadcast(
+                    &source,
+                    Some(path.clone()),
+                    &options,
+                    Some(chunks),
+                    None,
+                    async {
+                        let _ = stop.await;
+                    },
+                    &mut keys,
+                ),
+                publish
+            )
+        })
+        .await
+        .expect("the archive did not resume");
+
+        // Assert
+        result.unwrap();
+        assert_eq!(keys.len(), 1, "{keys:?}");
+        assert_eq!(audio_groups().await, ["0", "1", "2", "3"]);
+        connection.close().await;
+        tokio::fs::remove_dir_all(dir).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn an_encrypted_catalog_fails_the_archive_before_creating_a_file() {
         // Arrange
         let dir = scratch_dir();
@@ -664,6 +765,7 @@ mod tests {
             from_cache: false,
             segment_length: None,
             upload: None,
+            refused_catalog: RefusedCatalog::Fail,
         };
 
         // Act
