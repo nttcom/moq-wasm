@@ -225,7 +225,9 @@ temporaryApps:
   enabled: false
   # Bot types a temporary app may start.
   botTypes: []
-  # Proxies in front of the service that append to X-Forwarded-For.
+  # Proxies in front of the service that append to X-Forwarded-For (GKE
+  # Ingress: 2). The per-address token limit counts the address they report,
+  # so behind `ingress` this must be at least 1.
   trustedProxyHops: 0
   resources:
     requests:

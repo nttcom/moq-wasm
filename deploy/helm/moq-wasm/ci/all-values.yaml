@@ -93,6 +93,7 @@ jobs:
 temporaryApps:
   enabled: true
   botTypes: ["recorder", "voice-agent"]
+  trustedProxyHops: 1
 ingestGateway:
   enabled: true
   args: ["--transcode"]

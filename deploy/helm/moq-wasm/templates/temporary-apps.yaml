@@ -1,4 +1,7 @@
 {{- if .Values.temporaryApps.enabled }}
+{{- if and .Values.ingress.enabled .Values.ingress.hosts.temporaryApps (lt (int .Values.temporaryApps.trustedProxyHops) 1) }}
+{{- fail "temporaryApps.trustedProxyHops: set the number of proxies that append to X-Forwarded-For (GKE Ingress: 2)" }}
+{{- end }}
 {{- $selector := dict "root" . "name" "temporary-apps" }}
 {{- $name := printf "%s-temporary-apps" .Release.Name }}
 {{- /*
