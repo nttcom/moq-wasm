@@ -1,6 +1,6 @@
 # [XS] Unsubscribe a track the MP4 recorder stops following
 
-Next: call `relay::unsubscribe` where `follow_catalog` drops `tracks.video` and `tracks.audio` (`services/recorder/src/recorder.rs:466`).
+Next: call `relay::unsubscribe` where `follow_catalog` drops `tracks.video` and `tracks.audio` (`services/recorder/src/recorder.rs:374`).
 
 ## Goal
 

@@ -14,7 +14,6 @@ use serde_json::{Value, json};
 use tokio::sync::{Mutex, OnceCell};
 
 use crate::{
-    ServeArgs,
     api_auth::{self, Viewer},
     archive_reader::StoredRecording,
     recording::Layout,
@@ -51,20 +50,32 @@ pub(crate) struct Replay {
     pub(crate) lease: ReplayLease,
 }
 
+pub(crate) struct ReplayConfig {
+    pub(crate) relay: String,
+    pub(crate) verify_certificate: bool,
+    pub(crate) max_replays: usize,
+    /// Service that renews the token of a temporary app's room.
+    pub(crate) temporary_apps_url: Option<String>,
+}
+
 pub(crate) struct Recordings {
-    config: ServeArgs,
     store: RecordingStore,
     vts: Option<VtsClient>,
+    replay_config: ReplayConfig,
     replays: Mutex<HashMap<RecordingKey, Arc<OnceCell<ReplayTask>>>>,
 }
 
 impl Recordings {
-    pub(crate) fn new(config: ServeArgs, store: RecordingStore) -> Self {
-        let vts = api_auth::vts_client(&config);
+    /// Accepts every request without a token check when `vts` is `None`.
+    pub(crate) fn new(
+        store: RecordingStore,
+        vts: Option<VtsClient>,
+        replay_config: ReplayConfig,
+    ) -> Self {
         Self {
-            config,
             store,
             vts,
+            replay_config,
             replays: Mutex::new(HashMap::new()),
         }
     }
@@ -111,7 +122,7 @@ impl Recordings {
             let cell = {
                 let mut replays = self.replays.lock().await;
                 replays.retain(|_, cell| cell.get().is_none_or(ReplayTask::is_active));
-                if !replays.contains_key(key) && replays.len() >= self.config.max_replays {
+                if !replays.contains_key(key) && replays.len() >= self.replay_config.max_replays {
                     return Err(PublishRejection::Capacity);
                 }
                 Arc::clone(replays.entry(key.clone()).or_default())
@@ -123,8 +134,8 @@ impl Recordings {
                         StoredRecording::open(&self.store, key, &record.namespace_prefix).await?;
                     let (replay, lease) = ReplayTask::run(
                         archive,
-                        &self.config.relay,
-                        !self.config.insecure_skip_tls_verify,
+                        &self.replay_config.relay,
+                        self.replay_config.verify_certificate,
                         &token,
                     )
                     .await?;
@@ -238,7 +249,7 @@ impl Recordings {
         ServiceToken {
             token: bearer.map(str::to_string),
             renewal: self
-                .config
+                .replay_config
                 .temporary_apps_url
                 .clone()
                 .filter(|_| temporary && bearer.is_some())

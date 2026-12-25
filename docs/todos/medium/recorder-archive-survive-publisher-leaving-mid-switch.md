@@ -1,6 +1,6 @@
 # [S] Keep a MoQ recording when a publisher leaves during a track switch
 
-Next: decide how `record_part` (`services/recorder/src/archive.rs:179`) treats a video or audio SUBSCRIBE rejected with `TRACK_DOES_NOT_EXIST`; `subscribe_event_timelines` already skips it.
+Next: decide how `record_part` (`services/recorder/src/archive.rs:75`) treats a video or audio SUBSCRIBE rejected with `TRACK_DOES_NOT_EXIST`; `subscribe_event_timelines` already skips it.
 
 ## Goal
 
