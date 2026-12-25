@@ -455,7 +455,7 @@ impl TrackCache {
                 true
             }
         };
-        ledger.largest_ever = ledger.largest_ever.max(Some(at));
+        ledger.remembered_largest = ledger.remembered_largest.max(Some(at));
         if let Some(cached) = ledger.objects.get(&at).cloned() {
             ledger.record_forwarding(&cached.object);
         }
@@ -531,7 +531,7 @@ impl TrackCache {
     /// Records the Largest Object a publisher of the track reported.
     pub(crate) fn note_largest(&self, largest: moqt::object::Location) {
         let mut ledger = self.write();
-        ledger.largest_ever = ledger.largest_ever.max(Some(largest));
+        ledger.remembered_largest = ledger.remembered_largest.max(Some(largest));
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -722,7 +722,7 @@ impl TrackCache {
         let mut ledger = self.write();
         ledger.publisher_left_at = Some(Instant::now());
         // Another publisher may start the track over at lower Locations.
-        ledger.largest_ever = None;
+        ledger.remembered_largest = None;
     }
 
     pub(crate) fn end_live_ingest(&self) {
