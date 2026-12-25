@@ -2357,6 +2357,7 @@ mod tests {
             rendezvous_timeout: None,
             trace_context: None,
             new_group_request: None,
+            range_filters: Default::default(),
         }
     }
 
@@ -6763,6 +6764,54 @@ mod tests {
             panic!("expected REQUEST_ERROR, got {answer:?}");
         };
         assert_eq!(error.code, RequestErrorCode::NotSupported);
+        assert!(end.is_none(), "{end:?}");
+    }
+
+    #[tokio::test]
+    async fn a_refused_draft23_namespace_prefix_update_is_answered_before_the_stream_ends() {
+        // Arrange
+        let (client, server) = draft23_sessions("draft23-namespace-update-refused").await;
+        let (sender, mut receiver) = raw_draft23_request(&client, |request_id| {
+            let request =
+                SubscribeNamespace::new(request_id, TrackNamespace::from(["live"]), vec![]);
+            messages::encode_subscribe_namespace(Revision::Draft23, &request)
+        })
+        .await;
+        let SessionEvent::SubscribeNameSpace(handler) = next_event(&server).await else {
+            panic!("expected SUBSCRIBE_NAMESPACE");
+        };
+        handler.ok().await.unwrap();
+        within(receiver.receive()).await.unwrap();
+        let connection = client.publisher().session.connection();
+        let mut payload = BytesMut::new();
+        codec::put_vi64(&mut payload, connection.control.take_request_id().await);
+        parameters::put_parameters(
+            Revision::Draft23,
+            &mut payload,
+            &[parameters::Parameter::TrackNamespacePrefix(
+                TrackNamespace::from(["live", "room"]),
+            )],
+        )
+        .unwrap();
+        let update =
+            messages::frame(Revision::Draft23, messages::REQUEST_UPDATE, &payload).unwrap();
+
+        // Act
+        sender.send(&update).await.unwrap();
+        let SessionEvent::SubscribeNamespaceUpdate(handler) = next_event(&server).await else {
+            panic!("expected SubscribeNamespaceUpdate");
+        };
+        handler
+            .error(RequestErrorCode::Unauthorized, "refused".to_string())
+            .await;
+        let answer = within(receiver.receive()).await.unwrap();
+        let end = within(receiver.receive()).await.unwrap();
+
+        // Assert: §9.5, REQUEST_ERROR and then FIN
+        let Some(messages::Message::RequestError(error)) = answer else {
+            panic!("expected REQUEST_ERROR, got {answer:?}");
+        };
+        assert_eq!(error.code, RequestErrorCode::Unauthorized);
         assert!(end.is_none(), "{end:?}");
     }
 

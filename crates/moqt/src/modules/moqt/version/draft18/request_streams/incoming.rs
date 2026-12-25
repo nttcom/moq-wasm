@@ -177,7 +177,7 @@ impl IncomingRequestTask {
                         continue;
                     };
                     Self::reject(context.revision(), &sender, code, &reason).await;
-                    Self::peer_ended(&context, request_id, kind).await;
+                    Self::peer_ended(&context, request_id, kind, StreamEnd::Complete).await;
                     return;
                 }
                 Next::Stopped(stopped) => {
@@ -187,7 +187,8 @@ impl IncomingRequestTask {
                             if reading {
                                 receiver.stop(cancelled());
                             }
-                            Self::peer_ended(&context, request_id, kind).await;
+                            Self::peer_ended(&context, request_id, kind, StreamEnd::Abandoned)
+                                .await;
                             return;
                         }
                         #[cfg(test)]
@@ -251,7 +252,7 @@ impl IncomingRequestTask {
                         FollowUp::RefuseUpdate(code, reason) => {
                             let serves = kind == RequestStreamKind::Subscribe;
                             refuse_update(context.revision(), &sender, serves, code, reason).await;
-                            Self::peer_ended(&context, request_id, kind).await;
+                            Self::peer_ended(&context, request_id, kind, StreamEnd::Complete).await;
                             return;
                         }
                         FollowUp::Done => return,
@@ -270,7 +271,7 @@ impl IncomingRequestTask {
                     }
                 }
                 Ok(None) | Err(StreamReceiveError::Closed(_)) => {
-                    Self::peer_ended(&context, request_id, kind).await;
+                    Self::peer_ended(&context, request_id, kind, StreamEnd::Abandoned).await;
                     return;
                 }
                 Err(
@@ -726,13 +727,19 @@ impl IncomingRequestTask {
     }
 
     /// The requester cancelled, or ended its half before its request was
-    /// complete.
-    async fn peer_ended(scope: &Scope, request_id: RequestId, kind: RequestStreamKind) {
+    /// complete, or this side refused its update and has sent the answer
+    /// (`StreamEnd::Complete`, as a reset would discard it).
+    async fn peer_ended(
+        scope: &Scope,
+        request_id: RequestId,
+        kind: RequestStreamKind,
+        end: StreamEnd,
+    ) {
         if kind == RequestStreamKind::Fetch {
             fetch_cancelled(scope, request_id).await;
             return;
         }
-        if !finish_incoming(scope, request_id, StreamEnd::Abandoned).await {
+        if !finish_incoming(scope, request_id, end).await {
             return;
         }
         let event = match kind {
