@@ -113,6 +113,7 @@ export type MoqConnectOptions = {
   /// reconnecting.
   token?: string | (() => Promise<string>)
   /// The drafts offered to the relay, most preferred first; draft-18, then draft-14, when omitted.
+  /// draft-23 is offered only when listed.
   versions?: MoqVersion[]
 }
 

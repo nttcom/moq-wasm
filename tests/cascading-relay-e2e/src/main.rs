@@ -314,7 +314,8 @@ fn moqt_versions(text: &str) -> anyhow::Result<Vec<Version>> {
         .map(|name| match name.trim() {
             "draft-14" => Ok(Version::Draft14),
             "draft-18" => Ok(Version::Draft18),
-            other => bail!("--moqt-versions lists draft-14 and draft-18 only, got {other:?}"),
+            "draft-23" => Ok(Version::Draft23),
+            other => bail!("--moqt-versions lists draft-14, draft-18 and draft-23, got {other:?}"),
         })
         .collect()
 }
