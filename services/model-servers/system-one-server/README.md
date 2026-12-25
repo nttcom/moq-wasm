@@ -15,7 +15,7 @@
 初回は Hugging Face から重み（約 3.8 GB）を取得します。
 
 ```shell
-cd examples/python/system-one-server
+cd services/model-servers/system-one-server
 uv run system-one-server --port 8000
 ```
 

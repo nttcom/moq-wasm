@@ -12,8 +12,8 @@ on:
       - "examples/python/moq-bot-job/**"
       - "examples/python/moq-system-one-bot/**"
       - "examples/python/moq-ai-voice-agent/**"
-      - "examples/python/system-one-server/**"
-      - "examples/python/haas-asr-server/**"
+      - "services/model-servers/system-one-server/**"
+      - "services/model-servers/haas-asr-server/**"
       - "crates/moqt/**"
       - "crates/broadcast/**"
       - "crates/mediapack/**"
@@ -79,7 +79,7 @@ jobs:
           while IFS= read -r path; do
             case "$path" in
               *.md) ;;
-              .github/workflows/python.yml|.cargo/config.toml|sdk/python/*|examples/python/pyproject.toml|examples/python/uv.lock|examples/python/moq-meeting-transcriber/*|examples/python/moq-bot-job/*|examples/python/moq-system-one-bot/*|examples/python/moq-ai-voice-agent/*|examples/python/system-one-server/*|examples/python/haas-asr-server/*|crates/moqt/*|crates/broadcast/*|crates/mediapack/*|crates/msf/*|crates/telemetry-report/*|crates/telemetry/*|services/relay/*|docker/rust-service.Dockerfile|services/vts/*|crates/auth-token/*|crates/telemetry-otlp/*|crates/app-registry/*|crates/google-cloud/*|crates/http-server/*|crates/secure-objects/*|crates/noise-suppressor/*|docker-compose.yml|Cargo.toml|rust-toolchain) pytest=true ;;
+              .github/workflows/python.yml|.cargo/config.toml|sdk/python/*|examples/python/pyproject.toml|examples/python/uv.lock|examples/python/moq-meeting-transcriber/*|examples/python/moq-bot-job/*|examples/python/moq-system-one-bot/*|examples/python/moq-ai-voice-agent/*|services/model-servers/system-one-server/*|services/model-servers/haas-asr-server/*|crates/moqt/*|crates/broadcast/*|crates/mediapack/*|crates/msf/*|crates/telemetry-report/*|crates/telemetry/*|services/relay/*|docker/rust-service.Dockerfile|services/vts/*|crates/auth-token/*|crates/telemetry-otlp/*|crates/app-registry/*|crates/google-cloud/*|crates/http-server/*|crates/secure-objects/*|crates/noise-suppressor/*|docker-compose.yml|Cargo.toml|rust-toolchain) pytest=true ;;
             esac
           done < changed-files.txt
 
@@ -186,12 +186,12 @@ jobs:
 
       - name: Run System One server unit tests
         if: matrix.dependencies == 'lowest'
-        working-directory: examples/python/system-one-server
+        working-directory: services/model-servers/system-one-server
         run: uv run -p 3.11 pytest
 
       - name: Run Haas ASR server unit tests
         if: matrix.dependencies == 'lowest'
-        working-directory: examples/python/haas-asr-server
+        working-directory: services/model-servers/haas-asr-server
         run: uv run -p 3.11 pytest
 
   wheel-windows:

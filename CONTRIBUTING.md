@@ -18,7 +18,7 @@ npm ci
 Run the checks for every area you touch: build, tests, Rust and wasm32 lint, JavaScript formatting, Python checks, repo rules, and Quint model sync. The commands are in [AGENTS.md §5](AGENTS.md#5-commands).
 
 - For `sdk/js` or `examples/browser` code changes, also run the SDK lint, promise lint, API check, and pack check listed in the [create-pull-request skill](.agents/skills/create-pull-request/SKILL.md).
-- Python packages under `examples/python/<project>` run `uv run pytest` in their own directory.
+- Python packages under `examples/python/<project>` and `services/model-servers/<server>` run `uv run pytest` in their own directory.
 - E2E suites and the two-relay topology are documented in [tests/README.md](tests/README.md).
 
 ## Pull requests

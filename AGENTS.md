@@ -8,7 +8,7 @@
 This repository implements Media over QUIC Transport (MoQT).
 
 ### Workspace Layout
-- `services/` — deployed processes (`relay`, `vts`, `ingest-gateway`).
+- `services/` — deployed processes (`relay`, `vts`, `ingest-gateway`); `services/model-servers/` holds the model-hosting servers (speech recognition, vision/LLM, embeddings), which are not Cargo crates.
 - `crates/` — libraries (`moqt`, `broadcast`), some with an optional CLI (`auth-token`).
 - `sdk/` — SDKs and plugins released to external users:
   - `sdk/js`: crate `wasm` (Rust in `wasm/`) and npm package `moq-wasm` (TypeScript in `src/`).
@@ -64,7 +64,7 @@ Read `.agents/rules/coding-style.md` before your first code edit if not already 
 - Lint (JavaScript): `npx --prefix examples/browser prettier --check "examples/browser/**/*.{js,jsx,ts,tsx,json,css,md}" "sdk/js/**/*.{js,ts,json,css,md}" "tests/browser-e2e/**/*.{ts,json,md}" --ignore-path .gitignore --ignore-path examples/browser/.prettierignore --ignore-path sdk/js/.prettierignore`
 - Lint (GitHub Actions): `actionlint`
 - Test (browser unit): `npm test --workspaces --if-present`
-- Test (Python): `cd sdk/python && uv run pyright && uv run pytest` (and `uv run pytest` in `examples/python/<project>`)
+- Test (Python): `cd sdk/python && uv run pyright && uv run pytest` (and `uv run pytest` in `examples/python/<project>` and `services/model-servers/<server>`)
 - Wasm / JS SDK: `npm run wasm -w moq-wasm && npm run build -w moq-wasm`
 - Repo rules (§9): `git fetch origin master && .github/scripts/check-repo-rules.py "$(git merge-base origin/master HEAD)"`
 - Before push (§9): `cargo metadata --locked --format-version 1 >/dev/null && cargo fmt --all -- --check`
@@ -129,7 +129,7 @@ When the user corrects a repeated mistake, fix it, add a row, and enforce it at 
 | A function is shared, not copied from another file | CI `repo-rules`, new functions whose body has 7 lines or more; not TypeScript class methods |
 | TypeScript checks after an `await` that its session or call is still the current one | Not enforced: `.agents/rules/coding-style.md` "Async / Tasks" (ESLint's `require-atomic-updates` misses it) |
 | GitHub Actions workflow files parse and pass lint | CI `actionlint` |
-| CI runs every `tests/*/run.sh` and every Python example's tests, and a workflow starts for every path it selects a suite on | CI `repo-rules` (`.github/scripts/test_ci_runs_every_suite.py`) |
+| CI runs every `tests/*/run.sh` and every Python example's and model server's tests, and a workflow starts for every path it selects a suite on | CI `repo-rules` (`.github/scripts/test_ci_runs_every_suite.py`) |
 | `Cargo.lock` matches `Cargo.toml` and formatting is clean before pushing | CI `repo-rules` (`cargo metadata --locked`) and Claude Code hook `.claude/hooks/check-push.py` |
 | Replies to Japanese messages are written in Japanese | Claude Code Stop hook `.claude/hooks/reply-language.py` |
 | Child branches are restacked after a parent PR is squash-merged | Script `.github/scripts/restack.sh`; not enforced |

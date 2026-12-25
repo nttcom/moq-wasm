@@ -11,10 +11,10 @@ Meeting（`examples/browser/examples/meeting`）の全参加者の音声を書�
 | `cohere-transcribe-2.0-nano` | [Cohere Transcribe 2.0 Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) | bot 内 CPU |
 | `kanaria-v1.0` | [Kanaria v1.0](https://huggingface.co/Parakeet-Inc/kanaria) | bot 内 CPU |
 | `haas-ja-ternary` | [Haas-ja v1.5 Ternary](https://huggingface.co/StudioYebisu-ship-it/Haas-ja-v1.5-Ternary-4bit) | bot 内 CPU |
-| `qwen3-asr` | Qwen3-ASR-1.7B | GPU Cloud Run（[asr-on-cloud-run.md](../asr-on-cloud-run.md)） |
+| `qwen3-asr` | Qwen3-ASR-1.7B | GPU Cloud Run（[asr-on-cloud-run.md](../../../services/model-servers/asr-on-cloud-run.md)） |
 | `granite-speech-5-2b` | Granite Speech 5.0 2b | GPU Cloud Run（同上） |
-| `haas-ja` | Haas-ja-v1.5 | GPU Cloud Run（[haas-asr-server](../haas-asr-server/README.md)） |
-| `cohere-transcribe-2` | Cohere Transcribe 2 | GPU Cloud Run（[cohere-asr-server](../cohere-asr-server/README.md)） |
+| `haas-ja` | Haas-ja-v1.5 | GPU Cloud Run（[haas-asr-server](../../../services/model-servers/haas-asr-server/README.md)） |
+| `cohere-transcribe-2` | Cohere Transcribe 2 | GPU Cloud Run（[cohere-asr-server](../../../services/model-servers/cohere-asr-server/README.md)） |
 
 `haas-ja` では起動オプション `style` で出力スタイルを選べます。`verbatim`（既定、フィラーや言い直しも書く）か `intended`（話者が言おうとした文）で、ほかの `asr` に `style` を付けると起動に失敗します。
 

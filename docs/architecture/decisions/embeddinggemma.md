@@ -4,7 +4,7 @@
 
 ## What
 
-EmbeddingGemma 2 (Apache-2.0) served by the stock llama.cpp server (`llama-server --embeddings`), using the Q8_0 GGUF file `embeddinggemma-2-Q8_0.gguf` (309,855,456 bytes) from `ggml-org/embeddinggemma-2-GGUF`. `deploy/embedding-server/` holds the image, which pins the llama.cpp server release and the model revision and bakes the model into the image. The server runs on Cloud Run CPU with `min-instances=0`; the Cloud Run service is defined outside this repository.
+EmbeddingGemma 2 (Apache-2.0) served by the stock llama.cpp server (`llama-server --embeddings`), using the Q8_0 GGUF file `embeddinggemma-2-Q8_0.gguf` (309,855,456 bytes) from `ggml-org/embeddinggemma-2-GGUF`. `services/model-servers/embedding-server/` holds the image, which pins the llama.cpp server release and the model revision and bakes the model into the image. The server runs on Cloud Run CPU with `min-instances=0`; the Cloud Run service is defined outside this repository.
 
 `recorder` will call the OpenAI-compatible `/v1/embeddings` endpoint with the existing `reqwest` client ([reqwest.md](reqwest.md)). The query and document prompts (`task: search result | query: {q}` and `title: {speaker} | text: {passage}`) will live in Rust in a later PR.
 

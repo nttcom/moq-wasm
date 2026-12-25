@@ -82,7 +82,7 @@ class CiRunsEverySuite(unittest.TestCase):
     def test_every_example_with_tests_is_tested(self):
         # Arrange
         listing = subprocess.run(
-            ["git", "ls-files", "examples/python/*/test_*.py"], cwd=REPO, check=True, capture_output=True, text=True
+            ["git", "ls-files", "examples/python/*/test_*.py", "services/model-servers/*/test_*.py"], cwd=REPO, check=True, capture_output=True, text=True
         )
         projects = {"/".join(path.split("/")[:3]) for path in listing.stdout.splitlines()}
 
