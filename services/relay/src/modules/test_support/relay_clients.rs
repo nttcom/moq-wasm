@@ -76,14 +76,17 @@ impl TrackPublisher {
     }
 
     pub(crate) async fn serve(relay: &RunningRelay, origin: OriginalPublisher) -> Self {
+        Self::retaining(relay, origin, Retention::NewestOnly).await
+    }
+
+    pub(crate) async fn retaining(
+        relay: &RunningRelay,
+        origin: OriginalPublisher,
+        retention: Retention,
+    ) -> Self {
         let session = connect_client(relay).await;
         origin
-            .ensure_track(
-                &ns(NAMESPACE),
-                &TrackName::from(TRACK),
-                0,
-                Retention::NewestOnly,
-            )
+            .ensure_track(&ns(NAMESPACE), &TrackName::from(TRACK), 0, retention)
             .await
             .unwrap();
         publish_namespace(&session, NAMESPACE).await;

@@ -143,12 +143,12 @@ impl FetchHandler for FillFetch {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::{sync::Arc, time::Duration};
 
     use bytes::Bytes;
     use moqt::{
         Version,
-        publish::{GroupBoundary, OutgoingObject},
+        publish::{GroupBoundary, OriginalPublisher, OutgoingObject, Retention},
         test_support::{RawDraft23Peer, RawRequestStream},
     };
 
@@ -174,17 +174,28 @@ mod tests {
     /// One parameter, FILL_PARAMETERS (0x23) holding one, LOCATION_FILTER
     /// (0x21): Relative Start 1, from the current group.
     const FILL_CURRENT_GROUP: &[u8] = &[1, 0x23, 1, 0x21, 0x01, 1];
-    /// The same with a Range from {0, 0} to the end of group 0.
+    /// The same on a subscription with OBJECTID_FILTER (0x26, a delta of 3)
+    /// SetID 0, Object 0 only.
+    const FILL_CURRENT_GROUP_KEYFRAME_ONLY: &[u8] = &[2, 0x23, 1, 0x21, 0x01, 1, 3, 3, 0, 0, 0];
+    /// FILL_CURRENT_GROUP with a Range from {0, 0} to the end of group 0.
     const FILL_FIRST_GROUP: &[u8] = &[1, 0x23, 1, 0x21, 0x04, 0, 0, 0, 0];
     const NO_PARAMETERS: &[u8] = &[0];
 
     async fn published(groups: &[&'static [u8]]) -> (RunningRelay, TrackPublisher, RawDraft23Peer) {
+        published_retaining(Retention::NewestOnly, groups).await
+    }
+
+    async fn published_retaining(
+        retention: Retention,
+        groups: &[&'static [u8]],
+    ) -> (RunningRelay, TrackPublisher, RawDraft23Peer) {
         let relay = spawn_relay_offering(
             app_token(Some(""), Some("")),
             Arc::new(NoopRelayRouteRegistry),
             &[Version::Draft23, Version::Draft18],
         );
-        let publisher = TrackPublisher::run(&relay).await;
+        let publisher =
+            TrackPublisher::retaining(&relay, OriginalPublisher::default(), retention).await;
         for payload in groups {
             publisher
                 .origin
@@ -243,6 +254,32 @@ mod tests {
         assert_eq!(response, REQUEST_OK);
         assert_eq!(header, (FETCH_HEADER, 2));
         assert!(objects.windows(7).any(|window| window == b"current"));
+    }
+
+    #[tokio::test]
+    async fn a_fill_leaves_out_what_the_subscriptions_filters_do_not_match() {
+        // Arrange: object 0 is a keyframe, object 1 is not, and both are retained
+        let retention = Retention::For(Duration::from_secs(60));
+        let (_relay, publisher, peer) = published_retaining(retention, &[b"keyframe"]).await;
+        publisher
+            .origin
+            .write(
+                &ns(NAMESPACE),
+                &TrackName::from(TRACK),
+                OutgoingObject::plain(GroupBoundary::Within, Bytes::from_static(b"delta")),
+            )
+            .await
+            .unwrap();
+
+        // Act
+        let _subscription = subscribe(&peer, FILL_CURRENT_GROUP_KEYFRAME_ONLY).await;
+        let mut fill = peer.accept_data_stream().await;
+        fill.header().await;
+        let objects = fill.read_to_end().await.unwrap();
+
+        // Assert
+        assert!(objects.windows(8).any(|window| window == b"keyframe"));
+        assert!(!objects.windows(5).any(|window| window == b"delta"));
     }
 
     #[tokio::test]
