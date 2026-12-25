@@ -2,6 +2,7 @@ use std::{
     collections::HashMap,
     net::IpAddr,
     sync::{Arc, Mutex, PoisonError},
+    time::Duration,
 };
 
 use anyhow::Context;
@@ -16,7 +17,10 @@ use hyper::{
     header::{ACCESS_CONTROL_MAX_AGE, HeaderValue},
 };
 use serde_json::json;
-use tokio::{net::TcpListener, sync::Semaphore};
+use tokio::{
+    net::TcpListener,
+    sync::{Semaphore, SemaphorePermit},
+};
 use tracing::Instrument;
 
 use crate::{
@@ -44,6 +48,8 @@ const READ_BURST: f64 = 100.0;
 const READS_PER_SECOND: f64 = 10.0;
 /// Statistics requests answered at once for viewers anyone can become.
 pub const MAX_OPEN_APP_REQUESTS: usize = 16;
+/// How long such a request waits for its turn before it is refused.
+const OPEN_APP_WAIT: Duration = Duration::from_secs(5);
 
 pub struct ApiState {
     pub clickhouse: ClickHouse,
@@ -128,15 +134,6 @@ async fn route(
             return error_response(status, code);
         }
     };
-    let _permit = match &scope {
-        AppScope::App(app_id) if is_open_app(app_id) => {
-            match state.open_app_permits.try_acquire() {
-                Ok(permit) => Some(permit),
-                Err(_) => return error_response(StatusCode::SERVICE_UNAVAILABLE, "stats_busy"),
-            }
-        }
-        _ => None,
-    };
     // Taken only after authorization, so refused tokens cannot use up everyone's reads.
     // A refusal is not logged, so that a flood does not grow the logs.
     if !read_budget
@@ -146,6 +143,16 @@ async fn route(
     {
         return error_response(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
+    // Taken after a read of the budget, which bounds how many requests wait here.
+    let _permit = match &scope {
+        AppScope::App(app_id) if is_open_app(app_id) => {
+            match open_app_permit(&state.open_app_permits).await {
+                Some(permit) => Some(permit),
+                None => return error_response(StatusCode::SERVICE_UNAVAILABLE, "stats_busy"),
+            }
+        }
+        _ => None,
+    };
     let params = query_params(request.uri().query());
     let response = match scope {
         AppScope::Demos => app_usage(state, &params, AppScope::Demos).await,
@@ -162,6 +169,13 @@ async fn route(
 /// Whether anyone can read as this app, so its requests are bounded.
 fn is_open_app(app_id: &str) -> bool {
     app_id == ANONYMOUS_APP_ID || app_id.starts_with(TEMPORARY_APP_ID_PREFIX)
+}
+
+async fn open_app_permit(permits: &Semaphore) -> Option<SemaphorePermit<'_>> {
+    tokio::time::timeout(OPEN_APP_WAIT, permits.acquire())
+        .await
+        .ok()?
+        .ok()
 }
 
 enum Failure {
@@ -371,9 +385,11 @@ mod tests {
 
     use http_server::testing::StubServer;
     use hyper::StatusCode;
-    use tokio::sync::Semaphore;
+    use tokio::{sync::Semaphore, task::JoinSet};
 
-    use super::{ApiState, MAX_OPEN_APP_REQUESTS, past_snapshot_times, series_query};
+    use super::{
+        ApiState, MAX_OPEN_APP_REQUESTS, open_app_permit, past_snapshot_times, series_query,
+    };
     use crate::{
         app_verifier::AppVerifier,
         series::{SeriesQuery, SeriesTarget},
@@ -490,7 +506,7 @@ mod tests {
             .await;
 
         // Act / Assert: an admitted read fails on the unreachable ClickHouse
-        for path in ["/api/snapshots", "/api/usage"] {
+        for path in ["/api/snapshots", "/api/usage?from=0&to=1"] {
             assert_eq!(
                 get(&format!("{url}{path}"), None).await,
                 StatusCode::SERVICE_UNAVAILABLE
@@ -533,16 +549,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn anonymous_and_temporary_apps_are_refused_while_their_permits_are_taken() {
+    async fn anonymous_and_temporary_apps_are_refused_without_a_permit() {
         // Arrange
         let store = StubServer::run(StatusCode::OK, "").await;
         let vts = StubServer::run(StatusCode::OK, vts_answer("temp-1", Some(""))).await;
         let verifier = Arc::new(AppVerifier::new(format!("{}/verify", vts.url())));
+        let no_permits = Semaphore::new(0);
+        no_permits.close();
         let (url, _api) = api_server(|_| ApiState {
             clickhouse: clickhouse(store.url()),
             verifier: Some(verifier),
             client_telemetry: None,
-            open_app_permits: Semaphore::new(0),
+            open_app_permits: no_permits,
         })
         .await;
         let url = format!("{url}/api/usage?from=0&to=1");
@@ -558,6 +576,43 @@ mod tests {
             assert!(response.text().await.unwrap().contains("stats_busy"));
         }
         assert!(store.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn anonymous_requests_past_the_permits_wait_for_their_turn() {
+        // Arrange
+        let store = StubServer::run(StatusCode::OK, "").await;
+        let (url, _api) = api_server(|_| ApiState {
+            clickhouse: clickhouse(store.url()),
+            verifier: None,
+            client_telemetry: None,
+            open_app_permits: Semaphore::new(1),
+        })
+        .await;
+        let url = format!("{url}/api/usage?from=0&to=1");
+
+        // Act
+        let mut requests = JoinSet::new();
+        for _ in 0..20 {
+            let url = url.clone();
+            requests.spawn(async move { get(&url, None).await });
+        }
+        let statuses = requests.join_all().await;
+
+        // Assert
+        assert_eq!(statuses, [StatusCode::OK; 20]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_does_not_wait_for_its_turn_forever() {
+        // Arrange
+        let permits = Semaphore::new(0);
+
+        // Act
+        let permit = open_app_permit(&permits).await;
+
+        // Assert
+        assert!(permit.is_none());
     }
 
     #[tokio::test]

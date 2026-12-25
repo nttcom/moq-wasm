@@ -93,7 +93,7 @@ Counters are cumulative since start (rates derive from deltas, so dropped snapsh
 Ranges exceeding 7 days or `points > 300` return `400`. A bad query parameter answers `400` with its reason; a ClickHouse failure answers `503 stats_unavailable` and its detail goes to the log only.
 The authorized `GET /api/*` reads of all clients together are capped at 10 per second (burst 100); past that they return `429` `rate_limited`.
 
-Statistics requests of apps anyone can read as (`anon`, `temp-*`) share 16 permits and answer `503 stats_busy` while none is free; registered and relay apps take no permit. ClickHouse runs every `SELECT` read-only, stops it after 20 s, and cancels it when the server's connection closes.
+Statistics requests of apps anyone can read as (`anon`, `temp-*`) share 16 permits, wait up to 5 s for one, and then answer `503 stats_busy`; registered and relay apps take no permit. ClickHouse runs every `SELECT` read-only, stops it after 20 s, and cancels it when the server's connection closes.
 
 ### Access & Privacy (`viewer::viewer_app`, `app_verifier::AppVerifier`)
 - **Auth**: No `Authorization` → `anon`. With Bearer token → VTS verify + `SignedToken::check` + require `subscribe == ""` (prevents room-scoped tokens reading whole app; wrong claim `403`, invalid `401`, missing/down VTS `503`). Verified tokens cache in memory (cleared at 1,024 entries) for up to 60 s, or until `check` fails, so a rotated secret or deleted app takes effect within a minute.
