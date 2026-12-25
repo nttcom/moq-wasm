@@ -24,8 +24,8 @@ tokio = { workspace = true, features = ["macros", "net", "rt"] }
 
 [features]
 default = ["hmac"]
-# HS256 signing and verification. moqt reads claims without it, which keeps
-# the crate building for wasm32.
+# HS256 signing and verification, and random keys. moqt reads claims without
+# it, which keeps the crate building for wasm32.
 hmac = ["dep:anyhow", "dep:aws-lc-rs"]
 cli = ["dep:clap", "hmac"]
 moqt = ["dep:moqt"]

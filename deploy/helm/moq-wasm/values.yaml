@@ -126,12 +126,12 @@ recorder:
   # or file:///recordings/store/ together with `existingClaim`.
   store: ""
   # PersistentVolumeClaim mounted at /recordings in the API, the recording Jobs
-  # and the composite Jobs. It must allow ReadWriteMany.
+  # and the Jobs the API starts. It must allow ReadWriteMany.
   existingClaim: ""
   allowedOrigins: []
   # Base URL of the embedding server for recording search; set with
   # `qdrant.enabled` to pass the search index settings to the recorder API
-  # and the recording Jobs.
+  # and the Jobs that index.
   searchEmbeddingUrl: ""
   # Days search passages are kept; older ones are deleted by the recorder API.
   searchRetentionDays: 30
@@ -149,6 +149,10 @@ recorder:
       memory: 128Mi
   # One Job per recorded room. Files wait on the Pod's disk until they are uploaded.
   bot:
+    # The recording Job's own account, `<release>-bot-recorder`: it needs to
+    # write `store`, and no right in the cluster.
+    serviceAccount:
+      annotations: {}
     resources:
       requests:
         cpu: "1"

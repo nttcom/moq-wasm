@@ -1,6 +1,8 @@
 mod jwt;
 #[cfg(feature = "moqt")]
 mod moqt;
+#[cfg(feature = "hmac")]
+mod random_key;
 mod signed_token;
 mod temporary_app;
 #[cfg(feature = "temporary-apps-client")]
@@ -17,6 +19,8 @@ pub use jwt::{SignatureError, sign_token, verify_signature};
 pub use jwt::{decode_unverified_claims, decode_unverified_payload};
 #[cfg(feature = "moqt")]
 pub use moqt::token_claims_reader;
+#[cfg(feature = "hmac")]
+pub use random_key::{key_digest, key_matches, random_hex};
 pub use signed_token::{Access, ClaimError, ClaimPolicy, SignedToken};
 pub use temporary_app::{TemporaryAppTokenError, temporary_app_id};
 #[cfg(feature = "temporary-apps-client")]

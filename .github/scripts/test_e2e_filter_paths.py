@@ -5,7 +5,7 @@ import re
 import unittest
 from pathlib import Path
 
-from e2e_workflow import WORKFLOW, case_blocks
+from e2e_workflow import WORKFLOW, suite_patterns
 
 REPO = Path(__file__).resolve().parents[2]
 BROWSER_ROOTS = ("tests/browser-e2e/", "examples/browser/test-pages/")
@@ -123,17 +123,6 @@ def workflow_commands():
     return paths
 
 
-def case_patterns():
-    """Maps each changes-job output variable to the path patterns that set it."""
-    patterns = {}
-    for block_patterns, body, _ in case_blocks():
-        for statement in body:
-            match = re.fullmatch(r"([a-z_]+)=true", statement)
-            if match:
-                patterns.setdefault(match.group(1), []).extend(block_patterns)
-    return patterns
-
-
 def resolve_import(source, specifier):
     if not specifier.startswith("."):
         return None
@@ -233,7 +222,7 @@ class BrowserE2EFilterPaths(unittest.TestCase):
 
     def test_import_closures_are_selected_by_changes_job(self):
         # Arrange
-        patterns = case_patterns()
+        patterns = suite_patterns()
 
         # Act / Assert
         for job, entries in BROWSER_JOBS.items():

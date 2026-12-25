@@ -1,30 +1,79 @@
-use std::sync::Arc;
+use std::{net::SocketAddr, sync::Arc};
 
 use anyhow::{Context, Result};
-use tokio::net::TcpListener;
+use tokio::{net::TcpListener, sync::OwnedRwLockWriteGuard};
 
 use crate::{
-    ServeArgs, api_server::ApiServer, recordings::Recordings, search_index::SearchIndex,
+    ServeArgs, api_auth, api_server::ApiServer, bot_recordings::BotRecordings,
+    follow_ups::FollowUps, recordings::Recordings, search_index::SearchIndex,
     search_retention::SearchRetentionTask, store::RecordingStore,
 };
 
-pub(crate) async fn serve(mut args: ServeArgs) -> Result<()> {
+pub(crate) async fn serve(args: ServeArgs) -> Result<()> {
     let store = RecordingStore::open(&args.store)?;
     let search = SearchIndex::from_args(&args.search)?.map(Arc::new);
     let listen = args.listen;
-    let allowed_origins = std::mem::take(&mut args.allowed_origins);
     let retention = search
         .as_ref()
         .map(|search| SearchRetentionTask::run(Arc::clone(search), args.search_retention_days));
-    let recordings = Arc::new(Recordings::new(args, store));
-    let listener = TcpListener::bind(listen)
-        .await
-        .with_context(|| format!("cannot listen on {listen}"))?;
-    let server = ApiServer::run(listener, recordings, allowed_origins, search);
+    let listener = bind(listen).await?;
+    let mut bot = None;
+    if let Some(address) = args.bot_listen {
+        let follow_ups = FollowUps::from_args(&args, store.clone())?;
+        bot = Some((bind(address).await?, follow_ups));
+        tracing::info!(listen_address = %address, "recording bot API listening");
+    }
+    let api = RecorderApi::run(args, store, search, listener, bot);
     tracing::info!(listen_address = %listen, "recording API listening");
     http_server::shutdown_signal().await?;
     tracing::info!("shutting down");
-    drop(server);
+    // Held to the end, so that no later finish starts jobs a shutdown could cut.
+    let _drained = api.stop().await;
     drop(retention);
     Ok(())
+}
+
+async fn bind(address: SocketAddr) -> Result<TcpListener> {
+    TcpListener::bind(address)
+        .await
+        .with_context(|| format!("cannot listen on {address}"))
+}
+
+/// The recording API and, on its own listener, the routes `recorder bot` calls.
+/// They serve until dropped.
+pub(crate) struct RecorderApi {
+    public: ApiServer,
+    pub(crate) bot: Option<(ApiServer, Arc<BotRecordings>)>,
+}
+
+impl RecorderApi {
+    pub(crate) fn run(
+        mut args: ServeArgs,
+        store: RecordingStore,
+        search: Option<Arc<SearchIndex>>,
+        listener: TcpListener,
+        bot: Option<(TcpListener, FollowUps)>,
+    ) -> Self {
+        let bot = bot.map(|(listener, follow_ups)| {
+            let vts = api_auth::vts_client(&args);
+            let bots = BotRecordings::new(store.clone(), vts, follow_ups, search.clone());
+            let bots = Arc::new(bots);
+            (ApiServer::run_bot(listener, Arc::clone(&bots)), bots)
+        });
+        let allowed_origins = std::mem::take(&mut args.allowed_origins);
+        let recordings = Arc::new(Recordings::new(args, store));
+        Self {
+            public: ApiServer::run(listener, recordings, allowed_origins, search),
+            bot,
+        }
+    }
+
+    /// Stops accepting requests and waits for the finishes under way to start
+    /// their jobs.
+    pub(crate) async fn stop(self) -> Option<OwnedRwLockWriteGuard<()>> {
+        drop(self.public);
+        let (server, bots) = self.bot?;
+        drop(server);
+        Some(bots.drain().await)
+    }
 }

@@ -4,7 +4,7 @@
 Living document. Update alongside any change to design intent, module boundaries, runtime flow, or invariants.
 
 ## Scope
-`auth-token` defines the workspace's client JWT payload, HS256 signing/verification, post-VTS claim checks, a VTS verification client, a signing CLI, and an optional `moqt::TokenClaimsReader` factory.
+`auth-token` defines the workspace's client JWT payload, HS256 signing/verification, post-VTS claim checks, a VTS verification client, digest-checked random keys, a signing CLI, and an optional `moqt::TokenClaimsReader` factory.
 
 ```mermaid
 flowchart LR
@@ -22,6 +22,7 @@ flowchart LR
 | `temporary_app.rs` | `temporary_app_id`, `TemporaryAppTokenError` | Reads `appId` from an unexpired temporary app token without verifying its signature (`temporary-apps` verifies first; `live-translate` leaves verification to the relay). |
 | `jwt.rs` | `sign_token`, `decode_unverified_payload`, `decode_unverified_claims`, `verify_signature`, `SignatureError` | Compact JWS over `aws-lc-rs` HMAC-SHA256. Header is fixed to `{"alg":"HS256"}`. Signing and verification need the default `hmac` feature; the unverified readers do not, so the SDKs and services read `appId`/`exp` for token refresh (including on `wasm32`) without it. |
 | `moqt.rs` | `token_claims_reader` | Optional (`moqt` feature). Builds the `moqt::TokenClaimsReader` that maps unverified `appId` and `exp` claims for `moqt` token refresh; `moqt` does not depend on `auth-token`. |
+| `random_key.rs` | `random_hex`, `key_digest`, `key_matches` | Random keys a service gives to one holder and stores only as a SHA-256 digest (`bot-dispatcher` bot keys, `recorder` recording keys), compared in constant time. Needs the default `hmac` feature. |
 | `signed_token.rs` | `SignedToken`, `ClaimPolicy`, `ClaimError`, `Access` | VTS `/verify` response (`appId`, `isRelay`, `claims`). `check` enforces `ClaimPolicy` (default: 24 h max client TTL, 60 s clock leeway), `iat`/`exp`, and namespace format; `covers` checks element-by-element namespace coverage; `permits` is `covers` for a non-relay token. |
 | `vts_client.rs` | `VtsClient`, `VtsVerifyError`, `AuthorizeError` | Optional (`vts-client` feature). `verify` calls VTS `POST /verify` with a 3 s timeout and W3C trace context; returns `SignedToken` or `Unauthorized` / `Unavailable`. `authenticate` verifies a bearer token and runs `SignedToken::check`; `authorize` adds `SignedToken::permits` for an `Access` on a namespace prefix, so a service that must look up the namespace first can authenticate before the lookup; `AuthorizeError` separates missing token, VTS rejection, VTS unavailable, invalid claims, and forbidden so HTTP services map each to a status. |
 | `temporary_apps_client.rs` | `renew_temporary_app_token` | Optional (`temporary-apps-client` feature). Calls `POST /tokens/refresh` on [`temporary-apps`](../temporary-apps/architecture.md) (10 s timeout); `moqt::TokenKeeper` decides when. Used by `recorder` replays and `ingest-gateway` streams that outlive the token they started with. |

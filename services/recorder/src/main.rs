@@ -6,13 +6,16 @@ mod archive_reader;
 mod archive_receiver;
 mod bot_dispatcher_client;
 mod bot_job;
+mod bot_recordings;
 mod composite;
 mod composite_job;
 mod file_writer;
+mod follow_ups;
 mod manifest;
 mod pipeline;
 mod recorder;
 mod recording;
+mod recording_api;
 mod recording_clock;
 mod recordings;
 mod relay;
@@ -43,7 +46,7 @@ use std::{net::SocketAddr, path::PathBuf};
 use anyhow::Result;
 use clap::Parser;
 
-use crate::{bot_job::LauncherKind, recording::Layout, transcribe::valid_language};
+use crate::{follow_ups::LauncherKind, recording::Layout, transcribe::valid_language};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -127,13 +130,20 @@ pub(crate) struct Args {
     pub(crate) insecure_skip_tls_verify: bool,
 }
 
-/// Serve an HTTP API that lists and replays room recordings
+/// Serve an HTTP API that lists and replays room recordings, and creates and
+/// finishes those of `recorder bot`
 #[derive(Parser, Debug)]
 #[command(name = "recorder serve", bin_name = "recorder serve", version)]
 pub(crate) struct ServeArgs {
     /// Address the HTTP API listens on
     #[arg(long, default_value = "127.0.0.1:8096")]
     pub(crate) listen: SocketAddr,
+
+    /// Address the routes `recorder bot` calls are served on; without it they
+    /// do not exist, and no follow-up job is started. Keep it off any public
+    /// Ingress.
+    #[arg(long, value_name = "ADDR")]
+    pub(crate) bot_listen: Option<SocketAddr>,
 
     /// Origin of a page allowed to call the API (CORS); repeat for several
     #[arg(
@@ -191,56 +201,9 @@ pub(crate) struct ServeArgs {
         value_parser = clap::value_parser!(u64).range(1..)
     )]
     pub(crate) search_retention_days: u64,
-}
 
-/// Record a room as the bot `bot-dispatcher` started, then exit
-/// (docs/architecture/bot-dispatcher/architecture.md)
-#[derive(Parser, Debug)]
-#[command(name = "recorder bot", bin_name = "recorder bot", version)]
-pub(crate) struct BotArgs {
-    /// Type `bot-dispatcher` started the bot as, the name in its types file
-    #[arg(long)]
-    pub(crate) bot_type: String,
-
-    /// Id `bot-dispatcher` gave the bot
-    #[arg(long)]
-    pub(crate) bot_id: String,
-
-    /// URL of `bot-dispatcher`, which signs the bot's token and takes its heartbeats
-    #[arg(long)]
-    pub(crate) bot_dispatcher_url: String,
-
-    /// The room: every broadcast under this prefix is recorded
-    #[arg(long)]
-    pub(crate) namespace_prefix: String,
-
-    /// Stop once no participant has been in the room for this many seconds,
-    /// counted from the start too
-    #[arg(long, value_name = "SECONDS")]
-    pub(crate) grace_seconds: u64,
-
-    /// Stop after this many seconds
-    #[arg(long, value_name = "SECONDS")]
-    pub(crate) max_seconds: u64,
-
-    /// `layout`, `composite`, `format`, `transcribe` and `transcribe_language` of the recording, as a JSON object
-    #[arg(long, value_name = "JSON")]
-    pub(crate) options: Option<String>,
-
-    /// Object store holding the recordings and their state, e.g.
-    /// gs://bucket/prefix or file:///directory
-    #[arg(long, env = "RECORDER_STORE_URL", value_name = "URL")]
-    pub(crate) store: url::Url,
-
-    /// Directory the files are written to until they are uploaded
-    #[arg(long, default_value = "recordings")]
-    pub(crate) output_dir: PathBuf,
-
-    #[command(flatten)]
-    pub(crate) room: RoomArgs,
-
-    /// Run the composite job as a child process of this binary, as a Cloud Run
-    /// Job or as a Kubernetes Job
+    /// Run a bot recording's composite, transcribe and visual index jobs as
+    /// child processes of this binary, as Cloud Run Jobs or as Kubernetes Jobs
     #[arg(long, value_enum, default_value_t = LauncherKind::Local)]
     pub(crate) launcher: LauncherKind,
 
@@ -271,8 +234,61 @@ pub(crate) struct BotArgs {
     #[arg(long, env = "RECORDER_ASR_IDENTITY_TOKEN")]
     pub(crate) asr_identity_token: bool,
 
+    /// Directory the jobs download a recording's files to
+    #[arg(long, default_value = "recordings")]
+    pub(crate) work_dir: PathBuf,
+}
+
+/// Record a room as the bot `bot-dispatcher` started, then exit
+/// (docs/architecture/bot-dispatcher/architecture.md)
+#[derive(Parser, Debug)]
+#[command(name = "recorder bot", bin_name = "recorder bot", version)]
+pub(crate) struct BotArgs {
+    /// Type `bot-dispatcher` started the bot as, the name in its types file
+    #[arg(long)]
+    pub(crate) bot_type: String,
+
+    /// Id `bot-dispatcher` gave the bot
+    #[arg(long)]
+    pub(crate) bot_id: String,
+
+    /// URL of `bot-dispatcher`, which signs the bot's token and takes its heartbeats
+    #[arg(long)]
+    pub(crate) bot_dispatcher_url: String,
+
+    /// URL of the `--bot-listen` address of `recorder serve`, which creates
+    /// the recording and starts its follow-up jobs once it ends
+    #[arg(long)]
+    pub(crate) recorder_url: String,
+
+    /// The room: every broadcast under this prefix is recorded
+    #[arg(long)]
+    pub(crate) namespace_prefix: String,
+
+    /// Stop once no participant has been in the room for this many seconds,
+    /// counted from the start too
+    #[arg(long, value_name = "SECONDS")]
+    pub(crate) grace_seconds: u64,
+
+    /// Stop after this many seconds
+    #[arg(long, value_name = "SECONDS")]
+    pub(crate) max_seconds: u64,
+
+    /// `layout`, `composite`, `format`, `transcribe` and `transcribe_language` of the recording, as a JSON object
+    #[arg(long, value_name = "JSON")]
+    pub(crate) options: Option<String>,
+
+    /// Object store holding the recordings and their state, e.g.
+    /// gs://bucket/prefix or file:///directory
+    #[arg(long, env = "RECORDER_STORE_URL", value_name = "URL")]
+    pub(crate) store: url::Url,
+
+    /// Directory the files are written to until they are uploaded
+    #[arg(long, default_value = "recordings")]
+    pub(crate) output_dir: PathBuf,
+
     #[command(flatten)]
-    pub(crate) search: SearchArgs,
+    pub(crate) room: RoomArgs,
 }
 
 /// Composite one room recording into one MP4, then exit

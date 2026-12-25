@@ -18,22 +18,29 @@ impl LostTrackLookupJob {
         let join_handle = tokio::spawn(async move {
             while let Some(LostTrack {
                 entry,
-                viewer_session_id,
+                waiting_session_id,
+                requester,
                 attempt,
             }) = lost_tracks.recv().await
             {
                 tracing::debug!(
                     track_namespace = %entry.track_key.track_namespace,
                     track_name = %entry.track_key.track_name,
-                    "looking up publishers again for a track without a producer"
+                    "looking up publishers again for a track"
                 );
-                // The next publisher's ingest clears this; without one the
-                // cache is purged even if the viewers leave during the lookup.
-                ctx.cache_store.publisher_left(&entry.track_key);
+                // A lookup for a client is for a track without a producer,
+                // unless one joined meanwhile. The next publisher's ingest
+                // clears this; without one the cache is purged even if the
+                // viewers leave during the lookup.
+                if requester == SessionPeer::Client
+                    && ctx.directory.track_state(&entry.track_key).is_none()
+                {
+                    ctx.cache_store.publisher_left(&entry.track_key);
+                }
                 let _task = TrackCreationTask::run(
                     ctx.clone(),
-                    viewer_session_id,
-                    SessionPeer::Client,
+                    waiting_session_id,
+                    requester,
                     entry,
                     attempt,
                     None,
@@ -63,9 +70,15 @@ mod tests {
         task::JoinHandle,
     };
 
+    mod silent_publisher_tests;
+
     use super::*;
     use crate::modules::{
         auth::verified_token::VerifiedToken,
+        control_plane::{
+            sequences::subscribe::pending_producer_task::{PATIENCE, subscribe_publishers},
+            upstream_publisher_resolver::{ResolvedPublisher, UpstreamPublisher},
+        },
         control_plane::{
             sequences::{
                 subscribe::{Subscribe, SubscribeStep, WaitEnd},
@@ -79,7 +92,8 @@ mod tests {
             track::{ProducerState, SubscriptionInitiator},
         },
         domain::{
-            publish_done_reason::PublishDoneReason, session_id::SessionId, track_key::TrackKey,
+            publish_done_reason::PublishDoneReason, publisher_id::PublisherId,
+            publisher_match::PublisherMatch, session_id::SessionId, track_key::TrackKey,
         },
         session::{Session, session_repository::NewSession},
         test_support::{
@@ -92,7 +106,8 @@ mod tests {
                 MockSubscribeHandler, RecordedControlMessages, detached_session_repository,
                 mock_session_failing_subscribe, recorded_session_answering_subscribe,
                 recorded_session_answering_subscribe_after, recorded_session_refusing_subscribe,
-                recorded_session_refusing_subscribe_after, wait_until,
+                recorded_session_refusing_subscribe_after, recorded_session_with_dynamic_groups,
+                wait_until,
             },
             ns,
             relay_harness::fixtures::{
@@ -401,23 +416,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_lookup_that_found_nobody_before_a_producer_joined_does_not_stop_the_next() {
-        // Arrange: a PUBLISH fed the track while the first lookup ran
-        let mut relay = Relay::watching(track_key(), SessionPeer::Relay).await;
-        let (session, _) = recorded_session_answering_subscribe(|| ContentExists::False);
-        relay.publish_on_relay_b(session).await;
-        let entry = relay.ctx.directory.track_entry(&relay.track_key).unwrap();
-        relay.ctx.directory.found_no_publisher(&entry);
-
-        // Act
-        relay.lose_publisher().await;
-
-        // Assert
-        relay.wait_for_producer(RELAY_B_SESSION).await;
-        assert_eq!(relay.viewer.try_recv(), Err(TryRecvError::Empty));
-    }
-
-    #[tokio::test]
     async fn a_client_subscribing_as_the_last_viewer_leaves_gets_the_publisher_found() {
         // Arrange
         let relay = Relay::watching(track_key(), SessionPeer::Relay).await;
@@ -645,7 +643,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_timed_out_creation_is_not_looked_up_again() {
+    async fn a_viewer_whose_publisher_timed_out_is_served_by_another() {
         // Arrange: the publisher moves to relay B as the SUBSCRIBE to A times out
         let (ctx, relay) = relay_without_a_track().await;
         let registry = relay.registry.clone();
@@ -664,8 +662,8 @@ mod tests {
         let failure = within(answered).await.unwrap();
 
         // Assert
-        assert_eq!(failure.unwrap().code, RequestErrorCode::Timeout);
-        assert!(relay_b.subscribed_track_names().is_empty());
+        assert_eq!(failure, None);
+        assert_eq!(relay_b.subscribed_track_names(), ["track"]);
     }
 
     #[tokio::test]
@@ -813,5 +811,135 @@ mod tests {
         // Assert
         assert_eq!(answered.await.unwrap(), None);
         assert_eq!(handler.subscribe_oks.lock().unwrap().len(), 1);
+    }
+
+    /// Connects a client publisher of the namespace.
+    async fn publish_from_client(relay: &Relay, session_id: SessionId, session: Box<dyn Session>) {
+        relay
+            .connect(session_id, SessionPeer::Client, session)
+            .await;
+        relay
+            .ctx
+            .namespaces
+            .state()
+            .publish(session_id, SessionPeer::Client, 0, &ns("ns"));
+    }
+
+    #[tokio::test]
+    async fn a_publisher_that_refused_one_relay_is_asked_for_the_next() {
+        // Arrange: relay A feeds the track and a local publisher is not ready
+        let relay = Relay::watching(track_key(), SessionPeer::Relay).await;
+        let (session, publisher) =
+            recorded_session_refusing_subscribe(RequestErrorCode::TrackDoesNotExist);
+        publish_from_client(&relay, CLIENT_PUBLISHER_SESSION, session).await;
+        let (session, _) = recorded_session_answering_subscribe(|| ContentExists::False);
+        relay
+            .connect(RELAY_CONSUMER_SESSION, SessionPeer::Relay, session)
+            .await;
+        let subscribe = || {
+            answer(
+                relay.ctx.clone(),
+                RELAY_CONSUMER_SESSION,
+                MockSubscribeHandler::default(),
+            )
+        };
+        within(subscribe()).await;
+        settle().await;
+
+        // Act
+        within(subscribe()).await;
+
+        // Assert: once in each relay's search
+        assert_eq!(publisher.subscribed_track_names(), ["track"; 2]);
+    }
+
+    #[tokio::test]
+    async fn a_relay_that_timed_out_while_another_fed_the_track_is_asked_when_the_publisher_moves()
+    {
+        // Arrange: a SUBSCRIBE to relay B times out while relay A feeds the track
+        let mut relay = Relay::watching(track_key(), SessionPeer::Relay).await;
+        let entry = relay.ctx.directory.track_entry(&relay.track_key).unwrap();
+        let attempt = relay.ctx.directory.start_attempts(
+            &entry,
+            [(
+                PublisherId::Relay("relay-b".to_string()),
+                Attempt::EXACT_CLIENT,
+            )],
+        )[0];
+        relay.ctx.directory.pending_producer_ended(
+            &entry,
+            Some(moqt::RequestFailure::Timeout.into()),
+            attempt,
+        );
+        let (session, _) = recorded_session_answering_subscribe(|| ContentExists::False);
+        relay.publish_on_relay_b(session).await;
+
+        // Act
+        relay.lose_publisher().await;
+
+        // Assert
+        relay.wait_for_producer(RELAY_B_SESSION).await;
+        assert_eq!(relay.viewer.try_recv(), Err(TryRecvError::Empty));
+    }
+
+    #[tokio::test]
+    async fn lookups_for_relays_leave_a_viewer_its_lookups() {
+        // Arrange: three publishers in turn refuse a relay's SUBSCRIBE
+        let mut relay = Relay::watching(track_key(), SessionPeer::Relay).await;
+        let (session, _) = recorded_session_answering_subscribe(|| ContentExists::False);
+        relay
+            .connect(RELAY_CONSUMER_SESSION, SessionPeer::Relay, session)
+            .await;
+        for publisher_session_id in [20, 21, 22] {
+            let session =
+                recorded_session_refusing_subscribe(RequestErrorCode::TrackDoesNotExist).0;
+            publish_from_client(&relay, publisher_session_id, session).await;
+            within(answer(
+                relay.ctx.clone(),
+                RELAY_CONSUMER_SESSION,
+                MockSubscribeHandler::default(),
+            ))
+            .await;
+            settle().await;
+        }
+        let (session, _) = recorded_session_answering_subscribe(|| ContentExists::False);
+        relay.publish_on_relay_b(session).await;
+
+        // Act
+        relay.lose_publisher().await;
+
+        // Assert
+        relay.wait_for_producer(RELAY_B_SESSION).await;
+        assert_eq!(relay.viewer.try_recv(), Err(TryRecvError::Empty));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_producer_that_joins_before_the_lookup_runs_keeps_the_cache() {
+        // Arrange
+        let relay = Relay::watching(track_key(), SessionPeer::Relay).await;
+        let cache = relay.ctx.cache_store.get_or_create(&relay.track_key);
+        insert_closed_group(&cache, 0, &[0]);
+
+        // Act: the producer joins before the job runs
+        relay.ctx.directory.end_upstream_subscription(
+            LOST_PUBLISHER_SESSION,
+            LOST_REQUEST_ID,
+            PublishDoneReason::publisher_session_closed(),
+        );
+        relay.ctx.directory.register_upstream_subscription(
+            relay.track_key.clone(),
+            RELAY_B_SESSION,
+            producer_with(ProducerState {
+                subscription: upstream_subscription(LOST_REQUEST_ID),
+                peer: SessionPeer::Relay,
+                ..active_upstream(SubscriptionInitiator::Subscriber)
+            }),
+        );
+        settle().await;
+        tokio::time::advance(Duration::from_secs(10)).await;
+        cache.evict(Duration::from_secs(3600));
+
+        // Assert
+        assert!(!cache.is_empty());
     }
 }

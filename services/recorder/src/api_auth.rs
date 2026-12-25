@@ -2,6 +2,33 @@ use auth_token::{Access, AuthorizeError, ClaimPolicy, SignedToken, VtsClient};
 use http_server::bearer_token;
 use hyper::HeaderMap;
 
+use crate::ServeArgs;
+
+/// The client of `--auth-vts-url`, or `None` with `--insecure-skip-auth`.
+pub(crate) fn vts_client(args: &ServeArgs) -> Option<VtsClient> {
+    (!args.insecure_skip_auth).then(|| {
+        // clap requires `--auth-vts-url` unless `--insecure-skip-auth`.
+        let url = args
+            .auth_vts_url
+            .clone()
+            .expect("--auth-vts-url without --insecure-skip-auth");
+        VtsClient::new(url)
+    })
+}
+
+/// Who the request's token is, checked against `vts` when there is one.
+pub(crate) async fn viewer(
+    headers: &HeaderMap,
+    vts: Option<&VtsClient>,
+) -> Result<Viewer, AuthorizeError> {
+    let Some(vts) = vts else {
+        return Ok(Viewer::Anyone);
+    };
+    authenticate(headers, vts)
+        .await
+        .map(|token| Viewer::Token(Box::new(token)))
+}
+
 pub(crate) async fn authorize(
     headers: &HeaderMap,
     vts: &VtsClient,
@@ -17,10 +44,7 @@ pub(crate) async fn authorize(
     .map(|_| ())
 }
 
-pub(crate) async fn authenticate(
-    headers: &HeaderMap,
-    vts: &VtsClient,
-) -> Result<SignedToken, AuthorizeError> {
+async fn authenticate(headers: &HeaderMap, vts: &VtsClient) -> Result<SignedToken, AuthorizeError> {
     vts.authenticate(bearer_token(headers), ClaimPolicy::default())
         .await
 }

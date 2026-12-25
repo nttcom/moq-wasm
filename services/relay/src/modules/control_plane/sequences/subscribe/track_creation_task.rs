@@ -77,13 +77,10 @@ impl TrackCreationTask {
                     .await;
                 #[cfg(test)]
                 ctx.directory.steps.before(TrackStep::Dispatch).await;
-                publishers
-                    .retain(|resolved| ctx.directory.may_try(&entry, &resolved.publisher.id()));
-                // A relay asks local publishers only, so a client that joins
-                // its creation may still find one.
-                if publishers.is_empty() && requester == SessionPeer::Client {
-                    ctx.directory.found_no_publisher(&entry);
-                }
+                publishers.retain(|resolved| {
+                    ctx.directory
+                        .ask(&entry, &resolved.publisher.id(), requester)
+                });
                 subscribe_publishers(&ctx, &entry, session_id, publishers, new_group_request);
             }
             .instrument(span),

@@ -86,12 +86,14 @@ async function main() {
     const consoleUrl = `http://127.0.0.1:${consolePort}`
     const recorderPort = await findFreePort()
     const recorderUrl = `http://127.0.0.1:${recorderPort}`
+    const recorderBotPort = await findFreePort()
     const storeUrl = `${pathToFileURL(join(workDir, 'recordings')).href}/`
     const dispatcherPort = await findFreePort()
     const dispatcherUrl = `http://127.0.0.1:${dispatcherPort}`
     const botTypes = JSON.stringify({
       recorder: recorderBotType({
         recorderBinary,
+        recorderUrl: `http://127.0.0.1:${recorderBotPort}`,
         relayUrl: moqtUrl,
         storeUrl,
         workDir: join(workDir, 'recorder-work')
@@ -103,9 +105,11 @@ async function main() {
         recorderBinary,
         recorderServeArgs({
           listen: `127.0.0.1:${recorderPort}`,
+          botListen: `127.0.0.1:${recorderBotPort}`,
           allowedOrigin: consoleUrl,
           relayUrl: moqtUrl,
-          storeUrl
+          storeUrl,
+          workDir: join(workDir, 'recorder-work')
         }),
         {
           cwd: repoRoot,

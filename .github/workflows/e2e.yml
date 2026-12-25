@@ -71,9 +71,12 @@ on:
       - "examples/rust/live-translate/**"
       - "tests/object-dedup-e2e/**"
       - "tests/cross-version-e2e/**"
+      - ".cargo/config.toml"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain"
+      - "package.json"
+      - "package-lock.json"
       - "!**.md"
       # The SDKs' unit tests, which no E2E suite runs.
       - "!sdk/python/tests/**"

@@ -4,6 +4,7 @@ use std::sync::{
 };
 
 use app_registry::testing::TemporaryRegistryFile;
+use auth_token::key_digest;
 use google_cloud::{IdTokenVerifier, MetadataToken, testing::TestRsaKey};
 use http_server::testing::StubServer;
 use hyper::StatusCode;
@@ -12,7 +13,7 @@ use url::Url;
 
 use crate::{
     bot_types::BotTypes,
-    bots::{Bots, sha256_hex},
+    bots::Bots,
     signer::BotTokenSigner,
     store::{BotAuth, BotStore},
 };
@@ -125,7 +126,7 @@ pub(crate) fn launch_token_answer() -> String {
 pub(crate) async fn give_bot_key(store: &BotStore, id: &str, key: &str) {
     let mut record = store.read(id).await.unwrap().unwrap();
     record.auth = BotAuth::Key {
-        key_sha256: sha256_hex(key),
+        key_sha256: key_digest(key),
     };
     store.write(&record).await.unwrap();
 }

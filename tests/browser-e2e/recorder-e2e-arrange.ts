@@ -19,6 +19,7 @@ const RECORDER_BINARY = join(REPO_ROOT, 'target', 'debug', 'recorder')
 const BOT_DISPATCHER_BINARY = join(REPO_ROOT, 'target', 'debug', 'bot-dispatcher')
 const RECORDER_START_TIMEOUT_MS = 180_000
 const RECORDER_SERVE_PORT = Number(process.env.RECORDER_E2E_PORT ?? 8096)
+const RECORDER_BOT_PORT = Number(process.env.RECORDER_BOT_E2E_PORT ?? 8097)
 const BOT_DISPATCHER_PORT = Number(process.env.BOT_DISPATCHER_E2E_PORT ?? 8098)
 /// The recorder bot learns of a stop from its heartbeat every 5 s, then waits up to 10 s for the participants'
 /// tracks to end.
@@ -135,6 +136,7 @@ async function startRecorderServe() {
   const botTypes = JSON.stringify({
     recorder: recorderBotType({
       recorderBinary: RECORDER_BINARY,
+      recorderUrl: `http://127.0.0.1:${RECORDER_BOT_PORT}`,
       relayUrl: liveViewerE2EConfig.moqtUrl,
       storeUrl,
       workDir: join(dir, 'work')
@@ -148,9 +150,11 @@ async function startRecorderServe() {
     [
       ...recorderServeArgs({
         listen: `127.0.0.1:${RECORDER_SERVE_PORT}`,
+        botListen: `127.0.0.1:${RECORDER_BOT_PORT}`,
         allowedOrigin: 'http://127.0.0.1:4173',
         relayUrl: liveViewerE2EConfig.moqtUrl,
-        storeUrl
+        storeUrl,
+        workDir: join(dir, 'work')
       }),
       '--insecure-skip-auth'
     ],

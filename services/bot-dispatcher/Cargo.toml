@@ -8,7 +8,6 @@ description = "Starts, stops and reports the bots of a room on behalf of an app'
 anyhow = { workspace = true }
 app-registry = { path = "../../crates/app-registry" }
 auth-token = { path = "../../crates/auth-token", features = ["vts-client"] }
-aws-lc-rs = { workspace = true }
 bytes = { workspace = true }
 http-server = { path = "../../crates/http-server" }
 hyper = { workspace = true, features = ["http1", "server"] }
