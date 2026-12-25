@@ -2505,7 +2505,7 @@ mod tests {
                 TrackNamespace::from(["room"]),
                 "{version:?}"
             );
-            if version == Version::Draft18 {
+            if version != Version::Draft14 {
                 let announced = server_b
                     .publisher()
                     .begin_publish_subscribed_namespace(TrackNamespace::from(["room", "alice"]))
@@ -2670,7 +2670,7 @@ mod tests {
                 TrackNamespace::from(["room"]),
                 "{version:?}"
             );
-            if version == Version::Draft18 {
+            if version != Version::Draft14 {
                 let announced = server_b
                     .publisher()
                     .begin_publish_subscribed_namespace(TrackNamespace::from(["room", "alice"]))
