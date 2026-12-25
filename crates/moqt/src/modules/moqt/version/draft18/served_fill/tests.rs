@@ -7,15 +7,17 @@ use std::{sync::Arc, time::Duration};
 use bytes::Bytes;
 use proptest::prelude::*;
 
-use super::{MAX_OPEN_FILLS, fill_range};
+use super::{Fill, MAX_OPEN_FILLS, fill_range};
 use crate::{
-    Session, SessionEvent, TrackName, TrackNamespace, Version,
+    Session, SessionEvent, Subscription, TrackName, TrackNamespace, Version,
     modules::{
         moqt::version::draft18::parameters::LocationFilter,
         raw_draft23_peer::{RawDataStream, RawDraft23Peer, RawRequestStream},
         test_support::{location, next_event, spawn_server, spawn_server_advertising},
     },
-    publish::{GroupBoundary, OriginalPublisher, OutgoingObject, Retention},
+    object::ContentExists,
+    publish::{GroupBoundary, OriginalPublisher, OutgoingObject, PublishDoneCode, Retention},
+    subscribe::SubscribeHandler,
 };
 
 const SUBSCRIBE: u64 = 0x3;
@@ -301,6 +303,46 @@ async fn publish_done_counts_the_fill_streams() {
     assert_eq!(payload.get(1), Some(&1));
 }
 
+/// A draft-23 session whose application answers the SUBSCRIBE itself, and the
+/// peer's request.
+async fn subscribed(name: &str) -> (RawDraft23Peer, RawRequestStream, Session, SubscribeHandler) {
+    let (port, session) = spawn_server(name, Version::Draft23);
+    let peer = RawDraft23Peer::connect(port, None).await;
+    let session = session.await.unwrap();
+    let request = peer
+        .request(
+            SUBSCRIBE,
+            &[
+                &[0],
+                FULL_TRACK_NAME,
+                &parameters(&[fill_of(CURRENT_GROUP)]),
+            ]
+            .concat(),
+        )
+        .await;
+    let SessionEvent::Subscribe(handler) = next_event(&session).await else {
+        panic!("expected SUBSCRIBE");
+    };
+    (peer, request, session, handler)
+}
+
+/// Answers the SUBSCRIBE of `subscribed` and ends the subscription, the fill
+/// admitted and not opened.
+async fn ended_before_its_fill_opens(
+    session: &Session,
+    handler: SubscribeHandler,
+) -> (Fill, Subscription) {
+    let alias = handler.ok(0, ContentExists::False).await.unwrap();
+    let fill = handler.fill(Some(location(3, 1))).unwrap();
+    let subscription = handler.into_subscription(alias);
+    session
+        .publisher()
+        .publish_done(&subscription, PublishDoneCode::TrackEnded, 0, String::new())
+        .await
+        .unwrap();
+    (fill, subscription)
+}
+
 /// PUBLISH_DONE's Stream Count, after its Status Code.
 async fn stream_count(request: &mut RawRequestStream) -> u8 {
     let (message_type, payload) = request.response().await;
@@ -348,6 +390,59 @@ async fn a_fill_that_makes_no_progress_is_reset_before_publish_done() {
     // Assert
     assert_eq!(count, 1);
     assert_eq!(fill.read_to_end().await, Err(CANCELLED));
+}
+
+#[tokio::test]
+async fn cancelling_while_publish_done_waits_is_not_reported_as_unsubscribe() {
+    // Arrange: PUBLISH_DONE waits for a fill not yet opened
+    let (peer, mut request, session, handler) = subscribed("fill-cancel-ending").await;
+    ended_before_its_fill_opens(&session, handler).await;
+
+    // Act
+    request.cancel().await;
+    let _next = peer
+        .request(
+            SUBSCRIBE,
+            &[&[2], FULL_TRACK_NAME, &parameters(&[])].concat(),
+        )
+        .await;
+
+    // Assert: the application ended the subscription itself
+    let event = next_event(&session).await;
+    assert!(matches!(event, SessionEvent::Subscribe(_)), "{event:?}");
+}
+
+#[tokio::test]
+async fn publish_done_waits_for_a_fill_admitted_and_not_yet_opened() {
+    // Arrange
+    let (peer, mut request, session, handler) = subscribed("fill-not-opened").await;
+    let (fill, _subscription) = ended_before_its_fill_opens(&session, handler).await;
+
+    // Act
+    let response = session
+        .publisher()
+        .create_fetch_stream(fill.request_id)
+        .await
+        .unwrap();
+    response.close().await.unwrap();
+
+    // Assert: SUBSCRIBE_OK, then PUBLISH_DONE counting the fill
+    peer.accept_data_stream().await.read_to_end().await.unwrap();
+    assert_eq!(request.response().await.0, SUBSCRIBE_OK);
+    assert_eq!(stream_count(&mut request).await, 1);
+}
+
+#[tokio::test]
+async fn a_fill_never_opened_does_not_hold_publish_done_for_ever() {
+    // Arrange
+    let (_peer, mut request, session, handler) = subscribed("fill-never-opened").await;
+
+    // Act
+    ended_before_its_fill_opens(&session, handler).await;
+
+    // Assert
+    assert_eq!(request.response().await.0, SUBSCRIBE_OK);
+    assert_eq!(stream_count(&mut request).await, 0);
 }
 
 #[tokio::test]

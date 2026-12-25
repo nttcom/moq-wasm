@@ -416,7 +416,7 @@ impl Requests {
     fn has_fills(&self, subscription_id: RequestId) -> bool {
         self.fills
             .values()
-            .any(|fill| fill.subscription_id == subscription_id && fill.response.is_some())
+            .any(|fill| fill.subscription_id == subscription_id)
     }
 }
 
