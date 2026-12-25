@@ -1,6 +1,6 @@
 # [S] Return as many recordings as `limit` when one recording has many similar passages
 
-Next: reproduce the group query of `services/recorder/src/search_index.rs:744` with a real Qdrant: 20 recordings of 80 near-identical points each, `limit=10`.
+Next: reproduce the group query of `services/recorder/src/search_index.rs:678` with a real Qdrant: 20 recordings of 80 near-identical points each, `limit=10`.
 
 ## Goal
 

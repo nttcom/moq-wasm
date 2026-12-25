@@ -1,6 +1,6 @@
 # [S] Serve recording routes for app IDs that need URL escaping
 
-Next: decide whether `crates/app-registry/src/app.rs` limits app IDs to URL-safe characters or the HTTP services decode path segments (`services/recorder/src/api_server.rs:72` splits the raw path).
+Next: decide whether `crates/app-registry/src/app.rs` limits app IDs to URL-safe characters or the HTTP services decode path segments (`services/recorder/src/api_server.rs:149` splits the raw path).
 
 ## Goal
 
