@@ -1,6 +1,6 @@
 use moqt::{fetch::Fill, subscribe::UpdateAnswer};
 
-use super::subscribe::cached_largest;
+use super::subscribe::largest_known;
 use crate::modules::{
     data_plane::cache::store::TrackCacheStore,
     directory::{InMemoryLocalPubSubDirectory, track::DeliveryUpdate},
@@ -61,7 +61,7 @@ impl SubscribeUpdate {
             session_id,
             subscription_request_id,
             |current, reported| {
-                let largest = cached_largest(cache_store, &track_key).max(reported);
+                let largest = largest_known(cache_store, &track_key).max(reported);
                 let mut requested = current
                     .requested(
                         handler.subscriber_priority(),

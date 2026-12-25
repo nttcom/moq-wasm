@@ -9,15 +9,19 @@ use std::{
 use anyhow::bail;
 use tokio::sync::oneshot;
 
-use crate::modules::{
-    executor,
-    moqt::{
-        control_plane::error_codes::RequestErrorCode, version::CONTROL_MESSAGE_RESPONSE_TIMEOUT,
+use crate::{
+    modules::{
+        executor,
+        moqt::{
+            control_plane::error_codes::RequestErrorCode, version::CONTROL_MESSAGE_RESPONSE_TIMEOUT,
+        },
+        transport::transport_send_stream::TransportSendError,
     },
-    transport::transport_send_stream::TransportSendError,
+    object::Location,
 };
 
-pub(crate) type UpdateOutcome = Result<(), (RequestErrorCode, String)>;
+/// REQUEST_OK with its LARGEST_OBJECT, or REQUEST_ERROR.
+pub(crate) type UpdateOutcome = Result<Option<Location>, (RequestErrorCode, String)>;
 
 #[derive(Debug, Default)]
 pub(crate) struct UpdateWaiters {
@@ -121,12 +125,12 @@ impl QueuedUpdate {
 pub(crate) struct UpdateAnswer(pub(super) Option<oneshot::Receiver<UpdateOutcome>>);
 
 impl UpdateAnswer {
-    pub(crate) async fn wait(self) -> anyhow::Result<()> {
+    pub(crate) async fn wait(self) -> anyhow::Result<Option<Location>> {
         let Some(receiver) = self.0 else {
-            return Ok(());
+            return Ok(None);
         };
         match executor::timeout(CONTROL_MESSAGE_RESPONSE_TIMEOUT, receiver).await {
-            Ok(Ok(Ok(()))) => Ok(()),
+            Ok(Ok(Ok(largest))) => Ok(largest),
             Ok(Ok(Err((code, reason)))) => {
                 bail!("the peer rejected the update with {code:?}: {reason}")
             }
@@ -166,7 +170,7 @@ mod tests {
         use proptest::{collection::vec, prelude::*};
         use tokio::sync::oneshot::error::TryRecvError;
 
-        use super::super::{QueuedUpdate, UpdateAnswer, UpdateWaiters};
+        use super::super::{QueuedUpdate, UpdateAnswer, UpdateOutcome, UpdateWaiters};
         use crate::modules::moqt::control_plane::error_codes::RequestErrorCode;
 
         #[derive(Debug, Clone, Copy)]
@@ -189,7 +193,7 @@ mod tests {
             vec(op, 0..48)
         }
 
-        fn answer_to(update: usize) -> Result<(), (RequestErrorCode, String)> {
+        fn answer_to(update: usize) -> UpdateOutcome {
             Err((RequestErrorCode::InternalError, update.to_string()))
         }
 

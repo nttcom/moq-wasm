@@ -38,7 +38,9 @@ impl Drop for Creation<'_> {
             .directory
             .pending_producer_ended(self.entry, failure, self.attempt)
         {
-            self.ctx.cache_store.publisher_left(&self.entry.track_key);
+            self.ctx
+                .directory
+                .publisher_left(&self.ctx.cache_store, &self.entry.track_key);
         }
     }
 }

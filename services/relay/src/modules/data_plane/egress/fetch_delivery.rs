@@ -18,7 +18,7 @@ use crate::modules::{
     },
 };
 use moqt::{
-    fetch::{RangeStatus, UnknownRange},
+    fetch::{RangeStatus, UnknownRange, can_mark_unknown_range},
     object::{DataStreamResetCode, UnencodableObject},
 };
 
@@ -99,6 +99,38 @@ async fn cancel_delivery(sender: &dyn FetchSender) {
     if let Err(error) = sender.cancel().await {
         tracing::warn!(?error, "failed to cancel fetch delivery");
     }
+}
+
+/// Whether a response served without waiting can mark every gap of the
+/// cache. A draft-18 gap ending in the group of the object before it has no
+/// marker (§11.4.4.2), and the reset sent instead can overtake the stream's
+/// header, so that the subscriber waits for a stream it cannot identify.
+pub(crate) fn marks_every_gap(
+    version: moqt::Version,
+    cache: &TrackCache,
+    start: moqt::object::Location,
+    end: moqt::object::Location,
+    group_order: moqt::object::GroupOrder,
+) -> bool {
+    // The location the response wrote last, object or marker.
+    let mut prior = None;
+    for step in cache.plan_fetch(start, end, group_order) {
+        match step {
+            // A status object is not sent on a draft-18 FETCH.
+            PlannedFetch::Object(object) => {
+                if object.object.status == moqt::object::ObjectStatus::Normal {
+                    prior = Some(object.object.location);
+                }
+            }
+            PlannedFetch::Unknown { last } => {
+                if !can_mark_unknown_range(version, prior, last) {
+                    return false;
+                }
+                prior = Some(last);
+            }
+        }
+    }
+    true
 }
 
 async fn deliver(request: &EgressFetchRequest, sender: &dyn FetchSender) {

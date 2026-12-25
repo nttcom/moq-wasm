@@ -1,7 +1,7 @@
 use tokio::task::JoinHandle;
 use tracing::Instrument;
 
-use super::{Fetch, FetchTarget, NoUpstreamFetch};
+use super::{CachedFetch, Fetch, FetchTarget, NoUpstreamFetch};
 use crate::modules::{
     control_plane::{
         relay_context::RelayContext,
@@ -53,7 +53,6 @@ impl UpstreamFetchTask {
             prepared = Fetch::create_upstream_fetch(
                 &start.ctx,
                 requester,
-                start.handler.as_ref(),
                 &start.target,
             ) => match prepared {
                 Ok(prepared) => prepared,
@@ -87,7 +86,27 @@ impl UpstreamFetchTask {
                     let _ = start.handler.error(failure.code(), failure.reason()).await;
                     return;
                 }
-                Err(NoUpstreamFetch::Refused) => return,
+                Err(NoUpstreamFetch::Refused(refusals)) => {
+                    match Fetch::serve_unfetched(&start.target, &refusals, &start.ctx) {
+                        Some(source) => {
+                            let cached = CachedFetch {
+                                session_id: start.session_id,
+                                track_key: start.target.track_key,
+                                known_largest: start.target.context.known_largest,
+                                start_location: start.target.start_location,
+                                source,
+                                fill_budget: start.fill_budget,
+                                running_fetch: start.running_fetch,
+                            };
+                            cached.serve(&start.ctx, start.handler.as_ref()).await;
+                        }
+                        None => {
+                            let (code, reason) = refusals.error();
+                            let _ = start.handler.error(code, reason).await;
+                        }
+                    }
+                    return;
+                }
             },
         };
 
@@ -193,6 +212,7 @@ mod tests {
                 track_key: TrackKey::new(ns("ns"), "track"),
                 start_location: location(0, 0),
                 end_location: location(1, 0),
+                context: Default::default(),
             },
             ctx: RelayContext {
                 namespaces,
@@ -302,6 +322,7 @@ mod tests {
                 track_key: TrackKey::new(ns("ns"), "track"),
                 start_location: location(0, 0),
                 end_location: location(1, 0),
+                context: Default::default(),
             },
             ctx: RelayContext {
                 namespaces,
@@ -358,6 +379,7 @@ mod tests {
                 track_key: TrackKey::new(ns("ns"), "track"),
                 start_location: location(0, 0),
                 end_location: location(1, 0),
+                context: Default::default(),
             },
             ctx: RelayContext {
                 namespaces,

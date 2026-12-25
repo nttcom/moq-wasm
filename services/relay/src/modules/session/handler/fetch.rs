@@ -16,6 +16,7 @@ pub(crate) trait FetchHandler: 'static + Send + Sync {
     fn fill_timeout(&self) -> Option<std::time::Duration>;
     fn range_filters(&self) -> RangeFilters;
     fn marks_unknown_ranges(&self) -> bool;
+    fn version(&self) -> moqt::Version;
     fn understands(&self, track_properties: &TrackProperties) -> bool;
     fn check_joining(&self, subscription: JoinedSubscription) -> Result<(), JoiningFetchRefusal>;
     /// `largest_object` is the track's Largest Object when the response holds
@@ -61,6 +62,10 @@ impl FetchHandler for moqt::fetch::FetchHandler {
 
     fn marks_unknown_ranges(&self) -> bool {
         moqt::fetch::FetchHandler::marks_unknown_ranges(self)
+    }
+
+    fn version(&self) -> moqt::Version {
+        moqt::fetch::FetchHandler::version(self)
     }
 
     fn understands(&self, track_properties: &TrackProperties) -> bool {

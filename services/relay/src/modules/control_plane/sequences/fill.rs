@@ -105,6 +105,10 @@ impl FetchHandler for FillFetch {
         true
     }
 
+    fn version(&self) -> moqt::Version {
+        moqt::Version::Draft23
+    }
+
     fn understands(&self, _track_properties: &TrackProperties) -> bool {
         true
     }
@@ -163,8 +167,9 @@ mod tests {
             RunningRelay, app_token, connect_draft23_client, spawn_relay_offering,
         },
         cascading::route_registry::NoopRelayRouteRegistry,
-        domain::track_key::TrackName,
+        domain::track_key::{TrackKey, TrackName},
         test_support::{
+            mock_session::wait_until,
             ns,
             relay_clients::{NAMESPACE, TRACK, TrackPublisher, next_event, publish_namespace},
         },
@@ -204,7 +209,7 @@ mod tests {
             &[Version::Draft23, Version::Draft18],
         );
         let publisher =
-            TrackPublisher::retaining(&relay, OriginalPublisher::default(), retention).await;
+            TrackPublisher::serve_retaining(&relay, OriginalPublisher::default(), retention).await;
         for payload in groups {
             publisher
                 .origin
@@ -232,6 +237,38 @@ mod tests {
     async fn a_subscribe_fill_is_fetched_from_upstream() {
         // Arrange
         let (_relay, _publisher, peer) = published(&[b"older", b"current"]).await;
+
+        // Act
+        let _subscription = subscribe(&peer, FILL_CURRENT_GROUP).await;
+        let mut fill = peer.accept_data_stream().await;
+        let header = fill.header().await;
+        let objects = fill.read_to_end().await.unwrap();
+
+        // Assert
+        assert_eq!(header, (FETCH_HEADER, 0));
+        assert!(objects.windows(7).any(|window| window == b"current"));
+    }
+
+    #[tokio::test]
+    async fn a_subscribe_fill_of_a_paused_track_holds_what_was_published_while_paused() {
+        // Arrange: the publisher wrote both groups while the relay asked for none
+        let relay = spawn_relay_offering(
+            app_token(Some(""), Some("")),
+            Arc::new(NoopRelayRouteRegistry),
+            &[Version::Draft23],
+        );
+        let session = connect_draft23_client(&relay).await;
+        let _publisher = TrackPublisher::on_demand_holding(session, &["older", "current"]).await;
+        wait_until(|| {
+            relay
+                .server
+                .directory()
+                .track_state(&TrackKey::new(ns(NAMESPACE), TRACK))
+                .is_some()
+        })
+        .await
+        .expect("the PUBLISH");
+        let peer = RawPeer::connect(relay.port, Version::Draft23, Some("jwt")).await;
 
         // Act
         let _subscription = subscribe(&peer, FILL_CURRENT_GROUP).await;

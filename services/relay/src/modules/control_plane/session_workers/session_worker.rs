@@ -274,7 +274,7 @@ impl SessionWorker {
                     .handle(
                         session_id,
                         &track_key,
-                        self.ctx.directory.as_ref(),
+                        &self.ctx.directory,
                         &self.ctx.forwarder,
                     )
                     .instrument(self.session_span.clone())
@@ -336,7 +336,9 @@ impl SessionWorker {
             .directory
             .publish_handled(self.session_id, track_key)
         {
-            self.ctx.cache_store.publisher_left(track_key);
+            self.ctx
+                .directory
+                .publisher_left(&self.ctx.cache_store, track_key);
         }
     }
 

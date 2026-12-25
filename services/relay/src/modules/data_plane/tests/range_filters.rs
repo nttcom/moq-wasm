@@ -54,7 +54,7 @@ async fn a_filtered_object_does_not_keep_a_joining_streams_fin_from_the_reader()
     // Arrange: object 0 is left out, not missed
     let harness = RelayHarness::new();
     let mut egress = filtered_egress(&harness, object_ids(1..=9)).await;
-    let mut first_stream = harness.open_upstream_stream();
+    let first_stream = harness.open_upstream_stream();
     first_stream.header(0);
     first_stream.objects(&[0, 1]);
     harness.wait_largest_location(location(0, 1)).await;

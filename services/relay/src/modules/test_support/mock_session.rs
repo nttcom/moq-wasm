@@ -40,7 +40,7 @@ use crate::modules::{
         publisher::{PublishNamespaceResponse, Publisher},
         session_event::SessionEvent,
         session_repository::{NewSession, SessionAdded, SessionRepository},
-        subscriber::Subscriber,
+        subscriber::{Subscriber, UpdateAnswered},
         subscription::{DownstreamSubscription, UpstreamSubscription},
     },
     test_support::{ns, ns_path, relay_harness::fixtures::subscription::make_subscription},
@@ -275,6 +275,8 @@ pub(crate) enum FetchAnswer {
     Never,
     Refuse(RequestErrorCode),
     FetchOk,
+    /// FETCH_OK with this End Location instead of the requested one.
+    FetchOkEnding(moqt::object::Location),
     FetchOkAfter(Arc<tokio::sync::Notify>),
     Respond(Vec<moqt::fetch::Fetch>),
     RespondWithPreference(Vec<moqt::fetch::Fetch>),
@@ -936,8 +938,8 @@ impl Subscriber for MockUpstreamSubscriber {
         &self,
         _subscription: &UpstreamSubscription,
         _forward: bool,
-    ) -> anyhow::Result<()> {
-        Ok(())
+    ) -> anyhow::Result<UpdateAnswered> {
+        Ok(Box::pin(std::future::ready(Ok(None))))
     }
 
     async fn send_subscribe_namespace(&self, namespace: TrackNamespace) -> anyhow::Result<()> {
@@ -1021,6 +1023,10 @@ impl Subscriber for MockUpstreamSubscriber {
         if let FetchAnswer::FetchOkAfter(answered) = &self.answer_fetch {
             answered.notified().await;
         }
+        let end_location = match self.answer_fetch {
+            FetchAnswer::FetchOkEnding(ending) => ending,
+            _ => end_location,
+        };
         match self.answer_fetch {
             FetchAnswer::Never => std::future::pending().await,
             FetchAnswer::Refuse(code) => Err(moqt::RequestFailure::Rejected {
@@ -1029,6 +1035,7 @@ impl Subscriber for MockUpstreamSubscriber {
                 reason: "refused".to_string(),
             }),
             FetchAnswer::FetchOk
+            | FetchAnswer::FetchOkEnding(_)
             | FetchAnswer::FetchOkAfter(_)
             | FetchAnswer::Respond(_)
             | FetchAnswer::RespondWithPreference(_)
@@ -1346,6 +1353,10 @@ impl FetchHandler for MockFetchHandler {
 
     fn marks_unknown_ranges(&self) -> bool {
         self.marks_unknown_ranges
+    }
+
+    fn version(&self) -> moqt::Version {
+        moqt::Version::Draft18
     }
 
     fn understands(&self, _track_properties: &TrackProperties) -> bool {

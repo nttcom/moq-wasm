@@ -291,7 +291,7 @@ impl RelayServer {
     }
 
     #[cfg(test)]
-    pub(crate) fn directory(&self) -> &Arc<InMemoryLocalPubSubDirectory> {
+    pub(crate) fn directory(&self) -> &InMemoryLocalPubSubDirectory {
         &self.ctx.directory
     }
 

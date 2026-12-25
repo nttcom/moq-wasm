@@ -33,6 +33,7 @@ use crate::modules::moqt::{
         },
     },
     domains::connection::Connection,
+    domains::fetch_range::can_mark_unknown_range,
     runtime::dispatch::incoming_object::IncomingDatagram,
     version::{self, IncomingStream},
 };
@@ -1156,18 +1157,17 @@ impl FetchEncoder {
     }
 
     fn end_of_range(&mut self, last: Location, status: RangeStatus) -> Option<BytesMut> {
+        if !can_mark_unknown_range(self.revision.version(), self.location, last) {
+            return None;
+        }
         let (group_id_delta, object_id_delta) = match (self.revision, self.location) {
             (_, None) => (last.group_id, last.object_id),
-            (Revision::Draft18, Some(prior)) if prior.group_id == last.group_id => return None,
             (Revision::Draft18, Some(prior)) => {
                 (last.group_id.abs_diff(prior.group_id) - 1, last.object_id)
             }
-            (Revision::Draft23, Some(prior)) if prior.group_id == last.group_id => (
-                0,
-                last.object_id
-                    .checked_sub(prior.object_id)?
-                    .checked_sub(1)?,
-            ),
+            (Revision::Draft23, Some(prior)) if prior.group_id == last.group_id => {
+                (0, last.object_id - prior.object_id - 1)
+            }
             (Revision::Draft23, Some(prior)) => {
                 (last.group_id.abs_diff(prior.group_id), last.object_id)
             }

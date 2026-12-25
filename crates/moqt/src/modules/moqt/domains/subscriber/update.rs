@@ -201,7 +201,7 @@ impl Subscriber {
         }
         drop(carried);
         drop(recorded);
-        wait_for(answers).await
+        wait_for(answers).await.map(drop)
     }
 
     /// Flips Forward and repeats the subscription's current Start Location,
@@ -225,18 +225,22 @@ impl Subscriber {
     /// requests in turn. It can still wait while another update of the same
     /// subscription finishes sending, and, when the peer limits unanswered
     /// updates (MAX_REQUEST_UPDATES) and that many are open, until it answers
-    /// one.
+    /// one. The returned future waits for that answer, for a caller that does
+    /// so elsewhere, and resolves to the LARGEST_OBJECT of its REQUEST_OK
+    /// (draft-18 §10.2.11): `None` when the peer told none, and at once on
+    /// draft-14, which has no answer.
     pub async fn send_forward_update(
         &self,
         subscription: &Subscription,
         forward: bool,
-    ) -> anyhow::Result<()> {
-        self.write_repeat(subscription, |current| SubscribeUpdateOption {
-            forward,
-            ..current
-        })
-        .await
-        .map(drop)
+    ) -> anyhow::Result<impl Future<Output = anyhow::Result<Option<Location>>> + use<>> {
+        let answers = self
+            .write_repeat(subscription, |current| SubscribeUpdateOption {
+                forward,
+                ..current
+            })
+            .await?;
+        Ok(wait_for(answers))
     }
 
     pub(crate) async fn update_priority(
@@ -273,7 +277,7 @@ impl Subscriber {
         patch: impl FnOnce(SubscribeUpdateOption) -> SubscribeUpdateOption,
     ) -> anyhow::Result<()> {
         let answers = self.write_repeat(subscription, patch).await?;
-        wait_for(answers).await
+        wait_for(answers).await.map(drop)
     }
 
     async fn write_repeat(
@@ -294,11 +298,13 @@ impl Subscriber {
     }
 }
 
-async fn wait_for(answers: Vec<UpdateAnswer>) -> anyhow::Result<()> {
+/// The largest of the Largest Objects the answers told.
+async fn wait_for(answers: Vec<UpdateAnswer>) -> anyhow::Result<Option<Location>> {
+    let mut largest = None;
     for answer in answers {
-        answer.wait().await?;
+        largest = largest.max(answer.wait().await?);
     }
-    Ok(())
+    Ok(largest)
 }
 
 fn repeated_update(

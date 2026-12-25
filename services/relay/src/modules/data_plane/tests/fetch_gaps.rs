@@ -61,7 +61,8 @@ async fn a_fetch_that_may_not_wait_reports_what_the_relay_lacks_as_timed_out() {
     // Arrange: after a FETCH from group 1, the relay holds that group only
     let relay = relay();
     let keep = Retention::For(std::time::Duration::from_secs(60));
-    let publisher = TrackPublisher::retaining(&relay, OriginalPublisher::default(), keep).await;
+    let publisher =
+        TrackPublisher::serve_retaining(&relay, OriginalPublisher::default(), keep).await;
     for payload in [b"group-a", b"group-b"] {
         publisher
             .origin

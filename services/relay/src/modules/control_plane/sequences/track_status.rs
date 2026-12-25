@@ -2,7 +2,7 @@ use moqt::RequestErrorCode;
 use moqt::object::ContentExists;
 
 use crate::modules::{
-    control_plane::sequences::subscribe::{existing_track_largest, is_latched_malformed},
+    control_plane::sequences::subscribe::{is_latched_malformed, largest_known},
     data_plane::cache::store::TrackCacheStore,
     directory::InMemoryLocalPubSubDirectory,
     domain::track_key::TrackKey,
@@ -35,11 +35,10 @@ impl TrackStatus {
                     .await
             }
             Some(upstream_track) => {
-                let content_exists =
-                    existing_track_largest(cache_store, &track_key, &upstream_track)
-                        .map_or(ContentExists::False, |location| ContentExists::True {
-                            location,
-                        });
+                let content_exists = largest_known(cache_store, &track_key)
+                    .map_or(ContentExists::False, |location| ContentExists::True {
+                        location,
+                    });
                 tracing::debug!(?content_exists, "answering TRACK_STATUS");
                 handler
                     .ok(
@@ -77,7 +76,8 @@ mod tests {
         domain::track_key::{TrackKey, TrackName, TrackNamespace},
         test_support::{
             directory_fixtures::{
-                active_upstream, producer_with, table_with_upstream, upstream_carrying,
+                active_upstream, producer_caching, producer_with, table_with_upstream,
+                upstream_carrying,
             },
             ns,
             relay_harness::fixtures::{
@@ -184,20 +184,23 @@ mod tests {
         // Arrange: the cache holds (0, 1) while the live publisher announced (5, 0)
         let table = InMemoryLocalPubSubDirectory::new();
         let track_key = TrackKey::new(ns("ns"), "track");
+        let cache_store = TrackCacheStore::new();
+        let cache = cache_store.get_or_create(&track_key);
         table.register_upstream_subscription(
             track_key.clone(),
             1,
-            producer_with(ProducerState {
-                subscription: upstream_subscription_with(1, |subscription| {
-                    subscription.content_exists = ContentExists::True {
-                        location: location(5, 0),
-                    };
-                }),
-                ..active_upstream(SubscriptionInitiator::Subscriber)
-            }),
+            producer_caching(
+                ProducerState {
+                    subscription: upstream_subscription_with(1, |subscription| {
+                        subscription.content_exists = ContentExists::True {
+                            location: location(5, 0),
+                        };
+                    }),
+                    ..active_upstream(SubscriptionInitiator::Subscriber)
+                },
+                cache.clone(),
+            ),
         );
-        let cache_store = TrackCacheStore::new();
-        let cache = cache_store.get_or_create(&track_key);
         insert_closed_group(&cache, 0, &[1]);
         let handler = MockTrackStatusHandler::default();
 

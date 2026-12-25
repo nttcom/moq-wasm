@@ -71,7 +71,6 @@ pub(crate) fn subscribe_initiated(
         subscription: subscription.clone(),
         initiator: SubscriptionInitiator::Subscriber,
         peer: publisher_peer,
-        forward: true,
         on_demand: false,
     }
 }
@@ -126,7 +125,7 @@ impl PendingProducerTask {
                     .directory
                     .pending_producer_ended(&entry, failure, attempt)
                 {
-                    ctx.cache_store.publisher_left(track_key);
+                    ctx.directory.publisher_left(&ctx.cache_store, track_key);
                 }
                 if malformed {
                     MalformedTrackCleanup.handle(&ctx, track_key).await;
@@ -192,7 +191,7 @@ impl PendingProducerTask {
             outcome = &mut answer => outcome,
             () = tokio::time::sleep(PATIENCE) => {
                 if ctx.directory.attempt_overdue(entry, attempt) {
-                    ctx.cache_store.publisher_left(track_key);
+                    ctx.directory.publisher_left(&ctx.cache_store, track_key);
                 }
                 answer.await
             }
