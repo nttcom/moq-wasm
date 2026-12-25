@@ -18,6 +18,7 @@ sdk/js/pkg
 **/.env
 **/.env.*
 **/*.pem
+**/*.key
 services/vts/apps.json
 
 coverage
