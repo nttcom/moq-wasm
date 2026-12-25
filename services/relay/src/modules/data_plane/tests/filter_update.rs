@@ -281,3 +281,43 @@ async fn an_object_still_arriving_as_the_filters_are_loosened_is_delivered() {
     assert_eq!(downstream_object_ids(&objects), vec![0, 1]);
     assert!(matches!(end, Sent::Closed), "got {end:?}");
 }
+
+#[tokio::test(start_paused = true)]
+async fn an_object_after_the_largest_object_is_delivered_once_the_start_moves_back() {
+    // Arrange: the subscription starts at object 5 of the open group 0, whose
+    // stream is already waiting for it
+    let Subscribed {
+        table,
+        cache_store,
+        harness,
+        signals,
+    } = Subscribed::with(
+        FilterType::AbsoluteStart {
+            location: location(0, 5),
+        },
+        RangeFilters::default(),
+    );
+    let open = open_group(harness.cache(), 0, &[0, 1]);
+    let mut egress = harness.start_registered_egress(signals).await;
+    egress
+        .assert_nothing_sent_within(Duration::from_secs(1))
+        .await;
+    let handler = MockSubscribeUpdateHandler::new(
+        UpdateDraft::Draft18,
+        SUBSCRIPTION,
+        true,
+        Some(from_the_start()),
+    );
+
+    // Act
+    SubscribeUpdate.handle(SESSION, &table, &cache_store, &handler);
+    for object_id in [2, 3] {
+        let _ = open.insert(stream_object(0, object_id));
+    }
+    open.finish();
+
+    // Assert: served like a new subscription, from just past the Largest Object
+    let (objects, end) = receive_objects_until_end(&mut egress).await;
+    assert_eq!(downstream_object_ids(&objects), vec![2, 3]);
+    assert!(matches!(end, Sent::Closed), "got {end:?}");
+}
