@@ -659,21 +659,27 @@ impl Fetch {
 
     /// What the cache serves once no publisher gave the range, as it holds it
     /// now. A publisher that failed to answer may hold more of a track the
-    /// relay did not receive all the while, so then only a range held whole
-    /// is served.
+    /// relay did not receive when the FETCH arrived, so then only a range held
+    /// whole is served.
     fn serve_unfetched(
         target: &FetchTarget,
         refusals: &Refusals,
         ctx: &RelayContext,
     ) -> Option<CacheTarget> {
         let cache = ctx.cache_store.get(&target.track_key)?;
-        let may_be_behind =
-            target.context.may_be_behind || Self::may_be_behind(&ctx.directory, &target.track_key);
         let context = FetchContext {
-            may_be_behind: refusals.failed && may_be_behind,
+            may_be_behind: refusals.failed && target.context.may_be_behind,
             ..target.context
         };
-        match cache.resolve_unfetched_range(target.start_location, target.end_location, context) {
+        let (start, end) = (target.start_location, target.end_location);
+        // What was published while paused is never sent live, so a gap it
+        // left would be waited for in vain.
+        let resolution = if Self::may_be_behind(&ctx.directory, &target.track_key) {
+            cache.resolve_fetch_range(start, end, context)
+        } else {
+            cache.resolve_unfetched_range(start, end, context)
+        };
+        match resolution {
             FetchRangeResolution::Serve { end_location } => Some(CacheTarget {
                 cache,
                 end_location,

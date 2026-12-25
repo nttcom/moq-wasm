@@ -17,8 +17,7 @@ use crate::modules::{
     session::running_fetches::RunningFetches,
     test_support::{
         directory_fixtures::{
-            PUBLISHER_SESSION, active_upstream, producer_with, standalone_fetch_params,
-            table_with_upstream, track_key,
+            active_upstream, producer_with, standalone_fetch_params, table_with_upstream, track_key,
         },
         mock_session::{
             FetchAnswer, MockFetchHandler, MockUpstreamSession, RecordedControlMessages,
@@ -32,6 +31,9 @@ use crate::modules::{
     },
 };
 
+/// The publisher a FETCH is sent to.
+const PUBLISHER: SessionId = 5;
+
 /// A standalone FETCH of `[(0, 0), (1, 0))` when the cache holds `(0, 0)`,
 /// no publisher sends the track and the publishers answer `answer`.
 async fn fetch_past_the_cache(
@@ -41,6 +43,20 @@ async fn fetch_past_the_cache(
     insert_closed_group(&cache_store.get_or_create(&track_key()), 0, &[0]);
     let directory = Arc::new(InMemoryLocalPubSubDirectory::new());
     fetch(cache_store, directory, answer, location(1, 0)).await
+}
+
+/// A track with one publisher, paused when it is `on_demand`.
+fn directory_with_publisher(on_demand: bool) -> Arc<InMemoryLocalPubSubDirectory> {
+    let directory = Arc::new(InMemoryLocalPubSubDirectory::new());
+    directory.register_upstream_subscription(
+        track_key(),
+        PUBLISHER,
+        producer_with(ProducerState {
+            on_demand,
+            ..active_upstream(SubscriptionInitiator::Publisher)
+        }),
+    );
+    directory
 }
 
 /// The FETCH_OK End Locations and error codes of a standalone FETCH from
@@ -64,7 +80,6 @@ async fn fetch_while(
     meanwhile: impl FnOnce(),
 ) -> (Vec<moqt::object::Location>, Vec<RequestErrorCode>) {
     const SUBSCRIBER: SessionId = 2;
-    const PUBLISHER: SessionId = 5;
     let namespaces = Arc::new(NamespaceRegistry::default());
     let mut sessions: Vec<(SessionId, Box<dyn crate::modules::session::Session>)> = vec![(
         SUBSCRIBER,
@@ -227,15 +242,7 @@ async fn a_track_resumed_while_a_failing_publisher_is_asked_may_still_be_behind(
     // Arrange: the publisher is paused when the FETCH arrives
     let cache_store = Arc::new(TrackCacheStore::new());
     insert_aborted_group(&cache_store.get_or_create(&track_key()), 0, &[0, 1]);
-    let directory = Arc::new(InMemoryLocalPubSubDirectory::new());
-    directory.register_upstream_subscription(
-        track_key(),
-        PUBLISHER_SESSION,
-        producer_with(ProducerState {
-            on_demand: true,
-            ..active_upstream(SubscriptionInitiator::Publisher)
-        }),
-    );
+    let directory = directory_with_publisher(true);
     let answer = FetchAnswer::Refuse(RequestErrorCode::InternalError);
 
     // Act: another viewer resumes it, and the answer has no Largest Object
@@ -247,9 +254,9 @@ async fn a_track_resumed_while_a_failing_publisher_is_asked_may_still_be_behind(
         || {
             let _demand = directory.demand_resume(&track_key(), SessionPeer::Client);
             let (_, resume) = directory
-                .take_upstream_forward_update(&track_key(), PUBLISHER_SESSION)
+                .take_upstream_forward_update(&track_key(), PUBLISHER)
                 .unwrap();
-            directory.resumed(&track_key(), PUBLISHER_SESSION, &resume.unwrap());
+            directory.resumed(&track_key(), PUBLISHER, &resume.unwrap());
             assert!(
                 directory
                     .track_state(&track_key())
@@ -281,4 +288,29 @@ async fn a_fetch_every_publisher_answers_short_of_what_is_known_is_an_internal_e
     // Assert
     assert!(oks.is_empty(), "{oks:?}");
     assert_eq!(errors, vec![RequestErrorCode::InternalError]);
+}
+
+#[tokio::test]
+async fn a_gap_a_paused_publisher_refuses_to_fill_is_not_waited_for() {
+    for on_demand in [true, false] {
+        // Arrange: (0, 1) is missing in a group still open
+        let cache_store = Arc::new(TrackCacheStore::new());
+        let cache = cache_store.get_or_create(&track_key());
+        cache.begin_live_ingest();
+        let _open = open_group(&cache, 0, &[0, 2]);
+        let directory = directory_with_publisher(on_demand);
+        let answer = FetchAnswer::Refuse(RequestErrorCode::NotSupported);
+
+        // Act
+        let (oks, errors) = fetch(cache_store, directory, Some(answer), location(0, 3)).await;
+
+        // Assert: (0, 1) can still arrive only while the publisher sends
+        if on_demand {
+            assert!(oks.is_empty(), "{oks:?}");
+            assert_eq!(errors, vec![RequestErrorCode::NotSupported]);
+        } else {
+            assert_eq!(oks, vec![location(0, 3)]);
+            assert!(errors.is_empty(), "{errors:?}");
+        }
+    }
 }
