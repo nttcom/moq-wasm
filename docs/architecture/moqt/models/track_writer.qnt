@@ -10,7 +10,7 @@
 // and gets commands in numbering order, so running each command at once
 // loses no interleaving that matters to the writer; the Forward State only
 // matters at the moment `queue_sends` reads it.
-// - Forward State 1: `send_placed` (outlet_send_task.rs :171-206) →
+// - Forward State 1: `send_placed` (outlet_send_task.rs :175-211) →
 //   `start_numbered_group` = `GroupNumbering::skip_to` + `set_gap` +
 //   `finish_current_group` + `open_group`; or `rejoin_group_at`; or
 //   `join_group_at`; then `write_with_extension_headers`, which takes the
@@ -173,8 +173,8 @@ module track_writer {
     else if (w.abandoned == Group(p.group))
       openThenWrite({ ...w, abandoned: NoGroup, next: p.group }, r, p, openFails, writeFails)
     else if (w.group != Group(p.group))
-      if (groups(w) > 0) { w: w, r: r }
-      else openThenWrite(skipTo(w, p.group), r, p, openFails, writeFails)
+      if (p.group < w.next) { w: w, r: r }
+      else openThenWrite(skipTo({ ...w, abandoned: NoGroup }, p.group), r, p, openFails, writeFails)
     else written(w, r, p.group, writeFails)
 
   // `write_group_at`: one object as a whole group.

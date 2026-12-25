@@ -1399,8 +1399,8 @@ mod tests {
             within,
         },
         object::{
-            DataReceiver, GroupOrder, KeyValuePair, Object, ObjectStatus, StreamDataReceiver,
-            Subgroup, VariantType,
+            DataReceiver, DataStreamResetCode, GroupOrder, KeyValuePair, Object, ObjectStatus,
+            ReadError, StreamDataReceiver, StreamReceiveError, Subgroup, VariantType,
         },
         subscribe::{FilterType, SubscribeOption},
     };
@@ -1979,6 +1979,46 @@ mod tests {
             assert_eq!(received_c.payload, Bytes::from_static(b"c"));
             assert_eq!(received_d.location, location(FIRST_GROUP_ID + 1, 0));
             assert_eq!(received_d.payload, Bytes::from_static(b"d"));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_group_started_in_forward_state_0_is_joined_when_forwarding_resumes_in_it() {
+        for version in DRAFTS {
+            // Arrange: the subscriber read the first object of a group that stays open
+            let peers = origin_with_track("origin-forward-off-boundary", RETENTION, version).await;
+            let origin = &peers.origin;
+            let accepted = publish(&peers).await;
+            let mut streams = data_receiver(&peers.server, &accepted).await;
+            let write = |group, payload| origin.write(&NAMESPACE, &TRACK, plain(group, payload));
+            write(GroupBoundary::Next, b"a").await.unwrap();
+            let (mut left, _) = receive_subgroup_with_object(&mut streams).await;
+            update_forward(&peers, &accepted, false).await;
+            write(GroupBoundary::Next, b"b").await.unwrap();
+            update_forward(&peers, &accepted, true).await;
+
+            // Act
+            let resumed = write(GroupBoundary::Within, b"c").await.unwrap();
+            let after_leaving = within(left.receive()).await;
+            assert_eq!(resumed, sent(FIRST_GROUP_ID + 1, 1, false));
+            let (mut joined, received_c) = receive_subgroup_with_object(&mut streams).await;
+            write(GroupBoundary::Within, b"d").await.unwrap();
+            let received_d = within(joined.receive()).await;
+
+            // Assert: the group left behind is reset, not finished
+            let Err(StreamReceiveError::Closed(ReadError::Reset(code))) = after_leaving else {
+                panic!("expected a reset, got {after_leaving:?}");
+            };
+            assert_eq!(
+                version.data_stream_reset_code_from_wire(code),
+                DataStreamResetCode::Cancelled
+            );
+            assert_eq!(received_c.location, location(FIRST_GROUP_ID + 1, 1));
+            assert_eq!(received_c.payload, Bytes::from_static(b"c"));
+            let Ok(Some(Subgroup::Object(received_d))) = received_d else {
+                panic!("expected an object on the joined stream, got {received_d:?}");
+            };
+            assert_eq!(received_d.location, location(FIRST_GROUP_ID + 1, 2));
         }
     }
 

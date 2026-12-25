@@ -192,7 +192,10 @@ async fn send_placed(
             .await
             .context("rejoin group")?;
     } else if writer.current_group_id() != Some(group_id) {
-        if writer.groups() > 0 {
+        // The writer already opened this group and left it, as after a stopped
+        // stream. One it never opened, such as a group started in Forward
+        // State 0, is joined here.
+        if writer.next_group_id().is_none_or(|next| group_id < next) {
             return Ok(false);
         }
         writer
