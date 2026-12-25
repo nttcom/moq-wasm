@@ -152,7 +152,7 @@ impl Routes {
             let subscribing = match &event {
                 SessionEvent::Subscribe(handler) => Some((
                     (handler.track_namespace.clone(), handler.track_name.clone()),
-                    (handler.session_context.id, handler.request_id()),
+                    (handler.session_context.id, handler.request_id),
                 )),
                 _ => None,
             };

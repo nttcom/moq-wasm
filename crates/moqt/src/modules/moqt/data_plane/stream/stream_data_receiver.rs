@@ -290,6 +290,7 @@ mod tests {
                     object::subgroup::{SubgroupHeader, SubgroupId, SubgroupObject},
                     object_ledger::ObjectLedger,
                 },
+                domains::connection::WireTrackAlias,
                 version::{IncomingStream, SubgroupEncoder},
             },
             test_support::{
@@ -357,7 +358,7 @@ mod tests {
             .await
             .unwrap()
             .expect("a stream header");
-        let IncomingStream::Subgroup(mut receiver) = incoming else {
+        let IncomingStream::Subgroup(_, mut receiver) = incoming else {
             panic!("expected a subgroup stream");
         };
         if let Some(ledger) = ledger {
@@ -379,14 +380,14 @@ mod tests {
     }
 
     fn subgroup_head_bytes(version: Version, object: &Object, payload_len: usize) -> Vec<u8> {
-        let mut encoder = SubgroupEncoder::new(version, 1);
+        let mut encoder = SubgroupEncoder::new(version, WireTrackAlias::new(1));
         let mut bytes = encoder.header(subgroup_start(object)).unwrap();
         bytes.extend_from_slice(&encoder.object_head(object, payload_len).unwrap());
         bytes.to_vec()
     }
 
     fn subgroup_objects_bytes(version: Version, objects: &[Object]) -> Vec<u8> {
-        let mut encoder = SubgroupEncoder::new(version, 1);
+        let mut encoder = SubgroupEncoder::new(version, WireTrackAlias::new(1));
         let mut bytes = encoder.header(subgroup_start(&objects[0])).unwrap();
         for object in objects {
             bytes.extend_from_slice(&encoder.object(object).unwrap());

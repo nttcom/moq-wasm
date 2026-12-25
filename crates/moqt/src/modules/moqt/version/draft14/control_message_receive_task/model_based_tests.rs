@@ -23,7 +23,6 @@ use crate::{
                         go_away::GoAway, subscribe::Subscribe, subscribe_update::SubscribeUpdate,
                     },
                 },
-                enums::RequestId,
                 handler::track_status_handler::TrackStatusHandler,
             },
             domains::{
@@ -115,7 +114,7 @@ struct Driver {
 impl Driver {
     async fn new(
         is_server: bool,
-        first_request_id: RequestId,
+        first_request_id: u64,
         peer_requests: Option<PeerRequests>,
     ) -> Self {
         let (client, server) = in_memory_transports(Version::Draft14, |source| source).await;
@@ -200,7 +199,7 @@ fn encode(message_type: ControlMessageType, payload: BytesMut) -> Bytes {
         .freeze()
 }
 
-fn track_status(request_id: RequestId) -> Subscribe {
+fn track_status(request_id: u64) -> Subscribe {
     Subscribe {
         request_id,
         track_namespace: TrackNamespace::from(["ns"]),
@@ -217,7 +216,7 @@ fn track_status(request_id: RequestId) -> Subscribe {
     }
 }
 
-fn subscribe_update(request_id: RequestId) -> SubscribeUpdate {
+fn subscribe_update(request_id: u64) -> SubscribeUpdate {
     SubscribeUpdate {
         request_id,
         subscription_request_id: 0,
@@ -396,7 +395,7 @@ mod inbound_request_id {
                     .peer_requests()
                     .open()
                     .keys()
-                    .map(|id| i64::try_from(*id).unwrap())
+                    .map(|id| i64::try_from(id.get()).unwrap())
                     .collect(),
             );
             Observed {
@@ -431,12 +430,12 @@ mod inbound_request_id {
             let message = if opens {
                 encode(
                     ControlMessageType::TrackStatus,
-                    track_status(id as RequestId).encode().unwrap(),
+                    track_status(id as u64).encode().unwrap(),
                 )
             } else {
                 encode(
                     ControlMessageType::SubscribeUpdate,
-                    subscribe_update(id as RequestId).encode().unwrap(),
+                    subscribe_update(id as u64).encode().unwrap(),
                 )
             };
             let accepted_before = self.accepted.len();
