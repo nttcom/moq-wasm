@@ -71,7 +71,9 @@ pub(crate) enum Decision {
 }
 
 /// Times the lookups of a client round on a track whose publisher was lost ask
-/// one publisher.
+/// one publisher. Every refusal owes another lookup, so without a limit one that
+/// keeps refusing is asked for ever. More than once, because a relay that refuses
+/// may have the publisher by the next lookup.
 const MAX_LOOKUPS: usize = 3;
 
 /// The search of one kind, from the first SUBSCRIBE that waits, or the loss of
