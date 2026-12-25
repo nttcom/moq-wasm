@@ -24,8 +24,9 @@ use crate::modules::{
     },
     domain::{
         delivery_control::DeliveryControl, publisher_id::PublisherId,
-        publisher_match::PublisherMatch, runner_signals::DownstreamRunnerSignals,
-        session_id::SessionId, session_peer::SessionPeer, track_key::TrackKey,
+        publisher_match::PublisherMatch, request_key::DownstreamRequestKey,
+        runner_signals::DownstreamRunnerSignals, session_id::SessionId, session_peer::SessionPeer,
+        track_key::TrackKey,
     },
     namespace_registry::{NamespaceRegistry, namespace_state::NamespaceSubscription},
     session::{
@@ -117,8 +118,7 @@ pub(crate) fn register_downstream(
     let entry = table.track_entry(&subscription.track_key)?;
     table.register_downstream_subscription(
         &entry,
-        downstream_session_id,
-        downstream_subscribe_id,
+        DownstreamRequestKey::new(downstream_session_id, downstream_subscribe_id),
         subscriber_peer,
         subscription,
         delivery_control,
@@ -287,7 +287,10 @@ impl DownstreamPublishContext {
     pub(crate) async fn wait_registered(&self, request_id: u64) {
         wait_until(|| {
             self.table
-                .get_downstream_subscription(NAMESPACE_SUBSCRIBER_SESSION, request_id)
+                .get_downstream_subscription(DownstreamRequestKey::new(
+                    NAMESPACE_SUBSCRIBER_SESSION,
+                    request_id,
+                ))
                 .is_some()
         })
         .await

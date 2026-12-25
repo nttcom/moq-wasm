@@ -11,8 +11,8 @@ use crate::modules::{
     },
     directory::track::{Producer, ProducerState, SubscriptionInitiator},
     domain::{
-        publish_done_reason::PublishDoneReason, session_id::SessionId, session_peer::SessionPeer,
-        track_key::TrackKey,
+        publish_done_reason::PublishDoneReason, request_key::UpstreamRequestKey,
+        session_id::SessionId, session_peer::SessionPeer, track_key::TrackKey,
     },
     session::{handler::publish::PublishHandler, subscription::UpstreamSubscription},
 };
@@ -79,8 +79,7 @@ impl Publish {
             && !self
                 .register_route(
                     ctx,
-                    session_id,
-                    upstream_subscription.request_id(),
+                    UpstreamRequestKey::new(session_id, upstream_subscription.request_id()),
                     &track_key,
                     handler.as_ref(),
                 )
@@ -127,8 +126,7 @@ impl Publish {
     async fn register_route(
         &self,
         ctx: &RelayContext,
-        session_id: SessionId,
-        request_id: u64,
+        key: UpstreamRequestKey,
         track_key: &TrackKey,
         handler: &dyn PublishHandler,
     ) -> bool {
@@ -157,17 +155,17 @@ impl Publish {
             .steps
             .before(TrackRouteStep::RollBack)
             .await;
-        table.end_upstream_subscription(
-            session_id,
-            request_id,
-            PublishDoneReason::publisher_session_closed(),
-        );
+        table.end_upstream_subscription(key, PublishDoneReason::publisher_session_closed());
         if !super::has_track_publisher(ctx, track_key) {
             cache_store.publisher_left(track_key);
         }
         namespace_routes.withdraw_track(track_key, table).await;
-        self.send_publish_error(session_id, handler, "failed to register the track route")
-            .await;
+        self.send_publish_error(
+            key.session_id,
+            handler,
+            "failed to register the track route",
+        )
+        .await;
         false
     }
 

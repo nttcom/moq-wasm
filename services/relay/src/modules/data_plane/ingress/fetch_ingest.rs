@@ -12,7 +12,10 @@ use crate::modules::{
         },
         egress::fetch_delivery::{EgressFetchRequest, FetchDeliveryTask, FetchWait},
     },
-    domain::{location_cursor::LocationCursor, session_id::SessionId, track_key::TrackKey},
+    domain::{
+        location_cursor::LocationCursor, request_key::DownstreamRequestKey, session_id::SessionId,
+        track_key::TrackKey,
+    },
     session::{
         running_fetches::RunningFetch, session_event::SessionEvent,
         session_repository::SessionRepository,
@@ -116,8 +119,7 @@ impl FetchIngest {
         session_repo: Arc<tokio::sync::Mutex<SessionRepository>>,
         start: FetchIngestStart,
     ) -> Self {
-        let downstream_subscriber_session_id = start.egress_start.subscriber_session_id;
-        let request_id = start.egress_start.request_id;
+        let key = start.egress_start.key;
         let upstream_publisher_session_id = start.upstream_publisher_session_id;
         let upstream_fetch = start.fetch_handle.clone();
         let track_key = start.track_key.clone();
@@ -149,13 +151,7 @@ impl FetchIngest {
                     } else {
                         DataStreamResetCode::InternalError
                     };
-                    Self::reset_downstream_fetch(
-                        session_repo,
-                        downstream_subscriber_session_id,
-                        request_id,
-                        error_code,
-                    )
-                    .await;
+                    Self::reset_downstream_fetch(session_repo, key, error_code).await;
                 }
             }
             .instrument(Span::current()),
@@ -178,7 +174,7 @@ impl FetchIngest {
         let publisher = session_repo
             .lock()
             .await
-            .publisher(egress_start.subscriber_session_id)
+            .publisher(egress_start.key.session_id)
             .ok_or_else(|| anyhow::anyhow!("downstream subscriber session not found"))?;
         let _delivery = FetchDeliveryTask::run(publisher, egress_start, running_fetch);
         Ok(())
@@ -225,7 +221,7 @@ impl FetchIngest {
             }
             FillOutcome::TimedOut => {
                 tracing::info!(
-                    request_id = start.egress_start.request_id,
+                    request_id = start.egress_start.key.request_id,
                     "fill timeout ran out; serving the fetch with what arrived"
                 );
                 Self::cancel_upstream_fetch(
@@ -238,7 +234,7 @@ impl FetchIngest {
             }
             FillOutcome::Cancelled => {
                 tracing::debug!(
-                    request_id = start.egress_start.request_id,
+                    request_id = start.egress_start.key.request_id,
                     "fetch cancelled while filling; keeping what arrived"
                 );
                 Self::cancel_upstream_fetch(
@@ -249,7 +245,7 @@ impl FetchIngest {
                 .await;
                 if !Self::record_known_ranges(&cache, progress, start_eviction_generation, None) {
                     tracing::warn!(
-                        request_id = start.egress_start.request_id,
+                        request_id = start.egress_start.key.request_id,
                         "cancelled fetch fill crossed cache eviction; not marking the arrived ranges known"
                     );
                 }
@@ -262,7 +258,7 @@ impl FetchIngest {
         }
         if !Self::record_known_ranges(&cache, progress, start_eviction_generation, end) {
             tracing::warn!(
-                request_id = egress_start.request_id,
+                request_id = egress_start.key.request_id,
                 "fetch fill crossed cache eviction; resetting downstream fetch"
             );
             anyhow::bail!("fetch fill crossed cache eviction");
@@ -362,20 +358,19 @@ impl FetchIngest {
 
     async fn reset_downstream_fetch(
         session_repo: Arc<tokio::sync::Mutex<SessionRepository>>,
-        downstream_subscriber_session_id: SessionId,
-        request_id: u64,
+        key: DownstreamRequestKey,
         error_code: DataStreamResetCode,
     ) {
         let publisher = {
             let session_repo = session_repo.lock().await;
-            session_repo.publisher(downstream_subscriber_session_id)
+            session_repo.publisher(key.session_id)
         };
         let Some(publisher) = publisher else {
             return;
         };
         // FETCH_OK has already been sent. FIN would assert that every available object
         // was delivered, so failure after FETCH_OK must be signaled with RESET_STREAM.
-        match publisher.new_fetch_sender(request_id).await {
+        match publisher.new_fetch_sender(key.request_id).await {
             Ok(sender) => {
                 if let Err(error) = sender.reset(error_code).await {
                     tracing::error!(error = %format!("{error:#}"), "failed to reset downstream fetch stream");
@@ -460,8 +455,7 @@ mod tests {
                 remainder: None,
             },
             egress_start: EgressFetchRequest {
-                subscriber_session_id: UNREGISTERED_SESSION,
-                request_id: 3,
+                key: DownstreamRequestKey::new(UNREGISTERED_SESSION, 3),
                 cache: cache.clone(),
                 start_location: location(0, 0),
                 end_location: location(0, 1),
@@ -602,8 +596,7 @@ mod tests {
                 remainder: None,
             },
             egress_start: EgressFetchRequest {
-                subscriber_session_id: SessionId::new(2),
-                request_id: 3,
+                key: DownstreamRequestKey::new(SessionId::new(2), 3),
                 cache: cache.clone(),
                 start_location: location(0, 0),
                 end_location: location(0, 3),
@@ -760,8 +753,7 @@ mod tests {
                 remainder: None,
             },
             egress_start: EgressFetchRequest {
-                subscriber_session_id: SessionId::new(2),
-                request_id: 3,
+                key: DownstreamRequestKey::new(SessionId::new(2), 3),
                 cache: cache.clone(),
                 start_location: location(0, 0),
                 end_location: location(0, 3),
@@ -834,8 +826,7 @@ mod tests {
                 remainder: None,
             },
             egress_start: EgressFetchRequest {
-                subscriber_session_id: SUBSCRIBER,
-                request_id: 3,
+                key: DownstreamRequestKey::new(SUBSCRIBER, 3),
                 cache: cache.clone(),
                 start_location: location(0, 0),
                 end_location: location(0, 3),

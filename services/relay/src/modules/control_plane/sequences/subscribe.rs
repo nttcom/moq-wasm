@@ -15,7 +15,10 @@ use crate::modules::{
         track::TrackState,
     },
     domain::{
-        delivery_control::DeliveryControl, session_id::SessionId, session_peer::SessionPeer,
+        delivery_control::DeliveryControl,
+        request_key::{DownstreamRequestKey, UpstreamRequestKey},
+        session_id::SessionId,
+        session_peer::SessionPeer,
         track_key::TrackKey,
     },
     session::handler::subscribe::SubscribeHandler,
@@ -287,8 +290,7 @@ impl Subscribe {
             return self.serve(ctx, session_id, request, None).await;
         }
         let waiter = ctx.directory.register_rendezvous_waiter(
-            session_id,
-            request.handler.subscribe_id(),
+            DownstreamRequestKey::new(session_id, request.handler.subscribe_id()),
             track_key.clone(),
             request.requester,
         );
@@ -466,8 +468,7 @@ impl Subscribe {
         {
             super::record_upstream_relay(
                 &ctx.forwarder,
-                *publisher_session_id,
-                upstream.subscription.request_id(),
+                UpstreamRequestKey::new(*publisher_session_id, upstream.subscription.request_id()),
             )
             .await;
         }
@@ -547,10 +548,10 @@ impl Subscribe {
 
         let downstream_subscription = handler.to_downstream_subscription(subscriber_track_alias);
         let filter_type = downstream_subscription.filter_type();
+        let key = DownstreamRequestKey::new(session_id, handler.subscribe_id());
         let Some(runner_signals) = ctx.directory.register_downstream_subscription(
             entry,
-            session_id,
-            handler.subscribe_id(),
+            key,
             subscriber_peer,
             DownstreamSubscription {
                 track_key: track_key.clone(),
@@ -581,8 +582,7 @@ impl Subscribe {
         if !super::start_egress(
             ctx,
             super::EgressRequest {
-                subscriber_session_id: session_id,
-                request_id: handler.subscribe_id(),
+                key,
                 track_key: track_key.clone(),
                 downstream_subscription,
                 ready_sender,
@@ -617,7 +617,7 @@ impl Subscribe {
                 track_alias = subscriber_track_alias,
                 "failed to send SUBSCRIBE_OK"
             );
-            super::remove_downstream_subscription(ctx, session_id, handler.subscribe_id()).await;
+            super::remove_downstream_subscription(ctx, key).await;
             return Acceptance::Answered;
         }
         let _ = subscribe_ok_sender.send(());
@@ -745,6 +745,7 @@ mod tests {
     use crate::modules::test_support::within;
     use crate::modules::{
         directory::{InMemoryLocalPubSubDirectory, track::SubscriptionInitiator},
+        domain::request_key::{DownstreamRequestKey, UpstreamRequestKey},
         domain::session_peer::SessionPeer,
         namespace_registry::NamespaceRegistry,
     };
@@ -806,9 +807,11 @@ mod tests {
     ) -> Arc<NamespaceRegistry> {
         let namespaces = Arc::new(NamespaceRegistry::default());
         for session_id in session_ids {
-            namespaces
-                .state()
-                .publish(session_id, SessionPeer::Client, 0, track_namespace);
+            namespaces.state().publish(
+                UpstreamRequestKey::new(session_id, 0),
+                SessionPeer::Client,
+                track_namespace,
+            );
         }
         namespaces
     }
@@ -1129,8 +1132,7 @@ mod tests {
         assert!(recorded.data_receivers().is_empty());
         assert!(table.has_upstream_subscription(
             &track_key(),
-            PUBLISHER_SESSION,
-            UPSTREAM_REQUEST_ID
+            UpstreamRequestKey::new(PUBLISHER_SESSION, UPSTREAM_REQUEST_ID)
         ));
     }
 
@@ -1370,7 +1372,7 @@ mod tests {
         );
         assert!(
             table
-                .get_downstream_subscription(SessionId::new(2), 0)
+                .get_downstream_subscription(DownstreamRequestKey::new(SessionId::new(2), 0))
                 .is_none()
         );
     }
@@ -1400,7 +1402,7 @@ mod tests {
         );
         assert!(
             table
-                .get_downstream_subscription(SessionId::new(2), 0)
+                .get_downstream_subscription(DownstreamRequestKey::new(SessionId::new(2), 0))
                 .is_none()
         );
     }
@@ -1616,7 +1618,10 @@ mod tests {
         );
         assert!(
             table
-                .get_downstream_subscription(SessionId::new(2), handler.subscribe_id())
+                .get_downstream_subscription(DownstreamRequestKey::new(
+                    SessionId::new(2),
+                    handler.subscribe_id()
+                ))
                 .is_none()
         );
     }
@@ -1672,7 +1677,10 @@ mod tests {
 
         // Assert
         let delivery_control = table
-            .downstream_delivery_control(SessionId::new(2), handler.subscribe_id())
+            .downstream_delivery_control(DownstreamRequestKey::new(
+                SessionId::new(2),
+                handler.subscribe_id(),
+            ))
             .expect("the SUBSCRIBE registers its downstream subscription");
         assert!(!delivery_control.forward);
     }

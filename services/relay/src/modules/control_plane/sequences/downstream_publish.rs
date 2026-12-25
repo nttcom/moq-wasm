@@ -20,7 +20,7 @@ use crate::modules::{
     },
     domain::{
         delivery_control::DeliveryControl, publish_done_reason::PublishDoneReason,
-        session_id::SessionId,
+        request_key::DownstreamRequestKey, session_id::SessionId,
     },
     session::session_event::SessionEvent,
 };
@@ -155,12 +155,12 @@ impl DownstreamPublish {
             .steps
             .before(TrackStep::ForwardedPublishAnswered)
             .await;
+        let key = DownstreamRequestKey::new(subscriber_session_id, request_id);
         let new_group_request = downstream_subscription.publish_ok_new_group_request();
         let filter_type = downstream_subscription.filter_type();
         let Some(runner_signals) = ctx.directory.register_downstream_subscription(
             entry,
-            subscriber_session_id,
-            request_id,
+            key,
             subscriber_peer,
             DownstreamSubscription {
                 track_key: track_key.clone(),
@@ -195,8 +195,7 @@ impl DownstreamPublish {
         if !start_egress(
             ctx,
             EgressRequest {
-                subscriber_session_id,
-                request_id,
+                key,
                 track_key: track_key.clone(),
                 downstream_subscription,
                 ready_sender,
@@ -228,6 +227,7 @@ mod tests {
     use crate::modules::test_support::ns;
     use crate::modules::{
         directory::{InMemoryLocalPubSubDirectory, track::SubscriptionInitiator},
+        domain::request_key::DownstreamRequestKey,
         session::session_repository::SessionRepository,
         test_support::{
             directory_fixtures::{
@@ -310,7 +310,10 @@ mod tests {
         // Assert
         let registered = ctx
             .table
-            .get_downstream_subscription(NAMESPACE_SUBSCRIBER_SESSION, PUBLISH_REQUEST_ID)
+            .get_downstream_subscription(DownstreamRequestKey::new(
+                NAMESPACE_SUBSCRIBER_SESSION,
+                PUBLISH_REQUEST_ID,
+            ))
             .expect("PUBLISH_OK should register a downstream subscription");
         assert_eq!(registered.track_key, track_key());
         wait_until(|| egress_runs(&ctx, idle_cache_references))
@@ -343,7 +346,10 @@ mod tests {
         );
         assert_eq!(
             ctx.table
-                .get_downstream_subscription(NAMESPACE_SUBSCRIBER_SESSION, PUBLISH_REQUEST_ID)
+                .get_downstream_subscription(DownstreamRequestKey::new(
+                    NAMESPACE_SUBSCRIBER_SESSION,
+                    PUBLISH_REQUEST_ID
+                ))
                 .map(|registered| registered.joining_location),
             Some(Some(location(4, 1)))
         );
@@ -360,7 +366,10 @@ mod tests {
         // Assert
         let control = ctx
             .table
-            .downstream_delivery_control(NAMESPACE_SUBSCRIBER_SESSION, PUBLISH_REQUEST_ID)
+            .downstream_delivery_control(DownstreamRequestKey::new(
+                NAMESPACE_SUBSCRIBER_SESSION,
+                PUBLISH_REQUEST_ID,
+            ))
             .expect("PUBLISH_OK should register a downstream subscription");
         assert!(!control.forward);
     }

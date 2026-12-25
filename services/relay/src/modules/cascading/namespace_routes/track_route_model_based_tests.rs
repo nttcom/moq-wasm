@@ -20,7 +20,10 @@ use crate::modules::{
     data_plane::ingress::ingest_task::{IngestTask, UpstreamEnd},
     directory::track::{Producer, ProducerState, SubscriptionInitiator},
     domain::{
-        publish_done_reason::PublishDoneReason, session_id::SessionId, session_peer::SessionPeer,
+        publish_done_reason::PublishDoneReason,
+        request_key::{DownstreamRequestKey, UpstreamRequestKey},
+        session_id::SessionId,
+        session_peer::SessionPeer,
     },
     session::{
         Session, moqt_session_event::MoqtSessionEvent, session_event::SessionEvent,
@@ -387,7 +390,11 @@ impl Driver {
         };
         let request_id = client.publish.unwrap();
         UpstreamPublishDone
-            .handle(&self.ctx, client.session_id, request_id, end)
+            .handle(
+                &self.ctx,
+                UpstreamRequestKey::new(client.session_id, request_id),
+                end,
+            )
             .await;
         settle().await;
         let client = self.clients.get_mut(name).unwrap();
@@ -401,7 +408,11 @@ impl Driver {
         let (ctx, session_id) = (self.ctx.clone(), client.session_id);
         self.end(name, async move {
             UpstreamPublishDone
-                .finish(&ctx, session_id, request_id, reason)
+                .finish(
+                    &ctx,
+                    UpstreamRequestKey::new(session_id, request_id),
+                    reason,
+                )
                 .await;
         })
         .await;
@@ -426,7 +437,11 @@ impl Driver {
         let ctx = self.ctx.clone();
         self.end(name, async move {
             UpstreamPublishDone
-                .finish(&ctx, session_id, ADDED_REQUEST_ID, track_ended())
+                .finish(
+                    &ctx,
+                    UpstreamRequestKey::new(session_id, ADDED_REQUEST_ID),
+                    track_ended(),
+                )
                 .await;
         })
         .await;
@@ -447,7 +462,11 @@ impl Driver {
         let ctx = self.ctx.clone();
         self.releaser = Some(tokio::spawn(async move {
             Unsubscribe
-                .handle(&ctx, RELEASER_SESSION, ADDED_REQUEST_ID, None)
+                .handle(
+                    &ctx,
+                    DownstreamRequestKey::new(RELEASER_SESSION, ADDED_REQUEST_ID),
+                    None,
+                )
                 .await;
         }));
         settle().await;

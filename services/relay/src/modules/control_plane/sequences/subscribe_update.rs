@@ -4,7 +4,7 @@ use super::subscribe::{cached_largest, existing_track_largest};
 use crate::modules::{
     data_plane::cache::store::TrackCacheStore,
     directory::InMemoryLocalPubSubDirectory,
-    domain::{publish_done_reason::PublishDoneReason, session_id::SessionId},
+    domain::{publish_done_reason::PublishDoneReason, request_key::DownstreamRequestKey},
     session::handler::subscribe_update::SubscribeUpdateHandler,
 };
 
@@ -32,15 +32,16 @@ impl SubscribeUpdate {
     /// draft-18 §10.9.1 then requires UPDATE_FAILED.
     pub(crate) fn handle(
         &self,
-        session_id: SessionId,
+        key: DownstreamRequestKey,
         table: &InMemoryLocalPubSubDirectory,
         cache_store: &TrackCacheStore,
         handler: &dyn SubscribeUpdateHandler,
     ) -> UpdateVerdict {
-        let subscription_request_id = handler.subscription_request_id();
+        let session_id = key.session_id;
+        let subscription_request_id = key.request_id;
         let (Some(subscription), Some(current)) = (
-            table.get_downstream_subscription(session_id, subscription_request_id),
-            table.downstream_delivery_control(session_id, subscription_request_id),
+            table.get_downstream_subscription(key),
+            table.downstream_delivery_control(key),
         ) else {
             tracing::warn!(
                 session_id = session_id.as_u64(),
@@ -79,12 +80,7 @@ impl SubscribeUpdate {
             );
             return UpdateVerdict::EndSubscription(PublishDoneReason::update_failed());
         };
-        if table.update_downstream_delivery(
-            session_id,
-            subscription_request_id,
-            requested,
-            largest_told.then_some(largest),
-        ) {
+        if table.update_downstream_delivery(key, requested, largest_told.then_some(largest)) {
             tracing::info!(
                 session_id = session_id.as_u64(),
                 subscription_request_id,
@@ -101,11 +97,12 @@ mod tests {
     use moqt::{object::Location, subscribe::FilterType};
 
     use super::*;
+    use crate::modules::domain::session_id::SessionId;
     use crate::modules::{
         directory::track::SubscriptionInitiator,
         domain::{
-            delivery_control::DeliveryControl, runner_signals::DownstreamRunnerSignals,
-            session_peer::SessionPeer,
+            delivery_control::DeliveryControl, request_key::DownstreamRequestKey,
+            runner_signals::DownstreamRunnerSignals, session_peer::SessionPeer,
         },
         test_support::{
             directory_fixtures::{
@@ -169,8 +166,12 @@ mod tests {
         session_id: SessionId,
         handler: &MockSubscribeUpdateHandler,
     ) -> Option<PublishDoneReason> {
-        let verdict =
-            SubscribeUpdate.handle(session_id, &updated.table, &updated.cache_store, handler);
+        let verdict = SubscribeUpdate.handle(
+            DownstreamRequestKey::new(session_id, handler.subscription_request_id()),
+            &updated.table,
+            &updated.cache_store,
+            handler,
+        );
         let end = match &verdict {
             UpdateVerdict::EndSubscription(end) => Some(end.clone()),
             _ => None,
@@ -182,7 +183,10 @@ mod tests {
     fn joining_location(updated: &Updated) -> Option<Location> {
         updated
             .table
-            .get_downstream_subscription(SUBSCRIBER_SESSION, SUBSCRIPTION)
+            .get_downstream_subscription(DownstreamRequestKey::new(
+                SUBSCRIBER_SESSION,
+                SUBSCRIPTION,
+            ))
             .unwrap()
             .joining_location
     }

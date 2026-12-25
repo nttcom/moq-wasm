@@ -17,6 +17,7 @@ use crate::modules::{
         ending_subscription::EndingSubscriptionGuard,
         new_group_request_gate::NewGroupRequestGate,
         publish_done_reason::PublishDoneReason,
+        request_key::{DownstreamRequestKey, UpstreamRequestKey},
         runner_signals::DownstreamRunnerSignals,
         session_id::SessionId,
         session_peer::SessionPeer,
@@ -176,7 +177,7 @@ enum UpstreamSubscribe {
 
 pub(crate) struct Track {
     pub(crate) producers: BTreeMap<SessionId, Producer>,
-    pub(crate) consumers: HashMap<(SessionId, u64), Consumer>,
+    pub(crate) consumers: HashMap<DownstreamRequestKey, Consumer>,
     pub(crate) search: PublisherSearch,
     subscribing: HashMap<SessionId, UpstreamSubscribe>,
     next_publish_wait: u64,
@@ -250,16 +251,15 @@ impl Track {
 
     pub(crate) fn upstream_subscription_ended(
         &mut self,
-        publisher_session_id: SessionId,
-        upstream_request_id: u64,
+        key: UpstreamRequestKey,
         end: &UpstreamEnd,
     ) -> bool {
         let Some(UpstreamSubscribe::Unanswered { ended, .. }) =
-            self.subscribing.get_mut(&publisher_session_id)
+            self.subscribing.get_mut(&key.session_id)
         else {
             return false;
         };
-        ended.insert(upstream_request_id, end.clone());
+        ended.insert(key.request_id, end.clone());
         true
     }
 
@@ -419,7 +419,7 @@ impl Track {
                 .consumers
                 .iter()
                 .find(|(_, consumer)| consumer.peer == SessionPeer::Client)
-                .map(|((session_id, _), _)| *session_id)
+                .map(|(key, _)| key.session_id)
                 .or(self.waiting_client),
             SessionPeer::Relay => self.waiting_relay,
         }
@@ -541,7 +541,7 @@ impl Track {
         !self
             .consumers
             .keys()
-            .any(|(consumer_session_id, _)| *consumer_session_id == session_id)
+            .any(|key| key.session_id == session_id)
             && self.pending_consumers.insert(session_id)
     }
 

@@ -3,7 +3,10 @@ use std::sync::Arc;
 
 use crate::modules::{
     directory::{InMemoryLocalPubSubDirectory, RendezvousWaiter},
-    domain::{session_id::SessionId, session_peer::SessionPeer, track_key::TrackKey},
+    domain::{
+        request_key::DownstreamRequestKey, session_id::SessionId, session_peer::SessionPeer,
+        track_key::TrackKey,
+    },
 };
 
 async fn woken(waiter: &RendezvousWaiter) -> bool {
@@ -17,8 +20,7 @@ async fn woken(waiter: &RendezvousWaiter) -> bool {
 
 fn hold(table: &Arc<InMemoryLocalPubSubDirectory>, session_id: SessionId) -> RendezvousWaiter {
     table.register_rendezvous_waiter(
-        session_id,
-        10,
+        DownstreamRequestKey::new(session_id, 10),
         TrackKey::new(ns("ns"), "track"),
         SessionPeer::Client,
     )
@@ -55,8 +57,7 @@ async fn a_publish_namespace_of_a_prefix_of_the_track_namespace_wakes_its_waiter
     // Arrange
     let table = Arc::new(InMemoryLocalPubSubDirectory::new());
     let waiter = table.register_rendezvous_waiter(
-        SessionId::new(1),
-        10,
+        DownstreamRequestKey::new(SessionId::new(1), 10),
         TrackKey::new(ns("room/member"), "track"),
         SessionPeer::Client,
     );
@@ -89,8 +90,7 @@ async fn a_client_waiter_makes_its_namespace_watched() {
     // Act
     let _waiter = hold(&table, SessionId::new(1));
     let _relay_waiter = table.register_rendezvous_waiter(
-        SessionId::new(2),
-        10,
+        DownstreamRequestKey::new(SessionId::new(2), 10),
         TrackKey::new(ns("relay-ns"), "track"),
         SessionPeer::Relay,
     );

@@ -71,7 +71,9 @@ mod tests {
         auth::verified_token::VerifiedToken,
         control_plane::relay_context::RelayContext,
         directory::{InMemoryLocalPubSubDirectory, track::SubscriptionInitiator},
-        domain::{session_id::SessionId, session_peer::SessionPeer},
+        domain::{
+            request_key::UpstreamRequestKey, session_id::SessionId, session_peer::SessionPeer,
+        },
         session::session_repository::NewSession,
         test_support::{
             directory_fixtures::{producer, track_key},
@@ -109,9 +111,11 @@ mod tests {
             directory: table,
             ..RelayContext::for_test(Arc::new(tokio::sync::Mutex::new(repository)))
         };
-        ctx.namespaces
-            .state()
-            .publish(OTHER_PUBLISHER, SessionPeer::Client, 0, &ns("ns"));
+        ctx.namespaces.state().publish(
+            UpstreamRequestKey::new(OTHER_PUBLISHER, 0),
+            SessionPeer::Client,
+            &ns("ns"),
+        );
         (ctx, recorded)
     }
 

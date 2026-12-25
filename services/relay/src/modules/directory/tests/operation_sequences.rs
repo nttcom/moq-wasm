@@ -22,6 +22,7 @@ use crate::modules::{
         publish_done_reason::PublishDoneReason,
         publisher_id::PublisherId,
         publisher_match::PublisherMatch,
+        request_key::{DownstreamRequestKey, UpstreamRequestKey},
         session_id::SessionId,
         session_peer::SessionPeer,
         track_key::{TrackKey, TrackNamespace},
@@ -454,8 +455,9 @@ impl Harness {
                 let Some((session_id, peer)) = self.idle_session(slot) else {
                     return Ok(Vec::new());
                 };
+                let key = UpstreamRequestKey::new(session_id, 0);
                 self.namespaces
-                    .publish(session_id, peer, 0, &ns(NAMESPACES[namespace]));
+                    .publish(key, peer, &ns(NAMESPACES[namespace]));
                 self.directory
                     .note_publisher_appeared(&ns(NAMESPACES[namespace]), None);
                 self.publish_namespaces
@@ -653,8 +655,7 @@ impl Harness {
                 }
                 let (track, publisher_session_id, request_id) = live[pick.index(live.len())];
                 let ended = self.directory.end_upstream_subscription(
-                    publisher_session_id,
-                    request_id,
+                    UpstreamRequestKey::new(publisher_session_id, request_id),
                     PublishDoneReason::publisher_session_closed(),
                 );
                 prop_assert_eq!(ended, Some(track_key(track)));
@@ -672,9 +673,10 @@ impl Harness {
                 }
                 let (session_id, request_id) = live[pick.index(live.len())];
                 let end = publish_done.then(PublishDoneReason::subscription_ended);
-                let removed = self
-                    .directory
-                    .end_downstream_subscription(session_id, request_id, end);
+                let removed = self.directory.end_downstream_subscription(
+                    DownstreamRequestKey::new(session_id, request_id),
+                    end,
+                );
                 prop_assert!(
                     removed.is_some(),
                     "downstream subscription {request_id} of session {session_id} was not registered"
@@ -811,8 +813,7 @@ impl Harness {
                 }
                 let registered = self.directory.register_downstream_subscription(
                     reservation.entry(),
-                    session_id,
-                    pending.request_id,
+                    DownstreamRequestKey::new(session_id, pending.request_id),
                     peer,
                     downstream_subscription(track_key, None),
                     delivery_control(pending.forward),
@@ -922,8 +923,7 @@ impl Harness {
         let request_id = self.request_id();
         if let Some(signals) = self.directory.register_downstream_subscription(
             forwarding.entry(),
-            session_id,
-            request_id,
+            DownstreamRequestKey::new(session_id, request_id),
             peer,
             downstream_subscription(track_key, None),
             delivery_control(subscription.forward),
@@ -949,7 +949,7 @@ impl Harness {
                 !entry
                     .consumers
                     .keys()
-                    .any(|(subscriber, _)| *subscriber == session_id),
+                    .any(|key| key.session_id == session_id),
                 "removed session {session_id} still receives {}",
                 entry.key()
             );
@@ -957,7 +957,7 @@ impl Harness {
         let indexed = directory
             .consumer_tracks
             .iter()
-            .any(|entry| entry.key().0 == session_id);
+            .any(|entry| entry.key().session_id == session_id);
         prop_assert!(
             !indexed,
             "removed session {session_id} still indexes a consumer"
@@ -1119,7 +1119,8 @@ impl Harness {
             .collect();
         let mut live = BTreeMap::new();
         for mut consumer in std::mem::take(&mut self.consumers) {
-            let key = (consumer.subscriber_session_id, consumer.request_id);
+            let key =
+                DownstreamRequestKey::new(consumer.subscriber_session_id, consumer.request_id);
             let registered = consumers.get(&key) == Some(&consumer.track);
             match consumer.stop_receiver.try_recv() {
                 Err(TryRecvError::Empty) => {

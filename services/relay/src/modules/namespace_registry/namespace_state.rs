@@ -4,6 +4,7 @@ use moqt::namespace::NamespaceInterest;
 
 use crate::modules::{
     domain::{
+        request_key::{DownstreamRequestKey, UpstreamRequestKey},
         session_id::SessionId,
         session_peer::SessionPeer,
         track_key::{TrackNamespace, TrackNamespacePrefix},
@@ -15,9 +16,7 @@ use crate::modules::{
     },
 };
 
-type NamespacePublication = (SessionId, u64);
-
-type NamespacePublishers = BTreeMap<NamespacePublication, SessionPeer>;
+type NamespacePublishers = BTreeMap<UpstreamRequestKey, SessionPeer>;
 
 /// The subscriptions to one prefix, one per session and interest: a draft-18
 /// session holds its SUBSCRIBE_NAMESPACE and SUBSCRIBE_TRACKS apart.
@@ -101,8 +100,8 @@ fn remove_session_publications(
     session_id: SessionId,
 ) -> Option<SessionPeer> {
     let mut removed = None;
-    publishers.retain(|&(publisher_session_id, _), peer| {
-        if publisher_session_id != session_id {
+    publishers.retain(|key, peer| {
+        if key.session_id != session_id {
             return true;
         }
         removed = Some(*peer);
@@ -114,22 +113,17 @@ fn remove_session_publications(
 impl NamespaceState {
     pub(crate) fn publish(
         &mut self,
-        session_id: SessionId,
+        key: UpstreamRequestKey,
         peer: SessionPeer,
-        request_id: u64,
         track_namespace: &TrackNamespace,
     ) -> bool {
-        if peer != SessionPeer::Client
-            && self
-                .relay_subscriptions
-                .is_superseded(session_id, request_id)
-        {
+        if peer != SessionPeer::Client && self.relay_subscriptions.is_superseded(key) {
             return false;
         }
         self.publications
             .entry(track_namespace.clone())
             .or_default()
-            .insert((session_id, request_id), peer);
+            .insert(key, peer);
         true
     }
 
@@ -147,7 +141,7 @@ impl NamespaceState {
         if !is_client
             && request_id.is_some_and(|request_id| {
                 self.relay_subscriptions
-                    .take_superseded(session_id, request_id)
+                    .take_superseded(UpstreamRequestKey::new(session_id, request_id))
             })
         {
             return Withdrawal::Ignored;
@@ -176,7 +170,9 @@ impl NamespaceState {
             return PeerRemoval::NotRegistered;
         };
         let removed = match request_id {
-            Some(request_id) => publishers.remove(&(session_id, request_id)).is_some(),
+            Some(request_id) => publishers
+                .remove(&UpstreamRequestKey::new(session_id, request_id))
+                .is_some(),
             None => remove_session_publications(publishers, session_id).is_some(),
         };
         let clients_remain = has_client(publishers);
@@ -200,9 +196,9 @@ impl NamespaceState {
         self.publications
             .iter()
             .flat_map(|(track_namespace, publishers)| {
-                publishers.keys().map(|&(session_id, request_id)| {
-                    (track_namespace.clone(), session_id, request_id)
-                })
+                publishers
+                    .keys()
+                    .map(|key| (track_namespace.clone(), key.session_id, key.request_id))
             })
             .collect()
     }
@@ -247,7 +243,7 @@ impl NamespaceState {
         let publishers = self.publications.get(track_namespace)?;
         let mut others = publishers
             .iter()
-            .filter(|(publication, _)| publication.0 != session_id)
+            .filter(|(publication, _)| publication.session_id != session_id)
             .map(|(_, peer)| *peer);
         let first = others.next()?;
         if first == SessionPeer::Client || others.any(|peer| peer == SessionPeer::Client) {
@@ -266,7 +262,7 @@ impl NamespaceState {
             .is_some_and(|publishers| {
                 publishers
                     .keys()
-                    .any(|publication| publication.0 == session_id)
+                    .any(|publication| publication.session_id == session_id)
             })
     }
 
@@ -284,7 +280,7 @@ impl NamespaceState {
                 publishers
                     .iter()
                     .filter(|(_, peer)| **peer == SessionPeer::Client)
-                    .map(|(publication, _)| publication.0)
+                    .map(|(publication, _)| publication.session_id)
             })
             .collect()
     }
@@ -314,13 +310,13 @@ impl NamespaceState {
             let Some(publishers) = self.publications.get_mut(&track_namespace) else {
                 continue;
             };
-            publishers.retain(|&(relay_session_id, request_id), peer| {
+            publishers.retain(|key, peer| {
                 if *peer != SessionPeer::Relay {
                     return true;
                 }
                 tracing::info!(
-                    session_id = %relay_session_id,
-                    request_id,
+                    session_id = %key.session_id,
+                    request_id = key.request_id,
                     track_namespace = %track_namespace,
                     "purged relay-origin publish namespace"
                 );
@@ -371,15 +367,14 @@ impl NamespaceState {
     /// releases the prefix the update leaves with `unsubscribe`.
     pub(crate) fn add_moved_prefix(
         &mut self,
-        session_id: SessionId,
+        key: DownstreamRequestKey,
         track_namespace_prefix: &TrackNamespace,
         new_track_namespace_prefix: &TrackNamespace,
         interest: NamespaceInterest,
-        request_id: u64,
     ) -> PrefixMove {
         let Some(subscription) = self
-            .subscription(session_id, track_namespace_prefix, interest)
-            .filter(|subscription| subscription.request_id == request_id)
+            .subscription(key.session_id, track_namespace_prefix, interest)
+            .filter(|subscription| subscription.request_id == key.request_id)
         else {
             return PrefixMove::NotHeld;
         };
@@ -387,14 +382,14 @@ impl NamespaceState {
             return PrefixMove::Unchanged;
         }
         if self.overlaps(
-            session_id,
+            key.session_id,
             new_track_namespace_prefix,
             interest,
             Some(track_namespace_prefix),
         ) {
             return PrefixMove::Overlaps;
         }
-        self.add_subscription(session_id, new_track_namespace_prefix, subscription);
+        self.add_subscription(key.session_id, new_track_namespace_prefix, subscription);
         PrefixMove::Added(subscription)
     }
 
@@ -736,7 +731,7 @@ impl NamespaceState {
             published.starts_with(&subscribed)
                 && publishers
                     .keys()
-                    .any(|(publisher, _)| *publisher == session_id)
+                    .any(|publication| publication.session_id == session_id)
         });
         if still_publishes {
             return None;
@@ -756,12 +751,12 @@ impl NamespaceState {
             if !track_namespace.starts_with(track_namespace_prefix) {
                 continue;
             }
-            publishers.retain(|&(publisher, request_id), _| {
-                if publisher != session_id {
+            publishers.retain(|key, _| {
+                if key.session_id != session_id {
                     return true;
                 }
                 withdrawn.push(track_namespace.clone());
-                request_ids.push(request_id);
+                request_ids.push(key.request_id);
                 false
             });
         }

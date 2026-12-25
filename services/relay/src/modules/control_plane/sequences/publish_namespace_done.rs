@@ -192,6 +192,7 @@ mod tests {
         },
         cascading::{namespace_routes::NamespaceRoutes, route_registry::NoopRelayRouteRegistry},
         control_plane::sequences::publish_namespace::PublishNamespace,
+        domain::request_key::UpstreamRequestKey,
         namespace_registry::{NamespaceRegistry, namespace_state::NamespaceSubscription},
         session::session_repository::NewSession,
         test_support::{
@@ -291,7 +292,7 @@ mod tests {
         {
             let mut state = namespaces.state();
             for &(publisher, peer) in publishers {
-                state.publish(publisher, peer, 0, &ns(NAMESPACE));
+                state.publish(UpstreamRequestKey::new(publisher, 0), peer, &ns(NAMESPACE));
             }
             assert!(state.subscribe(
                 NAMESPACE_SUBSCRIBER,
@@ -306,9 +307,8 @@ mod tests {
         let namespaces = namespaces_with_publishers(&[]);
         for request_id in [EARLIER_REQUEST, LATER_REQUEST] {
             namespaces.state().publish(
-                LEAVING_PUBLISHER,
+                UpstreamRequestKey::new(LEAVING_PUBLISHER, request_id),
                 SessionPeer::Client,
-                request_id,
                 &ns(NAMESPACE),
             );
         }
@@ -368,9 +368,11 @@ mod tests {
     async fn subscribers_are_not_told_of_a_late_request_end_while_another_session_publishes() {
         // Arrange
         let namespaces = namespaces_published_twice_by_one_session();
-        namespaces
-            .state()
-            .publish(REMAINING_PUBLISHER, SessionPeer::Client, 0, &ns(NAMESPACE));
+        namespaces.state().publish(
+            UpstreamRequestKey::new(REMAINING_PUBLISHER, 0),
+            SessionPeer::Client,
+            &ns(NAMESPACE),
+        );
 
         // Act
         let recorded =
@@ -432,7 +434,7 @@ mod tests {
                 (LEAVING_PUBLISHER, SessionPeer::Client),
                 (REMAINING_PUBLISHER, SessionPeer::Relay),
             ] {
-                state.publish(publisher, peer, 0, &ns(NAMESPACE));
+                state.publish(UpstreamRequestKey::new(publisher, 0), peer, &ns(NAMESPACE));
             }
             state.subscribe(
                 NAMESPACE_SUBSCRIBER,
@@ -462,7 +464,11 @@ mod tests {
         let namespaces = Arc::new(NamespaceRegistry::default());
         {
             let mut state = namespaces.state();
-            state.publish(LEAVING_PUBLISHER, SessionPeer::Relay, 0, &ns(NAMESPACE));
+            state.publish(
+                UpstreamRequestKey::new(LEAVING_PUBLISHER, 0),
+                SessionPeer::Relay,
+                &ns(NAMESPACE),
+            );
             state.subscribe(
                 NAMESPACE_SUBSCRIBER,
                 &ns(NAMESPACE),
@@ -490,7 +496,11 @@ mod tests {
             state
                 .relay_subscriptions
                 .insert(PUBLISHER_RELAY, &ns(NAMESPACE));
-            state.publish(PUBLISHER_RELAY, SessionPeer::Relay, 0, &ns(NAMESPACE));
+            state.publish(
+                UpstreamRequestKey::new(PUBLISHER_RELAY, 0),
+                SessionPeer::Relay,
+                &ns(NAMESPACE),
+            );
         }
 
         // Act
@@ -554,9 +564,11 @@ mod tests {
      {
         // Arrange
         let (ctx, route_registry, remote_relay) = relay_announcing_to_a_remote_relay().await;
-        ctx.namespaces
-            .state()
-            .publish(LEAVING_PUBLISHER, SessionPeer::Client, 0, &ns(NAMESPACE));
+        ctx.namespaces.state().publish(
+            UpstreamRequestKey::new(LEAVING_PUBLISHER, 0),
+            SessionPeer::Client,
+            &ns(NAMESPACE),
+        );
         drop(
             ctx.namespace_routes
                 .reconcile_publisher(&ns(NAMESPACE), &ctx.namespaces)
@@ -727,7 +739,11 @@ mod tests {
         let namespaces = Arc::new(NamespaceRegistry::default());
         {
             let mut state = namespaces.state();
-            state.publish(LEAVING_PUBLISHER, SessionPeer::Client, 0, &ns(NAMESPACE));
+            state.publish(
+                UpstreamRequestKey::new(LEAVING_PUBLISHER, 0),
+                SessionPeer::Client,
+                &ns(NAMESPACE),
+            );
             state.subscribe(
                 NAMESPACE_SUBSCRIBER,
                 &ns("room"),
@@ -765,7 +781,11 @@ mod tests {
                 .relay_subscriptions
                 .insert(REMOTE_RELAY, &ns(held_prefix));
             for track_namespace in publications {
-                state.publish(REMOTE_RELAY, SessionPeer::Relay, 0, &ns(track_namespace));
+                state.publish(
+                    UpstreamRequestKey::new(REMOTE_RELAY, 0),
+                    SessionPeer::Relay,
+                    &ns(track_namespace),
+                );
             }
             assert!(state.subscribe(
                 NAMESPACE_SUBSCRIBER,
