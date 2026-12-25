@@ -140,12 +140,12 @@ impl Bots {
             }
         }
         let counting = self.counting.lock().await;
-        if self
-            .running(bot_type, now_ms)
+        let running = self
+            .active_records(bot_type, None, now_ms)
             .await
-            .map_err(StartError::Internal)?
-            >= kind.max_running
-        {
+            .map_err(StartError::Internal)?;
+        let of_app = running.iter().filter(|record| record.app_id == app_id);
+        if running.len() >= kind.max_running || of_app.count() >= kind.max_running_per_app {
             return Err(StartError::Full);
         }
         let id = random_hex::<16>().map_err(StartError::Internal)?;
@@ -460,10 +460,6 @@ impl Bots {
         Ok(bots)
     }
 
-    async fn running(&self, bot_type: &str, now_ms: u64) -> Result<usize> {
-        Ok(self.active_records(bot_type, None, now_ms).await?.len())
-    }
-
     async fn active_records(
         &self,
         bot_type: &str,
@@ -598,6 +594,36 @@ mod tests {
         // Assert
         assert!(matches!(same_room, Err(StartError::Conflict)));
         assert!(matches!(third, Err(StartError::Full)));
+    }
+
+    #[tokio::test]
+    async fn one_app_cannot_take_every_bot_of_a_type() {
+        // Arrange: `half` leaves the per-app maximum to the default, `whole` raises it
+        let mut test = test_bots();
+        test.bots.types = BotTypes::parse(
+            r#"{"half": {"launcher": {"kind": "local", "program": "/usr/bin/true"},
+                         "grace_seconds": 30, "max_seconds": 60, "max_running": 2},
+                "whole": {"launcher": {"kind": "local", "program": "/usr/bin/true"},
+                          "grace_seconds": 30, "max_seconds": 60, "max_running": 2,
+                          "max_running_per_app": 2}}"#,
+            &Arc::new(MetadataToken::new(reqwest::Client::new())),
+        )
+        .unwrap();
+        let start = async |app: &str, bot_type: &str, room: &str| {
+            test.bots.start(app, bot_type, &launch(room), NOW).await
+        };
+        start("app", "half", "app/a").await.unwrap();
+        start("app", "whole", "app/a").await.unwrap();
+
+        // Act
+        let same_app = start("app", "half", "app/b").await;
+        let other_app = start("other", "half", "other/a").await;
+        let raised = start("app", "whole", "app/b").await;
+
+        // Assert
+        assert!(matches!(same_app, Err(StartError::Full)));
+        assert!(other_app.is_ok());
+        assert!(raised.is_ok());
     }
 
     #[tokio::test]

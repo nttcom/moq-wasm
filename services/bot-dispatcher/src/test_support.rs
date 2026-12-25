@@ -20,13 +20,13 @@ use crate::{
 
 static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
 const TEST_TYPES: &str = r#"{"recorder": {"launcher": {"kind": "local", "program": "/usr/bin/true"},
-                         "args": ["record"], "grace_seconds": 30, "max_seconds": 60, "max_running": 2,
+                         "args": ["record"], "grace_seconds": 30, "max_seconds": 60, "max_running": 2, "max_running_per_app": 2,
                          "options": {"layout": ["combined", "per-track"], "composite": [true, false],
                                      "format": ["mp4", "moq"]}},
             "agent": {"launcher": {"kind": "local", "program": "/usr/bin/true"},
-                      "grace_seconds": 30, "max_seconds": 60, "max_running": 2},
+                      "grace_seconds": 30, "max_seconds": 60, "max_running": 2, "max_running_per_app": 2},
             "transcriber": {"launcher": {"kind": "local", "program": "/usr/bin/true"},
-                            "grace_seconds": 30, "max_seconds": 60, "max_running": 2,
+                            "grace_seconds": 30, "max_seconds": 60, "max_running": 2, "max_running_per_app": 2,
                             "choices": [
                               {"id": "haas-ja", "label": "Haas-ja (GPU)", "options": {"asr": "haas-ja"}},
                               {"id": "haas-ja-intended", "label": "Haas-ja intended (GPU)",
