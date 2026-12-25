@@ -1,4 +1,3 @@
-use crate::modules::moqt::names::{FullTrackName, TrackName, TrackNamespace};
 mod announced_namespaces;
 pub(crate) mod codec;
 pub(crate) mod error_codes;
@@ -31,13 +30,16 @@ use crate::{
         executor,
         moqt::{
             control_plane::{
-                control_messages::messages::parameters::group_order::GroupOrder, enums::RequestId,
-                error_codes::DataStreamResetCode,
-                handler::publish_done_handler::PublishDoneHandler,
-                namespace_interest::NamespaceInterest,
+                control_messages::messages::parameters::group_order::GroupOrder,
+                error_codes::DataStreamResetCode, namespace_interest::NamespaceInterest,
             },
             data_plane::stream::stream_sender::StreamSender,
-            domains::{connection::Connection, session_context::SessionContext},
+            domains::{
+                connection::{Connection, WireRequestId},
+                session_context::SessionContext,
+            },
+            names::{FullTrackName, TrackName, TrackNamespace},
+            runtime::tasks::publish_done_expiry_task::PublishDoneExpiry,
             version::{
                 self, Notification, OutgoingRequest, OutgoingResponse, RequestIdReservation,
                 track_subscriptions::{self, TrackSubscriptions},
@@ -61,7 +63,7 @@ use served_fetch::{FetchProgress, ServedFetch};
 
 struct Binding {
     session: Weak<SessionContext>,
-    publish_done_sender: tokio::sync::mpsc::UnboundedSender<PublishDoneHandler>,
+    publish_done_sender: tokio::sync::mpsc::UnboundedSender<PublishDoneExpiry>,
 }
 
 pub(crate) struct Scope {
@@ -161,18 +163,18 @@ enum RequestEnd {
 
 #[derive(Default)]
 struct Requests {
-    outgoing: HashMap<RequestId, RequestStream>,
-    incoming: HashMap<RequestId, RequestStream>,
-    peer_request_ids: HashSet<RequestId>,
-    delivered: HashSet<RequestId>,
-    advertised: HashMap<TrackNamespace, RequestId>,
-    withdrawn: HashSet<RequestId>,
+    outgoing: HashMap<WireRequestId, RequestStream>,
+    incoming: HashMap<WireRequestId, RequestStream>,
+    peer_request_ids: HashSet<WireRequestId>,
+    delivered: HashSet<WireRequestId>,
+    advertised: HashMap<TrackNamespace, WireRequestId>,
+    withdrawn: HashSet<WireRequestId>,
     subscriptions: TrackSubscriptions,
 }
 
 pub(crate) struct ControlChannel {
     control: StreamSender,
-    next_request_id: tokio::sync::Mutex<RequestId>,
+    next_request_id: tokio::sync::Mutex<u64>,
     pub(super) written_request_id_end: AtomicU64,
     /// The Request ID the next NAMESPACE reaches the application under, as
     /// PUBLISH_NAMESPACE. These count down by 2 from the largest ID of this
@@ -219,11 +221,7 @@ fn encode_error(source: anyhow::Error) -> TransportSendError {
 }
 
 impl ControlChannel {
-    fn new(
-        control: StreamSender,
-        first_request_id: RequestId,
-        peer_reads_trace_context: bool,
-    ) -> Self {
+    fn new(control: StreamSender, first_request_id: u64, peer_reads_trace_context: bool) -> Self {
         Self {
             control,
             peer_reads_trace_context,
@@ -252,7 +250,7 @@ impl ControlChannel {
     fn bind(
         &self,
         session: Weak<SessionContext>,
-        publish_done_sender: tokio::sync::mpsc::UnboundedSender<PublishDoneHandler>,
+        publish_done_sender: tokio::sync::mpsc::UnboundedSender<PublishDoneExpiry>,
     ) {
         let _ = self.binding.set(Binding {
             session,
@@ -262,7 +260,7 @@ impl ControlChannel {
 
     fn publish_done_sender(
         &self,
-    ) -> Option<&tokio::sync::mpsc::UnboundedSender<PublishDoneHandler>> {
+    ) -> Option<&tokio::sync::mpsc::UnboundedSender<PublishDoneExpiry>> {
         self.binding
             .get()
             .map(|binding| &binding.publish_done_sender)
@@ -288,17 +286,17 @@ impl ControlChannel {
             .store(*next_request_id, Ordering::Relaxed);
     }
 
-    fn next_peer_request_id(&self) -> RequestId {
+    fn next_peer_request_id(&self) -> u64 {
         self.requests()
             .peer_request_ids
             .iter()
             .max()
-            .map_or(self.peer_parity, |largest| largest + 2)
+            .map_or(self.peer_parity, |largest| largest.get() + 2)
     }
 
     fn deliver_request(
         &self,
-        request_id: RequestId,
+        request_id: WireRequestId,
         mut stream: RequestStream,
         emit: impl FnOnce(),
     ) {
@@ -312,7 +310,7 @@ impl ControlChannel {
         self.mark_delivered(request_id);
     }
 
-    fn mark_delivered(&self, request_id: RequestId) {
+    fn mark_delivered(&self, request_id: WireRequestId) {
         self.requests().delivered.insert(request_id);
         self.request_delivered.notify_waiters();
     }
@@ -324,10 +322,10 @@ impl ControlChannel {
     /// never waited for.
     pub(super) async fn wait_joining_request(
         &self,
-        request_id: RequestId,
-        joining_request_id: RequestId,
+        request_id: WireRequestId,
+        joining_request_id: WireRequestId,
     ) {
-        if joining_request_id % 2 != self.peer_parity || joining_request_id >= request_id {
+        if joining_request_id.get() % 2 != self.peer_parity || joining_request_id >= request_id {
             return;
         }
         let delivered = async {
@@ -344,15 +342,16 @@ impl ControlChannel {
         let _ = executor::timeout(version::CONTROL_MESSAGE_RESPONSE_TIMEOUT, delivered).await;
     }
 
-    fn accept_peer_request_id(&self, request_id: RequestId) -> bool {
-        request_id % 2 == self.peer_parity && self.requests().peer_request_ids.insert(request_id)
+    fn accept_peer_request_id(&self, request_id: WireRequestId) -> bool {
+        request_id.get() % 2 == self.peer_parity
+            && self.requests().peer_request_ids.insert(request_id)
     }
 
-    fn synthetic_request_id(&self) -> RequestId {
-        self.synthetic_request_id.fetch_sub(2, Ordering::Relaxed)
+    fn synthetic_request_id(&self) -> WireRequestId {
+        WireRequestId::new(self.synthetic_request_id.fetch_sub(2, Ordering::Relaxed))
     }
 
-    pub(super) fn default_publisher_priority(&self, request_id: RequestId) -> u8 {
+    pub(super) fn default_publisher_priority(&self, request_id: WireRequestId) -> u8 {
         let requests = self.requests();
         requests
             .outgoing
@@ -363,13 +362,13 @@ impl ControlChannel {
             })
     }
 
-    fn set_default_publisher_priority(&self, request_id: RequestId, priority: u8) {
+    fn set_default_publisher_priority(&self, request_id: WireRequestId, priority: u8) {
         if let Some(stream) = self.requests().outgoing.get_mut(&request_id) {
             stream.default_publisher_priority = priority;
         }
     }
 
-    fn take_incoming(&self, request_id: RequestId, end: RequestEnd) -> Option<RequestStream> {
+    fn take_incoming(&self, request_id: WireRequestId, end: RequestEnd) -> Option<RequestStream> {
         let mut requests = self.requests();
         let stream = requests.incoming.remove(&request_id)?;
         requests.subscriptions.ended(request_id);
@@ -379,7 +378,7 @@ impl ControlChannel {
         Some(stream)
     }
 
-    fn take_outgoing(&self, request_id: RequestId, end: RequestEnd) -> Option<RequestStream> {
+    fn take_outgoing(&self, request_id: WireRequestId, end: RequestEnd) -> Option<RequestStream> {
         let mut requests = self.requests();
         let stream = requests.outgoing.remove(&request_id)?;
         requests.subscriptions.ended(request_id);
@@ -393,10 +392,10 @@ impl ControlChannel {
     /// PUBLISH of it (§5.1) by resetting its stream, which fails the caller
     /// with `Withdrawn`. A SUBSCRIBE still being written withdraws itself
     /// once written (`send_request`).
-    async fn withdraw_replaced_subscribe(&self, request_id: RequestId, track: &FullTrackName) {
+    async fn withdraw_replaced_subscribe(&self, request_id: WireRequestId, track: &FullTrackName) {
         track_subscriptions::log_withdrawn(request_id, track);
         if let Err(error) = cancel(self.take_outgoing(request_id, RequestEnd::Closed)).await {
-            tracing::debug!(request_id, %error, "could not reset a withdrawn SUBSCRIBE");
+            tracing::debug!(request_id = request_id.get(), %error, "could not reset a withdrawn SUBSCRIBE");
         }
     }
 
@@ -422,7 +421,7 @@ impl ControlChannel {
     }
 
     fn take_by_kind(
-        map: &mut HashMap<RequestId, RequestStream>,
+        map: &mut HashMap<WireRequestId, RequestStream>,
         kind: &RequestStreamKind,
     ) -> Option<RequestStream> {
         let request_id = *map.iter().find(|(_, stream)| &stream.kind == kind)?.0;
@@ -430,7 +429,7 @@ impl ControlChannel {
     }
 
     fn take_all_by_kind(
-        map: &mut HashMap<RequestId, RequestStream>,
+        map: &mut HashMap<WireRequestId, RequestStream>,
         kind: &RequestStreamKind,
     ) -> Vec<RequestStream> {
         map.extract_if(|_, stream| &stream.kind == kind)
@@ -457,7 +456,8 @@ impl ControlChannel {
             _ => None,
         };
         let subscribed_only = matches!(request, OutgoingRequest::SubscribedNamespace(_));
-        let (request_id, kind, message, group_order) = match request {
+        let request_id = reservation.request_id();
+        let (message_request_id, kind, message, group_order) = match request {
             OutgoingRequest::Subscribe(subscribe) => (
                 subscribe.request_id,
                 RequestStreamKind::Subscribe,
@@ -540,7 +540,7 @@ impl ControlChannel {
             None => connection.open_request_stream(request_id).await?,
         };
         let sender = Arc::new(StreamSender::new(send_stream));
-        debug_assert_eq!(request_id, reservation.request_id());
+        debug_assert_eq!(message_request_id, request_id.get());
         sender.send(&message).await?;
         self.consume(reservation);
         let stream = RequestStream::new(kind, sender);
@@ -583,7 +583,7 @@ impl ControlChannel {
 
     async fn send_on_incoming(
         &self,
-        request_id: RequestId,
+        request_id: WireRequestId,
         message: anyhow::Result<BytesMut>,
         ends_request: bool,
     ) -> Result<(), TransportSendError> {
@@ -594,7 +594,10 @@ impl ControlChannel {
             self.requests().incoming.get(&request_id).cloned()
         };
         let Some(stream) = stream else {
-            tracing::debug!(request_id, "no open request stream for the response");
+            tracing::debug!(
+                request_id = request_id.get(),
+                "no open request stream for the response"
+            );
             return Err(TransportSendError::ClosedStream);
         };
         if ends_request
@@ -602,7 +605,7 @@ impl ControlChannel {
             && let Some(response) = stream.fetch.response()
             && let Err(error) = response.reset(cancelled()).await
         {
-            tracing::debug!(%error, request_id, "could not reset the response stream of a rejected FETCH");
+            tracing::debug!(%error, request_id = request_id.get(), "could not reset the response stream of a rejected FETCH");
         }
         stream.sender.send(&message).await?;
         if ends_request {
@@ -620,30 +623,36 @@ impl ControlChannel {
         match response {
             OutgoingResponse::SubscribeOk(ok) => {
                 let message = messages::encode_subscribe_ok(&ok);
-                self.send_on_incoming(ok.request_id, message, false).await
+                self.send_on_incoming(WireRequestId::new(ok.request_id), message, false)
+                    .await
             }
             OutgoingResponse::TrackStatusOk(ok) => {
                 let message = messages::encode_track_status_ok(&ok);
-                self.send_on_incoming(ok.request_id, message, true).await
+                self.send_on_incoming(WireRequestId::new(ok.request_id), message, true)
+                    .await
             }
             OutgoingResponse::PublishOk(ok) => {
                 let message = messages::encode_publish_ok(&ok);
-                self.send_on_incoming(ok.request_id, message, false).await
+                self.send_on_incoming(WireRequestId::new(ok.request_id), message, false)
+                    .await
             }
             OutgoingResponse::FetchOk(ok) => {
                 let message = messages::encode_fetch_ok(&ok);
-                self.send_on_incoming(ok.request_id, message, false).await?;
+                self.send_on_incoming(WireRequestId::new(ok.request_id), message, false)
+                    .await?;
                 #[cfg(test)]
                 self.fetch_steps.before(FetchStep::OkAdvance).await;
-                self.advance_fetch(ok.request_id, ServedFetch::ok_sent)
+                self.advance_fetch(WireRequestId::new(ok.request_id), ServedFetch::ok_sent)
                     .await
             }
             OutgoingResponse::PublishNamespaceOk(ok) => {
                 let message = messages::encode_empty_request_ok();
-                self.send_on_incoming(ok.request_id, message, false).await
+                self.send_on_incoming(WireRequestId::new(ok.request_id), message, false)
+                    .await
             }
             OutgoingResponse::SubscribeNamespaceOk(ok) => {
-                self.accept_namespace_subscription(ok.request_id).await
+                self.accept_namespace_subscription(WireRequestId::new(ok.request_id))
+                    .await
             }
             OutgoingResponse::Error {
                 request_id,
@@ -716,12 +725,16 @@ impl ControlChannel {
             Notification::Unsubscribe(unsubscribe) => {
                 // Either our SUBSCRIBE or a subscription the peer's PUBLISH
                 // started.
-                match self.take_outgoing(unsubscribe.request_id, RequestEnd::Closed) {
+                match self.take_outgoing(
+                    WireRequestId::new(unsubscribe.request_id),
+                    RequestEnd::Closed,
+                ) {
                     Some(stream) => cancel(Some(stream)).await,
                     None => {
-                        cancel_incoming(
-                            self.take_incoming(unsubscribe.request_id, RequestEnd::Closed),
-                        )
+                        cancel_incoming(self.take_incoming(
+                            WireRequestId::new(unsubscribe.request_id),
+                            RequestEnd::Closed,
+                        ))
                         .await
                     }
                 }
@@ -753,7 +766,11 @@ impl ControlChannel {
                 }
             }
             Notification::FetchCancel(fetch_cancel) => {
-                cancel(self.take_outgoing(fetch_cancel.request_id, RequestEnd::Closed)).await
+                cancel(self.take_outgoing(
+                    WireRequestId::new(fetch_cancel.request_id),
+                    RequestEnd::Closed,
+                ))
+                .await
             }
             Notification::PublishNamespaceDone(done) => {
                 let _namespace_writes = self.namespace_writes.lock().await;
@@ -815,12 +832,12 @@ impl ControlChannel {
 /// them.
 pub(crate) struct PendingUnsubscribeNamespace {
     prefix: TrackNamespace,
-    ended: Vec<RequestId>,
+    ended: Vec<WireRequestId>,
     waits: Vec<(Arc<tokio::sync::Notify>, watch::Receiver<bool>)>,
 }
 
 impl PendingUnsubscribeNamespace {
-    pub(crate) async fn ended(mut self) -> Vec<RequestId> {
+    pub(crate) async fn ended(mut self) -> Vec<WireRequestId> {
         if !self.waits.is_empty() {
             let finished_in_time = {
                 let waiting = futures::future::join_all(self.waits.iter_mut().map(
@@ -848,7 +865,7 @@ impl PendingUnsubscribeNamespace {
 
 struct TrackClaim<'a> {
     channel: &'a ControlChannel,
-    request_id: Option<RequestId>,
+    request_id: Option<WireRequestId>,
 }
 
 impl Drop for TrackClaim<'_> {
@@ -896,12 +913,11 @@ mod tests {
                     enums::{RequestRejection, ResponseMessage},
                     error_codes::DataStreamResetCode,
                 },
-                domains::{
-                    connection::IncomingObjectNotification, session_events::MAX_UNREAD_EVENTS,
-                },
-            },
-            moqt::{
                 data_plane::stream::stream_sender::StreamSender,
+                domains::{
+                    connection::{IncomingObjectNotification, WireRequestId, WireTrackAlias},
+                    session_events::MAX_UNREAD_EVENTS,
+                },
                 version::{CONTROL_MESSAGE_RESPONSE_TIMEOUT, Version},
             },
             test_support::{
@@ -1020,7 +1036,7 @@ mod tests {
         drop(accepting.await.unwrap());
     }
 
-    const SUBSCRIPTION_REQUEST_ID: u64 = 0;
+    const SUBSCRIPTION_REQUEST_ID: WireRequestId = WireRequestId::new(0);
 
     fn channel_with_subscription(stream: &StallingSendStream) -> ControlChannel {
         let channel = ControlChannel::new(
@@ -1042,7 +1058,8 @@ mod tests {
         let stream = StallingSendStream::default();
         let channel = channel_with_subscription(&stream);
         let reservation = channel.reserve_request_id().await;
-        let message = messages::encode_new_group_request(reservation.request_id(), 1).unwrap();
+        let message =
+            messages::encode_new_group_request(reservation.request_id().get(), 1).unwrap();
         let mut send =
             Box::pin(channel.send_new_group_request(reservation, SUBSCRIPTION_REQUEST_ID, 1));
         tokio::select! {
@@ -1055,7 +1072,10 @@ mod tests {
         stream.release.notify_one();
 
         // Assert
-        assert_eq!(within(channel.reserve_request_id()).await.request_id(), 2);
+        assert_eq!(
+            within(channel.reserve_request_id()).await.request_id(),
+            WireRequestId::new(2)
+        );
         let sender = channel.requests().outgoing[&SUBSCRIPTION_REQUEST_ID]
             .sender
             .clone();
@@ -1078,7 +1098,8 @@ mod tests {
         drop(held);
         stream.release.notify_one();
         let reservation = within(channel.reserve_request_id()).await;
-        let message = messages::encode_new_group_request(reservation.request_id(), 1).unwrap();
+        let message =
+            messages::encode_new_group_request(reservation.request_id().get(), 1).unwrap();
         let update =
             within(channel.send_request_update(reservation, SUBSCRIPTION_REQUEST_ID, message))
                 .await
@@ -1177,7 +1198,11 @@ mod tests {
         let delivered = cancel.deliver(&subscribe_ok_response(track_alias));
         drop(cancel);
         session
-            .register_data_receiver(&connection, 0, track_alias)
+            .register_data_receiver(
+                &connection,
+                WireRequestId::new(0),
+                WireTrackAlias::new(track_alias),
+            )
             .await
             .unwrap();
 
@@ -1198,10 +1223,10 @@ mod tests {
         ControlChannel::of(&connection)
             .requests()
             .outgoing
-            .insert(0, stream);
+            .insert(WireRequestId::new(0), stream);
         let cancel = RequestCancel(CallerState::AwaitingResponse(SentRequest {
             connection: Arc::downgrade(&connection),
-            request_id: 0,
+            request_id: WireRequestId::new(0),
         }));
         (connection, cancel)
     }
@@ -1210,7 +1235,7 @@ mod tests {
         ControlChannel::of(connection)
             .requests()
             .outgoing
-            .contains_key(&0)
+            .contains_key(&WireRequestId::new(0))
     }
 
     #[tokio::test]
@@ -1382,14 +1407,14 @@ mod tests {
             ControlChannel::of(&client.publisher().session.connection())
                 .requests()
                 .outgoing
-                .get(&subscription.request_id())
+                .get(&WireRequestId::new(subscription.request_id()))
                 .unwrap()
                 .reader_stop
                 .notify_one();
             let request_sender = ControlChannel::of(&server.publisher().session.connection())
                 .requests()
                 .incoming
-                .get(&request_id)
+                .get(&WireRequestId::new(request_id))
                 .unwrap()
                 .sender
                 .clone();
@@ -1942,7 +1967,7 @@ mod tests {
             let request_stream = ControlChannel::of(&server.publisher().session.connection())
                 .requests()
                 .incoming
-                .remove(&handler.request_id)
+                .remove(&WireRequestId::new(handler.request_id))
                 .unwrap();
             let request_ok = messages::encode_empty_request_ok().unwrap();
 
@@ -2020,7 +2045,7 @@ mod tests {
         send_raw_stream(
             &server,
             &Version::Draft18
-                .encode_fetch_header(handler.request_id())
+                .encode_fetch_header(WireRequestId::new(handler.request_id()))
                 .unwrap(),
         )
         .await;
@@ -2031,7 +2056,7 @@ mod tests {
             ControlChannel::of(&client.publisher().session.connection())
                 .requests()
                 .outgoing
-                .contains_key(&handler.request_id())
+                .contains_key(&WireRequestId::new(handler.request_id()))
         );
     }
 
@@ -2110,7 +2135,7 @@ mod tests {
         let request_stream = ControlChannel::of(&server.publisher().session.connection())
             .requests()
             .incoming
-            .remove(&handler.request_id)
+            .remove(&WireRequestId::new(handler.request_id))
             .unwrap();
         let client_request_stream = outgoing_stream(&client, receiver.request_id);
         let (fin_read, _logging) = requester_fin_read();
@@ -2172,7 +2197,7 @@ mod tests {
         ControlChannel::of(&client.publisher().session.connection())
             .requests()
             .outgoing
-            .remove(&receiver.request_id)
+            .remove(&WireRequestId::new(receiver.request_id))
             .unwrap();
         let request_stream = incoming_stream(server, handler.request_id);
         drop(receiver);
@@ -2269,11 +2294,11 @@ mod tests {
         let (fetch_stream, _fetch_reply) = connection.transport.open_bi().await.unwrap();
         let fetch_sender = StreamSender::new(fetch_stream);
         let fetch = messages::encode_fetch(&FetchMessage {
-            request_id: fetch_id,
+            request_id: fetch_id.get(),
             subscriber_priority: 128,
             group_order: GroupOrder::Ascending,
             fetch_params: FetchParams::RelativeJoining {
-                joining_request_id: subscribe_id,
+                joining_request_id: subscribe_id.get(),
                 joining_start: 0,
             },
             authorization_tokens: vec![],
@@ -2290,7 +2315,7 @@ mod tests {
         let (subscribe_stream, _subscribe_reply) = connection.transport.open_bi().await.unwrap();
         let subscribe_sender = StreamSender::new(subscribe_stream);
         let subscribe = messages::encode_subscribe(&Subscribe {
-            request_id: subscribe_id,
+            request_id: subscribe_id.get(),
             track_namespace: TrackNamespace::from(["ns"]),
             track_name: TrackName::from("track"),
             subscriber_priority: 128,
@@ -2322,7 +2347,7 @@ mod tests {
         let (send_stream, _receive_stream) = connection.transport.open_bi().await.unwrap();
         let sender = StreamSender::new(send_stream);
         let fetch = messages::encode_fetch(&FetchMessage {
-            request_id,
+            request_id: request_id.get(),
             subscriber_priority: 128,
             group_order: GroupOrder::Ascending,
             fetch_params: FetchParams::RelativeJoining {
@@ -2444,7 +2469,7 @@ mod tests {
         let (send_stream, _receive_stream) = connection.transport.open_bi().await.unwrap();
         let sender = StreamSender::new(send_stream);
         let fetch = messages::encode_fetch(&FetchMessage {
-            request_id: connection.control.take_request_id().await,
+            request_id: connection.control.take_request_id().await.get(),
             subscriber_priority: 128,
             group_order: GroupOrder::Ascending,
             fetch_params: FetchParams::Standalone {
@@ -2485,7 +2510,7 @@ mod tests {
         let connection = client.publisher().session.connection();
         let (send_stream, _receive_stream) = connection.transport.open_bi().await.unwrap();
         let fetch = messages::encode_fetch(&FetchMessage {
-            request_id: connection.control.take_request_id().await,
+            request_id: connection.control.take_request_id().await.get(),
             subscriber_priority: 128,
             group_order: GroupOrder::Ascending,
             fetch_params: FetchParams::Standalone {
@@ -3162,7 +3187,7 @@ mod tests {
         let (send_stream, receive_stream) = connection.transport.open_bi().await.unwrap();
         let sender = StreamSender::new(send_stream);
         let request = SubscribeNamespace {
-            request_id: connection.control.take_request_id().await,
+            request_id: connection.control.take_request_id().await.get(),
             track_namespace_prefix: TrackNamespace::from([prefix]),
             authorization_token: vec![],
             trace_context: None,
@@ -3745,7 +3770,7 @@ mod tests {
         let stream = ControlChannel::of(&server_connection)
             .requests()
             .incoming
-            .get(&subscription.request_id())
+            .get(&WireRequestId::new(subscription.request_id()))
             .cloned()
             .unwrap();
         let go_away = messages::encode_go_away(&messages::GoAwayMessage {
@@ -3994,7 +4019,10 @@ mod tests {
         let connection = publisher.publisher().session.connection();
         let (send_stream, receive_stream) = connection.transport.open_bi().await.unwrap();
         let mut payload = BytesMut::new();
-        codec::put_vi64(&mut payload, connection.control.take_request_id().await);
+        codec::put_vi64(
+            &mut payload,
+            connection.control.take_request_id().await.get(),
+        );
         codec::put_full_track_name(
             &mut payload,
             &TrackNamespace::from(["ns"]),
@@ -4410,7 +4438,7 @@ mod tests {
         ControlChannel::of(&session.publisher().session.connection())
             .requests()
             .incoming
-            .get(&request_id)
+            .get(&WireRequestId::new(request_id))
             .cloned()
             .unwrap()
     }
@@ -4419,7 +4447,7 @@ mod tests {
         ControlChannel::of(&session.publisher().session.connection())
             .requests()
             .outgoing
-            .get(&request_id)
+            .get(&WireRequestId::new(request_id))
             .cloned()
             .unwrap()
     }
@@ -4444,7 +4472,7 @@ mod tests {
         let stream = outgoing_stream(&client, subscription.request_id());
         let connection = client.publisher().session.connection();
         let update = request_update(
-            connection.control.take_request_id().await,
+            connection.control.take_request_id().await.get(),
             &[parameters::Parameter::Forward(false)],
         );
 
@@ -4471,11 +4499,11 @@ mod tests {
         let stream = outgoing_stream(&client, subscription.request_id());
         let connection = client.publisher().session.connection();
         let asking = request_update(
-            connection.control.take_request_id().await,
+            connection.control.take_request_id().await.get(),
             &[parameters::Parameter::NewGroupRequest(4)],
         );
         let pausing = request_update(
-            connection.control.take_request_id().await,
+            connection.control.take_request_id().await.get(),
             &[parameters::Parameter::Forward(false)],
         );
 
@@ -4510,7 +4538,8 @@ mod tests {
                 .connection()
                 .control
                 .take_request_id()
-                .await,
+                .await
+                .get(),
             &[parameters::Parameter::SubscriptionFilter(
                 FilterType::NextGroupStart,
             )],
@@ -4536,7 +4565,7 @@ mod tests {
         let sender = StreamSender::new(send_stream);
         let receiver = MessageReceiver::new(receive_stream, MessageDecoder);
         let subscribe = messages::encode_subscribe(&Subscribe {
-            request_id: connection.control.take_request_id().await,
+            request_id: connection.control.take_request_id().await.get(),
             track_namespace: TrackNamespace::from(["ns"]),
             track_name: TrackName::from("track"),
             subscriber_priority: 128,
@@ -4585,7 +4614,7 @@ mod tests {
             .await;
         stream
             .send(&request_update(
-                request_id,
+                request_id.get(),
                 &[parameters::Parameter::Forward(true)],
             ))
             .await
@@ -5049,7 +5078,10 @@ mod tests {
             .await;
 
         // Act: the sender of a PUBLISH can update it (§10.9)
-        sender.send(&request_update(request_id, &[])).await.unwrap();
+        sender
+            .send(&request_update(request_id.get(), &[]))
+            .await
+            .unwrap();
         let answer = within(receiver.receive()).await;
 
         // Assert
@@ -5131,7 +5163,7 @@ mod tests {
         // Act: only the subscriber updates a SUBSCRIBE (§10.9)
         stream
             .sender
-            .send(&request_update(request_id, &[]))
+            .send(&request_update(request_id.get(), &[]))
             .await
             .unwrap();
         let close = tokio::time::timeout(DISCONNECT_TIMEOUT, server.closed())
@@ -5462,7 +5494,7 @@ mod tests {
         let (send_stream, _receive_stream) = connection.transport.open_bi().await.unwrap();
         let sender = StreamSender::new(send_stream);
         let track_status = messages::encode_track_status(&Subscribe {
-            request_id: connection.control.take_request_id().await,
+            request_id: connection.control.take_request_id().await.get(),
             track_namespace: TrackNamespace::from(["ns"]),
             track_name: TrackName::from("track"),
             subscriber_priority: 128,
@@ -5482,7 +5514,7 @@ mod tests {
         };
 
         // Act
-        let update = request_update(connection.control.take_request_id().await, &[]);
+        let update = request_update(connection.control.take_request_id().await.get(), &[]);
         sender.send(&update).await.unwrap();
         let close = tokio::time::timeout(DISCONNECT_TIMEOUT, client.closed())
             .await
@@ -5523,7 +5555,7 @@ mod tests {
         let request = if tracks {
             messages::encode_subscribe_tracks(
                 &SubscribeNamespace {
-                    request_id,
+                    request_id: request_id.get(),
                     track_namespace_prefix: prefix,
                     authorization_token: vec![],
                     trace_context: None,
@@ -5532,7 +5564,7 @@ mod tests {
             )
         } else {
             messages::encode_subscribe_namespace(&SubscribeNamespace {
-                request_id,
+                request_id: request_id.get(),
                 track_namespace_prefix: prefix,
                 authorization_token: vec![],
                 trace_context: None,
@@ -5790,7 +5822,7 @@ mod tests {
         let prefix = TrackNamespace::from(prefix);
         stream
             .send(&request_update(
-                request_id,
+                request_id.get(),
                 &[parameters::Parameter::TrackNamespacePrefix(prefix)],
             ))
             .await
@@ -6217,7 +6249,10 @@ mod tests {
             .await;
 
         // Act
-        sender.send(&request_update(request_id, &[])).await.unwrap();
+        sender
+            .send(&request_update(request_id.get(), &[]))
+            .await
+            .unwrap();
         let answer = within(receiver.receive()).await.unwrap();
 
         // Assert: §10.9, a parameter the update leaves out keeps its value
@@ -6407,7 +6442,7 @@ mod tests {
         let sender = StreamSender::new(send_stream);
         let mut receiver = MessageReceiver::new(receive_stream, MessageDecoder);
         let publish_namespace = messages::encode_publish_namespace(&PublishNamespace {
-            request_id: connection.control.take_request_id().await,
+            request_id: connection.control.take_request_id().await.get(),
             track_namespace: TrackNamespace::from(["live"]),
             authorization_token: vec![],
             trace_context: None,
@@ -6420,7 +6455,7 @@ mod tests {
             matches!(accepted, Some(messages::Message::RequestOk(_))),
             "{accepted:?}"
         );
-        let update = request_update(connection.control.take_request_id().await, &[]);
+        let update = request_update(connection.control.take_request_id().await.get(), &[]);
 
         // Act
         sender.send(&update).await.unwrap();

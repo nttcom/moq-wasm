@@ -53,7 +53,7 @@ impl Driver {
         let mut sinks = ObjectSinks::default();
         for index in 0..FILLER_OBJECTS {
             let track_alias = 100 + (index / MAX_PENDING_OBJECTS_PER_TRACK_ALIAS) as u64;
-            sinks.notify(track_alias, datagram(), Duration::ZERO);
+            sinks.notify(WireTrackAlias::new(track_alias), datagram(), Duration::ZERO);
         }
         sinks.expiries.clear();
         Self {
@@ -72,11 +72,12 @@ impl Driver {
             "arrive" => self.arrive(alias, before, after, now),
             "install" => self.install(alias, before, after, now),
             "cancelSubscription" => assert_eq!(
-                self.sinks.cancel_subscription(alias, now),
+                self.sinks
+                    .cancel_subscription(WireRequestId::new(alias), now),
                 Some(LogicalId::new(alias)),
                 "the receiver to cancel"
             ),
-            "cancelUnclaimed" => self.sinks.cancel_unclaimed(alias, now),
+            "cancelUnclaimed" => self.sinks.cancel_unclaimed(WireTrackAlias::new(alias), now),
             "dropReader" => {
                 self.readers
                     .remove(&alias)
@@ -94,7 +95,9 @@ impl Driver {
             _ => 1,
         };
         for _ in 0..objects {
-            let notification = self.sinks.notify(alias, datagram(), now);
+            let notification = self
+                .sinks
+                .notify(WireTrackAlias::new(alias), datagram(), now);
             match after.sinks[&alias] {
                 ModelSink::Receiver { reader_open: true } => assert!(
                     matches!(notification, IncomingObjectNotification::Notified),
@@ -115,7 +118,7 @@ impl Driver {
     fn install(&mut self, alias: u64, before: &ModelState, after: &ModelState, now: Duration) {
         let (sender, mut reader) = incoming_object_channel();
         let receiver = SinkReceiver {
-            request_id: alias,
+            request_id: WireRequestId::new(alias),
             sender,
             logical_alias: LogicalId::new(alias),
             newest_group: None,
@@ -124,7 +127,10 @@ impl Driver {
             open_subgroups: OpenSubgroups::new(),
             arrived_streams: watch::Sender::new(0),
         };
-        if let Err(code) = self.sinks.install(alias, receiver, now) {
+        if let Err(code) = self
+            .sinks
+            .install(WireTrackAlias::new(alias), receiver, now)
+        {
             assert_eq!(code, TerminationErrorCode::DuplicateTrackAlias);
             self.duplicate = true;
             return;
@@ -142,7 +148,7 @@ impl Driver {
     }
 
     fn observed(&self, alias: u64) -> ModelSink {
-        match self.sinks.sinks.get(&alias) {
+        match self.sinks.sinks.get(&WireTrackAlias::new(alias)) {
             None => ModelSink::Absent,
             Some(ObjectSink::Buffer {
                 objects,

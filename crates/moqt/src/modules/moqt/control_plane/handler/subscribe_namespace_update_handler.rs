@@ -1,11 +1,14 @@
 use tokio::sync::oneshot;
 
-use crate::modules::moqt::control_plane::{
-    error_codes::RequestErrorCode,
-    handler::update_answer::{self, SlotOutcome, UpdateAnswerSlot},
-    namespace_interest::NamespaceInterest,
-};
 use crate::modules::moqt::names::TrackNamespace;
+use crate::modules::moqt::{
+    control_plane::{
+        error_codes::RequestErrorCode,
+        handler::update_answer::{self, SlotOutcome, UpdateAnswerSlot},
+        namespace_interest::NamespaceInterest,
+    },
+    domains::connection::WireRequestId,
+};
 
 pub(crate) type PrefixUpdateDecision = Result<(), (RequestErrorCode, String)>;
 
@@ -45,7 +48,7 @@ pub enum PrefixUpdateAnswer {
 /// later one waits for this one.
 #[derive(Clone, Debug)]
 pub struct SubscribeNamespaceUpdateHandler {
-    request_id: u64,
+    request_id: WireRequestId,
     track_namespace_prefix: TrackNamespace,
     new_track_namespace_prefix: TrackNamespace,
     interest: NamespaceInterest,
@@ -54,7 +57,7 @@ pub struct SubscribeNamespaceUpdateHandler {
 
 impl SubscribeNamespaceUpdateHandler {
     pub(crate) fn new(
-        request_id: u64,
+        request_id: WireRequestId,
         track_namespace_prefix: &TrackNamespace,
         new_track_namespace_prefix: &TrackNamespace,
         interest: NamespaceInterest,
@@ -73,7 +76,7 @@ impl SubscribeNamespaceUpdateHandler {
     /// The Request ID of the SUBSCRIBE_NAMESPACE or SUBSCRIBE_TRACKS stream
     /// whose prefix this update moves.
     pub fn request_id(&self) -> u64 {
-        self.request_id
+        self.request_id.get()
     }
 
     /// The prefix the subscription has until the update is accepted.

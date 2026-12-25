@@ -20,7 +20,7 @@ use crate::{
         moqt::{
             control_plane::{
                 constants::TerminationErrorCode,
-                control_messages::messages::parameters::location::Location, enums::RequestId,
+                control_messages::messages::parameters::location::Location,
             },
             data_plane::stream::{
                 fetch_data_receiver::FetchDataReceiver, open_subgroups::OpenSubgroups,
@@ -48,7 +48,7 @@ const STREAM_LIMIT_WARNING_DELAY: Duration = Duration::from_secs(1);
 mod logical_ids;
 
 use logical_ids::ConnectionIds;
-pub(crate) use logical_ids::{Lineage, LogicalId};
+pub(crate) use logical_ids::{Lineage, LogicalId, RequestRef, WireRequestId, WireTrackAlias};
 
 /// One transport connection of a session and the state draft-14 scopes to
 /// it: the control stream and its request ids (§9.1) with their logical ids,
@@ -74,13 +74,13 @@ pub(crate) struct Connection {
     /// The wire ids of this side's subscriptions here that ended: the peer
     /// sent PUBLISH_DONE or this side sent UNSUBSCRIBE. Kept for the
     /// connection's lifetime.
-    ended_subscriptions: std::sync::Mutex<HashSet<u64>>,
+    ended_subscriptions: std::sync::Mutex<HashSet<WireRequestId>>,
     /// The namespaces announced to the application on this connection and not
     /// since withdrawn through it.
     announced_namespaces: std::sync::Mutex<HashSet<TrackNamespace>>,
     pub(crate) object_sinks: tokio::sync::Mutex<ObjectSinks>,
     pub(crate) fetch_notification_map:
-        std::sync::Mutex<HashMap<RequestId, mpsc::UnboundedSender<FetchDataReceiver>>>,
+        std::sync::Mutex<HashMap<WireRequestId, mpsc::UnboundedSender<FetchDataReceiver>>>,
     /// `fetch_notifier::notify` reaches no session, so its stop is here.
     #[cfg(test)]
     pub(crate) pending_fetch_steps: PendingFetchSteps,
@@ -112,7 +112,7 @@ pub(crate) enum ServedRequest {
 }
 
 pub(crate) struct SinkReceiver {
-    pub(crate) request_id: RequestId,
+    pub(crate) request_id: WireRequestId,
     pub(crate) sender: IncomingObjectSender,
     /// The track alias the application knows; set on every stream it gets.
     pub(crate) logical_alias: LogicalId,
@@ -200,15 +200,15 @@ impl ObjectSink {
 
 #[derive(Default)]
 pub(crate) struct ObjectSinks {
-    sinks: HashMap<u64, ObjectSink>,
+    sinks: HashMap<WireTrackAlias, ObjectSink>,
     pending_objects: usize,
-    expiries: VecDeque<(Duration, u64)>,
+    expiries: VecDeque<(Duration, WireTrackAlias)>,
 }
 
 impl ObjectSinks {
     fn notify(
         &mut self,
-        track_alias: u64,
+        track_alias: WireTrackAlias,
         incoming_object: IncomingObject,
         now: Duration,
     ) -> IncomingObjectNotification {
@@ -253,7 +253,7 @@ impl ObjectSinks {
 
     fn install(
         &mut self,
-        track_alias: u64,
+        track_alias: WireTrackAlias,
         mut receiver: SinkReceiver,
         now: Duration,
     ) -> Result<(), TerminationErrorCode> {
@@ -290,7 +290,10 @@ impl ObjectSinks {
         }
     }
 
-    fn receiver_mut(&mut self, request_id: RequestId) -> Option<(u64, &mut SinkReceiver)> {
+    fn receiver_mut(
+        &mut self,
+        request_id: WireRequestId,
+    ) -> Option<(WireTrackAlias, &mut SinkReceiver)> {
         self.sinks
             .iter_mut()
             .find_map(|(track_alias, sink)| match sink {
@@ -303,7 +306,7 @@ impl ObjectSinks {
 
     pub(crate) fn cancel_subscription(
         &mut self,
-        request_id: RequestId,
+        request_id: WireRequestId,
         now: Duration,
     ) -> Option<LogicalId> {
         let (track_alias, receiver) = self.receiver_mut(request_id)?;
@@ -312,7 +315,7 @@ impl ObjectSinks {
         Some(logical_alias)
     }
 
-    pub(crate) fn cancel_unclaimed(&mut self, track_alias: u64, now: Duration) {
+    pub(crate) fn cancel_unclaimed(&mut self, track_alias: WireTrackAlias, now: Duration) {
         if !self
             .sinks
             .get(&track_alias)
@@ -322,7 +325,7 @@ impl ObjectSinks {
         }
     }
 
-    fn cancel(&mut self, track_alias: u64, now: Duration) {
+    fn cancel(&mut self, track_alias: WireTrackAlias, now: Duration) {
         self.remove_expired(now);
         if let Some(replaced) = self
             .sinks
@@ -341,7 +344,7 @@ impl ObjectSinks {
 
     #[cfg(test)]
     pub(crate) fn sink_state(&self, track_alias: u64) -> SinkState {
-        match self.sinks.get(&track_alias) {
+        match self.sinks.get(&WireTrackAlias::new(track_alias)) {
             None => SinkState::Absent,
             Some(ObjectSink::Buffer { objects, .. }) => SinkState::Buffer(objects.len() as u64),
             Some(ObjectSink::Receiver(receiver)) => {
@@ -424,14 +427,14 @@ impl Connection {
 
     pub(crate) async fn open_request_stream(
         &self,
-        request_id: RequestId,
+        request_id: WireRequestId,
     ) -> Result<(BoxedSendStream, BoxedReceiveStream), RequestFailure> {
         let mut opening = self.transport.open_bi();
         let opened = match executor::timeout(STREAM_LIMIT_WARNING_DELAY, &mut opening).await {
             Ok(opened) => opened,
             Err(_) => {
                 tracing::warn!(
-                    request_id,
+                    request_id = request_id.get(),
                     remote_address = ?self.transport.addresses().remote,
                     "request waits for a stream: the peer's bidirectional stream limit is reached"
                 );
@@ -459,32 +462,39 @@ impl Connection {
         Ok(reservation)
     }
 
-    pub(crate) fn register_request(&self, wire_id: RequestId) -> LogicalId {
+    pub(crate) fn register_request(&self, wire_id: WireRequestId) -> LogicalId {
         self.ids().register_request(wire_id)
     }
 
-    pub(crate) fn logical_request_id(&self, wire_id: RequestId) -> LogicalId {
+    pub(crate) fn logical_request_id(&self, wire_id: WireRequestId) -> LogicalId {
         self.ids().logical_request_id(wire_id)
     }
 
-    pub(crate) fn issued_request_id(&self, logical_id: LogicalId) -> Option<RequestId> {
+    pub(crate) fn resolve(&self, request: RequestRef) -> LogicalId {
+        match request {
+            RequestRef::Wire(wire_id) => self.logical_request_id(wire_id),
+            RequestRef::Logical(logical_id) => logical_id,
+        }
+    }
+
+    pub(crate) fn issued_request_id(&self, logical_id: LogicalId) -> Option<WireRequestId> {
         self.ids().issued_request_id(logical_id)
     }
 
     /// `None` when the request was never sent on this connection.
-    pub(crate) fn wire_request_id(&self, logical_id: LogicalId) -> Option<RequestId> {
+    pub(crate) fn wire_request_id(&self, logical_id: LogicalId) -> Option<WireRequestId> {
         self.ids().wire_request_id(logical_id)
     }
 
     /// Records that the request `logical_id` was sent again here as `wire_id`.
-    pub(crate) fn carry(&self, logical_id: LogicalId, wire_id: RequestId) {
+    pub(crate) fn carry(&self, logical_id: LogicalId, wire_id: WireRequestId) {
         self.ids().carry(logical_id, wire_id);
     }
 
     pub(crate) fn carry_subscription(
         &self,
         logical_id: LogicalId,
-        wire_id: RequestId,
+        wire_id: WireRequestId,
         start: Option<Location>,
     ) {
         self.ids().carry_subscription(logical_id, wire_id, start);
@@ -498,11 +508,11 @@ impl Connection {
         self.ids().successor()
     }
 
-    pub(crate) fn end_subscription(&self, wire_id: u64) -> bool {
+    pub(crate) fn end_subscription(&self, wire_id: WireRequestId) -> bool {
         lock_ignoring_poison(&self.ended_subscriptions).insert(wire_id)
     }
 
-    pub(crate) fn subscription_ended(&self, wire_id: u64) -> bool {
+    pub(crate) fn subscription_ended(&self, wire_id: WireRequestId) -> bool {
         lock_ignoring_poison(&self.ended_subscriptions).contains(&wire_id)
     }
 
@@ -551,7 +561,7 @@ impl Connection {
 
     pub(crate) async fn notify_incoming_object(
         &self,
-        track_alias: u64,
+        track_alias: WireTrackAlias,
         incoming_object: IncomingObject,
     ) -> IncomingObjectNotification {
         self.object_sinks
@@ -562,7 +572,7 @@ impl Connection {
 
     pub(crate) async fn install_receiver(
         &self,
-        track_alias: u64,
+        track_alias: WireTrackAlias,
         receiver: SinkReceiver,
     ) -> Result<tokio::sync::MutexGuard<'_, ObjectSinks>, TerminationErrorCode> {
         let mut sinks = self.object_sinks.lock().await;
@@ -572,7 +582,7 @@ impl Connection {
 
     pub(crate) async fn receiver_progress(
         &self,
-        wire_request_id: RequestId,
+        wire_request_id: WireRequestId,
     ) -> Option<(Option<u64>, OpenSubgroups)> {
         let mut sinks = self.object_sinks.lock().await;
         let (_, receiver) = sinks.receiver_mut(wire_request_id)?;
@@ -581,7 +591,7 @@ impl Connection {
 
     pub(crate) async fn arrived_streams(
         &self,
-        wire_request_id: RequestId,
+        wire_request_id: WireRequestId,
     ) -> Option<watch::Receiver<u64>> {
         let mut sinks = self.object_sinks.lock().await;
         let (_, receiver) = sinks.receiver_mut(wire_request_id)?;
@@ -590,7 +600,7 @@ impl Connection {
 
     pub(crate) async fn start_cutover(
         &self,
-        wire_request_id: RequestId,
+        wire_request_id: WireRequestId,
         current_start: u64,
     ) -> Option<CutoverStart> {
         let mut sinks = self.object_sinks.lock().await;
@@ -639,11 +649,11 @@ impl Connection {
             .clear();
     }
 
-    pub(crate) fn allocate_track_alias(&self) -> u64 {
+    pub(crate) fn allocate_track_alias(&self) -> WireTrackAlias {
         self.ids().allocate_track_alias()
     }
 
-    pub(crate) fn assign_peer_track_alias(&self, wire_alias: u64) -> LogicalId {
+    pub(crate) fn assign_peer_track_alias(&self, wire_alias: WireTrackAlias) -> LogicalId {
         self.ids().assign_peer_track_alias(wire_alias)
     }
 
@@ -696,6 +706,7 @@ mod tests {
     use crate::modules::{
         moqt::{
             data_plane::stream::open_subgroups::OpenSubgroups,
+            domains::connection::{WireRequestId, WireTrackAlias},
             runtime::dispatch::incoming_object::{
                 IncomingDatagram, IncomingObject, IncomingObjectSender, incoming_object_channel,
             },
@@ -704,13 +715,13 @@ mod tests {
         test_support::{datagram_object, in_memory_draft18_sessions},
     };
 
-    const TRACK_ALIAS: u64 = 5;
-    const OTHER_TRACK_ALIAS: u64 = 7;
+    const TRACK_ALIAS: WireTrackAlias = WireTrackAlias::new(5);
+    const OTHER_TRACK_ALIAS: WireTrackAlias = WireTrackAlias::new(7);
     const START: Duration = Duration::from_secs(1);
 
     fn notify_datagram(
         sinks: &mut ObjectSinks,
-        track_alias: u64,
+        track_alias: WireTrackAlias,
         now: Duration,
     ) -> IncomingObjectNotification {
         sinks.notify(
@@ -724,7 +735,7 @@ mod tests {
         let mut sinks = ObjectSinks::default();
         for index in 0..MAX_PENDING_OBJECTS {
             let track_alias = 100 + (index / MAX_PENDING_OBJECTS_PER_TRACK_ALIAS) as u64;
-            notify_datagram(&mut sinks, track_alias, START);
+            notify_datagram(&mut sinks, WireTrackAlias::new(track_alias), START);
         }
         sinks
     }
@@ -735,7 +746,7 @@ mod tests {
 
     fn sink_receiver_with(sender: IncomingObjectSender) -> SinkReceiver {
         SinkReceiver {
-            request_id: 1,
+            request_id: WireRequestId::new(1),
             sender,
             logical_alias: LogicalId::new(100),
             newest_group: None,
@@ -751,7 +762,7 @@ mod tests {
         // Arrange
         let (client, _server) = in_memory_draft18_sessions().await;
         let connection = client.context().connection();
-        let logical = connection.register_request(3);
+        let logical = connection.register_request(WireRequestId::new(3));
 
         // Act
         let issued = connection.issued_request_id(logical);
@@ -759,8 +770,8 @@ mod tests {
 
         // Assert
         assert_eq!(logical, LogicalId::new(3));
-        assert_eq!(issued, Some(3));
-        assert_eq!(wire, Some(3));
+        assert_eq!(issued, Some(WireRequestId::new(3)));
+        assert_eq!(wire, Some(WireRequestId::new(3)));
     }
 
     #[test]
@@ -820,7 +831,9 @@ mod tests {
     fn an_object_of_a_buffered_track_alias_is_dropped_once_the_connection_buffers_the_limit() {
         // Arrange
         let mut sinks = full_sinks();
-        sinks.install(100, sink_receiver(), START).unwrap();
+        sinks
+            .install(WireTrackAlias::new(100), sink_receiver(), START)
+            .unwrap();
         notify_datagram(&mut sinks, TRACK_ALIAS, START);
         for _ in 0..MAX_PENDING_OBJECTS_PER_TRACK_ALIAS - 1 {
             notify_datagram(&mut sinks, OTHER_TRACK_ALIAS, START);
@@ -843,7 +856,9 @@ mod tests {
         let mut sinks = full_sinks();
 
         // Act
-        sinks.install(100, sink_receiver(), START).unwrap();
+        sinks
+            .install(WireTrackAlias::new(100), sink_receiver(), START)
+            .unwrap();
         let notification = notify_datagram(&mut sinks, TRACK_ALIAS, START);
 
         // Assert
@@ -859,7 +874,7 @@ mod tests {
         let mut sinks = full_sinks();
 
         // Act
-        sinks.cancel_unclaimed(100, START);
+        sinks.cancel_unclaimed(WireTrackAlias::new(100), START);
         let notification = notify_datagram(&mut sinks, TRACK_ALIAS, START);
 
         // Assert
@@ -894,7 +909,7 @@ mod tests {
         // Arrange
         let mut sinks = ObjectSinks::default();
         sinks.install(TRACK_ALIAS, sink_receiver(), START).unwrap();
-        sinks.cancel_subscription(1, START);
+        sinks.cancel_subscription(WireRequestId::new(1), START);
 
         // Act: the next cancellation drops it, with no object arriving
         sinks.cancel_unclaimed(OTHER_TRACK_ALIAS, START + UNKNOWN_TRACK_ALIAS_PERIOD);

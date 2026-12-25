@@ -5,14 +5,17 @@ use std::sync::{
 
 use crate::modules::executor;
 use crate::modules::moqt::control_plane::error_codes::DataStreamResetCode;
-use crate::modules::moqt::{
-    control_plane::control_messages::messages::parameters::location::Location,
-    data_plane::{object::canonical_object::Object, stream::stream_sender::StreamSender},
-    domains::{connection::Connection, session_context::SessionContext},
-    version::{FetchEncoder, Version},
-};
-use crate::modules::transport::{
-    transport_connection::BoxedSendStream, transport_send_stream::TransportSendError,
+use crate::modules::{
+    moqt::{
+        control_plane::control_messages::messages::parameters::location::Location,
+        data_plane::{object::canonical_object::Object, stream::stream_sender::StreamSender},
+        domains::{
+            connection::{Connection, WireRequestId},
+            session_context::SessionContext,
+        },
+        version::{FetchEncoder, Version},
+    },
+    transport::{transport_connection::BoxedSendStream, transport_send_stream::TransportSendError},
 };
 use futures::FutureExt;
 
@@ -33,7 +36,7 @@ pub struct FetchDataSender {
     encoder: tokio::sync::Mutex<FetchEncoder>,
     session: Weak<SessionContext>,
     connection: Weak<Connection>,
-    request_id: u64,
+    request_id: WireRequestId,
     ended: AtomicBool,
 }
 
@@ -45,7 +48,7 @@ impl FetchDataSender {
         session: Arc<SessionContext>,
         connection: &Arc<Connection>,
         send_stream: BoxedSendStream,
-        request_id: u64,
+        request_id: WireRequestId,
     ) -> anyhow::Result<Self> {
         let version = connection.control.version();
         let stream_sender = Arc::new(StreamSender::held_until_acknowledged(
@@ -61,7 +64,7 @@ impl FetchDataSender {
             stream_sender
                 .reset(version.data_stream_reset_code(DataStreamResetCode::Cancelled))
                 .await?;
-            anyhow::bail!("FETCH {request_id} is no longer open");
+            anyhow::bail!("FETCH {} is no longer open", request_id.get());
         }
         stream_sender
             .send(&version.encode_fetch_header(request_id)?)
@@ -210,7 +213,11 @@ impl Drop for FetchDataSender {
     }
 }
 
-fn stop_serving(connection: &Weak<Connection>, session: &Weak<SessionContext>, request_id: u64) {
+fn stop_serving(
+    connection: &Weak<Connection>,
+    session: &Weak<SessionContext>,
+    request_id: WireRequestId,
+) {
     if let Some(connection) = connection.upgrade() {
         connection.stop_serving(connection.logical_request_id(request_id));
     }
@@ -222,7 +229,7 @@ fn stop_serving(connection: &Weak<Connection>, session: &Weak<SessionContext>, r
 async fn response_ended(
     connection: &Weak<Connection>,
     session: &Weak<SessionContext>,
-    request_id: u64,
+    request_id: WireRequestId,
 ) -> anyhow::Result<()> {
     let result = match connection.upgrade() {
         Some(connection) => connection.control.fetch_response_ended(request_id).await,

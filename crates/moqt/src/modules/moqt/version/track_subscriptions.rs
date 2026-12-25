@@ -8,7 +8,9 @@ use tokio::sync::Notify;
 use crate::modules::moqt::names::FullTrackName;
 use crate::{
     SessionEvent,
-    modules::moqt::control_plane::{enums::RequestId, error_codes::RequestErrorCode},
+    modules::moqt::{
+        control_plane::error_codes::RequestErrorCode, domains::connection::WireRequestId,
+    },
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,7 +43,7 @@ enum Standing {
 #[derive(Debug)]
 struct Holders {
     request: SubscriptionRequest,
-    standings: BTreeMap<RequestId, Standing>,
+    standings: BTreeMap<WireRequestId, Standing>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,14 +56,14 @@ pub(crate) enum SameKind {
 pub(crate) enum Admission {
     Admitted,
     Duplicate,
-    Replaces(Vec<RequestId>),
+    Replaces(Vec<WireRequestId>),
     Waiting,
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct TrackSubscriptions {
     holders: HashMap<(Role, FullTrackName), Holders>,
-    tracks: HashMap<RequestId, (Role, FullTrackName)>,
+    tracks: HashMap<WireRequestId, (Role, FullTrackName)>,
     /// Tracks this side is about to send a request for on a migrating
     /// connection; an incoming request of the same role is refused meanwhile.
     reserved: HashSet<(Role, FullTrackName)>,
@@ -82,7 +84,7 @@ impl TrackSubscriptions {
     pub(crate) fn sent(
         &mut self,
         request: SubscriptionRequest,
-        request_id: RequestId,
+        request_id: WireRequestId,
         track: FullTrackName,
     ) -> bool {
         let (role, standing) = match request {
@@ -104,7 +106,7 @@ impl TrackSubscriptions {
     pub(crate) fn received(
         &mut self,
         request: SubscriptionRequest,
-        request_id: RequestId,
+        request_id: WireRequestId,
         track: FullTrackName,
         same_kind: SameKind,
     ) -> Admission {
@@ -125,7 +127,7 @@ impl TrackSubscriptions {
                 {
                     return Admission::Duplicate;
                 }
-                let replaced: Vec<RequestId> = holders.standings.keys().copied().collect();
+                let replaced: Vec<WireRequestId> = holders.standings.keys().copied().collect();
                 self.holders.remove(&key);
                 for subscribe_id in &replaced {
                     self.tracks.remove(subscribe_id);
@@ -143,13 +145,13 @@ impl TrackSubscriptions {
         self.released.clone()
     }
 
-    pub(crate) fn holds(&self, request_id: RequestId) -> bool {
+    pub(crate) fn holds(&self, request_id: WireRequestId) -> bool {
         self.tracks.contains_key(&request_id)
     }
 
     /// Returns whether the answer still counts. A crossing PUBLISH can
     /// replace a pending SUBSCRIBE before either an OK or a refusal arrives.
-    pub(crate) fn subscribe_answered(&mut self, request_id: RequestId, accepted: bool) -> bool {
+    pub(crate) fn subscribe_answered(&mut self, request_id: WireRequestId, accepted: bool) -> bool {
         if !accepted {
             return self.ended(request_id);
         }
@@ -168,7 +170,7 @@ impl TrackSubscriptions {
     }
 
     /// Returns true only the first time a live subscription ends.
-    pub(crate) fn ended(&mut self, request_id: RequestId) -> bool {
+    pub(crate) fn ended(&mut self, request_id: WireRequestId) -> bool {
         let Some(key) = self.tracks.remove(&request_id) else {
             return false;
         };
@@ -194,7 +196,7 @@ impl TrackSubscriptions {
     fn hold(
         &mut self,
         request: SubscriptionRequest,
-        request_id: RequestId,
+        request_id: WireRequestId,
         key: (Role, FullTrackName),
         standing: Standing,
     ) {
@@ -210,10 +212,10 @@ impl TrackSubscriptions {
     }
 }
 
-pub(crate) fn log_withdrawn(request_id: RequestId, track: &FullTrackName) {
+pub(crate) fn log_withdrawn(request_id: WireRequestId, track: &FullTrackName) {
     let (track_namespace, track_name) = track;
     tracing::info!(
-        request_id,
+        request_id = request_id.get(),
         %track_namespace,
         %track_name,
         "SUBSCRIBE withdrawn for a PUBLISH of its track"
@@ -237,40 +239,47 @@ pub(crate) async fn refuse_duplicate(event: SessionEvent) {
 #[cfg(test)]
 mod tests {
     use super::{Admission, FullTrackName, SameKind, SubscriptionRequest, TrackSubscriptions};
-    use crate::modules::moqt::names::{TrackName, TrackNamespace};
+    use crate::modules::moqt::{
+        domains::connection::WireRequestId,
+        names::{TrackName, TrackNamespace},
+    };
 
     fn track(name: &str) -> FullTrackName {
         (TrackNamespace::from(["ns"]), TrackName::from(name))
+    }
+
+    fn id(n: u64) -> WireRequestId {
+        WireRequestId::new(n)
     }
 
     #[test]
     fn a_publish_replaces_the_subscribes_of_its_track_until_subscribe_ok() {
         // Arrange
         let mut pending = TrackSubscriptions::default();
-        pending.sent(SubscriptionRequest::Subscribe, 0, track("a"));
-        pending.sent(SubscriptionRequest::Subscribe, 2, track("a"));
+        pending.sent(SubscriptionRequest::Subscribe, id(0), track("a"));
+        pending.sent(SubscriptionRequest::Subscribe, id(2), track("a"));
         let mut answered = TrackSubscriptions::default();
-        answered.sent(SubscriptionRequest::Subscribe, 0, track("a"));
-        answered.subscribe_answered(0, true);
-        answered.sent(SubscriptionRequest::Subscribe, 2, track("a"));
+        answered.sent(SubscriptionRequest::Subscribe, id(0), track("a"));
+        answered.subscribe_answered(id(0), true);
+        answered.sent(SubscriptionRequest::Subscribe, id(2), track("a"));
 
         // Act
         let while_pending = pending.received(
             SubscriptionRequest::Publish,
-            1,
+            id(1),
             track("a"),
             SameKind::Deferred,
         );
         let once_answered = answered.received(
             SubscriptionRequest::Publish,
-            1,
+            id(1),
             track("a"),
             SameKind::Deferred,
         );
 
         // Assert: draft-18 §5.1
-        assert_eq!(while_pending, Admission::Replaces(vec![0, 2]));
-        assert!(!pending.subscribe_answered(0, true));
+        assert_eq!(while_pending, Admission::Replaces(vec![id(0), id(2)]));
+        assert!(!pending.subscribe_answered(id(0), true));
         assert_eq!(once_answered, Admission::Duplicate);
     }
 
@@ -278,25 +287,26 @@ mod tests {
     fn a_subscribe_and_a_publish_of_a_track_never_share_a_role() {
         // Arrange
         let mut subscriptions = TrackSubscriptions::default();
-        subscriptions.sent(SubscriptionRequest::Publish, 0, track("a"));
+        subscriptions.sent(SubscriptionRequest::Publish, id(0), track("a"));
 
         // Act
         let subscribe = subscriptions.received(
             SubscriptionRequest::Subscribe,
-            1,
+            id(1),
             track("a"),
             SameKind::Deferred,
         );
         let other_role = subscriptions.received(
             SubscriptionRequest::Publish,
-            3,
+            id(3),
             track("a"),
             SameKind::Deferred,
         );
-        let crossing_subscribe = subscriptions.sent(SubscriptionRequest::Subscribe, 2, track("a"));
+        let crossing_subscribe =
+            subscriptions.sent(SubscriptionRequest::Subscribe, id(2), track("a"));
         let other_track = subscriptions.received(
             SubscriptionRequest::Subscribe,
-            5,
+            id(5),
             track("b"),
             SameKind::Deferred,
         );
@@ -312,33 +322,33 @@ mod tests {
     fn a_second_request_of_one_kind_for_a_track_is_not_refused() {
         // Arrange: each role of `a` held by SUBSCRIBE, each role of `b` by PUBLISH
         let mut subscriptions = TrackSubscriptions::default();
-        subscriptions.sent(SubscriptionRequest::Subscribe, 0, track("a"));
+        subscriptions.sent(SubscriptionRequest::Subscribe, id(0), track("a"));
         subscriptions.received(
             SubscriptionRequest::Subscribe,
-            1,
+            id(1),
             track("a"),
             SameKind::Accepted,
         );
-        subscriptions.sent(SubscriptionRequest::Publish, 2, track("b"));
+        subscriptions.sent(SubscriptionRequest::Publish, id(2), track("b"));
         subscriptions.received(
             SubscriptionRequest::Publish,
-            3,
+            id(3),
             track("b"),
             SameKind::Accepted,
         );
 
         // Act
-        let sent_subscribe = subscriptions.sent(SubscriptionRequest::Subscribe, 4, track("a"));
+        let sent_subscribe = subscriptions.sent(SubscriptionRequest::Subscribe, id(4), track("a"));
         let received_subscribe = subscriptions.received(
             SubscriptionRequest::Subscribe,
-            5,
+            id(5),
             track("a"),
             SameKind::Accepted,
         );
-        let sent_publish = subscriptions.sent(SubscriptionRequest::Publish, 6, track("b"));
+        let sent_publish = subscriptions.sent(SubscriptionRequest::Publish, id(6), track("b"));
         let received_publish = subscriptions.received(
             SubscriptionRequest::Publish,
-            7,
+            id(7),
             track("b"),
             SameKind::Accepted,
         );
@@ -357,7 +367,7 @@ mod tests {
         assert_eq!(
             subscriptions.received(
                 SubscriptionRequest::Subscribe,
-                1,
+                id(1),
                 track("a"),
                 SameKind::Deferred,
             ),
@@ -367,15 +377,15 @@ mod tests {
         // Act: the second request is not held while it waits
         let waiting = subscriptions.received(
             SubscriptionRequest::Subscribe,
-            3,
+            id(3),
             track("a"),
             SameKind::Deferred,
         );
-        let registered_while_waiting = subscriptions.holds(3);
-        subscriptions.ended(1);
+        let registered_while_waiting = subscriptions.holds(id(3));
+        subscriptions.ended(id(1));
         let admitted = subscriptions.received(
             SubscriptionRequest::Subscribe,
-            3,
+            id(3),
             track("a"),
             SameKind::Deferred,
         );
@@ -384,7 +394,7 @@ mod tests {
         assert_eq!(waiting, Admission::Waiting);
         assert!(!registered_while_waiting);
         assert_eq!(admitted, Admission::Admitted);
-        assert!(subscriptions.holds(3));
+        assert!(subscriptions.holds(id(3)));
     }
 
     #[test]
@@ -393,26 +403,26 @@ mod tests {
         let mut subscriptions = TrackSubscriptions::default();
         subscriptions.received(
             SubscriptionRequest::Subscribe,
-            1,
+            id(1),
             track("a"),
             SameKind::Deferred,
         );
         assert_eq!(
             subscriptions.received(
                 SubscriptionRequest::Subscribe,
-                3,
+                id(3),
                 track("a"),
                 SameKind::Deferred,
             ),
             Admission::Waiting
         );
-        subscriptions.ended(1);
+        subscriptions.ended(id(1));
 
         // Act: a PUBLISH this side sends takes the role before the waiter retries
-        let sent = subscriptions.sent(SubscriptionRequest::Publish, 5, track("a"));
+        let sent = subscriptions.sent(SubscriptionRequest::Publish, id(5), track("a"));
         let admission = subscriptions.received(
             SubscriptionRequest::Subscribe,
-            3,
+            id(3),
             track("a"),
             SameKind::Deferred,
         );
@@ -428,22 +438,22 @@ mod tests {
         let mut subscriptions = TrackSubscriptions::default();
         subscriptions.received(
             SubscriptionRequest::Subscribe,
-            1,
+            id(1),
             track("a"),
             SameKind::Accepted,
         );
         subscriptions.received(
             SubscriptionRequest::Subscribe,
-            3,
+            id(3),
             track("a"),
             SameKind::Accepted,
         );
 
         // Act: the track stays held until its last subscription ends
-        subscriptions.ended(3);
-        let while_held = subscriptions.sent(SubscriptionRequest::Publish, 0, track("a"));
-        subscriptions.ended(1);
-        let once_ended = subscriptions.sent(SubscriptionRequest::Publish, 2, track("a"));
+        subscriptions.ended(id(3));
+        let while_held = subscriptions.sent(SubscriptionRequest::Publish, id(0), track("a"));
+        subscriptions.ended(id(1));
+        let once_ended = subscriptions.sent(SubscriptionRequest::Publish, id(2), track("a"));
 
         // Assert
         assert!(!while_held);
@@ -1294,7 +1304,10 @@ mod tests {
     }
 
     mod properties {
-        use crate::modules::moqt::names::{TrackName, TrackNamespace};
+        use crate::modules::moqt::{
+            domains::connection::WireRequestId,
+            names::{TrackName, TrackNamespace},
+        };
         use proptest::{collection::vec, prelude::*};
 
         use super::super::{
@@ -1382,13 +1395,13 @@ mod tests {
                     }
                     Admission::Admitted
                 } else if request == SubscriptionRequest::Publish && pending {
-                    Admission::Replaces(crossing)
+                    Admission::Replaces(crossing.into_iter().map(WireRequestId::new).collect())
                 } else {
                     return Admission::Duplicate;
                 };
                 if let Admission::Replaces(replaced) = &admission {
                     for &subscribe_id in replaced {
-                        self.ended(subscribe_id);
+                        self.ended(subscribe_id.get());
                     }
                 }
                 self.0.push(Live {
@@ -1454,27 +1467,27 @@ mod tests {
                 for (request_id, step) in (0u64..).zip(steps) {
                     match step {
                         Step::Sent(request, id) => prop_assert_eq!(
-                            registry.sent(request, request_id, track(id)),
+                            registry.sent(request, WireRequestId::new(request_id), track(id)),
                             model.sent(request, request_id, id)
                         ),
                         Step::Received(request, id, same_kind) => prop_assert_eq!(
-                            registry.received(request, request_id, track(id), same_kind),
+                            registry.received(request, WireRequestId::new(request_id), track(id), same_kind),
                             model.received(request, request_id, id, same_kind)
                         ),
                         Step::SubscribeOk(earlier) => {
                             let earlier = earlier.index(request_id.max(1) as usize) as u64;
                             prop_assert_eq!(
-                                registry.subscribe_answered(earlier, true),
+                                registry.subscribe_answered(WireRequestId::new(earlier), true),
                                 model.subscribe_ok_received(earlier)
                             );
                         }
                         Step::Refused(earlier) => {
                             let earlier = earlier.index(request_id.max(1) as usize) as u64;
-                            prop_assert_eq!(registry.subscribe_answered(earlier, false), model.ended(earlier));
+                            prop_assert_eq!(registry.subscribe_answered(WireRequestId::new(earlier), false), model.ended(earlier));
                         }
                         Step::Ended(earlier) => {
                             let earlier = earlier.index(request_id.max(1) as usize) as u64;
-                            prop_assert_eq!(registry.ended(earlier), model.ended(earlier));
+                            prop_assert_eq!(registry.ended(WireRequestId::new(earlier)), model.ended(earlier));
                         }
                     }
                 }

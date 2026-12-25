@@ -25,7 +25,7 @@ use crate::{
             stream_priority::FETCH_TRANSPORT_PRIORITY,
         },
         domains::{
-            connection::{Connection, LogicalId},
+            connection::{Connection, LogicalId, WireRequestId, WireTrackAlias},
             elapsed_ms,
             pending_publish_namespace::{NamespaceRecord, PendingPublishNamespace},
             request_failure::record_outcome,
@@ -73,7 +73,7 @@ impl Publisher {
         let (connection, pending) = self
             .announce(namespace, NamespaceAnnouncement::Publish)
             .await?;
-        tracing::Span::current().record("request_id", pending.request_id);
+        tracing::Span::current().record("request_id", pending.request_id.get());
         match pending.accepted().await {
             Err(error) if self.session.moved_after_loss(&connection, &error).await => Ok(()),
             accepted => accepted,
@@ -199,7 +199,7 @@ impl Publisher {
             code: status_code,
             error_reason: error_reason.clone(),
         };
-        let targets: Vec<(Arc<Connection>, u64)> =
+        let targets: Vec<(Arc<Connection>, WireRequestId)> =
             match self.session.remove_publish_subscription(request_id, done) {
                 Some(publish_subscription) => publish_subscription
                     .targets
@@ -270,7 +270,8 @@ impl Publisher {
                 }
             }
         };
-        let request_id = connection.logical_request_id(publish_ok.request_id);
+        let wire_request_id = WireRequestId::new(publish_ok.request_id);
+        let request_id = connection.logical_request_id(wire_request_id);
         if self.session.follows_go_away() {
             self.session.add_publish_subscription(
                 request_id,
@@ -281,7 +282,7 @@ impl Publisher {
                     targets: vec![PublishSubscriptionTarget {
                         connection: Arc::downgrade(&connection),
                         track_alias,
-                        request_id: publish_ok.request_id,
+                        request_id: wire_request_id,
                     }],
                 },
             );
@@ -290,7 +291,7 @@ impl Publisher {
             PublisherInitiatedSubscription::new(
                 track_namespace,
                 track_name,
-                track_alias,
+                track_alias.get(),
                 PublishOk {
                     request_id: request_id.get(),
                     ..publish_ok
@@ -354,7 +355,8 @@ impl Publisher {
             .unwrap_or_default();
         SendTargets::Connection {
             connection,
-            track_alias: subscription.track_alias(),
+            // This side assigned the alias, so its wire and logical values are equal.
+            track_alias: WireTrackAlias::new(subscription.track_alias()),
         }
     }
 }
@@ -371,7 +373,7 @@ pub(crate) async fn send_publish_namespace(
             reservation,
             request(PublishNamespace {
                 trace_context: current_trace_context(&connection.control),
-                ..PublishNamespace::new(request_id, namespace.clone(), vec![])
+                ..PublishNamespace::new(request_id.get(), namespace.clone(), vec![])
             }),
         )
         .await?;
@@ -388,7 +390,7 @@ pub(crate) async fn send_publish(
     track_namespace: &TrackNamespace,
     track_name: &TrackName,
     option: &PublishOption,
-) -> Result<(PublishOk, u64), RequestFailure> {
+) -> Result<(PublishOk, WireTrackAlias), RequestFailure> {
     if !connection
         .control
         .version()
@@ -400,10 +402,10 @@ pub(crate) async fn send_publish(
     let reservation = connection.reserve_request_id().await?;
     let request_id = reservation.request_id();
     let publish = Publish {
-        request_id,
+        request_id: request_id.get(),
         track_namespace_tuple: track_namespace.clone(),
         track_name: track_name.clone(),
-        track_alias,
+        track_alias: track_alias.get(),
         content_exists: option.content_exists,
         forward: option.forward,
         authorization_tokens: vec![],
@@ -413,16 +415,16 @@ pub(crate) async fn send_publish(
     let pending = connection
         .send_request(reservation, OutgoingRequest::Publish(publish))
         .await?;
-    tracing::Span::current().record("request_id", request_id);
+    tracing::Span::current().record("request_id", request_id.get());
     let sent_at = pending.sent_at();
     let response = pending.response().await?.accept();
     match response {
         ResponseMessage::PublishOk(message) => {
             tracing::info!(
-                request_id,
+                request_id = request_id.get(),
                 %track_namespace,
                 %track_name,
-                track_alias,
+                track_alias = track_alias.get(),
                 duration_ms = elapsed_ms(sent_at),
                 "PUBLISH_OK received"
             );
@@ -459,7 +461,7 @@ mod tests {
         modules::{
             moqt::{
                 domains::{
-                    connection::LogicalId,
+                    connection::{LogicalId, WireRequestId, WireTrackAlias},
                     session_context::{
                         PublishSubscription, PublishSubscriptionTarget, SessionContext,
                     },
@@ -527,7 +529,10 @@ mod tests {
             let subscribe_ok_track_alias = session.connection().allocate_track_alias();
 
             // Assert
-            assert_eq!(subscribe_ok_track_alias, handler.track_alias + 1);
+            assert_eq!(
+                subscribe_ok_track_alias,
+                WireTrackAlias::new(handler.track_alias + 1)
+            );
             request.abort();
         }
     }
@@ -1192,7 +1197,7 @@ mod tests {
         let connection = client.context().connection();
         let target = |request_id| PublishSubscriptionTarget {
             connection: Arc::downgrade(&connection),
-            track_alias: published.track_alias(),
+            track_alias: WireTrackAlias::new(published.track_alias()),
             request_id,
         };
         client.context().add_publish_subscription(
@@ -1201,7 +1206,10 @@ mod tests {
                 track_namespace: published.track_namespace().clone(),
                 track_name: published.track_name().clone(),
                 option: PublishOption::default(),
-                targets: vec![target(1_000), target(published.request_id())],
+                targets: vec![
+                    target(WireRequestId::new(1_000)),
+                    target(WireRequestId::new(published.request_id())),
+                ],
             },
         );
 

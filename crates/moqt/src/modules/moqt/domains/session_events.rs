@@ -8,8 +8,9 @@ use tokio::sync::{mpsc, watch};
 
 use crate::{
     SubscriptionEnd,
-    modules::moqt::control_plane::{
-        enums::SessionEvent, handler::publish_done_handler::PublishDoneHandler,
+    modules::moqt::{
+        control_plane::{enums::SessionEvent, handler::publish_done_handler::PublishDoneHandler},
+        domains::connection::LogicalId,
     },
 };
 
@@ -72,20 +73,20 @@ pub(crate) struct SubscriptionEnds(Arc<Mutex<Ends>>);
 
 #[derive(Default)]
 struct Ends {
-    open: HashMap<u64, watch::Sender<Option<PublishDoneHandler>>>,
+    open: HashMap<LogicalId, watch::Sender<Option<PublishDoneHandler>>>,
     session_ended: bool,
 }
 
 /// Removes the entry once no `SubscriptionEnd` is left to read it.
 pub(crate) struct EndRegistration {
     ends: SubscriptionEnds,
-    request_id: u64,
+    request_id: LogicalId,
 }
 
 impl fmt::Debug for EndRegistration {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("EndRegistration")
-            .field("request_id", &self.request_id)
+            .field("request_id", &self.request_id.get())
             .finish_non_exhaustive()
     }
 }
@@ -97,7 +98,7 @@ impl Drop for EndRegistration {
 }
 
 impl SubscriptionEnds {
-    pub(crate) fn register(&self, request_id: u64) -> SubscriptionEnd {
+    pub(crate) fn register(&self, request_id: LogicalId) -> SubscriptionEnd {
         let (sender, receiver) = watch::channel(None);
         let mut ends = self.lock();
         if !ends.session_ended {
@@ -110,12 +111,16 @@ impl SubscriptionEnds {
         SubscriptionEnd::new(receiver, registration)
     }
 
-    pub(crate) fn forget(&self, request_id: u64) {
+    pub(crate) fn forget(&self, request_id: LogicalId) {
         self.lock().open.remove(&request_id);
     }
 
     fn publish_done(&self, handler: &PublishDoneHandler) {
-        if let Some(end) = self.lock().open.remove(&handler.request_id()) {
+        if let Some(end) = self
+            .lock()
+            .open
+            .remove(&handler.request().logical_without_router())
+        {
             end.send_replace(Some(handler.clone()));
         }
     }
@@ -195,7 +200,7 @@ mod tests {
         sender.send(SessionEvent::Disconnected()).unwrap();
 
         // Act
-        let end = sender.subscription_ends().register(0);
+        let end = sender.subscription_ends().register(LogicalId::new(0));
 
         // Assert
         assert!(matches!(end.done().now_or_never(), Some(None)));
@@ -206,7 +211,7 @@ mod tests {
         // Arrange
         let (sender, _receiver) = channel();
         let ends = sender.subscription_ends();
-        let end = ends.register(0);
+        let end = ends.register(LogicalId::new(0));
         let done = end.done();
 
         // Act

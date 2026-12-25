@@ -13,10 +13,10 @@ use crate::{
                 fetch::FetchParams, parameters::content_exists::ContentExists,
                 subscribe::Subscribe, subscribe_ok::SubscribeOk, unsubscribe::Unsubscribe,
             },
-            enums::{RequestId, ResponseMessage},
+            enums::ResponseMessage,
         },
         domains::{
-            connection::{Connection, LogicalId},
+            connection::{Connection, LogicalId, WireRequestId, WireTrackAlias},
             elapsed_ms,
             request_failure::record_outcome,
             session_context::CarriedSubscription,
@@ -69,7 +69,7 @@ impl Subscriber {
                 let sent =
                     send_subscribe_request(&connection, &track_namespace, &track_name, &option)
                         .await?;
-                tracing::Span::current().record("request_id", sent.request_id);
+                tracing::Span::current().record("request_id", sent.request_id.get());
                 let joining_fetch = if joining {
                     self.send_joining_fetch(
                         &connection,
@@ -106,9 +106,14 @@ impl Subscriber {
             .subscription_steps
             .before(SubscriptionStep::Register)
             .await;
+        let wire_request_id = WireRequestId::new(message.request_id);
         let logical_alias = match self
             .session
-            .register_data_receiver(&connection, message.request_id, message.track_alias)
+            .register_data_receiver(
+                &connection,
+                wire_request_id,
+                WireTrackAlias::new(message.track_alias),
+            )
             .await
         {
             Ok(logical_alias) => logical_alias,
@@ -133,7 +138,7 @@ impl Subscriber {
             .subscription_steps
             .before(SubscriptionStep::Return)
             .await;
-        let request_id = connection.logical_request_id(message.request_id);
+        let request_id = connection.logical_request_id(wire_request_id);
         if let Some(carried) = &carried {
             carried.update(|carried| {
                 carried.subscriptions.insert(
@@ -158,7 +163,7 @@ impl Subscriber {
             .session
             .event_sender
             .subscription_ends()
-            .register(request_id.get());
+            .register(request_id);
         response.accept();
         let subscription = Subscription::SubscriberInitiated(SubscriberInitiatedSubscription::new(
             track_namespace,
@@ -173,13 +178,13 @@ impl Subscriber {
     async fn send_joining_fetch(
         &self,
         connection: &Arc<Connection>,
-        subscribe_request_id: RequestId,
+        subscribe_request_id: WireRequestId,
         track_namespace: &TrackNamespace,
         track_name: &TrackName,
         subscriber_priority: u8,
     ) -> Result<SentFetch, RequestFailure> {
         let fetch_params = FetchParams::RelativeJoining {
-            joining_request_id: subscribe_request_id,
+            joining_request_id: subscribe_request_id.get(),
             joining_start: 0,
         };
         self.send_fetch_request(
@@ -204,7 +209,7 @@ impl Subscriber {
         self.session
             .event_sender
             .subscription_ends()
-            .forget(subscription.request_id());
+            .forget(LogicalId::new(subscription.request_id()));
         if let Some(carried) = self.session.read_carried().await {
             carried.update(|carried| {
                 carried
@@ -225,7 +230,9 @@ impl Subscriber {
             }
             let result = connection
                 .control
-                .notify_end(Notification::Unsubscribe(Unsubscribe { request_id }))
+                .notify_end(Notification::Unsubscribe(Unsubscribe {
+                    request_id: request_id.get(),
+                }))
                 .await;
             sent = sent.and(result);
         }
@@ -339,7 +346,7 @@ pub(crate) async fn send_subscribe(
 }
 
 struct SentSubscribe {
-    request_id: RequestId,
+    request_id: WireRequestId,
     pending: PendingResponse,
 }
 
@@ -352,7 +359,7 @@ async fn send_subscribe_request(
     let reservation = connection.reserve_request_id().await?;
     let request_id = reservation.request_id();
     let subscribe = Subscribe {
-        request_id,
+        request_id: request_id.get(),
         track_namespace: track_namespace.clone(),
         track_name: track_name.clone(),
         subscriber_priority: option.subscriber_priority,
@@ -386,7 +393,7 @@ async fn subscribe_ok(
     let response = pending.response().await?;
     if let ResponseMessage::SubscribeOk(message) = response.message() {
         tracing::info!(
-            request_id,
+            request_id = request_id.get(),
             %track_namespace,
             %track_name,
             track_alias = message.track_alias,

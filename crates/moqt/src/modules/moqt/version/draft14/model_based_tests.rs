@@ -34,7 +34,7 @@ use crate::{
                         request_error::RequestError, subscribe_ok::SubscribeOk,
                     },
                 },
-                enums::{RequestId, ResponseMessage},
+                enums::ResponseMessage,
             },
             data_plane::stream::bi_stream_sender::BiStreamSender,
             domains::{
@@ -71,12 +71,12 @@ const WITHDRAWAL: &str = "discarding the response of an abandoned request";
 
 /// The wire Request ID of the model's `id`: this side's IDs step by 2 from 0,
 /// after the prefilled ones.
-fn wire_id(id: i64) -> RequestId {
+fn wire_id(id: i64) -> u64 {
     u64::try_from(2 * (PREFILLED + id)).unwrap()
 }
 
 /// The model's Request ID of a wire one, negative for a prefilled request.
-fn model_id(wire_id: RequestId) -> i64 {
+fn model_id(wire_id: u64) -> i64 {
     i64::try_from(wire_id / 2).unwrap() - PREFILLED
 }
 
@@ -141,8 +141,8 @@ struct ModelState {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Message {
-    TrackStatus(RequestId),
-    RequestsBlocked(RequestId),
+    TrackStatus(u64),
+    RequestsBlocked(u64),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -313,7 +313,7 @@ enum Stage {
 struct Caller {
     stage: Stage,
     /// The Request ID `reserve_request_id` gave the current request.
-    reserved: Arc<Mutex<Option<RequestId>>>,
+    reserved: Arc<Mutex<Option<u64>>>,
 }
 
 impl Caller {
@@ -325,12 +325,12 @@ impl Caller {
 /// A caller of `reserve_request_id` + `send_request` with TRACK_STATUS, whose
 /// late success is discarded (`handle_late_response`), so the receive task
 /// never waits for the control stream.
-fn request(connection: Arc<Connection>, reserved: Arc<Mutex<Option<RequestId>>>) -> Requesting {
+fn request(connection: Arc<Connection>, reserved: Arc<Mutex<Option<u64>>>) -> Requesting {
     *reserved.lock().unwrap() = None;
     Box::pin(async move {
         let channel = ControlChannel::of(&connection);
         let reservation = channel.reserve_request_id().await?;
-        let request_id = reservation.request_id();
+        let request_id = reservation.request_id().get();
         *reserved.lock().unwrap() = Some(request_id);
         let request = OutgoingRequest::TrackStatus(track_status(request_id));
         channel
@@ -638,7 +638,7 @@ impl Driver {
         }
     }
 
-    fn stalled(&self) -> Option<RequestId> {
+    fn stalled(&self) -> Option<u64> {
         let state = self.control.state();
         state
             .sent
@@ -685,7 +685,7 @@ impl Driver {
             InflightRequests::Open(requests) => (
                 requests
                     .iter()
-                    .map(|(request_id, entry)| (model_id(*request_id), entry))
+                    .map(|(request_id, entry)| (model_id(request_id.get()), entry))
                     .filter(|(id, _)| *id >= 0)
                     .map(|(id, entry)| (id, self.entry_state(id, entry)))
                     .collect(),

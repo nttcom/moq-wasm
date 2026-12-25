@@ -24,26 +24,33 @@ use crate::{
                 control_messages::messages::{
                     go_away::GoAway, parameters::track_properties::TrackProperties,
                 },
-                enums::{RequestId, RequestRejection},
+                enums::RequestRejection,
                 error_codes::RequestErrorCode,
-                handler::{
-                    go_away_handler::GoAwayHandler, publish_done_handler::PublishDoneHandler,
-                },
+                handler::go_away_handler::GoAwayHandler,
             },
             data_plane::stream::{
                 stream_receiver::StreamReceiveError, stream_sender::StreamSender,
             },
-            domains::{connection::Connection, session_context::SessionContext},
+            domains::{
+                connection::{Connection, WireRequestId},
+                session_context::SessionContext,
+            },
+            runtime::tasks::publish_done_expiry_task::PublishDoneExpiry,
         },
         transport::read_error::ReadError,
     },
 };
 
 fn emit(scope: &Scope, event: SessionEvent) {
-    if let SessionEvent::PublishDone(handler) = &event {
-        scope.connection.end_subscription(handler.request_id());
+    if let SessionEvent::PublishDone(handler) = &event
+        && let Some(request_id) = handler.wire_request_id()
+    {
+        scope.connection.end_subscription(request_id);
         if let Some(publish_done_sender) = scope.channel().publish_done_sender() {
-            let _ = publish_done_sender.send(handler.clone());
+            let _ = publish_done_sender.send(PublishDoneExpiry {
+                request_id,
+                stream_count: handler.stream_count(),
+            });
         }
     }
     scope.connection.note_namespace_event(&event);
@@ -62,12 +69,12 @@ fn close_on_violation(scope: &Scope, reason: &str) {
         .close_with_error(TerminationErrorCode::ProtocolViolation, reason);
 }
 
-fn accept_request_id(scope: &Scope, request_id: RequestId) -> bool {
+fn accept_request_id(scope: &Scope, request_id: WireRequestId) -> bool {
     if scope.channel().accept_peer_request_id(request_id) {
         return true;
     }
     tracing::error!(
-        request_id,
+        request_id = request_id.get(),
         "invalid or repeated Request ID; closing session"
     );
     scope
@@ -76,7 +83,10 @@ fn accept_request_id(scope: &Scope, request_id: RequestId) -> bool {
     false
 }
 
-fn refused_track(request_id: RequestId, properties: &TrackProperties) -> Option<RequestRejection> {
+fn refused_track(
+    request_id: WireRequestId,
+    properties: &TrackProperties,
+) -> Option<RequestRejection> {
     let (code, reason) = if messages::has_malformed_immutable_properties(properties.iter()) {
         (
             RequestErrorCode::MalformedTrack,
@@ -91,7 +101,7 @@ fn refused_track(request_id: RequestId, properties: &TrackProperties) -> Option<
         return None;
     };
     Some(RequestRejection {
-        request_id,
+        request_id: request_id.get(),
         code,
         reason: reason.to_string(),
         redirect: None,
@@ -176,7 +186,7 @@ pub(crate) fn run_control_receiver(
     control_stream: MessageReceiver,
     session: Weak<SessionContext>,
     connection: Weak<Connection>,
-    publish_done_sender: tokio::sync::mpsc::UnboundedSender<PublishDoneHandler>,
+    publish_done_sender: tokio::sync::mpsc::UnboundedSender<PublishDoneExpiry>,
     span: Span,
 ) -> JoinHandle {
     if let Some(connection) = connection.upgrade() {

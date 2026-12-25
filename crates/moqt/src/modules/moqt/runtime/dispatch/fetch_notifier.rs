@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
 use crate::modules::moqt::{
-    data_plane::stream::fetch_data_receiver::FetchDataReceiver, domains::connection::Connection,
+    data_plane::stream::fetch_data_receiver::FetchDataReceiver,
+    domains::connection::{Connection, WireRequestId},
     version::ControlChannel,
 };
 #[cfg(test)]
@@ -11,11 +12,11 @@ use crate::modules::test_support::pending_fetch_steps::PendingFetchStep;
     level = "debug",
     name = "moqt.fetch_notifier.notify",
     skip_all,
-    fields(request_id = request_id)
+    fields(request_id = request_id.get())
 )]
 pub(crate) async fn notify(
     connection: &Arc<Connection>,
-    request_id: u64,
+    request_id: WireRequestId,
     mut fetch_data_receiver: FetchDataReceiver,
 ) {
     let sender = connection
@@ -38,9 +39,15 @@ pub(crate) async fn notify(
         }
     } else {
         if connection.control.wrote_request_id(request_id) {
-            tracing::debug!(request_id, "stopping the stream of a FETCH no longer open");
+            tracing::debug!(
+                request_id = request_id.get(),
+                "stopping the stream of a FETCH no longer open"
+            );
         } else {
-            tracing::error!(request_id, "no fetch stream sender for the request");
+            tracing::error!(
+                request_id = request_id.get(),
+                "no fetch stream sender for the request"
+            );
         }
         fetch_data_receiver.stop();
     }
@@ -53,7 +60,9 @@ mod tests {
         Session, SessionEvent, Version,
         fetch::{FetchHandle, FetchHandler, FetchOption},
         modules::{
-            moqt::control_plane::error_codes::DataStreamResetCode,
+            moqt::{
+                control_plane::error_codes::DataStreamResetCode, domains::connection::WireRequestId,
+            },
             test_support::{
                 DRAFTS, capture_telemetry, connected_sessions, location, next_event,
                 send_until_stopped, within,
@@ -164,9 +173,9 @@ mod tests {
             let written = handler.request_id;
 
             // Act / Assert
-            assert!(control.wrote_request_id(written));
-            assert!(!control.wrote_request_id(written + 1));
-            assert!(!control.wrote_request_id(written + 2));
+            assert!(control.wrote_request_id(WireRequestId::new(written)));
+            assert!(!control.wrote_request_id(WireRequestId::new(written + 1)));
+            assert!(!control.wrote_request_id(WireRequestId::new(written + 2)));
         }
     }
 }

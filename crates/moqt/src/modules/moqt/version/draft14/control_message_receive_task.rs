@@ -4,41 +4,48 @@ use tracing::{Instrument, Span};
 
 use crate::{
     SessionEvent,
-    modules::executor::{self, JoinHandle},
-    modules::moqt::{
-        control_plane::{
-            constants::TerminationErrorCode,
-            control_messages::messages::{
-                max_request_id::MaxRequestId, request_error::RequestError,
+    modules::{
+        executor::{self, JoinHandle},
+        moqt::{
+            control_plane::{
+                constants::TerminationErrorCode,
+                control_messages::messages::{
+                    max_request_id::MaxRequestId, request_error::RequestError,
+                },
+                enums::{RequestRejection, ResponseMessage},
+                error_codes::{PublishDoneCode, RequestKind},
+                handler::{
+                    fetch_cancel_handler::FetchCancelHandler, fetch_handler::FetchHandler,
+                    go_away_handler::GoAwayHandler, publish_done_handler::PublishDoneHandler,
+                    publish_handler::PublishHandler,
+                    publish_namespace_cancel_handler::PublishNamespaceCancelHandler,
+                    publish_namespace_done_handler::PublishNamespaceDoneHandler,
+                    publish_namespace_handler::PublishNamespaceHandler,
+                    subscribe_handler::SubscribeHandler,
+                    subscribe_namespace_handler::SubscribeNamespaceHandler,
+                    subscribe_update_handler::SubscribeUpdateHandler,
+                    track_status_handler::TrackStatusHandler,
+                    unsubscribe_handler::UnsubscribeHandler,
+                    unsubscribe_namespace_handler::UnsubscribeNamespaceHandler,
+                },
+                namespace_interest::NamespaceInterest,
             },
-            enums::{RequestId, RequestRejection, ResponseMessage},
-            error_codes::{PublishDoneCode, RequestKind},
-            handler::{
-                fetch_cancel_handler::FetchCancelHandler, fetch_handler::FetchHandler,
-                go_away_handler::GoAwayHandler, publish_done_handler::PublishDoneHandler,
-                publish_handler::PublishHandler,
-                publish_namespace_cancel_handler::PublishNamespaceCancelHandler,
-                publish_namespace_done_handler::PublishNamespaceDoneHandler,
-                publish_namespace_handler::PublishNamespaceHandler,
-                subscribe_handler::SubscribeHandler,
-                subscribe_namespace_handler::SubscribeNamespaceHandler,
-                subscribe_update_handler::SubscribeUpdateHandler,
-                track_status_handler::TrackStatusHandler, unsubscribe_handler::UnsubscribeHandler,
-                unsubscribe_namespace_handler::UnsubscribeNamespaceHandler,
+            data_plane::stream::stream_receiver::StreamReceiveError,
+            domains::{
+                connection::{Connection, RequestRef, WireRequestId},
+                session_context::SessionContext,
             },
-            namespace_interest::NamespaceInterest,
-        },
-        data_plane::stream::stream_receiver::StreamReceiveError,
-        domains::{connection::Connection, session_context::SessionContext},
-        names::FullTrackName,
-        version::{
-            Notification,
-            draft14::{
-                ControlChannel, Entry, ReceivedResponse, RequestIdViolation,
-                control_message_decoder::BiStreamReceiver, error_codes, handle_late_response,
-                received_message::ReceivedMessage,
+            names::FullTrackName,
+            runtime::tasks::publish_done_expiry_task::PublishDoneExpiry,
+            version::{
+                Notification,
+                draft14::{
+                    ControlChannel, Entry, ReceivedResponse, RequestIdViolation,
+                    control_message_decoder::BiStreamReceiver, error_codes, handle_late_response,
+                    received_message::ReceivedMessage,
+                },
+                track_subscriptions::{Admission, SameKind, SubscriptionRequest, refuse_duplicate},
             },
-            track_subscriptions::{Admission, SameKind, SubscriptionRequest, refuse_duplicate},
         },
     },
 };
@@ -49,7 +56,7 @@ mod model_based_tests;
 enum DepacketizeResult {
     SessionEvent(SessionEvent),
     Subscription(SessionEvent, Admission, FullTrackName),
-    ResponseMessage(u64, ResponseMessage),
+    ResponseMessage(WireRequestId, ResponseMessage),
     Handled,
     SessionClosed,
 }
@@ -61,7 +68,7 @@ impl ControlMessageReceiveTask {
         mut receive_stream: BiStreamReceiver,
         session_context: Weak<SessionContext>,
         connection: Weak<Connection>,
-        publish_done_sender: tokio::sync::mpsc::UnboundedSender<PublishDoneHandler>,
+        publish_done_sender: tokio::sync::mpsc::UnboundedSender<PublishDoneExpiry>,
         session_span: Span,
     ) -> JoinHandle {
         let fail_inflight_requests = connection
@@ -114,7 +121,7 @@ impl ControlMessageReceiveTask {
                                     }
                                     Err(RequestIdViolation { code, reason }) => {
                                         tracing::error!(
-                                            request_id,
+                                            request_id = request_id.get(),
                                             error_reason = %reason,
                                             "Protocol violation: invalid Request ID"
                                         );
@@ -194,7 +201,7 @@ impl ControlMessageReceiveTask {
                                         }
                                         None => {
                                             tracing::error!(
-                                                request_id,
+                                                request_id = request_id.get(),
                                                 "Protocol violation: response for unknown or already-completed Request ID; closing session"
                                             );
                                             connection.close_with_error(
@@ -226,7 +233,7 @@ impl ControlMessageReceiveTask {
             reference_to_unused_request_id(connection, &received_message)
         {
             tracing::error!(
-                request_id,
+                request_id = request_id.get(),
                 error_reason = reason,
                 "Message for a Request ID that never existed; closing session"
             );
@@ -238,7 +245,7 @@ impl ControlMessageReceiveTask {
                 let track = subscribe.full_track_name();
                 let admission = ControlChannel::of(connection).subscriptions().received(
                     SubscriptionRequest::Subscribe,
-                    subscribe.request_id,
+                    WireRequestId::new(subscribe.request_id),
                     track.clone(),
                     SameKind::Accepted,
                 );
@@ -251,13 +258,16 @@ impl ControlMessageReceiveTask {
                 )
             }
             ReceivedMessage::Unsubscribe(unsubscribe) => {
-                ControlChannel::of(connection).subscription_ended(unsubscribe.request_id);
-                let unsubscribe_handler =
-                    UnsubscribeHandler::new(session.clone(), unsubscribe.request_id);
+                ControlChannel::of(connection)
+                    .subscription_ended(WireRequestId::new(unsubscribe.request_id));
+                let unsubscribe_handler = UnsubscribeHandler::new(
+                    session.clone(),
+                    RequestRef::Wire(WireRequestId::new(unsubscribe.request_id)),
+                );
                 DepacketizeResult::SessionEvent(SessionEvent::Unsubscribe(unsubscribe_handler))
             }
             ReceivedMessage::SubscribeOk(subscribe_ok) => {
-                let request_id = subscribe_ok.request_id;
+                let request_id = WireRequestId::new(subscribe_ok.request_id);
                 let response = ResponseMessage::SubscribeOk(subscribe_ok);
                 DepacketizeResult::ResponseMessage(request_id, response)
             }
@@ -270,7 +280,7 @@ impl ControlMessageReceiveTask {
                 let track = publish.full_track_name();
                 let admission = ControlChannel::of(connection).subscriptions().received(
                     SubscriptionRequest::Publish,
-                    publish.request_id,
+                    WireRequestId::new(publish.request_id),
                     track.clone(),
                     SameKind::Accepted,
                 );
@@ -283,7 +293,7 @@ impl ControlMessageReceiveTask {
                 )
             }
             ReceivedMessage::PublishOk(publish_ok) => {
-                let request_id = publish_ok.request_id;
+                let request_id = WireRequestId::new(publish_ok.request_id);
                 let response = ResponseMessage::PublishOk(publish_ok);
                 DepacketizeResult::ResponseMessage(request_id, response)
             }
@@ -306,7 +316,7 @@ impl ControlMessageReceiveTask {
             }
             ReceivedMessage::PublishNamespaceOk(publish_namespace_ok) => {
                 DepacketizeResult::ResponseMessage(
-                    publish_namespace_ok.request_id,
+                    WireRequestId::new(publish_namespace_ok.request_id),
                     ResponseMessage::PublishNamespaceOk,
                 )
             }
@@ -324,7 +334,7 @@ impl ControlMessageReceiveTask {
             }
             ReceivedMessage::SubscribeNamespaceOk(subscribe_namespace_ok) => {
                 DepacketizeResult::ResponseMessage(
-                    subscribe_namespace_ok.request_id,
+                    WireRequestId::new(subscribe_namespace_ok.request_id),
                     ResponseMessage::SubscribeNameSpaceOk,
                 )
             }
@@ -348,7 +358,7 @@ impl ControlMessageReceiveTask {
                 DepacketizeResult::SessionEvent(SessionEvent::Fetch(fetch_handler))
             }
             ReceivedMessage::FetchOk(fetch_ok) => {
-                let request_id = fetch_ok.request_id;
+                let request_id = WireRequestId::new(fetch_ok.request_id);
                 let response = ResponseMessage::FetchOk(fetch_ok);
                 DepacketizeResult::ResponseMessage(request_id, response)
             }
@@ -363,9 +373,10 @@ impl ControlMessageReceiveTask {
                 ))
             }
             ReceivedMessage::PublishDone(publish_done) => {
-                ControlChannel::of(connection).subscription_ended(publish_done.request_id);
+                ControlChannel::of(connection)
+                    .subscription_ended(WireRequestId::new(publish_done.request_id));
                 let publish_done_handler = PublishDoneHandler::new(
-                    publish_done.request_id,
+                    RequestRef::Wire(WireRequestId::new(publish_done.request_id)),
                     error_codes::publish_done_code_from_wire(publish_done.status_code)
                         .unwrap_or(PublishDoneCode::InternalError),
                     publish_done.stream_count,
@@ -425,7 +436,7 @@ impl ControlMessageReceiveTask {
                 DepacketizeResult::SessionEvent(SessionEvent::TrackStatus(track_status_handler))
             }
             ReceivedMessage::TrackStatusOk(track_status_ok) => {
-                let request_id = track_status_ok.request_id;
+                let request_id = WireRequestId::new(track_status_ok.request_id);
                 let response = ResponseMessage::TrackStatusOk(track_status_ok);
                 DepacketizeResult::ResponseMessage(request_id, response)
             }
@@ -459,13 +470,18 @@ impl ControlMessageReceiveTask {
 async fn emit(
     session: &SessionContext,
     connection: &Connection,
-    publish_done_sender: &tokio::sync::mpsc::UnboundedSender<PublishDoneHandler>,
+    publish_done_sender: &tokio::sync::mpsc::UnboundedSender<PublishDoneExpiry>,
     event: SessionEvent,
 ) {
     session.room_for_event(connection).await;
-    if let SessionEvent::PublishDone(handler) = &event {
-        connection.end_subscription(handler.request_id());
-        let _ = publish_done_sender.send(handler.clone());
+    if let SessionEvent::PublishDone(handler) = &event
+        && let Some(request_id) = handler.wire_request_id()
+    {
+        connection.end_subscription(request_id);
+        let _ = publish_done_sender.send(PublishDoneExpiry {
+            request_id,
+            stream_count: handler.stream_count(),
+        });
     }
     connection.note_namespace_event(&event);
     if let Err(error) = connection.event_sender.send(event) {
@@ -474,14 +490,16 @@ async fn emit(
 }
 
 /// The Request ID of a message that starts a new request (§9.1).
-fn new_request_id(message: &ReceivedMessage) -> Option<RequestId> {
+fn new_request_id(message: &ReceivedMessage) -> Option<WireRequestId> {
     match message {
-        ReceivedMessage::Subscribe(m) | ReceivedMessage::TrackStatus(m) => Some(m.request_id),
-        ReceivedMessage::SubscribeUpdate(m) => Some(m.request_id),
-        ReceivedMessage::Fetch(m) => Some(m.request_id),
-        ReceivedMessage::Publish(m) => Some(m.request_id),
-        ReceivedMessage::PublishNamespace(m) => Some(m.request_id),
-        ReceivedMessage::SubscribeNamespace(m) => Some(m.request_id),
+        ReceivedMessage::Subscribe(m) | ReceivedMessage::TrackStatus(m) => {
+            Some(WireRequestId::new(m.request_id))
+        }
+        ReceivedMessage::SubscribeUpdate(m) => Some(WireRequestId::new(m.request_id)),
+        ReceivedMessage::Fetch(m) => Some(WireRequestId::new(m.request_id)),
+        ReceivedMessage::Publish(m) => Some(WireRequestId::new(m.request_id)),
+        ReceivedMessage::PublishNamespace(m) => Some(WireRequestId::new(m.request_id)),
+        ReceivedMessage::SubscribeNamespace(m) => Some(WireRequestId::new(m.request_id)),
         ReceivedMessage::ClientSetup(_)
         | ReceivedMessage::ServerSetup(_)
         | ReceivedMessage::GoAway(_)
@@ -512,15 +530,15 @@ fn new_request_id(message: &ReceivedMessage) -> Option<RequestId> {
 fn reference_to_unused_request_id(
     connection: &Connection,
     message: &ReceivedMessage,
-) -> Option<(RequestId, TerminationErrorCode, &'static str)> {
+) -> Option<(WireRequestId, TerminationErrorCode, &'static str)> {
     let reference = match message {
         ReceivedMessage::SubscribeUpdate(m) => (
-            m.subscription_request_id,
+            WireRequestId::new(m.subscription_request_id),
             TerminationErrorCode::ProtocolViolation,
             "SUBSCRIBE_UPDATE for a Request ID that never existed",
         ),
         ReceivedMessage::PublishDone(m) => (
-            m.request_id,
+            WireRequestId::new(m.request_id),
             TerminationErrorCode::InvalidRequestId,
             "PUBLISH_DONE for a Request ID that never existed",
         ),
@@ -562,9 +580,9 @@ fn error_response(
     kind: RequestKind,
     response: fn(RequestRejection) -> ResponseMessage,
 ) -> DepacketizeResult {
-    let request_id = error.request_id;
+    let request_id = WireRequestId::new(error.request_id);
     let rejection = RequestRejection {
-        request_id,
+        request_id: error.request_id,
         code: error_codes::request_error_code_from_wire(error.error_code, kind),
         reason: error.reason_phrase,
         redirect: None,
@@ -736,7 +754,7 @@ mod tests {
         let connection = track.client.subscriber().session.connection();
         let reservation = connection.control.reserve_request_id().await.unwrap();
         let update = SubscribeUpdate {
-            request_id: reservation.request_id(),
+            request_id: reservation.request_id().get(),
             subscription_request_id: track.subscription.request_id(),
             start_location: Location {
                 group_id: 0,

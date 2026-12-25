@@ -72,16 +72,21 @@ use crate::{
     CertificateVerification, ClientConfig, Endpoint, NATIVE, RequestFailure, Session, SessionEvent,
     Subscription, TrackReader, TransportProtocol,
     fetch::{Fetch, FetchDataReceiver, FetchDataSender, FetchOption},
-    modules::moqt::data_plane::object::subgroup::{SubgroupId, SubgroupObject},
     modules::moqt::{
         control_plane::control_messages::messages::subscribe::Subscribe,
-        data_plane::object::{
-            datagram_field::{DatagramField, ObjectDatagramPayload},
-            object_datagram::ObjectDatagram,
+        data_plane::{
+            object::{
+                datagram_field::{DatagramField, ObjectDatagramPayload},
+                object_datagram::ObjectDatagram,
+                subgroup::{SubgroupId, SubgroupObject},
+            },
+            stream::stream_sender::StreamSender,
         },
-        data_plane::stream::stream_sender::StreamSender,
         domains::{
-            connection::{Connection, IncomingObjectNotification, Lineage, LogicalId},
+            connection::{
+                Connection, IncomingObjectNotification, Lineage, LogicalId, WireRequestId,
+                WireTrackAlias,
+            },
             session_context::SessionContext,
         },
         runtime::dispatch::incoming_object::{
@@ -102,8 +107,7 @@ use crate::{
         Subgroup, SubgroupObjectSender, SubgroupStart, TrackData, VariantType,
     },
     publish::PublishOption,
-    server::Handshake,
-    server::{CertificateFiles, ServerConfig, write_self_signed_cert},
+    server::{CertificateFiles, Handshake, ServerConfig, write_self_signed_cert},
     subscribe::{FilterType, SubscribeHandler, SubscribeOption, SubscribeUpdateHandler},
 };
 
@@ -795,7 +799,7 @@ pub(crate) async fn wait_for_draft14_response(session: &SessionContext, request_
         while session
             .connection()
             .control
-            .awaits_draft14_response(request_id)
+            .awaits_draft14_response(WireRequestId::new(request_id))
         {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
@@ -813,7 +817,7 @@ pub(crate) async fn raw_draft18_subscribe(
     let (send_stream, receive_stream) = connection.transport.open_bi().await.unwrap();
     let sender = StreamSender::new(send_stream);
     let subscribe = draft18::messages::encode_subscribe(&Subscribe {
-        request_id,
+        request_id: request_id.get(),
         track_namespace: track_namespace.clone(),
         track_name: track_name.clone(),
         subscriber_priority: 128,
@@ -1374,7 +1378,7 @@ pub(crate) async fn notify_datagram(
     context
         .connection()
         .notify_incoming_object(
-            track_alias,
+            WireTrackAlias::new(track_alias),
             IncomingObject::Datagram(IncomingDatagram::new(
                 datagram_object(),
                 context.connection().control.version(),
@@ -1389,7 +1393,11 @@ pub(crate) async fn register_and_take_data_receiver(
     track_alias: u64,
 ) -> IncomingObjectReceiver {
     let logical_alias = context
-        .register_data_receiver(&context.connection(), request_id, track_alias)
+        .register_data_receiver(
+            &context.connection(),
+            WireRequestId::new(request_id),
+            WireTrackAlias::new(track_alias),
+        )
         .await
         .unwrap();
     take_data_receiver(context, logical_alias.get()).await

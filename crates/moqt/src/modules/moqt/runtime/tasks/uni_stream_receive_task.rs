@@ -3,18 +3,18 @@ use std::sync::Arc;
 use futures::{StreamExt, stream};
 use tracing::{Instrument, Span};
 
-use crate::{
-    modules::executor::{self, JoinHandle},
-    modules::moqt::{
+use crate::modules::{
+    executor::{self, JoinHandle},
+    moqt::{
         control_plane::constants::TerminationErrorCode,
         data_plane::stream::stream_receiver::StreamReceiveError,
-        domains::connection::Connection,
+        domains::connection::{Connection, WireRequestId},
         runtime::dispatch::{
             fetch_notifier, incoming_object::IncomingObject, subscription_notifier,
         },
         version::IncomingStream,
     },
-    modules::transport::transport_connection::BoxedReceiveStream,
+    transport::transport_connection::BoxedReceiveStream,
 };
 
 pub(crate) struct UniStreamReceiveTask;
@@ -82,20 +82,22 @@ impl UniStreamReceiveTask {
         };
 
         match incoming {
-            IncomingStream::Subgroup(receiver) => {
-                tracing::debug!(
-                    track_alias = receiver.track_alias,
-                    "received subgroup header"
-                );
+            IncomingStream::Subgroup(track_alias, receiver) => {
+                tracing::debug!(track_alias = track_alias.get(), "received subgroup header");
                 subscription_notifier::notify(
                     connection,
-                    receiver.track_alias,
+                    track_alias,
                     IncomingObject::Subgroup(receiver),
                 )
                 .await;
             }
             IncomingStream::Fetch(receiver) => {
-                fetch_notifier::notify(connection, receiver.request_id, receiver).await;
+                fetch_notifier::notify(
+                    connection,
+                    WireRequestId::new(receiver.request_id),
+                    receiver,
+                )
+                .await;
             }
         }
     }

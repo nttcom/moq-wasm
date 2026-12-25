@@ -4,27 +4,31 @@ use std::sync::Arc;
 
 use crate::{
     Redirect, TrackProperties,
-    modules::moqt::{
-        control_plane::{
-            control_messages::messages::{
-                parameters::{
-                    authorization_token::AuthorizationToken, content_exists::ContentExists,
+    modules::{
+        moqt::{
+            control_plane::{
+                control_messages::messages::{
+                    parameters::{
+                        authorization_token::AuthorizationToken, content_exists::ContentExists,
+                    },
+                    subscribe::Subscribe,
+                    subscribe_ok::SubscribeOk,
                 },
-                subscribe::Subscribe,
-                subscribe_ok::SubscribeOk,
+                error_codes::{RequestErrorCode, RequestKind},
+                handler::{
+                    response_guard::ResponseGuard, subscribe_handler::delivered_group_order,
+                },
             },
-            error_codes::{RequestErrorCode, RequestKind},
-            handler::{response_guard::ResponseGuard, subscribe_handler::delivered_group_order},
+            domains::connection::{Connection, LogicalId, WireRequestId},
         },
-        domains::connection::Connection,
+        transport::transport_send_stream::TransportSendError,
     },
-    modules::transport::transport_send_stream::TransportSendError,
     object::GroupOrder,
 };
 
 #[derive(Debug, Clone)]
 pub struct TrackStatusHandler {
-    request_id: u64,
+    request_id: LogicalId,
     track_namespace: TrackNamespace,
     track_name: TrackName,
     group_order: GroupOrder,
@@ -38,16 +42,13 @@ impl TrackStatusHandler {
             connection,
             RequestSummary::new(
                 RequestKind::TrackStatus,
-                track_status.request_id,
+                WireRequestId::new(track_status.request_id),
                 Some(&track_status.track_namespace),
                 Some(&track_status.track_name),
             ),
         );
         Self {
-            request_id: guard
-                .connection()
-                .register_request(track_status.request_id)
-                .get(),
+            request_id: guard.connection().register_request(guard.request_id()),
             track_namespace: track_status.track_namespace,
             track_name: track_status.track_name,
             group_order: track_status.group_order,
@@ -66,7 +67,7 @@ impl TrackStatusHandler {
         track_properties: TrackProperties,
     ) -> Result<(), TransportSendError> {
         let track_status_ok = SubscribeOk {
-            request_id: self.guard.request_id(),
+            request_id: self.guard.request_id().get(),
             track_alias: 0,
             expires,
             group_order: delivered_group_order(self.group_order, &track_properties),
@@ -104,7 +105,7 @@ impl TrackStatusHandler {
     }
 
     pub fn request_id(&self) -> u64 {
-        self.request_id
+        self.request_id.get()
     }
 
     pub fn track_namespace(&self) -> &TrackNamespace {

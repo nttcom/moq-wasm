@@ -29,7 +29,7 @@ use crate::{
                 error_codes::RequestErrorCode,
             },
             domains::{
-                connection::{Connection, LogicalId, SinkState},
+                connection::{Connection, LogicalId, SinkState, WireRequestId, WireTrackAlias},
                 pending_publish_namespace::PendingPublishNamespace,
                 publisher::send_publish_namespace,
                 session_context::PublishedNamespaceRecord,
@@ -179,13 +179,16 @@ impl Announcer {
         );
         for (ns, id) in &model.announces {
             let sent = self.sent.get(ns).map(|(_, pending)| pending.request_id);
-            assert_eq!(sent, id.map(|id| self.wire_id(id)), "Request ID of {ns}");
+            let id = id.map(|id| WireRequestId::new(self.wire_id(id)));
+            assert_eq!(sent, id, "Request ID of {ns}");
         }
         let expected: BTreeMap<LogicalId, TrackNamespace> = model
             .published
             .iter()
             .map(|(id, ns)| {
-                let request_id = self.connection.logical_request_id(self.wire_id(*id));
+                let request_id = self
+                    .connection
+                    .logical_request_id(WireRequestId::new(self.wire_id(*id)));
                 (request_id, self.sent[ns].0.clone())
             })
             .collect();
@@ -248,7 +251,7 @@ impl Subscribing {
         let reservation = within(connection.reserve_request_id()).await.unwrap();
         let request_id = reservation.request_id();
         let request = OutgoingRequest::Subscribe(Subscribe {
-            request_id,
+            request_id: request_id.get(),
             track_namespace: TrackNamespace::from(["ns"]),
             track_name: TrackName::from("track"),
             subscriber_priority: 128,
@@ -269,7 +272,7 @@ impl Subscribing {
         };
         let peer_stream = ControlChannel::of(&server.context().connection())
             .requests()
-            .incoming[&peer.request_id()]
+            .incoming[&WireRequestId::new(peer.request_id())]
             .clone();
         let task_ended = ControlChannel::of(&connection).requests().outgoing[&request_id]
             .peer_ended
@@ -280,7 +283,7 @@ impl Subscribing {
             client,
             _server: server,
             connection,
-            request_id,
+            request_id: request_id.get(),
             track_alias,
             peer,
             peer_stream,
@@ -378,7 +381,11 @@ impl Subscribing {
         let (request_id, track_alias) = (self.request_id, self.track_alias);
         let mut registering: Registering = Box::pin(async move {
             let registered = context
-                .register_data_receiver(&connection, request_id, track_alias)
+                .register_data_receiver(
+                    &connection,
+                    WireRequestId::new(request_id),
+                    WireTrackAlias::new(track_alias),
+                )
                 .await;
             received.accept();
             registered
@@ -411,7 +418,10 @@ impl Subscribing {
     }
 
     async fn app_unsubscribes(&mut self) {
-        let request_id = self.connection.logical_request_id(self.request_id).get();
+        let request_id = self
+            .connection
+            .logical_request_id(WireRequestId::new(self.request_id))
+            .get();
         within(
             self.client
                 .subscriber()
@@ -452,7 +462,7 @@ impl Subscribing {
         let entry = ControlChannel::of(&self.connection)
             .requests()
             .outgoing
-            .contains_key(&self.request_id);
+            .contains_key(&WireRequestId::new(self.request_id));
         assert_eq!(entry, model.entry, "outgoing entry");
         let ends = self.stream.ends.lock().unwrap().clone();
         assert_eq!(ends.len(), model.ends, "ends of this side's half");

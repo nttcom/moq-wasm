@@ -21,7 +21,6 @@ use crate::{
                     control_message_type::ControlMessageType,
                     messages::{go_away::GoAway, subscribe::Subscribe},
                 },
-                enums::RequestId,
                 handler::track_status_handler::TrackStatusHandler,
             },
             domains::{
@@ -110,7 +109,7 @@ struct Driver {
 }
 
 impl Driver {
-    async fn new(is_server: bool, first_request_id: RequestId, window: Option<u64>) -> Self {
+    async fn new(is_server: bool, first_request_id: u64, window: Option<u64>) -> Self {
         let (client, server) = in_memory_transports(Version::Draft14, |source| source).await;
         let sent = Arc::new(Mutex::new(Vec::new()));
         let send_stream = RecordingSendStream { sent: sent.clone() };
@@ -195,7 +194,7 @@ fn encode(message_type: ControlMessageType, payload: BytesMut) -> Bytes {
         .freeze()
 }
 
-fn track_status(request_id: RequestId) -> Subscribe {
+fn track_status(request_id: u64) -> Subscribe {
     Subscribe {
         request_id,
         track_namespace: TrackNamespace::from(["ns"]),
@@ -368,7 +367,7 @@ mod inbound_request_id {
                 .load(Ordering::Relaxed) as i64;
             let message = encode(
                 ControlMessageType::TrackStatus,
-                track_status(id as RequestId).encode().unwrap(),
+                track_status(id as u64).encode().unwrap(),
             );
             self.driver.send(message);
             settle().await;

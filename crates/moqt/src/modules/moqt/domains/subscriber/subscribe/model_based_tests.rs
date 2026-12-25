@@ -20,7 +20,7 @@ use crate::{
         moqt::{
             control_plane::control_messages::control_message_type::ControlMessageType,
             domains::{
-                connection::{Connection, Lineage, LogicalId, SinkState},
+                connection::{Connection, Lineage, LogicalId, SinkState, WireRequestId},
                 session_context::SessionContext,
                 session_events::{self, SessionEventReceiver},
             },
@@ -593,7 +593,7 @@ impl Driver {
         self.client
             .context()
             .connection()
-            .subscription_ended(self.request_id)
+            .subscription_ended(WireRequestId::new(self.request_id))
     }
 
     fn caller(&self) -> Caller {
@@ -703,7 +703,9 @@ impl Driver {
             control: self.control.iter().copied().collect(),
             task_blocked,
             ok_in_channel: caller == Caller::Waiting
-                && !connection.control.awaits_draft14_response(self.request_id),
+                && !connection
+                    .control
+                    .awaits_draft14_response(WireRequestId::new(self.request_id)),
             caller,
             sink: self.sink().await,
             channel: self.channel(caller).await,

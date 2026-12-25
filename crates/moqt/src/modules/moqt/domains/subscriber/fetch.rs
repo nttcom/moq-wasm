@@ -10,14 +10,16 @@ use crate::{
     modules::moqt::{
         control_plane::{
             control_messages::messages::{
-                fetch::Fetch, fetch::FetchParams, fetch_cancel::FetchCancel, fetch_ok::FetchOk,
+                fetch::{Fetch, FetchParams},
+                fetch_cancel::FetchCancel,
+                fetch_ok::FetchOk,
                 parameters::content_exists::ContentExists,
             },
-            enums::{RequestId, ResponseMessage},
+            enums::ResponseMessage,
         },
         data_plane::stream::fetch_data_receiver::FetchDataReceiver,
         domains::{
-            connection::{Connection, LogicalId},
+            connection::{Connection, LogicalId, WireRequestId},
             elapsed_ms,
             fetch_handle::{FetchHandle, FetchRemainder},
             request_failure::record_outcome,
@@ -89,7 +91,9 @@ impl Subscriber {
         self.session.remove_pending_fetch(&connection, request_id);
         connection
             .control
-            .notify(Notification::FetchCancel(FetchCancel::new(request_id)))
+            .notify(Notification::FetchCancel(FetchCancel::new(
+                request_id.get(),
+            )))
             .await?;
         Ok(())
     }
@@ -115,15 +119,18 @@ impl Subscriber {
         option: FetchOption,
     ) -> Result<FetchHandle, RequestFailure> {
         let logical_id = LogicalId::new(subscription.request_id());
-        let (connection, joining_request_id) = self
-            .on_live_connection(logical_id)
-            .unwrap_or_else(|| (self.session.connection(), subscription.request_id()));
+        let connection = match self.on_live_connection(logical_id) {
+            Some((connection, _)) => connection,
+            None => self.session.connection(),
+        };
         let remainder = joining_remainder(subscription, joining_start, &option);
-        let joinable = matches!(subscription, Subscription::SubscriberInitiated(_))
-            && connection.issued_request_id(logical_id).is_some();
-        let fetch_params = if joinable {
+        let joining_request_id = match subscription {
+            Subscription::SubscriberInitiated(_) => connection.issued_request_id(logical_id),
+            Subscription::PublisherInitiated(_) => None,
+        };
+        let fetch_params = if let Some(joining_request_id) = joining_request_id {
             FetchParams::RelativeJoining {
-                joining_request_id,
+                joining_request_id: joining_request_id.get(),
                 joining_start,
             }
         } else {
@@ -167,7 +174,7 @@ impl Subscriber {
                 (track_namespace, track_name),
             )
             .await?;
-        tracing::Span::current().record("request_id", sent.request_id);
+        tracing::Span::current().record("request_id", sent.request_id.get());
         self.fetch_answered(sent, &option, remainder).await
     }
 
@@ -192,7 +199,7 @@ impl Subscriber {
             track_name,
         );
         let fetch = Fetch {
-            request_id,
+            request_id: request_id.get(),
             subscriber_priority: option.subscriber_priority,
             group_order: option.group_order,
             fetch_params,
@@ -232,9 +239,9 @@ impl Subscriber {
             .map(|remainder| remainder.track_name.to_string());
         let SentFetch {
             connection,
+            request_id,
             pending_fetch,
             response,
-            ..
         } = sent;
         let sent_at = response.sent_at();
         #[cfg(test)]
@@ -254,7 +261,7 @@ impl Subscriber {
                 );
                 pending_fetch.keep();
                 let mut handle = FetchHandle::new(FetchOk {
-                    request_id: connection.logical_request_id(fetch_ok.request_id).get(),
+                    request_id: connection.logical_request_id(request_id).get(),
                     ..fetch_ok
                 });
                 handle.remainder = remainder.filter(|_| {
@@ -322,7 +329,7 @@ impl Subscriber {
 
 pub(crate) struct SentFetch {
     connection: Arc<Connection>,
-    request_id: RequestId,
+    request_id: WireRequestId,
     pending_fetch: PendingFetch,
     response: PendingResponse,
 }

@@ -29,6 +29,7 @@ use crate::modules::moqt::{
             stream_receiver::{StreamReceiveError, StreamReceiver},
         },
     },
+    domains::connection::WireTrackAlias,
     runtime::dispatch::incoming_object::IncomingDatagram,
     version::{self, IncomingStream, Version},
 };
@@ -570,16 +571,17 @@ pub(crate) async fn accept_uni_stream(
     let mut stream = UniStreamReceiver::new(stream, StreamDecoder::default());
     match stream.receive().await? {
         None | Some(StreamFrame::Padding) => Ok(None),
-        Some(StreamFrame::SubgroupHeader(header)) => {
-            Ok(Some(IncomingStream::Subgroup(StreamDataReceiver::new(
+        Some(StreamFrame::SubgroupHeader(header)) => Ok(Some(IncomingStream::Subgroup(
+            WireTrackAlias::new(header.track_alias),
+            StreamDataReceiver::new(
                 header.track_alias,
                 version::SubgroupReader::Draft18(SubgroupReader {
                     stream,
                     state: SubgroupState::new(header),
                     streaming_payload_len: 0,
                 }),
-            ))))
-        }
+            ),
+        ))),
         Some(StreamFrame::FetchHeader { request_id }) => {
             Ok(Some(IncomingStream::Fetch(FetchDataReceiver::new(
                 request_id,
@@ -982,28 +984,31 @@ mod tests {
         Fetch, FetchEncoder, FetchState, PADDING_STREAM, StreamDecoder, StreamFrame, SubgroupState,
         decode_datagram, encode_datagram, encode_fetch_header, get_fetch_field,
     };
-    use crate::modules::moqt::{
-        control_plane::{
-            constants::TerminationErrorCode,
-            control_messages::{
-                key_value_pair::{KeyValuePair, VariantType},
-                messages::parameters::{group_order::GroupOrder, location::Location},
+    use crate::modules::{
+        moqt::{
+            control_plane::{
+                constants::TerminationErrorCode,
+                control_messages::{
+                    key_value_pair::{KeyValuePair, VariantType},
+                    messages::parameters::{group_order::GroupOrder, location::Location},
+                },
+            },
+            data_plane::object::{
+                MAX_WIRE_DECLARED_LENGTH,
+                canonical_object::{ForwardingPreference, Object, SubgroupStart},
+                extension_headers::ExtensionHeaders,
+                object_status::ObjectStatus,
+                unencodable_object::UnencodableObject,
+            },
+            domains::connection::WireTrackAlias,
+            runtime::dispatch::incoming_object::IncomingDatagram,
+            version::{
+                SubgroupEncoder, Version,
+                draft18::codec::{DecodeError, put_vi64},
             },
         },
-        data_plane::object::{
-            MAX_WIRE_DECLARED_LENGTH,
-            canonical_object::{ForwardingPreference, Object, SubgroupStart},
-            extension_headers::ExtensionHeaders,
-            object_status::ObjectStatus,
-            unencodable_object::UnencodableObject,
-        },
-        runtime::dispatch::incoming_object::IncomingDatagram,
-        version::{
-            SubgroupEncoder, Version,
-            draft18::codec::{DecodeError, put_vi64},
-        },
+        test_support::{decode_stream, wire_noise},
     };
-    use crate::modules::test_support::{decode_stream, wire_noise};
 
     #[test]
     fn a_stream_of_any_bytes_yields_no_more_frames_than_bytes() {
@@ -1074,7 +1079,7 @@ mod tests {
         }]);
         let mut end_of_group = object(3, 4, subgroup(2), b"");
         end_of_group.status = ObjectStatus::EndOfGroup;
-        let mut encoder = SubgroupEncoder::new(Version::Draft18, 9);
+        let mut encoder = SubgroupEncoder::new(Version::Draft18, WireTrackAlias::new(9));
         let mut stream = encoder
             .header(SubgroupStart {
                 group_id: 3,
@@ -1131,7 +1136,7 @@ mod tests {
         // Arrange: a 300-byte payload takes a two-byte length, 0x81 0x2c
         let payload: &'static [u8] = &[7; 300];
         let sent = object(3, 0, subgroup(2), payload);
-        let mut subgroup_encoder = SubgroupEncoder::new(Version::Draft18, 9);
+        let mut subgroup_encoder = SubgroupEncoder::new(Version::Draft18, WireTrackAlias::new(9));
         let subgroup_header = subgroup_encoder
             .header(SubgroupStart {
                 group_id: 3,
@@ -1170,7 +1175,7 @@ mod tests {
     #[test]
     fn an_object_split_across_reads_is_its_head_then_its_payload_as_it_arrives() {
         // Arrange: the header, the object's head and two payload bytes first
-        let mut encoder = SubgroupEncoder::new(Version::Draft18, 9);
+        let mut encoder = SubgroupEncoder::new(Version::Draft18, WireTrackAlias::new(9));
         let mut stream = encoder
             .header(SubgroupStart {
                 group_id: 3,
@@ -1220,7 +1225,7 @@ mod tests {
     #[test]
     fn a_stream_ending_inside_a_payload_is_an_error() {
         // Arrange: the object's head announces 8 payload bytes, then FIN
-        let mut encoder = SubgroupEncoder::new(Version::Draft18, 9);
+        let mut encoder = SubgroupEncoder::new(Version::Draft18, WireTrackAlias::new(9));
         let mut stream = encoder
             .header(SubgroupStart {
                 group_id: 3,
@@ -1395,7 +1400,7 @@ mod tests {
     #[test]
     fn a_does_not_exist_object_fails_and_the_next_object_takes_its_place() {
         // Arrange
-        let mut encoder = SubgroupEncoder::new(Version::Draft18, 9);
+        let mut encoder = SubgroupEncoder::new(Version::Draft18, WireTrackAlias::new(9));
         encoder.object(&object(3, 0, subgroup(0), b"a")).unwrap();
         let mut unencodable = object(3, 1, subgroup(0), b"");
         unencodable.status = ObjectStatus::DoesNotExist;
@@ -1716,11 +1721,14 @@ mod tests {
             Fetch, FetchEncoder, FetchState, StreamDecoder, StreamFrame, SubgroupObjectField,
             SubgroupState, encode_fetch_header,
         };
-        use crate::modules::moqt::{
-            data_plane::object::canonical_object::{Object, SubgroupStart},
-            version::{SubgroupEncoder, Version},
+        use crate::modules::{
+            moqt::{
+                data_plane::object::canonical_object::{Object, SubgroupStart},
+                domains::connection::WireTrackAlias,
+                version::{SubgroupEncoder, Version},
+            },
+            test_support::{cuts, decode_in_chunks, object_strategies},
         };
-        use crate::modules::test_support::{cuts, decode_in_chunks, object_strategies};
 
         fn subgroup_objects(frames: Vec<StreamFrame>) -> (Option<SubgroupStart>, Vec<Object>) {
             let mut frames = frames.into_iter();
@@ -1760,7 +1768,7 @@ mod tests {
                 cuts in cuts(),
             ) {
                 // Arrange
-                let mut encoder = SubgroupEncoder::new(Version::Draft18, 9);
+                let mut encoder = SubgroupEncoder::new(Version::Draft18, WireTrackAlias::new(9));
                 let mut stream = encoder.header(start).unwrap();
                 for object in &objects {
                     stream.extend_from_slice(&encoder.object(object).unwrap());

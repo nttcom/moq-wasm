@@ -82,8 +82,8 @@ impl Subscriber {
                 .await;
             let reservation = connection.reserve_request_id().await?;
             let subscribe_update = SubscribeUpdate {
-                request_id: reservation.request_id(),
-                subscription_request_id,
+                request_id: reservation.request_id().get(),
+                subscription_request_id: subscription_request_id.get(),
                 start_location: start_on(&connection),
                 end_group: option.end_group,
                 subscriber_priority: option.subscriber_priority,
