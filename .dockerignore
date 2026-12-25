@@ -13,8 +13,6 @@ node_modules
 **/.venv
 sdk/js/pkg
 
-.env
-.env.*
 **/.env
 **/.env.*
 **/*.pem
