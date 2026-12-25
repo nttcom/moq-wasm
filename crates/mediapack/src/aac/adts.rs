@@ -33,8 +33,8 @@ fn parse_header(data: &[u8]) -> Result<Option<AdtsHeader>> {
         ((data[3] & 0x03) as usize) << 11 | (data[4] as usize) << 3 | (data[5] >> 5) as usize;
     let header_length = if protection_absent { 7 } else { 9 };
     ensure!(
-        frame_length >= header_length,
-        "ADTS frame length {frame_length} shorter than its header"
+        frame_length > header_length,
+        "ADTS frame length {frame_length} leaves no payload after its header"
     );
     Ok(Some(AdtsHeader {
         config: AudioSpecificConfig::new(object_type, sample_rate, channel_configuration),
@@ -153,6 +153,15 @@ mod tests {
     }
 
     #[test]
+    fn rejects_a_frame_with_no_payload() {
+        // Arrange: frame_length 7, the header alone
+        let header = [0xFF, 0xF1, 0x4C, 0x40, 0x00, 0xFF, 0xFC];
+
+        // Act / Assert
+        assert!(parse_header(&header).is_err());
+    }
+
+    #[test]
     fn writes_the_adts_header_of_aac_lc_48k_mono() {
         // Act
         let header = write_header(&mono_48k(), 3).unwrap();
@@ -203,7 +212,7 @@ mod tests {
         proptest! {
             #[test]
             fn frames_read_back_however_the_stream_is_chunked(
-                payloads in vec(vec(any::<u8>(), 0..300), 1..8),
+                payloads in vec(vec(any::<u8>(), 1..300), 1..8),
                 cuts in cuts(),
             ) {
                 // Arrange

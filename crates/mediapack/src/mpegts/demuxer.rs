@@ -22,6 +22,12 @@ use crate::{
 /// because repeated PMTs can register thousands of them.
 const MAX_PENDING_BYTES: usize = 16 * 1024 * 1024;
 
+/// The bytes of one audio PES packet: 64 KiB of payload after the longest PES
+/// header (9 + 255 bytes). Only video may leave PES_packet_length unbounded
+/// (ISO 13818-1 §2.4.3.7), and one packet of tiny ADTS frames expands many times
+/// over in memory.
+const MAX_AUDIO_PES_BYTES: usize = 64 * 1024 + 264;
+
 #[derive(Default)]
 pub struct Demuxer {
     packets: PacketReader,
@@ -120,6 +126,11 @@ impl Demuxer {
             self.flush_pes(packet.pid, events)?;
         }
         if let Some(stream) = self.streams.get_mut(&packet.pid) {
+            anyhow::ensure!(
+                stream.kind != StreamKind::AacAdts
+                    || stream.pending.len() + packet.payload.len() <= MAX_AUDIO_PES_BYTES,
+                "an audio PES packet exceeds {MAX_AUDIO_PES_BYTES} bytes"
+            );
             anyhow::ensure!(
                 self.pending_bytes + packet.payload.len() <= MAX_PENDING_BYTES,
                 "incomplete PES packets exceed {MAX_PENDING_BYTES} bytes"
@@ -631,10 +642,7 @@ mod tests {
             .push(PAT_PID, &pat_section(0x1000))
             .push(
                 0x1000,
-                &pmt_section(&[
-                    (VIDEO_PID, STREAM_TYPE_H264),
-                    (AUDIO_PID, STREAM_TYPE_AAC_ADTS),
-                ]),
+                &pmt_section(&[(VIDEO_PID, STREAM_TYPE_H264), (AUDIO_PID, STREAM_TYPE_H264)]),
             )
             .push(VIDEO_PID, &over_half)
             .push(AUDIO_PID, &over_half)
@@ -645,6 +653,35 @@ mod tests {
 
         // Assert
         assert!(error.contains("incomplete PES packets"), "{error}");
+    }
+
+    #[test]
+    fn rejects_an_audio_pes_packet_over_64_kib() {
+        // Arrange
+        let audio = pes_packet(0xC0, 90_000, None, &vec![0; 100 * 1024]);
+        let stream = program_tables().push(AUDIO_PID, &audio).build();
+
+        // Act
+        let result = Demuxer::new().push(&stream);
+
+        // Assert
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn takes_a_1_mib_video_pes_packet() {
+        // Arrange
+        let filler = [&[0x0C][..], &vec![0xFF; 1024 * 1024]].concat();
+        let keyframe = with_start_codes([&FIXTURE_SPS[..], &FIXTURE_PPS, &IDR_SLICE, &filler]);
+        let stream = program_tables()
+            .push(VIDEO_PID, &pes_packet(0xE0, 90_000, None, &keyframe))
+            .build();
+
+        // Act
+        let (_, events) = demux_all(&stream);
+
+        // Assert
+        assert_eq!(video_samples(&events).len(), 1);
     }
 
     #[test]
