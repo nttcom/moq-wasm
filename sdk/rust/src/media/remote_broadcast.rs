@@ -20,10 +20,10 @@ pub struct RemoteBroadcast {
 /// How `RemoteBroadcast::follow` subscribes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FollowOptions {
-    /// The Subscriber Priority (draft-14 §7.1);
+    /// The Subscriber Priority (draft-18 §7.1);
     /// `SubscribeOptions::default().priority` by default.
     pub priority: u8,
-    /// The DELIVERY TIMEOUT (draft-14 §9.2.1.2), 2 s by default: on a
+    /// The DELIVERY TIMEOUT (draft-18 §10.2.4), 2 s by default: on a
     /// congested link the relay drops an object that would arrive later.
     /// `None` has every object sent.
     pub delivery_timeout: Option<Duration>,

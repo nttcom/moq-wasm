@@ -38,7 +38,7 @@ export type SourceOptions = {
   /// The Opus audio has no CMAF track.
   cmaf?: boolean
   /// `'datagram'` sends each audio object in a datagram of its own
-  /// (draft-ietf-moq-transport-14 §10.3), so a lost packet stays lost instead
+  /// (draft-ietf-moq-transport-18 §11.3), so a lost packet stays lost instead
   /// of holding up the audio behind it as on `'stream'`, the default. The
   /// catalog marks the track for this SDK's players, which read it object by
   /// object; a player that reads groups gets no audio. On a session that

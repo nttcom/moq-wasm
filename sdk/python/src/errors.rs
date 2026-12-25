@@ -12,15 +12,15 @@ use pyo3::{
 
 use crate::runtime::while_attachable;
 
-/// draft-14 defines no code for DUPLICATE_SUBSCRIPTION, so `RequestError.code` takes draft-18's
-/// (§10.6) on every draft.
+/// The SDK's error code numbers have none for DUPLICATE_SUBSCRIPTION, so
+/// `RequestError.code` takes the wire's (draft-18 §10.6).
 const DUPLICATE_SUBSCRIPTION: u64 = 0x19;
 
 create_exception!(
     moq_wasm,
     RequestError,
     PyRuntimeError,
-    "A request the peer rejected or that failed, with the draft-14 error code of its message, or draft-18's DUPLICATE_SUBSCRIPTION."
+    "A request the peer rejected or that failed, with the SDK's error code for its message, or draft-18's DUPLICATE_SUBSCRIPTION."
 );
 
 pub(crate) fn request_error(error: ClientRequestError) -> PyErr {

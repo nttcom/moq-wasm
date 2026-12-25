@@ -181,7 +181,7 @@ async def test_writes_report_the_group_each_object_went_into(relay_url):
     catalog = await within(track.write_group(b"catalog"))
     received = [await within(objects.__anext__()) for _ in range(4)]
 
-    # Assert: objects of different groups may arrive in either order (draft-14 §2.3.1)
+    # Assert: objects of different groups may arrive in either order (draft-18 §2.3.1)
     assert [first, same, second, catalog] == [first, first, first + 1, first + 2]
     assert sorted((obj.group_id, obj.payload) for obj in received) == [
         (first, b"v1"),
@@ -220,7 +220,7 @@ async def test_concurrent_writes_each_reach_the_subscriber_in_the_order_they_wer
     groups = await within(asyncio.gather(*(track.write_group(payload) for payload in payloads)))
     received = [await within(objects.__anext__()) for _ in payloads]
 
-    # Assert: objects of different groups may arrive in either order (draft-14 §2.3.1)
+    # Assert: objects of different groups may arrive in either order (draft-18 §2.3.1)
     assert groups == list(range(groups[0], groups[0] + len(payloads)))
     assert sorted((obj.group_id, obj.payload) for obj in received) == list(zip(groups, payloads))
     await close_all(subscriber, publisher)

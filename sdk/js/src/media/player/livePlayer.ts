@@ -465,7 +465,7 @@ export class LivePlayer {
       session = shared.session
       namespace = shared.namespace
     }
-    validateKeyRing(session, this.keys)
+    validateKeyRing(this.keys)
     const catalog = given
       ? undefined
       : (shared ??
@@ -815,7 +815,7 @@ export class LivePlayer {
     })
   }
 
-  /// Sets the Subscriber Priority of the video (draft-14 §7.2), an integer
+  /// Sets the Subscriber Priority of the video (draft-18 §7.2), an integer
   /// from 0 to 255 that is 128 until set: among the tracks a session
   /// receives, the relay sends those of a lower value first. The audio stays
   /// at 32, the text tracks at 16 and the catalog at 0, so a video at 32 or

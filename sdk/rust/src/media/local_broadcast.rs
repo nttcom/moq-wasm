@@ -74,7 +74,7 @@ impl BroadcastBuilder {
         event_timeline(&self.broadcast, name, retention).await
     }
 
-    /// PUBLISH_NAMESPACE (draft-14 §9.23). Fails when the relay refuses it.
+    /// PUBLISH_NAMESPACE (draft-18 §10.15). Fails when the relay refuses it.
     pub async fn announce(self) -> anyhow::Result<LocalBroadcast> {
         self.broadcast.announce().await?;
         Ok(LocalBroadcast {
@@ -115,7 +115,7 @@ impl LocalBroadcast {
     /// Ends the broadcast as MSF draft-02 §11.4 does
     /// (`broadcast::Broadcast::close`): the media sources send the media they
     /// queued, then PUBLISH_DONE ends their tracks, the other tracks and then
-    /// the catalog, and PUBLISH_NAMESPACE_DONE (draft-14 §9.26) follows. The
+    /// the catalog, and PUBLISH_NAMESPACE_DONE (draft-18 §6.2) follows. The
     /// sources' pushes fail from the call on. Every step runs even when one
     /// fails, as once the session ended; the first failure is returned.
     pub async fn close(self) -> anyhow::Result<()> {

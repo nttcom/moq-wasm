@@ -17,7 +17,7 @@ export type CatalogDecryptionError = 'missing-key' | 'wrong-key' | 'not-encrypte
 
 export type BroadcastCatalogOptions = {
   deliveryObserver?: DeliveryObserver
-  /// Decrypts the catalog track with these keys; requires MoQT draft-18.
+  /// Decrypts the catalog track with these keys.
   keys?: KeyRing
   /// Receives the catalog's logs instead of the console. What it throws is
   /// reported with `reportError`.
@@ -48,7 +48,7 @@ export type BroadcastCatalogListener = {
 type Latest = { kind: 'catalog'; text: string } | { kind: 'absent'; done: PublishDone | undefined }
 
 /// The catalog of one broadcast, subscribed once for every reader on the
-/// session: draft-ietf-moq-transport-14 §9.7 forbids a second subscription to
+/// session: draft-ietf-moq-transport-18 §5.1 forbids a second subscription to
 /// the same track on one session, so `LivePlayer`s that play sources of one
 /// broadcast, and the page itself, share one.
 export class BroadcastCatalog {
@@ -66,7 +66,7 @@ export class BroadcastCatalog {
     readonly namespace: string[],
     options: BroadcastCatalogOptions = {}
   ) {
-    validateKeyRing(session, options.keys)
+    validateKeyRing(options.keys)
     const onLog = options.onLog
     this.context = {
       session,

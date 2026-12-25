@@ -10,7 +10,7 @@ type Location = { groupId: bigint; objectId: bigint }
 
 type Held = Location & { object: SubgroupObjectWithLoc; heldAtMs: number }
 
-/// Releases the objects of a track sent in datagrams (draft-14 §10.3) in
+/// Releases the objects of a track sent in datagrams (draft-18 §11.3) in
 /// location order. Datagrams carry no End of Group, so the first object of a
 /// later group is released at once. An object whose predecessor in its group
 /// has not arrived waits up to `REORDER_HOLD_MS` for it, and one at or before

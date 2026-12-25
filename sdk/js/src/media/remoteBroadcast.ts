@@ -117,7 +117,7 @@ export class RemoteBroadcast {
     readonly namespace: string[],
     private readonly options: RemoteBroadcastOptions = {}
   ) {
-    validateKeyRing(session, options.keys)
+    validateKeyRing(options.keys)
     const onLog = options.onLog
     this.log = onLog
       ? (level, message) => callPage(() => onLog(level, message))

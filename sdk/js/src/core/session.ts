@@ -21,7 +21,7 @@ export type ReceivedObject = {
   readonly groupId: bigint
   readonly subgroupId: bigint
   readonly objectId: bigint
-  /// The draft-14 Object Status (§10.2.1.1); `undefined` for an object with a payload.
+  /// The Object Status (draft-18 §11.2.1.1); `undefined` for an object with a payload.
   readonly objectStatus: number | undefined
   readonly objectPayload: Uint8Array
   readonly objectPayloadLength: number
@@ -100,7 +100,7 @@ async function throwIfSessionLost(session: MoqSession, closedByCaller: () => boo
   throw new SessionClosedError(closeInfo)
 }
 
-export type MoqVersion = 'draft-14' | 'draft-18' | 'draft-23'
+export type MoqVersion = 'draft-18' | 'draft-23'
 
 export type TransportStats = {
   readonly sentBytes: number
@@ -113,7 +113,7 @@ export type MoqConnectOptions = {
   /// session before the token expires, so the session can hand the relay a later token without
   /// reconnecting.
   token?: string | (() => Promise<string>)
-  /// The drafts offered to the relay, most preferred first; draft-18, then draft-14, when omitted.
+  /// The drafts offered to the relay, most preferred first; draft-18 when omitted.
   /// draft-23 is offered only when listed.
   versions?: MoqVersion[]
 }
@@ -124,10 +124,10 @@ export type PublishTrackOptions = {
   retentionMs?: number
   /// Also send `PUBLISH` so the relay takes the track before anyone subscribes (announce the namespace first).
   publish?: boolean
-  /// Send each object as an unreliable datagram (draft-14 §10.3; objects exceeding the path MTU, ~1 KB safe limit, are dropped; read via async iterator, not `groups()`).
+  /// Send each object as an unreliable datagram (draft-18 §11.3; objects exceeding the path MTU, ~1 KB safe limit, are dropped; read via async iterator, not `groups()`).
   /// Rejects if re-registered with a different mode after objects exist.
   datagram?: boolean
-  /// Publisher Priority (draft-14 §7.1, 0–255, default 128; lower is sent first among this session's tracks).
+  /// Publisher Priority (draft-18 §7.1, 0–255, default 128; lower is sent first among this session's tracks).
   priority?: number
 }
 
@@ -151,15 +151,15 @@ export type MoqRangeFilter = {
 export type MoqSubscribeOptions = {
   filter?: 'largestObject' | 'nextGroupStart'
   forward?: boolean
-  /// Subscriber Priority (draft-14 §7.2, default 128; lower goes first).
+  /// Subscriber Priority (draft-18 §7.2, default 128; lower goes first).
   priority?: number
-  /// `DELIVERY TIMEOUT` in ms (draft-14 §9.2.1.2): measured from relay receipt; on expiry the relay resets that subgroup stream and skips its remaining objects (omitted disables timeout-based resets).
+  /// `DELIVERY TIMEOUT` in ms (draft-18 §10.2.4): measured from relay receipt; on expiry the relay resets that subgroup stream and skips its remaining objects (omitted disables timeout-based resets).
   deliveryTimeoutMs?: number
-  /// `RENDEZVOUS_TIMEOUT` in ms (draft-18 §10.2.6): the relay holds the `SUBSCRIBE` this long for a publisher to appear (capped by the relay) and rejects it with `RequestErrorCode.Timeout` if none does. Omitted, or on draft-14, a track without a publisher is rejected at once with `TrackDoesNotExist`.
+  /// `RENDEZVOUS_TIMEOUT` in ms (draft-18 §10.2.6): the relay holds the `SUBSCRIBE` this long for a publisher to appear (capped by the relay) and rejects it with `RequestErrorCode.Timeout` if none does. Omitted, a track without a publisher is rejected at once with `TrackDoesNotExist`.
   rendezvousTimeoutMs?: number
-  /// Group Order (draft-14 §7, default `'ascending'`; immutable after `SUBSCRIBE`). `'ascending'` sends older groups first (delay grows on congestion); `'descending'` sends newest first (older groups arrive late or drop with `deliveryTimeoutMs`).
+  /// Group Order (draft-18 §7, default `'ascending'`; immutable after `SUBSCRIBE`). `'ascending'` sends older groups first (delay grows on congestion); `'descending'` sends newest first (older groups arrive late or drop with `deliveryTimeoutMs`).
   groupOrder?: 'ascending' | 'descending'
-  /// Decrypts the track with these keys; requires MoQT draft-18. Undecryptable
+  /// Decrypts the track with these keys. Undecryptable
   /// objects are dropped without ending the subscription.
   keys?: KeyRing
   /// The relay sends only the objects that pass these filters. Requires draft-23 (offer it with
@@ -172,7 +172,7 @@ export type MoqSubscribeOptions = {
 export type MoqSubscribeGroupStartOptions = Omit<MoqSubscribeOptions, 'filter' | 'forward'>
 
 export type MoqFetchOptions = {
-  /// Decrypts the fetched track with these keys; requires MoQT draft-18.
+  /// Decrypts the fetched track with these keys.
   /// Undecryptable objects are dropped.
   keys?: KeyRing
   /// As `MoqSubscribeOptions.rangeFilters`.
@@ -261,7 +261,7 @@ type WasmObject = Pick<
 type WasmStream = Pick<Moqt.FetchStream, 'next' | 'free'>
 type WasmNamespaceWatch = Pick<Moqt.NamespaceWatch, 'next' | 'close' | 'free'>
 
-/// A request the relay rejects throws a `RequestError` with the draft-14 code.
+/// A request the relay rejects throws a `RequestError` with one of the `RequestErrorCode` numbers.
 export class MoqSession {
   readonly closed: Promise<CloseInfo>
   private open = true
@@ -335,7 +335,7 @@ export class MoqSession {
     return new MoqSubscription(subscription, this)
   }
 
-  /// SUBSCRIBE with a joining FETCH (draft-14 §9.16.2): the objects of the group
+  /// SUBSCRIBE with a joining FETCH (draft-18 §10.12.2): the objects of the group
   /// the largest object is in come first.
   async subscribeCurrentGroup(
     namespace: string[],
@@ -386,7 +386,7 @@ export class MoqSession {
     return new MoqSubscription(subscription, this)
   }
 
-  /// `end` is the End Location of draft-14 §9.16.1: the last object plus 1,
+  /// `end` is the End Location of draft-18 §10.12.1: the last object plus 1,
   /// with Object 0 meaning the whole group.
   async fetch(
     namespace: string[],
@@ -546,7 +546,7 @@ export class MoqSubscription implements AsyncIterable<ReceivedObject> {
     await this.call(() => this.inner.setForward(forward))
   }
 
-  /// Changes the Subscriber Priority (draft-14 §7.1): the relay sends a lower
+  /// Changes the Subscriber Priority (draft-18 §7.1): the relay sends a lower
   /// value first, and orders what it has not sent yet by the new value.
   async setPriority(priority: number): Promise<void> {
     checkInteger('subscriber priority', priority, 0, 0xff)
