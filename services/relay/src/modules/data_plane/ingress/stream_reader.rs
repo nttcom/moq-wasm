@@ -9,7 +9,9 @@ use crate::modules::{
         cache::{
             cached_object::{CachedObject, object_memory_len},
             subgroup_key::SubgroupKey,
-            track_cache::{OpenSubgroupGuard, PartialObjectWriter, TrackCache},
+            track_cache::{
+                OpenSubgroupGuard, PIECE_OVERHEAD_BYTES, PartialObjectWriter, TrackCache,
+            },
             unfinished_bytes::UnfinishedObject,
         },
         ingress::ingest_task::TrackIngest,
@@ -120,7 +122,7 @@ pub(crate) async fn read_stream(
                     tracing::error!(track_namespace = %track_key.track_namespace, track_name = %track_key.track_name, "payload received outside an object");
                     return;
                 };
-                if !count_unfinished(bytes, data.len(), &span, &track_key) {
+                if !count_unfinished(bytes, data.len() + PIECE_OVERHEAD_BYTES, &span, &track_key) {
                     return;
                 }
                 writer.append(data);
@@ -473,9 +475,9 @@ mod tests {
     async fn the_extension_headers_of_an_arriving_object_count_against_the_limit() {
         // Arrange: room for one object with 100 header pairs, not for two
         let headers = 100 * size_of::<KeyValuePair>() as u64;
-        let held = OBJECT_OVERHEAD_BYTES + headers + 1;
+        let held = OBJECT_OVERHEAD_BYTES + headers + PIECE + 1;
         let mut harness = RelayHarness::new();
-        harness.limit_unfinished_bytes(2 * held - 2);
+        harness.limit_unfinished_bytes(2 * held - PIECE - 2);
         let first = harness.open_upstream_stream();
         send_all(&first, arriving_with_headers(0, 100));
         wait_until(|| harness.unfinished_bytes() == held)
@@ -491,6 +493,8 @@ mod tests {
         assert_eq!(harness.unfinished_bytes(), held);
     }
 
+    const PIECE: u64 = PIECE_OVERHEAD_BYTES as u64;
+
     fn arriving(subgroup_id: u64, piece: &'static [u8]) -> Vec<SubgroupPart> {
         vec![
             make_header_with(0, subgroup_id, false),
@@ -501,14 +505,15 @@ mod tests {
 
     #[tokio::test]
     async fn a_stream_over_the_unfinished_bytes_limit_is_stopped_and_the_others_finish() {
-        // Arrange: two objects arriving, 8 of the 16 bytes held
+        // Arrange: two objects arriving, room for a third whose piece has 8 bytes
         let mut harness = RelayHarness::new();
-        harness.limit_unfinished_bytes(3 * OBJECT_OVERHEAD_BYTES + 16);
+        harness.limit_unfinished_bytes(3 * (OBJECT_OVERHEAD_BYTES + PIECE) + 16);
         let mut first = harness.open_upstream_stream();
         send_all(&first, arriving(0, b"keyf"));
         let mut second = harness.open_upstream_stream();
         send_all(&second, arriving(1, b"keyf"));
-        wait_until(|| harness.unfinished_bytes() == 2 * OBJECT_OVERHEAD_BYTES + 8)
+        let held = 2 * (OBJECT_OVERHEAD_BYTES + PIECE + 4);
+        wait_until(|| harness.unfinished_bytes() == held)
             .await
             .unwrap();
 
@@ -524,7 +529,7 @@ mod tests {
         }
 
         // Assert
-        assert_eq!(held_after_the_stop, 2 * OBJECT_OVERHEAD_BYTES + 8);
+        assert_eq!(held_after_the_stop, held);
         assert_eq!(harness.unfinished_bytes(), 0);
         // The mock's objects are all of subgroup 0; the newest one's is not cached.
         assert_eq!(
@@ -555,7 +560,7 @@ mod tests {
             let harness = RelayHarness::new();
             let mut stream = harness.open_upstream_stream();
             send_all(&stream, arriving(0, b"keyf"));
-            wait_until(|| harness.unfinished_bytes() == OBJECT_OVERHEAD_BYTES + 4)
+            wait_until(|| harness.unfinished_bytes() == OBJECT_OVERHEAD_BYTES + PIECE + 4)
                 .await
                 .unwrap();
 

@@ -16,8 +16,9 @@ pub(crate) const fn session_byte_limit(peer: SessionPeer) -> u64 {
 }
 
 /// The bytes of one publisher session's objects that are still arriving:
-/// their payload pieces, their extension headers as decoded and
-/// `OBJECT_OVERHEAD_BYTES` each. The session may hold them up to a limit.
+/// their payload pieces with `PIECE_OVERHEAD_BYTES` each, their extension
+/// headers as decoded and `OBJECT_OVERHEAD_BYTES` each. The session may hold
+/// them up to a limit.
 #[derive(Debug)]
 pub(crate) struct UnfinishedBytes {
     pub(crate) publisher_session_id: SessionId,

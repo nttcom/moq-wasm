@@ -66,7 +66,7 @@ pub(crate) use ledger::MAX_SUBGROUPS_PER_GROUP;
 pub(crate) use open_subgroup::{
     GroupRunsToken, NextDatagram, NextObject, OpenSubgroupGuard, PartialObjectWriter, SubgroupRun,
 };
-pub(crate) use partial_object::{PartialEnd, PartialObject};
+pub(crate) use partial_object::{PIECE_OVERHEAD_BYTES, PartialEnd, PartialObject};
 
 pub(crate) struct TrackCache {
     ledger: RwLock<Ledger>,

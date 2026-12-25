@@ -10,7 +10,8 @@ use bytes::Bytes;
 use moqt::object::{DataStreamResetCode, SubgroupPart};
 
 use crate::modules::data_plane::cache::{
-    cached_object::OBJECT_OVERHEAD_BYTES, track_cache::NextObject,
+    cached_object::OBJECT_OVERHEAD_BYTES,
+    track_cache::{NextObject, PIECE_OVERHEAD_BYTES},
 };
 use crate::modules::domain::object_cursor::ObjectCursor;
 use crate::modules::test_support::relay_harness::{
@@ -823,9 +824,9 @@ async fn a_reset_object_is_freed_while_its_subscriber_blocks_the_send() {
             last: false,
         });
     }
-    let arrived = (OBJECT_OVERHEAD_BYTES + PIECES as u64) as usize;
+    let arrived = OBJECT_OVERHEAD_BYTES + (PIECES * (1 + PIECE_OVERHEAD_BYTES)) as u64;
     within(async {
-        while harness.unfinished_bytes() != arrived as u64 {
+        while harness.unfinished_bytes() != arrived {
             tokio::task::yield_now().await;
         }
     })
