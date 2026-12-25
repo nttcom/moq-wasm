@@ -3,6 +3,7 @@ use std::{
     convert::Infallible,
     error::Error,
     future::Future,
+    io::{self, ErrorKind},
     net::{IpAddr, SocketAddr},
     sync::Arc,
     time::Duration,
@@ -25,6 +26,7 @@ use serde_json::json;
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     net::TcpListener,
+    sync::watch,
     task::JoinHandle,
 };
 
@@ -37,10 +39,20 @@ pub type JsonResponse = Response<Full<Bytes>>;
 /// it closes them.
 const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(620);
 
+/// The wait after a failed accept. With no file descriptor left the connection
+/// stays in the backlog, so the next accept fails at once.
+const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
+
+/// How long a drain waits for the requests in progress. Cloud Run kills the
+/// process 10 s after `SIGTERM` and telemetry still has to flush in that time.
+const DRAIN_LIMIT: Duration = Duration::from_secs(8);
+
 /// Accepts connections on a listener and serves each over HTTP/1 on its own
-/// task. Dropping it stops accepting; connections already open run to their end.
+/// task. Dropping it stops accepting; connections already open run to their end
+/// if the runtime lives that long. `drain` waits for them.
 pub struct HttpServer {
     accept_handle: JoinHandle<()>,
+    drain_sender: watch::Sender<()>,
 }
 
 impl HttpServer {
@@ -53,25 +65,67 @@ impl HttpServer {
         B::Error: Into<Box<dyn Error + Send + Sync>>,
     {
         let handler = Arc::new(handler);
+        let (drain_sender, drain_receiver) = watch::channel(());
         let accept_handle = tokio::spawn(async move {
             loop {
-                let (stream, peer) = match listener.accept().await {
-                    Ok(accepted) => accepted,
-                    Err(error) => {
-                        tracing::warn!(%error, "accept failed");
-                        continue;
-                    }
-                };
+                let (stream, peer) = accept_next(|| listener.accept()).await;
                 let handler = Arc::clone(&handler);
-                tokio::spawn(serve_connection(stream, handler, peer));
+                tokio::spawn(serve_connection(
+                    stream,
+                    handler,
+                    peer,
+                    drain_receiver.clone(),
+                ));
             }
         });
-        Self { accept_handle }
+        Self {
+            accept_handle,
+            drain_sender,
+        }
+    }
+
+    /// Stops accepting, closes idle connections, and waits up to `DRAIN_LIMIT`
+    /// for the others to finish their current request. A request still running
+    /// then is cut, so no handler runs once this returns. A connection still in
+    /// the listen backlog is reset unanswered.
+    pub async fn drain(mut self) {
+        self.accept_handle.abort();
+        // Until it has ended, the accept loop may still spawn a connection.
+        let _ = (&mut self.accept_handle).await;
+        self.drain_sender.send_replace(());
+        self.drain_sender.closed().await;
     }
 }
 
-async fn serve_connection<S, H, F, B>(stream: S, handler: Arc<H>, peer: SocketAddr)
+async fn accept_next<T, F>(mut accept: impl FnMut() -> F) -> T
 where
+    F: Future<Output = io::Result<T>>,
+{
+    loop {
+        match accept().await {
+            Ok(accepted) => return accepted,
+            Err(error) => {
+                tracing::warn!(%error, "accept failed");
+                let one_connection_only = matches!(
+                    error.kind(),
+                    ErrorKind::ConnectionAborted | ErrorKind::ConnectionReset
+                );
+                if !one_connection_only {
+                    tokio::time::sleep(ACCEPT_RETRY_DELAY).await;
+                }
+            }
+        }
+    }
+}
+
+/// Holds `drain_receiver` until the connection and its handler are dropped,
+/// which is what `HttpServer::drain` waits for.
+async fn serve_connection<S, H, F, B>(
+    stream: S,
+    handler: Arc<H>,
+    peer: SocketAddr,
+    mut drain_receiver: watch::Receiver<()>,
+) where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     H: Fn(Request<Incoming>, SocketAddr) -> F + Send + Sync + 'static,
     F: Future<Output = Response<B>> + Send + 'static,
@@ -83,12 +137,26 @@ where
         let response = handler(request, peer);
         async move { Ok::<_, Infallible>(response.await) }
     });
-    if let Err(error) = http1::Builder::new()
+    let connection = http1::Builder::new()
         .timer(TokioTimer::new())
         .header_read_timeout(HEADER_READ_TIMEOUT)
-        .serve_connection(TokioIo::new(stream), service)
-        .await
-    {
+        .serve_connection(TokioIo::new(stream), service);
+    tokio::pin!(connection);
+    let closed = tokio::select! {
+        // First, so that a request this connection has already received is answered.
+        biased;
+        closed = connection.as_mut() => closed,
+        // An error means `HttpServer` was dropped, which leaves connections alone.
+        Ok(()) = drain_receiver.changed() => {
+            connection.as_mut().graceful_shutdown();
+            let Ok(closed) = tokio::time::timeout(DRAIN_LIMIT, connection).await else {
+                tracing::warn!(remote_address = %peer, "request cut by the shutdown");
+                return;
+            };
+            closed
+        }
+    };
+    if let Err(error) = closed {
         tracing::debug!(%peer, %error, "connection closed with error");
     }
 }
@@ -131,7 +199,7 @@ pub fn empty_response(status: StatusCode) -> JsonResponse {
 /// Waits for `SIGINT` (Ctrl-C) or, on Unix, `SIGTERM`. As PID 1 in a container
 /// the process has no default `SIGTERM` action, so `docker stop` and Cloud Run
 /// would otherwise wait for `SIGKILL` and drop buffered telemetry.
-pub async fn shutdown_signal() -> std::io::Result<()> {
+pub async fn shutdown_signal() -> io::Result<()> {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};
@@ -252,7 +320,8 @@ mod tests {
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt, DuplexStream},
         net::TcpStream,
-        time::Sleep,
+        sync::{Notify, oneshot},
+        time::{Instant, Sleep},
     };
 
     use super::*;
@@ -271,7 +340,13 @@ mod tests {
     {
         let (client, server) = tokio::io::duplex(64 * 1024);
         let peer = "127.0.0.1:0".parse().unwrap();
-        let task = tokio::spawn(serve_connection(server, Arc::new(handler), peer));
+        let (_, drain_receiver) = watch::channel(());
+        let task = tokio::spawn(serve_connection(
+            server,
+            Arc::new(handler),
+            peer,
+            drain_receiver,
+        ));
         (client, task)
     }
 
@@ -452,6 +527,39 @@ mod tests {
         assert!(answer.ends_with("0\r\n\r\n"), "{answer}");
     }
 
+    async fn time_to_accept_after(failures: Vec<io::Error>) -> Duration {
+        tokio::time::pause();
+        let started = Instant::now();
+        let mut results = failures.into_iter().map(Err).chain([Ok(())]);
+        accept_next(|| std::future::ready(results.next().unwrap())).await;
+        started.elapsed()
+    }
+
+    #[tokio::test]
+    async fn an_accept_that_keeps_failing_is_retried_after_a_wait_each_time() {
+        // Arrange
+        let no_descriptors = (0..3).map(|_| io::Error::other("too many open files"));
+
+        // Act
+        let waited = time_to_accept_after(no_descriptors.collect()).await;
+
+        // Assert: the timer rounds each wait up to the next millisecond
+        assert!(waited >= ACCEPT_RETRY_DELAY * 3, "{waited:?}");
+        assert!(waited < ACCEPT_RETRY_DELAY * 4, "{waited:?}");
+    }
+
+    #[tokio::test]
+    async fn an_accept_after_a_connection_that_failed_alone_does_not_wait() {
+        // Arrange
+        let failures = [ErrorKind::ConnectionAborted, ErrorKind::ConnectionReset];
+
+        // Act
+        let waited = time_to_accept_after(failures.map(io::Error::from).into()).await;
+
+        // Assert
+        assert_eq!(waited, Duration::ZERO);
+    }
+
     #[tokio::test]
     async fn a_request_is_answered_by_the_handler_with_its_peer() {
         // Arrange
@@ -483,6 +591,135 @@ mod tests {
             answer.ends_with(r#"{"path":"/healthz","peer":"127.0.0.1"}"#),
             "{answer}"
         );
+    }
+
+    const KEEP_ALIVE_REQUEST: &[u8] = b"GET / HTTP/1.1\r\nHost: test\r\n\r\n";
+
+    async fn serve<H, F>(handler: H) -> (HttpServer, SocketAddr)
+    where
+        H: Fn() -> F + Send + Sync + 'static,
+        F: Future<Output = JsonResponse> + Send + 'static,
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = HttpServer::run(listener, move |_request, _peer| handler());
+        (server, address)
+    }
+
+    async fn send_request(address: SocketAddr) -> TcpStream {
+        let mut client = TcpStream::connect(address).await.unwrap();
+        client.write_all(KEEP_ALIVE_REQUEST).await.unwrap();
+        client
+    }
+
+    async fn stops_accepting(address: SocketAddr) {
+        while TcpStream::connect(address).await.is_ok() {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_drain_waits_for_the_response_of_a_request_in_progress() {
+        // Arrange
+        let started = Arc::new(Notify::new());
+        let finish = Arc::new(Notify::new());
+        let (server, address) = serve({
+            let (started, finish) = (started.clone(), finish.clone());
+            move || {
+                let (started, finish) = (started.clone(), finish.clone());
+                async move {
+                    started.notify_one();
+                    finish.notified().await;
+                    healthz_response()
+                }
+            }
+        })
+        .await;
+        let mut client = send_request(address).await;
+        started.notified().await;
+
+        // Act
+        let draining = server.drain();
+        tokio::pin!(draining);
+        let waited = tokio::select! {
+            biased;
+            () = &mut draining => false,
+            () = stops_accepting(address) => true,
+        };
+        finish.notify_one();
+        draining.await;
+        let mut answer = String::new();
+        client.read_to_string(&mut answer).await.unwrap();
+
+        // Assert
+        assert!(waited, "the drain ended before the handler did");
+        assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
+        assert!(answer.ends_with(r#"{"status":"ok"}"#), "{answer}");
+    }
+
+    #[tokio::test]
+    async fn an_idle_keep_alive_connection_does_not_hold_a_drain() {
+        // Arrange
+        let (server, address) = serve(|| async { healthz_response() }).await;
+        let mut client = send_request(address).await;
+        read_response(&mut client).await;
+        tokio::time::pause();
+        let started = Instant::now();
+
+        // Act
+        server.drain().await;
+
+        // Assert
+        assert_eq!(started.elapsed(), Duration::ZERO);
+        assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_drain_drops_a_handler_that_never_finishes_at_the_limit() {
+        // Arrange: the handler hands out a receiver that closes when it is dropped
+        let (running_sender, mut running_receiver) = tokio::sync::mpsc::unbounded_channel();
+        let (server, address) = serve(move || {
+            let (held_sender, held_receiver) = oneshot::channel::<()>();
+            running_sender.send(held_receiver).unwrap();
+            async move {
+                let _held = held_sender;
+                std::future::pending().await
+            }
+        })
+        .await;
+        let _client = send_request(address).await;
+        let mut handler_end = running_receiver.recv().await.unwrap();
+        tokio::time::pause();
+        let started = Instant::now();
+
+        // Act
+        server.drain().await;
+
+        // Assert
+        let waited = started.elapsed();
+        assert!(waited >= DRAIN_LIMIT, "{waited:?}");
+        assert!(waited < DRAIN_LIMIT + Duration::from_secs(1), "{waited:?}");
+        assert_eq!(
+            handler_end.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        );
+    }
+
+    #[tokio::test]
+    async fn dropping_the_server_leaves_an_open_connection_serving() {
+        // Arrange
+        let (server, address) = serve(|| async { healthz_response() }).await;
+        let mut client = send_request(address).await;
+        read_response(&mut client).await;
+
+        // Act
+        drop(server);
+        stops_accepting(address).await;
+        client.write_all(KEEP_ALIVE_REQUEST).await.unwrap();
+        let answer = read_response(&mut client).await;
+
+        // Assert
+        assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
     }
 
     #[tokio::test]

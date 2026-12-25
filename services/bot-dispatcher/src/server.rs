@@ -30,7 +30,7 @@ fn binding_key(headers: &HeaderMap) -> Option<&str> {
 }
 
 pub(crate) struct BotDispatcherServer {
-    _http: HttpServer,
+    pub(crate) http: HttpServer,
 }
 
 struct ServerState {
@@ -42,7 +42,7 @@ impl BotDispatcherServer {
     pub(crate) fn run(listener: TcpListener, bots: Bots, launch_auth: LaunchAuth) -> Self {
         let state = Arc::new(ServerState { bots, launch_auth });
         Self {
-            _http: HttpServer::run(listener, move |request, _| {
+            http: HttpServer::run(listener, move |request, _| {
                 handle(request, Arc::clone(&state))
             }),
         }

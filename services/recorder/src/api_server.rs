@@ -33,7 +33,7 @@ const MAX_SEARCH_LIMIT: usize = 50;
 /// only hide the answer from that page, and a form or a `text/plain` fetch
 /// needs no preflight.
 pub(crate) struct ApiServer {
-    _http: HttpServer,
+    pub(crate) http: HttpServer,
 }
 
 struct ApiState {
@@ -55,7 +55,7 @@ impl ApiServer {
             search,
         });
         Self {
-            _http: HttpServer::run(listener, move |request, _peer| {
+            http: HttpServer::run(listener, move |request, _peer| {
                 let state = Arc::clone(&state);
                 traced(
                     request,
@@ -70,7 +70,7 @@ impl ApiServer {
     /// headers.
     pub(crate) fn run_bot(listener: TcpListener, bots: Arc<BotRecordings>) -> Self {
         Self {
-            _http: HttpServer::run(listener, move |request, _peer| {
+            http: HttpServer::run(listener, move |request, _peer| {
                 let bots = Arc::clone(&bots);
                 traced(
                     request,

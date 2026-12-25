@@ -325,10 +325,16 @@ async fn a_shutdown_waits_for_a_finish_to_start_its_jobs() {
     // Act
     let stopping = api.server.take().unwrap().stop();
     tokio::pin!(stopping);
+    // A shutdown that waits for the finish holds off later ones.
+    let waits_for_the_finish = async {
+        while bots.running.try_read().is_ok() {
+            tokio::task::yield_now().await;
+        }
+    };
     let waited = tokio::select! {
         biased;
         _ = &mut stopping => false,
-        () = tokio::task::yield_now() => true,
+        () = waits_for_the_finish => true,
     };
     drop(held);
     let _drained = stopping.await;

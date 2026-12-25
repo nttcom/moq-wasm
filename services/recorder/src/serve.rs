@@ -49,7 +49,7 @@ async fn bind(address: SocketAddr) -> Result<TcpListener> {
 }
 
 /// The recording API and, on its own listener, the routes `recorder bot` calls.
-/// They serve until dropped.
+/// They serve until `stop`.
 pub(crate) struct RecorderApi {
     public: ApiServer,
     pub(crate) bot: Option<(ApiServer, Arc<BotRecordings>)>,
@@ -77,12 +77,14 @@ impl RecorderApi {
         }
     }
 
-    /// Stops accepting requests and waits for the finishes under way to start
-    /// their jobs.
+    /// Drains the requests in progress, then waits for the finishes under way to
+    /// start their jobs.
     pub(crate) async fn stop(self) -> Option<OwnedRwLockWriteGuard<()>> {
-        drop(self.public);
-        let (server, bots) = self.bot?;
-        drop(server);
-        Some(bots.drain().await)
+        let bot = async {
+            let (server, bots) = self.bot?;
+            server.http.drain().await;
+            Some(bots.drain().await)
+        };
+        tokio::join!(self.public.http.drain(), bot).1
     }
 }

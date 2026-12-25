@@ -12,7 +12,7 @@ use tracing::Instrument;
 use crate::{registry::Registry, verify::verify_token};
 
 pub struct VtsServer {
-    _http: HttpServer,
+    pub http: HttpServer,
 }
 
 pub struct Secrets {
@@ -23,7 +23,7 @@ pub struct Secrets {
 impl VtsServer {
     pub fn run(listener: TcpListener, secrets: Arc<Secrets>) -> Self {
         Self {
-            _http: HttpServer::run(listener, move |request, _peer| {
+            http: HttpServer::run(listener, move |request, _peer| {
                 handle(request, secrets.clone())
             }),
         }
