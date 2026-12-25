@@ -3,9 +3,13 @@ use futures::StreamExt;
 use thiserror::Error;
 use tokio_util::codec::{Decoder, FramedRead};
 
-use crate::modules::moqt::data_plane::{
-    codec::{tokio_reader::Reader, uni_stream_decoder::UniStreamDecoder},
-    malformed_track_error::MalformedTrackError,
+use crate::modules::moqt::{
+    control_plane::constants::TerminationErrorCode,
+    data_plane::{
+        codec::{tokio_reader::Reader, uni_stream_decoder::UniStreamDecoder},
+        malformed_track_error::MalformedTrackError,
+    },
+    version::draft18::codec::DecodeError,
 };
 
 pub(crate) type UniStreamReceiver = StreamReceiver<{ 64 * 1024 }, UniStreamDecoder>;
@@ -30,13 +34,23 @@ pub enum StreamReceiveError {
 #[derive(Debug)]
 pub struct StreamReceiver<const U: usize, D: Decoder> {
     framed_read: FramedRead<Reader, D>,
+    violation_code: Option<TerminationErrorCode>,
 }
 
 impl<const U: usize, D: Decoder<Error = std::io::Error>> StreamReceiver<U, D> {
     pub(crate) fn new(receive_stream: BoxedReceiveStream, decoder: D) -> Self {
         let inner = Reader::new(receive_stream);
         let framed_read = FramedRead::with_capacity(inner, decoder, U);
-        Self { framed_read }
+        Self {
+            framed_read,
+            violation_code: None,
+        }
+    }
+
+    /// The session close code a draft-18 decoder named, when the last
+    /// receive failed because the peer broke a rule.
+    pub(crate) fn violation_code(&self) -> Option<TerminationErrorCode> {
+        self.violation_code
     }
 
     pub(crate) fn stop(&mut self, error_code: u64) {
@@ -49,7 +63,14 @@ impl<const U: usize, D: Decoder<Error = std::io::Error>> StreamReceiver<U, D> {
             Some(Ok(item)) => Ok(Some(item)),
             Some(Err(error)) => match transport_error(&error) {
                 Some(read_error) => Err(StreamReceiveError::Closed(read_error.clone())),
-                None => Err(StreamReceiveError::Decode(error.to_string())),
+                None => {
+                    if let Some(DecodeError::Violation { code, .. }) =
+                        error.get_ref().and_then(|inner| inner.downcast_ref())
+                    {
+                        self.violation_code = Some(*code);
+                    }
+                    Err(StreamReceiveError::Decode(error.to_string()))
+                }
             },
             None => {
                 tracing::debug!("Stream has ended");

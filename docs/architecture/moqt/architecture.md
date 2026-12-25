@@ -214,6 +214,7 @@ Each outbound request runs in an `INFO` span (`moqt.subscriber.{subscribe,subscr
 - **Dropped send stream resets (code 0), never FINs** (draft-14 §10.4.3): Prevents partial subgroups looking complete (`QUICSendStream`/`WtSendStream` reset in `Drop`, `BrowserSendStream` aborts).
 - **Strict Request IDs & `MAX_REQUEST_ID`** (§9.1, §9.5): `RequestIdReservation` serializes writes without gaps; peer gaps close with `INVALID_REQUEST_ID`. Outbound IDs block at peer limit (emitting `REQUESTS_BLOCKED`); inbound window replenishes by 1,000 IDs at 50% usage; violations close with `TOO_MANY_REQUESTS` / `PROTOCOL_VIOLATION`.
 - **Declared length cap**: Object payload or extension/properties length > 16 MiB (`MAX_WIRE_DECLARED_LENGTH`) fails stream decode (§12.1 / §13.5).
+- **Broken draft-18 data stream closes its session**: the stream reader itself closes with the code the decoder named (`PROTOCOL_VIOLATION`) when a subgroup or `FETCH` stream breaks a MUST (§1.4.3, §11.2.1.2, §11.4.2, §11.4.4), for relays and clients alike. A FIN inside an Object (§11.4) and an unknown Object Status (§11.2.1.1) are SHOULD and fail only the stream in `moqt` (the relay also closes on the status); a length over the local cap fails only the stream.
 
 **Session & cutover safety**
 - **Duplicate alias & unknown IDs**: Duplicate live `SUBSCRIBE_OK` alias closes with `DuplicateTrackAlias` (§9.8); unknown response ID or future `SUBSCRIBE_UPDATE` ID closes with `ProtocolViolation`; future `PUBLISH_DONE` ID closes with `InvalidRequestId`.

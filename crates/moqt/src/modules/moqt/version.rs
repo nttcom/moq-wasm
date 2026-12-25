@@ -319,13 +319,16 @@ impl Version {
         }
     }
 
+    /// A draft-18 stream closes `connection` when it breaks a MUST, here or
+    /// while its Objects are read.
     pub(crate) async fn accept_uni_stream(
         self,
         stream: BoxedReceiveStream,
+        connection: Weak<Connection>,
     ) -> Result<Option<IncomingStream>, StreamReceiveError> {
         match self {
             Self::Draft14 => draft14::objects::accept_uni_stream(stream).await,
-            Self::Draft18 => draft18::objects::accept_uni_stream(stream).await,
+            Self::Draft18 => draft18::objects::accept_uni_stream(stream, connection).await,
         }
     }
 }

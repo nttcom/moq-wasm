@@ -45,7 +45,7 @@ impl DecodeError {
 
 impl From<DecodeError> for std::io::Error {
     fn from(error: DecodeError) -> Self {
-        std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string())
+        std::io::Error::new(std::io::ErrorKind::InvalidData, error)
     }
 }
 

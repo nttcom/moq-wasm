@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{sync::Weak, time::Duration};
 
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 use tokio_util::codec::Decoder;
@@ -11,8 +11,9 @@ use super::{
     messages::DEFAULT_PUBLISHER_PRIORITY,
 };
 use crate::modules::moqt::{
-    control_plane::control_messages::messages::parameters::{
-        group_order::GroupOrder, location::Location,
+    control_plane::{
+        constants::TerminationErrorCode,
+        control_messages::messages::parameters::{group_order::GroupOrder, location::Location},
     },
     data_plane::{
         codec::payload_splitter::{PayloadSplit, PayloadSplitter},
@@ -29,6 +30,7 @@ use crate::modules::moqt::{
             stream_receiver::{StreamReceiveError, StreamReceiver},
         },
     },
+    domains::connection::Connection,
     runtime::dispatch::incoming_object::IncomingDatagram,
     version::{self, IncomingStream, Version},
 };
@@ -59,12 +61,14 @@ fn put_properties(buf: &mut BytesMut, properties: &ExtensionHeaders) -> anyhow::
     Ok(())
 }
 
+const UNKNOWN_OBJECT_STATUS: &str = "unknown object status";
+
 fn status_from_code(code: u64) -> Result<ObjectStatus, DecodeError> {
     match code {
         0x0 => Ok(ObjectStatus::Normal),
         0x3 => Ok(ObjectStatus::EndOfGroup),
         0x4 => Ok(ObjectStatus::EndOfTrack),
-        _ => Err(DecodeError::protocol_violation("unknown object status")),
+        _ => Err(DecodeError::protocol_violation(UNKNOWN_OBJECT_STATUS)),
     }
 }
 
@@ -560,21 +564,76 @@ impl FetchState {
 
 type UniStreamReceiver = StreamReceiver<{ 64 * 1024 }, StreamDecoder>;
 
-fn violation(error: DecodeError) -> StreamReceiveError {
-    StreamReceiveError::ProtocolViolation(error.to_string())
+/// A data stream and the session it came on, which a broken MUST closes.
+#[derive(Debug)]
+struct DataStream {
+    frames: UniStreamReceiver,
+    connection: Weak<Connection>,
+    /// The one of the two its header names, for the log.
+    track_alias: Option<u64>,
+    request_id: Option<u64>,
+}
+
+impl DataStream {
+    async fn receive(&mut self) -> Result<Option<StreamFrame>, StreamReceiveError> {
+        let frame = self.frames.receive().await;
+        if let Err(StreamReceiveError::Decode(reason)) = &frame
+            && let Some(code) = self.frames.violation_code()
+        {
+            self.close_session(code, reason);
+        }
+        frame
+    }
+
+    /// A rule broken by an Object that decoded. An unknown Object Status does
+    /// not close the session: §11.2.1.1 only says SHOULD.
+    fn violation(&self, error: DecodeError) -> StreamReceiveError {
+        if let DecodeError::Violation { code, reason } = &error
+            && *reason != UNKNOWN_OBJECT_STATUS
+        {
+            self.close_session(*code, reason);
+        }
+        StreamReceiveError::ProtocolViolation(error.to_string())
+    }
+
+    /// The rules are those of draft-18 §1.4.3, §11.2.1.2, §11.4.2 and §11.4.4.
+    /// A FIN inside an Object (§11.4, SHOULD) and a length over the local limit
+    /// name no code.
+    fn close_session(&self, code: TerminationErrorCode, reason: &str) {
+        if let Some(connection) = self.connection.upgrade() {
+            tracing::error!(
+                track_alias = self.track_alias,
+                request_id = self.request_id,
+                error_reason = reason,
+                "Protocol violation on a draft-18 data stream; closing session"
+            );
+            connection.close_with_error(code, reason);
+        }
+    }
 }
 
 pub(crate) async fn accept_uni_stream(
     stream: BoxedReceiveStream,
+    connection: Weak<Connection>,
 ) -> Result<Option<IncomingStream>, StreamReceiveError> {
-    let mut stream = UniStreamReceiver::new(stream, StreamDecoder::default());
-    match stream.receive().await? {
+    let mut frames = UniStreamReceiver::new(stream, StreamDecoder::default());
+    let header = frames.receive().await?;
+    let stream = DataStream {
+        frames,
+        connection,
+        track_alias: None,
+        request_id: None,
+    };
+    match header {
         None | Some(StreamFrame::Padding) => Ok(None),
         Some(StreamFrame::SubgroupHeader(header)) => {
             Ok(Some(IncomingStream::Subgroup(StreamDataReceiver::new(
                 header.track_alias,
                 version::SubgroupReader::Draft18(SubgroupReader {
-                    stream,
+                    stream: DataStream {
+                        track_alias: Some(header.track_alias),
+                        ..stream
+                    },
                     state: SubgroupState::new(header),
                     streaming_payload_len: 0,
                 }),
@@ -584,7 +643,10 @@ pub(crate) async fn accept_uni_stream(
             Ok(Some(IncomingStream::Fetch(FetchDataReceiver::new(
                 request_id,
                 version::FetchReader::Draft18(FetchReader {
-                    stream,
+                    stream: DataStream {
+                        request_id: Some(request_id),
+                        ..stream
+                    },
                     state: FetchState::new(),
                 }),
             ))))
@@ -602,7 +664,7 @@ pub(crate) async fn accept_uni_stream(
 
 #[derive(Debug)]
 pub(crate) struct SubgroupReader {
-    stream: UniStreamReceiver,
+    stream: DataStream,
     state: SubgroupState,
     streaming_payload_len: usize,
 }
@@ -626,7 +688,10 @@ impl SubgroupReader {
                 field,
                 receive_time,
             }) => {
-                let object = self.state.object(field).map_err(violation)?;
+                let object = self
+                    .state
+                    .object(field)
+                    .map_err(|error| self.stream.violation(error))?;
                 self.log_received(
                     object.location.object_id,
                     object.payload.len(),
@@ -635,7 +700,10 @@ impl SubgroupReader {
                 SubgroupPart::Object(object)
             }
             Some(StreamFrame::SubgroupObjectHead { field, payload_len }) => {
-                let object = self.state.object(field).map_err(violation)?;
+                let object = self
+                    .state
+                    .object(field)
+                    .map_err(|error| self.stream.violation(error))?;
                 self.streaming_payload_len = payload_len;
                 SubgroupPart::ObjectStart {
                     object,
@@ -673,13 +741,13 @@ impl SubgroupReader {
 
 #[derive(Debug)]
 pub(crate) struct FetchReader {
-    stream: UniStreamReceiver,
+    stream: DataStream,
     state: FetchState,
 }
 
 impl FetchReader {
     pub(crate) fn stop(&mut self, error_code: u64) {
-        self.stream.stop(error_code);
+        self.stream.frames.stop(error_code);
     }
 
     pub(crate) fn set_group_order(&mut self, group_order: GroupOrder) {
@@ -690,7 +758,11 @@ impl FetchReader {
         loop {
             match self.stream.receive().await? {
                 Some(StreamFrame::FetchField(field)) => {
-                    if let Some(fetched) = self.state.object(field).map_err(violation)? {
+                    if let Some(fetched) = self
+                        .state
+                        .object(field)
+                        .map_err(|error| self.stream.violation(error))?
+                    {
                         return Ok(fetched);
                     }
                 }
