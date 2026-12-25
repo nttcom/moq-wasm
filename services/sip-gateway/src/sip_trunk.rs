@@ -91,18 +91,10 @@ impl SipTrunk {
         transport_layer.add_transport(listener.into());
         transport_layer.set_tls_config(tls_config);
         let signalling_addresses: Arc<[AddressRange]> = settings.signalling_addresses.into();
-        // An outbound-only trunk lists no address, yet may open a new
-        // connection for the BYE of a call.
-        if signalling_addresses.is_empty() {
-            tracing::warn!(
-                "SIP listener accepts connections from every address: no trunk signalling address is configured"
-            );
-        } else {
-            let allowed = signalling_addresses.clone();
-            transport_layer.set_whitelist(move |address: IpAddr| {
-                std::future::ready(is_signalling_address(&allowed, address))
-            });
-        }
+        let allowed = signalling_addresses.clone();
+        transport_layer.set_whitelist(move |address: IpAddr| {
+            std::future::ready(is_signalling_address(&allowed, address))
+        });
         let endpoint = EndpointBuilder::new()
             .with_user_agent(USER_AGENT)
             .with_transport_layer(transport_layer)
@@ -214,8 +206,8 @@ async fn receive_invite(
         .and_then(|connection| connection.get_remote_addr())
         .and_then(|address| address.get_socketaddr().ok())
         .map(|address| address.ip());
-    // The listener refuses other peers, but not when no address is configured,
-    // nor on a connection the gateway opened.
+    // The listener refuses other peers, but not on a connection the gateway
+    // opened.
     if !source.is_some_and(|source| is_signalling_address(signalling_addresses, source)) {
         tracing::warn!(remote_address = ?source, "INVITE from outside the trunk refused");
         reply_in_own_task(transaction, StatusCode::Forbidden);
@@ -481,7 +473,7 @@ mod tests {
     async fn a_peer_that_never_reads_does_not_stop_the_answers_to_others() {
         // Arrange: replies echo the From header, 16 MB of them in total, far
         // more than the socket buffers between the gateway and this peer hold.
-        let gateway = gateway("").await;
+        let gateway = gateway("127.0.0.0/8").await;
         let mut silent = gateway.connect().await.unwrap();
         let caller = "a".repeat(8 * 1024);
         for index in 0..2000 {
