@@ -1707,6 +1707,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_joining_location_stays_unless_an_update_resumes_and_tells_the_largest_object() {
+        for (name, version, paused) in [
+            ("origin-update-kept-forwarding", Version::Draft18, false),
+            ("origin-update-kept-untold", Version::Draft14, true),
+        ] {
+            // Arrange: two more objects are published after the SUBSCRIBE
+            let peers = origin_with_track(name, RETENTION, version).await;
+            write_objects(&peers, GroupBoundary::Next, 2).await;
+            let subscription = subscribe(&peers, FilterType::LargestObject).await;
+            if paused {
+                update_forward(&peers, &subscription, false).await;
+            }
+            write_objects(&peers, GroupBoundary::Within, 2).await;
+
+            // Act
+            update_forward(&peers, &subscription, true).await;
+            let (_, fetched) = joining_fetch(&peers, &subscription, 0).await.unwrap();
+
+            // Assert: draft-18 §5.1, the SUBSCRIBE_OK's Largest Object stays
+            assert_eq!(ids(&fetched), [0, 1].map(|id| (FIRST_GROUP_ID, id)));
+        }
+    }
+
+    #[tokio::test]
     async fn a_track_published_on_demand_is_sent_only_while_a_subscription_forwards() {
         for version in DRAFTS {
             // Arrange
