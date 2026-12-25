@@ -72,6 +72,10 @@ export type RemoteBroadcastListener = {
   /// The catalog could not be decrypted for `reason`; a listener added later
   /// is told the current unresolved reasons.
   onDecryptionError?(reason: CatalogDecryptionError): void
+  /// `parseCatalog` refused a catalog with `error`: it is ignored and the
+  /// sources stay as they are. A listener added later is told of the refusal
+  /// until a readable catalog applies or the publisher leaves.
+  onCatalogError?(error: Error): void
 }
 
 export type RemoteBroadcastOptions = {
@@ -106,6 +110,7 @@ export class RemoteBroadcast {
   private readonly unlistenCatalog: () => void
   private readonly log: (level: PlayerLogLevel, message: string) => void
   private disposed = false
+  private catalogError: Error | undefined
 
   constructor(
     readonly session: MoqSession,
@@ -123,7 +128,10 @@ export class RemoteBroadcast {
     })
     this.unlistenCatalog = this.broadcastCatalog.listen({
       onCatalog: (text) => this.applyCatalog(text),
-      onPublisherAbsent: () => this.applySources([]),
+      onPublisherAbsent: () => {
+        this.catalogError = undefined
+        this.applySources([])
+      },
       onDecryptionError: (reason) => this.onDecryptionError(reason)
     })
     this.broadcastCatalog.start().catch((error: unknown) => this.log('error', `catalog: ${getErrorMessage(error)}`))
@@ -148,6 +156,10 @@ export class RemoteBroadcast {
     for (const reason of this.broadcastCatalog.unresolvedDecryptionErrors()) {
       callPage(() => listener.onDecryptionError?.(reason))
     }
+    const catalogError = this.catalogError
+    if (catalogError) {
+      callPage(() => listener.onCatalogError?.(catalogError))
+    }
     return () => this.listeners.delete(listener)
   }
 
@@ -155,6 +167,7 @@ export class RemoteBroadcast {
   async dispose(): Promise<void> {
     this.disposed = true
     this.unlistenCatalog()
+    this.catalogError = undefined
     const views = [...this.views.values()]
     this.views.clear()
     await Promise.all(views.map((view) => view.dispose()))
@@ -167,8 +180,13 @@ export class RemoteBroadcast {
       catalog = parseCatalog(text)
     } catch (error) {
       this.log('warn', `catalog ignored: ${getErrorMessage(error)}`)
+      // `parseCatalog` throws only `Error`s.
+      const refusal = error as Error
+      this.catalogError = refusal
+      callEach(this.listeners, (listener) => listener.onCatalogError?.(refusal))
       return
     }
+    this.catalogError = undefined
     this.applySources(
       catalogSources(
         extractCatalogTracks(catalog, 'video'),
