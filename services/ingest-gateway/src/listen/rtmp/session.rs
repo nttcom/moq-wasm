@@ -59,14 +59,14 @@ pub struct RtmpStream {
 }
 
 impl RtmpState {
-    pub fn new(options: &IngestOptions, label: String, tls: bool) -> Self {
+    pub fn new(options: &IngestOptions, label: String, tls: bool, publish_by: Instant) -> Self {
         Self {
             label,
             counters: RtmpCounters::default(),
             options: options.clone(),
             tls,
             closing: false,
-            publish_by: Instant::now() + PUBLISH_TIMEOUT,
+            publish_by,
             streams: HashMap::new(),
         }
     }
@@ -321,6 +321,11 @@ mod tests {
         test_support::{CapturedLogs, KEY_ID, KEY_SECRET},
     };
 
+    fn state(relay: Option<RelayTarget>) -> RtmpState {
+        let publish_by = Instant::now() + PUBLISH_TIMEOUT;
+        RtmpState::new(&test_options(relay), "test".to_string(), false, publish_by)
+    }
+
     fn audio_tag() -> Tag {
         Tag {
             tag_type: TagType::Audio,
@@ -335,7 +340,7 @@ mod tests {
         let (logs, _capture) = CapturedLogs::start();
         let (mut session, _) = GuardedSession::new().unwrap();
         let mut queue = VecDeque::new();
-        let mut state = RtmpState::new(&test_options(None), "test".to_string(), false);
+        let mut state = state(None);
         let stream_key = "temp-a/live/secret-stream-key";
         let event = ServerSessionEvent::UnhandleableAmf0Command {
             command_name: "releaseStream".to_string(),
@@ -366,7 +371,7 @@ mod tests {
     #[test]
     fn media_of_a_stream_whose_publish_was_not_accepted_is_dropped() {
         // Arrange
-        let mut state = RtmpState::new(&test_options(None), "test".to_string(), false);
+        let mut state = state(None);
 
         // Act
         state.handle_media_tag("anon/live", "stream", audio_tag());
@@ -378,7 +383,7 @@ mod tests {
     #[tokio::test]
     async fn a_stream_starts_without_a_relay_to_only_demux_it() {
         // Arrange
-        let mut state = RtmpState::new(&test_options(None), "test".to_string(), false);
+        let mut state = state(None);
 
         // Act
         let started = state
@@ -399,7 +404,7 @@ mod tests {
             verify_certificate: false,
             temporary_apps_url: None,
         };
-        let mut state = RtmpState::new(&test_options(Some(relay)), "test".to_string(), false);
+        let mut state = state(Some(relay));
 
         // Act
         let started = state

@@ -52,13 +52,16 @@ async fn serve(
             tracing::warn!(remote_address = %label, "RTMP connection refused: too many connections");
             continue;
         };
+        let publish_by = Instant::now() + PUBLISH_TIMEOUT;
         let tls = tls.clone();
         let options = options.clone();
         tokio::spawn(async move {
             let _permit = permit;
             let result = match tls {
-                Some(acceptor) => handle_tls_connection(&acceptor, socket, &label, &options).await,
-                None => handle_connection(socket, &label, &options, false).await,
+                Some(acceptor) => {
+                    handle_tls_connection(&acceptor, socket, &label, &options, publish_by).await
+                }
+                None => handle_connection(socket, &label, &options, false, publish_by).await,
             };
             if let Err(err) = result {
                 tracing::warn!(remote_address = %label, error = ?err, "RTMP connection failed");
@@ -72,8 +75,8 @@ async fn handle_tls_connection(
     socket: TcpStream,
     label: &str,
     options: &IngestOptions,
+    publish_by: Instant,
 ) -> Result<()> {
-    let publish_by = Instant::now() + PUBLISH_TIMEOUT;
     let handshake = async {
         // A TCP health check closes without sending a byte.
         if socket.peek(&mut [0u8; 1]).await? == 0 {
@@ -92,21 +95,11 @@ async fn handle_tls_connection(
     else {
         return Ok(());
     };
-    handle_session(socket, label, options, true, publish_by).await
-}
-
-async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin>(
-    socket: S,
-    label: &str,
-    options: &IngestOptions,
-    tls: bool,
-) -> Result<()> {
-    let publish_by = Instant::now() + PUBLISH_TIMEOUT;
-    handle_session(socket, label, options, tls, publish_by).await
+    handle_connection(socket, label, options, true, publish_by).await
 }
 
 /// `publish_by` counts from the accept, so it covers the TLS handshake too.
-async fn handle_session<S: AsyncRead + AsyncWrite + Unpin>(
+async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin>(
     mut socket: S,
     label: &str,
     options: &IngestOptions,
@@ -124,8 +117,7 @@ async fn handle_session<S: AsyncRead + AsyncWrite + Unpin>(
     };
 
     let (mut session, initial_results) = GuardedSession::new()?;
-    let mut state = RtmpState::new(options, label.to_string(), tls);
-    state.publish_by = publish_by;
+    let mut state = RtmpState::new(options, label.to_string(), tls, publish_by);
 
     handle_results(&mut session, &mut socket, initial_results, &mut state).await?;
     if !leftover.is_empty() {
@@ -206,7 +198,7 @@ mod tests {
     use rml_rtmp::{
         chunk_io::ChunkSerializer,
         handshake::{Handshake, HandshakeProcessResult, PeerType},
-        messages::{MessagePayload, RtmpMessage},
+        messages::RtmpMessage,
         rml_amf0::Amf0Value,
         sessions::{
             ClientSession, ClientSessionConfig, ClientSessionEvent, ClientSessionResult,
@@ -235,12 +227,18 @@ mod tests {
         },
     };
 
+    mod malformed_commands;
+
     /// AAC-LC 44.1 kHz stereo; makes the gateway declare an audio track.
     const AAC_SEQUENCE_HEADER: &[u8] = &[0xaf, 0x00, 0x12, 0x10];
     const AAC_FRAME: &[u8] = &[0xaf, 0x01, 0x21, 0x00, 0x03, 0x40, 0x68, 0x1c];
 
     fn options() -> IngestOptions {
         test_options(None)
+    }
+
+    fn publish_by() -> Instant {
+        Instant::now() + PUBLISH_TIMEOUT
     }
 
     async fn connected_pair() -> (TcpStream, TcpStream) {
@@ -415,7 +413,7 @@ mod tests {
         drop(client);
 
         // Act
-        let result = handle_connection(server, "test", &options(), false).await;
+        let result = handle_connection(server, "test", &options(), false, publish_by()).await;
 
         // Assert
         assert!(result.is_ok());
@@ -429,7 +427,7 @@ mod tests {
         drop(client);
 
         // Act
-        let result = handle_connection(server, "test", &options(), false).await;
+        let result = handle_connection(server, "test", &options(), false, publish_by()).await;
 
         // Assert
         assert!(result.is_err());
@@ -444,7 +442,7 @@ mod tests {
         // Act
         let result = timeout(
             IDLE_TIMEOUT * 2,
-            handle_connection(server, "test", &options(), false),
+            handle_connection(server, "test", &options(), false, publish_by()),
         )
         .await
         .expect("the silent client is still connected");
@@ -461,7 +459,7 @@ mod tests {
         let (mut client, server) = connected_pair().await;
         let session = tokio::spawn(async move {
             let started = Instant::now();
-            let result = handle_connection(server, "test", &options(), false).await;
+            let result = handle_connection(server, "test", &options(), false, publish_by()).await;
             (result, started.elapsed())
         });
         complete_client_handshake(&mut client).await;
@@ -489,7 +487,7 @@ mod tests {
         let (acceptor, connector) = tls_endpoints("rtmps-handshake");
         let (client, server) = connected_pair().await;
         let session = tokio::spawn(async move {
-            handle_tls_connection(&acceptor, server, "test", &options()).await
+            handle_tls_connection(&acceptor, server, "test", &options(), publish_by()).await
         });
         let mut client = connector
             .connect(ServerName::try_from("localhost").unwrap(), client)
@@ -553,7 +551,8 @@ mod tests {
         drop(client);
 
         // Act
-        let result = handle_tls_connection(&acceptor, server, "test", &options()).await;
+        let result =
+            handle_tls_connection(&acceptor, server, "test", &options(), publish_by()).await;
 
         // Assert
         assert!(result.is_ok(), "{result:?}");
@@ -570,7 +569,8 @@ mod tests {
         client.write_all(&p0_and_p1).await.unwrap();
 
         // Act
-        let result = handle_tls_connection(&acceptor, server, "test", &options()).await;
+        let result =
+            handle_tls_connection(&acceptor, server, "test", &options(), publish_by()).await;
 
         // Assert
         assert!(result.is_err());
@@ -586,7 +586,7 @@ mod tests {
         // Act
         let result = timeout(
             IDLE_TIMEOUT * 2,
-            handle_tls_connection(&acceptor, server, "test", &options()),
+            handle_tls_connection(&acceptor, server, "test", &options(), publish_by()),
         )
         .await
         .expect("the silent client is still connected");
@@ -609,7 +609,7 @@ mod tests {
         let (acceptor, connector) = tls_endpoints("rtmps-stream-key");
         let (client, server) = connected_pair().await;
         let _session = tokio::spawn(async move {
-            handle_tls_connection(&acceptor, server, "test", &options).await
+            handle_tls_connection(&acceptor, server, "test", &options, publish_by()).await
         });
         let mut client = connector
             .connect(ServerName::try_from("localhost").unwrap(), client)
@@ -657,7 +657,7 @@ mod tests {
         let (acceptor, connector) = tls_endpoints("rtmps-wrong-secret");
         let (client, server) = connected_pair().await;
         let session = tokio::spawn(async move {
-            handle_tls_connection(&acceptor, server, "test", &options).await
+            handle_tls_connection(&acceptor, server, "test", &options, publish_by()).await
         });
         let mut client = connector
             .connect(ServerName::try_from("localhost").unwrap(), client)
@@ -682,8 +682,9 @@ mod tests {
         );
         let options = test_options(Some(relay.target()));
         let (mut client, server) = connected_pair().await;
-        let session =
-            tokio::spawn(async move { handle_connection(server, "test", &options, false).await });
+        let session = tokio::spawn(async move {
+            handle_connection(server, "test", &options, false, publish_by()).await
+        });
 
         // Act
         let accepted = publish(&mut client, "live", "test").await;
@@ -703,8 +704,9 @@ mod tests {
             ..options()
         };
         let (mut client, server) = connected_pair().await;
-        let session =
-            tokio::spawn(async move { handle_connection(server, "test", &options, false).await });
+        let session = tokio::spawn(async move {
+            handle_connection(server, "test", &options, false, publish_by()).await
+        });
 
         // Act
         let accepted = publish(&mut client, "live", &format!("{KEY_ID}.{KEY_SECRET}")).await;
@@ -735,10 +737,9 @@ mod tests {
         for stream_key in &mistyped {
             let (mut client, server) = connected_pair().await;
             let options = options.clone();
-            let session =
-                tokio::spawn(
-                    async move { handle_connection(server, "test", &options, false).await },
-                );
+            let session = tokio::spawn(async move {
+                handle_connection(server, "test", &options, false, publish_by()).await
+            });
             accepted.push(publish(&mut client, "live", stream_key).await.is_some());
             timeout(TEST_TIMEOUT, session)
                 .await
@@ -760,8 +761,9 @@ mod tests {
         let mut relay = TestRelay::spawn("rtmp-pipelined-publish");
         let options = test_options(Some(relay.target()));
         let (mut client, server) = connected_pair().await;
-        let session =
-            tokio::spawn(async move { handle_connection(server, "test", &options, false).await });
+        let session = tokio::spawn(async move {
+            handle_connection(server, "test", &options, false, publish_by()).await
+        });
         connect(&mut client, "anon/live").await;
         let refused_key = format!("{KEY_ID}.{KEY_SECRET}");
 
@@ -789,8 +791,9 @@ mod tests {
         let relay = TestRelay::spawn("rtmp-relay-ended");
         let options = test_options(Some(relay.target()));
         let (mut client, server) = connected_pair().await;
-        let connection =
-            tokio::spawn(async move { handle_connection(server, "test", &options, false).await });
+        let connection = tokio::spawn(async move {
+            handle_connection(server, "test", &options, false, publish_by()).await
+        });
         let mut session = publish(&mut client, "anon/live", "stream")
             .await
             .expect("the publish is accepted");
@@ -816,96 +819,13 @@ mod tests {
             .unwrap();
     }
 
-    /// The chunks of one command message, at the initial chunk size of 128 bytes.
-    fn command_chunks(data: Vec<u8>) -> Vec<u8> {
-        let payload = MessagePayload {
-            timestamp: RtmpTimestamp::new(0),
-            type_id: 20,
-            message_stream_id: 0,
-            data: data.into(),
-        };
-        ChunkSerializer::new()
-            .serialize(&payload, false, false)
-            .unwrap()
-            .bytes
-    }
-
-    /// Runs `handle_connection` while the client sends `bytes` after the handshake.
-    async fn result_of_sending(bytes: Vec<u8>) -> Result<()> {
-        let (mut client, server) = connected_pair().await;
-        let _client = tokio::spawn(async move {
-            complete_client_handshake(&mut client).await;
-            let (mut reader, mut writer) = tokio::io::split(client);
-            tokio::join!(
-                async {
-                    // The server closes the connection before taking everything.
-                    let _ = writer.write_all(&bytes).await;
-                },
-                read_until_closed(&mut reader),
-            );
-        });
-        timeout(
-            TEST_TIMEOUT,
-            handle_connection(server, "test", &options(), false),
-        )
-        .await
-        .expect("the connection is still open")
-    }
-
-    #[tokio::test]
-    async fn a_deeply_nested_command_from_an_unauthenticated_client_ends_the_connection() {
-        // Arrange: the deepest strict array an RTMP message can hold, 5 bytes a level
-        let nested = [0x0a, 0, 0, 0, 1].repeat(0xFF_FFFF / 5);
-
-        // Act
-        let result = result_of_sending(command_chunks(nested)).await;
-
-        // Assert
-        let error = format!("{:#}", result.unwrap_err());
-        assert!(error.contains("RTMP message"), "{error}");
-    }
-
-    #[tokio::test]
-    async fn a_deeply_nested_command_within_the_length_limit_ends_the_connection() {
-        // Arrange: 64 KiB of nested strict arrays, 13,107 levels
-        let nested = [0x0a, 0, 0, 0, 1].repeat(64 * 1024 / 5);
-
-        // Act
-        let result = result_of_sending(command_chunks(nested)).await;
-
-        // Assert
-        let error = format!("{:#}", result.unwrap_err());
-        assert!(error.contains("AMF0 container markers"), "{error}");
-    }
-
-    #[tokio::test]
-    async fn a_client_that_keeps_creating_streams_is_closed() {
-        // Arrange: no `connect` first, which `createStream` does not need
-        let command = RtmpMessage::Amf0Command {
-            command_name: "createStream".to_string(),
-            transaction_id: 2.0,
-            command_object: Amf0Value::Null,
-            additional_arguments: Vec::new(),
-        };
-        let data = command
-            .into_message_payload(RtmpTimestamp::new(0), 0)
-            .unwrap()
-            .data;
-
-        // Act: the client keeps the connection open after them
-        let result = result_of_sending(command_chunks(data.to_vec()).repeat(1025)).await;
-
-        // Assert
-        let error = format!("{:#}", result.unwrap_err());
-        assert!(error.contains("createStream"), "{error}");
-    }
-
     #[tokio::test]
     async fn an_encoder_can_restart_its_stream_on_one_connection() {
         // Arrange
         let (mut client, server) = connected_pair().await;
-        let _connection =
-            tokio::spawn(async move { handle_connection(server, "test", &options(), false).await });
+        let _connection = tokio::spawn(async move {
+            handle_connection(server, "test", &options(), false, publish_by()).await
+        });
         let mut session = connect(&mut client, "anon/live").await;
 
         // Act / Assert: every restart creates a stream
@@ -923,26 +843,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[tokio::test]
-    async fn a_message_started_inside_an_incomplete_one_ends_the_connection() {
-        // Arrange: 128 of 1,000 bytes, then a whole 100-byte message on the same
-        // chunk stream, which the deserializer appends to the first one forever
-        let header = |length: u32| {
-            let mut header = vec![0x03, 0, 0, 0];
-            header.extend_from_slice(&length.to_be_bytes()[1..]);
-            header.extend_from_slice(&[20, 0, 0, 0, 0]);
-            header
-        };
-        let bytes = [header(1000), vec![0x05; 128], header(100), vec![0x05; 100]].concat();
-
-        // Act: the client keeps the connection open and sends nothing more
-        let result = result_of_sending(bytes).await;
-
-        // Assert
-        let error = format!("{:#}", result.unwrap_err());
-        assert!(error.contains("incomplete"), "{error}");
     }
 
     #[tokio::test]
@@ -990,7 +890,7 @@ mod tests {
         // Act
         let result = timeout(
             IDLE_TIMEOUT * 3,
-            handle_connection(server, "test", &options(), false),
+            handle_connection(server, "test", &options(), false, publish_by()),
         )
         .await
         .expect("the trickling client is still connected");
@@ -1005,8 +905,9 @@ mod tests {
     async fn a_publisher_stays_until_ten_seconds_after_it_unpublishes() {
         // Arrange
         let (mut client, server) = tokio::io::duplex(64 * 1024);
-        let connection =
-            tokio::spawn(async move { handle_connection(server, "test", &options(), false).await });
+        let connection = tokio::spawn(async move {
+            handle_connection(server, "test", &options(), false, publish_by()).await
+        });
         let mut session = publish(&mut client, "anon/live", "stream")
             .await
             .expect("the publish is accepted");
@@ -1041,8 +942,9 @@ mod tests {
         let mut relay = RefusingRelay::spawn("rtmp-stream-limit", Refuse::Nothing);
         let options = test_options(Some(relay.target()));
         let (mut client, server) = connected_pair().await;
-        let connection =
-            tokio::spawn(async move { handle_connection(server, "test", &options, false).await });
+        let connection = tokio::spawn(async move {
+            handle_connection(server, "test", &options, false, publish_by()).await
+        });
         publish(&mut client, "anon/live", "one")
             .await
             .expect("the publish is accepted");
