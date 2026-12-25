@@ -30,7 +30,7 @@ Each input is enabled only when its flag is passed (at least one required); `mak
 
 The container image runs as uid 65532, so the files a `docker run` mounts (`--tls-cert`, `--tls-key`, the registry file) must be readable by that user.
 
-`--max-connections` (default 256, at least 1) is how many connections RTMP and RTMPS serve at once together, and SRT on its own. Past it, RTMP and RTMPS close the new connection and SRT rejects the caller as overloaded. An RTMP or RTMPS connection is closed 10 s after it connects unless it is publishing, and publishes at most 4 streams: a further `publish` is answered with `NetStream.Publish.Denied`. It is also closed at its 1,025th `createStream` (one is sent per stream an encoder starts). An SRT caller that sends no data for 10 s is dropped.
+`--max-connections` (default 256, at least 1) is how many connections RTMP and RTMPS serve at once together, and SRT on its own. Past it, RTMP and RTMPS close the new connection and SRT rejects the caller as overloaded. An RTMP or RTMPS connection is closed 10 s after it connects unless it is publishing, and publishes at most 4 streams: a further `publish` is answered with `NetStream.Publish.Denied`. It is also closed at its 1,025th `createStream` (one is sent per stream an encoder starts) and at its 65th RTMP chunk stream. An SRT caller that sends no data for 10 s, once its relay session is open, is dropped.
 
 Publishers without a token can only use `anon/**`. A stream publishes under another root, such as a temporary app's, by carrying a token that replaces `--auth-token`:
 
