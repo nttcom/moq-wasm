@@ -2,7 +2,7 @@
 
 use bytes::BytesMut;
 
-use super::{ControlChannel, PeerRequests};
+use super::{ControlChannel, PeerRequest, PeerRequests};
 use crate::{
     DEFAULT_MAX_CONCURRENT_BIDI_STREAMS, RequestErrorCode, Session, SessionEvent, TrackName,
     TrackNamespace,
@@ -178,6 +178,22 @@ async fn ending_an_open_request_raises_the_limit_again() {
 
     // Assert
     assert_eq!(raised.ok(), Some(WINDOW + 2));
+}
+
+#[test]
+fn the_requests_setup_offers_are_accepted_past_a_smaller_bound() {
+    // Arrange: SETUP offers four requests, the bound is one
+    let mut peer = PeerRequests::new(0, 8, 1);
+
+    // Act
+    let refused = [0, 2, 4, 6, 8].map(|request_id| {
+        peer.accept(request_id, Some(PeerRequest::Fetch))
+            .is_ok_and(|refused| refused.is_some())
+    });
+
+    // Assert
+    assert_eq!(refused, [false, false, false, false, true]);
+    assert_eq!(peer.open().len(), 4);
 }
 
 #[tokio::test]

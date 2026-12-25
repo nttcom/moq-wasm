@@ -518,6 +518,24 @@ mod tests {
         assert_eq!(too_large, DatagramDelivery::TooLarge);
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn datagrams_past_one_record_are_sent_without_waiting_for_a_ping() {
+        // Arrange: a record holds one datagram of this length
+        let (client, server) = connected().await;
+        let started = tokio::time::Instant::now();
+
+        // Act
+        for _ in 0..3 {
+            client.send_datagram(payload(10_000)).unwrap();
+        }
+        for _ in 0..3 {
+            within(server.receive_datagram()).await.unwrap();
+        }
+
+        // Assert
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
     #[tokio::test]
     async fn more_than_a_hundred_bidirectional_streams_stay_open() {
         // Arrange

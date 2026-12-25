@@ -1479,6 +1479,21 @@ mod tests {
     }
 
     #[test]
+    fn a_property_block_of_exactly_the_limit_is_waited_for() {
+        // Arrange: subgroup header and Object ID delta; no property bytes follow
+        let mut buf = BytesMut::from(&[0x11, 1, 2, 128, 0][..]);
+        put_vi64(&mut buf, MAX_EXTENSIONS_LENGTH);
+        let mut decoder = StreamDecoder::default();
+        decoder.decode(&mut buf).unwrap();
+
+        // Act
+        let result = decoder.decode(&mut buf);
+
+        // Assert
+        assert!(matches!(result, Ok(None)), "{result:?}");
+    }
+
+    #[test]
     fn an_object_with_a_property_block_above_the_limit_is_not_encoded() {
         // Arrange: two values of the longest length, together above the block limit
         let mut sent = object(3, 0, subgroup(0), b"a");
