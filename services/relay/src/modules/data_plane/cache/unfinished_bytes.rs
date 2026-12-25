@@ -6,8 +6,9 @@ const CLIENT_LIMIT: u64 = 64 * 1024 * 1024;
 /// A relay peer carries the tracks of many publishers.
 const RELAY_LIMIT: u64 = 512 * 1024 * 1024;
 
-/// The payload bytes of one publisher session's objects that are still
-/// arriving, which it may hold up to a limit of.
+/// The bytes of one publisher session's objects that are still arriving:
+/// their payload pieces, their extension headers as decoded and
+/// `OBJECT_OVERHEAD_BYTES` each. The session may hold them up to a limit.
 #[derive(Debug)]
 pub(crate) struct UnfinishedBytes {
     pub(crate) publisher_session_id: SessionId,
@@ -52,6 +53,10 @@ pub(crate) struct UnfinishedObject<'a> {
 }
 
 impl UnfinishedObject<'_> {
+    pub(crate) fn publisher_session_id(&self) -> SessionId {
+        self.session.publisher_session_id
+    }
+
     /// Counts `len` more bytes, or returns false and counts nothing when they
     /// would take the session over its limit.
     #[must_use]

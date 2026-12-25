@@ -7,7 +7,7 @@ use tracing::Span;
 use crate::modules::{
     data_plane::{
         cache::{
-            cached_object::CachedObject,
+            cached_object::{CachedObject, OBJECT_OVERHEAD_BYTES},
             subgroup_key::SubgroupKey,
             track_cache::{OpenSubgroupGuard, PartialObjectWriter, TrackCache},
             unfinished_bytes::UnfinishedObject,
@@ -107,10 +107,12 @@ pub(crate) async fn read_stream(
                     return;
                 };
                 header.prev_object_id = Some(object.location.object_id);
-                partial = Some((
-                    current.begin_object(object, payload_len),
-                    unfinished.object(),
-                ));
+                let mut bytes = unfinished.object();
+                let held = object.extension_headers.memory_len() + OBJECT_OVERHEAD_BYTES as usize;
+                if !count_unfinished(&mut bytes, held, &span, &track_key) {
+                    return;
+                }
+                partial = Some((current.begin_object(object, payload_len), bytes));
             }
             Ok(Some(SubgroupPart::Payload { data, last })) => {
                 let (Some((writer, bytes)), Some(current)) = (partial.as_mut(), ingest.as_ref())
@@ -119,10 +121,7 @@ pub(crate) async fn read_stream(
                     tracing::error!(track_namespace = %track_key.track_namespace, track_name = %track_key.track_name, "payload received outside an object");
                     return;
                 };
-                if !bytes.add(data.len()) {
-                    // Dropping `receiver` sends STOP_SENDING.
-                    span.record("end_reason", "unfinished_bytes_limit");
-                    tracing::warn!(publisher_session_id = unfinished.publisher_session_id, track_namespace = %track_key.track_namespace, track_name = %track_key.track_name, "too many bytes of unfinished objects; stopping the stream");
+                if !count_unfinished(bytes, data.len(), &span, &track_key) {
                     return;
                 }
                 writer.append(data);
@@ -194,6 +193,22 @@ pub(crate) async fn read_stream(
     }
 }
 
+/// Counts `len` more bytes of an arriving object. On false the caller drops
+/// the stream's receiver, which sends STOP_SENDING.
+fn count_unfinished(
+    object: &mut UnfinishedObject<'_>,
+    len: usize,
+    span: &Span,
+    track_key: &TrackKey,
+) -> bool {
+    let counted = object.add(len);
+    if !counted {
+        span.record("end_reason", "unfinished_bytes_limit");
+        tracing::warn!(publisher_session_id = object.publisher_session_id(), track_namespace = %track_key.track_namespace, track_name = %track_key.track_name, "too many bytes of unfinished objects; stopping the stream");
+    }
+    counted
+}
+
 pub(crate) fn report_malformed_track(
     span: &Span,
     publisher_mailbox_sender: &mpsc::UnboundedSender<SessionEvent>,
@@ -221,7 +236,9 @@ mod tests {
     use std::time::Duration;
 
     use bytes::Bytes;
-    use moqt::object::{MalformedTrackError, ObjectStatus};
+    use moqt::object::{
+        ExtensionHeaders, KeyValuePair, MalformedTrackError, ObjectStatus, VariantType,
+    };
 
     use super::*;
     use crate::modules::{
@@ -426,6 +443,54 @@ mod tests {
         ));
     }
 
+    /// An object stopped one byte into its payload, with `pairs` extension headers.
+    fn arriving_with_headers(group_id: u64, pairs: usize) -> Vec<SubgroupPart> {
+        let SubgroupPart::ObjectStart {
+            mut object,
+            payload_len,
+        } = make_object_start(group_id, 0, 8)
+        else {
+            unreachable!("make_object_start starts an object")
+        };
+        object.extension_headers = ExtensionHeaders::new(vec![
+            KeyValuePair {
+                key: 2,
+                value: VariantType::Even(0),
+            };
+            pairs
+        ]);
+        vec![
+            make_header(group_id),
+            SubgroupPart::ObjectStart {
+                object,
+                payload_len,
+            },
+            make_payload_piece(b"x", false),
+        ]
+    }
+
+    #[tokio::test]
+    async fn the_extension_headers_of_an_arriving_object_count_against_the_limit() {
+        // Arrange: room for one object with 100 header pairs, not for two
+        let headers = 100 * size_of::<KeyValuePair>() as u64;
+        let held = OBJECT_OVERHEAD_BYTES + headers + 1;
+        let mut harness = RelayHarness::new();
+        harness.limit_unfinished_bytes(2 * held - 2);
+        let first = harness.open_upstream_stream();
+        send_all(&first, arriving_with_headers(0, 100));
+        wait_until(|| harness.unfinished_bytes() == held)
+            .await
+            .unwrap();
+
+        // Act: the second object's headers alone take the session over
+        let mut second = harness.open_upstream_stream();
+        send_all(&second, arriving_with_headers(1, 100));
+        second.wait_reader_end().await;
+
+        // Assert
+        assert_eq!(harness.unfinished_bytes(), held);
+    }
+
     fn arriving(subgroup_id: u64, piece: &'static [u8]) -> Vec<SubgroupPart> {
         vec![
             make_header_with(0, subgroup_id, false),
@@ -438,12 +503,12 @@ mod tests {
     async fn a_stream_over_the_unfinished_bytes_limit_is_stopped_and_the_others_finish() {
         // Arrange: two objects arriving, 8 of the 16 bytes held
         let mut harness = RelayHarness::new();
-        harness.limit_unfinished_bytes(16);
+        harness.limit_unfinished_bytes(3 * OBJECT_OVERHEAD_BYTES + 16);
         let mut first = harness.open_upstream_stream();
         send_all(&first, arriving(0, b"keyf"));
         let mut second = harness.open_upstream_stream();
         send_all(&second, arriving(1, b"keyf"));
-        wait_until(|| harness.unfinished_bytes() == 8)
+        wait_until(|| harness.unfinished_bytes() == 2 * OBJECT_OVERHEAD_BYTES + 8)
             .await
             .unwrap();
 
@@ -459,7 +524,7 @@ mod tests {
         }
 
         // Assert
-        assert_eq!(held_after_the_stop, 8);
+        assert_eq!(held_after_the_stop, 2 * OBJECT_OVERHEAD_BYTES + 8);
         assert_eq!(harness.unfinished_bytes(), 0);
         // The mock's objects are all of subgroup 0; the newest one's is not cached.
         assert_eq!(
@@ -490,7 +555,7 @@ mod tests {
             let harness = RelayHarness::new();
             let mut stream = harness.open_upstream_stream();
             send_all(&stream, arriving(0, b"keyf"));
-            wait_until(|| harness.unfinished_bytes() == 4)
+            wait_until(|| harness.unfinished_bytes() == OBJECT_OVERHEAD_BYTES + 4)
                 .await
                 .unwrap();
 
