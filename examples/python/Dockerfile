@@ -53,6 +53,9 @@ RUN uv sync --frozen --no-dev --all-packages --inexact --no-install-package moq-
 RUN for bot in moq-chat-moderation moq-camera-detection moq-ptz-tracking moq-meeting-transcriber moq-ai-voice-agent; do \
         ln -s ../.venv $bot/.venv || exit 1; \
     done
+# The user has no home; libraries write their caches under $HOME.
+ENV HOME=/tmp
+USER nonroot:nonroot
 
 # `voice-agent`: the voice agent alone. Its speech-to-text, LLM and text-to-speech run in the cloud, so it
 # leaves out the other bots' dependencies and the transcriber's models, and starts from a much smaller pull.
@@ -80,15 +83,14 @@ RUN cargo build --locked --release -p bot-dispatcher
 # `demo`: the bots with the bot service, which launches them as local processes (compose.demo.yml).
 FROM bots AS demo
 COPY --from=bot-dispatcher /workspace/target/release/bot-dispatcher /usr/local/bin/
-ENV HOME=/tmp
-USER nonroot:nonroot
 CMD ["/usr/local/bin/bot-dispatcher"]
 
 FROM bots
 
 # Bake the transcriber's CPU models into the image so a new room does not wait for a download. The
 # bot's user owns them: huggingface_hub writes to its cache when a model's repository has changed.
-ENV HF_HOME=/opt/huggingface HOME=/tmp
+ENV HF_HOME=/opt/huggingface
+USER root
 RUN install --directory --owner nonroot --group nonroot "$HF_HOME"
 USER nonroot:nonroot
 RUN .venv/bin/python -c \
