@@ -37,5 +37,20 @@ pub(crate) mod webtransport;
 /// this small.
 pub const DEFAULT_MAX_CONCURRENT_BIDI_STREAMS: u32 = 1000;
 
+/// The most unread data one connection may hold: the connection-level receive
+/// window of a server's QUIC connections and of every QMux connection.
+pub(crate) const CONNECTION_RECEIVE_WINDOW: u32 = 16 * 1024 * 1024;
+
+/// A server that allows more than the default bidirectional streams takes
+/// inter-relay connections, which carry many tracks.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn server_receive_window(max_concurrent_bidi_streams: u32) -> u32 {
+    if max_concurrent_bidi_streams > DEFAULT_MAX_CONCURRENT_BIDI_STREAMS {
+        8 * CONNECTION_RECEIVE_WINDOW
+    } else {
+        CONNECTION_RECEIVE_WINDOW
+    }
+}
+
 /// Each open subgroup or fetch response holds one.
 pub(crate) const MAX_CONCURRENT_UNI_STREAMS: u32 = 1000;
