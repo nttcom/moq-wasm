@@ -73,8 +73,8 @@ pub(crate) struct TrackSubscriptions {
     tracks: HashMap<RequestId, (Role, FullTrackName)>,
     /// Tracks a migration is about to send a request for on this connection,
     /// by the logical id of that request; an incoming request of the same role
-    /// is refused meanwhile, except a draft-23 SUBSCRIBE crossing a PUBLISH
-    /// already sent.
+    /// is refused meanwhile, except a draft-23 SUBSCRIBE: it survives the
+    /// crossing whether the PUBLISH is sent or not.
     reserved: HashMap<RequestId, (Role, FullTrackName)>,
     released: Arc<Notify>,
     /// draft-23 §3.1 lets a SUBSCRIBE and a PUBLISH of a track coexist.
@@ -144,13 +144,9 @@ impl TrackSubscriptions {
         };
         let key = (role, track);
         // Of a draft-23 crossing the SUBSCRIBE survives, so the peer declines
-        // our PUBLISH: refusing its SUBSCRIBE too would leave neither.
-        let survives_crossing = self.concurrent
-            && request == SubscriptionRequest::Subscribe
-            && self
-                .holders
-                .get(&key)
-                .is_some_and(|holders| holders.has(SubscriptionRequest::Publish));
+        // our PUBLISH, even one it reads before this refusal would reach it:
+        // refusing its SUBSCRIBE too would leave neither.
+        let survives_crossing = self.concurrent && request == SubscriptionRequest::Subscribe;
         if !survives_crossing && self.reserved.values().any(|reserved| *reserved == key) {
             return Admission::Duplicate;
         }
@@ -327,27 +323,26 @@ mod tests {
     }
 
     #[test]
-    fn a_draft23_reservation_admits_a_subscribe_only_once_the_publish_is_sent() {
-        // Arrange: this side is about to PUBLISH `a`
-        let mut subscriptions = TrackSubscriptions::concurrent();
-        subscriptions.reserve(0, SubscriptionRequest::Publish, track("a"));
-        let subscribe = |subscriptions: &mut TrackSubscriptions, request_id| {
-            subscriptions.received(
+    fn a_draft23_publish_reservation_never_refuses_a_subscribe() {
+        for publish_sent in [false, true] {
+            // Arrange: this side is about to PUBLISH `a`, or has
+            let mut subscriptions = TrackSubscriptions::concurrent();
+            subscriptions.reserve(0, SubscriptionRequest::Publish, track("a"));
+            if publish_sent {
+                subscriptions.sent(SubscriptionRequest::Publish, 0, track("a"));
+            }
+
+            // Act
+            let admission = subscriptions.received(
                 SubscriptionRequest::Subscribe,
-                request_id,
+                1,
                 track("a"),
                 SameKind::Deferred,
-            )
-        };
+            );
 
-        // Act
-        let unsent = subscribe(&mut subscriptions, 1);
-        subscriptions.sent(SubscriptionRequest::Publish, 0, track("a"));
-        let sent = subscribe(&mut subscriptions, 3);
-
-        // Assert: draft-23 §3.1
-        assert_eq!(unsent, Admission::Duplicate);
-        assert_eq!(sent, Admission::Admitted);
+            // Assert: draft-23 §3.1
+            assert_eq!(admission, Admission::Admitted, "{publish_sent}");
+        }
     }
 
     #[test]
@@ -1471,6 +1466,8 @@ mod tests {
     }
 
     mod properties {
+        use std::collections::HashMap;
+
         use crate::modules::moqt::names::{TrackName, TrackNamespace};
         use proptest::{collection::vec, prelude::*};
 
@@ -1487,6 +1484,8 @@ mod tests {
             SubscribeOk(prop::sample::Index),
             Refused(prop::sample::Index),
             Ended(prop::sample::Index),
+            Reserve(SubscriptionRequest, u64, u8),
+            Release(u64),
         }
 
         #[derive(Debug, Clone, PartialEq)]
@@ -1501,6 +1500,8 @@ mod tests {
         #[derive(Default)]
         struct Model {
             lives: Vec<Live>,
+            /// The requests this side is about to send, by logical id.
+            reserved: HashMap<u64, (SubscriptionRequest, u8)>,
             concurrent: bool,
         }
 
@@ -1553,6 +1554,14 @@ mod tests {
                 let (crossing, pending) = self.crossing(request, subscribes, track);
                 // draft-23: a SUBSCRIBE is served beside our PUBLISH.
                 let coexists = self.concurrent && request == SubscriptionRequest::Subscribe;
+                // A reservation is for the request that would cross this one.
+                let reserved = self
+                    .reserved
+                    .values()
+                    .any(|&(kind, reserved)| reserved == track && kind != request);
+                if reserved && !coexists {
+                    return Admission::Duplicate;
+                }
                 let admission = if crossing.is_empty() || coexists {
                     let same_kind_holding = self.lives.iter().any(|live| {
                         live.subscribes == subscribes
@@ -1619,6 +1628,10 @@ mod tests {
                 any::<prop::sample::Index>().prop_map(Step::SubscribeOk),
                 any::<prop::sample::Index>().prop_map(Step::Refused),
                 any::<prop::sample::Index>().prop_map(Step::Ended),
+                (request(), 0..3u64, 0..TRACKS).prop_map(|(request, logical_id, track)| {
+                    Step::Reserve(request, logical_id, track)
+                }),
+                (0..3u64).prop_map(Step::Release),
             ]
         }
 
@@ -1667,6 +1680,14 @@ mod tests {
                         Step::Ended(earlier) => {
                             let earlier = earlier.index(request_id.max(1) as usize) as u64;
                             prop_assert_eq!(registry.ended(earlier), model.ended(earlier));
+                        }
+                        Step::Reserve(request, logical_id, id) => {
+                            registry.reserve(logical_id, request, track(id));
+                            model.reserved.insert(logical_id, (request, id));
+                        }
+                        Step::Release(logical_id) => {
+                            registry.release(logical_id);
+                            model.reserved.remove(&logical_id);
                         }
                     }
                 }
