@@ -113,11 +113,6 @@
   content: none;
 }
 
-/* The draft's prefix and number read as one word. */
-.version-switch button {
-  gap: 0;
-}
-
 @media (max-width: 560px) {
   .home-controls {
     gap: 4px;
@@ -143,10 +138,6 @@
 
   .app-shell .segmented button {
     padding: 0 8px;
-  }
-
-  .draft-prefix {
-    display: none;
   }
 
   .access-status {

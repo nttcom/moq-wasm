@@ -25,7 +25,6 @@ import {
 } from "./helpers.mjs";
 import { resolveLocalRelayUrl } from "../../scripts/resolve-local-relay-url.mjs";
 import {
-  LOCAL_RELAY_MOQT_VERSIONS,
   experimentAppId,
   mintToken,
   startVts,
@@ -135,7 +134,6 @@ function dockerCompose(...args) {
     env: {
       ...process.env,
       AUTH_VTS_URL: containerVtsUrl,
-      RELAY_MOQT_VERSIONS: LOCAL_RELAY_MOQT_VERSIONS,
     },
   });
 }

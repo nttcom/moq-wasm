@@ -16,7 +16,6 @@ import { bearerToken } from '../../utils/access'
 import { getErrorMessage } from '../../utils/page'
 import { startPageTelemetry } from '../../utils/pageTelemetry'
 import { formatPlayerStatus } from '../../utils/playerStatus'
-import { offeredVersions } from '../../utils/moqtVersion'
 import { setUpRelayUrlControls } from '../../utils/relayPicker'
 import { urlFromQuery } from '../../utils/serviceUrl'
 import { setUpTabs } from '../../utils/tabs'
@@ -470,7 +469,7 @@ async function open(): Promise<void> {
   const accessToken = token.value || undefined
   let session: MoqSession | undefined
   try {
-    session = await MoqSession.connect(relay.value, { token: accessToken, versions: offeredVersions() })
+    session = await MoqSession.connect(relay.value, { token: accessToken })
     const replay = await openRecording(session, recorder.value, app.value, recording.value, { token: accessToken })
     const watch = await session.watchNamespaces(replay.prefix)
     const group = new PlaybackGroup({ onStateChange: requestRender })
