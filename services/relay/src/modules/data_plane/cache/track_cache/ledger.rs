@@ -20,7 +20,7 @@ use crate::modules::{
 
 use super::{
     SubgroupRun,
-    eviction_queues::{EvictionQueues, MemoryCapKey},
+    eviction_queues::{EvictionQueues, MemoryCapClass},
     location,
     partial_object::PartialObject,
 };
@@ -621,19 +621,21 @@ impl Ledger {
         self.payload_locations.last().copied()
     }
 
-    /// The object the memory cap evicts next. Besides `exempt`, the newest
-    /// object is kept once memory holds no payload of it.
+    /// The object of `class` the memory cap evicts next, and when it arrived.
+    /// Besides `exempt`, the newest object is kept once memory holds no
+    /// payload of it.
     pub(super) fn memory_cap_candidate(
         &self,
+        class: MemoryCapClass,
         exempt: [Option<moqt::object::Location>; 2],
-    ) -> Option<(MemoryCapKey, moqt::object::Location)> {
+    ) -> Option<(Instant, moqt::object::Location)> {
         let newest_without_payload = self
             .objects
             .last_key_value()
             .filter(|(_, object)| object.object.payload.is_empty())
             .map(|(at, _)| *at);
         self.eviction_queues
-            .memory_cap_order()
+            .memory_cap_order(class)
             .find(|(_, at)| !exempt.contains(&Some(*at)) && newest_without_payload != Some(*at))
     }
 

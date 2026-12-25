@@ -1,16 +1,16 @@
 use std::{
-    cmp::Reverse,
-    collections::BinaryHeap,
+    collections::BTreeSet,
     sync::{Arc, Weak},
     time::Duration,
 };
 
 use dashmap::DashMap;
+use tokio::time::Instant;
 
 use crate::modules::{
     data_plane::cache::{
         disk_cache::{DiskCache, DiskSink},
-        track_cache::TrackCache,
+        track_cache::{MemoryCapClass, TrackCache},
         unfinished_bytes::UnfinishedBytes,
     },
     domain::{session_id::SessionId, session_peer::SessionPeer, track_key::TrackKey},
@@ -148,6 +148,10 @@ impl TrackCacheStore {
         }
     }
 
+    /// Each class is sure of half the cap: while the total is over it, the
+    /// oldest `DiskOnly` object goes if those hold more than half, and the
+    /// oldest `InMemory` one otherwise, or one of the other class if there is
+    /// none.
     fn evict_memory_over_cap(&self, entries: &[(TrackKey, Arc<TrackCache>)]) {
         // Unfinished objects cannot be evicted; complete ones make room for them.
         let cached: u64 = entries.iter().map(|(_, track)| track.memory_bytes()).sum();
@@ -155,26 +159,31 @@ impl TrackCacheStore {
         if total <= self.memory_cache_bytes {
             return;
         }
-        let mut heap = BinaryHeap::new();
-        for (index, (_, track)) in entries.iter().enumerate() {
-            if let Some((key, _)) = track.memory_cap_candidate() {
-                heap.push(Reverse((key, index)));
-            }
-        }
+        let mut disk_only: u64 = entries
+            .iter()
+            .map(|(_, track)| track.disk_only_bytes())
+            .sum();
+        let mut in_memory_candidates = MemoryCapCandidates::new(MemoryCapClass::InMemory, entries);
+        let mut disk_only_candidates = MemoryCapCandidates::new(MemoryCapClass::DiskOnly, entries);
         let mut evicted = false;
         while total > self.memory_cache_bytes {
-            let Some(Reverse((_, index))) = heap.pop() else {
+            let [first, second] = if disk_only > self.memory_cache_bytes / 2 {
+                [&disk_only_candidates, &in_memory_candidates]
+            } else {
+                [&in_memory_candidates, &disk_only_candidates]
+            };
+            let Some((class, index)) = first.oldest().or_else(|| second.oldest()) else {
                 break;
             };
             let track = &entries[index].1;
-            let Some(freed) = track.evict_for_memory_cap() else {
-                continue;
-            };
-            total = total.saturating_sub(freed);
-            evicted = true;
-            if let Some((key, _)) = track.memory_cap_candidate() {
-                heap.push(Reverse((key, index)));
+            let disk_only_before = track.disk_only_bytes();
+            if let Some(freed) = track.evict_for_memory_cap(class) {
+                total = total.saturating_sub(freed);
+                evicted = true;
             }
+            disk_only = (disk_only + track.disk_only_bytes()).saturating_sub(disk_only_before);
+            in_memory_candidates.refresh(index, track);
+            disk_only_candidates.refresh(index, track);
         }
         if evicted {
             tracing::debug!(
@@ -182,6 +191,46 @@ impl TrackCacheStore {
                 "memory cache byte cap evicted the oldest objects"
             );
         }
+    }
+}
+
+/// The oldest candidate of one class of each track.
+struct MemoryCapCandidates {
+    class: MemoryCapClass,
+    oldest: BTreeSet<(Instant, usize)>,
+    /// What `oldest` holds for each track.
+    queued: Vec<Option<Instant>>,
+}
+
+impl MemoryCapCandidates {
+    fn new(class: MemoryCapClass, entries: &[(TrackKey, Arc<TrackCache>)]) -> Self {
+        let mut candidates = Self {
+            class,
+            oldest: BTreeSet::new(),
+            queued: vec![None; entries.len()],
+        };
+        for (index, (_, track)) in entries.iter().enumerate() {
+            candidates.refresh(index, track);
+        }
+        candidates
+    }
+
+    fn refresh(&mut self, index: usize, track: &TrackCache) {
+        let candidate = track.memory_cap_candidate(self.class);
+        if candidate == self.queued[index] {
+            return;
+        }
+        if let Some(received_at) = self.queued[index] {
+            self.oldest.remove(&(received_at, index));
+        }
+        if let Some(received_at) = candidate {
+            self.oldest.insert((received_at, index));
+        }
+        self.queued[index] = candidate;
+    }
+
+    fn oldest(&self) -> Option<(MemoryCapClass, usize)> {
+        self.oldest.first().map(|&(_, index)| (self.class, index))
     }
 }
 
@@ -326,6 +375,39 @@ mod tests {
             recorded.resolve_fetch_range(location(0, 0), location(0, 0), None),
             FetchRangeResolution::Serve { .. }
         ));
+    }
+
+    #[tokio::test]
+    async fn objects_only_on_disk_leave_other_tracks_half_of_the_cap() {
+        // Arrange: far more index entries of objects on disk than the cap holds
+        let dir = TempDir::new("memory-cap-share");
+        let disk = DiskCacheTask::run(dir.config(u64::MAX));
+        let object_bytes = OBJECT_OVERHEAD_BYTES + b"payload".len() as u64;
+        let store = TrackCacheStore::with_disk(Some(disk.handle()), 8 * object_bytes);
+        let recorded = store.get_or_create(&TrackKey::new(ns("app"), "recorded"));
+        for group_id in 0..40 {
+            recorded
+                .insert(PERSIST.apply(stream_object_with_payload(
+                    group_id,
+                    0,
+                    Bytes::from_static(b"x"),
+                )))
+                .unwrap();
+            wait_until_stored(&recorded, location(group_id, 0)).await;
+        }
+        recorded.evict(Duration::ZERO);
+        let live = store.get_or_create(&TrackKey::new(ns("other-app"), "video"));
+        for group_id in 0..4 {
+            insert_closed_group(&live, group_id, &[0]);
+        }
+
+        // Act
+        store.evict(Duration::from_secs(60));
+
+        // Assert: the live track holds less than half of the cap and keeps all
+        assert_eq!(live.occupancy().objects, 4);
+        assert!(recorded.occupancy().objects < 40);
+        assert!(live.memory_bytes() + recorded.memory_bytes() <= 8 * object_bytes);
     }
 
     #[test]
@@ -619,7 +701,7 @@ mod memory_cap_property {
     use super::*;
     use crate::modules::test_support::ns;
     use crate::modules::{
-        data_plane::cache::track_cache::location,
+        data_plane::cache::{disk_cache::StoredPayload, track_cache::location},
         test_support::relay_harness::fixtures::cached_object::stream_object_with_payload,
     };
     use bytes::Bytes;
@@ -634,6 +716,11 @@ mod memory_cap_property {
             payload_len: usize,
             pairs: usize,
             value_len: usize,
+        },
+        /// The disk cache took the payload of the track's `nth` object.
+        Store {
+            track: usize,
+            nth: usize,
         },
         SetLive {
             track: usize,
@@ -656,6 +743,8 @@ mod memory_cap_property {
                     pairs,
                     value_len,
                 }),
+            4 => (0..track_count, 0usize..40)
+                .prop_map(|(track, nth)| Operation::Store { track, nth }),
             1 => (0..track_count, any::<bool>())
                 .prop_map(|(track, live)| Operation::SetLive { track, live }),
             3 => Just(Operation::Evict),
@@ -665,8 +754,12 @@ mod memory_cap_property {
     #[derive(Clone, Copy)]
     struct ModelObject {
         received_at: Instant,
+        /// What memory holds; `size` is the payload's length wherever it is.
         payload_len: usize,
+        size: usize,
         memory_len: u64,
+        stored: bool,
+        disk_only: bool,
     }
 
     struct ModelTrack {
@@ -744,9 +837,21 @@ mod memory_cap_property {
                         ModelObject {
                             received_at,
                             payload_len,
+                            size: payload_len,
                             memory_len,
+                            stored: false,
+                            disk_only: false,
                         },
                     );
+                }
+                Operation::Store { track, nth } => {
+                    let Some((&at, object)) = self.model[track].objects.iter_mut().nth(nth) else {
+                        return Ok(());
+                    };
+                    self.caches[track]
+                        .record_stored(at, StoredPayload::unwritten(object.payload_len));
+                    object.stored = true;
+                    object.disk_only |= object.payload_len == 0;
                 }
                 Operation::SetLive { track, live } => {
                     if live {
@@ -780,7 +885,7 @@ mod memory_cap_property {
                     .objects
                     .iter()
                     .rev()
-                    .find(|(_, object)| object.payload_len > 0)
+                    .find(|(_, object)| object.size > 0)
                     .map(|(at, _)| *at)
                 {
                     exempt.insert((track_index, at));
@@ -802,38 +907,38 @@ mod memory_cap_property {
         }
 
         fn evict(&mut self) -> Result<(), TestCaseError> {
-            let before: Vec<_> = self.held().collect();
             self.store.evict(TTL);
             let mut total: u64 = self.held().map(|(.., object)| object.memory_len).sum();
-            let mut removed_received_at = Vec::new();
             while total > self.cap {
                 let exemptions = self.exempt_locations();
-                let candidate = self
+                let oldest = |disk_only: bool| {
+                    self.held()
+                        .filter(|(track_index, at, object)| {
+                            object.disk_only == disk_only
+                                && !exemptions.contains(&(*track_index, *at))
+                        })
+                        .min_by_key(|(.., object)| object.received_at)
+                };
+                let disk_only_bytes: u64 = self
                     .held()
-                    .filter(|(track_index, at, _)| !exemptions.contains(&(*track_index, *at)))
-                    .min_by_key(|(.., object)| object.received_at);
-                let Some((track_index, at, object)) = candidate else {
+                    .filter(|(.., object)| object.disk_only)
+                    .map(|(.., object)| object.memory_len)
+                    .sum();
+                let over_half = disk_only_bytes > self.cap / 2;
+                let Some((track_index, at, object)) =
+                    oldest(over_half).or_else(|| oldest(!over_half))
+                else {
                     break;
                 };
-                self.model[track_index].objects.remove(&at);
-                total -= object.memory_len;
-                removed_received_at.push(object.received_at);
-            }
-            if let Some(newest_removed) = removed_received_at.iter().max() {
-                let exemptions = self.exempt_locations();
-                for (track_index, at, object) in before {
-                    if exemptions.contains(&(track_index, at)) {
-                        continue;
-                    }
-                    if self.model[track_index].objects.contains_key(&at) {
-                        prop_assert!(
-                            object.received_at > *newest_removed,
-                            "survivor {:?} arrived at {:?}, before evicted {:?}",
-                            at,
-                            object.received_at,
-                            newest_removed
-                        );
-                    }
+                if object.stored && object.payload_len > 0 {
+                    let object = self.model[track_index].objects.get_mut(&at).unwrap();
+                    total -= object.payload_len as u64;
+                    object.memory_len -= object.payload_len as u64;
+                    object.payload_len = 0;
+                    object.disk_only = true;
+                } else {
+                    self.model[track_index].objects.remove(&at);
+                    total -= object.memory_len;
                 }
             }
             Ok(())

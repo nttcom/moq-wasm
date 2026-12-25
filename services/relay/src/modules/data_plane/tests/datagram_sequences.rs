@@ -469,7 +469,7 @@ async fn run(sequence: &Sequence) -> Result<(), TestCaseError> {
             }
             Operation::Evict => {
                 settle(&mut egress, &mut model).await?;
-                harness.cache().evict_for_memory_cap();
+                harness.cache().evict_one_for_memory_cap();
                 model.evict(&cached(&harness), &harness.cache().groups_at_or_after(0));
             }
             Operation::ReadLargest => read_largest = Some(harness.cache().largest_location()),

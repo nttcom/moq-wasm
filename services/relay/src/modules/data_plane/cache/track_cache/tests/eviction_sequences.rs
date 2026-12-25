@@ -442,7 +442,7 @@ proptest! {
                     cache.record_stored(at, StoredPayload::unwritten(PAYLOAD_LEN as usize));
                 }
                 IndexOperation::EvictForMemoryCap => {
-                    cache.evict_for_memory_cap();
+                    cache.evict_one_for_memory_cap();
                 }
                 IndexOperation::Advance(duration) => {
                     runtime.block_on(tokio::time::advance(duration));

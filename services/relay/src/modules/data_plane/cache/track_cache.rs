@@ -56,7 +56,7 @@ mod ledger;
 mod open_subgroup;
 mod partial_object;
 
-pub(crate) use eviction_queues::MemoryCapKey;
+pub(crate) use eviction_queues::MemoryCapClass;
 pub(crate) use fetch_cursor::FetchCursor;
 pub(crate) use fetch_plan::PlannedFetch;
 pub(crate) use ingress_stats::{IngressCounters, IngressStats};
@@ -143,7 +143,9 @@ impl Eviction {
         let freed = object.object.payload.len() as u64;
         let swapped = Arc::new(object.without_memory_payload());
         self.swapped_payload_bytes += freed;
-        ledger.eviction_queues.keep_only_on_disk((received_at, at));
+        ledger
+            .eviction_queues
+            .keep_only_on_disk((received_at, at), swapped.memory_len());
         ledger.put_object(swapped);
     }
 
@@ -641,19 +643,26 @@ impl TrackCache {
         self.memory_bytes.load(AtomicOrdering::Relaxed)
     }
 
-    pub(crate) fn memory_cap_candidate(&self) -> Option<(MemoryCapKey, moqt::object::Location)> {
+    pub(crate) fn disk_only_bytes(&self) -> u64 {
+        self.read().eviction_queues.disk_only_bytes()
+    }
+
+    /// When the next candidate of `class` arrived.
+    pub(crate) fn memory_cap_candidate(&self, class: MemoryCapClass) -> Option<Instant> {
         let ledger = self.read();
         let live = self.live_ingest_count.load(AtomicOrdering::Relaxed) > 0;
-        ledger.memory_cap_candidate(Self::live_exemptions(&ledger, live))
+        ledger
+            .memory_cap_candidate(class, Self::live_exemptions(&ledger, live))
+            .map(|(received_at, _)| received_at)
     }
 
     /// Takes the next candidate's payload out of memory if disk holds it, and
     /// removes the object otherwise. Returns the bytes freed.
-    pub(crate) fn evict_for_memory_cap(&self) -> Option<u64> {
+    pub(crate) fn evict_for_memory_cap(&self, class: MemoryCapClass) -> Option<u64> {
         let mut guard = self.write();
         let ledger = &mut *guard;
         let live = self.live_ingest_count.load(AtomicOrdering::Relaxed) > 0;
-        let (_, at) = ledger.memory_cap_candidate(Self::live_exemptions(ledger, live))?;
+        let (_, at) = ledger.memory_cap_candidate(class, Self::live_exemptions(ledger, live))?;
         let newest = ledger.largest_location();
         let payload_on_disk_too = ledger
             .objects()
@@ -666,6 +675,13 @@ impl TrackCache {
             eviction.remove(ledger, at);
         }
         Some(self.finish_eviction(ledger, eviction, newest, false))
+    }
+
+    /// Evicts one object, in memory if there is one.
+    #[cfg(test)]
+    pub(crate) fn evict_one_for_memory_cap(&self) -> Option<u64> {
+        self.evict_for_memory_cap(MemoryCapClass::InMemory)
+            .or_else(|| self.evict_for_memory_cap(MemoryCapClass::DiskOnly))
     }
 
     #[cfg(test)]
@@ -1453,7 +1469,7 @@ mod tests {
         else {
             panic!("expected the live datagram");
         };
-        assert!(cache.evict_for_memory_cap().is_some());
+        assert!(cache.evict_one_for_memory_cap().is_some());
         // Act
         let _ = cache.insert(datagram_object(0, 5));
         open.finish();
@@ -1490,7 +1506,7 @@ mod tests {
         let _ = cache.insert_live(datagram_object(0, 0));
         let _ = cache.insert_live(datagram_object(0, 1));
         // Act
-        let freed = cache.evict_for_memory_cap();
+        let freed = cache.evict_one_for_memory_cap();
         // Assert
         assert!(freed.is_some());
         assert_eq!(cache.read().datagram_arrivals.len(), 1);
