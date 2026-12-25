@@ -130,7 +130,14 @@ fn reset_rejection(revision: Revision, wire_code: u64) -> messages::RequestError
     };
     messages::RequestErrorMessage {
         code,
-        reason: format!("request stream reset with code {wire_code:#x}"),
+        ..internal_rejection(format!("request stream reset with code {wire_code:#x}"))
+    }
+}
+
+fn internal_rejection(reason: String) -> messages::RequestErrorMessage {
+    messages::RequestErrorMessage {
+        code: RequestErrorCode::InternalError,
+        reason,
         redirect: None,
     }
 }
@@ -209,6 +216,13 @@ impl OutgoingRequestTask {
             FirstMessage::Reset(code) => {
                 (Message::RequestError(reset_rejection(revision, code)), true)
             }
+            // draft-23 §6.4.2.2 fails the request; draft-18 closes the session.
+            FirstMessage::Finished if revision == Revision::Draft23 => (
+                Message::RequestError(internal_rejection(
+                    "request stream ended before its response".to_string(),
+                )),
+                true,
+            ),
             FirstMessage::Closed => {
                 Self::end_unanswered(&context, request_id).await;
                 return;

@@ -2439,6 +2439,31 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_draft23_request_stream_finished_before_its_response_fails_that_request_only() {
+        // Arrange
+        let (client, server) = draft23_sessions("draft23-first-fin").await;
+        let (request, handler) =
+            subscribe_requested(&client, &server, SubscribeOption::default()).await;
+
+        // Act
+        incoming_stream(&server, handler.request_id())
+            .sender
+            .close()
+            .await
+            .unwrap();
+        let failure = within(request).await.unwrap().unwrap_err();
+
+        // Assert: §6.4.2.2; the session still takes the next request
+        assert_eq!(failure.code(), RequestErrorCode::InternalError, "{failure}");
+        let cancelled = next_event(&server).await;
+        assert!(
+            matches!(cancelled, SessionEvent::Unsubscribe(_)),
+            "{cancelled:?}"
+        );
+        subscribed(&client, &server, SubscribeOption::default()).await;
+    }
+
     #[derive(Debug, Clone, Copy)]
     enum RawRequest {
         Subscribe,
