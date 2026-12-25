@@ -1,6 +1,6 @@
 use std::{net::SocketAddr, sync::Arc};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use auth_token::VtsClient;
 use google_cloud::{MetadataToken, ObjectTokens};
 use job_launcher::JobLauncher;
@@ -18,6 +18,7 @@ use crate::{
 };
 
 pub(crate) async fn serve(args: ServeArgs) -> Result<()> {
+    check_replay_limits(&args)?;
     let store = RecordingStore::open(&args.store)?;
     let search = args.search.to_index()?.map(Arc::new);
     let listen = args.listen;
@@ -41,6 +42,17 @@ pub(crate) async fn serve(args: ServeArgs) -> Result<()> {
     // Held to the end, so that no later finish starts jobs a shutdown could cut.
     let _drained = api.stop().await;
     drop(retention);
+    Ok(())
+}
+
+/// Zero would refuse every replay, and more than `--max-replays` never applies.
+fn check_replay_limits(args: &ServeArgs) -> Result<()> {
+    if let Some(per_app) = args.max_replays_per_app {
+        ensure!(
+            (1..=args.max_replays).contains(&per_app),
+            "--max-replays-per-app is not between 1 and --max-replays"
+        );
+    }
     Ok(())
 }
 
@@ -202,6 +214,22 @@ mod tests {
 
     use super::*;
     use crate::test_support::serve_args;
+
+    #[test]
+    fn a_replay_limit_per_app_outside_1_to_max_replays_is_refused() {
+        // Arrange
+        let args = [None, Some(0), Some(1), Some(2), Some(3)].map(|per_app| {
+            let mut args = serve_args(2, None);
+            args.max_replays_per_app = per_app;
+            args
+        });
+
+        // Act
+        let accepted = args.map(|args| check_replay_limits(&args).is_ok());
+
+        // Assert
+        assert_eq!(accepted, [true, false, true, true, false]);
+    }
 
     #[test]
     fn transcribe_launch_skips_missing_configuration() {
