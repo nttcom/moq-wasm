@@ -75,6 +75,7 @@ Counters are cumulative since start (rates derive from deltas, so dropped snapsh
 | `CLICKHOUSE_DATABASE` | `observability` | Auto-created at startup (`schema::apply`) |
 | `CLICKHOUSE_USER` / `CLICKHOUSE_PASSWORD` | none | Basic auth |
 | `OBSERVABILITY_HTTP_PORT` | `8095` | HTTP API port |
+| `OBSERVABILITY_TRUSTED_PROXY_HOPS` | `2` | Trusted proxies appending to `X-Forwarded-For`, for the rate limit; `2` is the Google Cloud load balancer, `0` uses the TCP peer |
 | `OTEL_EXPORTER_OTLP_{METRICS,LOGS,TRACES}_ENDPOINT` | none | OTLP/HTTP endpoints for client telemetry |
 | `AUTH_VTS_URL` | none | VTS `/verify` URL; if unset, reports default to `anon` and tokenized stats queries return `503` |
 
@@ -134,7 +135,7 @@ VPC-isolated collectors cannot be reached directly by browsers, Python bots, Rus
 ### Request, Limits & Rate Limiting
 - **Body**: `{ token?, service?, clientId, page, logs, stats, publisherStats, spans }`. `service` must be `browser` (default), `moq-cli`, `python`, or `rust` (`400` otherwise). Ignores `Content-Type` so browsers can use `text/plain` with `navigator.sendBeacon` (no CORS preflight).
 - **Limits**: Max body **64 KiB** (`413`); max **100** items per array; max **16** renditions per publisher stats sample; trace IDs = 32 hex, span IDs = 16 hex; `clientId`/`page`/`trackNamespace`/`mediaSource` ≤ 128 chars (`400`).
-- **Rate limit**: Token bucket of **10 reports, 1/s refill** (`429`) per client IPv4 address or IPv6 /64, taken from the second-to-last `X-Forwarded-For` entry (GCLB client IP) or TCP peer.
+- **Rate limit**: Token bucket of **10 reports, 1/s refill** (`429`) per client IPv4 address or IPv6 /64, taken from the `X-Forwarded-For` entry `OBSERVABILITY_TRUSTED_PROXY_HOPS` from the end (GCLB client IP), or the TCP peer with `0` or fewer entries.
 - **App attribution**: Tokenized reports verify via VTS + `SignedToken::check` (`401` on reject; clients retry future reports for a 401'd token without it so they land as `anon`); untokenized reports map to `anon`. Server stamps `app_id` and `client_id` on every record.
 
 ### Exported Signals

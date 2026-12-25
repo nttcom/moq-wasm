@@ -24,6 +24,7 @@ pub struct ClientTelemetry {
     http: reqwest::Client,
     verifier: Option<Arc<AppVerifier>>,
     endpoints: OtlpEndpoints,
+    trusted_proxy_hops: usize,
     rate_limiter: RateLimiter,
 }
 
@@ -61,7 +62,11 @@ impl Rejection {
 }
 
 impl ClientTelemetry {
-    pub fn new(verifier: Option<Arc<AppVerifier>>, endpoints: OtlpEndpoints) -> Option<Self> {
+    pub fn new(
+        verifier: Option<Arc<AppVerifier>>,
+        endpoints: OtlpEndpoints,
+        trusted_proxy_hops: usize,
+    ) -> Option<Self> {
         if endpoints.logs.is_none() && endpoints.metrics.is_none() && endpoints.traces.is_none() {
             return None;
         }
@@ -69,6 +74,7 @@ impl ClientTelemetry {
             http: reqwest::Client::new(),
             verifier,
             endpoints,
+            trusted_proxy_hops,
             rate_limiter: RateLimiter::new(),
         })
     }
@@ -79,12 +85,11 @@ impl ClientTelemetry {
         headers: &HeaderMap,
         body: Incoming,
     ) -> Result<(), Rejection> {
-        // Behind the Google Cloud load balancer, X-Forwarded-For ends with
-        // `<client>, <load balancer>`, so the client is 2 entries from the end.
-        if !self
-            .rate_limiter
-            .allow(http_server::client_ip(headers, peer, 2))
-        {
+        if !self.rate_limiter.allow(http_server::client_ip(
+            headers,
+            peer,
+            self.trusted_proxy_hops,
+        )) {
             return Err(Rejection::RateLimited);
         }
         let body = match Limited::new(body, MAX_BODY_BYTES).collect().await {
@@ -202,6 +207,14 @@ mod tests {
         collector: &StubServer,
         vts_verify_url: Option<String>,
     ) -> Observability {
+        observability_behind(collector, vts_verify_url, 2).await
+    }
+
+    async fn observability_behind(
+        collector: &StubServer,
+        vts_verify_url: Option<String>,
+        trusted_proxy_hops: usize,
+    ) -> Observability {
         let verifier = vts_verify_url.map(|url| Arc::new(AppVerifier::new(url)));
         let client_telemetry = ClientTelemetry::new(
             verifier.clone(),
@@ -210,6 +223,7 @@ mod tests {
                 metrics: Some(format!("{}/v1/metrics", collector.url())),
                 traces: Some(format!("{}/v1/traces", collector.url())),
             },
+            trusted_proxy_hops,
         );
         let (url, api) = api_server(|clickhouse| ApiState {
             clickhouse,
@@ -405,10 +419,34 @@ mod tests {
         assert_eq!(statuses[10], StatusCode::TOO_MANY_REQUESTS);
     }
 
+    #[tokio::test]
+    async fn without_a_trusted_proxy_a_forwarded_address_does_not_escape_the_limit() {
+        // Arrange
+        let collector = collector().await;
+        let observability = observability_behind(&collector, None, 0).await;
+        let body = json!({ "clientId": "c1", "page": "p" }).to_string();
+        let mut statuses = Vec::new();
+
+        // Act
+        for n in 0..11 {
+            let response = reqwest::Client::new()
+                .post(&observability.url)
+                .header("x-forwarded-for", format!("198.51.100.{n}, 203.0.113.1"))
+                .body(body.clone())
+                .send()
+                .await
+                .unwrap();
+            statuses.push(response.status());
+        }
+
+        // Assert
+        assert_eq!(statuses[10], StatusCode::TOO_MANY_REQUESTS);
+    }
+
     #[test]
     fn without_an_otlp_endpoint_there_is_no_receiver() {
         // Act
-        let client_telemetry = ClientTelemetry::new(None, OtlpEndpoints::default());
+        let client_telemetry = ClientTelemetry::new(None, OtlpEndpoints::default(), 2);
 
         // Assert
         assert!(client_telemetry.is_none());

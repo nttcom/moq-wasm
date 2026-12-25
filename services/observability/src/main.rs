@@ -26,7 +26,11 @@ async fn main() -> anyhow::Result<()> {
         .vts_verify_url
         .clone()
         .map(|url| Arc::new(AppVerifier::new(url)));
-    let client_telemetry = ClientTelemetry::new(verifier.clone(), config.otlp.clone());
+    let client_telemetry = ClientTelemetry::new(
+        verifier.clone(),
+        config.otlp.clone(),
+        config.trusted_proxy_hops,
+    );
     let listener = TcpListener::bind(("0.0.0.0", config.http_port)).await?;
     let api = ApiServer::run(
         listener,
