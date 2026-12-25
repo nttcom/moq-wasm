@@ -2223,7 +2223,7 @@ mod fetch_tests {
     }
 
     #[test]
-    fn resolve_fetch_range_does_not_wait_for_an_object_before_the_context() {
+    fn resolve_fetch_range_does_not_wait_for_an_object_before_the_reported_largest() {
         // Arrange: live delivery resumed after the Largest Object (0, 3)
         let cache = TrackCache::new();
         cache.begin_live_ingest();
