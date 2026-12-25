@@ -186,6 +186,7 @@ impl IncomingRequestTask {
                 }
                 Next::UpdateAnswer(DueUpdate::Refusal(code, reason)) => {
                     let serves = kind == RequestStreamKind::Subscribe;
+                    context.channel().abort_fills(request_id).await;
                     refuse_update(context.revision(), &sender, serves, code, reason).await;
                     Self::peer_ended(&context, request_id, kind, StreamEnd::Complete).await;
                     return;
@@ -923,7 +924,8 @@ async fn finish_incoming(scope: &Scope, request_id: RequestId, end: StreamEnd) -
     if let Err(error) = ended {
         tracing::debug!(%error, "could not end the stream of a request the peer ended");
     }
-    true
+    // The application ended an `ending` subscription itself.
+    !stream.ending
 }
 
 #[cfg(test)]

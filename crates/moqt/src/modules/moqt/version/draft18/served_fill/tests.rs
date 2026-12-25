@@ -301,6 +301,55 @@ async fn publish_done_counts_the_fill_streams() {
     assert_eq!(payload.get(1), Some(&1));
 }
 
+/// PUBLISH_DONE's Stream Count, after its Status Code.
+async fn stream_count(request: &mut RawRequestStream) -> u8 {
+    let (message_type, payload) = request.response().await;
+    assert_eq!(message_type, PUBLISH_DONE);
+    payload[1]
+}
+
+#[tokio::test]
+async fn a_fill_in_progress_is_completed_when_the_track_ends() {
+    // Arrange: a fill blocked on flow control
+    let served = served("fill-track-end", Retention::For(Duration::from_secs(60))).await;
+    write_group(&served, Bytes::from(vec![0; UNREAD_PAYLOAD])).await;
+    let mut subscription = subscribe(&served, &[fill_of(CURRENT_GROUP)]).await;
+    let mut fill = fill_stream(&served, 0).await;
+
+    // Act
+    served
+        .origin
+        .end_track(&namespace(), &track())
+        .await
+        .unwrap();
+    let objects = fill.read_to_end().await;
+
+    // Assert: a FIN once every object is delivered, then PUBLISH_DONE
+    assert!(objects.unwrap().len() > UNREAD_PAYLOAD);
+    assert_eq!(stream_count(&mut subscription).await, 1);
+}
+
+#[tokio::test]
+async fn a_fill_that_makes_no_progress_is_reset_before_publish_done() {
+    // Arrange
+    let served = served("fill-stalled", Retention::For(Duration::from_secs(60))).await;
+    write_group(&served, Bytes::from(vec![0; UNREAD_PAYLOAD])).await;
+    let mut subscription = subscribe(&served, &[fill_of(CURRENT_GROUP)]).await;
+    let mut fill = fill_stream(&served, 0).await;
+
+    // Act: nothing is read until PUBLISH_DONE arrives
+    served
+        .origin
+        .end_track(&namespace(), &track())
+        .await
+        .unwrap();
+    let count = stream_count(&mut subscription).await;
+
+    // Assert
+    assert_eq!(count, 1);
+    assert_eq!(fill.read_to_end().await, Err(CANCELLED));
+}
+
 #[tokio::test]
 async fn a_parameter_that_cannot_be_in_fill_parameters_closes_the_session() {
     // Arrange

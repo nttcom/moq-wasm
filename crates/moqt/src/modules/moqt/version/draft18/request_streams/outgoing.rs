@@ -347,6 +347,9 @@ impl OutgoingRequestTask {
                             continue;
                         }
                         DueUpdate::Refusal(code, reason) => {
+                            if let Some(context) = Scope::of(&connection) {
+                                context.channel().abort_fills(request_id).await;
+                            }
                             refuse_update(revision, &sender, true, code, reason).await;
                             if let Some(context) = Scope::of(&connection) {
                                 Self::peer_ended(&context, request_id, kind, PeerEnd::PublishDone)
@@ -752,7 +755,8 @@ impl OutgoingRequestTask {
             }
             _ => None,
         };
-        if let Some(event) = event {
+        // The application ended an `ending` subscription itself.
+        if let Some(event) = event.filter(|_| !stream.ending) {
             emit(scope, event);
         }
         let ended = if going_away {
