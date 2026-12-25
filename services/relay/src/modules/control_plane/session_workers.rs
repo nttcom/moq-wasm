@@ -97,6 +97,7 @@ mod tests {
     use crate::modules::test_support::ns;
     use crate::modules::{
         auth::verified_token::VerifiedToken,
+        directory::track::SubscriptionInitiator,
         domain::{session_id::SessionId, session_peer::SessionPeer, track_key::TrackKey},
         namespace_registry::namespace_state::NamespaceSubscription,
         session::{
@@ -105,11 +106,14 @@ mod tests {
             session_repository::NewSession,
         },
         test_support::{
-            directory_fixtures::{client_subscription, namespaces_and_tracks},
+            directory_fixtures::{
+                client_subscription, delivery_control, downstream_subscription,
+                namespaces_and_tracks, producer, register_downstream,
+            },
             mock_session::{
                 FetchAnswer, MockFetchHandler, MockPublishHandler, MockPublishNamespaceHandler,
-                RecordedControlMessages, SentPublish, mock_new_session,
-                recorded_session_answering_fetch, wait_until,
+                MockSubscribeUpdateHandler, RecordedControlMessages, SentPublish, UpdateDraft,
+                mock_new_session, recorded_session_answering_fetch, wait_until,
             },
             running_session_workers::RunningSessionWorkers,
             stub_route_registry::StubRouteRegistry,
@@ -542,9 +546,13 @@ mod tests {
         );
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn a_subscription_the_relay_ends_cancels_its_running_fill() {
-        // Arrange: the publisher accepts the fill's FETCH and then sends no object
+    /// Session 2's subscription 0 with a fill whose upstream FETCH session 1
+    /// accepted and sends no object for.
+    async fn running_fill() -> (
+        RunningSessionWorkers,
+        RecordedControlMessages,
+        RecordedControlMessages,
+    ) {
         let workers = RunningSessionWorkers::start();
         let (session, upstream) = recorded_session_answering_fetch(FetchAnswer::FetchOk);
         workers.repo.lock().await.add(NewSession {
@@ -558,7 +566,7 @@ mod tests {
             .namespaces
             .state()
             .publish(1, SessionPeer::Client, 0, &ns("ns"));
-        let _subscriber = workers.register_session(2).await;
+        let subscriber = workers.register_session(2).await;
         let fill = moqt::fetch::Fill {
             request_id: 0,
             start_location: location(0, 0),
@@ -577,14 +585,10 @@ mod tests {
         wait_until(|| !upstream.fetch_fill_timeouts().is_empty())
             .await
             .expect("the fill's upstream FETCH");
+        (workers, upstream, subscriber)
+    }
 
-        // Act
-        workers.repo.lock().await.send_event(
-            2,
-            SessionEvent::DownstreamSubscriptionEnded { request_id: 0 },
-        );
-
-        // Assert
+    async fn fetch_cancelled(upstream: &RecordedControlMessages) {
         wait_until(|| {
             !upstream
                 .fetch_cancelled_request_ids
@@ -594,6 +598,51 @@ mod tests {
         })
         .await
         .expect("the upstream FETCH should be cancelled");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_subscription_the_relay_ends_cancels_its_running_fill() {
+        // Arrange
+        let (workers, upstream, _subscriber) = running_fill().await;
+
+        // Act
+        workers.repo.lock().await.send_event(
+            2,
+            SessionEvent::DownstreamSubscriptionEnded { request_id: 0 },
+        );
+
+        // Assert
+        fetch_cancelled(&upstream).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_update_that_fails_cancels_the_subscriptions_running_fill() {
+        // Arrange: a fill of subscription 0, which the directory holds
+        let (workers, upstream, subscriber) = running_fill().await;
+        let table = &workers.local_pub_sub_directory;
+        let track_key = TrackKey::new(ns("ns"), "track");
+        table.register_upstream_subscription(
+            track_key.clone(),
+            1,
+            producer(SubscriptionInitiator::Subscriber),
+        );
+        let _runner_signals = register_downstream(
+            table,
+            2,
+            0,
+            SessionPeer::Client,
+            downstream_subscription(track_key.clone(), None),
+            delivery_control(true),
+        )
+        .expect("the downstream subscription");
+
+        // Act: the REQUEST_UPDATE is answered too late
+        subscriber.send_event(MoqtSessionEvent::SubscribeUpdate(Box::new(
+            MockSubscribeUpdateHandler::new(UpdateDraft::Draft18TimedOut, 0, true, None),
+        )));
+
+        // Assert
+        fetch_cancelled(&upstream).await;
     }
 
     #[tokio::test(start_paused = true)]
