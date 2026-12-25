@@ -6,11 +6,14 @@ use crate::modules::{
     transport::{transport_connection::BoxedSendStream, transport_send_stream::TransportSendError},
 };
 use bytes::BytesMut;
+use tokio::sync::watch;
 
 #[derive(Debug)]
 pub struct StreamSender {
     send_stream: SharedSendStream,
     unacknowledged: Option<UnacknowledgedStreams>,
+    /// Set by `reset`, which ends the send in progress to take the stream.
+    reset_requested: watch::Sender<bool>,
 }
 
 impl StreamSender {
@@ -21,6 +24,7 @@ impl StreamSender {
         Self {
             send_stream: Arc::new(tokio::sync::Mutex::new(send_stream)),
             unacknowledged: None,
+            reset_requested: watch::Sender::new(false),
         }
     }
 
@@ -48,11 +52,13 @@ impl StreamSender {
         QueuedMessage {
             stream: self.send_stream.clone().lock_owned().await,
             bytes,
+            reset_requested: self.reset_requested.subscribe(),
         }
     }
 
     pub async fn send(&self, bytes: &BytesMut) -> Result<(), TransportSendError> {
-        self.send_stream.lock().await.send(bytes).await
+        let mut stream = self.send_stream.lock().await;
+        send_unless_reset(&mut stream, bytes, self.reset_requested.subscribe()).await
     }
 
     pub async fn set_priority(&self, priority: i32) -> Result<(), TransportSendError> {
@@ -67,8 +73,16 @@ impl StreamSender {
         Ok(())
     }
 
+    /// Ends a send blocked on flow control, which then fails with
+    /// `ClosedStream`, as does every send after a successful reset.
     pub async fn reset(&self, error_code: u64) -> Result<(), TransportSendError> {
-        self.send_stream.lock().await.reset(error_code).await
+        self.reset_requested.send_replace(true);
+        let reset = self.send_stream.lock().await.reset(error_code).await;
+        // A stream the transport did not reset answers later sends itself.
+        if reset.is_err() {
+            self.reset_requested.send_replace(false);
+        }
+        reset
     }
 
     pub(crate) async fn stopped(&self) -> Option<u64> {
@@ -95,19 +109,77 @@ impl StreamSender {
 pub(crate) struct QueuedMessage {
     stream: tokio::sync::OwnedMutexGuard<BoxedSendStream>,
     bytes: BytesMut,
+    reset_requested: watch::Receiver<bool>,
+}
+
+async fn send_unless_reset(
+    stream: &mut BoxedSendStream,
+    bytes: &BytesMut,
+    mut reset_requested: watch::Receiver<bool>,
+) -> Result<(), TransportSendError> {
+    if *reset_requested.borrow() {
+        return Err(TransportSendError::ClosedStream);
+    }
+    // Biased: a send that does not block is not cut short.
+    tokio::select! {
+        biased;
+        sent = stream.send(bytes) => sent,
+        Ok(_) = reset_requested.wait_for(|requested| *requested) => {
+            Err(TransportSendError::ClosedStream)
+        }
+    }
 }
 
 impl QueuedMessage {
     pub(crate) fn write(self) -> impl Future<Output = Result<(), TransportSendError>> {
-        let Self { mut stream, bytes } = self;
+        let Self {
+            mut stream,
+            bytes,
+            reset_requested,
+        } = self;
         let (result_sender, result_receiver) = tokio::sync::oneshot::channel();
         executor::spawn("Control Message Write", async move {
-            let _ = result_sender.send(stream.send(&bytes).await);
+            let sent = send_unless_reset(&mut stream, &bytes, reset_requested).await;
+            let _ = result_sender.send(sent);
         });
         async move {
             result_receiver
                 .await
                 .unwrap_or(Err(TransportSendError::ClosedStream))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bytes::BytesMut;
+
+    use super::StreamSender;
+    use crate::modules::{
+        test_support::{within, written_uni_stream},
+        transport::{
+            qmux::in_memory::read_to_end, read_error::ReadError,
+            transport_send_stream::TransportSendError,
+        },
+    };
+
+    #[tokio::test]
+    async fn a_reset_ends_a_send_blocked_on_flow_control() {
+        // Arrange: more than the window of a peer that reads nothing
+        let mut stream = written_uni_stream("reset-blocked-send", "moqt", "").await;
+        let sender = StreamSender::new(stream.sender);
+        let payload = BytesMut::zeroed(16 << 20);
+        let sending = sender.send(&payload);
+        tokio::pin!(sending);
+        assert!(futures::poll!(&mut sending).is_pending());
+
+        // Act
+        let (sent, reset) = within(async { tokio::join!(sending, sender.reset(7)) }).await;
+
+        // Assert
+        assert!(matches!(sent, Err(TransportSendError::ClosedStream)));
+        reset.unwrap();
+        let read = within(read_to_end(&mut stream.receiver)).await;
+        assert_eq!(read, Err(ReadError::Reset(7)));
     }
 }
