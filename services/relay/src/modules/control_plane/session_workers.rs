@@ -272,7 +272,7 @@ mod tests {
                 },
             )
             .await;
-        let draft14 = workers.register_namespace_subscriber(3, "ns").await;
+        let unpaused = workers.register_namespace_subscriber(3, "ns").await;
         let publisher = workers.register_session(1).await;
 
         // Act
@@ -280,9 +280,9 @@ mod tests {
 
         // Assert: draft-18 §10.19 gives the PUBLISH the FORWARD of the SUBSCRIBE_TRACKS
         let paused = wait_for_publishes(&paused, 1).await.unwrap();
-        let draft14 = wait_for_publishes(&draft14, 1).await.unwrap();
+        let unpaused = wait_for_publishes(&unpaused, 1).await.unwrap();
         assert!(!paused[0].forward);
-        assert!(draft14[0].forward);
+        assert!(unpaused[0].forward);
     }
 
     #[tokio::test]
@@ -332,21 +332,6 @@ mod tests {
 
         // Assert: draft-18 §6.1 leaves out the tracks published by the subscriber
         assert!(publisher.publishes().is_empty());
-    }
-
-    #[tokio::test]
-    async fn publish_is_echoed_to_a_publisher_whose_subscription_echoes_its_tracks() {
-        // Arrange
-        let workers = RunningSessionWorkers::start();
-        let publisher = workers.register_namespace_subscriber(1, "ns").await;
-
-        // Act
-        publisher.send_event(publish("ns", "track"));
-
-        // Assert: draft-14 §6.1 echoes PUBLISH back to the endpoint that sent it
-        wait_for_publishes(&publisher, 1)
-            .await
-            .expect("the publisher should receive its own PUBLISH");
     }
 
     #[tokio::test]
@@ -842,7 +827,7 @@ mod tests {
         // Act
         publisher.send_event(publish_namespace("anon/x/y"));
 
-        // Assert: draft-14 §6.1 includes echoing PUBLISH_NAMESPACE back to the endpoint that sent it
+        // Assert: draft-18 §6.1 includes echoing PUBLISH_NAMESPACE back to the endpoint that sent it
         wait_for_publish_namespaces(&publisher, &["anon/x/y"])
             .await
             .expect("the publisher should receive its own PUBLISH_NAMESPACE");
