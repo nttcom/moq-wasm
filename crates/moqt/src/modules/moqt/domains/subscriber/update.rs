@@ -1,10 +1,13 @@
 #[cfg(test)]
 use crate::modules::test_support::update_steps::{UpdateOption, UpdateStep};
 use crate::{
-    Subscription,
+    RequestFailure, Subscription,
     modules::moqt::{
         control_plane::{
-            control_messages::messages::subscribe_update::SubscribeUpdate,
+            control_messages::messages::{
+                parameters::range_filter::{FilterKind, RangeFilterUpdate},
+                subscribe_update::SubscribeUpdate,
+            },
             options::SubscribeUpdateOption,
         },
         domains::connection::{Connection, LogicalId},
@@ -91,6 +94,7 @@ impl Subscriber {
                 authorization_tokens: vec![],
                 delivery_timeout: None,
                 new_group_request: None,
+                range_filters: RangeFilterUpdate::default(),
             };
             answers.push(
                 connection
@@ -134,6 +138,58 @@ impl Subscriber {
                 .await?;
         }
         Ok(sent)
+    }
+
+    /// Changes the subscription's Range Filters with a REQUEST_UPDATE
+    /// (draft-23 §9.5): each kind the update names is replaced or removed, the
+    /// others stay. Waits for the peer's answer; a publisher that refuses the
+    /// update ends the subscription. Fails with
+    /// `RequestFailure::RangeFiltersUnsupported`, writing nothing, when the
+    /// peer does not allow the filters then in force.
+    pub async fn update_range_filters(
+        &self,
+        subscription: &Subscription,
+        update: RangeFilterUpdate,
+    ) -> anyhow::Result<()> {
+        if update.is_empty() {
+            return Ok(());
+        }
+        if update.kinds().contains(&FilterKind::TrackProperty) {
+            return Err(RequestFailure::TrackPropertyFilterNotAllowed.into());
+        }
+        let last_update = subscription.last_update().clone();
+        let recorded = last_update.lock().await;
+        let mut filters = last_update.range_filters().clone();
+        filters.apply(update.clone());
+        let logical_id = LogicalId::new(subscription.request_id());
+        let carried = self.session.read_carried().await;
+        let connections = self.on_open_subscription_connections(logical_id);
+        for (connection, _) in &connections {
+            connection
+                .control
+                .check_filter_ranges(filters.range_count())?;
+        }
+        *last_update.range_filters() = filters.clone();
+        if let Some(carried) = &carried {
+            carried.update(|carried| {
+                if let Some(carried) = carried.subscriptions.get_mut(&logical_id) {
+                    carried.option.range_filters = filters;
+                }
+            });
+        }
+        let mut answers = Vec::new();
+        for (connection, subscription_request_id) in connections {
+            let reservation = connection.reserve_request_id().await?;
+            answers.push(
+                connection
+                    .control
+                    .send_range_filter_update(reservation, subscription_request_id, &update)
+                    .await?,
+            );
+        }
+        drop(carried);
+        drop(recorded);
+        wait_for(answers).await
     }
 
     /// Flips Forward and repeats the subscription's current Start Location,

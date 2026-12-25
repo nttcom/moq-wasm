@@ -201,6 +201,7 @@ impl Subscriber {
                 .fill_timeout
                 .map(|timeout| u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX)),
             trace_context: current_trace_context(&connection.control),
+            range_filters: option.range_filters.clone(),
         };
         #[cfg(test)]
         self.session

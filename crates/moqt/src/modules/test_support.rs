@@ -152,6 +152,7 @@ pub(crate) fn self_signed_server_config(name: &str) -> ServerConfig {
         keep_alive_interval_sec: 5,
         versions: TEST_VERSIONS.to_vec(),
         max_concurrent_bidi_streams: DEFAULT_MAX_CONCURRENT_BIDI_STREAMS,
+        max_filter_ranges: 0,
     }
 }
 
@@ -828,6 +829,7 @@ pub(crate) async fn raw_draft18_subscribe(
             rendezvous_timeout: None,
             trace_context: None,
             new_group_request: None,
+            range_filters: Default::default(),
         },
     )
     .unwrap();
@@ -932,6 +934,46 @@ pub(crate) async fn connected_sessions_over(
     )
     .await
     .unwrap()
+}
+
+pub(crate) fn spawn_server_advertising(
+    name: &str,
+    version: Version,
+    max_filter_ranges: u64,
+) -> (u16, tokio::task::JoinHandle<Session>) {
+    let server = Endpoint::<NATIVE>::create_server(&ServerConfig {
+        versions: vec![version],
+        max_filter_ranges,
+        ..self_signed_server_config(name)
+    })
+    .unwrap();
+    let port = server.local_port().unwrap();
+    let accept = tokio::spawn(async move {
+        let handshake = within(async { server.accept().await.unwrap().await.unwrap() }).await;
+        handshake.accept(&tracing::Span::current()).await.unwrap()
+    });
+    (port, accept)
+}
+
+/// Sessions whose client and server advertise their own MAX_FILTER_RANGES
+/// limits.
+pub(crate) async fn connected_sessions_advertising(
+    name: &str,
+    version: Version,
+    client_limit: u64,
+    server_limit: u64,
+) -> (Session, Session) {
+    let (port, accept) = spawn_server_advertising(name, version, server_limit);
+    let client = client_with_config(
+        ClientConfig {
+            max_filter_ranges: client_limit,
+            ..insecure_client_config()
+        },
+        version,
+    );
+    connect_sessions_from(&client, &format!("moqt://127.0.0.1:{port}"), accept)
+        .await
+        .unwrap()
 }
 
 pub(crate) async fn accept_namespace(server: &Session) {

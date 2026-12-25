@@ -27,7 +27,11 @@ async fn receive_setup(peer: &mut MessageReceiver) -> anyhow::Result<SetupMessag
     }
 }
 
-fn client_setup(target: &ConnectTarget, authorization_token: Option<&str>) -> SetupMessage {
+fn client_setup(
+    target: &ConnectTarget,
+    authorization_token: Option<&str>,
+    max_filter_ranges: u64,
+) -> SetupMessage {
     let (authority, path) = target.quic_uri_parts().unzip();
     SetupMessage {
         path,
@@ -40,6 +44,7 @@ fn client_setup(target: &ConnectTarget, authorization_token: Option<&str>) -> Se
         declares_trace_context: true,
         traceparent: current_traceparent(),
         max_request_updates: 0,
+        max_filter_ranges,
     }
 }
 
@@ -48,12 +53,13 @@ pub(crate) async fn connect(
     transport_connection: &BoxedConnection,
     authorization_token: Option<&str>,
     target: &ConnectTarget,
+    max_filter_ranges: u64,
 ) -> anyhow::Result<(ControlChannel, MessageReceiver)> {
     let control = StreamSender::new(transport_connection.open_uni().await?);
     control
         .send(&encode_setup(
             revision,
-            &client_setup(target, authorization_token),
+            &client_setup(target, authorization_token, max_filter_ranges),
         )?)
         .await?;
     let mut peer = MessageReceiver::new(
@@ -69,6 +75,7 @@ pub(crate) async fn connect(
     }
     let mut channel = ControlChannel::new(revision, control, 0, setup.declares_trace_context);
     channel.max_request_updates = setup.max_request_updates;
+    channel.limit_filter_ranges(max_filter_ranges, setup.max_filter_ranges);
     Ok((channel, peer))
 }
 
@@ -112,11 +119,13 @@ impl ServerHandshake {
     pub(crate) async fn accept(
         self,
         transport_connection: &BoxedConnection,
+        max_filter_ranges: u64,
     ) -> anyhow::Result<(ControlChannel, MessageReceiver)> {
         let control = StreamSender::new(transport_connection.open_uni().await?);
         let setup = SetupMessage {
             implementation: Some(IMPLEMENTATION.to_string()),
             declares_trace_context: server_declares_trace_context(),
+            max_filter_ranges,
             ..SetupMessage::default()
         };
         control.send(&encode_setup(self.revision, &setup)?).await?;
@@ -127,6 +136,7 @@ impl ServerHandshake {
             self.client_setup.declares_trace_context,
         );
         channel.max_request_updates = self.client_setup.max_request_updates;
+        channel.limit_filter_ranges(max_filter_ranges, self.client_setup.max_filter_ranges);
         Ok((channel, self.peer))
     }
 }
@@ -143,7 +153,7 @@ mod tests {
         let target = ConnectTarget::parse("moqt://relay.example:4443/moq?room=1").unwrap();
 
         // Act
-        let setup = client_setup(&target, Some("jwt"));
+        let setup = client_setup(&target, Some("jwt"), 0);
 
         // Assert
         assert_eq!(setup.authority.as_deref(), Some("relay.example:4443"));
@@ -157,7 +167,7 @@ mod tests {
         let target = ConnectTarget::parse("https://relay.example/moq").unwrap();
 
         // Act
-        let setup = client_setup(&target, None);
+        let setup = client_setup(&target, None, 0);
 
         // Assert
         assert_eq!(setup.authority, None);
@@ -237,7 +247,7 @@ mod tests {
         // Act
         let (connected, code) = within(async {
             tokio::join!(
-                connect(Revision::Draft18, &client, None, &target),
+                connect(Revision::Draft18, &client, None, &target, 0),
                 server_task
             )
         })

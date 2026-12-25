@@ -1363,6 +1363,7 @@ mod tests {
             rendezvous_timeout: None,
             trace_context: None,
             new_group_request: None,
+            range_filters: Default::default(),
         }
     }
 
@@ -1589,6 +1590,7 @@ mod tests {
             authorization_tokens: vec![],
             delivery_timeout: None,
             new_group_request: None,
+            range_filters: Default::default(),
         };
         let message = encode_control_message(
             ControlMessageType::SubscribeUpdate,

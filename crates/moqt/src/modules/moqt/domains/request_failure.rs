@@ -70,6 +70,15 @@ pub enum RequestFailure {
     /// sent.
     #[error("draft-23 has no Joining FETCH")]
     JoiningFetchUnsupported,
+    /// The Range Filters ask for more ranges than the peer's
+    /// MAX_FILTER_RANGES (draft-23 §9.1.6); nothing was sent. `peer_limit` is
+    /// 0 when the peer allows none, always so before draft-23.
+    #[error("the peer allows {peer_limit} filter ranges, not {requested}")]
+    RangeFiltersUnsupported { requested: u64, peer_limit: u64 },
+    /// A TRACK_PROPERTY_FILTER on a SUBSCRIBE or FETCH, which draft-23
+    /// allows only on SUBSCRIBE_TRACKS; nothing was sent.
+    #[error("a SUBSCRIBE or FETCH takes no track property filter")]
+    TrackPropertyFilterNotAllowed,
 }
 
 impl RequestFailure {

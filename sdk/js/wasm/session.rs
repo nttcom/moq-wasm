@@ -209,6 +209,7 @@ impl Session {
                     delivery_timeout: delivery.delivery_timeout,
                     rendezvous_timeout: delivery.rendezvous_timeout,
                     group_order: delivery.group_order,
+                    range_filters: Default::default(),
                 };
                 let subscription = self
                     .session

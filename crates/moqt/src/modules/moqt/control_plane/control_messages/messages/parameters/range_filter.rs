@@ -153,7 +153,7 @@ pub enum RangeFilterChange {
 }
 
 impl RangeFilterChange {
-    fn kind(&self) -> FilterKind {
+    pub(crate) fn kind(&self) -> FilterKind {
         match self {
             Self::Set(filter) => filter.target.kind(),
             Self::Remove(kind) => *kind,
@@ -161,10 +161,6 @@ impl RangeFilterChange {
     }
 
     /// The parameter value from Length on (§8.6); the caller writes the type.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no session encodes Range Filters yet")
-    )]
     pub(crate) fn encode_value(&self, buf: &mut impl BufMut) {
         let Self::Set(filter) = self else {
             put_vi64(buf, 0);
@@ -190,10 +186,6 @@ impl RangeFilterChange {
 
     /// Reads what `encode_value` writes, for the parameter type `kind`. The
     /// open end of a publisher priority range reads as 255.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no session decodes Range Filters yet")
-    )]
     pub(crate) fn decode_value(
         kind: FilterKind,
         buf: &mut impl Buf,
@@ -238,10 +230,6 @@ impl RangeFilterChange {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "no session decodes Range Filters yet")
-)]
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub(crate) enum RangeFilterDecodeError {
     /// The bytes are not a Range Filter parameter: the session closes.
@@ -308,6 +296,11 @@ impl RangeFilters {
         self.object.iter().chain(&self.track)
     }
 
+    /// The parameters that ask for these filters.
+    pub(crate) fn changes(&self) -> impl Iterator<Item = RangeFilterChange> {
+        self.iter().cloned().map(RangeFilterChange::Set)
+    }
+
     /// Replaces every filter of each kind the update names; the others stay.
     pub fn apply(&mut self, update: RangeFilterUpdate) {
         for (filters, replacements) in [
@@ -364,7 +357,9 @@ pub struct RangeFilterUpdate {
 impl RangeFilterUpdate {
     /// A kind both removed and set ends up with the filters set.
     pub fn new(changes: Vec<RangeFilterChange>) -> Result<Self, RangeFilterError> {
-        let kinds = changes.iter().map(RangeFilterChange::kind).collect();
+        let mut kinds: Vec<FilterKind> = changes.iter().map(RangeFilterChange::kind).collect();
+        kinds.sort_unstable();
+        kinds.dedup();
         let filters = changes
             .into_iter()
             .filter_map(|change| match change {
@@ -376,6 +371,34 @@ impl RangeFilterUpdate {
             kinds,
             filters: RangeFilters::new(filters)?,
         })
+    }
+
+    /// Whether the update names no filter, leaving all of them as they are.
+    pub fn is_empty(&self) -> bool {
+        self.kinds.is_empty()
+    }
+
+    /// The kinds of filter the update replaces or removes.
+    pub(crate) fn kinds(&self) -> &[FilterKind] {
+        &self.kinds
+    }
+
+    /// The number of ranges the update sets.
+    pub(crate) fn range_count(&self) -> usize {
+        self.filters.range_count()
+    }
+
+    /// The parameters that make this update.
+    pub(crate) fn changes(&self) -> impl Iterator<Item = RangeFilterChange> {
+        let removed = self.kinds.iter().filter(|kind| {
+            !self
+                .filters
+                .iter()
+                .any(|filter| filter.target.kind() == **kind)
+        });
+        removed
+            .map(|kind| RangeFilterChange::Remove(*kind))
+            .chain(self.filters.changes())
     }
 }
 
@@ -671,79 +694,9 @@ mod tests {
 
         use super::*;
         use crate::modules::moqt::version::draft18::codec::put_key_value_pairs;
-
-        const KINDS: [FilterKind; 5] = [
-            FilterKind::SubgroupId,
-            FilterKind::ObjectId,
-            FilterKind::PublisherPriority,
-            FilterKind::ObjectProperty,
-            FilterKind::TrackProperty,
-        ];
-
-        /// Small values so that ranges and objects meet, and the edges.
-        fn number() -> impl Strategy<Value = u64> {
-            prop_oneof![
-                4 => 0u64..8,
-                1 => 253u64..258,
-                1 => select(vec![u64::MAX - 1, u64::MAX]),
-                1 => any::<u64>(),
-            ]
-        }
-
-        fn priority() -> impl Strategy<Value = u64> {
-            prop_oneof![0u64..8, 250u64..=255]
-        }
-
-        fn target() -> impl Strategy<Value = FilterTarget> {
-            let property_type = || select(vec![2u64, 0x0C, 0x4000]);
-            prop_oneof![
-                Just(FilterTarget::SubgroupId),
-                Just(FilterTarget::ObjectId),
-                Just(FilterTarget::PublisherPriority),
-                property_type().prop_map(FilterTarget::ObjectProperty),
-                property_type().prop_map(FilterTarget::TrackProperty),
-            ]
-        }
-
-        /// Sorted bounds paired up; a bound left over starts an open range.
-        fn ranges(
-            bound: impl Strategy<Value = u64>,
-            open_end: u64,
-        ) -> impl Strategy<Value = Vec<RangeInclusive<u64>>> {
-            vec(bound, 1..6).prop_map(move |mut bounds| {
-                bounds.sort_unstable();
-                bounds
-                    .chunks(2)
-                    .map(|pair| pair[0]..=pair.get(1).copied().unwrap_or(open_end))
-                    .collect()
-            })
-        }
-
-        fn range_filter() -> impl Strategy<Value = RangeFilter> {
-            (select(vec![0u8, 1, 2, 255]), target()).prop_flat_map(|(set_id, target)| {
-                let ranges = match target {
-                    FilterTarget::PublisherPriority => ranges(priority(), 255).boxed(),
-                    _ => ranges(number(), u64::MAX).boxed(),
-                };
-                ranges.prop_map(move |ranges| RangeFilter::new(set_id, target, ranges).unwrap())
-            })
-        }
-
-        /// Filters no two of which repeat a (SetID, target).
-        fn filters() -> impl Strategy<Value = Vec<RangeFilter>> {
-            vec(range_filter(), 0..5).prop_map(|filters| {
-                let mut unique: Vec<RangeFilter> = Vec::new();
-                for filter in filters {
-                    if !unique
-                        .iter()
-                        .any(|other| (other.set_id, other.target) == (filter.set_id, filter.target))
-                    {
-                        unique.push(filter);
-                    }
-                }
-                unique
-            })
-        }
+        use crate::modules::test_support::control_message_strategies::{
+            FILTER_KINDS, number, range_filter, range_filter_list,
+        };
 
         fn property_map() -> impl Strategy<Value = std::collections::BTreeMap<u64, u64>> {
             btree_map(select(vec![2u64, 0x0C, 0x4000]), number(), 0..3)
@@ -793,7 +746,7 @@ mod tests {
             fn a_change_reads_back(
                 change in prop_oneof![
                     range_filter().prop_map(RangeFilterChange::Set),
-                    select(KINDS.to_vec()).prop_map(RangeFilterChange::Remove),
+                    select(FILTER_KINDS.to_vec()).prop_map(RangeFilterChange::Remove),
                 ],
             ) {
                 // Arrange
@@ -811,7 +764,7 @@ mod tests {
 
             #[test]
             fn matching_is_the_formula_of_the_draft(
-                filters in filters(),
+                filters in range_filter_list(),
                 subgroup_id in option::of(number()),
                 object_id in number(),
                 publisher_priority in any::<u8>(),
@@ -854,9 +807,9 @@ mod tests {
 
             #[test]
             fn an_update_replaces_the_kinds_it_names(
-                before in filters(),
-                set in filters(),
-                removed in vec(select(KINDS.to_vec()), 0..3),
+                before in range_filter_list(),
+                set in range_filter_list(),
+                removed in vec(select(FILTER_KINDS.to_vec()), 0..3),
             ) {
                 // Arrange
                 let named: Vec<FilterKind> = set

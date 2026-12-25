@@ -96,6 +96,7 @@ impl Subscriber {
             rendezvous_timeout: None,
             new_group_request: None,
             trace_context: None,
+            range_filters: Default::default(),
         };
         let pending = connection
             .send_request(reservation, OutgoingRequest::TrackStatus(track_status))

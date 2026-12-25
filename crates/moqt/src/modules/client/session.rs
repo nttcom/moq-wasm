@@ -29,7 +29,7 @@ use crate::{
     namespace::NamespaceInterest,
     object::{GroupOrder, Location},
     publish::{OriginalPublisher, Retention},
-    subscribe::{FilterType, SubscribeOption},
+    subscribe::{FilterType, RangeFilters, SubscribeOption},
     wire::RequestKind,
 };
 
@@ -41,7 +41,7 @@ type ClientTransport = crate::BROWSER;
 const DEFAULT_RETENTION: Duration = Duration::from_secs(60);
 
 /// How `Session::subscribe` subscribes (draft-14 §9.7).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SubscribeOptions {
     pub filter: FilterType,
     pub forward: bool,
@@ -57,6 +57,8 @@ pub struct SubscribeOptions {
     /// Draft-14 has no such parameter and sends none.
     pub rendezvous_timeout: Option<Duration>,
     pub group_order: GroupOrder,
+    /// As `SubscribeOption::range_filters`.
+    pub range_filters: RangeFilters,
 }
 
 impl Default for SubscribeOptions {
@@ -69,6 +71,7 @@ impl Default for SubscribeOptions {
             delivery_timeout: None,
             rendezvous_timeout: None,
             group_order: defaults.group_order,
+            range_filters: defaults.range_filters,
         }
     }
 }
@@ -228,6 +231,7 @@ impl Session {
         let option = SubscribeOption {
             filter_type: options.filter,
             forward: options.forward,
+            range_filters: options.range_filters,
             ..GroupStartOptions {
                 priority: options.priority,
                 delivery_timeout: options.delivery_timeout,

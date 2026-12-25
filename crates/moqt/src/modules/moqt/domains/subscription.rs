@@ -6,7 +6,9 @@ use crate::modules::moqt::names::{TrackName, TrackNamespace};
 use crate::{
     TrackProperties,
     modules::moqt::control_plane::control_messages::messages::{
-        parameters::content_exists::ContentExists, publish_ok::PublishOk, subscribe_ok::SubscribeOk,
+        parameters::{content_exists::ContentExists, range_filter::RangeFilters},
+        publish_ok::PublishOk,
+        subscribe_ok::SubscribeOk,
     },
     modules::moqt::control_plane::handler::publish_done_handler::PublishDoneHandler,
     modules::moqt::control_plane::options::SubscribeUpdateOption,
@@ -169,9 +171,24 @@ impl SubscriptionEnd {
 /// before the session's carried read lock: migration holds that lock for
 /// writing while it resubscribes and does not take this one.
 #[derive(Clone, Debug, Default)]
-pub struct LastSubscribeUpdate(Arc<tokio::sync::Mutex<Option<SubscribeUpdateOption>>>);
+pub struct LastSubscribeUpdate(
+    Arc<tokio::sync::Mutex<Option<SubscribeUpdateOption>>>,
+    /// The Range Filters in force, changed only under the mutex above.
+    Arc<std::sync::Mutex<RangeFilters>>,
+);
 
 impl LastSubscribeUpdate {
+    fn with_range_filters(range_filters: RangeFilters) -> Self {
+        Self(
+            Arc::default(),
+            Arc::new(std::sync::Mutex::new(range_filters)),
+        )
+    }
+
+    pub(crate) fn range_filters(&self) -> std::sync::MutexGuard<'_, RangeFilters> {
+        self.1.lock().expect("range filters poisoned")
+    }
+
     pub(crate) async fn lock(&self) -> tokio::sync::MutexGuard<'_, Option<SubscribeUpdateOption>> {
         self.0.lock().await
     }
@@ -222,7 +239,7 @@ impl SubscriberInitiatedSubscription {
             forward: option.forward,
             filter_type: option.filter_type,
             track_properties: subscribe_ok.track_properties,
-            last_update: LastSubscribeUpdate::default(),
+            last_update: LastSubscribeUpdate::with_range_filters(option.range_filters.clone()),
             end,
         }
     }
@@ -240,7 +257,7 @@ impl SubscriberInitiatedSubscription {
             forward: handler.forward,
             filter_type: handler.filter_type,
             track_properties: handler.track_properties.clone(),
-            last_update: LastSubscribeUpdate::default(),
+            last_update: LastSubscribeUpdate::with_range_filters(handler.range_filters.clone()),
             end: SubscriptionEnd::default(),
         }
     }

@@ -28,7 +28,8 @@ pub enum Fetch {
     },
     /// The publisher finished the stream (FIN): every object of the range
     /// the publisher knows was delivered; an object missing outside the
-    /// unknown ranges does not exist.
+    /// unknown ranges does not exist, or, for a FETCH with Range Filters,
+    /// is unknown (draft-23 §3.2.2).
     End,
 }
 
@@ -86,6 +87,7 @@ impl FetchCarry {
                     subscriber_priority: self.remainder.subscriber_priority,
                     group_order: GroupOrder::Ascending,
                     fill_timeout: self.remainder.fill_timeout_left(),
+                    range_filters: self.remainder.range_filters.clone(),
                 },
             )
             .await?;

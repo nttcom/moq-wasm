@@ -8,7 +8,8 @@ use crate::{
     modules::moqt::{
         control_plane::{
             control_messages::messages::{
-                namespace_ok::NamespaceOk, subscribe_namespace::SubscribeNamespace,
+                namespace_ok::NamespaceOk, parameters::range_filter::RangeFilters,
+                subscribe_namespace::SubscribeNamespace,
             },
             error_codes::{RequestErrorCode, RequestKind},
             handler::response_guard::ResponseGuard,
@@ -27,6 +28,9 @@ pub struct SubscribeNamespaceHandler {
     /// the FORWARD parameter of a draft-18 SUBSCRIBE_TRACKS (§10.19), always
     /// `true` for draft-14.
     pub forward: bool,
+    /// The Range Filters of a draft-23 SUBSCRIBE_TRACKS (§3.6.1), within
+    /// this side's `max_filter_ranges`. The application applies them.
+    pub range_filters: RangeFilters,
     trace_context: Option<TraceContext>,
     guard: ResponseGuard,
 }
@@ -69,6 +73,7 @@ impl SubscribeNamespaceHandler {
             track_namespace_prefix: subscribe_namespace.track_namespace_prefix,
             interest,
             forward,
+            range_filters: RangeFilters::default(),
         }
     }
 

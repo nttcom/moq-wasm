@@ -364,6 +364,7 @@ async fn send_subscribe_request(
         rendezvous_timeout: option.rendezvous_timeout,
         new_group_request: option.new_group_request,
         trace_context: current_trace_context(&connection.control),
+        range_filters: option.range_filters.clone(),
     };
     let pending = connection
         .send_request(reservation, OutgoingRequest::Subscribe(subscribe))

@@ -236,6 +236,7 @@ impl Driver {
                 authorization_tokens: vec![],
                 fill_timeout: None,
                 trace_context: None,
+                range_filters: Default::default(),
             },
         )
         .unwrap();

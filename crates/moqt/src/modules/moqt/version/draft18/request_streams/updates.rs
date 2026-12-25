@@ -10,7 +10,11 @@ use crate::{
         moqt::{
             control_plane::{
                 control_messages::messages::{
-                    parameters::{filter_type::FilterType, location::Location},
+                    parameters::{
+                        filter_type::FilterType,
+                        location::Location,
+                        range_filter::{RangeFilterUpdate, RangeFilters},
+                    },
                     subscribe_update::SubscribeUpdate,
                 },
                 enums::RequestId,
@@ -161,6 +165,7 @@ pub(super) fn update_baseline(
         authorization_tokens: vec![],
         delivery_timeout,
         new_group_request: None,
+        range_filters: RangeFilterUpdate::default(),
     }
 }
 
@@ -169,6 +174,22 @@ fn filter_range(filter: FilterType) -> (Location, u64) {
         .start_location(None)
         .expect("a filter without a Largest Object has a Start Location");
     (start, filter.update_end_group())
+}
+
+/// Applies `update` to the filters in force, unless it takes them past the
+/// `limit` of ranges (draft-23 §9.1.6), which leaves them as they are.
+pub(super) fn apply_range_filters(
+    in_force: &mut RangeFilters,
+    update: &RangeFilterUpdate,
+    limit: u64,
+) -> bool {
+    let mut updated = in_force.clone();
+    updated.apply(update.clone());
+    let fits = updated.range_count() as u64 <= limit;
+    if fits {
+        *in_force = updated;
+    }
+    fits
 }
 
 pub(super) fn apply_update(
@@ -199,12 +220,40 @@ pub(super) fn apply_update(
 
 #[cfg(test)]
 mod tests {
+    #![allow(
+        clippy::single_range_in_vec_init,
+        reason = "a filter may hold one range"
+    )]
+
     use bytes::Bytes;
 
-    use super::{Parameter, apply_update, update_baseline};
+    use super::{Parameter, apply_range_filters, apply_update, update_baseline};
+    use crate::modules::moqt::control_plane::control_messages::messages::parameters::range_filter::{
+        FilterTarget, RangeFilter, RangeFilterChange, RangeFilterUpdate, RangeFilters,
+    };
     use crate::modules::moqt::control_plane::control_messages::messages::parameters::{
         authorization_token::AuthorizationToken, filter_type::FilterType, location::Location,
     };
+
+    #[test]
+    fn an_update_past_the_range_limit_leaves_the_filters_in_force() {
+        // Arrange: one range of the two allowed
+        let filter = |target, ranges| RangeFilter::new(0, target, ranges).unwrap();
+        let start = RangeFilters::new(vec![filter(FilterTarget::ObjectId, vec![0..=0])]).unwrap();
+        let mut in_force = start.clone();
+        let two_more = RangeFilterUpdate::new(vec![RangeFilterChange::Set(filter(
+            FilterTarget::SubgroupId,
+            vec![0..=0, 2..=2],
+        ))])
+        .unwrap();
+
+        // Act
+        let applied = apply_range_filters(&mut in_force, &two_more, 2);
+
+        // Assert
+        assert!(!applied);
+        assert_eq!(in_force, start);
+    }
 
     #[test]
     fn an_update_applies_only_the_parameters_it_carries() {

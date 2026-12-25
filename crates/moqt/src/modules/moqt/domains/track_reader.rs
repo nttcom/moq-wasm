@@ -393,6 +393,7 @@ mod tests {
     use crate::{
         TrackEvent, TrackObject, TrackReader,
         modules::moqt::data_plane::object::subgroup::{SubgroupId, SubgroupObject},
+        modules::moqt::version::Version,
         modules::test_support::{
             DRAFTS, datagram_object, open_raw_subgroup, open_subgroup, published_track,
             published_track_over, send_payload, send_raw_payload, send_subgroup_object,
@@ -639,6 +640,47 @@ mod tests {
 
         // Assert
         assert_eq!(next.unwrap().unwrap().payload, Bytes::from_static(b"g1-o0"));
+    }
+
+    #[tokio::test]
+    async fn gaps_a_filter_leaves_are_read_without_an_error() {
+        // Arrange: draft-23 §3.3.2, the publisher sends only Objects 1 and 5
+        let track = published_track_over("reader-filter-gaps", Version::Draft23).await;
+        let factory = track.client.publisher().create_stream(&track.published);
+        let object = |group_id, object_id| Object {
+            location: Location {
+                group_id,
+                object_id,
+            },
+            forwarding: ForwardingPreference::Subgroup { subgroup_id: 0 },
+            publisher_priority: 128,
+            status: ObjectStatus::Normal,
+            extension_headers: ExtensionHeaders::default(),
+            payload: Bytes::from_static(b"o"),
+            ends_group: false,
+        };
+        let mut group_0 = open_subgroup(&factory, 0).await;
+        group_0.sender.send_object(&object(0, 1)).await.unwrap();
+        group_0.sender.send_object(&object(0, 5)).await.unwrap();
+        let mut reader = subscribed_track_reader(&track.server, &track.accepted).await;
+        let mut read = collect_objects(&mut reader, 2).await;
+
+        // Act: §11.3.2, the omitted Objects end the stream in a reset
+        group_0
+            .sender
+            .reset(DataStreamResetCode::Cancelled)
+            .await
+            .unwrap();
+        let mut group_1 = open_subgroup(&factory, 1).await;
+        group_1.sender.send_object(&object(1, 3)).await.unwrap();
+        read.extend(collect_objects(&mut reader, 1).await);
+
+        // Assert
+        let ids: Vec<(u64, u64)> = read
+            .iter()
+            .map(|object| (object.group_id, object.object_id))
+            .collect();
+        assert_eq!(ids, [(0, 1), (0, 5), (1, 3)]);
     }
 
     #[tokio::test]

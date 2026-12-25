@@ -25,6 +25,9 @@ pub(crate) mod setup_uri;
 pub(crate) mod track_subscriptions;
 mod update_answer;
 
+use crate::modules::moqt::control_plane::control_messages::messages::parameters::range_filter::{
+    FilterKind, RangeFilterUpdate, RangeFilters,
+};
 pub(crate) use update_answer::UpdateAnswer;
 
 use crate::modules::moqt::version::draft18::Revision;
@@ -831,6 +834,58 @@ impl ControlChannel {
         }
     }
 
+    fn peer_max_filter_ranges(&self) -> u64 {
+        match self {
+            Self::Draft14(_) => 0,
+            Self::Draft18(channel) => channel.peer_max_filter_ranges(),
+        }
+    }
+
+    /// Whether a SUBSCRIBE or FETCH with `filters` can be sent to the peer.
+    fn check_range_filters(&self, filters: &RangeFilters) -> Result<(), RequestFailure> {
+        if filters.is_empty() {
+            return Ok(());
+        }
+        if filters
+            .iter()
+            .any(|filter| filter.target().kind() == FilterKind::TrackProperty)
+        {
+            return Err(RequestFailure::TrackPropertyFilterNotAllowed);
+        }
+        self.check_filter_ranges(filters.range_count())
+    }
+
+    /// Whether the peer allows a subscription or FETCH `requested` ranges of
+    /// Range Filters. It allows no filter parameter at all when it declared
+    /// no MAX_FILTER_RANGES, which no draft but draft-23 does.
+    pub(crate) fn check_filter_ranges(&self, requested: usize) -> Result<(), RequestFailure> {
+        let requested = requested as u64;
+        let peer_limit = self.peer_max_filter_ranges();
+        if peer_limit == 0 || requested > peer_limit {
+            return Err(RequestFailure::RangeFiltersUnsupported {
+                requested,
+                peer_limit,
+            });
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn send_range_filter_update(
+        &self,
+        reservation: RequestIdReservation<'_>,
+        subscription_request_id: u64,
+        update: &RangeFilterUpdate,
+    ) -> Result<UpdateAnswer, TransportSendError> {
+        match self {
+            Self::Draft14(_) => unreachable!("draft-14 peers allow no Range Filter"),
+            Self::Draft18(channel) => {
+                channel
+                    .send_range_filter_update(reservation, subscription_request_id, update)
+                    .await
+            }
+        }
+    }
+
     pub(crate) fn wrote_request_id(&self, request_id: RequestId) -> bool {
         let written_request_id_end = match self {
             Self::Draft14(channel) => &channel.written_request_id_end,
@@ -971,6 +1026,13 @@ impl ControlChannel {
         reservation: RequestIdReservation<'_>,
         request: OutgoingRequest,
     ) -> Result<PendingResponse, RequestFailure> {
+        match &request {
+            OutgoingRequest::Subscribe(subscribe) => {
+                self.check_range_filters(&subscribe.range_filters)?
+            }
+            OutgoingRequest::Fetch(fetch) => self.check_range_filters(&fetch.range_filters)?,
+            _ => {}
+        }
         let sent = RequestSummary::of(&request);
         let draft = match self {
             Self::Draft14(channel) => DraftPendingResponse::Draft14(
@@ -1147,6 +1209,7 @@ pub(crate) async fn connect(
     offered: &[Version],
     authorization_token: Option<&str>,
     target: &ConnectTarget,
+    max_filter_ranges: u64,
 ) -> anyhow::Result<(ControlChannel, ControlReceiver)> {
     match negotiated_version(transport_connection, offered)? {
         Version::Draft14 => {
@@ -1164,6 +1227,7 @@ pub(crate) async fn connect(
                 transport_connection,
                 authorization_token,
                 target,
+                max_filter_ranges,
             )
             .await?;
             Ok((
@@ -1225,6 +1289,7 @@ impl ServerHandshake {
     pub(crate) async fn accept(
         self,
         transport_connection: &BoxedConnection,
+        max_filter_ranges: u64,
     ) -> anyhow::Result<(ControlChannel, ControlReceiver)> {
         match self {
             Self::Draft14(handshake) => {
@@ -1235,7 +1300,9 @@ impl ServerHandshake {
                 ))
             }
             Self::Draft18(handshake) => {
-                let (channel, receiver) = handshake.accept(transport_connection).await?;
+                let (channel, receiver) = handshake
+                    .accept(transport_connection, max_filter_ranges)
+                    .await?;
                 Ok((
                     ControlChannel::Draft18(Box::new(channel)),
                     ControlReceiver::Draft18(receiver),

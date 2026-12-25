@@ -21,6 +21,9 @@ use super::{
         TRACK_NAMESPACE_PREFIX, decode_token, encode_token, get_parameters, put_parameters,
     },
 };
+use crate::modules::moqt::control_plane::control_messages::messages::parameters::range_filter::{
+    RangeFilterChange, RangeFilterUpdate, RangeFilters,
+};
 use crate::modules::moqt::control_plane::{
     control_messages::key_value_pair::{KeyValuePair, VariantType},
     control_messages::messages::{
@@ -183,12 +186,16 @@ pub(crate) struct SetupMessage {
     pub(crate) traceparent: Option<TraceContext>,
     /// draft-23 MAX_REQUEST_UPDATES of the peer, 0 for no limit. Never sent.
     pub(crate) max_request_updates: u64,
+    /// draft-23 MAX_FILTER_RANGES, 0 when the endpoint allows no Range
+    /// Filter.
+    pub(crate) max_filter_ranges: u64,
 }
 
 const PATH_OPTION: u64 = 0x01;
 const AUTHORIZATION_TOKEN_OPTION: u64 = 0x03;
 const AUTHORITY_OPTION: u64 = 0x05;
 const MOQT_IMPLEMENTATION_OPTION: u64 = 0x07;
+const MAX_FILTER_RANGES_OPTION: u64 = 0x06;
 const MAX_REQUEST_UPDATES_OPTION: u64 = 0x08;
 const MAX_CONTROL_MESSAGE_SIZE_OPTION: u64 = 0x09;
 /// Not in draft-18: declares the TRACE_CONTEXT Message Parameter (§3.2).
@@ -242,6 +249,7 @@ pub(crate) struct PublishDoneMessage {
 pub(crate) struct RequestUpdateMessage {
     pub(crate) request_id: u64,
     pub(crate) parameters: Vec<Parameter>,
+    pub(crate) range_filters: RangeFilterUpdate,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -271,6 +279,7 @@ pub(crate) enum Message {
     SubscribeTracks {
         request: SubscribeNamespace,
         forward: bool,
+        range_filters: RangeFilters,
     },
     PublishBlocked(PublishBlockedMessage),
     /// draft-23 PUBLISH_STATE_NOTIFY, which is informative.
@@ -336,6 +345,7 @@ fn decode_payload(message_type: u64, buf: &mut Bytes) -> Result<Message, DecodeE
         REQUEST_UPDATE => Message::RequestUpdate(RequestUpdateMessage {
             request_id: get_vi64(buf)?,
             parameters: get_parameters(revision, buf, REQUEST_UPDATE_PARAMETERS)?,
+            range_filters: RangeFilterUpdate::default(),
         }),
         PUBLISH => Message::Publish {
             publish: decode_publish(revision, buf, PUBLISH_PARAMETERS)?,
@@ -380,6 +390,7 @@ fn decode_payload(message_type: u64, buf: &mut Bytes) -> Result<Message, DecodeE
                     authorization_token: tokens(parameters),
                 },
                 forward,
+                range_filters: RangeFilters::default(),
             }
         }
         NAMESPACE => Message::Namespace(get_track_namespace(buf)?),
@@ -491,6 +502,11 @@ fn decode_setup(revision: Revision, buf: &mut Bytes) -> Result<SetupMessage, Dec
     let mut setup = SetupMessage::default();
     for option in get_key_value_pairs(buf)? {
         match (option.key, option.value) {
+            (MAX_FILTER_RANGES_OPTION, VariantType::Even(value))
+                if revision == Revision::Draft23 =>
+            {
+                setup.max_filter_ranges = value
+            }
             (MAX_REQUEST_UPDATES_OPTION, VariantType::Even(value))
                 if revision == Revision::Draft23 =>
             {
@@ -545,6 +561,12 @@ pub(crate) fn encode_setup(revision: Revision, setup: &SetupMessage) -> anyhow::
     }
     if let Some(authority) = &setup.authority {
         options.push(bytes_option(AUTHORITY_OPTION, authority));
+    }
+    if revision == Revision::Draft23 && setup.max_filter_ranges != 0 {
+        options.push(KeyValuePair::even(
+            MAX_FILTER_RANGES_OPTION,
+            setup.max_filter_ranges,
+        ));
     }
     if let Some(implementation) = &setup.implementation {
         options.push(bytes_option(MOQT_IMPLEMENTATION_OPTION, implementation));
@@ -631,6 +653,7 @@ fn subscribe_from(
         rendezvous_timeout: None,
         new_group_request: None,
         trace_context: None,
+        range_filters: RangeFilters::default(),
     };
     for parameter in parameters {
         match parameter {
@@ -678,7 +701,14 @@ fn subscribe_parameters(subscribe: &Subscribe) -> Vec<Parameter> {
     }
     parameters.extend(token_parameters(&subscribe.authorization_tokens));
     parameters.extend(trace_context_parameter(&subscribe.trace_context));
+    parameters.extend(range_filter_parameters(subscribe.range_filters.changes()));
     parameters
+}
+
+fn range_filter_parameters(
+    changes: impl Iterator<Item = RangeFilterChange>,
+) -> impl Iterator<Item = Parameter> {
+    changes.map(|change| Parameter::range_filter(&change))
 }
 
 fn encode_full_track_name_request(
@@ -893,6 +923,7 @@ fn decode_fetch(revision: Revision, buf: &mut Bytes) -> Result<Fetch, DecodeErro
         authorization_tokens: vec![],
         fill_timeout: None,
         trace_context: None,
+        range_filters: RangeFilters::default(),
     };
     for parameter in get_parameters(revision, buf, FETCH_PARAMETERS)? {
         match parameter {
@@ -1467,6 +1498,19 @@ pub(crate) fn encode_new_group_request(
     frame(revision, REQUEST_UPDATE, &payload)
 }
 
+/// The REQUEST_UPDATE that changes only the Range Filters (draft-23 §9.5).
+pub(crate) fn encode_range_filter_update(
+    revision: Revision,
+    request_id: u64,
+    update: &RangeFilterUpdate,
+) -> anyhow::Result<BytesMut> {
+    let parameters: Vec<Parameter> = range_filter_parameters(update.changes()).collect();
+    let mut payload = BytesMut::new();
+    put_vi64(&mut payload, request_id);
+    put_parameters(revision, &mut payload, &parameters)?;
+    frame(revision, REQUEST_UPDATE, &payload)
+}
+
 #[cfg(test)]
 pub(super) fn immutable_application_property() -> KeyValuePair {
     KeyValuePair {
@@ -1528,6 +1572,7 @@ mod tests {
             rendezvous_timeout: Some(500),
             new_group_request: Some(8),
             trace_context: None,
+            range_filters: Default::default(),
         }
     }
 
@@ -1542,6 +1587,7 @@ mod tests {
             declares_trace_context: true,
             traceparent: traceparent(),
             max_request_updates: 0,
+            max_filter_ranges: 0,
         };
 
         // Act
@@ -1611,6 +1657,7 @@ mod tests {
             authorization_tokens: vec![],
             fill_timeout: None,
             trace_context: traceparent(),
+            range_filters: Default::default(),
         };
         let joining = Fetch {
             fetch_params: FetchParams::RelativeJoining {
@@ -1717,7 +1764,14 @@ mod tests {
                 decode(encode_subscribe_tracks(Revision::Draft18, &request, forward).unwrap());
 
             // Assert
-            assert_eq!(decoded, Message::SubscribeTracks { request, forward });
+            assert_eq!(
+                decoded,
+                Message::SubscribeTracks {
+                    request,
+                    forward,
+                    range_filters: Default::default(),
+                }
+            );
         }
     }
 
@@ -1738,6 +1792,7 @@ mod tests {
                 authorization_tokens: vec![],
                 fill_timeout,
                 trace_context: None,
+                range_filters: Default::default(),
             };
 
             // Act
@@ -1975,6 +2030,7 @@ mod tests {
             authorization_tokens: vec![],
             delivery_timeout: None,
             new_group_request: None,
+            range_filters: Default::default(),
         };
 
         // Act
@@ -2528,8 +2584,9 @@ mod tests {
         use proptest::prelude::*;
 
         use super::super::{
-            DecodeError, MAX_URI_LENGTH, Message, RequestErrorMessage, decode_message,
-            encode_fetch, encode_publish, encode_publish_done, encode_redirect, encode_subscribe,
+            DecodeError, MAX_URI_LENGTH, Message, RequestErrorMessage, RequestUpdateMessage,
+            decode_message, encode_fetch, encode_publish, encode_publish_done,
+            encode_range_filter_update, encode_redirect, encode_subscribe,
             encode_subscribe_namespace, take_message,
         };
         use crate::modules::extensions::name_reader::MAX_REASON_PHRASE_LENGTH;
@@ -2541,7 +2598,7 @@ mod tests {
         };
         use crate::modules::test_support::control_message_strategies::{
             draft18_fetch, draft18_publish, draft18_subscribe, draft18_subscribe_namespace,
-            publish_done_code, reason_phrase, redirect,
+            object_range_filters, publish_done_code, range_filter_update, reason_phrase, redirect,
         };
         use crate::modules::test_support::object_strategies::vi64;
 
@@ -2573,8 +2630,11 @@ mod tests {
 
         proptest! {
             #[test]
-            fn a_subscribe_decodes_to_itself_unless_it_cannot_be_sent(revision in revision(), subscribe in draft18_subscribe()) {
-                // Arrange
+            fn a_subscribe_decodes_to_itself_unless_it_cannot_be_sent(revision in revision(), mut subscribe in draft18_subscribe(), filters in object_range_filters()) {
+                // Arrange: only draft-23 has Range Filters
+                if revision == Revision::Draft23 {
+                    subscribe.range_filters = filters;
+                }
                 let unsendable = ends_before_start(&subscribe.filter_type);
 
                 // Act
@@ -2609,8 +2669,13 @@ mod tests {
 
             #[test]
             fn a_fetch_decodes_to_itself_with_the_publishers_order_read_as_ascending(revision in revision(),
-                fetch in draft18_fetch(),
+                mut fetch in draft18_fetch(),
+                filters in object_range_filters(),
             ) {
+                if revision == Revision::Draft23 {
+                    fetch.range_filters = filters;
+                }
+
                 // Arrange: §10.2.8, an omitted GROUP_ORDER in FETCH is Ascending, and draft-18 has no value for the publisher's order
                 let mut expected = fetch.clone();
                 if expected.group_order == GroupOrder::Publisher {
@@ -2634,6 +2699,25 @@ mod tests {
                 if let Ok(framed) = encoded {
                     prop_assert_eq!(decode(revision, framed), Ok(Message::Fetch(expected)));
                 }
+            }
+
+            #[test]
+            fn a_range_filter_update_decodes_to_itself(request_id in vi64(), update in range_filter_update()) {
+                // Act
+                let decoded = decode(
+                    Revision::Draft23,
+                    encode_range_filter_update(Revision::Draft23, request_id, &update).unwrap(),
+                );
+
+                // Assert
+                prop_assert_eq!(
+                    decoded,
+                    Ok(Message::RequestUpdate(RequestUpdateMessage {
+                        request_id,
+                        parameters: vec![],
+                        range_filters: update,
+                    }))
+                );
             }
 
             #[test]

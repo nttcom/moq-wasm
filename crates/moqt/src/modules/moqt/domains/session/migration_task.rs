@@ -1134,7 +1134,15 @@ mod model_based_tests;
 
 #[cfg(test)]
 mod tests {
+    #![allow(
+        clippy::single_range_in_vec_init,
+        reason = "a filter may hold one range"
+    )]
+
     use crate::TrackName;
+    use crate::modules::moqt::control_plane::control_messages::messages::parameters::range_filter::{
+        FilterTarget, RangeFilter, RangeFilterChange, RangeFilterUpdate, RangeFilters,
+    };
     use bytes::Bytes;
 
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -1158,8 +1166,8 @@ mod tests {
                 native_client_with_config, next_datagram, next_event, next_subgroup, open_subgroup,
                 scripted_endpoint::ScriptedEndpoint, self_signed_server_config, send_payload,
                 sent_update, spawn_native_server, spawn_native_server_handshake,
-                spawn_native_server_handshake_offering, spawn_server, subscribe_namespace_accepted,
-                subscribed_track_reader, within,
+                spawn_native_server_handshake_offering, spawn_server, spawn_server_advertising,
+                subscribe_namespace_accepted, subscribed_track_reader, within,
             },
         },
         namespace::{NamespaceInterest, PublishNamespaceHandler, SubscribeNamespaceHandler},
@@ -1462,6 +1470,45 @@ mod tests {
 
         // Assert: draft-18 §10.9.1 serves an earlier Start Location as a restart
         assert_eq!(filter, Some(START_ON_B));
+    }
+
+    #[tokio::test]
+    async fn go_away_carries_the_range_filters_in_force() {
+        // Arrange: the filters of the SUBSCRIBE, one of them replaced since
+        let objects = |range| RangeFilter::new(0, FilterTarget::ObjectId, vec![range]).unwrap();
+        let subgroups = RangeFilter::new(0, FilterTarget::SubgroupId, vec![0..=0]).unwrap();
+        let (port_a, accept_a) =
+            spawn_server_advertising("migration-filters-a", Version::Draft23, 8);
+        let (port_b, accept_b) =
+            spawn_server_advertising("migration-filters-b", Version::Draft23, 8);
+        let client = connect(port_a, Version::Draft23).await;
+        let server_a = accept_a.await.unwrap();
+        let option = SubscribeOption {
+            range_filters: RangeFilters::new(vec![subgroups.clone(), objects(0..=0)]).unwrap(),
+            ..SubscribeOption::default()
+        };
+        let (subscription, _, _) = subscribe_with(&client, &server_a, option).await;
+        let change = RangeFilterUpdate::new(vec![RangeFilterChange::Set(objects(1..=1))]).unwrap();
+        let subscriber = client.subscriber();
+        sent_update(
+            subscriber.update_range_filters(&subscription, change),
+            &server_a,
+        )
+        .await;
+
+        // Act
+        server_a
+            .go_away(format!("moqt://127.0.0.1:{port_b}"))
+            .await
+            .unwrap();
+        let server_b = accept_b.await.unwrap();
+        let SessionEvent::Subscribe(resubscribe) = next_event(&server_b).await else {
+            panic!("expected SUBSCRIBE");
+        };
+
+        // Assert
+        let expected = RangeFilters::new(vec![subgroups, objects(1..=1)]).unwrap();
+        assert_eq!(resubscribe.range_filters, expected);
     }
 
     #[tokio::test]
@@ -4049,6 +4096,7 @@ mod tests {
                 authorization_tokens: vec![],
                 delivery_timeout: None,
                 new_group_request: None,
+                range_filters: Default::default(),
             },
             None,
         );

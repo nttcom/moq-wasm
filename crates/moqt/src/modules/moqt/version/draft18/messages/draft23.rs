@@ -17,7 +17,16 @@ use crate::modules::moqt::control_plane::{
         key_value_pair::VariantType,
         messages::{
             fetch::{Fetch, FetchParams},
-            parameters::{filter_type::FilterType, group_order::GroupOrder, location::Location},
+            parameters::{
+                filter_type::FilterType,
+                group_order::GroupOrder,
+                location::Location,
+                range_filter::{
+                    FilterKind, RangeFilterChange, RangeFilterDecodeError, RangeFilterUpdate,
+                    RangeFilters,
+                },
+            },
+            subscribe::Subscribe,
             subscribe_namespace::SubscribeNamespace,
         },
     },
@@ -134,21 +143,60 @@ const UNSUPPORTED_PROPERTY_DETAIL: u64 = 0x02;
 /// served.
 type Refusal = (RequestErrorCode, &'static str);
 
-/// Turns the draft-23 parameters into the ones the runtime reads.
-fn served_parameters(parameters: Vec<Parameter>) -> Result<Vec<Parameter>, Refusal> {
+/// The Range Filter parameters of one message. A malformed one is an error,
+/// which closes the session; an invalid one or a repeated filter refuses the
+/// request (§3.3.2).
+fn range_filters(
+    parameters: &[Parameter],
+) -> Result<Result<RangeFilterUpdate, Refusal>, DecodeError> {
+    let mut changes = Vec::new();
+    let mut invalid = None;
+    for parameter in parameters {
+        let Parameter::RangeFilter { kind, value } = parameter else {
+            continue;
+        };
+        let Ok(kind) = FilterKind::try_from(*kind) else {
+            unreachable!("only the five filter types are read as range filters")
+        };
+        match RangeFilterChange::decode_value(kind, &mut value.clone()) {
+            Ok(change) => changes.push(change),
+            Err(RangeFilterDecodeError::Malformed(error)) => return Err(error),
+            Err(RangeFilterDecodeError::Invalid(error)) => invalid = Some(error),
+        }
+    }
+    let update = match invalid {
+        Some(error) => Err(error),
+        None => RangeFilterUpdate::new(changes),
+    };
+    Ok(update.map_err(|error| {
+        tracing::debug!(%error, "a request carries an invalid range filter");
+        (RequestErrorCode::InvalidFilter, "invalid range filter")
+    }))
+}
+
+/// The filters a request starts with: a Length of 0 sets none.
+fn in_force(update: RangeFilterUpdate) -> RangeFilters {
+    let mut filters = RangeFilters::default();
+    filters.apply(update);
+    filters
+}
+
+/// Turns the draft-23 parameters into the ones the runtime reads, the Range
+/// Filters apart.
+fn served_parameters(
+    parameters: Vec<Parameter>,
+) -> Result<Result<(Vec<Parameter>, RangeFilterUpdate), Refusal>, DecodeError> {
+    let range_filters = match range_filters(&parameters)? {
+        Ok(range_filters) => range_filters,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
     let mut served = Vec::with_capacity(parameters.len());
     for parameter in parameters {
         match parameter {
-            Parameter::LocationFilter(filter) => {
-                served.push(Parameter::SubscriptionFilter(subscription_filter(filter)?))
-            }
-            // We advertise MAX_FILTER_RANGES 0 (§9.1.6).
-            Parameter::RangeFilter { empty: false, .. } => {
-                return Err((
-                    RequestErrorCode::InvalidFilter,
-                    "range filters are not supported",
-                ));
-            }
+            Parameter::LocationFilter(filter) => match subscription_filter(filter) {
+                Ok(filter) => served.push(Parameter::SubscriptionFilter(filter)),
+                Err(refusal) => return Ok(Err(refusal)),
+            },
             Parameter::FillParameters(_) => {
                 tracing::debug!("a fill was requested; fill fetch streams are not served");
             }
@@ -158,7 +206,7 @@ fn served_parameters(parameters: Vec<Parameter>) -> Result<Vec<Parameter>, Refus
             parameter => served.push(parameter),
         }
     }
-    Ok(served)
+    Ok(Ok((served, range_filters)))
 }
 
 fn subscription_filter(filter: LocationFilter) -> Result<FilterType, Refusal> {
@@ -206,11 +254,18 @@ pub(super) fn decode_payload(message_type: u64, buf: &mut Bytes) -> Result<Messa
                 _ => TRACK_STATUS_PARAMETERS,
             };
             let request_id = head.0;
-            match served_parameters(get_parameters(REVISION, buf, allowed)?) {
-                Ok(parameters) if message_type == SUBSCRIBE => {
-                    Message::Subscribe(subscribe_from(head, parameters))
+            match served_parameters(get_parameters(REVISION, buf, allowed)?)? {
+                Ok((parameters, range_filters)) => {
+                    let subscribe = Subscribe {
+                        range_filters: in_force(range_filters),
+                        ..subscribe_from(head, parameters)
+                    };
+                    if message_type == SUBSCRIBE {
+                        Message::Subscribe(subscribe)
+                    } else {
+                        Message::TrackStatus(subscribe)
+                    }
                 }
-                Ok(parameters) => Message::TrackStatus(subscribe_from(head, parameters)),
                 Err(refusal) => refused(request_id, refusal),
             }
         }
@@ -222,10 +277,11 @@ pub(super) fn decode_payload(message_type: u64, buf: &mut Bytes) -> Result<Messa
         REQUEST_UPDATE => {
             let request_id = get_vi64(buf)?;
             let parameters = get_parameters(REVISION, buf, REQUEST_UPDATE_PARAMETERS)?;
-            match served_parameters(parameters) {
-                Ok(parameters) => Message::RequestUpdate(RequestUpdateMessage {
+            match served_parameters(parameters)? {
+                Ok((parameters, range_filters)) => Message::RequestUpdate(RequestUpdateMessage {
                     request_id,
                     parameters,
+                    range_filters,
                 }),
                 Err((code, reason)) => Message::RefusedUpdate {
                     request_id,
@@ -254,8 +310,9 @@ pub(super) fn decode_payload(message_type: u64, buf: &mut Bytes) -> Result<Messa
         SUBSCRIBE_TRACKS => {
             let (request_id, track_namespace_prefix, parameters) =
                 decode_namespace_request(REVISION, buf, SUBSCRIBE_TRACKS_PARAMETERS)?;
-            match served_parameters(parameters) {
-                Ok(parameters) => Message::SubscribeTracks {
+            match served_parameters(parameters)? {
+                Ok((parameters, range_filters)) => Message::SubscribeTracks {
+                    range_filters: in_force(range_filters),
                     forward: !parameters.contains(&Parameter::Forward(false)),
                     request: SubscribeNamespace {
                         request_id,
@@ -320,6 +377,10 @@ pub(super) fn go_away_payload(go_away: &GoAwayMessage) -> BytesMut {
 fn decode_fetch(buf: &mut Bytes) -> Result<Message, DecodeError> {
     let (request_id, track_namespace, track_name) = decode_subscribe_head(buf)?;
     let parameters = get_parameters(Revision::Draft23, buf, FETCH_PARAMETERS)?;
+    let range_filters = match range_filters(&parameters)? {
+        Ok(update) => in_force(update),
+        Err(refusal) => return Ok(refused(request_id, refusal)),
+    };
     let mut range = (
         Location {
             group_id: 0,
@@ -343,6 +404,7 @@ fn decode_fetch(buf: &mut Bytes) -> Result<Message, DecodeError> {
         authorization_tokens: vec![],
         fill_timeout: None,
         trace_context: None,
+        range_filters,
     };
     for parameter in parameters {
         match parameter {
@@ -355,15 +417,6 @@ fn decode_fetch(buf: &mut Bytes) -> Result<Message, DecodeError> {
                 Ok(filtered) => range = filtered,
                 Err(refusal) => return Ok(refused(request_id, refusal)),
             },
-            Parameter::RangeFilter { empty: false, .. } => {
-                return Ok(refused(
-                    request_id,
-                    (
-                        RequestErrorCode::InvalidFilter,
-                        "range filters are not supported",
-                    ),
-                ));
-            }
             _ => {}
         }
     }
@@ -447,6 +500,9 @@ pub(super) fn fetch_payload(fetch: &Fetch) -> anyhow::Result<BytesMut> {
     parameters.extend(fetch.fill_timeout.map(Parameter::FillTimeout));
     parameters.extend(super::token_parameters(&fetch.authorization_tokens));
     parameters.extend(super::trace_context_parameter(&fetch.trace_context));
+    parameters.extend(super::range_filter_parameters(
+        fetch.range_filters.changes(),
+    ));
     put_parameters(Revision::Draft23, &mut payload, &parameters)?;
     Ok(payload)
 }
@@ -533,21 +589,34 @@ pub(super) fn put_unsupported_property_detail(payload: &mut BytesMut, property: 
 /// Byte strings written from draft-ietf-moq-transport-23, not from the encoder.
 #[cfg(test)]
 mod tests {
+    #![allow(
+        clippy::single_range_in_vec_init,
+        reason = "a filter may hold one range"
+    )]
+
     use bytes::BytesMut;
 
     use super::super::{
-        GoAwayMessage, Message, decode_message, encode_empty_request_ok, encode_fetch,
-        encode_fetch_ok, encode_go_away, encode_publish_done, encode_publish_ok_update,
-        encode_redirect, encode_unsupported_property, take_message,
+        GoAwayMessage, Message, RequestUpdateMessage, SetupMessage, decode_message,
+        encode_empty_request_ok, encode_fetch, encode_fetch_ok, encode_go_away,
+        encode_publish_done, encode_publish_ok_update, encode_range_filter_update, encode_redirect,
+        encode_setup, encode_subscribe, encode_unsupported_property, take_message,
     };
     use crate::modules::moqt::control_plane::{
         control_messages::messages::{
             fetch::{Fetch, FetchParams},
             fetch_ok::FetchOk,
             parameters::{
-                filter_type::FilterType, group_order::GroupOrder, track_properties::TrackProperties,
+                filter_type::FilterType,
+                group_order::GroupOrder,
+                range_filter::{
+                    FilterKind, FilterTarget, RangeFilter, RangeFilterChange, RangeFilterUpdate,
+                    RangeFilters,
+                },
+                track_properties::TrackProperties,
             },
             publish_ok::PublishOk,
+            subscribe::Subscribe,
         },
         error_codes::{PublishDoneCode, RequestErrorCode},
         redirect::Redirect,
@@ -606,23 +675,179 @@ mod tests {
         assert_eq!(subscribe.filter_type, FilterType::LargestObject);
     }
 
+    /// OBJECT_ID_FILTER (0x26): SetID 0, Object 0 alone. OBJECT_PROPERTY_FILTER
+    /// (0x28): SetID 1, property 0x06 from 0 to 40.
+    fn keyframe_or_quiet_filters() -> RangeFilters {
+        RangeFilters::new(vec![
+            RangeFilter::new(0, FilterTarget::ObjectId, vec![0..=0]).unwrap(),
+            RangeFilter::new(1, FilterTarget::ObjectProperty(0x06), vec![0..=40]).unwrap(),
+        ])
+        .unwrap()
+    }
+
     #[test]
-    fn a_range_filter_is_refused_with_invalid_filter() {
-        // Arrange: SUBGROUP_FILTER (0x25) of 3 bytes: SetID 0, range 1..=2
+    fn subscribe_carries_range_filters() {
+        // Arrange: Request ID 2, ("ns"), "t", PAUSED=0, SUBSCRIBER_PRIORITY=128,
+        // LOCATION_FILTER Next Object, then 0x26 and 0x28
         let bytes = [
-            0x03, 0x0D, 0x02, 0x01, 0x02, b'n', b's', 0x01, b't', 0x01, 0x25, 0x03, 0x00, 0x01,
-            0x01,
+            0x03, 0x19, 0x02, 0x01, 0x02, b'n', b's', 0x01, b't', 0x05, 0x11, 0x00, 0x0F, 0x80,
+            0x01, 0x05, 0x05, 0x03, 0x00, 0x00, 0x00, 0x02, 0x04, 0x01, 0x06, 0x00, 0x28,
+        ];
+        let subscribe = Subscribe {
+            request_id: 2,
+            track_namespace: TrackNamespace::from(["ns"]),
+            track_name: TrackName::from("t"),
+            subscriber_priority: 128,
+            group_order: GroupOrder::Publisher,
+            forward: true,
+            filter_type: FilterType::LargestObject,
+            authorization_tokens: vec![],
+            delivery_timeout: None,
+            rendezvous_timeout: None,
+            trace_context: None,
+            new_group_request: None,
+            range_filters: keyframe_or_quiet_filters(),
+        };
+
+        // Act
+        let encoded = encode_subscribe(Revision::Draft23, &subscribe).unwrap();
+
+        // Assert
+        assert_eq!(&encoded[..], bytes);
+        assert_eq!(decode(&bytes), Message::Subscribe(subscribe));
+    }
+
+    #[test]
+    fn request_update_replaces_one_filter_kind_and_removes_another() {
+        // Arrange: REQUEST_UPDATE 2, PRIORITY_FILTER (0x27) SetID 0 from 0 to
+        // 100, then OBJECT_PROPERTY_FILTER (0x28) of Length 0
+        let bytes = [
+            0x02, 0x09, 0x02, 0x02, 0x27, 0x03, 0x00, 0x00, 0x64, 0x01, 0x00,
+        ];
+        let update = RangeFilterUpdate::new(vec![
+            RangeFilterChange::Set(
+                RangeFilter::new(0, FilterTarget::PublisherPriority, vec![0..=100]).unwrap(),
+            ),
+            RangeFilterChange::Remove(FilterKind::ObjectProperty),
+        ])
+        .unwrap();
+
+        // Act
+        let encoded = encode_range_filter_update(Revision::Draft23, 2, &update).unwrap();
+
+        // Assert
+        assert_eq!(&encoded[..], bytes);
+        assert_eq!(
+            decode(&bytes),
+            Message::RequestUpdate(RequestUpdateMessage {
+                request_id: 2,
+                parameters: vec![],
+                range_filters: update,
+            })
+        );
+    }
+
+    #[test]
+    fn subscribe_tracks_carries_a_track_property_filter() {
+        // Arrange: Request ID 2, ("ns"), TRACK_PROPERTY_FILTER (0x29): SetID 0,
+        // property 0x06 from 1 on
+        let bytes = [
+            0x51, 0x0B, 0x02, 0x01, 0x02, b'n', b's', 0x01, 0x29, 0x03, 0x00, 0x06, 0x01,
         ];
 
-        // Act / Assert
-        assert!(matches!(
-            decode(&bytes),
-            Message::Refused {
-                request_id: 2,
-                code: RequestErrorCode::InvalidFilter,
-                ..
-            }
-        ));
+        // Act
+        let decoded = decode(&bytes);
+
+        // Assert
+        let Message::SubscribeTracks { range_filters, .. } = decoded else {
+            panic!("decoded {decoded:?}");
+        };
+        let expected =
+            RangeFilter::new(0, FilterTarget::TrackProperty(0x06), vec![1..=u64::MAX]).unwrap();
+        assert_eq!(range_filters, RangeFilters::new(vec![expected]).unwrap());
+    }
+
+    #[test]
+    fn setup_advertises_max_filter_ranges_unless_it_is_zero() {
+        // Arrange: MAX_FILTER_RANGES (0x06) = 8
+        let advertised = [0xAF, 0x00, 0x02, 0x06, 0x08];
+        let setup = SetupMessage {
+            max_filter_ranges: 8,
+            ..Default::default()
+        };
+        // MOQT_IMPLEMENTATION (0x07) follows it in the ascending option types.
+        let among_others = SetupMessage {
+            path: Some("/moq".to_string()),
+            implementation: Some("moqt".to_string()),
+            ..setup.clone()
+        };
+
+        // Act
+        let encoded = encode_setup(Revision::Draft23, &setup).unwrap();
+        let unset = encode_setup(Revision::Draft23, &SetupMessage::default()).unwrap();
+        let draft18 = encode_setup(Revision::Draft18, &setup).unwrap();
+
+        // Assert
+        assert_eq!(&encoded[..], advertised);
+        assert_eq!(decode(&advertised), Message::Setup(setup));
+        let others = encode_setup(Revision::Draft23, &among_others).unwrap();
+        assert_eq!(decode(&others), Message::Setup(among_others));
+        assert_eq!(&unset[..], [0xAF, 0x00, 0x00]);
+        assert_eq!(
+            draft18,
+            encode_setup(Revision::Draft18, &SetupMessage::default()).unwrap()
+        );
+    }
+
+    #[test]
+    fn an_invalid_or_repeated_range_filter_refuses_the_request() {
+        // Arrange: SUBSCRIBE 2 with SUBGROUP_FILTER holding a SetID and no
+        // range, a property filter of the odd type 0x07, and the same
+        // (0x26, SetID 0) twice
+        let head = [0x02, 0x01, 0x02, b'n', b's', 0x01, b't'];
+        let parameters: [&[u8]; 3] = [
+            &[0x01, 0x25, 0x01, 0x00],
+            &[0x01, 0x28, 0x03, 0x00, 0x07, 0x00],
+            &[0x02, 0x26, 0x02, 0x00, 0x01, 0x00, 0x02, 0x00, 0x02],
+        ];
+
+        for parameters in parameters {
+            let payload = [&head[..], parameters].concat();
+            let bytes = [&[0x03, payload.len() as u8][..], &payload].concat();
+
+            // Act
+            let decoded = decode(&bytes);
+
+            // Assert
+            assert!(
+                matches!(
+                    decoded,
+                    Message::Refused {
+                        request_id: 2,
+                        code: RequestErrorCode::InvalidFilter,
+                        ..
+                    }
+                ),
+                "{parameters:?} decoded as {decoded:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_malformed_range_filter_is_a_decode_error() {
+        // Arrange: SUBGROUP_FILTER whose Length 2 goes past the message
+        let mut buf = BytesMut::from(
+            &[
+                0x03, 0x0A, 0x02, 0x01, 0x02, b'n', b's', 0x01, b't', 0x01, 0x25, 0x02,
+            ][..],
+        );
+        let (message_type, payload) = take_message(Revision::Draft23, &mut buf).unwrap();
+
+        // Act
+        let decoded = decode_message(Revision::Draft23, message_type, payload);
+
+        // Assert
+        assert!(decoded.is_err());
     }
 
     #[test]
@@ -645,6 +870,39 @@ mod tests {
             authorization_tokens: vec![],
             fill_timeout: None,
             trace_context: None,
+            range_filters: Default::default(),
+        };
+
+        // Act
+        let encoded = encode_fetch(Revision::Draft23, &fetch).unwrap();
+
+        // Assert
+        assert_eq!(&encoded[..], bytes);
+        assert_eq!(decode(&bytes), Message::Fetch(fetch));
+    }
+
+    #[test]
+    fn fetch_carries_range_filters() {
+        // Arrange: from {2, 0} on, with 0x26 and 0x28
+        let bytes = [
+            0x16, 0x1B, 0x04, 0x01, 0x02, b'n', b's', 0x01, b't', 0x05, 0x20, 0x80, 0x01, 0x02,
+            0x02, 0x00, 0x01, 0x01, 0x04, 0x03, 0x00, 0x00, 0x00, 0x02, 0x04, 0x01, 0x06, 0x00,
+            0x28,
+        ];
+        let fetch = Fetch {
+            request_id: 4,
+            subscriber_priority: 128,
+            group_order: GroupOrder::Ascending,
+            fetch_params: FetchParams::Standalone {
+                track_namespace: TrackNamespace::from(["ns"]),
+                track_name: TrackName::from("t"),
+                start_location: location(2, 0),
+                end_location: location(u64::MAX, 0),
+            },
+            authorization_tokens: vec![],
+            fill_timeout: None,
+            trace_context: None,
+            range_filters: keyframe_or_quiet_filters(),
         };
 
         // Act

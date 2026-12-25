@@ -1,3 +1,4 @@
+use crate::modules::moqt::control_plane::control_messages::messages::parameters::range_filter::RangeFilterUpdate;
 use crate::modules::{
     extensions::{buf_get_ext::BufGetExt, buf_put_ext::BufPutExt},
     moqt::control_plane::control_messages::{
@@ -23,6 +24,8 @@ pub struct SubscribeUpdate {
     /// The NEW_GROUP_REQUEST of a draft-18 REQUEST_UPDATE (§10.2.13);
     /// draft-14 has no such parameter.
     pub new_group_request: Option<u64>,
+    /// The Range Filters a draft-23 REQUEST_UPDATE changes (§9.5).
+    pub range_filters: RangeFilterUpdate,
 }
 
 impl SubscribeUpdate {
@@ -50,6 +53,7 @@ impl SubscribeUpdate {
             authorization_tokens,
             delivery_timeout,
             new_group_request: None,
+            range_filters: Default::default(),
         })
     }
 
@@ -97,6 +101,7 @@ mod tests {
                 authorization_tokens: vec![],
                 delivery_timeout: None,
                 new_group_request: None,
+                range_filters: Default::default(),
             }
         }
 
