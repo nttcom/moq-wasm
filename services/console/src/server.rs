@@ -167,16 +167,20 @@ impl ConsoleState {
 }
 
 pub struct ConsoleServer {
-    _http: HttpServer,
+    http: HttpServer,
 }
 
 impl ConsoleServer {
     pub fn run(listener: TcpListener, state: Arc<ConsoleState>) -> Self {
         Self {
-            _http: HttpServer::run(listener, move |request, _peer| {
+            http: HttpServer::run(listener, move |request, _peer| {
                 handle(request, state.clone())
             }),
         }
+    }
+
+    pub async fn drain(self) {
+        self.http.drain().await;
     }
 }
 

@@ -77,12 +77,14 @@ impl RecorderApi {
         }
     }
 
-    /// Stops accepting requests and waits for the finishes under way to start
-    /// their jobs.
+    /// Drains the requests in progress, then waits for the finishes under way to
+    /// start their jobs.
     pub(crate) async fn stop(self) -> Option<OwnedRwLockWriteGuard<()>> {
-        drop(self.public);
-        let (server, bots) = self.bot?;
-        drop(server);
+        let Some((server, bots)) = self.bot else {
+            self.public.drain().await;
+            return None;
+        };
+        tokio::join!(self.public.drain(), server.drain());
         Some(bots.drain().await)
     }
 }

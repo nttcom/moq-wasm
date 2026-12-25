@@ -22,7 +22,7 @@ use crate::{
 };
 
 pub struct TemporaryAppsServer {
-    _http: HttpServer,
+    http: HttpServer,
 }
 
 struct ServerState {
@@ -47,10 +47,14 @@ impl TemporaryAppsServer {
             bots,
         });
         Self {
-            _http: HttpServer::run(listener, move |request, peer| {
+            http: HttpServer::run(listener, move |request, peer| {
                 handle(request, peer, state.clone())
             }),
         }
+    }
+
+    pub async fn drain(self) {
+        self.http.drain().await;
     }
 }
 

@@ -87,10 +87,11 @@ async fn main() -> anyhow::Result<()> {
     let bots = Bots::new(types, store, signer, id_tokens, public_url);
 
     let listener = TcpListener::bind(("0.0.0.0", port)).await?;
-    let _server = BotDispatcherServer::run(listener, bots, launch_auth);
+    let server = BotDispatcherServer::run(listener, bots, launch_auth);
     tracing::info!(listen_port = port, "bot-dispatcher listening");
 
     http_server::shutdown_signal().await?;
     tracing::info!("bot-dispatcher shutting down");
+    server.drain().await;
     Ok(())
 }

@@ -59,11 +59,12 @@ async fn main() -> anyhow::Result<()> {
     if let Some(ingest_host) = non_empty_env("CONSOLE_INGEST_HOST") {
         state = state.with_ingest_host(ingest_host);
     }
-    let _server = ConsoleServer::run(listener, Arc::new(state));
+    let server = ConsoleServer::run(listener, Arc::new(state));
     tracing::info!(listen_port = port, "console listening");
 
     http_server::shutdown_signal().await?;
     tracing::info!("console shutting down");
+    server.drain().await;
     Ok(())
 }
 

@@ -14,7 +14,7 @@ use crate::{
 };
 
 pub(crate) struct GatewayServer {
-    _http: HttpServer,
+    http: HttpServer,
 }
 
 struct ServerState {
@@ -26,10 +26,14 @@ impl GatewayServer {
     pub(crate) fn run(listener: TcpListener, calls: Arc<Calls>, call_auth: CallAuth) -> Self {
         let state = Arc::new(ServerState { calls, call_auth });
         Self {
-            _http: HttpServer::run(listener, move |request, _| {
+            http: HttpServer::run(listener, move |request, _| {
                 handle(request, Arc::clone(&state))
             }),
         }
+    }
+
+    pub(crate) async fn drain(self) {
+        self.http.drain().await;
     }
 }
 

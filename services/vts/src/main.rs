@@ -24,7 +24,7 @@ async fn main() -> anyhow::Result<()> {
     let temporary_app_secret = non_empty_env("VTS_TEMPORARY_APP_SECRET");
 
     let listener = TcpListener::bind(("0.0.0.0", port)).await?;
-    let _server = VtsServer::run(
+    let server = VtsServer::run(
         listener,
         Arc::new(Secrets {
             registry,
@@ -35,6 +35,7 @@ async fn main() -> anyhow::Result<()> {
 
     http_server::shutdown_signal().await?;
     tracing::info!("vts shutting down");
+    server.drain().await;
     Ok(())
 }
 
