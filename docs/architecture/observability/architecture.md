@@ -132,7 +132,7 @@ VPC-isolated collectors cannot be reached directly by browsers, Python bots, Rus
 ### Request, Limits & Rate Limiting
 - **Body**: `{ token?, service?, clientId, page, logs, stats, publisherStats, spans }`. `service` must be `browser` (default), `moq-cli`, `python`, or `rust` (`400` otherwise). Ignores `Content-Type` so browsers can use `text/plain` with `navigator.sendBeacon` (no CORS preflight).
 - **Limits**: Max body **64 KiB** (`413`); max **100** items per array; max **16** renditions per publisher stats sample; trace IDs = 32 hex, span IDs = 16 hex; `clientId`/`page`/`trackNamespace`/`mediaSource` ≤ 128 chars (`400`).
-- **Rate limit**: Per-IP token bucket of **10 reports, 1/s refill** (`429`), keyed on the second-to-last `X-Forwarded-For` entry (GCLB client IP) or TCP peer.
+- **Rate limit**: Token bucket of **10 reports, 1/s refill** (`429`) per client IPv4 address or IPv6 /64, taken from the second-to-last `X-Forwarded-For` entry (GCLB client IP) or TCP peer.
 - **App attribution**: Tokenized reports verify via VTS + `SignedToken::check` (`401` on reject; clients retry future reports for a 401'd token without it so they land as `anon`); untokenized reports map to `anon`. Server stamps `app_id` and `client_id` on every record.
 
 ### Exported Signals

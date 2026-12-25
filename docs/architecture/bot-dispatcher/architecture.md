@@ -100,7 +100,7 @@ Unknown types or type/ID mismatches return `404`. App comes from the launch toke
 `temporary-apps` holds the temporary app secret and serves as app server for all temporary apps:
 - Exposes the app-server `/bots/{type}` and `GET /bot-types/{type}` routes to pages authenticated with their own `Authorization: Bearer` token.
 - Verifies the page token (as in `POST /tokens/refresh`), mints a launch token (`bots` = `""`, whole app root), and forwards to `bot-dispatcher`.
-- Enforces allowed types (`TEMPORARY_APPS_BOT_TYPES`), per-IP fixed-window rate limits, and refuses `stay_when_empty: true` with `403 forbidden`.
+- Enforces allowed types (`TEMPORARY_APPS_BOT_TYPES`), fixed-window rate limits per IPv4 address or IPv6 /64, and refuses `stay_when_empty: true` with `403 forbidden`.
 
 ### Configuration & Modules
 `BOT_DISPATCHER_TYPES` maps type names to JSON configs:

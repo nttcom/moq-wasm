@@ -16,8 +16,8 @@ Temporary apps have no registry entry and no accounts:
 | Module | Key types | Responsibility |
 | --- | --- | --- |
 | `issuer.rs` | `TemporaryApps`, `RefreshError` | `issue` mints a 1-hour token (`publish`/`subscribe` = `""`); `verify` checks the signature, temporary `appId` and unexpired `exp` and returns the claims; `refresh` refuses any token with a `bots` claim and otherwise mints another hour with the same `appId` and scope claims; `sign_launch` mints a 1-minute `bot-dispatcher` launch token (`bots` = `""`, no `publish`/`subscribe`). |
-| `bot_proxy.rs` | `BotProxy` | Enforces allowed bot types and per-IP launch limits, then forwards requests to `bot-dispatcher` with a launch token. |
-| `rate_limit.rs` | `RateLimit` | In-process fixed-window counters per client IP. |
+| `bot_proxy.rs` | `BotProxy` | Enforces allowed bot types and per-client-network launch limits, then forwards requests to `bot-dispatcher` with a launch token. |
+| `rate_limit.rs` | `RateLimit` | In-process fixed-window counters per client IPv4 address or IPv6 /64. |
 | `server.rs` | `TemporaryAppsServer` | HTTP/1 server via `http_server::HttpServer` with wildcard CORS (`*`). |
 | `main.rs` | — | Reads config env vars and serves until shutdown. |
 
@@ -25,7 +25,7 @@ Temporary apps have no registry entry and no accounts:
 
 | Route | Auth / Rate limit | Purpose |
 | --- | --- | --- |
-| `POST /tokens` | Rate limited per IP | Mint a new temporary app token |
+| `POST /tokens` | Rate limited per client network | Mint a new temporary app token |
 | `POST /tokens/refresh` | Valid unexpired temp token without a `bots` claim | Extend a token by 1 hour, keeping its app and scope |
 | `POST`/`GET /bots/{type}`, `GET`/`DELETE /bots/{type}/{id}`, `GET /bot-types/{type}` | Valid app-wide page token (`publish`/`subscribe` = `""`, no `bots` claim; `POST` limited to 10/IP/hour) | Proxy to `bot-dispatcher` as the app server |
 | `GET /healthz`, `OPTIONS` | None | Health check and CORS preflight |
@@ -56,7 +56,7 @@ sequenceDiagram
 
 - **Stateless apps**: Only rate-limit counters live in memory; any instance serves any temporary app.
 - **No refresh after expiry**: An expired link stops working after 1 hour even if active pages keep refreshing newer tokens for the same app.
-- **Selective rate limits**: Only `POST /tokens` and `POST /bots/{type}` have separate per-IP counters; refreshes require a valid token and create no new app.
+- **Selective rate limits**: Only `POST /tokens` and `POST /bots/{type}` have separate counters per client network (`http_server::client_network`); refreshes require a valid token and create no new app.
 - **Proxy-safe client IP**: Client IP comes from the `X-Forwarded-For` entry added by the outermost trusted proxy (`TEMPORARY_APPS_TRUSTED_PROXY_HOPS`), ignoring client-supplied prefixes; falls back to peer address when absent or `0`.
 - **Per-instance limits**: Multiple instances count independently, so effective limits scale with instance count.
 
