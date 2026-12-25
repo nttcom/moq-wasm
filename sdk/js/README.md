@@ -296,6 +296,24 @@ await video.updateRangeFilters([]) // the whole list to be in force: now every f
 
 A relay cannot see AUDIO_LEVEL on an end-to-end encrypted track. Without draft-23, or against a relay that allows no filters, the calls throw a `RequestError` with `RequestErrorCode.NotSupported`; nothing is received unfiltered instead.
 
+### Thumbnails with `LivePlayer`
+
+`keyframesOnly` makes a player receive only the keyframes of its video, so a wall of thumbnails costs a fraction of the bandwidth. `setKeyframesOnly` switches the same player to full video and back. It needs draft-23 and live LOC playback:
+
+```ts
+const session = await MoqSession.connect(url, { versions: ['draft-23', 'draft-18'] })
+const player = new LivePlayer({ container, keyframesOnly: true })
+await player.start(session, namespace)
+// The viewer opens this tile.
+await player.setKeyframesOnly(false)
+```
+
+- The picture changes once per group, as often as the publisher makes keyframes. Turned on during playback, it holds the last frame until the next keyframe; the player never asks for one.
+- Audio is not filtered. A rewind fetches every frame.
+- While on, automatic quality and `state.stalled` are off.
+- On a session without filters the video SUBSCRIBE fails with `RequestErrorCode.NotSupported`: `setKeyframesOnly` rejects with it, `start` logs it through `onLog`, and no full video is received instead. `setKeyframesOnly(false)` subscribes the full video.
+- A session cannot subscribe to one track twice. To show a thumbnail and a full view of the same track at once, use two sessions.
+
 ## Authentication
 
 Pass a static JWT or an async provider to `MoqSession.connect`. The provider is called before every `CLIENT_SETUP` (including reconnects and `GOAWAY` moves) and during a session before its token expires, so it must return a token of the same app that expires later than the one the session has:
