@@ -62,6 +62,11 @@ impl TrackWriter {
         self.slot.abandoned_id()
     }
 
+    /// `None` once no group follows the last one opened.
+    pub(crate) fn next_group_id(&self) -> Option<u64> {
+        self.numbering.next
+    }
+
     pub(crate) async fn rejoin_group_at(&mut self, object_id: u64) -> anyhow::Result<()> {
         let Some(group_id) = self.abandoned_group_id() else {
             return Ok(());
@@ -108,6 +113,7 @@ impl TrackWriter {
         group_id: u64,
         object_id: u64,
     ) -> anyhow::Result<()> {
+        self.reset_abandoned_group().await;
         self.numbering.skip_to(group_id)?;
         let mut group = self.open_group().await?;
         group.next_object_id = object_id;
