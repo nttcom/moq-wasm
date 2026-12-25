@@ -35,6 +35,8 @@ struct QuotaState {
     queued: usize,
     stopped: Option<u64>,
     connection_lost: bool,
+    /// This side finished or reset the stream.
+    ended: bool,
 }
 
 impl SendQuota {
@@ -75,10 +77,15 @@ impl SendQuota {
         self.state.lock().expect("send quota lock").connection_lost
     }
 
+    fn end(&self) {
+        self.state.lock().expect("send quota lock").ended = true;
+        self.notify.notify_waiters();
+    }
+
     async fn stopped_or_lost(&self) -> Option<u64> {
         wait_until(&self.notify, || {
             let state = self.state.lock().expect("send quota lock");
-            match (state.stopped, state.connection_lost) {
+            match (state.stopped, state.connection_lost || state.ended) {
                 (Some(code), _) => Some(Some(code)),
                 (None, true) => Some(None),
                 (None, false) => None,
@@ -167,6 +174,7 @@ impl TransportSendStream for QmuxSendStream {
             return Err(TransportSendError::ClosedStream);
         }
         self.ended = true;
+        self.quota.end();
         self.command(Command::Finish {
             stream_id: self.stream_id,
         })
@@ -177,6 +185,7 @@ impl TransportSendStream for QmuxSendStream {
             return Err(TransportSendError::ClosedStream);
         }
         self.ended = true;
+        self.quota.end();
         self.command(Command::Reset {
             stream_id: self.stream_id,
             error_code,
@@ -228,5 +237,44 @@ impl Drop for QmuxSendStream {
 fn connection_lost() -> TransportSendError {
     TransportSendError::ConnectionLost {
         reason: "QMux session closed".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::{QmuxSendStream, SessionState};
+    use crate::modules::{
+        moqt::data_plane::stream::stream_sender::StreamSender,
+        test_support::within,
+        transport::qmux::{stream_id::Role, transport_parameters::TransportParameters},
+    };
+
+    #[tokio::test]
+    async fn closing_a_stream_ends_the_wait_for_its_stop_sending() {
+        // Arrange
+        let (commands_sender, _commands) = tokio::sync::mpsc::unbounded_channel();
+        let session = Arc::new(SessionState::new(
+            Role::Client,
+            TransportParameters::default(),
+            commands_sender,
+        ));
+        let quota = session.register_send_stream(2);
+        let sender = Arc::new(StreamSender::new(Box::new(QmuxSendStream::new(
+            2, session, quota,
+        ))));
+        let watching = tokio::spawn({
+            let sender = sender.clone();
+            async move { sender.stopped().await }
+        });
+        tokio::task::yield_now().await;
+
+        // Act
+        sender.close().await.unwrap();
+        let stopped = within(watching).await.unwrap();
+
+        // Assert
+        assert_eq!(stopped, None);
     }
 }

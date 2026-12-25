@@ -136,6 +136,17 @@ impl RequestStreamKind {
         }
     }
 
+    /// Whether the requester's FIN only ends its messages and leaves the
+    /// request open. draft-23 §6.4.2.2 says so for every request but PUBLISH,
+    /// whose sender owes PUBLISH_DONE first; draft-18 does so for FETCH only.
+    fn outlives_requester_fin(&self, revision: Revision) -> bool {
+        match self {
+            Self::Publish => false,
+            Self::Fetch => true,
+            _ => revision == Revision::Draft23,
+        }
+    }
+
     pub(crate) fn with_namespace_prefix(&self, prefix: TrackNamespace) -> Self {
         match self {
             Self::SubscribeNamespace(_) => Self::SubscribeNamespace(prefix),
@@ -264,11 +275,23 @@ fn cancelled() -> u64 {
     error_codes::stream_reset_code_to_wire(Revision::Draft18, DataStreamResetCode::Cancelled)
 }
 
-async fn cancel_incoming(stream: Option<RequestStream>) -> Result<(), TransportSendError> {
+/// Ends this side's half of a request given up before its required messages
+/// were sent. A FIN cancels nothing on draft-23 (§6.4.2.3), so it is a reset.
+async fn abandon(revision: Revision, sender: &StreamSender) -> Result<(), TransportSendError> {
+    match revision {
+        Revision::Draft18 => sender.close().await,
+        Revision::Draft23 => sender.reset(cancelled()).await,
+    }
+}
+
+async fn cancel_incoming(
+    revision: Revision,
+    stream: Option<RequestStream>,
+) -> Result<(), TransportSendError> {
     match stream {
         Some(stream) if stream.accepted => {
             stream.reader_stop.notify_one();
-            stream.sender.close().await
+            abandon(revision, &stream.sender).await
         }
         stream => cancel(stream).await,
     }
@@ -823,6 +846,7 @@ impl ControlChannel {
                     Some(stream) => cancel(Some(stream)).await,
                     None => {
                         cancel_incoming(
+                            self.revision,
                             self.take_incoming(unsubscribe.request_id, RequestEnd::Closed),
                         )
                         .await
@@ -909,7 +933,7 @@ impl ControlChannel {
             Notification::PublishNamespaceCancel { namespace, .. } => {
                 let kind = RequestStreamKind::PublishNamespace(namespace);
                 let stream = Self::take_by_kind(&mut self.requests().incoming, &kind);
-                cancel_incoming(stream).await
+                cancel_incoming(self.revision, stream).await
             }
             Notification::GoAway(go_away) => {
                 let message = messages::encode_go_away(
@@ -1009,6 +1033,7 @@ mod tests {
                     enums::{RequestRejection, ResponseMessage},
                     error_codes::DataStreamResetCode,
                 },
+                data_plane::stream::stream_receiver::StreamReceiveError,
                 domains::{
                     connection::IncomingObjectNotification, session_events::MAX_UNREAD_EVENTS,
                 },
@@ -1028,7 +1053,7 @@ mod tests {
                 subscribe_namespace_accepted, subscribe_requested, subscribed_track_reader,
                 subscription, unread_events_at_the_limit, use_up_bidi_streams, within,
             },
-            transport::transport_send_stream::TransportSendError,
+            transport::{read_error::ReadError, transport_send_stream::TransportSendError},
         },
         namespace::{
             NamespaceInterest, PrefixUpdateAnswer, PublishNamespaceHandler,
@@ -2262,6 +2287,365 @@ mod tests {
         );
     }
 
+    async fn draft23_sessions(name: &str) -> (crate::Session, crate::Session) {
+        connected_sessions_over(name, Version::Draft23, "moqt").await
+    }
+
+    /// Sends the draft-23 request `encode` builds on a stream of its own.
+    async fn raw_draft23_request(
+        requester: &crate::Session,
+        encode: impl FnOnce(u64) -> anyhow::Result<BytesMut>,
+    ) -> (StreamSender, MessageReceiver) {
+        let connection = requester.publisher().session.connection();
+        let (send_stream, receive_stream) = connection.transport.open_bi().await.unwrap();
+        let sender = StreamSender::new(send_stream);
+        let request = encode(connection.control.take_request_id().await).unwrap();
+        sender.send(&request).await.unwrap();
+        (
+            sender,
+            MessageReceiver::new(receive_stream, MessageDecoder(Revision::Draft23)),
+        )
+    }
+
+    fn raw_track_request(request_id: u64) -> Subscribe {
+        Subscribe {
+            request_id,
+            track_namespace: TrackNamespace::from(["ns"]),
+            track_name: TrackName::from("track"),
+            subscriber_priority: 128,
+            group_order: GroupOrder::Ascending,
+            forward: true,
+            filter_type: FilterType::LargestObject,
+            authorization_tokens: vec![],
+            delivery_timeout: None,
+            rendezvous_timeout: None,
+            trace_context: None,
+            new_group_request: None,
+        }
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum RawRequest {
+        Subscribe,
+        TrackStatus,
+        PublishNamespace,
+        SubscribeNamespace,
+        SubscribeTracks,
+    }
+
+    impl RawRequest {
+        fn encode(self, request_id: u64) -> anyhow::Result<BytesMut> {
+            let revision = Revision::Draft23;
+            let namespaces = SubscribeNamespace {
+                request_id,
+                track_namespace_prefix: TrackNamespace::from(["ns"]),
+                authorization_token: vec![],
+                trace_context: None,
+            };
+            match self {
+                Self::Subscribe => {
+                    messages::encode_subscribe(revision, &raw_track_request(request_id))
+                }
+                Self::TrackStatus => {
+                    messages::encode_track_status(revision, &raw_track_request(request_id))
+                }
+                Self::PublishNamespace => messages::encode_publish_namespace(
+                    revision,
+                    &PublishNamespace {
+                        request_id,
+                        track_namespace: TrackNamespace::from(["ns"]),
+                        authorization_token: vec![],
+                        trace_context: None,
+                    },
+                ),
+                Self::SubscribeNamespace => {
+                    messages::encode_subscribe_namespace(revision, &namespaces)
+                }
+                Self::SubscribeTracks => {
+                    messages::encode_subscribe_tracks(revision, &namespaces, true)
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_draft23_requester_fin_leaves_its_request_open_until_stop_sending() {
+        use RawRequest::{
+            PublishNamespace as Announce, Subscribe as Track, SubscribeNamespace as Namespaces,
+            SubscribeTracks as Tracks, TrackStatus as Status,
+        };
+        let (fin_read, _logging) = requester_fin_read();
+        for request in [Track, Status, Announce, Namespaces, Tracks] {
+            // Arrange
+            let (client, server) = draft23_sessions("draft23-requester-fin").await;
+            let (sender, mut receiver) =
+                raw_draft23_request(&client, |id| request.encode(id)).await;
+
+            // Act: FIN, then the answer once the FIN was read
+            sender.close().await.unwrap();
+            let event = next_event(&server).await;
+            within(fin_read.notified()).await;
+            match event {
+                SessionEvent::Subscribe(handler) => {
+                    handler.ok(0, ContentExists::False).await.map(drop).unwrap();
+                }
+                SessionEvent::TrackStatus(handler) => {
+                    handler
+                        .error(RequestErrorCode::TrackDoesNotExist, "no".into())
+                        .await
+                        .unwrap();
+                }
+                SessionEvent::PublishNamespace(handler) => handler.ok().await.unwrap(),
+                SessionEvent::SubscribeNameSpace(handler) => handler.ok().await.unwrap(),
+                event => panic!("{request:?}: {event:?}"),
+            }
+            let response = within(receiver.receive()).await;
+
+            // Assert: §6.4.2.2 the FIN cancels nothing
+            assert!(matches!(response, Ok(Some(_))), "{request:?}: {response:?}");
+            if let RawRequest::TrackStatus = request {
+                continue;
+            }
+
+            // Act: §6.4.2.3 STOP_SENDING is what still cancels
+            receiver.stop(super::cancelled());
+            let ended = next_event(&server).await;
+
+            // Assert
+            assert!(
+                matches!(
+                    (request, &ended),
+                    (Track, SessionEvent::Unsubscribe(_))
+                        | (Announce, SessionEvent::PublishNamespaceDone(_))
+                        | (Namespaces | Tracks, SessionEvent::UnsubscribeNamespace(_))
+                ),
+                "{request:?}: {ended:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_draft23_publisher_fin_before_publish_done_fails_its_publish() {
+        // Arrange
+        let (client, server) = draft23_sessions("draft23-publish-early-fin").await;
+        let (sender, mut receiver) = raw_publish(&client, 4, &[]).await;
+        let SessionEvent::Publish(_handler) = next_event(&server).await else {
+            panic!("expected PUBLISH");
+        };
+
+        // Act
+        sender.close().await.unwrap();
+        let event = next_event(&server).await;
+        let ended = within(receiver.receive()).await;
+
+        // Assert: §6.4.2.2; the subscriber cancels it rather than finishing its half
+        assert!(matches!(event, SessionEvent::PublishDone(_)), "{event:?}");
+        assert!(
+            matches!(
+                ended,
+                Err(StreamReceiveError::Closed(ReadError::Reset(code))) if code == super::cancelled()
+            ),
+            "{ended:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_draft23_subscriber_fin_leaves_its_publish_open_until_stop_sending() {
+        // Arrange
+        let (client, server) = draft23_sessions("draft23-publish-subscriber-fin").await;
+        let track = published_track_between(client, server).await;
+        let request_id = track.published.request_id();
+        let subscriber_stream = incoming_stream(&track.server, request_id);
+
+        let (fin_read, _logging) = logged("subscriber finished its PUBLISH stream");
+
+        // Act: the subscriber FINs, then STOP_SENDING once the publisher read the FIN
+        subscriber_stream.sender.close().await.unwrap();
+        within(fin_read.notified()).await;
+        subscriber_stream.reader_stop.notify_one();
+        let event = next_event(&track.client).await;
+
+        // Assert: §6.4.2.2, §3.1.2; the FIN was read and ended nothing
+        assert!(matches!(event, SessionEvent::Unsubscribe(_)), "{event:?}");
+    }
+
+    #[tokio::test]
+    async fn a_draft23_publisher_fin_without_publish_done_fails_the_subscription_with_a_reset() {
+        // Arrange
+        let (client, server) = draft23_sessions("draft23-subscribe-early-fin").await;
+        let (request, handler) =
+            subscribe_requested(&client, &server, SubscribeOption::default()).await;
+        let request_id = handler.request_id();
+        handler.ok(0, ContentExists::False).await.unwrap();
+        let _subscription = request.await.unwrap().unwrap();
+
+        // Act
+        incoming_stream(&server, request_id)
+            .sender
+            .close()
+            .await
+            .unwrap();
+        let failed = next_event(&client).await;
+        let cancelled = next_event(&server).await;
+
+        // Assert: the server reads a reset, as a FIN would cancel nothing
+        assert!(matches!(failed, SessionEvent::PublishDone(_)), "{failed:?}");
+        assert!(
+            matches!(cancelled, SessionEvent::Unsubscribe(_)),
+            "{cancelled:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn draft23_ending_a_namespace_already_accepted_resets_its_stream() {
+        // Arrange
+        let (client, server) = draft23_sessions("draft23-namespace-cancel").await;
+        let (_sender, mut receiver) =
+            raw_draft23_request(&client, |id| RawRequest::PublishNamespace.encode(id)).await;
+        let SessionEvent::PublishNamespace(handler) = next_event(&server).await else {
+            panic!("expected PUBLISH_NAMESPACE");
+        };
+        handler.ok().await.unwrap();
+        let accepted = within(receiver.receive()).await;
+
+        // Act
+        server
+            .publisher()
+            .publish_namespace_cancel(
+                TrackNamespace::from(["ns"]),
+                RequestErrorCode::Unauthorized,
+                "no longer".to_string(),
+            )
+            .await
+            .unwrap();
+        let ended = within(receiver.receive()).await;
+
+        // Assert: §6.4.2.3
+        assert!(
+            matches!(accepted, Ok(Some(messages::Message::RequestOk(_)))),
+            "{accepted:?}"
+        );
+        assert!(
+            matches!(ended, Err(StreamReceiveError::Closed(ReadError::Reset(_)))),
+            "{ended:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn draft23_each_request_this_side_ends_reaches_the_peer() {
+        // Arrange
+        let (client, server) = draft23_sessions("draft23-local-ends").await;
+        let namespace = TrackNamespace::from(["ns"]);
+
+        // Act / Assert: SUBSCRIBE, dropped before its response
+        let (request, _handler) =
+            subscribe_requested(&client, &server, SubscribeOption::default()).await;
+        request.abort();
+        let dropped = next_event(&server).await;
+        assert!(
+            matches!(dropped, SessionEvent::Unsubscribe(_)),
+            "{dropped:?}"
+        );
+
+        // Act / Assert: SUBSCRIBE, unsubscribed
+        let subscription = subscribed(&client, &server, SubscribeOption::default()).await;
+        within(client.subscriber().unsubscribe(&subscription))
+            .await
+            .unwrap();
+        let unsubscribed = next_event(&server).await;
+        assert!(
+            matches!(unsubscribed, SessionEvent::Unsubscribe(_)),
+            "{unsubscribed:?}"
+        );
+
+        // Act / Assert: PUBLISH_NAMESPACE, withdrawn
+        let publisher = client.publisher();
+        within(async {
+            tokio::join!(
+                publisher.publish_namespace(namespace.clone()),
+                accept_namespace(&server)
+            )
+        })
+        .await
+        .0
+        .unwrap();
+        within(client.publisher().publish_namespace_done(namespace.clone()))
+            .await
+            .unwrap();
+        let withdrawn = next_event(&server).await;
+        assert!(
+            matches!(withdrawn, SessionEvent::PublishNamespaceDone(_)),
+            "{withdrawn:?}"
+        );
+
+        // Act / Assert: SUBSCRIBE_NAMESPACE and SUBSCRIBE_TRACKS, unsubscribed
+        for interest in [NamespaceInterest::Namespaces, NamespaceInterest::Tracks] {
+            within(subscribe_namespace_accepted(
+                &client,
+                &server,
+                &["ns"],
+                interest,
+            ))
+            .await;
+            within(client.subscriber().unsubscribe_namespace(namespace.clone()))
+                .await
+                .unwrap();
+            let ended = next_event(&server).await;
+            assert!(
+                matches!(ended, SessionEvent::UnsubscribeNamespace(_)),
+                "{ended:?}"
+            );
+        }
+
+        // Act / Assert: FETCH, its receiver dropped
+        let (_subscriber, receiver, _handler, _sender) =
+            fetch_with_open_response(&client, &server).await;
+        drop(receiver);
+        let cancelled = next_event(&server).await;
+        assert!(
+            matches!(cancelled, SessionEvent::FetchCancel(_)),
+            "{cancelled:?}"
+        );
+
+        // Act / Assert: PUBLISH, unsubscribed by its subscriber
+        let track = published_track_between(client, server).await;
+        within(track.server.subscriber().unsubscribe(&track.accepted))
+            .await
+            .unwrap();
+        let ended = next_event(&track.client).await;
+        assert!(matches!(ended, SessionEvent::Unsubscribe(_)), "{ended:?}");
+    }
+
+    #[tokio::test]
+    async fn a_draft23_subscribe_waiting_behind_its_predecessor_outlives_its_fin() {
+        // Arrange: a second SUBSCRIBE of the track, finished while it waits
+        let (client, server) = draft23_sessions("draft23-waiting-subscribe-fin").await;
+        let (_first, mut first_receiver) =
+            raw_draft23_request(&client, |id| RawRequest::Subscribe.encode(id)).await;
+        let SessionEvent::Subscribe(_handler) = next_event(&server).await else {
+            panic!("expected SUBSCRIBE");
+        };
+        let (second, mut second_receiver) =
+            raw_draft23_request(&client, |id| RawRequest::Subscribe.encode(id)).await;
+        second.close().await.unwrap();
+
+        // Act: the first is cancelled, which admits the second
+        first_receiver.stop(super::cancelled());
+        _first.reset(super::cancelled()).await.unwrap();
+        let ended = next_event(&server).await;
+        let SessionEvent::Subscribe(handler) = next_event(&server).await else {
+            panic!("expected the waiting SUBSCRIBE; the first ended with {ended:?}");
+        };
+        handler.ok(0, ContentExists::False).await.unwrap();
+        let response = within(second_receiver.receive()).await;
+
+        // Assert
+        assert!(
+            matches!(response, Ok(Some(messages::Message::SubscribeOk(_)))),
+            "{response:?}"
+        );
+    }
+
     struct LoggedMessage {
         message: &'static str,
         seen: Arc<tokio::sync::Notify>,
@@ -2293,18 +2677,24 @@ mod tests {
         }
     }
 
-    fn requester_fin_read() -> (Arc<tokio::sync::Notify>, tracing::subscriber::DefaultGuard) {
-        let fin_read = Arc::new(tokio::sync::Notify::new());
+    fn logged(
+        message: &'static str,
+    ) -> (Arc<tokio::sync::Notify>, tracing::subscriber::DefaultGuard) {
+        let seen = Arc::new(tokio::sync::Notify::new());
         let logging = crate::modules::test_support::set_default_subscriber(
             tracing_subscriber::layer::SubscriberExt::with(
                 tracing_subscriber::registry(),
                 LoggedMessage {
-                    message: "FETCH requester finished its request stream",
-                    seen: fin_read.clone(),
+                    message,
+                    seen: seen.clone(),
                 },
             ),
         );
-        (fin_read, logging)
+        (seen, logging)
+    }
+
+    fn requester_fin_read() -> (Arc<tokio::sync::Notify>, tracing::subscriber::DefaultGuard) {
+        logged("requester finished its request stream")
     }
 
     #[tokio::test]
@@ -4106,6 +4496,7 @@ mod tests {
         track_properties: &[KeyValuePair],
     ) -> (StreamSender, MessageReceiver) {
         let connection = publisher.publisher().session.connection();
+        let revision = ControlChannel::of(&connection).revision();
         let (send_stream, receive_stream) = connection.transport.open_bi().await.unwrap();
         let mut payload = BytesMut::new();
         codec::put_vi64(&mut payload, connection.control.take_request_id().await);
@@ -4116,16 +4507,16 @@ mod tests {
         )
         .unwrap();
         codec::put_vi64(&mut payload, track_alias);
-        parameters::put_parameters(Revision::Draft18, &mut payload, &[]).unwrap();
+        parameters::put_parameters(revision, &mut payload, &[]).unwrap();
         codec::put_key_value_pairs(&mut payload, track_properties).unwrap();
         let sender = StreamSender::new(send_stream);
         sender
-            .send(&messages::frame(Revision::Draft18, messages::PUBLISH, &payload).unwrap())
+            .send(&messages::frame(revision, messages::PUBLISH, &payload).unwrap())
             .await
             .unwrap();
         (
             sender,
-            MessageReceiver::new(receive_stream, MessageDecoder(Revision::Draft18)),
+            MessageReceiver::new(receive_stream, MessageDecoder(revision)),
         )
     }
 

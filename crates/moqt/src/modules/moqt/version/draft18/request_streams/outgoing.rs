@@ -42,7 +42,7 @@ use crate::{
             data_plane::stream::stream_receiver::StreamReceiveError,
             domains::connection::Connection,
             version::draft18::{
-                AnnouncedNamespaces, RequestEnd, RequestStream, RequestStreamKind, Scope,
+                AnnouncedNamespaces, RequestEnd, RequestStream, RequestStreamKind, Scope, abandon,
                 cancelled, error_codes,
                 message_stream::MessageReceiver,
                 messages::{self, Message},
@@ -286,6 +286,13 @@ impl OutgoingRequestTask {
             let _ = released.await;
         }
         let mut update_answers = UpdateAnswers::default();
+        // A draft-23 subscriber's FIN ends only its messages (§6.4.2.2): the
+        // PUBLISH stays Established until PUBLISH_DONE, and after the FIN its
+        // STOP_SENDING is what cancels it (§3.1.2).
+        let fin_leaves_publish_open =
+            kind == RequestStreamKind::Publish && revision == Revision::Draft23;
+        let mut watching_stop = fin_leaves_publish_open;
+        let mut reading = true;
         loop {
             let received = tokio::select! {
                 biased;
@@ -300,7 +307,20 @@ impl OutgoingRequestTask {
                     &mut receiver,
                     &reader_stop,
                     room_for_event(&connection),
-                ) => received,
+                ), if reading => received,
+                () = reader_stop.notified(), if !reading => return,
+                stopped = sender.stopped(), if watching_stop => {
+                    // `None`: this side ended its half itself.
+                    watching_stop = false;
+                    if stopped.is_some() && let Some(context) = Scope::of(&connection) {
+                        Self::peer_ended(&context, request_id, kind, PeerEnd::Closed).await;
+                        return;
+                    }
+                    if !reading {
+                        return;
+                    }
+                    continue;
+                }
                 answer = update_answers.next() => {
                     send_update_answer(revision, &sender, answer).await;
                     continue;
@@ -494,6 +514,13 @@ impl OutgoingRequestTask {
                     unreachable!("only object streams report a malformed track")
                 }
                 Err(StreamReceiveError::Closed(ReadError::ConnectionLost)) => return,
+                Ok(None) if fin_leaves_publish_open => {
+                    tracing::debug!(request_id, "subscriber finished its PUBLISH stream");
+                    reading = false;
+                    if !watching_stop {
+                        return;
+                    }
+                }
                 Ok(None) | Err(StreamReceiveError::Closed(_)) => {
                     Self::withdraw_namespaces(&context, &announced);
                     Self::peer_ended(&context, request_id, kind, PeerEnd::Closed).await;
@@ -507,7 +534,7 @@ impl OutgoingRequestTask {
         if let Some(stream) = scope
             .channel()
             .take_outgoing(request_id, RequestEnd::Closed)
-            && let Err(error) = stream.sender.close().await
+            && let Err(error) = abandon(scope.revision(), &stream.sender).await
         {
             tracing::debug!(%error, "could not end the stream of an unanswered request");
         }
@@ -630,6 +657,13 @@ impl OutgoingRequestTask {
             return;
         };
         let going_away = end == PeerEnd::GoAway;
+        // The publisher ended a subscription without PUBLISH_DONE, or the
+        // subscriber cancelled one: neither side's FIN may follow.
+        let without_publish_done = end == PeerEnd::Closed
+            && matches!(
+                kind,
+                RequestStreamKind::Subscribe | RequestStreamKind::Publish
+            );
         let (publish_done_code, request_error_code, reason) = if going_away {
             (
                 PublishDoneCode::GoingAway,
@@ -685,6 +719,8 @@ impl OutgoingRequestTask {
                     DataStreamResetCode::GoingAway,
                 ))
                 .await
+        } else if without_publish_done {
+            abandon(scope.revision(), &stream.sender).await
         } else {
             stream.sender.close().await
         };

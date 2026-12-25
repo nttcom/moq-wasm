@@ -5,7 +5,6 @@ use std::{
 };
 
 use futures::FutureExt;
-use tokio::sync::Notify;
 use tracing::Instrument;
 
 use super::{
@@ -62,7 +61,7 @@ use crate::{
             version::{
                 draft18::served_fill::FillDefaults,
                 draft18::{
-                    RequestEnd, RequestStream, RequestStreamKind, Scope, cancelled,
+                    RequestEnd, RequestStream, RequestStreamKind, Scope, abandon, cancelled,
                     message_stream::MessageReceiver,
                     messages::{self, Message},
                     parameters::Parameter,
@@ -131,17 +130,19 @@ impl IncomingRequestTask {
         };
         let mut kind = stream.kind;
         let mut updated_kind = kind.clone();
+        let revision = context.revision();
         drop(context);
         let mut go_away_received = false;
         let mut reading = true;
-        let mut watching_stop = kind == RequestStreamKind::Fetch;
+        // After the requester's FIN, STOP_SENDING is its only way to cancel.
+        let mut watching_stop = kind.outlives_requester_fin(revision);
         let mut update_answers = UpdateAnswers::<DueUpdate>::default();
         loop {
             let next = tokio::select! {
                 received = async {
                     room_for_event(&connection).await;
                     match prefetched.pop_front() {
-                        Some(message) => Ok(Some(message)),
+                        Some(message) => Ok(message),
                         None => receiver.receive().await,
                     }
                 }, if reading => Next::Received(received),
@@ -180,6 +181,13 @@ impl IncomingRequestTask {
                 Next::Stopped(stopped) => {
                     watching_stop = false;
                     if stopped.is_some() {
+                        if kind != RequestStreamKind::Fetch {
+                            if reading {
+                                receiver.stop(cancelled());
+                            }
+                            Self::peer_ended(&context, request_id, kind).await;
+                            return;
+                        }
                         #[cfg(test)]
                         context
                             .channel()
@@ -241,14 +249,14 @@ impl IncomingRequestTask {
                         }
                         FollowUp::Done => return,
                         FollowUp::Finish => {
-                            finish_incoming(&context, request_id).await;
+                            finish_incoming(&context, request_id, StreamEnd::Complete).await;
                             return;
                         }
                     }
                 }
                 Err(StreamReceiveError::Closed(ReadError::ConnectionLost)) => return,
-                Ok(None) if kind == RequestStreamKind::Fetch => {
-                    tracing::debug!(request_id, "FETCH requester finished its request stream");
+                Ok(None) if kind.outlives_requester_fin(revision) => {
+                    tracing::debug!(request_id, "requester finished its request stream");
                     reading = false;
                     if !watching_stop {
                         return;
@@ -277,7 +285,7 @@ impl IncomingRequestTask {
         sender: &Arc<StreamSender>,
         message: Message,
         receiver: &mut MessageReceiver,
-        prefetched: &mut VecDeque<Message>,
+        prefetched: &mut VecDeque<Option<Message>>,
     ) -> Option<(RequestId, RequestStream, Option<Subscribed>)> {
         let channel = scope.channel();
         let request_id = match &message {
@@ -362,11 +370,10 @@ impl IncomingRequestTask {
         }
         let mut duplicate = false;
         if let Some((request, track)) = subscription {
-            let released = channel.requests().subscriptions.released();
             let admission = match executor::timeout(
                 DUPLICATE_SUBSCRIPTION_WAIT,
                 wait_for_subscription(
-                    scope, &released, request, request_id, &track, receiver, prefetched,
+                    scope, request, request_id, &track, sender, receiver, prefetched,
                 ),
             )
             .await
@@ -701,12 +708,14 @@ impl IncomingRequestTask {
         }
     }
 
+    /// The requester cancelled, or ended its half before its request was
+    /// complete.
     async fn peer_ended(scope: &Scope, request_id: RequestId, kind: RequestStreamKind) {
         if kind == RequestStreamKind::Fetch {
             fetch_cancelled(scope, request_id).await;
             return;
         }
-        if !finish_incoming(scope, request_id).await {
+        if !finish_incoming(scope, request_id, StreamEnd::Abandoned).await {
             return;
         }
         let event = match kind {
@@ -773,14 +782,18 @@ pub(crate) async fn fetch_cancelled(scope: &Scope, request_id: RequestId) {
 
 async fn wait_for_subscription(
     scope: &Scope,
-    released: &Arc<Notify>,
     request: SubscriptionRequest,
     request_id: RequestId,
     track: &FullTrackName,
+    sender: &StreamSender,
     receiver: &mut MessageReceiver,
-    prefetched: &mut VecDeque<Message>,
+    prefetched: &mut VecDeque<Option<Message>>,
 ) -> Option<Admission> {
+    let released = scope.channel().requests().subscriptions.released();
+    let outlives_fin = request == SubscriptionRequest::Subscribe
+        && RequestStreamKind::Subscribe.outlives_requester_fin(scope.revision());
     loop {
+        let finished = matches!(prefetched.back(), Some(None));
         let notified = released.notified();
         tokio::pin!(notified);
         notified.as_mut().enable();
@@ -798,9 +811,11 @@ async fn wait_for_subscription(
         }
         tokio::select! {
             () = &mut notified => {}
-            received = receiver.receive() => {
+            _ = sender.stopped(), if outlives_fin => return None,
+            received = receiver.receive(), if !finished => {
                 match received {
-                    Ok(Some(message)) => prefetched.push_back(message),
+                    Ok(Some(message)) => prefetched.push_back(Some(message)),
+                    Ok(None) if outlives_fin => prefetched.push_back(None),
                     Ok(None) | Err(StreamReceiveError::Closed(_)) => return None,
                     Err(
                         StreamReceiveError::Decode(reason)
@@ -835,14 +850,23 @@ enum FollowUp {
     Finish,
 }
 
-async fn finish_incoming(scope: &Scope, request_id: RequestId) -> bool {
+enum StreamEnd {
+    Complete,
+    Abandoned,
+}
+
+async fn finish_incoming(scope: &Scope, request_id: RequestId, end: StreamEnd) -> bool {
     let Some(stream) = scope
         .channel()
         .take_incoming(request_id, RequestEnd::PeerWithdrawal)
     else {
         return false;
     };
-    if let Err(error) = stream.sender.close().await {
+    let ended = match end {
+        StreamEnd::Complete => stream.sender.close().await,
+        StreamEnd::Abandoned => abandon(scope.revision(), &stream.sender).await,
+    };
+    if let Err(error) = ended {
         tracing::debug!(%error, "could not end the stream of a request the peer ended");
     }
     true
