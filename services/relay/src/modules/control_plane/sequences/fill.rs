@@ -147,18 +147,21 @@ mod tests {
 
     use bytes::Bytes;
     use moqt::{
-        Version,
+        SessionEvent, Version,
+        object::Location,
         publish::{GroupBoundary, OriginalPublisher, OutgoingObject, Retention},
         test_support::{RawDraft23Peer, RawRequestStream},
     };
 
     use crate::modules::{
-        auth::test_support::{RunningRelay, app_token, spawn_relay_offering},
+        auth::test_support::{
+            RunningRelay, app_token, connect_draft23_client, spawn_relay_offering,
+        },
         cascading::route_registry::NoopRelayRouteRegistry,
         domain::track_key::TrackName,
         test_support::{
             ns,
-            relay_clients::{NAMESPACE, TRACK, TrackPublisher},
+            relay_clients::{NAMESPACE, TRACK, TrackPublisher, next_event, publish_namespace},
         },
     };
 
@@ -167,6 +170,7 @@ mod tests {
     const REQUEST_UPDATE: u64 = 0x2;
     const REQUEST_OK: u64 = 0x7;
     const FETCH_HEADER: u64 = 0x5;
+    const FETCH: u64 = 0x16;
     const INTERNAL_ERROR: u64 = 0x0;
 
     /// Request ID 0, "APP/room", "video" (draft-23 §9.6).
@@ -294,5 +298,40 @@ mod tests {
 
         // Assert
         assert_eq!(fill.read_to_end().await, Err(INTERNAL_ERROR));
+    }
+
+    #[tokio::test]
+    async fn a_fetch_from_upstream_names_the_largest_object_it_holds() {
+        // Arrange: a draft-23 publisher, and nothing cached in the relay
+        let relay = spawn_relay_offering(
+            app_token(Some(""), Some("")),
+            Arc::new(NoopRelayRouteRegistry),
+            &[Version::Draft23, Version::Draft18],
+        );
+        let publisher = connect_draft23_client(&relay).await;
+        publish_namespace(&publisher, NAMESPACE).await;
+        let peer = RawDraft23Peer::connect(relay.port, Some("jwt")).await;
+        let largest = Location {
+            group_id: 0,
+            object_id: 0,
+        };
+
+        // Act: LOCATION_FILTER Range {0, 0} to {0, 0}, both included
+        let mut fetch = peer
+            .request(
+                FETCH,
+                &[SUBSCRIBE_HEAD, &[1, 0x21, 0x04, 0, 0, 0, 0]].concat(),
+            )
+            .await;
+        let SessionEvent::Fetch(mut upstream) = next_event(&publisher).await else {
+            panic!("expected FETCH");
+        };
+        upstream.largest_object = Some(largest);
+        upstream.ok(false, largest.end_after()).await.unwrap();
+        let (response, payload) = fetch.response().await;
+
+        // Assert: draft-23 §3.2, one parameter, LARGEST_OBJECT (0x09) {0, 0}
+        assert_eq!(response, REQUEST_OK);
+        assert_eq!(payload[..4], [1, 0x09, 0, 0]);
     }
 }

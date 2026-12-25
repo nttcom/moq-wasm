@@ -1,3 +1,4 @@
+use crate::modules::moqt::control_plane::control_messages::messages::parameters::location::Location;
 use crate::modules::moqt::control_plane::{
     control_messages::messages::{
         fetch_ok::FetchOk, publish_ok::PublishOk, subscribe_ok::SubscribeOk,
@@ -59,7 +60,8 @@ pub(crate) enum ResponseMessage {
     PublishError(RequestRejection),
     SubscribeOk(SubscribeOk),
     SubscribeError(RequestRejection),
-    FetchOk(FetchOk),
+    /// With the Largest Object a draft-23 answer names.
+    FetchOk(FetchOk, Option<Location>),
     FetchError(RequestRejection),
     TrackStatusOk(SubscribeOk),
     TrackStatusError(RequestRejection),

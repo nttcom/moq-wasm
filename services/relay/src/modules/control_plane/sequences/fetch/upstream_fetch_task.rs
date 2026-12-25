@@ -71,7 +71,7 @@ impl UpstreamFetchTask {
             .ok(
                 prepared.handle.end_of_track,
                 prepared.handle.end_location,
-                None,
+                prepared.handle.largest_object,
                 prepared.handle.track_properties.clone(),
             )
             .await

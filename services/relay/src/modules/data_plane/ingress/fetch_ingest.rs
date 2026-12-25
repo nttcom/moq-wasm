@@ -395,6 +395,7 @@ mod tests {
                 end_of_track: false,
                 end_location: location(0, 1),
                 track_properties: moqt::TrackProperties::default(),
+                largest_object: None,
                 remainder: None,
             },
             egress_start: EgressFetchRequest {
@@ -535,6 +536,7 @@ mod tests {
                 end_of_track: false,
                 end_location: location(0, 3),
                 track_properties,
+                largest_object: None,
                 remainder: None,
             },
             egress_start: EgressFetchRequest {

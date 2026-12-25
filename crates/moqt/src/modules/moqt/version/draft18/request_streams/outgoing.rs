@@ -646,7 +646,9 @@ impl OutgoingRequestTask {
             (RequestStreamKind::Fetch, Message::FetchOk(ok)) => {
                 match refused_track(request_id, &ok.track_properties) {
                     Some(rejection) => ResponseMessage::FetchError(rejection),
-                    None => ResponseMessage::FetchOk(ok.into_fetch_ok(request_id, group_order)),
+                    None => {
+                        ResponseMessage::FetchOk(ok.into_fetch_ok(request_id, group_order), None)
+                    }
                 }
             }
             (RequestStreamKind::Fetch, Message::RequestError(error)) => {
@@ -655,11 +657,11 @@ impl OutgoingRequestTask {
             (RequestStreamKind::Fetch, Message::RequestOk(ok)) if revision == Revision::Draft23 => {
                 match refused_track(request_id, &ok.track_properties) {
                     Some(rejection) => ResponseMessage::FetchError(rejection),
-                    None => ResponseMessage::FetchOk(ok.into_fetch_ok(
-                        request_id,
-                        group_order,
-                        terms.fetch_end?,
-                    )),
+                    None => {
+                        let largest = ok.largest_object();
+                        let fetch_ok = ok.into_fetch_ok(request_id, group_order, terms.fetch_end?);
+                        ResponseMessage::FetchOk(fetch_ok, largest)
+                    }
                 }
             }
             (RequestStreamKind::Publish, Message::RequestOk(ok)) => {
