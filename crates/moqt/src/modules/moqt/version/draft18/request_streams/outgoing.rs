@@ -425,9 +425,14 @@ impl OutgoingRequestTask {
                         }
                     }
                 }
-                Ok(Some(Message::RefusedUpdate { code, reason, .. }))
-                    if kind == RequestStreamKind::Publish =>
-                {
+                Ok(Some(Message::RefusedUpdate {
+                    request_id: update_id,
+                    code,
+                    reason,
+                })) if kind == RequestStreamKind::Publish => {
+                    if !accept_request_id(&context, update_id) {
+                        return;
+                    }
                     refuse_update(revision, &sender, true, code, reason).await;
                     Self::peer_ended(&context, request_id, kind, PeerEnd::PublishDone).await;
                     return;

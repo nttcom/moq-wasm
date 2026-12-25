@@ -64,7 +64,7 @@ use crate::{
                 draft18::{
                     RequestEnd, RequestStream, RequestStreamKind, Scope, abandon, cancelled,
                     message_stream::MessageReceiver,
-                    messages::{self, Message},
+                    messages::{self, Message, RequestUpdateMessage},
                     parameters::Parameter,
                 },
                 track_subscriptions::{Admission, SameKind, SubscriptionRequest, refuse_duplicate},
@@ -570,8 +570,9 @@ impl IncomingRequestTask {
         subscribed: &mut Option<Subscribed>,
         message: Message,
     ) -> FollowUp {
-        if let Message::RequestUpdate(update) = &message
-            && !accept_request_id(scope, update.request_id)
+        if let Message::RequestUpdate(RequestUpdateMessage { request_id, .. })
+        | Message::RefusedUpdate { request_id, .. } = &message
+            && !accept_request_id(scope, *request_id)
         {
             return FollowUp::Done;
         }
@@ -590,6 +591,17 @@ impl IncomingRequestTask {
             return FollowUp::Done;
         }
         match (kind, message) {
+            (
+                RequestStreamKind::TrackStatus,
+                Message::RequestUpdate(_) | Message::RefusedUpdate { .. },
+            ) => {
+                close_on_violation(
+                    scope,
+                    CloseCode::UnexpectedMessage,
+                    "REQUEST_UPDATE on a TRACK_STATUS stream",
+                );
+                FollowUp::Done
+            }
             (_, Message::RefusedUpdate { code, reason, .. }) => {
                 FollowUp::RefuseUpdate(code, reason)
             }
@@ -672,14 +684,6 @@ impl IncomingRequestTask {
                     SubscribeNamespaceUpdateHandler::new(prefix, &new_prefix, interest);
                 emit(scope, SessionEvent::SubscribeNamespaceUpdate(handler));
                 FollowUp::AnswerNamespaceUpdate(answer_receiver, new_prefix)
-            }
-            (RequestStreamKind::TrackStatus, Message::RequestUpdate(_)) => {
-                close_on_violation(
-                    scope,
-                    CloseCode::UnexpectedMessage,
-                    "REQUEST_UPDATE on a TRACK_STATUS stream",
-                );
-                FollowUp::Done
             }
             (_, Message::RequestUpdate(_)) => FollowUp::AcceptUpdate,
             (RequestStreamKind::Publish, Message::RequestOk(ok)) => {

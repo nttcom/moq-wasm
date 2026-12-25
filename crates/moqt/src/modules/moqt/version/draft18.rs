@@ -2528,6 +2528,55 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_refused_draft23_update_is_still_checked() {
+        // Arrange: a REQUEST_UPDATE with a relative start group, which is refused
+        let refused_update = |request_id| {
+            let mut payload = BytesMut::new();
+            codec::put_vi64(&mut payload, request_id);
+            parameters::put_parameters(
+                Revision::Draft23,
+                &mut payload,
+                &[parameters::Parameter::LocationFilter(
+                    parameters::LocationFilter::RelativeStart(2),
+                )],
+            )
+            .unwrap();
+            messages::frame(Revision::Draft23, messages::REQUEST_UPDATE, &payload).unwrap()
+        };
+        // Its own Request ID again, then one on a TRACK_STATUS stream
+        for (request, update_id, code) in [
+            (RawRequest::Subscribe, Some(0), 0x4),
+            (RawRequest::TrackStatus, None, 0x303),
+        ] {
+            let (client, server) = draft23_sessions("draft23-refused-update").await;
+            let (sender, _receiver) = raw_draft23_request(&client, |id| request.encode(id)).await;
+            let _event = next_event(&server).await;
+            let update_id = match update_id {
+                Some(used) => used,
+                None => {
+                    client
+                        .publisher()
+                        .session
+                        .connection()
+                        .control
+                        .take_request_id()
+                        .await
+                }
+            };
+
+            // Act
+            sender.send(&refused_update(update_id)).await.unwrap();
+
+            // Assert: §6.4.2.1 INVALID_REQUEST_ID, §9.5 UNEXPECTED_MESSAGE
+            assert_eq!(
+                close_code(&client, DISCONNECT_TIMEOUT).await,
+                Some(Some(code)),
+                "{request:?}"
+            );
+        }
+    }
+
     #[derive(Debug, Clone, Copy)]
     enum RawRequest {
         Subscribe,
