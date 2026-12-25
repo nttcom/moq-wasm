@@ -9,22 +9,52 @@ use crate::modules::moqt::version::{
 };
 use crate::modules::{
     moqt::{
-        control_plane::control_messages::messages::parameters::authorization_token::AuthorizationToken,
-        data_plane::stream::stream_sender::StreamSender,
+        control_plane::{
+            constants::TerminationErrorCode,
+            control_messages::messages::parameters::authorization_token::AuthorizationToken,
+        },
+        data_plane::stream::{stream_receiver::StreamReceiveError, stream_sender::StreamSender},
+        domains::session_creator::close_setup,
     },
     telemetry::{current_traceparent, server_declares_trace_context},
-    transport::{connect_target::ConnectTarget, transport_connection::BoxedConnection},
+    transport::{
+        connect_target::ConnectTarget, read_error::ReadError, transport_connection::BoxedConnection,
+    },
 };
 
-async fn receive_setup(peer: &mut MessageReceiver) -> anyhow::Result<SetupMessage> {
-    match peer.receive().await {
-        Ok(Some(Message::Setup(setup))) => Ok(setup),
-        Ok(Some(_)) => {
-            anyhow::bail!("Protocol violation: the control stream does not begin with SETUP")
+/// Closes the session when the peer's control stream does not give a SETUP.
+async fn receive_setup(
+    transport_connection: &BoxedConnection,
+    peer: &mut MessageReceiver,
+) -> anyhow::Result<SetupMessage> {
+    let (code, error) = match peer.receive().await {
+        Ok(Some(Message::Setup(setup))) => return Ok(setup),
+        Ok(Some(_)) => (
+            TerminationErrorCode::ProtocolViolation,
+            anyhow::anyhow!("Protocol violation: the control stream does not begin with SETUP"),
+        ),
+        Err(StreamReceiveError::Closed(ReadError::ConnectionLost)) => {
+            anyhow::bail!("Connection lost before receiving SETUP.")
         }
-        Ok(None) => anyhow::bail!("Stream ended before receiving SETUP."),
-        Err(error) => anyhow::bail!("Stream failed before receiving SETUP: {error}"),
-    }
+        // §3.3: closing a control stream is a PROTOCOL_VIOLATION.
+        Ok(None) | Err(StreamReceiveError::Closed(_)) => (
+            TerminationErrorCode::ProtocolViolation,
+            anyhow::anyhow!("Stream ended before receiving SETUP."),
+        ),
+        Err(error) => (
+            peer.violation_code()
+                .unwrap_or(TerminationErrorCode::ProtocolViolation),
+            anyhow::anyhow!("Stream failed before receiving SETUP: {error}"),
+        ),
+    };
+    close_setup(
+        transport_connection,
+        Version::Draft18,
+        code,
+        "invalid SETUP",
+    )
+    .await;
+    Err(error)
 }
 
 fn client_setup(target: &ConnectTarget, authorization_token: Option<&str>) -> SetupMessage {
@@ -52,7 +82,7 @@ pub(crate) async fn connect(
         .send(&encode_setup(&client_setup(target, authorization_token))?)
         .await?;
     let mut peer = MessageReceiver::new(transport_connection.accept_uni().await?, MessageDecoder);
-    let setup = receive_setup(&mut peer).await?;
+    let setup = receive_setup(transport_connection, &mut peer).await?;
     tracing::debug!(?setup.implementation, "Received SETUP");
     if let Err(violation) = check_server_setup(setup.authority.as_deref(), setup.path.as_deref()) {
         return Err(violation
@@ -69,7 +99,7 @@ pub(crate) async fn accept(
     transport_connection: &BoxedConnection,
 ) -> anyhow::Result<ServerHandshake> {
     let mut peer = MessageReceiver::new(transport_connection.accept_uni().await?, MessageDecoder);
-    let client_setup = receive_setup(&mut peer).await?;
+    let client_setup = receive_setup(transport_connection, &mut peer).await?;
     tracing::debug!(?client_setup.implementation, "Received SETUP");
     if let Err(violation) = check_client_setup(
         &transport_connection.negotiated_protocol(),
@@ -79,6 +109,23 @@ pub(crate) async fn accept(
         return Err(violation
             .close(transport_connection, Version::Draft18)
             .await);
+    }
+    // §10.2.2
+    if client_setup.authorization_tokens.iter().any(|token| {
+        matches!(
+            token,
+            AuthorizationToken::Delete { .. } | AuthorizationToken::UseAlias { .. }
+        )
+    }) {
+        const REASON: &str = "SETUP token refers to an alias";
+        close_setup(
+            transport_connection,
+            Version::Draft18,
+            TerminationErrorCode::ProtocolViolation,
+            REASON,
+        )
+        .await;
+        anyhow::bail!(REASON);
     }
     Ok(ServerHandshake { client_setup, peer })
 }
@@ -110,6 +157,9 @@ impl ServerHandshake {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bytes::BytesMut;
+
+    use crate::modules::moqt::version::draft18::messages::{SETUP, encode_empty_request_ok, frame};
     use crate::modules::test_support::{connect_transports_for, within};
 
     #[test]
@@ -161,6 +211,94 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_server_closes_a_session_whose_first_control_message_is_no_setup() {
+        for (case, first_message, finished) in [
+            (
+                "REQUEST_OK first",
+                encode_empty_request_ok().unwrap(),
+                false,
+            ),
+            // PATH (0x01) without its length
+            (
+                "a truncated Setup Option",
+                frame(SETUP, &[0x01]).unwrap(),
+                false,
+            ),
+            (
+                "a control stream finished before SETUP",
+                BytesMut::new(),
+                true,
+            ),
+        ] {
+            // Arrange
+            let (client, server) =
+                connect_transports_for("draft18-no-setup", "moqt", Version::Draft18).await;
+            let control = StreamSender::new(client.open_uni().await.unwrap());
+            control.send(&first_message).await.unwrap();
+            if finished {
+                control.close().await.unwrap();
+            }
+
+            // Act
+            let accepted = within(accept(&server)).await;
+            let closed = within(client.closed()).await.code;
+
+            // Assert: PROTOCOL_VIOLATION (0x3), draft-18 §3.3
+            assert!(accepted.is_err(), "{case}");
+            assert_eq!(closed, Some(0x3), "{case}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_server_closes_a_session_whose_setup_token_it_cannot_accept() {
+        for (case, token, code) in [
+            ("DELETE", &[0x0, 1][..], 0x3),
+            ("USE_ALIAS", &[0x2, 1][..], 0x3),
+            ("an unknown Alias Type", &[0x7][..], 0x6),
+        ] {
+            // Arrange: a SETUP with one AUTHORIZATION TOKEN option (0x03)
+            let (client, server) =
+                connect_transports_for("draft18-setup-token", "moqt", Version::Draft18).await;
+            let control = StreamSender::new(client.open_uni().await.unwrap());
+            let option = [&[0x03, token.len() as u8][..], token].concat();
+            control.send(&frame(SETUP, &option).unwrap()).await.unwrap();
+
+            // Act
+            let accepted = within(accept(&server)).await;
+            let closed = within(client.closed()).await.code;
+
+            // Assert: draft-18 §10.2.2, PROTOCOL_VIOLATION (0x3) for an alias
+            // and KEY_VALUE_FORMATTING_ERROR (0x6) for a broken Token
+            assert!(accepted.is_err(), "{case}");
+            assert_eq!(closed, Some(code), "{case}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_client_closes_a_session_whose_first_server_message_is_no_setup() {
+        // Arrange
+        let (client, server) =
+            connect_transports_for("draft18-no-server-setup", "moqt", Version::Draft18).await;
+        let target = ConnectTarget::parse("moqt://localhost").unwrap();
+        let server_task = async {
+            let control = StreamSender::new(server.open_uni().await.unwrap());
+            control
+                .send(&encode_empty_request_ok().unwrap())
+                .await
+                .unwrap();
+            server.closed().await.code
+        };
+
+        // Act
+        let (connected, code) =
+            within(async { tokio::join!(connect(&client, None, &target), server_task) }).await;
+
+        // Assert: PROTOCOL_VIOLATION (0x3), draft-18 §3.3
+        assert!(connected.is_err());
+        assert_eq!(code, Some(0x3));
+    }
+
+    #[tokio::test]
     async fn the_server_closes_a_native_quic_session_whose_path_is_malformed() {
         // Act
         let (error, code) = accept_client_setup_with("moqt", Some("localhost"), Some("moq")).await;
@@ -190,7 +328,7 @@ mod tests {
         let target = ConnectTarget::parse("moqt://localhost").unwrap();
         let server_task = async {
             let mut peer = MessageReceiver::new(server.accept_uni().await.unwrap(), MessageDecoder);
-            receive_setup(&mut peer).await.unwrap();
+            receive_setup(&server, &mut peer).await.unwrap();
             let control = StreamSender::new(server.open_uni().await.unwrap());
             let setup = SetupMessage {
                 authority: Some("localhost".to_string()),

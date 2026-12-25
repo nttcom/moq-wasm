@@ -4,8 +4,8 @@ use tokio::sync::{Notify, watch};
 use tracing::Instrument;
 
 use super::{
-    accept_request_error, accept_request_go_away, accept_request_id, close_on_violation, emit,
-    receive_unless_cancelled, refused_track, room_for_event,
+    accept_request_error, accept_request_go_away, accept_request_id, close_on_bad_message,
+    close_on_violation, emit, receive_unless_cancelled, refused_track, room_for_event,
     updates::{
         UpdateAnswers, apply_update, emit_update, send_update_answer, subscription_answer,
         update_baseline,
@@ -205,7 +205,7 @@ impl OutgoingRequestTask {
                 return;
             }
             FirstMessage::Malformed(reason) => {
-                close_on_violation(&context, &reason);
+                close_on_bad_message(&context, &receiver, &reason);
                 return;
             }
         };
@@ -389,7 +389,7 @@ impl OutgoingRequestTask {
                     StreamReceiveError::Decode(reason)
                     | StreamReceiveError::ProtocolViolation(reason),
                 ) => {
-                    close_on_violation(&context, &reason);
+                    close_on_bad_message(&context, &receiver, &reason);
                     return;
                 }
                 Err(StreamReceiveError::MalformedTrack(_)) => {

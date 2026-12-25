@@ -53,13 +53,24 @@ fn emit(scope: &Scope, event: SessionEvent) {
 }
 
 fn close_on_violation(scope: &Scope, reason: &str) {
+    close_on_violation_with(scope, TerminationErrorCode::ProtocolViolation, reason);
+}
+
+/// Closes over a message that did not decode, with the code its decoder
+/// names, as KEY_VALUE_FORMATTING_ERROR for a Token (§10.2.2).
+fn close_on_bad_message(scope: &Scope, receiver: &MessageReceiver, reason: &str) {
+    let code = receiver
+        .violation_code()
+        .unwrap_or(TerminationErrorCode::ProtocolViolation);
+    close_on_violation_with(scope, code, reason);
+}
+
+fn close_on_violation_with(scope: &Scope, code: TerminationErrorCode, reason: &str) {
     tracing::error!(
         error_reason = reason,
         "Protocol violation on a draft-18 stream; closing session"
     );
-    scope
-        .connection
-        .close_with_error(TerminationErrorCode::ProtocolViolation, reason);
+    scope.connection.close_with_error(code, reason);
 }
 
 fn accept_request_id(scope: &Scope, request_id: RequestId) -> bool {
@@ -228,7 +239,7 @@ async fn read_control_stream(mut control_stream: MessageReceiver, connection: We
             Err(
                 StreamReceiveError::Decode(reason) | StreamReceiveError::ProtocolViolation(reason),
             ) => {
-                close_on_violation(&scope, &reason);
+                close_on_bad_message(&scope, &control_stream, &reason);
                 return;
             }
             Err(StreamReceiveError::MalformedTrack(_)) => {
