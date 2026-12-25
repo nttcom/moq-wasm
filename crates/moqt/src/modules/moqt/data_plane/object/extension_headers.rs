@@ -256,6 +256,24 @@ mod tests {
     }
 
     #[test]
+    fn a_block_of_exactly_the_limit_round_trips() {
+        // Arrange: each value has 5 bytes of key and length before it
+        let mut headers = ExtensionHeaders::default();
+        for length in [65_535, 65_527] {
+            headers.push_immutable_extension(Bytes::from(vec![0; length]));
+        }
+
+        // Act
+        let mut encoded = headers.encode().unwrap();
+        let length = encoded.clone().try_get_varint().unwrap();
+        let decoded = ExtensionHeaders::decode(&mut encoded);
+
+        // Assert
+        assert_eq!(length, MAX_EXTENSIONS_LENGTH);
+        assert_eq!(decoded, Ok(headers));
+    }
+
+    #[test]
     fn encode_block_over_limit_is_refused() {
         // Arrange: two values of the longest length, together above the block limit
         let mut headers = ExtensionHeaders::default();

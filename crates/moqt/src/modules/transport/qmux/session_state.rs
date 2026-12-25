@@ -358,8 +358,9 @@ mod tests {
 
     #[test]
     fn the_newest_datagrams_wait_up_to_the_buffer_size_while_a_write_is_blocked() {
-        // Arrange: a send task blocked in a write reads no command
-        const LENGTH: usize = 1000;
+        // Arrange: a send task blocked in a write reads no command, and the
+        // datagrams fill the buffer to its last byte
+        const LENGTH: usize = 1024 - DATAGRAM_OVERHEAD;
         let (commands, blocked) = mpsc::unbounded_channel();
         let session = SessionState::new(Role::Server, TransportParameters::default(), commands);
 
