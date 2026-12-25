@@ -27,20 +27,18 @@ impl ConnectionTasks {
     pub(crate) fn run(
         session: &Arc<SessionContext>,
         connection: &Arc<Connection>,
-        mut control_receiver: ControlReceiver,
+        control_receiver: ControlReceiver,
         session_span: &Span,
     ) -> Self {
-        let early_streams = control_receiver.take_early_streams();
         let (publish_done_sender, publish_done_receiver) = tokio::sync::mpsc::unbounded_channel();
+        let (control_task, early_streams) = control_receiver.spawn(
+            Arc::downgrade(session),
+            Arc::downgrade(connection),
+            publish_done_sender,
+            session_span.clone(),
+        );
         Self {
-            _control_message_receive_task: control_receiver
-                .spawn(
-                    Arc::downgrade(session),
-                    Arc::downgrade(connection),
-                    publish_done_sender,
-                    session_span.clone(),
-                )
-                .abort_on_drop(),
+            _control_message_receive_task: control_task.abort_on_drop(),
             _datagram_receive_task: DatagramReceiveTask::run(
                 connection.clone(),
                 session_span.clone(),

@@ -1073,36 +1073,36 @@ pub(crate) enum ControlReceiver {
 }
 
 impl ControlReceiver {
-    /// The Object streams accepted during setup, for the uni stream task.
-    pub(crate) fn take_early_streams(&mut self) -> Vec<BoxedReceiveStream> {
-        match self {
-            Self::Draft14(_) => Vec::new(),
-            Self::Draft18(streams) => std::mem::take(&mut streams.early_streams),
-        }
-    }
-
+    /// Starts reading the control stream, and hands back the Object streams
+    /// accepted during setup, which the uni stream task has to read.
     pub(crate) fn spawn(
         self,
         session: Weak<SessionContext>,
         connection: Weak<Connection>,
         publish_done_sender: UnboundedSender<PublishDoneHandler>,
         span: Span,
-    ) -> JoinHandle {
+    ) -> (JoinHandle, Vec<BoxedReceiveStream>) {
         match self {
-            Self::Draft14(receive_stream) => ControlMessageReceiveTask::run(
-                receive_stream,
-                session,
-                connection,
-                publish_done_sender,
-                span,
-            ),
-            Self::Draft18(streams) => draft18::request_streams::run_control_receiver(
-                streams.control,
-                session,
-                connection,
-                publish_done_sender,
-                span,
-            ),
+            Self::Draft14(receive_stream) => {
+                let task = ControlMessageReceiveTask::run(
+                    receive_stream,
+                    session,
+                    connection,
+                    publish_done_sender,
+                    span,
+                );
+                (task, Vec::new())
+            }
+            Self::Draft18(streams) => {
+                let task = draft18::request_streams::run_control_receiver(
+                    streams.control,
+                    session,
+                    connection,
+                    publish_done_sender,
+                    span,
+                );
+                (task, streams.early_streams)
+            }
         }
     }
 }
