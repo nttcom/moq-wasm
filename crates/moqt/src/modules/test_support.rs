@@ -11,6 +11,7 @@ pub(crate) mod object_strategies;
 pub(crate) mod pending_fetch_steps;
 pub(crate) mod route_steps;
 pub(crate) mod scripted_endpoint;
+pub(crate) mod scripted_receive_stream;
 pub(crate) mod stream_open_gate;
 pub(crate) mod subscription_steps;
 pub(crate) mod task_steps;

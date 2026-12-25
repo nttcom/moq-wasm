@@ -527,6 +527,7 @@ mod tests {
     use tracing_subscriber::prelude::*;
 
     use super::*;
+    use crate::test_support::LogFields;
 
     fn time(start_ms: u64, end_ms: u64) -> CharTime {
         CharTime { start_ms, end_ms }
@@ -1460,36 +1461,11 @@ mod tests {
             if *event.metadata().level() != tracing::Level::WARN {
                 return;
             }
-            let mut message = String::new();
-            let mut service = String::new();
-            struct Fields<'a> {
-                message: &'a mut String,
-                service: &'a mut String,
-            }
-            impl tracing::field::Visit for Fields<'_> {
-                fn record_debug(
-                    &mut self,
-                    field: &tracing::field::Field,
-                    value: &dyn std::fmt::Debug,
-                ) {
-                    if field.name() == "message" {
-                        *self.message = format!("{value:?}");
-                    }
-                }
-
-                fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-                    match field.name() {
-                        "message" => *self.message = value.to_string(),
-                        "service" => *self.service = value.to_string(),
-                        _ => {}
-                    }
-                }
-            }
-            event.record(&mut Fields {
-                message: &mut message,
-                service: &mut service,
-            });
-            if message == "retrying request" && service == "ASR" {
+            let mut fields = LogFields::default();
+            event.record(&mut fields);
+            if fields.0.get("message").map(String::as_str) == Some("retrying request")
+                && fields.0.get("service").map(String::as_str) == Some("ASR")
+            {
                 let _ = self.0.send(());
             }
         }
