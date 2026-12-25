@@ -26,6 +26,8 @@ use crate::{
 };
 
 const MAX_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
+/// The JSON documents of one track are held in memory together.
+const MAX_DOCUMENT_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_TRACKS: usize = 256;
 
 pub(crate) struct StoredTrack {
@@ -490,10 +492,18 @@ impl StoredRecording {
         let mut objects = Vec::new();
         let mut cached_chunk = None;
         let mut data = Bytes::new();
-        for entry in self
+        let entries = self
             .entries(track, track.first, track.last.end_after())
-            .await?
-        {
+            .await?;
+        let mut bytes = 0u64;
+        for entry in &entries {
+            bytes = bytes.saturating_add(integer(&entry.value, "length")?);
+        }
+        ensure!(
+            bytes <= MAX_DOCUMENT_BYTES,
+            "track holds more JSON than is read at once"
+        );
+        for entry in entries {
             if cached_chunk != Some(entry.chunk) {
                 data = self.data(&track.chunks[entry.chunk]).await?;
                 cached_chunk = Some(entry.chunk);
@@ -914,6 +924,28 @@ mod tests {
         assert!(decode_object(&entry, &Bytes::new()).is_err());
         entry["offset"] = json!("0");
         assert!(decode_object(&entry, &Bytes::new()).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_catalog_track_with_too_much_json_is_refused() {
+        // Arrange: three valid catalogs of 4 MiB each
+        let mut catalog = serde_json::to_vec(&Catalog::new(Vec::new(), 0)).unwrap();
+        catalog.resize(4 * 1024 * 1024, b' ');
+        let objects = (0..3)
+            .map(|group| crate::test_support::stored_object(group, 0, catalog.clone()))
+            .collect();
+        let (_, recording) = crate::test_support::stored_room(vec![(
+            "anon/room/alice",
+            vec![vec![(CATALOG_TRACK_NAME, objects)]],
+        )])
+        .await;
+
+        // Act
+        let catalogs = recording.catalogs(&recording.tracks).await;
+
+        // Assert
+        let error = catalogs.map(|catalogs| catalogs.len()).unwrap_err();
+        assert!(error.to_string().contains("more JSON"), "{error}");
     }
 
     #[tokio::test]
