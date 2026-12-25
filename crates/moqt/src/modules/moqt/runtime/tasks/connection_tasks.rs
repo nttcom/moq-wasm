@@ -27,9 +27,10 @@ impl ConnectionTasks {
     pub(crate) fn run(
         session: &Arc<SessionContext>,
         connection: &Arc<Connection>,
-        control_receiver: ControlReceiver,
+        mut control_receiver: ControlReceiver,
         session_span: &Span,
     ) -> Self {
+        let early_streams = control_receiver.take_early_streams();
         let (publish_done_sender, publish_done_receiver) = tokio::sync::mpsc::unbounded_channel();
         Self {
             _control_message_receive_task: control_receiver
@@ -47,6 +48,7 @@ impl ConnectionTasks {
             .abort_on_drop(),
             _uni_stream_receive_task: UniStreamReceiveTask::run(
                 connection.clone(),
+                early_streams,
                 session_span.clone(),
             )
             .abort_on_drop(),

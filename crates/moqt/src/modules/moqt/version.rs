@@ -1069,10 +1069,18 @@ impl PendingUnsubscribeNamespace {
 
 pub(crate) enum ControlReceiver {
     Draft14(BiStreamReceiver),
-    Draft18(draft18::message_stream::MessageReceiver),
+    Draft18(draft18::setup::PeerStreams),
 }
 
 impl ControlReceiver {
+    /// The Object streams accepted during setup, for the uni stream task.
+    pub(crate) fn take_early_streams(&mut self) -> Vec<BoxedReceiveStream> {
+        match self {
+            Self::Draft14(_) => Vec::new(),
+            Self::Draft18(streams) => std::mem::take(&mut streams.early_streams),
+        }
+    }
+
     pub(crate) fn spawn(
         self,
         session: Weak<SessionContext>,
@@ -1088,8 +1096,8 @@ impl ControlReceiver {
                 publish_done_sender,
                 span,
             ),
-            Self::Draft18(control_stream) => draft18::request_streams::run_control_receiver(
-                control_stream,
+            Self::Draft18(streams) => draft18::request_streams::run_control_receiver(
+                streams.control,
                 session,
                 connection,
                 publish_done_sender,
@@ -1143,15 +1151,15 @@ pub(crate) async fn accept(
         Version::Draft14 => Ok(ServerHandshake::Draft14(Box::new(
             draft14::setup::accept(transport_connection).await?,
         ))),
-        Version::Draft18 => Ok(ServerHandshake::Draft18(
+        Version::Draft18 => Ok(ServerHandshake::Draft18(Box::new(
             draft18::setup::accept(transport_connection).await?,
-        )),
+        ))),
     }
 }
 
 pub(crate) enum ServerHandshake {
     Draft14(Box<draft14::setup::ServerHandshake>),
-    Draft18(draft18::setup::ServerHandshake),
+    Draft18(Box<draft18::setup::ServerHandshake>),
 }
 
 impl ServerHandshake {
