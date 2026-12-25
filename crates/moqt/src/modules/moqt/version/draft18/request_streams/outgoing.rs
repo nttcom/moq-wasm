@@ -348,6 +348,11 @@ impl OutgoingRequestTask {
                         }
                         DueUpdate::Refusal(code, reason) => {
                             if let Some(context) = Scope::of(&connection) {
+                                // Claimed first, as aborting the fills wakes
+                                // a waiting PUBLISH_DONE.
+                                if !context.channel().claim_publish_done(request_id) {
+                                    return;
+                                }
                                 context.channel().abort_fills(request_id).await;
                             }
                             refuse_update(revision, &sender, true, code, reason).await;

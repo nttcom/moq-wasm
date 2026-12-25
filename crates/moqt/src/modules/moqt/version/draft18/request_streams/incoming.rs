@@ -186,6 +186,10 @@ impl IncomingRequestTask {
                 }
                 Next::UpdateAnswer(DueUpdate::Refusal(code, reason)) => {
                     let serves = kind == RequestStreamKind::Subscribe;
+                    // Claimed first: aborting the fills wakes a waiting PUBLISH_DONE.
+                    if serves && !context.channel().claim_publish_done(request_id) {
+                        return;
+                    }
                     context.channel().abort_fills(request_id).await;
                     refuse_update(context.revision(), &sender, serves, code, reason).await;
                     Self::peer_ended(&context, request_id, kind, StreamEnd::Complete).await;

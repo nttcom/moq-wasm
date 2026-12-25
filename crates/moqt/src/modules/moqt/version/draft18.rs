@@ -236,6 +236,9 @@ struct RequestStream {
     /// PUBLISH_DONE waits for this subscription's fills. The stream stays
     /// registered so that the subscriber can still cancel them.
     ending: bool,
+    /// A failed REQUEST_UPDATE writes this subscription's PUBLISH_DONE
+    /// (draft-23 §9.5), so `send_publish_done` does not.
+    update_failed: bool,
 }
 
 impl RequestStream {
@@ -258,6 +261,7 @@ impl RequestStream {
             tracks: SubscribeTracksOption::default(),
             forward_update: None,
             ending: false,
+            update_failed: false,
         }
     }
 }
@@ -281,6 +285,28 @@ struct Requests {
     fills: HashMap<RequestId, served_fill::ServedFill>,
     /// Notified whenever a fill leaves `fills`.
     fills_ended: Arc<tokio::sync::Notify>,
+}
+
+impl Requests {
+    fn take_incoming(&mut self, request_id: RequestId, end: RequestEnd) -> Option<RequestStream> {
+        let stream = self.incoming.remove(&request_id)?;
+        self.subscriptions.ended(request_id);
+        ControlChannel::cancel_fills(ControlChannel::take_fills(self, request_id));
+        if end == RequestEnd::PeerWithdrawal && stream.kind == RequestStreamKind::Subscribe {
+            self.withdrawn.insert(request_id);
+        }
+        Some(stream)
+    }
+
+    fn take_outgoing(&mut self, request_id: RequestId, end: RequestEnd) -> Option<RequestStream> {
+        let stream = self.outgoing.remove(&request_id)?;
+        self.subscriptions.ended(request_id);
+        ControlChannel::cancel_fills(ControlChannel::take_fills(self, request_id));
+        if end == RequestEnd::PeerWithdrawal && stream.kind == RequestStreamKind::Publish {
+            self.withdrawn.insert(request_id);
+        }
+        Some(stream)
+    }
 }
 
 pub(crate) struct ControlChannel {
@@ -521,25 +547,11 @@ impl ControlChannel {
     }
 
     fn take_incoming(&self, request_id: RequestId, end: RequestEnd) -> Option<RequestStream> {
-        let mut requests = self.requests();
-        let stream = requests.incoming.remove(&request_id)?;
-        requests.subscriptions.ended(request_id);
-        Self::cancel_fills(Self::take_fills(&mut requests, request_id));
-        if end == RequestEnd::PeerWithdrawal && stream.kind == RequestStreamKind::Subscribe {
-            requests.withdrawn.insert(request_id);
-        }
-        Some(stream)
+        self.requests().take_incoming(request_id, end)
     }
 
     fn take_outgoing(&self, request_id: RequestId, end: RequestEnd) -> Option<RequestStream> {
-        let mut requests = self.requests();
-        let stream = requests.outgoing.remove(&request_id)?;
-        requests.subscriptions.ended(request_id);
-        Self::cancel_fills(Self::take_fills(&mut requests, request_id));
-        if end == RequestEnd::PeerWithdrawal && stream.kind == RequestStreamKind::Publish {
-            requests.withdrawn.insert(request_id);
-        }
-        Some(stream)
+        self.requests().take_outgoing(request_id, end)
     }
 
     /// Withdraws this side's SUBSCRIBE `request_id` of `track` for the peer's
@@ -855,9 +867,18 @@ impl ControlChannel {
 
     /// Writes PUBLISH_DONE, which ends the request. No fill may be open.
     async fn send_publish_done(&self, done: PublishDone) -> Result<(), TransportSendError> {
-        let stream = self
-            .take_incoming(done.request_id, RequestEnd::Closed)
-            .or_else(|| self.take_outgoing(done.request_id, RequestEnd::Closed));
+        let stream = {
+            let mut requests = self.requests();
+            if requests
+                .stream_mut(done.request_id)
+                .is_some_and(|stream| stream.update_failed)
+            {
+                return Ok(());
+            }
+            requests
+                .take_incoming(done.request_id, RequestEnd::Closed)
+                .or_else(|| requests.take_outgoing(done.request_id, RequestEnd::Closed))
+        };
         let Some(stream) = stream else {
             if self.requests().withdrawn.remove(&done.request_id) {
                 return Ok(());

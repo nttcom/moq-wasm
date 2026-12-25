@@ -30,6 +30,7 @@ const PUBLISH: u64 = 0x1D;
 const FETCH_HEADER: u64 = 0x5;
 const CANCELLED: u64 = 0x1;
 const INTERNAL_ERROR: u64 = 0x0;
+const UPDATE_FAILED: u8 = 0x8;
 const EXCESSIVE_LOAD: u8 = 0x9;
 const INVALID_PARAMETER: u32 = 0x305;
 
@@ -410,6 +411,34 @@ async fn a_fill_that_makes_no_progress_is_reset_before_publish_done() {
 
     // Assert
     assert_eq!(count, 1);
+    assert_eq!(fill.read_to_end().await, Err(CANCELLED));
+}
+
+#[tokio::test]
+async fn an_update_that_fails_while_publish_done_waits_ends_the_subscription_once() {
+    // Arrange: PUBLISH_DONE waits for a fill blocked on flow control
+    let served = served(
+        "fill-failed-update",
+        Retention::For(Duration::from_secs(60)),
+    )
+    .await;
+    write_group(&served, Bytes::from(vec![0; UNREAD_PAYLOAD])).await;
+    let mut subscription = subscribe(&served, &[fill_of(CURRENT_GROUP)]).await;
+    let mut fill = fill_stream(&served, 0).await;
+    served
+        .origin
+        .end_track(&namespace(), &track())
+        .await
+        .unwrap();
+
+    // Act: a range filter, which this server advertises none of
+    send_update(&mut subscription, 2, &[only_object(0)]).await;
+    let messages = subscription.rest().await;
+
+    // Assert: the failed update's PUBLISH_DONE replaces the track's
+    let types = messages.iter().map(|(kind, _)| *kind).collect::<Vec<_>>();
+    assert_eq!(types, [REQUEST_ERROR, PUBLISH_DONE]);
+    assert_eq!(messages[1].1[0], UPDATE_FAILED);
     assert_eq!(fill.read_to_end().await, Err(CANCELLED));
 }
 

@@ -354,6 +354,15 @@ impl ControlChannel {
         Self::reset_fills(stalled).await;
     }
 
+    /// Takes the PUBLISH_DONE of `request_id` for its failed REQUEST_UPDATE.
+    /// False once another caller has taken the stream to write it.
+    pub(super) fn claim_publish_done(&self, request_id: RequestId) -> bool {
+        self.requests()
+            .stream_mut(request_id)
+            .map(|stream| stream.update_failed = true)
+            .is_some()
+    }
+
     /// Resets every fill of a subscription that ends without waiting for them.
     pub(super) async fn abort_fills(&self, subscription_id: RequestId) {
         let fills = Self::take_fills(&mut self.requests(), subscription_id);
@@ -432,7 +441,7 @@ impl ServedFill {
 
 impl Requests {
     /// The request a subscription lives on: a SUBSCRIBE or a PUBLISH.
-    fn stream_mut(&mut self, request_id: RequestId) -> Option<&mut RequestStream> {
+    pub(super) fn stream_mut(&mut self, request_id: RequestId) -> Option<&mut RequestStream> {
         match self.incoming.get_mut(&request_id) {
             Some(stream) => Some(stream),
             None => self.outgoing.get_mut(&request_id),
