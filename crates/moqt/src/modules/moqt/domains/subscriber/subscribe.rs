@@ -333,13 +333,17 @@ fn new_group_request(
     }
 }
 
-pub(crate) async fn send_subscribe(
+/// Subscribes again to a subscription a migration carries. The previous server
+/// may end them all before the new one answers, which must not close the new
+/// connection as requests left unanswered.
+pub(crate) async fn send_carried_subscribe(
     connection: &Arc<Connection>,
     track_namespace: &TrackNamespace,
     track_name: &TrackName,
     option: &SubscribeOption,
 ) -> Result<(SubscribeOk, ReceivedResponse), RequestFailure> {
-    let sent = send_subscribe_request(connection, track_namespace, track_name, option).await?;
+    let mut sent = send_subscribe_request(connection, track_namespace, track_name, option).await?;
+    sent.pending = sent.pending.uncounted();
     subscribe_ok(sent, track_namespace, track_name).await
 }
 

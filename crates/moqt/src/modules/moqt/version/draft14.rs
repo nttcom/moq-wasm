@@ -67,7 +67,11 @@ enum Entry {
         sender: tokio::sync::oneshot::Sender<Option<ReceivedResponse>>,
         on_late_response: LateResponseAction,
     },
-    Abandoned(LateResponseAction),
+    Abandoned {
+        on_late_response: LateResponseAction,
+        /// Whether it counts towards `MAX_ABANDONED_REQUESTS`.
+        counted: bool,
+    },
 }
 
 enum InflightRequests {
@@ -95,7 +99,7 @@ impl InflightRequests {
         }
     }
 
-    fn abandon(&mut self, request_id: RequestId) -> Option<bool> {
+    fn abandon(&mut self, request_id: RequestId, counted: bool) -> Option<bool> {
         let Self::Open(requests) = self else {
             return None;
         };
@@ -106,14 +110,13 @@ impl InflightRequests {
         else {
             return None;
         };
-        let action = std::mem::replace(on_late_response, LateResponseAction::Discard);
-        *entry = Entry::Abandoned(action);
+        *entry = Entry::Abandoned {
+            on_late_response: std::mem::replace(on_late_response, LateResponseAction::Discard),
+            counted,
+        };
         let abandoned = requests
             .values()
-            .filter(|entry| {
-                matches!(entry, Entry::Abandoned(action)
-                    if !matches!(action, LateResponseAction::Unsubscribed))
-            })
+            .filter(|entry| matches!(entry, Entry::Abandoned { counted: true, .. }))
             .count();
         Some(abandoned > MAX_ABANDONED_REQUESTS)
     }
@@ -193,18 +196,15 @@ impl ControlChannel {
 
     pub(super) fn reserve_sent_track(
         &self,
+        logical_id: RequestId,
         request: track_subscriptions::SubscriptionRequest,
         track: FullTrackName,
     ) {
-        self.subscriptions().reserve(request, track);
+        self.subscriptions().reserve(logical_id, request, track);
     }
 
-    pub(super) fn release_sent_track(
-        &self,
-        request: track_subscriptions::SubscriptionRequest,
-        track: &FullTrackName,
-    ) {
-        self.subscriptions().release(request, track);
+    pub(super) fn release_sent_track(&self, logical_id: RequestId) {
+        self.subscriptions().release(logical_id);
     }
 
     pub(super) async fn reserve_request_id(
@@ -379,7 +379,7 @@ impl ControlChannel {
         }
         Ok(PendingResponse {
             receiver,
-            _registered: registered,
+            registered,
         })
     }
 
@@ -545,6 +545,7 @@ impl ControlChannel {
             connection: Arc::downgrade(connection),
             request_id,
             write: RequestWrite::Unsent,
+            counted: true,
         }
     }
 
@@ -565,7 +566,10 @@ impl ControlChannel {
             let entry = inflight.take(request_id);
             inflight.register(
                 request_id,
-                Entry::Abandoned(LateResponseAction::Unsubscribed),
+                Entry::Abandoned {
+                    on_late_response: LateResponseAction::Unsubscribed,
+                    counted: false,
+                },
             );
             entry
         };
@@ -655,6 +659,7 @@ struct RegisteredSender {
     connection: Weak<Connection>,
     request_id: RequestId,
     write: RequestWrite,
+    counted: bool,
 }
 
 enum RequestWrite {
@@ -672,7 +677,7 @@ impl Drop for RegisteredSender {
                 inflight.take(self.request_id);
                 Some(false)
             }
-            RequestWrite::Sent => inflight.abandon(self.request_id),
+            RequestWrite::Sent => inflight.abandon(self.request_id, self.counted),
         };
         drop(inflight);
         let Some(too_many) = abandoned else {
@@ -696,10 +701,15 @@ impl Drop for RegisteredSender {
 
 pub(crate) struct PendingResponse {
     receiver: tokio::sync::oneshot::Receiver<Option<ReceivedResponse>>,
-    _registered: RegisteredSender,
+    registered: RegisteredSender,
 }
 
 impl PendingResponse {
+    pub(super) fn uncounted(mut self) -> Self {
+        self.registered.counted = false;
+        self
+    }
+
     pub(super) async fn response(self) -> Result<ReceivedResponse, RequestFailure> {
         version::await_answer(self.receiver).await
     }
@@ -2063,20 +2073,20 @@ mod tests {
         enum Op {
             Register(RequestId),
             Take(RequestId),
-            Abandon(RequestId),
+            Abandon(RequestId, bool),
             Close,
         }
 
         #[derive(Debug, Clone, Copy, PartialEq)]
         enum Kind {
             Waiting,
-            Abandoned,
+            Abandoned { counted: bool },
         }
 
         fn kind(entry: &Entry) -> Kind {
             match entry {
                 Entry::Waiting { .. } => Kind::Waiting,
-                Entry::Abandoned(_) => Kind::Abandoned,
+                Entry::Abandoned { counted, .. } => Kind::Abandoned { counted: *counted },
             }
         }
 
@@ -2096,7 +2106,7 @@ mod tests {
                     let op = prop_oneof![
                         4 => id.clone().prop_map(Op::Register),
                         2 => id.clone().prop_map(Op::Take),
-                        4 => id.prop_map(Op::Abandon),
+                        4 => (id, any::<bool>()).prop_map(|(id, counted)| Op::Abandon(id, counted)),
                         1 => Just(Op::Close),
                     ];
                     (Just(prefilled), vec(op, 0..32))
@@ -2111,12 +2121,12 @@ mod tests {
                 let mut registry = InflightRequests::default();
                 let mut model: Option<HashMap<RequestId, Kind>> = Some(HashMap::new());
                 let abandoned = |model: &HashMap<RequestId, Kind>| {
-                    model.values().filter(|kind| **kind == Kind::Abandoned).count()
+                    model.values().filter(|kind| **kind == Kind::Abandoned { counted: true }).count()
                 };
                 for id in 0..prefilled {
                     registry.register(id, waiting());
-                    registry.abandon(id);
-                    model.as_mut().unwrap().insert(id, Kind::Abandoned);
+                    registry.abandon(id, true);
+                    model.as_mut().unwrap().insert(id, Kind::Abandoned { counted: true });
                 }
 
                 for op in ops {
@@ -2138,14 +2148,14 @@ mod tests {
                             let expected = model.as_mut().and_then(|model| model.remove(&id));
                             prop_assert_eq!(taken.as_ref().map(kind), expected);
                         }
-                        Op::Abandon(id) => {
+                        Op::Abandon(id, counted) => {
                             // Act
-                            let too_many = registry.abandon(id);
+                            let too_many = registry.abandon(id, counted);
 
                             // Assert
                             let expected = match &mut model {
                                 Some(model) if model.get(&id) == Some(&Kind::Waiting) => {
-                                    model.insert(id, Kind::Abandoned);
+                                    model.insert(id, Kind::Abandoned { counted });
                                     Some(abandoned(model) > MAX_ABANDONED_REQUESTS)
                                 }
                                 _ => None,

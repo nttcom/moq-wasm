@@ -527,7 +527,6 @@ impl SessionContext {
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn migrating_connection(&self) -> Option<Arc<Connection>> {
         lock_ignoring_poison(&self.connections).migrating.clone()
     }

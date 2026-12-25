@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap},
     sync::Arc,
 };
 
@@ -71,10 +71,10 @@ pub(crate) enum Admission {
 pub(crate) struct TrackSubscriptions {
     holders: HashMap<(Role, FullTrackName), Holders>,
     tracks: HashMap<RequestId, (Role, FullTrackName)>,
-    /// Tracks this side is about to send a request for on a migrating
-    /// connection. Meanwhile the peer's request that would lose a crossing
-    /// with that one is refused.
-    reserved: HashSet<(Role, FullTrackName)>,
+    /// Tracks a migration is about to send a request for on this connection,
+    /// by the logical id of that request; an incoming request of the same role
+    /// is refused meanwhile.
+    reserved: HashMap<RequestId, (Role, FullTrackName)>,
     released: Arc<Notify>,
     /// draft-23 §3.1 lets a SUBSCRIBE and a PUBLISH of a track coexist.
     concurrent: bool,
@@ -91,14 +91,21 @@ impl TrackSubscriptions {
         }
     }
 
-    /// Reserves `track` for the request `request` that a migration will send.
-    pub(crate) fn reserve(&mut self, request: SubscriptionRequest, track: FullTrackName) {
-        self.reserved.insert((Role::of(request), track));
+    /// Reserves `track` for the request `request` that a migration will send
+    /// for the request with the logical id `logical_id`.
+    pub(crate) fn reserve(
+        &mut self,
+        logical_id: RequestId,
+        request: SubscriptionRequest,
+        track: FullTrackName,
+    ) {
+        self.reserved.insert(logical_id, (Role::of(request), track));
     }
 
-    /// Releases the reservation made by `reserve`.
-    pub(crate) fn release(&mut self, request: SubscriptionRequest, track: &FullTrackName) {
-        self.reserved.remove(&(Role::of(request), track.clone()));
+    /// Releases the reservation made for `logical_id`, if any. A track stays
+    /// reserved while another request still reserves it.
+    pub(crate) fn release(&mut self, logical_id: RequestId) {
+        self.reserved.remove(&logical_id);
     }
 
     pub(crate) fn sent(
@@ -134,16 +141,10 @@ impl TrackSubscriptions {
             SubscriptionRequest::Subscribe => Role::Publisher,
             SubscriptionRequest::Publish => Role::Subscriber,
         };
-        // Of a crossing, the PUBLISH survives before draft-23 and the
-        // SUBSCRIBE from draft-23 on.
-        let loses_to_reserved = match request {
-            SubscriptionRequest::Subscribe => !self.concurrent,
-            SubscriptionRequest::Publish => self.concurrent,
-        };
-        if loses_to_reserved && self.reserved.contains(&(role, track.clone())) {
+        let key = (role, track);
+        if self.reserved.values().any(|reserved| *reserved == key) {
             return Admission::Duplicate;
         }
-        let key = (role, track);
         let admission = match self.holders.get(&key) {
             // Our own SUBSCRIBE, or the PUBLISH we serve beside the peer's.
             Some(holders) if holders.has_other_than(request) && !self.concurrent => {
@@ -317,6 +318,32 @@ mod tests {
     }
 
     #[test]
+    fn a_track_stays_reserved_until_its_last_reservation_is_released() {
+        // Arrange
+        let mut subscriptions = TrackSubscriptions::default();
+        subscriptions.reserve(0, SubscriptionRequest::Subscribe, track("a"));
+        subscriptions.reserve(2, SubscriptionRequest::Subscribe, track("a"));
+        let publish = |subscriptions: &mut TrackSubscriptions| {
+            subscriptions.received(
+                SubscriptionRequest::Publish,
+                1,
+                track("a"),
+                SameKind::Deferred,
+            )
+        };
+
+        // Act
+        subscriptions.release(0);
+        let with_one_left = publish(&mut subscriptions);
+        subscriptions.release(2);
+        let with_none_left = publish(&mut subscriptions);
+
+        // Assert
+        assert_eq!(with_one_left, Admission::Duplicate);
+        assert_eq!(with_none_left, Admission::Admitted);
+    }
+
+    #[test]
     fn a_subscribe_and_a_publish_of_a_track_never_share_a_role() {
         // Arrange
         let mut subscriptions = TrackSubscriptions::default();
@@ -462,44 +489,6 @@ mod tests {
         // Assert
         assert!(sent);
         assert_eq!(admission, Admission::Duplicate);
-    }
-
-    #[test]
-    fn a_reservation_refuses_only_the_peers_request_that_would_lose_the_crossing() {
-        for (mut subscriptions, subscribe_admission, publish_admission) in [
-            (
-                TrackSubscriptions::default(),
-                Admission::Duplicate,
-                Admission::Admitted,
-            ),
-            (
-                TrackSubscriptions::concurrent(),
-                Admission::Admitted,
-                Admission::Duplicate,
-            ),
-        ] {
-            // Arrange: this side is about to PUBLISH `a` and to SUBSCRIBE `b`
-            subscriptions.reserve(SubscriptionRequest::Publish, track("a"));
-            subscriptions.reserve(SubscriptionRequest::Subscribe, track("b"));
-
-            // Act
-            let subscribe = subscriptions.received(
-                SubscriptionRequest::Subscribe,
-                1,
-                track("a"),
-                SameKind::Deferred,
-            );
-            let publish = subscriptions.received(
-                SubscriptionRequest::Publish,
-                3,
-                track("b"),
-                SameKind::Deferred,
-            );
-
-            // Assert: draft-18 §5.1, draft-23 §3.1
-            assert_eq!(subscribe, subscribe_admission);
-            assert_eq!(publish, publish_admission);
-        }
     }
 
     #[test]
@@ -1449,8 +1438,6 @@ mod tests {
     }
 
     mod properties {
-        use std::collections::HashSet;
-
         use crate::modules::moqt::names::{TrackName, TrackNamespace};
         use proptest::{collection::vec, prelude::*};
 
@@ -1467,8 +1454,6 @@ mod tests {
             SubscribeOk(prop::sample::Index),
             Refused(prop::sample::Index),
             Ended(prop::sample::Index),
-            Reserve(SubscriptionRequest, u8),
-            Release(SubscriptionRequest, u8),
         }
 
         #[derive(Debug, Clone, PartialEq)]
@@ -1483,8 +1468,6 @@ mod tests {
         #[derive(Default)]
         struct Model {
             lives: Vec<Live>,
-            /// The requests this side is about to send, by kind and track.
-            reserved: HashSet<(bool, u8)>,
             concurrent: bool,
         }
 
@@ -1534,13 +1517,6 @@ mod tests {
                 same_kind: SameKind,
             ) -> Admission {
                 let subscribes = request == SubscriptionRequest::Publish;
-                // The reserved request is the other kind: a SUBSCRIBE when the
-                // peer's PUBLISH arrives.
-                let reserved_survives =
-                    self.reserved.contains(&(subscribes, track)) && subscribes == self.concurrent;
-                if reserved_survives {
-                    return Admission::Duplicate;
-                }
                 let (crossing, pending) = self.crossing(request, subscribes, track);
                 // draft-23: a SUBSCRIBE is served beside our PUBLISH.
                 let coexists = self.concurrent && request == SubscriptionRequest::Subscribe;
@@ -1610,8 +1586,6 @@ mod tests {
                 any::<prop::sample::Index>().prop_map(Step::SubscribeOk),
                 any::<prop::sample::Index>().prop_map(Step::Refused),
                 any::<prop::sample::Index>().prop_map(Step::Ended),
-                (request(), 0..TRACKS).prop_map(|(request, track)| Step::Reserve(request, track)),
-                (request(), 0..TRACKS).prop_map(|(request, track)| Step::Release(request, track)),
             ]
         }
 
@@ -1660,18 +1634,6 @@ mod tests {
                         Step::Ended(earlier) => {
                             let earlier = earlier.index(request_id.max(1) as usize) as u64;
                             prop_assert_eq!(registry.ended(earlier), model.ended(earlier));
-                        }
-                        Step::Reserve(request, id) => {
-                            registry.reserve(request, track(id));
-                            model
-                                .reserved
-                                .insert((request == SubscriptionRequest::Subscribe, id));
-                        }
-                        Step::Release(request, id) => {
-                            registry.release(request, &track(id));
-                            model
-                                .reserved
-                                .remove(&(request == SubscriptionRequest::Subscribe, id));
                         }
                     }
                 }
