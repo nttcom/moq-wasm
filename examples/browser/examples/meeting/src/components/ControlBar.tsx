@@ -345,8 +345,10 @@ function TranscriptionSection({
       </MenuNote>
     )
   }
-  const items: { id: string; label: string; checked?: boolean; onClick: () => void }[] = captions.active
-    ? [
+  // A passphrase room shows no captions, so only stopping the transcriber is offered.
+  const captionItems = e2ee
+    ? []
+    : [
         {
           id: 'show',
           label: t('字幕を表示', 'Show captions'),
@@ -358,7 +360,11 @@ function TranscriptionSection({
           label: t('字幕を隠す', 'Hide captions'),
           checked: !captions.on,
           onClick: () => captions.show(false)
-        },
+        }
+      ]
+  const items: { id: string; label: string; checked?: boolean; onClick: () => void }[] = captions.active
+    ? [
+        ...captionItems,
         {
           id: 'stop',
           label: t('文字起こしを停止', 'Stop transcription'),

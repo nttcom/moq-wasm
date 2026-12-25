@@ -243,6 +243,8 @@ test('a passphrase room shows no captions or transcript from a transcriber witho
   await expect(aliceRecords).toHaveCount(0)
   await alice.page.page.getByTestId('activities-button').click()
   await expect(alice.page.page.getByTestId('captions-stop')).toBeVisible()
+  await expect(alice.page.page.getByTestId('captions-show')).toHaveCount(0)
+  await expect(alice.page.page.getByTestId('captions-hide')).toHaveCount(0)
 
   alice.page.page.once('dialog', (dialog) => void dialog.accept())
   await alice.page.page.getByTestId('captions-stop').click()
