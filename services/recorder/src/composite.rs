@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use mediapack::{MediaEvent, StreamSet, Timestamp, mp4::Demuxer};
-use transcode::{CompositeInput, Compositor, EventSource, Loudness, MAX_TIMELINE_SECONDS};
+use transcode::{CompositeInput, Compositor, EventSource, Loudness};
 
 use crate::recording::RecordedFile;
 
@@ -44,16 +44,16 @@ pub(crate) async fn composite_room(members: &[MemberFiles], output: &Path) -> Re
     let measuring: Vec<_> = placed
         .iter()
         .map(|(_, audio, _)| {
-            let audio = composite_events(audio.clone(), Kind::Audio);
+            let audio = events(audio.clone(), Kind::Audio);
             tokio::task::spawn_blocking(move || audio.map(Loudness::measure).transpose())
         })
         .collect();
     let mut inputs = Vec::with_capacity(placed.len());
     for ((video, audio, screen_share), loudness) in placed.into_iter().zip(measuring) {
         inputs.push(CompositeInput {
-            video: composite_events(video, Kind::Video),
-            screen_share: composite_events(screen_share, Kind::Video),
-            audio: composite_events(audio, Kind::Audio),
+            video: events(video, Kind::Video),
+            screen_share: events(screen_share, Kind::Video),
+            audio: events(audio, Kind::Audio),
             loudness: loudness
                 .await?
                 .context("measure a participant's loudness")?,
@@ -107,18 +107,6 @@ pub(crate) fn events(files: PlacedFiles, kind: Kind) -> Option<EventSource> {
             buffer: vec![0; READ_CHUNK_BYTES],
         }) as EventSource
     })
-}
-
-/// [`events`] without the samples past the timeline limit: the compositor and
-/// the loudness meter hold the whole timeline up to the latest sample.
-fn composite_events(files: PlacedFiles, kind: Kind) -> Option<EventSource> {
-    let within = |pts: Timestamp| pts.millis() < MAX_TIMELINE_SECONDS * 1000;
-    let source = events(files, kind)?;
-    Some(Box::new(source.filter(move |event| match event {
-        Ok(MediaEvent::Video(sample)) => within(sample.pts),
-        Ok(MediaEvent::Audio(sample)) => within(sample.pts),
-        _ => true,
-    })))
 }
 
 fn read_streams(path: &Path) -> Result<StreamSet> {
@@ -336,30 +324,6 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(fragmented_streams, progressive_streams);
         assert_events_equivalent(&fragmented_events, &progressive_events);
-    }
-
-    #[test]
-    fn samples_placed_beyond_the_timeline_limit_are_left_out() {
-        // Arrange: a file placed 56 years after the room's origin
-        let dir = scratch_dir();
-        let path = dir.join("late.mp4");
-        write_fixture_fmp4(&path);
-        let shift = Timestamp::from_millis(56 * 365 * 24 * 60 * 60 * 1000);
-
-        // Act
-        let events: Vec<_> = [Kind::Video, Kind::Audio]
-            .into_iter()
-            .flat_map(|kind| composite_events(vec![(path.clone(), shift)], kind).unwrap())
-            .collect::<Result<_>>()
-            .unwrap();
-
-        // Assert
-        std::fs::remove_dir_all(&dir).unwrap();
-        let samples = events
-            .iter()
-            .filter(|event| matches!(event, MediaEvent::Video(_) | MediaEvent::Audio(_)))
-            .count();
-        assert_eq!(samples, 0);
     }
 
     #[tokio::test]

@@ -3,9 +3,10 @@ use std::path::Path;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use gstreamer::{self as gst, prelude::*};
 use gstreamer_app::AppSrc;
-use mediapack::{AudioConfig, MediaEvent, VideoConfig, VideoSample};
+use mediapack::{AudioConfig, MediaEvent, Timestamp, VideoConfig, VideoSample};
 use tokio::sync::mpsc;
 
+use crate::pcm::MAX_TIMELINE_SECONDS;
 use crate::pipeline::{
     app_source, bus_error, clock_time, end_of_stream, launch, run_feeder, video_buffer,
 };
@@ -69,10 +70,15 @@ pub struct Compositor {
 impl Compositor {
     /// Fails when no input carries media. Blocks while it reads each source
     /// up to its first sample; a source without samples is treated as `None`.
+    /// Samples 6 hours or more into the timeline are left out.
     pub fn start(mut inputs: Vec<CompositeInput>, output: &Path) -> Result<Self> {
         for input in &mut inputs {
             for events in [&mut input.video, &mut input.screen_share, &mut input.audio] {
-                *events = events.take().map(with_samples).transpose()?.flatten();
+                *events = events
+                    .take()
+                    .map(|events| with_samples(within_timeline(events)))
+                    .transpose()?
+                    .flatten();
             }
         }
         let speakers = Speakers::detect(
@@ -212,6 +218,17 @@ fn pipeline_description(video_count: usize, audio_count: usize) -> String {
         }
     }
     description
+}
+
+/// `events` without the samples past the timeline limit: the compositor and
+/// the loudness meter hold the whole timeline up to the latest sample.
+fn within_timeline(events: EventSource) -> EventSource {
+    let within = |pts: Timestamp| pts.millis() < MAX_TIMELINE_SECONDS * 1000;
+    Box::new(events.filter(move |event| match event {
+        Ok(MediaEvent::Video(sample)) => within(sample.pts),
+        Ok(MediaEvent::Audio(sample)) => within(sample.pts),
+        _ => true,
+    }))
 }
 
 /// `None` when `events` ends without a sample: decodebin3 exposes no pad for
@@ -538,31 +555,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rejects_a_video_timestamp_out_of_range() {
-        // Arrange: the second frame of one participant jumps past the clock range
+    async fn a_source_failing_midway_fails_the_composition() {
+        // Arrange: one participant's source fails after its first frame
         decode_in_software();
-        let mut seen = 0;
-        let events: Vec<MediaEvent> = video_events()
-            .into_iter()
-            .map(|event| match event {
-                MediaEvent::Video(mut sample) => {
-                    if seen > 0 {
-                        sample.pts = Timestamp::from_micros(u64::MAX / 2);
-                        sample.dts = Timestamp::from_micros(u64::MAX / 2);
-                    }
-                    seen += 1;
-                    MediaEvent::Video(sample)
-                }
-                other => other,
-            })
-            .collect();
+        let mut events = video_events();
+        let first_frame = events
+            .iter()
+            .position(|event| matches!(event, MediaEvent::Video(_)))
+            .unwrap();
+        events.truncate(first_frame + 1);
+        let failing: EventSource = Box::new(
+            events
+                .into_iter()
+                .map(Ok)
+                .chain(std::iter::once(Err(anyhow!("broken file")))),
+        );
         let inputs = vec![CompositeInput {
-            video: source(events),
+            video: Some(failing),
             ..Default::default()
         }];
 
         // Act
-        let output = output_path("clock-out-of-range");
+        let output = output_path("failing-source");
         let mut compositor = Compositor::start(inputs, &output).unwrap();
         let result = tokio::time::timeout(Duration::from_secs(10), compositor.finished())
             .await
@@ -734,6 +748,24 @@ mod tests {
         // Assert
         assert!(index.video.is_some());
         assert!(matches!(index.audio, Some(AudioConfig::Aac(_))));
+    }
+
+    #[test]
+    fn samples_beyond_the_timeline_limit_are_left_out() {
+        // Arrange: media placed 56 years into the timeline
+        let shift = Timestamp::from_millis(56 * 365 * 24 * 60 * 60 * 1000);
+        let inputs = vec![CompositeInput {
+            video: source(shifted(video_events(), shift)),
+            screen_share: source(shifted(video_events(), shift)),
+            audio: source(shifted(audio_events(), shift)),
+            loudness: None,
+        }];
+
+        // Act
+        let started = Compositor::start(inputs, &output_path("beyond-limit"));
+
+        // Assert
+        assert!(started.is_err());
     }
 
     #[test]

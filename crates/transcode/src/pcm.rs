@@ -7,7 +7,7 @@ use crate::pipeline::{app_sink, app_source, check_failure, launch, run_feeder};
 
 const NANOS_PER_SECOND: u128 = 1_000_000_000;
 /// The longest timeline decoded or composited.
-pub const MAX_TIMELINE_SECONDS: u64 = 6 * 60 * 60;
+pub(crate) const MAX_TIMELINE_SECONDS: u64 = 6 * 60 * 60;
 const PULL_TIMEOUT: gst::ClockTime = gst::ClockTime::from_mseconds(100);
 
 /// Decodes into interleaved mono samples of `format` at `rate`, calling

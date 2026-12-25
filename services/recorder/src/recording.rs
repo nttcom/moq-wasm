@@ -33,8 +33,8 @@ const MAX_PENDING_AUDIO: usize = 500;
 
 /// A publisher's capture time further than this from the recorder's clock does
 /// not place its files on the room's timeline. The earliest file is the room's
-/// origin, so one clock far behind would push everyone else's media past
-/// `transcode::MAX_TIMELINE_SECONDS`.
+/// origin, so one clock far behind would push everyone else's media past the
+/// timeline `transcode` composites.
 const MAX_CLOCK_SKEW: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Clone, Copy)]
