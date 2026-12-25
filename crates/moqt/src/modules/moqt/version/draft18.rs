@@ -402,18 +402,17 @@ impl ControlChannel {
 
     pub(super) fn reserve_sent_track(
         &self,
+        logical_id: RequestId,
         request: track_subscriptions::SubscriptionRequest,
         track: FullTrackName,
     ) {
-        self.requests().subscriptions.reserve(request, track);
+        self.requests()
+            .subscriptions
+            .reserve(logical_id, request, track);
     }
 
-    pub(super) fn release_sent_track(
-        &self,
-        request: track_subscriptions::SubscriptionRequest,
-        track: &FullTrackName,
-    ) {
-        self.requests().subscriptions.release(request, track);
+    pub(super) fn release_sent_track(&self, logical_id: RequestId) {
+        self.requests().subscriptions.release(logical_id);
     }
 
     #[cfg(test)]

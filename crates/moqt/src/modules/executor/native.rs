@@ -1,10 +1,12 @@
 use std::{
     future::Future,
     sync::OnceLock,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use futures::future::BoxFuture;
+// Stops with a paused test clock, as `sleep` and `timeout` here do.
+use tokio::time::Instant;
 
 static START: OnceLock<Instant> = OnceLock::new();
 
@@ -86,7 +88,10 @@ pub(crate) async fn timeout<F: Future>(duration: Duration, future: F) -> Result<
 
 /// Monotonic time since an arbitrary origin; only differences are meaningful.
 pub fn now() -> Duration {
-    START.get_or_init(Instant::now).elapsed()
+    // The real clock: a paused one must not set the origin of every thread.
+    START
+        .get_or_init(|| Instant::from_std(std::time::Instant::now()))
+        .elapsed()
 }
 
 /// The wall clock as the time since the Unix epoch.
