@@ -53,6 +53,12 @@ use crate::{
 use crate::modules::test_support::task_steps::TaskSteps;
 use announced_namespaces::AnnouncedNamespaces;
 use message_stream::{MessageDecoder, MessageReceiver};
+
+use crate::modules::moqt::control_plane::control_messages::messages::{
+    fetch::{Fetch, FetchParams},
+    parameters::location::Location,
+    publish::Publish,
+};
 #[cfg(test)]
 use namespace_subscriptions::NamespaceAdvertiseStep;
 use sent_requests::{CallerState, PendingResponse, RequestCancel, SentRequest};
@@ -65,12 +71,14 @@ use served_fetch::{FetchProgress, ServedFetch};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Revision {
     Draft18,
+    Draft23,
 }
 
 impl Revision {
     pub(crate) fn version(self) -> Version {
         match self {
             Self::Draft18 => Version::Draft18,
+            Self::Draft23 => Version::Draft23,
         }
     }
 }
@@ -136,8 +144,37 @@ impl RequestStreamKind {
     }
 }
 
+/// What the FETCH or PUBLISH of a request stream asked for, which its
+/// draft-23 answer leaves out.
+#[derive(Debug, Clone, Copy, Default)]
+struct RequestTerms {
+    fetch_end: Option<Location>,
+    publish_forward: bool,
+}
+
+impl RequestTerms {
+    fn of_fetch(fetch: &Fetch) -> Self {
+        let fetch_end = match &fetch.fetch_params {
+            FetchParams::Standalone { end_location, .. } => Some(*end_location),
+            FetchParams::RelativeJoining { .. } | FetchParams::AbsoluteJoining { .. } => None,
+        };
+        Self {
+            fetch_end,
+            ..Self::default()
+        }
+    }
+
+    fn of_publish(publish: &Publish) -> Self {
+        Self {
+            publish_forward: publish.forward,
+            ..Self::default()
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct RequestStream {
+    terms: RequestTerms,
     kind: RequestStreamKind,
     sender: Arc<StreamSender>,
     default_publisher_priority: u8,
@@ -155,6 +192,7 @@ struct RequestStream {
 impl RequestStream {
     fn new(kind: RequestStreamKind, sender: Arc<StreamSender>) -> Self {
         Self {
+            terms: RequestTerms::default(),
             kind,
             sender,
             default_publisher_priority: messages::DEFAULT_PUBLISHER_PRIORITY,
@@ -201,6 +239,8 @@ pub(crate) struct ControlChannel {
     requests: std::sync::Mutex<Requests>,
     request_delivered: tokio::sync::Notify,
     pub(super) peer_reads_trace_context: bool,
+    /// The peer's MAX_REQUEST_UPDATES, 0 for no limit.
+    max_request_updates: u64,
     namespace_writes: tokio::sync::Mutex<()>,
     binding: std::sync::OnceLock<Binding>,
     #[cfg(test)]
@@ -249,6 +289,7 @@ impl ControlChannel {
             revision,
             control,
             peer_reads_trace_context,
+            max_request_updates: 0,
             next_request_id: tokio::sync::Mutex::new(first_request_id),
             written_request_id_end: AtomicU64::new(first_request_id),
             synthetic_request_id: AtomicU64::new(u64::MAX - 1 + first_request_id),
@@ -461,6 +502,17 @@ impl ControlChannel {
             tracing::error!(%error, "a request could not be encoded for draft-18");
             RequestFailure::ProtocolViolation("request could not be encoded")
         };
+        if self.revision == Revision::Draft23
+            && let OutgoingRequest::Fetch(fetch) = &request
+            && !matches!(fetch.fetch_params, FetchParams::Standalone { .. })
+        {
+            return Err(RequestFailure::JoiningFetchUnsupported);
+        }
+        let terms = match &request {
+            OutgoingRequest::Fetch(fetch) => RequestTerms::of_fetch(fetch),
+            OutgoingRequest::Publish(publish) => RequestTerms::of_publish(publish),
+            _ => RequestTerms::default(),
+        };
         let subscription = request.subscription();
         let published_track = match &request {
             OutgoingRequest::Publish(publish) => Some(publish.full_track_name()),
@@ -555,7 +607,10 @@ impl ControlChannel {
         debug_assert_eq!(request_id, reservation.request_id());
         sender.send(&message).await?;
         self.consume(reservation);
-        let stream = RequestStream::new(kind, sender);
+        let stream = RequestStream {
+            terms,
+            ..RequestStream::new(kind, sender)
+        };
         let replaced = {
             let mut requests = self.requests();
             let replaced = claim.is_some() && !requests.subscriptions.holds(request_id);
@@ -640,10 +695,19 @@ impl ControlChannel {
             }
             OutgoingResponse::PublishOk(ok) => {
                 let message = messages::encode_publish_ok(self.revision, &ok);
-                self.send_on_incoming(ok.request_id, message, false).await
+                self.send_on_incoming(ok.request_id, message, false).await?;
+                match self.revision {
+                    Revision::Draft18 => Ok(()),
+                    Revision::Draft23 => self.update_after_publish_ok(&ok).await,
+                }
             }
             OutgoingResponse::FetchOk(ok) => {
-                let message = messages::encode_fetch_ok(self.revision, &ok);
+                let requested_end = self
+                    .requests()
+                    .incoming
+                    .get(&ok.request_id)
+                    .and_then(|stream| stream.terms.fetch_end);
+                let message = messages::encode_fetch_ok(self.revision, &ok, requested_end);
                 self.send_on_incoming(ok.request_id, message, false).await?;
                 #[cfg(test)]
                 self.fetch_steps.before(FetchStep::OkAdvance).await;

@@ -10,7 +10,8 @@ use tracing::{Instrument, Span};
 use incoming::IncomingRequestTask;
 
 use super::{
-    ControlChannel, RequestStreamKind, Scope,
+    ControlChannel, RequestStreamKind, Revision, Scope,
+    codec::CloseCode,
     message_stream::{MessageDecoder, MessageReceiver},
     messages::{self, Message, RequestErrorMessage, has_mandatory_track_property},
 };
@@ -25,7 +26,7 @@ use crate::{
                     go_away::GoAway, parameters::track_properties::TrackProperties,
                 },
                 enums::{RequestId, RequestRejection},
-                error_codes::RequestErrorCode,
+                error_codes::{PublishDoneCode, RequestErrorCode},
                 handler::{
                     go_away_handler::GoAwayHandler, publish_done_handler::PublishDoneHandler,
                 },
@@ -52,14 +53,14 @@ fn emit(scope: &Scope, event: SessionEvent) {
     }
 }
 
-fn close_on_violation(scope: &Scope, reason: &str) {
+fn close_on_violation(scope: &Scope, close_code: impl Into<Option<CloseCode>>, reason: &str) {
     tracing::error!(
         error_reason = reason,
-        "Protocol violation on a draft-18 stream; closing session"
+        "Protocol violation on a control or request stream; closing session"
     );
     scope
         .connection
-        .close_with_error(TerminationErrorCode::ProtocolViolation, reason);
+        .close_for_violation(close_code.into(), reason);
 }
 
 fn accept_request_id(scope: &Scope, request_id: RequestId) -> bool {
@@ -100,14 +101,20 @@ fn refused_track(request_id: RequestId, properties: &TrackProperties) -> Option<
 
 fn accept_request_go_away(scope: &Scope, received_before: bool, new_session_uri: &str) -> bool {
     let checked = if received_before {
-        Err("received a second GOAWAY on a request stream")
+        Err((
+            CloseCode::UnexpectedMessage,
+            "received a second GOAWAY on a request stream",
+        ))
     } else {
-        scope.connection.check_go_away_uri(new_session_uri)
+        scope
+            .connection
+            .check_go_away_uri(new_session_uri)
+            .map_err(|reason| (CloseCode::RoleViolation, reason))
     };
     match checked {
         Ok(()) => true,
-        Err(reason) => {
-            close_on_violation(scope, reason);
+        Err((close_code, reason)) => {
+            close_on_violation(scope, close_code, reason);
             false
         }
     }
@@ -132,11 +139,46 @@ fn accept_request_error(
         .and_then(|redirect| redirect.violation(scope.connection.is_server(), namespace_scoped));
     match violation {
         Some(reason) => {
-            close_on_violation(scope, reason);
+            // A server is never given a Connect URI (§9.4.2.1); the other
+            // rule is about the Track Name field.
+            let server_uri = scope.connection.is_server()
+                && error
+                    .redirect
+                    .as_ref()
+                    .is_some_and(|redirect| !redirect.connect_uri.is_empty());
+            let close_code = match server_uri {
+                true => CloseCode::RoleViolation,
+                false => CloseCode::InvalidField,
+            };
+            close_on_violation(scope, close_code, reason);
             false
         }
         None => true,
     }
+}
+
+/// Answers a REQUEST_UPDATE this endpoint does not serve. A subscription
+/// whose update failed also ends with PUBLISH_DONE (draft-23 §9.5);
+/// `serves_subscription` says this side is its publisher.
+async fn refuse_update(
+    revision: Revision,
+    sender: &StreamSender,
+    serves_subscription: bool,
+    code: RequestErrorCode,
+    reason: &str,
+) {
+    let error = messages::encode_request_error(revision, code, reason);
+    // The Stream Count is not known here (§9.9).
+    let done = serves_subscription.then(|| {
+        messages::encode_publish_done(revision, PublishDoneCode::UpdateFailed, u64::MAX, reason)
+    });
+    for message in [Some(error), done].into_iter().flatten() {
+        let Ok(message) = message else { return };
+        if sender.send(&message).await.is_err() {
+            return;
+        }
+    }
+    let _ = sender.close().await;
 }
 
 async fn room_for_event(connection: &Weak<Connection>) {
@@ -205,7 +247,12 @@ async fn read_control_stream(mut control_stream: MessageReceiver, connection: We
                     .connection
                     .note_go_away_received(&go_away.new_session_uri)
                 {
-                    close_on_violation(&scope, reason);
+                    let close_code =
+                        match scope.connection.is_server() && !go_away.new_session_uri.is_empty() {
+                            true => CloseCode::RoleViolation,
+                            false => CloseCode::UnexpectedMessage,
+                        };
+                    close_on_violation(&scope, close_code, reason);
                     return;
                 }
                 emit(
@@ -214,7 +261,11 @@ async fn read_control_stream(mut control_stream: MessageReceiver, connection: We
                 );
             }
             Ok(Some(_)) => {
-                close_on_violation(&scope, "unexpected message on the control stream");
+                close_on_violation(
+                    &scope,
+                    CloseCode::UnexpectedMessage,
+                    "unexpected message on the control stream",
+                );
                 return;
             }
             Err(StreamReceiveError::Closed(ReadError::ConnectionLost)) => {
@@ -222,13 +273,17 @@ async fn read_control_stream(mut control_stream: MessageReceiver, connection: We
                 return;
             }
             Ok(None) | Err(StreamReceiveError::Closed(_)) => {
-                close_on_violation(&scope, "the control stream closed");
+                close_on_violation(
+                    &scope,
+                    CloseCode::ClosedControlStream,
+                    "the control stream closed",
+                );
                 return;
             }
             Err(
                 StreamReceiveError::Decode(reason) | StreamReceiveError::ProtocolViolation(reason),
             ) => {
-                close_on_violation(&scope, &reason);
+                close_on_violation(&scope, control_stream.close_code(), &reason);
                 return;
             }
             Err(StreamReceiveError::MalformedTrack(_)) => {

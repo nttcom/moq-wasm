@@ -7,6 +7,7 @@ use crate::modules::moqt::data_plane::{
     codec::{tokio_reader::Reader, uni_stream_decoder::UniStreamDecoder},
     malformed_track_error::MalformedTrackError,
 };
+use crate::modules::moqt::version::draft18::codec::{CloseCode, DecodeError};
 
 pub(crate) type UniStreamReceiver = StreamReceiver<{ 64 * 1024 }, UniStreamDecoder>;
 
@@ -30,13 +31,22 @@ pub enum StreamReceiveError {
 #[derive(Debug)]
 pub struct StreamReceiver<const U: usize, D: Decoder> {
     framed_read: FramedRead<Reader, D>,
+    close_code: Option<CloseCode>,
 }
 
 impl<const U: usize, D: Decoder<Error = std::io::Error>> StreamReceiver<U, D> {
     pub(crate) fn new(receive_stream: BoxedReceiveStream, decoder: D) -> Self {
         let inner = Reader::new(receive_stream);
         let framed_read = FramedRead::with_capacity(inner, decoder, U);
-        Self { framed_read }
+        Self {
+            framed_read,
+            close_code: None,
+        }
+    }
+
+    /// The draft-23 session close code of the last decode failure.
+    pub(crate) fn close_code(&self) -> Option<CloseCode> {
+        self.close_code
     }
 
     pub(crate) fn stop(&mut self, error_code: u64) {
@@ -49,7 +59,13 @@ impl<const U: usize, D: Decoder<Error = std::io::Error>> StreamReceiver<U, D> {
             Some(Ok(item)) => Ok(Some(item)),
             Some(Err(error)) => match transport_error(&error) {
                 Some(read_error) => Err(StreamReceiveError::Closed(read_error.clone())),
-                None => Err(StreamReceiveError::Decode(error.to_string())),
+                None => {
+                    self.close_code = error
+                        .get_ref()
+                        .and_then(|inner| inner.downcast_ref::<DecodeError>())
+                        .and_then(DecodeError::close_code);
+                    Err(StreamReceiveError::Decode(error.to_string()))
+                }
             },
             None => {
                 tracing::debug!("Stream has ended");

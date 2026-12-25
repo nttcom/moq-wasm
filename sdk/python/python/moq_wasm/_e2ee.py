@@ -130,7 +130,7 @@ def key_handle(keys: KeyRing | None) -> _native.KeyRing | None:
 
 def validate_key_ring(session: Session, keys: KeyRing | None) -> None:
     key_handle(keys)
-    if keys is not None and session._native.version != "draft-18":
+    if keys is not None and session._native.version not in ("draft-18", "draft-23"):
         raise ValueError(
             "end-to-end encryption requires MoQT draft-18; "
             f"the session negotiated {session._native.version}"

@@ -323,7 +323,7 @@ mod tests {
                     assert_eq!(failure.code(), RequestErrorCode::InternalError, "{failure}");
                     assert_eq!(failure.redirect(), None);
                 }
-                Version::Draft18 => {
+                Version::Draft18 | Version::Draft23 => {
                     assert_eq!(failure.code(), RequestErrorCode::Redirect);
                     assert_eq!(failure.reason(), "moved");
                     assert_eq!(failure.redirect(), Some(&redirect_target()));

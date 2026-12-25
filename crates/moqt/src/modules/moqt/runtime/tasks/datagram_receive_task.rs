@@ -1,3 +1,4 @@
+use crate::modules::moqt::version::draft18::codec::DecodeError;
 use std::{ops::ControlFlow, sync::Arc};
 
 use bytes::BytesMut;
@@ -6,7 +7,6 @@ use tracing::{Instrument, Span};
 use crate::{
     modules::executor::{self, JoinHandle},
     modules::moqt::{
-        control_plane::constants::TerminationErrorCode,
         domains::connection::Connection,
         runtime::dispatch::{incoming_object::IncomingObject, subscription_notifier},
     },
@@ -52,8 +52,10 @@ impl DatagramReceiveTask {
             // draft-18 §11, §11.3.1).
             Err(error) => {
                 tracing::error!(error = %format!("{error:#}"), "Failed to decode a datagram object");
-                connection.close_with_error(
-                    TerminationErrorCode::ProtocolViolation,
+                connection.close_for_violation(
+                    error
+                        .downcast_ref::<DecodeError>()
+                        .and_then(DecodeError::close_code),
                     "malformed object datagram",
                 );
                 return ControlFlow::Break(());

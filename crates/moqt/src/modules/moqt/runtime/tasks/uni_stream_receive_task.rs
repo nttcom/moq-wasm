@@ -1,3 +1,4 @@
+use crate::modules::moqt::version::draft18::codec::CloseCode;
 use std::sync::Arc;
 
 use futures::{StreamExt, stream};
@@ -6,7 +7,6 @@ use tracing::{Instrument, Span};
 use crate::{
     modules::executor::{self, JoinHandle},
     modules::moqt::{
-        control_plane::constants::TerminationErrorCode,
         data_plane::stream::stream_receiver::StreamReceiveError,
         domains::connection::Connection,
         runtime::dispatch::{
@@ -70,8 +70,8 @@ impl UniStreamReceiveTask {
                 tracing::error!(%error, "Failed to decode the stream header");
                 // An unknown stream type is a protocol violation (draft-14 §10,
                 // draft-18 §3.4), as is any other header that does not decode.
-                connection.close_with_error(
-                    TerminationErrorCode::ProtocolViolation,
+                connection.close_for_violation(
+                    Some(CloseCode::InvalidStreamHeader),
                     "malformed stream header",
                 );
                 return;

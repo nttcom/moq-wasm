@@ -3,8 +3,8 @@ use bytes::{Buf, BufMut, Bytes, BytesMut};
 use super::{
     Revision,
     codec::{
-        DecodeError, get_length_prefixed, get_location, get_track_namespace, get_u8, get_vi64,
-        put_location, put_track_namespace, put_vi64,
+        CloseCode, DecodeError, get_length_prefixed, get_location, get_track_namespace, get_u8,
+        get_vi64, put_location, put_track_namespace, put_vi64,
     },
 };
 use crate::modules::moqt::control_plane::{
@@ -24,7 +24,19 @@ pub(super) const EXPIRES: u64 = 0x08;
 pub(super) const LARGEST_OBJECT: u64 = 0x09;
 pub(super) const FILL_TIMEOUT: u64 = 0x0A;
 pub(super) const FORWARD: u64 = 0x10;
+/// draft-23 only, as are `FILL_PARAMETERS`, the range filters and the two
+/// parameters after `TRACK_NAMESPACE_PREFIX`.
+pub(super) const PAUSED: u64 = 0x11;
+pub(super) const FILL_PARAMETERS: u64 = 0x23;
+pub(super) const SUBGROUP_FILTER: u64 = 0x25;
+pub(super) const OBJECTID_FILTER: u64 = 0x26;
+pub(super) const PRIORITY_FILTER: u64 = 0x27;
+pub(super) const OBJECT_PROPERTY_FILTER: u64 = 0x28;
+pub(super) const TRACK_PROPERTY_FILTER: u64 = 0x29;
+pub(super) const INCLUDE_PROPERTIES: u64 = 0x35;
+pub(super) const SUBSCRIBE_TRACKS_ID: u64 = 0x36;
 pub(super) const SUBSCRIBER_PRIORITY: u64 = 0x20;
+/// Named LOCATION_FILTER by draft-23, which does not length-prefix it.
 pub(super) const SUBSCRIPTION_FILTER: u64 = 0x21;
 pub(super) const GROUP_ORDER: u64 = 0x22;
 pub(super) const NEW_GROUP_REQUEST: u64 = 0x32;
@@ -49,6 +61,34 @@ pub(crate) enum Parameter {
     NewGroupRequest(u64),
     TrackNamespacePrefix(TrackNamespace),
     TraceContext(Option<TraceContext>),
+    LocationFilter(LocationFilter),
+    FillParameters(Vec<Parameter>),
+    /// A range filter of the given type; `empty` asks for no filtering.
+    RangeFilter {
+        kind: u64,
+        empty: bool,
+    },
+    IncludeProperties(bool),
+    SubscribeTracksId(u64),
+}
+
+/// draft-23 §9.19.9 LOCATION_FILTER.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum LocationFilter {
+    None,
+    /// Groups before the Next Group; 0 starts at it.
+    RelativeStart(u64),
+    AbsoluteStart(Location),
+    GroupEnd {
+        start: Location,
+        end_group: u64,
+    },
+    Range {
+        start: Location,
+        end_group: u64,
+        end_object: u64,
+    },
+    NextObject,
 }
 
 impl Parameter {
@@ -68,6 +108,20 @@ impl Parameter {
             Self::NewGroupRequest(_) => NEW_GROUP_REQUEST,
             Self::TrackNamespacePrefix(_) => TRACK_NAMESPACE_PREFIX,
             Self::TraceContext(_) => TRACE_CONTEXT,
+            Self::LocationFilter(_) => SUBSCRIPTION_FILTER,
+            Self::FillParameters(_) => FILL_PARAMETERS,
+            Self::RangeFilter { kind, .. } => *kind,
+            Self::IncludeProperties(_) => INCLUDE_PROPERTIES,
+            Self::SubscribeTracksId(_) => SUBSCRIBE_TRACKS_ID,
+        }
+    }
+
+    /// The Parameter Type on the wire: draft-23 carries the forward state as
+    /// PAUSED.
+    fn wire_kind(&self, revision: Revision) -> u64 {
+        match (revision, self) {
+            (Revision::Draft23, Self::Forward(_)) => PAUSED,
+            _ => self.kind(),
         }
     }
 
@@ -105,6 +159,23 @@ impl Parameter {
                 put_vi64(buf, value.len() as u64);
                 buf.put_slice(value.as_bytes());
             }
+            Self::LocationFilter(filter) => put_location_filter(buf, filter),
+            Self::SubscribeTracksId(value) => put_vi64(buf, *value),
+            Self::IncludeProperties(include) => buf.put_u8(u8::from(*include)),
+            Self::FillParameters(_) | Self::RangeFilter { .. } => {
+                anyhow::bail!("fill and range filter parameters are not sent")
+            }
+        }
+        Ok(())
+    }
+
+    fn put_draft23_value(&self, buf: &mut BytesMut) -> anyhow::Result<()> {
+        match self {
+            Self::Forward(forward) => buf.put_u8(u8::from(!*forward)),
+            Self::SubscriptionFilter(filter) => {
+                put_location_filter(buf, &LocationFilter::try_from(*filter)?)
+            }
+            parameter => parameter.put_value(buf)?,
         }
         Ok(())
     }
@@ -117,6 +188,149 @@ fn get_parameter(
 ) -> Result<Parameter, DecodeError> {
     match revision {
         Revision::Draft18 => get_draft18_parameter(kind, buf),
+        Revision::Draft23 => get_draft23_parameter(kind, buf),
+    }
+}
+
+fn get_flag(buf: &mut impl Buf, reason: &'static str) -> Result<bool, DecodeError> {
+    match get_u8(buf)? {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(DecodeError::violation(CloseCode::InvalidParameter, reason)),
+    }
+}
+
+fn get_draft23_parameter(kind: u64, buf: &mut impl Buf) -> Result<Parameter, DecodeError> {
+    Ok(match kind {
+        PAUSED => Parameter::Forward(!get_flag(buf, "PAUSED other than 0 or 1")?),
+        SUBSCRIPTION_FILTER => Parameter::LocationFilter(get_location_filter(buf)?),
+        FILL_PARAMETERS => Parameter::FillParameters(get_parameters(
+            Revision::Draft23,
+            buf,
+            FILL_PARAMETER_TYPES,
+        )?),
+        SUBGROUP_FILTER..=TRACK_PROPERTY_FILTER => Parameter::RangeFilter {
+            kind,
+            empty: get_length_prefixed(buf)?.is_empty(),
+        },
+        INCLUDE_PROPERTIES => {
+            Parameter::IncludeProperties(get_flag(buf, "INCLUDE_PROPERTIES other than 0 or 1")?)
+        }
+        SUBSCRIBE_TRACKS_ID => Parameter::SubscribeTracksId(get_vi64(buf)?),
+        _ => get_draft18_parameter(kind, buf)?,
+    })
+}
+
+const FILL_PARAMETER_TYPES: &[u64] = &[
+    FILL_TIMEOUT,
+    SUBSCRIBER_PRIORITY,
+    SUBSCRIPTION_FILTER,
+    GROUP_ORDER,
+    SUBGROUP_FILTER,
+    OBJECTID_FILTER,
+    PRIORITY_FILTER,
+    OBJECT_PROPERTY_FILTER,
+];
+
+const NO_FILTER: u64 = 0x0;
+const RELATIVE_START: u64 = 0x1;
+const FILTER_ABSOLUTE_START: u64 = 0x2;
+const FILTER_GROUP_END: u64 = 0x3;
+const FILTER_RANGE: u64 = 0x4;
+const NEXT_OBJECT: u64 = 0x5;
+
+fn get_location_filter(buf: &mut impl Buf) -> Result<LocationFilter, DecodeError> {
+    let end_group = |start: &Location, delta: u64| {
+        start
+            .group_id
+            .checked_add(delta)
+            .ok_or(DecodeError::violation(
+                CloseCode::DeltaEncodingOverflow,
+                "filter end group overflows",
+            ))
+    };
+    Ok(match get_vi64(buf)? {
+        NO_FILTER => LocationFilter::None,
+        RELATIVE_START => LocationFilter::RelativeStart(get_vi64(buf)?),
+        FILTER_ABSOLUTE_START => LocationFilter::AbsoluteStart(get_location(buf)?),
+        FILTER_GROUP_END => {
+            let start = get_location(buf)?;
+            let end_group = end_group(&start, get_vi64(buf)?)?;
+            LocationFilter::GroupEnd { start, end_group }
+        }
+        FILTER_RANGE => {
+            let start = get_location(buf)?;
+            let end_group = end_group(&start, get_vi64(buf)?)?;
+            LocationFilter::Range {
+                start,
+                end_group,
+                end_object: get_vi64(buf)?,
+            }
+        }
+        NEXT_OBJECT => LocationFilter::NextObject,
+        _ => {
+            return Err(DecodeError::violation(
+                CloseCode::InvalidParameter,
+                "unknown location filter type",
+            ));
+        }
+    })
+}
+
+/// An `end_group` before its start is encoded as the start's own group, the
+/// narrowest range the delta can express.
+fn put_location_filter(buf: &mut BytesMut, filter: &LocationFilter) {
+    match filter {
+        LocationFilter::None => put_vi64(buf, NO_FILTER),
+        LocationFilter::RelativeStart(groups) => {
+            put_vi64(buf, RELATIVE_START);
+            put_vi64(buf, *groups);
+        }
+        LocationFilter::AbsoluteStart(start) => {
+            put_vi64(buf, FILTER_ABSOLUTE_START);
+            put_location(buf, start);
+        }
+        LocationFilter::GroupEnd { start, end_group } => {
+            put_vi64(buf, FILTER_GROUP_END);
+            put_location(buf, start);
+            put_vi64(buf, end_group.saturating_sub(start.group_id));
+        }
+        LocationFilter::Range {
+            start,
+            end_group,
+            end_object,
+        } => {
+            put_vi64(buf, FILTER_RANGE);
+            put_location(buf, start);
+            put_vi64(buf, end_group.saturating_sub(start.group_id));
+            put_vi64(buf, *end_object);
+        }
+        LocationFilter::NextObject => put_vi64(buf, NEXT_OBJECT),
+    }
+}
+
+impl TryFrom<FilterType> for LocationFilter {
+    type Error = anyhow::Error;
+
+    fn try_from(filter: FilterType) -> anyhow::Result<Self> {
+        Ok(match filter {
+            FilterType::NextGroupStart => Self::RelativeStart(0),
+            FilterType::LargestObject => Self::NextObject,
+            FilterType::AbsoluteStart { location } => Self::AbsoluteStart(location),
+            FilterType::AbsoluteRange {
+                location,
+                end_group,
+            } => {
+                anyhow::ensure!(
+                    end_group >= location.group_id,
+                    "filter end group precedes its start"
+                );
+                Self::GroupEnd {
+                    start: location,
+                    end_group,
+                }
+            }
+        })
     }
 }
 
@@ -166,18 +380,22 @@ pub(crate) fn get_parameters(
     let mut kind = 0u64;
     for index in 0..count {
         let delta = get_vi64(buf)?;
-        if index > 0 && delta == 0 && kind != AUTHORIZATION_TOKEN {
-            return Err(DecodeError::protocol_violation(
+        let repeatable = kind == AUTHORIZATION_TOKEN
+            || (revision == Revision::Draft23
+                && (SUBGROUP_FILTER..=TRACK_PROPERTY_FILTER).contains(&kind));
+        if index > 0 && delta == 0 && !repeatable {
+            return Err(DecodeError::violation(
+                CloseCode::InvalidParameter,
                 "repeated message parameter",
             ));
         }
-        kind = kind
-            .checked_add(delta)
-            .ok_or(DecodeError::protocol_violation(
-                "message parameter type overflows",
-            ))?;
+        kind = kind.checked_add(delta).ok_or(DecodeError::violation(
+            CloseCode::DeltaEncodingOverflow,
+            "message parameter type overflows",
+        ))?;
         if !allowed.contains(&kind) {
-            return Err(DecodeError::protocol_violation(
+            return Err(DecodeError::violation(
+                CloseCode::InvalidParameter,
                 "message parameter not allowed in this message",
             ));
         }
@@ -192,15 +410,17 @@ pub(crate) fn put_parameters(
     parameters: &[Parameter],
 ) -> anyhow::Result<()> {
     let mut sorted: Vec<&Parameter> = parameters.iter().collect();
-    sorted.sort_by_key(|parameter| parameter.kind());
+    sorted.sort_by_key(|parameter| parameter.wire_kind(revision));
     put_vi64(buf, sorted.len() as u64);
     let mut prev = 0u64;
     for parameter in sorted {
-        put_vi64(buf, parameter.kind() - prev);
+        let kind = parameter.wire_kind(revision);
+        put_vi64(buf, kind - prev);
         match revision {
             Revision::Draft18 => parameter.put_value(buf)?,
+            Revision::Draft23 => parameter.put_draft23_value(buf)?,
         }
-        prev = parameter.kind();
+        prev = kind;
     }
     Ok(())
 }
@@ -215,6 +435,7 @@ pub(crate) fn decode_token(mut value: Bytes) -> Result<AuthorizationToken, Decod
         DecodeError::NeedMoreData => DecodeError::Violation {
             code: TerminationErrorCode::KeyValueFormattingError,
             reason: "truncated authorization token",
+            close_code: None,
         },
         violation => violation,
     };
@@ -239,6 +460,7 @@ pub(crate) fn decode_token(mut value: Bytes) -> Result<AuthorizationToken, Decod
             return Err(DecodeError::Violation {
                 code: TerminationErrorCode::KeyValueFormattingError,
                 reason: "unknown authorization token alias type",
+                close_code: None,
             });
         }
     })

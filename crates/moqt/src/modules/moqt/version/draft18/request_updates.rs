@@ -4,7 +4,10 @@ use super::{ControlChannel, encode_error, messages};
 use crate::modules::{
     moqt::{
         control_plane::{
-            control_messages::messages::subscribe_update::SubscribeUpdate, enums::RequestId,
+            control_messages::messages::{
+                publish_ok::PublishOk, subscribe_update::SubscribeUpdate,
+            },
+            enums::RequestId,
         },
         version::{RequestIdReservation, UpdateAnswer, update_answer::UpdateOutcome},
     },
@@ -12,6 +15,33 @@ use crate::modules::{
 };
 
 impl ControlChannel {
+    /// draft-23 has no subscription parameters in PUBLISH_OK: the ones that
+    /// differ from the PUBLISH and the defaults follow in a REQUEST_UPDATE.
+    pub(super) async fn update_after_publish_ok(
+        &self,
+        publish_ok: &PublishOk,
+    ) -> Result<(), TransportSendError> {
+        let published_forward = self
+            .requests()
+            .incoming
+            .get(&publish_ok.request_id)
+            .is_none_or(|stream| stream.terms.publish_forward);
+        let reservation = self.reserve_request_id().await;
+        let update = messages::encode_publish_ok_update(
+            reservation.request_id(),
+            publish_ok,
+            published_forward,
+        )
+        .map_err(encode_error)?;
+        match update {
+            Some(message) => self
+                .send_request_update(reservation, publish_ok.request_id, message)
+                .await
+                .map(drop),
+            None => Ok(()),
+        }
+    }
+
     pub(crate) async fn send_subscribe_update(
         &self,
         reservation: RequestIdReservation<'_>,
@@ -58,6 +88,16 @@ impl ControlChannel {
         let Some(stream) = stream else {
             return Err(TransportSendError::ClosedStream);
         };
+        // Held until the update is queued, so that two senders cannot take
+        // the last credit.
+        let _admission = stream
+            .update_waiters
+            .admit(self.max_request_updates)
+            .await
+            .map_err(|_| TransportSendError::SessionError {
+                reason: "the peer answered none of its MAX_REQUEST_UPDATES updates in time"
+                    .to_string(),
+            })?;
         let queued = stream.sender.queue(message).await;
         let update = stream.update_waiters.enqueue();
         let write = queued.write();

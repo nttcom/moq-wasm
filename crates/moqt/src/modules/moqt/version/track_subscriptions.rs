@@ -547,7 +547,7 @@ mod tests {
         ) -> bool {
             let expected = match version {
                 Version::Draft14 => RequestErrorCode::InternalError,
-                Version::Draft18 => RequestErrorCode::DuplicateSubscription,
+                Version::Draft18 | Version::Draft23 => RequestErrorCode::DuplicateSubscription,
             };
             matches!(result, Err(RequestFailure::Rejected { code, .. }) if *code == expected)
         }

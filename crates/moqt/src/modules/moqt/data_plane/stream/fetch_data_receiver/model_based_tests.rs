@@ -947,6 +947,8 @@ impl Driver {
         match version {
             Version::Draft14 => self.push_bytes(vec![0, 0, 0, 0, 0, 0, 7]),
             Version::Draft18 => self.push_bytes(vec![0x80, 0x80]),
+            // 0x80 is an End of Range on draft-23; 0x90 is no flag.
+            Version::Draft23 => self.push_bytes(vec![0x80, 0x90]),
         }
         let mut receiver = self.receiver.take().expect("a receiver");
         let result = within(receiver.receive()).await;

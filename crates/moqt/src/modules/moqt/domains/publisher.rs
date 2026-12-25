@@ -981,7 +981,7 @@ mod tests {
             };
             let expected = match version {
                 Version::Draft14 => None,
-                Version::Draft18 => Some(handler.request_id()),
+                Version::Draft18 | Version::Draft23 => Some(handler.request_id()),
             };
             assert_eq!(done.request_id, expected);
         }

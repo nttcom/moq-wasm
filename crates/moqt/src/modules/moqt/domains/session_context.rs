@@ -466,7 +466,7 @@ impl SessionContext {
                 // §6.2). Draft-14 cannot withdraw a single request.
                 let withdrawal = if !still_published {
                     Notification::PublishNamespaceDone(PublishNamespaceDone::new(namespace.clone()))
-                } else if connection.control.version() == Version::Draft18
+                } else if connection.control.version() != Version::Draft14
                     && let Some(request_id) = connection.wire_request_id(request_id)
                 {
                     Notification::Unsubscribe(Unsubscribe { request_id })

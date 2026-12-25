@@ -4,9 +4,9 @@ use tokio::sync::{Notify, watch};
 use tracing::Instrument;
 
 use super::{
-    super::Revision,
+    super::{RequestTerms, Revision, codec::CloseCode},
     accept_request_error, accept_request_go_away, accept_request_id, close_on_violation, emit,
-    receive_unless_cancelled, refused_track, room_for_event,
+    receive_unless_cancelled, refuse_update, refused_track, room_for_event,
     updates::{
         UpdateAnswers, apply_update, emit_update, send_update_answer, subscription_answer,
         update_baseline,
@@ -161,6 +161,7 @@ impl OutgoingRequestTask {
             group_order,
         } = self;
         let RequestStream {
+            terms,
             kind,
             sender,
             reader_stop,
@@ -205,11 +206,11 @@ impl OutgoingRequestTask {
                 return;
             }
             FirstMessage::Finished => {
-                close_on_violation(&context, "request stream ended before its response");
+                close_on_violation(&context, None, "request stream ended before its response");
                 return;
             }
             FirstMessage::Malformed(reason) => {
-                close_on_violation(&context, &reason);
+                close_on_violation(&context, receiver.close_code(), &reason);
                 return;
             }
         };
@@ -224,9 +225,14 @@ impl OutgoingRequestTask {
                 messages::default_publisher_priority(&ok.track_properties),
             );
         }
-        let Some(first_response) = Self::first_response(request_id, &kind, message, group_order)
+        let Some(first_response) =
+            Self::first_response(revision, terms, request_id, &kind, message, group_order)
         else {
-            close_on_violation(&context, "the first response does not match the request");
+            close_on_violation(
+                &context,
+                CloseCode::UnexpectedMessage,
+                "the first response does not match the request",
+            );
             return;
         };
         let succeeded = is_success(&first_response);
@@ -321,6 +327,22 @@ impl OutgoingRequestTask {
                         &context, update, filter,
                     ))));
                 }
+                Ok(Some(Message::RefusedUpdate { code, reason, .. }))
+                    if kind == RequestStreamKind::Publish =>
+                {
+                    refuse_update(revision, &sender, true, code, reason).await;
+                    Self::peer_ended(&context, request_id, kind, PeerEnd::PublishDone).await;
+                    return;
+                }
+                Ok(Some(Message::PublishStateNotify)) if kind == RequestStreamKind::Subscribe => {}
+                Ok(Some(Message::PublishStateNotify)) if kind == RequestStreamKind::Publish => {
+                    close_on_violation(
+                        &context,
+                        CloseCode::RoleViolation,
+                        "a publisher received PUBLISH_STATE_NOTIFY",
+                    );
+                    return;
+                }
                 Ok(Some(Message::RequestOk(_))) => {
                     context.channel().answer_update(request_id, Ok(()));
                 }
@@ -334,7 +356,11 @@ impl OutgoingRequestTask {
                 }
                 Ok(Some(Message::PublishBlocked(blocked))) => {
                     let RequestStreamKind::SubscribeTracks(prefix) = &kind else {
-                        close_on_violation(&context, "PUBLISH_BLOCKED outside SUBSCRIBE_TRACKS");
+                        close_on_violation(
+                            &context,
+                            CloseCode::UnexpectedMessage,
+                            "PUBLISH_BLOCKED outside SUBSCRIBE_TRACKS",
+                        );
                         return;
                     };
                     tracing::info!(request_id, "PUBLISH_BLOCKED on a SUBSCRIBE_TRACKS stream");
@@ -349,7 +375,11 @@ impl OutgoingRequestTask {
                 }
                 Ok(Some(Message::Namespace(suffix))) => {
                     let RequestStreamKind::SubscribeNamespace(prefix) = &kind else {
-                        close_on_violation(&context, "NAMESPACE outside SUBSCRIBE_NAMESPACE");
+                        close_on_violation(
+                            &context,
+                            CloseCode::UnexpectedMessage,
+                            "NAMESPACE outside SUBSCRIBE_NAMESPACE",
+                        );
                         return;
                     };
                     let namespace = prefix.concat(&suffix);
@@ -359,7 +389,11 @@ impl OutgoingRequestTask {
                 }
                 Ok(Some(Message::NamespaceDone(suffix))) => {
                     let RequestStreamKind::SubscribeNamespace(prefix) = &kind else {
-                        close_on_violation(&context, "NAMESPACE_DONE outside SUBSCRIBE_NAMESPACE");
+                        close_on_violation(
+                            &context,
+                            CloseCode::UnexpectedMessage,
+                            "NAMESPACE_DONE outside SUBSCRIBE_NAMESPACE",
+                        );
                         return;
                     };
                     let namespace = prefix.concat(&suffix);
@@ -367,7 +401,7 @@ impl OutgoingRequestTask {
                         Self::namespace_withdrawn(&context, namespace.clone(), request_id)
                     });
                     if withdrawn == Some(false) {
-                        close_on_violation(&context, "NAMESPACE_DONE before its NAMESPACE");
+                        close_on_violation(&context, None, "NAMESPACE_DONE before its NAMESPACE");
                         return;
                     }
                 }
@@ -385,14 +419,18 @@ impl OutgoingRequestTask {
                     return;
                 }
                 Ok(Some(_)) => {
-                    close_on_violation(&context, "unexpected message on a request stream");
+                    close_on_violation(
+                        &context,
+                        CloseCode::UnexpectedMessage,
+                        "unexpected message on a request stream",
+                    );
                     return;
                 }
                 Err(
                     StreamReceiveError::Decode(reason)
                     | StreamReceiveError::ProtocolViolation(reason),
                 ) => {
-                    close_on_violation(&context, &reason);
+                    close_on_violation(&context, receiver.close_code(), &reason);
                     return;
                 }
                 Err(StreamReceiveError::MalformedTrack(_)) => {
@@ -452,6 +490,8 @@ impl OutgoingRequestTask {
     }
 
     fn first_response(
+        revision: Revision,
+        terms: RequestTerms,
         request_id: RequestId,
         kind: &RequestStreamKind,
         message: Message,
@@ -482,8 +522,22 @@ impl OutgoingRequestTask {
             (RequestStreamKind::Fetch, Message::RequestError(error)) => {
                 ResponseMessage::FetchError(error.into_rejection(request_id))
             }
+            (RequestStreamKind::Fetch, Message::RequestOk(ok)) if revision == Revision::Draft23 => {
+                match refused_track(request_id, &ok.track_properties) {
+                    Some(rejection) => ResponseMessage::FetchError(rejection),
+                    None => ResponseMessage::FetchOk(ok.into_fetch_ok(
+                        request_id,
+                        group_order,
+                        terms.fetch_end?,
+                    )),
+                }
+            }
             (RequestStreamKind::Publish, Message::RequestOk(ok)) => {
-                ResponseMessage::PublishOk(ok.into_publish_ok(request_id))
+                let mut publish_ok = ok.into_publish_ok(request_id);
+                if revision == Revision::Draft23 {
+                    publish_ok.forward = terms.publish_forward;
+                }
+                ResponseMessage::PublishOk(publish_ok)
             }
             (RequestStreamKind::Publish, Message::RequestError(error)) => {
                 ResponseMessage::PublishError(error.into_rejection(request_id))

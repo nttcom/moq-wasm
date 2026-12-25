@@ -96,7 +96,7 @@ impl FetchHandler {
     pub fn marks_unknown_ranges(&self) -> bool {
         match self.guard.connection().control.version() {
             Version::Draft14 => false,
-            Version::Draft18 => true,
+            Version::Draft18 | Version::Draft23 => true,
         }
     }
 
@@ -122,8 +122,10 @@ impl FetchHandler {
             Version::Draft14 if subscription.filter_type != FilterType::LargestObject => {
                 Err(JoiningFetchRefusal::NotLargestObjectFilter)
             }
-            Version::Draft18 if !subscription.forward => Err(JoiningFetchRefusal::NotForwarding),
-            Version::Draft14 | Version::Draft18 => Ok(()),
+            Version::Draft18 | Version::Draft23 if !subscription.forward => {
+                Err(JoiningFetchRefusal::NotForwarding)
+            }
+            Version::Draft14 | Version::Draft18 | Version::Draft23 => Ok(()),
         }
     }
 

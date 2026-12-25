@@ -3041,7 +3041,7 @@ mod tests {
                 // Assert: draft-18 §11.4.4.1 marks a datagram object; draft-14
                 // §10.4.4 sends its Object ID as the Subgroup ID.
                 let expected = [0, 1].map(|object_id| match (datagrams, version) {
-                    (true, Version::Draft18) => ForwardingPreference::Datagram,
+                    (true, Version::Draft18 | Version::Draft23) => ForwardingPreference::Datagram,
                     (true, Version::Draft14) => ForwardingPreference::Subgroup {
                         subgroup_id: object_id,
                     },
@@ -3545,7 +3545,7 @@ mod tests {
             assert_eq!(rejection(unknown).code, RequestErrorCode::TrackDoesNotExist);
             let no_objects = match version {
                 Version::Draft14 => RequestErrorCode::NoObjects,
-                Version::Draft18 => RequestErrorCode::InvalidRange,
+                Version::Draft18 | Version::Draft23 => RequestErrorCode::InvalidRange,
             };
             assert_eq!(rejection(empty).code, no_objects);
             assert_eq!(rejection(invalid).code, RequestErrorCode::InvalidRange);

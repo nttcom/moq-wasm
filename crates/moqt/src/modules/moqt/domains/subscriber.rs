@@ -1085,7 +1085,7 @@ mod tests {
     fn failed_for_the_cancel(version: Version, error: &anyhow::Error) -> bool {
         match version {
             Version::Draft14 => TransportSendError::is_stopped_by_peer(error),
-            Version::Draft18 => error.chain().any(|cause| {
+            Version::Draft18 | Version::Draft23 => error.chain().any(|cause| {
                 matches!(
                     cause.downcast_ref::<TransportSendError>(),
                     Some(TransportSendError::ClosedStream)

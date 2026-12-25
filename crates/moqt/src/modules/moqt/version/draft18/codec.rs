@@ -21,6 +21,26 @@ use crate::modules::{
     },
 };
 
+/// The session termination codes draft-23 §12.2 adds. draft-18 sessions
+/// close with PROTOCOL_VIOLATION instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CloseCode {
+    MalformedKeyValue = 0x6,
+    InvalidStreamHeader = 0x200,
+    MalformedObject = 0x201,
+    InvalidObjectStatus = 0x202,
+    TruncatedObject = 0x203,
+    MalformedMessage = 0x300,
+    InvalidField = 0x301,
+    InvalidTrackNamespace = 0x302,
+    UnexpectedMessage = 0x303,
+    RoleViolation = 0x304,
+    InvalidParameter = 0x305,
+    ClosedControlStream = 0x306,
+    DeltaEncodingOverflow = 0x400,
+    FieldLengthExceeded = 0x401,
+}
+
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub(crate) enum DecodeError {
     #[error("need more data to decode")]
@@ -29,6 +49,9 @@ pub(crate) enum DecodeError {
     Violation {
         code: TerminationErrorCode,
         reason: &'static str,
+        /// The draft-23 session close code naming this violation, when one is
+        /// more specific than `code`.
+        close_code: Option<CloseCode>,
     },
     #[error("declared length {0} exceeds {MAX_WIRE_DECLARED_LENGTH}")]
     LengthOverLimit(u64),
@@ -39,13 +62,37 @@ impl DecodeError {
         Self::Violation {
             code: TerminationErrorCode::ProtocolViolation,
             reason,
+            close_code: None,
+        }
+    }
+
+    pub(crate) fn violation(close_code: CloseCode, reason: &'static str) -> Self {
+        Self::Violation {
+            code: TerminationErrorCode::ProtocolViolation,
+            reason,
+            close_code: Some(close_code),
+        }
+    }
+
+    pub(crate) fn close_code(&self) -> Option<CloseCode> {
+        match self {
+            Self::Violation {
+                close_code: Some(close_code),
+                ..
+            } => Some(*close_code),
+            Self::Violation {
+                code: TerminationErrorCode::KeyValueFormattingError,
+                ..
+            } => Some(CloseCode::MalformedKeyValue),
+            Self::LengthOverLimit(_) => Some(CloseCode::FieldLengthExceeded),
+            Self::Violation { .. } | Self::NeedMoreData => None,
         }
     }
 }
 
 impl From<DecodeError> for std::io::Error {
     fn from(error: DecodeError) -> Self {
-        std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string())
+        std::io::Error::new(std::io::ErrorKind::InvalidData, error)
     }
 }
 
@@ -251,9 +298,16 @@ pub(crate) fn put_reason_phrase(buf: &mut impl BufMut, reason: &str) {
 const TRACK_NAMESPACE_FIELDS: RangeInclusive<u64> = 0..=name_reader::MAX_TRACK_NAMESPACE_FIELDS;
 
 pub(crate) fn get_track_namespace(buf: &mut impl Buf) -> Result<TrackNamespace, DecodeError> {
-    let namespace = name_reader::get_track_namespace(buf, get_name_length, TRACK_NAMESPACE_FIELDS)?;
+    let namespace = name_reader::get_track_namespace(buf, get_name_length, TRACK_NAMESPACE_FIELDS)
+        .map_err(|error| match DecodeError::from(error) {
+            DecodeError::Violation { reason, .. } => {
+                DecodeError::violation(CloseCode::InvalidTrackNamespace, reason)
+            }
+            other => other,
+        })?;
     if namespace.fields().iter().any(Bytes::is_empty) {
-        return Err(DecodeError::protocol_violation(
+        return Err(DecodeError::violation(
+            CloseCode::InvalidTrackNamespace,
             "empty track namespace field",
         ));
     }

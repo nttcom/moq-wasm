@@ -118,7 +118,7 @@ pub fn resolve_joining_fetch(
     Ok((start, largest.end_after()))
 }
 
-fn response_end_location(requested_end: Location, largest: Location) -> Location {
+pub(crate) fn response_end_location(requested_end: Location, largest: Location) -> Location {
     if last_object(requested_end) > largest {
         largest.end_after()
     } else {
@@ -126,7 +126,7 @@ fn response_end_location(requested_end: Location, largest: Location) -> Location
     }
 }
 
-fn last_object(end: Location) -> Location {
+pub(crate) fn last_object(end: Location) -> Location {
     Location {
         group_id: end.group_id,
         object_id: end.object_id.wrapping_sub(1),

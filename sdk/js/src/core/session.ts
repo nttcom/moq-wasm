@@ -99,7 +99,7 @@ async function throwIfSessionLost(session: MoqSession, closedByCaller: () => boo
   throw new SessionClosedError(closeInfo)
 }
 
-export type MoqVersion = 'draft-14' | 'draft-18'
+export type MoqVersion = 'draft-14' | 'draft-18' | 'draft-23'
 
 export type TransportStats = {
   readonly sentBytes: number

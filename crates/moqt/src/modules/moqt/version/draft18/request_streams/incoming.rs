@@ -9,9 +9,9 @@ use tokio::sync::Notify;
 use tracing::Instrument;
 
 use super::{
-    super::Revision,
+    super::{RequestTerms, Revision, codec::CloseCode},
     accept_request_error, accept_request_go_away, accept_request_id, close_on_violation, emit,
-    refused_track, room_for_event,
+    refuse_update, refused_track, room_for_event,
     updates::{
         DueUpdate, UpdateAnswers, apply_update, emit_update, namespace_prefix_answer,
         send_update_answer, subscription_answer, update_baseline,
@@ -104,7 +104,7 @@ impl IncomingRequestTask {
             Err(
                 StreamReceiveError::Decode(reason) | StreamReceiveError::ProtocolViolation(reason),
             ) => {
-                close_on_violation(&context, &reason);
+                close_on_violation(&context, receiver.close_code(), &reason);
                 return;
             }
             Err(StreamReceiveError::MalformedTrack(_)) => {
@@ -222,6 +222,12 @@ impl IncomingRequestTask {
                             update_answers
                                 .push(Box::pin(namespace_prefix_answer(answer_receiver, prefix)));
                         }
+                        FollowUp::RefuseUpdate(code, reason) => {
+                            let serves = kind == RequestStreamKind::Subscribe;
+                            refuse_update(context.revision(), &sender, serves, code, reason).await;
+                            Self::peer_ended(&context, request_id, kind).await;
+                            return;
+                        }
                         FollowUp::Done => return,
                         FollowUp::Finish => {
                             finish_incoming(&context, request_id).await;
@@ -245,7 +251,7 @@ impl IncomingRequestTask {
                     StreamReceiveError::Decode(reason)
                     | StreamReceiveError::ProtocolViolation(reason),
                 ) => {
-                    close_on_violation(&context, &reason);
+                    close_on_violation(&context, receiver.close_code(), &reason);
                     return;
                 }
                 Err(StreamReceiveError::MalformedTrack(_)) => {
@@ -270,12 +276,21 @@ impl IncomingRequestTask {
             Message::PublishNamespace(m) => m.request_id,
             Message::SubscribeNamespace(m) => m.request_id,
             Message::SubscribeTracks { request, .. } => request.request_id,
+            Message::Refused { request_id, .. } => *request_id,
             _ => {
-                close_on_violation(scope, "a request stream does not begin with a request");
+                close_on_violation(
+                    scope,
+                    CloseCode::UnexpectedMessage,
+                    "a request stream does not begin with a request",
+                );
                 return None;
             }
         };
         if !accept_request_id(scope, request_id) {
+            return None;
+        }
+        if let Message::Refused { code, reason, .. } = &message {
+            Self::reject(scope.revision(), sender, *code, reason).await;
             return None;
         }
         let subscription = match &message {
@@ -290,7 +305,23 @@ impl IncomingRequestTask {
         let mut default_publisher_priority = messages::DEFAULT_PUBLISHER_PRIORITY;
         if let Message::Publish { publish } = &message {
             if let Some(rejection) = refused_track(request_id, &publish.track_properties) {
-                Self::reject(scope.revision(), sender, rejection.code, &rejection.reason).await;
+                let property = messages::mandatory_track_property(&publish.track_properties)
+                    .filter(|_| rejection.code == RequestErrorCode::UnsupportedExtension);
+                match property {
+                    Some(property) => {
+                        Self::reject_property(
+                            scope.revision(),
+                            sender,
+                            &rejection.reason,
+                            property,
+                        )
+                        .await;
+                    }
+                    None => {
+                        Self::reject(scope.revision(), sender, rejection.code, &rejection.reason)
+                            .await;
+                    }
+                }
                 return None;
             }
             default_publisher_priority =
@@ -323,6 +354,11 @@ impl IncomingRequestTask {
                 }
             }
         }
+        let terms = match &message {
+            Message::Fetch(fetch) => RequestTerms::of_fetch(fetch),
+            Message::Publish { publish } => RequestTerms::of_publish(publish),
+            _ => RequestTerms::default(),
+        };
         let mut baseline = None;
         let (kind, event) = match message {
             Message::Subscribe(subscribe) => {
@@ -406,6 +442,7 @@ impl IncomingRequestTask {
             _ => unreachable!("non-request messages returned above"),
         };
         let stream = RequestStream {
+            terms,
             default_publisher_priority,
             ..RequestStream::new(kind, sender.clone())
         };
@@ -432,6 +469,20 @@ impl IncomingRequestTask {
         }
     }
 
+    async fn reject_property(
+        revision: Revision,
+        sender: &StreamSender,
+        reason: &str,
+        property: u64,
+    ) {
+        let Ok(message) = messages::encode_unsupported_property(revision, reason, property) else {
+            return;
+        };
+        if sender.send(&message).await.is_ok() {
+            let _ = sender.close().await;
+        }
+    }
+
     fn follow_up(
         scope: &Scope,
         request_id: RequestId,
@@ -445,6 +496,18 @@ impl IncomingRequestTask {
             return FollowUp::Done;
         }
         match (kind, message) {
+            (_, Message::RefusedUpdate { code, reason, .. }) => {
+                FollowUp::RefuseUpdate(code, reason)
+            }
+            (RequestStreamKind::Publish, Message::PublishStateNotify) => FollowUp::Continue,
+            (RequestStreamKind::Subscribe, Message::PublishStateNotify) => {
+                close_on_violation(
+                    scope,
+                    CloseCode::RoleViolation,
+                    "a publisher received PUBLISH_STATE_NOTIFY",
+                );
+                FollowUp::Done
+            }
             (RequestStreamKind::Subscribe, Message::RequestUpdate(update)) => {
                 let Some(baseline) = baseline else {
                     unreachable!("a SUBSCRIBE stream keeps its baseline")
@@ -478,7 +541,11 @@ impl IncomingRequestTask {
                 FollowUp::AnswerNamespaceUpdate(answer_receiver, new_prefix)
             }
             (RequestStreamKind::TrackStatus, Message::RequestUpdate(_)) => {
-                close_on_violation(scope, "REQUEST_UPDATE on a TRACK_STATUS stream");
+                close_on_violation(
+                    scope,
+                    CloseCode::UnexpectedMessage,
+                    "REQUEST_UPDATE on a TRACK_STATUS stream",
+                );
                 FollowUp::Done
             }
             (_, Message::RequestUpdate(_)) => FollowUp::AcceptUpdate,
@@ -508,7 +575,11 @@ impl IncomingRequestTask {
                 FollowUp::Finish
             }
             _ => {
-                close_on_violation(scope, "unexpected message on a request stream");
+                close_on_violation(
+                    scope,
+                    CloseCode::UnexpectedMessage,
+                    "unexpected message on a request stream",
+                );
                 FollowUp::Done
             }
         }
@@ -608,7 +679,7 @@ async fn wait_for_subscription(
                         StreamReceiveError::Decode(reason)
                         | StreamReceiveError::ProtocolViolation(reason),
                     ) => {
-                        close_on_violation(scope, &reason);
+                        close_on_violation(scope, receiver.close_code(), &reason);
                         return None;
                     }
                     Err(StreamReceiveError::MalformedTrack(_)) => {
@@ -632,6 +703,7 @@ enum FollowUp {
     AcceptUpdate,
     AnswerUpdate(UpdateAnswerReceiver),
     AnswerNamespaceUpdate(NamespaceUpdateAnswerReceiver, TrackNamespace),
+    RefuseUpdate(RequestErrorCode, &'static str),
     Done,
     Finish,
 }

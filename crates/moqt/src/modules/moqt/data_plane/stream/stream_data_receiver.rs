@@ -855,7 +855,9 @@ mod tests {
             let mut head_and_objects = header.encode().unwrap().to_vec();
             let largest_delta: &[u8] = match version {
                 Version::Draft14 => &[0xff; 8],
-                Version::Draft18 => &[0xff, 0x3f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
+                Version::Draft18 | Version::Draft23 => {
+                    &[0xff, 0x3f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]
+                }
             };
             for _ in 0..4 {
                 head_and_objects.extend_from_slice(largest_delta);

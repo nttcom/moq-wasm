@@ -154,7 +154,7 @@ impl SubscribeUpdateHandler {
     pub fn may_widen(&self) -> bool {
         match self.version {
             Version::Draft14 => false,
-            Version::Draft18 => true,
+            Version::Draft18 | Version::Draft23 => true,
         }
     }
 

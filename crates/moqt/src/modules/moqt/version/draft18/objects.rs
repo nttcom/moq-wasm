@@ -6,8 +6,8 @@ use tokio_util::codec::Decoder;
 use super::{
     Revision,
     codec::{
-        DecodeError, get_declared_length, get_key_value_pairs, get_length_prefixed, get_u8,
-        get_vi64, put_key_value_pairs, put_vi64,
+        CloseCode, DecodeError, get_declared_length, get_key_value_pairs, get_length_prefixed,
+        get_u8, get_vi64, put_key_value_pairs, put_vi64,
     },
     messages::DEFAULT_PUBLISHER_PRIORITY,
 };
@@ -65,7 +65,10 @@ fn status_from_code(code: u64) -> Result<ObjectStatus, DecodeError> {
         0x0 => Ok(ObjectStatus::Normal),
         0x3 => Ok(ObjectStatus::EndOfGroup),
         0x4 => Ok(ObjectStatus::EndOfTrack),
-        _ => Err(DecodeError::protocol_violation("unknown object status")),
+        _ => Err(DecodeError::violation(
+            CloseCode::InvalidObjectStatus,
+            "unknown object status",
+        )),
     }
 }
 
@@ -161,6 +164,11 @@ const FETCH_PROPERTIES: u64 = 0x20;
 const FETCH_DATAGRAM: u64 = 0x40;
 const END_OF_NON_EXISTENT_RANGE: u64 = 0x8C;
 const END_OF_UNKNOWN_RANGE: u64 = 0x10C;
+// draft-23 §11.4.1 only.
+const END_OF_TIMED_OUT_RANGE: u64 = 0x20C;
+const END_OF_GONE_RANGE: u64 = 0x40C;
+const END_OF_GROUP_INDICATOR: u64 = 0x80;
+const END_OF_TRACK_INDICATOR: u64 = 0x81;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum FetchField {
@@ -178,11 +186,24 @@ pub(crate) enum FetchField {
         group_id_delta: u64,
         object_id_delta: u64,
     },
+    /// draft-23 End of Group and End of Track: the prior Object is the last
+    /// one of its Group.
+    EndOfGroup,
 }
 
-fn get_fetch_field(buf: &mut impl Buf) -> Result<FetchField, DecodeError> {
+fn get_fetch_field(revision: Revision, buf: &mut impl Buf) -> Result<FetchField, DecodeError> {
     let flags = get_vi64(buf)?;
     match flags {
+        END_OF_TIMED_OUT_RANGE | END_OF_GONE_RANGE if revision == Revision::Draft23 => {
+            return Ok(FetchField::EndOfRange {
+                unknown: true,
+                group_id_delta: get_vi64(buf)?,
+                object_id_delta: get_vi64(buf)?,
+            });
+        }
+        END_OF_GROUP_INDICATOR | END_OF_TRACK_INDICATOR if revision == Revision::Draft23 => {
+            return Ok(FetchField::EndOfGroup);
+        }
         END_OF_NON_EXISTENT_RANGE | END_OF_UNKNOWN_RANGE => {
             return Ok(FetchField::EndOfRange {
                 unknown: flags == END_OF_UNKNOWN_RANGE,
@@ -191,7 +212,8 @@ fn get_fetch_field(buf: &mut impl Buf) -> Result<FetchField, DecodeError> {
             });
         }
         flags if flags >= 0x80 => {
-            return Err(DecodeError::protocol_violation(
+            return Err(DecodeError::violation(
+                CloseCode::MalformedObject,
                 "unknown serialization flags",
             ));
         }
@@ -338,9 +360,10 @@ impl StreamDecoder {
                 Ok(StreamFrame::SubgroupHeader(header))
             }
             DecoderState::Subgroup(_) => unreachable!("decode reads subgroup objects itself"),
-            DecoderState::Fetch => Ok(StreamFrame::FetchField(match self.revision {
-                Revision::Draft18 => get_fetch_field(buf)?,
-            })),
+            DecoderState::Fetch => Ok(StreamFrame::FetchField(get_fetch_field(
+                self.revision,
+                buf,
+            )?)),
         }
     }
 }
@@ -373,7 +396,11 @@ impl Decoder for StreamDecoder {
             {
                 Ok(None)
             }
-            None => Err(std::io::Error::other("bytes remaining on stream")),
+            None => Err(DecodeError::violation(
+                CloseCode::TruncatedObject,
+                "bytes remaining on stream",
+            )
+            .into()),
         }
     }
 }
@@ -473,12 +500,14 @@ impl FetchState {
                     group_id,
                     object_id,
                 }),
-                _ => Err(DecodeError::protocol_violation(
+                _ => Err(DecodeError::violation(
+                    CloseCode::MalformedObject,
                     "first fetch object refers to a prior object",
                 )),
             };
         };
-        let overflow = || DecodeError::protocol_violation("fetch location overflows");
+        let overflow =
+            || DecodeError::violation(CloseCode::DeltaEncodingOverflow, "fetch location overflows");
         let group_id = match group_id_delta {
             Some(delta) => {
                 let step = delta.checked_add(1).ok_or_else(overflow)?;
@@ -492,7 +521,12 @@ impl FetchState {
         };
         let object_id = match (group_id_delta, object_id_delta) {
             (Some(_), Some(object_id)) => Some(object_id),
-            (None, Some(delta)) => prior.object_id.checked_add(delta),
+            (None, Some(delta)) => match self.revision {
+                Revision::Draft18 => prior.object_id.checked_add(delta),
+                Revision::Draft23 => delta
+                    .checked_add(2)
+                    .and_then(|step| prior.object_id.checked_add(step)),
+            },
             (_, None) => prior.object_id.checked_add(1),
         }
         .ok_or_else(overflow)?;
@@ -502,14 +536,54 @@ impl FetchState {
         })
     }
 
+    /// The Location an End of Range indicator names. draft-23 delta encodes
+    /// it apart from the Objects: a Group ID Delta of 0 stays in the Group.
+    fn resolve_range_end(
+        &self,
+        group_id_delta: u64,
+        object_id_delta: u64,
+    ) -> Result<Location, DecodeError> {
+        let (Revision::Draft23, Some(prior)) = (self.revision, self.location) else {
+            return self.resolve_location(Some(group_id_delta), Some(object_id_delta));
+        };
+        let overflow =
+            || DecodeError::violation(CloseCode::DeltaEncodingOverflow, "fetch location overflows");
+        let group_id = match self.group_order {
+            GroupOrder::Descending => prior.group_id.checked_sub(group_id_delta),
+            _ => prior.group_id.checked_add(group_id_delta),
+        }
+        .ok_or_else(overflow)?;
+        let object_id = match group_id_delta {
+            0 => object_id_delta
+                .checked_add(1)
+                .and_then(|step| prior.object_id.checked_add(step))
+                .ok_or_else(overflow)?,
+            _ => object_id_delta,
+        };
+        Ok(Location {
+            group_id,
+            object_id,
+        })
+    }
+
     pub(crate) fn object(&mut self, field: FetchField) -> Result<Option<Fetch>, DecodeError> {
         match field {
+            FetchField::EndOfGroup => {
+                let Some(location) = &mut self.location else {
+                    return Err(DecodeError::violation(
+                        CloseCode::MalformedObject,
+                        "End of Group before any fetch object",
+                    ));
+                };
+                location.object_id = u64::MAX;
+                Ok(None)
+            }
             FetchField::EndOfRange {
                 unknown,
                 group_id_delta,
                 object_id_delta,
             } => {
-                let last = self.resolve_location(Some(group_id_delta), Some(object_id_delta))?;
+                let last = self.resolve_range_end(group_id_delta, object_id_delta)?;
                 self.location = Some(last);
                 Ok(unknown.then_some(Fetch::UnknownRange { last }))
             }
@@ -525,7 +599,10 @@ impl FetchState {
                 let location = self.resolve_location(group_id_delta, object_id_delta)?;
                 let prior = self.object;
                 let needs_prior = || {
-                    DecodeError::protocol_violation("fetch object refers to a missing prior object")
+                    DecodeError::violation(
+                        CloseCode::MalformedObject,
+                        "fetch object refers to a missing prior object",
+                    )
                 };
                 let forwarding = if flags & FETCH_DATAGRAM != 0 {
                     ForwardingPreference::Datagram
@@ -837,7 +914,10 @@ pub(crate) fn decode_datagram(
         return Ok(None);
     }
     if datagram_type & !0x2F != 0 {
-        return Err(DecodeError::protocol_violation("unknown datagram type"));
+        return Err(DecodeError::violation(
+            CloseCode::InvalidStreamHeader,
+            "unknown datagram type",
+        ));
     }
     if datagram_type & DATAGRAM_STATUS != 0 && datagram_type & DATAGRAM_END_OF_GROUP != 0 {
         return Err(DecodeError::protocol_violation(
@@ -923,24 +1003,54 @@ impl FetchEncoder {
     }
 
     pub(crate) fn end_of_unknown_range(&mut self, last: Location) -> Option<BytesMut> {
-        let group_id_delta = match self.location {
-            None => last.group_id,
-            Some(prior) => match self.revision {
-                Revision::Draft18 if prior.group_id == last.group_id => return None,
-                Revision::Draft18 => last.group_id.abs_diff(prior.group_id) - 1,
-            },
+        let (group_id_delta, object_id_delta) = match (self.revision, self.location) {
+            (_, None) => (last.group_id, last.object_id),
+            (Revision::Draft18, Some(prior)) if prior.group_id == last.group_id => return None,
+            (Revision::Draft18, Some(prior)) => {
+                (last.group_id.abs_diff(prior.group_id) - 1, last.object_id)
+            }
+            (Revision::Draft23, Some(prior)) if prior.group_id == last.group_id => (
+                0,
+                last.object_id
+                    .checked_sub(prior.object_id)?
+                    .checked_sub(1)?,
+            ),
+            (Revision::Draft23, Some(prior)) => {
+                (last.group_id.abs_diff(prior.group_id), last.object_id)
+            }
         };
         let mut buf = BytesMut::new();
         put_vi64(&mut buf, END_OF_UNKNOWN_RANGE);
         put_vi64(&mut buf, group_id_delta);
-        put_vi64(&mut buf, last.object_id);
+        put_vi64(&mut buf, object_id_delta);
         self.location = Some(last);
+        Some(buf)
+    }
+
+    /// The draft-23 indicator an End of Group or End of Track status writes,
+    /// when the prior entry is an Object of that Group.
+    fn end_of_group(&mut self, object: &Object) -> Option<BytesMut> {
+        let indicator = match object.status {
+            ObjectStatus::EndOfGroup => END_OF_GROUP_INDICATOR,
+            ObjectStatus::EndOfTrack => END_OF_TRACK_INDICATOR,
+            ObjectStatus::Normal | ObjectStatus::DoesNotExist => return None,
+        };
+        let prior = self.location.as_mut()?;
+        if self.revision != Revision::Draft23
+            || prior.group_id != object.location.group_id
+            || prior.object_id >= object.location.object_id
+        {
+            return None;
+        }
+        prior.object_id = u64::MAX;
+        let mut buf = BytesMut::new();
+        put_vi64(&mut buf, indicator);
         Some(buf)
     }
 
     pub(crate) fn object(&mut self, object: &Object) -> anyhow::Result<Option<BytesMut>> {
         if object.status != ObjectStatus::Normal {
-            return Ok(None);
+            return Ok(self.end_of_group(object));
         }
         let Location {
             group_id,
@@ -957,7 +1067,14 @@ impl FetchEncoder {
                         prior.object_id
                     )
                 })?;
-                (None, (delta != 1).then_some(delta))
+                let field = match (self.revision, delta) {
+                    (_, 1) => None,
+                    (Revision::Draft18, delta) => Some(delta),
+                    (Revision::Draft23, delta) => Some(delta.checked_sub(2).ok_or_else(|| {
+                        anyhow::anyhow!("object {object_id} repeats in its group")
+                    })?),
+                };
+                (None, field)
             }
             Some(prior) => {
                 let distance = group_id.abs_diff(prior.group_id);
@@ -1356,7 +1473,7 @@ mod tests {
         put_vi64(&mut field, 0x80);
 
         // Act
-        let result = get_fetch_field(&mut field.freeze());
+        let result = get_fetch_field(Revision::Draft18, &mut field.freeze());
 
         // Assert
         assert!(

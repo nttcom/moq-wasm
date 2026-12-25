@@ -497,7 +497,7 @@ fn forward_from(session: &SessionContext, connection: &Arc<Connection>, event: S
 /// to end. Draft-14 holds none: the track stays reachable by SUBSCRIBE through
 /// its announced namespace.
 fn holds_unsubscribe(connection: &Connection, handler: &UnsubscribeHandler) -> bool {
-    connection.control.version() == Version::Draft18
+    connection.control.version() != Version::Draft14
         && connection.control.wrote_request_id(handler.subscribe_id())
 }
 
@@ -2554,7 +2554,9 @@ mod tests {
                         "{version:?}"
                     );
                 }
-                Version::Draft18 => assert!(event.is_err(), "{version:?}: A got {event:?}"),
+                Version::Draft18 | Version::Draft23 => {
+                    assert!(event.is_err(), "{version:?}: A got {event:?}")
+                }
             }
         }
     }

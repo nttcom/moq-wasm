@@ -13,9 +13,29 @@ use crate::modules::{
 pub(crate) type UpdateOutcome = Result<(), (RequestErrorCode, String)>;
 
 #[derive(Debug, Default)]
-pub(crate) struct UpdateWaiters(std::sync::Mutex<VecDeque<oneshot::Sender<UpdateOutcome>>>);
+pub(crate) struct UpdateWaiters {
+    pending: std::sync::Mutex<VecDeque<oneshot::Sender<UpdateOutcome>>>,
+    admission: tokio::sync::Mutex<()>,
+    answered: tokio::sync::Notify,
+}
 
 impl UpdateWaiters {
+    /// Waits until fewer than `limit` updates are unanswered (draft-23
+    /// MAX_REQUEST_UPDATES, 0 for no limit). Fails when none is answered in
+    /// time.
+    pub(crate) async fn admit(
+        &self,
+        limit: u64,
+    ) -> anyhow::Result<tokio::sync::MutexGuard<'_, ()>> {
+        let admission = self.admission.lock().await;
+        while limit != 0 && self.lock().len() as u64 >= limit {
+            executor::timeout(CONTROL_MESSAGE_RESPONSE_TIMEOUT, self.answered.notified())
+                .await
+                .map_err(|_| anyhow::anyhow!("no REQUEST_UPDATE credit"))?;
+        }
+        Ok(admission)
+    }
+
     pub(crate) fn enqueue(self: &Arc<Self>) -> QueuedUpdate {
         let (answer_sender, answer) = oneshot::channel();
         self.lock().push_back(answer_sender);
@@ -29,6 +49,7 @@ impl UpdateWaiters {
         let waiter = self.lock().pop_front();
         if let Some(waiter) = waiter {
             let _ = waiter.send(outcome);
+            self.answered.notify_one();
         }
     }
 
@@ -45,7 +66,9 @@ impl UpdateWaiters {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, VecDeque<oneshot::Sender<UpdateOutcome>>> {
-        self.0.lock().expect("draft-18 update waiters poisoned")
+        self.pending
+            .lock()
+            .expect("draft-18 update waiters poisoned")
     }
 }
 

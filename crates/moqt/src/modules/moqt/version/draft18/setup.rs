@@ -39,6 +39,7 @@ fn client_setup(target: &ConnectTarget, authorization_token: Option<&str>) -> Se
         implementation: Some(IMPLEMENTATION.to_string()),
         declares_trace_context: true,
         traceparent: current_traceparent(),
+        max_request_updates: 0,
     }
 }
 
@@ -66,10 +67,9 @@ pub(crate) async fn connect(
             .close(transport_connection, revision.version())
             .await);
     }
-    Ok((
-        ControlChannel::new(revision, control, 0, setup.declares_trace_context),
-        peer,
-    ))
+    let mut channel = ControlChannel::new(revision, control, 0, setup.declares_trace_context);
+    channel.max_request_updates = setup.max_request_updates;
+    Ok((channel, peer))
 }
 
 pub(crate) async fn accept(
@@ -120,15 +120,14 @@ impl ServerHandshake {
             ..SetupMessage::default()
         };
         control.send(&encode_setup(self.revision, &setup)?).await?;
-        Ok((
-            ControlChannel::new(
-                self.revision,
-                control,
-                1,
-                self.client_setup.declares_trace_context,
-            ),
-            self.peer,
-        ))
+        let mut channel = ControlChannel::new(
+            self.revision,
+            control,
+            1,
+            self.client_setup.declares_trace_context,
+        );
+        channel.max_request_updates = self.client_setup.max_request_updates;
+        Ok((channel, self.peer))
     }
 }
 
