@@ -239,7 +239,7 @@ impl TrackCache {
         {
             let mut ledger = self.write();
             if self.is_malformed()
-                || ledger.objects.contains_key(&at)
+                || ledger.objects().contains_key(&at)
                 || ledger.partial_objects.contains_key(&at)
             {
                 return false;
@@ -452,7 +452,7 @@ impl TrackCache {
                 .find(|((_, seq), _)| end.is_none_or(|end| *seq < end))
             {
                 let next_seq = seq.saturating_add(1);
-                return Some(match ledger.objects.get(at) {
+                return Some(match ledger.objects().get(at) {
                     Some(object) if !object.is_expired(Instant::now()) => NextDatagram::Object {
                         seq: *seq,
                         object: object.clone(),

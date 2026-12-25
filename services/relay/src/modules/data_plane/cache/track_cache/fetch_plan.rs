@@ -76,7 +76,7 @@ impl TrackCache {
     /// The object of a planned step, unless it was evicted or expired since.
     pub(crate) fn planned_object(&self, at: moqt::object::Location) -> Option<Arc<CachedObject>> {
         self.read()
-            .objects
+            .objects()
             .get(&at)
             .filter(|object| !object.is_expired(Instant::now()))
             .cloned()
