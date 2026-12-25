@@ -17,7 +17,7 @@ use super::{
     accept_request_id, accept_request_ok, close_on_violation, emit, refuse_update, refused_track,
     room_for_event,
     updates::{
-        DueUpdate, UpdateAnswers, apply_range_filters, apply_update, emit_update,
+        DueUpdate, UpdateAnswers, apply_range_filters, apply_update, due_refusal, emit_update,
         namespace_prefix_answer, send_update_answer, subscription_answer, update_baseline,
     },
 };
@@ -184,6 +184,13 @@ impl IncomingRequestTask {
                     Self::peer_ended(&context, request_id, kind, StreamEnd::Complete).await;
                     return;
                 }
+                Next::UpdateAnswer(DueUpdate::Refusal(code, reason)) => {
+                    let serves = kind == RequestStreamKind::Subscribe;
+                    context.channel().abort_fills(request_id).await;
+                    refuse_update(context.revision(), &sender, serves, code, reason).await;
+                    Self::peer_ended(&context, request_id, kind, StreamEnd::Complete).await;
+                    return;
+                }
                 Next::Stopped(stopped) => {
                     watching_stop = false;
                     if stopped.is_some() {
@@ -253,11 +260,13 @@ impl IncomingRequestTask {
                             update_answers
                                 .push(Box::pin(namespace_prefix_answer(answer_receiver, prefix)));
                         }
+                        // Nothing more is read; the refusal waits its
+                        // turn behind the unanswered updates.
                         FollowUp::RefuseUpdate(code, reason) => {
-                            let serves = kind == RequestStreamKind::Subscribe;
-                            refuse_update(context.revision(), &sender, serves, code, reason).await;
-                            Self::peer_ended(&context, request_id, kind, StreamEnd::Complete).await;
-                            return;
+                            update_answers.push(due_refusal(code, reason));
+                            reading = false;
+                            watching_stop = true;
+                            stream.update_waiters.close();
                         }
                         FollowUp::Done => return,
                         FollowUp::Finish => {
@@ -915,7 +924,8 @@ async fn finish_incoming(scope: &Scope, request_id: RequestId, end: StreamEnd) -
     if let Err(error) = ended {
         tracing::debug!(%error, "could not end the stream of a request the peer ended");
     }
-    true
+    // The application ended an `ending` subscription itself.
+    !stream.ending
 }
 
 #[cfg(test)]
@@ -1338,6 +1348,93 @@ mod tests {
         );
     }
 
+    fn two_updates(too_many_ranges: u64, accepted: u64) -> [BytesMut; 2] {
+        let one = update(vec![subgroup_set()]);
+        let two = update(vec![RangeFilterChange::Set(objects(0, &[0..=0, 2..=2]))]);
+        [(accepted, one), (too_many_ranges, two)].map(|(request_id, change)| {
+            encode_range_filter_update(Revision::Draft23, request_id, &change).unwrap()
+        })
+    }
+
+    /// Returns once `channel` has read the peer's request `request_id`.
+    async fn read_request(channel: &ControlChannel, request_id: u64) {
+        within(async {
+            while channel.next_peer_request_id() <= request_id {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn an_accepted_update_is_answered_before_a_refused_one_behind_it() {
+        // Arrange: the server takes one range
+        let (client, server) =
+            connected_sessions_advertising("filters-answer-order", Version::Draft23, 0, 1).await;
+        let (_, sender, mut answers) = raw_subscribe(&client, RangeFilters::default()).await;
+        let SessionEvent::Subscribe(handler) = next_event(&server).await else {
+            panic!("expected SUBSCRIBE");
+        };
+        handler.ok(0, ContentExists::False).await.unwrap();
+        within(answers.receive()).await.unwrap();
+        let control = &client.context().connection().control;
+        let accepted = control.take_request_id().await;
+        let refused = control.take_request_id().await;
+
+        // Act: the application answers the first once the second was read
+        for message in two_updates(refused, accepted) {
+            sender.send(&message).await.unwrap();
+        }
+        let SessionEvent::SubscribeUpdate(first) = next_event(&server).await else {
+            panic!("expected REQUEST_UPDATE");
+        };
+        read_request(ControlChannel::of(&server.context().connection()), refused).await;
+        let _ = first.ok(None);
+
+        // Assert
+        let first_answer = within(answers.receive()).await;
+        assert!(
+            matches!(first_answer, Ok(Some(Message::RequestOk(_)))),
+            "{first_answer:?}"
+        );
+        assert_invalid_filter(&mut answers).await;
+    }
+
+    #[tokio::test]
+    async fn an_accepted_update_of_a_publish_is_answered_before_a_refused_one_behind_it() {
+        // Arrange: the publisher takes one range
+        let (client, server) =
+            connected_sessions_advertising("filters-publish-order", Version::Draft23, 1, 8).await;
+        let track = published_track_between(client, server).await;
+        let connection = track.server.context().connection();
+        let stream = ControlChannel::of(&connection)
+            .requests()
+            .incoming
+            .get(&track.published.request_id())
+            .cloned()
+            .unwrap();
+        let accepted = connection.control.take_request_id().await;
+        let refused = connection.control.take_request_id().await;
+        let answers = [(); 2].map(|_| stream.update_waiters.enqueue().written());
+
+        // Act: the publisher answers the first once the second was read
+        for message in two_updates(refused, accepted) {
+            stream.sender.send(&message).await.unwrap();
+        }
+        let SessionEvent::SubscribeUpdate(first) = next_event(&track.client).await else {
+            panic!("expected REQUEST_UPDATE");
+        };
+        let publisher = track.client.context().connection();
+        read_request(ControlChannel::of(&publisher), refused).await;
+        let _ = first.ok(None);
+
+        // Assert
+        let [first_answer, second_answer] = answers;
+        within(first_answer.wait()).await.unwrap();
+        let refusal = within(second_answer.wait()).await.unwrap_err();
+        assert!(refusal.to_string().contains("InvalidFilter"), "{refusal}");
+    }
+
     #[tokio::test]
     async fn the_subscriber_of_a_publish_updates_its_filters() {
         // Arrange
@@ -1466,6 +1563,8 @@ mod tests {
         )
         .await;
         let subscriber = client.subscriber();
+        // The update PUBLISH_OK leads to: dropped, so answered before the next.
+        drop(next_event(&server).await);
 
         // Act: one range of another kind makes two
         let _ =

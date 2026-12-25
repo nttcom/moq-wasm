@@ -94,7 +94,7 @@ fn model_state(state: &Value) -> State {
 
 enum Requester {
     Running(JoinHandle<Result<FetchHandle, RequestFailure>>),
-    Kept(FetchHandle),
+    Kept(Box<FetchHandle>),
     /// Returned an error or was dropped.
     Dropped,
     Cancelled {
@@ -278,7 +278,7 @@ impl Driver {
         let Requester::Kept(handle) = &self.slots[c].requester else {
             panic!("slot {c} has no FETCH handle");
         };
-        handle.clone()
+        (**handle).clone()
     }
 
     fn is_closed(&self, c: usize) -> bool {
@@ -376,7 +376,7 @@ impl Driver {
                 && requester.is_finished()
             {
                 slot.requester = match requester.await {
-                    Ok(Ok(handle)) => Requester::Kept(handle),
+                    Ok(Ok(handle)) => Requester::Kept(Box::new(handle)),
                     Ok(Err(_)) | Err(_) => Requester::Dropped,
                 };
             }

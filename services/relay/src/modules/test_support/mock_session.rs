@@ -1033,6 +1033,7 @@ impl Subscriber for MockUpstreamSubscriber {
                 end_of_track: false,
                 end_location,
                 track_properties: TrackProperties::default(),
+                largest_object: None,
                 remainder: None,
             }),
         }

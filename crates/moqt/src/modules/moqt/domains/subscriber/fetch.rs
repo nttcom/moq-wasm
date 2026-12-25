@@ -247,7 +247,7 @@ impl Subscriber {
             .await;
         let response = response.response().await?.accept();
         match response {
-            ResponseMessage::FetchOk(fetch_ok) => {
+            ResponseMessage::FetchOk(fetch_ok, largest_object) => {
                 tracing::info!(
                     request_id = fetch_ok.request_id,
                     track_namespace,
@@ -260,6 +260,7 @@ impl Subscriber {
                     request_id: connection.logical_request_id(fetch_ok.request_id).get(),
                     ..fetch_ok
                 });
+                handle.largest_object = largest_object;
                 handle.remainder = remainder.filter(|_| {
                     self.session.follows_go_away() && option.group_order != GroupOrder::Descending
                 });

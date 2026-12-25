@@ -1315,6 +1315,13 @@ pub(crate) fn encode_track_status_ok(
 }
 
 impl RequestOkMessage {
+    pub(crate) fn largest_object(&self) -> Option<Location> {
+        match content_exists(&self.parameters) {
+            ContentExists::True { location } => Some(location),
+            ContentExists::False => None,
+        }
+    }
+
     /// The draft-23 FETCH_OK: the response ends at `requested_end` unless the
     /// Largest Object named here comes before it.
     pub(crate) fn into_fetch_ok(

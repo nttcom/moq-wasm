@@ -273,7 +273,11 @@ pub(crate) fn run_control_receiver(
     span: Span,
 ) -> JoinHandle {
     if let Some(connection) = connection.upgrade() {
-        ControlChannel::of(&connection).bind(session, publish_done_sender);
+        ControlChannel::of(&connection).bind(
+            session,
+            Arc::downgrade(&connection),
+            publish_done_sender,
+        );
     }
     executor::spawn(
         "draft-18 control receiver",
