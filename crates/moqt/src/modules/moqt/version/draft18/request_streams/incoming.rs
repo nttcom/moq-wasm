@@ -186,6 +186,10 @@ impl IncomingRequestTask {
                 }
                 Next::UpdateAnswer(DueUpdate::Refusal(code, reason)) => {
                     let serves = kind == RequestStreamKind::Subscribe;
+                    // Claimed first: aborting the fills wakes a waiting PUBLISH_DONE.
+                    if serves && !context.channel().claim_publish_done(request_id) {
+                        return;
+                    }
                     context.channel().abort_fills(request_id).await;
                     refuse_update(context.revision(), &sender, serves, code, reason).await;
                     Self::peer_ended(&context, request_id, kind, StreamEnd::Complete).await;
@@ -444,16 +448,15 @@ impl IncomingRequestTask {
                 });
                 // §3.4.1: a paused subscription opens no fill. The first one
                 // of a subscription is always admitted.
-                let fill = fill_request
-                    .filter(|_| subscribe.forward)
-                    .filter(|_| channel.admit_fill(request_id, request_id))
-                    .map(|fill| {
-                        defaults.pending(
-                            *fill,
-                            subscribe.subscriber_priority,
-                            &subscribe.range_filters,
-                        )
-                    });
+                let fill = fill_request.filter(|_| subscribe.forward).and_then(|fill| {
+                    let claim = channel.admit_fill(request_id, request_id)?;
+                    Some(defaults.pending(
+                        *fill,
+                        subscribe.subscriber_priority,
+                        &subscribe.range_filters,
+                        claim,
+                    ))
+                });
                 (
                     RequestStreamKind::Subscribe,
                     SessionEvent::Subscribe(
@@ -965,6 +968,7 @@ mod tests {
                         messages::{
                             Message, RequestErrorMessage, encode_publish_ok_update,
                             encode_range_filter_update, encode_subscribe, encode_subscribe_tracks,
+                            publish_ok_changes,
                         },
                     },
                 },
@@ -1642,9 +1646,8 @@ mod tests {
             new_group_request: None,
         };
         let update_id = connection.control.take_request_id().await;
-        let message = encode_publish_ok_update(update_id, &unpause, false, Default::default())
-            .unwrap()
-            .expect("PAUSED differs");
+        let changes = publish_ok_changes(&unpause, false, Default::default());
+        let message = encode_publish_ok_update(update_id, &changes).unwrap();
         sender.send(&message).await.unwrap();
         within(answers.receive()).await.unwrap();
         let stale = PublishOption {

@@ -1258,15 +1258,14 @@ pub(crate) fn encode_publish_ok(
     encode_request_ok(revision, &parameters, &TrackProperties::default())
 }
 
-/// The draft-23 REQUEST_UPDATE that follows a PUBLISH_OK, `None` when the
-/// PUBLISH_OK asks for nothing but what the PUBLISH carried, or the default
-/// for what the PUBLISH left out.
-pub(crate) fn encode_publish_ok_update(
-    request_id: u64,
+/// The parameters of the draft-23 REQUEST_UPDATE that follows a PUBLISH_OK:
+/// none when the PUBLISH_OK asks for nothing but what the PUBLISH carried, or
+/// the default for what the PUBLISH left out.
+pub(crate) fn publish_ok_changes(
     publish_ok: &PublishOk,
     published_forward: bool,
     published: PublishSettings,
-) -> anyhow::Result<Option<BytesMut>> {
+) -> Vec<Parameter> {
     let mut parameters = Vec::new();
     if publish_ok.forward != published_forward {
         parameters.push(Parameter::Forward(publish_ok.forward));
@@ -1294,13 +1293,18 @@ pub(crate) fn encode_publish_ok_update(
             .map(Parameter::ObjectDeliveryTimeout),
     );
     parameters.extend(publish_ok.new_group_request.map(Parameter::NewGroupRequest));
-    if parameters.is_empty() {
-        return Ok(None);
-    }
+    parameters
+}
+
+/// The draft-23 REQUEST_UPDATE that carries `changes` after PUBLISH_OK.
+pub(crate) fn encode_publish_ok_update(
+    request_id: u64,
+    changes: &[Parameter],
+) -> anyhow::Result<BytesMut> {
     let mut payload = BytesMut::new();
     put_vi64(&mut payload, request_id);
-    put_parameters(Revision::Draft23, &mut payload, &parameters)?;
-    frame(Revision::Draft23, REQUEST_UPDATE, &payload).map(Some)
+    put_parameters(Revision::Draft23, &mut payload, changes)?;
+    frame(Revision::Draft23, REQUEST_UPDATE, &payload)
 }
 
 pub(crate) fn encode_track_status_ok(

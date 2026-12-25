@@ -641,7 +641,8 @@ mod tests {
         GoAwayMessage, Message, RequestUpdateMessage, SetupMessage, decode_message,
         encode_empty_request_ok, encode_fetch, encode_fetch_ok, encode_go_away,
         encode_publish_done, encode_publish_ok_update, encode_range_filter_update, encode_redirect,
-        encode_setup, encode_subscribe, encode_unsupported_property, take_message,
+        encode_setup, encode_subscribe, encode_unsupported_property, publish_ok_changes,
+        take_message,
     };
     use crate::modules::moqt::control_plane::{
         control_messages::messages::{
@@ -1044,9 +1045,8 @@ mod tests {
 
         // Act
         let ok = encode_empty_request_ok(Revision::Draft23).unwrap();
-        let encoded = encode_publish_ok_update(6, &publish_ok, true, Default::default())
-            .unwrap()
-            .expect("an update");
+        let changes = publish_ok_changes(&publish_ok, true, Default::default());
+        let encoded = encode_publish_ok_update(6, &changes).unwrap();
 
         // Assert
         assert_eq!(&ok[..], [0x07, 0x01, 0x00]);

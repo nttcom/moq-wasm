@@ -236,6 +236,9 @@ struct RequestStream {
     /// PUBLISH_DONE waits for this subscription's fills. The stream stays
     /// registered so that the subscriber can still cancel them.
     ending: bool,
+    /// A failed REQUEST_UPDATE writes this subscription's PUBLISH_DONE
+    /// (draft-23 §9.5), so `send_publish_done` does not.
+    update_failed: bool,
 }
 
 impl RequestStream {
@@ -258,6 +261,7 @@ impl RequestStream {
             tracks: SubscribeTracksOption::default(),
             forward_update: None,
             ending: false,
+            update_failed: false,
         }
     }
 }
@@ -281,6 +285,28 @@ struct Requests {
     fills: HashMap<RequestId, served_fill::ServedFill>,
     /// Notified whenever a fill leaves `fills`.
     fills_ended: Arc<tokio::sync::Notify>,
+}
+
+impl Requests {
+    fn take_incoming(&mut self, request_id: RequestId, end: RequestEnd) -> Option<RequestStream> {
+        let stream = self.incoming.remove(&request_id)?;
+        self.subscriptions.ended(request_id);
+        ControlChannel::cancel_fills(ControlChannel::take_fills(self, request_id));
+        if end == RequestEnd::PeerWithdrawal && stream.kind == RequestStreamKind::Subscribe {
+            self.withdrawn.insert(request_id);
+        }
+        Some(stream)
+    }
+
+    fn take_outgoing(&mut self, request_id: RequestId, end: RequestEnd) -> Option<RequestStream> {
+        let stream = self.outgoing.remove(&request_id)?;
+        self.subscriptions.ended(request_id);
+        ControlChannel::cancel_fills(ControlChannel::take_fills(self, request_id));
+        if end == RequestEnd::PeerWithdrawal && stream.kind == RequestStreamKind::Publish {
+            self.withdrawn.insert(request_id);
+        }
+        Some(stream)
+    }
 }
 
 pub(crate) struct ControlChannel {
@@ -521,25 +547,11 @@ impl ControlChannel {
     }
 
     fn take_incoming(&self, request_id: RequestId, end: RequestEnd) -> Option<RequestStream> {
-        let mut requests = self.requests();
-        let stream = requests.incoming.remove(&request_id)?;
-        requests.subscriptions.ended(request_id);
-        Self::cancel_fills(Self::take_fills(&mut requests, request_id));
-        if end == RequestEnd::PeerWithdrawal && stream.kind == RequestStreamKind::Subscribe {
-            requests.withdrawn.insert(request_id);
-        }
-        Some(stream)
+        self.requests().take_incoming(request_id, end)
     }
 
     fn take_outgoing(&self, request_id: RequestId, end: RequestEnd) -> Option<RequestStream> {
-        let mut requests = self.requests();
-        let stream = requests.outgoing.remove(&request_id)?;
-        requests.subscriptions.ended(request_id);
-        Self::cancel_fills(Self::take_fills(&mut requests, request_id));
-        if end == RequestEnd::PeerWithdrawal && stream.kind == RequestStreamKind::Publish {
-            requests.withdrawn.insert(request_id);
-        }
-        Some(stream)
+        self.requests().take_outgoing(request_id, end)
     }
 
     /// Withdraws this side's SUBSCRIBE `request_id` of `track` for the peer's
@@ -855,9 +867,18 @@ impl ControlChannel {
 
     /// Writes PUBLISH_DONE, which ends the request. No fill may be open.
     async fn send_publish_done(&self, done: PublishDone) -> Result<(), TransportSendError> {
-        let stream = self
-            .take_incoming(done.request_id, RequestEnd::Closed)
-            .or_else(|| self.take_outgoing(done.request_id, RequestEnd::Closed));
+        let stream = {
+            let mut requests = self.requests();
+            if requests
+                .stream_mut(done.request_id)
+                .is_some_and(|stream| stream.update_failed)
+            {
+                return Ok(());
+            }
+            requests
+                .take_incoming(done.request_id, RequestEnd::Closed)
+                .or_else(|| requests.take_outgoing(done.request_id, RequestEnd::Closed))
+        };
         let Some(stream) = stream else {
             if self.requests().withdrawn.remove(&done.request_id) {
                 return Ok(());
@@ -2396,6 +2417,89 @@ mod tests {
 
     async fn draft23_sessions(name: &str) -> (crate::Session, crate::Session) {
         connected_sessions_over(name, Version::Draft23, "moqt").await
+    }
+
+    /// A client's PUBLISH that waits for the server's answer, and the handler
+    /// the server answers it with.
+    async fn draft23_pending_publish(
+        client: &crate::Session,
+        server: &crate::Session,
+    ) -> (
+        tokio::task::JoinHandle<Result<crate::Subscription, RequestFailure>>,
+        crate::publish::PublishHandler,
+    ) {
+        let publisher = client.publisher();
+        let publishing = tokio::spawn(async move {
+            publisher
+                .publish(
+                    TrackNamespace::from(["ns"]),
+                    "track".into(),
+                    PublishOption::default(),
+                )
+                .await
+        });
+        let SessionEvent::Publish(handler) = next_event(server).await else {
+            panic!("expected PUBLISH");
+        };
+        (publishing, handler)
+    }
+
+    #[tokio::test]
+    async fn draft23_publish_ok_with_nothing_to_change_takes_no_request_id() {
+        // Arrange: the server's next Request ID is held, as by a SUBSCRIBE of
+        // its own that waits for stream credit
+        let (client, server) = draft23_sessions("draft23-publish-ok-unchanged").await;
+        let (publishing, handler) = draft23_pending_publish(&client, &server).await;
+        let connection = server.subscriber().session.connection();
+        let _held = connection.control.reserve_request_id().await.unwrap();
+
+        // Act
+        let accepted = within(handler.ok(
+            128,
+            crate::modules::test_support::live_filter(Version::Draft23),
+            true,
+        ))
+        .await;
+
+        // Assert
+        accepted.unwrap();
+        within(publishing).await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn draft23_publish_ok_succeeds_when_the_track_ends_before_its_update() {
+        // Arrange: the held Request ID keeps the REQUEST_UPDATE after
+        // PUBLISH_OK unsent until the publisher has ended the track
+        let (client, server) = draft23_sessions("draft23-publish-ok-ended").await;
+        let (publishing, handler) = draft23_pending_publish(&client, &server).await;
+        let connection = server.subscriber().session.connection();
+        let held = connection.control.reserve_request_id().await.unwrap();
+        let ending = async {
+            let published = publishing.await.unwrap().unwrap();
+            client
+                .publisher()
+                .publish_done(&published, PublishDoneCode::TrackEnded, 0, String::new())
+                .await
+                .unwrap();
+            let channel = ControlChannel::of(&connection);
+            while channel
+                .requests()
+                .incoming
+                .contains_key(&handler.request_id)
+            {
+                tokio::task::yield_now().await;
+            }
+            drop(held);
+        };
+
+        // Act: LargestObject differs from the default, so an update follows
+        let (accepted, ()) = within(async {
+            tokio::join!(handler.ok(128, FilterType::LargestObject, true), ending)
+        })
+        .await;
+
+        // Assert
+        accepted.unwrap();
     }
 
     /// Sends the draft-23 request `encode` builds on a stream of its own.

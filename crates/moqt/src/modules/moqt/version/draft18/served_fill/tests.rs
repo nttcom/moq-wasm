@@ -30,6 +30,7 @@ const PUBLISH: u64 = 0x1D;
 const FETCH_HEADER: u64 = 0x5;
 const CANCELLED: u64 = 0x1;
 const INTERNAL_ERROR: u64 = 0x0;
+const UPDATE_FAILED: u8 = 0x8;
 const EXCESSIVE_LOAD: u8 = 0x9;
 const INVALID_PARAMETER: u32 = 0x305;
 
@@ -282,6 +283,27 @@ async fn a_fill_beyond_the_limit_is_refused_with_excessive_load() {
 }
 
 #[tokio::test]
+async fn an_application_that_takes_no_fill_keeps_its_subscription() {
+    // Arrange: the application answers the SUBSCRIBE and drops its handler
+    let (_peer, mut request, session, handler) = subscribed("fill-not-taken").await;
+    handler.ok(0, ContentExists::False).await.unwrap();
+    drop(handler);
+    assert_eq!(request.response().await.0, SUBSCRIBE_OK);
+
+    // Act / Assert: each update asks for a fill the application does not take,
+    // one more of them than may be open at once with the SUBSCRIBE's
+    for request_id in (1..=MAX_OPEN_FILLS as u8).map(|update| update * 2) {
+        send_update(&mut request, request_id, &[fill_of(CURRENT_GROUP)]).await;
+        let SessionEvent::SubscribeUpdate(update) = next_event(&session).await else {
+            panic!("expected REQUEST_UPDATE");
+        };
+        update.ok(Some(location(3, 1)));
+        drop(update);
+        assert_eq!(request.response().await.0, REQUEST_OK, "{request_id}");
+    }
+}
+
+#[tokio::test]
 async fn publish_done_counts_the_fill_streams() {
     // Arrange: no subgroup stream is opened, as nothing is written after the
     // subscription
@@ -393,6 +415,34 @@ async fn a_fill_that_makes_no_progress_is_reset_before_publish_done() {
 }
 
 #[tokio::test]
+async fn an_update_that_fails_while_publish_done_waits_ends_the_subscription_once() {
+    // Arrange: PUBLISH_DONE waits for a fill blocked on flow control
+    let served = served(
+        "fill-failed-update",
+        Retention::For(Duration::from_secs(60)),
+    )
+    .await;
+    write_group(&served, Bytes::from(vec![0; UNREAD_PAYLOAD])).await;
+    let mut subscription = subscribe(&served, &[fill_of(CURRENT_GROUP)]).await;
+    let mut fill = fill_stream(&served, 0).await;
+    served
+        .origin
+        .end_track(&namespace(), &track())
+        .await
+        .unwrap();
+
+    // Act: a range filter, which this server advertises none of
+    send_update(&mut subscription, 2, &[only_object(0)]).await;
+    let messages = subscription.rest().await;
+
+    // Assert: the failed update's PUBLISH_DONE replaces the track's
+    let types = messages.iter().map(|(kind, _)| *kind).collect::<Vec<_>>();
+    assert_eq!(types, [REQUEST_ERROR, PUBLISH_DONE]);
+    assert_eq!(messages[1].1[0], UPDATE_FAILED);
+    assert_eq!(fill.read_to_end().await, Err(CANCELLED));
+}
+
+#[tokio::test]
 async fn cancelling_while_publish_done_waits_is_not_reported_as_unsubscribe() {
     // Arrange: PUBLISH_DONE waits for a fill not yet opened
     let (peer, mut request, session, handler) = subscribed("fill-cancel-ending").await;
@@ -443,6 +493,45 @@ async fn a_fill_never_opened_does_not_hold_publish_done_for_ever() {
     // Assert
     assert_eq!(request.response().await.0, SUBSCRIBE_OK);
     assert_eq!(stream_count(&mut request).await, 0);
+}
+
+#[tokio::test]
+async fn an_update_that_crosses_publish_done_asks_for_no_fill() {
+    // Arrange: a subscription that has ended
+    let (port, session) = spawn_server("fill-after-publish-done", Version::Draft23);
+    let peer = RawPeer::connect(port, Version::Draft23, None).await;
+    let session = session.await.unwrap();
+    let mut request = peer
+        .request(
+            SUBSCRIBE,
+            &[&[0], FULL_TRACK_NAME, &parameters(&[])].concat(),
+        )
+        .await;
+    let SessionEvent::Subscribe(handler) = next_event(&session).await else {
+        panic!("expected SUBSCRIBE");
+    };
+    let alias = handler.ok(0, ContentExists::False).await.unwrap();
+    session
+        .publisher()
+        .publish_done(
+            &handler.into_subscription(alias),
+            PublishDoneCode::TrackEnded,
+            0,
+            String::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(request.response().await.0, SUBSCRIBE_OK);
+    assert_eq!(stream_count(&mut request).await, 0);
+
+    // Act: the subscriber wrote the update before it read PUBLISH_DONE
+    send_update(&mut request, 2, &[fill_of(CURRENT_GROUP)]).await;
+    let SessionEvent::SubscribeUpdate(update) = next_event(&session).await else {
+        panic!("expected REQUEST_UPDATE");
+    };
+
+    // Assert: draft-23 §9.9, no stream of the subscription follows PUBLISH_DONE
+    assert_eq!(update.fill(Some(location(3, 1))), None);
 }
 
 #[tokio::test]

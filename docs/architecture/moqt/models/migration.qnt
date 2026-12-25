@@ -72,7 +72,9 @@
 //   tasks start; each reservation is released when its replay finishes
 //   (including refusal or failure), a track that ended before its replay is
 //   skipped, and one that ends while its replay is pending gets PUBLISH_DONE
-//   on the new connection with Stream Count 0. A failed or cancelled attempt
+//   on the new connection with Stream Count 0. Carried SUBSCRIBE tracks are
+//   reserved the same way until every one is answered. No request of the new
+//   server crosses a reserved one here. A failed or cancelled attempt
 //   closes its connection and reports each request it still holds as ended
 //   once with the terminal event of its kind (Unsubscribe, PublishDone,
 //   FetchCancel); a finished FETCH or unsubscribed PUBLISH is no longer held.
