@@ -67,6 +67,9 @@ pub(crate) fn recordings(args: &ServeArgs, store: RecordingStore) -> Recordings 
         relay: args.relay.clone(),
         verify_certificate: !args.insecure_skip_tls_verify,
         max_replays: args.max_replays,
+        max_replays_per_app: args
+            .max_replays_per_app
+            .unwrap_or(args.max_replays.div_ceil(2)),
         temporary_apps_url: args.temporary_apps_url.clone(),
     };
     Recordings::new(store, vts_client(args), replay_config)

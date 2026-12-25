@@ -402,8 +402,16 @@ pub(crate) async fn stored_room_in(
     store: &RecordingStore,
     members: Vec<(&str, Vec<StoredArchive<'_>>)>,
 ) -> StoredRecording {
-    let key = room_record_key();
-    let prefix = store.recording_dir(&key);
+    stored_room_at(store, &room_record_key(), "anon/room", members).await
+}
+
+pub(crate) async fn stored_room_at(
+    store: &RecordingStore,
+    key: &RecordingKey,
+    room: &str,
+    members: Vec<(&str, Vec<StoredArchive<'_>>)>,
+) -> StoredRecording {
+    let prefix = store.recording_dir(key);
     let mut listed = Vec::new();
     for (member_index, (namespace, archives)) in members.into_iter().enumerate() {
         let mut keys = Vec::new();
@@ -438,9 +446,7 @@ pub(crate) async fn stored_room_in(
         )
         .await
         .unwrap();
-    StoredRecording::open(store, &key, "anon/room")
-        .await
-        .unwrap()
+    StoredRecording::open(store, key, room).await.unwrap()
 }
 
 pub(crate) fn stored_object(
@@ -931,6 +937,7 @@ pub(crate) fn serve_args(max_replays: usize, auth_vts_url: Option<String>) -> Se
         insecure_skip_auth: auth_vts_url.is_none(),
         auth_vts_url,
         max_replays,
+        max_replays_per_app: None,
         temporary_apps_url: Some(TEMPORARY_APPS_URL.to_string()),
         store: url::Url::parse("memory:///").unwrap(),
         relay: "moqt://127.0.0.1:1".to_string(),
@@ -992,19 +999,24 @@ pub(crate) async fn namespace_accepting_relay() -> NamespaceAcceptingRelay {
     let requests: Arc<Mutex<Vec<&'static str>>> = Arc::default();
     let seen = Arc::clone(&requests);
     tokio::spawn(async move {
-        let session = accept_session(&endpoint).await;
-        while let Ok(event) = session.receive_event().await {
-            match event {
-                SessionEvent::SubscribeNameSpace(handler) => {
-                    seen.lock().unwrap().push("SUBSCRIBE_NAMESPACE");
-                    handler.ok().await.unwrap();
+        loop {
+            let session = accept_session(&endpoint).await;
+            let seen = Arc::clone(&seen);
+            tokio::spawn(async move {
+                while let Ok(event) = session.receive_event().await {
+                    match event {
+                        SessionEvent::SubscribeNameSpace(handler) => {
+                            seen.lock().unwrap().push("SUBSCRIBE_NAMESPACE");
+                            handler.ok().await.unwrap();
+                        }
+                        SessionEvent::PublishNamespace(handler) => {
+                            seen.lock().unwrap().push("PUBLISH_NAMESPACE");
+                            handler.ok().await.unwrap();
+                        }
+                        _ => {}
+                    }
                 }
-                SessionEvent::PublishNamespace(handler) => {
-                    seen.lock().unwrap().push("PUBLISH_NAMESPACE");
-                    handler.ok().await.unwrap();
-                }
-                _ => {}
-            }
+            });
         }
     });
     NamespaceAcceptingRelay { url, requests }

@@ -54,6 +54,7 @@ pub(crate) struct ReplayConfig {
     pub(crate) relay: String,
     pub(crate) verify_certificate: bool,
     pub(crate) max_replays: usize,
+    pub(crate) max_replays_per_app: usize,
     /// Service that renews the token of a temporary app's room.
     pub(crate) temporary_apps_url: Option<String>,
 }
@@ -122,8 +123,13 @@ impl Recordings {
             let cell = {
                 let mut replays = self.replays.lock().await;
                 replays.retain(|_, cell| cell.get().is_none_or(ReplayTask::is_active));
-                if !replays.contains_key(key) && replays.len() >= self.replay_config.max_replays {
-                    return Err(PublishRejection::Capacity);
+                if !replays.contains_key(key) {
+                    let of_app = replays.keys().filter(|other| other.app() == key.app());
+                    if replays.len() >= self.replay_config.max_replays
+                        || of_app.count() >= self.replay_config.max_replays_per_app
+                    {
+                        return Err(PublishRejection::Capacity);
+                    }
                 }
                 Arc::clone(replays.entry(key.clone()).or_default())
             };
@@ -321,7 +327,72 @@ mod tests {
     use object_store::{ObjectStoreExt, PutPayload};
 
     use super::*;
-    use crate::test_support::{TEMPORARY_APPS_URL, recordings};
+    use crate::{
+        serve,
+        test_support::{
+            TEMPORARY_APPS_URL, namespace_accepting_relay, recordings, room_record, serve_args,
+            stored_object, stored_room_at,
+        },
+    };
+
+    async fn finished_recording(recordings: &Recordings, app: &str, id: &str) -> RecordingKey {
+        let room = format!("{app}/room");
+        let record = RoomRecord {
+            id: id.to_string(),
+            namespace_prefix: room.clone(),
+            format: RecordingFormat::Moq,
+            ..room_record(RoomState::Finished)
+        };
+        recordings.store.write_state(&record).await.unwrap();
+        let key = RecordingKey::in_room(&room, id).unwrap();
+        let video = vec![("video", vec![stored_object(0, 0, "frame")])];
+        let member = format!("{room}/alice");
+        stored_room_at(&recordings.store, &key, &room, vec![(&member, vec![video])]).await;
+        key
+    }
+
+    async fn replaying_recordings(max_replays_per_app: Option<usize>) -> Recordings {
+        let mut args = serve_args(2, None);
+        args.relay = namespace_accepting_relay().await.url;
+        args.insecure_skip_tls_verify = true;
+        args.max_replays_per_app = max_replays_per_app;
+        let store = RecordingStore::open(&args.store).unwrap();
+        serve::recordings(&args, store)
+    }
+
+    #[tokio::test]
+    async fn one_app_cannot_take_every_replay_slot() {
+        // Arrange: 2 slots, so 1 for each app, and one of `anon` is playing
+        let recordings = replaying_recordings(None).await;
+        let playing = finished_recording(&recordings, "anon", "1").await;
+        let same_app = finished_recording(&recordings, "anon", "2").await;
+        let other_app = finished_recording(&recordings, "other", "3").await;
+        let _first = recordings.publish(&playing, None).await.unwrap().unwrap();
+
+        // Act
+        let refused = recordings.publish(&same_app, None).await;
+        let _joined = recordings.publish(&playing, None).await.unwrap().unwrap();
+        let other = recordings.publish(&other_app, None).await;
+
+        // Assert
+        assert!(matches!(refused, Err(PublishRejection::Capacity)));
+        assert!(matches!(other, Ok(Some(_))));
+    }
+
+    #[tokio::test]
+    async fn the_per_app_replay_limit_can_be_raised() {
+        // Arrange
+        let recordings = replaying_recordings(Some(2)).await;
+        let first = finished_recording(&recordings, "anon", "1").await;
+        let second = finished_recording(&recordings, "anon", "2").await;
+        let _first = recordings.publish(&first, None).await.unwrap().unwrap();
+
+        // Act
+        let published = recordings.publish(&second, None).await;
+
+        // Assert
+        assert!(matches!(published, Ok(Some(_))));
+    }
 
     #[tokio::test]
     async fn refuses_to_replay_an_mp4_recording() {

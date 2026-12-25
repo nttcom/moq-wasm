@@ -160,7 +160,7 @@ Every refusal answers `{"error":"<code>"}` with a fixed code. One status covers 
 | `404` | `no_recording` (unknown or outside the token's scope), `no_file`, `no_transcript`, `no_frame`, `no_storage_token` (the store is not `gs://`), `not_found` (no such route) |
 | `409` | `recording_not_finished`, `recording_not_moq`, `recording_ended` |
 | `500` | `internal_error` |
-| `503` | `vts_unavailable`, `search_unavailable` (search is not configured), `search_failed` (the warm-up failed), `replay_busy` (`--max-replays` reached) |
+| `503` | `vts_unavailable`, `search_unavailable` (search is not configured), `search_failed` (the warm-up failed), `replay_busy` (`--max-replays` or `--max-replays-per-app` reached) |
 
 ## MoQ Archives & Replay
 
@@ -174,7 +174,7 @@ Every refusal answers `{"error":"<code>"}` with a fixed code. One status covers 
 ### VOD Replay (`POST /apps/{app}/recordings/{id}/publish`, `replay::ReplayTask`)
 - **HTTP stream & namespaces**: Accepts finished MoQ archives (`409` on MP4), returns a long-lived NDJSON stream (`{namespace_prefix, renew_after_seconds, started_at_ms}` + 15 s empty keepalive lines), and announces `<room>/recordings/<id>/<member>/<content>/<session-index>` (`camera` / `screen_share`, skipping empty archives and transcriber namespace).
 - **Serving FETCH & SUBSCRIBE**: `StoredRecording` validates chunk checksums before `FETCH_OK` (reads selected chunks twice; max 4 concurrent FETCHes per replay, queueing extras). Accepts `LargestObject` `SUBSCRIBE` (answers last location, delivers nothing; Joining FETCH resolves against it).
-- **Leases (`ReplayLease`)**: Replay stays live while at least one `publish` HTTP stream is open (`--max-replays` caps per instance). A proxy in front of the API may not report a closed client (Cloud Run's front end never does), so each stream ends after 3 min and an abandoned replay frees its slot by then. `renew_after_seconds` (60 s) tells `moq-wasm/recording`'s `openRecording` when to open a replacement stream (overlapping 60 s so the relay shifts FETCHes to the newest publisher).
+- **Leases (`ReplayLease`)**: Replay stays live while at least one `publish` HTTP stream is open (`--max-replays` caps per instance, and `--max-replays-per-app` caps one app's share of it so that no app takes every slot). A proxy in front of the API may not report a closed client (Cloud Run's front end never does), so each stream ends after 3 min and an abandoned replay frees its slot by then. `renew_after_seconds` (60 s) tells `moq-wasm/recording`'s `openRecording` when to open a replacement stream (overlapping 60 s so the relay shifts FETCHes to the newest publisher).
 - **Player**: `examples/browser/examples/recording-player` uses `openRecording` + `SUBSCRIBE_NAMESPACE` + `LivePlayer` inside one `PlaybackGroup` ([`wasm/browser-sdk.md`](../wasm/browser-sdk.md), 「録画を `LivePlayer` で再生する」).
 
 **Deterministic VOD synthesis (`vod::build_tracks`)** — rebuilt strictly from stored objects so concurrent replay instances are byte-identical (draft-14 §2.1 / §8.2):
