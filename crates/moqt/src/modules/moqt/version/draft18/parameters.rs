@@ -374,7 +374,8 @@ fn get_draft18_parameter(kind: u64, buf: &mut impl Buf) -> Result<Parameter, Dec
             0x1 => GroupOrder::Ascending,
             0x2 => GroupOrder::Descending,
             _ => {
-                return Err(DecodeError::protocol_violation(
+                return Err(DecodeError::violation(
+                    CloseCode::InvalidParameter,
                     "GROUP_ORDER other than 1 or 2",
                 ));
             }

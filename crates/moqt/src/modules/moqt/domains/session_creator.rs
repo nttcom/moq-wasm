@@ -526,21 +526,15 @@ async fn close_timed_out_setup(
     let version = version::negotiated_version(transport_conn, versions)?;
     close_setup(
         transport_conn,
-        version,
-        TerminationErrorCode::ControlMessageTimeout,
+        version.termination_code(TerminationErrorCode::ControlMessageTimeout),
         reason,
     )
     .await;
     Ok(())
 }
 
-pub(crate) async fn close_setup(
-    transport_conn: &BoxedConnection,
-    version: Version,
-    code: TerminationErrorCode,
-    reason: &str,
-) {
-    transport_conn.close(version.termination_code(code), reason);
+pub(crate) async fn close_setup(transport_conn: &BoxedConnection, code: u32, reason: &str) {
+    transport_conn.close(code, reason);
     // WebTransport sends the code only while the connection outlives the
     // close, as in `Handshake::reject`.
     let _closed = executor::timeout(CLOSE_REASON_TIMEOUT, transport_conn.closed()).await;

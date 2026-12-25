@@ -2601,6 +2601,120 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn draft23_control_messages_close_with_the_code_their_rule_names() {
+        let subscribe = |namespace: &[u8], name: &[u8], parameters: &[u8]| {
+            let mut payload = BytesMut::new();
+            codec::put_vi64(&mut payload, 0);
+            codec::put_vi64(&mut payload, 1);
+            codec::put_vi64(&mut payload, namespace.len() as u64);
+            payload.extend_from_slice(namespace);
+            codec::put_vi64(&mut payload, name.len() as u64);
+            payload.extend_from_slice(name);
+            payload.extend_from_slice(parameters);
+            (messages::SUBSCRIBE, payload)
+        };
+        let publish = |properties: &[u8]| {
+            let mut payload = BytesMut::from(&b"\x00\x01\x02ns\x01t\x05\x00"[..]);
+            payload.extend_from_slice(properties);
+            (messages::PUBLISH, payload)
+        };
+        // Track Property 0x41 with a Length of 65536
+        let mut long_property = BytesMut::from(&[0x41u8][..]);
+        codec::put_vi64(&mut long_property, 65536);
+        for (rule, (message_type, payload), code) in [
+            (
+                "GROUP_ORDER 9, §9.19.8",
+                subscribe(b"ns", b"t", &[1, 0x22, 9]),
+                0x305,
+            ),
+            (
+                "a 5000 byte Track Namespace, §8.7",
+                subscribe(&[b'n'; 5000], b"t", &[0]),
+                0x401,
+            ),
+            (
+                "a 5000 byte Full Track Name, §8.7",
+                subscribe(b"ns", &[b't'; 5000], &[0]),
+                0x401,
+            ),
+            (
+                "a Property of 65536 bytes, §8.3",
+                publish(&long_property),
+                0x401,
+            ),
+            (
+                "DEFAULT_PUBLISHER_PRIORITY 256, §10.4",
+                publish(&[0x0E, 0x81, 0x00]),
+                0x6,
+            ),
+            (
+                "DEFAULT_PUBLISHER_GROUP_ORDER 3, §10.5",
+                publish(&[0x22, 0x03]),
+                0x6,
+            ),
+            ("DYNAMIC_GROUPS 2, §10.6", publish(&[0x30, 0x02]), 0x6),
+        ] {
+            // Arrange
+            let (client, _server) = draft23_sessions("draft23-control-close-code").await;
+
+            // Act
+            let _request = raw_draft23_request(&client, |_| {
+                messages::frame(Revision::Draft23, message_type, &payload)
+            })
+            .await;
+            let closed = close_code(&client, DISCONNECT_TIMEOUT).await;
+
+            // Assert
+            assert_eq!(closed, Some(Some(code)), "{rule}");
+        }
+    }
+
+    #[tokio::test]
+    async fn draft23_datagrams_close_with_the_code_their_rule_names() {
+        // Type Flags, Track Alias, Group ID, Object ID, Priority, then as the
+        // flags say
+        for (rule, datagram, code) in [
+            (
+                "STATUS with END_OF_GROUP, §11.2.1",
+                &[0x22u8, 5, 0, 0, 0, 0][..],
+                0x200,
+            ),
+            (
+                "PROPERTIES with a Length of 0, §11.2.1",
+                &[0x01, 5, 0, 0, 0, 0, b'x'],
+                0x201,
+            ),
+            (
+                "properties overrunning their Length, §11.1.2",
+                &[0x01, 5, 0, 0, 0, 1, 0x0C],
+                0x201,
+            ),
+            ("a datagram cut short, §12.2", &[0x00, 5, 0], 0x201),
+            (
+                "End of Group with a property, §11.2.1",
+                &[0x21, 5, 0, 0, 0, 2, 0x0C, 1, 3],
+                0x202,
+            ),
+        ] {
+            // Arrange
+            let (client, _server) = draft23_sessions("draft23-datagram-close-code").await;
+
+            // Act
+            client
+                .subscriber()
+                .session
+                .connection()
+                .transport
+                .send_datagram(BytesMut::from(datagram))
+                .unwrap();
+            let closed = close_code(&client, DISCONNECT_TIMEOUT).await;
+
+            // Assert
+            assert_eq!(closed, Some(Some(code)), "{rule}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_refused_draft23_update_is_still_checked() {
         // Arrange: a REQUEST_UPDATE with a relative start group, which is refused
         let refused_update = |request_id| {

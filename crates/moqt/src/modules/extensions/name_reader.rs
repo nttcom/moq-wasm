@@ -21,8 +21,12 @@ const FULL_TRACK_NAME_TOO_LONG: &str = "full track name longer than 4096 bytes";
 pub(crate) enum NameError {
     #[error("need more data to decode")]
     NeedMoreData,
+    /// A Track Namespace with more or fewer fields than allowed.
     #[error("{0}")]
-    ProtocolViolation(&'static str),
+    FieldCount(&'static str),
+    /// A name or Reason Phrase longer than allowed.
+    #[error("{0}")]
+    TooLong(&'static str),
 }
 
 type GetInt<B> = fn(&mut B) -> Option<u64>;
@@ -41,9 +45,7 @@ fn take(buf: &mut impl Buf, len: usize) -> Result<Bytes, NameError> {
 pub(crate) fn get_reason_phrase<B: Buf>(buf: &mut B, get: GetInt<B>) -> Result<String, NameError> {
     let len = get_int(buf, get)?;
     if len > MAX_REASON_PHRASE_LENGTH {
-        return Err(NameError::ProtocolViolation(
-            "reason phrase longer than 1024 bytes",
-        ));
+        return Err(NameError::TooLong("reason phrase longer than 1024 bytes"));
     }
     Ok(String::from_utf8_lossy(&take(buf, len as usize)?).into_owned())
 }
@@ -63,7 +65,7 @@ pub(crate) fn get_track_namespace<B: Buf>(
 ) -> Result<TrackNamespace, NameError> {
     let count = get_int(buf, get)?;
     if !fields.contains(&count) {
-        return Err(NameError::ProtocolViolation(FIELD_COUNT_OUT_OF_RANGE));
+        return Err(NameError::FieldCount(FIELD_COUNT_OUT_OF_RANGE));
     }
     let mut namespace = Vec::with_capacity(count as usize);
     let mut total = 0u64;
@@ -71,7 +73,7 @@ pub(crate) fn get_track_namespace<B: Buf>(
         let len = get_int(buf, get)?;
         total = total.saturating_add(len);
         if total > MAX_FULL_TRACK_NAME_LENGTH {
-            return Err(NameError::ProtocolViolation(NAMESPACE_TOO_LONG));
+            return Err(NameError::TooLong(NAMESPACE_TOO_LONG));
         }
         namespace.push(take(buf, len as usize)?);
     }
@@ -85,7 +87,7 @@ pub(crate) fn get_track_name<B: Buf>(
 ) -> Result<TrackName, NameError> {
     let len = get_int(buf, get)?;
     if byte_length(namespace).saturating_add(len) > MAX_FULL_TRACK_NAME_LENGTH {
-        return Err(NameError::ProtocolViolation(FULL_TRACK_NAME_TOO_LONG));
+        return Err(NameError::TooLong(FULL_TRACK_NAME_TOO_LONG));
     }
     Ok(TrackName::from(take(buf, len as usize)?))
 }
@@ -95,10 +97,10 @@ pub(crate) fn check_track_namespace(
     fields: RangeInclusive<u64>,
 ) -> Result<(), NameError> {
     if !fields.contains(&(namespace.fields().len() as u64)) {
-        return Err(NameError::ProtocolViolation(FIELD_COUNT_OUT_OF_RANGE));
+        return Err(NameError::FieldCount(FIELD_COUNT_OUT_OF_RANGE));
     }
     if byte_length(namespace) > MAX_FULL_TRACK_NAME_LENGTH {
-        return Err(NameError::ProtocolViolation(NAMESPACE_TOO_LONG));
+        return Err(NameError::TooLong(NAMESPACE_TOO_LONG));
     }
     Ok(())
 }
@@ -110,7 +112,7 @@ pub(crate) fn check_track_name(
     if byte_length(namespace).saturating_add(name.as_bytes().len() as u64)
         > MAX_FULL_TRACK_NAME_LENGTH
     {
-        return Err(NameError::ProtocolViolation(FULL_TRACK_NAME_TOO_LONG));
+        return Err(NameError::TooLong(FULL_TRACK_NAME_TOO_LONG));
     }
     Ok(())
 }
@@ -215,10 +217,7 @@ mod tests {
         let result = get_track_namespace(&mut buf.freeze(), get_varint, 1..=32);
 
         // Assert
-        assert!(
-            matches!(result, Err(NameError::ProtocolViolation(_))),
-            "{result:?}"
-        );
+        assert!(matches!(result, Err(NameError::TooLong(_))), "{result:?}");
     }
 
     #[test]
@@ -236,10 +235,7 @@ mod tests {
         );
 
         // Assert
-        assert!(
-            matches!(result, Err(NameError::ProtocolViolation(_))),
-            "{result:?}"
-        );
+        assert!(matches!(result, Err(NameError::TooLong(_))), "{result:?}");
     }
 
     mod properties {

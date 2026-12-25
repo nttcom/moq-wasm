@@ -42,9 +42,10 @@ const PADDING_DATAGRAM: u64 = 0x132B_3E29;
 fn get_properties(buf: &mut impl Buf) -> Result<ExtensionHeaders, DecodeError> {
     let mut bytes = get_length_prefixed(buf)?;
     let pairs = get_key_value_pairs(&mut bytes).map_err(|error| match error {
-        DecodeError::NeedMoreData => {
-            DecodeError::protocol_violation("object properties overrun their length")
-        }
+        DecodeError::NeedMoreData => DecodeError::violation(
+            CloseCode::MalformedObject,
+            "object properties overrun their length",
+        ),
         violation => violation,
     })?;
     Ok(ExtensionHeaders::new(pairs))
@@ -110,7 +111,12 @@ fn get_subgroup_header(
         0b00 => Some(0),
         0b01 => None,
         0b10 => Some(get_vi64(buf)?),
-        _ => return Err(DecodeError::protocol_violation("reserved subgroup id mode")),
+        _ => {
+            return Err(DecodeError::violation(
+                CloseCode::InvalidStreamHeader,
+                "reserved subgroup id mode",
+            ));
+        }
     };
     let publisher_priority = if stream_type & SUBGROUP_DEFAULT_PRIORITY == 0 {
         Some(get_u8(buf)?)
@@ -348,7 +354,8 @@ impl StreamDecoder {
                     return Ok(StreamFrame::FetchHeader { request_id });
                 }
                 if !is_subgroup_type(stream_type) {
-                    return Err(DecodeError::protocol_violation(
+                    return Err(DecodeError::violation(
+                        CloseCode::InvalidStreamHeader,
                         "unknown unidirectional stream type",
                     ));
                 }
@@ -447,7 +454,8 @@ impl SubgroupState {
             None => ObjectStatus::Normal,
         };
         if status != ObjectStatus::Normal && !field.properties.key_value_pairs.is_empty() {
-            return Err(DecodeError::protocol_violation(
+            return Err(DecodeError::violation(
+                CloseCode::InvalidObjectStatus,
                 "properties on an object that is not Normal",
             ));
         }
@@ -913,6 +921,19 @@ pub(crate) fn decode_datagram(
     revision: Revision,
     data: &mut impl Buf,
 ) -> Result<Option<(u64, IncomingDatagram)>, DecodeError> {
+    get_datagram(revision, data).map_err(|error| match error {
+        // A datagram arrives whole.
+        DecodeError::NeedMoreData => {
+            DecodeError::violation(CloseCode::MalformedObject, "datagram is cut short")
+        }
+        violation => violation,
+    })
+}
+
+fn get_datagram(
+    revision: Revision,
+    data: &mut impl Buf,
+) -> Result<Option<(u64, IncomingDatagram)>, DecodeError> {
     let datagram_type = get_vi64(data)?;
     if datagram_type == PADDING_DATAGRAM {
         return Ok(None);
@@ -924,7 +945,8 @@ pub(crate) fn decode_datagram(
         ));
     }
     if datagram_type & DATAGRAM_STATUS != 0 && datagram_type & DATAGRAM_END_OF_GROUP != 0 {
-        return Err(DecodeError::protocol_violation(
+        return Err(DecodeError::violation(
+            CloseCode::InvalidStreamHeader,
             "a status datagram cannot end its group",
         ));
     }
@@ -944,7 +966,8 @@ pub(crate) fn decode_datagram(
     let properties = if datagram_type & DATAGRAM_PROPERTIES != 0 {
         let properties = get_properties(data)?;
         if properties.key_value_pairs.is_empty() {
-            return Err(DecodeError::protocol_violation(
+            return Err(DecodeError::violation(
+                CloseCode::MalformedObject,
                 "datagram properties bit with no properties",
             ));
         }
@@ -955,7 +978,8 @@ pub(crate) fn decode_datagram(
     let (status, payload) = if datagram_type & DATAGRAM_STATUS != 0 {
         let status = status_from_code(get_vi64(data)?)?;
         if status != ObjectStatus::Normal && !properties.key_value_pairs.is_empty() {
-            return Err(DecodeError::protocol_violation(
+            return Err(DecodeError::violation(
+                CloseCode::InvalidObjectStatus,
                 "properties on an object that is not Normal",
             ));
         }

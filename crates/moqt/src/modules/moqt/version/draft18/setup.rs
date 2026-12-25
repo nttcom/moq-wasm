@@ -1,5 +1,6 @@
 use super::{
     ControlChannel, Revision,
+    codec::CloseCode,
     message_stream::{MessageDecoder, MessageReceiver},
     messages::{Message, SetupMessage, encode_setup},
 };
@@ -9,22 +10,46 @@ use crate::modules::moqt::version::{
 };
 use crate::modules::{
     moqt::{
-        control_plane::control_messages::messages::parameters::authorization_token::AuthorizationToken,
-        data_plane::stream::stream_sender::StreamSender,
+        control_plane::{
+            constants::TerminationErrorCode,
+            control_messages::messages::parameters::authorization_token::AuthorizationToken,
+        },
+        data_plane::stream::{stream_receiver::StreamReceiveError, stream_sender::StreamSender},
+        domains::session_creator::close_setup,
     },
     telemetry::{current_traceparent, server_declares_trace_context},
     transport::{connect_target::ConnectTarget, transport_connection::BoxedConnection},
 };
 
-async fn receive_setup(peer: &mut MessageReceiver) -> anyhow::Result<SetupMessage> {
-    match peer.receive().await {
-        Ok(Some(Message::Setup(setup))) => Ok(setup),
-        Ok(Some(_)) => {
-            anyhow::bail!("Protocol violation: the control stream does not begin with SETUP")
-        }
+/// Closes the session when the peer's first message breaks a rule.
+async fn receive_setup(
+    revision: Revision,
+    transport_connection: &BoxedConnection,
+    peer: &mut MessageReceiver,
+) -> anyhow::Result<SetupMessage> {
+    let (close_code, error) = match peer.receive().await {
+        Ok(Some(Message::Setup(setup))) => return Ok(setup),
+        Ok(Some(_)) => (
+            Some(CloseCode::UnexpectedMessage),
+            anyhow::anyhow!("Protocol violation: the control stream does not begin with SETUP"),
+        ),
         Ok(None) => anyhow::bail!("Stream ended before receiving SETUP."),
-        Err(error) => anyhow::bail!("Stream failed before receiving SETUP: {error}"),
-    }
+        Err(error @ StreamReceiveError::Closed(_)) => {
+            anyhow::bail!("Stream failed before receiving SETUP: {error}")
+        }
+        Err(error) => (
+            peer.close_code(),
+            anyhow::anyhow!("Stream failed before receiving SETUP: {error}"),
+        ),
+    };
+    let code = match close_code {
+        Some(close_code) if revision == Revision::Draft23 => close_code as u32,
+        _ => revision
+            .version()
+            .termination_code(TerminationErrorCode::ProtocolViolation),
+    };
+    close_setup(transport_connection, code, "malformed SETUP").await;
+    Err(error)
 }
 
 fn client_setup(
@@ -66,7 +91,7 @@ pub(crate) async fn connect(
         transport_connection.accept_uni().await?,
         MessageDecoder(revision),
     );
-    let setup = receive_setup(&mut peer).await?;
+    let setup = receive_setup(revision, transport_connection, &mut peer).await?;
     tracing::debug!(?setup.implementation, "Received SETUP");
     if let Err(violation) = check_server_setup(setup.authority.as_deref(), setup.path.as_deref()) {
         return Err(violation
@@ -87,7 +112,7 @@ pub(crate) async fn accept(
         transport_connection.accept_uni().await?,
         MessageDecoder(revision),
     );
-    let client_setup = receive_setup(&mut peer).await?;
+    let client_setup = receive_setup(revision, transport_connection, &mut peer).await?;
     tracing::debug!(?client_setup.implementation, "Received SETUP");
     if let Err(violation) = check_client_setup(
         &transport_connection.negotiated_protocol(),
@@ -144,7 +169,10 @@ impl ServerHandshake {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::modules::moqt::version::Version;
+    use crate::modules::moqt::version::{
+        Version,
+        draft18::messages::{SETUP, SUBSCRIBE_NAMESPACE, frame},
+    };
     use crate::modules::test_support::{connect_transports_for, within};
 
     #[test]
@@ -199,6 +227,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_draft23_server_closes_on_a_bad_first_message_with_the_code_its_rule_names() {
+        // MAX_CONTROL_MESSAGE_SIZE (0x09) of 100 bytes
+        let small_size = frame(Revision::Draft23, SETUP, &[0x09, 0x01, 0x64]).unwrap();
+        // SUBSCRIBE_NAMESPACE before any SETUP
+        let not_setup = frame(Revision::Draft23, SUBSCRIBE_NAMESPACE, &[0, 1, 1, b'n', 0]).unwrap();
+        for (rule, first_message, code) in [
+            (
+                "MAX_CONTROL_MESSAGE_SIZE below 65535, §9.1.8",
+                small_size,
+                0x301,
+            ),
+            ("a first message other than SETUP, §9.1", not_setup, 0x303),
+        ] {
+            // Arrange
+            let (client, server) =
+                connect_transports_for("draft23-bad-setup", "moqt", Version::Draft23).await;
+            let control = StreamSender::new(client.open_uni().await.unwrap());
+            control.send(&first_message).await.unwrap();
+
+            // Act
+            let accepted = within(accept(Revision::Draft23, &server)).await;
+            let closed = within(client.closed()).await.code;
+
+            // Assert
+            assert!(accepted.is_err(), "{rule}");
+            assert_eq!(closed, Some(code), "{rule}");
+        }
+    }
+
+    #[tokio::test]
     async fn the_server_closes_a_native_quic_session_whose_path_is_malformed() {
         // Act
         let (error, code) = accept_client_setup_with("moqt", Some("localhost"), Some("moq")).await;
@@ -231,7 +289,9 @@ mod tests {
                 server.accept_uni().await.unwrap(),
                 MessageDecoder(Revision::Draft18),
             );
-            receive_setup(&mut peer).await.unwrap();
+            receive_setup(Revision::Draft18, &server, &mut peer)
+                .await
+                .unwrap();
             let control = StreamSender::new(server.open_uni().await.unwrap());
             let setup = SetupMessage {
                 authority: Some("localhost".to_string()),

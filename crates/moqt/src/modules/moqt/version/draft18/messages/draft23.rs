@@ -1148,6 +1148,35 @@ mod tests {
     }
 
     #[test]
+    fn oversized_and_unreadable_strings_have_their_own_close_codes() {
+        use crate::modules::moqt::version::draft18::codec::CloseCode;
+
+        // Arrange: PUBLISH_DONE with a 1025 byte Reason Phrase (§8.5), and a
+        // GOAWAY whose URI is not UTF-8 (§9.2)
+        let mut long_reason = bytes::BytesMut::from(&[0, 0, 0x84, 0x01][..]);
+        long_reason.extend_from_slice(&[b'r'; 1025]);
+        let not_utf8 = bytes::BytesMut::from(&[1, 0xFF, 0][..]);
+        for (message_type, payload, code) in [
+            (
+                super::super::PUBLISH_DONE,
+                long_reason,
+                CloseCode::FieldLengthExceeded,
+            ),
+            (super::GOAWAY, not_utf8, CloseCode::InvalidField),
+        ] {
+            // Act
+            let decoded = super::decode_payload(message_type, &mut payload.freeze());
+
+            // Assert
+            assert_eq!(
+                decoded.err().and_then(|error| error.close_code()),
+                Some(code),
+                "{message_type:#x}"
+            );
+        }
+    }
+
+    #[test]
     fn publish_state_notify_is_accepted() {
         // Arrange: PAUSED=1
         let bytes = [0x22, 0x03, 0x01, 0x11, 0x01];
