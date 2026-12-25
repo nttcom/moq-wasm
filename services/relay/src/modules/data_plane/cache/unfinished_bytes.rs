@@ -68,9 +68,14 @@ impl UnfinishedObject<'_> {
     #[must_use]
     pub(crate) fn add(&mut self, len: usize) -> bool {
         let len = len as u64;
-        let before = self.session.held.fetch_add(len, Ordering::Relaxed);
-        if before + len > self.session.limit {
-            self.session.held.fetch_sub(len, Ordering::Relaxed);
+        let added = self
+            .session
+            .held
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |held| {
+                held.checked_add(len)
+                    .filter(|held| *held <= self.session.limit)
+            });
+        if added.is_err() {
             return false;
         }
         self.held += len;
