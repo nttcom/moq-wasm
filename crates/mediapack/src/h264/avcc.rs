@@ -6,7 +6,10 @@ use crate::{
         annexb::with_start_codes,
         nal::{ACCESS_UNIT_DELIMITER, IDR_SLICE, PPS, SPS, SequenceParameterSet, nal_unit_type},
     },
-    parameter_sets::{NalDecoderConfig, NalKind, put_parameter_sets, read_parameter_sets},
+    parameter_sets::{
+        NalDecoderConfig, NalKind, ensure_parameter_set_limits, put_parameter_sets,
+        read_parameter_sets,
+    },
     sample::VideoConfig,
 };
 
@@ -37,30 +40,24 @@ impl AvcDecoderConfigurationRecord {
         );
         let nal_length_size = (data[4] & 0b11) + 1;
         let mut offset = 6;
-        let [max_sps, max_pps] = MAX_PARAMETER_SETS;
-        let mut total_bytes = 0;
-        let sps = read_parameter_sets(
-            data,
-            &mut offset,
-            (data[5] & 0x1F) as usize,
-            max_sps,
-            &mut total_bytes,
-        )?;
+        let sps = read_parameter_sets(data, &mut offset, (data[5] & 0x1F) as usize)?;
         ensure!(
             offset < data.len(),
             "AVC configuration record missing PPS count"
         );
         let pps_count = data[offset] as usize;
         offset += 1;
-        let pps = read_parameter_sets(data, &mut offset, pps_count, max_pps, &mut total_bytes)?;
-        Ok(Self {
+        let pps = read_parameter_sets(data, &mut offset, pps_count)?;
+        let record = Self {
             profile_idc: data[1],
             profile_compatibility: data[2],
             level_idc: data[3],
             nal_length_size,
             sps,
             pps,
-        })
+        };
+        ensure_parameter_set_limits::<Self>(record.parameter_sets())?;
+        Ok(record)
     }
 
     pub fn from_parameter_sets(sps: Vec<Bytes>, pps: Vec<Bytes>) -> Result<Self> {

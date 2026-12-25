@@ -7,8 +7,8 @@ use crate::{
         SLICES, SPS, SequenceParameterSet, VPS, nal_unit_type,
     },
     parameter_sets::{
-        NalDecoderConfig, NalKind, put_parameter_sets, read_parameter_set, read_parameter_sets,
-        read_record,
+        NalDecoderConfig, NalKind, ensure_parameter_set_limits, put_parameter_sets,
+        read_parameter_set, read_parameter_sets, read_record,
     },
     sample::VideoConfig,
 };
@@ -64,7 +64,6 @@ impl HevcDecoderConfigurationRecord {
         };
         let mut offset = FIXED_LENGTH + 1;
         let [max_vps, max_sps, max_pps] = MAX_PARAMETER_SETS;
-        let mut total_bytes = 0;
         for _ in 0..data[FIXED_LENGTH] {
             let header = read_record(data, &mut offset, 3)?;
             let count = usize::from(u16::from_be_bytes([header[1], header[2]]));
@@ -79,8 +78,13 @@ impl HevcDecoderConfigurationRecord {
                     continue;
                 }
             };
-            *sets = read_parameter_sets(data, &mut offset, count, max_count, &mut total_bytes)?;
+            ensure!(
+                count <= max_count,
+                "more than {max_count} parameter sets of one kind"
+            );
+            *sets = read_parameter_sets(data, &mut offset, count)?;
         }
+        ensure_parameter_set_limits::<Self>(record.parameter_sets())?;
         Ok(record)
     }
 
