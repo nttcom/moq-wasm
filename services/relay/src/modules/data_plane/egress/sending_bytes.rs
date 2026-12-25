@@ -66,7 +66,7 @@ impl SendingBytes {
 
     /// Holds the bytes of a complete object. When that takes a wait, the
     /// object is dropped meanwhile and read from `cache` again, and `None`
-    /// means it left the cache.
+    /// means it left the cache or another length replaced it.
     pub(crate) async fn hold_object(
         &self,
         cache: &TrackCache,
@@ -79,6 +79,45 @@ impl SendingBytes {
         let at = object.object.location;
         drop(object);
         let permit = self.hold(len).await;
-        Some((permit, cache.planned_object(at)?))
+        let object = cache
+            .planned_object(at)
+            .filter(|object| object.loaded_memory_len() == len)?;
+        Some((permit, object))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use bytes::Bytes;
+
+    use super::*;
+    use crate::modules::test_support::relay_harness::fixtures::{
+        cached_object::{insert_closed_group, stream_object_with_payload},
+        location,
+    };
+
+    #[tokio::test(start_paused = true)]
+    async fn an_object_replaced_by_a_longer_one_during_the_wait_is_not_held() {
+        // Arrange: the object waits for room and leaves the cache meanwhile
+        let cache = TrackCache::new();
+        insert_closed_group(&cache, 0, &[0]);
+        let object = cache.planned_object(location(0, 0)).unwrap();
+        let sending_bytes = SendingBytes::with_limit(10_000);
+        let room = sending_bytes.try_hold(10_000).unwrap();
+        let mut held = std::pin::pin!(sending_bytes.hold_object(&cache, object));
+        let waiting = tokio::time::timeout(Duration::from_millis(1), held.as_mut()).await;
+        assert!(waiting.is_err());
+        cache.evict(Duration::ZERO);
+        assert!(cache.planned_object(location(0, 0)).is_none());
+        let longer = stream_object_with_payload(0, 0, Bytes::from(vec![0; 1_000]));
+        cache.insert(longer).unwrap();
+
+        // Act
+        drop(room);
+
+        // Assert
+        assert!(held.await.is_none());
     }
 }
