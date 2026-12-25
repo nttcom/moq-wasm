@@ -3,10 +3,7 @@ use std::{collections::VecDeque, fmt, time::Duration};
 use bytes::Bytes;
 
 use crate::{
-    modules::moqt::{
-        control_plane::control_messages::key_value_pair::{KeyValuePair, VariantType},
-        domains::fetch_range::{FetchRangeError, resolve_fetch_range},
-    },
+    modules::moqt::domains::fetch_range::{FetchRangeError, resolve_fetch_range},
     object::{ExtensionHeaders, ForwardingPreference, Location},
 };
 
@@ -19,9 +16,13 @@ pub(super) struct CachedObject {
     pub(super) payload: Bytes,
 }
 
-/// The payload and extension header bytes one `Retention::For` cache holds,
-/// unless its newest object alone is larger.
+/// The bytes one `Retention::For` cache holds (`Entry::bytes`), unless its
+/// newest object alone is larger.
 const MAX_CACHED_BYTES: usize = 64 * 1024 * 1024;
+
+/// What an object counts besides its payload and extension headers, so that
+/// empty objects are bounded too.
+const OBJECT_OVERHEAD_BYTES: usize = 256;
 
 struct Entry {
     object: CachedObject,
@@ -30,20 +31,9 @@ struct Entry {
 
 impl Entry {
     fn bytes(&self) -> usize {
-        let extensions: usize = self
-            .object
-            .extension_headers
-            .key_value_pairs
-            .iter()
-            .map(|pair| {
-                size_of::<KeyValuePair>()
-                    + match &pair.value {
-                        VariantType::Odd(value) => value.len(),
-                        VariantType::Even(_) => 0,
-                    }
-            })
-            .sum();
-        self.object.payload.len() + extensions
+        self.object.payload.len()
+            + self.object.extension_headers.memory_len()
+            + OBJECT_OVERHEAD_BYTES
     }
 }
 
@@ -51,9 +41,10 @@ impl Entry {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Retention {
     /// Each object is served until this long after it was written, so
-    /// `Duration::ZERO` serves none. A track also holds at most 64 MiB of
-    /// payload and extension header bytes: writing beyond that drops the oldest
-    /// objects first, however young, and never the newest one.
+    /// `Duration::ZERO` serves none. A track also holds at most 64 MiB,
+    /// counting each object's payload, extension headers and 256 bytes:
+    /// writing beyond that drops the oldest objects first, however young, and
+    /// never the newest one.
     For(Duration),
     /// Only the newest object is served, however old it is.
     NewestOnly,
@@ -185,7 +176,9 @@ fn before_end(location: Location, end: Location) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::modules::test_support::location;
+    use crate::modules::{
+        moqt::control_plane::control_messages::key_value_pair::KeyValuePair, test_support::location,
+    };
 
     const RETENTION: Duration = Duration::from_secs(30);
     const START: Duration = Duration::from_secs(1_000);
@@ -348,6 +341,25 @@ mod tests {
     }
 
     #[test]
+    fn objects_without_payload_or_extension_headers_count_against_the_byte_limit() {
+        // Arrange
+        let mut cache = ObjectCache::new(Retention::For(Duration::MAX));
+        let fitting = MAX_CACHED_BYTES / OBJECT_OVERHEAD_BYTES;
+
+        // Act
+        for object_id in 0..=fitting as u64 {
+            let empty = CachedObject {
+                payload: Bytes::new(),
+                ..object(0, object_id)
+            };
+            cache.insert(empty, START);
+        }
+
+        // Assert
+        assert_eq!(cache.entries.len(), fitting);
+    }
+
+    #[test]
     fn serves_no_object_past_its_retention_without_a_later_insert() {
         // Arrange
         let mut cache = ObjectCache::new(Retention::For(RETENTION));
@@ -503,7 +515,7 @@ mod tests {
                         .iter()
                         .rev()
                         .take_while(|size| {
-                            total += **size + size_of::<KeyValuePair>();
+                            total += **size + size_of::<KeyValuePair>() + OBJECT_OVERHEAD_BYTES;
                             total <= MAX_CACHED_BYTES
                         })
                         .count()

@@ -27,6 +27,21 @@ impl ExtensionHeaders {
         Self { key_value_pairs }
     }
 
+    /// The bytes the decoded pairs take in memory, for caches that bound what
+    /// they hold.
+    pub fn memory_len(&self) -> usize {
+        self.key_value_pairs
+            .iter()
+            .map(|pair| {
+                size_of::<KeyValuePair>()
+                    + match &pair.value {
+                        VariantType::Odd(value) => value.len(),
+                        VariantType::Even(_) => 0,
+                    }
+            })
+            .sum()
+    }
+
     pub fn from_immutable_extensions(values: Vec<Bytes>) -> Self {
         let mut headers = Self::default();
         for value in values {
