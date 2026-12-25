@@ -11,7 +11,7 @@ use http_server::{
 };
 use hyper::{Method, Request, StatusCode, body::Incoming, http::request::Parts};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::net::TcpListener;
 use tracing::Instrument;
 
@@ -171,14 +171,15 @@ async fn bots(state: &ServerState, head: &Parts, peer: SocketAddr, body: Incomin
             tracing::info!(%app_id, bot_type, error = "rate_limited", "bot request refused");
             return error_response(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
         }
-        let Some(body) = read_json::<Value, _>(body).await else {
+        // An object only: bot-dispatcher's serde struct would also read an array.
+        let Some(body) = read_json::<Map<String, Value>, _>(body).await else {
             return error_response(StatusCode::BAD_REQUEST, "invalid_request");
         };
         if body.get("stay_when_empty") == Some(&Value::Bool(true)) {
             tracing::info!(%app_id, bot_type, error = "forbidden", "bot request refused");
             return error_response(StatusCode::FORBIDDEN, "forbidden");
         }
-        Some(body)
+        Some(Value::Object(body))
     } else {
         None
     };
@@ -679,5 +680,30 @@ mod tests {
         assert_eq!(staying_body, json!({ "error": "forbidden" }));
         assert_eq!(calls_after_staying, 0);
         assert_eq!(leaving, StatusCode::CREATED);
+    }
+
+    #[tokio::test]
+    async fn a_page_cannot_launch_a_bot_with_an_array_body() {
+        // Arrange
+        let bots = fake_bots().await;
+        let server = start_server(10, recorder_proxy(bots.url(), 10)).await;
+        let (token, app_id) = page_token();
+
+        // Act: bot-dispatcher would read the array as its fields in order
+        let response = reqwest::Client::new()
+            .post(format!("{}/bots/recorder", server.base_url))
+            .bearer_auth(&token)
+            .json(&json!([format!("{app_id}/room"), null, true]))
+            .send()
+            .await
+            .unwrap();
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            response.json::<Value>().await.unwrap(),
+            json!({ "error": "invalid_request" })
+        );
+        assert!(bots.requests().is_empty());
     }
 }
