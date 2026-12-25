@@ -38,7 +38,7 @@ One row per module declared in `crates/broadcast/src/lib.rs`.
 | `following` (`following.rs`) | SDK remote-broadcast streams: `TrackFollower` (`TrackStart`, `RESUBSCRIBE_DELAY`), `CatalogStream`, and `EventTimelineFollower`. | [Reading a Broadcast](#reading-a-broadcast) |
 | `group_alignment` (`group_alignment.rs`) | `GroupAlignment` (wall-clock-seeded group IDs by keyframe presentation time, remembering 64 keyframes, lookup helpers) and `StartedGroups` (monotonic `GroupBoundary`). | [Group Alignment](#group-alignment) |
 | `media_source` (`media_source.rs`, `media_source/`) | `MediaSource`/`MediaSourceConfig` (LOC demuxing, `SourceEnding` teardown), `MediaRendition`, `DemandChanges` unread-state queue, and `RenditionTask` (300-slot command channel, 4 config-reserved slots). | [Media Sources of the SDKs](#media-sources-of-the-sdks) |
-| `media_timeline` (`media_timeline.rs`) | `MediaTimeline`: appends `[pts_ms, [group_id, 0], encoded_at_ms]` records, evicts records older than 60 s of retention, serializes to JSON. | [Media Timeline (draft-ietf-moq-msf-02 §7)](#media-timeline-draft-ietf-moq-msf-02-7) |
+| `media_timeline` (`media_timeline.rs`) | `MediaTimeline`: appends `[pts_ms, [group_id, 0], encoded_at_ms]` records, evicts records older than 60 s of retention and all but the newest 1,000, serializes to JSON. | [Media Timeline (draft-ietf-moq-msf-02 §7)](#media-timeline-draft-ietf-moq-msf-02-7) |
 | `namespace_path` (`namespace_path.rs`) | `join_namespace` and `parse_namespace_path`: the `/`-joined namespace text form with `%25`/`%2F` escaping. | [Core Types & Pipeline](#core-types--pipeline) |
 | `publish_queue` (`publish_queue.rs`) | `PublishQueue`/`QueueConsumer`: bounded 2,310-slot queue (8 reserved for configs) holding at most 64 MiB of sample data, video drop until a keyframe fits, `keyframe_requests` notification, `PushOutcome`, ordered track removals. | [Core Types & Pipeline](#core-types--pipeline), [Group Alignment](#group-alignment) |
 | `reader` (`reader.rs`, `reader/`) | `BroadcastReader` and `TrackReceiveTask`: subscribes selected video (`NextGroupStart`, `NEW_GROUP_REQUEST = 0`) and audio (`LargestObject`), demuxes LOC objects into one `MediaEvent` channel from a shared `StartPoint`. | [Reading a Broadcast](#reading-a-broadcast) |
@@ -121,7 +121,7 @@ On a session with the default `ClientConfig::follow_go_away` (draft-14 §3.5 / �
 ### Media Timeline (draft-ietf-moq-msf-02 §7)
 Every writer publishes `<video>_timeline` (default `video_timeline`), even without video, covering its cataloged video/renditions/audio and CMAF siblings (`depends` = `renderGroup` if exclusive per §7.2, else track names).
 - At each group start (driven by video when active, else audio), appends `[pts, [group_id, 0], encode_wallclock]` (both times = capture timestamp) and publishes the accumulated list in a new timeline group.
-- Evicts entries older than relay cache retention; a restarted writer starts an empty timeline.
+- Evicts entries older than relay cache retention, and keeps at most the newest 1,000; a restarted writer starts an empty timeline.
 
 ## Reading a Broadcast
 
