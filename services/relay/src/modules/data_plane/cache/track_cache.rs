@@ -117,6 +117,9 @@ struct Eviction {
 impl Eviction {
     fn remove(&mut self, ledger: &mut Ledger, at: moqt::object::Location) {
         if let Some(object) = ledger.objects.remove(&at) {
+            if object.arrival > ledger.forgotten_at {
+                ledger.evicted_largest = ledger.evicted_largest.max(Some(at));
+            }
             ledger.forget_datagram_arrival(&object);
             ledger.record_evicted(object.subgroup_key(), at.object_id);
             ledger
@@ -444,6 +447,9 @@ impl TrackCache {
                     object.datagram_arrival_seq = Some(seq);
                     recorded_arrival = Some(seq);
                 }
+                ledger.arrivals += 1;
+                object.arrival = ledger.arrivals;
+                object.arrived_live = live;
                 let object = Arc::new(object);
                 ledger.eviction_queues.track(&object);
                 if object.persisted {
@@ -455,7 +461,6 @@ impl TrackCache {
                 true
             }
         };
-        ledger.remembered_largest = ledger.remembered_largest.max(Some(at));
         if let Some(cached) = ledger.objects.get(&at).cloned() {
             ledger.record_forwarding(&cached.object);
         }
@@ -528,10 +533,21 @@ impl TrackCache {
         self.read().largest_known()
     }
 
+    /// The number to give `largest_before` for what is known now.
+    pub(crate) fn arrivals(&self) -> u64 {
+        self.read().arrivals
+    }
+
+    /// The Largest Object of the track as of `arrival`; see
+    /// `Ledger::largest_before`.
+    pub(crate) fn largest_before(&self, arrival: u64) -> Option<moqt::object::Location> {
+        self.read().largest_before(arrival)
+    }
+
     /// Records the Largest Object a publisher of the track reported.
     pub(crate) fn note_largest(&self, largest: moqt::object::Location) {
         let mut ledger = self.write();
-        ledger.remembered_largest = ledger.remembered_largest.max(Some(largest));
+        ledger.stated_largest = ledger.stated_largest.max(Some(largest));
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -722,7 +738,9 @@ impl TrackCache {
         let mut ledger = self.write();
         ledger.publisher_left_at = Some(Instant::now());
         // Another publisher may start the track over at lower Locations.
-        ledger.remembered_largest = None;
+        ledger.stated_largest = None;
+        ledger.evicted_largest = None;
+        ledger.forgotten_at = ledger.arrivals;
     }
 
     pub(crate) fn end_live_ingest(&self) {
@@ -912,6 +930,7 @@ mod model_based_tests;
 mod tests {
     mod arriving_object;
     mod eviction_sequences;
+    mod largest_before;
 
     use bytes::Bytes;
     use moqt::object::ObjectStatus;
