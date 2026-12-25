@@ -49,7 +49,6 @@ pub(super) struct Entry {
     pub(super) check: Check,
     /// Empty once the publisher's session ended.
     pub(super) publisher: String,
-    pub(super) follow_up: bool,
     pub(super) offered: bool,
 }
 
@@ -218,7 +217,6 @@ impl Entry {
                 other => panic!("unknown Check {other}"),
             },
             publisher: string(&e["pub"]),
-            follow_up: boolean(&e["followUp"]),
             offered: boolean(&e["offered"]),
         }
     }

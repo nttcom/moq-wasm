@@ -8,13 +8,16 @@ use std::{
 use tokio::sync::{oneshot, watch};
 
 use crate::modules::{
-    domain::{session_id::SessionId, track_key::TrackKey},
+    domain::{
+        session_id::SessionId,
+        track_key::{TrackKey, TrackNamespace},
+    },
     session::session_repository::SessionRepository,
 };
 
 /// Jobs a client session may have waiting before it is closed for not keeping
 /// up.
-const MAX_WAITING: usize = 16 * 1024;
+pub(crate) const MAX_WAITING: usize = 16 * 1024;
 
 type Job = Pin<Box<dyn Future<Output = ()> + Send>>;
 
@@ -24,6 +27,9 @@ type Job = Pin<Box<dyn Future<Output = ()> + Send>>;
 pub(crate) enum LatestJob {
     ForwardState(TrackKey),
     NewGroupRequest(TrackKey),
+    Announcement(TrackNamespace),
+    /// Keyed by the publisher that withdrew the namespace.
+    Withdrawal(TrackNamespace, SessionId),
 }
 
 /// What is waiting to be sent to each session, so that no caller waits for a
@@ -89,18 +95,9 @@ fn lock(queues: &Mutex<Queues>) -> MutexGuard<'_, Queues> {
 }
 
 impl SessionQueues {
-    /// Queues `job` behind those already waiting for the session. A client
-    /// session with too many of them is closed.
-    pub(crate) async fn push(
-        &self,
-        sessions: &tokio::sync::Mutex<SessionRepository>,
-        session_id: SessionId,
-        job: impl Future<Output = ()> + Send + 'static,
-    ) {
-        self.push_latest(sessions, session_id, None, job).await;
-    }
-
-    /// Like `push`, but drops `job` while one named `latest` waits.
+    /// Queues `job` behind those already waiting for the session, or drops it
+    /// while one named `latest` waits. A client session with too many of them
+    /// is closed.
     pub(crate) async fn push_latest(
         &self,
         sessions: &tokio::sync::Mutex<SessionRepository>,
@@ -169,13 +166,17 @@ impl SessionQueues {
     }
 
     /// Runs `job` behind those already waiting for the session and returns once
-    /// it has ended or been dropped.
+    /// it has ended or been dropped. Jobs pushed after it are not dropped for
+    /// ones waiting before it, which would run too early to see its effect.
     pub(crate) async fn run_in_turn(
         &self,
         session_id: SessionId,
         job: impl Future<Output = ()> + Send + 'static,
     ) {
         let (done, ended) = oneshot::channel();
+        if let Some(queue) = lock(&self.queues).get_mut(&session_id) {
+            queue.latest_waiting.clear();
+        }
         self.add(session_id, None, async move {
             job.await;
             let _ = done.send(());
@@ -222,11 +223,11 @@ mod tests {
         let queues = SessionQueues::default();
         let (release, released) = oneshot::channel::<()>();
         queues
-            .push(&sessions, CLIENT, async {
+            .push_latest(&sessions, CLIENT, None, async {
                 let _ = released.await;
             })
             .await;
-        queues.push(&sessions, CLIENT, async {}).await;
+        queues.push_latest(&sessions, CLIENT, None, async {}).await;
         tokio::task::yield_now().await;
 
         // Act
@@ -260,14 +261,18 @@ mod tests {
         let queues = SessionQueues::default();
         for session_id in [CLIENT, RELAY] {
             for _ in 0..MAX_WAITING {
-                queues.push(&sessions, session_id, async {}).await;
+                queues
+                    .push_latest(&sessions, session_id, None, async {})
+                    .await;
             }
         }
         let closes_at_the_bound = client.closes();
 
         // Act
         for session_id in [CLIENT, RELAY] {
-            queues.push(&sessions, session_id, async {}).await;
+            queues
+                .push_latest(&sessions, session_id, None, async {})
+                .await;
         }
 
         // Assert

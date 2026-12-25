@@ -19,13 +19,16 @@ use crate::modules::test_support::{namespace_steps::NamespaceStep, steps::Steps}
 use crate::modules::{
     domain::{session_id::SessionId, track_key::TrackNamespace},
     namespace_registry::{
-        announcement::{Announcement, AnnouncementId, Delivery},
+        announcement::{Announcement, AnnouncementId, AnnouncementKind, Delivery},
         keyed_locks::{KeyedGuard, KeyedLocks},
         namespace_state::NamespaceState,
         publish_namespace_response_task::PublishNamespaceResponseTask,
         routes::NamespaceRoute,
     },
-    session::{session_queues::SessionQueues, session_repository::SessionRepository},
+    session::{
+        session_queues::{LatestJob, SessionQueues},
+        session_repository::SessionRepository,
+    },
 };
 
 #[derive(Default)]
@@ -61,7 +64,8 @@ impl NamespaceRegistry {
     }
 
     /// Queues `announcement` behind those already waiting for its session.
-    /// Whether to send it is decided when its turn comes.
+    /// Whether to send it is decided when its turn comes, so one announcement
+    /// of a namespace waits per session, and one withdrawal per publisher.
     pub(crate) async fn enqueue(
         self: &Arc<Self>,
         sessions: &Arc<tokio::sync::Mutex<SessionRepository>>,
@@ -71,14 +75,17 @@ impl NamespaceRegistry {
     }
 
     /// Like `enqueue`; `follow_up` goes right after `announcement`, if that one
-    /// was sent.
+    /// was sent. Every `PublisherWithdrew` needs its `StillPublishedBy`: a
+    /// waiting announcement of the namespace may run before the withdrawal and
+    /// stand for one queued after it.
     pub(crate) async fn enqueue_followed_by(
         self: &Arc<Self>,
         sessions: &Arc<tokio::sync::Mutex<SessionRepository>>,
         announcement: Announcement,
-        follow_up: Option<Announcement>,
+        follow_up: Announcement,
     ) {
-        self.push(sessions, announcement, follow_up, None).await;
+        self.push(sessions, announcement, Some(follow_up), None)
+            .await;
     }
 
     /// Like `enqueue`, but waits until the announcement is sent or dropped and
@@ -113,6 +120,18 @@ impl NamespaceRegistry {
     ) {
         let session_id = announcement.session_id;
         let span = announcement.span();
+        // A job somebody waits for must run.
+        let latest = match announcement.kind {
+            _ if done.is_some() => None,
+            AnnouncementKind::Published { .. } => Some(LatestJob::Announcement(
+                announcement.track_namespace.clone(),
+            )),
+            AnnouncementKind::PublisherWithdrew { publisher, .. } => Some(LatestJob::Withdrawal(
+                announcement.track_namespace.clone(),
+                publisher,
+            )),
+            _ => None,
+        };
         let follow_up = follow_up.map(|follow_up| (follow_up.span(), follow_up));
         let registry = self.clone();
         let repository = sessions.clone();
@@ -131,7 +150,9 @@ impl NamespaceRegistry {
                 let _ = done.send(sent);
             }
         };
-        self.announcements.push(sessions, session_id, job).await;
+        self.announcements
+            .push_latest(sessions, session_id, latest, job)
+            .await;
     }
 
     async fn send_announcement(

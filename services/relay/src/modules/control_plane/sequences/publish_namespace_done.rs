@@ -56,16 +56,7 @@ impl PublishNamespaceDone {
             }
         };
 
-        Self::notify_local_subscribers(
-            ctx,
-            session_id,
-            is_client_session,
-            track_namespace,
-            // A DONE that arrives late, while the session publishes the
-            // namespace again, is followed by the announcement.
-            Some(session_id),
-        )
-        .await;
+        Self::notify_local_subscribers(ctx, session_id, is_client_session, track_namespace).await;
 
         if !is_client_session {
             Self::end_relay_namespace_subscription(ctx, session_id, track_namespace).await;
@@ -87,7 +78,6 @@ impl PublishNamespaceDone {
         publisher_session_id: SessionId,
         publisher_is_client: bool,
         track_namespace: &TrackNamespace,
-        still_published_by: Option<SessionId>,
     ) {
         #[cfg(test)]
         ctx.namespaces
@@ -100,11 +90,15 @@ impl PublishNamespaceDone {
             publisher_is_client,
         );
         for withdrawal in withdrawals {
-            let follow_up = still_published_by.map(|publisher| Announcement {
+            // Sent if the publisher holds the namespace again, as after a DONE
+            // that arrives late.
+            let follow_up = Announcement {
                 session_id: withdrawal.session_id,
                 track_namespace: track_namespace.clone(),
-                kind: AnnouncementKind::StillPublishedBy { publisher },
-            });
+                kind: AnnouncementKind::StillPublishedBy {
+                    publisher: publisher_session_id,
+                },
+            };
             ctx.namespaces
                 .enqueue_followed_by(&ctx.forwarder.repository, withdrawal, follow_up)
                 .await;

@@ -98,7 +98,6 @@ async fn cleanup_removed_session(
             removed_session_id,
             was_client,
             &track_namespace,
-            None,
         )
         .await;
         if was_client {

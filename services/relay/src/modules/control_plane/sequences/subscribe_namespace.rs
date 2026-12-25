@@ -784,7 +784,6 @@ mod tests {
                     withdrawn_session,
                     true,
                     &ns(withdrawn),
-                    None,
                 )
                 .await;
             }
@@ -1753,7 +1752,6 @@ mod tests {
             PUBLISHER_SESSION,
             true,
             &ns("room/alice"),
-            None,
         )
         .await;
         ctx.namespaces.flush_announcements().await;

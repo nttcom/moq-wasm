@@ -92,11 +92,12 @@ module namespace_announcements {
     | CWithdrawn   // a withdrawal: nobody but `pub` publishes it
     | CStillBy     // the announcement after a late DONE: `pub` publishes it
 
-  // `pub` is "" once its session ended: it publishes nothing, and a session
-  // connecting under the same name is another one. `followUp`: a `CStillBy`
-  // announcement goes right after this withdrawal if it is sent. `offered`:
-  // the SUBSCRIBE_NAMESPACE waits for this entry.
-  type Entry = { ns: str, check: Check, pub: str, followUp: bool, offered: bool }
+  // `pub` is "" once its session ended and its cleanup queued every
+  // withdrawal: it publishes nothing, and a session connecting under the same
+  // name is another one. A `CStillBy` announcement goes right after a
+  // `CWithdrawn` one that is sent. `offered`: the SUBSCRIBE_NAMESPACE waits
+  // for this entry.
+  type Entry = { ns: str, check: Check, pub: str, offered: bool }
 
   type SubPhase =
     | SIdle
@@ -253,14 +254,34 @@ module namespace_announcements {
 
   // --- Queues -----------------------------------------------------------
 
-  pure def entry(n: str, check: Check, p: str, followUp: bool): Entry =
-    { ns: n, check: check, pub: p, followUp: followUp, offered: false }
+  pure def entry(n: str, check: Check, p: str): Entry =
+    { ns: n, check: check, pub: p, offered: false }
+
+  // `e` adds nothing while an entry waits that is not `offered` and would send
+  // the same: the same namespace and check, and for a withdrawal the same
+  // publisher (`LatestJob`). The head is being delivered and no longer waits.
+  pure def waits(q: List[Entry], e: Entry): bool =
+    q.indices().exists(i =>
+      val w = q[i]
+      and {
+        i > 0,
+        not(w.offered),
+        w.ns == e.ns,
+        w.check == e.check,
+        e.check != CWithdrawn or w.pub == e.pub,
+      })
 
   // `e` queued for every subscriber of its namespace.
   pure def enqueue(st: State, e: Entry): State =
     val wanting = subscribersOf(st, e.ns)
     { ...st, queue: st.queue.keys().mapBy(x =>
-        if (wanting.contains(x)) st.queue.get(x).append(e) else st.queue.get(x)) }
+        if (wanting.contains(x) and not(waits(st.queue.get(x), e))) st.queue.get(x).append(e)
+        else st.queue.get(x)) }
+
+  // The entries of a publisher whose session ended.
+  pure def forgetPublisher(st: State, p: str): State =
+    { ...st, queue: st.queue.keys().mapBy(x =>
+        st.queue.get(x).foldl([], (q, e) => q.append(if (e.pub == p) { ...e, pub: "" } else e))) }
 
   pure def setSub(st: State, x: str, t: SubTask): State = { ...st, subTasks: st.subTasks.set(x, t) }
 
@@ -271,7 +292,7 @@ module namespace_announcements {
     if (t.todo == Set()) setSub(st, x, idleSub)
     else
       val n = first(t.todo)
-      val queued = st.queue.get(x).append({ ...entry(n, CPublished, "", false), offered: true })
+      val queued = st.queue.get(x).append({ ...entry(n, CPublished, ""), offered: true })
       setSub({ ...st, queue: st.queue.set(x, queued) }, x, { ...t, todo: t.todo.exclude(Set(n)) })
 
   // The delivery task of one session: the decision, `record` and the send of
@@ -291,8 +312,8 @@ module namespace_announcements {
     val r = if (wanted) record(s, x, e.ns, kind) else { st: s, sent: false }
     val sent = if (r.sent) deliver(r.st, x, e.ns, kind) else r.st
     val after =
-      if (r.sent and e.followUp)
-        List(entry(e.ns, CStillBy, e.pub, false)).concat(rest)
+      if (r.sent and e.check == CWithdrawn)
+        List(entry(e.ns, CStillBy, e.pub)).concat(rest)
       else rest
     val popped = { ...sent, queue: sent.queue.set(x, after) }
     s' = if (e.offered) offerNext(popped, x) else popped,
@@ -319,7 +340,7 @@ module namespace_announcements {
     all {
       t.phase == PRouting,
       val routed = { ...s, pubRoutes: s.pubRoutes.union(Set(t.ns)) }
-      s' = setPub(enqueue(routed, entry(t.ns, CPublished, p, false)), p, idlePub),
+      s' = setPub(enqueue(routed, entry(t.ns, CPublished, p)), p, idlePub),
     },
   }
 
@@ -332,7 +353,7 @@ module namespace_announcements {
       t.phase == PRouting,
       not(s.pubRoutes.contains(t.ns)),
       val left = { ...s, pubs: s.pubs.exclude(Set(mine)) }
-      val withdrawn = enqueue(left, entry(t.ns, CWithdrawn, p, false))
+      val withdrawn = enqueue(left, entry(t.ns, CWithdrawn, p))
       s' = setPub(reconcilePub(withdrawn, t.ns), p, idlePub),
     },
   }
@@ -359,7 +380,7 @@ module namespace_announcements {
     val t = s.pubTasks.get(p)
     all {
       t.phase == PUnregistered,
-      val queued = enqueue(s, entry(t.ns, CWithdrawn, p, true))
+      val queued = enqueue(s, entry(t.ns, CWithdrawn, p))
       s' = setPub(if (t.reconciles) reconcilePub(queued, t.ns) else queued, p, idlePub),
     },
   }
@@ -373,10 +394,10 @@ module namespace_announcements {
     val leaving = own.map(q => q.ns).filter(n => not(left.exists(q => q.ns == n)))
     all {
       own != Set(),
-      val gone = { ...s, pubs: left, queue: s.queue.keys().mapBy(x =>
-        s.queue.get(x).foldl([], (q, e) => q.append(if (e.pub == p) { ...e, pub: "" } else e))) }
-      s' = setPub(gone, p,
-        if (leaving == Set()) idlePub else { ...idlePub, phase: PLeaving, leaving: leaving }),
+      val gone = { ...s, pubs: left }
+      s' =
+        if (leaving == Set()) setPub(forgetPublisher(gone, p), p, idlePub)
+        else setPub(gone, p, { ...idlePub, phase: PLeaving, leaving: leaving }),
     },
   }
 
@@ -386,9 +407,10 @@ module namespace_announcements {
       t.phase == PLeaving,
       val n = first(t.leaving)
       val leaving = t.leaving.exclude(Set(n))
-      val queued = reconcilePub(enqueue(s, entry(n, CWithdrawn, "", false)), n)
-      s' = setPub(queued, p,
-        if (leaving == Set()) idlePub else { ...t, ns: n, leaving: leaving }),
+      val queued = reconcilePub(enqueue(s, entry(n, CWithdrawn, p)), n)
+      s' =
+        if (leaving == Set()) setPub(forgetPublisher(queued, p), p, idlePub)
+        else setPub(queued, p, { ...t, ns: n, leaving: leaving }),
     },
   }
 
