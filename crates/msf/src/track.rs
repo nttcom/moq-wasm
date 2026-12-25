@@ -329,6 +329,7 @@ mod tests {
             in_render_group("video", Some(1)),
             in_render_group("audio", Some(1)),
             in_render_group("screen", None),
+            in_render_group("unrelated", Some(2)),
             timeline.clone(),
         ];
 
