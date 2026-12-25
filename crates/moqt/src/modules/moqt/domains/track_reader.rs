@@ -130,7 +130,7 @@ impl TrackReader {
         let receiver = async move {
             let mut subscriber = subscriber;
             if let Some(sent) = joining_fetch {
-                let option = FetchOption::default();
+                let option = joining_option(&subscription);
                 let remainder = joining_remainder(&subscription, 0, &option);
                 let fetch = subscriber.fetch_answered(sent, &option, remainder).await;
                 send_fetched_group(&mut subscriber, fetch, fetch_sender).await;
@@ -153,7 +153,7 @@ impl TrackReader {
             let mut subscriber = subscriber;
             if matches!(subscription.content_exists(), ContentExists::True { .. }) {
                 let fetch = subscriber
-                    .fetch_relative_joining(&subscription, 0, FetchOption::default())
+                    .fetch_relative_joining(&subscription, 0, joining_option(&subscription))
                     .await;
                 send_fetched_group(&mut subscriber, fetch, fetch_sender).await;
             }
@@ -212,7 +212,7 @@ impl TrackReader {
                             .reached(TrackReaderStep::Fetch, &held);
                         tracing::debug!(largest_group, "no new group arrived; fetching the current group");
                         let fetch = subscriber
-                            .fetch_relative_joining(&subscription, 0, FetchOption::default())
+                            .fetch_relative_joining(&subscription, 0, joining_option(&subscription))
                             .await;
                         send_fetched_group(&mut subscriber, fetch, object_sender.clone()).await;
                         for object in std::mem::take(&mut held) {
@@ -261,6 +261,15 @@ impl TrackReader {
     /// its subgroup.
     pub async fn next_event(&mut self) -> anyhow::Result<Option<TrackEvent>> {
         self.object_receiver.recv().await.transpose()
+    }
+}
+
+/// The joined objects pass the subscription's Range Filters, as the live ones
+/// do.
+fn joining_option(subscription: &Subscription) -> FetchOption {
+    FetchOption {
+        range_filters: subscription.last_update().range_filters().clone(),
+        ..FetchOption::default()
     }
 }
 

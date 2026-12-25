@@ -186,6 +186,11 @@ impl Subscriber {
 
 #[cfg(test)]
 mod tests {
+    #![allow(
+        clippy::single_range_in_vec_init,
+        reason = "a filter may hold one range"
+    )]
+
     use crate::{TrackName, TrackNamespace};
     use std::time::Duration;
 
@@ -214,7 +219,8 @@ mod tests {
             },
             test_support::{
                 DISCONNECT_TIMEOUT, DRAFTS, HANDSHAKE_TIMEOUT, NEW_GROUP_AFTER,
-                SUBSCRIBER_PRIORITY, capture_telemetry, connected_sessions, data_receiver,
+                SUBSCRIBER_PRIORITY, capture_telemetry, connected_sessions,
+                connected_sessions_advertising, data_receiver,
                 deferred_send::{DeferredSendKind, in_memory_draft18_sessions_deferring},
                 first_subgroup_stream, in_memory_draft18_sessions, largest, location, next_event,
                 next_subgroup, notify_datagram, object_with_extensions, open_subgroup,
@@ -232,7 +238,10 @@ mod tests {
             ContentExists, DataStreamResetCode, ExtensionHeaders, ForwardingPreference, Location,
             Object, ObjectStatus,
         },
-        subscribe::{FilterType, SubscribeHandler, SubscribeOption, SubscribeUpdateHandler},
+        subscribe::{
+            FilterTarget, FilterType, RangeFilter, RangeFilters, SubscribeHandler, SubscribeOption,
+            SubscribeUpdateHandler,
+        },
     };
 
     const START: Location = Location {
@@ -2172,6 +2181,52 @@ mod tests {
                 joining_start: 0,
             }
         );
+    }
+
+    #[tokio::test]
+    async fn joining_a_filtered_track_fetches_with_its_range_filters() {
+        for current_group in [true, false] {
+            // Arrange: keyframes only
+            let (client, server) = connected_sessions_advertising(
+                "subscriber-joining-filters",
+                Version::Draft23,
+                0,
+                1,
+            )
+            .await;
+            let keyframes = RangeFilter::new(0, FilterTarget::ObjectId, vec![0..=0]).unwrap();
+            let range_filters = RangeFilters::new(vec![keyframes]).unwrap();
+            let option = SubscribeOption {
+                range_filters: range_filters.clone(),
+                ..SubscribeOption::default()
+            };
+            let mut subscriber = client.subscriber();
+            let _request = tokio::spawn(async move {
+                let (namespace, name) = (TrackNamespace::from(["ns"]), TrackName::from(TRACK));
+                if current_group {
+                    subscriber
+                        .subscribe_current_group(namespace, name, option)
+                        .await
+                } else {
+                    subscriber
+                        .subscribe_group_start(namespace, name, NEW_GROUP_AFTER, option)
+                        .await
+                }
+            });
+            let SessionEvent::Subscribe(subscribe) = next_event(&server).await else {
+                panic!("expected SUBSCRIBE from the client");
+            };
+
+            // Act
+            subscribe.ok(0, largest(3, 1)).await.unwrap();
+            let event = next_event(&server).await;
+
+            // Assert
+            let SessionEvent::Fetch(fetch) = event else {
+                panic!("expected the FETCH of the joined group, got {event:?}");
+            };
+            assert_eq!(fetch.fetch.range_filters, range_filters);
+        }
     }
 
     #[tokio::test]
