@@ -879,6 +879,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_client_that_keeps_creating_streams_is_closed() {
+        // Arrange: no `connect` first, which `createStream` does not need
+        let command = RtmpMessage::Amf0Command {
+            command_name: "createStream".to_string(),
+            transaction_id: 2.0,
+            command_object: Amf0Value::Null,
+            additional_arguments: Vec::new(),
+        };
+        let data = command
+            .into_message_payload(RtmpTimestamp::new(0), 0)
+            .unwrap()
+            .data;
+
+        // Act: the client keeps the connection open after them
+        let result = result_of_sending(command_chunks(data.to_vec()).repeat(1025)).await;
+
+        // Assert
+        let error = format!("{:#}", result.unwrap_err());
+        assert!(error.contains("createStream"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn an_encoder_can_restart_its_stream_on_one_connection() {
+        // Arrange
+        let (mut client, server) = connected_pair().await;
+        let _connection =
+            tokio::spawn(async move { handle_connection(server, "test", &options(), false).await });
+        let mut session = connect(&mut client, "anon/live").await;
+
+        // Act / Assert: every restart creates a stream
+        for _ in 0..100 {
+            let request = session
+                .request_publishing("stream".to_string(), PublishRequestType::Live)
+                .unwrap();
+            let accepted = send_until(&mut client, &mut session, request, |event| {
+                matches!(event, ClientSessionEvent::PublishRequestAccepted)
+            });
+            assert!(timeout(TEST_TIMEOUT, accepted).await.unwrap());
+            for result in session.stop_publishing().unwrap() {
+                if let ClientSessionResult::OutboundResponse(packet) = result {
+                    client.write_all(&packet.bytes).await.unwrap();
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn a_message_started_inside_an_incomplete_one_ends_the_connection() {
         // Arrange: 128 of 1,000 bytes, then a whole 100-byte message on the same
         // chunk stream, which the deserializer appends to the first one forever

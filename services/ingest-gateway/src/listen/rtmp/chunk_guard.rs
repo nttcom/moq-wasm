@@ -27,6 +27,17 @@ const MAX_HEADER_LENGTH: usize = 18;
 const SET_CHUNK_SIZE: u8 = 1;
 const AUDIO: u8 = 8;
 const VIDEO: u8 = 9;
+const AMF0_COMMAND: u8 = 20;
+/// `rml_rtmp` reads this one as AMF0 too, after a leading zero byte if any.
+const AMF3_COMMAND: u8 = 17;
+/// The first bytes of a `createStream` command: an AMF0 string of 12 bytes.
+const CREATE_STREAM: &[u8] = b"\x02\x00\x0ccreateStream";
+/// The `createStream` commands of a connection. `rml_rtmp` keeps an entry for
+/// each, even before `connect`, until a `deleteStream` that it ignores before
+/// `connect`. An encoder sends one per stream it starts and publishes at most 4
+/// at a time, so this leaves hundreds of restarts and caps the entries at under
+/// 100 KB.
+const MAX_CREATE_STREAMS: usize = 1024;
 
 /// The header fields a chunk stream keeps for its later, shorter headers.
 #[derive(Clone, Copy, Default)]
@@ -42,8 +53,9 @@ struct Message {
     length: usize,
     received: usize,
     container_markers: usize,
-    /// The first bytes of a Set Chunk Size message.
-    new_chunk_size: [u8; 4],
+    /// The first bytes of the payload: a Set Chunk Size's value, or a
+    /// command's name.
+    head: [u8; 16],
 }
 
 /// A `ServerSession` whose input passes the limits first. The session itself is
@@ -98,6 +110,7 @@ struct ChunkGuard {
     header: Vec<u8>,
     chunk_streams: HashMap<u32, ChunkStream>,
     message: Option<Message>,
+    create_streams: usize,
     /// Payload bytes left in the current chunk.
     chunk_remaining: usize,
     #[cfg(test)]
@@ -111,6 +124,7 @@ impl ChunkGuard {
             header: Vec::with_capacity(MAX_HEADER_LENGTH),
             chunk_streams: HashMap::new(),
             message: None,
+            create_streams: 0,
             chunk_remaining: 0,
             #[cfg(test)]
             messages: 0,
@@ -122,8 +136,9 @@ impl ChunkGuard {
     ///
     /// Fails on a message that starts before the previous one is complete
     /// (`ChunkDeserializer` has one payload buffer for all chunk streams), on
-    /// an over-long or possibly over-nested message, and on an unusable chunk
-    /// size. The connection must end then.
+    /// an over-long or possibly over-nested message, on an unusable chunk
+    /// size, and on too many `createStream` commands. The connection must end
+    /// then.
     fn check(&mut self, mut bytes: &[u8], publishing: bool) -> Result<()> {
         while let Some((&byte, rest)) = bytes.split_first() {
             if self.chunk_remaining == 0 {
@@ -209,7 +224,7 @@ impl ChunkGuard {
                     length: stream.length as usize,
                     received: 0,
                     container_markers: 0,
-                    new_chunk_size: [0; 4],
+                    head: [0; 16],
                 })
             }
         };
@@ -232,10 +247,8 @@ impl ChunkGuard {
                 "RTMP message with more than {MAX_CONTAINER_MARKERS} AMF0 container markers"
             );
         }
-        if message.type_id == SET_CHUNK_SIZE {
-            let missing = message.new_chunk_size.iter_mut().skip(message.received);
-            missing.zip(payload).for_each(|(to, from)| *to = *from);
-        }
+        let missing = message.head.iter_mut().skip(message.received);
+        missing.zip(payload).for_each(|(to, from)| *to = *from);
         message.received += payload.len();
         self.chunk_remaining -= payload.len();
         self.end_message_if_complete()
@@ -256,11 +269,28 @@ impl ChunkGuard {
         // message too short to hold one makes it fail. Abort (type 2) changes
         // nothing in `rml_rtmp`, so it changes nothing here.
         if message.type_id == SET_CHUNK_SIZE && message.length >= 4 {
-            let size = u32::from_be_bytes(message.new_chunk_size);
+            let size = u32::from_be_bytes([
+                message.head[0],
+                message.head[1],
+                message.head[2],
+                message.head[3],
+            ]);
             if size == 0 || size > i32::MAX as u32 {
                 bail!("RTMP Set Chunk Size of {size}");
             }
             self.chunk_size = size as usize;
+        }
+        let command = match message.type_id {
+            AMF0_COMMAND => &message.head[..],
+            AMF3_COMMAND => message.head.strip_prefix(&[0]).unwrap_or(&message.head),
+            _ => &[],
+        };
+        if command.starts_with(CREATE_STREAM) {
+            self.create_streams += 1;
+            ensure!(
+                self.create_streams <= MAX_CREATE_STREAMS,
+                "RTMP client sent more than {MAX_CREATE_STREAMS} createStream commands"
+            );
         }
         Ok(())
     }
@@ -278,7 +308,6 @@ mod tests {
 
     use super::*;
 
-    const AMF0_COMMAND: u8 = 20;
     const LIMIT: usize = MAX_MESSAGE_LENGTH as usize;
 
     /// A chunk with a header of `format`, on a chunk stream below 64.
@@ -505,6 +534,41 @@ mod tests {
 
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn create_stream_commands_are_counted_however_they_arrive(
+            (type_id, prefix) in prop_oneof![
+                Just((AMF0_COMMAND, &[][..])),
+                Just((AMF3_COMMAND, &[][..])),
+                Just((AMF3_COMMAND, &[0][..])),
+            ],
+            count in MAX_CREATE_STREAMS - 2..MAX_CREATE_STREAMS + 3,
+            chunk_size in 4..40_u32,
+            cuts in prop::collection::vec(any::<prop::sample::Index>(), 0..8),
+        ) {
+            // Arrange
+            let mut serializer = ChunkSerializer::new();
+            let mut bytes = serializer
+                .set_max_chunk_size(chunk_size, RtmpTimestamp::new(0))
+                .unwrap()
+                .bytes;
+            let command = payload(type_id, [prefix, CREATE_STREAM].concat(), 0);
+            for _ in 0..count {
+                bytes.extend(serializer.serialize(&command, false, false).unwrap().bytes);
+            }
+            let mut cuts: Vec<usize> = cuts.iter().map(|cut| cut.index(bytes.len() + 1)).collect();
+            cuts.extend([0, bytes.len()]);
+            cuts.sort_unstable();
+            let mut guard = ChunkGuard::new();
+
+            // Act
+            let result = cuts
+                .windows(2)
+                .try_for_each(|cut| guard.check(&bytes[cut[0]..cut[1]], false));
+
+            // Assert
+            prop_assert_eq!(result.is_ok(), count <= MAX_CREATE_STREAMS, "{:?}", result);
+        }
 
         #[test]
         fn messages_within_the_limits_are_accepted(messages in prop::collection::vec(sent(), 0..12)) {
