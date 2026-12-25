@@ -1,4 +1,4 @@
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use moqt::TransportSendError;
 use tokio::sync::watch;
@@ -11,11 +11,6 @@ use crate::modules::{
     domain::{session_id::SessionId, track_key::TrackKey},
     session::{session_closed::is_session_closed, subscriber::UpdateAnswered},
 };
-
-/// How long a SUBSCRIBE of a paused track is held for the publisher's
-/// REQUEST_OK: one round trip, with room for a retransmission on a long path.
-/// Past it the subscriber is told the Largest Object known so far.
-const RESUME_ANSWER_WAIT: Duration = Duration::from_secs(1);
 
 pub(crate) struct UpstreamForward;
 
@@ -95,22 +90,15 @@ struct UpdateAnswer {
     track_key: TrackKey,
     table: Arc<InMemoryLocalPubSubDirectory>,
     cache_store: Arc<TrackCacheStore>,
-    /// What the SUBSCRIBEs held for a resuming publisher wait on; `None` once
-    /// they are released, and for an update that turns Forward State off.
+    /// What the SUBSCRIBEs held for a resuming publisher wait on; `None` for
+    /// an update that turns Forward State off.
     resume: Option<watch::Receiver<()>>,
 }
 
 impl UpdateAnswer {
     /// Ends within moqt's response timeout.
-    async fn learn_largest(mut self, mut answered: UpdateAnswered) {
-        let answer = match tokio::time::timeout(RESUME_ANSWER_WAIT, &mut answered).await {
-            Ok(answer) => answer,
-            Err(_) => {
-                self.release();
-                answered.await
-            }
-        };
-        match answer {
+    async fn learn_largest(mut self, answered: UpdateAnswered) {
+        match answered.await {
             Ok(Some(largest)) => self
                 .cache_store
                 .get_or_create(&self.track_key)
@@ -124,10 +112,6 @@ impl UpdateAnswer {
                 "the publisher did not accept the Forward State update"
             ),
         }
-        self.release();
-    }
-
-    fn release(&mut self) {
         if let Some(resume) = self.resume.take() {
             self.table
                 .resumed(&self.track_key, self.publisher_session_id, &resume);

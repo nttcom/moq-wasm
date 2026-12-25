@@ -259,7 +259,6 @@ impl Publish {
             subscription: subscription.clone(),
             initiator: SubscriptionInitiator::Publisher,
             peer: publisher_peer,
-            forward: true,
             on_demand: !handler._forward(),
         };
 

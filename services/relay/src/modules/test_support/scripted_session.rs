@@ -155,6 +155,7 @@ struct PeerState {
     pending_publishes: Mutex<BTreeMap<u64, oneshot::Sender<PublishAnswer>>>,
     forward_updates: Mutex<Vec<(u64, bool)>>,
     holds_update_answers: AtomicBool,
+    stalls_update_writes: AtomicBool,
     held_update_answers: Mutex<Vec<oneshot::Sender<Option<moqt::object::Location>>>>,
     /// The relay's requests take the odd Request IDs and the peer's the even
     /// ones, as a server's and a client's do.
@@ -220,6 +221,7 @@ impl ScriptedPeer {
             pending_publishes: Mutex::default(),
             forward_updates: Mutex::default(),
             holds_update_answers: AtomicBool::new(false),
+            stalls_update_writes: AtomicBool::new(false),
             held_update_answers: Mutex::default(),
             next_relay_request_id: AtomicU64::new(1),
             namespace_subscriptions: Mutex::default(),
@@ -280,6 +282,12 @@ impl ScriptedPeer {
     pub(crate) fn hold_update_answers(&self) {
         self.state
             .holds_update_answers
+            .store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn stall_update_writes(&self) {
+        self.state
+            .stalls_update_writes
             .store(true, Ordering::Relaxed);
     }
 
@@ -735,6 +743,9 @@ impl Subscriber for Arc<PeerState> {
             .lock()
             .unwrap()
             .push((subscription.request_id(), forward));
+        if self.stalls_update_writes.load(Ordering::Relaxed) {
+            std::future::pending::<()>().await;
+        }
         if !self.holds_update_answers.load(Ordering::Relaxed) {
             return Ok(Box::pin(std::future::ready(Ok(None))));
         }

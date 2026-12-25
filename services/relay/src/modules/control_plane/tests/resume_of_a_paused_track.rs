@@ -105,3 +105,66 @@ async fn a_largest_object_answered_after_the_wait_is_still_recorded() {
     let cache = relay.cache_store.get(&track_key()).unwrap();
     assert_eq!(cache.largest_known(), Some(location(0, 9)));
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_stalled_update_write_holds_a_subscribe_for_one_second_at_most() {
+    let relay = RunningSessionWorkers::start();
+    let publisher = paused_publisher(&relay).await;
+    publisher.stall_update_writes();
+    let viewer = relay.connect(2).await;
+    let request_id = viewer.subscribe(&track_key());
+    tokio::time::sleep(RESUME_ANSWER_WAIT + MOMENT).await;
+    settle().await;
+    assert_eq!(publisher.forward_updates().len(), 1);
+    assert!(
+        is_accepted(&viewer, request_id),
+        "still held after the wait"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_largest_object_answered_after_the_publisher_left_is_not_recorded() {
+    let relay = RunningSessionWorkers::start();
+    let publisher = relay.connect(1).await;
+    publisher.hold_update_answers();
+    let publish = publisher.publish_on_demand(&track_key());
+    settle().await;
+    let viewer = relay.connect(2).await;
+    viewer.subscribe(&track_key());
+    settle().await;
+    publisher.publish_done(publish);
+    settle().await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    settle().await;
+    assert!(
+        relay
+            .local_pub_sub_directory
+            .track_state(&track_key())
+            .is_none_or(|track| track.producers.is_empty())
+    );
+    publisher.answer_updates(location(0, 9));
+    settle().await;
+    let largest = relay
+        .cache_store
+        .get(&track_key())
+        .and_then(|cache| cache.largest_known());
+    assert_eq!(largest, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_flowing_publisher_spares_a_subscribe_the_wait_for_a_paused_one() {
+    // Arrange
+    let relay = RunningSessionWorkers::start();
+    let _paused = paused_publisher(&relay).await;
+    let flowing = relay.connect(3).await;
+    flowing.publish(&track_key());
+    settle().await;
+    let viewer = relay.connect(2).await;
+
+    // Act
+    let request_id = viewer.subscribe(&track_key());
+    settle().await;
+
+    // Assert
+    assert!(is_accepted(&viewer, request_id));
+}

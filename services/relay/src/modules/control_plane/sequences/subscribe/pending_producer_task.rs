@@ -71,7 +71,6 @@ pub(crate) fn subscribe_initiated(
         subscription: subscription.clone(),
         initiator: SubscriptionInitiator::Subscriber,
         peer: publisher_peer,
-        forward: true,
         on_demand: false,
     }
 }

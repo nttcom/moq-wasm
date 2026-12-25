@@ -3,7 +3,7 @@ use std::{sync::Arc, time::Duration};
 
 use tokio::sync::{Notify, watch};
 
-use crate::modules::directory::track::DownstreamSubscription;
+use crate::modules::directory::track::{DownstreamSubscription, ResumeWait};
 #[cfg(test)]
 use crate::modules::test_support::track_steps::TrackStep;
 use crate::modules::{
@@ -147,7 +147,7 @@ pub(crate) enum SubscribeWait {
     Creation(watch::Receiver<CreationState>),
     /// Each closes once the relay knows a resumed publisher's Largest Object,
     /// or the publisher left.
-    Resume(Vec<watch::Receiver<()>>),
+    Resume(Vec<ResumeWait>),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -178,10 +178,10 @@ impl SubscribeWait {
                     _ => WaitEnd::Creation,
                 }
             }
-            Self::Resume(resumes) => {
-                for mut resume in resumes {
+            Self::Resume(waits) => {
+                for (deadline, mut resume) in waits {
                     // Nothing is sent: the sender is dropped.
-                    let _ = resume.changed().await;
+                    let _ = tokio::time::timeout_at(deadline, resume.changed()).await;
                 }
                 WaitEnd::Resumed
             }

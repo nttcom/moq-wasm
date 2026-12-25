@@ -21,7 +21,7 @@ use crate::modules::{
         track::{
             Consumer, DownstreamSubscription, Producer, PublishWaitId,
             ReleasedUpstreamSubscription, RemovedDownstreamSubscription,
-            RemovedSessionSubscriptions, SubscriptionInitiator, Track, TrackState,
+            RemovedSessionSubscriptions, ResumeWait, SubscriptionInitiator, Track, TrackState,
         },
     },
     domain::{
@@ -164,14 +164,14 @@ pub(crate) struct DownstreamSubscriptionState {
 /// A held SUBSCRIBE's demand for a paused track.
 pub(crate) struct ResumeDemand {
     directory: Arc<InMemoryLocalPubSubDirectory>,
-    track_key: TrackKey,
+    entry: TrackEntry,
     subscriber: SessionPeer,
 }
 
 impl Drop for ResumeDemand {
     fn drop(&mut self) {
-        if let Some(mut track) = self.directory.upstream_tracks.get_mut(&self.track_key) {
-            track.end_resume_demand(&self.track_key, self.subscriber);
+        if let Some(mut track) = self.directory.track_mut(&self.entry) {
+            track.end_resume_demand(&self.entry.track_key, self.subscriber);
         }
     }
 }
@@ -933,24 +933,22 @@ impl InMemoryLocalPubSubDirectory {
     }
 
     /// Asks the paused publishers of the track to send it again for a
-    /// SUBSCRIBE of `subscriber`, and returns what closes once their Largest
-    /// Objects are known; `None` when no publisher is paused. The demand lasts
+    /// SUBSCRIBE of `subscriber`, and returns the waits for their Largest
+    /// Objects; `None` when there is nothing to wait for. The demand lasts
     /// while the returned guard does.
     pub(crate) fn demand_resume(
         self: &Arc<Self>,
         track_key: &TrackKey,
         subscriber: SessionPeer,
-    ) -> Option<(ResumeDemand, Vec<watch::Receiver<()>>)> {
-        let resumes = self
-            .upstream_tracks
-            .get_mut(track_key)?
-            .demand_resume(track_key, subscriber);
+    ) -> Option<(ResumeDemand, Vec<ResumeWait>)> {
+        let mut track = self.upstream_tracks.get_mut(track_key)?;
+        let resumes = track.demand_resume(track_key, subscriber);
         if resumes.is_empty() {
             return None;
         }
         let demand = ResumeDemand {
             directory: self.clone(),
-            track_key: track_key.clone(),
+            entry: Self::entry_of(track_key, &track),
             subscriber,
         };
         Some((demand, resumes))
@@ -1316,6 +1314,37 @@ mod tests {
         // Assert: two relays feeding each other keep no track flowing between them
         assert!(!relay_forward);
         assert!(client_forward);
+    }
+
+    #[tokio::test]
+    async fn dropping_the_demand_of_an_ended_track_leaves_its_successor_demanded() {
+        // Arrange: a demand outlives its track, and the next one is demanded too
+        let table = Arc::new(InMemoryLocalPubSubDirectory::new());
+        let paused = || {
+            producer_with(ProducerState {
+                on_demand: true,
+                ..active_upstream(SubscriptionInitiator::Publisher)
+            })
+        };
+        table.register_upstream_subscription(track_key(), PUBLISHER_SESSION, paused());
+        let (old_demand, _) = table
+            .demand_resume(&track_key(), SessionPeer::Client)
+            .unwrap();
+        table.upstream_tracks.remove(&track_key());
+        table.register_upstream_subscription(track_key(), PUBLISHER_SESSION, paused());
+        let (_new_demand, _) = table
+            .demand_resume(&track_key(), SessionPeer::Client)
+            .unwrap();
+
+        // Act
+        drop(old_demand);
+
+        // Assert
+        let update = table.take_upstream_forward_update(&track_key(), PUBLISHER_SESSION);
+        assert!(
+            matches!(update, Some((_, true, _))),
+            "the new demand is lost"
+        );
     }
 
     #[tokio::test]

@@ -140,7 +140,6 @@ pub(crate) fn active_upstream(initiator: SubscriptionInitiator) -> ProducerState
         subscription: upstream_subscription(UPSTREAM_REQUEST_ID),
         initiator,
         peer: SessionPeer::Client,
-        forward: true,
         on_demand: false,
     }
 }
