@@ -1487,12 +1487,19 @@ async fn forward_partial(
     };
     let object_memory = arrived()?.loaded_memory_len();
     let _permit = sending_bytes.hold(object_memory).await;
-    let object = arrived()?;
-    let data = load(&object).await?.payload.slice(sent_bytes..);
-    sender
-        .send_object(SubgroupPart::Payload { data, last: true })
-        .await
-        .map_err(ObjectSendFailure::SendFailed)
+    let payload = load(&*arrived()?).await?.payload;
+    // The transport copies what it writes, so one piece at a time.
+    while sent_bytes < payload_len {
+        let end = payload_len.min(sent_bytes + PIECE_BUFFER);
+        let data = payload.slice(sent_bytes..end);
+        let last = end == payload_len;
+        sender
+            .send_object(SubgroupPart::Payload { data, last })
+            .await
+            .map_err(ObjectSendFailure::SendFailed)?;
+        sent_bytes = end;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1516,7 +1523,7 @@ mod tests {
 
     use super::{
         Downstream, GroupSendTask, GroupSender, MAX_CONCURRENT_SEND_TASKS, NextObject,
-        PreemptibleStreams, STREAM_CREDIT_TIMEOUT, SendingBytes, StreamSendTask,
+        PIECE_BUFFER, PreemptibleStreams, STREAM_CREDIT_TIMEOUT, SendingBytes, StreamSendTask,
         send_failure_reason,
     };
     use crate::modules::test_support::ns;
@@ -1804,16 +1811,16 @@ mod tests {
     /// write of its first piece waits for `credit`.
     async fn complete_behind_a_blocked_piece(
         cache: &Arc<TrackCache>,
-        pieces: [Bytes; 2],
+        (first, rest): (Bytes, Bytes),
     ) -> (
         MockPublisherObservers,
         Arc<Semaphore>,
         mpsc::Sender<GroupSendTask>,
     ) {
+        tokio::time::pause();
         let open = cache.open_subgroup(stream_key(0));
-        let payload_len = pieces.iter().map(Bytes::len).sum();
+        let payload_len = first.len() + rest.len();
         let writer = open.begin_object(arriving_object(0, 0), payload_len);
-        let [first, rest] = pieces;
         writer.append(first);
         let credit = Arc::new(Semaphore::new(1));
         let (publisher, observers) = MockPublisher::channel();
@@ -1843,11 +1850,12 @@ mod tests {
         }
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn the_rest_of_an_object_that_completed_behind_a_blocked_write_comes_from_the_cache() {
         // Arrange
         let cache = Arc::new(TrackCache::new());
-        let pieces = [&b"key"[..], b"frame"].map(Bytes::from_static);
+        let rest: Vec<u8> = (0..100_000).map(|at| (at % 251) as u8).collect();
+        let pieces = (Bytes::from_static(b"key"), Bytes::from(rest.clone()));
         let (mut observers, credit, _task_sender) =
             complete_behind_a_blocked_piece(&cache, pieces).await;
 
@@ -1855,22 +1863,22 @@ mod tests {
         credit.add_permits(10);
 
         // Assert
-        assert_eq!(
-            next_payload(&mut observers.sent).await,
-            ("key".into(), false)
-        );
-        assert_eq!(
-            next_payload(&mut observers.sent).await,
-            ("frame".into(), true)
-        );
+        for (data, last) in [
+            (&b"key"[..], false),
+            (&rest[..PIECE_BUFFER], false),
+            (&rest[PIECE_BUFFER..], true),
+        ] {
+            let sent = next_payload(&mut observers.sent).await;
+            assert!(sent == (Bytes::copy_from_slice(data), last), "{}", sent.1);
+        }
         assert_eq!(next_events(&mut observers.sent, 2).await, ["0/1", "fin"]);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn an_object_evicted_behind_a_blocked_write_resets_its_stream() {
         // Arrange
         let cache = Arc::new(TrackCache::new());
-        let pieces = [&b"key"[..], b"frame"].map(Bytes::from_static);
+        let pieces = (Bytes::from_static(b"key"), Bytes::from_static(b"frame"));
         let (mut observers, credit, _task_sender) =
             complete_behind_a_blocked_piece(&cache, pieces).await;
         cache.evict(Duration::ZERO);
@@ -1889,11 +1897,11 @@ mod tests {
         );
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn an_object_replaced_by_a_shorter_one_behind_a_blocked_write_resets_its_stream() {
         // Arrange
         let cache = Arc::new(TrackCache::new());
-        let pieces = [&b"key"[..], b"frame"].map(Bytes::from_static);
+        let pieces = (Bytes::from_static(b"key"), Bytes::from_static(b"frame"));
         let (mut observers, credit, _task_sender) =
             complete_behind_a_blocked_piece(&cache, pieces).await;
         cache.evict(Duration::ZERO);
@@ -1914,12 +1922,12 @@ mod tests {
         );
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn a_piece_of_a_completed_object_counts_against_the_budget_while_its_write_blocks() {
         // Arrange
         let cache = Arc::new(TrackCache::new());
         let alive = Arc::new(AtomicUsize::new(0));
-        let pieces = [counted_payload(&alive), counted_payload(&alive)];
+        let pieces = (counted_payload(&alive), counted_payload(&alive));
         let (_observers, _credit, task_sender) =
             complete_behind_a_blocked_piece(&cache, pieces).await;
         for group_id in 1..4 {
@@ -1933,6 +1941,53 @@ mod tests {
 
         // Assert: only the piece in the blocked write
         assert_eq!(alive.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn the_rest_of_a_completed_object_counts_against_the_budget_while_its_write_blocks() {
+        // Arrange: the first piece is written, the rest blocks
+        let cache = Arc::new(TrackCache::new());
+        let pieces = (Bytes::from_static(b"k"), Bytes::from(vec![0; MIB]));
+        let (mut observers, credit, task_sender) =
+            complete_behind_a_blocked_piece(&cache, pieces).await;
+        credit.add_permits(1);
+        next_payload(&mut observers.sent).await;
+        let alive = Arc::new(AtomicUsize::new(0));
+        for group_id in 1..4 {
+            insert_counted_group(&cache, group_id, 1, &alive);
+            task_sender.send(send_task(group_id)).await.unwrap();
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+
+        // Act
+        cache.evict(Duration::ZERO);
+
+        // Assert: no other object found room
+        assert_eq!(alive.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_short_piece_counts_as_the_buffer_it_keeps_alive() {
+        // Arrange
+        let cache = Arc::new(TrackCache::new());
+        let open = cache.open_subgroup(stream_key(0));
+        let writer = open.begin_object(arriving_object(0, 0), 2);
+        writer.append(Bytes::from_static(b"k"));
+        let sending_bytes = Arc::new(SendingBytes::with_limit(PIECE_BUFFER as u32));
+        let (publisher, _observers) = MockPublisher::channel();
+        let task_sender = run_group_sender_within(
+            &cache,
+            publisher.writing_on_credit(Arc::new(Semaphore::new(1))),
+            sending_bytes.clone(),
+            delivery_control(true),
+        );
+
+        // Act: the write of the piece blocks
+        task_sender.send(send_task(0)).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+
+        // Assert
+        assert!(sending_bytes.try_hold(1).is_none());
     }
 
     #[tokio::test(start_paused = true)]
