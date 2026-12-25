@@ -1,6 +1,7 @@
 use std::{
     ops::ControlFlow,
     path::PathBuf,
+    sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -69,6 +70,30 @@ pub(crate) struct BroadcastOptions {
     pub(crate) from_cache: bool,
     pub(crate) segment_length: Option<Duration>,
     pub(crate) upload: Option<UploadTarget>,
+    pub(crate) refused_catalog: RefusedCatalog,
+}
+
+/// What a catalog `msf::Catalog::parse` refuses does to a recording.
+#[derive(Clone)]
+pub(crate) enum RefusedCatalog {
+    /// The recording fails with the reason.
+    Fail,
+    /// The reason is reported here, and no media is recorded until a catalog
+    /// that can be read arrives.
+    Pause(Arc<dyn Fn(String) + Send + Sync>),
+}
+
+impl RefusedCatalog {
+    /// `Err` with `error` when the recording is to fail on it.
+    pub(crate) fn handle(&self, error: anyhow::Error) -> Result<()> {
+        match self {
+            Self::Fail => Err(error),
+            Self::Pause(report) => {
+                report(format!("{error:#}"));
+                Ok(())
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,6 +130,7 @@ async fn record_until_interrupted(session: &Session, args: &Args) -> Result<()> 
             queue: task.queue(),
             prefix: prefix.clone(),
         }),
+        refused_catalog: RefusedCatalog::Fail,
     };
     let path = args
         .output
@@ -146,10 +172,10 @@ async fn record_until_interrupted(session: &Session, args: &Args) -> Result<()> 
 async fn list_tracks(session: &Session, namespace: &str) -> Result<()> {
     let feed = CatalogFeed::subscribe(session, namespace, CurrentGroup::Optional).await?;
     let mut catalog = feed.reader()?;
-    let catalog = next_catalog(&mut catalog)
+    let payload = next_catalog_payload(&mut catalog)
         .await?
         .context("catalog track ended")?;
-    println!("{}", track_table(&catalog));
+    println!("{}", track_table(&read_catalog(&payload)?));
     Ok(())
 }
 
@@ -166,7 +192,7 @@ pub(crate) async fn record_broadcast(
 ) -> Result<()> {
     let mut catalog = catalog.reader()?;
     let selection = tokio::select! {
-        selection = next_selection(&mut catalog, namespace, choice(options)) => selection?,
+        selection = next_selection(&mut catalog, namespace, options) => selection?,
         _ = stop_requested(&mut stop) => return Ok(()),
     };
     let Some(selection) = selection else {
@@ -332,23 +358,23 @@ fn read_catalog(payload: &[u8]) -> Result<Catalog> {
     Catalog::parse(payload).context("cannot read the catalog")
 }
 
-async fn next_catalog(catalog: &mut CatalogStream) -> Result<Option<Catalog>> {
-    next_catalog_payload(catalog)
-        .await?
-        .map(|payload| read_catalog(&payload))
-        .transpose()
-}
-
-/// The tracks `choice` selects from the next catalog that lists any,
+/// The tracks `options` selects from the next catalog that lists any,
 /// skipping catalogs that list none; `Ok(None)` once the catalog track has
 /// ended.
 async fn next_selection(
     catalog: &mut CatalogStream,
     namespace: &str,
-    choice: TrackChoice<'_>,
+    options: &BroadcastOptions,
 ) -> Result<Option<Selection>> {
-    while let Some(catalog) = next_catalog(catalog).await? {
-        if let Some(selection) = select_tracks(&catalog, choice)? {
+    while let Some(payload) = next_catalog_payload(catalog).await? {
+        let catalog = match read_catalog(&payload) {
+            Ok(catalog) => catalog,
+            Err(error) => {
+                options.refused_catalog.handle(error)?;
+                continue;
+            }
+        };
+        if let Some(selection) = select_tracks(&catalog, choice(options))? {
             return Ok(Some(selection));
         }
         tracing::info!(
@@ -380,7 +406,21 @@ async fn record_live(
                 return Ok(());
             }
             payload = next_catalog_payload(&mut tracks.catalog), if catalog_open => match payload {
-                Ok(Some(payload)) => follow_catalog(session, namespace, &read_catalog(&payload)?, tracks, options, recording).await?,
+                Ok(Some(payload)) => match read_catalog(&payload) {
+                    Ok(catalog) => follow_catalog(session, namespace, &catalog, tracks, options, recording).await?,
+                    Err(error) => {
+                        options.refused_catalog.handle(error)?;
+                        // As for a catalog that lists no media: the next one adds it again.
+                        // The publisher keeps these tracks, so they are unsubscribed first.
+                        if let Some(audio) = tracks.audio.take() {
+                            relay::unsubscribe(session, audio).await;
+                        }
+                        if let Some(video) = tracks.video.take() {
+                            relay::unsubscribe(session, video).await;
+                            recording.end_video().await?;
+                        }
+                    }
+                },
                 Ok(None) => catalog_open = false,
                 Err(error) => tracing::warn!(%error, "catalog read error"),
             },
@@ -612,6 +652,7 @@ mod tests {
             from_cache: false,
             segment_length: None,
             upload: None,
+            refused_catalog: RefusedCatalog::Fail,
         };
         let (_stop_sender, stop) = watch::channel(false);
 
@@ -665,10 +706,11 @@ mod tests {
             from_cache: false,
             segment_length: None,
             upload: None,
+            refused_catalog: RefusedCatalog::Fail,
         };
         let (_stop_sender, stop) = watch::channel(false);
         let publish = async {
-            participant.write_audio(2).await;
+            participant.write_audio(0..2).await;
             // The first group reaches the file once the second one arrived.
             while tokio::fs::metadata(&path)
                 .await

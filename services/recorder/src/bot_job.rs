@@ -13,7 +13,7 @@ use url::Url;
 use crate::{
     BotArgs, RoomArgs,
     bot_dispatcher_client::{BotDispatcherClient, BotState, BotToken},
-    recorder::{BroadcastOptions, Content},
+    recorder::{BroadcastOptions, Content, RefusedCatalog},
     recording_api::{
         CreateRecording, FIRST_TOKEN_RETRY, FinishReport, FinishRequest, OwnRecording,
         RecordingApiClient,
@@ -212,6 +212,7 @@ impl RecordingJob {
                 from_cache: false,
                 segment_length: self.room.segment_seconds.map(Duration::from_secs),
                 upload: None,
+                refused_catalog: RefusedCatalog::Fail,
             },
             format,
             limits: self.limits,
