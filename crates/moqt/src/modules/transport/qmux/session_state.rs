@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -41,17 +41,51 @@ pub(crate) enum Command {
         stream_id: u64,
         priority: i32,
     },
-    Datagram(Bytes),
     Frame(Frame),
     Wake,
     Close(ConnectionClose),
     Stop,
 }
 
+/// quinn's `datagram_send_buffer_size`: beyond it the oldest datagram is
+/// dropped (draft-lcurley-qmux-websocket-00 §9.1, RFC 9221 §5), so a slow peer
+/// costs a bounded amount.
+const DATAGRAM_SEND_BUFFER: usize = 1 << 20;
+
+/// The datagrams waiting to be sent.
+#[derive(Default)]
+pub(crate) struct DatagramSendBuffer {
+    queue: VecDeque<Bytes>,
+    bytes: usize,
+}
+
+impl DatagramSendBuffer {
+    fn push(&mut self, data: Bytes) {
+        self.bytes += data.len();
+        self.queue.push_back(data);
+        while self.bytes > DATAGRAM_SEND_BUFFER {
+            self.pop();
+        }
+    }
+
+    pub(crate) fn front(&self) -> Option<&Bytes> {
+        self.queue.front()
+    }
+
+    pub(crate) fn pop(&mut self) -> Option<Bytes> {
+        let data = self.queue.pop_front()?;
+        self.bytes -= data.len();
+        Some(data)
+    }
+}
+
 pub(crate) struct SessionState {
     pub(crate) role: Role,
     pub(crate) local: TransportParameters,
     pub(crate) commands: mpsc::UnboundedSender<Command>,
+    /// Not a command: the send task reads none while a write is blocked, and
+    /// commands have no limit.
+    pub(crate) datagrams: Mutex<DatagramSendBuffer>,
     pub(crate) stats: Stats,
     closed: watch::Sender<Option<TransportClose>>,
     pub(crate) peer_parameters: watch::Sender<Option<TransportParameters>>,
@@ -88,6 +122,7 @@ impl SessionState {
             advertised: AtomicU64::new(local.initial_max_data),
             local,
             commands,
+            datagrams: Mutex::default(),
             stats: Stats::default(),
             closed: watch::Sender::new(None),
             peer_parameters: watch::Sender::new(None),
@@ -129,6 +164,11 @@ impl SessionState {
         if !self.wake_pending.swap(true, Ordering::SeqCst) {
             let _ = self.commands.send(Command::Wake);
         }
+    }
+
+    pub(crate) fn send_datagram(&self, data: Bytes) {
+        self.datagrams.lock().expect("datagrams lock").push(data);
+        self.wake();
     }
 
     pub(crate) fn release_peer_stream(&self, kind: StreamKind) {
@@ -299,11 +339,42 @@ pub(crate) async fn wait_until<T>(notify: &Notify, mut check: impl FnMut() -> Op
 mod tests {
     use std::sync::atomic::Ordering;
 
-    use super::SessionState;
+    use bytes::Bytes;
+    use tokio::sync::mpsc;
+
+    use super::{DATAGRAM_SEND_BUFFER, SessionState};
+    use crate::modules::transport::qmux::{
+        stream_id::Role, transport_parameters::TransportParameters,
+    };
 
     impl SessionState {
         pub(crate) fn consumed_total(&self) -> u64 {
             self.consumed.load(Ordering::Acquire)
         }
+    }
+
+    #[test]
+    fn the_newest_datagrams_wait_up_to_the_buffer_size_while_a_write_is_blocked() {
+        // Arrange: a send task blocked in a write reads no command
+        const LENGTH: usize = 1000;
+        let (commands, blocked) = mpsc::unbounded_channel();
+        let session = SessionState::new(Role::Server, TransportParameters::default(), commands);
+
+        // Act
+        let sent = 3 * DATAGRAM_SEND_BUFFER / LENGTH;
+        for number in 0..sent {
+            let mut data = vec![0; LENGTH];
+            data[..8].copy_from_slice(&number.to_be_bytes());
+            session.send_datagram(Bytes::from(data));
+        }
+
+        // Assert
+        let mut datagrams = session.datagrams.lock().unwrap();
+        let kept: Vec<usize> = std::iter::from_fn(|| datagrams.pop())
+            .map(|data| usize::from_be_bytes(data[..8].try_into().unwrap()))
+            .collect();
+        let fitting = DATAGRAM_SEND_BUFFER / LENGTH;
+        assert_eq!(kept, (sent - fitting..sent).collect::<Vec<_>>());
+        assert_eq!(blocked.len(), 1, "one wake-up is enough");
     }
 }

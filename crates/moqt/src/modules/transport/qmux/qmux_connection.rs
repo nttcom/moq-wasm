@@ -231,10 +231,8 @@ impl TransportConnection for QmuxConnection {
         if frame_size > max_frame_size.min(peer.max_record_size) {
             return Ok(DatagramDelivery::TooLarge);
         }
-        self.session
-            .commands
-            .send(Command::Datagram(bytes.freeze()))
-            .map_err(|_| anyhow::anyhow!("QMux session closed"))?;
+        anyhow::ensure!(!self.session.is_closed(), "QMux session closed");
+        self.session.send_datagram(bytes.freeze());
         Ok(DatagramDelivery::Sent)
     }
 
