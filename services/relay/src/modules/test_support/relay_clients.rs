@@ -6,12 +6,13 @@ use std::{
     time::Duration,
 };
 
+use bytes::Bytes;
 use moqt::{
-    Session, SessionEvent, Subscription,
-    fetch::{Fetch, FetchOption},
+    Session, SessionEvent, Subscriber, Subscription,
+    fetch::{Fetch, FetchHandle, FetchOption},
     namespace::NamespaceInterest,
-    object::Object,
-    publish::{OriginalPublisher, Retention},
+    object::{Location, Object},
+    publish::{OriginalPublisher, Retention, TrackDemand},
     subscribe::SubscribeOption,
 };
 use tokio::{sync::mpsc, task::JoinHandle};
@@ -62,6 +63,25 @@ pub(crate) async fn fetch_current_group(
     let handle = within(subscriber.fetch_relative_joining(subscription, 0, FetchOption::default()))
         .await
         .unwrap();
+    fetched_objects(&mut subscriber, handle).await
+}
+
+/// The objects of a standalone FETCH of `[start, end]`.
+pub(crate) async fn fetch_range(session: &Session, start: Location, end: Location) -> Vec<Object> {
+    let mut subscriber = session.subscriber();
+    let handle = within(subscriber.fetch(
+        ns(NAMESPACE),
+        TrackName::from(TRACK),
+        start,
+        end,
+        FetchOption::default(),
+    ))
+    .await
+    .unwrap();
+    fetched_objects(&mut subscriber, handle).await
+}
+
+async fn fetched_objects(subscriber: &mut Subscriber, handle: FetchHandle) -> Vec<Object> {
     let mut receiver = within(subscriber.accept_fetch_receiver(&handle))
         .await
         .unwrap();
@@ -74,6 +94,7 @@ pub(crate) async fn fetch_current_group(
 
 pub(crate) struct TrackPublisher {
     pub(crate) origin: OriginalPublisher,
+    demand_receiver: mpsc::UnboundedReceiver<TrackDemand>,
     unsubscribe_receiver: mpsc::UnboundedReceiver<u64>,
     fetches: Arc<AtomicUsize>,
     events: JoinHandle<()>,
@@ -87,20 +108,67 @@ impl TrackPublisher {
     /// A publisher that serves a FETCH every object it wrote.
     pub(crate) async fn retaining_every_object(relay: &RunningRelay) -> Self {
         let retention = Retention::For(Duration::from_secs(3600));
-        Self::start(relay, OriginalPublisher::default(), retention).await
+        Self::serve_retaining(relay, OriginalPublisher::default(), retention).await
     }
 
     pub(crate) async fn serve(relay: &RunningRelay, origin: OriginalPublisher) -> Self {
-        Self::start(relay, origin, Retention::NewestOnly).await
+        Self::serve_retaining(relay, origin, Retention::NewestOnly).await
     }
 
-    async fn start(relay: &RunningRelay, origin: OriginalPublisher, retention: Retention) -> Self {
+    /// A publisher that PUBLISHes the track in Forward State 0 and sends it
+    /// only while the relay asks for it, serving a FETCH every object it wrote.
+    pub(crate) async fn on_demand(session: Session) -> Self {
+        Self::on_demand_holding(session, &[]).await
+    }
+
+    /// An `on_demand` publisher that wrote `payloads` as one group each before
+    /// its PUBLISH.
+    pub(crate) async fn on_demand_holding(session: Session, payloads: &[&'static str]) -> Self {
+        let origin = OriginalPublisher::default();
+        let retention = Retention::For(Duration::from_secs(3600));
+        let (namespace, track) = (ns(NAMESPACE), TrackName::from(TRACK));
+        origin
+            .ensure_track(&namespace, &track, 0, retention)
+            .await
+            .unwrap();
+        for payload in payloads {
+            origin
+                .write_group(&namespace, &track, Bytes::from_static(payload.as_bytes()))
+                .await
+                .unwrap();
+        }
+        let (demand_sender, demand_receiver) = mpsc::unbounded_channel();
+        origin
+            .publish_on_demand(&namespace, &track, demand_sender)
+            .await
+            .unwrap();
+        let session = Arc::new(session);
+        within(origin.publish(&session, &namespace, &track))
+            .await
+            .unwrap();
+        Self::handle_events(session, origin, demand_receiver)
+    }
+
+    pub(crate) async fn serve_retaining(
+        relay: &RunningRelay,
+        origin: OriginalPublisher,
+        retention: Retention,
+    ) -> Self {
         let session = connect_client(relay).await;
         origin
             .ensure_track(&ns(NAMESPACE), &TrackName::from(TRACK), 0, retention)
             .await
             .unwrap();
         publish_namespace(&session, NAMESPACE).await;
+        let (_, demand_receiver) = mpsc::unbounded_channel();
+        Self::handle_events(Arc::new(session), origin, demand_receiver)
+    }
+
+    fn handle_events(
+        session: Arc<Session>,
+        origin: OriginalPublisher,
+        demand_receiver: mpsc::UnboundedReceiver<TrackDemand>,
+    ) -> Self {
         let (unsubscribe_sender, unsubscribe_receiver) = mpsc::unbounded_channel();
         let serving = origin.clone();
         let fetches = Arc::new(AtomicUsize::new(0));
@@ -118,6 +186,7 @@ impl TrackPublisher {
         });
         Self {
             origin,
+            demand_receiver,
             unsubscribe_receiver,
             fetches,
             events,
@@ -127,6 +196,22 @@ impl TrackPublisher {
     /// The FETCHes received so far, each counted before it is answered.
     pub(crate) fn fetches_received(&self) -> usize {
         self.fetches.load(Ordering::SeqCst)
+    }
+
+    /// Waits until the relay asks an on-demand publisher for the track, or
+    /// stops asking.
+    pub(crate) async fn demand(&mut self, wanted: bool) {
+        within(async {
+            while self
+                .demand_receiver
+                .recv()
+                .await
+                .expect("demand reports")
+                .wanted
+                != wanted
+            {}
+        })
+        .await;
     }
 
     pub(crate) async fn next_unsubscribe(&mut self) -> Option<u64> {

@@ -221,7 +221,13 @@ impl FetchIngest {
         let end = match filled {
             FillOutcome::Finished(result) => {
                 result?;
-                Some(LocationCursor::fetch_end(start.egress_start.end_location))
+                // draft-14 §9.17: End Of Track says the track has no object
+                // past the End Location.
+                Some(if start.fetch_handle.end_of_track {
+                    LocationCursor::PastLast
+                } else {
+                    LocationCursor::fetch_end(start.egress_start.end_location)
+                })
             }
             FillOutcome::TimedOut => {
                 tracing::info!(
@@ -577,6 +583,7 @@ mod tests {
             FetchAnswer::Respond(response),
             fill_budget,
             moqt::TrackProperties::default(),
+            false,
         )
         .await
     }
@@ -586,6 +593,7 @@ mod tests {
         answer: FetchAnswer,
         fill_budget: FillBudget,
         track_properties: moqt::TrackProperties,
+        end_of_track: bool,
     ) -> Ingested {
         let (session, recorded) = recorded_session_answering_fetch(answer);
         let session_repo = session_repository_with_session(
@@ -600,7 +608,7 @@ mod tests {
             fetch_handle: moqt::fetch::FetchHandle {
                 request_id: 7,
                 group_order: moqt::object::GroupOrder::Ascending,
-                end_of_track: false,
+                end_of_track,
                 end_location: location(0, 3),
                 track_properties,
                 remainder: None,
@@ -645,6 +653,7 @@ mod tests {
             FetchAnswer::Respond(vec![moqt::fetch::Fetch::End]),
             unlimited(),
             unknown_track_properties(2),
+            false,
         )
         .await;
 
@@ -664,12 +673,41 @@ mod tests {
             FetchAnswer::Respond(vec![moqt::fetch::Fetch::End]),
             unlimited(),
             unknown_track_properties(2),
+            false,
         )
         .await;
 
         // Assert: SUBSCRIBE_OK carries the live publisher's set, and so does
         // a FETCH served from the cache
         assert_eq!(cache.track_properties(), unknown_track_properties(1));
+    }
+
+    #[tokio::test]
+    async fn an_upstream_end_of_track_leaves_nothing_to_ask_past_it() {
+        // Act
+        let ingested = ingest_into(
+            Arc::new(TrackCache::new()),
+            FetchAnswer::Respond(vec![fetched(0), fetched(2), moqt::fetch::Fetch::End]),
+            unlimited(),
+            moqt::TrackProperties::default(),
+            true,
+        )
+        .await;
+
+        // Assert: draft-14 §9.17
+        assert_eq!(
+            ingested.cache.resolve_fetch_range(
+                location(0, 0),
+                location(5, 0),
+                ReportedLargest {
+                    may_be_behind: true,
+                    ..ReportedLargest::default()
+                }
+            ),
+            FetchRangeResolution::Serve {
+                end_location: location(0, 3)
+            }
+        );
     }
 
     #[tokio::test]
@@ -965,6 +1003,7 @@ mod tests {
             respond(vec![copy, moqt::fetch::Fetch::End]),
             unlimited(),
             moqt::TrackProperties::default(),
+            false,
         )
         .await;
         cache
@@ -997,6 +1036,7 @@ mod tests {
             answer,
             unlimited(),
             moqt::TrackProperties::default(),
+            false,
         )
         .await;
         ingested.result.unwrap();
@@ -1081,6 +1121,7 @@ mod tests {
             ]),
             unlimited(),
             moqt::TrackProperties::default(),
+            false,
         )
         .await;
         ingested.cache
@@ -1114,6 +1155,7 @@ mod tests {
             }),
             unlimited(),
             moqt::TrackProperties::default(),
+            false,
         )
         .await;
 
@@ -1133,6 +1175,7 @@ mod tests {
             }),
             unlimited(),
             moqt::TrackProperties::default(),
+            false,
         )
         .await;
 

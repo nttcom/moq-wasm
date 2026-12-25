@@ -95,6 +95,10 @@ pub(super) struct Ledger {
     pub(super) eviction_queues: EvictionQueues,
     pub(super) next_open_epoch: u64,
     pub(super) publisher_left_at: Option<Instant>,
+    /// The largest Location a publisher of the track reported or the relay
+    /// received, kept when the object is evicted and forgotten when the track
+    /// is left without a publisher.
+    pub(super) largest_known: Option<moqt::object::Location>,
 }
 
 impl Ledger {
@@ -544,6 +548,25 @@ impl Ledger {
 
     pub(super) fn largest_location(&self) -> Option<moqt::object::Location> {
         self.objects.last_key_value().map(|(location, _)| *location)
+    }
+
+    /// draft-18 §10.2.11: what a relay reports as LARGEST_OBJECT.
+    pub(super) fn largest_known(&self) -> Option<moqt::object::Location> {
+        self.largest_known.max(self.largest_location())
+    }
+
+    /// Whether the object at `at`, a position of a group older than the
+    /// largest known one, can still arrive on a live subscription.
+    pub(super) fn can_arrive_live(&self, at: moqt::object::Location) -> bool {
+        self.partial_objects.contains_key(&at)
+            || (self
+                .largest_known()
+                .is_some_and(|largest| at.group_id < largest.group_id)
+                && self.has_open_subgroup_in_group(at.group_id)
+                && self
+                    .group_objects(at.group_id, ObjectCursor::At(at.object_id))
+                    .next()
+                    .is_none())
     }
 
     pub(super) fn newest_payload_location(&self) -> Option<moqt::object::Location> {

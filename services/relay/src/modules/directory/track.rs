@@ -454,6 +454,10 @@ impl Track {
                 .iter()
                 .map(|(session_id, producer)| (*session_id, producer.state.clone()))
                 .collect(),
+            receives_the_track: self
+                .producers
+                .values()
+                .any(|producer| producer.state.forward),
         }
     }
 
@@ -561,6 +565,9 @@ impl Track {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct TrackState {
     pub(crate) producers: BTreeMap<SessionId, ProducerState>,
+    /// Whether a publisher sends the track to the relay now: otherwise the
+    /// publishers may hold objects past every Largest Location known here.
+    pub(crate) receives_the_track: bool,
 }
 
 impl TrackState {

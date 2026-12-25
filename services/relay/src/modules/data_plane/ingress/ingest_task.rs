@@ -58,6 +58,11 @@ pub(crate) struct IngestTask {
 
 impl IngestTask {
     pub(crate) fn run(start: IngestStart, request_span: &Span) -> Self {
+        // SUBSCRIBE_OK and PUBLISH carry it; the cache keeps it past the
+        // producer.
+        if let Some(largest) = start.subscription.as_moqt().content_exists().largest() {
+            start.cache.note_largest(largest);
+        }
         let (stop_sender, stop_receiver) = watch::channel(false);
         let (end_sender, end_receiver) = oneshot::channel();
         let span = tracing::info_span!(

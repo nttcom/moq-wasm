@@ -79,6 +79,19 @@ pub(crate) fn start_attempt(
     table.start_attempts(entry, [(PublisherId::Session(SessionId::MAX), attempt)])[0]
 }
 
+/// A Standalone FETCH of `track_key()`.
+pub(crate) fn standalone_fetch_params(
+    start_location: moqt::object::Location,
+    end_location: moqt::object::Location,
+) -> moqt::fetch::FetchParams {
+    moqt::fetch::FetchParams::Standalone {
+        track_namespace: ns("ns"),
+        track_name: crate::modules::domain::track_key::TrackName::from("track"),
+        start_location,
+        end_location,
+    }
+}
+
 pub(crate) fn track_key() -> TrackKey {
     TrackKey::new(ns("ns"), "track")
 }
@@ -150,7 +163,10 @@ pub(crate) fn producer(initiator: SubscriptionInitiator) -> Producer {
 }
 
 pub(crate) fn upstream_track(initiator: SubscriptionInitiator) -> TrackState {
-    let mut upstream_track = TrackState::default();
+    let mut upstream_track = TrackState {
+        receives_the_track: true,
+        ..TrackState::default()
+    };
     upstream_track
         .producers
         .insert(PUBLISHER_SESSION, active_upstream(initiator));

@@ -25,7 +25,10 @@ use crate::modules::{
     },
     directory::InMemoryLocalPubSubDirectory,
     domain::{session_id::SessionId, session_peer::SessionPeer, track_key::TrackKey},
-    session::{handler::fetch::FetchHandler, running_fetches::RunningFetches},
+    session::{
+        handler::fetch::FetchHandler,
+        running_fetches::{RunningFetch, RunningFetches},
+    },
 };
 
 pub(crate) struct Fetch;
@@ -35,11 +38,69 @@ struct CacheTarget {
     end_location: moqt::object::Location,
 }
 
+enum FetchSource {
+    Cache(CacheTarget),
+    /// Ask a publisher. `fallback` is what the cache serves of a range that
+    /// reaches past what it knows, when no publisher has more.
+    Upstream {
+        fallback: Option<CacheTarget>,
+    },
+}
+
 struct FetchTarget {
     track_key: TrackKey,
     start_location: moqt::object::Location,
     end_location: moqt::object::Location,
     reported_largest: ReportedLargest,
+}
+
+/// A FETCH answered from the cache.
+struct CachedFetch {
+    session_id: SessionId,
+    track_key: TrackKey,
+    start_location: moqt::object::Location,
+    source: CacheTarget,
+    fill_budget: FillBudget,
+    running_fetch: RunningFetch,
+}
+
+impl CachedFetch {
+    async fn serve(self, ctx: &RelayContext, handler: &dyn FetchHandler) {
+        let CacheTarget {
+            cache,
+            end_location,
+        } = self.source;
+        let track_properties = ctx.directory.track_state(&self.track_key).map_or_else(
+            || cache.track_properties(),
+            |upstream_track| upstream_track.track_properties(),
+        );
+        if !handler.understands(&track_properties) {
+            let _ = handler
+                .error(
+                    RequestErrorCode::UnsupportedExtension,
+                    "mandatory track property not understood".to_string(),
+                )
+                .await;
+            return;
+        }
+        if let Err(e) = handler.ok(false, end_location, track_properties).await {
+            tracing::error!(error = ?e, "Failed to send FETCH_OK");
+            return;
+        }
+
+        let fetch_request = EgressFetchRequest {
+            subscriber_session_id: self.session_id,
+            request_id: handler.request_id(),
+            cache,
+            start_location: self.start_location,
+            end_location,
+            group_order: handler.group_order(),
+            wait: self
+                .fill_budget
+                .delivery_wait(handler.marks_unknown_ranges()),
+        };
+        super::start_fetch_delivery(&ctx.forwarder, fetch_request, self.running_fetch).await;
+    }
 }
 
 struct PreparedUpstreamFetch {
@@ -49,7 +110,13 @@ struct PreparedUpstreamFetch {
 
 #[derive(Debug)]
 enum NoUpstreamFetch {
-    Refused,
+    /// No publisher answered FETCH_OK: `failure` is the last one's answer,
+    /// `None` when there was none to ask. `nothing_to_give` when every answer
+    /// says so (see `has_nothing_to_give`).
+    Refused {
+        failure: Option<moqt::RequestFailure>,
+        nothing_to_give: bool,
+    },
     /// draft-18 §2.4.2: the track is malformed whoever else publishes it, so
     /// no other publisher is tried. The FETCH is not answered yet.
     MalformedTrack {
@@ -98,6 +165,19 @@ impl FetchError {
             Self::MalformedTrack => "Malformed track",
         }
     }
+}
+
+/// Whether an upstream FETCH_ERROR says that the publisher has nothing of the
+/// range to add to the cache, rather than that it failed to answer: it lost the
+/// track or its objects, or serves no FETCH.
+fn has_nothing_to_give(code: RequestErrorCode) -> bool {
+    matches!(
+        code,
+        RequestErrorCode::TrackDoesNotExist
+            | RequestErrorCode::NoObjects
+            | RequestErrorCode::InvalidRange
+            | RequestErrorCode::NotSupported
+    )
 }
 
 impl From<JoiningFetchRefusal> for FetchError {
@@ -154,54 +234,35 @@ impl Fetch {
             }
         };
         let source = match source {
-            None if fill_budget.forbids_waiting() => Self::serve_at_hand(&target, cache_store),
+            FetchSource::Upstream { fallback } if fill_budget.forbids_waiting() => {
+                Self::serve_at_hand(&target, cache_store)
+                    .map_or(FetchSource::Upstream { fallback }, FetchSource::Cache)
+            }
             source => source,
         };
 
+        let running_fetch = running_fetches.register(request_id);
         match source {
-            Some(CacheTarget {
-                cache,
-                end_location,
-            }) => {
-                let track_properties = table.track_state(&target.track_key).map_or_else(
-                    || cache.track_properties(),
-                    |upstream_track| upstream_track.track_properties(),
-                );
-                if !handler.understands(&track_properties) {
-                    let _ = handler
-                        .error(
-                            RequestErrorCode::UnsupportedExtension,
-                            "mandatory track property not understood".to_string(),
-                        )
-                        .await;
-                    return;
-                }
-                if let Err(e) = handler.ok(false, end_location, track_properties).await {
-                    tracing::error!(error = ?e, "Failed to send FETCH_OK");
-                    return;
-                }
-
-                let fetch_request = EgressFetchRequest {
-                    subscriber_session_id: session_id,
-                    request_id,
-                    cache,
+            FetchSource::Cache(source) => {
+                let cached = CachedFetch {
+                    session_id,
                     start_location: target.start_location,
-                    end_location,
-                    group_order: handler.group_order(),
-                    wait: fill_budget.delivery_wait(handler.marks_unknown_ranges()),
+                    track_key: target.track_key,
+                    source,
+                    fill_budget,
+                    running_fetch,
                 };
-                let running_fetch = running_fetches.register(request_id);
-                super::start_fetch_delivery(forwarder, fetch_request, running_fetch).await;
+                cached.serve(ctx, handler.as_ref()).await;
             }
-            None => {
-                // Joining Fetches forward as Standalone: the target is already
-                // resolved to the absolute range whose end is the equivalent
-                // Standalone Fetch encoding (§9.16.2.1, largest + 1).
-                let running_fetch = running_fetches.register(request_id);
+            // Joining Fetches go upstream as Standalone: the target is
+            // already resolved to the absolute range whose end is the
+            // equivalent Standalone Fetch encoding (§9.16.2.1, largest + 1).
+            FetchSource::Upstream { fallback } => {
                 let _upstream_fetch = UpstreamFetchTask::run(UpstreamFetchStart {
                     session_id,
                     handler,
                     target,
+                    fallback,
                     ctx: ctx.clone(),
                     fill_budget,
                     running_fetch,
@@ -215,7 +276,6 @@ impl Fetch {
     async fn create_upstream_fetch(
         ctx: &RelayContext,
         requester: SessionPeer,
-        handler: &dyn FetchHandler,
         target: &FetchTarget,
     ) -> Result<PreparedUpstreamFetch, NoUpstreamFetch> {
         let RelayContext {
@@ -226,6 +286,7 @@ impl Fetch {
         } = ctx;
         let mut tried = Vec::new();
         let mut last_error = None;
+        let mut nothing_to_give = true;
         for publisher_session_id in Self::subscribed_publishers(table, requester, target) {
             tried.push(publisher_session_id);
             match Self::fetch_from(forwarder, publisher_session_id, target).await {
@@ -236,7 +297,10 @@ impl Fetch {
                         failure,
                     });
                 }
-                Err(failure) => last_error = Some(failure),
+                Err(failure) => {
+                    nothing_to_give &= has_nothing_to_give(failure.code());
+                    last_error = Some(failure);
+                }
             }
         }
         for resolved in upstream_publisher_resolver
@@ -261,26 +325,24 @@ impl Fetch {
                         failure,
                     });
                 }
-                Err(failure) => last_error = Some(failure),
+                Err(failure) => {
+                    nothing_to_give &= has_nothing_to_give(failure.code());
+                    last_error = Some(failure);
+                }
             }
         }
 
-        let (error_code, reason) = match last_error {
-            Some(failure) => (failure.code(), failure.reason()),
-            None => {
-                tracing::warn!(
-                    track_namespace = %target.track_key.track_namespace,
-                    track_name = %target.track_key.track_name,
-                    "No upstream publisher found for fetch"
-                );
-                (
-                    RequestErrorCode::TrackDoesNotExist,
-                    FetchError::TrackNotFound.reason().to_string(),
-                )
-            }
-        };
-        let _ = handler.error(error_code, reason).await;
-        Err(NoUpstreamFetch::Refused)
+        if last_error.is_none() {
+            tracing::warn!(
+                track_namespace = %target.track_key.track_namespace,
+                track_name = %target.track_key.track_name,
+                "No upstream publisher found for fetch"
+            );
+        }
+        Err(NoUpstreamFetch::Refused {
+            failure: last_error,
+            nothing_to_give,
+        })
     }
 
     fn subscribed_publishers(
@@ -355,7 +417,7 @@ impl Fetch {
         handler: &dyn FetchHandler,
         table: &InMemoryLocalPubSubDirectory,
         cache_store: &TrackCacheStore,
-    ) -> Result<(FetchTarget, Option<CacheTarget>), FetchError> {
+    ) -> Result<(FetchTarget, FetchSource), FetchError> {
         let target = self.resolve_fetch_target(session_id, handler, table)?;
         if super::subscribe::is_latched_malformed(cache_store, &target.track_key) {
             return Err(FetchError::MalformedTrack);
@@ -412,13 +474,15 @@ impl Fetch {
     fn reported_largest(
         table: &InMemoryLocalPubSubDirectory,
         track_key: &TrackKey,
-        to_joined: Option<moqt::object::Location>,
+        told: Option<moqt::object::Location>,
     ) -> ReportedLargest {
+        let upstream = table.track_state(track_key);
         ReportedLargest {
-            by_publishers: table
-                .track_state(track_key)
-                .and_then(|track| track.largest_location()),
-            to_joined,
+            largest: upstream
+                .as_ref()
+                .and_then(|track| track.largest_location())
+                .max(told),
+            may_be_behind: !upstream.is_some_and(|track| track.receives_the_track),
         }
     }
 
@@ -426,7 +490,7 @@ impl Fetch {
         &self,
         target: &FetchTarget,
         cache_store: &TrackCacheStore,
-    ) -> Result<Option<CacheTarget>, FetchError> {
+    ) -> Result<FetchSource, FetchError> {
         let start_location = target.start_location;
         let end_location = target.end_location;
         let Some(cache) = cache_store.get(&target.track_key) else {
@@ -435,33 +499,37 @@ impl Fetch {
                 track_name = %target.track_key.track_name,
                 "No cached track for fetch"
             );
-            return Ok(None);
+            return Ok(FetchSource::Upstream { fallback: None });
         };
-        let source = match cache.resolve_fetch_range(
+        let fallback = match cache.resolve_fetch_range(
             start_location,
             end_location,
             target.reported_largest,
         ) {
-            FetchRangeResolution::Serve { end_location } => Some(CacheTarget {
+            FetchRangeResolution::Serve { end_location } => {
+                return Ok(FetchSource::Cache(CacheTarget {
+                    cache,
+                    end_location,
+                }));
+            }
+            FetchRangeResolution::InvalidRange => return Err(FetchError::InvalidRange),
+            FetchRangeResolution::NoObjects => return Err(FetchError::NoObjects),
+            FetchRangeResolution::PastCache { end_location } => Some(CacheTarget {
                 cache,
                 end_location,
             }),
-            FetchRangeResolution::InvalidRange => return Err(FetchError::InvalidRange),
-            FetchRangeResolution::NoObjects => return Err(FetchError::NoObjects),
-            FetchRangeResolution::NotCovered => {
-                tracing::debug!(
-                    track_namespace = %target.track_key.track_namespace,
-                    track_name = %target.track_key.track_name,
-                    start_group_id = start_location.group_id,
-                    start_object_id = start_location.object_id,
-                    end_group_id = end_location.group_id,
-                    end_object_id = end_location.object_id,
-                    "Cached track cannot serve full fetch range locally"
-                );
-                None
-            }
+            FetchRangeResolution::NotCovered => None,
         };
-        Ok(source)
+        tracing::debug!(
+            track_namespace = %target.track_key.track_namespace,
+            track_name = %target.track_key.track_name,
+            start_group_id = start_location.group_id,
+            start_object_id = start_location.object_id,
+            end_group_id = end_location.group_id,
+            end_object_id = end_location.object_id,
+            "Cached track cannot serve full fetch range locally"
+        );
+        Ok(FetchSource::Upstream { fallback })
     }
 
     /// A FETCH with FILL_TIMEOUT 0 whose range the cache does not cover is
@@ -554,7 +622,6 @@ mod tests {
 
     use super::*;
     use crate::modules::auth::test_support::RunningRelay;
-    use crate::modules::cascading::route_registry::NoopRelayRouteRegistry;
     use crate::modules::control_plane::sequences::{
         downstream_publish::{DownstreamPublish, PublishOffer},
         malformed_track::MalformedTrackCleanup,
@@ -568,8 +635,8 @@ mod tests {
     use crate::modules::{
         auth::{
             test_support::{
-                app_token, connect_client, connect_draft14_client, connect_draft18_client,
-                spawn_draft18_relay, spawn_relay_and_connect_client, spawn_relay_offering,
+                app_token, connect_client, connect_draft18_client, spawn_draft18_relay,
+                spawn_relay_and_connect_client,
             },
             verified_token::VerifiedToken,
         },
@@ -582,7 +649,7 @@ mod tests {
             directory_fixtures::{
                 NAMESPACE_SUBSCRIBER_SESSION, PUBLISHER_SESSION, active_upstream,
                 downstream_publish_context, producer, producer_with, register_downstream,
-                table_with_upstream, track_key, upstream_carrying,
+                standalone_fetch_params, table_with_upstream, track_key, upstream_carrying,
             },
             mock_session::{
                 FetchAnswer, MockFetchHandler, MockUpstreamSession, PUBLISH_REQUEST_ID,
@@ -603,10 +670,7 @@ mod tests {
             settle, within,
         },
     };
-    use moqt::{
-        publish::{GroupBoundary, OutgoingObject},
-        subscribe::{FilterType, SubscribeOption},
-    };
+    use moqt::subscribe::{FilterType, SubscribeOption};
 
     const CATALOG: &[u8] = b"catalog";
 
@@ -843,18 +907,6 @@ mod tests {
         objects.iter().map(|object| &object.payload[..]).collect()
     }
 
-    fn standalone_fetch_params(
-        start_location: moqt::object::Location,
-        end_location: moqt::object::Location,
-    ) -> FetchParams {
-        FetchParams::Standalone {
-            track_namespace: ns("ns"),
-            track_name: TrackName::from("track"),
-            start_location,
-            end_location,
-        }
-    }
-
     #[tokio::test]
     async fn fetch_goes_first_to_publishers_that_answered_subscribe_newest_first() {
         // Arrange
@@ -937,7 +989,6 @@ mod tests {
                 ..RelayContext::for_test(repository)
             },
             SessionPeer::Client,
-            &MockFetchHandler::default(),
             &target,
         )
         .await;
@@ -996,7 +1047,6 @@ mod tests {
                 ..RelayContext::for_test(repository)
             },
             SessionPeer::Client,
-            &MockFetchHandler::default(),
             &target,
         )
         .await;
@@ -1033,7 +1083,13 @@ mod tests {
     ) -> HandledFetch {
         const PUBLISHER: SessionId = 5;
         const SUBSCRIBER: SessionId = 2;
+        // The publisher sends the track, so the relay cuts the range itself
         let table = Arc::new(InMemoryLocalPubSubDirectory::new());
+        table.register_upstream_subscription(
+            TrackKey::new(ns("ns"), "track"),
+            PUBLISHER,
+            producer(SubscriptionInitiator::Subscriber),
+        );
         let namespaces = Arc::new(NamespaceRegistry::default());
         namespaces
             .state()
@@ -1239,12 +1295,12 @@ mod tests {
 
         // Assert
         match source {
-            None => {
+            FetchSource::Upstream { .. } => {
                 assert_eq!(target.track_key, TrackKey::new(ns("ns"), "track"));
                 assert_eq!(target.start_location, start);
                 assert_eq!(target.end_location, end);
             }
-            Some(_) => panic!("expected upstream fetch"),
+            FetchSource::Cache(_) => panic!("expected upstream fetch"),
         }
     }
 
@@ -1267,7 +1323,7 @@ mod tests {
             .unwrap();
 
         // Assert
-        assert!(source.is_none());
+        assert!(matches!(source, FetchSource::Upstream { .. }));
     }
 
     #[test]
@@ -1291,7 +1347,7 @@ mod tests {
             .unwrap();
 
         // Assert
-        assert!(source.is_none());
+        assert!(matches!(source, FetchSource::Upstream { .. }));
     }
 
     #[test]
@@ -1316,18 +1372,18 @@ mod tests {
 
         // Assert
         match source {
-            None => {
+            FetchSource::Upstream { .. } => {
                 assert_eq!(target.start_location, start);
                 assert_eq!(target.end_location, end);
             }
-            Some(_) => {
+            FetchSource::Cache(_) => {
                 panic!("leading cache gaps must be forwarded upstream")
             }
         }
     }
 
-    #[test]
-    fn fetch_source_clamps_standalone_end_when_request_exceeds_largest() {
+    #[tokio::test]
+    async fn fetch_source_clamps_standalone_end_when_request_exceeds_largest() {
         // Arrange
         let cache_store = Arc::new(TrackCacheStore::new());
         let track_key = TrackKey::new(ns("ns"), "track");
@@ -1341,24 +1397,24 @@ mod tests {
             .resolve_target_and_source(
                 2,
                 &MockFetchHandler::fetching(standalone_fetch_params(start, requested_end)),
-                &InMemoryLocalPubSubDirectory::new(),
+                &table_with_upstream(SubscriptionInitiator::Subscriber).0,
                 &cache_store,
             )
             .unwrap();
 
         // Assert
         match source {
-            Some(resolved) => {
+            FetchSource::Cache(resolved) => {
                 assert_eq!(resolved.end_location, location(0, 3));
             }
-            None => {
+            FetchSource::Upstream { .. } => {
                 panic!("covered fetch range should be served locally with clamped end")
             }
         }
     }
 
-    #[test]
-    fn fetch_source_rejects_standalone_start_after_largest_as_invalid_range() {
+    #[tokio::test]
+    async fn fetch_source_rejects_standalone_start_after_largest_as_invalid_range() {
         // Arrange
         let cache_store = Arc::new(TrackCacheStore::new());
         let track_key = TrackKey::new(ns("ns"), "track");
@@ -1370,7 +1426,7 @@ mod tests {
         let result = Fetch.resolve_target_and_source(
             2,
             &MockFetchHandler::fetching(standalone_fetch_params(location(0, 1), location(0, 2))),
-            &InMemoryLocalPubSubDirectory::new(),
+            &table_with_upstream(SubscriptionInitiator::Subscriber).0,
             &cache_store,
         );
 
@@ -1409,7 +1465,7 @@ mod tests {
         );
 
         // Assert: the start is not after the Largest Object, so no INVALID_RANGE (draft-14 §9.16.3, draft-18 §10.12.3)
-        assert!(matches!(result, Ok((_, None))));
+        assert!(matches!(result, Ok((_, FetchSource::Upstream { .. }))));
     }
 
     #[test]
@@ -1456,11 +1512,11 @@ mod tests {
 
         // Assert
         match source {
-            Some(resolved) => {
+            FetchSource::Cache(resolved) => {
                 assert_eq!(target.start_location, start);
                 assert_eq!(resolved.end_location, end);
             }
-            None => {
+            FetchSource::Upstream { .. } => {
                 panic!("expected cache fetch readiness")
             }
         }
@@ -1827,12 +1883,12 @@ mod tests {
 
         // Assert
         match source {
-            None => {
+            FetchSource::Upstream { .. } => {
                 assert_eq!(target.track_key, TrackKey::new(ns("ns"), "track"));
                 assert_eq!(target.start_location, location(0, 0));
                 assert_eq!(target.end_location, location(1, 2));
             }
-            Some(_) => {
+            FetchSource::Cache(_) => {
                 panic!("joining fetch with missing local coverage must be forwarded upstream")
             }
         }
@@ -1867,11 +1923,11 @@ mod tests {
 
         // Assert: start = {joining_start, 0}, end = largest + 1 (Standalone encoding, §9.16.2.1)
         match source {
-            None => {
+            FetchSource::Upstream { .. } => {
                 assert_eq!(target.start_location, location(1, 0));
                 assert_eq!(target.end_location, location(2, 4));
             }
-            Some(_) => panic!("cold cache must forward upstream"),
+            FetchSource::Cache(_) => panic!("cold cache must forward upstream"),
         }
     }
 
@@ -1904,11 +1960,11 @@ mod tests {
 
         // Assert
         match source {
-            None => {
+            FetchSource::Upstream { .. } => {
                 assert_eq!(target.start_location, location(0, 0));
                 assert_eq!(target.end_location, location(1, 2));
             }
-            Some(_) => panic!("cold cache must forward upstream"),
+            FetchSource::Cache(_) => panic!("cold cache must forward upstream"),
         }
     }
 
@@ -1976,7 +2032,7 @@ mod tests {
             .unwrap();
 
         // Assert: draft-18 §10.12.2, it resolves to the cached group of the relay's PUBLISH
-        let Some(CacheTarget {
+        let FetchSource::Cache(CacheTarget {
             cache: cached,
             end_location,
         }) = source
@@ -2096,204 +2152,6 @@ mod tests {
 
         // Assert
         assert_eq!(payloads(&objects), vec![CATALOG]);
-    }
-
-    async fn write_object(publisher: &TrackPublisher, group: GroupBoundary, payload: &'static str) {
-        let object = OutgoingObject::plain(group, bytes::Bytes::from_static(payload.as_bytes()));
-        publisher
-            .origin
-            .write(&ns(NAMESPACE), &TrackName::from(TRACK), object)
-            .await
-            .unwrap();
-    }
-
-    fn spawn_relay_for_both_drafts() -> RunningRelay {
-        spawn_relay_offering(
-            app_token(Some(""), Some("")),
-            Arc::new(NoopRelayRouteRegistry),
-            &[moqt::Version::Draft18, moqt::Version::Draft14],
-        )
-    }
-
-    /// A viewer subscribed with the Largest Object filter.
-    struct Viewer {
-        session: moqt::Session,
-        subscription: moqt::Subscription,
-        live: moqt::TrackReader,
-    }
-
-    impl Viewer {
-        async fn join(
-            relay: &RunningRelay,
-            connect: impl AsyncFn(&RunningRelay) -> moqt::Session,
-        ) -> Self {
-            let session = connect(relay).await;
-            let subscription = subscribe_track(&session, SubscribeOption::default()).await;
-            let live = moqt::TrackReader::new(
-                within(session.subscriber().accept_data_receiver(&subscription))
-                    .await
-                    .unwrap(),
-            );
-            Self {
-                session,
-                subscription,
-                live,
-            }
-        }
-
-        /// Waits until the relay has delivered, and so cached, the next object.
-        async fn receive(&mut self, payload: &str) {
-            let object = within(self.live.next_object()).await.unwrap().unwrap();
-            assert_eq!(&object.payload[..], payload.as_bytes());
-        }
-
-        async fn current_group(&self) -> Vec<String> {
-            fetch_current_group(&self.session, &self.subscription)
-                .await
-                .into_iter()
-                .map(|object| String::from_utf8(object.payload.to_vec()).unwrap())
-                .collect()
-        }
-    }
-
-    const WHOLE_GROUP: [&str; 4] = ["group-a", "group-b", "group-c", "group-d"];
-
-    /// The first viewer watches `group-a` and `group-b` and leaves, the relay
-    /// unsubscribes, and the publisher writes `group-c` and `group-d`.
-    async fn leave_in_the_middle_of_a_group(
-        relay: &RunningRelay,
-        connect: impl AsyncFn(&RunningRelay) -> moqt::Session,
-    ) -> TrackPublisher {
-        let mut publisher = TrackPublisher::retaining_every_object(relay).await;
-        let mut first = Viewer::join(relay, connect).await;
-        write_object(&publisher, GroupBoundary::Next, "group-a").await;
-        first.receive("group-a").await;
-        write_object(&publisher, GroupBoundary::Within, "group-b").await;
-        first.receive("group-b").await;
-        drop(first);
-        publisher.next_unsubscribe().await;
-        write_object(&publisher, GroupBoundary::Within, "group-c").await;
-        write_object(&publisher, GroupBoundary::Within, "group-d").await;
-        publisher
-    }
-
-    async fn a_rejoined_viewer_fetches_the_whole_group(
-        connect: impl AsyncFn(&RunningRelay) -> moqt::Session,
-    ) {
-        // Arrange
-        let relay = spawn_relay_for_both_drafts();
-        let publisher = leave_in_the_middle_of_a_group(&relay, &connect).await;
-        let second = Viewer::join(&relay, &connect).await;
-
-        // Act
-        let objects = second.current_group().await;
-
-        // Assert
-        assert_eq!(objects, WHOLE_GROUP);
-        assert_eq!(publisher.fetches_received(), 1);
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_rejoined_draft14_viewer_fetches_the_objects_published_while_nobody_watched() {
-        a_rejoined_viewer_fetches_the_whole_group(connect_draft14_client).await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_rejoined_draft18_viewer_fetches_the_objects_published_while_nobody_watched() {
-        a_rejoined_viewer_fetches_the_whole_group(connect_draft18_client).await;
-    }
-
-    async fn a_rejoined_viewer_fetches_the_group_still_being_written(
-        connect: impl AsyncFn(&RunningRelay) -> moqt::Session,
-    ) {
-        // Arrange: the relay receives the group again from `group-e` on
-        let relay = spawn_relay_for_both_drafts();
-        let publisher = leave_in_the_middle_of_a_group(&relay, &connect).await;
-        let mut second = Viewer::join(&relay, &connect).await;
-        write_object(&publisher, GroupBoundary::Within, "group-e").await;
-        second.receive("group-e").await;
-
-        // Act
-        let objects = second.current_group().await;
-
-        // Assert: the joined Largest Object ends the range before `group-e`
-        assert_eq!(objects, WHOLE_GROUP);
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_rejoined_draft14_viewer_fetches_the_group_still_being_written() {
-        a_rejoined_viewer_fetches_the_group_still_being_written(connect_draft14_client).await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_rejoined_draft18_viewer_fetches_the_group_still_being_written() {
-        a_rejoined_viewer_fetches_the_group_still_being_written(connect_draft18_client).await;
-    }
-
-    async fn a_viewer_fetches_past_the_prefix_an_earlier_fetch_cached(
-        connect: impl AsyncFn(&RunningRelay) -> moqt::Session,
-    ) {
-        // Arrange: a first viewer's Joining FETCH brings only `group-a` and
-        // `group-b` into the cache, then the publisher writes on
-        let relay = spawn_relay_for_both_drafts();
-        let mut publisher = TrackPublisher::retaining_every_object(&relay).await;
-        write_object(&publisher, GroupBoundary::Next, "group-a").await;
-        write_object(&publisher, GroupBoundary::Within, "group-b").await;
-        let first = Viewer::join(&relay, &connect).await;
-        assert_eq!(first.current_group().await, ["group-a", "group-b"]);
-        drop(first);
-        publisher.next_unsubscribe().await;
-        write_object(&publisher, GroupBoundary::Within, "group-c").await;
-        write_object(&publisher, GroupBoundary::Within, "group-d").await;
-        let second = Viewer::join(&relay, &connect).await;
-
-        // Act
-        let objects = second.current_group().await;
-
-        // Assert
-        assert_eq!(objects, WHOLE_GROUP);
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_draft14_viewer_fetches_past_the_prefix_an_earlier_fetch_cached() {
-        a_viewer_fetches_past_the_prefix_an_earlier_fetch_cached(connect_draft14_client).await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_draft18_viewer_fetches_past_the_prefix_an_earlier_fetch_cached() {
-        a_viewer_fetches_past_the_prefix_an_earlier_fetch_cached(connect_draft18_client).await;
-    }
-
-    async fn a_viewer_joining_a_live_track_is_served_from_the_cache(
-        connect: impl AsyncFn(&RunningRelay) -> moqt::Session,
-    ) {
-        // Arrange: the relay fetched `group-a`, written before it subscribed,
-        // and received `group-b` live
-        let relay = spawn_relay_for_both_drafts();
-        let publisher = TrackPublisher::retaining_every_object(&relay).await;
-        write_object(&publisher, GroupBoundary::Next, "group-a").await;
-        let mut first = Viewer::join(&relay, &connect).await;
-        assert_eq!(first.current_group().await, ["group-a"]);
-        write_object(&publisher, GroupBoundary::Within, "group-b").await;
-        first.receive("group-b").await;
-        let late = Viewer::join(&relay, &connect).await;
-
-        // Act
-        let objects = late.current_group().await;
-
-        // Assert: only the first viewer's FETCH went upstream
-        assert_eq!(objects, ["group-a", "group-b"]);
-        assert_eq!(publisher.fetches_received(), 1);
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_draft14_viewer_joining_a_live_track_causes_no_upstream_fetch() {
-        a_viewer_joining_a_live_track_is_served_from_the_cache(connect_draft14_client).await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_draft18_viewer_joining_a_live_track_causes_no_upstream_fetch() {
-        a_viewer_joining_a_live_track_is_served_from_the_cache(connect_draft18_client).await;
     }
 
     #[tokio::test]

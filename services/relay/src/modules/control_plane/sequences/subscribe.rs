@@ -46,7 +46,7 @@ pub(super) fn cached_largest(
 ) -> Option<Location> {
     cache_store
         .get(track_key)
-        .and_then(|cache| cache.largest_location())
+        .and_then(|cache| cache.largest_known())
 }
 
 /// The upstream SUBSCRIBE uses the Largest Object filter, which starts after

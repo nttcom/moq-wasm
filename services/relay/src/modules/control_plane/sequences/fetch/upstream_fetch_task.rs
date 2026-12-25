@@ -1,7 +1,8 @@
+use moqt::RequestErrorCode;
 use tokio::task::JoinHandle;
 use tracing::Instrument;
 
-use super::{Fetch, FetchTarget, NoUpstreamFetch};
+use super::{CacheTarget, CachedFetch, Fetch, FetchError, FetchTarget, NoUpstreamFetch};
 use crate::modules::{
     control_plane::{
         relay_context::RelayContext,
@@ -21,6 +22,7 @@ pub(super) struct UpstreamFetchStart {
     pub(super) session_id: SessionId,
     pub(super) handler: Box<dyn FetchHandler>,
     pub(super) target: FetchTarget,
+    pub(super) fallback: Option<CacheTarget>,
     pub(super) ctx: RelayContext,
     pub(super) fill_budget: FillBudget,
     pub(super) running_fetch: RunningFetch,
@@ -53,7 +55,6 @@ impl UpstreamFetchTask {
             prepared = Fetch::create_upstream_fetch(
                 &start.ctx,
                 requester,
-                start.handler.as_ref(),
                 &start.target,
             ) => match prepared {
                 Ok(prepared) => prepared,
@@ -87,7 +88,37 @@ impl UpstreamFetchTask {
                     let _ = start.handler.error(failure.code(), failure.reason()).await;
                     return;
                 }
-                Err(NoUpstreamFetch::Refused) => return,
+                Err(NoUpstreamFetch::Refused {
+                    failure,
+                    nothing_to_give,
+                }) => {
+                    match start.fallback {
+                        Some(source) if nothing_to_give => {
+                            let cached = CachedFetch {
+                                session_id: start.session_id,
+                                track_key: start.target.track_key,
+                                start_location: start.target.start_location,
+                                source,
+                                fill_budget: start.fill_budget,
+                                running_fetch: start.running_fetch,
+                            };
+                            cached.serve(&start.ctx, start.handler.as_ref()).await;
+                        }
+                        _ => {
+                            let (code, reason) = failure.map_or_else(
+                                || {
+                                    (
+                                        RequestErrorCode::TrackDoesNotExist,
+                                        FetchError::TrackNotFound.reason().to_string(),
+                                    )
+                                },
+                                |failure| (failure.code(), failure.reason()),
+                            );
+                            let _ = start.handler.error(code, reason).await;
+                        }
+                    }
+                    return;
+                }
             },
         };
 
@@ -152,8 +183,6 @@ impl UpstreamFetchTask {
 mod tests {
     use std::{sync::Arc, time::Duration};
 
-    use moqt::RequestErrorCode;
-
     use super::*;
     use crate::modules::test_support::ns;
     use crate::{
@@ -192,6 +221,7 @@ mod tests {
                 end_location: location(1, 0),
                 reported_largest: Default::default(),
             },
+            fallback: None,
             ctx: RelayContext {
                 namespaces,
                 cache_store,
@@ -302,6 +332,7 @@ mod tests {
                 end_location: location(1, 0),
                 reported_largest: Default::default(),
             },
+            fallback: None,
             ctx: RelayContext {
                 namespaces,
                 cache_store: Arc::new(TrackCacheStore::new()),
@@ -359,6 +390,7 @@ mod tests {
                 end_location: location(1, 0),
                 reported_largest: Default::default(),
             },
+            fallback: None,
             ctx: RelayContext {
                 namespaces,
                 cache_store: Arc::new(TrackCacheStore::new()),
