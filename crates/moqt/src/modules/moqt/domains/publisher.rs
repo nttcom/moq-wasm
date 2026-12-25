@@ -25,7 +25,7 @@ use crate::{
             stream_priority::FETCH_TRANSPORT_PRIORITY,
         },
         domains::{
-            connection::{Connection, LogicalId, WireRequestId, WireTrackAlias},
+            connection::{Connection, LogicalRequestId, WireRequestId, WireTrackAlias},
             elapsed_ms,
             pending_publish_namespace::{NamespaceRecord, PendingPublishNamespace},
             request_failure::record_outcome,
@@ -194,7 +194,7 @@ impl Publisher {
         stream_count: u64,
         error_reason: String,
     ) -> anyhow::Result<()> {
-        let request_id = LogicalId::new(subscription.request_id());
+        let request_id = LogicalRequestId::new(subscription.request_id());
         let done = PublishDoneInfo {
             code: status_code,
             error_reason: error_reason.clone(),
@@ -328,7 +328,7 @@ impl Publisher {
     pub async fn create_fetch_stream(&self, request_id: u64) -> anyhow::Result<FetchDataSender> {
         let (connection, wire_request_id) = self
             .session
-            .connection_of(LogicalId::new(request_id))
+            .connection_of(LogicalRequestId::new(request_id))
             .ok_or_else(|| anyhow::anyhow!("the connection of FETCH {request_id} is gone"))?;
         let send_stream = connection.open_uni(FETCH_TRANSPORT_PRIORITY).await?;
         FetchDataSender::new(
@@ -341,7 +341,7 @@ impl Publisher {
     }
 
     fn send_targets(&self, subscription: &Subscription) -> SendTargets {
-        let request_id = LogicalId::new(subscription.request_id());
+        let request_id = LogicalRequestId::new(subscription.request_id());
         if self.session.has_publish_subscription(request_id) {
             return SendTargets::Publish {
                 session: self.session.clone(),
@@ -461,7 +461,7 @@ mod tests {
         modules::{
             moqt::{
                 domains::{
-                    connection::{LogicalId, WireRequestId, WireTrackAlias},
+                    connection::{LogicalRequestId, WireRequestId, WireTrackAlias},
                     session_context::{
                         PublishSubscription, PublishSubscriptionTarget, SessionContext,
                     },
@@ -1201,7 +1201,7 @@ mod tests {
             request_id,
         };
         client.context().add_publish_subscription(
-            LogicalId::new(published.request_id()),
+            LogicalRequestId::new(published.request_id()),
             PublishSubscription {
                 track_namespace: published.track_namespace().clone(),
                 track_name: published.track_name().clone(),

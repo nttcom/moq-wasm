@@ -74,7 +74,7 @@ impl Driver {
             "cancelSubscription" => assert_eq!(
                 self.sinks
                     .cancel_subscription(WireRequestId::new(alias), now),
-                Some(LogicalId::new(alias)),
+                Some(LogicalTrackAlias::new(alias)),
                 "the receiver to cancel"
             ),
             "cancelUnclaimed" => self.sinks.cancel_unclaimed(WireTrackAlias::new(alias), now),
@@ -120,7 +120,7 @@ impl Driver {
         let receiver = SinkReceiver {
             request_id: WireRequestId::new(alias),
             sender,
-            logical_alias: LogicalId::new(alias),
+            logical_alias: LogicalTrackAlias::new(alias),
             newest_group: None,
             cutover: None,
             default_publisher_priority: 128,

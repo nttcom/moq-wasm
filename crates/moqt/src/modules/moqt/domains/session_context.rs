@@ -40,8 +40,8 @@ use crate::{
             },
             domains::{
                 connection::{
-                    Connection, LogicalId, ServedRequest, SinkReceiver, WireRequestId,
-                    WireTrackAlias,
+                    Connection, LogicalRequestId, LogicalTrackAlias, ServedRequest, SinkReceiver,
+                    WireRequestId, WireTrackAlias,
                 },
                 request_failure::RequestFailure,
                 session_events::SessionEventSender,
@@ -62,8 +62,8 @@ pub(crate) struct SessionContext {
     pub(crate) id: u64,
     connections: std::sync::Mutex<Connections>,
     pub(crate) event_sender: SessionEventSender,
-    pub(crate) receiver_map: tokio::sync::Mutex<HashMap<LogicalId, DataChannel>>,
-    pub(crate) fetch_receiver_map: std::sync::Mutex<HashMap<LogicalId, FetchChannel>>,
+    pub(crate) receiver_map: tokio::sync::Mutex<HashMap<LogicalTrackAlias, DataChannel>>,
+    pub(crate) fetch_receiver_map: std::sync::Mutex<HashMap<LogicalRequestId, FetchChannel>>,
     ledgers: std::sync::Mutex<HashMap<(TrackNamespace, TrackName), Weak<ObjectLedger>>>,
     pub(crate) carried: Option<tokio::sync::RwLock<std::sync::Mutex<CarriedRequests>>>,
     /// Held, after `carried`'s read lock, from changing namespace records
@@ -73,7 +73,7 @@ pub(crate) struct SessionContext {
     /// withdrawal decided from the records never ends a subscription sent
     /// after its decision.
     pub(crate) namespace_writes: tokio::sync::Mutex<()>,
-    published_namespaces: std::sync::Mutex<BTreeMap<LogicalId, TrackNamespace>>,
+    published_namespaces: std::sync::Mutex<BTreeMap<LogicalRequestId, TrackNamespace>>,
     publish_subscriptions: std::sync::Mutex<PublishSubscriptions>,
     served_changed: watch::Sender<()>,
     moves: watch::Sender<bool>,
@@ -144,10 +144,10 @@ impl PublishDoneInfo {
 
 #[derive(Default)]
 struct PublishSubscriptions {
-    active: HashMap<LogicalId, PublishSubscription>,
+    active: HashMap<LogicalRequestId, PublishSubscription>,
     /// Publications that ended while a migration attempt was pending; its
     /// PUBLISH replay consults this when the track is already gone.
-    ended: HashMap<LogicalId, PublishDoneInfo>,
+    ended: HashMap<LogicalRequestId, PublishDoneInfo>,
 }
 
 struct Connections {
@@ -179,9 +179,9 @@ impl Connections {
 
 #[derive(Default)]
 pub(crate) struct CarriedRequests {
-    pub(crate) namespaces: BTreeMap<LogicalId, (TrackNamespace, NamespaceInterest)>,
-    published_namespaces: BTreeMap<LogicalId, TrackNamespace>,
-    pub(crate) subscriptions: HashMap<LogicalId, CarriedSubscription>,
+    pub(crate) namespaces: BTreeMap<LogicalRequestId, (TrackNamespace, NamespaceInterest)>,
+    published_namespaces: BTreeMap<LogicalRequestId, TrackNamespace>,
+    pub(crate) subscriptions: HashMap<LogicalRequestId, CarriedSubscription>,
 }
 
 pub(crate) struct CarriedGuard<'a>(
@@ -189,7 +189,7 @@ pub(crate) struct CarriedGuard<'a>(
 );
 
 impl CarriedRequests {
-    pub(crate) fn published_namespaces(&self) -> &BTreeMap<LogicalId, TrackNamespace> {
+    pub(crate) fn published_namespaces(&self) -> &BTreeMap<LogicalRequestId, TrackNamespace> {
         &self.published_namespaces
     }
 }
@@ -202,7 +202,7 @@ impl CarriedGuard<'_> {
 
 pub(crate) struct PublishedNamespaceRecord {
     session: Arc<SessionContext>,
-    request_id: LogicalId,
+    request_id: LogicalRequestId,
     settled: bool,
 }
 
@@ -210,7 +210,7 @@ impl PublishedNamespaceRecord {
     pub(crate) fn insert(
         session: &Arc<SessionContext>,
         carried: Option<&CarriedGuard>,
-        request_id: LogicalId,
+        request_id: LogicalRequestId,
         namespace: TrackNamespace,
     ) -> Self {
         lock_ignoring_poison(&session.published_namespaces).insert(request_id, namespace.clone());
@@ -342,7 +342,7 @@ impl SessionContext {
     }
 
     #[cfg(test)]
-    pub(crate) fn published_namespaces(&self) -> BTreeMap<LogicalId, TrackNamespace> {
+    pub(crate) fn published_namespaces(&self) -> BTreeMap<LogicalRequestId, TrackNamespace> {
         lock_ignoring_poison(&self.published_namespaces).clone()
     }
 
@@ -404,7 +404,7 @@ impl SessionContext {
     pub(crate) fn forget_ended_namespace_request(
         self: &Arc<Self>,
         from: u64,
-        request_id: LogicalId,
+        request_id: LogicalRequestId,
     ) {
         lock_ignoring_poison(&self.published_namespaces).remove(&request_id);
         let session = self.clone();
@@ -434,7 +434,7 @@ impl SessionContext {
     async fn forget_carried_namespaces(
         &self,
         from: Option<u64>,
-        mut forgotten: impl FnMut(&LogicalId, &TrackNamespace) -> bool,
+        mut forgotten: impl FnMut(&LogicalRequestId, &TrackNamespace) -> bool,
     ) {
         #[cfg(test)]
         self.namespace_steps
@@ -443,7 +443,7 @@ impl SessionContext {
         let Some(carried) = self.read_carried().await else {
             return;
         };
-        let removed: Vec<(LogicalId, TrackNamespace)> = carried.update(|carried| {
+        let removed: Vec<(LogicalRequestId, TrackNamespace)> = carried.update(|carried| {
             carried
                 .published_namespaces
                 .extract_if(.., |request_id, namespace| forgotten(request_id, namespace))
@@ -498,7 +498,7 @@ impl SessionContext {
     /// the connection an unfinished migration is preparing.
     pub(crate) fn connection_of(
         &self,
-        logical_id: LogicalId,
+        logical_id: LogicalRequestId,
     ) -> Option<(Arc<Connection>, WireRequestId)> {
         let connections = lock_ignoring_poison(&self.connections);
         connections.all().find_map(|connection| {
@@ -548,7 +548,7 @@ impl SessionContext {
         lock_ignoring_poison(&self.connections).migrating.is_some()
     }
 
-    pub(crate) fn forget_connection(&self, connection: &Connection) -> Vec<LogicalId> {
+    pub(crate) fn forget_connection(&self, connection: &Connection) -> Vec<LogicalRequestId> {
         let mut ended = Vec::new();
         self.publish_subscriptions()
             .active
@@ -565,7 +565,7 @@ impl SessionContext {
 
     pub(crate) fn add_publish_subscription(
         &self,
-        request_id: LogicalId,
+        request_id: LogicalRequestId,
         publish_subscription: PublishSubscription,
     ) {
         self.publish_subscriptions()
@@ -575,7 +575,7 @@ impl SessionContext {
 
     pub(crate) fn remove_publish_subscription(
         &self,
-        request_id: LogicalId,
+        request_id: LogicalRequestId,
         done: PublishDoneInfo,
     ) -> Option<PublishSubscription> {
         let mut publish_subscriptions = self.publish_subscriptions();
@@ -591,13 +591,16 @@ impl SessionContext {
         Some(publish_subscription)
     }
 
-    pub(crate) fn take_ended_publish(&self, request_id: LogicalId) -> Option<PublishDoneInfo> {
+    pub(crate) fn take_ended_publish(
+        &self,
+        request_id: LogicalRequestId,
+    ) -> Option<PublishDoneInfo> {
         self.publish_subscriptions().ended.remove(&request_id)
     }
 
     pub(crate) fn publish_subscription_targets(
         &self,
-        request_id: LogicalId,
+        request_id: LogicalRequestId,
     ) -> Vec<(Arc<Connection>, WireTrackAlias)> {
         self.publish_subscriptions()
             .active
@@ -612,7 +615,7 @@ impl SessionContext {
             .unwrap_or_default()
     }
 
-    pub(crate) fn has_publish_subscription(&self, request_id: LogicalId) -> bool {
+    pub(crate) fn has_publish_subscription(&self, request_id: LogicalRequestId) -> bool {
         self.publish_subscriptions()
             .active
             .contains_key(&request_id)
@@ -620,7 +623,7 @@ impl SessionContext {
 
     pub(crate) fn publish_subscription_requests(
         &self,
-    ) -> Vec<(LogicalId, TrackNamespace, TrackName, PublishOption)> {
+    ) -> Vec<(LogicalRequestId, TrackNamespace, TrackName, PublishOption)> {
         self.publish_subscriptions()
             .active
             .iter()
@@ -639,7 +642,7 @@ impl SessionContext {
     /// `false` when it ended while its replay was outstanding.
     pub(crate) fn add_publish_subscription_target(
         &self,
-        request_id: LogicalId,
+        request_id: LogicalRequestId,
         target: PublishSubscriptionTarget,
     ) -> bool {
         let mut publish_subscriptions = self.publish_subscriptions();
@@ -652,7 +655,7 @@ impl SessionContext {
 
     pub(crate) fn leave_publish_subscription(
         &self,
-        request_id: LogicalId,
+        request_id: LogicalRequestId,
         connection: &Connection,
     ) -> bool {
         let mut publish_subscriptions = self.publish_subscriptions();
@@ -704,7 +707,7 @@ impl SessionContext {
 
     /// Stops treating `request_id` as served on every connection that knows
     /// it, including one a migration attempt is preparing.
-    pub(crate) fn stop_serving(&self, request_id: LogicalId) {
+    pub(crate) fn stop_serving(&self, request_id: LogicalRequestId) {
         let connections = lock_ignoring_poison(&self.connections);
         for connection in connections.all() {
             connection.stop_serving(request_id);
@@ -812,7 +815,7 @@ impl SessionContext {
         connection: &Connection,
         request_id: WireRequestId,
         track_alias: WireTrackAlias,
-    ) -> Result<LogicalId, TerminationErrorCode> {
+    ) -> Result<LogicalTrackAlias, TerminationErrorCode> {
         let logical_alias = connection.assign_peer_track_alias(track_alias);
         self.install_data_receiver(connection, request_id, track_alias, logical_alias)
             .await?;
@@ -827,7 +830,7 @@ impl SessionContext {
         connection: &Connection,
         request_id: WireRequestId,
         track_alias: WireTrackAlias,
-        logical_alias: LogicalId,
+        logical_alias: LogicalTrackAlias,
     ) -> Result<(), TerminationErrorCode> {
         let (sender, receiver) = incoming_object_channel();
         let _sinks = connection
@@ -948,7 +951,7 @@ impl SessionContext {
         self.take_fetch_receiver(connection.logical_request_id(request_id));
     }
 
-    pub(crate) fn take_fetch_receiver(&self, logical_id: LogicalId) -> Option<FetchChannel> {
+    pub(crate) fn take_fetch_receiver(&self, logical_id: LogicalRequestId) -> Option<FetchChannel> {
         self.fetch_receiver_map
             .lock()
             .expect("fetch_receiver_map poisoned")
@@ -1007,7 +1010,8 @@ mod tests {
         moqt::{
             domains::{
                 connection::{
-                    IncomingObjectNotification, LogicalId, WireRequestId, WireTrackAlias,
+                    IncomingObjectNotification, LogicalRequestId, LogicalTrackAlias, WireRequestId,
+                    WireTrackAlias,
                 },
                 session_context::{PublishDoneInfo, PublishSubscription},
             },
@@ -1050,12 +1054,12 @@ mod tests {
                 if cancel {
                     context.remove_pending_fetch(&connection, WireRequestId::new(id));
                 } else {
-                    let channel = context.take_fetch_receiver(LogicalId::new(id));
+                    let channel = context.take_fetch_receiver(LogicalRequestId::new(id));
                     prop_assert_eq!(channel.is_some(), available);
                 }
             }
             for id in 0..8 {
-                let channel = context.take_fetch_receiver(LogicalId::new(id));
+                let channel = context.take_fetch_receiver(LogicalRequestId::new(id));
                 prop_assert_eq!(channel.is_some(), unclaimed.contains(&id));
             }
         });
@@ -1070,7 +1074,7 @@ mod tests {
             connected_sessions("clear-migrating-other", super::Version::Draft18).await;
         let context = client.subscriber().session;
         let attempt = other.subscriber().session.connection();
-        let request_id = LogicalId::new(REQUEST_ID);
+        let request_id = LogicalRequestId::new(REQUEST_ID);
         context.set_migrating(attempt.clone());
         context.add_publish_subscription(
             request_id,
@@ -1202,7 +1206,7 @@ mod tests {
                     .receiver_map
                     .lock()
                     .await
-                    .contains_key(&LogicalId::new(TRACK_ALIAS))
+                    .contains_key(&LogicalTrackAlias::new(TRACK_ALIAS))
             );
             assert!(
                 matches!(notification, IncomingObjectNotification::Discarded),

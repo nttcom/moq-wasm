@@ -10,7 +10,7 @@ use crate::{
     SubscriptionEnd,
     modules::moqt::{
         control_plane::{enums::SessionEvent, handler::publish_done_handler::PublishDoneHandler},
-        domains::connection::LogicalId,
+        domains::connection::LogicalRequestId,
     },
 };
 
@@ -73,14 +73,14 @@ pub(crate) struct SubscriptionEnds(Arc<Mutex<Ends>>);
 
 #[derive(Default)]
 struct Ends {
-    open: HashMap<LogicalId, watch::Sender<Option<PublishDoneHandler>>>,
+    open: HashMap<LogicalRequestId, watch::Sender<Option<PublishDoneHandler>>>,
     session_ended: bool,
 }
 
 /// Removes the entry once no `SubscriptionEnd` is left to read it.
 pub(crate) struct EndRegistration {
     ends: SubscriptionEnds,
-    request_id: LogicalId,
+    request_id: LogicalRequestId,
 }
 
 impl fmt::Debug for EndRegistration {
@@ -98,7 +98,7 @@ impl Drop for EndRegistration {
 }
 
 impl SubscriptionEnds {
-    pub(crate) fn register(&self, request_id: LogicalId) -> SubscriptionEnd {
+    pub(crate) fn register(&self, request_id: LogicalRequestId) -> SubscriptionEnd {
         let (sender, receiver) = watch::channel(None);
         let mut ends = self.lock();
         if !ends.session_ended {
@@ -111,7 +111,7 @@ impl SubscriptionEnds {
         SubscriptionEnd::new(receiver, registration)
     }
 
-    pub(crate) fn forget(&self, request_id: LogicalId) {
+    pub(crate) fn forget(&self, request_id: LogicalRequestId) {
         self.lock().open.remove(&request_id);
     }
 
@@ -200,7 +200,9 @@ mod tests {
         sender.send(SessionEvent::Disconnected()).unwrap();
 
         // Act
-        let end = sender.subscription_ends().register(LogicalId::new(0));
+        let end = sender
+            .subscription_ends()
+            .register(LogicalRequestId::new(0));
 
         // Assert
         assert!(matches!(end.done().now_or_never(), Some(None)));
@@ -211,7 +213,7 @@ mod tests {
         // Arrange
         let (sender, _receiver) = channel();
         let ends = sender.subscription_ends();
-        let end = ends.register(LogicalId::new(0));
+        let end = ends.register(LogicalRequestId::new(0));
         let done = end.done();
 
         // Act

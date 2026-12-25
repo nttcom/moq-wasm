@@ -12,7 +12,7 @@ use crate::{
         moqt::{
             control_plane::error_codes::RequestErrorCode,
             domains::{
-                connection::{Connection, Lineage, LogicalId, ServedRequest},
+                connection::{Connection, Lineage, LogicalRequestId, ServedRequest},
                 session::Follow,
                 session_context::SessionContext,
                 session_events,
@@ -36,7 +36,7 @@ const URL: &str = "moqt://localhost";
 const CONNECTIONS: usize = 2;
 /// A SUBSCRIBE the model does not have. Serving it on the first connection
 /// keeps the code from retiring that connection before the model does.
-const HOLD: LogicalId = LogicalId::new(u64::MAX - 1);
+const HOLD: LogicalRequestId = LogicalRequestId::new(u64::MAX - 1);
 
 fn namespace() -> TrackNamespace {
     TrackNamespace::from(["live", "room"])

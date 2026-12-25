@@ -258,7 +258,7 @@ mod tests {
                     canonical_object::{ForwardingPreference, Object},
                     object_status::ObjectStatus,
                 },
-                domains::connection::LogicalId,
+                domains::connection::LogicalRequestId,
                 version::Version,
             },
             test_support::{
@@ -311,7 +311,7 @@ mod tests {
         let (connection, wire_request_id) = server
             .publisher()
             .session
-            .connection_of(LogicalId::new(handler.request_id))
+            .connection_of(LogicalRequestId::new(handler.request_id))
             .unwrap();
         let sender = FetchDataSender::new(
             server.publisher().session.clone(),
@@ -381,7 +381,7 @@ mod tests {
         let (connection, wire_request_id) = server
             .publisher()
             .session
-            .connection_of(LogicalId::new(handler.request_id))
+            .connection_of(LogicalRequestId::new(handler.request_id))
             .unwrap();
         connection
             .control

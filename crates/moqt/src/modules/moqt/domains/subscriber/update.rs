@@ -7,7 +7,7 @@ use crate::{
             control_messages::messages::subscribe_update::SubscribeUpdate,
             options::SubscribeUpdateOption,
         },
-        domains::connection::{Connection, LogicalId},
+        domains::connection::{Connection, LogicalRequestId},
         version::UpdateAnswer,
     },
     object::Location,
@@ -45,7 +45,7 @@ impl Subscriber {
             carried.update(|carried| {
                 let Some(carried) = carried
                     .subscriptions
-                    .get_mut(&LogicalId::new(subscription.request_id()))
+                    .get_mut(&LogicalRequestId::new(subscription.request_id()))
                 else {
                     return;
                 };
@@ -60,7 +60,7 @@ impl Subscriber {
             });
         }
         let connections =
-            self.on_open_subscription_connections(LogicalId::new(subscription.request_id()));
+            self.on_open_subscription_connections(LogicalRequestId::new(subscription.request_id()));
         #[cfg(test)]
         {
             let mask = connections.iter().fold(0u8, |mask, (connection, _)| {
@@ -125,7 +125,7 @@ impl Subscriber {
         let new_group_request = largest_group.map_or(0, |group_id| group_id + 1);
         let mut sent = false;
         for (connection, subscription_request_id) in
-            self.on_open_subscription_connections(LogicalId::new(subscription.request_id()))
+            self.on_open_subscription_connections(LogicalRequestId::new(subscription.request_id()))
         {
             let reservation = connection.reserve_request_id().await?;
             sent |= connection
@@ -218,7 +218,7 @@ impl Subscriber {
         let start = option.start_location;
         self.write_update(subscription, option, recorded, |connection| {
             connection
-                .carried_start(LogicalId::new(subscription.request_id()))
+                .carried_start(LogicalRequestId::new(subscription.request_id()))
                 .map_or(start, |carried| carried.unwrap_or(Location::MAX).max(start))
         })
         .await

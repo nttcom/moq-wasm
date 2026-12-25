@@ -3,7 +3,7 @@ use std::sync::Arc;
 use crate::modules::moqt::{
     control_plane::control_messages::messages::fetch_cancel::FetchCancel,
     domains::{
-        connection::{Connection, LogicalId, WireRequestId},
+        connection::{Connection, LogicalRequestId, WireRequestId},
         session_context::SessionContext,
     },
 };
@@ -11,7 +11,7 @@ use crate::modules::moqt::{
 #[derive(Clone, Debug)]
 pub struct FetchCancelHandler {
     pub(crate) session_context: Arc<SessionContext>,
-    pub(crate) request_id: LogicalId,
+    pub(crate) request_id: LogicalRequestId,
 }
 
 impl FetchCancelHandler {
@@ -26,7 +26,10 @@ impl FetchCancelHandler {
         )
     }
 
-    pub(crate) fn for_request(session_context: Arc<SessionContext>, request_id: LogicalId) -> Self {
+    pub(crate) fn for_request(
+        session_context: Arc<SessionContext>,
+        request_id: LogicalRequestId,
+    ) -> Self {
         Self {
             session_context,
             request_id,

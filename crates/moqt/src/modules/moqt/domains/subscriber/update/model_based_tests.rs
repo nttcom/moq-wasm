@@ -15,7 +15,7 @@ use crate::{
         moqt::{
             control_plane::options::SubscribeUpdateOption,
             domains::{
-                connection::{Lineage, LogicalId, ServedRequest},
+                connection::{Lineage, LogicalRequestId, ServedRequest},
                 session::Follow,
                 session_context::SessionContext,
                 session_events,
@@ -35,7 +35,7 @@ use crate::{
 };
 
 const URL: &str = "moqt://localhost";
-const HOLD: LogicalId = LogicalId::new(u64::MAX - 1);
+const HOLD: LogicalRequestId = LogicalRequestId::new(u64::MAX - 1);
 const CALLERS: usize = 2;
 const INITIAL_OPTION: Opt = Opt {
     forward: true,
@@ -327,7 +327,7 @@ impl Driver {
         send_payload(&mut subgroup, b"group-0").await;
         subgroup.sender.close().await.unwrap();
         drop(subgroup);
-        let logical_id = LogicalId::new(subscription.request_id());
+        let logical_id = LogicalRequestId::new(subscription.request_id());
         let wire = first_connection
             .wire_request_id(logical_id)
             .expect("the first connection carries the subscription");
@@ -485,7 +485,7 @@ impl Driver {
             return CarriedView::Unavailable;
         };
         let requests = guard.lock().unwrap();
-        let logical_id = LogicalId::new(self.subscription.request_id());
+        let logical_id = LogicalRequestId::new(self.subscription.request_id());
         match requests.subscriptions.get(&logical_id) {
             Some(subscription) => {
                 CarriedView::Present(carried_from_option(&subscription.option, true))
@@ -580,7 +580,7 @@ impl Driver {
     fn observed_conn_carried_start(&self) -> BTreeMap<String, u64> {
         let mut starts = BTreeMap::new();
         starts.insert("a".to_string(), 0);
-        let logical_id = LogicalId::new(self.subscription.request_id());
+        let logical_id = LogicalRequestId::new(self.subscription.request_id());
         let live_b = self
             .session
             .context()
@@ -600,7 +600,7 @@ impl Driver {
     }
 
     fn observed_subscription_ended(&self) -> bool {
-        let logical_id = LogicalId::new(self.subscription.request_id());
+        let logical_id = LogicalRequestId::new(self.subscription.request_id());
         let connections = self.session.context().live_connections();
         let mut any = false;
         let mut all = true;
