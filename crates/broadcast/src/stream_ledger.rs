@@ -68,6 +68,14 @@ impl StreamLedger {
         }
     }
 
+    pub(crate) fn has_open(&self, track_name: &str) -> bool {
+        self.records
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|record| record.track_name == track_name && record.is_open())
+    }
+
     pub(crate) fn finish(&self, track_name: &str) {
         let now = executor::now();
         let mut records = self.records.lock().unwrap();

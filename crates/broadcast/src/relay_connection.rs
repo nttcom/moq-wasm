@@ -727,13 +727,19 @@ impl EventHandler for RelayEvents {
                 .map(SessionEvent::Subscribe),
             SessionEvent::Unsubscribe(handler) => {
                 let request_id = handler.subscribe_id();
+                let subscribed = self.origin.subscribed_track(&handler).await;
+                let owned = match &subscribed {
+                    Some((namespace, track_name)) => self.owns(namespace, track_name).await,
+                    None => false,
+                };
+                if !owned {
+                    return Some(SessionEvent::Unsubscribe(handler));
+                }
+                // Released meanwhile, by `end_track` or another handler.
                 let Some((namespace, track_name)) = self.origin.release(&handler).await else {
                     return Some(SessionEvent::Unsubscribe(handler));
                 };
-                // The session's first handler releases every broadcast's subscriptions.
-                if namespace == self.track_namespace
-                    && let Some(track_name) = track_name.to_str()
-                {
+                if let Some(track_name) = track_name.to_str() {
                     self.ledger.finish(track_name);
                 }
                 tracing::info!(request_id, track_namespace = %namespace, %track_name, "UNSUBSCRIBE received; track released");
@@ -749,6 +755,22 @@ impl EventHandler for RelayEvents {
 }
 
 impl RelayEvents {
+    /// Whether this broadcast, and not another one on the session, answers for
+    /// a subscription to the track: it serves it, or has a stream record of it
+    /// to finish.
+    async fn owns(&self, namespace: &TrackNamespace, track_name: &TrackName) -> bool {
+        if *namespace != self.track_namespace {
+            return false;
+        }
+        let Some(track_name) = track_name.to_str() else {
+            return false;
+        };
+        let state = self.state.lock().await;
+        state.subscribable(track_name)
+            || state.published_tracks.contains(track_name)
+            || self.ledger.has_open(track_name)
+    }
+
     async fn serve_subscribe(&self, handler: SubscribeHandler) -> Option<SubscribeHandler> {
         let namespace = handler.track_namespace.clone();
         if namespace != self.track_namespace {
@@ -1824,50 +1846,131 @@ mod tests {
             .await;
     }
 
-    #[tokio::test]
-    async fn an_unsubscribe_leaves_the_same_named_track_of_another_broadcast_open() {
-        // Arrange: two broadcasts on one session, each sending an open group of its CMAF
-        // track, which the relay takes by SUBSCRIBE
-        let mut relay = FakeRelay::spawn("unsubscribe-other-broadcast");
-        let session = relay.connect().await;
-        let first = Broadcast::new(&session, vec!["first".to_string()]);
-        let second = Broadcast::new(&session, vec!["second".to_string()]);
-        let mut subscriptions = Vec::new();
-        for (broadcast, namespace) in [(&first, "first"), (&second, "second")] {
-            broadcast
-                .update_video_catalog(VIDEO_TRACK_NAME, video_track_info())
-                .await
-                .unwrap();
-            subscriptions.push(relay.subscribe(namespace, "video_cmaf").await);
-            broadcast
-                .send_object("video_cmaf", keyframe_object(1))
-                .await
-                .unwrap();
-        }
+    /// Returns once the publisher handled the UNSUBSCRIBE: it answers the
+    /// TRACK_STATUS sent after it.
+    async fn unsubscribe_and_wait(
+        relay: &mut FakeRelay,
+        subscription: &Subscription,
+        namespace: &str,
+        track_name: &str,
+    ) {
         let subscriber = relay.session().await.subscriber();
-
-        // Act: the UNSUBSCRIBE is handled once the TRACK_STATUS sent after it is answered
-        subscriber.unsubscribe(&subscriptions[1]).await.unwrap();
+        subscriber.unsubscribe(subscription).await.unwrap();
         tokio::time::timeout(
             TEST_TIMEOUT,
             subscriber.track_status(
-                parse_namespace_path("second"),
-                TrackName::from("video_cmaf"),
+                parse_namespace_path(namespace),
+                TrackName::from(track_name),
                 Vec::new(),
             ),
         )
         .await
         .expect("the TRACK_STATUS must be answered")
         .unwrap();
+    }
 
-        // Assert
-        let streams = first.streams();
+    /// Two broadcasts on one session, each sending an open group of the CMAF
+    /// track of its video track, which the relay takes by SUBSCRIBE. The first
+    /// one's handler sees every UNSUBSCRIBE before the second one's.
+    async fn two_subscribed_broadcasts(
+        relay: &mut FakeRelay,
+        tracks: [(&str, &str); 2],
+    ) -> ([Broadcast; 2], Vec<Subscription>) {
+        let session = relay.connect().await;
+        let broadcasts =
+            tracks.map(|(namespace, _)| Broadcast::new(&session, vec![namespace.to_string()]));
+        let mut subscriptions = Vec::new();
+        for (broadcast, (namespace, video_track)) in broadcasts.iter().zip(tracks) {
+            broadcast
+                .update_video_catalog(video_track, video_track_info())
+                .await
+                .unwrap();
+            let cmaf_track = format!("{video_track}_cmaf");
+            subscriptions.push(relay.subscribe(namespace, &cmaf_track).await);
+            broadcast
+                .send_object(&cmaf_track, keyframe_object(1))
+                .await
+                .unwrap();
+        }
+        (broadcasts, subscriptions)
+    }
+
+    fn assert_stream_open(broadcast: &Broadcast, track_name: &str, open: bool) {
+        let streams = broadcast.streams();
         assert!(
             streams
                 .iter()
-                .any(|stream| stream.track_name == "video_cmaf" && stream.is_open()),
-            "{streams:?}"
+                .any(|stream| stream.track_name == track_name && stream.is_open() == open),
+            "{track_name} open={open}: {streams:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn an_unsubscribe_leaves_the_same_named_track_of_another_broadcast_open() {
+        // Arrange
+        let mut relay = FakeRelay::spawn("unsubscribe-other-broadcast");
+        let ([first, _second], subscriptions) =
+            two_subscribed_broadcasts(&mut relay, [("first", "video"), ("second", "video")]).await;
+
+        // Act
+        unsubscribe_and_wait(&mut relay, &subscriptions[1], "second", "video_cmaf").await;
+
+        // Assert
+        assert_stream_open(&first, "video_cmaf", true);
+    }
+
+    #[tokio::test]
+    async fn an_unsubscribe_finishes_the_stream_record_of_the_broadcast_it_names() {
+        // Arrange
+        let mut relay = FakeRelay::spawn("unsubscribe-second-broadcast");
+        let ([_first, second], subscriptions) =
+            two_subscribed_broadcasts(&mut relay, [("first", "video"), ("second", "video")]).await;
+
+        // Act
+        unsubscribe_and_wait(&mut relay, &subscriptions[1], "second", "video_cmaf").await;
+
+        // Assert
+        assert_stream_open(&second, "video_cmaf", false);
+    }
+
+    #[tokio::test]
+    async fn an_unsubscribe_finishes_the_stream_record_of_the_broadcast_that_owns_the_track() {
+        // Arrange: two broadcasts of one namespace with different tracks
+        let mut relay = FakeRelay::spawn("unsubscribe-same-namespace");
+        let ([first, second], subscriptions) =
+            two_subscribed_broadcasts(&mut relay, [("live", "front"), ("live", "back")]).await;
+
+        // Act
+        unsubscribe_and_wait(&mut relay, &subscriptions[1], "live", "back_cmaf").await;
+
+        // Assert
+        assert_stream_open(&second, "back_cmaf", false);
+        assert_stream_open(&first, "front_cmaf", true);
+    }
+
+    #[tokio::test]
+    async fn an_unsubscribe_finishes_the_stream_record_of_a_track_outside_the_catalog() {
+        // Arrange: `send_object` registers the track, which `serve_subscribe` leaves
+        // to the session
+        let mut relay = FakeRelay::spawn("unsubscribe-uncataloged");
+        let broadcast = relay.broadcast(&["live"]).await;
+        broadcast.announce().await.unwrap();
+        broadcast
+            .send_object("data", keyframe_object(1))
+            .await
+            .unwrap();
+        let subscription = relay.subscribe("live", "data").await;
+        broadcast
+            .send_object("data", keyframe_object(2))
+            .await
+            .unwrap();
+        assert_stream_open(&broadcast, "data", true);
+
+        // Act
+        unsubscribe_and_wait(&mut relay, &subscription, "live", "data").await;
+
+        // Assert
+        assert_stream_open(&broadcast, "data", false);
     }
 
     #[tokio::test]
