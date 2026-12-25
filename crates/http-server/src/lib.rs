@@ -3,6 +3,7 @@ use std::{
     convert::Infallible,
     error::Error,
     future::Future,
+    io::{self, ErrorKind},
     net::{IpAddr, SocketAddr},
     sync::Arc,
     time::Duration,
@@ -37,6 +38,10 @@ pub type JsonResponse = Response<Full<Bytes>>;
 /// it closes them.
 const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(620);
 
+/// The wait after a failed accept. With no file descriptor left the connection
+/// stays in the backlog, so the next accept fails at once.
+const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
+
 /// Accepts connections on a listener and serves each over HTTP/1 on its own
 /// task. Dropping it stops accepting; connections already open run to their end.
 pub struct HttpServer {
@@ -55,18 +60,33 @@ impl HttpServer {
         let handler = Arc::new(handler);
         let accept_handle = tokio::spawn(async move {
             loop {
-                let (stream, peer) = match listener.accept().await {
-                    Ok(accepted) => accepted,
-                    Err(error) => {
-                        tracing::warn!(%error, "accept failed");
-                        continue;
-                    }
-                };
+                let (stream, peer) = accept_next(|| listener.accept()).await;
                 let handler = Arc::clone(&handler);
                 tokio::spawn(serve_connection(stream, handler, peer));
             }
         });
         Self { accept_handle }
+    }
+}
+
+async fn accept_next<T, F>(mut accept: impl FnMut() -> F) -> T
+where
+    F: Future<Output = io::Result<T>>,
+{
+    loop {
+        match accept().await {
+            Ok(accepted) => return accepted,
+            Err(error) => {
+                tracing::warn!(%error, "accept failed");
+                let one_connection_only = matches!(
+                    error.kind(),
+                    ErrorKind::ConnectionAborted | ErrorKind::ConnectionReset
+                );
+                if !one_connection_only {
+                    tokio::time::sleep(ACCEPT_RETRY_DELAY).await;
+                }
+            }
+        }
     }
 }
 
@@ -131,7 +151,7 @@ pub fn empty_response(status: StatusCode) -> JsonResponse {
 /// Waits for `SIGINT` (Ctrl-C) or, on Unix, `SIGTERM`. As PID 1 in a container
 /// the process has no default `SIGTERM` action, so `docker stop` and Cloud Run
 /// would otherwise wait for `SIGKILL` and drop buffered telemetry.
-pub async fn shutdown_signal() -> std::io::Result<()> {
+pub async fn shutdown_signal() -> io::Result<()> {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};
@@ -450,6 +470,39 @@ mod tests {
         assert!(answer.contains("5\r\nfirst\r\n"), "{answer}");
         assert!(answer.contains("6\r\nsecond\r\n"), "{answer}");
         assert!(answer.ends_with("0\r\n\r\n"), "{answer}");
+    }
+
+    async fn time_to_accept_after(failures: Vec<io::Error>) -> Duration {
+        tokio::time::pause();
+        let started = tokio::time::Instant::now();
+        let mut results = failures.into_iter().map(Err).chain([Ok(())]);
+        accept_next(|| std::future::ready(results.next().unwrap())).await;
+        started.elapsed()
+    }
+
+    #[tokio::test]
+    async fn an_accept_that_keeps_failing_is_retried_after_a_wait_each_time() {
+        // Arrange
+        let no_descriptors = (0..3).map(|_| io::Error::other("too many open files"));
+
+        // Act
+        let waited = time_to_accept_after(no_descriptors.collect()).await;
+
+        // Assert: the timer rounds each wait up to the next millisecond
+        assert!(waited >= ACCEPT_RETRY_DELAY * 3, "{waited:?}");
+        assert!(waited < ACCEPT_RETRY_DELAY * 4, "{waited:?}");
+    }
+
+    #[tokio::test]
+    async fn an_accept_after_a_connection_that_failed_alone_does_not_wait() {
+        // Arrange
+        let failures = [ErrorKind::ConnectionAborted, ErrorKind::ConnectionReset];
+
+        // Act
+        let waited = time_to_accept_after(failures.map(io::Error::from).into()).await;
+
+        // Assert
+        assert_eq!(waited, Duration::ZERO);
     }
 
     #[tokio::test]

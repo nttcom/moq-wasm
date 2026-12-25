@@ -49,7 +49,7 @@ sequenceDiagram
 
 ## Invariants
 
-- **Error logging**: Failed `accept` logs at `WARN` (`accept failed`) and continues; connection errors log at `DEBUG` with the peer address.
+- **Error logging**: A failed `accept` logs at `WARN` (`accept failed`) and is retried after 100 ms, because an accept that finds no free file descriptor fails again at once. `ConnectionAborted` and `ConnectionReset` concern one connection only and are retried without the wait. Connection errors log at `DEBUG` with the peer address.
 - **Infallible handlers**: `handler` always returns a response so each service controls error statuses.
 - **Service-owned body types**: Services choose their body type (`Full<Bytes>` for JSON, boxed body for SSE in `live-translate`, `Either` for streamed replay in `recorder`). Services using non-`Full<Bytes>` bodies map the JSON helpers.
 - **Drop stops accept only**: Dropping `HttpServer` aborts the accept loop; open connections are not tracked and run to completion.
