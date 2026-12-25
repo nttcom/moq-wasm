@@ -138,8 +138,11 @@ async fn connected_sessions(name: &str) -> (Arc<client::Session>, Arc<client::Se
 /// Writes `state` streams, which the peer must not read, until the peer's
 /// unidirectional stream credit is used up and a write blocks.
 pub(super) async fn exhaust_stream_credit(robot: &Robot) {
+    // `moqt` grants 1,000 streams, some of them open already.
+    const NEARLY_ALL: usize = 950;
     within(async {
         let blocked_after = Duration::from_millis(200);
+        let mut written = 0;
         let write = || {
             write_record(
                 &robot.broadcast,
@@ -148,7 +151,14 @@ pub(super) async fn exhaust_stream_credit(robot: &Robot) {
                 Map::new(),
             )
         };
-        while tokio::time::timeout(blocked_after, write()).await.is_ok() {}
+        loop {
+            match tokio::time::timeout(blocked_after, write()).await {
+                Ok(_) => written += 1,
+                Err(_) if written >= NEARLY_ALL => return,
+                // A slow machine, not used up credit.
+                Err(_) => {}
+            }
+        }
     })
     .await
 }

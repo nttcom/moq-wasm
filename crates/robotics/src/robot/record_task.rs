@@ -21,7 +21,8 @@ struct EpisodeRecord {
 /// the newest is sent: it alone says who drives.
 ///
 /// The task is not aborted on drop: it still sends the records that wait, and
-/// ends once they are sent or the session has ended.
+/// ends once they are sent, or fail because the session has ended, and no sender
+/// is left.
 pub(super) struct RecordTask {
     control_sender: watch::Sender<Option<OutgoingObject>>,
     episode_sender: mpsc::Sender<EpisodeRecord>,
