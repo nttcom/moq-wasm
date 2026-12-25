@@ -15,6 +15,10 @@ sdk/js/pkg
 
 .env
 .env.*
+**/.env
+**/.env.*
+**/*.pem
+services/vts/apps.json
 
 coverage
 dist
