@@ -18,6 +18,7 @@ use crate::modules::{
         egress::{
             fetch_delivery::{EgressFetchRequest, FetchWait, deliver_fetch},
             runner::{Downstream, EgressRunner},
+            sending_bytes::SendingBytes,
         },
         ingress::{
             ingest_task::{TrackIngest, UpstreamEnd},
@@ -554,6 +555,7 @@ impl RelayHarness {
                 session_id: DOWNSTREAM_SESSION_ID,
                 publisher: Arc::new(publisher),
                 preemptible_streams: Arc::default(),
+                sending_bytes: Arc::default(),
                 subscription,
             },
             ready_sender,
@@ -657,7 +659,7 @@ impl RelayHarness {
         let running_fetch = Arc::new(RunningFetches::default()).register(0);
         let join_handle = tokio::spawn(async move {
             let cancellation = running_fetch.cancellation();
-            deliver_fetch(&request, &sender, &cancellation).await;
+            deliver_fetch(&request, &sender, &SendingBytes::default(), &cancellation).await;
             drop(running_fetch);
         });
         FetchDeliveryHandle { sent, join_handle }

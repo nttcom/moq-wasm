@@ -1,3 +1,8 @@
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+
 use bytes::Bytes;
 use moqt::object::{ExtensionHeaders, ForwardingPreference, Object, ObjectStatus};
 
@@ -18,6 +23,7 @@ use crate::modules::{
 };
 
 pub(crate) const FIXTURE_PRIORITY: u8 = 128;
+pub(crate) const MIB: usize = 1024 * 1024;
 
 pub(crate) fn subgroup_key(group_id: u64, subgroup_id: u64) -> SubgroupKey {
     SubgroupKey::Stream {
@@ -87,6 +93,28 @@ pub(crate) fn stream_object_with_payload(
         payload,
         ends_group: false,
     })
+}
+
+/// A 1 MiB payload counted in `alive` until its last clone is dropped. All
+/// payloads share one zeroed buffer.
+pub(crate) fn counted_payload(alive: &Arc<AtomicUsize>) -> Bytes {
+    alive.fetch_add(1, Ordering::Relaxed);
+    Bytes::from_owner(CountedPayload(alive.clone()))
+}
+
+struct CountedPayload(Arc<AtomicUsize>);
+
+impl AsRef<[u8]> for CountedPayload {
+    fn as_ref(&self) -> &[u8] {
+        static ZEROES: [u8; MIB] = [0; MIB];
+        &ZEROES
+    }
+}
+
+impl Drop for CountedPayload {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 pub(crate) fn status_object(group_id: u64, object_id: u64, status: ObjectStatus) -> CachedObject {

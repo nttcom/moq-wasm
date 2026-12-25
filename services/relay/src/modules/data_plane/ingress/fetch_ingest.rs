@@ -175,12 +175,17 @@ impl FetchIngest {
         egress_start: EgressFetchRequest,
         running_fetch: RunningFetch,
     ) -> anyhow::Result<()> {
-        let publisher = session_repo
+        let egress = session_repo
             .lock()
             .await
-            .publisher(egress_start.subscriber_session_id)
+            .egress(egress_start.subscriber_session_id)
             .ok_or_else(|| anyhow::anyhow!("downstream subscriber session not found"))?;
-        let _delivery = FetchDeliveryTask::run(publisher, egress_start, running_fetch);
+        let _delivery = FetchDeliveryTask::run(
+            egress.publisher,
+            egress_start,
+            egress.sending_bytes,
+            running_fetch,
+        );
         Ok(())
     }
 

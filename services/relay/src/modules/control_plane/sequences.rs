@@ -341,15 +341,14 @@ pub(crate) struct EgressRequest {
 }
 
 pub(crate) async fn start_egress(ctx: &RelayContext, request: EgressRequest) -> bool {
-    let (publisher, subscriber_mailbox_sender) = {
+    let (egress, subscriber_mailbox_sender) = {
         let repository = ctx.forwarder.repository.lock().await;
         (
-            repository.egress_publisher(request.subscriber_session_id),
+            repository.egress(request.subscriber_session_id),
             repository.mailbox(request.subscriber_session_id),
         )
     };
-    let (Some((publisher, preemptible_streams)), Some(subscriber_mailbox_sender)) =
-        (publisher, subscriber_mailbox_sender)
+    let (Some(egress), Some(subscriber_mailbox_sender)) = (egress, subscriber_mailbox_sender)
     else {
         tracing::error!(
             subscriber_session_id = request.subscriber_session_id,
@@ -366,8 +365,9 @@ pub(crate) async fn start_egress(ctx: &RelayContext, request: EgressRequest) -> 
         cache: ctx.cache_store.get_or_create(&request.track_key),
         track_key: request.track_key,
         downstream_subscription: request.downstream_subscription,
-        publisher,
-        preemptible_streams,
+        publisher: egress.publisher,
+        preemptible_streams: egress.preemptible_streams,
+        sending_bytes: egress.sending_bytes,
         subscriber_mailbox_sender,
         parent_span: Span::current(),
         ready_sender: request.ready_sender,
@@ -382,12 +382,12 @@ pub(crate) async fn start_fetch_delivery(
     request: EgressFetchRequest,
     running_fetch: RunningFetch,
 ) -> bool {
-    let publisher = forwarder
+    let egress = forwarder
         .repository
         .lock()
         .await
-        .publisher(request.subscriber_session_id);
-    let Some(publisher) = publisher else {
+        .egress(request.subscriber_session_id);
+    let Some(egress) = egress else {
         tracing::error!(
             subscriber_session_id = request.subscriber_session_id,
             request_id = request.request_id,
@@ -395,7 +395,12 @@ pub(crate) async fn start_fetch_delivery(
         );
         return false;
     };
-    let _delivery = FetchDeliveryTask::run(publisher, request, running_fetch);
+    let _delivery = FetchDeliveryTask::run(
+        egress.publisher,
+        request,
+        egress.sending_bytes,
+        running_fetch,
+    );
     true
 }
 

@@ -114,6 +114,7 @@ impl WriteGateController {
 struct MockDataSender {
     sent: mpsc::UnboundedSender<Sent>,
     stall_writes: bool,
+    write_credit: Option<Arc<tokio::sync::Semaphore>>,
     withhold_acknowledgements: bool,
     encodes_as: Option<SubscriberDraft>,
     write_gate: Option<Arc<WriteGate>>,
@@ -124,6 +125,15 @@ impl DataSender for MockDataSender {
     async fn send_object(&mut self, object: SubgroupPart) -> anyhow::Result<()> {
         if self.stall_writes && !matches!(object, SubgroupPart::Header(_)) {
             std::future::pending::<()>().await
+        }
+        if let Some(credit) = &self.write_credit
+            && !matches!(object, SubgroupPart::Header(_))
+        {
+            credit
+                .acquire()
+                .await
+                .expect("the write credit stays alive")
+                .forget();
         }
         if let Some(gate) = &self.write_gate
             && match &object {
@@ -201,6 +211,7 @@ struct MockStreamSenderFactory {
     priorities: mpsc::UnboundedSender<moqt::object::StreamPriority>,
     stall_opens: bool,
     stall_writes: bool,
+    write_credit: Option<Arc<tokio::sync::Semaphore>>,
     withhold_acknowledgements: bool,
     encodes_as: Option<SubscriberDraft>,
     write_gate: Option<Arc<WriteGate>>,
@@ -221,6 +232,7 @@ impl StreamSenderFactory for MockStreamSenderFactory {
         Ok(Box::new(MockDataSender {
             sent: self.sent.clone(),
             stall_writes: self.stall_writes,
+            write_credit: self.write_credit.clone(),
             withhold_acknowledgements: self.withhold_acknowledgements,
             encodes_as: self.encodes_as,
             write_gate: self.write_gate.clone(),
@@ -242,6 +254,7 @@ pub(crate) struct MockPublisher {
     publish_done: mpsc::UnboundedSender<SentPublishDone>,
     stall_opens: bool,
     stall_writes: bool,
+    write_credit: Option<Arc<tokio::sync::Semaphore>>,
     withhold_acknowledgements: bool,
     mixes_forwarding_preferences: bool,
     datagram_payload_limit: usize,
@@ -273,6 +286,7 @@ impl MockPublisher {
                 publish_done: publish_done_sender,
                 stall_opens: false,
                 stall_writes: false,
+                write_credit: None,
                 withhold_acknowledgements: false,
                 mixes_forwarding_preferences,
                 datagram_payload_limit: usize::MAX,
@@ -297,6 +311,14 @@ impl MockPublisher {
     pub(crate) fn stalling_writes(self) -> Self {
         Self {
             stall_writes: true,
+            ..self
+        }
+    }
+
+    /// Each write after a stream header takes one permit of `credit`.
+    pub(crate) fn writing_on_credit(self, credit: Arc<tokio::sync::Semaphore>) -> Self {
+        Self {
+            write_credit: Some(credit),
             ..self
         }
     }
@@ -408,6 +430,7 @@ impl Publisher for MockPublisher {
             priorities: self.priorities.clone(),
             stall_opens: self.stall_opens,
             stall_writes: self.stall_writes,
+            write_credit: self.write_credit.clone(),
             withhold_acknowledgements: self.withhold_acknowledgements,
             encodes_as: self.encodes_as,
             write_gate: self.write_gate.clone(),

@@ -17,6 +17,7 @@ use super::{
     group_sender::{GroupSender, subscriber_left_reason},
     preemptible_streams::PreemptibleStreams,
     scheduler::{EgressScheduler, SchedulerExit},
+    sending_bytes::SendingBytes,
 };
 
 pub(crate) enum RunnerExit {
@@ -29,6 +30,7 @@ pub(crate) struct Downstream {
     pub(crate) session_id: SessionId,
     pub(crate) publisher: Arc<dyn Publisher>,
     pub(crate) preemptible_streams: Arc<PreemptibleStreams>,
+    pub(crate) sending_bytes: Arc<SendingBytes>,
     pub(crate) subscription: DownstreamSubscription,
 }
 
