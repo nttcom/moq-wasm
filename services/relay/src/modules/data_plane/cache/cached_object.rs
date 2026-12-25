@@ -50,6 +50,10 @@ pub(crate) struct CachedObject {
     /// Position in the cache's arrival order of live datagrams; `None` while
     /// only a FETCH has delivered the object.
     pub(crate) datagram_arrival_seq: Option<u64>,
+    /// Position in the order the cache first took its objects, from 1.
+    pub(crate) arrival: u64,
+    /// The copy cached first came on a live subscription, not from a FETCH.
+    pub(crate) arrived_live: bool,
 }
 
 impl CachedObject {
@@ -63,6 +67,8 @@ impl CachedObject {
             forwarding_inferred: false,
             status_may_change: false,
             datagram_arrival_seq: None,
+            arrival: 0,
+            arrived_live: false,
         }
     }
 

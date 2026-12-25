@@ -3,19 +3,34 @@
 
 use std::{sync::Arc, time::Duration};
 
-use crate::modules::test_support::{
-    directory_fixtures::track_key,
-    in_memory_route_registry::InMemoryRouteRegistry,
-    relay_harness::fixtures::location,
-    running_session_workers::RunningSessionWorkers,
-    scripted_session::{ScriptedPeer, Sent},
-    settle,
+use moqt::object::{Location, SubgroupPart};
+use tokio::sync::mpsc::UnboundedReceiver;
+
+use crate::modules::{
+    data_plane::cache::{
+        subgroup_key::SubgroupKey,
+        track_cache::{OpenSubgroupGuard, TrackCache},
+    },
+    test_support::{
+        directory_fixtures::track_key,
+        in_memory_route_registry::InMemoryRouteRegistry,
+        relay_harness::{
+            fixtures::{
+                cached_object::{datagram_object, stream_key, stream_object},
+                location,
+            },
+            mocks::downstream_client as data,
+        },
+        running_session_workers::RunningSessionWorkers,
+        scripted_session::{ScriptedPeer, Sent},
+        settle,
+    },
 };
 
 const RESUME_ANSWER_WAIT: Duration = Duration::from_secs(1);
 const MOMENT: Duration = Duration::from_millis(1);
 
-async fn paused_publisher(relay: &RunningSessionWorkers) -> ScriptedPeer {
+pub(super) async fn paused_publisher(relay: &RunningSessionWorkers) -> ScriptedPeer {
     let publisher = relay.connect(1).await;
     publisher.hold_update_answers();
     publisher.publish_on_demand(&track_key());
@@ -307,4 +322,253 @@ async fn an_error_answer_to_the_update_ends_the_wait_at_once() {
 
     // Assert: without any time passing
     assert!(is_accepted(&viewer, request_id));
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Delivery {
+    Stream,
+    Datagram,
+}
+
+const DELIVERIES: [Delivery; 2] = [Delivery::Stream, Delivery::Datagram];
+
+/// Puts an object the publisher sends live into the relay's cache. The group
+/// stays open while the guard lives.
+pub(super) fn arrive(
+    cache: &TrackCache,
+    delivery: Delivery,
+    at: Location,
+) -> OpenSubgroupGuard<'_> {
+    let (key, object) = match delivery {
+        Delivery::Stream => (
+            stream_key(at.group_id),
+            stream_object(at.group_id, at.object_id),
+        ),
+        Delivery::Datagram => (
+            SubgroupKey::Datagram {
+                group_id: at.group_id,
+            },
+            datagram_object(at.group_id, at.object_id),
+        ),
+    };
+    let open = cache.open_subgroup(key);
+    let _ = open.insert(object);
+    open
+}
+
+/// Lets the held SUBSCRIBE go on, one step after another.
+pub(super) async fn release_held_steps(relay: &RunningSessionWorkers) {
+    loop {
+        let held = relay.local_pub_sub_directory.steps.held();
+        if held.is_empty() {
+            break;
+        }
+        for (task, _) in held {
+            relay.local_pub_sub_directory.steps.release(task);
+        }
+        settle().await;
+    }
+}
+
+pub(super) fn received(objects: &mut UnboundedReceiver<data::Sent>) -> Vec<Location> {
+    let mut locations = Vec::new();
+    while let Ok(sent) = objects.try_recv() {
+        match sent {
+            data::Sent::Object(SubgroupPart::Object(object)) => locations.push(object.location),
+            data::Sent::Datagram(object) => locations.push(object.location),
+            _ => {}
+        }
+    }
+    locations
+}
+
+/// A viewer whose SUBSCRIBE is held for the publisher `paused_publisher`
+/// returned, and the objects it gets.
+pub(super) async fn held_viewer(
+    relay: &RunningSessionWorkers,
+    session_id: u64,
+) -> (ScriptedPeer, UnboundedReceiver<data::Sent>) {
+    let viewer = relay.connect(session_id).await;
+    let objects = viewer.receive_objects();
+    viewer.subscribe(&track_key());
+    settle().await;
+    (viewer, objects)
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_object_arriving_before_the_answer_is_delivered() {
+    for delivery in DELIVERIES {
+        for answer in [Some(location(0, 4)), None] {
+            // Arrange
+            let relay = RunningSessionWorkers::start();
+            let publisher = paused_publisher(&relay).await;
+            let cache = relay.cache_store.get_or_create(&track_key());
+            let (_viewer, mut objects) = held_viewer(&relay, 2).await;
+            let _live = arrive(&cache, delivery, location(1, 0));
+
+            // Act
+            publisher.answer_updates_with(answer);
+            settle().await;
+
+            // Assert
+            assert_eq!(
+                received(&mut objects),
+                [location(1, 0)],
+                "{delivery:?} {answer:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_object_arriving_while_the_answer_never_comes_is_delivered() {
+    for delivery in DELIVERIES {
+        // Arrange
+        let relay = RunningSessionWorkers::start();
+        let _publisher = paused_publisher(&relay).await;
+        let cache = relay.cache_store.get_or_create(&track_key());
+        let (_viewer, mut objects) = held_viewer(&relay, 2).await;
+        let _live = arrive(&cache, delivery, location(1, 0));
+
+        // Act
+        tokio::time::sleep(RESUME_ANSWER_WAIT + MOMENT).await;
+        settle().await;
+
+        // Assert
+        assert_eq!(received(&mut objects), [location(1, 0)], "{delivery:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_the_resumed_publisher_names_as_largest_is_not_sent_live() {
+    // Arrange
+    let relay = RunningSessionWorkers::start();
+    let publisher = paused_publisher(&relay).await;
+    let cache = relay.cache_store.get_or_create(&track_key());
+    let (_viewer, mut objects) = held_viewer(&relay, 2).await;
+    let _live = arrive(&cache, Delivery::Stream, location(1, 0));
+    let _next = arrive(&cache, Delivery::Stream, location(2, 0));
+
+    // Act
+    publisher.answer_updates(location(1, 0));
+    settle().await;
+
+    // Assert
+    assert_eq!(received(&mut objects), [location(2, 0)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_object_arriving_between_the_answers_of_two_publishers_is_delivered() {
+    // Arrange
+    let relay = RunningSessionWorkers::start();
+    let first = paused_publisher(&relay).await;
+    let second = relay.connect(3).await;
+    second.hold_update_answers();
+    second.publish_on_demand(&track_key());
+    settle().await;
+    let cache = relay.cache_store.get_or_create(&track_key());
+    let (_viewer, mut objects) = held_viewer(&relay, 2).await;
+    first.answer_updates(location(0, 4));
+    settle().await;
+    let _live = arrive(&cache, Delivery::Stream, location(1, 0));
+
+    // Act
+    second.answer_updates(location(0, 4));
+    settle().await;
+
+    // Assert
+    assert_eq!(received(&mut objects), [location(1, 0)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_subscribe_that_joins_the_hold_later_starts_after_what_had_arrived() {
+    // Arrange
+    let relay = RunningSessionWorkers::start();
+    let publisher = paused_publisher(&relay).await;
+    let cache = relay.cache_store.get_or_create(&track_key());
+    let (_first, mut first_objects) = held_viewer(&relay, 2).await;
+    let _live = arrive(&cache, Delivery::Stream, location(1, 0));
+    let (_second, mut second_objects) = held_viewer(&relay, 4).await;
+
+    // Act
+    publisher.answer_updates(location(0, 4));
+    settle().await;
+    let _next = arrive(&cache, Delivery::Stream, location(2, 0));
+    settle().await;
+
+    // Assert
+    assert_eq!(
+        received(&mut first_objects),
+        [location(1, 0), location(2, 0)]
+    );
+    assert_eq!(received(&mut second_objects), [location(2, 0)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_largest_of_the_answers_is_not_sent_live_whichever_publisher_gave_it() {
+    // Arrange
+    let relay = RunningSessionWorkers::start();
+    let first = paused_publisher(&relay).await;
+    let second = relay.connect(3).await;
+    second.hold_update_answers();
+    second.publish_on_demand(&track_key());
+    settle().await;
+    let cache = relay.cache_store.get_or_create(&track_key());
+    let (_viewer, mut objects) = held_viewer(&relay, 2).await;
+    let _live = arrive(&cache, Delivery::Stream, location(1, 0));
+    let _next = arrive(&cache, Delivery::Stream, location(2, 0));
+
+    // Act
+    first.answer_updates(location(1, 0));
+    settle().await;
+    second.answer_updates(location(0, 4));
+    settle().await;
+
+    // Assert
+    assert_eq!(received(&mut objects), [location(2, 0)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_a_publisher_joining_during_the_hold_already_has_is_not_sent_live() {
+    // Arrange
+    let relay = RunningSessionWorkers::start();
+    let first = paused_publisher(&relay).await;
+    let cache = relay.cache_store.get_or_create(&track_key());
+    let (_viewer, mut objects) = held_viewer(&relay, 2).await;
+    let second = relay.connect(3).await;
+    second.publish_on_demand_holding(&track_key(), location(1, 0));
+    settle().await;
+    let _live = arrive(&cache, Delivery::Stream, location(1, 0));
+    let _next = arrive(&cache, Delivery::Stream, location(2, 0));
+
+    // Act
+    first.answer_updates(location(0, 4));
+    settle().await;
+
+    // Assert
+    assert_eq!(received(&mut objects), [location(2, 0)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_largest_answer_of_a_resume_wins_over_one_that_follows_it() {
+    // Arrange: the updates of a first viewer that left are still unanswered
+    let relay = RunningSessionWorkers::start();
+    let publisher = paused_publisher(&relay).await;
+    let first = relay.connect(4).await;
+    let request_id = first.subscribe(&track_key());
+    settle().await;
+    first.unsubscribe(request_id);
+    settle().await;
+    let (viewer, _objects) = held_viewer(&relay, 2).await;
+
+    // Act: the answers of the three updates, on, off and on
+    publisher.answer_first_update(Some(location(0, 9)));
+    settle().await;
+    publisher.answer_first_update(None);
+    settle().await;
+    publisher.answer_first_update(Some(location(0, 4)));
+    settle().await;
+
+    // Assert
+    assert_eq!(viewer.told(), [Some(location(0, 9))]);
 }

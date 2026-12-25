@@ -738,13 +738,6 @@ impl TrackState {
             .any(|producer| producer.peer == SessionPeer::Client)
     }
 
-    pub(crate) fn largest_location(&self) -> Option<Location> {
-        self.producers
-            .values()
-            .filter_map(|producer| producer.subscription.content_exists().largest())
-            .max()
-    }
-
     pub(crate) fn expires(&self) -> Option<u64> {
         self.producers
             .values()

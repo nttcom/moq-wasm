@@ -40,7 +40,7 @@ use crate::modules::{
 };
 
 pub(crate) mod fixtures;
-mod mocks;
+pub(crate) mod mocks;
 
 pub(crate) use self::mocks::downstream_client::{
     DRAFT14_VARINT_LIMIT, FetchSent, MockFetchSender, MockPublisher, MockPublisherObservers, Sent,
