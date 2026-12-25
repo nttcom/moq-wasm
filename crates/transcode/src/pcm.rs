@@ -6,7 +6,8 @@ use crate::compositor::{EventSource, feed_audio, source_properties, with_samples
 use crate::pipeline::{app_sink, app_source, check_failure, launch, run_feeder};
 
 const NANOS_PER_SECOND: u128 = 1_000_000_000;
-const MAX_PCM_SECONDS: u64 = 6 * 60 * 60;
+/// The longest timeline decoded or composited.
+pub const MAX_TIMELINE_SECONDS: u64 = 6 * 60 * 60;
 const PULL_TIMEOUT: gst::ClockTime = gst::ClockTime::from_mseconds(100);
 
 /// Decodes into interleaved mono samples of `format` at `rate`, calling
@@ -97,7 +98,7 @@ pub struct Pcm {
 /// Returns empty samples for a source without audio samples, and fails when
 /// the source or the decoder fails or the timeline spans more than 6 hours.
 pub fn decode_pcm(events: EventSource, sample_rate: u32) -> Result<Pcm> {
-    let max_samples = u128::from(sample_rate) * u128::from(MAX_PCM_SECONDS);
+    let max_samples = u128::from(sample_rate) * u128::from(MAX_TIMELINE_SECONDS);
     let mut decoded: Option<Pcm> = None;
     decode_audio(events, "S16LE", sample_rate, "pcm", |pts, bytes| {
         let index =

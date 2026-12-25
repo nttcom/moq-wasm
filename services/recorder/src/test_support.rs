@@ -1,7 +1,7 @@
 use std::{
     collections::{HashMap, VecDeque},
     sync::{
-        Arc, Mutex,
+        Arc, LazyLock, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
@@ -52,7 +52,9 @@ use crate::{
 const TEST_VERSIONS: &[moqt::Version] = &[moqt::Version::Draft14];
 
 const FIXTURE_TS: &[u8] = include_bytes!("../../../crates/mediapack/fixtures/testsrc.ts");
-const CAPTURE_ORIGIN: Timestamp = Timestamp::from_micros(1_700_000_000_000_000);
+/// Near the clock, as a recording's capture times are.
+static CAPTURE_ORIGIN: LazyLock<Timestamp> =
+    LazyLock::new(|| Timestamp::from_millis(crate::state_sync_task::now_ms()));
 
 pub(crate) struct Fixture {
     pub(crate) events: Vec<MediaEvent>,
@@ -65,7 +67,7 @@ pub(crate) fn fixture() -> Fixture {
     let mut demuxer = mpegts::Demuxer::new();
     let mut events = demuxer.push(FIXTURE_TS).unwrap();
     events.extend(demuxer.finish().unwrap());
-    let muxer = loc::Muxer::new(CAPTURE_ORIGIN);
+    let muxer = loc::Muxer::new(*CAPTURE_ORIGIN);
     let (mut video, mut audio) = (Vec::new(), Vec::new());
     let mut group_id = 0;
     for event in &events {

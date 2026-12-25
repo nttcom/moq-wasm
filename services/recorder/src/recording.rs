@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     file_writer::{ClosedFile, RecordingFile, suffixed_path},
     pipeline::{FileTracks, Output, Pipeline, capture_timestamp},
+    state_sync_task::now_ms,
     upload_task::{Upload, UploadFormat, UploadQueue},
 };
 
@@ -29,6 +30,10 @@ pub(crate) enum Layout {
 /// Audio held while the video has yet to send its first object; one more and the
 /// recording starts from the audio.
 const MAX_PENDING_AUDIO: usize = 500;
+
+/// A publisher's capture time further than this from the recorder's clock does
+/// not place its files on the room's timeline.
+const MAX_CLOCK_SKEW: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Clone, Copy)]
 enum VideoInput {
@@ -59,7 +64,12 @@ pub(crate) struct Recording {
     layout: Layout,
     path: PathBuf,
     segment_length: Option<Duration>,
+    /// The publisher's capture time of the first object, which the media in the
+    /// files is relative to.
     capture_origin: Option<Timestamp>,
+    /// Where the files start on the room's timeline: `capture_origin`, or the
+    /// recorder's clock when the publisher's is wrong.
+    room_origin: Option<Timestamp>,
     pending_audio: VecDeque<TrackObject>,
     uploader: Option<Uploader>,
     closed: Vec<RecordedFile>,
@@ -88,6 +98,7 @@ impl Recording {
             path,
             segment_length,
             capture_origin: None,
+            room_origin: None,
             pending_audio: VecDeque::new(),
             uploader,
             closed: Vec::new(),
@@ -137,9 +148,7 @@ impl Recording {
             self.files[index].pipeline.end_video()?;
         }
         let pending = std::mem::take(&mut self.pending_audio);
-        if self.capture_origin.is_none() {
-            self.capture_origin = pending.front().and_then(capture_timestamp);
-        }
+        self.set_origin(pending.front().and_then(capture_timestamp));
         self.write_pending_audio(pending).await
     }
 
@@ -173,9 +182,7 @@ impl Recording {
     }
 
     pub(crate) async fn push_video(&mut self, object: &TrackObject) -> Result<()> {
-        if self.capture_origin.is_none() {
-            self.capture_origin = capture_timestamp(object);
-        }
+        self.set_origin(capture_timestamp(object));
         let index = self.video.context("video object without a video track")?;
         if let VideoInput::Late(codec) = self.video_input {
             self.files[index].pipeline.add_video(codec);
@@ -190,8 +197,8 @@ impl Recording {
     }
 
     pub(crate) async fn push_audio(&mut self, object: &TrackObject) -> Result<()> {
-        if self.capture_origin.is_none() && !matches!(self.video_input, VideoInput::On(_)) {
-            self.capture_origin = capture_timestamp(object);
+        if !matches!(self.video_input, VideoInput::On(_)) {
+            self.set_origin(capture_timestamp(object));
         }
         match self.capture_origin {
             Some(origin) => self.write_audio(object, origin).await,
@@ -212,6 +219,26 @@ impl Recording {
                 Ok(())
             }
         }
+    }
+
+    /// Takes `capture` as the origin unless one is already set.
+    fn set_origin(&mut self, capture: Option<Timestamp>) {
+        let (None, Some(capture)) = (self.capture_origin, capture) else {
+            return;
+        };
+        self.capture_origin = Some(capture);
+        let now = Timestamp::from_millis(now_ms());
+        let skew = Duration::from_micros(capture.micros().abs_diff(now.micros()));
+        self.room_origin = Some(if skew > MAX_CLOCK_SKEW {
+            tracing::warn!(
+                file_path = %self.path.display(),
+                capture_origin_us = capture.micros(),
+                "capture time is over a day off; placed by the recorder's clock"
+            );
+            now
+        } else {
+            capture
+        });
     }
 
     async fn stop_waiting_for_video(&mut self) -> Result<()> {
@@ -286,7 +313,7 @@ impl Recording {
         self.closed.push(RecordedFile {
             path: closed.path,
             key,
-            capture_origin: self.capture_origin,
+            capture_origin: self.room_origin,
         });
     }
 }
@@ -822,6 +849,48 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn a_capture_origin_far_from_the_recorders_clock_is_replaced_by_the_clock() {
+        // Arrange: a publisher whose first capture time is 1 us after 1970
+        let dir = scratch_dir();
+        let audio_only = Selection {
+            video: None,
+            ..selection()
+        };
+        let mut recording = Recording::create(
+            &audio_only,
+            Layout::Combined,
+            dir.join("rec.mp4"),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let before_ms = now_ms();
+
+        // Act
+        recording.push_audio(&opus_object(1, 0, 1)).await.unwrap();
+        recording
+            .push_audio(&opus_object(1, 1, 20_001))
+            .await
+            .unwrap();
+        let files = recording.finish().await.unwrap();
+
+        // Assert: placed on the recorder's clock, with the media still on the publisher's timeline
+        let recorded = demux(&std::fs::read(dir.join("rec.mp4")).unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+        let origin_ms = files[0].capture_origin.unwrap().millis();
+        assert!(
+            (before_ms..=now_ms()).contains(&origin_ms),
+            "origin {origin_ms} ms"
+        );
+        let pts: Vec<_> = audio_samples(&recorded)
+            .iter()
+            .map(|sample| sample.pts)
+            .collect();
+        assert_eq!(pts, [Timestamp::ZERO, Timestamp::from_millis(20)]);
     }
 
     #[tokio::test]
