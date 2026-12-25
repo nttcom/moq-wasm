@@ -417,6 +417,12 @@ impl TrackCache {
         .await
     }
 
+    /// The object at `at`, also past its MAX_CACHE_DURATION: that only keeps
+    /// forwarding from starting (draft-14 §9.2.1.3), and this one's began.
+    pub(crate) fn begun_object(&self, at: moqt::object::Location) -> Option<Arc<CachedObject>> {
+        self.read().objects().get(&at).cloned()
+    }
+
     pub(crate) async fn next_datagram_or_wait(
         &self,
         key: SubgroupKey,
