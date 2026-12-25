@@ -12,6 +12,9 @@ pub const CATALOG_TRACK_NAME: &str = "catalog";
 
 const MSF_VERSION: &str = "draft-02";
 
+/// The largest catalog object `Catalog::parse` reads.
+const MAX_CATALOG_BYTES: usize = 1024 * 1024;
+
 /// An independent catalog (draft-ietf-moq-msf-02 §5.1).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -42,7 +45,8 @@ pub enum CatalogParseError {
     DeltaUpdate,
     /// A catalog the draft calls invalid: a malformed name or namespace, a
     /// dependency that does not resolve, or a track without a field its
-    /// packaging and role require.
+    /// packaging and role require. Also one over this crate's limits: 1 MiB,
+    /// 1,000 tracks, or a `depends` longer than the track list.
     Invalid(String),
 }
 
@@ -133,8 +137,15 @@ impl Catalog {
 
     /// Reads a catalog object, refusing one without a `tracks` array (draft-ietf-moq-msf-02
     /// §5.1.4), one this crate cannot read as the draft requires (§5.1.1, §5.1.6) and one the
-    /// draft calls invalid (§5.2.2, §5.2.3, §5.2.4.1, §5.2.15, §8.3).
+    /// draft calls invalid (§5.2.2, §5.2.3, §5.2.4.1, §5.2.15, §8.3). Also refuses a payload
+    /// over 1 MiB, more than 1,000 tracks and a `depends` longer than the track list.
     pub fn parse(payload: &[u8]) -> Result<Self, CatalogParseError> {
+        if payload.len() > MAX_CATALOG_BYTES {
+            return Err(CatalogParseError::Invalid(format!(
+                "{} bytes, more than {MAX_CATALOG_BYTES}",
+                payload.len()
+            )));
+        }
         let document: Value =
             serde_json::from_slice(payload).map_err(CatalogParseError::Malformed)?;
         if document.get("deltaUpdate").is_some() {
@@ -184,7 +195,58 @@ impl Catalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::track::Dependency;
     use crate::types::{KnownPackaging, TrackRole};
+
+    fn cmaf_tracks(count: usize) -> Vec<Track> {
+        (0..count)
+            .map(|index| Track::new(&format!("t{index}"), KnownPackaging::Cmaf, true))
+            .collect()
+    }
+
+    #[test]
+    fn a_catalog_over_1_mib_is_invalid() {
+        // Arrange: a valid catalog padded with spaces
+        let mut payload = Catalog::new(cmaf_tracks(1), 0).to_json();
+        payload.resize(1024 * 1024, b' ');
+        let at_limit = Catalog::parse(&payload);
+        payload.push(b' ');
+
+        // Act
+        let over_limit = Catalog::parse(&payload);
+
+        // Assert
+        assert!(at_limit.is_ok(), "{at_limit:?}");
+        assert!(matches!(over_limit, Err(CatalogParseError::Invalid(_))));
+    }
+
+    #[test]
+    fn a_catalog_of_more_than_1000_tracks_is_invalid() {
+        // Arrange
+        let at_limit = Catalog::new(cmaf_tracks(1000), 0).to_json();
+        let over_limit = Catalog::new(cmaf_tracks(1001), 0).to_json();
+
+        // Act / Assert
+        assert!(Catalog::parse(&at_limit).is_ok());
+        assert!(matches!(
+            Catalog::parse(&over_limit),
+            Err(CatalogParseError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn a_depends_longer_than_the_track_list_is_invalid() {
+        // Arrange: two tracks, one of which names the render group of the other three times
+        let mut tracks = cmaf_tracks(2);
+        tracks[0].render_group = Some(1);
+        tracks[1].depends = Some(vec![Dependency::RenderGroup(1); 3]);
+
+        // Act
+        let parsed = Catalog::parse(&Catalog::new(tracks, 0).to_json());
+
+        // Assert
+        assert!(matches!(parsed, Err(CatalogParseError::Invalid(_))));
+    }
 
     #[test]
     fn to_json_round_trips_through_parse() {

@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
 
 use crate::catalog::{InitData, KnownInitDataType};
@@ -144,16 +146,23 @@ impl Track {
 
     /// The tracks of `tracks` this track's `depends` refers to
     /// (draft-ietf-moq-msf-02 §5.2.15): the one each name names and every
-    /// other track of each `renderGroup`.
+    /// other track of each `renderGroup`. Each is yielded once, in the order
+    /// of `tracks`.
     pub fn dependencies<'a>(&'a self, tracks: &'a [Track]) -> impl Iterator<Item = &'a Track> {
-        self.depends.iter().flatten().flat_map(move |dependency| {
-            tracks.iter().filter(move |other| {
-                other.name != self.name
-                    && match dependency {
-                        Dependency::TrackName(name) => &other.name == name,
-                        Dependency::RenderGroup(group) => other.render_group == Some(*group),
-                    }
-            })
+        let mut names = HashSet::new();
+        let mut render_groups = HashSet::new();
+        for dependency in self.depends.iter().flatten() {
+            match dependency {
+                Dependency::TrackName(name) => names.insert(name.as_str()),
+                Dependency::RenderGroup(group) => render_groups.insert(*group),
+            };
+        }
+        tracks.iter().filter(move |other| {
+            other.name != self.name
+                && (names.contains(other.name.as_str())
+                    || other
+                        .render_group
+                        .is_some_and(|group| render_groups.contains(&group)))
         })
     }
 
