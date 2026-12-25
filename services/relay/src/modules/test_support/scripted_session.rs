@@ -1027,6 +1027,7 @@ impl FetchHandler for ScriptedFetch {
         &self,
         _end_of_track: bool,
         _end_location: moqt::object::Location,
+        _largest_object: Option<moqt::object::Location>,
         _track_properties: TrackProperties,
     ) -> anyhow::Result<()> {
         self.state.log(Sent::FetchOk {

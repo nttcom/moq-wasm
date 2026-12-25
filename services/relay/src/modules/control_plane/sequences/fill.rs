@@ -112,6 +112,7 @@ impl FetchHandler for FillFetch {
         &self,
         _end_of_track: bool,
         _end_location: Location,
+        _largest_object: Option<Location>,
         _track_properties: TrackProperties,
     ) -> anyhow::Result<()> {
         Ok(())

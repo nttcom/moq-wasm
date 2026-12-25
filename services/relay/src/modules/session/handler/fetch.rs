@@ -18,10 +18,13 @@ pub(crate) trait FetchHandler: 'static + Send + Sync {
     fn marks_unknown_ranges(&self) -> bool;
     fn understands(&self, track_properties: &TrackProperties) -> bool;
     fn check_joining(&self, subscription: JoinedSubscription) -> Result<(), JoiningFetchRefusal>;
+    /// `largest_object` is the track's Largest Object when the response holds
+    /// it and the relay knows it; a draft-23 FETCH_OK names it (§3.2).
     async fn ok(
         &self,
         end_of_track: bool,
         end_location: moqt::object::Location,
+        largest_object: Option<moqt::object::Location>,
         track_properties: TrackProperties,
     ) -> anyhow::Result<()>;
     async fn error(
@@ -72,9 +75,11 @@ impl FetchHandler for moqt::fetch::FetchHandler {
         &self,
         end_of_track: bool,
         end_location: moqt::object::Location,
+        largest_object: Option<moqt::object::Location>,
         track_properties: TrackProperties,
     ) -> anyhow::Result<()> {
         let mut handler = self.clone();
+        handler.largest_object = largest_object;
         handler.track_properties = track_properties;
         moqt::fetch::FetchHandler::ok(&handler, end_of_track, end_location).await
     }

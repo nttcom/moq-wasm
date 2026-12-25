@@ -94,6 +94,13 @@ impl FetchError {
     }
 }
 
+/// Whether a FETCH response with this End Location reaches `location`; Object
+/// ID 0 means the whole group (draft-14 §9.17).
+fn holds(end_location: moqt::object::Location, location: moqt::object::Location) -> bool {
+    location < end_location
+        || (end_location.object_id == 0 && location.group_id == end_location.group_id)
+}
+
 impl From<JoiningFetchRefusal> for FetchError {
     fn from(refusal: JoiningFetchRefusal) -> Self {
         match refusal {
@@ -169,7 +176,15 @@ impl Fetch {
                         .await;
                     return;
                 }
-                if let Err(e) = handler.ok(false, end_location, track_properties).await {
+                // An object that arrived after the range was resolved is not in
+                // the response.
+                let largest_object = cache
+                    .largest_location()
+                    .filter(|largest| holds(end_location, *largest));
+                if let Err(e) = handler
+                    .ok(false, end_location, largest_object, track_properties)
+                    .await
+                {
                     tracing::error!(error = ?e, "Failed to send FETCH_OK");
                     return;
                 }
@@ -1252,6 +1267,28 @@ mod tests {
             vec![RequestErrorCode::UnsupportedExtension]
         );
         assert!(!handled.delivered);
+    }
+
+    #[tokio::test]
+    async fn a_fetch_served_from_cache_names_the_largest_object_only_when_it_holds_it() {
+        for (end, largest) in [
+            (location(0, 1), None),
+            (location(0, 2), Some(location(0, 1))),
+            (location(0, 0), Some(location(0, 1))),
+        ] {
+            // Arrange: objects 0 and 1 of group 0
+            let cache_store = Arc::new(TrackCacheStore::new());
+            let cache = cache_store.get_or_create(&TrackKey::new(ns("ns"), "track"));
+            insert_closed_group(&cache, 0, &[0, 1]);
+            let handler = MockFetchHandler::fetching(standalone_fetch_params(location(0, 0), end));
+            let largest_objects = handler.largest_objects.clone();
+
+            // Act
+            handle_fetch(handler, cache_store, FetchAnswer::Never).await;
+
+            // Assert: draft-23 §3.2
+            assert_eq!(*largest_objects.lock().unwrap(), vec![largest], "{end:?}");
+        }
     }
 
     #[tokio::test]

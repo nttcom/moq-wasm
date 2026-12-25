@@ -1277,6 +1277,7 @@ pub(crate) struct MockFetchHandler {
     pub(crate) fetch_oks: Arc<Mutex<Vec<TrackProperties>>>,
     pub(crate) errors: Arc<Mutex<Vec<RequestErrorCode>>>,
     pub(crate) oks: Arc<Mutex<Vec<moqt::object::Location>>>,
+    pub(crate) largest_objects: Arc<Mutex<Vec<Option<moqt::object::Location>>>>,
 }
 
 impl MockFetchHandler {
@@ -1290,6 +1291,7 @@ impl MockFetchHandler {
             fetch_oks: Arc::default(),
             errors: Arc::default(),
             oks: Arc::default(),
+            largest_objects: Arc::default(),
         }
     }
 }
@@ -1355,9 +1357,11 @@ impl FetchHandler for MockFetchHandler {
         &self,
         _end_of_track: bool,
         end_location: moqt::object::Location,
+        largest_object: Option<moqt::object::Location>,
         track_properties: TrackProperties,
     ) -> anyhow::Result<()> {
         self.oks.lock().unwrap().push(end_location);
+        self.largest_objects.lock().unwrap().push(largest_object);
         if !self.understands_track_properties {
             self.errors
                 .lock()
