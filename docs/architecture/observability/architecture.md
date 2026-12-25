@@ -89,7 +89,7 @@ Counters are cumulative since start (rates derive from deltas, so dropped snapsh
 | `GET /api/usage?from=&to=[&points=]` | Console usage summary over client sessions only (excludes relay sessions to avoid double-counting): `traffic` (`SeriesTarget::App`), per-relay totals, top 20 `namespaces`, top 1,000 `sessions`. (New sessions miss ≤ 1 s before first snapshot.) |
 | `GET /api/demo-usage?from=&to=[&points=]` | The same summary over `anon` and every `temp-*` app together (`AppScope::Demos`). Relay app token only |
 
-Ranges exceeding 7 days or `points > 300` return `400`.
+Ranges exceeding 7 days or `points > 300` return `400`. A bad query parameter answers `400` with its reason; a ClickHouse failure answers `503 stats_unavailable` and its detail goes to the log only.
 The authorized `GET /api/*` reads of all clients together are capped at 10 per second (burst 100); past that they return `429` `rate_limited`.
 
 Statistics requests of apps anyone can read as (`anon`, `temp-*`) share 16 permits and answer `503 stats_busy` while none is free; registered and relay apps take no permit. ClickHouse runs every `SELECT` read-only, stops it after 20 s, and cancels it when the server's connection closes.

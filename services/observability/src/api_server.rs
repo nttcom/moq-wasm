@@ -164,10 +164,28 @@ fn is_open_app(app_id: &str) -> bool {
     app_id == ANONYMOUS_APP_ID || app_id.starts_with(TEMPORARY_APP_ID_PREFIX)
 }
 
-fn request_result(response: anyhow::Result<JsonResponse>) -> JsonResponse {
-    response.unwrap_or_else(|error| {
-        tracing::warn!(?error, "request failed");
-        error_response(StatusCode::BAD_REQUEST, &format!("{error:#}"))
+enum Failure {
+    /// The message only repeats the caller's input, so the caller may read it.
+    Parameter(anyhow::Error),
+    Backend(anyhow::Error),
+}
+
+impl From<anyhow::Error> for Failure {
+    fn from(error: anyhow::Error) -> Self {
+        Self::Backend(error)
+    }
+}
+
+fn request_result(response: Result<JsonResponse, Failure>) -> JsonResponse {
+    response.unwrap_or_else(|failure| match failure {
+        Failure::Parameter(error) => {
+            tracing::debug!(?error, "request refused");
+            error_response(StatusCode::BAD_REQUEST, &format!("{error:#}"))
+        }
+        Failure::Backend(error) => {
+            tracing::warn!(?error, "request failed");
+            error_response(StatusCode::SERVICE_UNAVAILABLE, "stats_unavailable")
+        }
     })
 }
 
@@ -211,8 +229,8 @@ async fn snapshots(
     state: &ApiState,
     params: &HashMap<String, String>,
     app_id: &str,
-) -> anyhow::Result<JsonResponse> {
-    let body = match past_snapshot_times(params)? {
+) -> Result<JsonResponse, Failure> {
+    let body = match past_snapshot_times(params).map_err(Failure::Parameter)? {
         None => snapshots_for_browser(&latest_snapshots(&state.clickhouse).await?, app_id),
         Some((at_ms, previous_ms)) => {
             let past = snapshots_at(&state.clickhouse, at_ms, previous_ms).await?;
@@ -255,8 +273,8 @@ async fn namespaces(
     state: &ApiState,
     params: &HashMap<String, String>,
     app_id: String,
-) -> anyhow::Result<JsonResponse> {
-    let (from_ms, to_ms) = time_range(params)?;
+) -> Result<JsonResponse, Failure> {
+    let (from_ms, to_ms) = time_range(params).map_err(Failure::Parameter)?;
     let query = NamespaceQuery {
         from_ms,
         to_ms,
@@ -307,8 +325,8 @@ async fn series(
     state: &ApiState,
     params: &HashMap<String, String>,
     app_id: String,
-) -> anyhow::Result<JsonResponse> {
-    let query = series_query(params, app_id)?;
+) -> Result<JsonResponse, Failure> {
+    let query = series_query(params, app_id).map_err(Failure::Parameter)?;
     let series = series::query(&state.clickhouse, &query).await?;
     Ok(json_response(StatusCode::OK, &series))
 }
@@ -341,8 +359,8 @@ async fn app_usage(
     state: &ApiState,
     params: &HashMap<String, String>,
     scope: AppScope,
-) -> anyhow::Result<JsonResponse> {
-    let query = usage_query(params, scope)?;
+) -> Result<JsonResponse, Failure> {
+    let query = usage_query(params, scope).map_err(Failure::Parameter)?;
     let usage = usage(&state.clickhouse, &query).await?;
     Ok(json_response(StatusCode::OK, &usage))
 }
@@ -456,7 +474,7 @@ mod tests {
         let status = get(&format!("{url}/api/demo-usage?from=0&to=1"), Some("jwt")).await;
 
         // Assert: authorization passed and the unreachable ClickHouse failed the query
-        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     }
 
     #[tokio::test]
@@ -475,7 +493,7 @@ mod tests {
         for path in ["/api/snapshots", "/api/usage"] {
             assert_eq!(
                 get(&format!("{url}{path}"), None).await,
-                StatusCode::BAD_REQUEST
+                StatusCode::SERVICE_UNAVAILABLE
             );
         }
         let refused = reqwest::get(format!("{url}/api/namespaces")).await.unwrap();
@@ -506,7 +524,7 @@ mod tests {
         }
         assert_eq!(
             get(&format!("{url}/api/snapshots"), None).await,
-            StatusCode::BAD_REQUEST
+            StatusCode::SERVICE_UNAVAILABLE
         );
         assert_eq!(
             get(&format!("{url}/api/snapshots"), None).await,
@@ -567,6 +585,39 @@ mod tests {
                 StatusCode::OK
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_clickhouse_failure_is_unavailable_and_says_nothing_about_it() {
+        // Arrange
+        let store = StubServer::run(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Code: 60. DB::Exception: Unknown table (version 26.10)",
+        )
+        .await;
+        let (url, _api) = api_server(|_| ApiState {
+            clickhouse: clickhouse(store.url()),
+            verifier: None,
+            client_telemetry: None,
+            open_app_permits: Semaphore::new(MAX_OPEN_APP_REQUESTS),
+        })
+        .await;
+
+        // Act
+        let failed = reqwest::get(format!("{url}/api/usage?from=0&to=1"))
+            .await
+            .unwrap();
+
+        // Assert: a bad parameter still answers 400 with its reason
+        assert_eq!(failed.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = failed.text().await.unwrap();
+        assert!(body.contains("stats_unavailable"), "{body}");
+        assert!(!body.contains("DB::Exception"), "{body}");
+        assert!(!body.contains("version"), "{body}");
+        let refused = reqwest::get(format!("{url}/api/usage?to=1")).await.unwrap();
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+        let body = refused.text().await.unwrap();
+        assert!(body.contains("missing query parameter from"), "{body}");
     }
 
     #[tokio::test]
