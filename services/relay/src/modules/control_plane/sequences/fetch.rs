@@ -145,6 +145,49 @@ enum NoUpstreamFetch {
     },
 }
 
+/// Why one publisher's answer does not serve a FETCH.
+enum Unserved {
+    /// It has nothing of the range to add to the cache.
+    NothingToGive(moqt::RequestFailure),
+    /// Its FETCH_OK ends before an object the relay knows to exist.
+    CutShort,
+    Failed(moqt::RequestFailure),
+}
+
+/// What the publishers asked so far answered; see `NoUpstreamFetch::Refused`.
+#[derive(Default)]
+struct Refusals {
+    failure: Option<moqt::RequestFailure>,
+    /// Some publisher failed to answer, so it may have something to give.
+    failed: bool,
+    cut_short: bool,
+}
+
+impl Refusals {
+    /// `Err` when the track is malformed and no other publisher is tried.
+    fn note(
+        &mut self,
+        publisher_session_id: SessionId,
+        unserved: Unserved,
+    ) -> Result<(), NoUpstreamFetch> {
+        match unserved {
+            Unserved::NothingToGive(failure) => self.failure = Some(failure),
+            Unserved::CutShort => self.cut_short = true,
+            Unserved::Failed(failure) if refused_as_malformed(&failure) => {
+                return Err(NoUpstreamFetch::MalformedTrack {
+                    publisher_session_id,
+                    failure,
+                });
+            }
+            Unserved::Failed(failure) => {
+                self.failed = true;
+                self.failure = Some(failure);
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug)]
 enum FetchError {
     TrackNotFound,
@@ -305,35 +348,13 @@ impl Fetch {
             ..
         } = ctx;
         let mut tried = Vec::new();
-        let mut last_error = None;
-        let mut nothing_to_give = true;
-        let mut cut_short = false;
+        let mut refusals = Refusals::default();
         let known_end = target.known_end(&ctx.cache_store);
-        // draft-14 §9.16.3: the response must not end before an object known
-        // to exist, so the next publisher is asked.
-        let falls_short = |prepared: &PreparedUpstreamFetch| {
-            known_end.is_some_and(|known_end| {
-                LocationCursor::fetch_end(prepared.handle.end_location) < known_end
-            })
-        };
         for publisher_session_id in Self::subscribed_publishers(table, requester, target) {
             tried.push(publisher_session_id);
-            match Self::fetch_from(forwarder, publisher_session_id, target).await {
-                Ok(prepared) if falls_short(&prepared) => {
-                    cut_short = true;
-                    Self::cancel(forwarder, &prepared).await;
-                }
+            match Self::ask(forwarder, publisher_session_id, target, known_end).await {
                 Ok(prepared) => return Ok(prepared),
-                Err(failure) if refused_as_malformed(&failure) => {
-                    return Err(NoUpstreamFetch::MalformedTrack {
-                        publisher_session_id,
-                        failure,
-                    });
-                }
-                Err(failure) => {
-                    nothing_to_give &= has_nothing_to_give(failure.code());
-                    last_error = Some(failure);
-                }
+                Err(unserved) => refusals.note(publisher_session_id, unserved)?,
             }
         }
         for resolved in upstream_publisher_resolver
@@ -350,26 +371,13 @@ impl Fetch {
                 continue;
             }
             tried.push(publisher_session_id);
-            match Self::fetch_from(forwarder, publisher_session_id, target).await {
-                Ok(prepared) if falls_short(&prepared) => {
-                    cut_short = true;
-                    Self::cancel(forwarder, &prepared).await;
-                }
+            match Self::ask(forwarder, publisher_session_id, target, known_end).await {
                 Ok(prepared) => return Ok(prepared),
-                Err(failure) if refused_as_malformed(&failure) => {
-                    return Err(NoUpstreamFetch::MalformedTrack {
-                        publisher_session_id,
-                        failure,
-                    });
-                }
-                Err(failure) => {
-                    nothing_to_give &= has_nothing_to_give(failure.code());
-                    last_error = Some(failure);
-                }
+                Err(unserved) => refusals.note(publisher_session_id, unserved)?,
             }
         }
 
-        if last_error.is_none() && !cut_short {
+        if refusals.failure.is_none() && !refusals.cut_short {
             tracing::warn!(
                 track_namespace = %target.track_key.track_namespace,
                 track_name = %target.track_key.track_name,
@@ -377,10 +385,37 @@ impl Fetch {
             );
         }
         Err(NoUpstreamFetch::Refused {
-            failure: last_error,
-            nothing_to_give,
-            cut_short,
+            nothing_to_give: !refusals.failed,
+            cut_short: refusals.cut_short,
+            failure: refusals.failure,
         })
+    }
+
+    /// One publisher's attempt at the FETCH. A FETCH_OK that ends before
+    /// `known_end` is cancelled: draft-14 §9.16.3 lets no response end before
+    /// an object known to exist.
+    async fn ask(
+        forwarder: &ControlMessageForwarder,
+        publisher_session_id: SessionId,
+        target: &FetchTarget,
+        known_end: Option<LocationCursor>,
+    ) -> Result<PreparedUpstreamFetch, Unserved> {
+        let prepared = Self::fetch_from(forwarder, publisher_session_id, target)
+            .await
+            .map_err(|failure| {
+                if has_nothing_to_give(failure.code()) {
+                    Unserved::NothingToGive(failure)
+                } else {
+                    Unserved::Failed(failure)
+                }
+            })?;
+        if known_end.is_some_and(|known_end| {
+            LocationCursor::fetch_end(prepared.handle.end_location) < known_end
+        }) {
+            Self::cancel(forwarder, &prepared).await;
+            return Err(Unserved::CutShort);
+        }
+        Ok(prepared)
     }
 
     fn subscribed_publishers(
