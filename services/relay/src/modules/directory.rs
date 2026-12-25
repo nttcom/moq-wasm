@@ -19,7 +19,7 @@ use crate::modules::{
     directory::{
         publisher_search::{Attempt, AttemptId, CreationFailure, CreationState, Decision},
         track::{
-            Consumer, DownstreamSubscription, Producer, PublishWaitId,
+            Consumer, DeliveryUpdate, DownstreamSubscription, Producer, PublishWaitId,
             ReleasedUpstreamSubscription, RemovedDownstreamSubscription,
             RemovedSessionSubscriptions, SubscriptionInitiator, Track, TrackState,
         },
@@ -1005,12 +1005,15 @@ impl InMemoryLocalPubSubDirectory {
         Some(signals)
     }
 
+    /// Runs `decide` on the subscription's `DeliveryControl` and the Largest
+    /// Location its publishers reported, and applies what it returns; the
+    /// egress cannot read the control meanwhile. `false` when there is no such
+    /// subscription, and `decide` did not run.
     pub(crate) fn update_downstream_delivery(
         &self,
         downstream_session_id: SessionId,
         downstream_subscribe_id: u64,
-        requested: DeliveryControl,
-        told_largest: Option<Option<Location>>,
+        decide: impl FnOnce(&DeliveryControl, Option<Location>) -> Option<DeliveryUpdate>,
     ) -> bool {
         let key = (downstream_session_id, downstream_subscribe_id);
         let Some(track_key) = self.consumer_tracks.get(&key).map(|entry| entry.clone()) else {
@@ -1019,10 +1022,11 @@ impl InMemoryLocalPubSubDirectory {
         let Some(mut track) = self.upstream_tracks.get_mut(&track_key) else {
             return false;
         };
+        let reported = track.state().largest_location();
         let Some(consumer) = track.consumers.get_mut(&key) else {
             return false;
         };
-        consumer.update_delivery(requested, told_largest);
+        consumer.update_delivery(|current| decide(current, reported));
         track.report_upstream_forward(&track_key);
         true
     }
@@ -1356,7 +1360,12 @@ mod tests {
         .unwrap();
 
         // Act
-        let registered = table.update_downstream_delivery(2, 100, delivery_control(false), None);
+        let registered = table.update_downstream_delivery(2, 100, |_, _| {
+            Some(DeliveryUpdate {
+                requested: delivery_control(false),
+                told_largest: None,
+            })
+        });
 
         // Assert
         assert!(registered);
@@ -1455,7 +1464,7 @@ mod tests {
         );
 
         // Act
-        let registered = table.update_downstream_delivery(2, 101, delivery_control(false), None);
+        let registered = table.update_downstream_delivery(2, 101, |_, _| None);
 
         // Assert
         assert!(!registered);

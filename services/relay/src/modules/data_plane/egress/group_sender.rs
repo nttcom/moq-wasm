@@ -204,6 +204,9 @@ impl SubgroupSource {
     fn passes(&self, object: &moqt::object::Object, status_may_change: bool) -> bool {
         let control = self.delivery_control_receiver.borrow();
         passes_filters(object, status_may_change, &control.range_filters)
+            && control.filled.as_ref().is_none_or(|(largest, before)| {
+                object.location > *largest || passes_filters(object, status_may_change, before)
+            })
     }
 
     /// The instant after which an object received at `received_at` is not sent
@@ -625,20 +628,26 @@ impl GroupSender {
         let mut last_deadline: Option<Instant> = None;
         loop {
             let next = task.source.next(sent.unsent, stream_priority).await;
-            let filtered_out = match &next {
-                SubgroupNext::Cache(NextObject::Object(cached)) => {
-                    (!task.source.passes(&cached.object, cached.status_may_change))
-                        .then_some(cached.object.location.object_id)
+            match &next {
+                SubgroupNext::Cache(NextObject::Object(cached))
+                    if !task.source.passes(&cached.object, cached.status_may_change) =>
+                {
+                    sent.unsent = ObjectCursor::after(cached.object.location.object_id);
+                    continue;
                 }
-                SubgroupNext::Cache(NextObject::Partial(partial)) => (!task
-                    .source
-                    .passes(&partial.object, partial.status_may_change))
-                .then_some(partial.object.location.object_id),
-                _ => None,
-            };
-            if let Some(object_id) = filtered_out {
-                sent.unsent = ObjectCursor::after(object_id);
-                continue;
+                // Largest Object does not count an object still arriving, so no
+                // fill covers it: it is judged again once whole, by the filters
+                // then in force.
+                SubgroupNext::Cache(NextObject::Partial(partial))
+                    if !task
+                        .source
+                        .passes(&partial.object, partial.status_may_change) =>
+                {
+                    let at = partial.object.location;
+                    task.source.cache.arrival_settled(at).await;
+                    continue;
+                }
+                _ => {}
             }
             let (next, (object_id, publisher_priority), deadline) = match next {
                 SubgroupNext::Cache(NextObject::Object(object)) => {

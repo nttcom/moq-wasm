@@ -1392,6 +1392,11 @@ pub(crate) struct MockSubscribeUpdateHandler {
     draft: UpdateDraft,
     pub(crate) range_filter_update: moqt::subscribe::RangeFilterUpdate,
     pub(crate) answers: Mutex<Vec<Option<moqt::object::Location>>>,
+    /// The fill the update asks for.
+    pub(crate) fill: Option<moqt::fetch::Fill>,
+    /// Runs as the update is answered, between the read of the Largest Object
+    /// and the application of the update.
+    pub(crate) on_answer: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 #[derive(Clone, Copy)]
@@ -1418,6 +1423,8 @@ impl MockSubscribeUpdateHandler {
             range_filter_update: Default::default(),
             draft,
             answers: Mutex::new(Vec::new()),
+            fill: None,
+            on_answer: Mutex::new(None),
         }
     }
 
@@ -1431,7 +1438,7 @@ impl MockSubscribeUpdateHandler {
 
 impl SubscribeUpdateHandler for MockSubscribeUpdateHandler {
     fn fill(&self, _largest: Option<moqt::object::Location>) -> Option<moqt::fetch::Fill> {
-        None
+        self.fill.clone()
     }
 
     fn range_filter_update(&self) -> &moqt::subscribe::RangeFilterUpdate {
@@ -1468,6 +1475,9 @@ impl SubscribeUpdateHandler for MockSubscribeUpdateHandler {
 
     fn ok(&self, largest: Option<moqt::object::Location>) -> moqt::subscribe::UpdateAnswer {
         self.answers.lock().unwrap().push(largest);
+        if let Some(on_answer) = self.on_answer.lock().unwrap().take() {
+            on_answer();
+        }
         match self.draft {
             UpdateDraft::Draft14 => moqt::subscribe::UpdateAnswer::Accepted {
                 largest_told: false,

@@ -1,9 +1,9 @@
 use moqt::{fetch::Fill, subscribe::UpdateAnswer};
 
-use super::subscribe::{cached_largest, existing_track_largest};
+use super::subscribe::cached_largest;
 use crate::modules::{
     data_plane::cache::store::TrackCacheStore,
-    directory::InMemoryLocalPubSubDirectory,
+    directory::{InMemoryLocalPubSubDirectory, track::DeliveryUpdate},
     domain::{publish_done_reason::PublishDoneReason, session_id::SessionId, track_key::TrackKey},
     session::handler::subscribe_update::SubscribeUpdateHandler,
 };
@@ -40,10 +40,9 @@ impl SubscribeUpdate {
         handler: &dyn SubscribeUpdateHandler,
     ) -> UpdateVerdict {
         let subscription_request_id = handler.subscription_request_id();
-        let (Some(subscription), Some(current)) = (
-            table.get_downstream_subscription(session_id, subscription_request_id),
-            table.downstream_delivery_control(session_id, subscription_request_id),
-        ) else {
+        let Some(subscription) =
+            table.get_downstream_subscription(session_id, subscription_request_id)
+        else {
             tracing::warn!(
                 session_id,
                 subscription_request_id,
@@ -52,43 +51,60 @@ impl SubscribeUpdate {
             handler.ok(None);
             return UpdateVerdict::Done;
         };
-        let track_key = &subscription.track_key;
-        let largest = match table.track_state(track_key) {
-            Some(track) => existing_track_largest(cache_store, track_key, &track),
-            None => cached_largest(cache_store, track_key),
-        };
-        let requested = current
-            .requested(
-                handler.subscriber_priority(),
-                handler.forward(),
-                handler.filter(),
-                largest,
-            )
-            .with_range_filter_update(handler.range_filter_update());
-        if current.widens_to(&requested) && !handler.may_widen() {
-            tracing::warn!(
-                session_id,
-                subscription_request_id,
-                current_delivery_control = ?current,
-                requested_delivery_control = ?requested,
-                "SUBSCRIBE_UPDATE widens the subscription"
-            );
-            return UpdateVerdict::CloseSession("the update widens the subscription");
-        }
-        let UpdateAnswer::Accepted { largest_told } = handler.ok(largest) else {
-            tracing::warn!(
-                session_id,
-                subscription_request_id,
-                "SUBSCRIBE_UPDATE answered too late; ending the subscription"
-            );
-            return UpdateVerdict::EndSubscription(PublishDoneReason::update_failed());
-        };
-        if table.update_downstream_delivery(
+        let track_key = subscription.track_key;
+        let mut verdict = UpdateVerdict::Done;
+        let mut applied = None;
+        // The egress cannot read the control until the update is applied, so
+        // the objects it judges under the old one all count in the Largest
+        // Object read here, and every later one is judged under the new one.
+        let found = table.update_downstream_delivery(
             session_id,
             subscription_request_id,
-            requested.clone(),
-            largest_told.then_some(largest),
-        ) {
+            |current, reported| {
+                let largest = cached_largest(cache_store, &track_key).max(reported);
+                let mut requested = current
+                    .requested(
+                        handler.subscriber_priority(),
+                        handler.forward(),
+                        handler.filter(),
+                        largest,
+                    )
+                    .with_range_filter_update(handler.range_filter_update());
+                if current.widens_to(&requested) && !handler.may_widen() {
+                    tracing::warn!(
+                        session_id,
+                        subscription_request_id,
+                        current_delivery_control = ?current,
+                        requested_delivery_control = ?requested,
+                        "SUBSCRIBE_UPDATE widens the subscription"
+                    );
+                    verdict = UpdateVerdict::CloseSession("the update widens the subscription");
+                    return None;
+                }
+                let UpdateAnswer::Accepted { largest_told } = handler.ok(largest) else {
+                    tracing::warn!(
+                        session_id,
+                        subscription_request_id,
+                        "SUBSCRIBE_UPDATE answered too late; ending the subscription"
+                    );
+                    verdict = UpdateVerdict::EndSubscription(PublishDoneReason::update_failed());
+                    return None;
+                };
+                if let (Some(fill), Some(largest)) = (handler.fill(largest), largest) {
+                    requested = requested.with_fill_up_to(current, largest);
+                    verdict = UpdateVerdict::Fill(track_key.clone(), fill);
+                }
+                applied = Some(requested.clone());
+                Some(DeliveryUpdate {
+                    requested,
+                    told_largest: largest_told.then_some(largest),
+                })
+            },
+        );
+        if !found {
+            handler.ok(None);
+        }
+        if let Some(requested) = applied {
             tracing::info!(
                 session_id,
                 subscription_request_id,
@@ -96,10 +112,7 @@ impl SubscribeUpdate {
                 "downstream subscription updated"
             );
         }
-        match handler.fill(largest) {
-            Some(fill) => UpdateVerdict::Fill(subscription.track_key, fill),
-            None => UpdateVerdict::Done,
-        }
+        verdict
     }
 }
 
