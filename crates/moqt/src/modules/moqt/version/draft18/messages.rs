@@ -251,7 +251,7 @@ pub(crate) struct RequestUpdateMessage {
     pub(crate) request_id: u64,
     pub(crate) parameters: Vec<Parameter>,
     pub(crate) range_filters: RangeFilterUpdate,
-    pub(crate) fill: Option<super::served_fill::FillRequest>,
+    pub(crate) fill: Option<Box<super::served_fill::FillRequest>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -264,8 +264,9 @@ pub(crate) struct PublishBlockedMessage {
 pub(crate) enum Message {
     Setup(SetupMessage),
     GoAway(GoAwayMessage),
-    /// With the FILL_PARAMETERS a draft-23 SUBSCRIBE carried.
-    Subscribe(Subscribe, Option<super::served_fill::FillRequest>),
+    /// With the FILL_PARAMETERS a draft-23 SUBSCRIBE carried, boxed to keep
+    /// `Message` small.
+    Subscribe(Subscribe, Option<Box<super::served_fill::FillRequest>>),
     SubscribeOk(SubscribeOkMessage),
     RequestUpdate(RequestUpdateMessage),
     Publish {

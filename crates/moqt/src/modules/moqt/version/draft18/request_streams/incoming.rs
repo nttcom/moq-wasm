@@ -417,7 +417,7 @@ impl IncomingRequestTask {
                     .filter(|_| channel.admit_fill(request_id, request_id))
                     .map(|fill| {
                         defaults.pending(
-                            fill,
+                            *fill,
                             subscribe.subscriber_priority,
                             &subscribe.range_filters,
                         )

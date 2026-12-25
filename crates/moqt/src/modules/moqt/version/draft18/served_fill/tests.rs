@@ -9,11 +9,11 @@ use proptest::prelude::*;
 
 use super::{MAX_OPEN_FILLS, fill_range};
 use crate::{
-    Session, TrackName, TrackNamespace, Version,
+    Session, SessionEvent, TrackName, TrackNamespace, Version,
     modules::{
         moqt::version::draft18::parameters::LocationFilter,
         raw_draft23_peer::{RawDataStream, RawDraft23Peer, RawRequestStream},
-        test_support::{location, spawn_server},
+        test_support::{location, next_event, spawn_server, spawn_server_advertising},
     },
     publish::{GroupBoundary, OriginalPublisher, OutgoingObject, Retention},
 };
@@ -336,6 +336,46 @@ async fn a_publish_with_fill_parameters_is_answered() {
 /// Group IDs at both ends of their range, where Relative Start saturates.
 fn group() -> impl Strategy<Value = u64> {
     prop_oneof![0..4u64, u64::MAX - 3..=u64::MAX]
+}
+
+/// OBJECTID_FILTER (0x26) of SetID 0 and one range from `start` to `start`.
+fn only_object(start: u8) -> (u8, Vec<u8>) {
+    (0x26, vec![3, 0, start, 0])
+}
+
+/// The Object ID ranges of the fill a SUBSCRIBE with these filters asks for.
+async fn filled_objects(subscribed: Option<u8>, filled: Option<u8>) -> Vec<(u64, u64)> {
+    let (port, session) = spawn_server_advertising("fill-filters", Version::Draft23, 1);
+    let peer = RawDraft23Peer::connect(port, None).await;
+    let session = session.await.unwrap();
+    let mut inner = vec![(LOCATION_FILTER, CURRENT_GROUP.to_vec())];
+    inner.extend(filled.map(only_object));
+    let mut outer = vec![(FILL_PARAMETERS, parameters(&inner))];
+    outer.extend(subscribed.map(only_object));
+    let _request = peer
+        .request(
+            SUBSCRIBE,
+            &[&[0], FULL_TRACK_NAME, &parameters(&outer)].concat(),
+        )
+        .await;
+    let SessionEvent::Subscribe(handler) = next_event(&session).await else {
+        panic!("expected SUBSCRIBE");
+    };
+    let fill = handler.fill(Some(location(3, 1))).unwrap();
+    fill.range_filters
+        .iter()
+        .flat_map(|filter| filter.ranges())
+        .map(|range| (*range.start(), *range.end()))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_fill_inherits_the_range_filters_it_does_not_replace() {
+    // Act / Assert: §3.4, parameters inside FILL_PARAMETERS override the
+    // subscription's
+    assert_eq!(filled_objects(Some(0), None).await, [(0, 0)]);
+    assert_eq!(filled_objects(Some(0), Some(2)).await, [(2, 2)]);
+    assert_eq!(filled_objects(None, Some(2)).await, [(2, 2)]);
 }
 
 proptest! {

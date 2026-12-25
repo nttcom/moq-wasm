@@ -209,7 +209,7 @@ impl ControlChannel {
         defaults: &mut FillDefaults,
         update: &SubscribeUpdate,
         filter: Option<FilterType>,
-        request: Option<FillRequest>,
+        request: Option<Box<FillRequest>>,
         range_filters: &RangeFilters,
     ) -> Result<Option<PendingFill>, (RequestErrorCode, &'static str)> {
         if let Some(filter) = filter {
@@ -226,7 +226,7 @@ impl ControlChannel {
             return Err((RequestErrorCode::ExcessiveLoad, "too many open fills"));
         }
         Ok(Some(defaults.pending(
-            request,
+            *request,
             update.subscriber_priority,
             range_filters,
         )))

@@ -186,7 +186,7 @@ fn in_force(update: RangeFilterUpdate) -> RangeFilters {
 struct Served {
     parameters: Vec<Parameter>,
     range_filters: RangeFilterUpdate,
-    fill: Option<FillRequest>,
+    fill: Option<Box<FillRequest>>,
 }
 
 fn served_parameters(parameters: Vec<Parameter>) -> Result<Result<Served, Refusal>, DecodeError> {
@@ -203,7 +203,7 @@ fn served_parameters(parameters: Vec<Parameter>) -> Result<Result<Served, Refusa
                 Err(refusal) => return Ok(Err(refusal)),
             },
             Parameter::FillParameters(inner) => match self::range_filters(&inner)? {
-                Ok(range_filters) => fill = Some(FillRequest::new(inner, range_filters)),
+                Ok(range_filters) => fill = Some(Box::new(FillRequest::new(inner, range_filters))),
                 Err(refusal) => return Ok(Err(refusal)),
             },
             Parameter::RangeFilter { .. }
