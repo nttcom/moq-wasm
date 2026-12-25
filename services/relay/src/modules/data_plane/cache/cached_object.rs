@@ -14,6 +14,12 @@ pub(crate) const RETENTION_LIMIT: Duration = Duration::from_secs(3600);
 /// extension headers: the object, its map entry and its eviction queue entries.
 pub(crate) const OBJECT_OVERHEAD_BYTES: u64 = 256;
 
+/// The memory `object` takes with `payload_len` bytes of payload: them, the
+/// extension headers as decoded, and the overhead.
+pub(crate) fn object_memory_len(object: &Object, payload_len: usize) -> usize {
+    payload_len + object.extension_headers.memory_len() + OBJECT_OVERHEAD_BYTES as usize
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct CacheStamp {
     pub(crate) max_cache_duration: Option<Duration>,
@@ -90,11 +96,15 @@ impl CachedObject {
             .map_or(self.object.payload.len(), |stored| stored.len)
     }
 
-    /// What the memory cap counts for this object: the payload memory holds,
-    /// the extension headers as decoded, and the overhead.
+    /// What the memory cap counts for this object, without a payload that only
+    /// disk holds.
     pub(crate) fn memory_len(&self) -> u64 {
-        let held = self.object.payload.len() + self.object.extension_headers.memory_len();
-        held as u64 + OBJECT_OVERHEAD_BYTES
+        object_memory_len(&self.object, self.object.payload.len()) as u64
+    }
+
+    /// The memory this object takes once `load` returned its payload.
+    pub(crate) fn loaded_memory_len(&self) -> usize {
+        object_memory_len(&self.object, self.payload_len())
     }
 
     pub(crate) fn with_stored(&self, stored: StoredPayload) -> Self {

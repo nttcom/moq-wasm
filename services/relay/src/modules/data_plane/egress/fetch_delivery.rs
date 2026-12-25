@@ -342,8 +342,8 @@ mod tests {
                 FetchSent, MockFetchSender, UnknownRangeDraft,
                 fixtures::{
                     cached_object::{
-                        MIB, counted_payload, insert_closed_group, open_group, stream_key,
-                        stream_object, stream_object_with_payload,
+                        MIB_OBJECT_MEMORY, counted_payload, insert_closed_group, open_group,
+                        stream_key, stream_object, stream_object_with_payload,
                     },
                     location,
                 },
@@ -553,7 +553,7 @@ mod tests {
         (0..4).for_each(insert);
         tokio::time::sleep(Duration::from_secs(10)).await;
         (4..8).for_each(insert);
-        let sending_bytes = Arc::new(SendingBytes::with_limit(2 * MIB as u32));
+        let sending_bytes = Arc::new(SendingBytes::with_limit(2 * MIB_OBJECT_MEMORY));
         let (sending_sender, _sending) = mpsc::unbounded_channel();
         let credit = Arc::new(Semaphore::new(0));
         let resets = Arc::new(Mutex::new(Vec::new()));

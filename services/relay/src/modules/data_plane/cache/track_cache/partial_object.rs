@@ -1,6 +1,8 @@
 use bytes::{Bytes, BytesMut};
 use tokio::{sync::watch, time::Instant};
 
+use crate::modules::data_plane::cache::cached_object::object_memory_len;
+
 #[derive(Debug)]
 pub(crate) struct PartialObject {
     pub(crate) object: moqt::object::Object,
@@ -22,6 +24,11 @@ pub(crate) enum PartialEnd {
 }
 
 impl PartialObject {
+    /// The memory the object takes once it is complete.
+    pub(crate) fn complete_memory_len(&self) -> usize {
+        object_memory_len(&self.object, self.payload_len)
+    }
+
     pub(crate) fn new(object: moqt::object::Object, payload_len: usize) -> Self {
         Self {
             object,

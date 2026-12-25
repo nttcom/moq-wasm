@@ -7,7 +7,7 @@ use tracing::Span;
 use crate::modules::{
     data_plane::{
         cache::{
-            cached_object::{CachedObject, OBJECT_OVERHEAD_BYTES},
+            cached_object::{CachedObject, object_memory_len},
             subgroup_key::SubgroupKey,
             track_cache::{OpenSubgroupGuard, PartialObjectWriter, TrackCache},
             unfinished_bytes::UnfinishedObject,
@@ -108,8 +108,7 @@ pub(crate) async fn read_stream(
                 };
                 header.prev_object_id = Some(object.location.object_id);
                 let mut bytes = unfinished.object();
-                let held = object.extension_headers.memory_len() + OBJECT_OVERHEAD_BYTES as usize;
-                if !count_unfinished(&mut bytes, held, &span, &track_key) {
+                if !count_unfinished(&mut bytes, object_memory_len(&object, 0), &span, &track_key) {
                     return;
                 }
                 partial = Some((current.begin_object(object, payload_len), bytes));
@@ -242,8 +241,9 @@ mod tests {
 
     use super::*;
     use crate::modules::{
-        data_plane::cache::track_cache::{
-            FetchRangeResolution, MAX_SUBGROUPS_PER_GROUP, NextObject,
+        data_plane::cache::{
+            cached_object::OBJECT_OVERHEAD_BYTES,
+            track_cache::{FetchRangeResolution, MAX_SUBGROUPS_PER_GROUP, NextObject},
         },
         session::session_event::SessionEvent,
         test_support::mock_session::wait_until,

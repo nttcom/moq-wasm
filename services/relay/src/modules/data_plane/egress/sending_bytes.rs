@@ -9,17 +9,17 @@ use crate::modules::{
     domain::session_peer::SessionPeer,
 };
 
-/// The payload bytes of the objects that the send tasks of one downstream
-/// session hold while writing them. A subscriber that stops reading blocks
-/// those writes, and the cache no longer counts an object it evicts, so a task
-/// writes an object only while holding its length here.
+/// The memory of the objects that the send tasks of one downstream session hold
+/// while writing them. A subscriber that stops reading blocks those writes, and
+/// the cache no longer counts an object it evicts, so a task writes an object
+/// only while holding its length here.
 #[derive(Debug)]
 pub(crate) struct SendingBytes {
     free: Arc<Semaphore>,
     limit: u32,
 }
 
-/// The bytes held for one object of `len` bytes, given back when dropped.
+/// The bytes held for one object that takes `len` bytes, given back when dropped.
 pub(crate) struct SendingPermit {
     pub(crate) len: usize,
     _permit: OwnedSemaphorePermit,
@@ -64,7 +64,7 @@ impl SendingBytes {
         SendingPermit { len, _permit }
     }
 
-    /// Holds the length of a complete object. When that takes a wait, the
+    /// Holds the bytes of a complete object. When that takes a wait, the
     /// object is dropped meanwhile and read from `cache` again, and `None`
     /// means it left the cache.
     pub(crate) async fn hold_object(
@@ -72,7 +72,7 @@ impl SendingBytes {
         cache: &TrackCache,
         object: Arc<CachedObject>,
     ) -> Option<(SendingPermit, Arc<CachedObject>)> {
-        let len = object.payload_len();
+        let len = object.loaded_memory_len();
         if let Some(permit) = self.try_hold(len) {
             return Some((permit, object));
         }

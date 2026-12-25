@@ -781,8 +781,8 @@ impl GroupSender {
                 unreachable!("the stream was opened above");
             };
             let len = match &next {
-                NextObject::Object(object) => object.payload_len(),
-                NextObject::Partial(partial) => partial.payload_len,
+                NextObject::Object(object) => object.loaded_memory_len(),
+                NextObject::Partial(partial) => partial.complete_memory_len(),
                 NextObject::Evicted { .. } | NextObject::Finished | NextObject::Aborted => {
                     unreachable!("only objects reach this point")
                 }
@@ -1457,7 +1457,10 @@ mod tests {
 
     use anyhow::Context;
     use bytes::Bytes;
-    use moqt::TransportSendError;
+    use moqt::{
+        TransportSendError,
+        object::{ExtensionHeaders, KeyValuePair, VariantType},
+    };
     use tokio::sync::{Semaphore, mpsc, watch};
 
     use super::{
@@ -1485,7 +1488,7 @@ mod tests {
                 MockPublisher, MockPublisherObservers, Sent,
                 fixtures::{
                     cached_object::{
-                        MIB, arriving_object, counted_payload, datagram_object,
+                        MIB, MIB_OBJECT_MEMORY, arriving_object, counted_payload, datagram_object,
                         insert_aborted_group, insert_closed_group, next_subgroup_object,
                         open_group, stream_key, stream_object, stream_object_with_payload,
                         subgroup_key,
@@ -1552,12 +1555,12 @@ mod tests {
         assert!((1..=64).contains(&alive), "{alive} MiB alive");
     }
 
-    /// Runs a sender whose session may hold `limit_mib` MiB of objects it is
-    /// writing.
+    /// Runs a sender whose session may hold `objects` objects of 1 MiB while it
+    /// writes them.
     fn run_group_sender_holding(
         cache: &Arc<TrackCache>,
         publisher: MockPublisher,
-        limit_mib: usize,
+        objects: u32,
     ) -> mpsc::Sender<GroupSendTask> {
         let (task_sender, task_receiver) = mpsc::channel(1);
         let (control_sender, control_receiver) = watch::channel(delivery_control(true));
@@ -1569,7 +1572,7 @@ mod tests {
             mpsc::channel(1).0,
             Arc::default(),
         );
-        let limit = u32::try_from(limit_mib * MIB).unwrap();
+        let limit = objects * MIB_OBJECT_MEMORY;
         group_sender.downstream.sending_bytes = Arc::new(SendingBytes::with_limit(limit));
         tokio::spawn(async move {
             let _control_sender = control_sender;
@@ -1635,6 +1638,41 @@ mod tests {
             arrived.len() <= 2 && arrived.values().all(|objects| *objects == [0]),
             "{arrived:?}"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_extension_headers_of_an_object_count_against_the_budget() {
+        // Arrange: 8 objects with 1 MiB of decoded headers and no payload
+        let cache = Arc::new(TrackCache::new());
+        let pair = KeyValuePair {
+            key: 2,
+            value: VariantType::Even(0),
+        };
+        let pairs = MIB.div_ceil(size_of::<KeyValuePair>());
+        let mut objects = Vec::new();
+        for group_id in 0..8 {
+            let mut object = stream_object(group_id, 0);
+            object.object.payload = Bytes::new();
+            object.object.extension_headers = ExtensionHeaders::new(vec![pair.clone(); pairs]);
+            let open = cache.open_subgroup(stream_key(group_id));
+            open.insert(object).unwrap();
+            open.finish();
+            let cached = cache.planned_object(location(group_id, 0)).unwrap();
+            objects.push(Arc::downgrade(&cached));
+        }
+        let (publisher, _observers) = MockPublisher::channel();
+        let task_sender = run_group_sender_holding(&cache, publisher.stalling_writes(), 3);
+        for group_id in 0..8 {
+            task_sender.send(send_task(group_id)).await.unwrap();
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+
+        // Act
+        cache.evict(Duration::ZERO);
+
+        // Assert
+        let alive = objects.iter().filter(|object| object.strong_count() > 0);
+        assert_eq!(alive.count(), 2);
     }
 
     #[tokio::test]
@@ -1739,7 +1777,7 @@ mod tests {
         // Act
         cache.evict(Duration::ZERO);
 
-        // Assert: the small {0,0} holds part of the third MiB
+        // Assert: the small {0,0} holds part of the room for the third
         assert_eq!(alive.load(Ordering::Relaxed), 2);
     }
 

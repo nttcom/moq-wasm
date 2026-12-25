@@ -11,7 +11,7 @@ use crate::modules::{
     data_plane::{
         cache::subgroup_key::SubgroupKey,
         cache::{
-            cached_object::CachedObject,
+            cached_object::{CachedObject, OBJECT_OVERHEAD_BYTES},
             track_cache::{
                 FetchCursor, FetchInterrupted, MAX_SUBGROUPS_PER_GROUP, NextObject,
                 OpenSubgroupGuard, TrackCache, TrackMalformed,
@@ -24,6 +24,8 @@ use crate::modules::{
 
 pub(crate) const FIXTURE_PRIORITY: u8 = 128;
 pub(crate) const MIB: usize = 1024 * 1024;
+/// `CachedObject::loaded_memory_len` of an object with a 1 MiB payload.
+pub(crate) const MIB_OBJECT_MEMORY: u32 = MIB as u32 + OBJECT_OVERHEAD_BYTES as u32;
 
 pub(crate) fn subgroup_key(group_id: u64, subgroup_id: u64) -> SubgroupKey {
     SubgroupKey::Stream {
