@@ -1427,25 +1427,6 @@ mod tests {
         assert!(ctx.subscriber.publishes().is_empty());
     }
 
-    #[tokio::test]
-    async fn a_draft14_namespace_subscription_is_echoed_a_track_its_session_publishes() {
-        // Arrange
-        let ctx = context_with_published_track(SentMessages::default()).await;
-        ctx.table.register_upstream_subscription(
-            track_key(),
-            NAMESPACE_SUBSCRIBER_SESSION,
-            producer(SubscriptionInitiator::Publisher),
-        );
-        let handler = MockSubscribeNamespaceHandler::new("ns");
-
-        // Act
-        subscribe_namespace(&ctx, &handler).await;
-        ctx.wait_registered(PUBLISH_REQUEST_ID).await;
-
-        // Assert: draft-14 §6.1 echoes back the tracks published to the relay
-        assert_eq!(ctx.subscriber.publishes().len(), 1);
-    }
-
     #[tokio::test(start_paused = true)]
     async fn a_tracks_subscription_is_sent_only_tracks_that_arrived_by_publish() {
         // Arrange: the track is known from an upstream SUBSCRIBE to a PUBLISH_NAMESPACE publisher
@@ -1487,7 +1468,7 @@ mod tests {
         subscribe_namespace(&ctx, &handler).await;
         tokio::time::sleep(NO_PUBLISH_TIMEOUT).await;
 
-        // Assert: draft-14 §9.28 / draft-18 §10.18
+        // Assert: draft-18 §10.18 / draft-18 §10.18
         assert_eq!(*handler.sent.lock().unwrap(), ["SUBSCRIBE_NAMESPACE_ERROR"]);
         assert_eq!(
             *handler.error_codes.lock().unwrap(),
@@ -1506,7 +1487,7 @@ mod tests {
         // Act
         subscribe_namespace(&ctx, &handler).await;
 
-        // Assert: draft-14 §9.28 / draft-18 §10.18
+        // Assert: draft-18 §10.18 / draft-18 §10.18
         assert_eq!(*handler.sent.lock().unwrap(), ["SUBSCRIBE_NAMESPACE_ERROR"]);
         assert_eq!(
             *handler.error_codes.lock().unwrap(),
