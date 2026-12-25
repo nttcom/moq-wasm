@@ -1,3 +1,5 @@
+use std::{future::Future, pin::Pin};
+
 use async_trait::async_trait;
 use moqt::RequestFailure;
 
@@ -5,6 +7,11 @@ use crate::modules::session::{
     data_receiver::{fetch_receiver::UpstreamFetchReceiver, receiver::DataReceiver},
     subscription::UpstreamSubscription,
 };
+
+/// Resolves once the publisher answered an update, to the Largest Object it
+/// told there.
+pub(crate) type UpdateAnswered =
+    Pin<Box<dyn Future<Output = anyhow::Result<Option<moqt::object::Location>>> + Send>>;
 
 #[async_trait]
 pub(crate) trait Subscriber: 'static + Send + Sync {
@@ -25,12 +32,13 @@ pub(crate) trait Subscriber: 'static + Send + Sync {
     ) -> anyhow::Result<bool>;
     /// Sets the Forward State of `subscription`, with a SUBSCRIBE_UPDATE
     /// (draft-14 §9.10) or REQUEST_UPDATE (draft-18 §10.9.1); returns once
-    /// it is written, without waiting for the publisher's REQUEST_OK.
+    /// it is written, without waiting for the publisher's REQUEST_OK, which
+    /// the returned future waits for.
     async fn send_forward_update(
         &self,
         subscription: &UpstreamSubscription,
         forward: bool,
-    ) -> anyhow::Result<()>;
+    ) -> anyhow::Result<UpdateAnswered>;
     async fn send_subscribe_namespace(&self, namespace: moqt::TrackNamespace)
     -> anyhow::Result<()>;
     async fn send_unsubscribe_namespace(
@@ -97,8 +105,10 @@ impl Subscriber for moqt::Subscriber {
         &self,
         subscription: &UpstreamSubscription,
         forward: bool,
-    ) -> anyhow::Result<()> {
-        moqt::Subscriber::send_forward_update(self, subscription.as_moqt(), forward).await
+    ) -> anyhow::Result<UpdateAnswered> {
+        let answered =
+            moqt::Subscriber::send_forward_update(self, subscription.as_moqt(), forward).await?;
+        Ok(Box::pin(answered))
     }
 
     #[tracing::instrument(

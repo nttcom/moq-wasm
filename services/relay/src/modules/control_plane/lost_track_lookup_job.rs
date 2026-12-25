@@ -35,7 +35,8 @@ impl LostTrackLookupJob {
                 if requester == SessionPeer::Client
                     && ctx.directory.track_state(&entry.track_key).is_none()
                 {
-                    ctx.cache_store.publisher_left(&entry.track_key);
+                    ctx.directory
+                        .publisher_left(&ctx.cache_store, &entry.track_key);
                 }
                 let _task = TrackCreationTask::run(
                     ctx.clone(),

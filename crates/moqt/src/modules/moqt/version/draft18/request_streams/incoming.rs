@@ -494,7 +494,9 @@ impl IncomingRequestTask {
                 if !accept_request_ok(scope, None, &ok) {
                     return FollowUp::Done;
                 }
-                scope.channel().answer_update(request_id, Ok(()));
+                scope
+                    .channel()
+                    .answer_update(request_id, Ok(ok.largest_object()));
                 FollowUp::Continue
             }
             (RequestStreamKind::Publish, Message::RequestError(error)) => {

@@ -198,6 +198,17 @@ pub(crate) struct RequestOkMessage {
     pub(crate) track_properties: TrackProperties,
 }
 
+impl RequestOkMessage {
+    pub(crate) fn largest_object(&self) -> Option<Location> {
+        self.parameters
+            .iter()
+            .find_map(|parameter| match parameter {
+                Parameter::LargestObject(location) => Some(*location),
+                _ => None,
+            })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct RequestErrorMessage {
     pub(crate) code: RequestErrorCode,

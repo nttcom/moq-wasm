@@ -214,7 +214,7 @@ mod tests {
     use super::*;
     use crate::modules::{
         data_plane::cache::track_cache::{
-            FetchRangeResolution, MAX_SUBGROUPS_PER_GROUP, NextObject,
+            FetchContext, FetchRangeResolution, MAX_SUBGROUPS_PER_GROUP, NextObject,
         },
         session::session_event::SessionEvent,
         test_support::relay_harness::{
@@ -258,9 +258,11 @@ mod tests {
         tokio::time::sleep(max_cache_duration).await;
 
         // Act
-        let resolution = harness
-            .cache()
-            .resolve_fetch_range(location(0, 0), location(0, 2), None);
+        let resolution = harness.cache().resolve_fetch_range(
+            location(0, 0),
+            location(0, 2),
+            FetchContext::default(),
+        );
 
         // Assert: both objects, the End of Group included, expired
         assert_eq!(resolution, FetchRangeResolution::NotCovered);

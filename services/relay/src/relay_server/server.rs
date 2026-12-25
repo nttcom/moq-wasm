@@ -282,6 +282,11 @@ impl RelayServer {
     }
 
     #[cfg(test)]
+    pub(crate) fn directory(&self) -> &InMemoryLocalPubSubDirectory {
+        &self.ctx.directory
+    }
+
+    #[cfg(test)]
     pub(crate) fn namespaces(&self) -> &Arc<NamespaceRegistry> {
         &self.ctx.namespaces
     }

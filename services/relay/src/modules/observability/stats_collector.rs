@@ -311,7 +311,6 @@ mod tests {
                     subscription: upstream_subscription(0),
                     initiator: SubscriptionInitiator::Publisher,
                     peer: SessionPeer::Client,
-                    forward: true,
                     on_demand: false,
                 }),
             );

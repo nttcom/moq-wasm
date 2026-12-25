@@ -15,13 +15,13 @@ use moqt::{namespace::NamespaceInterest, object::Location};
 #[cfg(test)]
 use crate::modules::test_support::{steps::Steps, track_steps::TrackStep};
 use crate::modules::{
-    data_plane::ingress::ingest_task::UpstreamEnd,
+    data_plane::{cache::store::TrackCacheStore, ingress::ingest_task::UpstreamEnd},
     directory::{
         publisher_search::{Attempt, AttemptId, CreationFailure, CreationState, Decision},
         track::{
             Consumer, DownstreamSubscription, Producer, PublishWaitId,
             ReleasedUpstreamSubscription, RemovedDownstreamSubscription,
-            RemovedSessionSubscriptions, SubscriptionInitiator, Track, TrackState,
+            RemovedSessionSubscriptions, ResumeWait, SubscriptionInitiator, Track, TrackState,
         },
     },
     domain::{
@@ -159,6 +159,21 @@ pub(crate) struct DownstreamSubscriptionState {
     pub(crate) request_id: u64,
     pub(crate) track_key: TrackKey,
     pub(crate) delivery: DeliveryCounters,
+}
+
+/// A held SUBSCRIBE's demand for a paused track.
+pub(crate) struct ResumeDemand {
+    directory: Arc<InMemoryLocalPubSubDirectory>,
+    entry: TrackEntry,
+    subscriber: SessionPeer,
+}
+
+impl Drop for ResumeDemand {
+    fn drop(&mut self) {
+        if let Some(mut track) = self.directory.track_mut(&self.entry) {
+            track.end_resume_demand(&self.entry.track_key, self.subscriber);
+        }
+    }
 }
 
 pub(crate) struct InMemoryLocalPubSubDirectory {
@@ -527,10 +542,10 @@ impl InMemoryLocalPubSubDirectory {
         requester: SessionPeer,
     ) -> bool {
         self.upstream_tracks.get(track_key).is_some_and(|track| {
-            track.producers.values().any(|producer| {
-                (requester == SessionPeer::Client || producer.state.peer == SessionPeer::Client)
-                    && !producer.upstream_ended()
-            })
+            track
+                .producers
+                .values()
+                .any(|producer| producer.state.peer.serves(requester) && !producer.upstream_ended())
         })
     }
 
@@ -911,10 +926,70 @@ impl InMemoryLocalPubSubDirectory {
         &self,
         track_key: &TrackKey,
         publisher_session_id: SessionId,
-    ) -> Option<(UpstreamSubscription, bool)> {
+    ) -> Option<(UpstreamSubscription, Option<watch::Receiver<()>>)> {
         self.upstream_tracks
             .get_mut(track_key)?
             .take_upstream_forward_update(publisher_session_id)
+    }
+
+    /// Asks the paused publishers of the track to send it again for a
+    /// SUBSCRIBE of `subscriber`, and returns the waits for their Largest
+    /// Objects; `None` when there is nothing to wait for. The demand lasts
+    /// while the returned guard does.
+    pub(crate) fn demand_resume(
+        self: &Arc<Self>,
+        track_key: &TrackKey,
+        subscriber: SessionPeer,
+    ) -> Option<(ResumeDemand, Vec<ResumeWait>)> {
+        let mut track = self.upstream_tracks.get_mut(track_key)?;
+        let resumes = track.demand_resume(track_key, subscriber);
+        if resumes.is_empty() {
+            return None;
+        }
+        let demand = ResumeDemand {
+            directory: self.clone(),
+            entry: Self::entry_of(track_key, &track),
+            subscriber,
+        };
+        Some((demand, resumes))
+    }
+
+    /// Forgets what the departed publishers of the track left in its cache,
+    /// unless another one has joined meanwhile: the entry stays locked while
+    /// it is forgotten.
+    pub(crate) fn publisher_left(&self, cache_store: &TrackCacheStore, track_key: &TrackKey) {
+        match self.upstream_tracks.entry(track_key.clone()) {
+            Entry::Occupied(track) if !track.get().producers.is_empty() => {}
+            _locked => cache_store.publisher_left(track_key),
+        }
+    }
+
+    /// Records the Largest Object a publisher answered with, unless its
+    /// subscription ended meanwhile.
+    pub(crate) fn note_largest(
+        &self,
+        track_key: &TrackKey,
+        publisher_session_id: SessionId,
+        upstream_request_id: u64,
+        largest: Location,
+    ) {
+        if let Some(track) = self.upstream_tracks.get(track_key)
+            && let Some(producer) = track.producers.get(&publisher_session_id)
+            && producer.state.subscription.request_id() == upstream_request_id
+        {
+            producer.ingest.note_largest(largest);
+        }
+    }
+
+    pub(crate) fn resumed(
+        &self,
+        track_key: &TrackKey,
+        publisher_session_id: SessionId,
+        resume: &watch::Receiver<()>,
+    ) {
+        if let Some(mut track) = self.upstream_tracks.get_mut(track_key) {
+            track.resumed(publisher_session_id, resume);
+        }
     }
 
     pub(crate) fn track_takes_publisher(
@@ -1213,9 +1288,11 @@ mod tests {
     mod rendezvous;
 
     use super::*;
+    use crate::modules::data_plane::cache::track_cache::location;
     use crate::modules::data_plane::ingress::ingest_task::IngestTask;
     use crate::modules::directory::track::ProducerState;
     use crate::modules::session::session_event::SessionEvent;
+    use crate::modules::test_support::directory_fixtures::producer_caching;
     use crate::modules::test_support::directory_fixtures::{
         PREFIX_CLIENT, PUBLISHER_SESSION, UPSTREAM_REQUEST_ID, active_upstream, producer,
         producer_with, register_downstream, table_with_upstream, track_key, upstream_carrying,
@@ -1226,6 +1303,7 @@ mod tests {
     use crate::modules::test_support::mock_session::runner_stopped;
     use crate::modules::test_support::ns;
     use crate::modules::test_support::relay_harness::fixtures::subscription::upstream_subscription;
+    use crate::modules::test_support::relay_harness::fixtures::subscription::upstream_subscription_with;
     use tokio::sync::{
         mpsc,
         oneshot::{self, error::TryRecvError},
@@ -1268,6 +1346,167 @@ mod tests {
         assert!(client_forward);
     }
 
+    fn paused_publisher_of_peer(peer: SessionPeer) -> Arc<InMemoryLocalPubSubDirectory> {
+        let table = Arc::new(InMemoryLocalPubSubDirectory::new());
+        table.register_upstream_subscription(
+            track_key(),
+            PUBLISHER_SESSION,
+            producer_with(ProducerState {
+                peer,
+                on_demand: true,
+                ..active_upstream(SubscriptionInitiator::Publisher)
+            }),
+        );
+        table
+    }
+
+    #[tokio::test]
+    async fn the_answer_to_an_earlier_resume_does_not_end_a_later_one() {
+        // Arrange: the publisher was resumed, paused and resumed again
+        let table = paused_publisher_of_peer(SessionPeer::Client);
+        let take = || table.take_upstream_forward_update(&track_key(), PUBLISHER_SESSION);
+        let (demand, _) = table
+            .demand_resume(&track_key(), SessionPeer::Client)
+            .unwrap();
+        let (_, first) = take().unwrap();
+        drop(demand);
+        take().unwrap();
+        let (_demand, _) = table
+            .demand_resume(&track_key(), SessionPeer::Client)
+            .unwrap();
+        take().unwrap();
+
+        // Act
+        table.resumed(&track_key(), PUBLISHER_SESSION, &first.unwrap());
+
+        // Assert
+        assert!(!table.track_state(&track_key()).unwrap().receives_the_track);
+    }
+
+    #[tokio::test]
+    async fn a_flowing_publisher_split_horizon_hides_does_not_spare_the_wait() {
+        // Arrange: a relay sends the track, and a client publisher is paused
+        let table = paused_publisher_of_peer(SessionPeer::Client);
+        table.take_upstream_forward_update(&track_key(), PUBLISHER_SESSION);
+        table.register_upstream_subscription(
+            track_key(),
+            PUBLISHER_SESSION + 1,
+            producer_with(ProducerState {
+                peer: SessionPeer::Relay,
+                ..active_upstream(SubscriptionInitiator::Subscriber)
+            }),
+        );
+
+        // Act: another relay subscribes, which the first one does not serve
+        let demand = table.demand_resume(&track_key(), SessionPeer::Relay);
+
+        // Assert
+        assert!(demand.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_largest_object_of_an_ended_upstream_subscription_is_not_recorded() {
+        // Arrange
+        let table = InMemoryLocalPubSubDirectory::new();
+        let cache = TrackCacheStore::new().get_or_create(&track_key());
+        table.register_upstream_subscription(
+            track_key(),
+            PUBLISHER_SESSION,
+            producer_caching(
+                active_upstream(SubscriptionInitiator::Publisher),
+                cache.clone(),
+            ),
+        );
+
+        // Act
+        table.note_largest(
+            &track_key(),
+            PUBLISHER_SESSION,
+            UPSTREAM_REQUEST_ID + 2,
+            location(0, 9),
+        );
+
+        // Assert
+        assert_eq!(cache.largest_known(), None);
+    }
+
+    #[tokio::test]
+    async fn a_relay_subscriber_does_not_resume_a_relay_publisher() {
+        // Arrange
+        let table = paused_publisher_of_peer(SessionPeer::Relay);
+
+        // Act
+        let demand = table.demand_resume(&track_key(), SessionPeer::Relay);
+
+        // Assert: split horizon
+        assert!(demand.is_none());
+    }
+
+    #[tokio::test]
+    async fn dropping_the_demand_of_an_ended_track_leaves_its_successor_demanded() {
+        // Arrange: a demand outlives its track, and the next one is demanded too
+        let table = Arc::new(InMemoryLocalPubSubDirectory::new());
+        let paused = || {
+            producer_with(ProducerState {
+                on_demand: true,
+                ..active_upstream(SubscriptionInitiator::Publisher)
+            })
+        };
+        table.register_upstream_subscription(track_key(), PUBLISHER_SESSION, paused());
+        let (old_demand, _) = table
+            .demand_resume(&track_key(), SessionPeer::Client)
+            .unwrap();
+        table.upstream_tracks.remove(&track_key());
+        table.register_upstream_subscription(track_key(), PUBLISHER_SESSION, paused());
+        let (_new_demand, _) = table
+            .demand_resume(&track_key(), SessionPeer::Client)
+            .unwrap();
+
+        // Act
+        drop(old_demand);
+
+        // Assert
+        let update = table.take_upstream_forward_update(&track_key(), PUBLISHER_SESSION);
+        assert!(
+            matches!(update, Some((_, Some(_)))),
+            "the new demand is lost"
+        );
+    }
+
+    #[tokio::test]
+    async fn what_a_publisher_reported_outlives_only_the_publishers_that_left() {
+        // Arrange: a publisher left, and its successor reported a lower
+        // Largest Object before the departure was handled
+        let table = InMemoryLocalPubSubDirectory::new();
+        let cache_store = TrackCacheStore::new();
+        let cache = cache_store.get_or_create(&track_key());
+        cache.note_largest(location(0, 9));
+        table.publisher_left(&cache_store, &track_key());
+        let forgotten = cache.largest_known();
+        table.register_upstream_subscription(
+            track_key(),
+            PUBLISHER_SESSION,
+            producer_caching(
+                ProducerState {
+                    subscription: upstream_subscription_with(0, |subscription| {
+                        subscription.content_exists = moqt::object::ContentExists::True {
+                            location: location(0, 3),
+                        };
+                    }),
+                    ..active_upstream(SubscriptionInitiator::Subscriber)
+                },
+                cache.clone(),
+            ),
+        );
+
+        // Act
+        table.publisher_left(&cache_store, &track_key());
+
+        // Assert
+        assert_eq!(forgotten, None);
+        assert_eq!(cache.largest_known(), Some(location(0, 3)));
+    }
+
     #[tokio::test]
     async fn a_forward_state_the_track_no_longer_belongs_in_is_reported_to_its_publisher() {
         // Arrange: a track published on demand that nobody takes
@@ -1299,7 +1538,7 @@ mod tests {
         assert!(
             matches!(reported, Ok(SessionEvent::UpstreamForwardChanged(reported)) if reported == track_key())
         );
-        assert!(matches!(update, Some((_, true))));
+        assert!(matches!(update, Some((_, Some(_)))));
         assert!(repeated.is_none());
     }
 
