@@ -35,12 +35,22 @@ use crate::{
                 stream_receiver::StreamReceiveError, stream_sender::StreamSender,
             },
             domains::{connection::Connection, session_context::SessionContext},
+            version::update_answer::UpdateWaiters,
         },
         transport::read_error::ReadError,
     },
 };
 
 pub(super) const TOO_MANY_FILTER_RANGES: &str = "more filter ranges than MAX_FILTER_RANGES";
+
+/// Fails the updates still waiting once the task reading their stream ends.
+struct CloseUpdates(Arc<UpdateWaiters>);
+
+impl Drop for CloseUpdates {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
 
 fn emit(scope: &Scope, event: SessionEvent) {
     if let SessionEvent::PublishDone(handler) = &event {

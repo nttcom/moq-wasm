@@ -5,9 +5,9 @@ use tracing::Instrument;
 
 use super::{
     super::{RequestTerms, Revision, codec::CloseCode},
-    TOO_MANY_FILTER_RANGES, accept_request_error, accept_request_go_away, accept_request_id,
-    close_on_violation, emit, receive_unless_cancelled, refuse_update, refused_track,
-    room_for_event,
+    CloseUpdates, TOO_MANY_FILTER_RANGES, accept_request_error, accept_request_go_away,
+    accept_request_id, close_on_violation, emit, receive_unless_cancelled, refuse_update,
+    refused_track, room_for_event,
     updates::{
         UpdateAnswers, apply_range_filters, apply_update, emit_update, send_update_answer,
         subscription_answer, update_baseline,
@@ -174,8 +174,10 @@ impl OutgoingRequestTask {
             drain,
             peer_ended,
             announced,
+            update_waiters,
             ..
         } = stream;
+        let _updates = CloseUpdates(update_waiters.clone());
         let _peer_ended = SignalPeerEnded(peer_ended);
         let mut draining = drain.subscribe();
         let no_wait = std::future::ready(());
@@ -517,6 +519,7 @@ impl OutgoingRequestTask {
                 Ok(None) if fin_leaves_publish_open => {
                     tracing::debug!(request_id, "subscriber finished its PUBLISH stream");
                     reading = false;
+                    update_waiters.close();
                     if !watching_stop {
                         return;
                     }

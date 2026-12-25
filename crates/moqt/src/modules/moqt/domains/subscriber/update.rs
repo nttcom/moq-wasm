@@ -83,6 +83,10 @@ impl Subscriber {
                     generation: connection.generation,
                 })
                 .await;
+            let credit = connection
+                .control
+                .admit_update(subscription_request_id)
+                .await?;
             let reservation = connection.reserve_request_id().await?;
             let subscribe_update = SubscribeUpdate {
                 request_id: reservation.request_id(),
@@ -99,7 +103,7 @@ impl Subscriber {
             answers.push(
                 connection
                     .control
-                    .send_subscribe_update(reservation, subscribe_update)
+                    .send_subscribe_update(credit, reservation, subscribe_update)
                     .await?,
             );
         }
@@ -131,10 +135,14 @@ impl Subscriber {
         for (connection, subscription_request_id) in
             self.on_open_subscription_connections(LogicalId::new(subscription.request_id()))
         {
+            let credit = connection
+                .control
+                .admit_update(subscription_request_id)
+                .await?;
             let reservation = connection.reserve_request_id().await?;
             sent |= connection
                 .control
-                .send_new_group_request(reservation, subscription_request_id, new_group_request)
+                .send_new_group_request(credit, reservation, new_group_request)
                 .await?;
         }
         Ok(sent)
@@ -179,11 +187,15 @@ impl Subscriber {
         }
         let mut answers = Vec::new();
         for (connection, subscription_request_id) in connections {
+            let credit = connection
+                .control
+                .admit_update(subscription_request_id)
+                .await?;
             let reservation = connection.reserve_request_id().await?;
             answers.push(
                 connection
                     .control
-                    .send_range_filter_update(reservation, subscription_request_id, &update)
+                    .send_range_filter_update(credit, reservation, &update)
                     .await?,
             );
         }
@@ -211,8 +223,9 @@ impl Subscriber {
     /// the update is written, for a caller that must not wait on the peer,
     /// such as a relay's session worker, which handles the peer's other
     /// requests in turn. It can still wait while another update of the same
-    /// subscription finishes sending; that wait ends with the send, not with
-    /// the peer's answer.
+    /// subscription finishes sending, and, when the peer limits unanswered
+    /// updates (MAX_REQUEST_UPDATES) and that many are open, until it answers
+    /// one.
     pub async fn send_forward_update(
         &self,
         subscription: &Subscription,

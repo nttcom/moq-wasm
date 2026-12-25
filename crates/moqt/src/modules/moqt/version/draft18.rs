@@ -10,6 +10,7 @@ pub(crate) mod parameters;
 mod publish_blocked;
 pub(crate) mod request_streams;
 mod request_updates;
+pub(crate) use request_updates::UpdateCredit;
 pub(crate) mod sent_requests;
 mod served_fetch;
 pub(crate) mod served_fill;
@@ -1027,8 +1028,9 @@ mod tests {
                 control_plane::{
                     control_messages::messages::{
                         fetch::Fetch as FetchMessage, parameters::group_order::GroupOrder,
-                        publish_namespace::PublishNamespace, subscribe::Subscribe,
-                        subscribe_namespace::SubscribeNamespace, subscribe_ok::SubscribeOk,
+                        publish_namespace::PublishNamespace, publish_ok::PublishOk,
+                        subscribe::Subscribe, subscribe_namespace::SubscribeNamespace,
+                        subscribe_ok::SubscribeOk,
                     },
                     enums::{RequestRejection, ResponseMessage},
                     error_codes::DataStreamResetCode,
@@ -1181,8 +1183,8 @@ mod tests {
         let message =
             messages::encode_new_group_request(Revision::Draft18, reservation.request_id(), 1)
                 .unwrap();
-        let mut send =
-            Box::pin(channel.send_new_group_request(reservation, SUBSCRIPTION_REQUEST_ID, 1));
+        let credit = channel.admit_update(SUBSCRIPTION_REQUEST_ID).await.unwrap();
+        let mut send = Box::pin(channel.send_new_group_request(credit, reservation, 1));
         tokio::select! {
             _ = &mut send => panic!("wrote past the stalled stream"),
             () = stream.half_written.notified() => {}
@@ -1210,19 +1212,22 @@ mod tests {
             .sender
             .clone();
         let held = sender.lock().await;
+        let credit = channel.admit_update(SUBSCRIPTION_REQUEST_ID).await.unwrap();
         let reservation = channel.reserve_request_id().await;
-        let cancelled = channel.send_new_group_request(reservation, SUBSCRIPTION_REQUEST_ID, 1);
+        let cancelled = channel.send_new_group_request(credit, reservation, 1);
         assert!(cancelled.now_or_never().is_none());
         drop(held);
         stream.release.notify_one();
+        let credit = within(channel.admit_update(SUBSCRIPTION_REQUEST_ID))
+            .await
+            .unwrap();
         let reservation = within(channel.reserve_request_id()).await;
         let message =
             messages::encode_new_group_request(Revision::Draft18, reservation.request_id(), 1)
                 .unwrap();
-        let update =
-            within(channel.send_request_update(reservation, SUBSCRIPTION_REQUEST_ID, message))
-                .await
-                .unwrap();
+        let update = within(channel.send_request_update(credit, reservation, message))
+            .await
+            .unwrap();
 
         // Act
         channel.answer_update(SUBSCRIPTION_REQUEST_ID, Ok(()));
@@ -1230,6 +1235,35 @@ mod tests {
         // Assert
         let mut answer = update.0.expect("a draft-18 update has an answer");
         assert_eq!(answer.try_recv(), Ok(Ok(())));
+    }
+
+    #[tokio::test]
+    async fn an_update_waiting_for_credit_leaves_new_requests_their_request_id() {
+        // Arrange: the peer allows one unanswered update, and one is unanswered
+        let mut channel = channel_with_subscription(&StallingSendStream::default());
+        channel.max_request_updates = 1;
+        let waiters = channel.requests().outgoing[&SUBSCRIPTION_REQUEST_ID]
+            .update_waiters
+            .clone();
+        let _unanswered = waiters.enqueue();
+        let publish_ok = PublishOk {
+            request_id: SUBSCRIPTION_REQUEST_ID,
+            forward: false,
+            subscriber_priority: 7,
+            group_order: GroupOrder::Ascending,
+            filter_type: FilterType::LargestObject,
+            delivery_timeout: None,
+            new_group_request: None,
+        };
+        let waiting = channel.update_after_publish_ok(&publish_ok);
+        tokio::pin!(waiting);
+        assert!(futures::poll!(&mut waiting).is_pending());
+
+        // Act
+        let reservation = within(channel.reserve_request_id()).await;
+
+        // Assert
+        assert_eq!(reservation.request_id(), 0);
     }
 
     #[tokio::test]

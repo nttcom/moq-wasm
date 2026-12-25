@@ -401,6 +401,11 @@ impl Outbound {
         let subscription_request_id = self.publish_request_id;
         let (request_id_sender, request_id_receiver) = oneshot::channel();
         let caller = tokio::spawn(async move {
+            let credit = connection
+                .control
+                .admit_update(subscription_request_id)
+                .await
+                .expect("the peer sets no update limit");
             let reservation = connection
                 .control
                 .reserve_request_id()
@@ -411,6 +416,7 @@ impl Outbound {
             connection
                 .control
                 .send_subscribe_update(
+                    credit,
                     reservation,
                     request_update(request_id, subscription_request_id),
                 )
