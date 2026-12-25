@@ -412,6 +412,7 @@ mod tests {
             DataStreamResetCode, ExtensionHeaders, ForwardingPreference, Location,
             MalformedTrackError, Object, ObjectStatus,
         },
+        subscribe::{FilterTarget, RangeFilter, RangeFilters},
     };
 
     const NO_OBJECT_TIMEOUT: Duration = Duration::from_millis(500);
@@ -649,6 +650,58 @@ mod tests {
 
         // Assert
         assert_eq!(next.unwrap().unwrap().payload, Bytes::from_static(b"g1-o0"));
+    }
+
+    #[tokio::test]
+    #[allow(
+        clippy::single_range_in_vec_init,
+        reason = "a filter may hold one range"
+    )]
+    async fn a_cancelled_subgroup_of_a_filtered_subscription_is_not_reported_as_reset() {
+        // Arrange: Range Filters were in force, so a relay resets a subgroup
+        // it left objects out of (draft-23 §11.3.2)
+        let track = published_track("reader-filtered-reset").await;
+        let keyframes = RangeFilter::new(0, FilterTarget::ObjectId, vec![0..=0]).unwrap();
+        let filters = RangeFilters::new(vec![keyframes]).unwrap();
+        track.accepted.last_update().set_range_filters(filters);
+        track
+            .accepted
+            .last_update()
+            .set_range_filters(RangeFilters::default());
+        let factory = track.client.publisher().create_stream(&track.published);
+        let mut omitted = open_subgroup(&factory, 0).await;
+        send_payload(&mut omitted, b"g0-o0").await;
+        let mut reader = subscribed_track_reader(&track.server, &track.accepted).await;
+        collect_objects(&mut reader, 1).await;
+
+        // Act
+        omitted
+            .sender
+            .reset(DataStreamResetCode::Cancelled)
+            .await
+            .unwrap();
+        let mut failed = open_subgroup(&factory, 1).await;
+        send_payload(&mut failed, b"g1-o0").await;
+        let after_the_omission = within(reader.next_event()).await.unwrap();
+        failed
+            .sender
+            .reset(DataStreamResetCode::InternalError)
+            .await
+            .unwrap();
+        let after_the_failure = within(reader.next_event()).await.unwrap();
+
+        // Assert: only the other reset code is a loss
+        assert!(matches!(
+            after_the_omission,
+            Some(TrackEvent::Object(TrackObject { group_id: 1, .. }))
+        ));
+        assert!(matches!(
+            after_the_failure,
+            Some(TrackEvent::Reset {
+                group_id: 1,
+                code: DataStreamResetCode::InternalError
+            })
+        ));
     }
 
     #[tokio::test]

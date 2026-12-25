@@ -177,7 +177,7 @@ impl Subscriber {
                 .control
                 .check_filter_ranges(filters.range_count())?;
         }
-        *last_update.range_filters() = filters.clone();
+        last_update.set_range_filters(filters.clone());
         if let Some(carried) = &carried {
             carried.update(|carried| {
                 if let Some(carried) = carried.subscriptions.get_mut(&logical_id) {

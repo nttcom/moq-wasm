@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{future::Future, sync::Arc};
 
 use tokio::sync::watch;
@@ -173,20 +174,40 @@ impl SubscriptionEnd {
 #[derive(Clone, Debug, Default)]
 pub struct LastSubscribeUpdate(
     Arc<tokio::sync::Mutex<Option<SubscribeUpdateOption>>>,
-    /// The Range Filters in force, changed only under the mutex above.
-    Arc<std::sync::Mutex<RangeFilters>>,
+    Arc<Filtering>,
 );
+
+#[derive(Debug, Default)]
+struct Filtering {
+    /// The Range Filters in force, changed only under the update mutex.
+    in_force: std::sync::Mutex<RangeFilters>,
+    /// Whether Range Filters were ever in force, so that the publisher may
+    /// have left objects out of a subgroup stream.
+    ever: AtomicBool,
+}
 
 impl LastSubscribeUpdate {
     fn with_range_filters(range_filters: RangeFilters) -> Self {
-        Self(
-            Arc::default(),
-            Arc::new(std::sync::Mutex::new(range_filters)),
-        )
+        let filtering = Filtering {
+            ever: AtomicBool::new(!range_filters.is_empty()),
+            in_force: std::sync::Mutex::new(range_filters),
+        };
+        Self(Arc::default(), Arc::new(filtering))
+    }
+
+    pub(crate) fn set_range_filters(&self, filters: RangeFilters) {
+        if !filters.is_empty() {
+            self.1.ever.store(true, Ordering::Relaxed);
+        }
+        *self.range_filters() = filters;
+    }
+
+    pub(crate) fn was_filtered(&self) -> bool {
+        self.1.ever.load(Ordering::Relaxed)
     }
 
     pub(crate) fn range_filters(&self) -> std::sync::MutexGuard<'_, RangeFilters> {
-        self.1.lock().expect("range filters poisoned")
+        self.1.in_force.lock().expect("range filters poisoned")
     }
 
     pub(crate) async fn lock(&self) -> tokio::sync::MutexGuard<'_, Option<SubscribeUpdateOption>> {

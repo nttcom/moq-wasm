@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use crate::modules::moqt::domains::subscription::LastSubscribeUpdate;
 use crate::modules::moqt::{
     data_plane::{
         immutable_properties,
@@ -25,6 +26,7 @@ pub struct DataReceiver {
     version: Version,
     first_is_datagram: Option<bool>,
     ledger: Arc<ObjectLedger>,
+    subscription: Option<LastSubscribeUpdate>,
 }
 
 impl DataReceiver {
@@ -40,7 +42,12 @@ impl DataReceiver {
             version,
             first_is_datagram: None,
             ledger,
+            subscription: None,
         }
+    }
+
+    pub(crate) fn filtered_by(&mut self, subscription: LastSubscribeUpdate) {
+        self.subscription = Some(subscription);
     }
 
     /// Whether a duplicate object whose status differs from an earlier copy
@@ -68,6 +75,9 @@ impl DataReceiver {
         Ok(Some(match incoming {
             IncomingObject::Subgroup(mut receiver) => {
                 receiver.check_with(self.ledger.clone());
+                if let Some(subscription) = &self.subscription {
+                    receiver.filtered_by(subscription.clone());
+                }
                 TrackData::Subgroup(receiver)
             }
             IncomingObject::Datagram(datagram) => {
