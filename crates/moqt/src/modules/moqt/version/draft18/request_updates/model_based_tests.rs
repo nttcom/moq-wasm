@@ -36,7 +36,7 @@ use crate::{
             data_plane::stream::stream_sender::StreamSender,
             domains::connection::Connection,
             version::{
-                self, CONTROL_MESSAGE_RESPONSE_TIMEOUT, UpdateAnswer, update_answer::UpdateOutcome,
+                CONTROL_MESSAGE_RESPONSE_TIMEOUT, UpdateAnswer, update_answer::UpdateOutcome,
             },
         },
         test_support::{
@@ -298,9 +298,7 @@ fn request_update(request_id: u64, subscription_request_id: u64) -> SubscribeUpd
 }
 
 fn draft18(connection: &Connection) -> &ControlChannel {
-    match &connection.control {
-        version::ControlChannel::Draft18(channel) => channel,
-    }
+    &connection.control
 }
 
 /// This side sends REQUEST_UPDATEs on the request stream of a PUBLISH the
@@ -406,11 +404,7 @@ impl Outbound {
                 .admit_update(subscription_request_id)
                 .await
                 .expect("the peer sets no update limit");
-            let reservation = connection
-                .control
-                .reserve_request_id()
-                .await
-                .expect("draft-18 reserves without the peer");
+            let reservation = connection.control.reserve_request_id().await;
             let request_id = reservation.request_id();
             let _ = request_id_sender.send(request_id);
             connection

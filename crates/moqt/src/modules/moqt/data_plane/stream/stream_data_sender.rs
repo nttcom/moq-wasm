@@ -52,7 +52,7 @@ impl WireStream {
     ) -> Self {
         Self {
             stream_sender: StreamSender::held_until_acknowledged(send_stream, unacknowledged),
-            encoder: SubgroupEncoder::new(version, track_alias),
+            encoder: SubgroupEncoder::new(version.revision(), track_alias),
         }
     }
 }
@@ -163,7 +163,8 @@ impl StreamDataSender<Uninitialized> {
         start: SubgroupStart,
     ) -> anyhow::Result<StreamDataSender<HeaderSent>> {
         tracing::debug!(?start, "Sending new subgroup header");
-        self.send_encoded(|encoder| encoder.header(start)).await?;
+        self.send_encoded(|encoder| Ok(encoder.header(start)))
+            .await?;
         Ok(self.into_header_sent())
     }
 
@@ -175,7 +176,6 @@ impl StreamDataSender<Uninitialized> {
         publisher_priority: u8,
     ) -> anyhow::Result<StreamDataSender<HeaderSent>> {
         self.send_encoded(|encoder| {
-            let SubgroupEncoder::Draft18(encoder) = encoder;
             Ok(encoder.raw_header(group_id, subgroup_id, publisher_priority))
         })
         .await?;

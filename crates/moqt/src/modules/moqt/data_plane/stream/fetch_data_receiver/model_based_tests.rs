@@ -771,7 +771,7 @@ impl Driver {
             .expect("the server saw the FETCH");
         self.range = Some(observed.start);
         self.end = Some(observed.end);
-        self.encoder = Some(FetchEncoder::new(version));
+        self.encoder = Some(FetchEncoder::new(version.revision()));
         self.current_stream = Some(stream);
         self.request_end = if receiver.request_end.is_some() {
             self.pending_connection = Some(0);
@@ -1038,7 +1038,7 @@ impl Driver {
                 .take()
                 .expect("the resumed scripted stream");
             let version = self.receiver.as_ref().unwrap().version();
-            self.encoder = Some(FetchEncoder::new(version));
+            self.encoder = Some(FetchEncoder::new(version.revision()));
             self.current_stream = Some(stream);
             self.phase = "reading".to_owned();
             if self.receiver.as_ref().unwrap().request_end.is_some() {

@@ -344,7 +344,7 @@ pub(crate) async fn send_publish_namespace(
     namespace: TrackNamespace,
     request: fn(PublishNamespace) -> OutgoingRequest,
 ) -> Result<PendingPublishNamespace, RequestFailure> {
-    let reservation = connection.reserve_request_id().await?;
+    let reservation = connection.reserve_request_id().await;
     let request_id = reservation.request_id();
     let pending = connection
         .send_request(
@@ -370,7 +370,7 @@ pub(crate) async fn send_publish(
     option: &PublishOption,
 ) -> Result<(PublishOk, u64), RequestFailure> {
     let track_alias = connection.allocate_track_alias();
-    let reservation = connection.reserve_request_id().await?;
+    let reservation = connection.reserve_request_id().await;
     let request_id = reservation.request_id();
     let publish = Publish {
         request_id,

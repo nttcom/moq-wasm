@@ -355,7 +355,7 @@ async fn send_subscribe_request(
     track_name: &TrackName,
     option: &SubscribeOption,
 ) -> Result<SentSubscribe, RequestFailure> {
-    let reservation = connection.reserve_request_id().await?;
+    let reservation = connection.reserve_request_id().await;
     let request_id = reservation.request_id();
     let subscribe = Subscribe {
         request_id,

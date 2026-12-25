@@ -100,7 +100,7 @@ impl Subscriber {
                 .await;
             let sent = async {
                 let credit = credit?;
-                let reservation = connection.reserve_request_id().await?;
+                let reservation = connection.reserve_request_id().await;
                 let subscribe_update = SubscribeUpdate {
                     request_id: reservation.request_id(),
                     subscription_request_id,
@@ -215,13 +215,12 @@ impl Subscriber {
                 } else {
                     return Ok(false);
                 };
-                let reservation = connection.reserve_request_id().await?;
-                Ok::<_, anyhow::Error>(
-                    connection
-                        .control
-                        .send_new_group_request(credit, reservation, new_group_request)
-                        .await?,
-                )
+                let reservation = connection.reserve_request_id().await;
+                connection
+                    .control
+                    .send_new_group_request(credit, reservation, new_group_request)
+                    .await?;
+                Ok::<_, anyhow::Error>(true)
             };
             match request.await {
                 Ok(written) => sent |= written,
@@ -275,7 +274,7 @@ impl Subscriber {
         for (connection, _, credit) in admitted {
             let sent = async {
                 let credit = credit?;
-                let reservation = connection.reserve_request_id().await?;
+                let reservation = connection.reserve_request_id().await;
                 Ok::<_, anyhow::Error>(
                     connection
                         .control

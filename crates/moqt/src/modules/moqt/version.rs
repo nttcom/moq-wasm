@@ -25,15 +25,18 @@ pub(crate) mod track_subscriptions;
 mod update_answer;
 
 use crate::modules::moqt::control_plane::control_messages::messages::parameters::range_filter::{
-    FilterKind, RangeFilterUpdate, RangeFilters,
+    FilterKind, RangeFilters,
 };
 use crate::modules::moqt::control_plane::options::SubscribeTracksOption;
 pub(crate) use update_answer::UpdateAnswer;
 
-/// What one REQUEST_UPDATE holds before it takes its Request ID.
-pub(crate) struct UpdateCredit(Option<draft18::UpdateCredit>);
+pub(crate) use draft18::{
+    ControlChannel, UpdateCredit,
+    objects::{FetchEncoder, FetchReader, SubgroupEncoder, SubgroupReader},
+    sent_requests::ReceivedResponse,
+    setup::{PeerStreams as ControlReceiver, ServerHandshake},
+};
 
-use crate::modules::moqt::data_plane::stream::fetch_data_sender::RangeStatus;
 use crate::modules::moqt::version::draft18::Revision;
 use std::{
     sync::{Arc, Weak, atomic::Ordering},
@@ -53,9 +56,7 @@ use crate::{
     modules::{
         executor::{self, JoinHandle, now},
         moqt::{
-            control_plane::control_messages::messages::parameters::{
-                group_order::GroupOrder, location::Location,
-            },
+            control_plane::control_messages::messages::parameters::location::Location,
             control_plane::{
                 constants::TerminationErrorCode,
                 control_messages::messages::{
@@ -65,10 +66,9 @@ use crate::{
                     publish_namespace::PublishNamespace,
                     publish_namespace_done::PublishNamespaceDone, publish_ok::PublishOk,
                     subscribe::Subscribe, subscribe_namespace::SubscribeNamespace,
-                    subscribe_ok::SubscribeOk, subscribe_update::SubscribeUpdate,
-                    unsubscribe::Unsubscribe,
+                    subscribe_ok::SubscribeOk, unsubscribe::Unsubscribe,
                 },
-                enums::{RequestId, ResponseMessage},
+                enums::RequestId,
                 error_codes::{
                     DataStreamResetCode, PublishDoneCode, RequestErrorCode, RequestKind,
                 },
@@ -77,15 +77,10 @@ use crate::{
                 redirect::Redirect,
             },
             data_plane::{
-                object::{
-                    canonical_object::{Object, SubgroupStart},
-                    extension_headers::ExtensionHeaders,
-                },
+                object::{canonical_object::Object, extension_headers::ExtensionHeaders},
                 stream::{
-                    fetch_data_receiver::{self, FetchDataReceiver},
-                    stream_data_receiver::{StreamDataReceiver, SubgroupPart},
-                    stream_receiver::StreamReceiveError,
-                    stream_sender::StreamSender,
+                    fetch_data_receiver::FetchDataReceiver,
+                    stream_data_receiver::StreamDataReceiver, stream_receiver::StreamReceiveError,
                 },
             },
             domains::{connection::Connection, elapsed_ms, session_context::SessionContext},
@@ -266,118 +261,27 @@ pub(crate) enum IncomingStream {
     Fetch(FetchDataReceiver),
 }
 
-#[derive(Debug)]
-pub(crate) enum SubgroupReader {
-    Draft18(draft18::objects::SubgroupReader),
-}
-
 impl SubgroupReader {
     pub(crate) fn version(&self) -> Version {
-        match self {
-            Self::Draft18(reader) => reader.revision().version(),
-        }
+        self.revision().version()
     }
-
-    pub(crate) fn start(&self) -> Option<SubgroupStart> {
-        match self {
-            Self::Draft18(reader) => reader.start(),
-        }
-    }
-
-    pub(crate) fn group_id(&self) -> u64 {
-        match self {
-            Self::Draft18(reader) => reader.group_id(),
-        }
-    }
-
-    pub(crate) fn inherit_priority(&mut self, default_publisher_priority: u8) {
-        match self {
-            Self::Draft18(reader) => reader.inherit_priority(default_publisher_priority),
-        }
-    }
-
-    pub(crate) async fn next_part(&mut self) -> Result<Option<SubgroupPart>, StreamReceiveError> {
-        match self {
-            Self::Draft18(reader) => reader.next_part().await,
-        }
-    }
-}
-
-#[derive(Debug)]
-pub(crate) enum FetchReader {
-    Draft18(draft18::objects::FetchReader),
 }
 
 impl FetchReader {
     pub(crate) fn version(&self) -> Version {
-        match self {
-            Self::Draft18(reader) => reader.revision().version(),
-        }
+        self.revision().version()
     }
-
-    pub(crate) fn stop(&mut self, error_code: u64) {
-        match self {
-            Self::Draft18(reader) => reader.stop(error_code),
-        }
-    }
-
-    pub(crate) fn set_group_order(&mut self, group_order: GroupOrder) {
-        match self {
-            Self::Draft18(reader) => reader.set_group_order(group_order),
-        }
-    }
-
-    pub(crate) async fn next(&mut self) -> Result<fetch_data_receiver::Fetch, StreamReceiveError> {
-        match self {
-            Self::Draft18(reader) => reader.next().await,
-        }
-    }
-}
-
-pub(crate) enum SubgroupEncoder {
-    Draft18(draft18::objects::SubgroupEncoder),
 }
 
 impl SubgroupEncoder {
-    pub(crate) fn new(version: Version, track_alias: u64) -> Self {
-        match version {
-            Version::Draft18 => Self::Draft18(draft18::objects::SubgroupEncoder::new(
-                Revision::Draft18,
-                track_alias,
-            )),
-            Version::Draft23 => Self::Draft18(draft18::objects::SubgroupEncoder::new(
-                Revision::Draft23,
-                track_alias,
-            )),
-        }
-    }
-
     pub(crate) fn version(&self) -> Version {
-        match self {
-            Self::Draft18(encoder) => encoder.revision().version(),
-        }
-    }
-
-    pub(crate) fn header(&mut self, start: SubgroupStart) -> anyhow::Result<BytesMut> {
-        match self {
-            Self::Draft18(encoder) => Ok(encoder.header(start)),
-        }
+        self.revision().version()
     }
 
     pub(crate) fn object(&mut self, object: &Object) -> anyhow::Result<BytesMut> {
         let mut bytes = self.object_head(object, object.payload.len())?;
         bytes.extend_from_slice(&object.payload);
         Ok(bytes)
-    }
-
-    pub(crate) fn object_head(
-        &mut self,
-        object: &Object,
-        payload_len: usize,
-    ) -> anyhow::Result<BytesMut> {
-        match self {
-            Self::Draft18(encoder) => encoder.object_head(object, payload_len),
-        }
     }
 }
 
@@ -393,41 +297,6 @@ fn object_id_delta(prev_object_id: Option<u64>, object_id: u64) -> anyhow::Resul
             "object {object_id} does not follow object {prev_object_id:?} in its subgroup"
         )
     })
-}
-
-pub(crate) enum FetchEncoder {
-    Draft18(draft18::objects::FetchEncoder),
-}
-
-impl FetchEncoder {
-    pub(crate) fn new(version: Version) -> Self {
-        match version {
-            Version::Draft18 => {
-                Self::Draft18(draft18::objects::FetchEncoder::new(Revision::Draft18))
-            }
-            Version::Draft23 => {
-                Self::Draft18(draft18::objects::FetchEncoder::new(Revision::Draft23))
-            }
-        }
-    }
-
-    pub(crate) fn object(&mut self, object: &Object) -> anyhow::Result<Option<BytesMut>> {
-        match self {
-            Self::Draft18(encoder) => encoder.object(object),
-        }
-    }
-
-    pub(crate) fn omit_object(&mut self) {
-        match self {
-            Self::Draft18(encoder) => encoder.omit_object(),
-        }
-    }
-
-    pub(crate) fn gap(&mut self, ranges: &[(Location, RangeStatus)]) -> Option<BytesMut> {
-        match self {
-            Self::Draft18(encoder) => encoder.gap(ranges),
-        }
-    }
 }
 
 pub(crate) enum OutgoingRequest {
@@ -696,10 +565,6 @@ pub(crate) enum ResponseOwner {
     Gone,
 }
 
-pub(crate) enum ControlChannel {
-    Draft18(Box<draft18::ControlChannel>),
-}
-
 impl ControlChannel {
     /// draft-23 has no Joining FETCH: a subscription is joined with a
     /// Standalone FETCH once SUBSCRIBE_OK has told the Largest Object.
@@ -708,21 +573,11 @@ impl ControlChannel {
     }
 
     pub(crate) fn version(&self) -> Version {
-        match self {
-            Self::Draft18(channel) => channel.revision().version(),
-        }
+        self.revision().version()
     }
 
     pub(crate) fn peer_reads_trace_context(&self) -> bool {
-        match self {
-            Self::Draft18(channel) => channel.peer_reads_trace_context,
-        }
-    }
-
-    fn peer_max_filter_ranges(&self) -> u64 {
-        match self {
-            Self::Draft18(channel) => channel.peer_max_filter_ranges(),
-        }
+        self.peer_reads_trace_context
     }
 
     /// Whether a SUBSCRIBE or FETCH with `filters` can be sent to the peer.
@@ -754,38 +609,9 @@ impl ControlChannel {
         Ok(())
     }
 
-    pub(crate) async fn send_range_filter_update(
-        &self,
-        UpdateCredit(credit): UpdateCredit,
-        reservation: RequestIdReservation<'_>,
-        update: &RangeFilterUpdate,
-    ) -> Result<UpdateAnswer, TransportSendError> {
-        match self {
-            Self::Draft18(channel) => {
-                let credit = credit.expect("admit_update gives draft-18 its credit");
-                channel
-                    .send_range_filter_update(credit, reservation, update)
-                    .await
-            }
-        }
-    }
-
     pub(crate) fn wrote_request_id(&self, request_id: RequestId) -> bool {
-        let written_request_id_end = match self {
-            Self::Draft18(channel) => &channel.written_request_id_end,
-        };
-        let end = written_request_id_end.load(Ordering::Relaxed);
+        let end = self.written_request_id_end.load(Ordering::Relaxed);
         request_id % 2 == end % 2 && request_id < end
-    }
-
-    #[cfg(test)]
-    pub(crate) fn request_stream_sender(
-        &self,
-        request_id: RequestId,
-    ) -> Arc<crate::modules::moqt::data_plane::stream::stream_sender::StreamSender> {
-        match self {
-            Self::Draft18(channel) => channel.request_stream_sender(request_id),
-        }
     }
 
     pub(crate) fn fetch_request_end(
@@ -795,98 +621,17 @@ impl ControlChannel {
         draft18::sent_requests::FetchRequestEnd::new(Arc::downgrade(connection), request_id)
     }
 
-    pub(crate) fn attach_fetch_response(
-        &self,
-        request_id: RequestId,
-        response: &Arc<StreamSender>,
-    ) -> ResponseOwner {
-        match self {
-            Self::Draft18(channel) => channel.attach_fetch_response(request_id, response),
-        }
-    }
-
-    pub(crate) fn release_fill(&self, request_id: RequestId) {
-        match self {
-            Self::Draft18(channel) => channel.release_fill(request_id),
-        }
-    }
-
-    pub(crate) async fn fetch_response_stopped(
-        &self,
-        connection: &Arc<Connection>,
-        request_id: RequestId,
-    ) {
-        match self {
-            Self::Draft18(_) => {
-                draft18::ControlChannel::fetch_response_stopped(connection, request_id).await;
-            }
-        }
-    }
-
-    pub(crate) async fn fetch_response_ended(
-        &self,
-        request_id: RequestId,
-    ) -> Result<(), TransportSendError> {
-        match self {
-            Self::Draft18(channel) => channel.fetch_response_ended(request_id).await,
-        }
-    }
-
-    pub(crate) fn default_publisher_priority(&self, request_id: RequestId) -> u8 {
-        match self {
-            Self::Draft18(channel) => channel.default_publisher_priority(request_id),
-        }
-    }
-
     pub(crate) fn namespace_requests(&self, interest: NamespaceInterest) -> Vec<NamespaceInterest> {
-        match (self, interest) {
-            (Self::Draft18(_), NamespaceInterest::NamespacesAndTracks) => {
+        match interest {
+            NamespaceInterest::NamespacesAndTracks => {
                 vec![NamespaceInterest::Namespaces, NamespaceInterest::Tracks]
             }
-            (Self::Draft18(_), NamespaceInterest::Namespaces | NamespaceInterest::Tracks) => {
-                vec![interest]
-            }
+            NamespaceInterest::Namespaces | NamespaceInterest::Tracks => vec![interest],
         }
     }
-
-    pub(crate) fn reserve_sent_track(
-        &self,
-        logical_id: RequestId,
-        request: SubscriptionRequest,
-        track: FullTrackName,
-    ) {
-        match self {
-            Self::Draft18(channel) => channel.reserve_sent_track(logical_id, request, track),
-        }
-    }
-
-    pub(crate) fn release_sent_track(&self, logical_id: RequestId) {
-        match self {
-            Self::Draft18(channel) => channel.release_sent_track(logical_id),
-        }
-    }
-
-    pub(crate) async fn reserve_request_id(
-        &self,
-    ) -> Result<RequestIdReservation<'_>, RequestFailure> {
-        match self {
-            Self::Draft18(channel) => Ok(channel.reserve_request_id().await),
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn forget_track_subscriptions(&self) {
-        match self {
-            Self::Draft18(channel) => channel.forget_track_subscriptions(),
-        }
-    }
-
     #[cfg(test)]
     pub(crate) async fn take_request_id(&self) -> RequestId {
-        let RequestIdReservation(mut next_request_id) = self
-            .reserve_request_id()
-            .await
-            .expect("a test's peer allows its requests");
+        let RequestIdReservation(mut next_request_id) = self.reserve_request_id().await;
         let request_id = *next_request_id;
         *next_request_id += 2;
         request_id
@@ -910,13 +655,7 @@ impl ControlChannel {
             _ => {}
         }
         let sent = RequestSummary::of(&request);
-        let draft = match self {
-            Self::Draft18(channel) => DraftPendingResponse::Draft18(
-                channel
-                    .send_request(connection, reservation, request)
-                    .await?,
-            ),
-        };
+        let draft = self.write_request(connection, reservation, request).await?;
         sent.log_sent();
         Ok(PendingResponse {
             draft,
@@ -924,70 +663,6 @@ impl ControlChannel {
             sent_at: now(),
             connection: Arc::downgrade(connection),
         })
-    }
-
-    /// Waits until the peer takes another REQUEST_UPDATE of
-    /// `subscription_request_id`. Call it before `reserve_request_id`.
-    pub(crate) async fn admit_update(
-        &self,
-        subscription_request_id: u64,
-    ) -> Result<UpdateCredit, TransportSendError> {
-        match self {
-            Self::Draft18(channel) => Ok(UpdateCredit(Some(
-                channel.admit_update(subscription_request_id).await?,
-            ))),
-        }
-    }
-
-    pub(crate) async fn send_subscribe_update(
-        &self,
-        UpdateCredit(credit): UpdateCredit,
-        reservation: RequestIdReservation<'_>,
-        subscribe_update: SubscribeUpdate,
-    ) -> Result<UpdateAnswer, TransportSendError> {
-        match self {
-            Self::Draft18(channel) => {
-                let credit = credit.expect("admit_update gives draft-18 its credit");
-                channel
-                    .send_subscribe_update(credit, reservation, subscribe_update)
-                    .await
-            }
-        }
-    }
-
-    pub(crate) async fn send_new_group_request(
-        &self,
-        UpdateCredit(credit): UpdateCredit,
-        reservation: RequestIdReservation<'_>,
-        new_group_request: u64,
-    ) -> Result<bool, TransportSendError> {
-        match self {
-            Self::Draft18(channel) => {
-                let credit = credit.expect("admit_update gives draft-18 its credit");
-                channel
-                    .send_new_group_request(credit, reservation, new_group_request)
-                    .await?;
-                Ok(true)
-            }
-        }
-    }
-
-    pub(crate) async fn respond(
-        &self,
-        response: OutgoingResponse,
-    ) -> Result<(), TransportSendError> {
-        match self {
-            Self::Draft18(channel) => channel.respond(response).await,
-        }
-    }
-
-    pub(crate) async fn notify(
-        &self,
-        notification: Notification,
-    ) -> Result<(), TransportSendError> {
-        match self {
-            Self::Draft18(channel) => channel.notify(notification).await,
-        }
     }
 
     pub(crate) async fn notify_end(
@@ -999,42 +674,6 @@ impl ControlChannel {
             result => result,
         }
     }
-
-    /// Writes the UNSUBSCRIBE_NAMESPACE without waiting for the peer's side
-    /// of it.
-    pub(crate) async fn unsubscribe_namespace(
-        &self,
-        track_namespace_prefix: TrackNamespace,
-        interest: NamespaceInterest,
-    ) -> Result<PendingUnsubscribeNamespace, TransportSendError> {
-        match self {
-            Self::Draft18(channel) => channel
-                .unsubscribe_namespace(track_namespace_prefix, interest)
-                .await
-                .map(PendingUnsubscribeNamespace::Draft18),
-        }
-    }
-}
-
-/// A written UNSUBSCRIBE_NAMESPACE. The peer still ends the request streams
-/// it reset.
-pub(crate) enum PendingUnsubscribeNamespace {
-    Draft18(draft18::PendingUnsubscribeNamespace),
-}
-
-impl PendingUnsubscribeNamespace {
-    /// The Request IDs of the PUBLISH_NAMESPACEs the withdrawal ended: those
-    /// the subscription still announced, once the peer ended its streams or
-    /// `CONTROL_MESSAGE_RESPONSE_TIMEOUT` passed.
-    pub(crate) async fn ended(self) -> Vec<RequestId> {
-        match self {
-            Self::Draft18(pending) => pending.ended().await,
-        }
-    }
-}
-
-pub(crate) enum ControlReceiver {
-    Draft18(draft18::setup::PeerStreams),
 }
 
 impl ControlReceiver {
@@ -1047,18 +686,14 @@ impl ControlReceiver {
         publish_done_sender: UnboundedSender<PublishDoneHandler>,
         span: Span,
     ) -> (JoinHandle, Vec<BoxedReceiveStream>) {
-        match self {
-            Self::Draft18(streams) => {
-                let task = draft18::request_streams::run_control_receiver(
-                    streams.control,
-                    session,
-                    connection,
-                    publish_done_sender,
-                    span,
-                );
-                (task, streams.early_streams)
-            }
-        }
+        let task = draft18::request_streams::run_control_receiver(
+            self.control,
+            session,
+            connection,
+            publish_done_sender,
+            span,
+        );
+        (task, self.early_streams)
     }
 }
 
@@ -1090,10 +725,7 @@ pub(crate) async fn connect(
                 max_filter_ranges,
             )
             .await?;
-            Ok((
-                ControlChannel::Draft18(Box::new(channel)),
-                ControlReceiver::Draft18(receiver),
-            ))
+            Ok((channel, receiver))
         }
     }
 }
@@ -1103,67 +735,32 @@ pub(crate) async fn accept(
     accepted: &[Version],
 ) -> anyhow::Result<ServerHandshake> {
     match negotiated_version(transport_connection, accepted)? {
-        Version::Draft18 => Ok(ServerHandshake::Draft18(Box::new(
-            draft18::setup::accept(Revision::Draft18, transport_connection).await?,
-        ))),
-        Version::Draft23 => Ok(ServerHandshake::Draft18(Box::new(
-            draft18::setup::accept(Revision::Draft23, transport_connection).await?,
-        ))),
+        version @ (Version::Draft18 | Version::Draft23) => {
+            draft18::setup::accept(version.revision(), transport_connection).await
+        }
     }
-}
-
-pub(crate) enum ServerHandshake {
-    Draft18(Box<draft18::setup::ServerHandshake>),
 }
 
 impl ServerHandshake {
     pub(crate) fn version(&self) -> Version {
-        match self {
-            Self::Draft18(handshake) => handshake.revision().version(),
-        }
+        self.revision().version()
     }
 
     pub(crate) fn authorization_tokens(&self) -> &[AuthorizationToken] {
-        match self {
-            Self::Draft18(handshake) => &handshake.client_setup.authorization_tokens,
-        }
+        &self.client_setup.authorization_tokens
     }
 
     pub(crate) fn trace_context(&self) -> Option<&TraceContext> {
-        match self {
-            Self::Draft18(handshake) => handshake.client_setup.traceparent.as_ref(),
-        }
-    }
-
-    pub(crate) async fn accept(
-        self,
-        transport_connection: &BoxedConnection,
-        max_filter_ranges: u64,
-    ) -> anyhow::Result<(ControlChannel, ControlReceiver)> {
-        match self {
-            Self::Draft18(handshake) => {
-                let (channel, receiver) = handshake
-                    .accept(transport_connection, max_filter_ranges)
-                    .await?;
-                Ok((
-                    ControlChannel::Draft18(Box::new(channel)),
-                    ControlReceiver::Draft18(receiver),
-                ))
-            }
-        }
+        self.client_setup.traceparent.as_ref()
     }
 }
 
 #[must_use = "dropping this abandons the request"]
 pub(crate) struct PendingResponse {
-    draft: DraftPendingResponse,
+    draft: draft18::sent_requests::PendingResponse,
     sent: RequestSummary,
     sent_at: Duration,
     connection: Weak<Connection>,
-}
-
-enum DraftPendingResponse {
-    Draft18(draft18::sent_requests::PendingResponse),
 }
 
 impl PendingResponse {
@@ -1172,11 +769,7 @@ impl PendingResponse {
     }
 
     pub(crate) async fn response(self) -> Result<ReceivedResponse, RequestFailure> {
-        let mut result = match self.draft {
-            DraftPendingResponse::Draft18(pending) => {
-                pending.response().await.map(ReceivedResponse::Draft18)
-            }
-        };
+        let mut result = self.draft.response().await;
         if let Err(RequestFailure::Timeout) = result {
             self.sent.log_timed_out(elapsed_ms(self.sent_at));
         }
@@ -1186,25 +779,6 @@ impl PendingResponse {
             result = Err(connection.session_closed().await);
         }
         result
-    }
-}
-
-#[must_use = "dropping this withdraws the request"]
-pub(crate) enum ReceivedResponse {
-    Draft18(draft18::sent_requests::ReceivedResponse),
-}
-
-impl ReceivedResponse {
-    pub(crate) fn message(&self) -> &ResponseMessage {
-        match self {
-            Self::Draft18(response) => response.message(),
-        }
-    }
-
-    pub(crate) fn accept(self) -> ResponseMessage {
-        match self {
-            Self::Draft18(response) => response.accept(),
-        }
     }
 }
 

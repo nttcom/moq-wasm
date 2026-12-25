@@ -473,12 +473,10 @@ impl Connection {
     /// `ControlChannel::reserve_request_id`, with the reserved id given its
     /// logical id before the request is written, so the peer's answers to it
     /// translate.
-    pub(crate) async fn reserve_request_id(
-        &self,
-    ) -> Result<RequestIdReservation<'_>, RequestFailure> {
-        let reservation = self.control.reserve_request_id().await?;
+    pub(crate) async fn reserve_request_id(&self) -> RequestIdReservation<'_> {
+        let reservation = self.control.reserve_request_id().await;
         self.register_request(reservation.request_id());
-        Ok(reservation)
+        reservation
     }
 
     pub(crate) fn register_request(&self, wire_id: RequestId) -> LogicalId {
