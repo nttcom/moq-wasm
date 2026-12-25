@@ -51,6 +51,9 @@ pub(crate) enum Command {
 /// dropped (draft-lcurley-qmux-websocket-00 §9.1, RFC 9221 §5), so a slow peer
 /// costs a bounded amount.
 const DATAGRAM_SEND_BUFFER: usize = 1 << 20;
+/// What a waiting datagram takes besides its payload: its queue entry and
+/// its allocation.
+const DATAGRAM_OVERHEAD: usize = 64;
 
 /// The datagrams waiting to be sent.
 #[derive(Default)]
@@ -61,7 +64,7 @@ pub(crate) struct DatagramSendBuffer {
 
 impl DatagramSendBuffer {
     fn push(&mut self, data: Bytes) {
-        self.bytes += data.len();
+        self.bytes += data.len() + DATAGRAM_OVERHEAD;
         self.queue.push_back(data);
         while self.bytes > DATAGRAM_SEND_BUFFER {
             self.pop();
@@ -74,7 +77,7 @@ impl DatagramSendBuffer {
 
     pub(crate) fn pop(&mut self) -> Option<Bytes> {
         let data = self.queue.pop_front()?;
-        self.bytes -= data.len();
+        self.bytes -= data.len() + DATAGRAM_OVERHEAD;
         Some(data)
     }
 }
@@ -342,7 +345,7 @@ mod tests {
     use bytes::Bytes;
     use tokio::sync::mpsc;
 
-    use super::{DATAGRAM_SEND_BUFFER, SessionState};
+    use super::{DATAGRAM_OVERHEAD, DATAGRAM_SEND_BUFFER, SessionState};
     use crate::modules::transport::qmux::{
         stream_id::Role, transport_parameters::TransportParameters,
     };
@@ -373,7 +376,7 @@ mod tests {
         let kept: Vec<usize> = std::iter::from_fn(|| datagrams.pop())
             .map(|data| usize::from_be_bytes(data[..8].try_into().unwrap()))
             .collect();
-        let fitting = DATAGRAM_SEND_BUFFER / LENGTH;
+        let fitting = DATAGRAM_SEND_BUFFER / (LENGTH + DATAGRAM_OVERHEAD);
         assert_eq!(kept, (sent - fitting..sent).collect::<Vec<_>>());
         assert_eq!(blocked.len(), 1, "one wake-up is enough");
     }
