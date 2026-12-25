@@ -4,6 +4,7 @@ use std::{
     sync::{Arc, Weak},
 };
 
+use moqt::object::ForwardingPreference;
 use tokio::time::Instant;
 
 use crate::modules::{
@@ -11,7 +12,10 @@ use crate::modules::{
         cache::subgroup_key::SubgroupKey,
         cache::{cached_object::CachedObject, known_ranges::KnownRanges},
     },
-    domain::{location_cursor::LocationCursor, object_cursor::ObjectCursor},
+    domain::{
+        location_cursor::LocationCursor, object_cursor::ObjectCursor,
+        single_preference::CONVERTED_DATAGRAM_SUBGROUPS,
+    },
 };
 
 use super::{
@@ -79,6 +83,10 @@ pub(super) struct Ledger {
     pub(super) next_datagram_arrival: u64,
     pub(super) datagram_runs: BTreeMap<SubgroupKey, Vec<DatagramRun>>,
     next_datagram_run_generation: usize,
+    carries_datagrams: bool,
+    /// Stream subgroups on converted Subgroup IDs that an egress reader could
+    /// see before the track carried datagrams, and so may have forwarded.
+    pub(super) early_converted_id_subgroups: BTreeSet<SubgroupKey>,
     /// Shared with the egress readers of each group; a live token keeps the
     /// group's run records from being forgotten.
     pub(super) group_run_tokens: HashMap<u64, Weak<()>>,
@@ -150,6 +158,13 @@ impl Ledger {
                 continue;
             }
             for keys in subgroup_keys_of(group_id) {
+                // Kept once the track carries datagrams, so a refilled group
+                // gets the answers live delivery got.
+                if !self.carries_datagrams {
+                    self.early_converted_id_subgroups
+                        .extract_if(keys.clone(), |_| true)
+                        .for_each(drop);
+                }
                 self.aborted_subgroups
                     .extract_if(keys.clone(), |_| true)
                     .for_each(drop);
@@ -166,6 +181,23 @@ impl Ledger {
             }
             self.datagram_runs
                 .remove(&SubgroupKey::Datagram { group_id });
+        }
+    }
+
+    /// Called in the critical section that makes `object` readable.
+    pub(super) fn record_forwarding(&mut self, object: &moqt::object::Object) {
+        match object.forwarding {
+            ForwardingPreference::Datagram => self.carries_datagrams = true,
+            ForwardingPreference::Subgroup { subgroup_id }
+                if subgroup_id >= CONVERTED_DATAGRAM_SUBGROUPS && !self.carries_datagrams =>
+            {
+                self.early_converted_id_subgroups
+                    .insert(SubgroupKey::Stream {
+                        group_id: object.location.group_id,
+                        subgroup_id,
+                    });
+            }
+            ForwardingPreference::Subgroup { .. } => {}
         }
     }
 
