@@ -8,8 +8,8 @@ use tokio::sync::Notify;
 use tracing::Instrument;
 
 use super::{
-    accept_request_error, accept_request_go_away, accept_request_id, close_on_violation, emit,
-    refused_track, room_for_event,
+    accept_request_error, accept_request_go_away, accept_request_id, close_on_bad_message,
+    close_on_violation, emit, refused_track, room_for_event,
     updates::{
         DueUpdate, UpdateAnswers, UpdateReply, after_answer, apply_update, emit_update,
         namespace_prefix_answer, send_update_answer, subscription_answer, update_baseline,
@@ -102,7 +102,7 @@ impl IncomingRequestTask {
             Err(
                 StreamReceiveError::Decode(reason) | StreamReceiveError::ProtocolViolation(reason),
             ) => {
-                close_on_violation(&context, &reason);
+                close_on_bad_message(&context, &receiver, &reason);
                 return;
             }
             Err(StreamReceiveError::MalformedTrack(_)) => {
@@ -255,7 +255,7 @@ impl IncomingRequestTask {
                     StreamReceiveError::Decode(reason)
                     | StreamReceiveError::ProtocolViolation(reason),
                 ) => {
-                    close_on_violation(&context, &reason);
+                    close_on_bad_message(&context, &receiver, &reason);
                     return;
                 }
                 Err(StreamReceiveError::MalformedTrack(_)) => {
@@ -618,7 +618,7 @@ async fn wait_for_subscription(
                         StreamReceiveError::Decode(reason)
                         | StreamReceiveError::ProtocolViolation(reason),
                     ) => {
-                        close_on_violation(scope, &reason);
+                        close_on_bad_message(scope, receiver, &reason);
                         return None;
                     }
                     Err(StreamReceiveError::MalformedTrack(_)) => {

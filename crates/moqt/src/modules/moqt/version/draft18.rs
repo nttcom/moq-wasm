@@ -2437,6 +2437,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_request_with_a_token_that_does_not_decode_closes_with_key_value_formatting_error() {
+        for (case, token) in [
+            ("an unknown Alias Type", &[0x7][..]),
+            ("DELETE without its Token Alias", &[0x0][..]),
+        ] {
+            // Arrange
+            let (client, _server) =
+                spawn_connected_draft18_sessions("draft18-broken-token", "moqt").await;
+            let connection = client.publisher().session.connection();
+            let (send_stream, _receive_stream) = connection.transport.open_bi().await.unwrap();
+            let sender = StreamSender::new(send_stream);
+            // Request ID 0, namespace ("n"), one parameter: AUTHORIZATION TOKEN (0x03)
+            let mut payload = vec![0, 1, 1, b'n', 1, 0x03, token.len() as u8];
+            payload.extend_from_slice(token);
+            let request = messages::frame(messages::SUBSCRIBE_NAMESPACE, &payload).unwrap();
+
+            // Act
+            sender.send(&request).await.unwrap();
+            let closed = within(client.closed()).await.code;
+
+            // Assert: KEY_VALUE_FORMATTING_ERROR (0x6), draft-18 §10.2.2
+            assert_eq!(closed, Some(0x6), "{case}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_fin_after_a_fetch_does_not_cancel_it() {
         // Arrange
         let (client, server) = spawn_connected_draft18_sessions("draft18-fetch-fin", "moqt").await;

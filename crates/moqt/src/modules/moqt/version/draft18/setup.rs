@@ -110,6 +110,23 @@ pub(crate) async fn accept(
             .close(transport_connection, Version::Draft18)
             .await);
     }
+    // §10.2.2
+    if client_setup.authorization_tokens.iter().any(|token| {
+        matches!(
+            token,
+            AuthorizationToken::Delete { .. } | AuthorizationToken::UseAlias { .. }
+        )
+    }) {
+        const REASON: &str = "SETUP token refers to an alias";
+        close_setup(
+            transport_connection,
+            Version::Draft18,
+            TerminationErrorCode::ProtocolViolation,
+            REASON,
+        )
+        .await;
+        anyhow::bail!(REASON);
+    }
     Ok(ServerHandshake { client_setup, peer })
 }
 
@@ -229,6 +246,31 @@ mod tests {
             // Assert: PROTOCOL_VIOLATION (0x3), draft-18 §3.3
             assert!(accepted.is_err(), "{case}");
             assert_eq!(closed, Some(0x3), "{case}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_server_closes_a_session_whose_setup_token_it_cannot_accept() {
+        for (case, token, code) in [
+            ("DELETE", &[0x0, 1][..], 0x3),
+            ("USE_ALIAS", &[0x2, 1][..], 0x3),
+            ("an unknown Alias Type", &[0x7][..], 0x6),
+        ] {
+            // Arrange: a SETUP with one AUTHORIZATION TOKEN option (0x03)
+            let (client, server) =
+                connect_transports_for("draft18-setup-token", "moqt", Version::Draft18).await;
+            let control = StreamSender::new(client.open_uni().await.unwrap());
+            let option = [&[0x03, token.len() as u8][..], token].concat();
+            control.send(&frame(SETUP, &option).unwrap()).await.unwrap();
+
+            // Act
+            let accepted = within(accept(&server)).await;
+            let closed = within(client.closed()).await.code;
+
+            // Assert: draft-18 §10.2.2, PROTOCOL_VIOLATION (0x3) for an alias
+            // and KEY_VALUE_FORMATTING_ERROR (0x6) for a broken Token
+            assert!(accepted.is_err(), "{case}");
+            assert_eq!(closed, Some(code), "{case}");
         }
     }
 
