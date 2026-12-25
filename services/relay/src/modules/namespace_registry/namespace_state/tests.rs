@@ -25,7 +25,7 @@ fn a_namespace_is_published_by_a_client_only_while_a_client_session_publishes_it
     state.publish(2, SessionPeer::Relay, 0, &ns("ns"));
 
     // Act
-    state.unpublish(1, None, &ns("ns"));
+    state.unpublish(1, 0, &ns("ns"));
 
     // Assert
     assert!(!state.has_client_publisher(&ns("ns")));
@@ -501,8 +501,8 @@ fn unpublish_reports_when_last_client_leaves() {
     state.publish(2, SessionPeer::Client, 0, &ns("room/member"));
 
     // Act
-    let first = state.unpublish(1, None, &ns("room/member"));
-    let last = state.unpublish(2, None, &ns("room/member"));
+    let first = state.unpublish(1, 0, &ns("room/member"));
+    let last = state.unpublish(2, 0, &ns("room/member"));
 
     // Assert
     assert_eq!(first, PeerRemoval::ClientsRemain);
@@ -518,27 +518,12 @@ fn unpublish_withdraws_only_the_named_request() {
     state.publish(1, SessionPeer::Client, 2, &ns("room/member"));
 
     // Act
-    let earlier = state.unpublish(1, Some(0), &ns("room/member"));
-    let later = state.unpublish(1, Some(2), &ns("room/member"));
+    let earlier = state.unpublish(1, 0, &ns("room/member"));
+    let later = state.unpublish(1, 2, &ns("room/member"));
 
     // Assert
     assert_eq!(earlier, PeerRemoval::ClientsRemain);
     assert_eq!(later, PeerRemoval::NoClientsRemain);
-    assert!(!state.publications.contains_key(&ns("room/member")));
-}
-
-#[test]
-fn unpublish_without_a_request_withdraws_all_of_the_sessions() {
-    // Arrange
-    let mut state = NamespaceState::default();
-    state.publish(1, SessionPeer::Client, 0, &ns("room/member"));
-    state.publish(1, SessionPeer::Client, 2, &ns("room/member"));
-
-    // Act
-    let removal = state.unpublish(1, None, &ns("room/member"));
-
-    // Assert: draft-14's PUBLISH_NAMESPACE_DONE names only the namespace
-    assert_eq!(removal, PeerRemoval::NoClientsRemain);
     assert!(!state.publications.contains_key(&ns("room/member")));
 }
 
@@ -549,8 +534,8 @@ fn unpublish_reports_a_session_that_never_published_it() {
     state.publish(1, SessionPeer::Relay, 0, &ns("room/member"));
 
     // Act
-    let unknown_namespace = state.unpublish(2, None, &ns("room/other"));
-    let other_publisher = state.unpublish(2, None, &ns("room/member"));
+    let unknown_namespace = state.unpublish(2, 0, &ns("room/other"));
+    let other_publisher = state.unpublish(2, 0, &ns("room/member"));
 
     // Assert: the relay publisher is left registered
     assert_eq!(unknown_namespace, PeerRemoval::NotRegistered);
@@ -571,7 +556,7 @@ fn unpublish_ignores_remaining_relay_publishers() {
     state.publish(2, SessionPeer::Relay, 0, &ns("room/member"));
 
     // Act
-    let removal = state.unpublish(1, None, &ns("room/member"));
+    let removal = state.unpublish(1, 0, &ns("room/member"));
 
     // Assert
     assert_eq!(removal, PeerRemoval::NoClientsRemain);
@@ -896,7 +881,7 @@ fn a_declined_namespace_with_no_publisher_left_is_not_announced_to_a_relay() {
         .decide(&namespace_announcement_to_client("room/alice"))
         .unwrap();
     state.decline(2, &ns("room/alice"));
-    state.unpublish(1, None, &ns("room/alice"));
+    state.unpublish(1, 0, &ns("room/alice"));
 
     // Act: an announcement to relays still in flight is decided
     let decision = state.decide(&Announcement {
@@ -997,7 +982,7 @@ fn a_cancelled_announcement_is_announced_again_when_published_anew() {
     // Assert: draft-14 §6.2, no PUBLISH_NAMESPACE_DONE follows and a later
     // publication is announced again
     assert_eq!(state.decide(&withdrawal), Err(Skipped::NotAnnounced));
-    state.unpublish(1, None, &ns("room/alice"));
+    state.unpublish(1, 0, &ns("room/alice"));
     state.publish(1, SessionPeer::Client, 0, &ns("room/alice"));
     assert!(matches!(
         state.decide(&announcement),

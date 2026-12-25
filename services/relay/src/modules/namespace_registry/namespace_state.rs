@@ -168,22 +168,19 @@ impl NamespaceState {
         true
     }
 
-    /// Applies a PUBLISH_NAMESPACE_DONE of the session's request `request_id`,
-    /// or of all its publications of the namespace when `request_id` is `None`
-    /// (draft-14).
+    /// Applies a PUBLISH_NAMESPACE_DONE of the session's request `request_id`.
     pub(crate) fn withdraw_publication(
         &mut self,
         session_id: SessionId,
         peer: SessionPeer,
-        request_id: Option<u64>,
+        request_id: u64,
         track_namespace: &TrackNamespace,
     ) -> Withdrawal {
         let is_client = peer == SessionPeer::Client;
         if !is_client
-            && request_id.is_some_and(|request_id| {
-                self.relay_subscriptions
-                    .take_superseded(session_id, request_id)
-            })
+            && self
+                .relay_subscriptions
+                .take_superseded(session_id, request_id)
         {
             return Withdrawal::Ignored;
         }
@@ -204,16 +201,13 @@ impl NamespaceState {
     pub(crate) fn unpublish(
         &mut self,
         session_id: SessionId,
-        request_id: Option<u64>,
+        request_id: u64,
         track_namespace: &TrackNamespace,
     ) -> PeerRemoval {
         let Some(publishers) = self.publications.get_mut(track_namespace) else {
             return PeerRemoval::NotRegistered;
         };
-        let removed = match request_id {
-            Some(request_id) => publishers.remove(&(session_id, request_id)).is_some(),
-            None => remove_session_publications(publishers, session_id).is_some(),
-        };
+        let removed = publishers.remove(&(session_id, request_id)).is_some();
         let clients_remain = has_client(publishers);
         if publishers.is_empty() {
             self.publications.remove(track_namespace);

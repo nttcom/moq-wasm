@@ -13,8 +13,7 @@
 // the `PublishNamespaceDone` notification).
 //
 // Client publishers send PUBLISH_NAMESPACE, PUBLISH_NAMESPACE_DONE (naming
-// its request on draft-18, all of the session's publications of the
-// namespace on draft-14) and disconnect; a publication is keyed by (session,
+// its request) and disconnect; a publication is keyed by (session,
 // Request ID), here by (publisher, slot). Client subscribers hold at most one
 // SUBSCRIBE_NAMESPACE of namespaces, update its prefix,
 // UNSUBSCRIBE_NAMESPACE, refuse a forwarded PUBLISH_NAMESPACE or cancel one
@@ -425,13 +424,12 @@ module namespace_announcements {
     },
   }
 
-  // draft-18 names the request; draft-14 (slot -1) ends all of the session's
-  // publications of the namespace. A DONE of nothing published is ignored.
+  // The DONE names the request. A DONE of nothing published is ignored.
   action publishNamespaceDone(p: str): bool = all {
     s.pubTasks.get(p).phase == PIdle,
     nondet n = oneOf(NAMESPACES)
-    nondet k = oneOf(SLOTS.union(Set(-1)))
-    val ended = s.pubs.filter(q => q.pub == p and q.ns == n and (k == -1 or q.slot == k))
+    nondet k = oneOf(SLOTS)
+    val ended = s.pubs.filter(q => q.pub == p and q.ns == n and q.slot == k)
     val left = s.pubs.exclude(ended)
     all {
       ended != Set(),

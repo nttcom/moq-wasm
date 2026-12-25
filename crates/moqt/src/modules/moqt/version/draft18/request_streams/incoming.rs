@@ -822,12 +822,9 @@ impl IncomingRequestTask {
                 request_id,
             )),
             RequestStreamKind::Fetch => unreachable!("a FETCH returned above"),
-            RequestStreamKind::PublishNamespace(namespace) => {
-                SessionEvent::PublishNamespaceDone(PublishNamespaceDoneHandler::new(
-                    PublishNamespaceDone::new(namespace),
-                    Some(request_id),
-                ))
-            }
+            RequestStreamKind::PublishNamespace(namespace) => SessionEvent::PublishNamespaceDone(
+                PublishNamespaceDoneHandler::new(PublishNamespaceDone::new(namespace), request_id),
+            ),
             RequestStreamKind::SubscribeNamespace(prefix) => {
                 scope.channel().forget_advertised(request_id);
                 SessionEvent::UnsubscribeNamespace(UnsubscribeNamespaceHandler::new(

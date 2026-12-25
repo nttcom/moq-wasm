@@ -2155,14 +2155,14 @@ mod rendezvous_tests {
         let first_subscriber = workers.connect(2).await;
         let rendezvous_subscriber = workers.connect(3).await;
         let track_key = TrackKey::new(ns("room"), "video");
-        publisher.publish_namespace("room");
+        let announced = publisher.publish_namespace("room");
         settle().await;
         first_subscriber.subscribe(&track_key);
         settle().await;
         let upstream = publisher.pending_subscribes()[0];
         publisher.answer_subscribe(upstream, SubscribeAnswer::Accept);
         settle().await;
-        publisher.publish_namespace_done("room", None);
+        publisher.publish_namespace_done("room", announced);
         settle().await;
 
         // Act
@@ -2211,7 +2211,7 @@ mod rendezvous_tests {
         let first = workers.connect(2).await;
         let second = workers.connect(3).await;
         let track = TrackKey::new(ns("ns"), "track");
-        publisher.publish_namespace("ns");
+        let announced = publisher.publish_namespace("ns");
         settle().await;
         first.subscribe(&track);
         settle().await;
@@ -2222,7 +2222,7 @@ mod rendezvous_tests {
         settle().await;
 
         publisher.publish_done_counting(upstream, 1);
-        publisher.publish_namespace_done("ns", None);
+        publisher.publish_namespace_done("ns", announced);
         tokio::time::sleep(Duration::from_secs(5)).await;
 
         // Act
@@ -2250,7 +2250,7 @@ mod rendezvous_tests {
         let publisher = workers.connect(1).await;
         let first = workers.connect(2).await;
         let track = TrackKey::new(ns("ns"), "track");
-        publisher.publish_namespace("ns");
+        let announced = publisher.publish_namespace("ns");
         settle().await;
         first.subscribe(&track);
         settle().await;
@@ -2270,7 +2270,7 @@ mod rendezvous_tests {
             .expect("PendingProducerTask should pause at TaskIngest");
 
         publisher.publish_done(upstream);
-        publisher.publish_namespace_done("ns", None);
+        publisher.publish_namespace_done("ns", announced);
         settle().await;
 
         workers.local_pub_sub_directory.steps.release(ingest_task);
@@ -2294,12 +2294,12 @@ mod rendezvous_tests {
         let first_subscriber = workers.connect(2).await;
         let rendezvous_subscriber = workers.connect(3).await;
         let track_key = TrackKey::new(ns("room"), "video");
-        publisher.publish_namespace("room");
+        let announced = publisher.publish_namespace("room");
         settle().await;
         first_subscriber.subscribe(&track_key);
         settle().await;
         let upstream = publisher.pending_subscribes()[0];
-        publisher.publish_namespace_done("room", None);
+        publisher.publish_namespace_done("room", announced);
         settle().await;
         let request_id =
             rendezvous_subscriber.subscribe_awaiting(&track_key, Duration::from_secs(5));

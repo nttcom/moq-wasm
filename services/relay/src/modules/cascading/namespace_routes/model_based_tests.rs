@@ -221,7 +221,8 @@ impl Driver {
                 })
             }
             Request::PublishNamespaceDone => {
-                let request_id = client.published_request_id.take();
+                // A DONE of nothing published names a request the client never sent.
+                let request_id = client.published_request_id.take().unwrap_or(u64::MAX);
                 client
                     .scripted
                     .publish_namespace_done(NAMESPACE, request_id);

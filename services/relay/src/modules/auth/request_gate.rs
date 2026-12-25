@@ -163,7 +163,7 @@ mod tests {
     fn publish_namespace_done(track_namespace: &TrackNamespace) -> MoqtSessionEvent {
         MoqtSessionEvent::PublishNamespaceDone(PublishNamespaceDoneHandler {
             track_namespace: track_namespace.clone(),
-            request_id: None,
+            request_id: 0,
         })
     }
 
