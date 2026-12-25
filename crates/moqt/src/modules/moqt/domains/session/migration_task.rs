@@ -735,22 +735,35 @@ async fn migrate(
             .await;
         let carried = migrating.get_mut().expect("carried requests poisoned");
         let moved_from = session.connection();
-        let mut namespace_interests: BTreeMap<
-            &TrackNamespace,
-            (NamespaceInterest, &SubscribeTracksOption),
-        > = BTreeMap::new();
-        for (namespace, interest, option) in carried.namespaces.values() {
-            namespace_interests
-                .entry(namespace)
-                .and_modify(|(carried, carried_option)| {
-                    *carried = carried.with(*interest);
-                    if interest.includes_tracks() {
-                        *carried_option = option;
-                    }
-                })
-                .or_insert((*interest, option));
-        }
-        for (namespace, (interest, option)) in namespace_interests {
+        // draft-23 lets subscriptions to a prefix overlap, so each is sent
+        // again with its own option; before it, one request stands for all of
+        // a namespace's.
+        let namespace_subscriptions: Vec<_> = if connection.control.version() == Version::Draft23 {
+            carried
+                .namespaces
+                .values()
+                .map(|(namespace, interest, option)| (namespace, *interest, option))
+                .collect()
+        } else {
+            let mut merged: BTreeMap<&TrackNamespace, (NamespaceInterest, &SubscribeTracksOption)> =
+                BTreeMap::new();
+            for (namespace, interest, option) in carried.namespaces.values() {
+                merged
+                    .entry(namespace)
+                    .and_modify(|(carried, carried_option)| {
+                        *carried = carried.with(*interest);
+                        if interest.includes_tracks() {
+                            *carried_option = option;
+                        }
+                    })
+                    .or_insert((*interest, option));
+            }
+            merged
+                .into_iter()
+                .map(|(namespace, (interest, option))| (namespace, interest, option))
+                .collect()
+        };
+        for (namespace, interest, option) in namespace_subscriptions {
             for request in connection.control.namespace_requests(interest) {
                 retry_until(deadline, || {
                     send_subscribe_namespace(&connection, namespace.clone(), request, option)
@@ -2311,6 +2324,57 @@ mod tests {
             panic!("expected SUBSCRIBE_TRACKS on the new connection, got {event:?}");
         };
         assert!(!handler.forward);
+    }
+
+    #[tokio::test]
+    async fn go_away_sends_each_draft23_subscribe_tracks_of_a_namespace_with_its_own_option() {
+        // Arrange: draft-23 lets two SUBSCRIBE_TRACKS of a prefix overlap
+        let Migration {
+            client,
+            server_a,
+            server_b,
+        } = Migration::connect(
+            "migration-overlapping-tracks",
+            Hop::within(Version::Draft23),
+        )
+        .await;
+        let subscriber = client.subscriber();
+        for forward in [false, true] {
+            let option = SubscribeTracksOption {
+                forward,
+                ..SubscribeTracksOption::default()
+            };
+            let (subscribed, ()) = within(async {
+                tokio::join!(
+                    subscriber.subscribe_tracks(TrackNamespace::from(["room"]), option),
+                    async {
+                        let SessionEvent::SubscribeNameSpace(handler) = next_event(&server_a).await
+                        else {
+                            panic!("expected SUBSCRIBE_TRACKS");
+                        };
+                        handler.ok().await.unwrap();
+                    }
+                )
+            })
+            .await;
+            subscribed.unwrap();
+        }
+
+        // Act
+        let server_b = server_b.named_by(&server_a).await;
+        let mut forwards = Vec::new();
+        for _ in 0..2 {
+            let SessionEvent::SubscribeNameSpace(handler) = next_event(&server_b).await else {
+                panic!("expected SUBSCRIBE_TRACKS on the new connection");
+            };
+            forwards.push(handler.forward);
+            handler.ok().await.unwrap();
+        }
+        assert!(within(client.moved_past(0)).await);
+
+        // Assert
+        forwards.sort_unstable();
+        assert_eq!(forwards, [false, true]);
     }
 
     #[tokio::test]
