@@ -8,7 +8,7 @@ use crate::modules::directory::track::{DownstreamSubscription, ResumeWait};
 use crate::modules::test_support::track_steps::TrackStep;
 use crate::modules::{
     control_plane::{relay_context::RelayContext, sequences::new_group_request::NewGroupRequest},
-    data_plane::cache::store::TrackCacheStore,
+    data_plane::cache::{store::TrackCacheStore, track_cache::TrackCache},
     directory::{
         RendezvousWaiter, ResumeDemand, TrackEntry, TrackLookup, TrackReservation,
         publisher_search::{CreationFailure, CreationState},
@@ -68,14 +68,38 @@ fn is_served_now(ctx: &RelayContext, track_key: &TrackKey, requester: SessionPee
 
 struct UpstreamTrackAccess {
     upstream_track: TrackState,
-    largest_known: Option<Location>,
     reservation: TrackReservation,
+}
+
+/// When the relay took a SUBSCRIBE: what arrives afterwards is not before the
+/// subscription, whatever it waits for.
+struct TakenAt {
+    /// Held so that the cache is not removed, and numbered anew, meanwhile.
+    cache: Option<Arc<TrackCache>>,
+    arrival: u64,
+}
+
+impl TakenAt {
+    fn now(cache_store: &TrackCacheStore, track_key: &TrackKey) -> Self {
+        let cache = cache_store.get(track_key);
+        let arrival = cache.as_ref().map_or(0, |cache| cache.arrivals());
+        Self { cache, arrival }
+    }
+
+    /// The Largest Object to tell, from the track as it is now.
+    fn largest(&self, cache_store: &TrackCacheStore, track_key: &TrackKey) -> Option<Location> {
+        self.cache
+            .clone()
+            .or_else(|| cache_store.get(track_key))
+            .and_then(|cache| cache.largest_before(self.arrival))
+    }
 }
 
 struct SubscribeRequest {
     handler: Box<dyn SubscribeHandler>,
     requester: SessionPeer,
     acceptances_left: usize,
+    taken_at: TakenAt,
 }
 
 impl SubscribeRequest {
@@ -94,13 +118,8 @@ pub(crate) struct PendingSubscribe {
 
 enum Awaiting {
     Publisher(RendezvousWaiter),
-    Creation(AwaitedTrack),
-    Resume(ResumeDemand, TrackReservation),
-}
-
-struct AwaitedTrack {
-    reservation: TrackReservation,
-    cache_before_subscribe: Option<Option<Location>>,
+    Creation(TrackReservation),
+    Resume(Box<(ResumeDemand, TrackReservation)>),
 }
 
 impl PendingSubscribe {
@@ -118,8 +137,9 @@ impl Awaiting {
     async fn release(self, ctx: &RelayContext) {
         match self {
             Self::Publisher(_) => {}
-            Self::Creation(track) => super::release_reservation(ctx, track.reservation).await,
-            Self::Resume(demand, reservation) => {
+            Self::Creation(reservation) => super::release_reservation(ctx, reservation).await,
+            Self::Resume(held) => {
+                let (demand, reservation) = *held;
                 drop(demand);
                 super::release_reservation(ctx, reservation).await;
             }
@@ -195,7 +215,7 @@ enum Resume {
 enum Lookup {
     Malformed,
     Found(UpstreamTrackAccess),
-    Creating(AwaitedTrack, watch::Receiver<CreationState>),
+    Creating(TrackReservation, watch::Receiver<CreationState>),
 }
 
 /// Finds the track or starts its creation: the first SUBSCRIBE for a track
@@ -217,22 +237,14 @@ fn look_up_track(
         .track_or_begin_creation(track_key, session_id, requester)
     {
         TrackLookup::Ready(upstream_track, reservation) => Lookup::Found(UpstreamTrackAccess {
-            largest_known: largest_known(&ctx.cache_store, track_key),
             upstream_track,
             reservation,
         }),
         TrackLookup::Creating(creation, reservation) => {
             tracing::debug!("another SUBSCRIBE is creating the track; waiting");
-            Lookup::Creating(
-                AwaitedTrack {
-                    reservation,
-                    cache_before_subscribe: None,
-                },
-                creation,
-            )
+            Lookup::Creating(reservation, creation)
         }
         TrackLookup::Started(creation, reservation, lookup) => {
-            let cache_before_subscribe = largest_known(&ctx.cache_store, track_key);
             let _task = TrackCreationTask::run(
                 ctx.clone(),
                 session_id,
@@ -241,34 +253,21 @@ fn look_up_track(
                 lookup,
                 new_group_request,
             );
-            Lookup::Creating(
-                AwaitedTrack {
-                    reservation,
-                    cache_before_subscribe: Some(cache_before_subscribe),
-                },
-                creation,
-            )
+            Lookup::Creating(reservation, creation)
         }
     }
 }
 
 fn created_track(
     ctx: &RelayContext,
-    track: AwaitedTrack,
+    reservation: TrackReservation,
 ) -> Result<UpstreamTrackAccess, TrackReservation> {
-    let Some(upstream_track) = ctx.directory.entry_state(track.reservation.entry()) else {
-        return Err(track.reservation);
-    };
-    let largest_known = match track.cache_before_subscribe {
-        Some(cache_before_subscribe) => upstream_track
-            .largest_location()
-            .max(cache_before_subscribe),
-        None => largest_known(&ctx.cache_store, &track.reservation.entry().track_key),
+    let Some(upstream_track) = ctx.directory.entry_state(reservation.entry()) else {
+        return Err(reservation);
     };
     Ok(UpstreamTrackAccess {
         upstream_track,
-        largest_known,
-        reservation: track.reservation,
+        reservation,
     })
 }
 
@@ -285,7 +284,12 @@ impl Subscribe {
             track_name = %handler.track_name(),
             "SUBSCRIBE received"
         );
+        let track_key = TrackKey::new(
+            handler.track_namespace().clone(),
+            handler.track_name().clone(),
+        );
         let request = SubscribeRequest {
+            taken_at: TakenAt::now(&ctx.cache_store, &track_key),
             requester: super::session_peer(session_id, &ctx.forwarder).await,
             handler,
             acceptances_left: UPSTREAM_ATTEMPTS,
@@ -295,7 +299,6 @@ impl Subscribe {
                 .serve(ctx, session_id, request, None, Resume::Wanted)
                 .await;
         };
-        let track_key = request.track_key();
         if is_served_now(ctx, &track_key, request.requester) {
             return self
                 .serve(ctx, session_id, request, None, Resume::Wanted)
@@ -352,7 +355,8 @@ impl Subscribe {
             (Awaiting::Creation(track), WaitEnd::Creation) => {
                 self.creation_ended(ctx, session_id, request, track).await
             }
-            (Awaiting::Resume(demand, reservation), WaitEnd::Resumed) => {
+            (Awaiting::Resume(held), WaitEnd::Resumed) => {
+                let (demand, reservation) = *held;
                 self.serve_resumed(ctx, session_id, request, reservation, demand)
                     .await
             }
@@ -464,7 +468,7 @@ impl Subscribe {
                 return SubscribeStep::Waiting(
                     PendingSubscribe {
                         request,
-                        awaiting: Awaiting::Resume(demand, access.reservation),
+                        awaiting: Awaiting::Resume(Box::new((demand, access.reservation))),
                     },
                     Box::new(SubscribeWait::Resume(resumes)),
                 );
@@ -480,7 +484,7 @@ impl Subscribe {
         ctx: &RelayContext,
         session_id: SessionId,
         mut request: SubscribeRequest,
-        track: AwaitedTrack,
+        track: TrackReservation,
     ) -> SubscribeStep {
         let access = match created_track(ctx, track) {
             // A relay SUBSCRIBE is accepted only on a track a client feeds.
@@ -528,6 +532,9 @@ impl Subscribe {
             )
             .await;
         }
+        let largest = request
+            .taken_at
+            .largest(&ctx.cache_store, &access.reservation.entry().track_key);
         let acceptance = self
             .accept_downstream_subscription(
                 ctx,
@@ -535,7 +542,7 @@ impl Subscribe {
                 request.requester,
                 access.reservation.entry(),
                 access.upstream_track,
-                access.largest_known,
+                largest,
                 &*request.handler,
             )
             .await;
@@ -939,12 +946,12 @@ mod tests {
 
         let mut largest_locations = Vec::new();
         for _ in 0..subscribe_count {
-            let Ok(UpstreamTrackAccess { largest_known, .. }) =
-                within(upstream_track_access(&ctx, SUBSCRIBER_SESSION, &track_key)).await
+            let taken_at = TakenAt::now(&cache_store, &track_key);
+            let Ok(_) = within(upstream_track_access(&ctx, SUBSCRIBER_SESSION, &track_key)).await
             else {
                 panic!("upstream subscription should be created");
             };
-            largest_locations.push(largest_known);
+            largest_locations.push(taken_at.largest(&cache_store, &track_key));
         }
         largest_locations
     }

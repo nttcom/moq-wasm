@@ -57,11 +57,9 @@ impl SubscribeUpdate {
         // The egress cannot read the control until the update is applied, so
         // the objects it judges under the old one all count in the Largest
         // Object read here, and every later one is judged under the new one.
-        let found = table.update_downstream_delivery(
-            session_id,
-            subscription_request_id,
-            |current, reported| {
-                let largest = largest_known(cache_store, &track_key).max(reported);
+        let found =
+            table.update_downstream_delivery(session_id, subscription_request_id, |current| {
+                let largest = largest_known(cache_store, &track_key);
                 let mut requested = current
                     .requested(
                         handler.subscriber_priority(),
@@ -99,8 +97,7 @@ impl SubscribeUpdate {
                     requested,
                     told_largest: largest_told.then_some(largest),
                 })
-            },
-        );
+            });
         if !found {
             handler.ok(None);
         }

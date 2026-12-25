@@ -99,10 +99,18 @@ pub(super) struct Ledger {
     pub(super) eviction_queues: EvictionQueues,
     pub(super) next_open_epoch: u64,
     pub(super) publisher_left_at: Option<Instant>,
-    /// The largest Location a publisher of the track reported or the relay
-    /// received, kept when the object is evicted and forgotten when the track
-    /// is left without a publisher.
-    pub(super) remembered_largest: Option<moqt::object::Location>,
+    /// The largest Location a present publisher stated as its own Largest
+    /// Object (PUBLISH, SUBSCRIBE_OK, answer to a Forward State update).
+    /// Forgotten when the track is left without a publisher, as
+    /// `evicted_largest` is.
+    pub(super) stated_largest: Option<moqt::object::Location>,
+    /// The largest Location of the objects removed from the cache among those
+    /// that arrived after `forgotten_at`.
+    pub(super) evicted_largest: Option<moqt::object::Location>,
+    /// The arrival number of the last object cached.
+    pub(super) arrivals: u64,
+    /// `arrivals` when the track was last left without a publisher.
+    pub(super) forgotten_at: u64,
 }
 
 impl Ledger {
@@ -560,7 +568,24 @@ impl Ledger {
 
     /// draft-18 §10.2.11: what a relay reports as LARGEST_OBJECT.
     pub(super) fn largest_known(&self) -> Option<moqt::object::Location> {
-        self.remembered_largest.max(self.largest_location())
+        self.largest_forgettable().max(self.largest_location())
+    }
+
+    /// `largest_known` as it was when `arrivals` was `arrival`: what arrived
+    /// live since then is left out, unless it has left the cache again, as
+    /// only a FETCH can then give it.
+    pub(super) fn largest_before(&self, arrival: u64) -> Option<moqt::object::Location> {
+        let cached = self
+            .objects
+            .iter()
+            .rev()
+            .find(|(_, object)| !(object.arrived_live && object.arrival > arrival))
+            .map(|(location, _)| *location);
+        self.largest_forgettable().max(cached)
+    }
+
+    fn largest_forgettable(&self) -> Option<moqt::object::Location> {
+        self.stated_largest.max(self.evicted_largest)
     }
 
     /// The position after the last object held or under way.
