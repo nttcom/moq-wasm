@@ -1481,7 +1481,7 @@ mod tests {
             let _ = gate_receiver.recv();
         });
         let (warn_sender, warns) = tokio::sync::mpsc::unbounded_channel();
-        let guard = tracing::subscriber::set_default(
+        let guard = telemetry_otlp::testing::set_default(
             tracing_subscriber::registry().with(RetryLog(warn_sender)),
         );
         (gate_sender, warns, guard)
