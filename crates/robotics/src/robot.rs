@@ -11,14 +11,17 @@ use std::sync::{
 
 use anyhow::{Context, Result, ensure};
 use broadcast::Broadcast;
-use moqt::{client, publish::GroupBoundary};
+use moqt::{
+    TrackNamespace, client,
+    publish::{GroupBoundary, OutgoingObject},
+};
 use serde_json::{Map, Value};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::{
     arbiter::{ArbiterConfig, HoldReason},
     record::State,
-    tracks::{RETENTION, TrackKind, write_record},
+    tracks::{RETENTION, TrackKind, record_object},
 };
 use robot_task::{Request, RobotLoop, RobotTask};
 
@@ -48,6 +51,7 @@ pub enum Command {
 pub struct Robot {
     broadcast: Broadcast,
     state_seq: AtomicU64,
+    state_sender: mpsc::Sender<OutgoingObject>,
     request_sender: mpsc::UnboundedSender<Request>,
     command_receiver: mpsc::UnboundedReceiver<Command>,
     _task: RobotTask,
@@ -87,7 +91,7 @@ impl Robot {
         let watch = session.watch_tracks(&room).await?;
         let (request_sender, request_receiver) = mpsc::unbounded_channel();
         let (command_sender, command_receiver) = mpsc::unbounded_channel();
-        let task = RobotTask::run(RobotLoop::new(
+        let robot_loop = RobotLoop::new(
             session,
             broadcast.clone(),
             room,
@@ -95,29 +99,37 @@ impl Robot {
             watch,
             request_receiver,
             command_sender,
-        ));
+        );
+        let state_sender = robot_loop.state_sender();
         Ok(Self {
             broadcast: broadcast.clone(),
             state_seq: AtomicU64::new(0),
+            state_sender,
             request_sender,
             command_receiver,
-            _task: task,
+            _task: RobotTask::run(robot_loop),
         })
     }
 
     /// Publishes a `state` record of `fields`, with the next `seq` and `T`
     /// now, as a group of its own. `fields` must not hold `seq`. Fails when
     /// the relay session has ended.
+    ///
+    /// It never waits on the relay, so the loop that calls it still reads
+    /// `next_command`: while too many records wait for the relay, a new one is
+    /// dropped, which leaves a gap in `seq`.
     pub async fn publish_state(&self, fields: Map<String, Value>) -> Result<()> {
         ensure!(!fields.contains_key("seq"), "state fields hold seq");
+        ensure!(
+            !self.request_sender.is_closed(),
+            "the robot's relay session has ended"
+        );
         let seq = self.state_seq.fetch_add(1, Ordering::Relaxed);
-        write_record(
-            &self.broadcast,
-            TrackKind::State,
-            GroupBoundary::Next,
-            State { seq, fields },
-        )
-        .await
+        let object = record_object(GroupBoundary::Next, State { seq, fields })?;
+        if self.state_sender.try_send(object).is_err() {
+            tracing::debug!(track_namespace = %TrackNamespace::from(self.broadcast.namespace()), "state record dropped: too many wait for the relay");
+        }
+        Ok(())
     }
 
     /// Opens an episode with `task` as its instruction and returns its id:
@@ -509,6 +521,23 @@ mod tests {
             }
         }
         assert_eq!(robot.next_command().await, Command::Hold(HoldReason::Stale));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn publishing_state_never_waits_for_the_relay() {
+        // Arrange
+        let mut room = TestRoom::spawn("state-queue", ROOM).await;
+        let robot = TestRobot::run(&mut room, NEVER_STALE).await;
+        let _state = room.robot_track(TrackKind::State).await;
+        exhaust_stream_credit(&robot.robot).await;
+
+        // Act / Assert
+        within(async {
+            for _ in 0..1_000 {
+                robot.robot.publish_state(Map::new()).await.unwrap();
+            }
+        })
+        .await;
     }
 
     #[tokio::test(flavor = "multi_thread")]

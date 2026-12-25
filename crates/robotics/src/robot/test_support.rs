@@ -10,6 +10,7 @@ use moqt::{
         WatchEvent,
     },
     object::ExtensionHeaders,
+    publish::GroupBoundary,
     server::{CertificateFiles, ServerConfig, write_self_signed_cert},
     subscribe::FilterType,
 };
@@ -23,7 +24,7 @@ use tokio::{
 use crate::{
     arbiter::ArbiterConfig,
     record::{Record, decode_object, encode_object},
-    tracks::TrackKind,
+    tracks::{TrackKind, write_record},
 };
 
 use super::{Command, Robot};
@@ -134,15 +135,20 @@ async fn connected_sessions(name: &str) -> (Arc<client::Session>, Arc<client::Se
     )
 }
 
-/// Publishes `state` streams, which the peer must not read, until the peer's
-/// unidirectional stream credit is used up and a publish blocks.
+/// Writes `state` streams, which the peer must not read, until the peer's
+/// unidirectional stream credit is used up and a write blocks.
 pub(super) async fn exhaust_stream_credit(robot: &Robot) {
     within(async {
         let blocked_after = Duration::from_millis(200);
-        while tokio::time::timeout(blocked_after, robot.publish_state(Map::new()))
-            .await
-            .is_ok()
-        {}
+        let write = || {
+            write_record(
+                &robot.broadcast,
+                TrackKind::State,
+                GroupBoundary::Next,
+                Map::new(),
+            )
+        };
+        while tokio::time::timeout(blocked_after, write()).await.is_ok() {}
     })
     .await
 }

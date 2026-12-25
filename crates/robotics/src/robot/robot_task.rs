@@ -10,7 +10,7 @@ use moqt::{
     TrackName, TrackNamespace,
     client::{self, GroupStartOptions, PublishRequest, TrackWatch, WatchEvent},
     namespace::NamespaceEvent,
-    publish::GroupBoundary,
+    publish::{GroupBoundary, OutgoingObject},
 };
 use tokio::{
     sync::{mpsc, oneshot},
@@ -107,6 +107,10 @@ impl RobotLoop {
             episode: None,
             next_episode_id: 1,
         }
+    }
+
+    pub(super) fn state_sender(&self) -> mpsc::Sender<OutgoingObject> {
+        self.record_task.state_sender()
     }
 
     /// No handler awaits, so nothing the relay does can delay the next tick.
