@@ -1,9 +1,9 @@
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, anyhow};
 use gstreamer::{self as gst, prelude::*};
 use gstreamer_app::AppSink;
 
 use crate::compositor::{EventSource, feed_audio, source_properties, with_samples};
-use crate::pipeline::{app_sink, app_source, check_failure, launch, run_feeder};
+use crate::pipeline::{app_sink, app_source, check_failure, launch, run_feeder, within_clock};
 
 const NANOS_PER_SECOND: u128 = 1_000_000_000;
 /// The longest timeline decoded or composited.
@@ -96,10 +96,12 @@ pub struct Pcm {
 /// Decodes an audio source whose timestamps are on a shared timeline into
 /// 16-bit mono PCM at `sample_rate`. Blocks until the whole source is read.
 /// Returns empty samples for a source without audio samples, and fails when
-/// the source or the decoder fails or the timeline spans more than 6 hours.
+/// the source or the decoder fails. Samples that would make the timeline
+/// longer than 6 hours or do not fit GStreamer's clock are left out.
 pub fn decode_pcm(events: EventSource, sample_rate: u32) -> Result<Pcm> {
-    let max_samples = u128::from(sample_rate) * u128::from(MAX_TIMELINE_SECONDS);
+    let max_samples = u64::from(sample_rate) * MAX_TIMELINE_SECONDS;
     let mut decoded: Option<Pcm> = None;
+    let events = within_clock(events);
     decode_audio(events, "S16LE", sample_rate, "pcm", |pts, bytes| {
         let index =
             (u128::from(pts.nseconds()) * u128::from(sample_rate) / NANOS_PER_SECOND) as u64;
@@ -108,22 +110,20 @@ pub fn decode_pcm(events: EventSource, sample_rate: u32) -> Result<Pcm> {
             start: index,
             samples: Vec::new(),
         });
+        let start = pcm.start.min(index);
+        let end = (pcm.start + pcm.samples.len() as u64).max(index + samples.len() as u64);
+        if end - start > max_samples {
+            return Ok(());
+        }
         if index < pcm.start {
-            let missing = pcm.start - index;
-            let new_len = u128::from(missing) + pcm.samples.len() as u128;
-            ensure!(new_len <= max_samples, "audio timeline exceeds 6 hours");
-            let missing = missing as usize;
+            let missing = (pcm.start - index) as usize;
             let mut shifted = vec![0i16; missing];
             shifted.extend_from_slice(&pcm.samples);
             pcm.samples = shifted;
             pcm.start = index;
         }
-        let first = (index - pcm.start) as usize;
-        let end = first.saturating_add(samples.len());
-        ensure!(end as u128 <= max_samples, "audio timeline exceeds 6 hours");
-        if end > pcm.samples.len() {
-            pcm.samples.resize(end, 0);
-        }
+        pcm.samples.resize((end - start) as usize, 0);
+        let first = (index - start) as usize;
         for (offset, bytes) in samples.iter().enumerate() {
             pcm.samples[first + offset] = i16::from_le_bytes(*bytes);
         }
@@ -229,28 +229,33 @@ mod tests {
     }
 
     #[test]
-    fn rejects_a_timeline_longer_than_six_hours() {
-        // Arrange: two runs seven hours apart
-        let shift = Timestamp::from_micros(7 * 60 * 60 * 1_000_000);
-        let events: Vec<MediaEvent> = audio_events()
-            .into_iter()
-            .chain(shifted(audio_events(), shift))
-            .collect();
+    fn far_off_samples_are_left_out() {
+        // Arrange: a run, one seven hours away and one whose timestamps
+        // overflow in nanoseconds
+        let run_at = |micros| shifted(audio_events(), Timestamp::from_micros(micros));
+        let seven_hours = 7 * 60 * 60 * 1_000_000;
+        let decode = |runs: &[u64]| {
+            let events = runs.iter().flat_map(|&at| run_at(at)).collect();
+            decode_pcm(source(events).unwrap(), RATE).unwrap()
+        };
 
         // Act
-        let error = decode_pcm(source(events).unwrap(), RATE).unwrap_err();
+        let later = decode(&[0, seven_hours, u64::MAX / 2]);
+        let earlier = decode(&[seven_hours, 0, u64::MAX / 2]);
 
         // Assert
-        assert!(error.to_string().contains("6 hours"), "{error:#}");
+        assert_eq!(later, decode(&[0]));
+        assert_eq!(earlier, decode(&[seven_hours]));
     }
 
     #[test]
-    fn rejects_a_timestamp_out_of_range() {
-        // Arrange: a timestamp whose nanosecond form overflows
-        let events = shifted(audio_events(), Timestamp::from_micros(u64::MAX / 2));
+    fn rejects_a_source_that_fails_after_its_samples() {
+        // Arrange
+        let failure = std::iter::once(Err(anyhow!("broken file")));
+        let events: EventSource = Box::new(audio_events().into_iter().map(Ok).chain(failure));
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = sender.send(decode_pcm(source(events).unwrap(), RATE));
+            let _ = sender.send(decode_pcm(events, RATE));
         });
 
         // Act / Assert: fails quickly instead of hanging

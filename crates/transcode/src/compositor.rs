@@ -225,7 +225,7 @@ fn pipeline_description(video_count: usize, audio_count: usize) -> String {
 fn within_timeline(events: EventSource) -> EventSource {
     let within = |pts: Timestamp| pts.millis() < MAX_TIMELINE_SECONDS * 1000;
     Box::new(events.filter(move |event| match event {
-        Ok(MediaEvent::Video(sample)) => within(sample.pts),
+        Ok(MediaEvent::Video(sample)) => within(sample.pts) && within(sample.dts),
         Ok(MediaEvent::Audio(sample)) => within(sample.pts),
         _ => true,
     }))
