@@ -417,6 +417,14 @@ impl TrackCache {
                 return Err(TrackMalformed);
             }
             Entry::Occupied(mut existing) => {
+                // A copy from before the last publisher left: the track may
+                // have started over, so this is the object's first arrival.
+                if existing.get().arrival <= ledger.forgotten_at {
+                    let cached = Arc::make_mut(existing.get_mut());
+                    ledger.arrivals += 1;
+                    cached.arrival = ledger.arrivals;
+                    cached.arrived_live = live;
+                }
                 let cached = existing.get();
                 let first_arrival =
                     allocated_arrival.filter(|_| cached.datagram_arrival_seq.is_none());
