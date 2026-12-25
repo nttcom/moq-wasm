@@ -1,6 +1,6 @@
 use std::{
     fmt,
-    sync::{Arc, Mutex, atomic::Ordering},
+    sync::{Arc, Mutex},
     task::{Context, Poll},
 };
 
@@ -33,7 +33,7 @@ use crate::{
             version::{
                 self, Version,
                 draft14::{
-                    ControlChannel, REQUEST_ID_WINDOW,
+                    ControlChannel, PeerRequests, REQUEST_ID_WINDOW,
                     control_message_decoder::{BiStreamReceiver, ControlMessageDecoder},
                     received_message::ReceivedMessage,
                 },
@@ -111,7 +111,11 @@ struct Driver {
 }
 
 impl Driver {
-    async fn new(is_server: bool, first_request_id: RequestId, window: Option<u64>) -> Self {
+    async fn new(
+        is_server: bool,
+        first_request_id: RequestId,
+        peer_requests: Option<PeerRequests>,
+    ) -> Self {
         let (client, server) = in_memory_transports(Version::Draft14, |source| source).await;
         let sent = Arc::new(Mutex::new(Vec::new()));
         let send_stream = RecordingSendStream { sent: sent.clone() };
@@ -124,11 +128,8 @@ impl Driver {
             false,
             REQUEST_ID_WINDOW,
         );
-        if let Some(window) = window {
-            channel.request_id_limit.store(window, Ordering::Relaxed);
-            channel
-                .test_request_id_window
-                .store(window, Ordering::Relaxed);
+        if let Some(peer_requests) = peer_requests {
+            *channel.peer_requests() = peer_requests;
         }
         let (to_receive_task, from_peer) = tokio::sync::mpsc::unbounded_channel();
         let receive_stream = BiStreamReceiver::new(
@@ -304,11 +305,7 @@ mod inbound_request_id {
     impl Replay {
         async fn new() -> Self {
             // The server side receives the client's requests, whose first ID is 0.
-            let driver = Driver::new(true, 1, Some(WINDOW)).await;
-            driver
-                .channel()
-                .allowed_open_peer_requests
-                .store(ALLOWED, Ordering::Relaxed);
+            let driver = Driver::new(true, 1, Some(PeerRequests::new(0, WINDOW, ALLOWED))).await;
             *driver.channel().max_request_id_sent.lock().await = WINDOW;
             Self {
                 driver,
@@ -319,8 +316,8 @@ mod inbound_request_id {
 
         fn observe(&self) -> Observed {
             let channel = self.driver.channel();
-            let next = i64::try_from(channel.next_peer_request_id.load(Ordering::Relaxed)).unwrap();
-            let limit = i64::try_from(channel.request_id_limit.load(Ordering::Relaxed)).unwrap();
+            let next = i64::try_from(channel.peer_requests().next).unwrap();
+            let limit = i64::try_from(channel.peer_requests().limit()).unwrap();
             let (closed, violation) = match self.driver.close() {
                 None => (false, Violation::None),
                 Some((code, reason)) => {
@@ -370,7 +367,8 @@ mod inbound_request_id {
                 .collect();
             let open = sorted(
                 channel
-                    .open_peer_requests()
+                    .peer_requests()
+                    .open()
                     .keys()
                     .map(|id| i64::try_from(*id).unwrap())
                     .collect(),
@@ -401,11 +399,7 @@ mod inbound_request_id {
                 settle().await;
                 return;
             };
-            let limit_before = self
-                .driver
-                .channel()
-                .request_id_limit
-                .load(Ordering::Relaxed) as i64;
+            let limit_before = self.driver.channel().peer_requests().limit() as i64;
             let message = encode(
                 ControlMessageType::TrackStatus,
                 track_status(id as RequestId).encode().unwrap(),

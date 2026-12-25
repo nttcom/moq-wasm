@@ -1,12 +1,12 @@
 // A model of the peer's Request ID window of one draft-14 session.
 //
 // `receive` is one message that starts a new request, handled by the control
-// receive task: `accept_peer_request_id` checks the peer parity, then the
+// receive task: `PeerRequests::accept` checks the peer parity, then the
 // Maximum Request ID limit, then exact order, advances the next expected ID by
 // two and records the request as open. `end` is any message, of either side,
-// that ends an open request (`end_peer_request`). Both then offer the peer
+// that ends an open request (`PeerRequests::end`). Both then offer the peer
 // `min(WINDOW, 2 * (ALLOWED - open))` IDs past the next one
-// (`raise_request_id_limit`), once that raises the limit by half a window or
+// (`PeerRequests::raise_limit`), once that raises the limit by half a window or
 // the peer has no ID left, and send MAX_REQUEST_ID. A SUBSCRIBE_UPDATE, which
 // opens nothing, is a `receive` whose request has already ended.
 //
@@ -43,11 +43,11 @@ module draft14_inbound_request_id {
   type Accepted = { id: int, limit: int }
 
   type State = {
-    // `next_peer_request_id`
+    // `PeerRequests::next`
     next: int,
-    // `request_id_limit`
+    // `PeerRequests::limit`
     limit: int,
-    // `open_peer_requests`
+    // `PeerRequests::open`
     open: Set[int],
     // `closed`: the control task closed the session with a RequestIdViolation.
     closed: bool,
@@ -80,7 +80,7 @@ module draft14_inbound_request_id {
     accepted: List(),
   }
 
-  // `raise_request_id_limit`
+  // `PeerRequests::raise_limit`
   pure def raised(state: State): State = {
     val counted = if (COUNT_OPEN) state.open.size() else 0
     val free = if (ALLOWED > counted) ALLOWED - counted else 0

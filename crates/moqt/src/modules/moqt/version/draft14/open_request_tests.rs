@@ -1,10 +1,8 @@
 //! The bound on the requests a draft-14 peer may have open at once.
 
-use std::sync::atomic::Ordering;
-
 use bytes::BytesMut;
 
-use super::ControlChannel;
+use super::{ControlChannel, PeerRequests};
 use crate::{
     RequestErrorCode, Session, SessionEvent, TrackName, TrackNamespace,
     fetch::{FetchHandler, FetchOption},
@@ -62,10 +60,7 @@ async fn bounded_sessions(name: &str) -> (Session, Session) {
     let (client, server) = connected_sessions(name, Version::Draft14).await;
     let connection = server.publisher().session.connection();
     let channel = ControlChannel::of(&connection);
-    channel
-        .allowed_open_peer_requests
-        .store(ALLOWED, Ordering::Relaxed);
-    channel.request_id_limit.store(WINDOW, Ordering::Relaxed);
+    *channel.peer_requests() = PeerRequests::new(0, WINDOW, ALLOWED);
     *channel.max_request_id_sent.lock().await = WINDOW;
     with_channel(&client, |channel| {
         channel.peer_request_id_limit.send_replace(WINDOW)
@@ -593,7 +588,7 @@ async fn assert_never_runs_out(end: End) {
             .await
             .unwrap_or_else(|_| {
                 let open = with_channel(&rounds.server, |channel| {
-                    format!("{:?}", channel.open_peer_requests())
+                    format!("{:?}", channel.peer_requests().open())
                 });
                 panic!("{end:?} stalled in round {round}, open: {open}")
             });
@@ -645,18 +640,12 @@ never_runs_out! {
 }
 
 mod properties {
-    use std::{collections::HashMap, sync::atomic::Ordering};
+    use std::collections::HashMap;
 
     use proptest::{collection::vec, prelude::*, sample::Index};
 
-    use super::super::{ControlChannel, PeerRequest, REQUEST_ID_WINDOW};
-    use crate::{
-        TrackNamespace,
-        modules::{
-            moqt::data_plane::stream::bi_stream_sender::BiStreamSender,
-            test_support::StallingSendStream,
-        },
-    };
+    use super::super::{PeerRequest, PeerRequests};
+    use crate::TrackNamespace;
 
     #[derive(Debug, Clone)]
     enum Op {
@@ -705,14 +694,7 @@ mod properties {
             ops in vec(op(), 0..64),
         ) {
             // Arrange
-            let channel = ControlChannel::new(
-                BiStreamSender::new(Box::new(StallingSendStream::default())),
-                1,
-                REQUEST_ID_WINDOW,
-                false,
-                allowed,
-            );
-            channel.request_id_limit.store(2 * allowed, Ordering::Relaxed);
+            let mut peer = PeerRequests::new(0, 2 * allowed, allowed);
             let mut model: HashMap<u64, PeerRequest> = HashMap::new();
             let pick = |model: &HashMap<u64, PeerRequest>, index: Index| {
                 let mut open: Vec<u64> = model.keys().copied().collect();
@@ -725,9 +707,9 @@ mod properties {
                 // Act
                 match op {
                     Op::Open(opens) => {
-                        let next = channel.next_peer_request_id.load(Ordering::Relaxed);
+                        let next = peer.next;
                         if next < limit {
-                            prop_assert!(channel.accept_peer_request_id(next, opens.clone()).is_ok());
+                            prop_assert!(peer.accept(next, opens.clone()).is_ok());
                             if let Some(opens) = opens {
                                 model.insert(next, opens);
                             }
@@ -736,25 +718,25 @@ mod properties {
                     Op::End(index) => {
                         if let Some(id) = pick(&model, index) {
                             let kind = model.remove(&id).unwrap();
-                            channel.end_peer_request(id, |request| *request == kind);
+                            peer.end(id, |request| *request == kind);
                         }
                     }
                     Op::EndAnotherKind(index) => {
                         if let Some(id) = pick(&model, index) {
                             let kind = model[&id].clone();
-                            channel.end_peer_request(id, |request| *request != kind);
+                            peer.end(id, |request| *request != kind);
                         }
                     }
                     Op::EndNamed(ended) => {
                         model.retain(|_, request| *request != ended);
-                        channel.end_peer_requests(&ended);
+                        peer.end_matching(&ended);
                     }
                 }
 
                 // Assert: the peer can open `allowed` requests and no more
-                prop_assert_eq!(&*channel.open_peer_requests(), &model);
-                let next = channel.next_peer_request_id.load(Ordering::Relaxed);
-                let raised = channel.request_id_limit.load(Ordering::Relaxed);
+                prop_assert_eq!(peer.open(), &model);
+                let next = peer.next;
+                let raised = peer.limit();
                 prop_assert!(raised >= limit);
                 limit = raised;
                 let open = model.len() as u64;

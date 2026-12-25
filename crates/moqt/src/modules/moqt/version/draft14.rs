@@ -4,9 +4,11 @@ pub(crate) mod control_message_decoder;
 pub(crate) mod control_message_receive_task;
 pub(crate) mod error_codes;
 pub(crate) mod objects;
+mod peer_requests;
 pub(crate) mod received_message;
 pub(crate) mod setup;
 
+use peer_requests::{PeerRequest, PeerRequests, RequestIdViolation};
 use std::{
     collections::HashMap,
     sync::{
@@ -52,18 +54,6 @@ use crate::{
 pub(super) const REQUEST_ID_WINDOW: RequestId = 1000;
 
 const MAX_ABANDONED_REQUESTS: usize = 100;
-
-/// A request of the peer's that is open: it holds one of the Request IDs the
-/// peer may have open at once.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum PeerRequest {
-    Subscribe,
-    Publish,
-    Fetch,
-    TrackStatus,
-    PublishNamespace(TrackNamespace),
-    SubscribeNamespace(TrackNamespace),
-}
 
 #[derive(Debug)]
 enum LateResponseAction {
@@ -148,25 +138,13 @@ impl OutgoingRequestIds {
     }
 }
 
-pub(super) struct RequestIdViolation {
-    pub(super) code: TerminationErrorCode,
-    pub(super) reason: &'static str,
-}
-
 pub(crate) struct ControlChannel {
     send_stream: BiStreamSender,
     request_ids: tokio::sync::Mutex<OutgoingRequestIds>,
     peer_request_id_limit: tokio::sync::watch::Sender<RequestId>,
-    next_peer_request_id: AtomicU64,
-    /// The Maximum Request ID the peer may use, written under the
-    /// `open_peer_requests` lock.
-    request_id_limit: AtomicU64,
-    open_peer_requests: std::sync::Mutex<HashMap<RequestId, PeerRequest>>,
-    allowed_open_peer_requests: AtomicU64,
+    peer_requests: std::sync::Mutex<PeerRequests>,
     /// Held while MAX_REQUEST_ID is queued, so the values go out increasing.
     max_request_id_sent: tokio::sync::Mutex<RequestId>,
-    #[cfg(test)]
-    test_request_id_window: AtomicU64,
     pub(super) written_request_id_end: AtomicU64,
     inflight_requests: Arc<std::sync::Mutex<InflightRequests>>,
     subscriptions: Arc<std::sync::Mutex<TrackSubscriptions>>,
@@ -188,13 +166,12 @@ impl ControlChannel {
                 blocked: None,
             }),
             peer_request_id_limit: tokio::sync::watch::Sender::new(peer_request_id_limit),
-            next_peer_request_id: AtomicU64::new(first_request_id ^ 1),
-            request_id_limit: AtomicU64::new(REQUEST_ID_WINDOW),
-            open_peer_requests: std::sync::Mutex::default(),
-            allowed_open_peer_requests: AtomicU64::new(allowed_open_peer_requests),
+            peer_requests: std::sync::Mutex::new(PeerRequests::new(
+                first_request_id ^ 1,
+                REQUEST_ID_WINDOW,
+                allowed_open_peer_requests,
+            )),
             max_request_id_sent: tokio::sync::Mutex::new(REQUEST_ID_WINDOW),
-            #[cfg(test)]
-            test_request_id_window: AtomicU64::new(REQUEST_ID_WINDOW),
             written_request_id_end: AtomicU64::new(first_request_id),
             inflight_requests: Arc::default(),
             subscriptions: Arc::default(),
@@ -247,12 +224,13 @@ impl ControlChannel {
     }
 
     fn request_id_has_existed(&self, request_id: RequestId) -> bool {
-        let next = if request_id % 2 == self.next_peer_request_id.load(Ordering::Relaxed) % 2 {
-            &self.next_peer_request_id
+        let next_peer_request_id = self.peer_requests().next;
+        let next = if request_id % 2 == next_peer_request_id % 2 {
+            next_peer_request_id
         } else {
-            &self.written_request_id_end
+            self.written_request_id_end.load(Ordering::Relaxed)
         };
-        request_id < next.load(Ordering::Relaxed)
+        request_id < next
     }
 
     async fn wait_for_request_id(&self) -> RequestIdReservation<'_> {
@@ -280,15 +258,8 @@ impl ControlChannel {
         }))
     }
 
-    fn request_id_window(&self) -> RequestId {
-        #[cfg(test)]
-        {
-            self.test_request_id_window.load(Ordering::Relaxed)
-        }
-        #[cfg(not(test))]
-        {
-            REQUEST_ID_WINDOW
-        }
+    fn peer_requests(&self) -> std::sync::MutexGuard<'_, PeerRequests> {
+        lock_ignoring_poison(&self.peer_requests)
     }
 
     /// `opens` is `None` for SUBSCRIBE_UPDATE, which opens no request.
@@ -297,51 +268,7 @@ impl ControlChannel {
         request_id: RequestId,
         opens: Option<PeerRequest>,
     ) -> Result<(), RequestIdViolation> {
-        let invalid = |reason| RequestIdViolation {
-            code: TerminationErrorCode::InvalidRequestId,
-            reason,
-        };
-        let mut open = self.open_peer_requests();
-        let next = self.next_peer_request_id.load(Ordering::Relaxed);
-        if request_id % 2 != next % 2 {
-            return Err(invalid("Request ID has the parity of the other endpoint"));
-        }
-        let limit = self.request_id_limit.load(Ordering::Relaxed);
-        if request_id >= limit {
-            return Err(RequestIdViolation {
-                code: TerminationErrorCode::TooManyRequests,
-                reason: "Request ID reaches the Maximum Request ID",
-            });
-        }
-        if request_id != next {
-            return Err(invalid("Request ID is not the next expected one"));
-        }
-        self.next_peer_request_id
-            .store(request_id + 2, Ordering::Relaxed);
-        if let Some(opens) = opens {
-            open.insert(request_id, opens);
-        }
-        self.raise_request_id_limit(&open);
-        Ok(())
-    }
-
-    fn open_peer_requests(&self) -> std::sync::MutexGuard<'_, HashMap<RequestId, PeerRequest>> {
-        lock_ignoring_poison(&self.open_peer_requests)
-    }
-
-    /// Offers the peer as many Request IDs as it may still open, at most a
-    /// window of them, once that raises the limit by half a window or the
-    /// peer has none left. The limit never goes down (§9.5).
-    fn raise_request_id_limit(&self, open: &HashMap<RequestId, PeerRequest>) {
-        let next = self.next_peer_request_id.load(Ordering::Relaxed);
-        let limit = self.request_id_limit.load(Ordering::Relaxed);
-        let allowed = self.allowed_open_peer_requests.load(Ordering::Relaxed);
-        let window = self.request_id_window().min(allowed.saturating_mul(2));
-        let free = allowed.saturating_sub(open.len() as u64);
-        let offered = next + free.saturating_mul(2).min(window);
-        if offered > limit && (offered - limit >= window / 2 || next >= limit) {
-            self.request_id_limit.store(offered, Ordering::Relaxed);
-        }
+        self.peer_requests().accept(request_id, opens)
     }
 
     /// Ends the peer's request `request_id` if it is open and of a kind the
@@ -351,19 +278,13 @@ impl ControlChannel {
         request_id: RequestId,
         is: impl FnOnce(&PeerRequest) -> bool,
     ) {
-        let mut open = self.open_peer_requests();
-        if open.get(&request_id).is_some_and(is) {
-            open.remove(&request_id);
-            self.raise_request_id_limit(&open);
-        }
+        self.peer_requests().end(request_id, is);
     }
 
     /// Ends every request of the peer's equal to `ended`, for the messages
     /// that name a namespace instead of a Request ID.
     pub(super) fn end_peer_requests(&self, ended: &PeerRequest) {
-        let mut open = self.open_peer_requests();
-        open.retain(|_, request| request != ended);
-        self.raise_request_id_limit(&open);
+        self.peer_requests().end_matching(ended);
     }
 
     pub(super) async fn end_peer_fetch(&self, request_id: RequestId) {
@@ -374,7 +295,7 @@ impl ControlChannel {
     /// Sends MAX_REQUEST_ID when the limit rose since the peer was last told.
     pub(super) async fn send_max_request_id(&self) {
         let mut sent = self.max_request_id_sent.lock().await;
-        let limit = self.request_id_limit.load(Ordering::Relaxed);
+        let limit = self.peer_requests().limit();
         if limit <= *sent {
             return;
         }
@@ -1065,11 +986,7 @@ mod open_request_tests;
 #[cfg(test)]
 mod tests {
     use crate::modules::moqt::names::{TrackName, TrackNamespace};
-    use std::{
-        pin::Pin,
-        sync::{Arc, atomic::Ordering},
-        time::Duration,
-    };
+    use std::{pin::Pin, sync::Arc, time::Duration};
 
     use tokio::sync::mpsc::error::TryRecvError;
 
@@ -1997,8 +1914,10 @@ mod tests {
             .peer_request_id_limit
             .subscribe();
         let server_connection = connection_of(&server);
-        let next_client_request_id = &ControlChannel::of(&server_connection).next_peer_request_id;
-        next_client_request_id.store(REQUEST_ID_WINDOW / 2, Ordering::Relaxed);
+        let set_next_client_request_id = |next| {
+            ControlChannel::of(&server_connection).peer_requests().next = next;
+        };
+        set_next_client_request_id(REQUEST_ID_WINDOW / 2);
 
         // Act
         send_track_status(&client, REQUEST_ID_WINDOW / 2).await;
@@ -2014,7 +1933,7 @@ mod tests {
         .map(|limit| *limit)
         .unwrap();
         assert_eq!(raised, REQUEST_ID_WINDOW / 2 + 2 + REQUEST_ID_WINDOW);
-        next_client_request_id.store(REQUEST_ID_WINDOW, Ordering::Relaxed);
+        set_next_client_request_id(REQUEST_ID_WINDOW);
         send_track_status(&client, REQUEST_ID_WINDOW).await;
         assert_eq!(
             receive_track_status(&server).await.request_id(),
