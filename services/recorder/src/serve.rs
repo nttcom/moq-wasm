@@ -17,7 +17,7 @@ use crate::{
 
 pub(crate) async fn serve(args: ServeArgs) -> Result<()> {
     let store = RecordingStore::open(&args.store)?;
-    let search = SearchIndex::from_args(&args.search)?.map(Arc::new);
+    let search = args.search.to_index()?.map(Arc::new);
     let listen = args.listen;
     let retention = search
         .as_ref()
