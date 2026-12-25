@@ -319,7 +319,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_publish_the_subscriber_declines_for_its_subscribe_is_no_failure() {
+    async fn a_publish_crossing_the_subscribers_subscribe_is_no_failure() {
         // Arrange
         let ctx = downstream_publish_context(published_table(), || {
             Err(moqt::RequestFailure::DuplicateSubscription)
