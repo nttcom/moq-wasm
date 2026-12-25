@@ -1100,6 +1100,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_joining_fetch_on_draft23_fails_without_reaching_the_peer() {
+        // Arrange
+        let (client, server) =
+            connected_sessions("subscriber-joining-draft23", Version::Draft23).await;
+        let (subscription, _handler) = subscribed(&client, &server).await;
+
+        // Act
+        let failed = within(client.subscriber().fetch_relative_joining(
+            &subscription,
+            1,
+            FetchOption::default(),
+        ))
+        .await;
+        let (_request, handler) = start_fetch(&client, &server, TRACK).await;
+
+        // Assert: the next FETCH the peer reads is the standalone one
+        assert!(matches!(
+            failed,
+            Err(RequestFailure::JoiningFetchUnsupported)
+        ));
+        assert!(matches!(
+            handler.fetch.fetch_params,
+            FetchParams::Standalone { .. }
+        ));
+    }
+
+    #[tokio::test]
     async fn a_relative_joining_fetch_names_its_subscription_and_delivers_the_joined_objects() {
         // draft-23 has no Joining FETCH.
         for version in [Version::Draft14, Version::Draft18] {

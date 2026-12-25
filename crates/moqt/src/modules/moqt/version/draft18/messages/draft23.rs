@@ -529,3 +529,280 @@ pub(super) fn put_unsupported_property_detail(payload: &mut BytesMut, property: 
     put_vi64(payload, UNSUPPORTED_PROPERTY_DETAIL);
     put_vi64(payload, property);
 }
+
+/// Byte strings written from draft-ietf-moq-transport-23, not from the encoder.
+#[cfg(test)]
+mod tests {
+    use bytes::BytesMut;
+
+    use super::super::{
+        GoAwayMessage, Message, decode_message, encode_empty_request_ok, encode_fetch,
+        encode_fetch_ok, encode_go_away, encode_publish_done, encode_publish_ok_update,
+        encode_redirect, encode_unsupported_property, take_message,
+    };
+    use crate::modules::moqt::control_plane::{
+        control_messages::messages::{
+            fetch::{Fetch, FetchParams},
+            fetch_ok::FetchOk,
+            parameters::{
+                filter_type::FilterType, group_order::GroupOrder, track_properties::TrackProperties,
+            },
+            publish_ok::PublishOk,
+        },
+        error_codes::{PublishDoneCode, RequestErrorCode},
+        redirect::Redirect,
+    };
+    use crate::modules::moqt::names::{TrackName, TrackNamespace};
+    use crate::modules::moqt::version::draft18::Revision;
+    use crate::modules::test_support::location;
+
+    fn decode(bytes: &[u8]) -> Message {
+        let mut buf = BytesMut::from(bytes);
+        let (message_type, payload) = take_message(Revision::Draft23, &mut buf).unwrap();
+        assert!(buf.is_empty());
+        decode_message(Revision::Draft23, message_type, payload).unwrap()
+    }
+
+    #[test]
+    fn goaway_has_a_uri_and_a_timeout_and_no_request_id() {
+        // Arrange: Type 0x10, Length 3, URI "u", Timeout 0
+        let bytes = [0x10, 0x03, 0x01, b'u', 0x00];
+        let go_away = GoAwayMessage {
+            new_session_uri: "u".to_string(),
+            request_id: None,
+        };
+
+        // Act
+        let encoded = encode_go_away(Revision::Draft23, &go_away).unwrap();
+
+        // Assert
+        assert_eq!(&encoded[..], bytes);
+        assert!(matches!(
+            decode(&bytes),
+            Message::GoAway(decoded) if decoded.new_session_uri == "u" && decoded.request_id.is_none()
+        ));
+    }
+
+    #[test]
+    fn subscribe_parameters_are_paused_priority_and_an_unprefixed_location_filter() {
+        // Arrange: Request ID 2, ("ns"), "t", PAUSED=1, SUBSCRIBER_PRIORITY=200,
+        // LOCATION_FILTER Next Object
+        let bytes = [
+            0x03, 0x0E, 0x02, 0x01, 0x02, b'n', b's', 0x01, b't', 0x03, 0x11, 0x01, 0x0F, 0xC8,
+            0x01, 0x05,
+        ];
+
+        // Act
+        let Message::Subscribe(subscribe) = decode(&bytes) else {
+            panic!("expected SUBSCRIBE");
+        };
+
+        // Assert
+        assert_eq!(subscribe.request_id, 2);
+        assert_eq!(subscribe.track_namespace, TrackNamespace::from(["ns"]));
+        assert_eq!(subscribe.track_name, TrackName::from("t"));
+        assert!(!subscribe.forward);
+        assert_eq!(subscribe.subscriber_priority, 200);
+        assert_eq!(subscribe.filter_type, FilterType::LargestObject);
+    }
+
+    #[test]
+    fn a_range_filter_is_refused_with_invalid_filter() {
+        // Arrange: SUBGROUP_FILTER (0x25) of 3 bytes: SetID 0, range 1..=2
+        let bytes = [
+            0x03, 0x0D, 0x02, 0x01, 0x02, b'n', b's', 0x01, b't', 0x01, 0x25, 0x03, 0x00, 0x01,
+            0x01,
+        ];
+
+        // Act / Assert
+        assert!(matches!(
+            decode(&bytes),
+            Message::Refused {
+                request_id: 2,
+                code: RequestErrorCode::InvalidFilter,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn fetch_names_its_range_in_a_location_filter() {
+        // Arrange: {2, 0} up to and including Object 4 of Group 3, ascending
+        let bytes = [
+            0x16, 0x12, 0x04, 0x01, 0x02, b'n', b's', 0x01, b't', 0x03, 0x20, 0x80, 0x01, 0x04,
+            0x02, 0x00, 0x01, 0x04, 0x01, 0x01,
+        ];
+        let fetch = Fetch {
+            request_id: 4,
+            subscriber_priority: 128,
+            group_order: GroupOrder::Ascending,
+            fetch_params: FetchParams::Standalone {
+                track_namespace: TrackNamespace::from(["ns"]),
+                track_name: TrackName::from("t"),
+                start_location: location(2, 0),
+                end_location: location(3, 5),
+            },
+            authorization_tokens: vec![],
+            fill_timeout: None,
+            trace_context: None,
+        };
+
+        // Act
+        let encoded = encode_fetch(Revision::Draft23, &fetch).unwrap();
+
+        // Assert
+        assert_eq!(&encoded[..], bytes);
+        assert_eq!(decode(&bytes), Message::Fetch(fetch));
+    }
+
+    #[test]
+    fn a_fetch_is_answered_by_request_ok_naming_the_largest_object_of_a_cut_response() {
+        // Arrange: REQUEST_OK; the response ends at {3, 4} of a request up to
+        // Group 8
+        let cut = [0x07, 0x04, 0x01, 0x09, 0x03, 0x04];
+        let whole = [0x07, 0x01, 0x00];
+        let fetch_ok = |end_location| FetchOk {
+            request_id: 4,
+            group_order: GroupOrder::Ascending,
+            end_of_track: false,
+            end_location,
+            track_properties: TrackProperties::default(),
+        };
+        let requested = location(8, 0);
+
+        // Act
+        let encoded_cut = encode_fetch_ok(
+            Revision::Draft23,
+            &fetch_ok(location(3, 5)),
+            Some(requested),
+        )
+        .unwrap();
+        let encoded_whole =
+            encode_fetch_ok(Revision::Draft23, &fetch_ok(requested), Some(requested)).unwrap();
+        let Message::RequestOk(received) = decode(&cut) else {
+            panic!("expected REQUEST_OK");
+        };
+
+        // Assert
+        assert_eq!(&encoded_cut[..], cut);
+        assert_eq!(&encoded_whole[..], whole);
+        assert_eq!(
+            received
+                .into_fetch_ok(4, GroupOrder::Ascending, requested)
+                .end_location,
+            location(3, 5)
+        );
+    }
+
+    #[test]
+    fn publish_ok_is_empty_and_its_settings_follow_in_request_update() {
+        // Arrange: REQUEST_UPDATE 6 with PAUSED=1, SUBSCRIBER_PRIORITY=200 and
+        // LOCATION_FILTER Next Object
+        let update = [0x02, 0x08, 0x06, 0x03, 0x11, 0x01, 0x0F, 0xC8, 0x01, 0x05];
+        let publish_ok = PublishOk {
+            request_id: 4,
+            forward: false,
+            subscriber_priority: 200,
+            group_order: GroupOrder::Ascending,
+            filter_type: FilterType::LargestObject,
+            delivery_timeout: None,
+            new_group_request: None,
+        };
+
+        // Act
+        let ok = encode_empty_request_ok(Revision::Draft23).unwrap();
+        let encoded = encode_publish_ok_update(6, &publish_ok, true)
+            .unwrap()
+            .expect("an update");
+
+        // Assert
+        assert_eq!(&ok[..], [0x07, 0x01, 0x00]);
+        assert_eq!(&encoded[..], update);
+        assert!(
+            matches!(decode(&update), Message::RequestUpdate(update) if update.request_id == 6)
+        );
+    }
+
+    #[test]
+    fn request_error_carries_the_redirect_in_an_error_detail() {
+        // Arrange: REDIRECT (0x34), Retry Interval 1, no reason; detail 0x01 of
+        // 7 bytes: URI "", ("ns"), "t"
+        let bytes = [
+            0x05, 0x0C, 0x34, 0x01, 0x00, 0x01, 0x07, 0x00, 0x01, 0x02, b'n', b's', 0x01, b't',
+        ];
+        let redirect = Redirect {
+            connect_uri: String::new(),
+            track_namespace: TrackNamespace::from(["ns"]),
+            track_name: TrackName::from("t"),
+        };
+
+        // Act
+        let encoded = encode_redirect(Revision::Draft23, &redirect, "").unwrap();
+
+        // Assert
+        assert_eq!(&encoded[..], bytes);
+        assert!(matches!(
+            decode(&bytes),
+            Message::RequestError(error) if error.redirect == Some(redirect)
+        ));
+    }
+
+    #[test]
+    fn an_unsupported_property_is_named_in_an_error_detail() {
+        // Arrange: UNSUPPORTED_EXTENSION (0x33); detail 0x02 is the property
+        // type 0x4000, a three-byte integer
+        let bytes = [0x05, 0x07, 0x33, 0x00, 0x00, 0x02, 0xC0, 0x40, 0x00];
+
+        // Act
+        let encoded = encode_unsupported_property(Revision::Draft23, "", 0x4000).unwrap();
+
+        // Assert
+        assert_eq!(&encoded[..], bytes);
+    }
+
+    #[test]
+    fn publish_done_uses_the_draft23_status_codes() {
+        // Arrange: PUBLISH_DONE, Status Code, Stream Count 1, no reason
+        for (code, wire) in [
+            (PublishDoneCode::TrackEnded, 0x02),
+            (PublishDoneCode::SubscriptionEnded, 0x02),
+            (PublishDoneCode::ExpiredAuthToken, 0x07),
+        ] {
+            // Act
+            let encoded = encode_publish_done(Revision::Draft23, code, 1, "").unwrap();
+
+            // Assert
+            assert_eq!(&encoded[..], [0x0B, 0x03, wire, 0x01, 0x00], "{code:?}");
+        }
+    }
+
+    #[test]
+    fn namespace_counts_its_parameters() {
+        // Arrange: NAMESPACE ("ns"), no parameters
+        let bytes = [0x08, 0x05, 0x01, 0x02, b'n', b's', 0x00];
+
+        // Act
+        let encoded = super::super::encode_namespace(
+            Revision::Draft23,
+            super::NAMESPACE,
+            &TrackNamespace::from(["ns"]),
+        )
+        .unwrap();
+
+        // Assert
+        assert_eq!(&encoded[..], bytes);
+        assert_eq!(
+            decode(&bytes),
+            Message::Namespace(TrackNamespace::from(["ns"]))
+        );
+    }
+
+    #[test]
+    fn publish_state_notify_is_accepted() {
+        // Arrange: PAUSED=1
+        let bytes = [0x22, 0x03, 0x01, 0x11, 0x01];
+
+        // Act / Assert
+        assert_eq!(decode(&bytes), Message::PublishStateNotify);
+    }
+}

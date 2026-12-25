@@ -1164,6 +1164,67 @@ mod tests {
     use crate::modules::test_support::{decode_stream, wire_noise};
 
     #[test]
+    fn draft23_fetch_objects_and_ranges_decode_from_their_bytes() {
+        // Arrange: written from draft-23 §11.4. FETCH_HEADER of request 6, then
+        // {1, 0}; {1, 2} as delta 0 (+2); {1, 3} with no delta; {3, 1} as
+        // Group ID Delta 1 (+1); Objects through {3, 4} do not exist; {3, 5};
+        // End of Group; {4, 0}
+        let stream = [
+            0x05, 0x06, //
+            0x1C, 0x01, 0x00, 0x09, 0x01, b'a', //
+            0x04, 0x00, 0x01, b'b', //
+            0x00, 0x01, b'c', //
+            0x0C, 0x01, 0x01, 0x01, b'd', //
+            0x80, 0x8C, 0x00, 0x02, //
+            0x00, 0x01, b'e', //
+            0x80, 0x80, //
+            0x0C, 0x00, 0x00, 0x01, b'f',
+        ];
+        let object = |group_id, object_id, payload: &'static [u8]| {
+            Fetch::Object(Object {
+                location: Location {
+                    group_id,
+                    object_id,
+                },
+                forwarding: ForwardingPreference::Subgroup { subgroup_id: 0 },
+                publisher_priority: 9,
+                status: ObjectStatus::Normal,
+                extension_headers: ExtensionHeaders::default(),
+                payload: Bytes::from_static(payload),
+                ends_group: false,
+            })
+        };
+        let mut decoder = StreamDecoder::new(Revision::Draft23);
+        let mut bytes = BytesMut::from(&stream[..]);
+        let mut state = FetchState::new(Revision::Draft23);
+
+        // Act
+        let header = decoder.decode(&mut bytes).unwrap();
+        let mut decoded = Vec::new();
+        while let Some(frame) = decoder.decode(&mut bytes).unwrap() {
+            let StreamFrame::FetchField(field) = frame else {
+                panic!("expected a fetch field, got {frame:?}");
+            };
+            decoded.extend(state.object(field).unwrap());
+        }
+
+        // Assert
+        assert_eq!(header, Some(StreamFrame::FetchHeader { request_id: 6 }));
+        assert_eq!(
+            decoded,
+            [
+                object(1, 0, b"a"),
+                object(1, 2, b"b"),
+                object(1, 3, b"c"),
+                object(3, 1, b"d"),
+                object(3, 5, b"e"),
+                object(4, 0, b"f"),
+            ]
+        );
+        assert!(bytes.is_empty());
+    }
+
+    #[test]
     fn a_stream_of_any_bytes_yields_no_more_frames_than_bytes() {
         for stream_type in 0..=u8::MAX {
             for mut bytes in wire_noise() {

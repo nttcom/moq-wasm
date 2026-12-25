@@ -989,13 +989,13 @@ mod tests {
                 answer_at_withdrawal::{
                     for_each_select_seed, in_memory_draft18_sessions_answering_at_withdrawal,
                 },
-                capture_warnings, data_receiver, datagram_object,
+                capture_warnings, connected_sessions_over, data_receiver, datagram_object,
                 holding_close::in_memory_draft18_sessions_holding_accepted_close,
                 in_memory_draft18_sessions, location, mandatory_track_properties, next_datagram,
                 next_event, next_subgroup, notify_datagram, published_track_between,
                 read_fetch_objects, sent_update, spawn_connected_draft18_sessions,
-                subscribe_requested, subscribed_track_reader, subscription,
-                unread_events_at_the_limit, use_up_bidi_streams, within,
+                subscribe_namespace_accepted, subscribe_requested, subscribed_track_reader,
+                subscription, unread_events_at_the_limit, use_up_bidi_streams, within,
             },
             transport::transport_send_stream::TransportSendError,
         },
@@ -1374,6 +1374,113 @@ mod tests {
         let (request, handler) = subscribe_requested(client, server, option).await;
         handler.ok(0, ContentExists::False).await.unwrap();
         request.await.unwrap().unwrap()
+    }
+
+    #[tokio::test]
+    async fn draft23_requests_are_answered_over_quic_and_web_transport() {
+        for scheme in SCHEMES {
+            // Arrange
+            let (client, server) = connected_sessions_over(
+                &format!("draft23-requests-{scheme}"),
+                Version::Draft23,
+                scheme,
+            )
+            .await;
+            let namespace = TrackNamespace::from(["ns"]);
+            let publisher = client.publisher();
+            let mut subscriber = client.subscriber();
+
+            // Act: PUBLISH_NAMESPACE and SUBSCRIBE_NAMESPACE
+            let (announced, ()) = within(async {
+                tokio::join!(publisher.publish_namespace(namespace.clone()), async {
+                    let SessionEvent::PublishNamespace(handler) = next_event(&server).await else {
+                        panic!("{scheme}: expected PUBLISH_NAMESPACE");
+                    };
+                    handler.ok().await.unwrap();
+                })
+            })
+            .await;
+            within(subscribe_namespace_accepted(
+                &client,
+                &server,
+                &["ns"],
+                NamespaceInterest::Namespaces,
+            ))
+            .await;
+
+            // Act: SUBSCRIBE, then REQUEST_UPDATE
+            let (subscribed, subscribe) = within(async {
+                tokio::join!(
+                    subscriber.subscribe(
+                        namespace.clone(),
+                        TrackName::from("track"),
+                        SubscribeOption::default()
+                    ),
+                    async {
+                        let SessionEvent::Subscribe(handler) = next_event(&server).await else {
+                            panic!("{scheme}: expected SUBSCRIBE");
+                        };
+                        handler.ok(0, ContentExists::False).await.unwrap();
+                        handler
+                    }
+                )
+            })
+            .await;
+            let subscription = subscribed.unwrap();
+            let (updated, forward) = within(async {
+                tokio::join!(subscriber.update_forward(&subscription, false), async {
+                    let SessionEvent::SubscribeUpdate(handler) = next_event(&server).await else {
+                        panic!("{scheme}: expected REQUEST_UPDATE");
+                    };
+                    handler.ok(None);
+                    handler.forward()
+                })
+            })
+            .await;
+
+            // Act: FETCH
+            let end = Location {
+                group_id: 1,
+                object_id: 0,
+            };
+            let (fetched, ()) = within(async {
+                tokio::join!(
+                    subscriber.fetch(
+                        namespace.clone(),
+                        TrackName::from("track"),
+                        Location {
+                            group_id: 0,
+                            object_id: 0,
+                        },
+                        end,
+                        FetchOption::default()
+                    ),
+                    async {
+                        let SessionEvent::Fetch(handler) = next_event(&server).await else {
+                            panic!("{scheme}: expected FETCH");
+                        };
+                        handler.ok(false, end).await.unwrap();
+                    }
+                )
+            })
+            .await;
+
+            // Act: PUBLISH
+            let track = published_track_between(client, server).await;
+
+            // Act: GOAWAY
+            track.server.go_away(String::new()).await.unwrap();
+            let go_away = next_event(&track.client).await;
+
+            // Assert
+            assert_eq!(track.client.version(), Version::Draft23, "{scheme}");
+            announced.unwrap();
+            updated.unwrap();
+            assert!(!forward, "{scheme}");
+            assert_eq!(subscribe.track_name, "track", "{scheme}");
+            assert_eq!(fetched.unwrap().end_location, end, "{scheme}");
+            assert!(matches!(go_away, SessionEvent::GoAway(_)), "{scheme}");
+        }
     }
 
     #[tokio::test]

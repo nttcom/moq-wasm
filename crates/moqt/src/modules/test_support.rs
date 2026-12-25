@@ -917,7 +917,11 @@ pub(crate) async fn in_memory_connection<S: MessageSource>(
     (connection, control_receiver, server)
 }
 
-async fn connected_sessions_over(name: &str, version: Version, scheme: &str) -> (Session, Session) {
+pub(crate) async fn connected_sessions_over(
+    name: &str,
+    version: Version,
+    scheme: &str,
+) -> (Session, Session) {
     let (port, accept) = spawn_server(name, version);
     let client = client_with_config(insecure_client_config(), version);
     let path = if scheme == "https" { "/moq" } else { "" };
