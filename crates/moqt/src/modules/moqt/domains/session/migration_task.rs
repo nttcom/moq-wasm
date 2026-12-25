@@ -46,7 +46,9 @@ use crate::{
                 },
                 session_creator::{ClientEndpoint, refuses_token},
                 session_events::{self, MAX_UNREAD_EVENTS, SessionEventReceiver},
-                subscriber::{namespace::send_subscribe_namespace, subscribe::send_subscribe},
+                subscriber::{
+                    namespace::send_subscribe_namespace, subscribe::send_carried_subscribe,
+                },
             },
             runtime::tasks::connection_tasks::ConnectionTasks,
             version::{
@@ -280,6 +282,11 @@ impl Router {
                     }
                     Some(SessionEvent::PublishDone(handler)) => {
                         let request_id = current.connection.logical_request_id(handler.request_id());
+                        // Once told the subscription ended, the application may be
+                        // PUBLISHed its track again on the connection being moved to.
+                        if let Some(migrating) = self.session.migrating_connection() {
+                            migrating.control.release_sent_track(request_id.get());
+                        }
                         current.connection.stop_serving(request_id);
                         self.session.note_served_changed();
                         forward(&self.session, SessionEvent::PublishDone(handler.with_request_id(request_id.get())));
@@ -688,11 +695,33 @@ async fn migrate(
         .before(UpdateStep::MigrateAcquire)
         .await;
     let publishes = session.publish_subscription_requests();
-    for (_, track_namespace, track_name, _) in &publishes {
+    for (request_id, track_namespace, track_name, _) in &publishes {
         connection.control.reserve_sent_track(
+            request_id.get(),
             SubscriptionRequest::Publish,
             (track_namespace.clone(), track_name.clone()),
         );
+    }
+    let moved_from = session.connection();
+    let carried = migrating.get_mut().expect("carried requests poisoned");
+    for (request_id, subscription) in &carried.subscriptions {
+        connection.control.reserve_sent_track(
+            request_id.get(),
+            SubscriptionRequest::Subscribe,
+            (
+                subscription.track_namespace.clone(),
+                subscription.track_name.clone(),
+            ),
+        );
+        // Asked after reserving: a PUBLISH_DONE releases the reservation from
+        // the router, and one that came before has ended the subscription.
+        let filter_type = subscription.option.filter_type;
+        if resumption(&moved_from, *request_id, filter_type)
+            .await
+            .is_err()
+        {
+            connection.control.release_sent_track(request_id.get());
+        }
     }
     let tasks = ConnectionTasks::run(&session, &connection, control_receiver, &session_span);
     let mut events = Events::new(events);
@@ -704,7 +733,6 @@ async fn migrate(
             .before(NamespaceStep::MigrateFinish)
             .await;
         let carried = migrating.get_mut().expect("carried requests poisoned");
-        let moved_from = session.connection();
         let mut namespace_interests: BTreeMap<&TrackNamespace, NamespaceInterest> = BTreeMap::new();
         for (namespace, interest) in carried.namespaces.values() {
             namespace_interests
@@ -742,18 +770,13 @@ async fn migrate(
             })?;
         }
         for (request_id, track_namespace, track_name, option) in &publishes {
-            let track = (track_namespace.clone(), track_name.clone());
             if !session.has_publish_subscription(*request_id) {
                 session.take_ended_publish(*request_id);
-                connection
-                    .control
-                    .release_sent_track(SubscriptionRequest::Publish, &track);
+                connection.control.release_sent_track(request_id.get());
                 continue;
             }
             let sent = send_publish(&connection, track_namespace, track_name, option).await;
-            connection
-                .control
-                .release_sent_track(SubscriptionRequest::Publish, &track);
+            connection.control.release_sent_track(request_id.get());
             match sent {
                 Ok((publish_ok, track_alias)) => {
                     connection.carry(*request_id, publish_ok.request_id);
@@ -830,16 +853,23 @@ async fn migrate(
                 .await;
         }
         let carried_over = join_all(subscriptions.into_iter().map(|(request_id, subscription)| {
-            carry_subscription(&moved_from, &connection, request_id, subscription, deadline)
+            let (moved_from, connection) = (&moved_from, &connection);
+            async move {
+                let carried =
+                    carry_subscription(moved_from, connection, request_id, subscription, deadline)
+                        .await;
+                connection.control.release_sent_track(request_id.get());
+                carried
+            }
         }))
         .await;
         let mut staying = Vec::new();
         let mut moving_tracks = Vec::new();
-        let mut ending_open_subgroups = Vec::new();
+        let mut ending = Vec::new();
         for (request_id, outcome) in carried_over {
             match outcome {
                 Carried::Moved(track) => moving_tracks.push(track),
-                Carried::Ends { previous_open } => ending_open_subgroups.push(previous_open),
+                Carried::Ends(subscription) => ending.push(subscription),
                 Carried::Stays => staying.push(request_id),
                 Carried::Gone => {
                     carried.subscriptions.remove(&request_id);
@@ -870,11 +900,12 @@ async fn migrate(
                     () = release_when_quiet(&moved_from, &moving_tracks) => {}
                 }
             };
-            let ending = executor::timeout(
-                CUTOVER_LIMIT,
-                join_all(ending_open_subgroups.iter().map(OpenSubgroups::all_ended)),
+            let ending = join_all(
+                ending
+                    .iter()
+                    .map(|subscription| subscription.drain(&moved_from)),
             );
-            let _ = tokio::join!(moving, ending);
+            tokio::join!(moving, ending);
             session_for_release.unserved(&moved_from).await;
         });
         Ok::<_, anyhow::Error>((staying, released))
@@ -899,6 +930,27 @@ async fn migrate(
         staying,
         released,
     })
+}
+
+/// A carried subscription as the previous connection holds it.
+struct PreviousSubscription {
+    request_id: RequestId,
+    open_subgroups: OpenSubgroups,
+}
+
+impl PreviousSubscription {
+    /// Returns once the previous connection is no longer needed for a
+    /// subscription that ends there.
+    async fn drain(&self, moved_from: &Connection) {
+        if moved_from.subscription_ended(self.request_id) {
+            // PublishDoneExpiryTask removes the receiver once the streams
+            // PUBLISH_DONE counts have arrived, or after its grace period.
+            moved_from.receiver_removed(self.request_id).await;
+        } else {
+            // A finished AbsoluteRange.
+            let _ = executor::timeout(CUTOVER_LIMIT, self.open_subgroups.all_ended()).await;
+        }
+    }
 }
 
 struct MovingTrack {
@@ -969,7 +1021,7 @@ async fn release_when_quiet(moved_from: &Connection, tracks: &[MovingTrack]) {
 
 enum Carried {
     Moved(MovingTrack),
-    Ends { previous_open: OpenSubgroups },
+    Ends(PreviousSubscription),
     Stays,
     Gone,
 }
@@ -981,30 +1033,34 @@ async fn carry_subscription(
     subscription: &CarriedSubscription,
     deadline: Duration,
 ) -> (LogicalId, Carried) {
-    let Some(previous_request_id) = moved_from.wire_request_id(request_id) else {
-        return (request_id, Carried::Gone);
-    };
-    let Some((newest_group, previous_open)) =
-        moved_from.receiver_progress(previous_request_id).await
-    else {
-        return (request_id, Carried::Gone);
-    };
-    let Some(filter_type) = resumed_filter(subscription.option.filter_type, newest_group) else {
-        return (request_id, Carried::Ends { previous_open });
+    let filter_type = subscription.option.filter_type;
+    let (previous, filter_type) = match resumption(moved_from, request_id, filter_type).await {
+        Ok(resumption) => resumption,
+        Err(carried) => return (request_id, carried),
     };
     let option = SubscribeOption {
         filter_type,
         ..subscription.option.clone()
     };
-    let subscribed = retry_until(deadline, || {
-        send_subscribe(
+    let previous_request_id = previous.request_id;
+    let subscribing = retry_until(deadline, || {
+        send_carried_subscribe(
             connection,
             &subscription.track_namespace,
             &subscription.track_name,
             &option,
         )
-    })
-    .await;
+    });
+    // A PUBLISH_DONE from the previous connection gives the SUBSCRIBE up,
+    // which withdraws one the new connection has not answered. An answer that
+    // is there as well counts first: what the new server sends would be lost.
+    let subscribed = tokio::select! {
+        biased;
+        subscribed = subscribing => subscribed,
+        () = moved_from.subscription_end(previous_request_id) => {
+            return (request_id, Carried::Ends(previous));
+        }
+    };
     let subscribe_ok = match subscribed {
         Ok((subscribe_ok, response)) => {
             response.accept();
@@ -1073,9 +1129,37 @@ async fn carry_subscription(
         request_id,
         Carried::Moved(MovingTrack {
             cutover,
-            previous_open,
+            previous_open: previous.open_subgroups,
         }),
     )
+}
+
+/// The previous subscription and filter a carried subscription is
+/// subscribed again from, or its outcome when no SUBSCRIBE is sent for it.
+async fn resumption(
+    moved_from: &Connection,
+    request_id: LogicalId,
+    filter_type: FilterType,
+) -> Result<(PreviousSubscription, FilterType), Carried> {
+    let previous_request_id = moved_from
+        .wire_request_id(request_id)
+        .ok_or(Carried::Gone)?;
+    let (newest_group, previous_open) = moved_from
+        .receiver_progress(previous_request_id)
+        .await
+        .ok_or(Carried::Gone)?;
+    let previous = PreviousSubscription {
+        request_id: previous_request_id,
+        open_subgroups: previous_open,
+    };
+    // The application was told an ended one is over; only its streams are left.
+    if moved_from.subscription_ended(previous_request_id) {
+        return Err(Carried::Ends(previous));
+    }
+    match resumed_filter(filter_type, newest_group) {
+        Some(filter_type) => Ok((previous, filter_type)),
+        None => Err(Carried::Ends(previous)),
+    }
 }
 
 fn resumed_filter(filter_type: FilterType, newest: Option<u64>) -> Option<FilterType> {
@@ -1139,6 +1223,7 @@ mod tests {
 
     use std::sync::atomic::{AtomicU64, Ordering};
 
+    use futures::FutureExt;
     use tokio::sync::mpsc;
 
     use crate::{
@@ -1157,9 +1242,9 @@ mod tests {
                 datagram_object, in_memory_connection, location, native_client_with_config,
                 next_datagram, next_event, next_subgroup, open_subgroup,
                 scripted_endpoint::ScriptedEndpoint, self_signed_server_config, send_payload,
-                sent_update, spawn_native_server, spawn_native_server_handshake,
-                spawn_native_server_handshake_offering, spawn_server, subscribe_namespace_accepted,
-                subscribed_track_reader, within,
+                send_without_waiting, sent_update, spawn_native_server,
+                spawn_native_server_handshake, spawn_native_server_handshake_offering,
+                spawn_server, subscribe_namespace_accepted, subscribed_track_reader, within,
             },
         },
         namespace::{NamespaceInterest, PublishNamespaceHandler, SubscribeNamespaceHandler},
@@ -4072,6 +4157,667 @@ mod tests {
             panic!("expected UNSUBSCRIBE");
         };
         assert_eq!(handler.subscribe_id(), original.get());
+    }
+
+    /// Announces `mine`, whose re-announcement on B holds a move before the
+    /// carried SUBSCRIBEs.
+    async fn announce_mine(client: &Session, server_a: &Session) {
+        let publisher = client.publisher();
+        let (announced, ()) = within(async {
+            tokio::join!(
+                publisher.publish_namespace(TrackNamespace::from(["mine"])),
+                accept_namespace(server_a)
+            )
+        })
+        .await;
+        announced.unwrap();
+    }
+
+    /// Sends the client to B, which holds the carried PUBLISH_NAMESPACE.
+    async fn hold_move(
+        server_b: NextServer,
+        server_a: &Session,
+    ) -> (Session, PublishNamespaceHandler) {
+        let server_b = server_b.named_by(server_a).await;
+        let SessionEvent::PublishNamespace(announced_b) = next_event(&server_b).await else {
+            panic!("expected carried PUBLISH_NAMESPACE");
+        };
+        (server_b, announced_b)
+    }
+
+    /// B PUBLISHes ns/`track` and the client's application accepts it.
+    async fn publish_reaches_application(server_b: &Session, client: &Session, track: &str) {
+        let publisher = server_b.publisher();
+        let mut publishing = std::pin::pin!(publisher.publish(
+            TrackNamespace::from(["ns"]),
+            track.into(),
+            PublishOption::default(),
+        ));
+        let SessionEvent::Publish(handler) = send_without_waiting(&mut publishing, client).await
+        else {
+            panic!("expected PUBLISH from B");
+        };
+        handler
+            .ok(128, FilterType::LargestObject, true)
+            .await
+            .unwrap();
+        within(publishing).await.unwrap();
+    }
+
+    async fn publish_is_declined(server_b: &Session) {
+        let published = within(server_b.publisher().publish(
+            TrackNamespace::from(["ns"]),
+            "track".into(),
+            PublishOption::default(),
+        ))
+        .await;
+        match published {
+            Err(RequestFailure::Rejected { reason, .. }) => {
+                assert_eq!(reason, "duplicate subscription");
+            }
+            other => panic!("expected a duplicate refusal, got {:?}", other.map(drop)),
+        }
+    }
+
+    /// Completes a move that carried no subscription: the first SUBSCRIBE B
+    /// gets is the one made after it.
+    async fn assert_nothing_was_resubscribed(client: &Session, server_b: &Session) {
+        assert!(within(client.moved_past(0)).await);
+        let mut subscriber = client.subscriber();
+        let mut subscribing = std::pin::pin!(subscriber.subscribe(
+            TrackNamespace::from(["ns"]),
+            "after".into(),
+            SubscribeOption::default(),
+        ));
+        let SessionEvent::Subscribe(handler) =
+            send_without_waiting(&mut subscribing, server_b).await
+        else {
+            panic!("expected SUBSCRIBE");
+        };
+        assert_eq!(handler.track_name, "after");
+    }
+
+    #[tokio::test]
+    async fn a_publish_crossing_a_carried_subscribe_is_declined() {
+        for version in DRAFTS {
+            // Arrange
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect("migration-publish-crossing", Hop::within(version)).await;
+            announce_mine(&client, &server_a).await;
+            let (subscription, _serving_a, _served_a) = subscribe(&client, &server_a).await;
+            let (server_b, announced_b) = hold_move(server_b, &server_a).await;
+
+            // Act / Assert: B PUBLISHes the track before the carried SUBSCRIBE reaches it
+            publish_is_declined(&server_b).await;
+
+            // Assert: the SUBSCRIBE delivers the track
+            within(announced_b.ok()).await.unwrap();
+            let (serving_b, _, _served_b) = serve_subscribe(&server_b).await;
+            assert!(within(client.moved_past(0)).await);
+            within(server_a.close()).await;
+            TrackWriter::new(serving_b, 0)
+                .write_group(Bytes::from_static(b"on b"))
+                .await
+                .unwrap();
+            assert_eq!(
+                next_group_payload(&client, &subscription).await,
+                Bytes::from_static(b"on b"),
+                "{version:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_publish_of_a_finished_range_reaches_the_application_during_a_move() {
+        for version in DRAFTS {
+            // Arrange: the range's end group has started on A, so B gets no SUBSCRIBE for it
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect("migration-publish-range", Hop::within(version)).await;
+            announce_mine(&client, &server_a).await;
+            let (subscription, sender_a, _served_a) =
+                subscribe_with(&client, &server_a, absolute_range(1, 1)).await;
+            let mut group = open_subgroup(&sender_a, 1).await;
+            send_payload(&mut group, b"a1-0").await;
+            let mut reader = subscribed_track_reader(&client, &subscription).await;
+            assert_eq!(next_payload(&mut reader).await, payload(1, b"a1-0"));
+            let (server_b, announced_b) = hold_move(server_b, &server_a).await;
+
+            // Act / Assert
+            publish_reaches_application(&server_b, &client, "track").await;
+            within(announced_b.ok()).await.unwrap();
+            assert_nothing_was_resubscribed(&client, &server_b).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_publish_of_a_track_the_old_server_ended_during_a_move_reaches_the_application() {
+        for version in DRAFTS {
+            // Arrange
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect("migration-publish-ended", Hop::within(version)).await;
+            announce_mine(&client, &server_a).await;
+            let (_subscription, _sender_a, served_a) = subscribe(&client, &server_a).await;
+            let (server_b, announced_b) = hold_move(server_b, &server_a).await;
+            server_a
+                .publisher()
+                .publish_done(&served_a, PublishDoneCode::TrackEnded, 0, String::new())
+                .await
+                .unwrap();
+            let event = next_event(&client).await;
+            assert!(matches!(event, SessionEvent::PublishDone(_)), "{event:?}");
+
+            // Act / Assert
+            publish_reaches_application(&server_b, &client, "track").await;
+            within(announced_b.ok()).await.unwrap();
+            assert_nothing_was_resubscribed(&client, &server_b).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_track_the_old_server_ends_while_the_new_one_answers_is_unsubscribed_there() {
+        for version in DRAFTS {
+            // Arrange: B holds the carried SUBSCRIBE unanswered
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect("migration-ended-answering", Hop::within(version)).await;
+            let (_subscription, _sender_a, served_a) = subscribe(&client, &server_a).await;
+            let server_b = server_b.named_by(&server_a).await;
+            let SessionEvent::Subscribe(carried) = next_event(&server_b).await else {
+                panic!("expected the carried SUBSCRIBE");
+            };
+            server_a
+                .publisher()
+                .publish_done(&served_a, PublishDoneCode::TrackEnded, 0, String::new())
+                .await
+                .unwrap();
+            let event = next_event(&client).await;
+            assert!(matches!(event, SessionEvent::PublishDone(_)), "{event:?}");
+
+            // Act
+            carried.ok(0, ContentExists::False).await.unwrap();
+
+            // Assert
+            let event = next_event(&server_b).await;
+            assert!(
+                matches!(event, SessionEvent::Unsubscribe(_)),
+                "{version:?}: {event:?}"
+            );
+        }
+    }
+
+    /// A session following GOAWAY whose connections are in memory, so that a
+    /// paused clock drives it.
+    async fn in_memory_migration(version: Version) -> (Session, Session, Arc<ScriptedEndpoint>) {
+        let endpoint = Arc::new(ScriptedEndpoint::default());
+        let (to_router, connection_events) = session_events::channel();
+        let (connection, control_receiver, server_a) =
+            in_memory_connection(version, |inner| inner, Lineage::first(true), to_router).await;
+        let (event_sender, event_receiver) = session_events::channel();
+        let client = Session::new(
+            control_receiver,
+            SessionContext::new(connection, event_sender, true),
+            event_receiver,
+            Some(Follow {
+                reconnect: endpoint.clone(),
+                url: "moqt://localhost".to_string(),
+                connection_events,
+            }),
+            None,
+            Span::current(),
+        );
+        (client, server_a, endpoint)
+    }
+
+    /// Sends the in-memory client to another connection.
+    async fn go_to_next_server(
+        server_a: &Session,
+        endpoint: &ScriptedEndpoint,
+        version: Version,
+    ) -> Session {
+        server_a
+            .go_away("moqt://localhost".to_string())
+            .await
+            .unwrap();
+        let attempt = endpoint.attempt().await;
+        let (connection, control_receiver, server_b) =
+            in_memory_connection(version, |inner| inner, attempt.lineage, attempt.to_router).await;
+        assert!(
+            attempt
+                .answer
+                .send(Ok((connection, control_receiver)))
+                .is_ok()
+        );
+        server_b
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_publish_reaches_the_application_once_that_tracks_subscribe_is_given_up() {
+        for version in DRAFTS {
+            // Arrange: B refuses `x` until it is given up and leaves `y` unanswered
+            let (client, server_a, endpoint) = in_memory_migration(version).await;
+            let mut kept = Vec::new();
+            for track in ["x", "y"] {
+                kept.push(subscribe_track(&client, &server_a, track).await);
+            }
+            let server_b = go_to_next_server(&server_a, &endpoint, version).await;
+            let mut unanswered = None;
+            let publisher = server_b.publisher();
+
+            // Act: B PUBLISHes `x` whenever it has had no SUBSCRIBE for a while
+            let accepted = tokio::time::timeout(MIGRATION_TIMEOUT * 2, async {
+                loop {
+                    match tokio::time::timeout(RETRY_INTERVAL * 2, server_b.receive_event()).await {
+                        Ok(Ok(SessionEvent::Subscribe(handler))) if handler.track_name == "x" => {
+                            handler
+                                .error(RequestErrorCode::TrackDoesNotExist, String::new())
+                                .await
+                                .unwrap();
+                        }
+                        Ok(Ok(SessionEvent::Subscribe(handler))) => unanswered = Some(handler),
+                        Ok(event) => panic!("unexpected event on B: {event:?}"),
+                        Err(_) => {
+                            let mut publishing = std::pin::pin!(publisher.publish(
+                                TrackNamespace::from(["ns"]),
+                                "x".into(),
+                                PublishOption::default(),
+                            ));
+                            tokio::select! {
+                                _ = &mut publishing => {}
+                                event = client.receive_event() => {
+                                    let SessionEvent::Publish(handler) = event.unwrap() else {
+                                        panic!("expected PUBLISH from B");
+                                    };
+                                    handler
+                                        .ok(128, FilterType::LargestObject, true)
+                                        .await
+                                        .unwrap();
+                                    publishing.await.unwrap();
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            })
+            .await;
+
+            // Assert: the move still waits for `y`
+            assert!(accepted.is_ok(), "{version:?}");
+            assert!(client.moved_past(0).now_or_never().is_none(), "{version:?}");
+            unanswered
+                .unwrap()
+                .ok(0, ContentExists::False)
+                .await
+                .unwrap();
+            assert!(within(client.moved_past(0)).await);
+        }
+    }
+
+    /// A limit: the PUBLISH is refused before B's answer to the SUBSCRIBE is
+    /// known, and is not held for it.
+    #[tokio::test(start_paused = true)]
+    async fn a_publish_crossing_a_subscribe_the_new_server_never_accepts_is_declined() {
+        for version in DRAFTS {
+            // Arrange
+            let (client, server_a, endpoint) = in_memory_migration(version).await;
+            announce_mine(&client, &server_a).await;
+            let _subscription = subscribe(&client, &server_a).await;
+            let server_b = go_to_next_server(&server_a, &endpoint, version).await;
+            let SessionEvent::PublishNamespace(announced_b) = next_event(&server_b).await else {
+                panic!("expected carried PUBLISH_NAMESPACE");
+            };
+
+            // Act / Assert
+            publish_is_declined(&server_b).await;
+            within(announced_b.ok()).await.unwrap();
+            let refusing = async {
+                loop {
+                    if let SessionEvent::Subscribe(handler) =
+                        server_b.receive_event().await.unwrap()
+                    {
+                        handler
+                            .error(RequestErrorCode::Unauthorized, String::new())
+                            .await
+                            .unwrap();
+                    }
+                }
+            };
+
+            // Assert: the subscription ends with A
+            let ended = tokio::select! {
+                () = refusing => unreachable!(),
+                ended = tokio::time::timeout(MIGRATION_TIMEOUT * 2, client.receive_event()) => ended,
+            };
+            assert!(
+                matches!(ended, Ok(Ok(SessionEvent::PublishDone(_)))),
+                "{version:?}: {ended:?}"
+            );
+        }
+    }
+
+    async fn subscribe_track(
+        client: &Session,
+        server: &Session,
+        track: &str,
+    ) -> (
+        Subscription,
+        (StreamDataSenderFactory, FilterType, Subscription),
+    ) {
+        let mut subscriber = client.subscriber();
+        let (subscription, served) = tokio::join!(
+            subscriber.subscribe(
+                TrackNamespace::from(["ns"]),
+                track.into(),
+                SubscribeOption::default()
+            ),
+            serve_subscribe(server)
+        );
+        (subscription.unwrap(), served)
+    }
+
+    /// A ends `served` with `stream_count` streams, and the application is told.
+    async fn end_on_old_server(
+        client: &Session,
+        server_a: &Session,
+        served: &Subscription,
+        stream_count: u64,
+    ) {
+        server_a
+            .publisher()
+            .publish_done(
+                served,
+                PublishDoneCode::TrackEnded,
+                stream_count,
+                String::new(),
+            )
+            .await
+            .unwrap();
+        let event = next_event(client).await;
+        assert!(matches!(event, SessionEvent::PublishDone(_)), "{event:?}");
+    }
+
+    /// The one stream PUBLISH_DONE counted arrives on A once the move is
+    /// done, and A is then closed without waiting out the grace period.
+    async fn assert_counted_stream_arrives_after_the_move(
+        client: &Session,
+        server_a: &Session,
+        subscription: &Subscription,
+        sender_a: StreamDataSenderFactory,
+    ) {
+        TrackWriter::new(sender_a, 0)
+            .write_group(Bytes::from_static(b"late"))
+            .await
+            .unwrap();
+        assert_eq!(
+            next_group_payload(client, subscription).await,
+            Bytes::from_static(b"late")
+        );
+        within(server_a.closed()).await;
+    }
+
+    #[tokio::test]
+    async fn a_counted_stream_arrives_after_a_move_that_sent_no_subscribe() {
+        for version in DRAFTS {
+            // Arrange: A ends the track before the move reaches its SUBSCRIBE
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect("migration-late-unsent", Hop::within(version)).await;
+            announce_mine(&client, &server_a).await;
+            let (subscription, sender_a, served_a) = subscribe(&client, &server_a).await;
+            let (server_b, announced_b) = hold_move(server_b, &server_a).await;
+            end_on_old_server(&client, &server_a, &served_a, 1).await;
+
+            // Act
+            within(announced_b.ok()).await.unwrap();
+            assert!(within(client.moved_past(0)).await);
+
+            // Assert
+            assert_counted_stream_arrives_after_the_move(
+                &client,
+                &server_a,
+                &subscription,
+                sender_a,
+            )
+            .await;
+            drop(server_b);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_counted_stream_arrives_after_a_move_whose_subscribe_was_unanswered() {
+        for version in DRAFTS {
+            // Arrange
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect("migration-late-unanswered", Hop::within(version)).await;
+            let (subscription, sender_a, served_a) = subscribe(&client, &server_a).await;
+            let server_b = server_b.named_by(&server_a).await;
+            let SessionEvent::Subscribe(_unanswered) = next_event(&server_b).await else {
+                panic!("expected the carried SUBSCRIBE");
+            };
+
+            // Act
+            end_on_old_server(&client, &server_a, &served_a, 1).await;
+            assert!(within(client.moved_past(0)).await);
+
+            // Assert
+            assert_counted_stream_arrives_after_the_move(
+                &client,
+                &server_a,
+                &subscription,
+                sender_a,
+            )
+            .await;
+        }
+    }
+
+    /// Releases the held migration up to the step `stop` accepts, where it
+    /// stays held.
+    async fn release_until(client: &Session, stop: impl Fn(UpdateStep) -> bool) {
+        within(async {
+            loop {
+                if let Some(&(task, step)) = client.context().update_steps.held().first() {
+                    if stop(step) {
+                        break;
+                    }
+                    client
+                        .context()
+                        .update_steps
+                        .release(task.expect("the router is a task"));
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_track_the_old_server_ends_after_the_new_one_accepted_goes_on_there() {
+        for version in DRAFTS {
+            // Arrange: B accepted the SUBSCRIBE and the move is held before its commit
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect("migration-ended-accepted", Hop::within(version)).await;
+            let (subscription, _sender_a, served_a) = subscribe(&client, &server_a).await;
+            client.context().update_steps.hold_all();
+            let server_b = server_b.named_by(&server_a).await;
+            release_until(&client, |step| {
+                matches!(step, UpdateStep::MigrateRead { .. })
+            })
+            .await;
+            let (task, _) = client.context().update_steps.held()[0];
+            client.context().update_steps.release(task.unwrap());
+            let (serving_b, _, _served_b) = serve_subscribe(&server_b).await;
+            release_until(&client, |step| step == UpdateStep::MigrateResubscribed).await;
+
+            // Act
+            end_on_old_server(&client, &server_a, &served_a, 0).await;
+            client.context().update_steps.pass();
+            assert!(within(client.moved_past(0)).await);
+
+            // Assert
+            TrackWriter::new(serving_b, 0)
+                .write_group(Bytes::from_static(b"on b"))
+                .await
+                .unwrap();
+            assert_eq!(
+                next_group_payload(&client, &subscription).await,
+                Bytes::from_static(b"on b"),
+                "{version:?}"
+            );
+        }
+    }
+
+    /// The answer and PUBLISH_DONE both wait when the move runs again.
+    #[tokio::test]
+    async fn a_track_the_old_server_ends_as_the_new_one_accepts_goes_on_there() {
+        for version in DRAFTS {
+            // Arrange
+            let (client, server_a, endpoint) = in_memory_migration(version).await;
+            let (subscription, (_, _, served_a)) = subscribe_track(&client, &server_a, "x").await;
+            let server_b = go_to_next_server(&server_a, &endpoint, version).await;
+            let SessionEvent::Subscribe(carried) = next_event(&server_b).await else {
+                panic!("expected the carried SUBSCRIBE");
+            };
+
+            // Act
+            let track_alias = carried.ok(0, ContentExists::False).await.unwrap();
+            server_a
+                .publisher()
+                .publish_done(&served_a, PublishDoneCode::TrackEnded, 0, String::new())
+                .await
+                .unwrap();
+            assert!(within(client.moved_past(0)).await);
+
+            // Assert
+            let served_b = carried.into_subscription(track_alias);
+            TrackWriter::new(server_b.publisher().create_stream(&served_b), 0)
+                .write_group(Bytes::from_static(b"on b"))
+                .await
+                .unwrap();
+            assert_eq!(
+                next_group_payload(&client, &subscription).await,
+                Bytes::from_static(b"on b"),
+                "{version:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_old_server_ending_many_tracks_keeps_the_new_connection_open() {
+        // More than the requests draft-14 leaves unanswered before it closes.
+        const TRACKS: usize = 101;
+        for version in DRAFTS {
+            // Arrange: B answers no SUBSCRIBE
+            let (client, server_a, endpoint) = in_memory_migration(version).await;
+            let mut tracks = Vec::new();
+            for track in 0..TRACKS {
+                tracks.push(subscribe_track(&client, &server_a, &track.to_string()).await);
+            }
+            let server_b = go_to_next_server(&server_a, &endpoint, version).await;
+            let mut unanswered = Vec::new();
+            for _ in 0..TRACKS {
+                unanswered.push(next_event(&server_b).await);
+            }
+
+            // Act
+            for (_, (_, _, served)) in &tracks {
+                end_on_old_server(&client, &server_a, served, 0).await;
+            }
+            assert!(within(client.moved_past(0)).await, "{version:?}");
+
+            // Assert
+            publish_reaches_application(&server_b, &client, "another").await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_track_the_old_server_ends_is_not_subscribed_again_on_the_new_one() {
+        for version in DRAFTS {
+            // Arrange: B answers neither `x` nor `y`
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect("migration-ended-refused", Hop::within(version)).await;
+            let (_x, (_, _, served_x)) = subscribe_track(&client, &server_a, "x").await;
+            let _y = subscribe_track(&client, &server_a, "y").await;
+            let server_b = server_b.named_by(&server_a).await;
+            let (mut x, mut y) = (None, None);
+            for _ in 0..2 {
+                let SessionEvent::Subscribe(handler) = next_event(&server_b).await else {
+                    panic!("expected the carried SUBSCRIBEs");
+                };
+                match handler.track_name == "x" {
+                    true => x = Some(handler),
+                    false => y = Some(handler),
+                }
+            }
+            end_on_old_server(&client, &server_a, &served_x, 0).await;
+
+            // Act: draft-18 resets the request; draft-14 has B answer it first
+            if version == Version::Draft18 {
+                let event = next_event(&server_b).await;
+                assert!(matches!(event, SessionEvent::Unsubscribe(_)), "{event:?}");
+            } else {
+                x.unwrap()
+                    .error(RequestErrorCode::TrackDoesNotExist, String::new())
+                    .await
+                    .unwrap();
+            }
+
+            // Assert: B may PUBLISH `x` while the move still waits for `y`
+            publish_reaches_application(&server_b, &client, "x").await;
+            y.unwrap().ok(0, ContentExists::False).await.unwrap();
+            assert_nothing_was_resubscribed(&client, &server_b).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_publish_of_a_track_ended_while_a_move_waited_to_start_reaches_the_application() {
+        for version in DRAFTS {
+            // Arrange: A ends the track while the move holds the carried lock,
+            // before the move reserves the tracks it will SUBSCRIBE
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect("migration-ended-waiting", Hop::within(version)).await;
+            announce_mine(&client, &server_a).await;
+            let (_subscription, _sender_a, served_a) = subscribe(&client, &server_a).await;
+            client.context().update_steps.hold_all();
+            let server_b = server_b.named_by(&server_a).await;
+            release_until(&client, |step| step == UpdateStep::MigrateAcquire).await;
+            end_on_old_server(&client, &server_a, &served_a, 0).await;
+
+            // Act
+            client.context().update_steps.pass();
+            let SessionEvent::PublishNamespace(announced_b) = next_event(&server_b).await else {
+                panic!("expected carried PUBLISH_NAMESPACE");
+            };
+
+            // Assert
+            publish_reaches_application(&server_b, &client, "track").await;
+            within(announced_b.ok()).await.unwrap();
+            assert_nothing_was_resubscribed(&client, &server_b).await;
+        }
     }
 
     #[tokio::test]

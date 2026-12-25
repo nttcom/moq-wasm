@@ -526,7 +526,7 @@ impl Driver {
             "dropReceiver" => {
                 let Stage::Awaiting(PendingResponse {
                     receiver,
-                    _registered: registered,
+                    registered,
                 }) = self.take_stage(name)
                 else {
                     panic!("{name} awaits no response");
@@ -743,7 +743,7 @@ impl Driver {
                 });
                 EntryState::Waiting(owner.map(|(name, _)| name.clone()).unwrap_or_default())
             }
-            Entry::Abandoned(_) => EntryState::Abandoned,
+            Entry::Abandoned { .. } => EntryState::Abandoned,
         }
     }
 
