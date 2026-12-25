@@ -1,0 +1,256 @@
+use moqt::{
+    RequestErrorCode, TrackProperties,
+    fetch::{FetchParams, Fill, JoinedSubscription, JoiningFetchRefusal},
+    object::{DataStreamResetCode, GroupOrder, Location},
+};
+
+use super::fetch::Fetch;
+use crate::modules::{
+    control_plane::{
+        control_message_forwarder::ControlMessageForwarder, relay_context::RelayContext,
+    },
+    domain::{session_id::SessionId, track_key::TrackKey},
+    session::handler::fetch::FetchHandler,
+};
+
+/// draft-23 §3.4: delivers a fill as the FETCH response of its range, taken
+/// from the cache or an upstream FETCH like any other.
+pub(crate) async fn serve(
+    ctx: &RelayContext,
+    session_id: SessionId,
+    track_key: &TrackKey,
+    fill: Fill,
+) {
+    let group_order = match fill.group_order {
+        GroupOrder::Publisher => ctx
+            .directory
+            .track_state(track_key)
+            .and_then(|track| track.track_properties().group_order())
+            .unwrap_or(GroupOrder::Ascending),
+        requested => requested,
+    };
+    let handler = FillFetch {
+        track_key: track_key.clone(),
+        fill,
+        group_order,
+        session_id,
+        forwarder: ctx.forwarder.clone(),
+    };
+    Fetch.handle(ctx, session_id, Box::new(handler)).await;
+}
+
+/// A fill has no request stream: it is accepted by opening its data stream,
+/// and refused by resetting that stream.
+struct FillFetch {
+    track_key: TrackKey,
+    fill: Fill,
+    group_order: GroupOrder,
+    session_id: SessionId,
+    forwarder: ControlMessageForwarder,
+}
+
+impl FillFetch {
+    async fn reset_stream(&self) -> anyhow::Result<()> {
+        let publisher = self
+            .forwarder
+            .repository
+            .lock()
+            .await
+            .publisher(self.session_id);
+        let Some(publisher) = publisher else {
+            return Ok(());
+        };
+        let sender = publisher.new_fetch_sender(self.fill.request_id).await?;
+        sender.reset(DataStreamResetCode::InternalError).await
+    }
+}
+
+#[async_trait::async_trait]
+impl FetchHandler for FillFetch {
+    fn trace_context(&self) -> Option<&moqt::TraceContext> {
+        None
+    }
+
+    fn request_id(&self) -> u64 {
+        self.fill.request_id
+    }
+
+    fn group_order(&self) -> GroupOrder {
+        self.group_order
+    }
+
+    fn fetch_params(&self) -> FetchParams {
+        FetchParams::Standalone {
+            track_namespace: self.track_key.track_namespace.clone(),
+            track_name: self.track_key.track_name.clone(),
+            start_location: self.fill.start_location,
+            end_location: self.fill.end_location,
+        }
+    }
+
+    fn fill_timeout(&self) -> Option<std::time::Duration> {
+        self.fill.fill_timeout
+    }
+
+    fn marks_unknown_ranges(&self) -> bool {
+        true
+    }
+
+    fn understands(&self, _track_properties: &TrackProperties) -> bool {
+        true
+    }
+
+    fn check_joining(&self, _subscription: JoinedSubscription) -> Result<(), JoiningFetchRefusal> {
+        Ok(())
+    }
+
+    async fn ok(
+        &self,
+        _end_of_track: bool,
+        _end_location: Location,
+        _track_properties: TrackProperties,
+    ) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    async fn error(
+        &self,
+        code: RequestErrorCode,
+        reason: String,
+    ) -> Result<(), moqt::TransportSendError> {
+        tracing::warn!(
+            session_id = self.session_id,
+            request_id = self.fill.request_id,
+            track_namespace = %self.track_key.track_namespace,
+            track_name = %self.track_key.track_name,
+            error_code = ?code,
+            error_reason = %reason,
+            "resetting fill stream"
+        );
+        // The refusal travels on the data stream, so the request stream has
+        // no send error to report.
+        if let Err(error) = self.reset_stream().await {
+            tracing::debug!(%error, request_id = self.fill.request_id, "failed to reset fill stream");
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use bytes::Bytes;
+    use moqt::{
+        Version,
+        publish::{GroupBoundary, OutgoingObject},
+        test_support::{RawDraft23Peer, RawRequestStream},
+    };
+
+    use crate::modules::{
+        auth::test_support::{RunningRelay, app_token, spawn_relay_offering},
+        cascading::route_registry::NoopRelayRouteRegistry,
+        domain::track_key::TrackName,
+        test_support::{
+            ns,
+            relay_clients::{NAMESPACE, TRACK, TrackPublisher},
+        },
+    };
+
+    const SUBSCRIBE: u64 = 0x3;
+    const SUBSCRIBE_OK: u64 = 0x4;
+    const REQUEST_UPDATE: u64 = 0x2;
+    const REQUEST_OK: u64 = 0x7;
+    const FETCH_HEADER: u64 = 0x5;
+    const INTERNAL_ERROR: u64 = 0x0;
+
+    /// Request ID 0, "APP/room", "video" (draft-23 §9.6).
+    const SUBSCRIBE_HEAD: &[u8] = b"\x00\x02\x03APP\x04room\x05video";
+    /// One parameter, FILL_PARAMETERS (0x23) holding one, LOCATION_FILTER
+    /// (0x21): Relative Start 1, from the current group.
+    const FILL_CURRENT_GROUP: &[u8] = &[1, 0x23, 1, 0x21, 0x01, 1];
+    /// The same with a Range from {0, 0} to the end of group 0.
+    const FILL_FIRST_GROUP: &[u8] = &[1, 0x23, 1, 0x21, 0x04, 0, 0, 0, 0];
+    const NO_PARAMETERS: &[u8] = &[0];
+
+    async fn published(groups: &[&'static [u8]]) -> (RunningRelay, TrackPublisher, RawDraft23Peer) {
+        let relay = spawn_relay_offering(
+            app_token(Some(""), Some("")),
+            Arc::new(NoopRelayRouteRegistry),
+            &[Version::Draft23, Version::Draft18],
+        );
+        let publisher = TrackPublisher::run(&relay).await;
+        for payload in groups {
+            publisher
+                .origin
+                .write(
+                    &ns(NAMESPACE),
+                    &TrackName::from(TRACK),
+                    OutgoingObject::plain(GroupBoundary::Next, Bytes::from_static(payload)),
+                )
+                .await
+                .unwrap();
+        }
+        let peer = RawDraft23Peer::connect(relay.port, Some("jwt")).await;
+        (relay, publisher, peer)
+    }
+
+    async fn subscribe(peer: &RawDraft23Peer, parameters: &[u8]) -> RawRequestStream {
+        let mut request = peer
+            .request(SUBSCRIBE, &[SUBSCRIBE_HEAD, parameters].concat())
+            .await;
+        assert_eq!(request.response().await.0, SUBSCRIBE_OK);
+        request
+    }
+
+    #[tokio::test]
+    async fn a_subscribe_fill_is_fetched_from_upstream() {
+        // Arrange
+        let (_relay, _publisher, peer) = published(&[b"older", b"current"]).await;
+
+        // Act
+        let _subscription = subscribe(&peer, FILL_CURRENT_GROUP).await;
+        let mut fill = peer.accept_data_stream().await;
+        let header = fill.header().await;
+        let objects = fill.read_to_end().await.unwrap();
+
+        // Assert
+        assert_eq!(header, (FETCH_HEADER, 0));
+        assert!(objects.windows(7).any(|window| window == b"current"));
+    }
+
+    #[tokio::test]
+    async fn an_update_fill_is_delivered_under_the_update_request_id() {
+        // Arrange
+        let (_relay, _publisher, peer) = published(&[b"current"]).await;
+        let mut subscription = subscribe(&peer, NO_PARAMETERS).await;
+
+        // Act: REQUEST_UPDATE with Request ID 2
+        subscription
+            .send(REQUEST_UPDATE, &[&[2], FILL_CURRENT_GROUP].concat())
+            .await;
+        let (response, _) = subscription.response().await;
+        let mut fill = peer.accept_data_stream().await;
+        let header = fill.header().await;
+        let objects = fill.read_to_end().await.unwrap();
+
+        // Assert
+        assert_eq!(response, REQUEST_OK);
+        assert_eq!(header, (FETCH_HEADER, 2));
+        assert!(objects.windows(7).any(|window| window == b"current"));
+    }
+
+    #[tokio::test]
+    async fn a_fill_the_publisher_cannot_serve_is_reset() {
+        // Arrange: the publisher retains only its current group
+        let (_relay, _publisher, peer) = published(&[b"evicted", b"current"]).await;
+
+        // Act
+        let _subscription = subscribe(&peer, FILL_FIRST_GROUP).await;
+        // A reset may overtake the FETCH_HEADER, so the header is not asserted.
+        let mut fill = peer.accept_data_stream().await;
+
+        // Assert
+        assert_eq!(fill.read_to_end().await, Err(INTERNAL_ERROR));
+    }
+}

@@ -1,10 +1,10 @@
-use moqt::subscribe::UpdateAnswer;
+use moqt::{fetch::Fill, subscribe::UpdateAnswer};
 
 use super::subscribe::{cached_largest, existing_track_largest};
 use crate::modules::{
     data_plane::cache::store::TrackCacheStore,
     directory::InMemoryLocalPubSubDirectory,
-    domain::{publish_done_reason::PublishDoneReason, session_id::SessionId},
+    domain::{publish_done_reason::PublishDoneReason, session_id::SessionId, track_key::TrackKey},
     session::handler::subscribe_update::SubscribeUpdateHandler,
 };
 
@@ -13,6 +13,8 @@ pub(crate) struct SubscribeUpdate;
 #[derive(Debug, PartialEq)]
 pub(crate) enum UpdateVerdict {
     Done,
+    /// The update was accepted and asks for a fill of the track.
+    Fill(TrackKey, Fill),
     EndSubscription(PublishDoneReason),
     CloseSession(&'static str),
 }
@@ -92,7 +94,10 @@ impl SubscribeUpdate {
                 "downstream subscription updated"
             );
         }
-        UpdateVerdict::Done
+        match handler.fill(largest) {
+            Some(fill) => UpdateVerdict::Fill(subscription.track_key, fill),
+            None => UpdateVerdict::Done,
+        }
     }
 }
 

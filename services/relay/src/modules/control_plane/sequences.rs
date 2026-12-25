@@ -2,6 +2,7 @@ use crate::modules::domain::track_key::TrackNamespace;
 pub(crate) mod downstream_publish;
 pub(crate) mod drain_release;
 pub(crate) mod fetch;
+pub(crate) mod fill;
 pub(crate) mod go_away;
 pub(crate) mod malformed_track;
 pub(crate) mod new_group_request;

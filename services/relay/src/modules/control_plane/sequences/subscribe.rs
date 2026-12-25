@@ -618,6 +618,9 @@ impl Subscribe {
             track_alias = subscriber_track_alias,
             "SUBSCRIBE accepted"
         );
+        if let Some(fill) = handler.fill(largest_location) {
+            super::fill::serve(ctx, session_id, &track_key, fill).await;
+        }
         if let Some(new_group_request) = handler.new_group_request() {
             NewGroupRequest
                 .handle(ctx, session_id, &track_key, new_group_request)

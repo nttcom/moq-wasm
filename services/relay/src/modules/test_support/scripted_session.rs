@@ -860,6 +860,10 @@ struct ScriptedSubscribe {
 
 #[async_trait::async_trait]
 impl SubscribeHandler for ScriptedSubscribe {
+    fn fill(&self, _largest: Option<moqt::object::Location>) -> Option<moqt::fetch::Fill> {
+        None
+    }
+
     fn trace_context(&self) -> Option<&moqt::TraceContext> {
         None
     }

@@ -1158,6 +1158,10 @@ impl Default for MockSubscribeHandler {
 
 #[async_trait::async_trait]
 impl SubscribeHandler for MockSubscribeHandler {
+    fn fill(&self, _largest: Option<moqt::object::Location>) -> Option<moqt::fetch::Fill> {
+        None
+    }
+
     fn trace_context(&self) -> Option<&moqt::TraceContext> {
         self.trace_context.as_ref()
     }
@@ -1411,6 +1415,10 @@ impl MockSubscribeUpdateHandler {
 }
 
 impl SubscribeUpdateHandler for MockSubscribeUpdateHandler {
+    fn fill(&self, _largest: Option<moqt::object::Location>) -> Option<moqt::fetch::Fill> {
+        None
+    }
+
     fn request_id(&self) -> u64 {
         0
     }

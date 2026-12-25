@@ -1,4 +1,5 @@
 use moqt::{
+    fetch::Fill,
     object::Location,
     subscribe::{FilterType, UpdateAnswer},
 };
@@ -12,6 +13,8 @@ pub(crate) trait SubscribeUpdateHandler: 'static + Send + Sync {
     fn new_group_request(&self) -> Option<u64>;
     fn may_widen(&self) -> bool;
     fn ok(&self, largest: Option<Location>) -> UpdateAnswer;
+    /// The fill the accepted update asks for.
+    fn fill(&self, largest: Option<Location>) -> Option<Fill>;
 }
 
 impl SubscribeUpdateHandler for moqt::subscribe::SubscribeUpdateHandler {
@@ -45,5 +48,9 @@ impl SubscribeUpdateHandler for moqt::subscribe::SubscribeUpdateHandler {
 
     fn ok(&self, largest: Option<Location>) -> UpdateAnswer {
         self.ok(largest)
+    }
+
+    fn fill(&self, largest: Option<Location>) -> Option<Fill> {
+        self.fill(largest)
     }
 }

@@ -165,6 +165,7 @@ Handles both draft-14 `SUBSCRIBE_NAMESPACE` and draft-18 `SUBSCRIBE_NAMESPACE` /
   - Joining FETCH validates in order: known request ID (`INVALID_JOINING_REQUEST_ID`) → draft rule (`FetchHandler::check_joining`: draft-14 LargestObject-only session close vs. draft-18 Forward=0 `INVALID_RANGE`) → non-empty track → valid range.
   - `start > Largest Object` returns `INVALID_RANGE` while live ingest runs.
   - If `resolve_fetch_range` covers the range in cache, replies `FETCH_OK` and spawns `FetchDeliveryTask`. Otherwise spawns `UpstreamFetchTask` (trying live producers newest-first, then resolved publishers), store-and-forwarding through `FetchIngest` bounded by `FillBudget` (`min(FILL_TIMEOUT, MOQT_FETCH_FILL_TIMEOUT_SECS)`). `FILL_TIMEOUT = 0` serves immediately from cache with unknown ranges marked (draft-18) or reset `INTERNAL_ERROR` (draft-14).
+  - A draft-23 fill (`FILL_PARAMETERS` of a `SUBSCRIBE` after its `SUBSCRIBE_OK`, or of an accepted `REQUEST_UPDATE`; `sequences::fill`) runs this sequence as a Standalone `FETCH` of the fill range, with the cache-or-upstream choice and `FillBudget` above. It has no request stream: it is delivered on the fill fetch stream, and a refusal resets that stream with `INTERNAL_ERROR`. `FILL_PARAMETERS` is not forwarded upstream.
 - **TRACK_STATUS sequence**: Answered solely from local `Track` state (newest producer's Expires + resolved Largest Location; `MALFORMED_TRACK` if latched; `NOT_SUPPORTED (0x3)` if unknown—never forwards upstream).
 
 ### GOAWAY sequence

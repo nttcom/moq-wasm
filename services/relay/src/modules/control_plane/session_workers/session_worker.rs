@@ -23,6 +23,7 @@ use crate::modules::{
         sequences::{
             drain_release::ReleaseUnwatchedPublishes,
             fetch::Fetch,
+            fill,
             go_away::GoAway,
             malformed_track::MalformedTrackCleanup,
             new_group_request::NewGroupRequest,
@@ -513,8 +514,13 @@ impl SessionWorker {
                 handler.as_ref(),
             )
         });
+        if let UpdateVerdict::Fill(track_key, requested_fill) = &verdict {
+            fill::serve(ctx, session_id, track_key, requested_fill.clone())
+                .instrument(event_span.clone())
+                .await;
+        }
         match verdict {
-            UpdateVerdict::Done => {
+            UpdateVerdict::Done | UpdateVerdict::Fill(..) => {
                 let requested =
                     handler
                         .new_group_request()
