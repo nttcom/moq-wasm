@@ -128,6 +128,7 @@ When the user corrects a repeated mistake, fix it, add a row, and enforce it at 
 | A change to the states or transitions of code a Quint or handwritten tla-ts model describes updates the model | CI `model-sync` (`.github/scripts/check-model-sync.py`), a warning: compare the two by hand; CI `model-based-tests` for models with a `// mbt:` line; CI `model-check` holds every instance to its `// expect:` line |
 | A function is shared, not copied from another file | CI `repo-rules`, new functions whose body has 7 lines or more; not TypeScript class methods |
 | TypeScript checks after an `await` that its session or call is still the current one | Not enforced: `.agents/rules/coding-style.md` "Async / Tasks" (ESLint's `require-atomic-updates` misses it) |
+| A test captures logs or spans with a helper that keeps a second dispatcher, such as `telemetry_otlp::testing::set_default`, not raw `tracing::subscriber::set_default` | clippy `disallowed-methods` (`clippy.toml`) |
 | GitHub Actions workflow files parse and pass lint | CI `actionlint` |
 | CI runs every `tests/*/run.sh` and every Python example's and model server's tests, and a workflow starts for every path it selects a suite on | CI `repo-rules` (`.github/scripts/test_ci_runs_every_suite.py`) |
 | `Cargo.lock` matches `Cargo.toml` and formatting is clean before pushing | CI `repo-rules` (`cargo metadata --locked`) and Claude Code hook `.claude/hooks/check-push.py` |

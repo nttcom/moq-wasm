@@ -14,6 +14,10 @@ static SECOND_DISPATCHER: LazyLock<Dispatch> =
 
 /// `tracing::subscriber::set_default` for a test that captures spans or
 /// events: the callsites it shares with concurrent tests stay enabled for it.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the wrapper that keeps the second dispatcher"
+)]
 pub fn set_default(subscriber: impl Subscriber + Send + Sync + 'static) -> DefaultGuard {
     LazyLock::force(&SECOND_DISPATCHER);
     tracing::subscriber::set_default(subscriber)
