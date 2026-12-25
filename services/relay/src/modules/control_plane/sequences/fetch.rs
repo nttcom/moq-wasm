@@ -18,7 +18,7 @@ use crate::modules::{
     data_plane::{
         cache::{
             store::TrackCacheStore,
-            track_cache::{FetchRangeResolution, TrackCache},
+            track_cache::{FetchRangeResolution, ReportedLargest, TrackCache},
         },
         egress::fetch_delivery::EgressFetchRequest,
         ingress::fetch_ingest::FillBudget,
@@ -39,6 +39,7 @@ struct FetchTarget {
     track_key: TrackKey,
     start_location: moqt::object::Location,
     end_location: moqt::object::Location,
+    reported_largest: ReportedLargest,
 }
 
 struct PreparedUpstreamFetch {
@@ -359,10 +360,7 @@ impl Fetch {
         if super::subscribe::is_latched_malformed(cache_store, &target.track_key) {
             return Err(FetchError::MalformedTrack);
         }
-        let upstream_largest = table
-            .track_state(&target.track_key)
-            .and_then(|track| track.largest_location());
-        let source = self.resolve_fetch_source(&target, cache_store, upstream_largest)?;
+        let source = self.resolve_fetch_source(&target, cache_store)?;
         Ok((target, source))
     }
 
@@ -378,11 +376,16 @@ impl Fetch {
                 track_name,
                 start_location,
                 end_location,
-            } => Ok(FetchTarget {
-                track_key: TrackKey::new(track_namespace, track_name),
-                start_location,
-                end_location,
-            }),
+            } => {
+                let track_key = TrackKey::new(track_namespace, track_name);
+                let reported_largest = Self::reported_largest(table, &track_key, None);
+                Ok(FetchTarget {
+                    track_key,
+                    start_location,
+                    end_location,
+                    reported_largest,
+                })
+            }
             FetchParams::RelativeJoining {
                 joining_request_id,
                 joining_start,
@@ -406,11 +409,23 @@ impl Fetch {
         }
     }
 
+    fn reported_largest(
+        table: &InMemoryLocalPubSubDirectory,
+        track_key: &TrackKey,
+        to_joined: Option<moqt::object::Location>,
+    ) -> ReportedLargest {
+        ReportedLargest {
+            by_publishers: table
+                .track_state(track_key)
+                .and_then(|track| track.largest_location()),
+            to_joined,
+        }
+    }
+
     fn resolve_fetch_source(
         &self,
         target: &FetchTarget,
         cache_store: &TrackCacheStore,
-        upstream_largest: Option<moqt::object::Location>,
     ) -> Result<Option<CacheTarget>, FetchError> {
         let start_location = target.start_location;
         let end_location = target.end_location;
@@ -422,8 +437,11 @@ impl Fetch {
             );
             return Ok(None);
         };
-        let source = match cache.resolve_fetch_range(start_location, end_location, upstream_largest)
-        {
+        let source = match cache.resolve_fetch_range(
+            start_location,
+            end_location,
+            target.reported_largest,
+        ) {
             FetchRangeResolution::Serve { end_location } => Some(CacheTarget {
                 cache,
                 end_location,
@@ -453,7 +471,11 @@ impl Fetch {
     /// upstream FETCH_OK gives it and no object is waited for.
     fn serve_at_hand(target: &FetchTarget, cache_store: &TrackCacheStore) -> Option<CacheTarget> {
         let cache = cache_store.get(&target.track_key)?;
-        let end_location = cache.known_end_location(target.start_location, target.end_location)?;
+        let end_location = cache.known_end_location(
+            target.start_location,
+            target.end_location,
+            target.reported_largest,
+        )?;
         Some(CacheTarget {
             cache,
             end_location,
@@ -512,10 +534,16 @@ impl Fetch {
             return Err(FetchError::TrackNotFound);
         }
 
+        let reported_largest = Self::reported_largest(
+            table,
+            &downstream_sub.track_key,
+            downstream_sub.joining_location,
+        );
         Ok(FetchTarget {
             track_key: downstream_sub.track_key,
             start_location,
             end_location,
+            reported_largest,
         })
     }
 }
@@ -526,6 +554,7 @@ mod tests {
 
     use super::*;
     use crate::modules::auth::test_support::RunningRelay;
+    use crate::modules::cascading::route_registry::NoopRelayRouteRegistry;
     use crate::modules::control_plane::sequences::{
         downstream_publish::{DownstreamPublish, PublishOffer},
         malformed_track::MalformedTrackCleanup,
@@ -539,8 +568,8 @@ mod tests {
     use crate::modules::{
         auth::{
             test_support::{
-                app_token, connect_client, connect_draft18_client, spawn_draft18_relay,
-                spawn_relay_and_connect_client,
+                app_token, connect_client, connect_draft14_client, connect_draft18_client,
+                spawn_draft18_relay, spawn_relay_and_connect_client, spawn_relay_offering,
             },
             verified_token::VerifiedToken,
         },
@@ -565,7 +594,7 @@ mod tests {
                 publish_namespace, subscribe_track,
             },
             relay_harness::fixtures::{
-                cached_object::{insert_closed_group, open_group},
+                cached_object::{insert_aborted_group, insert_closed_group, open_group},
                 location,
                 subscription::{unknown_track_properties, upstream_subscription_with},
             },
@@ -574,7 +603,10 @@ mod tests {
             settle, within,
         },
     };
-    use moqt::subscribe::{FilterType, SubscribeOption};
+    use moqt::{
+        publish::{GroupBoundary, OutgoingObject},
+        subscribe::{FilterType, SubscribeOption},
+    };
 
     const CATALOG: &[u8] = b"catalog";
 
@@ -2064,5 +2096,228 @@ mod tests {
 
         // Assert
         assert_eq!(payloads(&objects), vec![CATALOG]);
+    }
+
+    async fn write_object(publisher: &TrackPublisher, group: GroupBoundary, payload: &'static str) {
+        let object = OutgoingObject::plain(group, bytes::Bytes::from_static(payload.as_bytes()));
+        publisher
+            .origin
+            .write(&ns(NAMESPACE), &TrackName::from(TRACK), object)
+            .await
+            .unwrap();
+    }
+
+    fn spawn_relay_for_both_drafts() -> RunningRelay {
+        spawn_relay_offering(
+            app_token(Some(""), Some("")),
+            Arc::new(NoopRelayRouteRegistry),
+            &[moqt::Version::Draft18, moqt::Version::Draft14],
+        )
+    }
+
+    /// A viewer subscribed with the Largest Object filter.
+    struct Viewer {
+        session: moqt::Session,
+        subscription: moqt::Subscription,
+        live: moqt::TrackReader,
+    }
+
+    impl Viewer {
+        async fn join(
+            relay: &RunningRelay,
+            connect: impl AsyncFn(&RunningRelay) -> moqt::Session,
+        ) -> Self {
+            let session = connect(relay).await;
+            let subscription = subscribe_track(&session, SubscribeOption::default()).await;
+            let live = moqt::TrackReader::new(
+                within(session.subscriber().accept_data_receiver(&subscription))
+                    .await
+                    .unwrap(),
+            );
+            Self {
+                session,
+                subscription,
+                live,
+            }
+        }
+
+        /// Waits until the relay has delivered, and so cached, the next object.
+        async fn receive(&mut self, payload: &str) {
+            let object = within(self.live.next_object()).await.unwrap().unwrap();
+            assert_eq!(&object.payload[..], payload.as_bytes());
+        }
+
+        async fn current_group(&self) -> Vec<String> {
+            fetch_current_group(&self.session, &self.subscription)
+                .await
+                .into_iter()
+                .map(|object| String::from_utf8(object.payload.to_vec()).unwrap())
+                .collect()
+        }
+    }
+
+    const WHOLE_GROUP: [&str; 4] = ["group-a", "group-b", "group-c", "group-d"];
+
+    /// The first viewer watches `group-a` and `group-b` and leaves, the relay
+    /// unsubscribes, and the publisher writes `group-c` and `group-d`.
+    async fn leave_in_the_middle_of_a_group(
+        relay: &RunningRelay,
+        connect: impl AsyncFn(&RunningRelay) -> moqt::Session,
+    ) -> TrackPublisher {
+        let mut publisher = TrackPublisher::retaining_every_object(relay).await;
+        let mut first = Viewer::join(relay, connect).await;
+        write_object(&publisher, GroupBoundary::Next, "group-a").await;
+        first.receive("group-a").await;
+        write_object(&publisher, GroupBoundary::Within, "group-b").await;
+        first.receive("group-b").await;
+        drop(first);
+        publisher.next_unsubscribe().await;
+        write_object(&publisher, GroupBoundary::Within, "group-c").await;
+        write_object(&publisher, GroupBoundary::Within, "group-d").await;
+        publisher
+    }
+
+    async fn a_rejoined_viewer_fetches_the_whole_group(
+        connect: impl AsyncFn(&RunningRelay) -> moqt::Session,
+    ) {
+        // Arrange
+        let relay = spawn_relay_for_both_drafts();
+        let publisher = leave_in_the_middle_of_a_group(&relay, &connect).await;
+        let second = Viewer::join(&relay, &connect).await;
+
+        // Act
+        let objects = second.current_group().await;
+
+        // Assert
+        assert_eq!(objects, WHOLE_GROUP);
+        assert_eq!(publisher.fetches_received(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_rejoined_draft14_viewer_fetches_the_objects_published_while_nobody_watched() {
+        a_rejoined_viewer_fetches_the_whole_group(connect_draft14_client).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_rejoined_draft18_viewer_fetches_the_objects_published_while_nobody_watched() {
+        a_rejoined_viewer_fetches_the_whole_group(connect_draft18_client).await;
+    }
+
+    async fn a_rejoined_viewer_fetches_the_group_still_being_written(
+        connect: impl AsyncFn(&RunningRelay) -> moqt::Session,
+    ) {
+        // Arrange: the relay receives the group again from `group-e` on
+        let relay = spawn_relay_for_both_drafts();
+        let publisher = leave_in_the_middle_of_a_group(&relay, &connect).await;
+        let mut second = Viewer::join(&relay, &connect).await;
+        write_object(&publisher, GroupBoundary::Within, "group-e").await;
+        second.receive("group-e").await;
+
+        // Act
+        let objects = second.current_group().await;
+
+        // Assert: the joined Largest Object ends the range before `group-e`
+        assert_eq!(objects, WHOLE_GROUP);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_rejoined_draft14_viewer_fetches_the_group_still_being_written() {
+        a_rejoined_viewer_fetches_the_group_still_being_written(connect_draft14_client).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_rejoined_draft18_viewer_fetches_the_group_still_being_written() {
+        a_rejoined_viewer_fetches_the_group_still_being_written(connect_draft18_client).await;
+    }
+
+    async fn a_viewer_fetches_past_the_prefix_an_earlier_fetch_cached(
+        connect: impl AsyncFn(&RunningRelay) -> moqt::Session,
+    ) {
+        // Arrange: a first viewer's Joining FETCH brings only `group-a` and
+        // `group-b` into the cache, then the publisher writes on
+        let relay = spawn_relay_for_both_drafts();
+        let mut publisher = TrackPublisher::retaining_every_object(&relay).await;
+        write_object(&publisher, GroupBoundary::Next, "group-a").await;
+        write_object(&publisher, GroupBoundary::Within, "group-b").await;
+        let first = Viewer::join(&relay, &connect).await;
+        assert_eq!(first.current_group().await, ["group-a", "group-b"]);
+        drop(first);
+        publisher.next_unsubscribe().await;
+        write_object(&publisher, GroupBoundary::Within, "group-c").await;
+        write_object(&publisher, GroupBoundary::Within, "group-d").await;
+        let second = Viewer::join(&relay, &connect).await;
+
+        // Act
+        let objects = second.current_group().await;
+
+        // Assert
+        assert_eq!(objects, WHOLE_GROUP);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_draft14_viewer_fetches_past_the_prefix_an_earlier_fetch_cached() {
+        a_viewer_fetches_past_the_prefix_an_earlier_fetch_cached(connect_draft14_client).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_draft18_viewer_fetches_past_the_prefix_an_earlier_fetch_cached() {
+        a_viewer_fetches_past_the_prefix_an_earlier_fetch_cached(connect_draft18_client).await;
+    }
+
+    async fn a_viewer_joining_a_live_track_is_served_from_the_cache(
+        connect: impl AsyncFn(&RunningRelay) -> moqt::Session,
+    ) {
+        // Arrange: the relay fetched `group-a`, written before it subscribed,
+        // and received `group-b` live
+        let relay = spawn_relay_for_both_drafts();
+        let publisher = TrackPublisher::retaining_every_object(&relay).await;
+        write_object(&publisher, GroupBoundary::Next, "group-a").await;
+        let mut first = Viewer::join(&relay, &connect).await;
+        assert_eq!(first.current_group().await, ["group-a"]);
+        write_object(&publisher, GroupBoundary::Within, "group-b").await;
+        first.receive("group-b").await;
+        let late = Viewer::join(&relay, &connect).await;
+
+        // Act
+        let objects = late.current_group().await;
+
+        // Assert: only the first viewer's FETCH went upstream
+        assert_eq!(objects, ["group-a", "group-b"]);
+        assert_eq!(publisher.fetches_received(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_draft14_viewer_joining_a_live_track_causes_no_upstream_fetch() {
+        a_viewer_joining_a_live_track_is_served_from_the_cache(connect_draft14_client).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_draft18_viewer_joining_a_live_track_causes_no_upstream_fetch() {
+        a_viewer_joining_a_live_track_is_served_from_the_cache(connect_draft18_client).await;
+    }
+
+    #[tokio::test]
+    async fn a_joining_fetch_of_an_ended_subscription_is_not_cut_before_its_largest_object() {
+        // Arrange: the subscription was accepted at (0, 3), the cache left the
+        // group at (0, 1) and no publisher remains
+        let (table, _signals) = table_with_ended_client_subscription(Some(location(0, 3)));
+        let cache_store = Arc::new(TrackCacheStore::new());
+        insert_aborted_group(&cache_store.get_or_create(&track_key()), 0, &[0, 1]);
+        let handler = MockFetchHandler::fetching(relative_joining_fetch_params(100));
+        let oks = handler.oks.clone();
+        let errors = handler.errors.clone();
+
+        // Act
+        handle_joining_fetch(table, cache_store, handler).await;
+        wait_until(|| !oks.lock().unwrap().is_empty() || !errors.lock().unwrap().is_empty())
+            .await
+            .expect("the FETCH should be answered");
+
+        // Assert
+        assert_eq!(*oks.lock().unwrap(), vec![]);
+        assert_eq!(
+            *errors.lock().unwrap(),
+            vec![RequestErrorCode::TrackDoesNotExist]
+        );
     }
 }

@@ -395,7 +395,10 @@ mod tests {
     use crate::modules::test_support::ns;
     use crate::modules::{
         auth::verified_token::VerifiedToken,
-        data_plane::cache::{subgroup_key::SubgroupKey, track_cache::FetchRangeResolution},
+        data_plane::cache::{
+            subgroup_key::SubgroupKey,
+            track_cache::{FetchRangeResolution, ReportedLargest},
+        },
         session::{running_fetches::RunningFetches, session_event::SessionEvent},
         test_support::{
             mock_session::{
@@ -516,7 +519,8 @@ mod tests {
         fill(&cache, status_object(1, 0, ObjectStatus::Normal)).unwrap();
 
         // Act
-        let resolution = cache.resolve_fetch_range(location(0, 0), location(1, 1), None);
+        let resolution =
+            cache.resolve_fetch_range(location(0, 0), location(1, 1), ReportedLargest::default());
 
         // Assert: only a completed FETCH known range may cover this historical gap.
         assert_eq!(resolution, FetchRangeResolution::NotCovered);
@@ -684,9 +688,11 @@ mod tests {
             ingested.result.as_ref().err()
         );
         assert_eq!(
-            ingested
-                .cache
-                .resolve_fetch_range(location(0, 0), location(0, 3), None),
+            ingested.cache.resolve_fetch_range(
+                location(0, 0),
+                location(0, 3),
+                ReportedLargest::default()
+            ),
             FetchRangeResolution::Serve {
                 end_location: location(0, 3)
             }
@@ -722,9 +728,11 @@ mod tests {
             ingested.result.as_ref().err()
         );
         assert_eq!(
-            ingested
-                .cache
-                .resolve_fetch_range(location(0, 0), location(0, 3), None),
+            ingested.cache.resolve_fetch_range(
+                location(0, 0),
+                location(0, 3),
+                ReportedLargest::default()
+            ),
             FetchRangeResolution::NotCovered
         );
         assert!(
@@ -1182,7 +1190,8 @@ mod tests {
         fill(&cache, stream_object(0, 0)).unwrap();
 
         // Act
-        let resolution = cache.resolve_fetch_range(location(0, 0), location(0, 1), None);
+        let resolution =
+            cache.resolve_fetch_range(location(0, 0), location(0, 1), ReportedLargest::default());
 
         // Assert: only Fetch::End may register the filled range as known.
         assert_eq!(resolution, FetchRangeResolution::NotCovered);

@@ -190,6 +190,7 @@ mod tests {
                 track_key: TrackKey::new(ns("ns"), "track"),
                 start_location: location(0, 0),
                 end_location: location(1, 0),
+                reported_largest: Default::default(),
             },
             ctx: RelayContext {
                 namespaces,
@@ -299,6 +300,7 @@ mod tests {
                 track_key: TrackKey::new(ns("ns"), "track"),
                 start_location: location(0, 0),
                 end_location: location(1, 0),
+                reported_largest: Default::default(),
             },
             ctx: RelayContext {
                 namespaces,
@@ -355,6 +357,7 @@ mod tests {
                 track_key: TrackKey::new(ns("ns"), "track"),
                 start_location: location(0, 0),
                 end_location: location(1, 0),
+                reported_largest: Default::default(),
             },
             ctx: RelayContext {
                 namespaces,

@@ -9,7 +9,7 @@ use crate::modules::{
         cached_object::{CacheStamp, RETENTION_LIMIT},
         disk_cache::DiskCacheTask,
         store::TrackCacheStore,
-        track_cache::FetchRangeResolution,
+        track_cache::{FetchRangeResolution, ReportedLargest},
     },
     domain::track_key::TrackKey,
     test_support::relay_harness::{
@@ -191,11 +191,11 @@ async fn a_fetch_over_a_deleted_segment_goes_upstream() {
     ingest_past_the_byte_cap(&track).await;
 
     // Act
-    let resolution =
-        track
-            .harness
-            .cache()
-            .resolve_fetch_range(location(0, 0), location(0, 1), None);
+    let resolution = track.harness.cache().resolve_fetch_range(
+        location(0, 0),
+        location(0, 1),
+        ReportedLargest::default(),
+    );
 
     // Assert
     assert_eq!(resolution, FetchRangeResolution::NotCovered);
