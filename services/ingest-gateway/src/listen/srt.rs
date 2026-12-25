@@ -43,6 +43,8 @@ const RELAY_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// srt-tokio waits forever on a caller it can neither accept nor reject, such
 /// as one whose conclusion has no HSREQ extension.
 const ACCEPT_TIMEOUT: Duration = Duration::from_secs(10);
+/// SRT's keepalives hold a caller that sends no data connected forever.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub async fn run_srt_listener(
     addr: String,
@@ -179,8 +181,7 @@ async fn publish(
     for (data, arrived_at) in backlog {
         push(data, arrived_at)?;
     }
-    while let Some(packet) = socket.next().await {
-        let (_, data) = packet.context("receive from the SRT caller")?;
+    while let Some(data) = next_data(&mut socket).await? {
         push(data, wall_clock())?;
     }
     for event in demuxer.finish()? {
@@ -197,6 +198,18 @@ async fn publish(
         "SRT stream ended"
     );
     Ok(())
+}
+
+/// `None` once the caller ends its stream.
+async fn next_data<S>(socket: &mut S) -> Result<Option<Bytes>>
+where
+    S: Stream<Item = io::Result<(Instant, Bytes)>> + Unpin,
+{
+    let packet = timeout(IDLE_TIMEOUT, socket.next())
+        .await
+        .context("the SRT caller stopped sending")?;
+    let packet = packet.transpose().context("receive from the SRT caller")?;
+    Ok(packet.map(|(_, data)| data))
 }
 
 /// Stamps each packet on receipt so that the backlog keeps its arrival times
@@ -878,6 +891,23 @@ mod tests {
         // Assert
         assert!(result.is_err());
         assert!(started.elapsed() >= RELAY_CONNECT_TIMEOUT);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_connected_caller_that_stops_sending_is_given_up() {
+        // Arrange
+        let packet = Ok((Instant::now(), Bytes::from_static(b"ts")));
+        let mut socket = stream::iter([packet]).chain(stream::pending());
+        let started = tokio::time::Instant::now();
+
+        // Act
+        let sent = next_data(&mut socket).await;
+        let idle = timeout(IDLE_TIMEOUT * 2, next_data(&mut socket)).await;
+
+        // Assert
+        assert_eq!(sent.unwrap().as_deref(), Some(b"ts".as_slice()));
+        assert!(idle.expect("the caller is still waited for").is_err());
+        assert_eq!(started.elapsed(), IDLE_TIMEOUT);
     }
 
     #[tokio::test]
