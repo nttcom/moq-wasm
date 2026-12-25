@@ -3,7 +3,10 @@ use std::{collections::VecDeque, fmt, time::Duration};
 use bytes::Bytes;
 
 use crate::{
-    modules::moqt::domains::fetch_range::{FetchRangeError, resolve_fetch_range},
+    modules::moqt::{
+        control_plane::control_messages::key_value_pair::{KeyValuePair, VariantType},
+        domains::fetch_range::{FetchRangeError, resolve_fetch_range},
+    },
     object::{ExtensionHeaders, ForwardingPreference, Location},
 };
 
@@ -16,16 +19,41 @@ pub(super) struct CachedObject {
     pub(super) payload: Bytes,
 }
 
+/// The payload and extension header bytes one `Retention::For` cache holds,
+/// unless its newest object alone is larger.
+const MAX_CACHED_BYTES: usize = 64 * 1024 * 1024;
+
 struct Entry {
     object: CachedObject,
     cached_at: Duration,
+}
+
+impl Entry {
+    fn bytes(&self) -> usize {
+        let extensions: usize = self
+            .object
+            .extension_headers
+            .key_value_pairs
+            .iter()
+            .map(|pair| {
+                size_of::<KeyValuePair>()
+                    + match &pair.value {
+                        VariantType::Odd(value) => value.len(),
+                        VariantType::Even(_) => 0,
+                    }
+            })
+            .sum();
+        self.object.payload.len() + extensions
+    }
 }
 
 /// How long a track's cache keeps each object for FETCH.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Retention {
     /// Each object is served until this long after it was written, so
-    /// `Duration::ZERO` serves none.
+    /// `Duration::ZERO` serves none. A track also holds at most 64 MiB of
+    /// payload and extension header bytes: writing beyond that drops the oldest
+    /// objects first, however young, and never the newest one.
     For(Duration),
     /// Only the newest object is served, however old it is.
     NewestOnly,
@@ -45,6 +73,7 @@ impl fmt::Display for Retention {
 pub(super) struct ObjectCache {
     retention: Retention,
     entries: VecDeque<Entry>,
+    cached_bytes: usize,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -62,6 +91,7 @@ impl ObjectCache {
         Self {
             retention,
             entries: VecDeque::new(),
+            cached_bytes: 0,
         }
     }
 
@@ -72,12 +102,26 @@ impl ObjectCache {
     pub(super) fn insert(&mut self, object: CachedObject, now: Duration) {
         if self.retention == Retention::NewestOnly {
             self.entries.clear();
+            self.cached_bytes = 0;
         }
-        self.entries.push_back(Entry {
+        let entry = Entry {
             object,
             cached_at: now,
-        });
+        };
+        self.cached_bytes += entry.bytes();
+        self.entries.push_back(entry);
         self.evict_expired(now);
+        if matches!(self.retention, Retention::For(_)) {
+            while self.cached_bytes > MAX_CACHED_BYTES && self.entries.len() > 1 {
+                self.evict_oldest();
+            }
+        }
+    }
+
+    fn evict_oldest(&mut self) {
+        if let Some(entry) = self.entries.pop_front() {
+            self.cached_bytes -= entry.bytes();
+        }
     }
 
     pub(super) fn evict_expired(&mut self, now: Duration) {
@@ -89,7 +133,7 @@ impl ObjectCache {
             .front()
             .is_some_and(|entry| now.saturating_sub(entry.cached_at) >= retention)
         {
-            self.entries.pop_front();
+            self.evict_oldest();
         }
     }
 
@@ -332,6 +376,18 @@ mod tests {
 
         use super::*;
 
+        fn size() -> impl Strategy<Value = usize> {
+            prop_oneof![
+                Just(0),
+                Just(1),
+                Just(MAX_CACHED_BYTES / 4),
+                Just(MAX_CACHED_BYTES / 2),
+                Just(MAX_CACHED_BYTES),
+                Just(MAX_CACHED_BYTES + 1),
+                0..MAX_CACHED_BYTES / 3,
+            ]
+        }
+
         #[derive(Debug, Clone, Copy)]
         enum Step {
             Insert,
@@ -413,6 +469,53 @@ mod tests {
                             );
                         }
                     }
+                }
+            }
+
+            #[test]
+            fn keeps_the_newest_objects_that_fit_in_the_byte_limit(
+                sizes in proptest::collection::vec((size(), size()), 1..12),
+            ) {
+                // Arrange
+                let bytes = Bytes::from(vec![0; MAX_CACHED_BYTES + 1]);
+                let mut cache = ObjectCache::new(Retention::For(Duration::MAX));
+                let mut written: Vec<usize> = Vec::new();
+
+                for (payload, extension) in sizes {
+                    // Act
+                    let group_id = written.len() as u64;
+                    cache.insert(
+                        CachedObject {
+                            payload: bytes.slice(..payload),
+                            extension_headers: ExtensionHeaders::from_immutable_extensions(
+                                vec![bytes.slice(..extension)],
+                            ),
+                            ..object(group_id, 0)
+                        },
+                        START,
+                    );
+                    written.push(payload + extension);
+
+                    // Assert: the longest run of newest objects within the limit, never
+                    // fewer than the newest one
+                    let mut total = 0;
+                    let fitting = written
+                        .iter()
+                        .rev()
+                        .take_while(|size| {
+                            total += **size + size_of::<KeyValuePair>();
+                            total <= MAX_CACHED_BYTES
+                        })
+                        .count()
+                        .max(1);
+                    let kept: Vec<u64> = cache
+                        .entries
+                        .iter()
+                        .map(|entry| entry.object.location.group_id)
+                        .collect();
+                    let expected: Vec<u64> =
+                        (group_id + 1 - fitting as u64..=group_id).collect();
+                    prop_assert_eq!(kept, expected);
                 }
             }
 
