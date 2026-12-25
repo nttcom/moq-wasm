@@ -10,6 +10,8 @@ cd "$(dirname "$0")"
 QUINT=${QUINT:-"npx --yes @informalsystems/quint@0.34.0"}
 # The Apalache release quint 0.34.0 uses; quint keeps it under QUINT_HOME.
 APALACHE_VERSION=0.62.4
+# Of the release asset apalache.tgz, as in the release's sha256sum.txt.
+APALACHE_SHA256=8ac8488422c30d552735bae11b92a2d014d8e02e8608702acc08f9a2d8a9abb2
 apalache_dist=${QUINT_HOME:-$HOME/.quint}/apalache-dist-$APALACHE_VERSION
 
 # Each instance module is preceded by `// expect: ok` (its `safety` holds) or
@@ -25,8 +27,18 @@ if [ ! -x "$apalache_dist/apalache/bin/apalache-mc" ]; then
   # runs never see or overwrite a partial distribution.
   mkdir -p "$apalache_dist"
   download_dir=$(mktemp -d "$apalache_dist/download-XXXXXX")
-  if ! curl -fsSL "https://github.com/apalache-mc/apalache/releases/download/v$APALACHE_VERSION/apalache.tgz" |
-    tar -xz -C "$download_dir"; then
+  if ! curl -fsSL -o "$download_dir/apalache.tgz" \
+      "https://github.com/apalache-mc/apalache/releases/download/v$APALACHE_VERSION/apalache.tgz"; then
+    rm -rf "$download_dir"
+    exit 1
+  fi
+  actual=$( (sha256sum "$download_dir/apalache.tgz" 2>/dev/null || shasum -a 256 "$download_dir/apalache.tgz") | cut -d' ' -f1)
+  if [ "$actual" != "$APALACHE_SHA256" ]; then
+    echo "apalache.tgz has SHA-256 $actual, expected $APALACHE_SHA256" >&2
+    rm -rf "$download_dir"
+    exit 1
+  fi
+  if ! tar -xzf "$download_dir/apalache.tgz" -C "$download_dir"; then
     rm -rf "$download_dir"
     exit 1
   fi
