@@ -7,7 +7,8 @@ use crate::{
         SLICES, SPS, SequenceParameterSet, VPS, nal_unit_type,
     },
     parameter_sets::{
-        NalDecoderConfig, NalKind, put_parameter_sets, read_parameter_sets, read_record,
+        NalDecoderConfig, NalKind, put_parameter_sets, read_parameter_set, read_parameter_sets,
+        read_record,
     },
     sample::VideoConfig,
 };
@@ -15,6 +16,9 @@ use crate::{
 const CONFIGURATION_VERSION: u8 = 1;
 /// configurationVersion to lengthSizeMinusOne; numOfArrays follows.
 const FIXED_LENGTH: usize = 22;
+
+/// The VPS, SPS and PPS IDs H.265 §7.4.3 has.
+const MAX_PARAMETER_SETS: [usize; 3] = [16, 16, 64];
 
 /// HEVCDecoderConfigurationRecord (ISO/IEC 14496-15 §8.3.3.1.2).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,16 +63,23 @@ impl HevcDecoderConfigurationRecord {
             pps: Vec::new(),
         };
         let mut offset = FIXED_LENGTH + 1;
+        let [max_vps, max_sps, max_pps] = MAX_PARAMETER_SETS;
+        let mut total_bytes = 0;
         for _ in 0..data[FIXED_LENGTH] {
             let header = read_record(data, &mut offset, 3)?;
             let count = usize::from(u16::from_be_bytes([header[1], header[2]]));
-            let sets = read_parameter_sets(data, &mut offset, count)?;
-            match header[0] & 0x3F {
-                VPS => record.vps = sets,
-                SPS => record.sps = sets,
-                PPS => record.pps = sets,
-                _ => {}
-            }
+            let (sets, max_count) = match header[0] & 0x3F {
+                VPS => (&mut record.vps, max_vps),
+                SPS => (&mut record.sps, max_sps),
+                PPS => (&mut record.pps, max_pps),
+                _ => {
+                    for _ in 0..count {
+                        read_parameter_set(data, &mut offset)?;
+                    }
+                    continue;
+                }
+            };
+            *sets = read_parameter_sets(data, &mut offset, count, max_count, &mut total_bytes)?;
         }
         Ok(record)
     }
@@ -152,7 +163,7 @@ impl HevcDecoderConfigurationRecord {
 }
 
 impl NalDecoderConfig for HevcDecoderConfigurationRecord {
-    const PARAMETER_SET_KINDS: usize = 3;
+    const MAX_PARAMETER_SETS: &'static [usize] = &MAX_PARAMETER_SETS;
     const SEQUENCE_PARAMETER_SET: usize = 1;
 
     fn nal_kind(nal: &[u8]) -> NalKind {
@@ -353,5 +364,17 @@ mod tests {
 
         // Act / Assert
         assert!(tracker.track(&delimiter).unwrap().is_none());
+    }
+
+    #[test]
+    fn rejects_more_parameter_sets_than_h265_has_ids() {
+        // Arrange
+        let mut record = hevc_fixture_record();
+        record.vps = (0..17)
+            .map(|index| Bytes::from(vec![0x40, index]))
+            .collect();
+
+        // Act / Assert
+        assert!(HevcDecoderConfigurationRecord::parse(&record.to_bytes()).is_err());
     }
 }
