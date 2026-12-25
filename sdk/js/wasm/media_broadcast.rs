@@ -166,7 +166,7 @@ impl MediaBroadcast {
     /// `<track>_cmaf` (draft-ietf-moq-cmsf-01), sent only while a subscriber
     /// takes it and reported to `on_demand_change` under that name.
     /// With `audio_datagrams`, the audio travels in datagrams
-    /// (draft-ietf-moq-transport-14 §10.3) and the catalog marks it; on a
+    /// (draft-ietf-moq-transport-18 §11.3) and the catalog marks it; on a
     /// session that cannot send datagrams the first audio a subscriber takes
     /// stops the source, and the next push rejects with the cause. With
     /// `audio_dred`, the catalog marks the audio as carrying DRED, which the

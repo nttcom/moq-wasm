@@ -941,7 +941,7 @@ def connect(
     """Connect to a MoQT relay (`moqt://` QUIC, `https://` WebTransport, `wss://` WebSocket) with optional JWT `token`.
 
     Use with `async with` or `await` + `close()`. Raises `RuntimeError` on failure or 30 s handshake timeout.
-    `versions` lists drafts to offer, most preferred first (default: draft-18 then draft-14).
+    `versions` lists drafts to offer, most preferred first (default: draft-18).
 
     With `refresh_token` (requires `token`, else `ValueError`), the callback runs 5 min before `exp`
     (or halfway through shorter lifetimes) with the current token and must return a token for the same

@@ -1,6 +1,6 @@
 # moq-wasm (Rust)
 
-Async Rust SDK for Media over QUIC Transport (MoQT) relays, matching the [JavaScript](https://github.com/nttcom/moq-wasm/blob/master/sdk/js/README.md) and [Python](https://github.com/nttcom/moq-wasm/blob/master/sdk/python/README.md) SDKs. Clients offer draft-18 first, then draft-14.
+Async Rust SDK for Media over QUIC Transport (MoQT) relays, matching the [JavaScript](https://github.com/nttcom/moq-wasm/blob/master/sdk/js/README.md) and [Python](https://github.com/nttcom/moq-wasm/blob/master/sdk/python/README.md) SDKs. Clients offer draft-18 by default.
 
 ## What's included
 
