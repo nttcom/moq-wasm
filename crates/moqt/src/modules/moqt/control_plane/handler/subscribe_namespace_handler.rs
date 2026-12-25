@@ -5,18 +5,20 @@ use std::sync::Arc;
 
 use crate::{
     Redirect,
-    modules::moqt::{
-        control_plane::{
-            control_messages::messages::{
-                namespace_ok::NamespaceOk, subscribe_namespace::SubscribeNamespace,
+    modules::{
+        moqt::{
+            control_plane::{
+                control_messages::messages::{
+                    namespace_ok::NamespaceOk, subscribe_namespace::SubscribeNamespace,
+                },
+                error_codes::{RequestErrorCode, RequestKind},
+                handler::response_guard::ResponseGuard,
+                namespace_interest::NamespaceInterest,
             },
-            error_codes::{RequestErrorCode, RequestKind},
-            handler::response_guard::ResponseGuard,
-            namespace_interest::NamespaceInterest,
+            domains::connection::{Connection, WireRequestId},
         },
-        domains::connection::Connection,
+        transport::transport_send_stream::TransportSendError,
     },
-    modules::transport::transport_send_stream::TransportSendError,
 };
 
 #[derive(Debug, Clone)]
@@ -34,7 +36,7 @@ pub struct SubscribeNamespaceHandler {
 impl SubscribeNamespaceHandler {
     /// The Request ID this request arrived under; identifies the subscription.
     pub fn request_id(&self) -> u64 {
-        self.guard.request_id()
+        self.guard.request_id().get()
     }
 
     pub fn trace_context(&self) -> Option<&TraceContext> {
@@ -63,7 +65,7 @@ impl SubscribeNamespaceHandler {
             connection,
             RequestSummary::new(
                 RequestKind::SubscribeNamespace,
-                subscribe_namespace.request_id,
+                WireRequestId::new(subscribe_namespace.request_id),
                 Some(&subscribe_namespace.track_namespace_prefix),
                 None,
             ),
@@ -79,7 +81,7 @@ impl SubscribeNamespaceHandler {
 
     pub async fn ok(&self) -> Result<(), TransportSendError> {
         let publish_namespace_ok = NamespaceOk {
-            request_id: self.guard.request_id(),
+            request_id: self.guard.request_id().get(),
         };
         self.guard
             .accept(OutgoingResponse::SubscribeNamespaceOk(publish_namespace_ok))

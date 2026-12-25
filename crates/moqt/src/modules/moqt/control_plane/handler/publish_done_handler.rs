@@ -1,8 +1,11 @@
-use crate::modules::moqt::control_plane::error_codes::PublishDoneCode;
+use crate::modules::moqt::{
+    control_plane::error_codes::PublishDoneCode,
+    domains::connection::{LogicalId, RequestRef, WireRequestId},
+};
 
 #[derive(Clone, Debug)]
 pub struct PublishDoneHandler {
-    request_id: u64,
+    request: RequestRef,
     status_code: PublishDoneCode,
     stream_count: u64,
     error_reason: String,
@@ -10,13 +13,13 @@ pub struct PublishDoneHandler {
 
 impl PublishDoneHandler {
     pub(crate) fn new(
-        request_id: u64,
+        request: RequestRef,
         status_code: PublishDoneCode,
         stream_count: u64,
         error_reason: String,
     ) -> Self {
         Self {
-            request_id,
+            request,
             status_code,
             stream_count,
             error_reason,
@@ -24,11 +27,22 @@ impl PublishDoneHandler {
     }
 
     pub fn request_id(&self) -> u64 {
-        self.request_id
+        self.request.logical_without_router().get()
     }
 
-    pub(crate) fn with_request_id(self, request_id: u64) -> Self {
-        Self { request_id, ..self }
+    pub(crate) fn request(&self) -> RequestRef {
+        self.request
+    }
+
+    pub(crate) fn wire_request_id(&self) -> Option<WireRequestId> {
+        self.request.wire()
+    }
+
+    pub(crate) fn with_request_id(self, request_id: LogicalId) -> Self {
+        Self {
+            request: RequestRef::Logical(request_id),
+            ..self
+        }
     }
 
     pub fn status_code(&self) -> PublishDoneCode {

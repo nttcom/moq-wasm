@@ -370,7 +370,7 @@ impl Driver {
         let incoming = wait(Version::Draft14.accept_uni_stream(stream))
             .unwrap()
             .expect("a subgroup stream header");
-        let IncomingStream::Subgroup(mut receiver) = incoming else {
+        let IncomingStream::Subgroup(_, mut receiver) = incoming else {
             panic!("expected a subgroup stream");
         };
         assert!(

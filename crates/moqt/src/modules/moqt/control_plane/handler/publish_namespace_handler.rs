@@ -5,22 +5,24 @@ use std::sync::Arc;
 
 use crate::{
     Redirect,
-    modules::moqt::{
-        control_plane::{
-            control_messages::messages::{
-                namespace_ok::NamespaceOk, publish_namespace::PublishNamespace,
+    modules::{
+        moqt::{
+            control_plane::{
+                control_messages::messages::{
+                    namespace_ok::NamespaceOk, publish_namespace::PublishNamespace,
+                },
+                error_codes::{RequestErrorCode, RequestKind},
+                handler::response_guard::ResponseGuard,
             },
-            error_codes::{RequestErrorCode, RequestKind},
-            handler::response_guard::ResponseGuard,
+            domains::connection::{Connection, LogicalId, WireRequestId},
         },
-        domains::connection::Connection,
+        transport::transport_send_stream::TransportSendError,
     },
-    modules::transport::transport_send_stream::TransportSendError,
 };
 
 #[derive(Debug, Clone)]
 pub struct PublishNamespaceHandler {
-    request_id: u64,
+    request_id: LogicalId,
     pub track_namespace: TrackNamespace,
     trace_context: Option<TraceContext>,
     pub(super) guard: ResponseGuard,
@@ -49,10 +51,7 @@ impl PublishNamespaceHandler {
 
     fn with_guard(guard: ResponseGuard, publish_namespace: PublishNamespace) -> Self {
         Self {
-            request_id: guard
-                .connection()
-                .register_request(publish_namespace.request_id)
-                .get(),
+            request_id: guard.connection().register_request(guard.request_id()),
             guard,
             trace_context: publish_namespace.trace_context,
             track_namespace: publish_namespace.track_namespace,
@@ -60,12 +59,12 @@ impl PublishNamespaceHandler {
     }
 
     pub fn request_id(&self) -> u64 {
-        self.request_id
+        self.request_id.get()
     }
 
     pub async fn ok(&self) -> Result<(), TransportSendError> {
         let publish_namespace_ok = NamespaceOk {
-            request_id: self.guard.request_id(),
+            request_id: self.guard.request_id().get(),
         };
         self.guard
             .accept(OutgoingResponse::PublishNamespaceOk(publish_namespace_ok))
@@ -98,7 +97,7 @@ impl PublishNamespaceHandler {
 fn summary(publish_namespace: &PublishNamespace) -> RequestSummary {
     RequestSummary::new(
         RequestKind::PublishNamespace,
-        publish_namespace.request_id,
+        WireRequestId::new(publish_namespace.request_id),
         Some(&publish_namespace.track_namespace),
         None,
     )

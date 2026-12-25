@@ -15,7 +15,6 @@ use crate::{
                     parameters::{filter_type::FilterType, location::Location},
                     subscribe_update::SubscribeUpdate,
                 },
-                enums::RequestId,
                 error_codes::RequestErrorCode,
                 handler::{
                     subscribe_namespace_update_handler::{
@@ -26,6 +25,7 @@ use crate::{
                 },
             },
             data_plane::stream::stream_sender::StreamSender,
+            domains::connection::WireRequestId,
             version::{
                 self,
                 draft18::{Scope, messages, parameters::Parameter},
@@ -156,7 +156,7 @@ pub(super) async fn send_update_answer(sender: &StreamSender, answer: UpdateRepl
 }
 
 pub(super) fn update_baseline(
-    subscription_request_id: RequestId,
+    subscription_request_id: WireRequestId,
     subscriber_priority: u8,
     forward: bool,
     filter: FilterType,
@@ -164,8 +164,8 @@ pub(super) fn update_baseline(
 ) -> SubscribeUpdate {
     let (start_location, end_group) = filter_range(filter);
     SubscribeUpdate {
-        request_id: subscription_request_id,
-        subscription_request_id,
+        request_id: subscription_request_id.get(),
+        subscription_request_id: subscription_request_id.get(),
         start_location,
         end_group,
         subscriber_priority,
@@ -185,10 +185,10 @@ fn filter_range(filter: FilterType) -> (Location, u64) {
 
 pub(super) fn apply_update(
     baseline: &mut SubscribeUpdate,
-    request_id: RequestId,
+    request_id: WireRequestId,
     parameters: Vec<Parameter>,
 ) -> (SubscribeUpdate, Option<FilterType>) {
-    baseline.request_id = request_id;
+    baseline.request_id = request_id.get();
     baseline.authorization_tokens.clear();
     baseline.new_group_request = None;
     let mut updated_filter = None;
@@ -214,14 +214,23 @@ mod tests {
     use bytes::Bytes;
 
     use super::{Parameter, apply_update, update_baseline};
-    use crate::modules::moqt::control_plane::control_messages::messages::parameters::{
-        authorization_token::AuthorizationToken, filter_type::FilterType, location::Location,
+    use crate::modules::moqt::{
+        control_plane::control_messages::messages::parameters::{
+            authorization_token::AuthorizationToken, filter_type::FilterType, location::Location,
+        },
+        domains::connection::WireRequestId,
     };
 
     #[test]
     fn an_update_applies_only_the_parameters_it_carries() {
         // Arrange
-        let mut baseline = update_baseline(2, 10, true, FilterType::LargestObject, Some(500));
+        let mut baseline = update_baseline(
+            WireRequestId::new(2),
+            10,
+            true,
+            FilterType::LargestObject,
+            Some(500),
+        );
         let token = AuthorizationToken::UseValue {
             token_type: 1,
             token_value: Bytes::from_static(b"token"),
@@ -239,7 +248,8 @@ mod tests {
         ];
 
         // Act
-        let (update, updated_filter) = apply_update(&mut baseline, 6, parameters);
+        let (update, updated_filter) =
+            apply_update(&mut baseline, WireRequestId::new(6), parameters);
 
         // Assert: the priority and forward state are kept from the baseline
         assert_eq!(update.request_id, 6);
@@ -262,7 +272,13 @@ mod tests {
     #[test]
     fn an_absolute_range_update_ends_one_group_past_its_last() {
         // Arrange
-        let mut baseline = update_baseline(2, 10, true, FilterType::LargestObject, None);
+        let mut baseline = update_baseline(
+            WireRequestId::new(2),
+            10,
+            true,
+            FilterType::LargestObject,
+            None,
+        );
         let parameters = vec![Parameter::SubscriptionFilter(FilterType::AbsoluteRange {
             location: Location {
                 group_id: 4,
@@ -272,7 +288,7 @@ mod tests {
         })];
 
         // Act
-        let (update, _) = apply_update(&mut baseline, 6, parameters);
+        let (update, _) = apply_update(&mut baseline, WireRequestId::new(6), parameters);
 
         // Assert: as in draft-14's SUBSCRIBE_UPDATE
         assert_eq!(
@@ -288,7 +304,13 @@ mod tests {
     #[test]
     fn a_range_to_the_largest_group_id_applies_as_an_open_end() {
         // Arrange
-        let mut baseline = update_baseline(2, 10, true, FilterType::LargestObject, None);
+        let mut baseline = update_baseline(
+            WireRequestId::new(2),
+            10,
+            true,
+            FilterType::LargestObject,
+            None,
+        );
         let start = Location {
             group_id: 4,
             object_id: 1,
@@ -299,7 +321,7 @@ mod tests {
         })];
 
         // Act
-        let (update, _) = apply_update(&mut baseline, 6, parameters);
+        let (update, _) = apply_update(&mut baseline, WireRequestId::new(6), parameters);
 
         // Assert: the last group plus 1 does not fit in a u64, and an open end holds the same groups
         assert_eq!(update.start_location, start);
@@ -311,17 +333,22 @@ mod tests {
         use proptest::{collection::vec, prelude::*};
 
         use super::super::{apply_update, update_baseline};
-        use crate::modules::moqt::control_plane::control_messages::messages::{
-            parameters::filter_type::FilterType, subscribe_update::SubscribeUpdate,
-        };
-        use crate::modules::moqt::version::draft18::{
-            messages::{Message, decode_message, encode_request_update, take_message},
-            parameters::Parameter,
-        };
-        use crate::modules::test_support::control_message_strategies::{
-            draft18_filter_type, draft18_subscribe_update,
-        };
         use crate::modules::test_support::object_strategies::vi64;
+        use crate::modules::{
+            moqt::{
+                control_plane::control_messages::messages::{
+                    parameters::filter_type::FilterType, subscribe_update::SubscribeUpdate,
+                },
+                domains::connection::WireRequestId,
+                version::draft18::{
+                    messages::{Message, decode_message, encode_request_update, take_message},
+                    parameters::Parameter,
+                },
+            },
+            test_support::control_message_strategies::{
+                draft18_filter_type, draft18_subscribe_update,
+            },
+        };
 
         fn decode_parameters(mut framed: BytesMut) -> (u64, Vec<Parameter>) {
             let (message_type, payload) = take_message(&mut framed).unwrap();
@@ -359,7 +386,7 @@ mod tests {
             ) {
                 // Arrange
                 let mut baseline =
-                    update_baseline(2, 128, true, FilterType::LargestObject, delivery_timeout);
+                    update_baseline(WireRequestId::new(2), 128, true, FilterType::LargestObject, delivery_timeout);
                 let mut expected = baseline.clone();
 
                 for update in updates {
@@ -370,7 +397,7 @@ mod tests {
                     prop_assert_eq!(encoded.is_err(), unsendable(&update));
                     let Ok(framed) = encoded else { continue };
                     let (request_id, parameters) = decode_parameters(framed);
-                    let (applied, _) = apply_update(&mut baseline, request_id, parameters);
+                    let (applied, _) = apply_update(&mut baseline, WireRequestId::new(request_id), parameters);
                     expected = SubscribeUpdate {
                         subscription_request_id: expected.subscription_request_id,
                         delivery_timeout: update.delivery_timeout.or(expected.delivery_timeout),
@@ -392,7 +419,7 @@ mod tests {
                     filter,
                     FilterType::AbsoluteRange { location, end_group } if end_group < location.group_id
                 ));
-                let mut baseline = update_baseline(2, 128, true, FilterType::LargestObject, None);
+                let mut baseline = update_baseline(WireRequestId::new(2), 128, true, FilterType::LargestObject, None);
                 let start = match filter {
                     FilterType::AbsoluteStart { location } | FilterType::AbsoluteRange { location, .. } => location.group_id,
                     FilterType::LargestObject | FilterType::NextGroupStart => 0,
@@ -404,7 +431,7 @@ mod tests {
 
                 // Act
                 let (applied, carried) =
-                    apply_update(&mut baseline, 4, vec![Parameter::SubscriptionFilter(filter)]);
+                    apply_update(&mut baseline, WireRequestId::new(4), vec![Parameter::SubscriptionFilter(filter)]);
 
                 // Assert: a relative filter's groups are decided by the publisher, so its range is every group
                 prop_assert_eq!(carried, Some(filter));

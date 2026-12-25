@@ -6,20 +6,23 @@ use std::sync::Arc;
 use crate::{
     LastSubscribeUpdate, PublisherInitiatedSubscription, Subscription, SubscriptionEnd,
     TrackProperties,
-    modules::moqt::{
-        control_plane::{
-            control_messages::messages::{
-                parameters::content_exists::ContentExists, publish::Publish, publish_ok::PublishOk,
+    modules::{
+        moqt::{
+            control_plane::{
+                control_messages::messages::{
+                    parameters::content_exists::ContentExists, publish::Publish,
+                    publish_ok::PublishOk,
+                },
+                error_codes::{RequestErrorCode, RequestKind},
+                handler::response_guard::ResponseGuard,
             },
-            error_codes::{RequestErrorCode, RequestKind},
-            handler::response_guard::ResponseGuard,
+            domains::{
+                connection::{Connection, LogicalId, ServedRequest, WireRequestId, WireTrackAlias},
+                session_context::SessionContext,
+            },
         },
-        domains::{
-            connection::{Connection, LogicalId, ServedRequest},
-            session_context::SessionContext,
-        },
+        transport::transport_send_stream::TransportSendError,
     },
-    modules::transport::transport_send_stream::TransportSendError,
     object::GroupOrder,
     subscribe::FilterType,
 };
@@ -31,7 +34,7 @@ pub struct PublishHandler {
     pub track_namespace: TrackNamespace,
     pub track_name: TrackName,
     pub track_alias: u64,
-    wire_track_alias: u64,
+    wire_track_alias: WireTrackAlias,
     pub group_order: GroupOrder,
     pub content_exists: ContentExists,
     pub forward: bool,
@@ -61,29 +64,28 @@ impl PublishHandler {
             connection,
             RequestSummary::new(
                 RequestKind::Publish,
-                publish_message.request_id,
+                WireRequestId::new(publish_message.request_id),
                 Some(&publish_message.track_namespace_tuple),
                 Some(&publish_message.track_name),
             ),
         );
-        let request_id = guard
-            .connection()
-            .register_request(publish_message.request_id)
-            .get();
+        let request_id = guard.connection().register_request(guard.request_id());
+        let wire_track_alias = WireTrackAlias::new(publish_message.track_alias);
         let track_alias = guard
             .connection()
-            .assign_peer_track_alias(publish_message.track_alias)
+            .assign_peer_track_alias(wire_track_alias)
             .get();
         let end = session_context
             .event_sender
             .subscription_ends()
             .register(request_id);
+        let request_id = request_id.get();
         Self {
             session_context,
             guard,
             end,
             request_id,
-            wire_track_alias: publish_message.track_alias,
+            wire_track_alias,
             track_namespace: publish_message.track_namespace_tuple,
             track_name: publish_message.track_name,
             track_alias,
@@ -112,7 +114,7 @@ impl PublishHandler {
             .new_group_request
             .filter(|_| self.track_properties.dynamic_groups());
         let publish_ok = PublishOk {
-            request_id: self.guard.request_id(),
+            request_id: self.guard.request_id().get(),
             forward,
             subscriber_priority,
             group_order: self.group_order,
@@ -198,7 +200,10 @@ mod tests {
     use crate::{
         SessionEvent,
         modules::{
-            moqt::{domains::connection::IncomingObjectNotification, version::Notification},
+            moqt::{
+                domains::connection::{IncomingObjectNotification, WireRequestId},
+                version::Notification,
+            },
             test_support::{
                 DRAFTS, connected_sessions, next_event, notify_datagram,
                 register_and_take_data_receiver, spawn_connected_native_sessions, within,
@@ -352,7 +357,7 @@ mod tests {
             .connection()
             .control
             .notify(Notification::PublishDone {
-                request_id: handler.request_id,
+                request_id: WireRequestId::new(handler.request_id),
                 code: PublishDoneCode::TrackEnded,
                 stream_count: 0,
                 reason: String::new(),

@@ -11,7 +11,7 @@ use crate::modules::moqt::{
         stream::stream_sender::StreamSender,
         stream_priority::StreamPriority,
     },
-    domains::send_targets::any_sent,
+    domains::{connection::WireTrackAlias, send_targets::any_sent},
     version::{SubgroupEncoder, Version},
 };
 
@@ -46,7 +46,7 @@ pub(crate) struct WireStream {
 impl WireStream {
     pub(crate) fn new(
         version: Version,
-        track_alias: u64,
+        track_alias: WireTrackAlias,
         send_stream: BoxedSendStream,
         unacknowledged: &UnacknowledgedStreams,
     ) -> Self {

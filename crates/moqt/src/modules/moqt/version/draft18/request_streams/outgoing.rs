@@ -22,7 +22,7 @@ use crate::{
                     parameters::group_order::GroupOrder, publish_namespace::PublishNamespace,
                     publish_namespace_done::PublishNamespaceDone,
                 },
-                enums::{RequestId, ResponseMessage},
+                enums::ResponseMessage,
                 error_codes::{DataStreamResetCode, PublishDoneCode, RequestErrorCode},
                 handler::{
                     publish_blocked_handler::PublishBlockedHandler,
@@ -34,7 +34,7 @@ use crate::{
                 },
             },
             data_plane::stream::stream_receiver::StreamReceiveError,
-            domains::connection::Connection,
+            domains::connection::{Connection, RequestRef, WireRequestId, WireTrackAlias},
             version::draft18::{
                 AnnouncedNamespaces, RequestEnd, RequestStream, RequestStreamKind, Scope,
                 cancelled, error_codes,
@@ -130,7 +130,7 @@ fn reset_rejection(wire_code: u64) -> messages::RequestErrorMessage {
 
 pub(crate) struct OutgoingRequestTask {
     pub(crate) connection: Weak<Connection>,
-    pub(crate) request_id: RequestId,
+    pub(crate) request_id: WireRequestId,
     pub(crate) stream: RequestStream,
     pub(crate) receiver: MessageReceiver,
     pub(crate) response: tokio::sync::oneshot::Sender<Option<ResponseMessage>>,
@@ -141,7 +141,12 @@ pub(crate) struct OutgoingRequestTask {
 impl OutgoingRequestTask {
     pub(crate) async fn abandoned(scope: &Scope, response: ResponseMessage) {
         if let ResponseMessage::SubscribeOk(subscribe_ok) = response {
-            abandon_track_alias(scope, subscribe_ok.request_id, subscribe_ok.track_alias).await;
+            abandon_track_alias(
+                scope,
+                WireRequestId::new(subscribe_ok.request_id),
+                WireTrackAlias::new(subscribe_ok.track_alias),
+            )
+            .await;
         }
     }
 
@@ -295,7 +300,7 @@ impl OutgoingRequestTask {
                     emit(
                         &context,
                         SessionEvent::PublishDone(PublishDoneHandler::new(
-                            request_id,
+                            RequestRef::Wire(request_id),
                             done.code,
                             done.stream_count,
                             done.reason,
@@ -305,15 +310,20 @@ impl OutgoingRequestTask {
                     return;
                 }
                 Ok(Some(Message::RequestUpdate(update))) if kind == RequestStreamKind::Publish => {
-                    if !accept_request_id(&context, update.request_id) {
+                    if !accept_request_id(&context, WireRequestId::new(update.request_id)) {
                         return;
                     }
-                    context.channel().mark_delivered(update.request_id);
+                    context
+                        .channel()
+                        .mark_delivered(WireRequestId::new(update.request_id));
                     let Some(baseline) = &mut baseline else {
                         unreachable!("an accepted PUBLISH keeps its baseline")
                     };
-                    let (update, filter) =
-                        apply_update(baseline, update.request_id, update.parameters);
+                    let (update, filter) = apply_update(
+                        baseline,
+                        WireRequestId::new(update.request_id),
+                        update.parameters,
+                    );
                     update_answers.push(Box::pin(subscription_answer(emit_update(
                         &context, update, filter,
                     ))));
@@ -334,7 +344,10 @@ impl OutgoingRequestTask {
                         close_on_violation(&context, "PUBLISH_BLOCKED outside SUBSCRIBE_TRACKS");
                         return;
                     };
-                    tracing::info!(request_id, "PUBLISH_BLOCKED on a SUBSCRIBE_TRACKS stream");
+                    tracing::info!(
+                        request_id = request_id.get(),
+                        "PUBLISH_BLOCKED on a SUBSCRIBE_TRACKS stream"
+                    );
                     emit(
                         &context,
                         SessionEvent::PublishBlocked(PublishBlockedHandler::new(
@@ -373,7 +386,7 @@ impl OutgoingRequestTask {
                         return;
                     }
                     tracing::info!(
-                        request_id,
+                        request_id = request_id.get(),
                         new_session_uri = go_away.new_session_uri,
                         "GOAWAY on a request stream; ending the request"
                     );
@@ -405,7 +418,7 @@ impl OutgoingRequestTask {
         }
     }
 
-    async fn end_unanswered(scope: &Scope, request_id: RequestId) {
+    async fn end_unanswered(scope: &Scope, request_id: WireRequestId) {
         if let Some(stream) = scope
             .channel()
             .take_outgoing(request_id, RequestEnd::Closed)
@@ -415,14 +428,14 @@ impl OutgoingRequestTask {
         }
     }
 
-    fn namespace_announced(scope: &Scope, namespace: TrackNamespace) -> RequestId {
+    fn namespace_announced(scope: &Scope, namespace: TrackNamespace) -> WireRequestId {
         let request_id = scope.channel().synthetic_request_id();
         emit(
             scope,
             SessionEvent::PublishNamespace(PublishNamespaceHandler::without_response(
                 scope.connection.clone(),
                 PublishNamespace {
-                    request_id,
+                    request_id: request_id.get(),
                     track_namespace: namespace,
                     authorization_token: vec![],
                     trace_context: None,
@@ -438,18 +451,18 @@ impl OutgoingRequestTask {
         });
     }
 
-    fn namespace_withdrawn(scope: &Scope, namespace: TrackNamespace, request_id: RequestId) {
+    fn namespace_withdrawn(scope: &Scope, namespace: TrackNamespace, request_id: WireRequestId) {
         emit(
             scope,
             SessionEvent::PublishNamespaceDone(PublishNamespaceDoneHandler::new(
                 PublishNamespaceDone::new(namespace),
-                Some(request_id),
+                Some(request_id.get()),
             )),
         );
     }
 
     fn first_response(
-        request_id: RequestId,
+        request_id: WireRequestId,
         kind: &RequestStreamKind,
         message: Message,
         group_order: GroupOrder,
@@ -458,38 +471,40 @@ impl OutgoingRequestTask {
             (RequestStreamKind::Subscribe, Message::SubscribeOk(ok)) => {
                 match refused_track(request_id, &ok.track_properties) {
                     Some(rejection) => ResponseMessage::SubscribeError(rejection),
-                    None => ResponseMessage::SubscribeOk(ok.into_subscribe_ok(request_id)),
+                    None => ResponseMessage::SubscribeOk(ok.into_subscribe_ok(request_id.get())),
                 }
             }
             (RequestStreamKind::Subscribe, Message::RequestError(error)) => {
-                ResponseMessage::SubscribeError(error.into_rejection(request_id))
+                ResponseMessage::SubscribeError(error.into_rejection(request_id.get()))
             }
             (RequestStreamKind::TrackStatus, Message::RequestOk(ok)) => {
-                ResponseMessage::TrackStatusOk(ok.into_track_status_ok(request_id))
+                ResponseMessage::TrackStatusOk(ok.into_track_status_ok(request_id.get()))
             }
             (RequestStreamKind::TrackStatus, Message::RequestError(error)) => {
-                ResponseMessage::TrackStatusError(error.into_rejection(request_id))
+                ResponseMessage::TrackStatusError(error.into_rejection(request_id.get()))
             }
             (RequestStreamKind::Fetch, Message::FetchOk(ok)) => {
                 match refused_track(request_id, &ok.track_properties) {
                     Some(rejection) => ResponseMessage::FetchError(rejection),
-                    None => ResponseMessage::FetchOk(ok.into_fetch_ok(request_id, group_order)),
+                    None => {
+                        ResponseMessage::FetchOk(ok.into_fetch_ok(request_id.get(), group_order))
+                    }
                 }
             }
             (RequestStreamKind::Fetch, Message::RequestError(error)) => {
-                ResponseMessage::FetchError(error.into_rejection(request_id))
+                ResponseMessage::FetchError(error.into_rejection(request_id.get()))
             }
             (RequestStreamKind::Publish, Message::RequestOk(ok)) => {
-                ResponseMessage::PublishOk(ok.into_publish_ok(request_id))
+                ResponseMessage::PublishOk(ok.into_publish_ok(request_id.get()))
             }
             (RequestStreamKind::Publish, Message::RequestError(error)) => {
-                ResponseMessage::PublishError(error.into_rejection(request_id))
+                ResponseMessage::PublishError(error.into_rejection(request_id.get()))
             }
             (RequestStreamKind::PublishNamespace(_), Message::RequestOk(_)) => {
                 ResponseMessage::PublishNamespaceOk
             }
             (RequestStreamKind::PublishNamespace(_), Message::RequestError(error)) => {
-                ResponseMessage::PublishNamespaceError(error.into_rejection(request_id))
+                ResponseMessage::PublishNamespaceError(error.into_rejection(request_id.get()))
             }
             (
                 RequestStreamKind::SubscribeNamespace(_) | RequestStreamKind::SubscribeTracks(_),
@@ -498,14 +513,14 @@ impl OutgoingRequestTask {
             (
                 RequestStreamKind::SubscribeNamespace(_) | RequestStreamKind::SubscribeTracks(_),
                 Message::RequestError(error),
-            ) => ResponseMessage::SubscribeNameSpaceError(error.into_rejection(request_id)),
+            ) => ResponseMessage::SubscribeNameSpaceError(error.into_rejection(request_id.get())),
             _ => return None,
         })
     }
 
     async fn peer_ended(
         scope: &Scope,
-        request_id: RequestId,
+        request_id: WireRequestId,
         kind: RequestStreamKind,
         end: PeerEnd,
     ) {
@@ -532,7 +547,7 @@ impl OutgoingRequestTask {
         let event = match kind {
             RequestStreamKind::Subscribe if end != PeerEnd::PublishDone => {
                 Some(SessionEvent::PublishDone(PublishDoneHandler::new(
-                    request_id,
+                    RequestRef::Wire(request_id),
                     publish_done_code,
                     0,
                     reason.to_string(),
@@ -540,7 +555,7 @@ impl OutgoingRequestTask {
             }
             RequestStreamKind::Publish => Some(SessionEvent::Unsubscribe(UnsubscribeHandler::new(
                 scope.session.clone(),
-                request_id,
+                RequestRef::Wire(request_id),
             ))),
             RequestStreamKind::PublishNamespace(namespace) => {
                 // A session that follows GOAWAY keeps the record for its next connection.

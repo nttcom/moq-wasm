@@ -21,7 +21,10 @@ use crate::{
     },
     modules::{
         executor,
-        moqt::domains::track_writer::{DEFAULT_PRIORITY, SUBGROUP_ID},
+        moqt::domains::{
+            connection::{LogicalId, WireRequestId},
+            track_writer::{DEFAULT_PRIORITY, SUBGROUP_ID},
+        },
     },
     object::{
         ContentExists, DatagramDelivery, DatagramSender, ExtensionHeaders, ForwardingPreference,
@@ -59,7 +62,7 @@ const SUBSCRIBE_NEVER_EXPIRES: u64 = 0;
 
 type TrackKey = (TrackNamespace, TrackName);
 type SessionKey = u64;
-type RequestKey = (SessionKey, u64);
+type RequestKey = (SessionKey, LogicalId);
 
 #[derive(Clone)]
 pub struct OutgoingObject {
@@ -634,7 +637,7 @@ impl OriginalPublisher {
                 failure,
             })?,
         };
-        let request = (key_of_session, subscription.request_id());
+        let request = (key_of_session, LogicalId::new(subscription.request_id()));
         let track_alias = subscription.track_alias();
         let (forward, new_group_request) = match &subscription {
             Subscription::PublisherInitiated(accepted) => {
@@ -901,7 +904,7 @@ impl OriginalPublisher {
     async fn apply_update(&self, handler: &SubscribeUpdateHandler) {
         let request = (
             handler.session_context.id,
-            handler.subscription_request_id(),
+            handler.subscription().logical_without_router(),
         );
         let mut state = self.lock_state_knowing(request).await;
         let Some(key) = state
@@ -957,7 +960,7 @@ impl OriginalPublisher {
         let start = handler
             .filter_type
             .start_location(track.numbering.largest());
-        let request = (context.id, handler.request_id());
+        let request = (context.id, handler.request_id);
         track.outlets.push(Outlet {
             request,
             state: OutletState::Serving(Serving {
@@ -1014,7 +1017,10 @@ impl OriginalPublisher {
     /// The track `release` of `handler` would release, read without releasing
     /// it.
     pub async fn subscribed_track(&self, handler: &UnsubscribeHandler) -> Option<TrackKey> {
-        let request = (handler.session_context.id, handler.subscribe_id());
+        let request = (
+            handler.session_context.id,
+            handler.request().logical_without_router(),
+        );
         let state = self.lock_state_knowing(request).await;
         Some(state.subscriptions.get(&request)?.track.clone())
     }
@@ -1024,7 +1030,10 @@ impl OriginalPublisher {
     /// background without waiting for queued sends, which are dropped: the
     /// subscriber may never read them.
     pub async fn release(&self, handler: &UnsubscribeHandler) -> Option<TrackKey> {
-        let request = (handler.session_context.id, handler.subscribe_id());
+        let request = (
+            handler.session_context.id,
+            handler.request().logical_without_router(),
+        );
         let mut state = self.lock_state_knowing(request).await;
         let key = state.subscriptions.remove(&request)?.track;
         if let Some(track) = state.tracks.get_mut(&key) {
@@ -1122,7 +1131,10 @@ impl OriginalPublisher {
                     object_count = objects.len(),
                     "FETCH served from the origin cache"
                 );
-                let request_key = (handler.session_context.id, handler.request_id);
+                let request_key = (
+                    handler.session_context.id,
+                    LogicalId::new(handler.request_id),
+                );
                 let task = FetchServeTask::run(
                     Arc::downgrade(&self.state),
                     request_key,
@@ -1140,7 +1152,7 @@ impl OriginalPublisher {
     }
 
     pub(crate) async fn cancel_fetch(&self, handler: &FetchCancelHandler) {
-        let request_key = (handler.session_context.id, handler.request_id());
+        let request_key = (handler.session_context.id, handler.request_id);
         if self
             .state
             .lock()
@@ -1247,7 +1259,7 @@ fn fetch_target(
     };
     let request = (
         handler.session_context.id,
-        handler.logical_request_id(joining_request_id),
+        handler.logical_request_id(WireRequestId::new(joining_request_id)),
     );
     let (track, join_point) = state
         .subscriptions
@@ -4231,7 +4243,7 @@ mod tests {
         });
         let peer_control = &peers.server.context().connection().control;
         within(async {
-            while !peer_control.wrote_request_id(SUBSCRIBE_REQUEST_ID) {
+            while !peer_control.wrote_request_id(WireRequestId::new(SUBSCRIBE_REQUEST_ID)) {
                 tokio::time::sleep(Duration::from_millis(1)).await;
             }
         })

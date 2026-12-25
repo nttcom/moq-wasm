@@ -32,7 +32,6 @@ use crate::{
                 control_messages::messages::{
                     publish_namespace_done::PublishNamespaceDone, unsubscribe::Unsubscribe,
                 },
-                enums::RequestId,
                 namespace_interest::NamespaceInterest,
             },
             data_plane::{
@@ -40,7 +39,10 @@ use crate::{
                 stream::{fetch_data_receiver::FetchDataReceiver, open_subgroups::OpenSubgroups},
             },
             domains::{
-                connection::{Connection, LogicalId, ServedRequest, SinkReceiver},
+                connection::{
+                    Connection, LogicalId, ServedRequest, SinkReceiver, WireRequestId,
+                    WireTrackAlias,
+                },
                 request_failure::RequestFailure,
                 session_events::SessionEventSender,
             },
@@ -121,8 +123,8 @@ impl PublishSubscription {
 
 pub(crate) struct PublishSubscriptionTarget {
     pub(crate) connection: Weak<Connection>,
-    pub(crate) track_alias: u64,
-    pub(crate) request_id: u64,
+    pub(crate) track_alias: WireTrackAlias,
+    pub(crate) request_id: WireRequestId,
 }
 
 #[derive(Clone)]
@@ -262,7 +264,7 @@ pub(crate) struct CarriedSubscription {
 pub(crate) struct PendingFetch {
     session: Arc<SessionContext>,
     connection: Arc<Connection>,
-    request_id: RequestId,
+    request_id: WireRequestId,
     kept: bool,
 }
 
@@ -469,7 +471,9 @@ impl SessionContext {
                 } else if connection.control.version() == Version::Draft18
                     && let Some(request_id) = connection.wire_request_id(request_id)
                 {
-                    Notification::Unsubscribe(Unsubscribe { request_id })
+                    Notification::Unsubscribe(Unsubscribe {
+                        request_id: request_id.get(),
+                    })
                 } else {
                     continue;
                 };
@@ -495,7 +499,7 @@ impl SessionContext {
     pub(crate) fn connection_of(
         &self,
         logical_id: LogicalId,
-    ) -> Option<(Arc<Connection>, RequestId)> {
+    ) -> Option<(Arc<Connection>, WireRequestId)> {
         let connections = lock_ignoring_poison(&self.connections);
         connections.all().find_map(|connection| {
             let wire_id = connection.issued_request_id(logical_id)?;
@@ -594,7 +598,7 @@ impl SessionContext {
     pub(crate) fn publish_subscription_targets(
         &self,
         request_id: LogicalId,
-    ) -> Vec<(Arc<Connection>, u64)> {
+    ) -> Vec<(Arc<Connection>, WireTrackAlias)> {
         self.publish_subscriptions()
             .active
             .get(&request_id)
@@ -806,8 +810,8 @@ impl SessionContext {
     pub(crate) async fn register_data_receiver(
         &self,
         connection: &Connection,
-        request_id: RequestId,
-        track_alias: u64,
+        request_id: WireRequestId,
+        track_alias: WireTrackAlias,
     ) -> Result<LogicalId, TerminationErrorCode> {
         let logical_alias = connection.assign_peer_track_alias(track_alias);
         self.install_data_receiver(connection, request_id, track_alias, logical_alias)
@@ -821,8 +825,8 @@ impl SessionContext {
     pub(crate) async fn install_data_receiver(
         &self,
         connection: &Connection,
-        request_id: RequestId,
-        track_alias: u64,
+        request_id: WireRequestId,
+        track_alias: WireTrackAlias,
         logical_alias: LogicalId,
     ) -> Result<(), TerminationErrorCode> {
         let (sender, receiver) = incoming_object_channel();
@@ -856,7 +860,7 @@ impl SessionContext {
     pub(crate) async fn forget_ended_subscription(
         &self,
         connection: &Arc<Connection>,
-        request_id: RequestId,
+        request_id: WireRequestId,
     ) {
         let Some(carried) = self.read_carried().await else {
             return;
@@ -868,7 +872,11 @@ impl SessionContext {
         }
     }
 
-    pub(crate) async fn end_subscription(&self, connection: &Connection, request_id: RequestId) {
+    pub(crate) async fn end_subscription(
+        &self,
+        connection: &Connection,
+        request_id: WireRequestId,
+    ) {
         connection
             .object_sinks
             .lock()
@@ -876,7 +884,11 @@ impl SessionContext {
             .cancel_subscription(request_id, executor::now());
     }
 
-    pub(crate) async fn cancel_subscription(&self, connection: &Connection, request_id: RequestId) {
+    pub(crate) async fn cancel_subscription(
+        &self,
+        connection: &Connection,
+        request_id: WireRequestId,
+    ) {
         let mut sinks = connection.object_sinks.lock().await;
         if let Some(logical_alias) = sinks.cancel_subscription(request_id, executor::now()) {
             self.receiver_map.lock().await.remove(&logical_alias);
@@ -886,7 +898,7 @@ impl SessionContext {
     pub(crate) async fn cancel_unclaimed_track_alias(
         &self,
         connection: &Connection,
-        track_alias: u64,
+        track_alias: WireTrackAlias,
     ) {
         connection
             .object_sinks
@@ -898,7 +910,7 @@ impl SessionContext {
     pub(crate) fn register_pending_fetch(
         self: &Arc<Self>,
         connection: &Arc<Connection>,
-        request_id: RequestId,
+        request_id: WireRequestId,
         track_namespace: TrackNamespace,
         track_name: TrackName,
     ) -> PendingFetch {
@@ -927,7 +939,7 @@ impl SessionContext {
         }
     }
 
-    pub(crate) fn remove_pending_fetch(&self, connection: &Connection, request_id: RequestId) {
+    pub(crate) fn remove_pending_fetch(&self, connection: &Connection, request_id: WireRequestId) {
         connection
             .fetch_notification_map
             .lock()
@@ -991,10 +1003,16 @@ impl fmt::Debug for SessionContext {
 mod tests {
     use crate::SessionEvent;
     use crate::TrackNamespace;
-    use crate::modules::moqt::domains::connection::{IncomingObjectNotification, LogicalId};
-    use crate::modules::moqt::domains::session_context::{PublishDoneInfo, PublishSubscription};
     use crate::modules::{
-        moqt::runtime::dispatch::incoming_object::IncomingObject,
+        moqt::{
+            domains::{
+                connection::{
+                    IncomingObjectNotification, LogicalId, WireRequestId, WireTrackAlias,
+                },
+                session_context::{PublishDoneInfo, PublishSubscription},
+            },
+            runtime::dispatch::incoming_object::IncomingObject,
+        },
         test_support::{
             DRAFTS, connected_sessions, datagram_object, next_event, notify_datagram,
             register_and_take_data_receiver, spawn_connected_native_sessions, subscription,
@@ -1022,7 +1040,7 @@ mod tests {
             let mut guards = Vec::new();
             for &id in &unclaimed {
                 guards.push(context.register_pending_fetch(
-                    &connection, id, TrackNamespace::from(["ns"]), "track".into(),
+                    &connection, WireRequestId::new(id), TrackNamespace::from(["ns"]), "track".into(),
                 ));
             }
 
@@ -1030,7 +1048,7 @@ mod tests {
             for (id, cancel) in operations {
                 let available = unclaimed.remove(&id);
                 if cancel {
-                    context.remove_pending_fetch(&connection, id);
+                    context.remove_pending_fetch(&connection, WireRequestId::new(id));
                 } else {
                     let channel = context.take_fetch_receiver(LogicalId::new(id));
                     prop_assert_eq!(channel.is_some(), available);
@@ -1087,7 +1105,7 @@ mod tests {
             let request_ids: Vec<u64> = futures::future::join_all((0..8).map(|_| async {
                 let mut ids = Vec::new();
                 for _ in 0..50 {
-                    ids.push(context.connection().control.take_request_id().await);
+                    ids.push(context.connection().control.take_request_id().await.get());
                 }
                 ids
             }))
@@ -1162,7 +1180,11 @@ mod tests {
                 connected_sessions("sinks-unsubscribe-unaccepted", version).await;
             let context = server.subscriber().session;
             context
-                .register_data_receiver(&context.connection(), REQUEST_ID, TRACK_ALIAS)
+                .register_data_receiver(
+                    &context.connection(),
+                    WireRequestId::new(REQUEST_ID),
+                    WireTrackAlias::new(TRACK_ALIAS),
+                )
                 .await
                 .unwrap();
 
@@ -1217,16 +1239,24 @@ mod tests {
             let (_client, server) = connected_sessions("sinks-reuse-alias", version).await;
             let context = server.subscriber().session;
             context
-                .register_data_receiver(&context.connection(), REQUEST_ID, TRACK_ALIAS)
+                .register_data_receiver(
+                    &context.connection(),
+                    WireRequestId::new(REQUEST_ID),
+                    WireTrackAlias::new(TRACK_ALIAS),
+                )
                 .await
                 .unwrap();
             context
-                .cancel_subscription(&context.connection(), REQUEST_ID)
+                .cancel_subscription(&context.connection(), WireRequestId::new(REQUEST_ID))
                 .await;
 
             // Act
             let registration = context
-                .register_data_receiver(&context.connection(), OTHER_REQUEST_ID, TRACK_ALIAS)
+                .register_data_receiver(
+                    &context.connection(),
+                    WireRequestId::new(OTHER_REQUEST_ID),
+                    WireTrackAlias::new(TRACK_ALIAS),
+                )
                 .await;
 
             // Assert

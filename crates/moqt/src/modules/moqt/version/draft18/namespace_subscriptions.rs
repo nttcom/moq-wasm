@@ -6,8 +6,8 @@ use crate::{
     RequestFailure,
     modules::{
         moqt::{
-            control_plane::enums::{RequestId, ResponseMessage},
-            data_plane::stream::stream_sender::StreamSender,
+            control_plane::enums::ResponseMessage, data_plane::stream::stream_sender::StreamSender,
+            domains::connection::WireRequestId,
         },
         transport::transport_send_stream::TransportSendError,
     },
@@ -23,7 +23,7 @@ pub(super) enum NamespaceAdvertiseStep {
 }
 
 impl ControlChannel {
-    pub(super) fn forget_advertised(&self, subscription_request_id: RequestId) {
+    pub(super) fn forget_advertised(&self, subscription_request_id: WireRequestId) {
         self.requests()
             .advertised
             .retain(|_, request_id| *request_id != subscription_request_id);
@@ -33,7 +33,7 @@ impl ControlChannel {
     fn accepted_namespace_subscription(
         &self,
         namespace: &TrackNamespace,
-    ) -> Option<(RequestId, RequestStream, usize)> {
+    ) -> Option<(WireRequestId, RequestStream, usize)> {
         self.requests()
             .incoming
             .iter()
@@ -72,7 +72,7 @@ impl ControlChannel {
 
     pub(super) async fn accept_namespace_subscription(
         &self,
-        request_id: RequestId,
+        request_id: WireRequestId,
     ) -> Result<(), TransportSendError> {
         let _namespace_writes = self.namespace_writes.lock().await;
         let message = messages::encode_empty_request_ok();
@@ -110,7 +110,7 @@ impl ControlChannel {
     /// Records `namespace` against `subscription_request_id` only while that
     /// request is still incoming, so a concurrent peer withdrawal cannot leave
     /// the namespace advertised on an ended request.
-    fn record_advertised(&self, namespace: TrackNamespace, subscription_request_id: RequestId) {
+    fn record_advertised(&self, namespace: TrackNamespace, subscription_request_id: WireRequestId) {
         let mut requests = self.requests();
         if requests.incoming.contains_key(&subscription_request_id) {
             requests
@@ -147,7 +147,7 @@ impl ControlChannel {
 
     pub(super) async fn move_namespace_subscription(
         &self,
-        request_id: RequestId,
+        request_id: WireRequestId,
         kind: &RequestStreamKind,
         prefix: TrackNamespace,
         sender: &StreamSender,

@@ -7,8 +7,8 @@ use super::{
 };
 use crate::modules::{
     moqt::{
-        control_plane::enums::RequestId, data_plane::stream::stream_sender::StreamSender,
-        domains::connection::Connection,
+        data_plane::stream::stream_sender::StreamSender,
+        domains::connection::{Connection, WireRequestId},
     },
     transport::transport_send_stream::TransportSendError,
 };
@@ -71,7 +71,7 @@ impl<R> ServedFetch<R> {
 impl ControlChannel {
     pub(super) async fn advance_fetch(
         &self,
-        request_id: RequestId,
+        request_id: WireRequestId,
         progress: impl FnOnce(ServedFetch) -> Option<ServedFetch>,
     ) -> Result<(), TransportSendError> {
         let ended = {
@@ -93,7 +93,7 @@ impl ControlChannel {
 
     pub(crate) async fn fetch_response_stopped(
         connection: &Arc<Connection>,
-        request_id: RequestId,
+        request_id: WireRequestId,
     ) {
         if let Some(scope) = Scope::of(&Arc::downgrade(connection)) {
             request_streams::incoming::fetch_cancelled(&scope, request_id).await;
@@ -102,7 +102,7 @@ impl ControlChannel {
 
     pub(crate) async fn fetch_response_ended(
         &self,
-        request_id: RequestId,
+        request_id: WireRequestId,
     ) -> Result<(), TransportSendError> {
         #[cfg(test)]
         self.fetch_steps.before(FetchStep::ReportEnded).await;
@@ -112,7 +112,7 @@ impl ControlChannel {
 
     pub(crate) fn attach_fetch_response(
         &self,
-        request_id: RequestId,
+        request_id: WireRequestId,
         response: &Arc<StreamSender>,
     ) -> bool {
         match self.requests().incoming.get_mut(&request_id) {
@@ -124,7 +124,7 @@ impl ControlChannel {
         }
     }
 
-    pub(super) async fn reset_cancelled_fetch(&self, request_id: RequestId) -> bool {
+    pub(super) async fn reset_cancelled_fetch(&self, request_id: WireRequestId) -> bool {
         let Some(stream) = self.take_incoming(request_id, RequestEnd::Closed) else {
             return false;
         };

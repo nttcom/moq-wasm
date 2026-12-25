@@ -25,11 +25,9 @@ use crate::{
         moqt::{
             control_plane::{
                 control_messages::messages::{
-                    fetch::FetchParams, fetch_cancel::FetchCancel,
-                    publish_namespace_done::PublishNamespaceDone,
+                    fetch::FetchParams, publish_namespace_done::PublishNamespaceDone,
                     subscribe_update::SubscribeUpdate, unsubscribe_namespace::UnsubscribeNamespace,
                 },
-                enums::RequestId,
                 error_codes::{PublishDoneCode, RequestErrorCode},
                 handler::{
                     fetch_cancel_handler::FetchCancelHandler,
@@ -53,7 +51,7 @@ use crate::{
             data_plane::stream::{
                 stream_receiver::StreamReceiveError, stream_sender::StreamSender,
             },
-            domains::connection::Connection,
+            domains::connection::{Connection, RequestRef, WireRequestId},
             version::{
                 draft18::{
                     RequestEnd, RequestStream, RequestStreamKind, Scope, cancelled,
@@ -198,7 +196,7 @@ impl IncomingRequestTask {
                         return;
                     }
                     go_away_received = true;
-                    tracing::debug!(request_id, "per-request GOAWAY ignored");
+                    tracing::debug!(request_id = request_id.get(), "per-request GOAWAY ignored");
                 }
                 Ok(Some(message)) => {
                     match Self::follow_up(
@@ -241,7 +239,10 @@ impl IncomingRequestTask {
                 }
                 Err(StreamReceiveError::Closed(ReadError::ConnectionLost)) => return,
                 Ok(None) if kind == RequestStreamKind::Fetch => {
-                    tracing::debug!(request_id, "FETCH requester finished its request stream");
+                    tracing::debug!(
+                        request_id = request_id.get(),
+                        "FETCH requester finished its request stream"
+                    );
                     reading = false;
                     if !watching_stop {
                         return;
@@ -271,9 +272,9 @@ impl IncomingRequestTask {
         message: Message,
         receiver: &mut MessageReceiver,
         prefetched: &mut VecDeque<Message>,
-    ) -> Option<(RequestId, RequestStream, Option<SubscribeUpdate>)> {
+    ) -> Option<(WireRequestId, RequestStream, Option<SubscribeUpdate>)> {
         let channel = scope.channel();
-        let request_id = match &message {
+        let request_id = WireRequestId::new(match &message {
             Message::Subscribe(m) | Message::TrackStatus(m) => m.request_id,
             Message::Fetch(m) => m.request_id,
             Message::Publish { publish, .. } => publish.request_id,
@@ -284,7 +285,7 @@ impl IncomingRequestTask {
                 close_on_violation(scope, "a request stream does not begin with a request");
                 return None;
             }
-        };
+        });
         if !accept_request_id(scope, request_id) {
             return None;
         }
@@ -337,7 +338,7 @@ impl IncomingRequestTask {
         let (kind, event) = match message {
             Message::Subscribe(subscribe) => {
                 baseline = Some(update_baseline(
-                    subscribe.request_id,
+                    request_id,
                     subscribe.subscriber_priority,
                     subscribe.forward,
                     subscribe.filter_type,
@@ -368,7 +369,7 @@ impl IncomingRequestTask {
                 } = fetch.fetch_params
                 {
                     channel
-                        .wait_joining_request(fetch.request_id, joining_request_id)
+                        .wait_joining_request(request_id, WireRequestId::new(joining_request_id))
                         .await;
                 }
                 (
@@ -441,23 +442,29 @@ impl IncomingRequestTask {
 
     fn follow_up(
         scope: &Scope,
-        request_id: RequestId,
+        request_id: WireRequestId,
         kind: &RequestStreamKind,
         baseline: &mut Option<SubscribeUpdate>,
         message: Message,
     ) -> FollowUp {
         if let Message::RequestUpdate(update) = &message {
-            if !accept_request_id(scope, update.request_id) {
+            if !accept_request_id(scope, WireRequestId::new(update.request_id)) {
                 return FollowUp::Done;
             }
-            scope.channel().mark_delivered(update.request_id);
+            scope
+                .channel()
+                .mark_delivered(WireRequestId::new(update.request_id));
         }
         match (kind, message) {
             (RequestStreamKind::Subscribe, Message::RequestUpdate(update)) => {
                 let Some(baseline) = baseline else {
                     unreachable!("a SUBSCRIBE stream keeps its baseline")
                 };
-                let (update, filter) = apply_update(baseline, update.request_id, update.parameters);
+                let (update, filter) = apply_update(
+                    baseline,
+                    WireRequestId::new(update.request_id),
+                    update.parameters,
+                );
                 FollowUp::AnswerUpdate(emit_update(scope, update, filter))
             }
             (
@@ -507,7 +514,7 @@ impl IncomingRequestTask {
                 emit(
                     scope,
                     SessionEvent::PublishDone(PublishDoneHandler::new(
-                        request_id,
+                        RequestRef::Wire(request_id),
                         done.code,
                         done.stream_count,
                         done.reason,
@@ -522,7 +529,7 @@ impl IncomingRequestTask {
         }
     }
 
-    async fn peer_ended(scope: &Scope, request_id: RequestId, kind: RequestStreamKind) {
+    async fn peer_ended(scope: &Scope, request_id: WireRequestId, kind: RequestStreamKind) {
         if kind == RequestStreamKind::Fetch {
             fetch_cancelled(scope, request_id).await;
             return;
@@ -533,13 +540,13 @@ impl IncomingRequestTask {
         let event = match kind {
             RequestStreamKind::Subscribe => SessionEvent::Unsubscribe(UnsubscribeHandler::new(
                 scope.session.clone(),
-                request_id,
+                RequestRef::Wire(request_id),
             )),
             RequestStreamKind::Fetch => unreachable!("a FETCH returned above"),
             RequestStreamKind::PublishNamespace(namespace) => {
                 SessionEvent::PublishNamespaceDone(PublishNamespaceDoneHandler::new(
                     PublishNamespaceDone::new(namespace),
-                    Some(request_id),
+                    Some(request_id.get()),
                 ))
             }
             RequestStreamKind::SubscribeNamespace(prefix) => {
@@ -547,18 +554,18 @@ impl IncomingRequestTask {
                 SessionEvent::UnsubscribeNamespace(UnsubscribeNamespaceHandler::new(
                     UnsubscribeNamespace::new(prefix),
                     NamespaceInterest::Namespaces,
-                    Some(request_id),
+                    Some(request_id.get()),
                 ))
             }
             RequestStreamKind::SubscribeTracks(prefix) => {
                 SessionEvent::UnsubscribeNamespace(UnsubscribeNamespaceHandler::new(
                     UnsubscribeNamespace::new(prefix),
                     NamespaceInterest::Tracks,
-                    Some(request_id),
+                    Some(request_id.get()),
                 ))
             }
             RequestStreamKind::Publish => SessionEvent::PublishDone(PublishDoneHandler::new(
-                request_id,
+                RequestRef::Wire(request_id),
                 PublishDoneCode::InternalError,
                 0,
                 "publish request stream ended".to_string(),
@@ -569,16 +576,15 @@ impl IncomingRequestTask {
     }
 }
 
-pub(crate) async fn fetch_cancelled(scope: &Scope, request_id: RequestId) {
+pub(crate) async fn fetch_cancelled(scope: &Scope, request_id: WireRequestId) {
     if !scope.channel().reset_cancelled_fetch(request_id).await {
         return;
     }
     emit(
         scope,
-        SessionEvent::FetchCancel(FetchCancelHandler::new(
+        SessionEvent::FetchCancel(FetchCancelHandler::for_request(
             scope.session.clone(),
-            &scope.connection,
-            FetchCancel::new(request_id),
+            scope.connection.logical_request_id(request_id),
         )),
     );
 }
@@ -587,7 +593,7 @@ async fn wait_for_subscription(
     scope: &Scope,
     released: &Arc<Notify>,
     request: SubscriptionRequest,
-    request_id: RequestId,
+    request_id: WireRequestId,
     track: &FullTrackName,
     receiver: &mut MessageReceiver,
     prefetched: &mut VecDeque<Message>,
@@ -646,7 +652,7 @@ enum FollowUp {
     Finish,
 }
 
-async fn finish_incoming(scope: &Scope, request_id: RequestId) -> bool {
+async fn finish_incoming(scope: &Scope, request_id: WireRequestId) -> bool {
     let Some(stream) = scope
         .channel()
         .take_incoming(request_id, RequestEnd::PeerWithdrawal)

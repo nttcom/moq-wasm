@@ -33,7 +33,7 @@ use crate::{
                 handler::update_answer::SlotState,
             },
             data_plane::stream::stream_sender::StreamSender,
-            domains::connection::Connection,
+            domains::connection::{Connection, WireRequestId},
             version::{
                 self, CONTROL_MESSAGE_RESPONSE_TIMEOUT, UpdateAnswer, update_answer::UpdateOutcome,
             },
@@ -328,7 +328,7 @@ impl Outbound {
         let (send_stream, peer_receiver) = server_connection.transport.open_bi().await.unwrap();
         let peer_sender = StreamSender::new(send_stream);
         let publish = messages::encode_publish(&Publish {
-            request_id: publish_request_id,
+            request_id: publish_request_id.get(),
             track_namespace_tuple: TrackNamespace::from(["ns"]),
             track_name: TrackName::from("track"),
             track_alias: 1,
@@ -367,7 +367,7 @@ impl Outbound {
             _peer_receiver: peer_receiver,
             peer_sender,
             connection,
-            publish_request_id,
+            publish_request_id: publish_request_id.get(),
             wire,
             step_sender,
             callers: BTreeMap::new(),
@@ -407,7 +407,7 @@ impl Outbound {
                 .control
                 .send_subscribe_update(
                     reservation,
-                    request_update(request_id, subscription_request_id),
+                    request_update(request_id.get(), subscription_request_id),
                 )
                 .await
         });
@@ -415,7 +415,7 @@ impl Outbound {
         let request_id = request_id_receiver
             .await
             .expect("the update holds its Request ID");
-        self.update_of.insert(request_id, k);
+        self.update_of.insert(request_id.get(), k);
         self.callers.insert(k, Caller::Sending(caller));
     }
 
@@ -478,7 +478,8 @@ impl Outbound {
                 )
             })
             .collect();
-        let waiters = draft18(&self.connection).requests().incoming[&self.publish_request_id]
+        let waiters = draft18(&self.connection).requests().incoming
+            [&WireRequestId::new(self.publish_request_id)]
             .update_waiters
             .receivers_held();
         assert_eq!(
@@ -576,8 +577,8 @@ impl Inbound {
         tokio::time::sleep(ARRIVAL_GAPS[usize::try_from(j - 1).unwrap()]).await;
         let request_id = self.server_connection.control.take_request_id().await;
         let update = messages::encode_request_update(
-            request_id,
-            &request_update(request_id, self.subscribe.request_id()),
+            request_id.get(),
+            &request_update(request_id.get(), self.subscribe.request_id()),
         )
         .unwrap();
         self.peer_sender.send(&update).await.unwrap();
