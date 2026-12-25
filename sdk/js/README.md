@@ -269,6 +269,33 @@ const player = new LivePlayer({
 })
 ```
 
+## Receive only some objects (Range Filters)
+
+On draft-23 (offer it with `versions`) the relay sends a subscriber only the objects that pass its `rangeFilters`. Filters with one `setId` must all pass; an object is sent when one set passes.
+
+```ts
+const session = await MoqSession.connect(url, { versions: ['draft-23', 'draft-18'] })
+// A thumbnail: only keyframes, which are Object 0 of their group.
+const video = await session.subscribeCurrentGroup(namespace, 'video', {
+  rangeFilters: [{ on: 'objectId', ranges: [[0, 0]] }]
+})
+// Only audio at -40 dBov or louder: LOC AUDIO_LEVEL (0x0C) is -dBov in the low 7 bits and 0x80 for voice.
+const audio = await session.subscribe(namespace, 'audio', {
+  rangeFilters: [
+    {
+      on: { objectProperty: 0x0c },
+      ranges: [
+        [0, 40],
+        [0x80, 0x80 + 40]
+      ]
+    }
+  ]
+})
+await video.updateRangeFilters([]) // the whole list to be in force: now every frame
+```
+
+A relay cannot see AUDIO_LEVEL on an end-to-end encrypted track. Without draft-23, or against a relay that allows no filters, the calls throw a `RequestError` with `RequestErrorCode.NotSupported`; nothing is received unfiltered instead.
+
 ## Authentication
 
 Pass a static JWT or an async provider to `MoqSession.connect`. The provider is called before every `CLIENT_SETUP` (including reconnects and `GOAWAY` moves) and during a session before its token expires, so it must return a token of the same app that expires later than the one the session has:

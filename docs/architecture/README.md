@@ -108,7 +108,7 @@ The `Used by` column lists the packages whose use the ADR records. `cargo tree -
 | `reqwest` | [reqwest.md](decisions/reqwest.md) | `auth-token`, `observability`, `recorder`, `google-cloud`, `console`, `moq-wasm`, `bot-dispatcher`, `temporary-apps` |
 | `rsipstack` | [rsipstack.md](decisions/rsipstack.md) | `sip-gateway` |
 | `rustrtc` | [rustrtc.md](decisions/rustrtc.md) | `sip-gateway` |
-| `serde` | [serde.md](decisions/serde.md) | `mediapack`, `telemetry` |
+| `serde` | [serde.md](decisions/serde.md) | `mediapack`, `telemetry`, `wasm` |
 | `serde_json` | [serde_json.md](decisions/serde_json.md) | `msf`, `python`, `telemetry` |
 | `socket2` | [socket2.md](decisions/socket2.md) | `ingest-gateway` |
 | `thiserror` | [thiserror.md](decisions/thiserror.md) | `auth-token` |

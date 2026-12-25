@@ -12,6 +12,7 @@ export {
   type MoqFetchOptions,
   type MoqVersion,
   type MoqLocation,
+  type MoqRangeFilter,
   type MoqSubscribeGroupStartOptions,
   type MoqSubscribeOptions,
   type NamespaceEvent,
