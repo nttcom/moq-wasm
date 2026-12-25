@@ -165,6 +165,10 @@ impl io::Write for SharedWriter {
     }
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the wrapper that keeps the second dispatcher"
+)]
 pub(crate) fn capture_logs(
     level: tracing::Level,
 ) -> (CapturedLogs, tracing::subscriber::DefaultGuard) {

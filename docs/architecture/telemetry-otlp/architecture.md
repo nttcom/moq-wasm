@@ -58,7 +58,7 @@ OTLP exporters start **only** when `OTEL_EXPORTER_OTLP_ENDPOINT` is set and `OTE
 `init` fails if a subscriber is already installed or the OTLP protocol is unknown. Hold the returned `TelemetryGuard` for the lifetime of `main`: dropping it shuts down providers and flushes queued batches.
 
 ## Test Subscribers (`testing` feature)
-Tests capturing spans/events call `testing::set_default` instead of `tracing::subscriber::set_default`. With a single dispatcher, `tracing-core` caches callsite interest from whichever thread runs first, so concurrent non-capturing tests can cache `never`. `testing::set_default` keeps a second idle dispatcher alive so interest is combined across dispatchers. (`moqt` keeps a local copy in `test_support` to avoid compiling OpenTelemetry in `cargo test -p moqt`.)
+Tests capturing spans/events call `testing::set_default` instead of `tracing::subscriber::set_default`. With a single dispatcher, `tracing-core` caches callsite interest from whichever thread runs first, so concurrent non-capturing tests can cache `never`. `testing::set_default` keeps a second idle dispatcher alive so interest is combined across dispatchers. (`moqt` and `broadcast` keep a local copy in `test_support`; `moqt`'s avoids compiling OpenTelemetry in `cargo test -p moqt`.)
 
 ## Dependencies
 - OpenTelemetry crates: [opentelemetry.md](../decisions/opentelemetry.md)
