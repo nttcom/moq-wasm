@@ -907,7 +907,7 @@ impl TrackCache {
             // can still arrive; a publisher is asked for the others. Only the
             // first such position of each group is looked at.
             if range_end.object_id != 0
-                && range_end < end
+                && LocationCursor::At(range_end) < LocationCursor::fetch_end(end)
                 && !ledger.can_arrive_live(range_end, can_ask)
             {
                 return false;
@@ -2298,6 +2298,65 @@ mod fetch_tests {
                 end_location: location(0, 3)
             }
         );
+    }
+
+    #[test]
+    fn resolve_fetch_range_is_not_covered_across_a_gap_of_a_whole_group() {
+        // Arrange: (0, 1) never arrived, and group 0 is over
+        let cache = TrackCache::new();
+        cache.begin_live_ingest();
+        insert_closed_group(&cache, 0, &[0, 2]);
+        insert_closed_group(&cache, 1, &[0]);
+
+        // Act: End Object ID 0 asks for the whole group
+        let resolution =
+            cache.resolve_fetch_range(location(0, 0), location(0, 0), FetchContext::default());
+
+        // Assert
+        assert_eq!(resolution, FetchRangeResolution::NotCovered);
+    }
+
+    proptest! {
+        #[test]
+        fn a_range_served_from_a_cache_no_subgroup_is_open_in_is_fetched_whole(
+            groups in prop::collection::vec(
+                (prop::collection::btree_set(0..4u64, 1..4), any::<bool>()),
+                2..4,
+            ),
+            start in (0..2u64, prop_oneof![3 => Just(0), 1 => 0..4u64]),
+            end in (0..3u64, prop_oneof![1 => Just(0), 1 => 0..5u64]),
+        ) {
+            // Arrange
+            let cache = TrackCache::new();
+            cache.begin_live_ingest();
+            for (group_id, (object_ids, finished)) in (0..).zip(&groups) {
+                let object_ids: Vec<u64> = object_ids.iter().copied().collect();
+                if *finished {
+                    insert_closed_group(&cache, group_id, &object_ids);
+                } else {
+                    insert_aborted_group(&cache, group_id, &object_ids);
+                }
+            }
+            let (start, end) = (location(start.0, start.1), location(end.0, end.1));
+
+            // Act / Assert: nothing changes after the range is resolved
+            if let FetchRangeResolution::Serve { end_location } =
+                cache.resolve_fetch_range(start, end, FetchContext::default())
+            {
+                let fetched = tokio::runtime::Builder::new_current_thread()
+                    .enable_time()
+                    .start_paused(true)
+                    .build()
+                    .unwrap()
+                    .block_on(fetch_all(
+                        &cache,
+                        start,
+                        end_location,
+                        moqt::object::GroupOrder::Ascending,
+                    ));
+                prop_assert!(fetched.is_ok(), "{end_location:?} {fetched:?}");
+            }
+        }
     }
 
     #[test]
