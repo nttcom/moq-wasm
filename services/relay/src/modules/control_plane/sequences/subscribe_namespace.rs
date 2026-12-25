@@ -847,7 +847,7 @@ mod tests {
         // Act: the other namespace is withdrawn while the first PUBLISH_NAMESPACE is held
         ctx.namespaces
             .state()
-            .unpublish(withdrawn_session, None, &ns(withdrawn));
+            .unpublish(withdrawn_session, 0, &ns(withdrawn));
         let withdrawal = tokio::spawn({
             let ctx = ctx.clone();
             async move {
@@ -1060,7 +1060,7 @@ mod tests {
                 PUBLISHER_RELAY_SESSION,
                 &moqt::namespace::PublishNamespaceDoneHandler {
                     track_namespace: ns(track_namespace),
-                    request_id: Some(request_id),
+                    request_id,
                 },
             )
             .await;
@@ -1814,7 +1814,7 @@ mod tests {
         .await;
         ctx.namespaces
             .state()
-            .unpublish(PUBLISHER_SESSION, None, &ns("room/alice"));
+            .unpublish(PUBLISHER_SESSION, 0, &ns("room/alice"));
 
         // Act
         PublishNamespaceDone::notify_local_subscribers(

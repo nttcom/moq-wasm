@@ -253,7 +253,7 @@ mod tests {
         }
     }
 
-    async fn withdraw_on(ctx: &RelayContext, request_id: Option<u64>) {
+    async fn withdraw_on(ctx: &RelayContext, request_id: u64) {
         PublishNamespaceDone
             .handle(
                 ctx,
@@ -270,13 +270,13 @@ mod tests {
         namespaces: &Arc<NamespaceRegistry>,
         publisher_peer: SessionPeer,
     ) -> RecordedControlMessages {
-        withdraw_request(namespaces, publisher_peer, None).await
+        withdraw_request(namespaces, publisher_peer, 0).await
     }
 
     async fn withdraw_request(
         namespaces: &Arc<NamespaceRegistry>,
         publisher_peer: SessionPeer,
-        request_id: Option<u64>,
+        request_id: u64,
     ) -> RecordedControlMessages {
         let (ctx, recorded) = subscriber_context(namespaces, publisher_peer).await;
         announce(&ctx).await;
@@ -323,7 +323,7 @@ mod tests {
         announce(&ctx).await;
         namespaces
             .state()
-            .unpublish(FORMER_PUBLISHER, None, &ns(NAMESPACE));
+            .unpublish(FORMER_PUBLISHER, 0, &ns(NAMESPACE));
         (ctx, recorded)
     }
 
@@ -349,8 +349,7 @@ mod tests {
         let namespaces = namespaces_published_twice_by_one_session();
 
         // Act
-        let recorded =
-            withdraw_request(&namespaces, SessionPeer::Client, Some(EARLIER_REQUEST)).await;
+        let recorded = withdraw_request(&namespaces, SessionPeer::Client, EARLIER_REQUEST).await;
 
         // Assert: as if the DONE had been read before the later PUBLISH_NAMESPACE
         assert_eq!(
@@ -373,8 +372,7 @@ mod tests {
             .publish(REMAINING_PUBLISHER, SessionPeer::Client, 0, &ns(NAMESPACE));
 
         // Act
-        let recorded =
-            withdraw_request(&namespaces, SessionPeer::Client, Some(EARLIER_REQUEST)).await;
+        let recorded = withdraw_request(&namespaces, SessionPeer::Client, EARLIER_REQUEST).await;
 
         // Assert
         assert_eq!(
@@ -389,10 +387,10 @@ mod tests {
         let namespaces = namespaces_published_twice_by_one_session();
         let (ctx, recorded) = subscriber_context(&namespaces, SessionPeer::Client).await;
         announce(&ctx).await;
-        withdraw_on(&ctx, Some(EARLIER_REQUEST)).await;
+        withdraw_on(&ctx, EARLIER_REQUEST).await;
 
         // Act
-        withdraw_on(&ctx, Some(LATER_REQUEST)).await;
+        withdraw_on(&ctx, LATER_REQUEST).await;
 
         // Assert: the earlier request's end withdrew and announced it again
         assert_eq!(
@@ -501,7 +499,7 @@ mod tests {
                 PUBLISHER_RELAY,
                 &PublishNamespaceDoneHandler {
                     track_namespace: ns(NAMESPACE),
-                    request_id: None,
+                    request_id: 0,
                 },
             )
             .await;
@@ -575,7 +573,7 @@ mod tests {
             .await;
         let done = PublishNamespaceDoneHandler {
             track_namespace: ns(NAMESPACE),
-            request_id: None,
+            request_id: 0,
         };
         let publish = MockPublishNamespaceHandler::new(NAMESPACE);
         let lookup_released = route_registry.hold_next_subscriber_lookup();
@@ -610,7 +608,7 @@ mod tests {
         let accepted = MockPublishNamespaceHandler::new(NAMESPACE);
         let done = PublishNamespaceDoneHandler {
             track_namespace: ns(NAMESPACE),
-            request_id: None,
+            request_id: 0,
         };
         route_registry.fail_next_namespace_registration();
         let registration_released = route_registry.hold_next_route_call();
@@ -701,7 +699,7 @@ mod tests {
         let (ctx, recorded) = announced_without_a_publisher(SessionPeer::Client).await;
 
         // Act
-        withdraw_on(&ctx, None).await;
+        withdraw_on(&ctx, 0).await;
 
         // Assert
         assert!(recorded.publish_namespace_dones().is_empty());
@@ -713,7 +711,7 @@ mod tests {
         let (ctx, recorded) = announced_without_a_publisher(SessionPeer::Relay).await;
 
         // Act
-        withdraw_on(&ctx, None).await;
+        withdraw_on(&ctx, 0).await;
 
         // Assert
         assert_eq!(
@@ -798,7 +796,7 @@ mod tests {
                 REMOTE_RELAY,
                 &PublishNamespaceDoneHandler {
                     track_namespace: ns(track_namespace),
-                    request_id: None,
+                    request_id: 0,
                 },
             )
             .await;

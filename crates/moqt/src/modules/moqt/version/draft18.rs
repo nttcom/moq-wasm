@@ -4010,7 +4010,7 @@ mod tests {
             let SessionEvent::PublishNamespaceDone(done) = next_event(&server).await else {
                 panic!("expected PUBLISH_NAMESPACE_DONE");
             };
-            withdrawn.push(done.request_id.unwrap());
+            withdrawn.push(done.request_id);
         }
 
         // Assert
@@ -4062,7 +4062,7 @@ mod tests {
         let SessionEvent::PublishNamespaceDone(withdrawn) = withdrawn else {
             panic!("expected PUBLISH_NAMESPACE_DONE, got {withdrawn:?}");
         };
-        assert_eq!(withdrawn.request_id, Some(announced[0]));
+        assert_eq!(withdrawn.request_id, announced[0]);
     }
 
     #[tokio::test]
@@ -4110,9 +4110,7 @@ mod tests {
         {
             match event {
                 SessionEvent::PublishNamespace(handler) => announced.push(handler.request_id()),
-                SessionEvent::PublishNamespaceDone(done) => {
-                    withdrawn.push(done.request_id.unwrap())
-                }
+                SessionEvent::PublishNamespaceDone(done) => withdrawn.push(done.request_id),
                 event => panic!("unexpected event {event:?}"),
             }
         }

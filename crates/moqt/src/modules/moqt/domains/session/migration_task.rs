@@ -3924,7 +3924,7 @@ mod tests {
         let SessionEvent::PublishNamespaceDone(done) = next_event(&server_a).await else {
             panic!("expected the ended request to be withdrawn on A");
         };
-        assert!(on_a.contains(&done.request_id.unwrap()));
+        assert!(on_a.contains(&done.request_id));
         let after = tokio::time::timeout(NO_EVENT_TIMEOUT, server_a.receive_event()).await;
         assert!(after.is_err(), "the old connection got {after:?}");
         assert!(client.publishes_namespace(&TrackNamespace::from(["room"])));
@@ -3965,14 +3965,14 @@ mod tests {
         let SessionEvent::PublishNamespaceDone(done) = next_event(&server_b).await else {
             panic!("expected PUBLISH_NAMESPACE_DONE on B");
         };
-        assert_eq!(done.request_id, Some(on_b[0]));
+        assert_eq!(done.request_id, on_b[0]);
 
         // Act / Assert: B ends the second, so A is told of that one
         end_request(&server_b, on_b[1]).await;
         let SessionEvent::PublishNamespaceDone(done) = next_event(&server_a).await else {
             panic!("expected PUBLISH_NAMESPACE_DONE on A");
         };
-        assert_eq!(done.request_id, Some(a1));
+        assert_eq!(done.request_id, a1);
         assert!(!client.publishes_namespace(&TrackNamespace::from(["room"])));
     }
 
@@ -4020,7 +4020,7 @@ mod tests {
             let SessionEvent::PublishNamespaceDone(done) = next_event(&server_b).await else {
                 panic!("expected PUBLISH_NAMESPACE_DONE on B");
             };
-            assert_eq!(done.request_id, Some(first_on_b.request_id()));
+            assert_eq!(done.request_id, first_on_b.request_id());
             let after = tokio::time::timeout(NO_EVENT_TIMEOUT, server_b.receive_event()).await;
             assert!(after.is_err(), "{version:?}: B got {after:?}");
             assert!(client.publishes_namespace(&TrackNamespace::from(["room"])));

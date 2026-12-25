@@ -617,7 +617,7 @@ impl OutgoingRequestTask {
             scope,
             SessionEvent::PublishNamespaceDone(PublishNamespaceDoneHandler::new(
                 PublishNamespaceDone::new(namespace),
-                Some(request_id),
+                request_id,
             )),
         );
     }

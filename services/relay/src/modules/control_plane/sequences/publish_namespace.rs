@@ -192,7 +192,7 @@ impl PublishNamespace {
         ctx.namespaces.steps.before(NamespaceStep::RollBack).await;
         ctx.namespaces
             .state()
-            .unpublish(session_id, Some(handler.request_id()), track_namespace);
+            .unpublish(session_id, handler.request_id(), track_namespace);
         PublishNamespaceDone::notify_local_subscribers(ctx, session_id, true, track_namespace)
             .await;
         PublishNamespaceDone::withdraw_namespace_publication(ctx, track_namespace).await;

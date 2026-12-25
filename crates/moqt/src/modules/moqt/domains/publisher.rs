@@ -913,7 +913,7 @@ mod tests {
             let SessionEvent::PublishNamespaceDone(done) = event else {
                 panic!("expected PUBLISH_NAMESPACE_DONE, got {event:?}");
             };
-            assert_eq!(done.request_id, Some(handler.request_id()));
+            assert_eq!(done.request_id, handler.request_id());
         }
     }
 

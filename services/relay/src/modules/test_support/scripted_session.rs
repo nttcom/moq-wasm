@@ -376,20 +376,20 @@ impl ScriptedPeer {
         self.next_request_id.fetch_add(2, Ordering::Relaxed)
     }
 
-    pub(crate) fn publish_namespace(&self, track_namespace: &str) {
+    pub(crate) fn publish_namespace(&self, track_namespace: &str) -> u64 {
+        let request_id = self.request_id();
         self.send(MoqtSessionEvent::PublishNamespace(Box::new(
             ScriptedPublishNamespace {
                 state: self.state.clone(),
-                request_id: self.request_id(),
+                request_id,
                 track_namespace: ns(track_namespace),
             },
         )));
+        request_id
     }
 
-    /// Withdraws the PUBLISH_NAMESPACE `request_id`, as a draft-18 peer does.
-    /// `None` withdraws the namespace, as a draft-14 peer does: its
-    /// PUBLISH_NAMESPACE_DONE names no request.
-    pub(crate) fn publish_namespace_done(&self, track_namespace: &str, request_id: Option<u64>) {
+    /// Withdraws the PUBLISH_NAMESPACE `request_id`.
+    pub(crate) fn publish_namespace_done(&self, track_namespace: &str, request_id: u64) {
         self.send(MoqtSessionEvent::PublishNamespaceDone(
             PublishNamespaceDoneHandler {
                 track_namespace: ns(track_namespace),

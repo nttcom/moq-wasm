@@ -114,13 +114,11 @@ enum Operation {
         slot: usize,
         namespace: usize,
     },
-    /// Ends one of the peer's PUBLISH_NAMESPACEs of the namespace, as a
-    /// draft-18 peer does. With no `request` it ends all of them, as a draft-14
-    /// peer does: its PUBLISH_NAMESPACE_DONE names only the namespace.
+    /// Ends one of the peer's PUBLISH_NAMESPACEs of the namespace.
     PublishNamespaceDone {
         slot: usize,
         namespace: usize,
-        request: Option<Index>,
+        request: Index,
     },
     SubscribeNamespace {
         slot: usize,
@@ -167,7 +165,7 @@ fn operation() -> impl Strategy<Value = Operation> {
     prop_oneof![
         3 => (slot(), 0..NAMESPACES.len())
             .prop_map(|(slot, namespace)| Operation::PublishNamespace { slot, namespace }),
-        1 => (slot(), 0..NAMESPACES.len(), any::<Option<Index>>()).prop_map(
+        1 => (slot(), 0..NAMESPACES.len(), any::<Index>()).prop_map(
             |(slot, namespace, request)| Operation::PublishNamespaceDone { slot, namespace, request }
         ),
         2 => (slot(), 0..PREFIXES.len(), 0..INTERESTS.len()).prop_map(
@@ -359,10 +357,8 @@ impl Harness {
                 if requests.is_empty() {
                     return;
                 }
-                let ended = request.map(|pick| requests[pick.index(requests.len())]);
-                slot.namespaces.retain(|request_id, held| {
-                    *held != namespace || ended.is_some_and(|ended| ended != *request_id)
-                });
+                let ended = requests[request.index(requests.len())];
+                slot.namespaces.remove(&ended);
                 slot.peer
                     .publish_namespace_done(NAMESPACES[namespace], ended);
             }
@@ -1111,7 +1107,7 @@ fn a_namespace_published_again_while_its_route_is_withdrawn_keeps_its_route() {
         first_publisher.publish_namespace("room");
         settle().await.unwrap();
         let withdrawal = relay.route_registry.hold_next_route_call();
-        first_publisher.publish_namespace_done("room", None);
+        first_publisher.publish_namespace_done("room", 0);
         settle().await.unwrap();
 
         // Act
