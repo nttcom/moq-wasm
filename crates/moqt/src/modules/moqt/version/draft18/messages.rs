@@ -498,7 +498,7 @@ fn get_uri(buf: &mut Bytes) -> Result<String, DecodeError> {
         ));
     }
     String::from_utf8(take(buf, len as usize)?.to_vec())
-        .map_err(|_| DecodeError::protocol_violation("string is not UTF-8"))
+        .map_err(|_| DecodeError::violation(CloseCode::InvalidField, "string is not UTF-8"))
 }
 
 fn put_string(buf: &mut BytesMut, value: &str) {
@@ -772,20 +772,18 @@ fn get_track_properties(buf: &mut Bytes) -> Result<TrackProperties, DecodeError>
         else {
             continue;
         };
+        let out_of_range =
+            |reason| Err(DecodeError::violation(CloseCode::MalformedKeyValue, reason));
         match key {
             PRIORITY_PROPERTY if value > u64::from(u8::MAX) => {
-                return Err(DecodeError::protocol_violation(
-                    "DEFAULT PUBLISHER PRIORITY above 255",
-                ));
+                return out_of_range("DEFAULT PUBLISHER PRIORITY above 255");
             }
             DEFAULT_PUBLISHER_GROUP_ORDER if !matches!(value, 0x1 | 0x2) => {
-                return Err(DecodeError::protocol_violation(
+                return out_of_range(
                     "DEFAULT PUBLISHER GROUP ORDER is neither Ascending nor Descending",
-                ));
+                );
             }
-            DYNAMIC_GROUPS if value > 1 => {
-                return Err(DecodeError::protocol_violation("DYNAMIC_GROUPS above 1"));
-            }
+            DYNAMIC_GROUPS if value > 1 => return out_of_range("DYNAMIC_GROUPS above 1"),
             _ => {}
         }
     }

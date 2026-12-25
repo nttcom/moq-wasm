@@ -205,7 +205,8 @@ fn get_value(buf: &mut impl Buf, key: u64) -> Result<VariantType, DecodeError> {
     } else {
         let len = get_vi64(buf)?;
         if len > MAX_KEY_VALUE_LENGTH {
-            return Err(DecodeError::protocol_violation(
+            return Err(DecodeError::violation(
+                CloseCode::FieldLengthExceeded,
                 "key-value pair value longer than 2^16-1 bytes",
             ));
         }
@@ -277,7 +278,10 @@ impl From<NameError> for DecodeError {
     fn from(error: NameError) -> Self {
         match error {
             NameError::NeedMoreData => Self::NeedMoreData,
-            NameError::ProtocolViolation(reason) => Self::protocol_violation(reason),
+            NameError::FieldCount(reason) => {
+                Self::violation(CloseCode::InvalidTrackNamespace, reason)
+            }
+            NameError::TooLong(reason) => Self::violation(CloseCode::FieldLengthExceeded, reason),
         }
     }
 }
@@ -299,13 +303,7 @@ pub(crate) fn put_reason_phrase(buf: &mut impl BufMut, reason: &str) {
 const TRACK_NAMESPACE_FIELDS: RangeInclusive<u64> = 0..=name_reader::MAX_TRACK_NAMESPACE_FIELDS;
 
 pub(crate) fn get_track_namespace(buf: &mut impl Buf) -> Result<TrackNamespace, DecodeError> {
-    let namespace = name_reader::get_track_namespace(buf, get_name_length, TRACK_NAMESPACE_FIELDS)
-        .map_err(|error| match DecodeError::from(error) {
-            DecodeError::Violation { reason, .. } => {
-                DecodeError::violation(CloseCode::InvalidTrackNamespace, reason)
-            }
-            other => other,
-        })?;
+    let namespace = name_reader::get_track_namespace(buf, get_name_length, TRACK_NAMESPACE_FIELDS)?;
     if namespace.fields().iter().any(Bytes::is_empty) {
         return Err(DecodeError::violation(
             CloseCode::InvalidTrackNamespace,

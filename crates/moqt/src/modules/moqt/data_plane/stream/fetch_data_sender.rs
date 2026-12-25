@@ -106,6 +106,14 @@ impl FetchDataSender {
         Ok(sent?)
     }
 
+    /// Records that an object of the range is left out of the response, as a
+    /// filter does (draft-23 §3.2.2). Call it at the object's place among the
+    /// `send_object` calls: no End of Group or End of Track is then written
+    /// after the object sent before it (§11.4.2.2).
+    pub async fn omit_object(&self) {
+        self.encoder.lock().await.omit_object();
+    }
+
     /// Reports that the objects after the last one sent (or the start of the
     /// range) through `last` have unknown status, so they may exist
     /// (draft-18 §11.4.4.2 End of Unknown Range); objects after `last` can

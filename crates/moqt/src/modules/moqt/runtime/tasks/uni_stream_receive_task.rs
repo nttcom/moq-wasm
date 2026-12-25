@@ -54,7 +54,11 @@ impl UniStreamReceiveTask {
 
     #[tracing::instrument(level = "debug", name = "on_stream_received", skip_all)]
     async fn on_stream_received(connection: &Arc<Connection>, stream: BoxedReceiveStream) {
-        let incoming = match connection.control.version().accept_uni_stream(stream).await {
+        let version = connection.control.version();
+        let accepted = version
+            .accept_uni_stream(stream, Arc::downgrade(connection))
+            .await;
+        let incoming = match accepted {
             Ok(Some(incoming)) => incoming,
             Ok(None) => {
                 tracing::debug!("Stream finished before its header");
@@ -107,13 +111,19 @@ mod tests {
     use bytes::{Bytes, BytesMut};
 
     use crate::{
-        SessionEvent,
-        modules::test_support::{
-            DISCONNECT_TIMEOUT, DRAFTS, HANDSHAKE_TIMEOUT, PublishedTrack, connected_sessions,
-            location, published_track, published_track_between, send_subgroup_object,
-            spawn_connected_draft18_sessions, subscribed_track_reader,
+        SessionEvent, TrackNamespace, Version,
+        fetch::FetchOption,
+        modules::{
+            moqt::{domains::connection::LogicalId, version::draft18::codec},
+            test_support::{
+                DISCONNECT_TIMEOUT, DRAFTS, HANDSHAKE_TIMEOUT, PublishedTrack, connected_sessions,
+                data_receiver, location, next_event, next_subgroup, published_track,
+                published_track_between, send_subgroup_object, spawn_connected_draft18_sessions,
+                subscribed_track_reader, within,
+            },
+            transport::transport_connection::BoxedSendStream,
         },
-        object::{ExtensionHeaders, ForwardingPreference, Object, ObjectStatus},
+        object::{DataReceiver, ExtensionHeaders, ForwardingPreference, Object, ObjectStatus},
     };
 
     async fn a_later_stream_is_read_while_an_earlier_one_has_no_header(track: PublishedTrack) {
@@ -162,6 +172,145 @@ mod tests {
             published_track_between(client, server).await,
         )
         .await;
+    }
+
+    /// The client's subscription to the server's track, a stream the server
+    /// writes by hand, and its SUBGROUP_HEADER with properties (0x11) of
+    /// Group 0, Priority 0.
+    async fn raw_subgroup_stream(
+        name: &str,
+    ) -> (PublishedTrack, DataReceiver, BoxedSendStream, BytesMut) {
+        let (client, server) = connected_sessions(name, Version::Draft23).await;
+        let track = published_track_between(server, client).await;
+        let receiver = data_receiver(&track.server, &track.accepted).await;
+        let mut header = BytesMut::from(&[0x11][..]);
+        codec::put_vi64(&mut header, track.published.track_alias());
+        header.extend_from_slice(&[0, 0]);
+        let stream = track
+            .client
+            .publisher()
+            .session
+            .connection()
+            .transport
+            .open_uni()
+            .await
+            .unwrap();
+        (track, receiver, stream, header)
+    }
+
+    /// Reads the next subgroup stream to its end, and whether that was an error.
+    async fn fails(receiver: &mut DataReceiver) -> bool {
+        let mut subgroup = next_subgroup(receiver).await;
+        loop {
+            match subgroup.receive().await {
+                Ok(Some(_)) => {}
+                ended => break ended.is_err(),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_draft23_fin_inside_an_object_leaves_the_receiving_session_open() {
+        // Arrange
+        let (track, mut receiver, mut stream, header) =
+            raw_subgroup_stream("uni-object-truncated").await;
+        // ID Delta 0, no properties, 1 byte of a 2-byte Payload
+        let bytes = [&header[..], &[0, 0, 2, b'x']].concat();
+
+        // Act
+        stream.send(&BytesMut::from(&bytes[..])).await.unwrap();
+        stream.close().unwrap();
+        let failed = within(fails(&mut receiver)).await;
+
+        // Assert: §11.3 only says SHOULD
+        assert!(failed);
+        // `track.server` is the subscribing side here
+        let subscriber = track.server.subscriber();
+        assert!(!subscriber.session.connection().closed_locally());
+    }
+
+    #[tokio::test]
+    async fn a_draft23_subgroup_object_breaking_a_rule_closes_the_receiving_session() {
+        // Each Object: ID Delta, Properties Length, Properties, Payload Length,
+        // then Payload or Object Status
+        const MAX: [u8; 9] = [0xFF; 9];
+        let past_u64 = [&[0, 1, b'x'][..], &[0, 0, 1, b'y']].concat();
+        for (rule, objects, code) in [
+            ("Object Status 0x7, §11.1.1", vec![0, 0, 0, 7], 0x202),
+            (
+                "End of Group with a property, §11.1.2",
+                vec![0, 2, 0x0C, 1, 0, 3],
+                0x202,
+            ),
+            (
+                "an Object ID above 2^64-1, §11.3.1",
+                [&MAX[..], &past_u64[..]].concat(),
+                0x400,
+            ),
+            (
+                "a property type above 2^64-1, §8.3",
+                [&[0, 12, 0x0C, 1][..], &MAX, &[1, 1, b'x']].concat(),
+                0x400,
+            ),
+        ] {
+            // Arrange
+            let (track, mut receiver, mut stream, header) =
+                raw_subgroup_stream("uni-object-violation").await;
+            let bytes = [&header[..], &objects].concat();
+
+            // Act
+            stream.send(&BytesMut::from(&bytes[..])).await.unwrap();
+            let failed = within(fails(&mut receiver)).await;
+            let closed = within(track.client.closed()).await.code;
+
+            // Assert
+            assert!(failed, "{rule}");
+            assert_eq!(closed, Some(code), "{rule}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_draft23_fetch_object_breaking_a_rule_closes_the_receiving_session() {
+        // Arrange: the client fetches from the server
+        let (client, server) = connected_sessions("uni-fetch-violation", Version::Draft23).await;
+        let mut subscriber = client.subscriber();
+        let fetch = tokio::spawn(async move {
+            let handle = subscriber
+                .fetch(
+                    TrackNamespace::from(["ns"]),
+                    "track".into(),
+                    location(0, 0),
+                    location(1, 0),
+                    FetchOption::default(),
+                )
+                .await
+                .unwrap();
+            subscriber.accept_fetch_receiver(&handle).await.unwrap()
+        });
+        let SessionEvent::Fetch(handler) = next_event(&server).await else {
+            panic!("expected FETCH from the client");
+        };
+        handler.ok(false, location(1, 0)).await.unwrap();
+        let (connection, request_id) = server
+            .publisher()
+            .session
+            .connection_of(LogicalId::new(handler.request_id))
+            .unwrap();
+        // FETCH_HEADER, then an Object that takes its Object ID from a prior one
+        let mut bytes = BytesMut::from(&[0x05][..]);
+        codec::put_vi64(&mut bytes, request_id);
+        bytes.extend_from_slice(&[0x10, 0, 0]);
+        let mut stream = connection.transport.open_uni().await.unwrap();
+
+        // Act
+        stream.send(&bytes).await.unwrap();
+        let mut receiver = within(fetch).await.unwrap();
+        let fetched = within(receiver.receive()).await;
+        let closed = within(server.closed()).await.code;
+
+        // Assert: MALFORMED_OBJECT, §11.4.1.1
+        assert!(fetched.is_err(), "{fetched:?}");
+        assert_eq!(closed, Some(0x201));
     }
 
     #[tokio::test]

@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{sync::Weak, time::Duration};
 
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 use tokio_util::codec::Decoder;
@@ -30,6 +30,7 @@ use crate::modules::moqt::{
             stream_receiver::{StreamReceiveError, StreamReceiver},
         },
     },
+    domains::connection::Connection,
     runtime::dispatch::incoming_object::IncomingDatagram,
     version::{self, IncomingStream},
 };
@@ -42,9 +43,10 @@ const PADDING_DATAGRAM: u64 = 0x132B_3E29;
 fn get_properties(buf: &mut impl Buf) -> Result<ExtensionHeaders, DecodeError> {
     let mut bytes = get_length_prefixed(buf)?;
     let pairs = get_key_value_pairs(&mut bytes).map_err(|error| match error {
-        DecodeError::NeedMoreData => {
-            DecodeError::protocol_violation("object properties overrun their length")
-        }
+        DecodeError::NeedMoreData => DecodeError::violation(
+            CloseCode::MalformedObject,
+            "object properties overrun their length",
+        ),
         violation => violation,
     })?;
     Ok(ExtensionHeaders::new(pairs))
@@ -110,7 +112,12 @@ fn get_subgroup_header(
         0b00 => Some(0),
         0b01 => None,
         0b10 => Some(get_vi64(buf)?),
-        _ => return Err(DecodeError::protocol_violation("reserved subgroup id mode")),
+        _ => {
+            return Err(DecodeError::violation(
+                CloseCode::InvalidStreamHeader,
+                "reserved subgroup id mode",
+            ));
+        }
     };
     let publisher_priority = if stream_type & SUBGROUP_DEFAULT_PRIORITY == 0 {
         Some(get_u8(buf)?)
@@ -348,7 +355,8 @@ impl StreamDecoder {
                     return Ok(StreamFrame::FetchHeader { request_id });
                 }
                 if !is_subgroup_type(stream_type) {
-                    return Err(DecodeError::protocol_violation(
+                    return Err(DecodeError::violation(
+                        CloseCode::InvalidStreamHeader,
                         "unknown unidirectional stream type",
                     ));
                 }
@@ -447,7 +455,8 @@ impl SubgroupState {
             None => ObjectStatus::Normal,
         };
         if status != ObjectStatus::Normal && !field.properties.key_value_pairs.is_empty() {
-            return Err(DecodeError::protocol_violation(
+            return Err(DecodeError::violation(
+                CloseCode::InvalidObjectStatus,
                 "properties on an object that is not Normal",
             ));
         }
@@ -654,16 +663,48 @@ impl FetchState {
 
 type UniStreamReceiver = StreamReceiver<{ 64 * 1024 }, StreamDecoder>;
 
-fn violation(error: DecodeError) -> StreamReceiveError {
-    StreamReceiveError::ProtocolViolation(error.to_string())
+/// A data stream and the session it came on, which a broken rule closes.
+#[derive(Debug)]
+struct DataStream {
+    frames: UniStreamReceiver,
+    connection: Weak<Connection>,
+}
+
+impl DataStream {
+    async fn receive(&mut self) -> Result<Option<StreamFrame>, StreamReceiveError> {
+        let frame = self.frames.receive().await;
+        if let Err(StreamReceiveError::Decode(reason)) = &frame {
+            match self.frames.close_code() {
+                // §11.3 only says SHOULD for a FIN inside an Object
+                Some(CloseCode::TruncatedObject) => {}
+                close_code => self.close_session(close_code, reason),
+            }
+        }
+        frame
+    }
+
+    fn violation(&self, error: DecodeError) -> StreamReceiveError {
+        let reason = error.to_string();
+        self.close_session(error.close_code(), &reason);
+        StreamReceiveError::ProtocolViolation(reason)
+    }
+
+    fn close_session(&self, close_code: Option<CloseCode>, reason: &str) {
+        if let Some(connection) = self.connection.upgrade() {
+            connection.close_for_violation(close_code, reason);
+        }
+    }
 }
 
 pub(crate) async fn accept_uni_stream(
     revision: Revision,
     stream: BoxedReceiveStream,
+    connection: Weak<Connection>,
 ) -> Result<Option<IncomingStream>, StreamReceiveError> {
-    let mut stream = UniStreamReceiver::new(stream, StreamDecoder::new(revision));
-    match stream.receive().await? {
+    let mut frames = UniStreamReceiver::new(stream, StreamDecoder::new(revision));
+    let header = frames.receive().await?;
+    let stream = DataStream { frames, connection };
+    match header {
         None | Some(StreamFrame::Padding) => Ok(None),
         Some(StreamFrame::SubgroupHeader(header)) => {
             Ok(Some(IncomingStream::Subgroup(StreamDataReceiver::new(
@@ -699,7 +740,7 @@ pub(crate) async fn accept_uni_stream(
 #[derive(Debug)]
 pub(crate) struct SubgroupReader {
     revision: Revision,
-    stream: UniStreamReceiver,
+    stream: DataStream,
     state: SubgroupState,
     streaming_payload_len: usize,
 }
@@ -727,7 +768,10 @@ impl SubgroupReader {
                 field,
                 receive_time,
             }) => {
-                let object = self.state.object(field).map_err(violation)?;
+                let object = self
+                    .state
+                    .object(field)
+                    .map_err(|error| self.stream.violation(error))?;
                 self.log_received(
                     object.location.object_id,
                     object.payload.len(),
@@ -736,7 +780,10 @@ impl SubgroupReader {
                 SubgroupPart::Object(object)
             }
             Some(StreamFrame::SubgroupObjectHead { field, payload_len }) => {
-                let object = self.state.object(field).map_err(violation)?;
+                let object = self
+                    .state
+                    .object(field)
+                    .map_err(|error| self.stream.violation(error))?;
                 self.streaming_payload_len = payload_len;
                 SubgroupPart::ObjectStart {
                     object,
@@ -774,7 +821,7 @@ impl SubgroupReader {
 
 #[derive(Debug)]
 pub(crate) struct FetchReader {
-    stream: UniStreamReceiver,
+    stream: DataStream,
     state: FetchState,
 }
 
@@ -784,7 +831,7 @@ impl FetchReader {
     }
 
     pub(crate) fn stop(&mut self, error_code: u64) {
-        self.stream.stop(error_code);
+        self.stream.frames.stop(error_code);
     }
 
     pub(crate) fn set_group_order(&mut self, group_order: GroupOrder) {
@@ -795,7 +842,11 @@ impl FetchReader {
         loop {
             match self.stream.receive().await? {
                 Some(StreamFrame::FetchField(field)) => {
-                    if let Some(fetched) = self.state.object(field).map_err(violation)? {
+                    if let Some(fetched) = self
+                        .state
+                        .object(field)
+                        .map_err(|error| self.stream.violation(error))?
+                    {
                         return Ok(fetched);
                     }
                 }
@@ -913,6 +964,19 @@ pub(crate) fn decode_datagram(
     revision: Revision,
     data: &mut impl Buf,
 ) -> Result<Option<(u64, IncomingDatagram)>, DecodeError> {
+    get_datagram(revision, data).map_err(|error| match error {
+        // A datagram arrives whole.
+        DecodeError::NeedMoreData => {
+            DecodeError::violation(CloseCode::MalformedObject, "datagram is cut short")
+        }
+        violation => violation,
+    })
+}
+
+fn get_datagram(
+    revision: Revision,
+    data: &mut impl Buf,
+) -> Result<Option<(u64, IncomingDatagram)>, DecodeError> {
     let datagram_type = get_vi64(data)?;
     if datagram_type == PADDING_DATAGRAM {
         return Ok(None);
@@ -924,7 +988,8 @@ pub(crate) fn decode_datagram(
         ));
     }
     if datagram_type & DATAGRAM_STATUS != 0 && datagram_type & DATAGRAM_END_OF_GROUP != 0 {
-        return Err(DecodeError::protocol_violation(
+        return Err(DecodeError::violation(
+            CloseCode::InvalidStreamHeader,
             "a status datagram cannot end its group",
         ));
     }
@@ -944,7 +1009,8 @@ pub(crate) fn decode_datagram(
     let properties = if datagram_type & DATAGRAM_PROPERTIES != 0 {
         let properties = get_properties(data)?;
         if properties.key_value_pairs.is_empty() {
-            return Err(DecodeError::protocol_violation(
+            return Err(DecodeError::violation(
+                CloseCode::MalformedObject,
                 "datagram properties bit with no properties",
             ));
         }
@@ -955,7 +1021,8 @@ pub(crate) fn decode_datagram(
     let (status, payload) = if datagram_type & DATAGRAM_STATUS != 0 {
         let status = status_from_code(get_vi64(data)?)?;
         if status != ObjectStatus::Normal && !properties.key_value_pairs.is_empty() {
-            return Err(DecodeError::protocol_violation(
+            return Err(DecodeError::violation(
+                CloseCode::InvalidObjectStatus,
                 "properties on an object that is not Normal",
             ));
         }
@@ -995,6 +1062,9 @@ pub(crate) struct FetchEncoder {
     revision: Revision,
     location: Option<Location>,
     object: Option<PriorObject>,
+    /// The prior entry is an Object and nothing was left out after it, so an
+    /// End of Group or End of Track indicator may follow (§11.4.2.2).
+    may_end_group: bool,
 }
 
 impl FetchEncoder {
@@ -1003,6 +1073,7 @@ impl FetchEncoder {
             revision,
             location: None,
             object: None,
+            may_end_group: false,
         }
     }
 
@@ -1028,11 +1099,17 @@ impl FetchEncoder {
         put_vi64(&mut buf, group_id_delta);
         put_vi64(&mut buf, object_id_delta);
         self.location = Some(last);
+        self.may_end_group = false;
         Some(buf)
     }
 
+    pub(crate) fn omit_object(&mut self) {
+        self.may_end_group = false;
+    }
+
     /// The draft-23 indicator an End of Group or End of Track status writes,
-    /// when the prior entry is an Object of that Group.
+    /// when the prior entry is an Object of that Group and none was left out
+    /// or unknown since.
     fn end_of_group(&mut self, object: &Object) -> Option<BytesMut> {
         let indicator = match object.status {
             ObjectStatus::EndOfGroup => END_OF_GROUP_INDICATOR,
@@ -1041,12 +1118,14 @@ impl FetchEncoder {
         };
         let prior = self.location.as_mut()?;
         if self.revision != Revision::Draft23
+            || !self.may_end_group
             || prior.group_id != object.location.group_id
             || prior.object_id >= object.location.object_id
         {
             return None;
         }
         prior.object_id = u64::MAX;
+        self.may_end_group = false;
         let mut buf = BytesMut::new();
         put_vi64(&mut buf, indicator);
         Some(buf)
@@ -1124,6 +1203,7 @@ impl FetchEncoder {
         put_vi64(&mut fields, object.payload.len() as u64);
         fields.put_slice(&object.payload);
         self.location = Some(object.location);
+        self.may_end_group = true;
         self.object = Some(PriorObject {
             subgroup_id: subgroup_id.or(self.object.and_then(|prior| prior.subgroup_id)),
             publisher_priority: object.publisher_priority,
@@ -1226,6 +1306,51 @@ mod tests {
             ]
         );
         assert!(bytes.is_empty());
+    }
+
+    #[test]
+    fn draft23_ends_a_group_only_right_after_its_last_object() {
+        let status = |status, object_id| {
+            let mut object = object(1, object_id, subgroup(0), b"");
+            object.status = status;
+            object
+        };
+        for (before_status, end_status, indicator) in [
+            ("nothing", ObjectStatus::EndOfGroup, Some(0x80)),
+            ("nothing", ObjectStatus::EndOfTrack, Some(0x81)),
+            ("an Object left out", ObjectStatus::EndOfGroup, None),
+            ("an Object left out", ObjectStatus::EndOfTrack, None),
+            ("an unknown range", ObjectStatus::EndOfGroup, None),
+            ("an unknown range", ObjectStatus::EndOfTrack, None),
+        ] {
+            // Arrange
+            let mut encoder = FetchEncoder::new(Revision::Draft23);
+            encoder.object(&object(1, 0, subgroup(0), b"a")).unwrap();
+            match before_status {
+                "an Object left out" => encoder.omit_object(),
+                "an unknown range" => {
+                    let last = Location {
+                        group_id: 1,
+                        object_id: 2,
+                    };
+                    encoder.end_of_unknown_range(last).unwrap();
+                }
+                _ => {}
+            }
+
+            // Act
+            let written = encoder.object(&status(end_status, 3)).unwrap();
+
+            // Assert: §11.4.2.2, the indicator as a 2-byte §8.1 integer
+            assert_eq!(
+                written.as_deref(),
+                indicator
+                    .map(|code| [0x80, code])
+                    .as_ref()
+                    .map(|code| &code[..]),
+                "{before_status}, {end_status:?}"
+            );
+        }
     }
 
     #[test]

@@ -701,6 +701,104 @@ mod real_sessions {
         assert_eq!(fetched, vec![both_groups(&[0]), whole_groups(0..2)]);
     }
 
+    /// draft-23 §11.4.2.2: End of Group says the Object before it is the last
+    /// one of its Group.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_filtered_fetch_ends_a_group_only_after_its_last_object() {
+        // Arrange: subgroup 0 holds Objects 0, 2, 4 and the End of Group 6,
+        // subgroup 1 holds 1, 3, 5; a viewer saw all of them through the relay
+        let relay = relay();
+        let viewer = connect_draft23_client(&relay).await;
+        let (publisher, live) =
+            Publisher::connect(&relay, &viewer, SubscribeOption::default()).await;
+        let viewed = view(data_receiver(&viewer, &live).await);
+        for (subgroup_id, object_ids) in [(0, &[0u64, 2, 4, 6][..]), (1, &[1, 3, 5][..])] {
+            let mut sender = publisher
+                .session
+                .publisher()
+                .create_stream(&publisher.subscription)
+                .next(StreamPriority::NEUTRAL)
+                .await
+                .unwrap()
+                .start(SubgroupStart {
+                    group_id: 0,
+                    subgroup_id,
+                    publisher_priority: 0,
+                    ends_group: false,
+                })
+                .await
+                .unwrap();
+            for &object_id in object_ids {
+                let (status, payload) = match object_id {
+                    6 => (ObjectStatus::EndOfGroup, ""),
+                    _ => (ObjectStatus::Normal, "frame"),
+                };
+                let object = Object {
+                    location: Location {
+                        group_id: 0,
+                        object_id,
+                    },
+                    forwarding: ForwardingPreference::Subgroup { subgroup_id },
+                    publisher_priority: 0,
+                    status,
+                    extension_headers: ExtensionHeaders::default(),
+                    payload: payload.into(),
+                    ends_group: false,
+                };
+                sender.send_object(&object).await.unwrap();
+            }
+            sender.close().await.unwrap();
+        }
+        let publisher = Publisher {
+            streams: 2,
+            ..publisher
+        };
+        publisher.done().await;
+        within(viewed).await.unwrap();
+        let peer =
+            moqt::test_support::RawPeer::connect(relay.port, moqt::Version::Draft23, Some("jwt"))
+                .await;
+        // LOCATION_FILTER (0x21) of the whole Group 0, then as given
+        // SUBGROUP_FILTER (0x25) or OBJECTID_FILTER (0x26), delta encoded
+        const WHOLE_GROUP: &[u8] = &[0x21, 0x03, 0, 0, 0];
+        // Payload "frame" of the last Object, then End of Group (0x80) or not
+        const ENDED: &[u8] = b"frame\x80\x80";
+        const OPEN: &[u8] = b"frame";
+        let cases: [(&str, u8, &[u8], &[u8]); 4] = [
+            ("no filter", 1, &[], ENDED),
+            ("Object 5 left out", 2, &[0x04, 3, 0, 0, 0], OPEN),
+            ("only Objects 4 to 6", 2, &[0x05, 3, 0, 4, 2], ENDED),
+            (
+                "Object 5 left out of 4 to 6",
+                2,
+                &[0x05, 5, 0, 4, 0, 2, 0],
+                OPEN,
+            ),
+        ];
+
+        for (request_id, (name, parameter_count, filter, expected_end)) in
+            (0u8..).step_by(2).zip(cases)
+        {
+            // Act
+            let request = [
+                &[request_id][..],
+                b"\x02\x03APP\x04room\x05video",
+                &[parameter_count],
+                WHOLE_GROUP,
+                filter,
+            ]
+            .concat();
+            let mut fetch = peer.request(0x16, &request).await;
+            fetch.response().await;
+            let mut stream = peer.accept_data_stream().await;
+            stream.header().await;
+            let bytes = stream.read_to_end().await.unwrap();
+
+            // Assert
+            assert!(bytes.ends_with(expected_end), "{name}: {bytes:02x?}");
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_request_update_changes_what_the_viewer_receives() {
         // Arrange

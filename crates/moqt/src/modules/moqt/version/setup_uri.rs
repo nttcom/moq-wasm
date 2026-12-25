@@ -17,7 +17,8 @@ impl SetupViolation {
         transport_connection: &BoxedConnection,
         version: Version,
     ) -> anyhow::Error {
-        close_setup(transport_connection, version, self.code, self.reason).await;
+        let code = version.termination_code(self.code);
+        close_setup(transport_connection, code, self.reason).await;
         self.into()
     }
 }

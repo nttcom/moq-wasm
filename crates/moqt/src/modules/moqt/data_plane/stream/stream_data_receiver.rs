@@ -310,7 +310,7 @@ mod tests {
         collections::VecDeque,
         future::{Future, poll_fn},
         pin::pin,
-        sync::{Arc, Mutex},
+        sync::{Arc, Mutex, Weak},
         task::Poll,
     };
 
@@ -388,7 +388,7 @@ mod tests {
             writer.push(&chunk);
         }
         let incoming = version
-            .accept_uni_stream(stream)
+            .accept_uni_stream(stream, Weak::new())
             .await
             .unwrap()
             .expect("a stream header");
