@@ -160,7 +160,7 @@ impl VtsClient {
 mod tests {
     use std::error::Error;
 
-    use http_server::testing::StubServer;
+    use http_server::testing::{REFUSED_URL, StubServer};
     use hyper::StatusCode;
     use serde_json::json;
 
@@ -347,11 +347,8 @@ mod tests {
     async fn maps_non_401_errors_and_unreachable_vts_to_unavailable() {
         // Arrange
         let server_error = StubServer::run(StatusCode::INTERNAL_SERVER_ERROR, "{}").await;
-        let closed_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let unreachable_url = format!("http://{}/verify", closed_listener.local_addr().unwrap());
-        drop(closed_listener);
         let client_500 = VtsClient::new(format!("{}/verify", server_error.url()));
-        let client_unreachable = VtsClient::new(unreachable_url);
+        let client_unreachable = VtsClient::new(format!("{REFUSED_URL}/verify"));
 
         // Act
         let err_500 = client_500.verify("jwt").await.unwrap_err();

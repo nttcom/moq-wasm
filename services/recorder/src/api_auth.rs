@@ -117,12 +117,8 @@ mod tests {
         // Arrange
         let server = http_server::testing::StubServer::run(StatusCode::UNAUTHORIZED, "{}").await;
         let vts = VtsClient::new(format!("{}/verify", server.url()));
-        let closed_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let unreachable_vts = VtsClient::new(format!(
-            "http://{}/verify",
-            closed_listener.local_addr().unwrap()
-        ));
-        drop(closed_listener);
+        let unreachable_vts =
+            VtsClient::new(format!("{}/verify", http_server::testing::REFUSED_URL));
         let mut headers = HeaderMap::new();
         headers.insert(AUTHORIZATION, "Bearer invalid".parse().unwrap());
 

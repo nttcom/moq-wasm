@@ -9,6 +9,10 @@ use tokio::net::TcpListener;
 
 use crate::HttpServer;
 
+/// Refuses connections: nothing listens on port 1, and a parallel test that
+/// binds port 0 never gets it.
+pub const REFUSED_URL: &str = "http://127.0.0.1:1";
+
 #[derive(Debug, Clone)]
 pub struct RecordedRequest {
     pub method: Method,
