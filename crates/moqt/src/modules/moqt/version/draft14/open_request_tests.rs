@@ -4,7 +4,8 @@ use bytes::BytesMut;
 
 use super::{ControlChannel, PeerRequests};
 use crate::{
-    RequestErrorCode, Session, SessionEvent, TrackName, TrackNamespace,
+    DEFAULT_MAX_CONCURRENT_BIDI_STREAMS, RequestErrorCode, Session, SessionEvent, TrackName,
+    TrackNamespace,
     fetch::{FetchHandler, FetchOption},
     modules::{
         moqt::{
@@ -177,6 +178,38 @@ async fn ending_an_open_request_raises_the_limit_again() {
 
     // Assert
     assert_eq!(raised.ok(), Some(WINDOW + 2));
+}
+
+#[tokio::test]
+async fn a_client_accepts_more_requests_than_its_server_may_keep_open() {
+    // Arrange
+    const ANNOUNCED: u64 = DEFAULT_MAX_CONCURRENT_BIDI_STREAMS as u64 + 100;
+    let (client, server) = connected_sessions("open-requests-of-a-server", Version::Draft14).await;
+    let publisher = server.publisher();
+
+    // Act: every PUBLISH_NAMESPACE stays open
+    for round in 0..ANNOUNCED {
+        let (published, ()) = tokio::join!(publisher.publish_namespace(namespace(round)), async {
+            let handler =
+                next_matching!(&client, SessionEvent::PublishNamespace(handler) => handler);
+            handler.ok().await.unwrap();
+        });
+        published.unwrap();
+    }
+    let subscriber = client.subscriber();
+    let (answered, ()) = tokio::join!(
+        within(subscriber.track_status(namespace(0), track(0), vec![])),
+        async {
+            let handler = next_matching!(&server, SessionEvent::TrackStatus(handler) => handler);
+            handler
+                .ok(0, ContentExists::False, Default::default())
+                .await
+                .unwrap();
+        }
+    );
+
+    // Assert
+    assert!(answered.is_ok(), "{answered:?}");
 }
 
 /// One way a request of the peer's ends.

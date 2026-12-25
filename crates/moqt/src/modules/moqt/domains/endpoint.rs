@@ -164,11 +164,10 @@ pub struct ClientConfig {
     /// for every allowed remote stream on each connection. This limit applies
     /// to QUIC and WebTransport; WebSocket/QMux allows the default.
     ///
-    /// On every transport it also bounds the requests a draft-14 server keeps
-    /// open at once (at least 500). Above
-    /// `DEFAULT_MAX_CONCURRENT_BIDI_STREAMS`, as for inter-relay connections,
-    /// the duplicate checkers of a connection also record 8 times as many
-    /// objects (8,000,000).
+    /// It does not bound the requests a draft-14 server keeps open. On every
+    /// transport, above `DEFAULT_MAX_CONCURRENT_BIDI_STREAMS`, as for
+    /// inter-relay connections, the duplicate checkers of a connection record
+    /// 8 times as many objects (8,000,000).
     pub max_concurrent_bidi_streams: u32,
 }
 

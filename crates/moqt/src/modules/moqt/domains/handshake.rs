@@ -20,6 +20,8 @@ use crate::{
 pub struct Handshake {
     pub(crate) transport_connection: BoxedConnection,
     pub(crate) setup: ServerHandshake,
+    /// The requests this client may keep open on draft-14; only an accepting
+    /// endpoint bounds them.
     pub(crate) max_open_peer_requests: u32,
 }
 

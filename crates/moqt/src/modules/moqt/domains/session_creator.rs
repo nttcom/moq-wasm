@@ -103,9 +103,11 @@ pub(crate) struct SessionCreator<T: TransportProtocol> {
     pub(crate) follow_go_away: bool,
     pub(super) web_socket_head_start: Option<Duration>,
     pub(crate) versions: Vec<Version>,
-    /// The requests a peer may have open at once on draft-14, as many as
-    /// draft-18 allows it by bidirectional streams.
-    max_open_peer_requests: u32,
+    /// The endpoint's `max_concurrent_bidi_streams`. It sizes the duplicate
+    /// checkers of a session on either side. On the accepting side only, it
+    /// also bounds the requests a draft-14 peer keeps open, as draft-18's
+    /// streams do.
+    max_concurrent_bidi_streams: u32,
 }
 
 pub(crate) trait ClientEndpoint: MaybeSend + MaybeSync {
@@ -165,7 +167,7 @@ impl<T: TransportProtocol> SessionCreator<T> {
         authorization_token: Option<AuthorizationTokenSource>,
         follow_go_away: bool,
         versions: Vec<Version>,
-        max_open_peer_requests: u32,
+        max_concurrent_bidi_streams: u32,
     ) -> Self {
         Self {
             transport_creator,
@@ -173,7 +175,7 @@ impl<T: TransportProtocol> SessionCreator<T> {
             follow_go_away,
             web_socket_head_start: T::ConnectionCreator::WEB_SOCKET_HEAD_START,
             versions,
-            max_open_peer_requests,
+            max_concurrent_bidi_streams,
         }
     }
 
@@ -211,7 +213,9 @@ impl<T: TransportProtocol> SessionCreator<T> {
             let session = Session::new(
                 control_receiver,
                 SessionContext::new(connection, event_sender, creator.follow_go_away)
-                    .with_max_ledger_objects(max_ledger_objects(creator.max_open_peer_requests)),
+                    .with_max_ledger_objects(max_ledger_objects(
+                        creator.max_concurrent_bidi_streams,
+                    )),
                 event_receiver,
                 follow,
                 Some(creator.clone()),
@@ -436,13 +440,8 @@ impl<T: TransportProtocol> SessionCreator<T> {
             ),
             None => None,
         };
-        let connecting = version::connect(
-            &transport_conn,
-            &self.versions,
-            token.as_deref(),
-            target,
-            u64::from(self.max_open_peer_requests),
-        );
+        let connecting =
+            version::connect(&transport_conn, &self.versions, token.as_deref(), target);
         let (control, control_receiver) = match executor::timeout(SERVER_SETUP_TIMEOUT, connecting)
             .await
         {
@@ -488,7 +487,7 @@ impl<T: TransportProtocol> SessionCreator<T> {
     pub(crate) async fn accept_new_connection(&self) -> Result<Accepting, AcceptError> {
         let transport_accepting = self.transport_creator.accept_new_transport().await?;
         let versions = self.versions.clone();
-        let max_open_peer_requests = self.max_open_peer_requests;
+        let max_open_peer_requests = self.max_concurrent_bidi_streams;
         let handshake = async move {
             let transport_conn =
                 executor::timeout(TRANSPORT_HANDSHAKE_TIMEOUT, transport_accepting)

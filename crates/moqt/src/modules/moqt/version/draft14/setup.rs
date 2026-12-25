@@ -128,7 +128,6 @@ pub(crate) async fn connect(
     transport_connection: &BoxedConnection,
     authorization_token: Option<&str>,
     target: &ConnectTarget,
-    allowed_open_peer_requests: u64,
 ) -> anyhow::Result<(ControlChannel, BiStreamReceiver)> {
     let (send_stream, receive_stream) = transport_connection.open_bi().await?;
     let mut send_stream = BiStreamSender::new(send_stream);
@@ -153,7 +152,8 @@ pub(crate) async fn connect(
             0,
             server_setup.setup_parameters.max_request_id,
             server_setup.setup_parameters.trace_context,
-            allowed_open_peer_requests,
+            // The client chose this server: its requests are not bounded.
+            u64::MAX,
         ),
         receive_stream,
     ))
@@ -189,6 +189,8 @@ pub(crate) struct ServerHandshake {
 }
 
 impl ServerHandshake {
+    /// `allowed_open_peer_requests` bounds the client; the connecting side
+    /// bounds nothing.
     pub(crate) async fn accept(
         mut self,
         allowed_open_peer_requests: u64,
@@ -308,7 +310,7 @@ mod tests {
 
         // Act
         let (connected, code) =
-            within(async { tokio::join!(connect(&client, None, &target, 1), server_task) }).await;
+            within(async { tokio::join!(connect(&client, None, &target), server_task) }).await;
 
         // Assert: INVALID_PATH (0x8)
         assert!(connected.is_err());

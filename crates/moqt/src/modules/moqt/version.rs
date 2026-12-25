@@ -1139,17 +1139,11 @@ pub(crate) async fn connect(
     offered: &[Version],
     authorization_token: Option<&str>,
     target: &ConnectTarget,
-    max_open_peer_requests: u64,
 ) -> anyhow::Result<(ControlChannel, ControlReceiver)> {
     match negotiated_version(transport_connection, offered)? {
         Version::Draft14 => {
-            let (channel, receiver) = draft14::setup::connect(
-                transport_connection,
-                authorization_token,
-                target,
-                max_open_peer_requests,
-            )
-            .await?;
+            let (channel, receiver) =
+                draft14::setup::connect(transport_connection, authorization_token, target).await?;
             Ok((
                 ControlChannel::Draft14(Box::new(channel)),
                 ControlReceiver::Draft14(receiver),

@@ -46,7 +46,7 @@ pub(super) struct PeerRequests {
     limit: RequestId,
     /// The most Request IDs offered past `next`.
     window: RequestId,
-    /// The requests the peer may have open at once.
+    /// The requests the peer may have open at once, `u64::MAX` for no bound.
     allowed: u64,
     open: HashMap<RequestId, PeerRequest>,
 }

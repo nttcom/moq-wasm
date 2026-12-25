@@ -11,6 +11,9 @@
 // (`PeerRequests::raise_limit`), once that raises the limit by half a window or
 // the peer has no ID left, and send MAX_REQUEST_ID.
 //
+// Only the accepting endpoint bounds the open requests; the model is that side.
+// A connecting one has no `ALLOWED` and so always offers a whole window.
+//
 // `WINDOW` scales REQUEST_ID_WINDOW (1000) down and `ALLOWED` the endpoint's
 // `max_concurrent_bidi_streams`, at least WINDOW / 2: the first window, sent in
 // SETUP, is not bounded by it, so the code refuses past the larger of the two.
