@@ -1,4 +1,5 @@
 use bytes::Bytes;
+use std::time::Duration;
 
 use crate::modules::moqt::{
     control_plane::control_messages::{
@@ -99,9 +100,13 @@ impl TrackProperties {
         self.set_varint(MAX_CACHE_DURATION, milliseconds);
     }
 
-    /// OBJECT_DELIVERY_TIMEOUT in milliseconds (draft-14 §9.2.1.2 DELIVERY
-    /// TIMEOUT, draft-18 §12.2).
-    pub fn delivery_timeout(&self) -> Option<u64> {
+    /// OBJECT_DELIVERY_TIMEOUT (draft-14 §9.2.1.2 DELIVERY TIMEOUT, draft-18
+    /// §12.2).
+    pub fn delivery_timeout(&self) -> Option<Duration> {
+        self.delivery_timeout_millis().map(Duration::from_millis)
+    }
+
+    pub(crate) fn delivery_timeout_millis(&self) -> Option<u64> {
         self.varint(OBJECT_DELIVERY_TIMEOUT)
     }
 
@@ -228,7 +233,10 @@ mod tests {
                 varint(0x38, 1),
             ]
         );
-        assert_eq!(properties.delivery_timeout(), Some(200));
+        assert_eq!(
+            properties.delivery_timeout(),
+            Some(Duration::from_millis(200))
+        );
     }
 
     #[test]

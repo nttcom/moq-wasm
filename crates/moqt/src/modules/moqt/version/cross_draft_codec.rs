@@ -299,7 +299,7 @@ fn draft14_expresses_publish(publish: &Publish) -> bool {
         integers.extend(location_integers(location));
     }
     integers.extend(token_integers(&publish.authorization_tokens));
-    integers.extend(publish.track_properties.delivery_timeout());
+    integers.extend(publish.track_properties.delivery_timeout_millis());
     integers.extend(publish.track_properties.max_cache_duration());
     draft14_expresses_namespace(&publish.track_namespace_tuple)
         && full_track_name_fits(&publish.track_namespace_tuple, &publish.track_name)
@@ -317,7 +317,7 @@ fn draft14_publish() -> Draft<Publish> {
             let mut track_properties = TrackProperties::default();
             track_properties
                 .set_group_order(Some(sent.group_order().unwrap_or(GroupOrder::Ascending)));
-            track_properties.set_delivery_timeout(sent.delivery_timeout());
+            track_properties.set_delivery_timeout(sent.delivery_timeout_millis());
             track_properties.set_max_cache_duration(sent.max_cache_duration());
             Publish {
                 track_properties,

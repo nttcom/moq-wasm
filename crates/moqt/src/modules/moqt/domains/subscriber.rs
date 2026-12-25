@@ -430,7 +430,10 @@ mod tests {
                         let SessionEvent::Subscribe(handler) = next_event(server).await else {
                             panic!("expected SUBSCRIBE");
                         };
-                        handler.ok(0, ContentExists::False).await.unwrap();
+                        handler
+                            .ok(Duration::ZERO, ContentExists::False)
+                            .await
+                            .unwrap();
                     }
                 )
             })
@@ -890,7 +893,10 @@ mod tests {
             request.abort();
             let cancelled = request.await.unwrap_err();
             let unsubscribe = within(async {
-                handler.ok(0, ContentExists::False).await.unwrap();
+                handler
+                    .ok(Duration::ZERO, ContentExists::False)
+                    .await
+                    .unwrap();
                 let SessionEvent::Unsubscribe(unsubscribe) = next_event(&server).await else {
                     panic!("expected UNSUBSCRIBE after a late SUBSCRIBE_OK");
                 };
@@ -899,7 +905,10 @@ mod tests {
             .await;
             let (later_request, later_handler) = start_subscribe(&client, &server, "later").await;
             let (later, received_alias, objects) = within(async {
-                let alias = later_handler.ok(0, ContentExists::False).await.unwrap();
+                let alias = later_handler
+                    .ok(Duration::ZERO, ContentExists::False)
+                    .await
+                    .unwrap();
                 let later = later_request.await.unwrap().unwrap();
                 send_subgroup_object(&server, &later_handler.into_subscription(alias), &object)
                     .await;
@@ -925,12 +934,13 @@ mod tests {
             let (client, server) = connected_sessions("subscriber-unsubscribe-one", version).await;
             let (cancelled_request, cancelled_handler) =
                 start_subscribe(&client, &server, "cancelled").await;
-            let cancelled_alias = within(cancelled_handler.ok(0, ContentExists::False))
-                .await
-                .unwrap();
+            let cancelled_alias =
+                within(cancelled_handler.ok(Duration::ZERO, ContentExists::False))
+                    .await
+                    .unwrap();
             let cancelled = within(cancelled_request).await.unwrap().unwrap();
             let (kept_request, kept_handler) = start_subscribe(&client, &server, "kept").await;
-            let kept_alias = within(kept_handler.ok(0, ContentExists::False))
+            let kept_alias = within(kept_handler.ok(Duration::ZERO, ContentExists::False))
                 .await
                 .unwrap();
             let kept = within(kept_request).await.unwrap().unwrap();
@@ -1010,7 +1020,7 @@ mod tests {
                         .track_properties
                         .set_max_cache_duration(Some(1000 + index as u64));
                     aliases[index] = handler
-                        .ok(10 + index as u64, content_of(index))
+                        .ok(Duration::from_millis(10 + index as u64), content_of(index))
                         .await
                         .unwrap();
                 }
@@ -1043,7 +1053,10 @@ mod tests {
                 assert_eq!(subscription.track_name(), tracks[index]);
                 assert_eq!(subscription.track_alias(), aliases[index]);
                 assert_eq!(received_alias, aliases[index]);
-                assert_eq!(subscription.expires(), Some(10 + index as u64));
+                assert_eq!(
+                    subscription.expires(),
+                    Some(Duration::from_millis(10 + index as u64))
+                );
                 assert_eq!(subscription.content_exists(), content_of(index));
                 assert_eq!(
                     subscription.track_properties().max_cache_duration(),
@@ -1067,7 +1080,7 @@ mod tests {
             object_id: 1,
         };
         handler
-            .ok(0, ContentExists::True { location: largest })
+            .ok(Duration::ZERO, ContentExists::True { location: largest })
             .await
             .unwrap();
         (request.await.unwrap().unwrap(), handler)
@@ -1084,7 +1097,7 @@ mod tests {
         let (request, handler) = start_subscribe(client, server, "track").await;
         let largest = location(3, 1);
         handler
-            .ok(0, ContentExists::True { location: largest })
+            .ok(Duration::ZERO, ContentExists::True { location: largest })
             .await
             .unwrap();
         (request.await.unwrap().unwrap(), handler)
@@ -1182,7 +1195,7 @@ mod tests {
         let (request, handler) = start_subscribe(&client, &server, "track").await;
         handler
             .ok(
-                0,
+                Duration::ZERO,
                 ContentExists::True {
                     location: Location::MAX,
                 },
@@ -1287,7 +1300,10 @@ mod tests {
         let (client, server) =
             connected_sessions("subscriber-update-ended", Version::Draft18).await;
         let (request, handler) = start_subscribe(&client, &server, "track").await;
-        let track_alias = handler.ok(0, ContentExists::False).await.unwrap();
+        let track_alias = handler
+            .ok(Duration::ZERO, ContentExists::False)
+            .await
+            .unwrap();
         let subscription = request.await.unwrap().unwrap();
         let served = handler.into_subscription(track_alias);
         let subscriber = client.subscriber();
@@ -1391,7 +1407,10 @@ mod tests {
                 ..SubscribeOption::default()
             };
             let (request, handler) = start_subscribe_with(&client, &server, "track", option).await;
-            handler.ok(0, ContentExists::False).await.unwrap();
+            handler
+                .ok(Duration::ZERO, ContentExists::False)
+                .await
+                .unwrap();
             let subscription = request.await.unwrap().unwrap();
 
             // Act
@@ -1681,7 +1700,10 @@ mod tests {
         else {
             panic!("expected SUBSCRIBE from the client");
         };
-        handler.ok(0, ContentExists::False).await.unwrap();
+        handler
+            .ok(Duration::ZERO, ContentExists::False)
+            .await
+            .unwrap();
         wait_for_draft14_response(&session, handler.request_id()).await;
 
         // Act
@@ -1710,7 +1732,10 @@ mod tests {
         else {
             panic!("expected SUBSCRIBE from the client");
         };
-        let track_alias = handler.ok(0, ContentExists::False).await.unwrap();
+        let track_alias = handler
+            .ok(Duration::ZERO, ContentExists::False)
+            .await
+            .unwrap();
         wait_for_draft14_response(&session, handler.request_id()).await;
         let receiver_map = session.receiver_map.lock().await;
         assert!(request.as_mut().now_or_never().is_none());
@@ -1773,7 +1798,7 @@ mod tests {
             spawn_connected_draft18_sessions("subscriber-delivery-timeout", "moqt").await;
         let mut subscriber = client.subscriber();
         let option = SubscribeOption {
-            delivery_timeout: Some(2_000),
+            delivery_timeout: Some(Duration::from_millis(2_000)),
             ..SubscribeOption::default()
         };
 
@@ -1788,8 +1813,46 @@ mod tests {
         };
 
         // Assert
-        assert_eq!(handler.delivery_timeout, Some(2_000));
+        assert_eq!(handler.delivery_timeout, Some(Duration::from_millis(2_000)));
         request.abort();
+    }
+
+    #[tokio::test]
+    async fn time_values_arrive_as_sent_up_to_the_largest_wire_value() {
+        let largest = Duration::from_millis(u64::MAX);
+        let above_largest = Duration::from_secs(u64::MAX / 1000 + 1);
+        for (time, arrives) in [
+            (Duration::ZERO, Duration::ZERO),
+            (largest, largest),
+            (above_largest, largest),
+        ] {
+            // Arrange
+            let (client, server) =
+                spawn_connected_draft18_sessions("subscriber-time-limits", "moqt").await;
+            let mut subscriber = client.subscriber();
+            let option = SubscribeOption {
+                delivery_timeout: Some(time),
+                rendezvous_timeout: Some(time),
+                ..SubscribeOption::default()
+            };
+
+            // Act
+            let request = tokio::spawn(async move {
+                subscriber
+                    .subscribe(TrackNamespace::from(["ns"]), TrackName::from(TRACK), option)
+                    .await
+            });
+            let SessionEvent::Subscribe(handler) = next_event(&server).await else {
+                panic!("expected SUBSCRIBE from the client");
+            };
+            handler.ok(time, ContentExists::False).await.unwrap();
+            let subscription = within(request).await.unwrap().unwrap();
+
+            // Assert
+            assert_eq!(handler.delivery_timeout, Some(arrives));
+            assert_eq!(handler.rendezvous_timeout(), Some(arrives));
+            assert_eq!(subscription.expires(), Some(arrives));
+        }
     }
 
     #[tokio::test]
@@ -1807,7 +1870,7 @@ mod tests {
                     TrackName::from(TRACK),
                     SubscribeOption {
                         subscriber_priority: SUBSCRIBER_PRIORITY,
-                        delivery_timeout: Some(2_000),
+                        delivery_timeout: Some(Duration::from_millis(2_000)),
                         group_order: GroupOrder::Descending,
                         ..SubscribeOption::default()
                     },
@@ -1825,7 +1888,11 @@ mod tests {
                 handler.delivery_timeout,
                 handler.group_order
             ),
-            (SUBSCRIBER_PRIORITY, Some(2_000), GroupOrder::Descending)
+            (
+                SUBSCRIBER_PRIORITY,
+                Some(Duration::from_millis(2_000)),
+                GroupOrder::Descending
+            )
         );
         request.abort();
     }
@@ -1845,7 +1912,7 @@ mod tests {
                     TrackName::from(TRACK),
                     NEW_GROUP_AFTER,
                     SubscribeOption {
-                        delivery_timeout: Some(2_000),
+                        delivery_timeout: Some(Duration::from_millis(2_000)),
                         group_order: GroupOrder::Descending,
                         ..SubscribeOption::default()
                     },
@@ -1857,7 +1924,7 @@ mod tests {
         };
 
         // Assert
-        assert_eq!(handler.delivery_timeout, Some(2_000));
+        assert_eq!(handler.delivery_timeout, Some(Duration::from_millis(2_000)));
         assert_eq!(handler.group_order, GroupOrder::Descending);
         request.abort();
     }
@@ -2113,7 +2180,7 @@ mod tests {
 
         // Act
         let nothing_before_subscribe_ok = receives_no_event(&server).await;
-        subscribe.ok(0, largest(3, 1)).await.unwrap();
+        subscribe.ok(Duration::ZERO, largest(3, 1)).await.unwrap();
         let event = next_event(&server).await;
 
         // Assert
@@ -2165,7 +2232,7 @@ mod tests {
         let SessionEvent::Subscribe(handler) = next_event(server).await else {
             panic!("expected SUBSCRIBE from the client");
         };
-        let alias = handler.ok(0, content_exists).await.unwrap();
+        let alias = handler.ok(Duration::ZERO, content_exists).await.unwrap();
         let (_, reader) = request.await.unwrap().unwrap();
         (reader, handler.into_subscription(alias))
     }
@@ -2550,7 +2617,10 @@ mod tests {
         let (request, handler) = start_subscribe(&client, &server, "span").await;
 
         // Act
-        handler.ok(0, ContentExists::False).await.unwrap();
+        handler
+            .ok(Duration::ZERO, ContentExists::False)
+            .await
+            .unwrap();
         within(request).await.unwrap().unwrap();
 
         // Assert
@@ -2631,7 +2701,10 @@ mod tests {
         let (request, handler) = start_subscribe(&client, &server, "span").await;
 
         // Act
-        handler.ok(0, ContentExists::False).await.unwrap();
+        handler
+            .ok(Duration::ZERO, ContentExists::False)
+            .await
+            .unwrap();
         within(request).await.unwrap().unwrap();
 
         // Assert

@@ -16,6 +16,7 @@ use crate::{
                     parameters::content_exists::ContentExists, subscribe::Subscribe,
                     subscribe_ok::SubscribeOk,
                 },
+                control_messages::wire_millis,
                 error_codes::{RequestErrorCode, RequestKind},
                 handler::response_guard::ResponseGuard,
             },
@@ -43,10 +44,10 @@ pub struct SubscribeHandler {
     /// The SUBSCRIBE's NEW_GROUP_REQUEST (draft-18 §10.2.13): the largest
     /// Group ID the subscriber knows plus 1, 0 when it knows none.
     pub new_group_request: Option<u64>,
-    /// The SUBSCRIBE's DELIVERY TIMEOUT in milliseconds (draft-14 §9.2.1.2,
-    /// draft-18 §10.2.4 OBJECT_DELIVERY_TIMEOUT).
-    pub delivery_timeout: Option<u64>,
-    pub(crate) rendezvous_timeout: Option<u64>,
+    /// The SUBSCRIBE's DELIVERY TIMEOUT (draft-14 §9.2.1.2, draft-18 §10.2.4
+    /// OBJECT_DELIVERY_TIMEOUT).
+    pub delivery_timeout: Option<Duration>,
+    pub(crate) rendezvous_timeout: Option<Duration>,
     /// Sent in the SUBSCRIBE_OK.
     pub track_properties: TrackProperties,
     trace_context: Option<TraceContext>,
@@ -86,7 +87,7 @@ impl SubscribeHandler {
     /// relay to hold the subscription for a publisher to appear. `None` when
     /// the subscriber sent none, always so on draft-14; absent means 0.
     pub fn rendezvous_timeout(&self) -> Option<Duration> {
-        self.rendezvous_timeout.map(Duration::from_millis)
+        self.rendezvous_timeout
     }
 
     #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
@@ -128,16 +129,25 @@ impl SubscribeHandler {
             forward: subscribe_message.forward,
             filter_type: subscribe_message.filter_type,
             new_group_request: subscribe_message.new_group_request,
-            delivery_timeout: subscribe_message.delivery_timeout,
-            rendezvous_timeout: subscribe_message.rendezvous_timeout,
+            delivery_timeout: subscribe_message
+                .delivery_timeout
+                .map(Duration::from_millis),
+            rendezvous_timeout: subscribe_message
+                .rendezvous_timeout
+                .map(Duration::from_millis),
             track_properties: TrackProperties::default(),
             trace_context: subscribe_message.trace_context,
         }
     }
 
     /// Returns the track alias to pass to `into_subscription`. Fails like
-    /// `ok_with_track_alias`.
-    pub async fn ok(&self, expires: u64, content_exists: ContentExists) -> anyhow::Result<u64> {
+    /// `ok_with_track_alias`. `expires` is sent in whole milliseconds, so less
+    /// than 1 ms is sent as 0, which means no expiry.
+    pub async fn ok(
+        &self,
+        expires: Duration,
+        content_exists: ContentExists,
+    ) -> anyhow::Result<u64> {
         let track_alias = self.allocate_track_alias();
         self.ok_with_track_alias(track_alias, expires, content_exists)
             .await?;
@@ -152,7 +162,7 @@ impl SubscribeHandler {
     pub async fn ok_with_track_alias(
         &self,
         track_alias: u64,
-        expires: u64,
+        expires: Duration,
         content_exists: ContentExists,
     ) -> anyhow::Result<()> {
         let answered = self.send_ok(track_alias, expires, content_exists).await;
@@ -168,7 +178,7 @@ impl SubscribeHandler {
     async fn send_ok(
         &self,
         track_alias: u64,
-        expires: u64,
+        expires: Duration,
         content_exists: ContentExists,
     ) -> anyhow::Result<()> {
         self.guard
@@ -177,7 +187,7 @@ impl SubscribeHandler {
         let subscribe_ok = SubscribeOk {
             request_id: self.guard.request_id().get(),
             track_alias,
-            expires,
+            expires: wire_millis(expires),
             group_order: delivered_group_order(self.group_order, &self.track_properties),
             content_exists,
             track_properties: self.track_properties.clone(),
@@ -293,6 +303,7 @@ mod tests {
         object::{ContentExists, GroupOrder},
     };
     use crate::{TrackName, TrackNamespace};
+    use std::time::Duration;
 
     fn redirect_target() -> Redirect {
         Redirect {
@@ -347,7 +358,10 @@ mod tests {
         let failure = request.await.unwrap().unwrap_err();
         let (retried, retried_handler) =
             subscribe_requested(&server, &client, SubscribeOption::default()).await;
-        retried_handler.ok(0, ContentExists::False).await.unwrap();
+        retried_handler
+            .ok(Duration::ZERO, ContentExists::False)
+            .await
+            .unwrap();
 
         // Assert: a server closes the session over a Connect URI (§10.6.1), so none goes out and the session stays open
         assert!(
@@ -379,7 +393,7 @@ mod tests {
 
         // Act
         handler.cancelled();
-        let late_ok = handler.ok(0, ContentExists::False).await;
+        let late_ok = handler.ok(Duration::ZERO, ContentExists::False).await;
         drop(handler);
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
@@ -409,7 +423,7 @@ mod tests {
         handler.track_properties = mandatory_track_properties();
 
         // Act
-        let answered = handler.ok(0, ContentExists::False).await;
+        let answered = handler.ok(Duration::ZERO, ContentExists::False).await;
 
         // Assert: draft-18 §2.5.1; draft-14 refuses with NOT_SUPPORTED
         assert!(answered.is_err());
@@ -441,7 +455,9 @@ mod tests {
         };
 
         // Act
-        let answered = handler.ok(1 << 62, ContentExists::False).await;
+        let answered = handler
+            .ok(Duration::from_millis(1 << 62), ContentExists::False)
+            .await;
 
         // Assert
         assert!(answered.is_err());
@@ -514,7 +530,10 @@ mod tests {
             };
 
             // Act
-            handler.ok(0, ContentExists::False).await.unwrap();
+            handler
+                .ok(Duration::ZERO, ContentExists::False)
+                .await
+                .unwrap();
 
             // Assert
             let subscription = request.await.unwrap().unwrap();
@@ -544,7 +563,10 @@ mod tests {
             handler.track_properties.set_max_cache_duration(Some(2_000));
 
             // Act
-            handler.ok(0, ContentExists::False).await.unwrap();
+            handler
+                .ok(Duration::ZERO, ContentExists::False)
+                .await
+                .unwrap();
 
             // Assert
             let subscription = request.await.unwrap().unwrap();
@@ -604,7 +626,7 @@ mod tests {
                         TrackNamespace::from(["ns"]),
                         TrackName::from("track"),
                         SubscribeOption {
-                            rendezvous_timeout: Some(500),
+                            rendezvous_timeout: Some(Duration::from_millis(500)),
                             ..SubscribeOption::default()
                         },
                     )
@@ -665,7 +687,10 @@ mod tests {
         };
 
         // Act
-        handler.ok(0, ContentExists::False).await.unwrap();
+        handler
+            .ok(Duration::ZERO, ContentExists::False)
+            .await
+            .unwrap();
 
         // Assert: a migration need not wait for an UNSUBSCRIBE that already came
         assert!(!serves(&client));

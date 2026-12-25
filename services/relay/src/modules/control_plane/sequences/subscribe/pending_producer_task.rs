@@ -311,7 +311,9 @@ impl UpstreamRequest<'_> {
             track_namespace = %track_key.track_namespace,
             track_name = %track_key.track_name,
             track_alias = subscription.track_alias(),
-            subscription_expires = subscription.expires().unwrap_or(0),
+            subscription_expires = subscription
+                .expires()
+                .map_or(0, |expires| expires.as_millis() as u64),
             "upstream SUBSCRIBE_OK received"
         );
         if let Some(new_group_request) = new_group_request {

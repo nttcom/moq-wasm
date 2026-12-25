@@ -123,7 +123,10 @@ mod real_sessions {
             let SessionEvent::Subscribe(handler) = event else {
                 panic!("expected SUBSCRIBE, got {event:?}");
             };
-            let alias = handler.ok(0, ContentExists::False).await.unwrap();
+            let alias = handler
+                .ok(Duration::ZERO, ContentExists::False)
+                .await
+                .unwrap();
             let subscription = handler.into_subscription(alias);
             let _ = go.await;
             let object = object_0();

@@ -594,6 +594,7 @@ fn error_response(
 mod tests {
     use crate::TrackNamespace;
     use bytes::BytesMut;
+    use std::time::Duration;
 
     use crate::{
         RequestErrorCode, SessionEvent, Version,
@@ -734,7 +735,10 @@ mod tests {
         let SessionEvent::Subscribe(handler) = event else {
             panic!("expected SUBSCRIBE, got {event:?}");
         };
-        handler.ok(0, ContentExists::False).await.unwrap();
+        handler
+            .ok(Duration::ZERO, ContentExists::False)
+            .await
+            .unwrap();
         within(subscribing).await.unwrap();
     }
 

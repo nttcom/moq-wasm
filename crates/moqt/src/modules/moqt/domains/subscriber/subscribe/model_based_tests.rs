@@ -4,6 +4,7 @@ use std::{
     pin::Pin,
     sync::{Arc, Mutex},
     task::{Context, Poll, Waker},
+    time::Duration,
 };
 
 use async_trait::async_trait;
@@ -409,7 +410,10 @@ impl Driver {
         match action {
             "peerOk" => {
                 let handler = self.handler.take().unwrap();
-                let track_alias = handler.ok(0, ContentExists::False).await.unwrap();
+                let track_alias = handler
+                    .ok(Duration::ZERO, ContentExists::False)
+                    .await
+                    .unwrap();
                 self.served = Some(handler.into_subscription(track_alias));
                 self.track_alias = Some(track_alias);
                 self.control.push_back(Control::SubscribeOk);

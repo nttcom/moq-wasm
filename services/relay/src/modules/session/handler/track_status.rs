@@ -1,6 +1,7 @@
 use async_trait::async_trait;
 use moqt::RequestErrorCode;
 use moqt::{AuthorizationToken, TrackProperties, object::ContentExists};
+use std::time::Duration;
 
 use crate::logging::mark_current_span_failed;
 
@@ -12,7 +13,7 @@ pub(crate) trait TrackStatusHandler: 'static + Send + Sync {
     fn authorization_tokens(&self) -> &[AuthorizationToken];
     async fn ok(
         &self,
-        expires: u64,
+        expires: Duration,
         content_exists: ContentExists,
         track_properties: TrackProperties,
     ) -> Result<(), moqt::TransportSendError>;
@@ -43,7 +44,7 @@ impl TrackStatusHandler for moqt::subscribe::TrackStatusHandler {
 
     async fn ok(
         &self,
-        expires: u64,
+        expires: Duration,
         content_exists: ContentExists,
         track_properties: TrackProperties,
     ) -> Result<(), moqt::TransportSendError> {

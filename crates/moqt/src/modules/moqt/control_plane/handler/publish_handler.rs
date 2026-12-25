@@ -1,7 +1,7 @@
 use crate::modules::moqt::control_plane::control_messages::messages::parameters::trace_context::TraceContext;
 use crate::modules::moqt::names::{TrackName, TrackNamespace};
 use crate::modules::moqt::version::{OutgoingResponse, RequestSummary};
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use crate::{
     LastSubscribeUpdate, PublisherInitiatedSubscription, Subscription, SubscriptionEnd,
@@ -13,6 +13,7 @@ use crate::{
                     parameters::content_exists::ContentExists, publish::Publish,
                     publish_ok::PublishOk,
                 },
+                control_messages::wire_millis,
                 error_codes::{RequestErrorCode, RequestKind},
                 handler::response_guard::ResponseGuard,
             },
@@ -42,7 +43,7 @@ pub struct PublishHandler {
     pub content_exists: ContentExists,
     pub forward: bool,
     pub track_properties: TrackProperties,
-    pub delivery_timeout: Option<u64>,
+    pub delivery_timeout: Option<Duration>,
     /// Sent in PUBLISH_OK (draft-18 §10.2.13); not sent on draft-14 or for a
     /// track without DYNAMIC_GROUPS.
     pub new_group_request: Option<u64>,
@@ -122,7 +123,7 @@ impl PublishHandler {
             subscriber_priority,
             group_order: self.group_order,
             filter_type,
-            delivery_timeout: self.delivery_timeout,
+            delivery_timeout: self.delivery_timeout.map(wire_millis),
             new_group_request,
         };
         self.guard

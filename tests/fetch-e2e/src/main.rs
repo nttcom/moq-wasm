@@ -214,7 +214,7 @@ async fn alice(namespace: String) -> anyhow::Result<()> {
                     handler.track_namespace,
                     handler.track_name
                 );
-                let track_alias = handler.ok(0, ContentExists::False).await?;
+                let track_alias = handler.ok(Duration::ZERO, ContentExists::False).await?;
                 let publication = handler.into_subscription(track_alias);
                 let factory = session.publisher().create_stream(&publication);
                 for group_id in 0..GROUPS {
@@ -381,7 +381,7 @@ async fn serve_subscribe(
         }
     };
     tracing::info!("[{}] received Subscribe", label);
-    let track_alias = handler.ok(0, ContentExists::False).await?;
+    let track_alias = handler.ok(Duration::ZERO, ContentExists::False).await?;
     let publication = handler.into_subscription(track_alias);
     let factory = session.publisher().create_stream(&publication);
     for group_id in 0..GROUPS {

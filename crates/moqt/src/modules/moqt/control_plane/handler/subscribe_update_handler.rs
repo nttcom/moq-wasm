@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use crate::{
     modules::moqt::{
@@ -44,7 +44,7 @@ pub struct SubscribeUpdateHandler {
     filter: Option<FilterType>,
     subscriber_priority: u8,
     forward: bool,
-    delivery_timeout: Option<u64>,
+    delivery_timeout: Option<Duration>,
     new_group_request: Option<u64>,
 }
 
@@ -98,7 +98,7 @@ impl SubscribeUpdateHandler {
             filter,
             subscriber_priority: subscribe_update.subscriber_priority,
             forward: subscribe_update.forward,
-            delivery_timeout: subscribe_update.delivery_timeout,
+            delivery_timeout: subscribe_update.delivery_timeout.map(Duration::from_millis),
             new_group_request: subscribe_update.new_group_request,
         }
     }
@@ -144,7 +144,7 @@ impl SubscribeUpdateHandler {
         self.forward
     }
 
-    pub fn delivery_timeout(&self) -> Option<u64> {
+    pub fn delivery_timeout(&self) -> Option<Duration> {
         self.delivery_timeout
     }
 

@@ -1,5 +1,6 @@
 use moqt::RequestErrorCode;
 use std::sync::Arc;
+use std::time::Duration;
 
 use moqt::object::ContentExists;
 use tokio::sync::mpsc;
@@ -635,7 +636,11 @@ impl SessionWorker {
                             "authorization token refreshed"
                         );
                         handler
-                            .ok(0, ContentExists::False, moqt::TrackProperties::default())
+                            .ok(
+                                Duration::ZERO,
+                                ContentExists::False,
+                                moqt::TrackProperties::default(),
+                            )
                             .await
                     }
                     None => {

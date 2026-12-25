@@ -1,5 +1,6 @@
 use bytes::Bytes;
 use moqt::object::{KeyValuePair, VariantType};
+use std::time::Duration;
 
 use crate::modules::domain::track_key::TrackName;
 use crate::modules::session::subscription::{DownstreamSubscription, UpstreamSubscription};
@@ -30,7 +31,7 @@ fn subscriber_initiated(
         track_namespace: ns("ns"),
         track_name: TrackName::from("track"),
         track_alias: 0,
-        expires: 0,
+        expires: Duration::ZERO,
         group_order: moqt::object::GroupOrder::Ascending,
         subscriber_priority: 128,
         forward: true,

@@ -36,7 +36,7 @@ impl UpstreamSubscription {
         self.inner.track_name()
     }
 
-    pub(crate) fn expires(&self) -> Option<u64> {
+    pub(crate) fn expires(&self) -> Option<Duration> {
         self.inner.expires()
     }
 
@@ -91,7 +91,7 @@ impl DownstreamSubscription {
         self.inner.subscriber_priority()
     }
 
-    pub(crate) fn publish_ok_delivery_timeout_ms(&self) -> Option<u64> {
+    pub(crate) fn publish_ok_delivery_timeout(&self) -> Option<Duration> {
         match &self.inner {
             moqt::Subscription::PublisherInitiated(subscription) => subscription.delivery_timeout,
             moqt::Subscription::SubscriberInitiated(_) => None,

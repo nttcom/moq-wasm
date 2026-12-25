@@ -743,7 +743,7 @@ pub(crate) async fn start_subscribe_group_start(
         panic!("expected SUBSCRIBE from the client");
     };
     handler.track_properties.set_dynamic_groups(dynamic_groups);
-    let alias = handler.ok(0, content_exists).await.unwrap();
+    let alias = handler.ok(Duration::ZERO, content_exists).await.unwrap();
     let (_, reader) = request.await.unwrap().unwrap();
     (reader, handler.into_subscription(alias))
 }
@@ -1081,7 +1081,7 @@ pub(crate) async fn subscribed_track(name: &str, version: Version) -> Subscribed
                     panic!("expected SUBSCRIBE from the client");
                 };
                 handler
-                    .ok(0, crate::object::ContentExists::False)
+                    .ok(Duration::ZERO, crate::object::ContentExists::False)
                     .await
                     .unwrap();
             }
@@ -1422,7 +1422,7 @@ pub(crate) fn subscription(request_id: u64, track_alias: u64) -> Subscription {
         track_namespace: TrackNamespace::from(["ns"]),
         track_name: TrackName::from("track"),
         track_alias,
-        expires: 0,
+        expires: Duration::ZERO,
         group_order: crate::object::GroupOrder::Ascending,
         content_exists: crate::object::ContentExists::False,
         subscriber_priority: 128,

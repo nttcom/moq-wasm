@@ -43,7 +43,7 @@ impl TrackStatus {
                 tracing::debug!(?content_exists, "answering TRACK_STATUS");
                 handler
                     .ok(
-                        upstream_track.expires().unwrap_or(0),
+                        upstream_track.expires().unwrap_or_default(),
                         content_exists,
                         // draft-18 §10.14: the set SUBSCRIBE_OK carries.
                         upstream_track.track_properties(),
@@ -68,6 +68,7 @@ impl TrackStatus {
 #[cfg(test)]
 mod tests {
     use std::sync::{LazyLock, Mutex};
+    use std::time::Duration;
 
     use moqt::AuthorizationToken;
 
@@ -94,7 +95,7 @@ mod tests {
     #[derive(Debug, PartialEq)]
     enum Response {
         Ok {
-            expires: u64,
+            expires: Duration,
             content_exists: ContentExists,
             track_properties: moqt::TrackProperties,
         },
@@ -134,7 +135,7 @@ mod tests {
 
         async fn ok(
             &self,
-            expires: u64,
+            expires: Duration,
             content_exists: ContentExists,
             track_properties: moqt::TrackProperties,
         ) -> Result<(), moqt::TransportSendError> {
@@ -173,7 +174,7 @@ mod tests {
         assert_eq!(
             handler.responses(),
             vec![Response::Ok {
-                expires: 0,
+                expires: Duration::ZERO,
                 content_exists: ContentExists::True {
                     location: location(5, 0)
                 },
@@ -211,7 +212,7 @@ mod tests {
         assert_eq!(
             handler.responses(),
             vec![Response::Ok {
-                expires: 0,
+                expires: Duration::ZERO,
                 content_exists: ContentExists::True {
                     location: location(5, 0)
                 },
@@ -235,7 +236,7 @@ mod tests {
         assert_eq!(
             handler.responses(),
             vec![Response::Ok {
-                expires: 0,
+                expires: Duration::ZERO,
                 content_exists: ContentExists::False,
                 track_properties: moqt::TrackProperties::default(),
             }]
@@ -262,7 +263,7 @@ mod tests {
         assert_eq!(
             handler.responses(),
             vec![Response::Ok {
-                expires: 0,
+                expires: Duration::ZERO,
                 content_exists: ContentExists::False,
                 track_properties: unknown_track_properties(1),
             }]

@@ -7,6 +7,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     task::{Context, Poll},
+    time::Duration,
 };
 
 use async_trait::async_trait;
@@ -306,7 +307,7 @@ impl Subscribing {
             Peer::SubscribeOk => {
                 let _ = self
                     .peer
-                    .ok_with_track_alias(self.track_alias, 0, ContentExists::False)
+                    .ok_with_track_alias(self.track_alias, Duration::ZERO, ContentExists::False)
                     .await;
             }
             Peer::RequestError => {

@@ -1365,7 +1365,10 @@ mod tests {
         );
 
         // Act: the peer answers the SUBSCRIBE that its PUBLISH withdrew
-        let answered_alias = unanswered.ok(0, ContentExists::False).await.unwrap();
+        let answered_alias = unanswered
+            .ok(Duration::ZERO, ContentExists::False)
+            .await
+            .unwrap();
 
         // Assert: the answer frees its alias and leaves the session open
         let context = client.subscriber().session;
